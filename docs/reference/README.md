@@ -12,6 +12,8 @@ One page per command of the `outcome-factory` CLI.
 | [doctor](doctor.md) | Checks the config, the links and the tools, one line each. |
 | [tick](tick.md) | Pulls the tracker once, starts the work that is ready, and waits for it to settle. |
 | [serve](serve.md) | Starts the API on 127.0.0.1 (port from the config, 7420 by default) and the controller loop. |
+| [pause](pause.md) | `pause --why "<text>"` stops new job starts and records who and why; `resume` lifts it. |
+| [resume](resume.md) | Lifts the pause that `pause` set. |
 | [status](status.md) | Prints the ticket count by stage and what would start next. |
 | [burst](burst.md) | `burst stop` closes the open burst and stops every Railway cell at once: the owner's off switch. `burst start` starts a stopped burst again. |
 | [phone](phone.md) | `phone on` opens the engine's page and API on an https address only your own Tailscale network reaches; `phone off` closes it; `phone status` says who can reach it and whether anything makes it public. |
@@ -27,6 +29,7 @@ One page per command of the `outcome-factory` CLI.
 | [slots holds](holds.md) | Lists the tickets that may not go to every machine, with each reason, and lets go of those with a given text in it. |
 | [start-checks](start-check.md) | Prints how many of the newest job starts in a row had a passing start check, and sets the optional check that must pass on a machine before a job starts there. |
 | [restart](restart.md) | Sends a stopped ticket back to ready. |
+| [answer](answer.md) | Sends the owner's answer to a ticket's open question, as he said it in a session. |
 | [report](report.md) | Writes the done report of one closed outcome again; lists and backfills the closed outcomes with no report. |
 | [instructions](instructions.md) | `instructions check` prints how many lines the agents of the last 24 hours lacked of the shipped and the local instructions; `0` is clean. |
 | [alarms](alarms.md) | Prints one number for an alarm check: what the alarm pass left undone, refused calls asked again, or alarms not told. |

@@ -7,13 +7,13 @@ outcome-factory chats check cases [--why] [--config <file>]
 outcome-factory chats check runs [--why] [--config <file>]
 ```
 
-The checks of the one chat that every object with a contract has (a question, a proof). Each check is filled in by its own ticket. Until then it prints no number, says on the error line what is missing, and exits with code 1. `opens` and `answers` are filled in. A number that nothing measures would read as a pass. `--why` gives the reply and the reason of each miss of `answers`; the other checks take it and change nothing.
+The checks of the one chat that every object with a contract has (a question, a proof). Each check is filled in by its own ticket. Until then it prints no number, says on the error line what is missing, and exits with code 1. `opens`, `answers` and `cases` are filled in. A number that nothing measures would read as a pass. `--why` gives the reply and the reason of each miss of `answers`; the other checks take it and change nothing.
 
 | Check | Will count |
 | --- | --- |
 | `opens` | The presses of every kind that kept their start and their end. Filled in. |
 | `answers` | The replies of every kind that came whole. |
-| `cases` | The cases each kind must show. |
+| `cases` | The listed cases with no passing test in a place they must run. Filled in. |
 | `runs` | The runs of the chat check on every kind. |
 
 The question checks are unchanged: `outcome-factory questions check chat-opens` and `questions check chat-replies` give the same numbers on the same records ([questions](questions.md)).
@@ -50,3 +50,11 @@ The question checks are unchanged: `outcome-factory questions check chat-opens` 
 - **A miss** is filed once under the line named by `chat.answersOutcome`, in the repository that holds the fault, with its record and the order to write the failing test first. A miss that an open ticket covers joins that ticket. The job asks nothing more until that ticket is done.
 - **It stops** at 20, and after 60 replies in all, when it asks you one question: yes gives 60 more. A change to the reply code, the record code or the writing contract sets the count back and starts the job again.
 - **No number.** With no `chat.writingContract`, or a file that cannot be read, it prints nothing and exits with code 1.
+
+## cases
+
+`outcome-factory chats check cases [--why]` prints the number of listed cases with no test, a skipped test or a failed test in any place they must run. Each case and place that fails adds 1. `--why` names each one. Read only.
+
+- **The list** is `chat.cases.list`: `[{ "id": "<case>", "places": ["desktop", "phone"] }]`. The app repository is `chat.cases.repo`, the engine repository `chat.cases.engineRepo` (default: this one).
+- **The result file** is the artifact `chat-cases` (`chat-cases.json`) of the newest finished run of the workflow `chat.cases.workflow` (default `chat-cases.yml`) on main of the app's repository: `{ "app": "<commit>", "engine": "<commit>", "results": [{ "case": "<id>", "place": "<place>", "status": "passed|skipped|failed" }] }`. The two commits are the ones the run tested.
+- **No number, exit code 1** when there is no run, the run is older than 2 days, the file cannot be read, the list is empty, or a file with chat in its path changed on main of the app or of the engine since the commit it tested.

@@ -89,7 +89,7 @@ test('PUT /api/lanes/order refuses an unknown, missing or repeated id with the r
   } finally { srv.close(); }
 });
 
-test('the saved order changes no lane a ticket goes to, nor the scheduler order of lanes', async () => {
+test('the saved order changes no lane a ticket goes to and no slot count', async () => {
   const file = config();
   const before = loadConfig(file);
   const { srv, base } = await start(file);

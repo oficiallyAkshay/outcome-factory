@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createSampler, readConsistent } from '../src/front-sample.mjs';
+import { createSampler, readConsistent, streamParser } from '../src/front-sample.mjs';
 
 const row = (id, v) => ({ id, v });
 
@@ -43,4 +43,110 @@ test('a stream that dropped and came back reads the board again, so rows changed
   const r = await s.sample();
   assert.equal(r.ok, true);
   assert.equal(r.differences, 0);
+});
+
+test('a burst of board messages asks for one more read, not one read each', async () => {
+  let reads = 0, release;
+  const gate = new Promise(r => { release = r; });
+  const read = async () => { reads++; await gate; return { rows: [row('A', 1)], change: 5 }; };
+  const s = createSampler({ read, peek: async () => 5 });
+  const all = [];
+  for (let i = 1; i <= 200; i++) all.push(s.apply(String(i), 'board', {}));
+  all.push(s.apply('201', 'ticket', row('B', 2)));
+  release();
+  await Promise.all(all);
+  assert.ok(reads <= 2, `${reads} reads`);
+  assert.deepEqual([...s.held.keys()].sort(), ['A', 'B']);
+  assert.equal(s.heldChange, 201);
+});
+
+test('messages of a chunk that arrives while an earlier one is applied keep their order', async () => {
+  const seen = [];
+  const feed = streamParser(async (id) => { await new Promise(r => setTimeout(r, id === '1' ? 20 : 0)); seen.push(id); });
+  const m = id => `id: ${id}\nevent: ticket\ndata: {"id":"T"}\n\n`;
+  const a = feed(m(1) + m(2).slice(0, 10));
+  const b = feed(m(2).slice(10) + m(3));
+  await Promise.all([a, b]);
+  assert.deepEqual(seen.sort(), ['1', '2', '3']);
+  // the apply calls themselves happened in order: record call order separately
+  const calls = [];
+  const feed2 = streamParser(id => { calls.push(id); return new Promise(r => setTimeout(r, 10)); });
+  const x = feed2(m(1) + m(2)), y = feed2(m(3));
+  assert.deepEqual(calls, ['1', '2', '3']);
+  await Promise.all([x, y]);
+});
+
+test('a slow full read does not count as a board that is behind: the wait for the stream starts when the read ends', async () => {
+  let clock = 0;
+  const board = { rows: [row('A', 1)], change: 5 };
+  let s;
+  const read = async () => { const snap = { rows: board.rows.map(r => ({ ...r })), change: board.change }; clock += 30_000; return snap; };
+  const sleep = async () => { clock += 100; await s.apply('6', 'ticket', row('B', 1)); }; // the stream message arrives just after the read
+  s = createSampler({ read, peek: async () => board.change, now: () => clock, sleep });
+  await s.fill();
+  board.rows = [row('A', 1), row('B', 1)]; board.change = 6;
+  const r = await s.sample();
+  assert.equal(r.differences, 0);
+  assert.equal(r.ok, true);
+  assert.equal(r.behindMs, 0);
+});
+
+test('a board that equals a full read is not behind, even when its change number moved with no message', async () => {
+  let clock = 0;
+  const board = { rows: [row('A', 1)], change: 5 };
+  const read = async () => ({ rows: board.rows.map(r => ({ ...r })), change: board.change });
+  const sleep = async ms => { clock += ms; };
+  const s = createSampler({ read, peek: async () => board.change, now: () => clock, sleep });
+  await s.fill();
+  board.change = 9; // a change that moved no row: the stream sends no ticket message for it
+  const r = await s.sample();
+  assert.equal(r.differences, 0);
+  assert.equal(r.behindMs, 0);
+  assert.equal(r.ok, true);
+  assert.ok(clock < 100, `waited ${clock} ms for a message that never comes`);
+});
+
+test('a board that differs and never catches up is a bad reading, and one that catches up in time is a good one', async () => {
+  let clock = 0;
+  const board = { rows: [row('A', 1)], change: 5 };
+  const read = async () => ({ rows: board.rows.map(r => ({ ...r })), change: board.change });
+  let s;
+  const sleep = async ms => { clock += ms; if (clock >= 500 && board.late) await s.apply('6', 'ticket', row('B', 1)); };
+  s = createSampler({ read, peek: async () => board.change, now: () => clock, sleep });
+  await s.fill();
+  board.rows = [row('A', 1), row('B', 1)]; board.change = 6; board.late = true;
+  const good = await s.sample();
+  assert.equal(good.ok, true);
+  assert.equal(good.behindMs, 0);
+  board.rows = [row('A', 2), row('B', 1)]; board.change = 7; board.late = false;
+  const bad = await s.sample();
+  assert.equal(bad.ok, false);
+  assert.equal(bad.differences, 1);
+});
+
+test('a row that moved by a clock, with no change number, is sent at the next catch-up and is no bad reading', async () => {
+  let clock = 0;
+  const board = { rows: [row('A', 1)], change: 5 };
+  let s;
+  const read = async () => ({ rows: board.rows.map(r => ({ ...r })), change: board.change });
+  // The clock moved row A at the read; the stream's catch-up sends it 4 s later, under the same change number.
+  const sleep = async ms => { clock += ms; if (clock >= 4000) await s.apply('5', 'ticket', row('A', 2)); };
+  s = createSampler({ read, peek: async () => board.change, now: () => clock, sleep });
+  await s.fill();
+  board.rows = [row('A', 2)]; board.change = 5;
+  const r = await s.sample();
+  assert.equal(r.differences, 0);
+  assert.equal(r.ok, true);
+});
+
+test('a row that stays different after the catch-up window is still a bad reading', async () => {
+  let clock = 0;
+  const board = { rows: [row('A', 1)], change: 5 };
+  const read = async () => ({ rows: board.rows.map(r => ({ ...r })), change: board.change });
+  const s = createSampler({ read, peek: async () => board.change, now: () => clock, sleep: async ms => { clock += ms; } });
+  await s.fill();
+  board.rows = [row('A', 2)];
+  const r = await s.sample();
+  assert.equal(r.differences, 1);
+  assert.equal(r.ok, false);
 });

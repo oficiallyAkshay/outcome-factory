@@ -81,3 +81,10 @@ export function addApp(body, name, known = []) {
   if ((value.apps ?? []).includes(name)) return { why: `the step needs the app "${name}", which the browser block holds already` };
   return { body: withBrowser(body, { ...value, apps: [...(value.apps ?? []), name] }) };
 }
+
+// The apps a ticket's text holds changes for (its block's `changes`, each app once). A text with no valid block gives none.
+export function changeApps(body) {
+  const r = readBrowser(body);
+  if (!r.found || r.fault || !Array.isArray(r.value?.changes)) return [];
+  return [...new Set(r.value.changes.map(c => c?.app).filter(a => typeof a === 'string' && a.trim()))];
+}

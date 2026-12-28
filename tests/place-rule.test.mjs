@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { placeRun, seats, roomHere, takeCell } from '../src/place.mjs';
-import { farLost, moveOn, failedAt, FAILED_AT } from '../adapters/agent/cells.mjs';
+import { farLost, moveOn, failedAt, placesLeft, mayHere, FAILED_AT } from '../adapters/agent/cells.mjs';
 import { PLACE, remoteOf } from '../adapters/agent/remote.mjs';
 import { CELL } from '../src/burst.mjs';
 import { dropOldMarks, checkOldMarks } from '../src/old-marks.mjs';
@@ -92,7 +92,7 @@ test('a run that failed on every place ends as a failed step does, with one alar
   assert.equal(alarms.length, 1);
   assert.equal(alarms[0].ticket, 'T-1');
   assert.match(alarms[0].text, new RegExp(`${r.replace('#', '#')}.*it needs desktop-app`));
-  assert.equal(placeRun(w.db, w.ticket('T-1'), { remote, total, run: r }), null);
+  assert.equal(placeRun(w.db, w.ticket('T-1'), { remote, total, run: r }), 'local', 'its retry goes on here, the last place');
 });
 
 test('after start, a board that holds each old row holds none, and every run is placeable', () => {
@@ -111,4 +111,54 @@ test('after start, a board that holds each old row holds none, and every run is 
   assert.equal(checkOldMarks(w.db) - (w.db.triesFrom(0).length ? 0 : 1), 0, 'the check counts no old row');
   const s = seats(w.db, { remote, total });
   assert.deepEqual([s(w.ticket('A'), false, 0, a), s(w.ticket('B'), false, 0, b)], ['remote', 'burst']);
+});
+
+// Live: a run failed on the other machine, a Railway cell and this machine, waited for its retry, and then no place took it: no place
+// was left, so it waited on "" for ever. A run whose retry came goes on at the last place, this machine.
+function failedEverywhere(w) {
+  const r = w.run('T-1', 'remote');
+  w.refused(r);
+  w.db.kv(`${PLACE}${r}`, 'burst:c1');
+  moveOn(w.db, r, 'it needs signed-in-browser', remote);
+  w.db.kv(`${PLACE}${r}`, null);
+  const e = moveOn(w.db, r, 'it needs desktop-app', remote); // this machine, the last place
+  assert.equal(e.kind, 'fatal');
+  assert.deepEqual(failedAt(w.db, r).map(f => f.at), ['other', 'cells', 'here']);
+  return r;
+}
+
+test('a run that failed on every place goes on on this machine once its retry is due, and every reader of the rule agrees', () => {
+  const w = world();
+  const r = failedEverywhere(w);
+  w.db.moveRun(r, ['running'], 'waiting');
+  assert.equal(mayHere(w.db, r, remote), true);
+  assert.deepEqual(placesLeft(w.db, r, remote), ['here']);
+  const t = w.ticket('T-1'), s = seats(w.db, { remote, total });
+  assert.deepEqual(s.places(t, r), ['this machine']);
+  assert.equal(s.only(t, 0, r), true);
+  assert.equal(s.takes(t, r), true);
+  assert.equal(s.far(t, 0, r), false);
+  assert.equal(s.railway(t, 0, r), false);
+  assert.equal(roomHere(w.db, w.db.run(r), { remote, total }), true, 'a local slot is free');
+  assert.deepEqual(s.could(t, false, 0, r), ['local']);
+  assert.equal(placeRun(w.db, t, { remote, total, run: r }), 'local');
+  const why = s.why(t, r);
+  assert.match(why, /^waits for a free slot on this machine: this machine could not run it \(it needs desktop-app\)$/);
+});
+
+test('a run that went on here after failing everywhere and fails again ends as a failed run with its alarm, and does not loop', () => {
+  const w = world();
+  const r = failedEverywhere(w);
+  for (let i = 0; i < 3; i++) {
+    w.db.moveRun(r, [w.db.run(r).state], 'waiting');
+    assert.deepEqual(placesLeft(w.db, r, remote), ['here'], `try ${i}: it goes on here`);
+    const e = moveOn(w.db, r, `again ${i}`, remote);
+    assert.equal(e.kind, 'fatal', 'moveOn still sees no place left');
+    assert.match(e.message, /every place.*this machine: again/);
+  }
+  w.db.moveRun(r, [w.db.run(r).state], 'failed');
+  assert.equal(w.db.run(r).state, 'failed');
+  const alarms = w.db.alarms().filter(a => a.key === `placefail:${r}`);
+  assert.equal(alarms.length, 1, 'one alarm for the run');
+  assert.match(alarms[0].text, /again 2/);
 });

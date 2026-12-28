@@ -17,7 +17,7 @@
 //   - why (agent) and explain (code): only when the count left a proof red, the same session finds out why and picks one of four for
 //     each red proof; the engine acts on the pick (src/proof-why.mjs).
 // A paused work stream's proofs are still read, with no why step. A stream with 0 slots starts nothing: each due proof gets the check-in "skipped: stream paused". A check
-// takes no slot and has no limit: every due check starts at once.
+// takes one slot of the engine machine and one of its work stream, and waits while either has none.
 import { dueProofs, checkEnded, checkCounted, holdEvent, askCheck, askedCounted } from './proof-schedule.mjs';
 import { httpError } from './http-error.mjs';
 import { proveLines, closeMet, lockOn } from './proof-watch.mjs';
@@ -30,6 +30,7 @@ import { WHY_INDEX, redOf } from './proof-why.mjs';
 import { liveDue, liveRead } from './live-check.mjs';
 import { fingerprint, decideRead, noteRead } from './proof-print.mjs';
 import { fileUnreadFix, clearUnread, stayReason, BOARD_CAUSE, MACHINE_CODES } from './proof-unread.mjs';
+import { clock } from './time.mjs';
 
 export const PROOF_JOB = 'proof-check';
 export const PROOF_INDEX = 'index/proof-check.md';
@@ -130,7 +131,7 @@ export async function readDue(db, ticket, { run, sync = syncCheckouts, ctx } = {
       const d = !manual && l ? decideRead(db, ticket.id, l, print) : { read: true };
       if (!d.read) {
         // A proof read at most once a day says so on its line, with the next read (it is the line's last look, not a check-in).
-        if (d.next) noteLook(db, ticket.id, l, { at: db.now(), result: `not read now: ${d.why}; the next read is ${new Date(d.next).toISOString()}`, refusals: [], next: d.next });
+        if (d.next) noteLook(db, ticket.id, l, { at: db.now(), result: `not read now: ${d.why}; the next read is ${clock(d.next, { day: true, now: db.now() })}`, refusals: [], next: d.next });
         skipped.push(p.line); continue;
       }
       rest.push(p); continue;

@@ -1,0 +1,1 @@
+A running job's reads no longer wait for the database's write lock. Each time a job read a stored value, it took the one lock that only one writer can hold. With many jobs running at once, the engine and the jobs failed with "database is locked". A job's writes are still checked and locked as before.

@@ -4,7 +4,7 @@
 // none it fails with a plain reason instead of opening the 1Password app. Every value read is remembered in this process, and mask()
 // replaces it in any text before the text leaves: a log line, a transcript, a comment, a question, a pull request, a commit message.
 // A step on the engine machine also gets every key of those vaults (adapters/agent/vault-keys.mjs), listed by the reader's `vault`.
-import { DAY } from './time.mjs';
+import { DAY, clock } from './time.mjs';
 export const MASK = '[secret]';
 export const TOKEN_VAR = 'OP_SERVICE_ACCOUNT_TOKEN';
 const MIN = 4; // a shorter value is too common a string to mask by its text, so it is refused
@@ -68,14 +68,14 @@ let limitHold = null, limitAlarm = null;
 export const onLimit = fn => { limitAlarm = fn; };
 export const limitHeld = (now = Date.now()) => (limitHold && now < limitHold.until ? limitHold.until : null);
 export const forgetLimit = () => { limitHold = null; reads.length = 0; };
-const limitError = until => Object.assign(new Error(`1Password read refused: the daily read limit is used up; no read is tried before ${new Date(until).toISOString()}`), { retryAt: until, limited: true });
+const limitError = until => Object.assign(new Error(`1Password read refused: the daily read limit is used up; no read is tried before ${clock(until)}`), { retryAt: until, limited: true });
 function holdLimit(message, now) {
   const m = /try again in\s+(\d+)\s*(second|minute|hour)/i.exec(message);
   const ms = m ? Number(m[1]) * { second: 1000, minute: 60_000, hour: 3600_000 }[m[2].toLowerCase()] : HOLD_DEFAULT;
   const until = now + Math.max(ms, 60_000);
   if (limitHold && now < limitHold.until) return limitHold.until;
   limitHold = { until };
-  const text = `1Password's read limit is used up: no 1Password read is tried before ${new Date(until).toISOString()}; steps that need an item wait for it`;
+  const text = `1Password's read limit is used up: no 1Password read is tried before ${clock(until)}; steps that need an item wait for it`;
   console.log(text);
   limitAlarm?.({ key: 'op-limit', text });
   return until;

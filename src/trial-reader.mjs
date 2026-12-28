@@ -117,14 +117,18 @@ const norm = body => { try { const j = JSON.parse(body); if (j && !Array.isArray
 export async function compare(s, wait = 10_000) {
   const eng = { socketPath: s.sock }, fro = { host: '127.0.0.1', port: s.port };
   let differing = ROUTES;
-  for (const until = Date.now() + wait; ; await sleep(10)) {
+  // The wait between looks grows (10 ms to 200 ms): a front that is a little behind is not read three times in 10 ms, which kept a
+  // full list of strings alive for each read.
+  let gap = 10;
+  for (const until = Date.now() + wait; ; await sleep(gap), gap = Math.min(200, gap * 2)) {
     const next = [];
     for (const r of differing) {
       const path = r === '/api/tickets' ? '/api/tickets?limit=1000&offset=0' : r;
-      const a = await get(fro, path), b = await get(eng, path), c = await get(eng, path);
-      const same = a.status === b.status && (a.change === b.change || a.by !== 'front') && norm(a.body) === norm(b.body);
-      // a read that shows a new change number between the two engine reads is no stable full read: look again
-      if (!same || b.change !== c.change) next.push(r);
+      const a = await get(fro, path), b = await get(eng, path);
+      let same = a.status === b.status && (a.change === b.change || a.by !== 'front') && norm(a.body) === norm(b.body);
+      // a read that shows a new change number between two engine reads is no stable full read: look again (read only when the rest agrees)
+      if (same) same = (await get(eng, path)).change === b.change;
+      if (!same) next.push(r);
     }
     differing = next;
     if (!differing.length || Date.now() >= until) return differing.length;

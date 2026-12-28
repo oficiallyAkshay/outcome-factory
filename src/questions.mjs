@@ -315,7 +315,7 @@ async function answerToTracker(db, owed, tracker) {
   const said = (b => [b.choice, b.text].filter(Boolean).join(': '))(a.body ?? {});
   const d = a.body?.note === DECIDED && db.keyed(`decided:${ticket}:${round}`).find(e => e.key === `decided:${ticket}:${round}`)?.body;
   const text = d ? `The engine settled question ${round} on ${ticket} without asking you: ${d.question}\nIt took: ${d.choice}. ${d.why}`
-    : `Answer to question ${round} on ${ticket}: ${said || '(no words)'}`;
+    : `Answer to question ${round} on ${ticket}: ${said || '(no words)'}${a.body?.via === 'command' ? ' (sent with outcome-factory answer)' : ''}`;
   try {
     await tracker.comment(ticket, text, `a:${ticket}:${round}`);
     db.kvDelete(owed);
@@ -828,15 +828,16 @@ export const answerInstruction = (question, choice, text, db = null, chatTicket 
 
 // The [real-reviews-used] count reads two fields of an answer: `by` ("owner") and `card` ("page" or "file"). Only the owner's own press
 // of a real question keeps them: never an answer by the supervisor or a build, and never one to a planted test question.
+// `via` "command" is beside them: the owner's answer a session sent with `outcome-factory answer`, not the app. No count reads it.
 export { isTestTicket };
 const whoOf = (ticket, by, card) => by !== 'owner' || isTestTicket(ticket) ? {} : { by: 'owner', ...(card === 'page' || card === 'file' ? { card } : {}) };
 
-export function answer(db, ticket, { round, choice = null, text = '', note, by, card, kept }) {
+export function answer(db, ticket, { round, choice = null, text = '', note, by, via, card, kept }) {
   const added = db.tx(() => {
     const q = db.openQuestion(ticket);
     if (q?.round !== round) return false;
     const named = choiceOf(q.body, { choice, text });
-    db.addEntry({ ticket, kind: 'answer', round, body: { choice: named ?? choice, text, ...(note === undefined ? {} : { note }), ...whoOf(ticket, by, card) }, key: `a:${ticket}:${round}` });
+    db.addEntry({ ticket, kind: 'answer', round, body: { choice: named ?? choice, text, ...(note === undefined ? {} : { note }), ...whoOf(ticket, by, card), ...(via === 'command' ? { via } : {}) }, key: `a:${ticket}:${round}` });
     db.kv(`${ANSWER_OWED}${ticket}:${round}`, '1'); // the tracker copy is owed (repost)
     if (!npmAnswered(db, ticket, q, named ?? choice)) notNowAnswered(db, ticket, q, named ?? choice); // a card for npm setup: Not now puts the package off, Set up npm records the setup; any other question with commands: Not now puts that thing off (src/not-now.mjs)
     startFollow(db, ticket, round, q.body.changes, kept); // each page change of the question is followed to its live page (src/live-follow.mjs)

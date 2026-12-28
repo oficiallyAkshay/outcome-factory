@@ -6,6 +6,7 @@ import { open } from '../src/db.mjs';
 import * as push from '../src/push.mjs';
 import { messagesCount } from '../src/owner-alerts.mjs';
 import { accountPool } from '../adapters/accounts/index.mjs';
+import { clock as said } from '../src/time.mjs';
 
 const b64 = buf => Buffer.from(buf).toString('base64url');
 const MIN = 60_000, HOUR = 60 * MIN;
@@ -120,7 +121,7 @@ test('a spent account pool raises capacity, sends one alert and files no ticket'
   await w.tick(0); await w.tick(11_000);
   const a = w.db.alarms().find(x => x.key === 'capacity');
   assert.equal(a.class, 'owner');
-  assert.match(a.text, new RegExp(new Date(w.db.capacityUntil()).toISOString()));
+  assert.ok(a.text.includes(`new runs wait until ${said(w.db.capacityUntil(), { now: w.clock.t })}.`), a.text);
   assert.deepEqual(w.svc.texts(), ['1 thing needs you']);
   assert.equal(w.db.tickets().length, 0);
   w.clock.t += 4 * HOUR; await w.tick(0);

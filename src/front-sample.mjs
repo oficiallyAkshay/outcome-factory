@@ -6,6 +6,9 @@ import { sleep as timeSleep } from './time.mjs';
 // nothing kept and compares that read with the held board. A reading is good when no row differs and the held board was at most
 // BEHIND_MS behind the engine's board. Every sample is a real case: one that finds the board unchanged gives none.
 export const BEHIND_MS = 2000;
+// A row can move with no change number (a clock time that fell due); the engine's stream sends it at its next catch-up (10 s). So a
+// difference that stands at the read's own change number gets this long to be sent before it counts as a bad reading.
+export const SETTLE_MS = 15_000;
 
 // One reading from the difference count and how long the held board has lagged the board's change number.
 export function judge({ differences, heldChange, boardChange, behindSince, now }) {
@@ -39,17 +42,36 @@ export async function readConsistent(page, size = 1000, tries = 5) {
 }
 
 // `read()` gives { rows, change } from a fresh connection; `peek()` gives the board's change number alone.
-export function createSampler({ read, peek, now = Date.now, sleep = timeSleep, pollMs = 100 }) {
+export function createSampler({ read, peek, now = Date.now, sleep = timeSleep, pollMs = 100, settleMs = SETTLE_MS, settleStepMs = 1000 }) {
   const s = { held: new Map(), heldChange: 0, behindSince: null, last: null };
   s.fill = async () => { const { rows, change } = await read(); s.held = new Map(rows.map(r => [r.id, r])); s.heldChange = change; };
   // One stream message, as a window applies it: `ticket` sets a row; `board` and `reset` read the list again.
-  // One message at a time, in the order they came: a read for a `board` message must not end after a later `ticket` message and overwrite it.
-  let queue = Promise.resolve();
-  s.apply = (id, event, data) => (queue = queue.catch(() => {}).then(() => step(id, event, data)));
-  const step = async (id, event, data) => {
+  // Messages are applied in the order they came. While the list is read (or a read is wanted), later messages wait in `buffer`, and
+  // the read that ends applies the ones newer than itself: a read that began before a message must not overwrite it. Any number of
+  // `board` and `reset` messages that arrive meanwhile ask for one more read, never one read each, so a burst of changes keeps neither
+  // a queue of full reads nor their memory, and the held board does not fall behind by the length of that queue.
+  let buffer = [], wanted = false, running = null;
+  const put = (id, event, data) => {
     if (event === 'ticket') { s.held.set(data.id, data); s.heldChange = Math.max(s.heldChange, Number(id) || 0); }
-    else if (event === 'board' || event === 'reset') await s.fill();
     else if (Number(id) > s.heldChange) s.heldChange = Number(id);
+  };
+  const settle = async () => {
+    try {
+      while (wanted) {
+        wanted = false;
+        await s.fill();
+        buffer = buffer.filter(m => Number(m[0]) > s.heldChange);
+      }
+    } finally {
+      const rest = buffer; buffer = []; running = null;
+      for (const m of rest) put(...m);
+    }
+  };
+  s.apply = (id, event, data) => {
+    if (event === 'board' || event === 'reset') { wanted = true; running ??= settle(); }
+    else if (running) buffer.push([id, event, data]);
+    else put(id, event, data);
+    return running ?? Promise.resolve();
   };
   // The stream came back after it dropped: what changed while it was away never arrives, so the board is read again.
   s.reconnected = () => s.apply('0', 'reset', {});
@@ -57,19 +79,48 @@ export function createSampler({ read, peek, now = Date.now, sleep = timeSleep, p
   // stream to arrive; a row that still differs, or a board behind for longer, is a bad reading.
   s.sample = async () => {
     const board = await peek();
-    await queue.catch(() => {});
+    await (running ?? Promise.resolve()).catch(() => {});
     if (board === s.last) return null;
-    if (board > s.heldChange && s.behindSince == null) s.behindSince = now();
-    let full, d;
-    for (;;) {
-      full = await read(); d = countDifferences(s.held, full.rows);
-      if (d === 0 || s.behindSince == null || now() - s.behindSince > BEHIND_MS) break;
-      await sleep(pollMs);
+    // The full read can take longer than BEHIND_MS on a big board, and the board moves meanwhile. So the wait for the stream starts when
+    // the read ends, and rows are compared only when the held board stands at the change number of the read; a board that moved on
+    // during the read is read again.
+    const once = async () => {
+      let full, since = null;
+      for (let t = 0; t < 5; t++) {
+        full = await read();
+        since = now();
+        while (s.heldChange < full.change && now() - since <= BEHIND_MS && countDifferences(s.held, full.rows) > 0) { await sleep(pollMs); await (running ?? Promise.resolve()).catch(() => {}); }
+        if (s.heldChange <= full.change || countDifferences(s.held, full.rows) === 0) break;
+      }
+      return { full, since, d: countDifferences(s.held, full.rows) };
+    };
+    let { full, since, d } = await once();
+    // A row that differs while the held board stands at the read's change moved by a clock: the stream sends it at its next catch-up, so
+    // the board is read again until the rows agree, for at most `settleMs`. A row still different after that is a bad reading.
+    for (let waited = 0; d > 0 && s.heldChange >= full.change && waited < settleMs; waited += settleStepMs) {
+      await sleep(settleStepMs); await (running ?? Promise.resolve()).catch(() => {});
+      ({ full, since, d } = await once());
     }
+    s.behindSince = d > 0 && s.heldChange < full.change ? since : null; // equal rows are current, whatever the change number
     const r = judge({ differences: d, heldChange: s.heldChange, boardChange: full.change, behindSince: s.behindSince, now: now() });
-    if (s.heldChange >= full.change) s.behindSince = null;
     s.last = full.change;
     return r;
   };
   return s;
+}
+
+// The text of a stream, in chunks, as messages. Every message of a chunk goes to `apply` at once and in order, never one after another
+// behind an await, so a chunk that arrives meanwhile cannot put its messages before them. Gives a promise for all of them.
+export function streamParser(apply) {
+  let buf = '';
+  return chunk => {
+    buf += chunk;
+    const parts = buf.split('\n\n'); buf = parts.pop();
+    const done = [];
+    for (const p of parts) {
+      const event = /^event: (.+)$/m.exec(p)?.[1], data = /^data: (.+)$/m.exec(p)?.[1], id = /^id: (.+)$/m.exec(p)?.[1];
+      if (event && data) try { done.push(Promise.resolve(apply(id, event, JSON.parse(data))).catch(() => {})); } catch { /* a message that is no JSON */ }
+    }
+    return Promise.all(done);
+  };
 }

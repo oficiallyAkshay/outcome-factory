@@ -4,6 +4,7 @@
 //   owner: only the owner can clear it; `todo` says what he does.
 //   wait:  it ends by itself at a stated time (`until`).
 //   fix:   everything else, and every family not listed.
+import { sameClock } from './time.mjs';
 
 const owner = todo => ({ class: 'owner', todo });
 const WAIT = { class: 'wait' }, FIX = { class: 'fix' };
@@ -47,7 +48,7 @@ export const ALARM_CLASSES = {
   'trial': FIX, 'earlier-pr': FIX, 'tracker': FIX, 'saved': FIX, 'nolocal': FIX, 'handoff': FIX, 'handback': FIX, 'withdrawn': FIX, 'heat': FIX,
   'slots': FIX, 'placefail': FIX, 'event': FIX, 'stuck': FIX, 'start': FIX, 'line-links': FIX, 'keys': FIX, 'tick': FIX,
   'done-write': FIX, 'clonometer': FIX, 'spillproof-pin': FIX, 'question': FIX,
-  'answer': FIX, 'qf': FIX, 'af': FIX, 'pf': FIX, 'owed': FIX, 'unfiled-named': FIX, 'engine-unfiled': FIX, 'off-tracker': FIX, 'start-ask': FIX, 'ring': FIX, 'release-read': FIX, 'unchanged': FIX, 'engine:stops-selftest': FIX, 'canceled-refused': FIX, 'sheet': FIX, 'sheet-names': FIX,'filing-owed': FIX, 'unserved': FIX, 'pull-unmatched': FIX,
+  'answer': FIX, 'qf': FIX, 'af': FIX, 'pf': FIX, 'owed': FIX, 'unfiled-named': FIX, 'engine-unfiled': FIX, 'off-tracker': FIX, 'start-ask': FIX, 'ring': FIX, 'release-read': FIX, 'unchanged': FIX, 'engine:stops-selftest': FIX, 'canceled-refused': FIX, 'sheet': FIX, 'sheet-names': FIX,'filing-owed': FIX, 'unserved': FIX, 'pull-unmatched': FIX, 'stale': FIX,
 };
 
 // The alarms of the merges an older engine made: nothing raises them now, so no pass counts, files or keeps one.
@@ -84,7 +85,7 @@ export function classOf(key, { short = false, refused = null, explicit = null } 
 
 // A cause holds no ticket, pull request, run, count or time: a word with a digit in it goes, and so does a `#` number.
 export function cleanCause(text) {
-  return String(text ?? '').replace(/#\d+/g, ' ').split(':')
+  return sameClock(text).replace(/#\d+/g, ' ').split(':')
     .map(seg => seg.split(/\s+/).filter(w => w && !/\d/.test(w)).join('-').toLowerCase().replace(/[^a-z-]+/g, '').replace(/-+/g, '-').replace(/^-|-$/g, ''))
     .filter(Boolean).join(':');
 }

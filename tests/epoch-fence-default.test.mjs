@@ -1,5 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { open } from '../src/db.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 import { fileChild } from '../src/child.mjs';
@@ -27,6 +31,7 @@ test('the epoch fence is closed by default: a writer that was never listed is re
     reopen: () => h.reopen('z'),
     kvWrite: () => h.kv('k', 'late'),
     metaWrite: () => h.meta('m', 'late'),
+    kvJsonWrite: () => h.kvJson('j', { late: true }),
   })) assert.throws(f, x => x.lost === true, name);
   assert.equal(db.alarms('z').length, 1, 'the alarm stayed');
   assert.equal(db.kv('k'), null);
@@ -35,7 +40,29 @@ test('the epoch fence is closed by default: a writer that was never listed is re
   assert.equal(h.ticket('z').id, 'z');
   assert.equal(h.kv('k'), null);
   assert.equal(h.meta('m'), null);
+  assert.equal(h.kvJson('j'), null);
   assert.ok(e !== undefined);
+});
+
+test('a job reads while another connection holds the write lock', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'fence-'));
+  const db = open(join(dir, 'board.db'));
+  const other = new DatabaseSync(join(dir, 'board.db'));
+  t.after(() => { other.close(); db.close(); rmSync(dir, { recursive: true, force: true }); });
+  db.upsertTicket(T('z', 'build'));
+  assert.ok(db.startRun({ id: 'rz', ticket: 'z', job: 'build', owner: 'me', ttl: 60_000 }));
+  db.kv('k', 'v'); db.meta('m', 'w'); db.kvJson('j', { n: 1 });
+  const h = db.forRun('rz', db.run('rz').epoch);
+  db.raw.exec('PRAGMA busy_timeout=50'); // a read that asks for the lock fails at once instead of after the long wait
+  other.exec('BEGIN IMMEDIATE');
+  assert.equal(h.kv('k'), 'v');
+  assert.equal(h.meta('m'), 'w');
+  assert.deepEqual(h.kvJson('j'), { n: 1 });
+  for (const [verb, ...args] of [['tracker'], ['offTracker', { source: 'test' }], ['openRepos'], ['stopCause', { id: 'z', intent: 'open' }], ['macStartRows'], ['instructionSteps', 0],
+    ['joins'], ['report', 'a'], ['reports'], ['layout', 's'], ['limitAsks', 's', 'k'], ['limitFaults'], ['limitLogs', {}], ['prOpened', 'rz']]) assert.doesNotThrow(() => h[verb](...args), verb);
+  assert.throws(() => h.kv('k', 'x'), /database is locked/); // the lock is really held: a write waits for it
+  other.exec('ROLLBACK');
+  h.tx(() => { h.kv('k', 'mine'); assert.equal(h.kv('k'), 'mine', 'a read inside the job\'s own transaction sees its write'); });
 });
 
 test('the local tracker built on a job handle files nothing once the run was taken over', async () => {

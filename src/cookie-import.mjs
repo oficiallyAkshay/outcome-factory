@@ -61,7 +61,8 @@ export async function readCookies({ profileDir, from = 'Default', keyProvider = 
       for (const ext of ['-wal', '-journal']) if (existsSync(src + ext)) copyFileSync(src + ext, copy + ext);
       const db = new DatabaseSync(copy, { readOnly: true });
       try {
-        for (const r of db.prepare('SELECT host_key, name, value, encrypted_value, path, expires_utc, is_secure, is_httponly, samesite FROM cookies').all()) {
+        // The expiry is past the largest whole number JavaScript holds, and a plain read of it throws: it is read as a REAL.
+        for (const r of db.prepare('SELECT host_key, name, value, encrypted_value, path, CAST(expires_utc AS REAL) AS expires_utc, is_secure, is_httponly, samesite FROM cookies').all()) {
           const value = r.value ? String(r.value) : decryptValue(r.encrypted_value, key, r.host_key);
           if (value == null) { skipped++; continue; }
           const expires = Number(r.expires_utc) > 0 ? Math.floor(Number(r.expires_utc) / 1e6) - 11644473600 : 0;

@@ -9,7 +9,7 @@ import { parentPort, workerData } from 'node:worker_threads';
 import { openReader } from './db.mjs';
 import { request } from 'node:http';
 import { sleep } from './time.mjs';
-import { createSampler, readConsistent } from './front-sample.mjs';
+import { createSampler, readConsistent, streamParser } from './front-sample.mjs';
 
 const { db: dbPath, socket, token, everyMs = 250, minGapMs = 250, sampleMs = 60_000 } = workerData;
 let db = null, version = null, wanted = new Map(), running = false, again = false, timer = null, lastRound = 0;
@@ -58,7 +58,7 @@ function look() {
 }
 
 parentPort.on('message', m => {
-  if (m.type === 'want') { wanted.set(m.key, m.path); if (wanted.size > 40) wanted.delete(wanted.keys().next().value); round(); }
+  if (m.type === 'want') { wanted.set(m.key, m.path); if (wanted.size > 16) wanted.delete(wanted.keys().next().value); round(); }
   else if (m.type === 'drop') wanted.delete(m.key);
   else if (m.type === 'wake') round();
   else if (m.type === 'stop') { clearTimeout(timer); try { db?.close(); } catch {} process.exit(0); }
@@ -84,17 +84,10 @@ if (sampleMs > 0) {
   const sampler = createSampler({ read: readAll, peek: async () => (await fresh('/api/tickets?limit=1')).change });
   const listen = () => {
     const req = request({ socketPath: socket, path: '/api/stream', method: 'GET', headers: { host: '127.0.0.1', authorization: `Bearer ${token}` } }, res => {
-      let buf = '';
+      const feed = streamParser((id, event, data) => sampler.apply(id, event, data));
       sampler.reconnected().catch(() => {});
       res.setEncoding('utf8');
-      res.on('data', async c => {
-        buf += c;
-        const parts = buf.split('\n\n'); buf = parts.pop();
-        for (const p of parts) {
-          const event = /^event: (.+)$/m.exec(p)?.[1], data = /^data: (.+)$/m.exec(p)?.[1], id = /^id: (.+)$/m.exec(p)?.[1];
-          if (event && data) try { await sampler.apply(id, event, JSON.parse(data)); } catch {}
-        }
-      });
+      res.on('data', feed);
       res.on('end', () => setTimeout(listen, 1000).unref());
       res.on('error', () => {});
     });

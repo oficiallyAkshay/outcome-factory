@@ -187,7 +187,7 @@ test('--cold --list names each cold start, whether its entry predates the fix, a
   assert.deepEqual(rows.map(r => r.missing).sort(), ['handover part missing', 'no resumed record']);
   assert.ok(rows.every(r => r.ticket === 'T-1' && r.predatesFix === (r.at < FIX_MERGED_AT)));
   assert.equal(coldRows(db, 24).length, 2);
-  assert.match(coldRows(db, 24)[0], /^T-1  \d{4}-.*(before|after) the fix  /);
+  assert.match(coldRows(db, 24)[0], /^T-1  \d{1,2}:\d{2} [AP]M on \d{1,2} [A-Z][a-z]{2}(?: \d{4})?  (before|after) the fix  /);
 });
 
 test('--cold --list labels a row by the fix that covers its missing part', async () => {

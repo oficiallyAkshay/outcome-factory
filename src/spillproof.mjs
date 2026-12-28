@@ -1,5 +1,5 @@
 // The rule that a repository goes public only after Spillproof (a separate open-source tool from the same maker) audited its
-// exact commit. A leaf: it imports only node built-ins, so the job's `gh` (adapters/agent/gh-shim.mjs) and the engine's own
+// exact commit. A leaf: it imports only node built-ins, so the guard of a session's `gh` (adapters/agent/public-gate.mjs) and the engine's own
 // open-stream use the same rule. On by default; `spillproof.enabled: false` in the config turns it off, and off means off.
 import { execFile } from 'node:child_process';
 import { statSync } from 'node:fs';

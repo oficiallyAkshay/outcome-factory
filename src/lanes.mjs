@@ -57,13 +57,23 @@ export function checkLanes(lanes = [], pools = []) {
 }
 
 // The lanes as the app lists them (laneOrder, PUT /api/lanes/order): the named ones in the saved order, then the rest in config order.
-// Only reads use it: routing, slots and the scheduler keep the config order.
+// It is also the order the streams start work in (ranked). It changes no routing and no slot count.
 export function listed(lanes = [], order = []) {
   const at = new Map((order ?? []).map((id, i) => [id, i])), pos = l => at.get(l.id) ?? at.size;
   return [...lanes].sort((a, b) => pos(a) - pos(b));
 }
 
-export function layoutOf(lanes = [], slots = 2, pools = []) {
+// The one rule for which work stream starts work first: each lane's rank, the higher first. With a saved list order (laneOrder) the
+// place in it decides, the first one highest, and a lane it does not name comes after every named one; the `rank` of the config is
+// then not read. With none saved, `rank` decides (missing: 0). `byOrder` tells the start plan that a pool's ticket ranks with the
+// work stream of its outcome, as a pool has no place in the list (src/router.mjs baseOf).
+export function ranked(lanes = [], order = []) {
+  if (!order?.length) return lanes;
+  const at = new Map(order.map((id, i) => [id, order.length - i]));
+  return lanes.map(l => ({ ...l, rank: at.get(l.id) ?? 0, byOrder: true }));
+}
+
+export function layoutOf(lanes = [], slots = 2, pools = [], order = []) {
   const problems = checkLanes(lanes, pools);
   if (problems.length) throw httpError(400, `lanes: ${problems.join('; ')}`, { details: problems });
   const key = lanes.find(l => !l.catchAll && !byLabel(l))?.key ?? 'repo';
@@ -71,5 +81,5 @@ export function layoutOf(lanes = [], slots = 2, pools = []) {
   // Lanes by label share the machine total (slots).
   // cap: the machine total a lane may take at most, before the sum lowers it (the Settings field's top).
   const cap = lanes.some(byLabel) && slots > 0 ? slots : sum;
-  return { key, lanes, pools, total: Math.min(cap, sum), cap };
+  return { key, lanes: ranked(lanes, order), pools, total: Math.min(cap, sum), cap };
 }

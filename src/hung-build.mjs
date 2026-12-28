@@ -4,7 +4,7 @@
 // stays that build: its job is read here from the stored ticket and its runs, never from the child it gained, and each sub-outcome it
 // holds moves to the round, the outcome above it.
 import { isGate, isOutcome } from './board-facts.mjs';
-import { SIDE_JOBS } from './job-kinds.mjs';
+import { SIDE_JOBS, HERE_JOBS } from './job-kinds.mjs';
 import { applyMove } from './wait-link.mjs';
 
 // The job a ticket goes on with, or null when it is no build under an outcome. t: the incoming ticket data; prior: the stored ticket.
@@ -14,7 +14,7 @@ export function buildJobOf(db, t, prior, { parentJob = 'review', runbooks = {} }
   if (!up || !isOutcome(db, up, parentJob)) return null;
   if (prior.job && prior.job !== parentJob) return prior.job;
   // Already changed under its build: the job of the build it ran is the one it goes on with.
-  return db.runsOf(prior.id).find(r => r.job !== parentJob && !SIDE_JOBS.has(r.job) && runbooks[r.job])?.job ?? null;
+  return db.runsOf(prior.id).find(r => r.job !== parentJob && !SIDE_JOBS.has(r.job) && !HERE_JOBS.has(r.job) && runbooks[r.job])?.job ?? null;
 }
 
 // Move each sub-outcome of the ticket to the round and say so on the ticket, once. Returns the ids moved.

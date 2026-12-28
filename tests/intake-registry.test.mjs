@@ -1,5 +1,7 @@
 import { test } from 'node:test';
-import { readFileSync } from 'node:fs';
+import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import assert from 'node:assert/strict';
 import { open, INTAKE_FAMILIES, checkFamilies, ownerOfKey } from '../src/db.mjs';
 import { FIXES } from '../src/fixes.mjs';
@@ -61,6 +63,32 @@ test('every name bin/of.mjs keeps in the intake table is declared', () => {
 test("the alarm fix writer owns the names it keeps its open tickets under", () => {
   assert.equal(ownerOfKey("alarm:engine:job-refused")?.owner, "src/fixes.mjs");
   assert.deepEqual(checkFamilies(), []);
+});
+
+// Each value is one a live board held when its family said another shape: those writes were refused, and every proof check failed (2026-12-28).
+test('the values the engine writes fit the declared shapes', () => {
+  const strict = open(':memory:', { families: true });
+  const live = { 'prooflook:method:T-1:key': 'command: gh pr list', 'proofunread:open:T-1:cell:cause': 'T-2', 'proofwhy:open:T-1:key': 'T-2', 'linear:hash:T-1': 'ab12cd34ef',
+    'burst:slot:T-1#build-1': 'cell-1', 'burst:lost:T-1#build-1': 'cell-1', 'burst:at': 'soon', 'oldwait:ask:T-1#build-1': 'kept', 'landlook:T-1': 'over', 'report:seen:T-1': 'r-1',
+    'moot:read:T-1#build-1': '{"at":1}', 'moot:T-1': '12', 'page-cursor': 'c-1', 'left:T-1#build-1': 'a commit', 'lastmsg:T-1#build-1': 'Done.',
+    'filelist:T-1': '[]', 'upload:x': '1', 'look-route:T-1': '{"look":false}', 'question-state:T-1': '1 00af', 'proofsched:heldon:T-1': 'load', 'stops:selftest': '{"at":1}',
+    'linear-id:x': 'T-1', 'stopped:T-1#build-1': '{}', 'refused-push:T-1': '038966de', 'packtry:T-1#build-1': '1', 'chatboot:m': 'b', 'livefollow:T-1': '{}' };
+  for (const [name, value] of Object.entries(live)) assert.doesNotThrow(() => strict.kv(name, value), name);
+});
+
+test('a database file keeps a write that does not fit the list and logs it once for each family', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-intake-')), said = [];
+  try {
+    for (const mode of [{ families: true }, { job: true }]) {
+      const db = open(join(dir, 'work.db'), { ...mode, log: m => said.push(m) });
+      said.length = 0;
+      db.kv('push:one', 'not json'); db.kv('push:two', 'not json'); db.kv('made-up:one', '1'); db.kv('made-up:two', '1');
+      assert.equal(db.kv('push:two'), 'not json');
+      assert.equal(db.kv('made-up:two'), '1');
+      assert.deepEqual(said.map(m => m.split(' ')[2]), ['push:one', 'made-up:one']);
+      db.close();
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('every name the fix index keeps its open tickets under is declared, and a strict database takes each', () => {

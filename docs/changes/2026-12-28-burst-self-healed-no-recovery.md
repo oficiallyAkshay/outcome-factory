@@ -1,0 +1,1 @@
+A burst cell leak alarm, the starved alarm and the no-cell alarm that end by themselves no longer count as recoveries, so Railway's slow removal of a stopped cell no longer files a recurring-alarm ticket for burst.

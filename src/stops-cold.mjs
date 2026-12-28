@@ -3,7 +3,7 @@
 // 1 when the test stop did not start again from its saved work whole in the last 24 hours. With no flag, `stops --hours <n>` prints the table.
 import { handoverWhole, cutSessionOf } from '../adapters/agent/resume.mjs';
 import { selfTestResumed } from './stops-unsaved.mjs';
-import { HOUR } from './time.mjs';
+import { HOUR, clock } from './time.mjs';
 
 
 // Whether the stopped run of a saved entry left a session on the machine of its stop that no answer ended (adapters/agent/resume.mjs cutSession).
@@ -49,7 +49,7 @@ export function coldList(db, hours = 24) {
   return savedStarts(db, hours).filter(s => s.how === 'cold').map(s => { const part = missing(db, s), fix = fixOf(part); return { ticket: s.ticket, key: s.key, at: s.at, predatesFix: s.at < fix.at, fix: fix.pr, missing: part }; });
 }
 
-export const coldRows = (db, hours = 24) => coldList(db, hours).map(r => `${r.ticket}  ${new Date(r.at).toISOString()}  ${r.predatesFix ? 'before the fix' : 'after the fix'}  ${r.missing}`);
+export const coldRows = (db, hours = 24) => coldList(db, hours).map(r => `${r.ticket}  ${clock(r.at, { day: true })}  ${r.predatesFix ? 'before the fix' : 'after the fix'}  ${r.missing}`);
 
 export const coldCount = (db, hours = 24) => savedStarts(db, hours).filter(s => s.how === 'cold').length + (selfTestResumed(db) ? 0 : 1);
 

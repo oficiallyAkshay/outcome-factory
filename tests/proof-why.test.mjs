@@ -13,6 +13,7 @@ import { UNREAD_FIX_AFTER } from '../src/proof-unread.mjs';
 import { filed } from './fixtures/filed.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
 import { parseResult } from '../adapters/agent/result.mjs';
+import { clock as said } from '../src/time.mjs';
 
 const MIN = 60_000, HOUR = 60 * MIN, T0 = Date.UTC(2026, 11, 20, 15);
 const LINES = '## Done when\n- Posts have 3 reads [reads]\n- Errors stay at 0 [errors]';
@@ -475,7 +476,7 @@ test('a fix filed for a red proof after a merge names the last merged ticket and
   const why = { why: [{ line: 2, pick: 'work', reason: 'the new handler throws', ticket: { title: 'Stop the handler error', body: 'The handler throws.\n\nDone when:\n- The handler returns 200' } }] };
   const { explained: [e] } = await explainRed(db, 'G#m', db.ticket('G'), { count: { red: [r] }, why }, { tracker: local({ db }) }, {}, 0);
   assert.ok(e.filed, 'one fix is filed');
-  assert.match(db.ticket(e.filed).body, /The last change under this line was G-b \(pull request acme\/web #42\), merged 2026-12-20T14:00:00\.000Z\. This failure may come from it\./);
+  assert.match(db.ticket(e.filed).body, new RegExp(`The last change under this line was G-b \\(pull request acme/web #42\\), merged ${said(T0 - HOUR, { day: true })}\\. This failure may come from it\\.`));
   // The same red with no merge files the body as before.
   const db2 = open(':memory:', { now: () => T0 });
   db2.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'Goal G', body: LINES });

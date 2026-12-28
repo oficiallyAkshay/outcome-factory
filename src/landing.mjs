@@ -1,8 +1,7 @@
-// The landing of a ticket's work. The agent that wrote the change also pushes it, opens its pull request, fixes red checks, settles a
-// conflict and merges, with no line. While its checks run it ends its turn, the run holds no slot, and the engine starts it again
-// at GitHub's message (`landWait`): in the same session where that can go on, else in a new one. The engine starts the agent, reads the
-// result (`landingState`) and starts the agent again when the work is not on main yet (`landingFault`). This file holds the texts the
-// agent gets and that read. A run that began under an older runbook meets the same rules: its steps `github.push` and `github.pr.open`
+// The landing of a ticket's work. The agent that wrote the change also pushes it, opens its pull request, waits for its checks, fixes red
+// checks, settles a conflict and merges, and keeps its slot until the merge. The engine starts an agent again, on the same branch with the
+// state of the pull request, only when the agent's process is lost or it ends its turn before the merge (`landWait`, `landingState`,
+// `landingFault`). This file holds the texts the agent gets and that read. A run that began under an older runbook meets the same rules: its steps `github.push` and `github.pr.open`
 // do nothing, and its merge wait sends the work back to the agent with the landing text (src/steps.mjs).
 import { backoff } from './until.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
@@ -64,6 +63,8 @@ const PROTECTED = paths => `Protected paths: ${paths.join(', ')}. Only the owner
 
 // Step 3 of the text. The agent keeps its pull request and its slot until the merge: it waits for the checks with a command that returns
 // when a check changes, acts on the first failed job, and merges itself. A new agent starts only when its process is lost.
+// Sent back to an agent that ends its turn for its checks: the pull request is its own until the merge.
+export const KEEP_ON_PR = 'You ended your turn while your pull request is not merged. Stay on it: wait for its checks with `gh pr checks <number> --watch --fail-fast`, fix a failed job, take main in on a conflict and merge it yourself with `gh pr merge`. End your turn only when it is merged or you are blocked on something you cannot do.';
 const WAIT = `3. Wait for its checks yourself, and keep going until the pull request is merged. Use a command that returns when a check changes, such as \`gh pr checks <number> --watch --fail-fast\`, so the wait costs few tokens and is not cut as silent; run it again after each return. The time GitHub holds a job in its queue is not counted against the time limit of this step. Act on the first failed job, not when the whole run ends. You end your turn only when the pull request is merged, or when you are blocked on something you cannot do. Leave nothing you need uncommitted.`;
 export const LAND = ({ branch, outcome = null, fault = false, page = false, guarded = [] } = {}) => `${LAND_MARK}. The work is finished only when its pull request is merged. Nobody else does any part of this, and you wait for no turn: go through these steps now, whatever other pull requests do. Where other text says that the engine pushes, opens the pull request or merges, this text wins.${page ? `\n${PAGE_FIRST}` : ''}${guarded.length ? `\n${PROTECTED(guarded)}` : ''}
 1. Bring in the newest main before each push, so a conflict shows here and not at the merge: \`git fetch origin\`, then \`git merge origin/main\` (never a rebase). Then push: \`git push origin HEAD:${branch}\`. A push that is refused says why: fix that, commit and push again. Never skip a hook (no --no-verify) and never force a push.

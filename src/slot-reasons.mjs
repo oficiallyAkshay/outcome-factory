@@ -4,19 +4,26 @@
 // GET /api/cells gives `free` and `waiting`; `outcome-factory slots why` prints them; `slots check --unexplained` counts what has no reason.
 import { ENGINE, OTHER, RAILWAY } from './sheets.mjs';
 import { REASON_CODES, READY_CODES } from './router.mjs';
-import { placesLeft } from '../adapters/agent/cells.mjs';
-import { SIDE_JOBS } from './job-kinds.mjs';
+import { placesLeft, mayHere } from '../adapters/agent/cells.mjs';
+import { SIDE_JOBS, HERE_JOBS } from './job-kinds.mjs';
 import { CLOSED_TICKET } from './stage.mjs';
+import { clock } from './time.mjs';
+import { FULL_SEC } from '../adapters/agent/remote.mjs';
 
 export const SLOT_CODES = ['starts-next', 'no-ready-ticket', 'none-may-run-here', 'machine-down', 'over-load', 'no-fresh-sheet', 'heat'];
 export const KINDS = { local: ENGINE, remote: OTHER, burst: RAILWAY };
 const PLACE_OF = { local: 'here', remote: 'other', burst: 'cells' };
 // May the ticket take a free slot of this kind by the rule: the kind is among the places left to it (its waiting run's failed places count).
-const mayOn = (db, t, kind, remote) => !!t && !SIDE_JOBS.has(t.job) && (remote ? placesLeft(db, db.runsOf(t.id).find(r => r.state === 'waiting')?.id ?? null, remote).includes(PLACE_OF[kind]) : kind === 'local');
+const mayOn = (db, t, kind, remote) => !!t && !SIDE_JOBS.has(t.job) && (remote && !HERE_JOBS.has(t.job) ? placesLeft(db, db.runsOf(t.id).find(r => r.state === 'waiting')?.id ?? null, remote).includes(PLACE_OF[kind]) : kind === 'local');
 const PHRASE = { blocked: 'wait on a blocker', kids: 'wait on open child tickets', question: 'wait for an answer', signed: 'are held by a stop sign', intent: 'are held by their intent', gate: 'are gates', billing: 'wait on a billing question',
   fixes: 'wait on a fix watch', watch: 'wait for their next look', unchanged: 'wait for something to change', 'no-machine': 'need a machine that has what they need', 'work-elsewhere': 'must run on one machine that has no free slot', 'no-stream': 'sit in no work stream',
   'stream-off': 'sit in a stream that is off', paused: 'wait while starts are paused', 'repo-fault': 'wait on a repository fault', waits: 'wait on an event or a time', 'slots-full': 'wait for a slot', 'launch-fault': 'wait after a failed launch', line: 'wait their turn', heat: 'wait while a machine is hot', cycle: 'sit in a blocker cycle' };
 const phrase = code => PHRASE[code] ?? `are held (${code})`;
+const countText = counts => Object.entries(counts).map(([c, n]) => `${n} ${phrase(c)}`).join(', ');
+// The line beside a free slot that no ready ticket takes. kept: this machine while the rule runs there only work that can run nowhere else.
+const freeLine = (kept, ready) => (kept ? 'Free: No this-mac-only tickets waiting'
+  : !ready ? 'Free: No ticket is ready to start'
+  : ready === 1 ? 'Free: The one ready ticket cannot run here' : `Free: None of the ${ready} ready tickets can run here`);
 
 // The tickets that wait for a place: each open ticket in stage new or ready, and each waiting run that needs a slot to go on (a run that
 // waits on an event, a time or a question is no such ticket). explain: explainer(...).explain.
@@ -46,17 +53,19 @@ export function whyView(db, { view, explain, remote, heat = null, all = db.ticke
   for (const [kind, rows] of Object.entries(slots)) {
     const cut = Math.max(0, (heat?.[kind === 'burst' ? 'burst' : kind]?.settings ?? 0) - (heat?.[kind === 'burst' ? 'burst' : kind]?.total ?? Infinity));
     let spare = rows.filter(r => r === null).length - cut;
+    const kept = kind === 'local' && !!remote && !mayHere(db, null, remote);
     while (spare-- > 0) {
       let code, why, ticket = null, by = null;
-      if (kind === 'remote' && Number(view.remoteDownUntil) > now) ({ code, why } = { code: 'machine-down', why: `the other machine takes no new run until ${new Date(view.remoteDownUntil).toISOString().slice(0, 16).replace('T', ' ')} UTC${view.remoteDownReason ? `: ${view.remoteDownReason}` : ''}` });
+      if (kind === 'remote' && Number(view.remoteDownUntil) > now && view.remoteFull) ({ code, why } = { code: 'machine-down', why: `Full: ${view.remoteFull}. Tries again in ${FULL_SEC} seconds.` });
+      else if (kind === 'remote' && Number(view.remoteDownUntil) > now) ({ code, why } = { code: 'machine-down', why: `the other machine takes no new run until ${clock(view.remoteDownUntil, { day: true, now })}${view.remoteDownReason ? `: ${view.remoteDownReason}` : ''}` });
       else if (kind === 'remote' && view.remoteHeldFor) ({ code, why } = { code: 'over-load', why: 'the other machine is over its load guard, so no new run goes there' });
-      else if (!waiting.length) ({ code, why } = { code: 'no-ready-ticket', why: 'no ticket is ready to start' });
+      else if (!waiting.length) ({ code, why } = { code: 'no-ready-ticket', why: freeLine(kept, 0) });
       else {
         const may = w => mayOn(db, byId.get(w.ticket), kind, remote);
         const pick = ready.find(w => !taken.has(w.ticket) && may(w) && (!seat || placed.get(w.ticket) === kind));
         if (pick) { taken.add(pick.ticket); ({ code, why, ticket } = { code: 'starts-next', why: `${pick.ticket} starts here next`, ticket: pick.ticket }); }
-        else if (ready.some(may)) ({ code, why } = { code: 'no-ready-ticket', why: 'every ready ticket that may run here already has a slot' });
-        else { by = counts(); ({ code, why } = { code: 'none-may-run-here', why: `no waiting ticket may run here: ${Object.entries(by).map(([c, n]) => `${n} ${phrase(c)}`).join(', ')}` }); }
+        else if (ready.some(may)) ({ code, why } = { code: 'no-ready-ticket', why: kept ? freeLine(kept) : 'Free: Every ready ticket that can run here already has a slot' });
+        else { by = counts(); ({ code, why } = { code: 'none-may-run-here', why: freeLine(kept, ready.length) }); }
       }
       free.push({ kind, code, why, ...(ticket && { ticket }), ...(by && { counts: by }) });
     }
@@ -64,8 +73,8 @@ export function whyView(db, { view, explain, remote, heat = null, all = db.ticke
   return { free, waiting };
 }
 
-// `outcome-factory slots why`: each free slot and each waiting ticket with its reason.
-export const whyText = ({ free, waiting }) => [...free.map(f => `free ${f.kind}: ${f.code}: ${f.why}`), ...waiting.map(w => `waiting ${w.ticket}: ${w.code}: ${w.why}`), `${free.length} free ${free.length === 1 ? 'slot' : 'slots'}, ${waiting.length} waiting ${waiting.length === 1 ? 'ticket' : 'tickets'}`].join('\n');
+// `outcome-factory slots why`: each free slot and each waiting ticket with its reason, and under a slot the counts of the waiting tickets.
+export const whyText = ({ free, waiting }) => [...free.map(f => `free ${f.kind}: ${f.code}: ${f.why}${f.counts ? `\n  waiting: ${countText(f.counts)}` : ''}`), ...waiting.map(w => `waiting ${w.ticket}: ${w.code}: ${w.why}`), `${free.length} free ${free.length === 1 ? 'slot' : 'slots'}, ${waiting.length} waiting ${waiting.length === 1 ? 'ticket' : 'tickets'}`].join('\n');
 
 // `outcome-factory slots check --unexplained`: one number.
 //   free slots and waiting tickets with no reason or a code outside the lists

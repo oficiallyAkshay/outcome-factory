@@ -6,6 +6,7 @@ import { shownOf } from './lanes.mjs';
 import { doneWhenDetail, CLOSED_STAGE } from './stage.mjs';
 import { crossingAdvice, ringOf } from './ring.mjs';
 import { sourceText } from './proof-typed.mjs';
+import { clock } from './time.mjs';
 
 // The ticket the engine files itself for a Done-when line its review found not met (src/steps.mjs): it serves no line of the filing.
 export const ENGINE_LINE_TICKET = /^Make this true: /;
@@ -55,7 +56,7 @@ export function watchedLine(l, lines) {
 }
 // What a watched line reads on the card and in the API: what it waits for, and its next look (src/proof-schedule.mjs nextCheckOf).
 export function watchingText(l, next = null) {
-  const at = next?.at != null ? `${new Date(next.at).toISOString().slice(0, 16).replace('T', ' ')} UTC` : null;
+  const at = next?.at != null ? clock(next.at, { day: true }) : null;
   const when = at ?? (next?.event ? `when ${next.event} comes` : 'not set yet');
   return `Watching: ${l.proof.measure ?? sourceText(l.proof)}, next look ${when}`;
 }

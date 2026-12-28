@@ -3,7 +3,7 @@
 // here after its limiter turn (write() of src/github-write.mjs, checked on the caller's side) and is never made twice by itself.
 // A job process reaches the engine's kernel over a socket (src/github-kernel-socket.mjs).
 import { createHash } from 'node:crypto';
-import { DAY, HOUR } from './time.mjs';
+import { DAY, HOUR, clock } from './time.mjs';
 import { backoff } from './until.mjs';
 import { run as outboundRun } from '../adapters/outbound.mjs';
 import { writeKind } from './github-write.mjs';
@@ -132,7 +132,7 @@ export function createKernel({ run = defaultRun, lend, keepDir, db, now = Date.n
     if (hour && hour !== h) {
       flush();
       const s = sum(countsOf(hour));
-      try { log(`github calls ${hour}:00 UTC: ${s.total} made, ${s.counted} counted, ${s.notModified} not modified, ${s.unbilled} not counted by GitHub, ${s.again} charged again unchanged, ${s.againDone} of them about finished work`); } catch {}
+      try { log(`github calls ${clock(Date.parse(`${hour}:00:00Z`), { now: now() })}: ${s.total} made, ${s.counted} counted, ${s.notModified} not modified, ${s.unbilled} not counted by GitHub, ${s.again} charged again unchanged, ${s.againDone} of them about finished work`); } catch {}
     }
     hour = h;
     const un = more.unbilled && !free ? 1 : 0;

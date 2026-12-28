@@ -384,9 +384,10 @@ test('the start of a heat-stopped ticket is refused on the hot machine and allow
   assert.equal(at('burst'), true);
 });
 
+// Two slots: the review of FIXES takes one of them.
 test('a refused start with a place to file writes its fault record first, so the fix is filed and no fault-record alarm is raised', async () => {
   const rules = { filing: { alarms: { under: 'FIXES', repo: 'engine' } } };
-  const { db, ctl } = factory({ rules });
+  const { db, ctl } = factory({ slots: 2, rules });
   put(db, 'FIXES', { job: 'review' });
   put(db, 'C', { intent: 'closed' });
   put(db, 'W');

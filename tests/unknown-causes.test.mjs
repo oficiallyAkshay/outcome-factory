@@ -272,7 +272,7 @@ test('a job sent to a burst cell is marked in the intake as JSON, and a value of
   assert.equal(jobLeft(strict, 'cell7', null), true);
   cellJob(strict, 'S-1#1', false);
   assert.equal(strict.kv(`${JOB}cell7`), null, 'a job that ended closes the mark');
-  await executeRun(db, 'S-1#1', { ...engine, code: { make: () => { strict.kv(`${JOB}cell7`, 'S-1#1'); } } });
+  await executeRun(db, 'S-1#1', { ...engine, code: { make: () => { strict.kv('push:told', 'S-1#1'); } } });
   const [r] = faults(db);
   assert.equal(r.body.code, 'intake-shape');
   assert.match(r.body.error ?? '', /must be shape json: not JSON/);

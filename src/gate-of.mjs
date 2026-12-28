@@ -11,5 +11,8 @@ export function gateOf(rows) {
   if (last.conclusion !== 'success') return last.conclusion;
   if (!rows.some(r => /^(scope|test)( |$)/.test(r.name ?? ''))) return 'success';
   if (rows.some(r => /^test-mac\b/.test(r.name ?? '') && r.conclusion === 'cancelled')) return 'skipped';
-  return rows.some(r => /^test \(ubuntu/.test(r.name ?? '') && r.conclusion === 'success') ? 'success' : 'skipped';
+  if (rows.some(r => /^test \(ubuntu/.test(r.name ?? ''))) return rows.some(r => /^test \(ubuntu/.test(r.name ?? '') && r.conclusion === 'success') ? 'success' : 'skipped';
+  // Test legs of another name ('tests (1)' to 'tests (4)' of a web repository): all must have passed, none skipped or cancelled.
+  const legs = rows.filter(r => /^tests? \(/.test(r.name ?? ''));
+  return legs.length > 0 && legs.every(r => r.conclusion === 'success') ? 'success' : 'skipped';
 }
