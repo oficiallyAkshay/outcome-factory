@@ -31,3 +31,16 @@ test('a list read that changes between pages is read again, so no page comes fro
   assert.deepEqual(out.rows.map(r => r.id), ['A', 'B', 'C']);
   assert.equal(calls.length, 4);
 });
+
+test('a stream that dropped and came back reads the board again, so rows changed while it was away are not a bad reading', async () => {
+  const board = { rows: [row('A', 1)], change: 5 };
+  const read = async () => ({ rows: board.rows.map(r => ({ ...r })), change: board.change });
+  const s = createSampler({ read, peek: async () => board.change, sleep: async () => {} });
+  await s.fill();
+  board.rows = [row('A', 2), row('B', 1)]; board.change = 9; // changes while the stream is down: no message reaches the sampler
+  await s.reconnected();
+  assert.equal(s.heldChange, 9);
+  const r = await s.sample();
+  assert.equal(r.ok, true);
+  assert.equal(r.differences, 0);
+});

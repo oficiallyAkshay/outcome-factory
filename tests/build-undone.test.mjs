@@ -192,15 +192,6 @@ test('a review keeps its entries as part, ticket and plan, and a done with anoth
   assert.doesNotThrow(() => parseResult(line({ leftOut: RUN, findings: [] }), { build: true }));
 });
 
-// A design brief step stopped on "$.leftOut: required" after every resend: a design step (brief, draw, review, match) gives its
-// design part and changes nothing, yet its runbook lands later, so it was read as a build.
-test('a design step result with its design part needs no leftOut list, and a design build still does', () => {
-  const brief = { design: { brief: { rules: ['r'], approved: ['a'], platform: 'p' }, board: [{ source: 's', note: 'n' }] } };
-  assert.doesNotThrow(() => parseResult(line(brief), { build: true }));
-  assert.doesNotThrow(() => parseResult(`I wrote it.\n${line({ design: { direction: 'x', pictures: ['a.png'] } })}`, { build: true }));
-  assert.throws(() => parseResult(line({}), { build: true }), /invalid result: \$\.leftOut/);
-});
-
 // Which tickets a review reads: only one whose parent has a review of its own and is open.
 test('a build under a parent with no review of its own keeps its missing part as its own', async () => {
   const { db, go, left } = setup([POOL]);

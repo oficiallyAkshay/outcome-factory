@@ -1,1 +1,1 @@
-A design step (the brief, the drawing, the review and the page check) that ends with its design part no longer needs a `leftOut` list, so its result is no longer sent back for one again and again.
+A design step (brief, draw, review, match) that ends with its own design part no longer needs a leftOut list, so a design run is not stopped for a field its index file never shows.
