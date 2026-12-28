@@ -57,7 +57,8 @@ export function faultTestFault(r, files = []) {
   return null;
 }
 export function leftOutFault(r, build = false) {
-  if (r.status !== 'done' || r.verdict !== undefined || Array.isArray(r.findings)) return null;
+  // A design step (brief, draw, review, match) gives its `design` part and changes nothing: it has no work left open to name.
+  if (r.status !== 'done' || r.verdict !== undefined || Array.isArray(r.findings) || (r.design && typeof r.design === 'object')) return null;
   if (r.leftOut === undefined) return build ? `$.leftOut: required, give the list of open work (each entry ${LEFT_SHAPE}; [] when nothing is left)` : null;
   for (const [i, e] of r.leftOut.entries()) {
     if (e.ticket || e.plan) continue;
