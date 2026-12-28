@@ -46,6 +46,8 @@ export function createSampler({ read, peek, now = Date.now, sleep = timeSleep, p
   // One message at a time, in the order they came: a read for a `board` message must not end after a later `ticket` message and overwrite it.
   let queue = Promise.resolve();
   s.apply = (id, event, data) => (queue = queue.catch(() => {}).then(() => step(id, event, data)));
+  // The stream came back after a drop: rows that changed while it was down reached no message, so the held board is read again, in order with the messages.
+  s.resync = () => (queue = queue.catch(() => {}).then(() => s.fill()));
   const step = async (id, event, data) => {
     if (event === 'ticket') { s.held.set(data.id, data); s.heldChange = Math.max(s.heldChange, Number(id) || 0); }
     else if (event === 'board' || event === 'reset') await s.fill();
