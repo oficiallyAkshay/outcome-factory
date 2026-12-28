@@ -1,13 +1,15 @@
 // A build sent back to work holds no slot until it is picked again. Its ticket then shows as waiting (not running), its card names
-// the machine it needs, why, and what holds the slots there, and it goes before any new build when a slot there is free.
+// the places the rule leaves it and why the last place failed, and it goes before any new build when a slot there is free.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { createController } from '../src/controller.mjs';
 import { explainer } from '../src/router.mjs';
+import { seats } from '../src/place.mjs';
 import { layoutOf } from '../src/lanes.mjs';
 import { landingFault } from '../src/landing.mjs';
-import { remoteOf, PLACE, STAYWHY } from '../adapters/agent/remote.mjs';
+import { remoteOf, PLACE } from '../adapters/agent/remote.mjs';
+import { failedAt } from '../adapters/agent/cells.mjs';
 
 const remote = remoteOf({ cmd: ['runner'], slots: 1, repos: ['x'] }), total = 2; // 1 remote cell, 1 local cell
 const lanes = [{ id: 'm', catchAll: true, slots: total }];
@@ -35,28 +37,32 @@ function rig({ rebase = true } = {}) {
   } };
   const github = { rebaseOnly: async () => rebase };
   const ctl = createController(db, { lanes, slots: total, runbooks: { build }, adapters: { agent, github }, code: {}, waits, rules: {}, minFreeGb: 0, disk: () => 1e12, log: () => {} });
-  const card = id => explainer(db, layoutOf(lanes, total, []))(db.ticket(id));
+  const card = id => explainer(db, layoutOf(lanes, total, []), { seat: () => seats(db, { remote, total }), remote })(db.ticket(id));
   return { db, ctl, ran, blocks, card };
 }
 
 // R-1 ran on the other machine and was sent back for a rebase while H-1 holds the one local slot and H-2 the remote one.
 async function sentBack() {
   const w = rig();
-  w.db.upsertTicket(T('H-1', 'other')); // only this machine takes its repository: it holds the local slot
+  // H-1 failed on the other machine, so only this machine is left to it: it holds the local slot.
+  w.db.upsertTicket(T('H-1', 'other'));
+  assert.ok(w.db.startRun({ id: 'H-1#1', ticket: 'H-1', job: 'build', lane: 'm', ttl: 60_000, runbook: build }));
+  w.db.setStep('H-1#1', 'build/make', 'waiting', { until: { kind: 'time', at: w.db.now() } });
+  assert.ok(w.db.moveRun('H-1#1', ['running'], 'waiting'));
+  w.db.kvJson('failedat:H-1#1', [{ at: 'other', why: 'its job was refused' }]);
   w.db.upsertTicket(T('R-1', 'x'));
   await w.ctl.tick();
   assert.ok(await until(() => w.db.runsIn('waiting').some(r => r.ticket === 'R-1')), 'the conflict sends the build back');
   return { ...w, run: w.db.runsOf('R-1')[0].id };
 }
 
-test('a sent-back run with no slot shows as waiting, and its card names the machine, why, and what holds its slots', async () => {
+test('a sent-back run with no slot shows as waiting, and its card names the place left to it and why', async () => {
   const w = await sentBack();
-  assert.notEqual(w.db.kv(`${STAYWHY}${w.run}`), null);
+  assert.deepEqual(failedAt(w.db, w.run).map(f => f.at), ['other'], 'the rewrite failed it on the other machine');
   assert.equal(w.db.ticket('R-1').stage, 'waiting', 'the ticket waits, it does not run');
   const card = w.card('R-1');
   assert.match(card, /^waits for a free slot on this machine/);
-  assert.match(card, /rewrit/, 'it says why this machine');
-  assert.match(card, /H-1/, 'it names the ticket that holds the local slot');
+  assert.match(card, /the other machine could not run it \(its branch is rewritten/, 'it says why the other machine failed');
   assert.doesNotMatch(card, /^not running|^running/);
   w.blocks.get('H-1')?.();
   await w.ctl.settle();
@@ -89,7 +95,7 @@ test('a card whose look is past due says what it waits for now, not the old time
   w.db.setStep(run, 'build/make', 'waiting', { look: { reason: 'the job still runs' }, until: { kind: 'time', at: w.db.now() - 1 } });
   const card = w.card('W-1');
   assert.doesNotMatch(card, /looks again at/);
-  assert.match(card, /^waits for a free slot/);
+  assert.match(card, /^starts when its turn in the line comes, on the other machine/, 'the other machine has a free slot');
 });
 
 test('an old conflict instruction marked as a rewrite goes on at another machine', async () => {

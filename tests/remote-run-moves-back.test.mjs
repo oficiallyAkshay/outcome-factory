@@ -1,5 +1,6 @@
-// A run placed on the other machine that goes back into work finds no free slot there while this machine has one: it is placed again
-// by the rule a new pick has (a local cell, then a Railway cell). Work only on the other machine keeps it there, and the board says why.
+// A run placed on the other machine that goes back into work finds no free slot there: it is placed again by the one placement rule
+// (adapters/agent/cells.mjs placesLeft), so it takes a free Railway cell, and never this machine, as it failed on no place. Work only on
+// the other machine keeps it there, and the board says why.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
@@ -40,28 +41,30 @@ function rig(db, { total = 4, burst = null, handBack = () => true } = {}) {
   };
   return { ctl, pushes, logs, backs, full, waiting };
 }
-const until = async (fn, ms = 4000) => { const end = Date.now() + ms; while (Date.now() < end) { if (fn()) return true; await new Promise(r => setTimeout(r, 10)); } return false; };
 
-test('the other machine is full and this one has a free slot: a run placed there with its branch pushed goes on here in the same pass', async () => {
+test('the other machine is full and this one has a free slot: a run placed there that failed nowhere waits for the other machine', async () => {
   const db = open(':memory:', { now: clock() });
   const w = rig(db);
   w.full();
   const r = w.waiting('a1');
   await w.ctl.tick();
-  assert.deepEqual(w.backs, [r], 'what the other machine pushed was brought in first');
-  assert.notEqual(db.kv(`${PLACE}${r}`), 'remote', 'it left the other machine');
-  assert.ok(await until(() => w.pushes.includes('a1')), 'the run went on here');
-  assert.ok(w.logs.some(l => l.startsWith(`${r} finds no free slot on the other machine`) && l.endsWith('goes local')), w.logs.join('\n'));
-  await w.ctl.settle();
+  await w.ctl.tick();
+  assert.deepEqual(w.backs, [], 'nothing is brought in: the run does not move');
+  assert.equal(db.kv(`${PLACE}${r}`), 'remote', 'it stays placed on the other machine');
+  assert.equal(db.run(r).state, 'waiting');
+  assert.deepEqual(w.pushes, [], 'it does not go on here');
 });
 
-test('with work only on the other machine the run waits there and raises no alarm', async () => {
-  const db = open(':memory:', { now: clock() });
-  const w = rig(db, { handBack: () => { throw Object.assign(new Error('work of the run is only on the other machine: a commit its step did not push'), { stays: true }); } });
+test('with work only on the other machine the run waits there and raises no alarm, though a Railway cell is free', async () => {
+  const { db, burst, tick } = world();
+  db.kv(`${CELL}svc-1`, JSON.stringify({ id: 'svc-1', state: 'up', url: 'svc-1.example.invalid', startedAt: db.now(), upAt: db.now(), idleSince: db.now(), run: null }));
+  const w = rig(db, { total: 2, burst, handBack: () => { throw Object.assign(new Error('work of the run is only on the other machine: a commit its step did not push'), { stays: true }); } });
   w.full();
   const r = w.waiting('b1');
   db.kv(`${LEFT}${r}`, 'a commit its step did not push');
+  tick(60_000);
   await w.ctl.tick();
+  assert.deepEqual(w.backs, [r]);
   assert.equal(db.run(r).state, 'waiting');
   assert.equal(db.kv(`${PLACE}${r}`), 'remote');
   assert.equal(db.alarms().find(a => a.key === `handback:${r}`), undefined, JSON.stringify(db.alarms()));
@@ -84,11 +87,14 @@ test('with both machines full it takes a free Railway cell', async () => {
 });
 
 test('a lost network on the hand back is a wait the engine retries, never an alarm', async () => {
-  const db = open(':memory:', { now: clock() });
-  const w = rig(db, { handBack: () => { throw new Error("git exited 128: fatal: unable to access 'https://example.invalid/x.git/': Could not resolve host: example.invalid"); } });
+  const { db, burst, tick } = world();
+  db.kv(`${CELL}svc-1`, JSON.stringify({ id: 'svc-1', state: 'up', url: 'svc-1.example.invalid', startedAt: db.now(), upAt: db.now(), idleSince: db.now(), run: null }));
+  const w = rig(db, { total: 2, burst, handBack: () => { throw new Error("git exited 128: fatal: unable to access 'https://example.invalid/x.git/': Could not resolve host: example.invalid"); } });
   w.full();
   const r = w.waiting('c1');
+  tick(60_000);
   await w.ctl.tick();
+  assert.deepEqual(w.backs, [r]);
   assert.equal(db.run(r).state, 'waiting');
   assert.equal(db.kv(`${PLACE}${r}`), 'remote');
   assert.equal(db.alarms().find(a => a.key === `handback:${r}`), undefined, JSON.stringify(db.alarms()));
