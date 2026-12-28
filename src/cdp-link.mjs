@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { sleep } from './time.mjs';
 // One DevTools connection kept open for as long as the worker's browser runs (Node's own WebSocket, no dependency).
 // `cdpCommand` of src/signed-in-browser.mjs sends one command and closes; this one stays, keeps the answers by id, and follows new
 // targets with Target.setDiscoverTargets, whose events carry each target's `openerId`. (A browser-level Target.setAutoAttach held open
@@ -50,7 +51,7 @@ export async function chromePort(dir, { tries = 100, waitMs = 100, stop = () => 
   for (let i = 0; i < tries; i++) {
     if (stop()) return 0;
     try { const n = Number(readFileSync(join(dir, 'DevToolsActivePort'), 'utf8').split('\n')[0]); if (n) return n; } catch { /* not yet */ }
-    await new Promise(r => setTimeout(r, waitMs));
+    await sleep(waitMs);
   }
   return 0;
 }
