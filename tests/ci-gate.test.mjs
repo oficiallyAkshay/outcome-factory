@@ -164,7 +164,7 @@ test('ci-gate: an older main commit skips its tests and the gate reads that as p
   assert.doesNotMatch(n, /cancel/i);
   assert.match(gate, /concurrency:\n  group: gate-\$\{\{ github\.event_name == 'push' && github\.sha/, 'each main push keeps its own group');
   const g = block(gate, 'gate');
-  assert.match(g, /needs: \[scope, test, test-mac, pack, kind, note, cell-version\]/);
+  assert.match(g, /needs: \[scope, test, test-mac, pack\]/);
   assert.match(g, /test-mac\.result }}" = skipped/, 'a skipped macOS test passes the gate');
 });
 
@@ -237,4 +237,21 @@ test('ci-gate: a macOS test on main counts as replaced only when it never got a 
     assert.equal(run([{ name: 'pack', conclusion: 'success', runner_id: 4 }]), '', 'no macOS job in the answer');
     assert.equal(run(null), '', 'unread');
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('ci-gate: the four short checks are the steps of one job, each with its own id, run when not cancelled, and each fails the gate by itself', () => {
+  const jobs = jobsOf(gate);
+  for (const gone of ['kind', 'note', 'cell-version']) assert.ok(!jobs.includes(gone), `${gone} is a step, not a job`);
+  const p = block(gate, 'pack');
+  const steps = p.split('\n      - ').slice(1);
+  for (const [id, cmd] of [['npm-pack', /npm pack --dry-run/], ['kind', /scripts\/pr-kind\.mjs/], ['cell-version', /cell-version\.mjs/], ['note', /scripts\/note-check\.mjs/]]) {
+    const st = steps.find((x) => x.startsWith(`id: ${id}\n`));
+    assert.ok(st, `step ${id}`);
+    assert.match(st, cmd, id);
+    assert.match(st, /if: \$\{\{ !cancelled\(\)/, `${id} runs after a red step`);
+    assert.doesNotMatch(st, /continue-on-error/, id);
+  }
+  for (const id of ['kind', 'cell-version', 'note']) assert.match(steps.find((x) => x.startsWith(`id: ${id}\n`)), /github\.event_name == 'pull_request'/, id);
+  for (const path of ['pack', 'base', 'head', 'cell']) assert.match(p, new RegExp(`path: ${path},`), `checkout path ${path}`);
+  assert.match(block(gate, 'gate'), /needs\.pack\.result }}" = success/, 'the gate reads the one job, and a red step fails it');
 });
