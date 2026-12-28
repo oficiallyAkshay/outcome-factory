@@ -913,7 +913,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       if (![add, remove].every(l => Array.isArray(l) && l.every(x => typeof x === 'string'))) throw httpError(400, 'add and remove are lists of ticket ids');
       if (!db.ticket(params.id)) throw httpError(404, 'no ticket');
       if (!tracker) throw httpError(501, 'this engine has no tracker to write blocks to');
-      const t = await setBlockers(db, tracker, params.id, { add, remove }, rules.filing?.alarms?.under ?? null);
+      const t = await setBlockers(db, tracker, params.id, { add, remove }, rules.filing?.alarms?.under ?? null, { waitMs: SAVE_WAIT_MS, log });
       db.wake();
       json(res, 200, placed([t])[0]);
     } },
