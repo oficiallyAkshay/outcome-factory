@@ -247,12 +247,16 @@ test('the routes list the contracts, read a chat and stream a reply', async () =
 });
 
 test('chats check prints no number, says what is missing and exits 1', () => {
-  for (const what of ['opens', 'answers', 'cases', 'runs']) {
+  for (const what of ['opens', 'cases', 'runs']) {
     const r = spawnSync(process.execPath, ['bin/of.mjs', 'chats', 'check', what, '--why'], { encoding: 'utf8' });
     assert.equal(r.status, 1);
     assert.equal(r.stdout, '');
     assert.match(r.stderr, new RegExp(`chats check ${what}: not built yet: no `));
   }
+  const none = spawnSync(process.execPath, ['bin/of.mjs', 'chats', 'check', 'answers', '--why'], { encoding: 'utf8' });
+  assert.equal(none.status, 1);
+  assert.equal(none.stdout, '', 'with no writing contract, answers prints no number');
+  assert.match(none.stderr, /chats check answers: /);
   assert.equal(spawnSync(process.execPath, ['bin/of.mjs', 'chats', 'check', 'nope'], { encoding: 'utf8' }).status, 1);
 });
 
