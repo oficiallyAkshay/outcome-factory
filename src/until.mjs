@@ -61,3 +61,20 @@ export function mendWaits(db, { version } = {}) {
   if (fresh) db.meta('engine-version', String(version));
   return { rerun };
 }
+
+// At start, a run that waits in a timed wait the ticket set for itself (a look-again wait, or the hold of a build's live check) ends
+// it: a ticket closes when its work merges, and its line's proof reads the result after the close. The step stays waiting with
+// `ended` and a time of now, so the next pass resumes it and the runner sets it done without running the agent again. Each run on its
+// own: one bad row never stops the others. Returns { ended } (run ids).
+export function endOldHolds(db) {
+  const ended = [];
+  for (const r of db.runsIn('waiting')) {
+    try {
+      const held = db.waitingStep(r.id), out = held?.output ?? {};
+      if (!held || !(out.look || out.live) || out.ended === true) continue;
+      db.setStep(r.id, held.id, 'waiting', { ...out, ended: true, until: time(db.now()) });
+      ended.push(r.id);
+    } catch {}
+  }
+  return { ended };
+}
