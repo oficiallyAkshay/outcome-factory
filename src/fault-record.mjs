@@ -44,13 +44,14 @@ export const RAISED = {
   'landing-conflict': 'The pull request of the work conflicts with main again and again, because other pull requests merge while the agent resolves it, so it is still not merged',
   'landing-checks-running': 'The checks of the pull request of the work were still running each time the work was sent back to land it, so it is still not merged',
   'job-raw-database': 'A step reached for the raw database through the handle of its job, which holds only the fenced methods, so its write or read could not be made',
+  'intake-shape': 'A step stored a value under an intake name whose declared family needs another shape (for example text under a name that holds JSON), so the write was refused',
   'old-history': 'The branch of the run starts at a commit the remote main does not hold (old history), so nothing was pushed and the run starts again from the remote main',
   'push-screen-refused': 'The push hook refused the branch because its screen found text the owner marked private',
   'step-cut-off': 'The step was cut off again and again before it ended, by the engine\'s own count of its tries, and no run record shows why',
 };
 const LOG_LINES = 50, TEXT = 2000, NONE = 'none';
 // Places that only report a fault: a record placed there says nothing of the cause, so a place is the first frame past them.
-export const REPORTERS = new Set(['src/faults.mjs', 'src/diagnose.mjs', 'src/posthog-watch.mjs']);
+export const REPORTERS = new Set(['src/faults.mjs', 'src/diagnose.mjs']);
 const SKIP = [...REPORTERS].map(f => ROOT + f);
 // The names of the failed checks in the words of a checks-failed error, for an error that carries no `failing` list.
 const checkNames = m => (/^checks failed on pull request \d+: (.+)$/i.exec(String(m ?? ''))?.[1] ?? '').split(',').map(x => x.trim()).filter(Boolean);

@@ -3,7 +3,7 @@
 // that a pool runs, which runs in that pool. Inside a lane, free slots go by outcome order; one outcome waits on
 // another only through a blocker between their tickets. A ticket waiting on a blocker or an answer holds no slot.
 import { layoutOf, modeOf, streamOf } from './lanes.mjs';
-import { watchHold, holdsWork, fixHold, fixOutcomes } from './watch.mjs';
+import { watchHold, holdsWork } from './watch.mjs';
 import { signOf } from './sign.mjs';
 import { unservedLines } from './filing-check.mjs';
 import { isGate, faultFree } from './board-facts.mjs';
@@ -109,9 +109,6 @@ export function holdReason(db, t, ctx) {
   if (ctx ? ctx.billed.has(t.repo ?? '') : billingHold(db, t.repo)) return { code: 'billing', text: 'held: the repository has an open billing question' };
   // The planner's list is the open questions themselves, so it needs no second query; a caller with no list asks once.
   if (asked(t.id)) return { code: 'question', text: 'Waits for your answer' };
-  // A fix outcome stays open while the watcher that files into it watches (src/watch.mjs): its review never closes it then.
-  const fixes = !kids.some(k => openKid(k, asked)) && t.job && (ctx?.fixes ? ctx.fixes.has(t.id) : true) ? fixHold(db, t.id) : null;
-  if (fixes) return { code: 'fixes', ...fixes };
   // A watched outcome waits for its next look, a wake event or its date (src/watch.mjs): no slot, no agent until then. A finished child
   // on no line that left a part open starts that look at once (looseLeft).
   const watch = gaps ? null : watchHold(db, t.id, ctx?.watched ? ctx.watched.get(t.id) ?? [] : db.lines(t.id));
@@ -532,7 +529,7 @@ export function holdContext(db, all = db.tickets()) {
 }
 function buildHoldContext(db, all) {
   const view = db.board && all === db.tickets() ? db.board() : null; // the board view of this change, when the list is the board's
-  const ctx = { byId: view?.byId ?? new Map(all.map(t => [t.id, t])), asked: new Set(db.workQuestionIds()), watched: db.watched(), fixes: fixOutcomes(db),
+  const ctx = { byId: view?.byId ?? new Map(all.map(t => [t.id, t])), asked: new Set(db.workQuestionIds()), watched: db.watched(),
     // The stop-sign and finished-blocker memos read tickets only, so the board view keeps them until a ticket changes.
     signs: view ? (view.signs ??= new Map()) : new Map(), ...(view && { behind: (view.behind ??= new Map()), blocks: (view.blocks ??= new Map()), cross: (view.cross ??= new Map()) }) };
   const billedRepos = [...new Set(db.keyed('billing:').map(a => a.body.repo ?? ''))];
@@ -551,8 +548,8 @@ function buildHoldContext(db, all) {
 // Of the entries only these parts are read (src/db.mjs partOf: by kind, or by the start of the key), so a note, a status or a proof on one
 // ticket keeps the plan. A new read of an entry in a hold, a plan or a waiting reason adds its part here
 // (tests/list-kept-over-notes.test.mjs writes every kind of entry and compares with a board read from scratch).
-export const PLACE_ENTRIES = ['entries:question', 'entries:answer', 'entries#settled', 'entries:stage', 'entries:stopped', 'entries:instruction', 'entries:watchfix',
-  'entries#n', 'entries#stale', 'entries#look', 'entries#fixof', 'entries#billing', 'entries#norepo', 'entries#unknownrepo'];
+export const PLACE_ENTRIES = ['entries:question', 'entries:answer', 'entries#settled', 'entries:stage', 'entries:stopped', 'entries:instruction',
+  'entries#n', 'entries#stale', 'entries#look', 'entries#billing', 'entries#norepo', 'entries#unknownrepo'];
 const PLAN_TABLES = ['tickets', 'outcomes', 'lines', 'runs~', 'steps~', ...PLACE_ENTRIES, 'question_views', 'reports'];
 const BASE_TABLES = PLAN_TABLES.filter(x => x !== 'steps~'); // the shared base reads a step only through the runs that check (baseSig)
 const HOLD_TABLES = [...PLAN_TABLES, 'intake']; // the marks of a run's place and wait (kv) are read by a hold, not by the shared parts

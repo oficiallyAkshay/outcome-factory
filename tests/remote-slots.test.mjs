@@ -664,7 +664,7 @@ test('a step on a burst cell that is stopped here leaves that cell unused, since
     assert.ok(await until(() => w.said().some(l => l.startsWith('run '))), w.said().join('\n'));
     const open = rig.db.kv(`${JOB}cell-1`);
     stop.abort();
-    assert.equal(open, 'T-1#1', 'the job is open on the cell while the call runs');
+    assert.equal(open, JSON.stringify('T-1#1'), 'the job is open on the cell while the call runs');
     assert.equal((await going).aborted, true);
     // The job runner's cancel reaches only the production host: the cell still runs the job, so it takes no new run.
     assert.equal(JSON.parse(rig.db.kv(`${CELL}cell-1`)).state, 'dead');

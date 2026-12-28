@@ -265,7 +265,7 @@ export const valueOf = (target, v) => (target === 'yes' && typeof v === 'number'
 // job of NOT_BUILD (an outcome's review, a metrics watch, a report, a filing). It is open until its stage is done or stopped, or
 // its intent closed or cancelled. `except`: ids that never lock (the proof's own repair tickets). A line with no open build ticket
 // under it is unlocked; one filed under it later locks it again until it is done.
-export const NOT_BUILD = ['review', 'posthog-watch', 'report', 'filing'];
+export const NOT_BUILD = ['review', 'report', 'filing'];
 export function lockOf(children, line, except = new Set()) {
   const open = (children ?? []).filter(t => t && !except.has(t.id) && isBuild(t) && [t.line].flat().includes(line) && !ticketOver(t));
   return { locked: open.length > 0, waitsFor: open.length };

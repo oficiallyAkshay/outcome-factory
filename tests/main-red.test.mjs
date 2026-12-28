@@ -179,7 +179,7 @@ test('a gate that passed with its tests skipped is no pass: the commit is passed
   const skipTests = { id: 98, name: 'test (ubuntu-latest)', status: 'completed', conclusion: 'skipped' };
   const r = await mkg(history(['n1', 'old'], { n1: [good, skipTests], old: [bad] })).mainRun();
   assert.deepEqual([r.sha, r.conclusion], ['old', 'failure'], 'an untested commit does not end a red main');
-  assert.equal(await mkg(history(['n1'], { n1: [good] })).mainRun(), null, 'a gate with no test row at all ran no tests');
+  assert.equal(await mkg(history(['n1'], { n1: [good, { id: 97, name: 'scope', status: 'completed', conclusion: 'success' }] })).mainRun(), null, 'a gate of this shape with no test row at all ran no tests');
   const p = await mkg(history(['n1', 'old'], { n1: [good, tested], old: [bad] })).mainRun();
   assert.deepEqual([p.sha, p.conclusion], ['n1', 'success'], 'a gate whose tests ran passes');
 });
@@ -814,4 +814,20 @@ test('a stored did-not-repeat answer for one of two held commits is written and 
   await replayCulprits(ctx);
   assert.match(commentsOf(db, ticket.id) + db.ticket(ticket.id).body, /The failure did not repeat/);
   assert.notEqual(db.ticket(ticket.id).intent, 'cancelled', 'the first commit has no answer: it stays open');
+});
+
+// OSS-9474: a repository whose gate has no `test (ubuntu` row (its tests run in a job of another name) never had a pass counted, so a newer
+// passing gate left its red main red and its repair ticket open.
+test('a newer passing gate of a repository with no test rows ends its red state and closes the repair ticket', async () => {
+  const db = open(':memory:'), tracker = local({ db });
+  const g = github({ repo: 'o/web', run: history(['new1', 'old1'], { new1: [{ ...good, id: 20 }, { id: 21, name: 'build', status: 'completed', conclusion: 'success' }], old1: [bad] }).run, requiredCheck: 'gate', base: 'main' });
+  const t = await tracker.create({ title: 'Repair the red main of web', body: 'b', roles: [REPAIR_ROLE], job: 'build' });
+  // The stored state shape of the live record: red on an old commit, the repair ticket named, a look kept for the newer tip.
+  db.kv('mainred:o/web', JSON.stringify({ red: true, ticket: t.id, sha: 'old1', repairSha: 'old1', since: 1, rerun: null, flaky: [], tests: [], held: ['h1', 'h2'] }));
+  db.kv('mainred:tip:o/web', 'new1');
+  db.kv('mainred:look:o/web', '0 new1');
+  const ctx = { db, hub: { ...g, slug: 'o/web', rerunMain: async () => {} }, tracker, repoKey: 'web', now: () => 5_000_000 };
+  await lookMain(ctx);
+  assert.equal(JSON.parse(db.kv('mainred:o/web')).red, false, 'the newer pass ends the red state');
+  assert.equal(db.ticket(t.id).intent, 'cancelled', 'the repair ticket closes');
 });

@@ -111,9 +111,9 @@ const cellAt = (db, runId) => { const at = String(placeOf(db, runId) ?? ''); ret
 // A job that ended closes the mark of every cell it holds, by the run and not by its place: a run that lost its place while its job
 // ran (it stays here now, or was placed again) left the mark open, and the free cell stopped as busy for good.
 export function cellJob(db, runId, open) {
-  if (!open) { for (const key of db.kvKeys(JOB)) if (db.kv(key) === runId) db.kvDelete(key); return; }
+  if (!open) { for (const key of db.kvKeys(JOB)) if (db.kvJson(key) === runId) db.kvDelete(key); return; }
   const id = cellAt(db, runId);
-  if (id !== null) db.kv(`${JOB}${id}`, runId);
+  if (id !== null) db.kvJson(`${JOB}${id}`, runId);
 }
 // cellsave:<cell id> = { until }: the job of a stopped step may still hold edits no commit holds on that cell. The cell is not removed
 // until its cancel is answered (the job service saves the edits then) or the job's limit and REMOTE_GRACE have passed (railway.mjs sweep).
@@ -131,7 +131,7 @@ export function cellStopped(db, runId, why) {
 // The keys of the runs placed on a burst cell, from one read of every place.
 const placedOn = (db, cellId) => [...db.kvPrefixed(PLACE)].filter(([, at]) => at === `burst:${cellId}`).map(([k]) => k).sort();
 // Is the cell's job still open with no running run to wait for it? Then the cell is busy for good.
-export const jobLeft = (db, id, holder) => { const r = db.kv(`${JOB}${id}`); return r !== null && r !== holder; };
+export const jobLeft = (db, id, holder) => { const r = db.kvJson(`${JOB}${id}`); return r !== null && r !== holder; };
 
 // Has the run's burst cell gone from under it? A run that waits keeps its place `burst:<cell>`, but holds no cell meanwhile: the
 // cell can stop while idle or be taken by another run (src/place.mjs takeCell). True when the cell is no longer up with an address,
