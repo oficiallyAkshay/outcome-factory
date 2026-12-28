@@ -215,14 +215,24 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           return { state: 'waiting', step: sid };
         }
         if (!t || t.type === 'time') {
-          const q = { text: `${ticket.id} waited for time to pass. Is a step of yours missing?`.slice(0, 120), body: `A ticket no longer waits for time. This run did, and said: ${why.slice(0, 700)}. If a person or a setup step is missing, answer with what it is: the answer goes on the ticket, and the run ends now; the line's proof reads the rest. Answer "Nothing missing" when time was all it needed.`,
-            choices: [{ label: 'Nothing missing', description: 'The run ends done. The line\'s proof reads what is left.' }, { label: 'A step is missing', description: 'The run ends done. Say in your answer what is missing; it goes on the ticket.' }], suggestion: 'Nothing missing', evidence: [why.slice(0, 500)], class: 'owner', needsOwner: true };
+          const q = { text: `${ticket.id} waited for time to pass. Is a step of yours missing?`.slice(0, 120), body: `A ticket no longer waits for time. This run did, and said: ${why.slice(0, 700)}. If a person or a setup step is missing, answer with what it is: any answer but "Nothing missing" sends the agent back to do the work, with your words. Answer "Nothing missing" when time was all it needed: the run then ends done and the line's proof reads the rest.`,
+            choices: [{ label: 'Nothing missing', description: 'The run ends done. The line\'s proof reads what is left.' }, { label: 'A step is missing', description: 'The run goes on: the agent runs this step again with your words, and does not wait for time again.' }], suggestion: 'Nothing missing', evidence: [why.slice(0, 500)], class: 'owner', needsOwner: true };
           const round = await raise(db, ticket.id, { need: { kind: 'step', step: sid }, ...q }, adapters, rules);
           db.setStep(run, sid, 'waiting', { ended: true, settled: true, asked: round, question: q.text, reason: why, until: question(ticket.id, round) });
           return { state: 'waiting', step: sid, asked: round };
         }
       }
-      const o = { status: 'done', result: String(prior.output.look?.reason || 'its wait ended: a ticket no longer waits') };
+      // Only "Nothing missing" ends the step done. Any other answer (the other choice or free words) means work was missing: the agent runs
+      // the step again with his words, and never waits for time again (live, 2026-12-28: "try again" ended a run done in 2 seconds).
+      if (was.settled && was.asked != null && step.kind === 'agent') {
+        const said = failureAnswer(db, ticket.id, was);
+        if (said && !said.drop && String(said.choice ?? '').trim().toLowerCase() !== 'nothing missing') {
+          const r = redo(db, { run, runbook, ticket, step, sid, scope, to: step.id, owner: `redo:${run}:${sid}:look:${said.where.round}`,
+            text: `You ended this step waiting for time to pass (${String(was.reason ?? '').slice(0, 500)}), and the owner answered that work is missing${said.words ? `: ${said.words}` : ' and told you to try again'}. Do the work now. Do not wait for time again: end done, or with the real fault.` });
+          if (r) return r;
+        }
+      }
+      const o = { status: 'done', result: String(prior.output.look?.reason || prior.output.reason || 'its wait ended: a ticket no longer waits') };
       db.setStep(run, sid, 'done', o); outputs[step.id] = o; continue;
     }
     // The once-only send-backs of this try (src/diagnose.mjs retryTag): each "Try again" of the owner gives them once more.
