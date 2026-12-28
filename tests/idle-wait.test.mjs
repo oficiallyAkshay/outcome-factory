@@ -13,7 +13,7 @@ import { createController } from '../src/controller.mjs';
 import { remoteOf, DOWN, PLACE } from '../adapters/agent/remote.mjs';
 import { FAILED_AT } from '../adapters/agent/cells.mjs';
 import { CELL } from '../src/burst.mjs';
-import { markSlotWait } from '../src/router.mjs';
+import { markSlotWait, clearHeldSlotWaits } from '../src/router.mjs';
 import { idleWaits, watchIdleWaits, idleRaises, IDLE_ALARM, IDLE_WAIT_MS, IDLE_START_MS } from '../src/idle-wait.mjs';
 
 const MIN = 60_000;
@@ -249,4 +249,15 @@ test('a waiting run that keeps a Railway cell is listed only for a free Railway 
   c.t += 10 * MIN;
   assert.equal(idleWaits(db, { free: { local: 1, remote: 1, burst: 0 } }).runs.length, 0);
   assert.deepEqual(idleWaits(db, { free: { local: 1, remote: 1, burst: 1 } }).places, ['burst']);
+});
+
+test('a run held for a later time loses its old mark, so a hold that ended long ago is no idle wait', () => {
+  const c = at(), db = open(':memory:', { now: c.now });
+  const held = waiting(db, 'held', { until: { kind: 'time', at: c.t + 79 * 60 * MIN } }), free = waiting(db, 'free');
+  c.t += 78 * 60 * MIN;
+  clearHeldSlotWaits(db, r => r.id === held);
+  c.t += 2 * 60 * MIN; // the hold is over now
+  assert.deepEqual(idleWaits(db, { free: { burst: 1 } }).runs.map(r => r.run), [free]);
+  markSlotWait(db, held);
+  assert.equal(idleWaits(db, { free: { burst: 1 } }).runs.length, 1, 'the held run waits from its first pass without a slot, not from the old mark');
 });
