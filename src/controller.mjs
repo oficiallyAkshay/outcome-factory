@@ -1688,7 +1688,7 @@ export function createController(db0, cfg) {
       if (v.checks.pending.length || !v.checks.failing.length) return 'started';
       try { await hubOf(id).checks(pr); return 'started'; } catch (e) { return e?.budget ? 'refused' : 'started'; }
     };
-    await bound(budgetPass(db, { rerun: (id, pr) => hubOf(id).rerunFailed(pr), view })).catch(() => {});
+    await bound(budgetPass(db, { rerun: (id, pr) => hubOf(id).rerunFailed(pr), view })).catch(e => log(`the Actions budget pass failed: ${e?.message ?? e}`));
   }
   function githubTick() {
     const key = 'engine:github-limit', said = db.alarms().find(a => a.key === key);
