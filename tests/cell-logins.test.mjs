@@ -26,7 +26,9 @@ async function connect(t, items = { ...ITEMS }, { port = 0, broken = {} } = {}) 
 		if (url.pathname === '/health') return send(200, {});
 		const base = `/v1/vaults/${VAULT}/items`;
 		if (url.pathname === base) {
-			const title = /^title eq "(.*)"$/.exec(url.searchParams.get('filter'))[1];
+			const filter = url.searchParams.get('filter');
+			if (!filter) return send(200, [...Object.keys(items), ...Object.keys(broken)].map(n => ({ id: n, title: n }))); // the whole vault
+			const title = /^title eq "(.*)"$/.exec(filter)[1];
 			return send(200, title in items || title in broken ? [{ id: title }] : []);
 		}
 		const id = decodeURIComponent(url.pathname.slice(base.length + 1));
@@ -142,7 +144,7 @@ test('a repository key with commas reaches the job unchanged, and a login never 
 	const program = "const fs = require('fs'); fs.writeFileSync(process.env.TMPDIR + '/seen', process.env.BENCH_LOGINS); process.stdout.write(JSON.stringify({ result: 'the login is value-login-a' }))";
 	const checkouts = { prepare: async () => ({ dir, env: {}, finish: async () => ({ pushRefused: 'no', patch: '+value-login-a' }) }) };
 	const service = createService({
-		config: { stateDir: path.join(dir, 'state'), scratch: dir, slots: 1, repoKeys: { app: ['BENCH_LOGINS'] }, service: { repos: { app: 'acme/app' } } }, token: 'service-token', checkouts, keys: keyProvider(env), secrets,
+		config: { stateDir: path.join(dir, 'state'), scratch: dir, slots: 1, service: { repos: { app: 'acme/app' } } }, token: 'service-token', checkouts, keys: keyProvider(env), secrets,
 		env: { PATH: process.env.PATH, TMPDIR: dir }, command: [process.execPath, '-e', program, '--'], health: async () => { throw new Error('value-login-a'); }, preflight: async () => [], log: l => logs.push(l),
 	});
 	secrets.push('value-login-a'); // read after the service was made, as with a late key server
@@ -202,10 +204,10 @@ test('a login item may have spaces in its title, and OP_ITEM does not hide it', 
 	assert.deepEqual(c.tokens(), ['value-two', 'value-one']);
 });
 
-test('CELL_KEY_ITEMS names the item of a key, or a list of them joined in order; one missing leaves the key out', async t => {
-	const { env, items } = await connect(t, { 'Project token': 'value-p', 'Login one': 'value-one', 'Login two': 'value-two', PLAIN: 'value-plain' });
-	const load = () => keyProvider({ ...env, CELL_KEY_ITEMS: JSON.stringify({ PROJECT: 'Project token', LIST: ['Login two', 'Login one'] }) }).load(['PROJECT', 'LIST', 'PLAIN']);
-	assert.deepEqual(await load(), { PROJECT: 'value-p', LIST: 'value-two,value-one', PLAIN: 'value-plain' });
-	delete items['Login one'];
-	assert.deepEqual(await load(), { PROJECT: 'value-p', PLAIN: 'value-plain' });
+test('the title of an item is the name of its key: an item with another title and a login of the cell are no key', async t => {
+	const { env, items } = await connect(t, { 'Project token': 'value-p', LOGIN_A: 'value-login-a', PLAIN: 'value-plain', LIST: 'value-two,value-one' });
+	const all = () => keyProvider({ ...env, CELL_LOGIN_ITEMS: 'LOGIN_A', CELL_KEY_ITEMS: JSON.stringify({ PROJECT: 'Project token' }) }).all();
+	assert.deepEqual(await all(), { PLAIN: 'value-plain', LIST: 'value-two,value-one' }, 'CELL_KEY_ITEMS is read no more');
+	delete items.PLAIN;
+	assert.deepEqual(await all(), { LIST: 'value-two,value-one' }, 'a key taken out of the vault is gone at the next job');
 });

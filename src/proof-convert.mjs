@@ -10,7 +10,7 @@
 // A judged yes proof that names no evidence (src/proof-check.mjs noEvidence) gets the evidence its words name, when code can read and
 // fingerprint it (a pull request of a named repository, a web page); else its reason on the outcome says what the proof lacks.
 // Without `apply` nothing is written: the pass only reports what it would do.
-import { judgedNumbers, noEvidence } from './proof-check.mjs';
+import { judgedNumbers, noEvidence, rewordedNumber } from './proof-check.mjs';
 import { codeRead } from './proof-read.mjs';
 import { sourceText, ENGINE_MACHINE, proofFaults } from './proof-typed.mjs';
 import { selectValue } from './proof-select.mjs';
@@ -87,10 +87,36 @@ export function lackingLines(db) {
   return out;
 }
 
+// A number reworded as a judged yes is no conversion: the line gets its typed proof back (the source an edit moved it away from, with a
+// selector that gives the last agent reading, checked once), else the reason on its outcome names what code lacks to read it.
+async function settleReworded(db, r, l, title, { apply, out, note, run, sync, ctx }) {
+  const was = rewordedNumber(l), agent = agentRead(db, r.outcome, r.line);
+  const say = why => { if (apply) reasonFor(db, r.outcome, title, why); out.reasoned++; note(r, `reason: ${why}`); };
+  const type = was.source?.type;
+  if (!type || !READERS[type]) return say('A number reworded as a judged yes: no typed source code can read is on record for this line, so an agent reads it.');
+  let proof = { ...l.proof, target: was.target, source: was.source, readOn: type === 'command' ? ENGINE_MACHINE : l.proof.readOn };
+  if (proofFaults(proof, { select: true }).length) {
+    const text = type === 'command' ? null : await READERS[type](was.source, ctxOf({ run, ctx })).catch(() => null);
+    const select = text == null || !agent ? null : chooseSelector(text, agent.value, { was: was.source.select ?? '', saw: String(agent.saw ?? '') });
+    if (!select) return say(`A number reworded as a judged yes: the ${type} source has no selector code can run that gives the number, so an agent reads it.`);
+    proof = { ...proof, source: { ...was.source, select } };
+    if (proofFaults(proof, { select: true }).length) return say(`A number reworded as a judged yes: the ${type} source has no selector code can run that gives the number, so an agent reads it.`);
+  }
+  const c = await codeRead(proof, { run, sync, ctx });
+  if (c.unread) return say(`A number reworded as a judged yes: code cannot read the ${type} source now: ${String(c.reason).replace(/\s+/g, ' ').slice(0, 200)}`);
+  if (agent && String(agent.value) !== String(c.value)) return say(`A number reworded as a judged yes: the ${type} source gives ${c.value} by code and the agent read ${agent.value}, so an agent reads it.`);
+  if (apply) {
+    db.setTypedProof(r.outcome, r.line, proof, 'engine');
+    const now = db.now();
+    db.addCheckIns(r.outcome, r.line, [{ value: c.value, method: c.method, source: sourceText(proof), made: now, began: now }]);
+  }
+  out.restored++; note(r, `typed proof restored: ${type}, code reads ${c.value}`);
+}
+
 // The pass. opts: comment (async (ticket, text, key): the tracker's comment, called once on `reportTo` with every line that stays an
 // exception, whether this pass or an earlier one reasoned it), apply (write), ctx and run/sync (passed to codeRead), parentJob, log (one line each). Returns the counts and the lines.
 export async function convertOldProofs(db, { apply = false, comment, reportTo = REPORT_TICKET, run, sync = syncCheckouts, ctx, parentJob, log = () => {} } = {}) {
-  const before = judgedNumbers(db, { parentJob }), out = { stored: 0, rewritten: 0, reasoned: 0, measured: 0, locked: 0, before: before.total, lines: [] };
+  const before = judgedNumbers(db, { parentJob }), out = { stored: 0, rewritten: 0, reasoned: 0, restored: 0, measured: 0, locked: 0, before: before.total, lines: [] };
   const note = (r, what) => { out.lines.push({ outcome: r.outcome, line: r.line, what }); log(`${r.outcome}\tline ${r.line}\t${what}`); };
   for (const r of before.rows) {
     const l = db.lines(r.outcome).find(x => x.line === r.line);
@@ -103,6 +129,7 @@ export async function convertOldProofs(db, { apply = false, comment, reportTo = 
       out.measured++; note(r, `measure "${measure}"`);
       continue;
     }
+    if (r.part === 'reworded') { await settleReworded(db, r, l, title, { apply, out, note, run, sync, ctx }); continue; }
     if (r.part !== 'converted') continue;
     if (lockOn(db, r.outcome, l).locked) { out.locked++; note(r, 'locked: left for the next pass'); continue; }
     const type = p.source.type, say = why => { if (apply) reasonFor(db, r.outcome, title, why); out.reasoned++; note(r, `reason: ${why}`); };

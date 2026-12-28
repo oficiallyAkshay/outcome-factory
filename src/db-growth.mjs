@@ -1,15 +1,14 @@
 // A read-only report of the work database: each table's bytes, its rows per day over the last days, the bytes per day that
 // makes, and how many rows are older than a keep time. It reads, never deletes: what to keep shorter is the owner's call.
-import { DatabaseSync } from 'node:sqlite';
+import { openReader } from './db.mjs';
 import { DAY } from './time.mjs';
 
 const TIME = ['at', 'created', 'sent', 'asked', 'started', 'ts', 'time'];
 const q = n => `"${n.replaceAll('"', '""')}"`;
 
 export function tableGrowth(path, { now = Date.now, days = 7, keep = 30 } = {}) {
-  const db = new DatabaseSync(path, { readOnly: true });
+  const db = openReader(path, 5000);
   try {
-    db.exec('PRAGMA busy_timeout=5000');
     const bytes = new Map(db.prepare('SELECT name, sum(pgsize) b FROM dbstat GROUP BY name').all().map(r => [r.name, Number(r.b)]));
     const out = [];
     for (const { name } of db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").all()) {

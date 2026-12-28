@@ -1,0 +1,1 @@
+A failed test job beside a cancelled or timed-out job now goes back to its agent as a failure, and no rerun starts. Only the summary job `gate` is read as cancelled, and only when no other job of its run failed.

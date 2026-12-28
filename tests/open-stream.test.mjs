@@ -30,6 +30,7 @@ function fakeGithub(root, { protectionFails = false } = {}) {
       return JSON.stringify({ strict: false, contexts: [], checks: repo.protection.required_status_checks.checks });
     }
     if (args.includes('PUT')) { if (protectionFails) throw fail('gh: Upgrade to GitHub Pro to enable this feature (HTTP 403)'); hub.writes.push('protection'); repo.protection = JSON.parse(opts.input); return ''; }
+    if (key === `repo edit ${SLUG} --enable-auto-merge`) { hub.writes.push('auto-merge'); return ''; }
     throw fail(`the fake GitHub does not know: ${key}`);
   };
   // The seed's push is the first commit: the default branch exists from then on.
@@ -87,6 +88,7 @@ test('one command opens a stream: the config gains only the repository, its lane
   assert.equal(execFileSync('git', ['--git-dir', gh.hub.remote, 'log', '--format=%an', '-1'], { encoding: 'utf8' }).trim(), 'Outcome Factory');
   const repo = gh.hub.repos.get(SLUG);
   assert.deepEqual(repo.protection.required_status_checks.checks.map(c => c.context), ['gate']);
+  assert.ok(gh.hub.writes.indexOf('auto-merge') > gh.hub.writes.indexOf('protection'), 'auto-merge is allowed once the gate holds a merge');
   assert.deepEqual(lin.made, [`repo:${NAME}`, `stream:${NAME}`]);
 
   // What a person or another repository must still do is printed, the job service's list among it.

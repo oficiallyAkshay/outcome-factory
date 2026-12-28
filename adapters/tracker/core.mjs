@@ -128,6 +128,24 @@ export async function putFile(fetchImpl, url, { type, data, headers = [] }) {
   if (!r.ok) throw new Error(`the upload answered ${r.status}`);
 }
 
+// A file's bytes read from a tracker's own upload host with the tracker's key, at most `max` of them. The key goes to that host
+// only: another address is refused and a redirect is not followed. Each refusal says why in words the ticket can show.
+export async function getFile(fetchImpl, url, { host, key, max, timeoutMs = 120_000 }) {
+  const to = new URL(url);
+  if (to.protocol !== 'https:' || to.hostname !== host) throw new Error(`its address is not on ${host}`);
+  const large = () => new Error(`too large (at most ${max / 1024 / 1024} MB)`);
+  let r;
+  try { r = await fetchImpl(url, { headers: { authorization: key }, redirect: 'error', signal: AbortSignal.timeout(timeoutMs) }); }
+  catch { throw new Error('the upload host did not answer'); }
+  if (!r.ok) throw new Error(`the upload host answered ${r.status}`);
+  if (Number(r.headers.get('content-length') ?? 0) > max) throw large();
+  const parts = []; let size = 0;
+  try { for await (const part of r.body ?? []) { if ((size += part.length) > max) break; parts.push(part); } }
+  catch { throw new Error('the download broke off'); }
+  if (size > max) throw large();
+  return { data: Buffer.concat(parts), type: String(r.headers.get('content-type') || 'application/octet-stream').split(';')[0].trim() };
+}
+
 // One HTTP door to the tracker with its rate limit. A rate limit never sleeps the caller (the loop or a job): the call
 // fails at once with the retry time, kept here, and every call before that time fails the same way without going out.
 // When the budget is nearly gone the retry time is the reset; on a rate-limit answer it is the reset, else `waitMs`.
