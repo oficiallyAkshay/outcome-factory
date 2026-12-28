@@ -43,12 +43,13 @@ test('a stream the saved order does not name goes after every named one, whateve
 test('urgent work stays first, and a blocker takes the place of the work it holds up', () => {
   const db = fresh();
   work(db, 'a', 'b', 'c');
-  const lanes = [lane('a'), lane('b'), lane('c')], L = layoutOf(lanes, 1, [], ['c', 'b', 'a']);
-  db.upsertTicket({ id: 'c-2', source: 'test', blockers: ['a-2'] });
-  assert.deepEqual(ids(plan(db, L)), ['a-2'], 'a holds up the top stream: it goes before b');
-  goal(db, 'a-3', 'a'); kid(db, 'a-4', 'a-3', { priority: 1 });
+  const L = layoutOf([lane('a'), lane('b'), lane('c')], 1, [], ['c', 'a', 'b']);
+  db.upsertTicket({ id: 'c-2', source: 'test', blockers: ['b-2'] });
+  assert.deepEqual(ids(plan(db, L)), ['b-2'], 'b holds up the top stream: it goes before a');
   db.upsertTicket({ id: 'c-2', source: 'test', blockers: [] });
-  assert.deepEqual(ids(plan(db, L)), ['a-4'], 'urgent goes before every stream');
+  assert.deepEqual(ids(plan(db, L)), ['c-2']);
+  goal(db, 'b-3', 'b'); kid(db, 'b-4', 'b-3', { priority: 1 });
+  assert.deepEqual(ids(plan(db, L)), ['b-4'], 'urgent goes before every stream');
 });
 
 test('a high stream fills its own slots, and a lower stream with a min still gets it', () => {
