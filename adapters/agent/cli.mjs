@@ -35,7 +35,7 @@ import { homedir, hostname } from 'node:os';
 import { startCheck, REFUSED } from '../../src/start-check.mjs';
 import { isDocument } from '../../src/documents.mjs';
 import { agentFiles } from '../../src/attachment-files.mjs';
-import { secretEnv, grantedEnv, opReader, mask } from '../../src/secrets.mjs';
+import { secretEnv, opReader, mask } from '../../src/secrets.mjs';
 import { fault, faultSoon, healed } from '../../src/engine-alarm.mjs';
 import { addressOf, takesAddress } from '../../src/burst.mjs';
 import { SIDE_JOBS } from '../../src/job-kinds.mjs';
@@ -138,7 +138,7 @@ export const FOLLOW_MODEL = 'default';
 // address: the GitHub address (owner/name) of the repository its remote jobs work in, from the engine's own settings (src/engine.mjs).
 // needs: what every run of the repository needs of a place (adapters.repos.<name>.needs, src/needs.mjs).
 // placeNeeds: { jobNeeds, repoNeeds } as placement reads them (src/engine.mjs), read at each step: the try of a step records them.
-export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretReader = opReader({ run: runTree, by: 'step-grants' }), packRun, keychainRun = runTree, grant = [], repoName, address: cfgAddress, releaseNotes = true, needs: repoNeeds = [], placeNeeds = () => ({}) } = {}) {
+export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretReader = opReader({ run: runTree, by: 'step-grants' }), packRun, keychainRun = runTree, address: cfgAddress, releaseNotes = true, needs: repoNeeds = [], placeNeeds = () => ({}) } = {}) {
   const { preset = 'claude-code', cwd, run = runTree, repo, worktrees, base, remote, branchPrefix, git, env = go => go({}), home = process.cwd(), policy = DEFAULT_POLICY, completeTimeout = 180, guard: pushRules, denyOn, onDenyFault, onDenyOk, limiter } = cfg; // denyOn: the jobs switch (src/trial.mjs), read at each start; none: always on // pushRules: set by the engine, no config key
   useTicketBranches(cfg.branchNames === 'ticket'); // adapters.agent.branchNames: "ticket" brings the old branch names back
   // A run with no repository (an outcome review) gets a folder of its own, so the files it writes (a report) are its own.
@@ -418,7 +418,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       const model = step.model ?? cfg.models?.[purpose] ?? cfg.model;
       const to = await runnerOf(away.via ?? away.host, db);
       const address = takesAddress(to.cmd) ? addressOf(cfgAddress) ?? undefined : undefined;
-      const text = await remoteCall({ cmd: to.cmd, env: to.env, guarded: !!to.env.CELL_TOKEN && !!away.host, cwd: away.cwd ?? dir, repo: away.repo, address, branch: away.branch, prompt, model: model && model !== FOLLOW_MODEL ? model : undefined, timeoutMs: timeout, timeoutMin: far.timeoutMin, stopWaitMs: far.stopWaitMs, permissionMode: set('permissionMode'), caller: away.caller, host: away.host, steps: to.own ? cfg.remoteSlots?.steps !== false : far.steps, signal, onNote: onAct, secrets: away.secrets, secretsNeeded: !!step.secrets?.length }).catch(e => { throw address && e ? Object.assign(e, { addressed: true }) : e; });
+      const text = await remoteCall({ cmd: to.cmd, env: to.env, guarded: !!to.env.CELL_TOKEN && !!away.host, cwd: away.cwd ?? dir, repo: away.repo, address, branch: away.branch, prompt, model: model && model !== FOLLOW_MODEL ? model : undefined, timeoutMs: timeout, timeoutMin: far.timeoutMin, stopWaitMs: far.stopWaitMs, permissionMode: set('permissionMode'), caller: away.caller, host: away.host, steps: to.own ? cfg.remoteSlots?.steps !== false : far.steps, signal, onNote: onAct, vars: away.vars }).catch(e => { throw address && e ? Object.assign(e, { addressed: true }) : e; });
       return { text, raw: text };
     }
     const deny = !denyOn || denyOn();
@@ -517,7 +517,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       // The agent may push; the guard screens what it sends and keeps it to its ticket's branches, and reads each commit for the same
       // words as it is made. Only this session's git sees it.
       const guard = dir ? await pushGuard(dir, { ...pushRules, ...(pushRules?.approved && ticket?.id && { approved: pushRules.approved(ticket.id) }), ...(cfg.words && { words }), remote: remote ?? 'origin', base, branches: allowedBranches(ticket, wt.branch(runId, ticket?.id)),
-        secretEnv: [...(step.secrets ?? []), ...grant].map(x => x.env) }) : null; // the names of the session's secret variables, never a value
+        secretEnv: (step.secrets ?? []).map(x => x.env) }) : null; // the names of the session's secret variables, never a value
       const own = folderOf(runId);
       if (own) mkdirSync(own, { recursive: true });
       // A run with no repository gets its kept files as its folder.
@@ -557,10 +557,9 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       if (db && runId) db.recordInputs(runId, step.id ?? '', { runbook: runbook && JSON.stringify(runbook), rules: text, brief: `${ticket.title ?? ''}\n${ticket.body ?? ''}`, lessons: lessons.length ? lessons.join('\n') : null, merges: merged || null, labels: ticket.labels?.join('\n') || null, prompt, lockfile: lockfile(dir) });
       // The 1Password items the step names (src/secrets.mjs), as environment variables; their values are masked in all it writes.
       const secrets = await secretEnv(step.secrets, { vaults: cfg.secretVaults ?? [], reader: secretReader });
-      // The items this repository's steps may read (adapters.agent.repoSecrets): read for this run alone, masked, and the only items a
-      // step on a Railway cell gets. An item of the step's own that the grant lacks keeps the step on this machine, as before.
-      const granted = await grantedEnv(grant, { vaults: cfg.secretVaults ?? [], reader: secretReader, repo: repoName });
-      const ownOnly = (step.secrets ?? []).some(s => !grant.some(g => g.vault === s.vault && g.item === s.item && g.field === s.field && g.env === s.env));
+      // The engine passes no key to another machine: a cell gives each job every key of its own vault (cell/receiver/keys.mjs). A step
+      // that names items of its own reads them here, so it runs here. adapters.agent.repoSecrets is read no more.
+      const ownOnly = !!step.secrets?.length;
       // A run the engine placed on the other machine (src/place.mjs) sends this step there. A step with 1Password items, or with
       // edits in the worktree that no commit holds, runs here: neither reaches the other machine. So does a step whose limit is
       // longer than the longest job the other machine takes (timeoutMin): there it would be killed with its work half done.
@@ -633,7 +632,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       const away = ready ? { repo: await farName(dir), branch: wt.branch(runId, ticket?.id), caller: `of:${ticket.id}`, ...(host && { host }), ...(via && { via }) }
         : homeBranch ? { repo: await farName(far.homeDir), branch: homeBranch, caller: `of:${ticket.id}`, cwd: far.homeDir, bare: true } : null;
       // Placed elsewhere, and yet the step can go nowhere but here (its limit or a sign-in of its own): never on a machine that lacks a need.
-      if (!away && !hereOk && placeKind(at) !== 'here') throw noPlace(canSend ? 'it has no branch to send' : ownOnly ? 'it reads a 1Password item the repository does not allow' : `its limit is over ${far.timeoutMin} minutes`);
+      if (!away && !hereOk && placeKind(at) !== 'here') throw noPlace(canSend ? 'it has no branch to send' : ownOnly ? 'it reads a 1Password item of its own' : `its limit is over ${far.timeoutMin} minutes`);
       if (was && ticket?.id && db) { try { setNotesHow(db, ticket.id, runId, notes?.how === 'in prompt' && away && !away.bare ? 'in prompt' : notesHow(was)); } catch {} }
       // The answer of a remote step whose branch did not come back (a fetch or push that failed): the next try fetches it again and
       // does not redo the step.
@@ -664,7 +663,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       const inTry = async (vars, account) => {
         const temp = runId && !away ? runTmpVars({ dir: makeRunTmp(runId), shims: shimFolder, env: { PATH: limiterVars().PATH ?? process.env.PATH } }) : null;
         if (db && runId) { try { db.noteRun(runId, { agent: preset }); } catch {} } // the run keeps which agent holds its steps (the ticket's now.holder)
-        const opts = { dir: dir ?? own ?? undefined, step, vars: { ...vars, ...temp, ...guard, ...(guard && { PATH: [guardBin(guard), temp?.PATH ?? process.env.PATH].join(delimiter) }), ...granted, ...secrets, ...(runId && { [RUN_VAR]: String(runId) }) }, account, signal, db, ticketId: ticket?.id, ticketBody: ticket?.body, ...(away && { away: { ...away, ...(Object.keys({ ...granted, ...farVars() }).length && { secrets: { ...granted, ...farVars() } }) } }), onAct: db && runId ? t => { try { if (away?.via) t = String(t).replace('on the other machine', 'in the job receiver of this machine'); db.noteAct(runId, mask(t)); if (away) { const l = (acts.get(runId) ?? []).concat(mask(t)).slice(-6); acts.set(runId, l); db.kv(`lastacts:${runId}`, l.join('; ')); } } catch {} } : undefined, onText: db && runId ? t => { try { db.kv(`lastmsg:${runId}`, mask(t).slice(0, 1500)); } catch {} } : undefined,
+        const opts = { dir: dir ?? own ?? undefined, step, vars: { ...vars, ...temp, ...guard, ...(guard && { PATH: [guardBin(guard), temp?.PATH ?? process.env.PATH].join(delimiter) }), ...secrets, ...(runId && { [RUN_VAR]: String(runId) }) }, account, signal, db, ticketId: ticket?.id, ticketBody: ticket?.body, ...(away && { away: { ...away, ...(Object.keys(farVars()).length && { vars: farVars() }) } }), onAct: db && runId ? t => { try { if (away?.via) t = String(t).replace('on the other machine', 'in the job receiver of this machine'); db.noteAct(runId, mask(t)); if (away) { const l = (acts.get(runId) ?? []).concat(mask(t)).slice(-6); acts.set(runId, l); db.kv(`lastacts:${runId}`, l.join('; ')); } } catch {} } : undefined, onText: db && runId ? t => { try { db.kv(`lastmsg:${runId}`, mask(t).slice(0, 1500)); } catch {} } : undefined,
           // The session's id is on record from its first line, so a session killed later can be continued (./resume.mjs cutSession).
           onInit: db && runId && ticket?.id && !away ? ({ sessionId }) => { try { recordSession(db, { ticket: ticket.id, run: runId, step: step.id ?? '', sessionId, machine: hostname(), account: account?.name ?? null, folder: dir ?? own ?? null }); } catch {} } : undefined };
         // An answer the engine refused goes back to the session that gave it (resume): only the reasons, nothing redone. A session

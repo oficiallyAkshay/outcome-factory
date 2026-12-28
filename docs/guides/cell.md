@@ -134,13 +134,16 @@ At start and before each ticket the receiver checks the tools and their versions
 
 ## Keys
 
-The receiver asks the key source for the keys named in `CELL_KEYS` at the start of every ticket, so a changed key reaches the next ticket with no restart. A key goes into the job's environment only, never into a record, a step line or a log. The source is 1Password Connect when `OP_CONNECT_HOST`, `OP_CONNECT_TOKEN` and `OP_VAULT` are set, else the cell's own variables. One item per key, titled with the key's name; with `OP_ITEM`, that one item holds every key as a field with its name. `CELL_KEY_ITEMS` names the item of a key that has its own: `{ "NAME": "title" }`, or a list of titles whose values are joined by commas in that order. A value is passed on unchanged, so a key may hold a list with commas.
+Every job gets every key of the one vault the cell reads. There is no list of key names and no map of which repository or job gets which key.
 
-`CELL_REPO_KEYS` gives some keys to one repository's jobs only.
-
-- Name the repository as `owner/name`. The receiver compares it with the address it clones, without regard to case.
-- A short name works only when `CELL_REPOS` maps it to the address that is cloned. The short name a job sends never counts.
-- A key in `CELL_KEYS` goes to every job, and a job can name any repository the GitHub token can read. Put a key that only one repository needs in `CELL_REPO_KEYS`.
+- The vault is set by `OP_CONNECT_HOST`, `OP_CONNECT_TOKEN` and `OP_VAULT` (1Password Connect). Without all three the cell reads no vault, and a job gets no key.
+- The title of an item is the name of its key. A title must be a variable name: capital letters, digits and `_`, not first a digit. The value is the item's `credential` field, else its password. With `OP_ITEM`, each field of that one item whose label is a variable name is a key too.
+- An item with another title, such as a login or a GitHub App, is not a key. A name that starts with `CELL_`, `OP_`, `ANTHROPIC_` or `CLAUDE_CODE_OAUTH` is never a key. The cell's logins (`CELL_LOGIN_ITEMS`), its GitHub Apps (`CELL_GH_READ_APPS`) and a value that is the cell's own token or the key server's sign-in are never given to a job.
+- The receiver reads the vault at the start of every ticket, so a key that is added, changed or taken out reaches the next ticket with no restart.
+- A key goes into the job's environment only, never into a record, a step line or a log. Its value is masked in the answer.
+- When the vault cannot be read, the job fails with `the keys could not be read:` and the reason. It never runs with no keys.
+- The sheet says `vault: true` when the cell is set to read a vault and a read works or the last read worked. Else it says `false`.
+- `CELL_KEYS`, `CELL_REPO_KEYS` and `CELL_KEY_ITEMS` are read no more.
 
 ## Which repository a job works on
 
@@ -163,7 +166,7 @@ A call is a job with no repository: the body has no `repo` and no `branch`.
 - When every slot is taken, a request waits up to 25 seconds. Then it gets a 429, and the caller asks again. Calls and jobs with a repository wait in two lines, each in the order of arrival. Neither line holds the other. A caller that asks again goes to the end of its line.
 - `/health` and `/room` give `slots` and `callSlots`, each with `limit` and `inUse`. `callSlots` is `null` when the limit is shared. `room` is about jobs with a repository. On a Mac, `status` gives both limits and `inUse`.
 - What a job left running ends with the job: every process that carries the job's own mark in its environment, all it started and its process group. The work of other jobs goes on.
-- A call works in an empty folder of its own, which is removed when it ends. It gets the keys of `CELL_KEYS` and the machine's GitHub token, but no key of `CELL_REPO_KEYS` and no shared build folder.
+- A call works in an empty folder of its own, which is removed when it ends. It gets every key of the vault and the machine's GitHub token, but no shared build folder.
 
 ### Options, answer and waits of a call
 
@@ -228,7 +231,7 @@ It needs the key server (`OP_CONNECT_HOST`, `OP_CONNECT_TOKEN`, `OP_VAULT`).
 
 ## Settings the engine gives a cell
 
-`CELL_TOKEN`, `CELL_REPOS` (optional: a JSON object of short name to `owner/name`), `CELL_KEYS`, `CELL_REPO_KEYS` (a JSON object of `owner/name` to the key names only its jobs get), `CELL_SLOTS`, `CELL_CALL_SLOTS` (optional, see [Calls](#calls)), `CELL_SPILLPROOF_LIST_COMMAND` (the command that prints the private word list) and `CELL_SPILLPROOF_HASHES` (the same list as salted hashes; see [Spillproof at start](#spillproof-at-start)), the Claude logins (`CELL_LOGIN_ITEMS` or `CELL_CLAUDE_TOKENS`), and `CELL_GH_READ_APPS` (optional, see [GitHub reads with a lent token](#github-reads-with-a-lent-token)).
+`CELL_TOKEN`, `CELL_REPOS` (optional: a JSON object of short name to `owner/name`), `OP_CONNECT_HOST`, `OP_CONNECT_TOKEN` and `OP_VAULT` (the vault of the keys, see [Keys](#keys)), `CELL_SLOTS`, `CELL_CALL_SLOTS` (optional, see [Calls](#calls)), `CELL_SPILLPROOF_LIST_COMMAND` (the command that prints the private word list) and `CELL_SPILLPROOF_HASHES` (the same list as salted hashes; see [Spillproof at start](#spillproof-at-start)), the Claude logins (`CELL_LOGIN_ITEMS` or `CELL_CLAUDE_TOKENS`), and `CELL_GH_READ_APPS` (optional, see [GitHub reads with a lent token](#github-reads-with-a-lent-token)).
 
 ## The client
 
@@ -243,20 +246,20 @@ It needs the key server (`OP_CONNECT_HOST`, `OP_CONNECT_TOKEN`, `OP_VAULT`).
 - The receiver holds a cancel for at most 25 seconds. After that the client asks for the status until the job has ended, inside the engine's own wait (60 seconds by default). A job that still runs then is reported as running. An older receiver says nothing of the edits, and the client makes nothing up.
 - The cell holds the private hash list from its start. `CELL_SPILLPROOF_LIST` names a list file to send with each job instead.
 - `--at <address> [--keychain <service>:<account>]` before the verb names a fixed machine, such as a Mac on the tailnet. Only there may the address be plain http, on Tailscale's own range or a tailnet machine name. `repos` prints the machine's list, which is empty when it has none.
-- It takes no `--secret-env`. A step whose repository grants sign-ins (`adapters.agent.repoSecrets`) is sent again without them and runs on the cell with none. A step that names its own sign-ins (`secrets` of the step) runs on the engine machine.
+- The engine sends no key with a job: the cell gives it the keys of its vault. `adapters.agent.repoSecrets` is read no more; a settings file that still holds it loads, and the setting is ignored. A step that names its own 1Password items (`secrets` of the step) reads them on the engine machine and runs there.
 
 ## On a Mac
 
 `node cell/mac.mjs install --root <folder> --config <file>` runs the same receiver as a launchd job, with no Docker. The listed tools are its own copies under the folder; Rust is one of them; Node, git and gh are the Mac's, and a missing or older one is reported, never installed. The Claude login is the Mac's own account pool.
 
-A key that one repository needs goes in `repoKeys` (`{ "<owner>/<name>": ["KEY"] }`), never in `keys`, which every job gets. A key that has its own vault item is named in `keyItems` (`{ "KEY": "<item title>" }`).
+Every job on the Mac gets every key of the vault `vault`, as on a cell ([Keys](#keys)). `keys`, `repoKeys` and `keyItems` of an older settings file are ignored.
 
 - `update` does not wait for the running jobs. The old receiver frees the port and finishes its own jobs, and the new version takes new jobs at once. A job the old receiver runs is still answered, cancelled and messaged through the new one. A version that is not healthy in 60 seconds goes back to the last good one. An older receiver that cannot step aside takes no new job and finishes its jobs first; then the new version starts.
 - `back` returns to the previous version. `back --off` stops the receiver and frees its port, so the job service it replaced can take it again.
 - `status` prints one JSON line. The settings file holds no secret: the service token comes from 1Password Connect at each start, and the Connect token from the login Keychain (`keychainService`) or a file only this user can read (`connectTokenFile`).
 - `callSlots` in the settings is `CELL_CALL_SLOTS`. `slots` may be 0 only when it is above 0.
 - `repos` in the settings is optional, as `CELL_REPOS` is. `toolRepos` only says where the install gets its own tools; no job gets anything from it.
-- `sheet` in the settings (`browser`, `board`, `vault`: true or false) says what this Mac has beside the shared tools, for the engine's placing. `hashList` names the file of the private word list as salted hashes, read at each start. `listCommand` is `CELL_SPILLPROOF_LIST_COMMAND`. Keep `hashList` while the pinned Spillproof reads hashes only. With neither, a push to a public repository is refused.
+- `sheet` in the settings (`browser`, `board`: true or false) says what this Mac has beside the shared tools, for the engine's placing. `vault` is no flag: the receiver reads the vault and says it. `hashList` names the file of the private word list as salted hashes, read at each start. `listCommand` is `CELL_SPILLPROOF_LIST_COMMAND`. Keep `hashList` while the pinned Spillproof reads hashes only. With neither, a push to a public repository is refused.
 - `startCheck` in the settings (`{ "command": "...", "machine": "..." }`) is `CELL_START_CHECK` and `CELL_MACHINE`: a command that must pass on this Mac before each job starts there ([start-checks](../reference/start-check.md)).
 
 ## Set up a Mac with the five things

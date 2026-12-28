@@ -306,14 +306,10 @@ setInterval(() => {
 // goes again at once without it, and that command gets the flag no more until the engine starts again.
 export function remoteCall(o) {
   const key = o.cmd.join('\0'), at = (o.now ?? Date.now)(), drop = new Set([...(DROPPED.get(key) ?? [])].filter(([, t]) => at - t < DROP_MS).map(([f]) => f));
-  // --secret-env names the sign-ins a repository's steps may read (adapters.agent.repoSecrets): a grant, not a need. A command that
-  // takes none (the cell client) gets the job without them, so a grant keeps no run off the other places (live, 2026-12-27: 46 runs
-  // in line for one slot of the engine machine). A step that names its own sign-ins needs them (secretsNeeded): it keeps the flag,
-  // the refusal stands and the step runs on the engine machine.
-  const call = { ...o, ...(drop.has('--steps') && { steps: false }), ...(drop.has('--caller') && { caller: undefined }), ...(drop.has('--address') && { address: undefined }), ...(drop.has('--secret-env') && !o.secretsNeeded && { secrets: undefined }) };
+  // The engine passes no key along: the machine that runs the job gives it every key of its own vault (cell/receiver/keys.mjs).
+  const call = { ...o, ...(drop.has('--steps') && { steps: false }), ...(drop.has('--caller') && { caller: undefined }), ...(drop.has('--address') && { address: undefined }) };
   return callOnce(call).catch(e => {
     const flag = e.refused ? optionalFlagIn(e.reason) : null;
-    if (flag === '--secret-env' && o.secretsNeeded) throw Object.assign(e, { secretsRefused: true }); // by design: the step runs on the engine machine, no fault of the job sender
     if (!flag || !call[OPTIONAL.get(flag)]) throw e;
     DROPPED.set(key, new Map([...drop].map(f => [f, DROPPED.get(key).get(f)]).concat([[flag, at]])));
     return remoteCall(o);
@@ -370,7 +366,7 @@ export const jobRepos = ({ cmd, cwd, env, spawner, waitMs }) => runJob({ cmd, ar
 // { code, out }, or null for no answer in 30 seconds or a command that did not start. A command that does not know the verb gives a
 // code other than 0 or no JSON line, and the engine composes the sheet (src/sheets.mjs).
 export const jobSheet = ({ cmd, host, cwd, env, spawner, waitMs }) => runJob({ cmd, args: ['sheet', ...(host ? ['--host', host] : [])], cwd, env, spawner, waitMs });
-const OPTIONAL = new Map([['--steps', 'steps'], ['--caller', 'caller'], ['--address', 'address'], ['--secret-env', 'secrets']]); // flag: the call's field that adds it
+const OPTIONAL = new Map([['--steps', 'steps'], ['--caller', 'caller'], ['--address', 'address']]); // flag: the call's field that adds it
 // The command line: the OPTIONAL flags it refused, each with the time it did. A refusal lasts DROP_MS, then the flag is tried again:
 // one refusal (a job service being deployed with an older version) never keeps the live steps off every later job for good.
 const DROPPED = new Map();
@@ -379,18 +375,15 @@ const UNKNOWN_FLAG = /unknown (?:argument|option|flag)s?:?\s*['"`]?(--[A-Za-z][\
 // The OPTIONAL flag a refusal names as an unknown argument, or null: such a refusal is the command's, never the ticket's.
 export const optionalFlagIn = reason => { const flag = UNKNOWN_FLAG.exec(String(reason ?? ''))?.[1]; return OPTIONAL.has(flag) ? flag : null; };
 
-function callOnce({ cmd, guarded = false, cwd, repo, address, branch, prompt, model, timeoutMs, timeoutMin = 120, stopWaitMs, permissionMode, caller, host, steps = false, signal, onNote, env = process.env, grace = REMOTE_GRACE, spawner = spawn, secrets }) {
+function callOnce({ cmd, guarded = false, cwd, repo, address, branch, prompt, model, timeoutMs, timeoutMin = 120, stopWaitMs, permissionMode, caller, host, steps = false, signal, onNote, env = process.env, grace = REMOTE_GRACE, spawner = spawn, vars }) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(Object.assign(new Error(`${cmd[0]} aborted`), { aborted: true }));
     const minutes = jobMinutes(timeoutMs, timeoutMin);
-    // The values of the items the repository allows go to the job command in its environment, never in its arguments or the prompt;
-    // the arguments name only the variables. A command that does not know the flag refuses the job: remoteCall sends it again without
-    // the granted items, and a step that names its own items runs here.
-    const secretNames = Object.keys(secrets ?? {});
+    // vars: the job command's own settings from the engine (the limiter's address and token), in its environment only. Never a key.
     const args = [...cmd.slice(1), 'run', '--kind', 'judgment', '--repo', repo, ...(address ? ['--address', address] : []), '--branch', branch, '--timeout', String(minutes),
-      ...(permissionMode ? ['--permission-mode', permissionMode] : []), ...(model ? ['--model', String(model)] : []), ...(caller ? ['--caller', caller] : []), ...(host ? ['--host', host] : []), ...(steps ? ['--steps'] : []), ...(secretNames.length ? ['--secret-env', secretNames.join(',')] : [])];
+      ...(permissionMode ? ['--permission-mode', permissionMode] : []), ...(model ? ['--model', String(model)] : []), ...(caller ? ['--caller', caller] : []), ...(host ? ['--host', host] : []), ...(steps ? ['--steps'] : [])];
     // Not the job's tag: the job's end must not kill the command before the guard has cancelled the job there.
-    const clean = Object.fromEntries(Object.entries({ ...env, ...secrets }).filter(([k, v]) => k !== 'OF_JOB_TAG' && v !== undefined));
+    const clean = Object.fromEntries(Object.entries({ ...env, ...vars }).filter(([k, v]) => k !== 'OF_JOB_TAG' && v !== undefined));
     const dir = mkdtempSync(join(tmpdir(), 'of-remote-')), idFile = join(dir, 'job');
     let child, guard, unwatch, out = '', err = '', id = null, settled = false, timer;
     const tidy = () => { clearTimeout(timer); signal?.removeEventListener('abort', onAbort); try { guard?.kill('SIGKILL'); } catch {} unwatch?.(); rmSync(dir, { recursive: true, force: true }); };
