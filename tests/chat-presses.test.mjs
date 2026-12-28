@@ -134,7 +134,7 @@ test('an unreadable store exits with an error and prints no number; a readable o
   assert.equal(good.status, 0);
   assert.equal(good.stdout, '0\n');
   const why = run('--why');
-  assert.equal(why.stdout.split('\n').filter(l => l.startsWith('missing:')).length, 4);
+  assert.equal(why.stdout.split('\n').filter(l => l.startsWith('missing:')).length, 5); // four cases and the cause line: no planted press has run yet
 });
 
 test('the planted press opens the engine page server when chatPlant.url is not set', () => {
@@ -170,6 +170,16 @@ test('--why names a missing browser as its own line', async () => {
   const db2 = board();
   await plantedPress(db2, async () => { throw new Error('page timed out'); }, () => NOW);
   assert.equal(chatOpens(db2, NOW + 60_000).why.some(l => /^missing: the press browser/.test(l)), false);
+});
+
+test('--why names the cause when no planted press exists and when the app does not answer', async () => {
+  const empty = chatOpens(board(), NOW).why;
+  assert.ok(empty.some(l => /^missing: no planted press has run yet/.test(l)));
+  const db = board();
+  await plantedPress(db, async () => { throw new Error('net::ERR_CONNECTION_REFUSED at http://127.0.0.1:7420'); }, () => NOW);
+  const why = chatOpens(db, NOW + 60_000).why;
+  assert.match(why.find(l => /did not answer/.test(l)), /^missing: the app did not answer the press: net::ERR_CONNECTION_REFUSED/);
+  assert.equal(why.some(l => /no planted press has run yet/.test(l)), false);
 });
 
 test('the engine queues the chatPlant job with no chatPlant.url: its hours do not read the setting', async () => {

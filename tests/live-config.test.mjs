@@ -136,6 +136,7 @@ function edits(work) {
     api: () => ({ busy: 7 }),
     guard: () => ({ maxLoad: 2000 }),
     chatPlant: () => ({ url: 'http://localhost:3000' }),
+    chat: () => ({ writingContract: "/tmp/contract.txt" }),
     meters: () => ({ thermal: { file: 'thermal.json' } }),
     adapters: c => ({ ...c.adapters, agent: { ...c.adapters.agent, branchPrefix: 'live/' } }),
   };

@@ -232,3 +232,10 @@ test('a green pull request that is a draft or blocked by a rule is told the caus
   const blocked = landingFault({ ...base, p: { refused: 'blocked', checks: { failing: [], pending: [], missing: [] } } }, { text: 'land it' }).sendBack;
   assert.match(blocked, /rule of the repository blocks the merge/);
 });
+
+test('a green pull request whose merge was refused with no failed check and no conflict is told to end its turn, not to merge main', () => {
+  const state = { on: 'green', pr: 113, branch: 'of/S-1', mergeError: 'the required check gate has not ended', p: { behind: false, conflicting: false, checks: { failing: [], pending: [], missing: [] } } };
+  const told = landingFault(state, { text: 'land it' }).sendBack;
+  assert.match(told, /end your turn as step 3 says and do not merge origin\/main/);
+  assert.match(told, /Merge origin\/main only for a conflict that GitHub reports \(step 5\) or for a failed check \(step 4\)/);
+});
