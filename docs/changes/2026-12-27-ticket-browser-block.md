@@ -1,0 +1,1 @@
+A ticket's text can hold one `browser` block that names the signed-in apps it needs and the live changes it may make, a filing plan ticket can carry the same object, and a run that needs an app its block lacks gets it added and starts again with no question.

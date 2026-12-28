@@ -40,7 +40,8 @@ import { addressOf, takesAddress } from '../../src/burst.mjs';
 import { SIDE_JOBS } from '../../src/job-kinds.mjs';
 import { rewriteDue } from '../../src/rewrite-due.mjs';
 import { burstCells, farLost, farUp, farFailed, farWorked, stayHere, staysHere, stayLocal, leaveFar, cellJob, cellStopped, cellGone } from './cells.mjs';
-import { startedEnv, markUsed } from '../../src/signed-in-browser.mjs';
+import { startedEnv, markUsed, lookAt, needsBrowser } from '../../src/signed-in-browser.mjs';
+import { askedApp, addApp } from '../../src/browser-field.mjs';
 import { PROOF_ASK } from '../../src/proof-typed.mjs';
 import { composeIndex, raiseInstructionAlarms, sentCounts, shippedLines, reviewMode } from '../../src/instructions.mjs';
 import { buildPack, namesPins, PACK_MAX } from './pack.mjs';
@@ -48,7 +49,7 @@ import { isDesign } from '../../src/design-gate.mjs';
 import { RUN_VAR } from '../../src/run-var.mjs';
 import { mayTake, lackWhy, OTHER, RAILWAY } from '../../src/may-host.mjs';
 import { inputsHash, openTry, closeTry, endOf, lackedTry, machineOf, ENGINE, cellName } from '../../src/tries.mjs';
-import { newestSaved, resumeStart, resumeFolder, handoverText, recordSession, cutSession, cutSessionOf, patchResumed, newestResumed, setNotesHow, notesHow, ensureResumed, UNBEGUN } from './resume.mjs';
+import { newestSaved, resumeStart, resumeFolder, handoverText, recordSession, cutSession, cutSessionOf, patchResumed, newestResumed, setNotesHow, notesHow, ensureResumed, writeResumed, UNBEGUN } from './resume.mjs';
 import { CLOSED_TICKET } from '../../src/stage.mjs';
 
 export { PRESETS };
@@ -431,7 +432,8 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     const inherited = childEnv(spec, process.env);
     const keys = spec.cmd === 'claude' && !account ? await sideKeys({ env: inherited, run }) : {};
     // The engine starts the signed-in browser when the setting names its app (a fault that retries and raises engine:browser, never a question).
-    const browser = await startedEnv(cfg.browser);
+    const needBrowser = needsBrowser([...repoNeeds, ...(step.needs ?? [])]);
+    const browser = await startedEnv(cfg.browser, { id: step.id ?? null }, { need: needBrowser });
     if (cfg.browser?.app && db) healed(db, 'browser');
     markUsed(cfg.browser);
     const keep = cfg.browser?.app ? setInterval(() => markUsed(cfg.browser), 5 * 60_000) : null;
@@ -440,7 +442,10 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     const once = async () => {
       try { return await go(); }
       catch (e) { if (spec.output === 'stream-json' && /"type"\s*:\s*"result"/.test(e.out ?? '')) return e.out; throw e; }
-      finally { clearInterval(keep); markUsed(cfg.browser); }
+      finally {
+        clearInterval(keep); markUsed(cfg.browser);
+        if (needBrowser && cfg.browser?.app) await lookAt(cfg.browser, 'run-end', { id: step.id ?? null }).catch(e => { if (e?.browserDown && db) fault(db, 'browser', e); });
+      }
     };
     // `claude` vanished from PATH (the Claude desktop app updated and removed the folder it ran from): look again, once.
     try { raw = await once(); }
@@ -796,7 +801,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
             const prev = newestResumed(db, ticket.id, runId);
             const patch = { why: left.machine !== hostname() ? 'the cut session is on another machine' : `the cut session was of the step ${left.step}, not this step`, session: left.sessionId };
             if (prev && prev.body.saved === was.key) { if ((!prev.body.why || prev.body.why === UNBEGUN) && prev.body.how !== 'session') patchResumed(db, prev, patch); }
-            else db.addEntry({ ticket: ticket.id, kind: 'resumed', key: `resumed:${runId}:${db.entries(ticket.id, 'resumed').filter(e => e.body.run === runId).length + 1}`, body: { run: runId, saved: was.key, start: null, handover: handover ?? handoverText({ saved: was, changed: { instructions, ticket }, last }), how: 'handover', holds: true, ...patch } });
+            else writeResumed(db, ticket.id, runId, { saved: was.key, handover: handover ?? handoverText({ saved: was, changed: { instructions, ticket }, last }), ...patch });
           }
         }
         if (cutAt && !said) {
@@ -809,7 +814,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
             if (how !== 'session' && !why) why = UNBEGUN;
             const patch = { how, session: cutAt.sessionId, why: how === 'session' ? undefined : why };
             if (fresh) patchResumed(db, prev, patch);
-            else db.addEntry({ ticket: ticket.id, kind: 'resumed', key: `resumed:${runId}:${db.entries(ticket.id, 'resumed').filter(e => e.body.run === runId).length + 1}`, body: { run: runId, saved: was?.key ?? null, start: null, handover: text, holds: true, ...patch } });
+            else writeResumed(db, ticket.id, runId, { saved: was?.key ?? null, handover: text, ...patch });
           };
           let began = false; // its init line came: the session started, so a cut now is a cut, not a session that would not start
           try {
@@ -875,6 +880,14 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
         // A side job runs here alone, so its answer here is a question too.
         // A passing fault is no need: no mark, no lacked try. The step waits and runs again as a short fault does (src/error-kind.mjs isPassingFault).
         if (r.status === 'blocked' && isPassingFault(r.result)) throw Object.assign(new Error(`a passing fault ended the step, so it waits and runs again: ${String(r.result).slice(0, 300)}`), { kind: 'transient', proof });
+        // A step that needs an app its ticket's browser block lacks (`needs: { app }`): when the settings hold the app, the block gets it and the step
+        // starts again with no question and no failed try; once for each app, since a block that holds it already is a question. An app the
+        // settings lack is one question that names it (src/browser-field.mjs addApp).
+        if (r.status === 'blocked' && askedApp(r.needs) !== null && db && ticket?.id) {
+          const got = addApp(db.ticket(ticket.id)?.body, askedApp(r.needs), Object.keys(cfg.browser?.apps ?? {}));
+          if (got.body) { db.rebody(ticket.id, got.body); throw Object.assign(new Error(`the step needs the app "${askedApp(r.needs)}": it is added to the browser block, and the step starts again`), { kind: 'transient', retryAt: db.now(), proof }); }
+          r = { ...r, needs: undefined, result: String(r.result ?? '').trim() || got.why, body: r.body ?? got.why };
+        }
         // A need is named from the one list only; another name is refused with its name, and the agent answers again.
         if (r.status === 'blocked' && r.needs && far) { const odd = unlisted(far, r.needs).filter(n => !String(n).startsWith('repo:')); if (odd.length) throw Object.assign(new Error(`the need ${odd.map(n => `"${n}"`).join(', ')} is not on the list of needs; name one from the list, or answer with no need`), { kind: 'fatal', proof }); }
         const lacked = far && db && runId && ticket?.id && r.status === 'blocked' && r.needs && (away || !SIDE_JOBS.has(db.run(runId)?.job)) ? lacking(seen, away ? kindAt : 'here', [r.needs].flat()) : [];

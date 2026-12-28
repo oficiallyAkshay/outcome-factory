@@ -386,6 +386,20 @@ test('a pull request closed without merging sends the agent back to open a new o
   assert.equal(e.faultCause, 'landing-unfinished');
 });
 
+test('a clean pull request whose mergeability GitHub has not settled is waited for, not sent back again and again', async () => {
+  const w = world({ turns: [(_, x) => { x.prs[7] = PR({ unknown: true }); }] });
+  const merged = [];
+  w.hub.mergePr = async (n, head) => { merged.push([n, head]); w.prs[n] = PR({ state: 'merged' }); w.differs = false; };
+  let r = await w.job(SHIPPED);
+  for (let i = 0; i < 6; i++) { w.later(15 * 60_000); r = await w.job(SHIPPED); }
+  assert.equal(r.state, 'waiting', JSON.stringify(r));
+  assert.deepEqual(w.calls.map(c => c.step.id), ['make', 'land', 'land'], 'the agent is sent back as before, then the engine waits');
+  w.prs[7] = PR();
+  for (let i = 0; i < 3 && r.state === 'waiting'; i++) { w.later(15 * 60_000); r = await w.job(SHIPPED); }
+  assert.equal(r.state, 'done', JSON.stringify(r));
+  assert.deepEqual(merged, [[7, 'h1']]);
+});
+
 test('a clean pull request the engine could not merge sends its agent back with the reason GitHub gave', async () => {
   const w = world({ turns: [(_, x) => { x.prs[7] = PR(); }] });
   w.hub.mergePr = async () => { throw new Error('Pull request is not mergeable: a review thread is unresolved'); };
@@ -393,4 +407,32 @@ test('a clean pull request the engine could not merge sends its agent back with 
   for (let i = 0; i < 3 && r.state === 'waiting'; i++) { w.later(15 * 60_000); r = await w.job(SHIPPED); }
   const last = w.calls.at(-1), told = [].concat(last.instructions, last.landing ?? []).join('\n');
   assert.match(told, /GitHub refused: Pull request is not mergeable: a review thread is unresolved/);
+});
+
+test('a merge GitHub refuses once for a clean pull request is tried again by the engine, and the agent is not sent back a third time', async () => {
+  const w = world({ turns: [(_, x) => { x.prs[7] = PR(); }] });
+  let tries = 0;
+  w.hub.mergePr = async n => { if (++tries === 1) throw new Error('Base branch was modified. Review and try the merge again.'); w.prs[n] = PR({ state: 'merged' }); w.differs = false; };
+  let r = await w.job(SHIPPED);
+  for (let i = 0; i < 4 && r.state === 'waiting'; i++) { w.later(15 * 60_000); r = await w.job(SHIPPED); }
+  assert.equal(r.state, 'done', JSON.stringify(r));
+  assert.equal(tries, 2);
+  assert.deepEqual(w.calls.map(c => c.step.id), ['make', 'land', 'land']);
+});
+
+test('a merge GitHub refuses the same way at the same commit waits for GitHub, and does not send the agent back again and again', async () => {
+  const w = world({ turns: [(_, x) => { x.prs[7] = PR(); }] });
+  w.hub.mergePr = async () => { throw new Error('Pull request is not mergeable: a review is required'); };
+  let r = await w.job(SHIPPED);
+  for (let i = 0; i < 6 && r.state === 'waiting'; i++) { w.later(15 * 60_000); r = await w.job(SHIPPED); }
+  assert.equal(r.state, 'waiting', JSON.stringify(r));
+  assert.ok(w.calls.filter(c => c.step.id === 'land').length === 3, 'the agent is told with the reason once, then the run waits, not on every look');
+});
+
+test('a clean pull request still a draft at the commit its agent was told about waits for GitHub, and is not sent back again and again', async () => {
+  const w = world({ turns: [(_, x) => { x.prs[7] = PR({ refused: 'draft' }); }] });
+  let r = await w.job(SHIPPED);
+  for (let i = 0; i < 6 && r.state === 'waiting'; i++) { w.later(15 * 60_000); r = await w.job(SHIPPED); }
+  assert.equal(r.state, 'waiting', JSON.stringify(r));
+  assert.equal(w.calls.filter(c => c.step.id === 'land').length, 2, 'told once at this commit, then the run waits');
 });

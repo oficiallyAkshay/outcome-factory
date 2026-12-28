@@ -407,8 +407,15 @@ export const INTAKE_FAMILIES = [
   F('mainred:', 'src/main-red.mjs', 'text'), F('mainwait:', 'src/main-red.mjs', 'ms'), F('parked-by-hand:', 'src/hand-park.mjs', 'ms'),
   F('burst:', 'adapters/agent/railway.mjs', 'json'), F('cellsave:', 'adapters/agent/cells.mjs', 'json'), F('pushfaults:', 'adapters/agent/cells.mjs', 'json'),
   F('report:', 'src/report.mjs', 'json'), F('livecheck:', 'src/live-check.mjs', 'json'), F('linear:', 'adapters/tracker/linear.mjs', 'json'),
-  F('github-issues:', 'adapters/tracker/github-issues.mjs', 'json'), F('tracker:', 'adapters/tracker/core.mjs', 'json'),
+  F('github-issues:', 'adapters/tracker/github-issues.mjs', 'json'), F('limiter:', 'src/limiter.mjs', 'json'), F('tracker:', 'adapters/tracker/core.mjs', 'json'),
 ];
+// One check of an entry's body against the shape of its kind: addEntry, rewriteEntry and patchEntry all run it.
+function assertBody(kind, body) {
+  const shape = SCHEMAS.entry.$defs[kind];
+  if (!shape) throw new Error(`an entry kind is not known: ${kind}`);
+  const bad = validate(shape, body);
+  if (bad.length) throw Object.assign(new Error(`invalid ${kind} entry body: ${bad.map(x => `${x.path}: ${x.message}`).join('; ')}`), { errors: bad });
+}
 const covers = (f, name) => (/[:-]$/.test(f.prefix) ? name.startsWith(f.prefix) : name === f.prefix);
 // The family that owns a name, or null.
 export const ownerOfKey = name => INTAKE_FAMILIES.find(f => covers(f, String(name))) ?? null;
@@ -1710,16 +1717,15 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     // The body of a `resumed` or `saved` entry is written again in place: how the start went, or the new ids of its commits. No other
     // kind changes once written. A job's handle has it, behind the fence (forRun). False: there is no such entry.
     rewriteEntry(key, body) {
+      const row = st(`SELECT kind FROM entries WHERE key=? AND kind IN ('resumed','saved')`).get(key);
+      if (row) assertBody(row.kind, body);
       const r = st(`UPDATE entries SET body=? WHERE key=? AND kind IN ('resumed','saved')`).run(JSON.stringify(body), key);
       if (r.changes) changed('entry');
       return r.changes === 1;
     },
     addEntry(e) {
       assertValid('entry', e);
-      const shape = SCHEMAS.entry.$defs[e.kind];
-      if (!shape) throw new Error(`an entry kind is not known: ${e.kind}`);
-      const bad = validate(shape, e.body);
-      if (bad.length) throw Object.assign(new Error(`invalid ${e.kind} entry body: ${bad.map(x => `${x.path}: ${x.message}`).join('; ')}`), { errors: bad });
+      assertBody(e.kind, e.body);
       const key = e.key ?? `${e.ticket}:${e.kind}:${e.round ?? 0}:${JSON.stringify(e.body)}`;
       // The one writer of an owner question (src/questions.mjs, ask, writes through here). A question that repeats the ticket's last one,
       // which he answered with one of its choices and no words, on the same state is not written: the state is the words, the ticket's
@@ -1807,9 +1813,11 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     eventsKeyed: prefix => st('SELECT key, type, ticket, at FROM events WHERE key >= ? AND key < ? ORDER BY at, rowid').all(prefix, `${prefix}\uffff`),
     // Add fields to the body of one stored entry (the fault record keeps the id of the fix ticket it filed or joined).
     patchEntry(key, patch) {
-      const row = st('SELECT body FROM entries WHERE key=?').get(key);
+      const row = st('SELECT kind, body FROM entries WHERE key=?').get(key);
       if (!row) return false;
-      st('UPDATE entries SET body=? WHERE key=?').run(JSON.stringify({ ...JSON.parse(row.body), ...patch }), key);
+      const body = JSON.parse(JSON.stringify({ ...JSON.parse(row.body), ...patch })); // as stored: an undefined field is gone
+      assertBody(row.kind, body);
+      st('UPDATE entries SET body=? WHERE key=?').run(JSON.stringify(body), key);
       changed('entry');
       return true;
     },
@@ -2267,13 +2275,11 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     limitFaults: ({ service, kind, since = 0 } = {}) => st('SELECT service, kind, run, cause, at FROM limiter_faults WHERE at>=? AND (? IS NULL OR service=?) AND (? IS NULL OR kind=?) ORDER BY id')
       .all(since, service || null, service || null, kind || null, kind || null),
     // The limiter's record, oldest first: { service, kind, event, at }; narrowed by service, kind, event and a time to start from.
-    limitLogs: ({ service, kind, event, since = 0 } = {}) => st('SELECT service, kind, event, at FROM limiter_log WHERE at>=? AND (? IS NULL OR service=?) AND (? IS NULL OR kind=?) AND (? IS NULL OR event=?) ORDER BY id')
-      .all(since, service || null, service || null, kind || null, kind || null, event || null, event || null),
-    // The limiter's three tables keep `days` days (the hourly pass, src/engine-alarm.mjs); an ask is dropped by the time it was asked.
-    pruneLimiter(days = LIMITER_DAYS) {
-      const before = now() - days * DAY;
-      return api.tx(() => st('DELETE FROM limiter_log WHERE at<?').run(before).changes + st('DELETE FROM limiter_faults WHERE at<?').run(before).changes + st('DELETE FROM limiter_asks WHERE asked<?').run(before).changes);
-    },
+    limitLogs: ({ service, kind, event, since = 0 } = {}) => st(`SELECT service, kind, event, at FROM limiter_log WHERE at>=? ${service ? 'AND service=?' : ''} ${kind ? 'AND kind=?' : ''} ${event ? 'AND event=?' : ''} ORDER BY id`)
+      .all(since, ...[service, kind, event].filter(Boolean)),
+    // Rows of the limiter's three tables older than `before` go; an ask not yet opened is kept while it is still asked.
+    limitPrune: before => st('DELETE FROM limiter_log WHERE at<?').run(before).changes + st('DELETE FROM limiter_faults WHERE at<?').run(before).changes
+      + st('DELETE FROM limiter_asks WHERE asked<?').run(before).changes,
     kv(name, value) {
       const sk = slotKey(name), row = sk && st('SELECT slot FROM runs WHERE id=?').get(sk[1]);
       if (row) {

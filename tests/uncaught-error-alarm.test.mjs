@@ -16,7 +16,8 @@ test('an unhandled rejection raises one engine alarm that names the cause', asyn
     const cfg = join(dir, 'outcome-factory.json');
     writeFileSync(cfg, JSON.stringify({ lanes: [{ id: 'main', catchAll: true, slots: 1, mode: 'live' }], port: 47390, paused: true, db: 'work.db' }));
     const pre = join(dir, 'pre.mjs');
-    writeFileSync(pre, "setTimeout(() => { Promise.reject(new Error('planted cause 7')); }, 3000).unref();\n");
+    // Planted only once the engine listens for it: a slow machine takes longer than any fixed wait, and an earlier one ends the process.
+    writeFileSync(pre, "const t = setInterval(() => { if (!process.listenerCount('unhandledRejection')) return; clearInterval(t); Promise.reject(new Error('planted cause 7')); }, 100); t.unref();\n");
     const bin = join(dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'of.mjs');
     child = spawn(process.execPath, ['--no-warnings', '--import', pre, bin, 'serve', '--config', cfg], { stdio: 'ignore', env: { ...process.env, OF_HOME: dir, OF_TELEMETRY_TEST: '1' } });
     let rows = [];

@@ -160,3 +160,23 @@ test('a missing Chrome or puppeteer-core is named in the failed press', async ()
   const b = await plantedPress(db, browserDrive({ url: 'http://x', chrome: '/bin/chrome', load: async () => { throw new Error('nope'); } }), () => NOW);
   assert.match(b.error, /puppeteer-core is not installed/);
 });
+
+test('--why names a missing browser as its own line', async () => {
+  const db = board();
+  await plantedPress(db, browserDrive({ url: 'http://x', chrome: '/bin/chrome', load: async () => { throw new Error('nope'); } }), () => NOW);
+  const why = chatOpens(db, NOW + 60_000).why;
+  assert.equal(why.filter(l => /^missing: the press browser/.test(l)).length, 1);
+  assert.match(why.find(l => /^missing: the press browser/.test(l)), /puppeteer-core is not installed/);
+  const db2 = board();
+  await plantedPress(db2, async () => { throw new Error('page timed out'); }, () => NOW);
+  assert.equal(chatOpens(db2, NOW + 60_000).why.some(l => /^missing: the press browser/.test(l)), false);
+});
+
+test('the engine queues the chatPlant job with no chatPlant.url: its hours do not read the setting', async () => {
+  const { readFileSync } = await import('node:fs');
+  const line = readFileSync(new URL('../bin/of.mjs', import.meta.url), 'utf8').split('\n').find(l => /^\s*chatPlant: \{ hours:/.test(l));
+  assert.ok(line, 'the periodic table holds a chatPlant job');
+  assert.match(line, /hours: plantHours,/);
+  assert.doesNotMatch(line.split('run:')[0], /chatPlant\??\.url/);
+  assert.match(line, /url: plantUrl\(b\.cfg\)/);
+});
