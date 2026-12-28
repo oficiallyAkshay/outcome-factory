@@ -89,7 +89,6 @@ for (const [name, pull, says] of [
   ['red', { checks: { failing: ['gate'], pending: [], cancelled: [] } }, /adds two.*expected 4, got 5/s],
   ['in conflict', { conflicting: true }, /conflicts with main/],
   ['green and not merged', {}, /it is not merged/],
-  ['green with a required check that never started', { checks: { failing: [], pending: [], cancelled: [], missing: ['gate'] } }, /never started: gate.*Close the pull request and open it again/s],
   ['with running checks', { checks: { failing: [], pending: ['gate'], cancelled: [] } }, /checks still run: gate/],
 ]) test(`an old run that waits for its merge with its pull request ${name} reaches its agent at the next look, by itself`, async () => {
   const w = world({ turns: [merges(42)], prs: { 42: PR(pull) } }), { db } = w;
@@ -491,8 +490,7 @@ test('a clean pull request with checks that fail on main too, told once at its c
 // A check of the newest head that is not listed yet is no ended check: no build is told to merge on it.
 for (const [name, checks, wait] of [
   ['none listed yet (a push seconds ago)', { failing: [], pending: [], cancelled: [], none: true }, false],
-  ['none listed yet, in the first look of a wait', { failing: [], pending: [], cancelled: [], none: true }, true],
-  ['a required check that has not started, in the first look of a wait', { failing: [], pending: [], cancelled: [], missing: ['gate'] }, true],
+  ['a required check that has not started', { failing: [], pending: [], cancelled: [], missing: ['gate'] }, false],
   ['a check queued or running', { failing: [], pending: ['gate'], cancelled: [] }, false],
 ]) test(`landingState reads a head with ${name} as checking`, async () => {
   const w = world({ prs: { 7: PR({ checks }) } });
@@ -503,12 +501,11 @@ for (const [name, checks, wait] of [
   assert.equal(s.on, 'checks');
 });
 
-test('landingState reads an unlisted required check as green once the wait outlasts its window', async () => {
+test('landingState leaves the window of an unlisted check to the wait once it has begun', async () => {
   const w = world({ prs: { 7: PR({ checks: { failing: [], pending: [], cancelled: [], missing: ['gate'] } }) } });
   w.db.startRun({ id: 'r1', ticket: 'A-1', job: 'build', runbook: SHIPPED });
   w.db.setPr('r1', 7);
   holdLanding(w.db, 'r1');
-  w.later(QUIET_MS + 1);
   const s = await landingState({ db: w.db, run: 'r1', ticket: w.db.ticket('A-1'), outputs: {}, step: {}, adapters: w.adapters });
   assert.equal(s.on, 'green');
 });

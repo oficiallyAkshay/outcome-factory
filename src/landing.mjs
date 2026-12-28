@@ -193,10 +193,11 @@ export async function landingState({ db, run, ticket, outputs, step, adapters, c
   // cannot start again before it ends), and a commit whose agent already heard of the failure (the rest of its checks may tell it more).
   const failed = p.checks?.failing?.length > 0;
   if (p.checks?.pending?.length && (!failed || p.checks.cancelledAt || heardRed(db, run, ticket, p.head))) return { on: 'checks', ...found };
-  // A check of the newest head that GitHub does not list yet (none at all, or a required one that has not started) is no ended check: the
-  // pull request reads as checking for the first START_MS / QUIET_MS of the wait, so no agent is told to merge while one may still appear.
-  const c = p.checks ?? {}, limit = c.none ? START_MS : c.missing?.length ? QUIET_MS : 0, w = landWait(db, run);
-  if (!failed && limit && (w ? db.now() - w.began < limit : !!c.none)) return { on: 'checks', ...found };
+  // A check of the newest head that GitHub does not list yet (none at all, or a required one that has not started) is no ended check: with no
+  // wait begun yet the pull request reads as checking, so no agent is told to merge while one may still appear. The wait then holds the
+  // START_MS / QUIET_MS window itself (src/steps.mjs).
+  const c = p.checks ?? {};
+  if (!failed && !landWait(db, run) && (c.none || c.missing?.length)) return { on: 'checks', ...found };
   return { on: failed ? 'red' : 'green', ...found };
 }
 
