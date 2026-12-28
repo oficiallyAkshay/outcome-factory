@@ -40,6 +40,8 @@ export const SERVICES = {
 import { MINUTE, HOUR } from './time.mjs';
 // A turn its run did not take in this time is given up (the run was stopped).
 const TURN_STALE = HOUR;
+// The limiter's tables keep rows this long (its readers look back days, never more).
+export const KEEP = 7 * 24 * HOUR;
 // One of a kind with no pace of its own is given up sooner, and its room goes back to the caps: its asker went another way (the pull
 // request merged, the checks ran again). In one busy hour 90 of the 399 turns the cap counted were of this sort (live, 2026-12-25).
 const TURN_LEFT = 5 * MINUTE;
@@ -55,7 +57,7 @@ const orderKey = t => (t.asked ?? t.at) + (t.rank === 'urgent' ? -URGENT_EARLY :
 const key = service => `limiter:${service}`;
 const row = (rows, service) => { const r = rows[service]; if (!r) throw new Error(`No limiter row for the service ${service}`); return r; };
 function read(db, service) {
-  let s; try { s = JSON.parse(db.kv(key(service))); } catch { /* none yet */ }
+  let s; try { s = db.kvJson(key(service)); } catch { /* none yet */ }
   return { wait: 0, until: 0, trial: null, gaps: {}, floor: {}, next: {}, last: {}, turns: {}, stamps: [], ...s };
 }
 const write = (db, service, s) => db.kv(key(service), JSON.stringify(s));
@@ -112,6 +114,7 @@ const turn = (db, service, r, kind, run, rank = 'normal') => db.tx(() => {
     if (i >= 0) s.stamps.splice(i, 1);
   }
   s.stamps = s.stamps.filter(x => x > now - HOUR);
+  if (now - (s.pruned ?? 0) > HOUR) { s.pruned = now; db.limitPrune(now - KEEP); } // the tables only grow otherwise
   for (const [c, xs] of Object.entries(s.crowds ?? {})) if (!xs.some(x => x > now - HOUR)) delete s.crowds[c];
   if (r.apart?.includes(kind)) { delete s.turns[run]; write(db, service, s); record(db, service, kind, 'turn'); return null; }
   let at = s.turns[run]?.at;
@@ -150,13 +153,16 @@ const turn = (db, service, r, kind, run, rank = 'normal') => db.tx(() => {
 // Before the write: null when this run may go, else { kind: 'wait'|'pace', at, why? } (the caller words the hold).
 // paced: false is a write that takes no turn (an update of what is already there); a shared wait still holds it.
 export function hold(db, service, kind, run, { paced = true, rows = SERVICES, rank = 'normal' } = {}) {
-  const r = row(rows, service), s = read(db, service), now = db.now();
-  mend(r, s, now);
-  if (!s.wait) return paced ? turn(db, service, r, kind, run, rank) : null; // no refusal is on record
-  if (now < s.until) return { kind: 'wait', at: s.until };
-  if (s.trial && s.trial.run !== run && now - s.trial.at < TRIAL_STALE) return { kind: 'wait', at: now + LOOK, why: 'another run tries first' };
-  write(db, service, { ...s, trial: { run, at: now } });
-  return null;
+  const r = row(rows, service);
+  return db.tx(() => {
+    const s = read(db, service), now = db.now();
+    mend(r, s, now);
+    if (!s.wait) return paced ? turn(db, service, r, kind, run, rank) : null; // no refusal is on record
+    if (now < s.until) return { kind: 'wait', at: s.until };
+    if (s.trial && s.trial.run !== run && now - s.trial.at < TRIAL_STALE) return { kind: 'wait', at: now + LOOK, why: 'another run tries first' };
+    write(db, service, { ...s, trial: { run, at: now } });
+    return null;
+  });
 }
 
 // After the write, with its result: 'pass', 'refused' (the service's limit) or 'other' (any other fault: recorded with its kind and `cause`).
@@ -212,19 +218,26 @@ export function settle(db, service, kind, run, result, { rows = SERVICES, after 
 
 // A run that ends or is lost gives its turn back: its time goes from the caps and from the pace of its kind, so the runs behind it move up.
 // A turn the run already used (it went out) is spent and stays. Returns whether a turn was given back.
+// A turn is keyed by the run itself or, for a job's write, by `job:<run>:<id>`: both go back.
 export function release(db, service, run, { rows = SERVICES } = {}) {
   const r = row(rows, service);
+  const ofRun = k => k === run || k.startsWith(`job:${run}:`);
   return db.tx(() => {
-    const s = read(db, service), t = s.turns[run];
-    db.limitUnask(service, run); // an ask that never opened is no wait to count
-    if (!t) { if (s.trial?.run === run) write(db, service, { ...s, trial: null }); return false; }
-    delete s.turns[run];
-    const i = s.stamps.indexOf(t.at); if (i >= 0) s.stamps.splice(i, 1);
-    const same = Object.values(s.turns).filter(x => x.kind === t.kind);
-    if (same.length) s.next[t.kind] = Math.max(...same.map(x => x.at + gapOf(r, s, t.kind)));
-    else delete s.next[t.kind];
-    if (s.trial?.run === run) s.trial = null;
+    const s = read(db, service);
+    let gave = false;
+    for (const id of Object.keys(s.turns).filter(ofRun)) {
+      const t = s.turns[id];
+      db.limitUnask(service, id); // an ask that never opened is no wait to count
+      delete s.turns[id];
+      const i = s.stamps.indexOf(t.at); if (i >= 0) s.stamps.splice(i, 1);
+      const same = Object.values(s.turns).filter(x => x.kind === t.kind);
+      if (same.length) s.next[t.kind] = Math.max(...same.map(x => x.at + gapOf(r, s, t.kind)));
+      else delete s.next[t.kind];
+      gave = true;
+    }
+    db.limitUnask(service, run);
+    if (s.trial && ofRun(s.trial.run)) s.trial = null;
     write(db, service, s);
-    return true;
+    return gave;
   });
 }

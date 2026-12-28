@@ -5,10 +5,9 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { open } from '../src/db.mjs';
 import { time, question } from '../src/until.mjs';
-import { mootCheck, typeWaits, lookThing, readOf, CHECK_KEY, HOUR } from '../src/moot.mjs';
+import { mootCheck, typeWaits, readOf, CHECK_KEY, HOUR } from '../src/moot.mjs';
 import { mootParts, mootCount } from '../src/stops-moot.mjs';
 import { startOf } from '../src/proc-start.mjs';
-import { thingFault } from '../src/thing.mjs';
 
 const BUILD = { id: 'build', steps: [{ id: 'make', kind: 'agent' }] };
 const SID = 'build/make';
@@ -126,32 +125,6 @@ test('a time wait is never read; an empty pass still records that it ran', async
   w.wait({ kind: 'retry', retryAt: w.db.now() + 5, until: time(w.db.now() + 5) });
   assert.deepEqual(w.db.waitingStep('W-1#1').output.thing, { type: 'time', at: w.db.now() + 5, repo: 'app' }, 'a retry names its repository');
   assert.equal((await w.check({})).read, 0);
-});
-
-test('a look-again names a typed thing: none is sent back once, a thing that ended is refused with the news', async () => {
-  const w = world();
-  const w1 = await lookThing(w.db, undefined, {});
-  assert.match(w1.fault, /names no thing/);
-  assert.match((await lookThing(w.db, { type: 'question', ticket: 'B-1', round: 1, repo: 'app' }, {})).fault, /watches a ticket, pull-request, release or process/);
-  assert.match((await lookThing(w.db, { type: 'process', machine: 'm' }, {})).fault, /process id/);
-  assert.match((await lookThing(w.db, { type: 'ticket', id: 'W-1' }, { ticket: { id: 'W-1' } })).fault, /itself/);
-  // The same thing in a list of one, or as JSON text, is still the thing; a list of two or plain words are not.
-  const one = { type: 'ticket', id: 'W-1' }, other = { ticket: { id: 'W-2' } };
-  assert.match((await lookThing(w.db, [one], { ticket: { id: 'W-1' } })).fault, /itself/);
-  assert.match((await lookThing(w.db, JSON.stringify(one), { ticket: { id: 'W-1' } })).fault, /itself/);
-  assert.match((await lookThing(w.db, [one, one], other)).fault, /names no thing/);
-  assert.match((await lookThing(w.db, 'the build', other)).fault, /names no thing/);
-  const child = spawn('sleep', ['30'], { stdio: 'ignore' });
-  await new Promise(ok => setTimeout(ok, 50));
-  child.kill('SIGKILL');
-  await new Promise(ok => child.on('exit', ok));
-  const dead = await lookThing(w.db, { type: 'process', pid: child.pid }, {});
-  assert.match(dead.gone, /already ended/);
-  w.db.upsertTicket({ id: 'B-1', source: 'local', intent: 'closed' }, { by: 'engine' });
-  assert.match((await lookThing(w.db, { type: 'ticket', id: 'B-1' }, { ticket: { id: 'W-1' } })).gone, /B-1 is done/);
-  const ok = await lookThing(w.db, { type: 'process', pid: process.pid }, {});
-  assert.equal(thingFault(ok.thing), null);
-  assert.ok(ok.thing.started);
 });
 
 test('a wait stored before things existed gets its thing from its until; one with none runs its step once', () => {

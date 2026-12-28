@@ -54,12 +54,16 @@ const ALLOWED = {
   'src/proof-scenarios.mjs': 'calls a scratch engine on 127.0.0.1: no remote answer',
   'src/push.mjs': 'sends the phone alert when an event happens; no timer sends it, and a refused push drops its subscription',
   'src/setup.mjs': 'install and doctor, run by hand: no timer reaches them',
+  'src/cookie-import.mjs': 'reads the owner\'s keychain item with the local security command: ' + LOCAL,
+  'src/browser-live-check.mjs': 'starts the worker\'s local browser, a stand-in server on 127.0.0.1 and the local ps, lsof and open commands for the live check, run by hand: ' + LOCAL + '; no timer reaches it',
   'src/signed-in-browser.mjs': 'starts the local signed-in browser and reads its debugging address: ' + LOCAL,
   'src/spillproof.mjs': 'runs the local Spillproof command before a repository goes public, from a job step: ' + JOB,
   'src/start-check.mjs': 'runs the owner\'s start check command before a job starts on this machine: ' + LOCAL,
   'src/steps.mjs': 'runs the commands of a step: ' + JOB,
   'src/trial-watcher.mjs': 'starts local test processes and reads the process table from a trial run by hand: ' + LOCAL + '; no timer reaches it',
   'src/trial-changes.mjs': 'calls a scratch engine on 127.0.0.1 from a trial run by hand, or once at the engine\'s start after an update: no remote answer, no timer',
+  'src/trial-reader.mjs': 'lowers its own disk priority with one local ionice call in the trial process: no remote answer, no timer',
+  'src/trial-window.mjs': 'calls a scratch engine on 127.0.0.1 from a trial run by hand, and the live reading of the serving engine: no remote answer',
   'src/update.mjs': 'the probe starts the new version of this engine and calls it on 127.0.0.1; the update\'s remote calls go through the leaf',
 };
 

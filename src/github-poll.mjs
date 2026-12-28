@@ -90,7 +90,7 @@ export function githubPoll(db, { repos = () => ({}), prefix, kernel = processKer
 
   async function list(id, since) {
     const [repo, event] = id.split(' '), key = `ghpoll:${id}`;
-    let kept = JSON.parse(db.kv(key) ?? 'null');
+    let kept = db.kvJson(key);
     // A proof that began counting earlier than the list was read from reads it again whole.
     if (!kept || since < kept.since) kept = { since };
     else if (SEEN[event] && !kept.seen) delete kept.hash; // read whole once, to learn what can emit
@@ -155,10 +155,10 @@ export function githubPoll(db, { repos = () => ({}), prefix, kernel = processKer
 
   // The list of each repository with a required check, from an hour before the first read, so a main that is red already is seen.
   const mains = () => [...new Set(Object.values(repos() ?? {}).filter(r => r?.github && r.requiredCheck).map(r => `${r.github} main-checked`))]
-    .map(id => [id, JSON.parse(db.kv(`ghpoll:${id}`) ?? 'null')?.since ?? now() - 3_600_000]);
+    .map(id => [id, db.kvJson(`ghpoll:${id}`)?.since ?? now() - 3_600_000]);
   // The culprit runs of each such repository whose main is red or whose repair has no answer yet (a green one is not read).
   const culprits = () => [...new Set(Object.values(repos() ?? {}).filter(r => r?.github && r.requiredCheck && wantsCulprit(db, r.github)).map(r => `${r.github} culprit-runs`))]
-    .map(id => [id, JSON.parse(db.kv(`ghpoll:${id}`) ?? 'null')?.since ?? now() - 3_600_000]);
+    .map(id => [id, db.kvJson(`ghpoll:${id}`)?.since ?? now() - 3_600_000]);
 
   // No answer from GitHub for `silentMs` is an alarm that names the cause; the poll keeps asking at each pass.
   const SILENT = 'ghpoll:silent';
@@ -189,7 +189,7 @@ export function githubPoll(db, { repos = () => ({}), prefix, kernel = processKer
   function dueLists(asked) {
     const all = lists(), busy = busyRepos();
     return all.filter(([id, since]) => {
-      const [repo, event] = id.split(' '), kept = JSON.parse(db.kv(`ghpoll:${id}`) ?? 'null');
+      const [repo, event] = id.split(' '), kept = db.kvJson(`ghpoll:${id}`);
       if (health?.live(repo) && kept && !kept.resume && since >= kept.since && !(SEEN[event] && !kept.seen)) return now() - (asked[id] ?? 0) >= backupMs;
       if (!busy || busy.has(repo.toLowerCase()) || !kept || kept.resume || since < kept.since || (SEEN[event] && !kept.seen)) return true;
       if (now() - (kept.changed ?? 0) < RECENT_MS || wantsCulprit(db, repo)) return true;
@@ -201,7 +201,7 @@ export function githubPoll(db, { repos = () => ({}), prefix, kernel = processKer
   return {
     async pass() {
       keepRepoNames(db, Object.fromEntries(Object.entries(repos() ?? {}).filter(([, r]) => r?.github).map(([k, r]) => [k, r.github])));
-      const all = lists().map(([id]) => id), was = JSON.parse(db.kv(ASKED) ?? '{}'), asked = Object.fromEntries(all.filter(id => was[id]).map(id => [id, was[id]]));
+      const all = lists().map(([id]) => id), was = (db.kvJson(ASKED) ?? {}), asked = Object.fromEntries(all.filter(id => was[id]).map(id => [id, was[id]]));
       let added = 0, failed = null;
       const todo = dueLists(asked), settings = repos();
       const open = todo.filter(([id]) => !held.has(id)); // a refused list is not asked, so its lack of an answer is no silence beside one that is

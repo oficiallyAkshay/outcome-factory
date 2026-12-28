@@ -1,0 +1,1 @@
+The engine now merges a clean pull request itself when red checks of an unrelated cause used up every send-back to its agent. Before, the next clean look failed the landing step with "open and not merged".

@@ -12,7 +12,7 @@ const fileWith = extra => { const f = join(mkdtempSync(join(tmpdir(), 'of-cards-
 test('cards.npm ships off and settings gives it to the app', () => {
   const f = fileWith({});
   assert.equal(npmCardOn(f), false);
-  assert.deepEqual(settings(f).cards, { npm: false, reviews: false });
+  assert.deepEqual(settings(f).cards, { npm: false, commands: false, reviews: false });
 });
 
 test('cards.npm is read live: on, then off, with no restart', () => {

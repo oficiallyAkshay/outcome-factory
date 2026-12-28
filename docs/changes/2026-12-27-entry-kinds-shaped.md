@@ -1,0 +1,1 @@
+Every stored entry kind now has required fields in `schemas/entry.json`, and `rewriteEntry` and `patchEntry` check a body against its kind's shape the same way `addEntry` does, so a bad body throws instead of being stored.

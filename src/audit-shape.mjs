@@ -37,9 +37,11 @@ export function reshape(text) {
   return kept.includes(AUDIT_SHAPE) ? `${kept}\n` : `${kept}\n\n${AUDIT_SHAPE}\n`;
 }
 
+// A tracker may escape the brackets (\[key\]) and an earlier pass may have stacked keys, so the findings key may be followed by more keys.
+const FINDINGS_KEY = /\\?\[[\w.-]+-findings\\?\](?:\s*\\?\[[\w.-]+\\?\])*\s*$/i;
 // Is the ticket an audit or a round by its title (never a fix ticket)? The one rule of scheduledAudits and lookJobOf. Pure.
 // A title that ends in a findings line key ("[name-findings]") is a ticket filed from findings: a fix, never an audit.
-export const auditTitle = t => /\b(?:audit|round)\b/i.test(t?.title ?? '') && !/\bfix(?:es|ed|ing)?\b/i.test(t?.title ?? '') && !/\[[\w.-]+-findings\]\s*$/i.test(t?.title ?? '');
+export const auditTitle = t => /\b(?:audit|round)\b/i.test(t?.title ?? '') && !/\bfix(?:es|ed|ing)?\b/i.test(t?.title ?? '') && !FINDINGS_KEY.test(t?.title ?? '');
 const open = t => (t.intent ?? 'open') === 'open' || t.intent === 'held';
 // The open round and audit tickets under a schedule parent, at any depth: a title with "audit" or "round", never a fix ticket. A ticket
 // set to `Owner review: yes`, by its own text or that of a ticket above it, has the owner's pick on purpose and is left out. Pure.
@@ -72,7 +74,7 @@ export function fixShape(db) {
 export const isAudit = (ticket, tickets, runbookId) => runbookId === 'audit' || scheduledAudits(tickets ?? []).some(t => t.id === ticket?.id);
 
 // The words of the first prompt of an audit, so its done result names the two fields the end check reads (auditFaults) the first time.
-export const AUDIT_RESULT = 'This ticket is an audit. Your done RESULT line also gives "skill": the path or pinned commit of the copy of the skill you read, and "parts": one entry for each part the ticket text names, { "part", "ran" } with what was run, or { "part", "notRun", "lacks" } with the thing this machine lacks. An audit result without both is sent back.\n';
+export const AUDIT_RESULT = 'This ticket is an audit. Your done RESULT line also gives "skill": the path or pinned commit of the copy of the skill you read, and "parts": one entry for each part the ticket text names, { "part", "ran" } with what was run, or { "part", "notRun", "lacks" } with the thing this machine lacks. An audit result without both is sent back. When you read PostHog, also give "posthog": { repo, from, to, complete, gap (only when complete is false), reports, installs, bad, tickets: [{ key, faults, verdict }], fixes: [{ ticket, faults, version, ran, returned }] } (docs/reference/faults.md); a "posthog" object with a missing or wrong field is sent back.\n';
 
 // What a done audit result owes: `skill` (the copy of the skill it read) and `parts` (each part its text names: { part, ran } with what
 // was run, or { part, notRun, lacks } with what this machine lacks). A part left out for any reason but a lack, or a missing list or

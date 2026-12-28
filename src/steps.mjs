@@ -12,7 +12,7 @@ import { choiceFaults, askAgain, reportFaults, settledFaults, askSettled } from 
 import { keep, isRef } from './pictures.mjs';
 import { isDocument, keepDocument, textOf, lostDocument } from './documents.mjs';
 import { budgetHold, budgetOver } from './actions-budget.mjs';
-import { landingState, landingFault, openBefore, landNow, mayLand, mergesOf, needsLook, branchOf, landWait, holdLanding, endLandWait, landNews, freeRound, failsAsMain, afterNext, LAND, LAND_NEWS, STILL_RUNS_MS, CANCEL_WAIT_MS, QUIET_MS, START_MS, LONG_MS } from './landing.mjs';
+import { landingState, landingFault, roundsSpent, openBefore, landNow, mayLand, mergesOf, needsLook, branchOf, landWait, holdLanding, endLandWait, landNews, freeRound, failsAsMain, afterNext, LAND, LAND_NEWS, STILL_RUNS_MS, CANCEL_WAIT_MS, QUIET_MS, START_MS, LONG_MS } from './landing.mjs';
 import { oneLook } from './one-look.mjs';
 import { NO_CHANGE } from '../adapters/github.mjs';
 import { redTests, waitMain, waitsMain, isRepair, MAIN_PASSED } from './main-red.mjs';
@@ -408,15 +408,31 @@ export function builtins(adapters, rules = {}) {
       }
       // A clean pull request its agent was already sent back for, at the same commit, and still not merged: the engine merges it, with the head it read, rather than send it back again and again.
       const sent = db.entries(ticket.id, 'instruction').filter(x => x.key.startsWith(`redo:${run}:`) && x.body?.landing === 'green' && (x.body.head ?? null) === (s.p?.head ?? null)).length;
+      // No round is left to send the agent back with (red checks of an unrelated cause spent them, then the checks of a new head passed): the engine merges the clean pull request, since a send-back would only fail the step.
+      const noRounds = s.on === 'green' && roundsSpent(db, { run, ticket, sid: ctx.key?.slice(run.length + 1) ?? '', max: ctx.step?.maxRedo ?? 2 });
       // A required check that never started, after the agent was told at this commit, is one only an outside poster can set (a status posted from another machine): another send-back changes nothing, so the run waits for its message.
       // A rule of the repository that blocks a clean pull request (a review, a ruleset) is no work of the agent either: it waits for GitHub's message.
-      if (s.on === 'green' && n !== null && sent && (s.p?.checks?.missing?.length || s.p?.refused === 'blocked')) return holdOn({ pr: n, head: s.p.head ?? null, next: looked + QUIET_MS });
-      if (s.on === 'green' && n !== null && s.p?.head && sent && !s.p.refused && !s.p.behind && !s.p.unknown && !s.p.checks?.missing?.length && !s.p.checks?.onMain?.length && own.mergePr) {
+      // Checks that fail on main too (the agent was told to end its turn): another send-back at the same commit changes nothing, so the run waits for main to pass.
+      // GitHub has not yet said whether it merges (mergeability unsettled): the agent can do nothing and the engine cannot merge, so it looks again.
+      if (s.on === 'green' && n !== null && (sent || noRounds) && (s.p?.checks?.missing?.length || s.p?.checks?.onMain?.length || s.p?.refused === 'blocked' || s.p?.refused === 'draft' || s.p?.behind || s.p?.unknown)) return holdOn({ pr: n, head: s.p.head ?? null, next: looked + QUIET_MS });
+      if (s.on === 'green' && n !== null && s.p?.head && (sent || noRounds) && !s.p.refused && !s.p.behind && !s.p.unknown && !s.p.checks?.missing?.length && !s.p.checks?.onMain?.length && own.mergePr) {
         let mergeError = null;
         const done = await Promise.resolve(own.mergePr(n, s.p.head)).then(() => true, e => { if (e?.retryAt || e?.rateLimited) throw e; mergeError = String(e?.message ?? e).slice(0, 400); return false; });
         if (done) return holdOn({ pr: n, head: s.p.head, next: looked + START_MS });
+        // A first refusal at a commit is often GitHub's own lag (the base moved, a status not yet settled): the engine looks again once before it sends the agent back for it.
+        const seen = `merge-seen:${run}:${s.p.head}`;
+        if (!db.entrySeq(seen)) {
+          db.addEntry({ ticket: ticket.id, kind: 'finding', key: seen, body: { run, error: mergeError } });
+          return holdOn({ pr: n, head: s.p.head, next: looked + QUIET_MS });
+        }
+        // A refusal at the same commit, after the agent was told one (GitHub words it a little differently each time, so the text is not compared): no agent can clear it by being sent back again, so the run waits for GitHub's next message.
+        const refusal = `merge-refused:${run}:${s.p.head}`, told = db.entries(ticket.id, 'finding').find(x => x.key === refusal)?.body;
+        if (told) return holdOn({ pr: n, head: s.p.head, next: looked + QUIET_MS });
+        db.addEntry({ ticket: ticket.id, kind: 'finding', key: refusal, body: { error: mergeError, at: looked } });
         throw back({ ...s, mergeError });
       }
+      // A clean pull request whose head was not read, after the agent was told: no new send-back says more, so the run waits for GitHub's next message.
+      if (s.on === 'green' && n !== null && (sent || noRounds) && !s.p?.head) return holdOn({ pr: n, head: s.p.head ?? null, next: looked + QUIET_MS });
       throw back(s);
     })),
     'github.deploy.done': async ({ db, run, ticket, outputs }) => {

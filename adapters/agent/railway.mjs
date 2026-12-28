@@ -246,7 +246,7 @@ export function railwayCells({ settings, finish = [], vaults = [], reader, fetch
 }
 
 const save = (db, c) => db.kv(`${CELL}${c.id}`, JSON.stringify(c));
-const json = (db, key, or) => { try { return JSON.parse(db.kv(key) ?? 'null') ?? or; } catch { return or; } };
+const json = (db, key, or) => { try { return db.kvJson(key) ?? or; } catch { return or; } };
 
 // A start that failed: the 3rd in a row raises one alarm with the reason, and from then on the next start waits 1, 2, 4 ... minutes,
 // at most 15. A cell that comes up ends the count and clears the alarm.
@@ -272,7 +272,7 @@ function gated(db, api, say) {
       return r;
     } catch (e) {
       if (!e.limited) throw e;
-      const was = (() => { try { return JSON.parse(db.kv(HELD) ?? 'null'); } catch { return null; } })(), n = (was?.n ?? 0) + 1;
+      const was = db.kvJson(HELD), n = (was?.n ?? 0) + 1;
       const ms = e.afterMs ?? Math.min(HOUR, MINUTE * 2 ** (n - 1)), until = db.now() + ms;
       const at = new Date(until).toISOString(), why = `Railway limits the engine's calls (429 Too Many Requests): ${e.afterMs == null ? `the next call goes at ${at}, after a wait of ${Math.round(ms / MINUTE)} minutes` : `Railway asked to wait until ${at}, and no call goes before then`}`;
       db.kv(HELD, JSON.stringify({ until, n, why }));
@@ -298,7 +298,7 @@ async function sweep(db, api, say, all = false) {
     out.set(c.id, true);
   }
   const due = burstCells(db).filter(c => STOPS.has(c.state) && (all || ((c.nextAt ?? 0) <= now && !cellSaving(db, c.id))));
-  const lost = (() => { try { return JSON.parse(db.kv(PENDING) ?? 'null'); } catch { return null; } })();
+  const lost = db.kvJson(PENDING);
   const look = lost && (lost.nextAt ?? 0) <= now;
   if (!due.length && !look) return out;
   const asked = new Set();
@@ -392,7 +392,7 @@ async function cellPass(db, burst, { api, say, finish, upMs }) {
   if (!b) return stopAll('the burst is closed');
   // The running cost: the cell-time of the cells that are starting or up, added on each tick, for the whole burst (ms) and for
   // the hour that runs now (hourMs). A new hour starts from $0: the cap is dollars in one hour, not dollars in the whole burst.
-  const spendKey = `${SPEND}${b.id}`, spend = JSON.parse(db.kv(spendKey) ?? `{"ms":0,"at":${now}}`);
+  const spendKey = `${SPEND}${b.id}`, spend = (db.kvJson(spendKey) ?? JSON.parse(`{"ms":0,"at":${now}}`));
   const added = Math.max(0, now - spend.at) * all().filter(c => c.state === 'up' || c.state === 'starting').length;
   if (spend.from === undefined || now - spend.from >= HOUR) { spend.from = now; spend.hourMs = 0; }
   else spend.hourMs += added;

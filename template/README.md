@@ -53,7 +53,9 @@ Run it again to pull the newest config. Add `--no-service` to skip the service f
 | `updaters` | `[]` | Tools that update themselves on a machine: each `{ "tool", "machine", "version" }`, where `version` is the `sh` command that prints the installed version. A blocked question of how a listed tool's version reaches its machine is not asked: the step waits, `serve` reads the version back every 5 minutes, and a match logs a `release-wait` entry and resumes the run. See `outcome-factory serve`. |
 | `learn` | `{}` | `everyHours`: the interval of the learning pass. Off when not set. |
 | `strays` | `{}` | `everyHours` (default 1): the interval of the stray pull request sweep. |
+| `cards` | `{}` | Cards of the app. `commands` (default `false`) draws a question's commands as cards; it ships off, the engine reads it live, and a card that cannot draw leaves the question in its usual form. |
 | `chatPlant` | `{}` | The planted chat press each hour: `url` of the app (default: the engine's own page server), `chrome` and `selectors` (optional). See [questions](../docs/reference/questions.md). |
+| `chat` | `{}` | `writingContract`: the path of a text file on this machine. Its whole text goes to the chat reply agent and is never logged or stored; with none, or an unreadable file, a short built-in contract is used. `answersOutcome`: the outcome whose line the answers check files a wrong reply under (with none, the check job does not run); `answersLine` (default 1), `answersRepo` and `judgeModel` tune it. |
 | `githubPollSeconds` | `30` | How often the engine reads GitHub for the pull requests, CI runs and releases a waiting proof names; 0 turns it off. |
 | `pullBackoffSeconds` | `30` | The base wait after a failed tracker pull; it doubles per failure in a row. |
 | `pullBackoffMaxMinutes` | `15` | The longest wait after failed pulls. |
@@ -125,7 +127,7 @@ model) and gives one check-in for each; the engine counts them, sets each line's
 `index/proof-check.md` (the engine's shipped file, then the config's own lines). A paused work stream, or one with 0 slots, starts no check
 and writes the check-in "skipped: stream paused"; a check past the limit waits until one ends.
 
-When the count leaves a proof red (a check-in that misses after the one before it met, a Clock proof that missed 3 check-ins in a row and never met, or unread), a second step, `why` (`index/proof-why.md`), runs in the same session on
+When the count leaves a proof red (a check-in that misses after the one before it met, a Clock proof that missed 3 check-ins in a row with no fix open, or unread), a second step, `why` (`index/proof-why.md`), runs in the same session on
 the work stream's build model. It finds out why and picks one of four for each red proof: not yet (nothing is filed), work (one build
 ticket under the line; the proof keeps counting while it is open, and the line closes once it is done and a good reading follows), cannot read (an unread check-in with the reason; a
 ticket only when the same reason repeats) or proof is wrong (the corrected proof is saved through the edit route; a looser target is

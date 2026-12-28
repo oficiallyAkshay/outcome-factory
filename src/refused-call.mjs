@@ -60,7 +60,7 @@ export async function guarded(db, { name, target, settings = null, signIn = 'log
     // A refusal is held and the inputs differ: the call is allowed again, and the log says what allowed it.
     if (held != null && !quiet) {
       release();
-      const was = JSON.parse(db.kv(`${PARTS}${id}`) ?? 'null');
+      const was = db.kvJson(`${PARTS}${id}`);
       allowed({ db, call: name, target }, !was ? 'inputs changed' : was.start !== parts.start ? 'engine start' : was.settings !== parts.settings ? 'settings changed' : 'sign-in changed');
     }
   } catch {}

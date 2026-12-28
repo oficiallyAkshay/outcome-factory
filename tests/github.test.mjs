@@ -160,16 +160,17 @@ test('a run that still runs beats a finished run of its workflow that holds canc
   assert.deepEqual((await gh([['pr view', { state: 'OPEN', statusCheckRollup: alone }]]).g.pr(3)).checks, { failing: ['test 1/5', 'gate'], pending: [], cancelled: ['https://x/runs/2'], cut: [{ name: 'test 1/5' }] });
 });
 
-test('failed checks go back for a fix once every check has finished', async () => {
+test('a failed check goes back for a fix at once, also while another check still runs', async () => {
   const w = (failing, pending = []) => builtins({ github: fakeHub({ pr: async () => view({ checks: { failing, pending, cancelled: [] } }) }) }).waits['github.pr.merged'](ctx());
-  await assert.rejects(w(['gate'], ['shard 2']), e => e.landing === 'checks' && e.free && !e.checksFailed);
+  await assert.rejects(w([], ['shard 2']), e => e.landing === 'checks' && e.free && !e.checksFailed);
+  await assert.rejects(w(['gate'], ['shard 2']), e => e.checksFailed && /checks failed on pull request 9: gate/.test(e.message));
   await assert.rejects(w(['gate', 'shard 4']), e => e.checksFailed && /checks failed on pull request 9: gate, shard 4/.test(e.message));
 });
 
 test('one github.pr.merged check reads the pull request once', async () => {
   const f = fake([plenty, ['compare/abc...main', { files: [] }], ['pr view', JSON.stringify({ state: 'OPEN', mergeable: 'MERGEABLE', statusCheckRollup: [], headRefOid: 'abc', baseRefName: 'main', files: [] })]]);
   const hub = github({ repo: 'o/r', run: viaPrView(f.run) });
-  await assert.rejects(builtins({ github: hub }).waits['github.pr.merged'](ctx()), e => e.landing === 'green');
+  await assert.rejects(builtins({ github: hub }).waits['github.pr.merged'](ctx()), e => e.landing === 'checks');
   assert.equal(f.calls.filter(c => c.includes('commits/abc/check-runs')).length, 1, 'the checks of the head are read once');
 });
 
@@ -817,11 +818,22 @@ test('a required aggregate with no entry while the other checks of the head stil
   const job = (name, status, conclusion) => ({ __typename: 'CheckRun', name, status, conclusion });
   const running = (await pr([job('scope', 'COMPLETED', 'SUCCESS'), job('test (ubuntu-latest, 24, 1/5)', 'IN_PROGRESS', null)])).checks;
   assert.equal('missing' in running, false);
-  assert.deepEqual(running.pending, ['gate']);
+  assert.deepEqual(running.pending, ['test (ubuntu-latest, 24, 1/5)', 'gate']);
   assert.deepEqual(running.running, ['test (ubuntu-latest, 24, 1/5)']);
   const none = (await pr([job('scope', 'COMPLETED', 'SUCCESS')])).checks;
   assert.deepEqual(none.missing, ['gate']);
   assert.deepEqual(none.pending, []);
+});
+
+// Only `gate` is required. A queued job that no rule requires used to be in neither list, so the pull request read as green and its agent was
+// started to merge, which GitHub refused while the job had not ended.
+test('a queued check of the newest commit that no rule requires keeps the pull request pending', async () => {
+  const pr = rollup => gh([['pr view', { state: 'OPEN', statusCheckRollup: rollup }]], { requiredCheck: 'gate' }).g.pr(3);
+  const job = (name, status, conclusion) => ({ __typename: 'CheckRun', name, status, conclusion });
+  const queued = (await pr([job('gate', 'COMPLETED', 'SUCCESS'), job('test (macos-latest, 24)', 'QUEUED', null)])).checks;
+  assert.deepEqual(queued.pending, ['test (macos-latest, 24)']);
+  assert.deepEqual(queued.failing, []);
+  assert.deepEqual((await pr([job('gate', 'COMPLETED', 'SUCCESS'), job('test (macos-latest, 24)', 'COMPLETED', 'SUCCESS')])).checks.pending, []);
 });
 
 // A push that cuts off a run starts a newer run of the same workflow. The cut run's aggregate still sits in the rollup with its failure; the

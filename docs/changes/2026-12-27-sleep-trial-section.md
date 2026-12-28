@@ -1,0 +1,1 @@
+The engine now runs the hidden-window sleep trial at each start that has no valid record, so the trial file gets its sleep section with a record, a switch, an override and readings that survive a restart.

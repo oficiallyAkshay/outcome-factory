@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { READERS, versionOf } from './trial.mjs';
-import { ensureWatcher, running } from './job-watcher.mjs';
+import { ensureWatcher, running, listFile } from './job-watcher.mjs';
 
 export const TRIAL_JOBS = 20;
 const alive = p => { try { process.kill(p, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
@@ -49,11 +49,13 @@ export async function realRun({ jobs = TRIAL_JOBS } = {}) {
       for (const p of [job, group, tagged]) p.unref();
       fleet.push({ job: job.pid, group: group.pid, tagged: tagged.pid, tag });
     }
-    await sleep(300);
+    // A job is ended only once the watcher's list holds it and its group: on a slow machine 20 jobs take seconds to be listed, and a job
+    // ended before that is one the watcher never knew.
+    const listed = async f => until(() => { try { const { jobs: on } = JSON.parse(readFileSync(listFile(dir), 'utf8')); return fleet.every(j => on[j.job] && f(on[j.job], j)); } catch { return false; } }, 20_000);
     await say(sock, fleet.flatMap(j => [{ op: 'job', job: j.job, tag: j.tag }])); // the job's line comes before its groups'
-    await sleep(300);
+    await listed(() => true);
     await say(sock, fleet.map(j => ({ op: 'group', job: j.job, pid: j.group })));
-    await sleep(500);
+    await listed((e, j) => e.groups[j.group]);
     for (const j of fleet) hit(j.job);
     const left = () => fleet.filter(j => alive(j.job) || alive(j.group) || alive(j.tagged)).length;
     await until(() => left() === 0, 20_000);
