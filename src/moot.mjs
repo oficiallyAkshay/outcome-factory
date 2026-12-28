@@ -96,7 +96,7 @@ export async function mootCheck(db, { readers = {}, save = async () => {}, repoG
       await repoGone(r, t, res.why);
     } else {
       db.tx(() => {
-        db.addEntry({ ticket: r.ticket, kind: 'instruction', key, body: { text: mootCame(t, res.why) } });
+        db.addEntry({ ticket: r.ticket, kind: held.output?.live ? 'note' : 'instruction', key, body: { text: mootCame(t, res.why) } }); // a live check waits for its next look: no agent reads this
         db.setStep(r.id, held.id, 'waiting', { ...held.output, moot: { thing: t, why: res.why, at: now }, thing: { type: 'time', at: now, ...(t.repo ? { repo: t.repo } : {}) }, until: time(now) });
       });
     }

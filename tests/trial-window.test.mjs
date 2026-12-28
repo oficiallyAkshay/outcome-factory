@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { trialGuard, CHANGES } from '../src/trial.mjs';
-import { runLightWindowTrial, runSleepTrial, liveReading } from '../src/trial-window.mjs';
+import { runLightWindowTrial, runSleepTrial, liveReading, windowTrialAtStart } from '../src/trial-window.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 function setup() {
@@ -48,5 +48,33 @@ test('a live reading is added for each look, only while the change is on', async
     await liveReading(g, 'light-window', 'http://127.0.0.1:1', 't'); // nothing listens: a false reading, never a throw
     const r = JSON.parse(readFileSync(join(dir, 'trial.json'), 'utf8'))['light-window'].readings;
     assert.equal(r.length, n + 1); assert.equal(r.at(-1).ok, false);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('the start gives the live file a sleep section that holds across a restart, and an owner off is kept', async () => {
+  const { dir, file, db, g } = setup();
+  try {
+    writeFileSync(file, JSON.stringify({ jobs: { on: false, record: null, override: null, readings: [] } }));
+    assert.equal(await windowTrialAtStart({ guard: g, dbFile: db }), 'new');
+    let s = JSON.parse(readFileSync(file, 'utf8')).sleep;
+    assert.deepEqual(Object.keys(s).sort(), ['on', 'override', 'readings', 'record']);
+    assert.equal(s.on, true); assert.equal(s.readings.length, 1);
+    for (const k of ['ok', 'detail', 'at']) assert.ok(k in s.readings[0]);
+    const again = trialGuard({ file, root }); // a restart: the section and its readings are as they were, and no second trial runs
+    assert.equal(await windowTrialAtStart({ guard: again, dbFile: db }), 'new');
+    assert.equal(JSON.parse(readFileSync(file, 'utf8')).sleep.readings.length, 1);
+    again.override('sleep', 'off');
+    assert.equal(await windowTrialAtStart({ guard: again, dbFile: db }), 'old');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a hidden window that reads, or wakes to another board, gives a reading with ok false', async () => {
+  const { dir, g } = setup();
+  try {
+    g.register(); // the section exists
+    const { READERS } = await import('../src/trial.mjs');
+    assert.equal(READERS.sleep({ differences: 0, reads: 1 }).ok, false);
+    assert.equal(READERS.sleep({ differences: 1, reads: 0 }).ok, false);
+    assert.equal(READERS.sleep({ differences: 0, reads: 0 }).ok, true);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
