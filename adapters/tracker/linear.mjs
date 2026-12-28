@@ -6,7 +6,7 @@ import { rolesOf, withAsked, roleLink } from '../../src/roles.mjs';
 import { FIELDS, issuesQuery, LINKS, closedAmong, filesOf, UPLOADS } from './linear-queries.mjs';
 import { registerWebhooks } from './linear-webhook.mjs';
 import { stableId as idOf, statusMap, statusKey, ticketRules, ticketParts, fileLabels, filed, keyedClient, writeOnce, writeOrUpdate, outcomeScope, pullChanged, wholeEvery,
-  pushStages, recentStates, isBacklog, fitsOf, statusView, unpark, putFile, getFile } from './core.mjs';
+  pushStages, recentStates, isBacklog, fitsOf, alike, statusView, unpark, putFile, getFile } from './core.mjs';
 
 const API = 'https://api.linear.app/graphql';
 export const MARKER = '[outcome-factory]';
@@ -19,10 +19,6 @@ export const MARKER = '[outcome-factory]';
 const DEFAULT_STATES = { in: { Triage: 'held', Backlog: 'held', Duplicate: 'stopped',
   unstarted: 'open', started: 'open', completed: 'done', canceled: 'stopped', duplicate: 'stopped', backlog: 'held', triage: 'held' },
   out: { ready: 'Todo', running: 'In Progress', done: 'Done', stopped: 'Canceled' } };
-// A write by a name the team lacks fits each state of the same Linear type whose name holds no ticket (never Triage, blocked,
-// review, waiting, hold: a ticket filed there would sit for ever). One fit is taken; two or more are an ask: nothing is written.
-const TYPE_OF = { todo: 'unstarted', inprogress: 'started', done: 'completed', canceled: 'canceled', cancelled: 'canceled', backlog: 'backlog' };
-const alike = (status, s) => s.type === TYPE_OF[statusKey(status)] && !/triage|block|review|wait|hold|pause/i.test(s.name);
 export function linear({
   apiKey = process.env.LINEAR_API_KEY, team, fetchImpl = fetch, jobLabels = {}, defaultJob = 'build', designJob = null, gateTitles = [], gateLabels = [], minRemaining = 5, now = () => Date.now(),
   parentJob = 'review', // the job a parent ticket runs (the outcome review), so every outcome is reviewable
@@ -248,3 +244,6 @@ export function linear({
   };
   return api;
 }
+
+// The descriptor adapters/tracker/index.mjs lists: how the engine, setup and the fault counts know this tracker.
+export const descriptor = { kind: 'linear', connector: 'linear', keyEnv: 'LINEAR_API_KEY', labels: true, make: (config, { scope, designJob }) => linear({ ...scope, ...config, designJob }) };
