@@ -14,7 +14,7 @@ import { isEnabled } from '../src/limiter.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 // Without what this test's own session may hold.
-const clean = extra => ({ ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('OF_'))), ...extra });
+const clean = extra => ({ ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('OF_') || k === 'OF_RUN_TMP_ROOT')), ...extra });
 const listen = async (db, token) => { const api = createApi(db, { token }); await new Promise(r => api.listen(0, '127.0.0.1', r)); return { api, url: `http://127.0.0.1:${api.address().port}` }; };
 
 test('a job process gives its agent session both variables, and the session follows a restart of the engine', async () => {
