@@ -409,7 +409,7 @@ export function builtins(adapters, rules = {}) {
       // A clean pull request its agent was already sent back for, at the same commit, and still not merged: the engine merges it, with the head it read, rather than send it back again and again.
       const sent = db.entries(ticket.id, 'instruction').filter(x => x.key.startsWith(`redo:${run}:`) && x.body?.landing === 'green' && (x.body.head ?? null) === (s.p?.head ?? null)).length;
       // No round is left to send the agent back with (red checks of an unrelated cause spent them, then the checks of a new head passed): the engine merges the clean pull request, since a send-back would only fail the step.
-      const noRounds = s.on === 'green' && roundsSpent(db, { run, ticket, sid: ctx.key.slice(run.length + 1), max: ctx.step?.maxRedo ?? 2 });
+      const noRounds = s.on === 'green' && roundsSpent(db, { run, ticket, sid: ctx.key?.slice(run.length + 1) ?? '', max: ctx.step?.maxRedo ?? 2 });
       // A required check that never started, after the agent was told at this commit, is one only an outside poster can set (a status posted from another machine): another send-back changes nothing, so the run waits for its message.
       // A rule of the repository that blocks a clean pull request (a review, a ruleset) is no work of the agent either: it waits for GitHub's message.
       // Checks that fail on main too (the agent was told to end its turn): another send-back at the same commit changes nothing, so the run waits for main to pass.
