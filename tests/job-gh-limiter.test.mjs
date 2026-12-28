@@ -44,7 +44,7 @@ test('with the engine out of reach the write waits, says so once, and goes out w
   const r = rig(async (url) => { if (/turn$/.test(url) && down-- > 0) throw new Error('ECONNREFUSED'); return { ok: true, status: 200, json: async () => ({ go: true }) }; });
   assert.equal(await main(['issue', 'create'], r.opts), 0);
   assert.equal(r.said.length, 1);
-  assert.match(r.said[0], /limiter cannot be reached.*goes out when the engine is back/);
+  assert.match(r.said[0], /waits for the limiter: it cannot be reached.*goes out when the limiter is back/);
   assert.equal(r.ran.length, 1);
 });
 
