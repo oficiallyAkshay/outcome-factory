@@ -15,6 +15,7 @@ import { SIDE_JOBS, HERE_JOBS, SIDE_LIMIT } from './job-kinds.mjs';
 import { busyReason } from '../adapters/platform/index.mjs';
 import { rewriteDue } from './rewrite-due.mjs';
 import { clock } from './time.mjs';
+import { hereWaiting, HERE_LAST } from './here-wait.mjs';
 
 export { rewriteDue, burstCells, limitOf, farLost };
 const KEPT = OPEN_RUN; // a run in one of these may go on: its place stays
@@ -62,9 +63,11 @@ function readCells(db) {
 export function hereUse(db, { L, total = L.total, machine = total, remote = null, localCap = Infinity, heatCap = Infinity }, except = null) {
   const { local: onThis, remote: onOther, burst } = cells(db), stopping = db.runsIn('cancelling').filter(r => !SIDE_JOBS.has(r.job));
   const other = r => r.id !== except;
+  const limit = Math.max(0, Math.min(total - (remote?.slots ?? 0), localCap));
   return {
+    keep: localKeep(db, limit).here,
     busy: [...onThis, ...stopping.filter(r => !isAway(db, r.id))].filter(other).length,
-    limit: Math.max(0, Math.min(total - (remote?.slots ?? 0), localCap)),
+    limit,
     // The machine total as Settings give it (`slots`): the slots of the streams do not lower it.
     settings: Math.max(0, Math.min(machine - (remote?.slots ?? 0), heatCap)),
     lanes: L ? Object.fromEntries([...L.lanes, ...L.pools].map(x => [x.id, x.slots])) : {},
@@ -72,13 +75,40 @@ export function hereUse(db, { L, total = L.total, machine = total, remote = null
   };
 }
 // Why a run that runs only here, of the work stream `lane`, waits now; null when it may work. anyStream: a proof check the owner
-// asked for, in a stream with no slot: it takes a slot of the machine alone.
-export function hereWait(use, lane, { anyStream = false } = {}) {
+// asked for, in a stream with no slot: it takes a slot of the machine alone. ignoreKeep: read the wait as if no slot were kept for
+// a build (src/place.mjs localKeep): the mark of a wait asks it, so a slot that is kept is no wait of its own.
+export const HERE_FULL = 'no free slot on this machine';
+export function hereWait(use, lane, { anyStream = false, ignoreKeep = false } = {}) {
   if (!anyStream && use.lanes[lane] !== undefined && use.used[lane] >= use.lanes[lane]) return `no free slot in the work stream ${lane}`;
   const limit = anyStream ? Math.max(use.limit, use.settings) : use.limit;
-  if (use.busy < limit) return null;
-  return limit === 0 ? 'no slot is set for this machine' : 'no free slot on this machine';
+  if (use.busy < limit) return !ignoreKeep && use.busy >= limit - (use.keep ?? 0) ? 'the free slot of this machine is kept for a build that waits' : null;
+  return limit === 0 ? 'no slot is set for this machine' : HERE_FULL;
 }
+
+// The local slots the machine leaves free for the other kind of run (nothing running is stopped). A proof check and a review (HERE_JOBS)
+// and a build or design that may run only here share the local slots, and builds that fail on the other places once held all of them
+// while about 40 checks were due (live, 2026-12-28). With 2 or more local slots: while a check or review waits for a slot of this machine
+// and none works here, a build or design leaves one slot free (build: 1); and the other way round, while a build or design that may run
+// only here waits and none works here, checks and reviews leave one (here: 1). With 1 slot the two kinds take turns: the kind that did
+// not take the slot last goes first. The waits are the marks of src/here-wait.mjs. limit: the local slots now.
+export function localKeep(db, limit) {
+  const none = { build: 0, here: 0 };
+  if (!(limit >= 1)) return none;
+  const wantHere = hereWaiting(db, 'here'), wantBuild = hereWaiting(db, 'builds');
+  if (!wantHere && !wantBuild) return none;
+  const runs = cells(db).local;
+  let build = wantHere && !runs.some(r => HERE_JOBS.has(r.job)), here = wantBuild && !runs.some(r => !HERE_JOBS.has(r.job) && !SIDE_JOBS.has(r.job));
+  if (build && here) {
+    if (limit >= 2) return none;
+    if (db.kv(HERE_LAST) === 'here') build = false; else here = false;
+  }
+  return { build: build ? 1 : 0, here: here ? 1 : 0 };
+}
+// Is every local slot in use now (the limit read as roomHere reads it)? The wait of a build for a slot counts only then.
+export const localFull = (db, { total, remote = null, localCap = Infinity }) => {
+  const limit = Math.max(0, Math.min(total - (remote?.slots ?? 0), localCap));
+  return limit > 0 && cells(db).local.length >= limit;
+};
 
 // The longest limit, in ms, of the agent steps a runbook holds, those of the runbooks it reaches through workflow steps included
 // (src/runner.mjs bundleOf); 0 for none. limitMs: the agent's own limit of a step (adapters/agent/cli.mjs).
@@ -160,7 +190,16 @@ export function onCells(db) {
 // The order a new start and a go-on try the places: the Production Mac ('remote'), Railway ('burst'), this Mac ('local').
 export const ROUTE_ORDER = ['remote', 'burst', 'local'];
 export function seats(db, { remote, total, held = null, caps = {}, onNone = null }) {
-  if (!remote) return Object.assign((ticket, full = false) => (full ? null : 'local'), { hereLimit: total, could: (ticket, full = false) => (full ? [] : ['local']), far: () => false, off: () => null, railway: () => false, only: () => true, why: () => null, places: () => [PLACE_WORDS.here], hold: (kind, full = false) => (full ? null : 'local'), wanted: 0 });
+  const localLimit = Math.max(0, Math.min(total - (remote?.slots ?? 0), caps["local"] ?? Infinity)), kept = localKeep(db, localLimit);
+  // The slots kept for the other kind of run (localKeep): a build or design leaves `kept.build`, a check or review `kept.here`.
+  const keepOf = ticket => (SIDE_JOBS.has(ticket?.job) ? 0 : HERE_JOBS.has(ticket?.job) ? kept.here : kept.build);
+  if (!remote) {
+    // With remote slots off every run is local and nothing limits it here, but a slot kept for the other kind is not given away.
+    let given = 0;
+    const room = ticket => !keepOf(ticket) || cells(db).local.length + given + keepOf(ticket) < localLimit;
+    const seatOff = (ticket, full = false) => { if (full || !room(ticket)) return null; if (!SIDE_JOBS.has(ticket?.job)) given++; return 'local'; };
+    return Object.assign(seatOff, { hereLimit: total, could: (ticket, full = false) => (full || !room(ticket) ? [] : ['local']), far: () => false, off: () => null, railway: () => false, only: () => true, why: () => null, places: () => [PLACE_WORDS.here], hold: (kind, full = false) => (full ? null : 'local'), wanted: 0 });
+  }
   const used = cells(db), open = !held && !(Number(db.kv(DOWN) ?? 0) > db.now());
   const free = freeSlots({ remote, total, used, caps, limit: (key, n) => limitOf(db, key, n), freeCells: () => freeCells(db) });
   const KIND = { other: 'remote', cells: 'burst', here: 'local' };
@@ -176,7 +215,7 @@ export function seats(db, { remote, total, held = null, caps = {}, onNone = null
   const could = (ticket, full = false, _ms, runId = null) => {
     if (SIDE_JOBS.has(ticket?.job)) return ['local']; // it runs here beside the slots and uses none
     const left_ = left(ticket, runId).map(p => KIND[p]);
-    return ROUTE_ORDER.filter(k => left_.includes(k) && free[k] > 0 && up(k) && (!full || k === 'burst'));
+    return ROUTE_ORDER.filter(k => left_.includes(k) && free[k] - (k === 'local' ? keepOf(ticket) : 0) > 0 && up(k) && (!full || k === 'burst'));
   };
   const seat = (ticket, full = false, _ms, runId = null) => {
     if (SIDE_JOBS.has(ticket?.job)) return 'local'; // it runs here beside the slots and uses none
@@ -201,7 +240,7 @@ export function seats(db, { remote, total, held = null, caps = {}, onNone = null
   const why = (ticket, runId = null) => placeWhy(db, ticket, remote, runId);
   const places = (ticket, runId = null) => card(ticket, runId).map(p => PLACE_WORDS[p]);
   // free now: a place left to it is up and has a free slot.
-  const takes = (ticket, runId = null) => !SIDE_JOBS.has(ticket?.job) && card(ticket, runId).some(p => free[KIND[p]] > 0 && up(KIND[p]));
+  const takes = (ticket, runId = null) => !SIDE_JOBS.has(ticket?.job) && card(ticket, runId).some(p => free[KIND[p]] - (KIND[p] === 'local' ? keepOf(ticket) : 0) > 0 && up(KIND[p]));
   Object.assign(seat, { off, railway, why, places, takes, could });
   return Object.assign(seat, { hereLimit: Math.max(0, Math.min(total - remote.slots, caps["local"] ?? Infinity)), far, only, hold, wanted: 0, free, localSlots: free["local"], own: used["local"].map(x => x.id) });
 }
@@ -225,10 +264,12 @@ export function placeRun(db, ticket, opts) {
 // is stopped, and nothing more goes on here until the count is back under. localCap: the local slots heat leaves (src/controller.mjs).
 // reserved: the local slots kept for urgent tickets that run only here and stand ahead of this run (src/controller.mjs hereFirst).
 export function roomHere(db, run, { remote, total, localCap = Infinity, reserved = 0 }) {
-  if (HERE_JOBS.has(run.job) && !isAway(db, run.id)) { const use = hereUse(db, { total, remote, localCap }, run.id); return use.busy < use.limit; }
-  if (!remote || SIDE_JOBS.has(run.job) || isAway(db, run.id)) return true;
+  if (HERE_JOBS.has(run.job) && !isAway(db, run.id)) { const use = hereUse(db, { total, remote, localCap }, run.id); return use.busy < use.limit - use.keep; }
+  if (SIDE_JOBS.has(run.job) || isAway(db, run.id)) return true;
+  const limit = Math.max(0, Math.min(total - (remote?.slots ?? 0), localCap)), keep = localKeep(db, limit).build;
+  if (!remote) return !keep || cells(db).local.length + keep < limit;
   if (!mayHere(db, run.id, remote)) return false;
-  return cells(db).local.length + reserved < Math.min(Math.max(0, total - remote.slots), localCap);
+  return cells(db).local.length + reserved + keep < limit;
 }
 
 // May a run placed on the other machine go on there now? The check a new pick has (seats): a remote cell is free (the slots, less
@@ -258,6 +299,8 @@ export function goOn(db, run, at, go, away = false) {
     const t = run.ticket && at.remote && !here && !SIDE_JOBS.has(run.job) ? db.ticket(run.ticket) : null;
     const could = t ? seats(db, { remote: at.remote, total: at.total, held: at.held ?? null, caps: { local: at.localCap, remote: at.remoteCap } }).could(t) : null;
     if (!go()) return false;
+    // The kind that took a local slot last: with one local slot the two kinds take turns (localKeep).
+    if (!SIDE_JOBS.has(run.job) && !away && !isAway(db, run.id) && db.kv(HERE_LAST) !== (here ? 'here' : 'build')) db.kv(HERE_LAST, here ? 'here' : 'build');
     if (t) {
       const placed = String(placeOf(db, run.id));
       try { db.routeStart({ run: run.id, ticket: run.ticket, kind: 'go-on', took: away ? (placed.startsWith('burst:') ? 'burst' : 'remote') : 'local', could: JSON.stringify(could) }); } catch { /* the record never stops a run */ }
