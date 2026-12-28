@@ -12,12 +12,12 @@ import { ALARM_CLASSES } from '../src/alarm-classes.mjs';
 const remote = remoteOf({ cmd: ['x'], slots: 9, repos: ['desk'] }), book = { id: 'build', steps: [{ id: 'make', kind: 'agent' }] };
 function world() {
   const clock = { now: 1_800_000_000_000 }, db = open(':memory:', { now: () => clock.now });
-  const refuse = (id, words = `the brief asks to push to branch x-${id}, but this job may push only to of/${id}`) => {
+  const refuse = (id, words = `the brief asks to push to branch x-${id}, but this job may push only to of/${id}`, more = {}) => {
     db.upsertTicket({ id, source: 's', job: 'build', intent: 'open', title: id, repo: 'desk' });
     const run = `${id}#1`;
     assert.ok(db.startRun({ id: run, ticket: id, job: 'build', lane: 'main', ttl: 600_000, runbook: book }));
     db.kv(`${PLACE}${run}`, 'remote');
-    return farLost(db, run, Object.assign(new Error(words), { remoteDown: true, reason: words, refused: words }), 300);
+    return farLost(db, run, Object.assign(new Error(words), { remoteDown: true, reason: words, refused: words, ...more }), 300);
   };
   return { db, clock, refuse, alarms: () => db.alarms().filter(a => a.count > 0 && a.key !== 'x') };
 }
@@ -71,4 +71,11 @@ test('a job taken while refusals are still in the window does not end the alarm,
   w.clock.now += 31 * 60_000;
   farWorked(w.db, 'T-9#1');
   assert.equal(w.alarms().length, 0);
+});
+
+test('a step that names its own sign-ins is refused by a command that takes none, by design, and raises no alarm', () => {
+  const w = world();
+  for (const id of ['T-1', 'T-2', 'T-3', 'T-4']) w.refuse(id, '[cell] unknown argument --secret-env', { secretsRefused: true });
+  assert.deepEqual(w.alarms(), []);
+  assert.match(w.db.kv(`${STAYWHY}T-1#1`), /unknown argument --secret-env/, 'the run is still kept here with the words');
 });
