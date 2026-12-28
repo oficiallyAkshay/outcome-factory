@@ -28,7 +28,7 @@ import { planWait, applyMove } from './wait-link.mjs';
 import { classify, isAgentTimeout, isLocalFault, isRateFault, isServerFault, isStopFault, isTrackerLimit } from './error-kind.mjs';
 import { askFailure, failureAnswer, holdFailure, heldFailure } from './failure.mjs';
 import { openCause, joinHold, labelsOf, blockedCause } from './cause.mjs';
-import { npmGate, endPutOff, noteAsked } from './npm-setup.mjs';
+import { npmGate, endPutOff, noteAsked, untypedNpmSetup, npmFaults, NPM_BACK } from './npm-setup.mjs';
 import { fault } from './engine-alarm.mjs';
 import { causeOf, causeKey, grantedRound, unperformed, askUnperformed } from './ask-cause.mjs';
 import { PROOF_JOB } from './proof-read.mjs';
@@ -879,6 +879,11 @@ async function askBlocked(db, e, { run, sid, at, step, ticket, adapters, rules, 
   // or put off, the registry unread, or another ticket's open card for the same package. Only a card that none of these settles goes on.
   // The whole of it ships off behind `cards.npm`: while off, the typed fields are dropped and the question is raised and shown as before.
   if (e.question.npm !== undefined && !(step.kind === 'agent' && rules.cards?.npm === true)) delete e.question.npm;
+  // While the cards are on, a question about npm setup in the agent's own words skips every once-only check, so it goes back once for the typed fields.
+  if (step.kind === 'agent' && rules.cards?.npm === true && untypedNpmSetup(e.question)) {
+    const back = NPM_BACK(npmFaults(undefined));
+    return refuse(`ask-npm-untyped:${at}`, back) ? AGAIN : failStep(db, run, sid, Object.assign(new Error(`the npm setup question was asked again with no typed fields: ${back.slice(0, 300)}`), { kind: 'fatal', shape: true }), rules.classes);
+  }
   if (step.kind === 'agent' && e.question.npm !== undefined) {
     const g = await npmGate(db, ticket, e.question.npm, adapters), pkg = g.fields?.package ?? g.off?.package ?? String(e.question.npm?.package ?? '');
     const sendBack = (key, text, why) => (refuse(`${key}:${at}`, text) ? AGAIN : failStep(db, run, sid, Object.assign(new Error(why), { kind: 'fatal', shape: true }), rules.classes));
