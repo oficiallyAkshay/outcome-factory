@@ -212,6 +212,11 @@ export function checkPlan(db, plan, { streamsFor = () => () => null, inStream = 
     else fated.set(f.outcome, f.fate);
   }
   const filed = db.kv(`filing:${key}:outcome`); // this plan's own outcome, from an earlier send
+  // A second outcome with the title of an open one under the same parent is a twin (an audit run again files its fixes again): the plan
+  // extends the open one with `into`, so one round keeps one fix outcome and the board holds no copy of what a cell could not see.
+  const same = s => text(s).replace(/^parent:\s*/i, '').toLowerCase().replace(/\s+/g, ' ');
+  const twin = !p.into && p.parent && p.title ? db.children(p.parent).find(c => c.id !== filed && isOpenOutcome(db, c, parentJob) && same(c.title) === same(p.title)) : null;
+  if (twin) fault(PLAN_OUTCOME, 'twin', `${twin.id} under ${p.parent} already holds the title "${p.title}" and is open: add the new tickets and lines to it with \`into\` (\`"into": "${twin.id}"\`), or give the outcome a title that names what is different`);
   const seen = [];
   for (const id of stream ? inStream(stream) : []) {
     const t = db.ticket(id);
