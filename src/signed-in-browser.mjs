@@ -12,6 +12,7 @@ import { resolve, dirname, join, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromePath } from '../scripts/chrome.mjs';
 import { sleep } from './time.mjs';
+import { debugPortFlag } from './cdp-link.mjs';
 import { keeperOrder } from './keeper.mjs';
 import { importCookies } from './cookie-import.mjs';
 import { readBrowser } from './browser-field.mjs';
@@ -117,7 +118,7 @@ export const workerDir = (browser, home = homedir()) => join(resolve(expand(brow
 export const workerOf = (browser, home = homedir()) => ({ ...browser, profileDir: workerDir(browser, home) });
 // The flags that keep it quiet: no notifications, muted sound, no sync, no extensions, no default-browser check, no session restore, no update prompt, no external app links.
 export const QUIET_FLAGS = ['--mute-audio', '--disable-notifications', '--disable-sync', '--disable-extensions', '--no-default-browser-check', '--no-first-run', '--disable-session-crashed-bubble', '--hide-crash-restore-bubble', '--disable-component-update', '--disable-background-networking', '--disable-features=ExternalProtocolDialog,MediaRouter,Translate', '--disable-external-intent-requests', '--deny-permission-prompts'];
-export const browserArgs = ({ port, profileDir }, home = homedir()) => ['--headless=new', `--user-data-dir=${expand(profileDir, home)}`, `--remote-debugging-port=${port}`, '--remote-debugging-address=127.0.0.1', ...QUIET_FLAGS];
+export const browserArgs = ({ port, profileDir }, home = homedir()) => ['--headless=new', `--user-data-dir=${expand(profileDir, home)}`, debugPortFlag(port), '--remote-debugging-address=127.0.0.1', ...QUIET_FLAGS];
 
 // Before the engine ends a process it reads that pid's command line now: its --user-data-dir must be exactly the worker's folder.
 // A recorded pid alone is never enough (macOS can give an old pid to the owner's Chrome). No DevTools: a frozen browser does not answer.
