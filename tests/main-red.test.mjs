@@ -704,3 +704,49 @@ test('a live culprit run closes an open repair on did not repeat, and a fault of
   await readMain(ctx, LIVE('c1'));
   assert.equal(db.ticket(repairs(db)[0].id).intent, 'cancelled');
 });
+
+// ---- a culprit answer that comes after its repair ticket (OSS-8993) ----
+// The stored live shapes (runs 52179380370 and 52137793140): the run-name carries the failed commit, the run's own sha is the main tip,
+// and the answer is the job annotation { failed, culprit, pull, check }.
+const A1 = SHA('a'), A2 = SHA('b'), TIP = SHA('f');
+const LATE = (failed, run) => ({ type: 'check.finished', payload: { repo: 'o/r', name: `culprit of ${failed}`, path: '.github/workflows/culprit.yml', run, attempt: 1, conclusion: 'success', sha: TIP, branch: 'main', prs: [], url: `https://example.invalid/o/r/actions/runs/${run}` } });
+const annotation = (failed, culprit = 'did not repeat') => ({ failed, culprit, pull: null, check: 'gate', url: 'https://example.invalid/o/r/actions/runs/900', pr: null });
+// Main failed on A1; the repair ticket exists; main failed again on A2 (added to the ticket); no answer is there yet.
+async function twoHeld() {
+  const r = rig(), answers = {};
+  r.h.culpritAnswer = async sha => answers[sha] ?? null;
+  await fail2(r.ctx, r.h, A1, 100);
+  await fail2(r.ctx, r.h, A2, 200);
+  return { ...r, answers, ticket: repairs(r.db)[0] };
+}
+const commentsOf = (db, id) => db.raw.prepare('SELECT * FROM entries WHERE ticket=?').all(id).map(e => String(e.body)).join('\n');
+
+test('a late answer for the first failed commit and one for a commit added later are each written on the open repair ticket', async () => {
+  const { db, ctx, answers, ticket } = await twoHeld();
+  answers[A1] = annotation(A1, SHA('c')); answers[A2] = annotation(A2, SHA('d'));
+  await readMain(ctx, LATE(A1, 52137793140));
+  await readMain(ctx, LATE(A2, 52179380370));
+  const seen = commentsOf(db, ticket.id) + db.ticket(ticket.id).body;
+  assert.ok(seen.includes(`commit ${SHA('c')}`), 'the answer for the first commit is there');
+  assert.ok(seen.includes(`commit ${SHA('d')}`), 'the answer for the later commit is there');
+  assert.equal(db.ticket(ticket.id).intent === 'cancelled', false);
+});
+
+test('did not repeat closes the repair only when every failed commit it holds has that answer', async () => {
+  const { db, ctx, answers, ticket } = await twoHeld();
+  answers[A2] = annotation(A2);
+  await readMain(ctx, LATE(A2, 52179380370));
+  assert.notEqual(db.ticket(ticket.id).intent, 'cancelled', 'the first commit has no answer yet: the ticket stays open');
+  answers[A1] = annotation(A1);
+  await readMain(ctx, LATE(A1, 52137793140));
+  assert.equal(db.ticket(ticket.id).intent, 'cancelled', 'both did not repeat: it closes');
+  assert.match(db.kvJson(`stop:why:${ticket.id}`)?.text ?? '', /did not repeat/);
+});
+
+test('an answer that matches no repair ticket is logged with its failed commit and run', async () => {
+  const { ctx, h } = rig();
+  const logs = []; ctx.log = m => logs.push(m);
+  h.culpritAnswer = async sha => annotation(sha);
+  await readMain(ctx, LATE(A1, 52188964622));
+  assert.ok(logs.some(m => m.includes(A1) && m.includes('52188964622') && /matches no open repair ticket/.test(m)), logs.join('|'));
+});

@@ -418,7 +418,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       const model = step.model ?? cfg.models?.[purpose] ?? cfg.model;
       const to = await runnerOf(away.via ?? away.host, db);
       const address = takesAddress(to.cmd) ? addressOf(cfgAddress) ?? undefined : undefined;
-      const text = await remoteCall({ cmd: to.cmd, env: to.env, guarded: !!to.env.CELL_TOKEN && !!away.host, cwd: away.cwd ?? dir, repo: away.repo, address, branch: away.branch, prompt, model: model && model !== FOLLOW_MODEL ? model : undefined, timeoutMs: timeout, timeoutMin: far.timeoutMin, stopWaitMs: far.stopWaitMs, permissionMode: set('permissionMode'), caller: away.caller, host: away.host, steps: to.own ? cfg.remoteSlots?.steps !== false : far.steps, signal, onNote: onAct, secrets: away.secrets }).catch(e => { throw address && e ? Object.assign(e, { addressed: true }) : e; });
+      const text = await remoteCall({ cmd: to.cmd, env: to.env, guarded: !!to.env.CELL_TOKEN && !!away.host, cwd: away.cwd ?? dir, repo: away.repo, address, branch: away.branch, prompt, model: model && model !== FOLLOW_MODEL ? model : undefined, timeoutMs: timeout, timeoutMin: far.timeoutMin, stopWaitMs: far.stopWaitMs, permissionMode: set('permissionMode'), caller: away.caller, host: away.host, steps: to.own ? cfg.remoteSlots?.steps !== false : far.steps, signal, onNote: onAct, secrets: away.secrets, secretsNeeded: !!step.secrets?.length }).catch(e => { throw address && e ? Object.assign(e, { addressed: true }) : e; });
       return { text, raw: text };
     }
     const deny = !denyOn || denyOn();

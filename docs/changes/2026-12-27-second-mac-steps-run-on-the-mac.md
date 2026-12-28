@@ -1,0 +1,1 @@
+The cell guide's steps for a second Mac now match a real setup of the production Mac: the browser step is gone, the board data goes over Taildrop, the app installs from the release image, and the engine step says how the Mac reaches the engine and who sets it up.
