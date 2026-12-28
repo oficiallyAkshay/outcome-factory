@@ -1224,6 +1224,49 @@
         }
       }
     },
+    "/api/tickets/{id}/run": {
+      "get": {
+        "summary": "What the card of a question's commands shows before the press (its place, whether it runs, its fingerprint) and the run so far, step by step with the cleaned output of each.",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }, { "name": "round", "in": "query", "required": true, "schema": { "type": "integer" } }],
+        "security": [{ "bearer": [] }],
+        "responses": {
+          "200": { "description": "{ round, place, reason, machine, runnable, waits, fingerprint, run }: run is null before the press.", "content": { "application/json": { "schema": { "type": "object" } } } },
+          "401": { "description": "Missing or wrong token.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "404": { "description": "No ticket, or no question in that round.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "501": { "description": "The engine runs no commands, or the command cards are off.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      },
+      "post": {
+        "summary": "The owner's press on Run: runs the commands of the open question, one step each, and stops at the first that fails. Try again is the same press: it starts from the failed or unknown step. The press sends the fingerprint the card showed; any difference answers 409 with code card_changed and the new fingerprint, and nothing runs. Only the owner's own press (by: owner) is taken: a build session, the chat and the supervisor are refused.",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "security": [{ "bearer": [] }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["round", "fingerprint", "by"], "additionalProperties": false, "properties": { "round": { "type": "integer" }, "fingerprint": { "type": "string", "description": "The fingerprint the card showed." }, "by": { "type": "string", "enum": ["owner"], "description": "Sent by the app's own press only." } } } } } },
+        "responses": {
+          "200": { "description": "Nothing started: { started: false, busy } while a run goes on or waits, { started: false, done } when the run finished.", "content": { "application/json": { "schema": { "type": "object" } } } },
+          "202": { "description": "The run started (or waits for its machine): { started: true, state }.", "content": { "application/json": { "schema": { "type": "object" } } } },
+          "400": { "description": "No round.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "401": { "description": "Missing or wrong token.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "403": { "description": "A build session, the chat or the supervisor sent it: only the owner's press runs commands.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "404": { "description": "No ticket.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "409": { "description": "The card changed (code card_changed, with the new fingerprint), no question is open in that round, or the commands can run in no place (code nowhere, with the reason).", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "501": { "description": "The engine runs no commands, or the command cards are off.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
+    "/api/tickets/{id}/run/stop": {
+      "post": {
+        "summary": "Stop the run of a question's commands: the process and everything it started end, and the finished steps are kept. A run that waits for its machine is cancelled. A build session is refused.",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "security": [{ "bearer": [] }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["round"], "additionalProperties": false, "properties": { "round": { "type": "integer" } } } } } },
+        "responses": {
+          "200": { "description": "{ round, stopped }: stopped is false when nothing ran or waited.", "content": { "application/json": { "schema": { "type": "object" } } } },
+          "400": { "description": "No round.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "401": { "description": "Missing or wrong token.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "403": { "description": "A build session sent it.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
     "/api/alarms/{key}/retry": {
       "post": {
         "summary": "Try again on a refused call: forgets the refusal, so the next timed pass calls once. The key is the whole alarm key (engine:refused:<name>:<target>), URL-encoded.",

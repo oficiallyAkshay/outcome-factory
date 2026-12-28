@@ -4,14 +4,14 @@
 // test controls what runs. Every name and value here is made up.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, existsSync, readFileSync } from 'node:fs';
+import { mkdtempSync, existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { open } from '../src/db.mjs';
 import { createApi } from '../src/api.mjs';
 import { ask, rewriteQuestion } from '../src/questions.mjs';
 import { press, view, stop, cancel, recover, tickWaiting, runOf, decide, PressError, WAIT_MS } from '../src/command-run.mjs';
-import { stop as stopRun, isActive } from '../src/step-run.mjs';
+import { isActive } from '../src/step-run.mjs';
 
 const node = code => ['node', '-e', code];
 let counter = 0;
@@ -81,14 +81,9 @@ test('a machine, a folder or a script commit that changed since the card was sho
   const facts = { machine: 'host-1', folder: 'work', script: { repo: 'app', loss: false } };
   const w = world({ commands: ['./scripts/check.sh'], facts, env: { repos: { app: { commit: 'c1', files: ['scripts/check.sh'] } } } });
   const base = w.fp();
-  const changed = [
-    ['script commit', () => { w.live.repos = { app: { commit: 'c2', files: ['scripts/check.sh'] } }; }],
-    ['machine', () => { w.live.machines = { 'host-2': { on: true } }; w.db.entries(w.id, 'question'); }],
-  ];
   w.live.repos = { app: { commit: 'c2', files: ['scripts/check.sh'] } };
   assert.notEqual(w.fp(), base, 'a new commit of the script');
   assert.throws(() => press(w.db, { ticket: w.id, round: 1, fingerprint: base, by: 'owner' }, w.d), e => e.code === 'card_changed');
-  void changed;
   const a = world({ commands: ['pwd'], facts: { folder: 'work' } }), b = world({ commands: ['pwd'], facts: { folder: 'other' } }), c = world({ commands: ['pwd'], facts: { machine: 'host-2' } });
   assert.equal(new Set([a.fp(), b.fp(), c.fp(), world({ commands: ['pwd'] }).fp()]).size, 4, 'the folder and the machine are part of what the card shows');
   const needs = world({ commands: ['pwd'] }), withLogin = world({ commands: ['gh auth login'] });
@@ -96,19 +91,14 @@ test('a machine, a folder or a script commit that changed since the card was sho
 });
 
 test('the fingerprint is checked again before every step: a change in the middle stops the run before the next step', async () => {
-  const w = world({ commands: ['pwd', 'date'], programs: { pwd: ok('one'), date: ok('two') } });
-  const seen = [];
-  w.d.argvFor = c => { seen.push(c); if (c === 'pwd') w.live.folders = { work: w.dir, extra: w.dir }; return (c === 'pwd' ? ok('one') : ok('two')); };
-  w.db.openQuestion(w.id); // the card names no folder, so make the change the card shows: a script commit
-  const q = world({ commands: ['./scripts/check.sh', 'date'], facts: { script: { repo: 'app' } }, env: { repos: { app: { commit: 'c1', files: ['scripts/check.sh'] } } }, programs: { './scripts/check.sh': ok('one'), date: ok('two') } });
-  q.d.argvFor = c => { if (c === './scripts/check.sh') q.live.repos = { app: { commit: 'c2', files: ['scripts/check.sh'] } }; return c === 'date' ? ok('two') : ok('one'); };
-  await q.go();
-  const run = q.run();
+  const w = world({ commands: ['./scripts/check.sh', 'date'], facts: { script: { repo: 'app' } }, env: { repos: { app: { commit: 'c1', files: ['scripts/check.sh'] } } }, programs: { './scripts/check.sh': ok('one'), date: ok('two') } });
+  w.d.argvFor = c => { if (c === './scripts/check.sh') w.live.repos = { app: { commit: 'c2', files: ['scripts/check.sh'] } }; return c === 'date' ? ok('two') : ok('one'); };
+  await w.go();
+  const run = w.run();
   assert.equal(run.state, 'changed');
   assert.deepEqual(run.steps.map(s => s.state), ['done', 'pending'], 'the second step never ran');
   assert.match(run.reason, /changed since you pressed Run/);
-  assert.equal(q.db.openQuestion(q.id).round, 1, 'the question stays open so it is asked again');
-  void seen;
+  assert.equal(w.db.openQuestion(w.id).round, 1, 'the question stays open so it is asked again');
 });
 
 test('a failed step stops the run and keeps its output; Try again starts from that step and repeats no finished one', async () => {
@@ -272,5 +262,4 @@ test('the finished steps of a run are readable by the card, with output', () => 
   const w = world({ programs: {} });
   assert.equal(view(w.db, w.id, 1, w.d).run, null);
   assert.equal(view(w.db, w.id, 2, w.d), null);
-  void stopRun; void writeFileSync;
 });

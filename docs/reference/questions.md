@@ -181,3 +181,16 @@ It prints 0 while any kept page has no record, and until the loaded records hold
 ### The planted pages
 
 The engine keeps five test pages on a planted ticket (`planted-pages`) for the cases real questions do not hold yet: an old page, a title of 120 characters, a title with no Latin letter, a page with a video and a page with a link. Their records count. The planted ticket is no ticket and shows nowhere in the app.
+
+## Run the commands of a question
+
+With `cards.commands` on, the owner's press on Run runs the commands of a question in the place the engine picked (`src/command-run.mjs`; the routes are in [../api.md](../api.md)). The settings file holds what the engine needs to place them, under `commands`, read on each call:
+
+| Setting | What it is |
+|---|---|
+| `machines` | Another Mac by name: `{ url, tokenEnv }` or `{ url, keychain: "service:account" }`. This is the receiver the engine already has for its jobs, with the same token. A Mac with no entry has no receiver: its card keeps Copy. |
+| `folders` | The folders a command may run in, by the name a card gives. |
+| `repos` | The scripts a command may run: `{ commit, files }` for each repository. The commit is part of the fingerprint. |
+| `idleMinutes` | How long a step may print nothing before it fails. 10 by default. |
+
+One command is one step. The run stops at the first step that fails and keeps its output; the same press again starts from that step. A step that prints nothing for 10 minutes, or asks for input, fails with that reason. The output is cleaned of secrets before it is stored, and a command sees no variable of the engine or the board. The npm setup uses the same step runner (`src/step-run.mjs`).
