@@ -14,6 +14,7 @@ import { homedir } from 'node:os';
 import { join, relative, resolve, isAbsolute } from 'node:path';
 import { browserFolder, workerDir, parseUserDataDir } from './signed-in-browser.mjs';
 import { removeInside } from './browser-cleanup.mjs';
+import { debugPortFlag } from './cdp-link.mjs';
 
 export const CHECK_LIMIT_MS = 30_000, COPY_MAX_AGE_MS = 10 * 60_000, YOUNG_FOLDER_MS = 60_000, PLANT_EVERY_MS = 15 * 60_000;
 export const closedFile = stateDir => join(stateDir, 'browser-closed.json');
@@ -35,7 +36,7 @@ export async function checkHealth(ctx) {
   const { browser, home = homedir(), stateDir, now = Date.now, list = () => [], isTesting = () => true, tabs = async () => [], sweep = async () => ({}), running = () => false, quiet, plant, repair = true } = ctx;
   const folder = browserFolder(browser, home), worker = workerDir(browser, home), at = now();
   const procs = list();
-  const mains = procs.filter(p => !/--type=/.test(p.command) && (inside(folder, parseUserDataDir(p.command) ?? '') || new RegExp(`--remote-debugging-port=${browser.port}(?:\\s|$)`).test(p.command)));
+  const mains = procs.filter(p => !/--type=/.test(p.command) && (inside(folder, parseUserDataDir(p.command) ?? '') || new RegExp(`${debugPortFlag(browser.port)}(?:\\s|$)`).test(p.command)));
   const parts = [], add = (n, name, ok, text = 'ok', fixed = false) => parts.push({ n, name, ok, fixed: !ok && fixed, text });
 
   // 1: folders
@@ -90,14 +91,14 @@ const limit = (p, ms) => new Promise((done, fail) => { const t = setTimeout(() =
 
 // One check with its memory: closes or opens the browser, logs, and raises one alarm for a fault that is there at two checks in a row.
 export async function runHealth(ctx) {
-  const { stateDir, now = Date.now, alarm = () => {}, log = () => {}, timeoutMs = CHECK_LIMIT_MS } = ctx;
+  const { stateDir, now = Date.now, onAlarm = () => {}, log = () => {}, timeoutMs = CHECK_LIMIT_MS } = ctx;
   if (notSet(ctx)) return { notSet: true, ok: true, parts: [] };
   let parts;
   try { parts = await limit(checkHealth(ctx), timeoutMs); }
   catch (e) { parts = [{ n: 0, name: 'check', ok: false, fixed: false, text: String(e?.message ?? e) }]; }
   const before = readJson(healthFile(stateDir)) ?? {}, prev = new Set(before.prev ?? []), alarmed = new Set(before.alarmed ?? []);
   const bad = parts.filter(p => !p.ok), badNames = new Set(bad.map(p => p.name));
-  for (const p of bad) if (prev.has(p.name) && !alarmed.has(p.name)) { alarmed.add(p.name); try { alarm({ part: p.name, text: `the check of the hidden browser found it again: ${p.name}: ${p.text}` }); } catch {} }
+  for (const p of bad) if (prev.has(p.name) && !alarmed.has(p.name)) { alarmed.add(p.name); try { onAlarm({ part: p.name, text: `the check of the hidden browser found it again: ${p.name}: ${p.text}` }); } catch {} }
   for (const n of [...alarmed]) if (!badNames.has(n)) alarmed.delete(n);
   const closing = bad.filter(p => CLOSING.has(p.name) && !p.fixed);
   try {

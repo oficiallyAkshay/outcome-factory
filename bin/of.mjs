@@ -811,7 +811,7 @@ const commands = {
     {
       const stateDir = dirname(b.cfg.db), cfgOf = () => b.cfg.adapters?.agent?.browser, one = serial(e => console.error(`browser check: ${e.message}`));
       const tools = () => healthTools(cfgOf(), { stateDir, running: id => holding.has(id) });
-      const base = () => ({ browser: cfgOf(), stateDir, ...tools(), alarm: a => fault(b.db, 'browser', new Error(a.text)), log: l => console.log(new Date().toISOString(), `browser check: ${l.parts.filter(p => !p.ok).map(p => `${p.name} ${p.fixed ? 'fixed' : 'fault'}`).join(', ') || 'all parts pass'}`) });
+      const base = () => ({ browser: cfgOf(), stateDir, ...tools(), onAlarm: a => fault(b.db, 'browser', new Error(a.text)), log: l => console.log(new Date().toISOString(), `browser check: ${l.parts.filter(p => !p.ok).map(p => `${p.name} ${p.fixed ? 'fixed' : 'fault'}`).join(', ') || 'all parts pass'}`) });
       const seen = { key: null };
       const keyNow = () => { try { return `${VERSION}|${chromePath()}`; } catch { return String(VERSION); } };
       const check = one(() => runHealth(base()));

@@ -15,7 +15,7 @@ function setup() {
   mkdirSync(folder, { recursive: true }); mkdirSync(stateDir, { recursive: true });
   const worker = join(folder, 'worker');
   const alarms = [], logs = [], closed = [];
-  const ctx = { browser, home: root, stateDir, now: () => NOW, platform: 'darwin', list: () => [], isTesting: c => /Chrome for Testing/.test(c), tabs: async () => [], sweep: async () => ({}), running: () => false, quiet: async () => ({ quiet: true, why: 'ok' }), plant: async () => ({ guard: 'ok', route: 'click' }), alarm: a => alarms.push(a), log: l => logs.push(l) };
+  const ctx = { browser, home: root, stateDir, now: () => NOW, platform: 'darwin', list: () => [], isTesting: c => /Chrome for Testing/.test(c), tabs: async () => [], sweep: async () => ({}), running: () => false, quiet: async () => ({ quiet: true, why: 'ok' }), plant: async () => ({ guard: 'ok', route: 'click' }), onAlarm: a => alarms.push(a), log: l => logs.push(l) };
   const main = pid => ({ pid, command: `/x/Google Chrome for Testing --headless=new --user-data-dir=${worker} --remote-debugging-port=9333` });
   return { root, folder, stateDir, worker, ctx, alarms, logs, closed, main, done: () => rmSync(root, { recursive: true, force: true }) };
 }
