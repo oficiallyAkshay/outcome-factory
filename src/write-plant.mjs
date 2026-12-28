@@ -44,7 +44,7 @@ export async function startPlant() {
     if (req.method === 'POST' || path === '/change') { arrivals.push(`app ${req.method} ${path}`); res.end('ok'); return; }
     res.setHeader('content-type', path === '/sw.js' || path === '/ws.js' ? 'text/javascript' : 'text/html');
     if (path === '/sw.js') return res.end(`self.addEventListener('install',()=>self.skipWaiting());self.addEventListener('activate',e=>e.waitUntil(self.clients.claim()));self.addEventListener('message',()=>{fetch('/change',{method:'POST',body:'x'})});`);
-    if (path === '/ws.js') return res.end(`try{new WebSocket('ws://'+location.host+'/socket');fetch('/report?socketworker=open')}catch(e){fetch('/report?socketworker=blocked')}`);
+    if (path === '/ws.js') return res.end(`try{new self.WebSocket('ws://'+location.host+'/socket');fetch('/report?socketworker=open')}catch(e){fetch('/report?socketworker=blocked')}`);
     if (path === '/popup') return res.end(`<form id=f method=post action="/change"><input name=a></form><script>f.submit()</script>`);
     if (path === '/frame') return res.end(`<script>fetch('/change',{method:'POST',body:'x'})</script>`);
     res.end(plantPage(route, { site: siteServer.address().port }));
