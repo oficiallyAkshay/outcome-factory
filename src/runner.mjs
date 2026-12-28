@@ -1081,7 +1081,7 @@ export function holdTransient(db, { run, sid, prior, e, policy = {} }) {
   const faults = (was.faults ?? was.tries ?? 0) + (e?.lacks ? 0 : 1), tries = (was.tries ?? 0) + (charged(e) ? 1 : 0);
   const retryAt = heldAt(e, `${run}:${sid}`) ?? db.now() + backoff(faults, policy.stepBackoff, policy.stepBackoffMax);
   if (e?.browserDown) fault(db, 'browser', e); // the signed-in browser did not start: an alarm and a retry, never a question to the owner
-  db.setStep(run, sid, 'waiting', { retryAt, tries, faults, kind: 'transient', error: String(e?.message ?? e), ...(e?.claudeAuth && { auth: true }), ...(e?.claudeCredit && { credit: true }), ...(e?.remote && { remote: true }), ...(isTrackerLimit(e) && { tracker: true }), ...(isAgentTimeout(e) && { agentTimeout: true }), until: time(retryAt) });
+  db.setStep(run, sid, 'waiting', { retryAt, tries, faults, kind: 'transient', error: String(e?.message ?? e), ...(e?.claudeAuth && { auth: true }), ...(e?.claudeCredit && { credit: true }), ...(e?.remote && { remote: true }), ...(e?.remoteDown && { launch: true }), ...(isTrackerLimit(e) && { tracker: true }), ...(isAgentTimeout(e) && { agentTimeout: true }), until: time(retryAt) });
   return { state: 'waiting', step: sid, retryAt, kind: 'transient' };
 }
 
