@@ -33,6 +33,11 @@ export const ISOLATED = 'tests/isolated.txt';
 // Files whose tests measure time or idle share on the machine: they run after every other file, one at a time, each in its
 // own process, so no other test's load counts against their limits. Same format as the isolated list.
 export const TIMED = 'tests/timed.txt';
+// The files of that list that only measure the engine's speed, which is one code on every system. With OF_SKIP_SPEED=1 a run of the whole
+// suite leaves them out: the gate sets it for a pull request's macOS shards, where they took about 45 seconds of 4 minutes. Linux runs them on
+// every pull request, and a file named by hand always runs.
+export const SPEED = ['tests/serve-idle-clients.test.mjs', 'tests/serve-idle-live.test.mjs', 'tests/tick-live-board-budget.test.mjs', 'tests/load-live-board.test.mjs'];
+export const withoutSpeed = (files, env = process.env) => (env.OF_SKIP_SPEED === '1' ? files.filter(f => !SPEED.includes(f)) : files);
 
 // The files of an isolated list: one path a line, with an optional "# why" after it.
 export function parseIsolated(text) {
@@ -184,5 +189,5 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const args = process.argv.slice(2);
   const shard = args.find(a => a.startsWith('--shard='))?.slice(8);
   const named = args.filter(a => !a.startsWith('--'));
-  process.exit(await runTests(shardOf(named.length ? named : allTests(), shard)));
+  process.exit(await runTests(named.length ? shardOf(named, shard) : withoutSpeed(shardOf(allTests(), shard))));
 }
