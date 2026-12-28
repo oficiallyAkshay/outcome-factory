@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html data-look="b" data-state="empty" lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -37,6 +37,7 @@
 <link rel="stylesheet" href="scenes/foot3.css?v=22">
 <link rel="stylesheet" href="scenes/closer.css?v=26">
 <link rel="stylesheet" href="scenes/polish3.css?v=3">
+<link rel="stylesheet" href="numbers/numbers.css">
 <link rel="preload" as="image" href="assets/world/hero-640.jpg" fetchpriority="high">
 </head>
 <body>
@@ -96,6 +97,50 @@
     <div class="kb"></div>
   </section>
 
+  <!-- numbers mock-up -->
+  <section class="scene dark nb" id="numbers">
+    <div class="nb-a">
+      <h2 class="big"><span class="nb-has">3.2k outcomes.<br><span class="hl">Done</span>.</span><span class="nb-none">Every factory,<br>added up.</span></h2>
+      <div class="appui nb-card"><div class="oc open">
+        <div class="oc-card">
+          <div class="oc-hd"><div class="oc-id">EVERY FACTORY</div><div class="oc-tt">Everything everybody&#8217;s factories have taken on</div></div>
+          <div class="oc-rows nb-has">
+            <div class="nb-tix">
+              <div class="nb-line"><span class="lb">Tickets</span><span class="nb-val"><b class="ok">41.7k done</b><b>6.3k open</b></span></div>
+              <div class="nb-cells" data-done="417" data-open="63" role="img" aria-label="417 done squares and 63 open squares, 100 tickets each"></div>
+              <p class="nb-unit">1 square = 100 tickets</p>
+            </div>
+            <div class="oc-row"><span class="lb">Outcomes still open</span><span class="nb-val"><b>1.1k</b></span></div>
+            <div class="oc-row"><span class="lb">Pull requests</span><span class="nb-val"><b>28.9k</b></span></div>
+            <div class="oc-row nb-runs"><span class="lb">Runs that failed</span><span class="nb-mini" data-done="24" data-bad="1" aria-hidden="true"></span><span class="nb-val"><b>4%</b></span></div>
+          </div>
+          <div class="oc-rows nb-none"><p class="nb-wait">not enough data yet</p></div>
+          <div class="nb-foot nb-has"><span><b>860</b> installs</span><span><b>720</b> users</span></div>
+        </div>
+      </div></div>
+    </div>
+    <div class="nb-b">
+      <h2 class="big">Everybody&#8217;s factories,<br><span class="hl">so far</span>.</h2>
+      <div class="nb-floor">
+        <svg class="nb-wires" aria-hidden="true"></svg>
+        <div class="nb-queue nb-has">
+          <p class="nb-q"><b>6.3k</b> tickets open</p>
+          <div class="nb-amb" data-n="63" aria-hidden="true"></div>
+          <p class="nb-q"><b>1.1k</b> outcomes open</p>
+          <div class="nb-amb" data-n="11" aria-hidden="true"></div>
+          <p class="nb-unit">1 square = 100</p>
+        </div>
+        <div class="nb-st nb-t"><p class="nb-nh">Tickets</p><p class="nb-has"><b>41.7k</b><span>finished</span></p></div>
+        <div class="nb-st nb-p"><p class="nb-nh">Pull requests</p><p class="nb-has"><b>28.9k</b><span>opened</span></p></div>
+        <div class="nb-st nb-o"><p class="nb-nh">Outcomes</p><p class="nb-has"><b>3.2k</b><span>done</span></p><p class="nb-none nb-wait">not enough data yet</p></div>
+        <p class="nb-fail nb-has">4% of runs fail<br>and go again</p>
+      </div>
+      <p class="nb-reach nb-has"><span><b>860</b> installs</span><span><b>720</b> users</span></p>
+    </div>
+    <p class="nb-small">Totals from people who chose to share.</p>
+  </section>
+  <!-- /numbers mock-up -->
+
   <section class="scene dark closer" id="download">
     <div class="closer-l">
       <h2 class="big">Stop babysitting<br><span class="hl">chats</span>.</h2>
@@ -134,5 +179,6 @@
 <script src="scenes/streams.js?v=32"></script>
 <script src="scenes/kinds3.js?v=34"></script>
 <script src="scenes/tools3.js?v=22"></script>
+<script src="numbers/numbers.js"></script>
 </body>
 </html>

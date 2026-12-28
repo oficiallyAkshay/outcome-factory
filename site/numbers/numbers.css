@@ -1,0 +1,103 @@
+/* numbers mock-up: the app's outcome card and nodes, on the page's own type and frame tokens */
+:root .nb { padding: var(--section-y) var(--edge) 0; text-align: center; }
+.nb-b, :root[data-look="b"] .nb-a { display: none; }
+:root[data-look="b"] .nb-b { display: block; }
+.nb-none, :root[data-state="empty"] .nb .nb-has { display: none; }
+:root[data-state="empty"] .nb .nb-none { display: block; }
+:root[data-state="empty"] .nb span.nb-none { display: inline; }
+.nb-small { margin: var(--s-6) 0 0; font-size: var(--fs-caption); color: var(--tx-3); }
+
+/* ---- look A: one outcome card ---- */
+.nb .nb-card.appui { display: block; max-width: 1020px; margin: var(--s-16) auto 0; }
+.nb .appui.appui .oc { --cell: 18px; --cell-gap: 6px; --c-pt: 20px; --c-px: 26px; --row-h: 52px; --c-r: 6px; }
+.nb .appui.appui .oc-id { font-size: 12px; letter-spacing: .08em; color: var(--tx-4); }
+.nb .appui.appui .oc-tt { font-size: 20px; padding: 0; -webkit-line-clamp: 3; }
+.nb .appui.appui .oc-rows.nb-has { display: block; padding: 0; }
+.nb .appui.appui .nb-tix { display: block; padding: 20px var(--c-px) 16px; }
+.nb .appui.appui .nb-line { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 4px 16px; margin: 0 0 16px; }
+.nb .appui.appui .lb { font-size: 15px; color: var(--tx-3); }
+.nb .appui.appui .nb-val { display: inline-flex; gap: 20px; }
+.nb .appui.appui .nb-val b { font-size: 24px; font-weight: 600; letter-spacing: -.022em; color: var(--tx-1); line-height: 1.2; }
+.nb .appui.appui .nb-val b.ok { color: var(--ok); }
+.nb .appui.appui .nb-cells { display: grid; grid-template-columns: repeat(40, var(--cell)); gap: var(--cell-gap); justify-content: space-between; }
+.nb .appui.appui .nb-unit { display: block; margin: 12px 0 0; font-size: 12px; color: var(--faint); text-align: right; }
+.nb .appui.appui .oc-row { border-top: 1px solid var(--line); min-height: var(--row-h); }
+.nb .appui.appui .oc-row .nb-val b { font-size: 20px; }
+.nb .appui.appui .oc-row.nb-runs { grid-template-columns: minmax(0, 1fr) max-content max-content; column-gap: 16px; }
+.nb .appui.appui .nb-mini { display: flex; gap: 4px; }
+.nb .appui.appui .nb-mini .oc-tk { --cell: 12px; }
+.nb .appui.appui .oc-tk { cursor: default; }
+.nb .appui.appui .oc-tk:hover { box-shadow: none; }
+.nb .appui.appui .oc-tk.o:hover { box-shadow: inset 0 0 0 1.5px var(--line3); }
+.nb .appui.appui .nb-foot { display: flex; justify-content: flex-end; gap: 24px; padding: 12px var(--c-px); border-top: 1px solid var(--line2); font-size: 13px; color: var(--faint); }
+.nb .appui.appui .nb-foot b { font-weight: 600; color: var(--dim); }
+:root[data-state="empty"] .nb .appui.appui .oc-rows.nb-none { display: block !important; padding: 20px var(--c-px) 24px; }
+:root[data-state="empty"] .nb .appui.appui .nb-has { display: none !important; }
+.nb .appui.appui .oc-rows.nb-none { display: none !important; }
+.nb .appui.appui .nb-wait { display: grid; place-items: center; min-height: 200px; margin: 0; border: 1px dashed var(--line3); border-radius: 6px; font-size: 15px; color: var(--muted); }
+/* the wave: a done cell starts as an open one */
+.nb .appui.appui .oc-tk.d { transition: background-color .25s ease var(--d, 0ms), box-shadow .25s ease var(--d, 0ms); box-shadow: inset 0 0 0 1.5px transparent; }
+.nb .appui.appui .oc-tk.d::after { transition: opacity .25s ease var(--d, 0ms); }
+.nb.armed:not(.in) .appui.appui .oc-tk.d { background: transparent; box-shadow: inset 0 0 0 1.5px var(--line3); transition: none; }
+.nb.armed:not(.in) .appui.appui .oc-tk.d::after { opacity: 0; transition: none; }
+
+/* ---- look B: the floor ---- */
+.nb-floor { position: relative; max-width: var(--page-w); margin: var(--s-16) auto 0; display: flex; align-items: center; justify-content: space-between; box-sizing: border-box; min-height: 460px; padding: 56px 32px 80px; text-align: left; border: 1px solid var(--ln-2); border-radius: var(--r-frame); background-color: var(--bg-1); background-image: var(--dot); background-size: var(--dot-size) var(--dot-size); box-shadow: var(--hi); }
+.nb-wires { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+.nb-floor p { margin: 0; }
+.nb-queue { position: relative; width: 182px; flex: none; }
+.nb-q { font-size: 14px; color: var(--tx-3); }
+.nb-q b { font-size: 24px; font-weight: 600; letter-spacing: -.022em; color: var(--tx-1); margin-right: 4px; }
+.nb-amb { display: grid; grid-template-columns: repeat(11, 12px); gap: 5px; margin: 10px 0 22px; }
+.nb-amb i { width: 12px; height: 12px; border-radius: 3px; box-shadow: inset 0 0 0 1.5px var(--of-amber); }
+.nb-floor .nb-unit { font-size: 12px; color: var(--tx-4); }
+.nb-st { position: relative; flex: none; width: 156px; box-sizing: border-box; background: #141516; border: 1px solid #34343a; border-radius: 8px; box-shadow: 0 8px 24px rgba(0,0,0,.35); }
+.nb-st .nb-nh { padding: 10px 16px; border-bottom: 1px solid #23252a; font-size: var(--fs-eyebrow); font-weight: 500; letter-spacing: var(--ls-eyebrow); text-transform: uppercase; color: var(--tx-3); }
+.nb-st .nb-has, .nb-st .nb-none { padding: 14px 16px 16px; }
+.nb-st b { display: block; font-size: var(--fs-title); line-height: 1.1; font-weight: 600; letter-spacing: var(--ls-title); color: var(--tx-1); }
+.nb-st span { font-size: 14px; color: var(--tx-3); }
+.nb-st.nb-o { width: 300px; border-color: rgba(143,208,142,.45); }
+.nb-o .nb-nh { border-bottom-color: rgba(143,208,142,.3); padding: 14px 24px; }
+.nb-o .nb-has { padding: 24px 24px 28px; }
+.nb-o b { font-size: var(--fs-display-1); line-height: 1; letter-spacing: var(--ls-display-1); }
+.nb-o .nb-has span { display: block; margin-top: 4px; font-size: var(--fs-title); font-weight: 600; color: var(--ok); }
+.nb-o::after { content: "\2713"; position: absolute; right: -12px; top: -12px; width: 26px; height: 26px; border-radius: 50%; background: var(--ok); color: #0f1011; font-size: 15px; font-weight: 700; display: grid; place-items: center; box-shadow: 0 0 0 4px var(--bg-1); }
+.nb-floor .nb-fail { position: absolute; font-size: 13px; line-height: 1.4; color: #e8826e; }
+.nb-reach, .nb-foot { font-variant-numeric: tabular-nums; }
+.nb-reach { display: flex; justify-content: center; gap: 28px; margin: var(--s-6) 0 0; font-size: var(--fs-small); color: var(--tx-3); }
+.nb-reach b { font-weight: 600; color: var(--tx-2); }
+.nb-reach + .nb-small, .nb-b + .nb-small { margin-top: var(--s-3); }
+:root[data-state="empty"] .nb-st { border-style: dashed; background: #0f1011; }
+:root[data-state="empty"] .nb-st:not(.nb-o) .nb-nh { border-bottom: 0; }
+:root[data-state="empty"] .nb-o::after { display: none; }
+:root[data-state="empty"] .nb .nb-o .nb-none { font-size: 17px; color: var(--tx-3); padding: 40px 24px; }
+:root[data-state="empty"] .nb-floor { min-height: 360px; padding-bottom: 56px; }
+
+@media (max-width: 1100px) {
+  .nb .appui.appui .oc { --cell: 14px; --cell-gap: 5px; }
+  .nb .appui.appui .nb-cells { grid-template-columns: repeat(32, var(--cell)); }
+}
+@media (max-width: 1100px) {
+  .nb-floor { flex-direction: column; justify-content: flex-start; gap: 108px; padding: 32px 16px 40px; }
+  .nb-queue { width: auto; }
+  .nb-q { text-align: center; }
+  .nb-amb { grid-template-columns: repeat(21, 10px); gap: 4px; justify-content: center; margin: 8px 0 16px; }
+  .nb-amb i { width: 10px; height: 10px; border-radius: 2px; }
+  .nb-queue .nb-unit { text-align: center; }
+  .nb-st { width: 200px; text-align: center; }
+  .nb-st.nb-o { width: 100%; max-width: 340px; }
+  .nb-o b { font-size: 72px; }
+}
+@media (max-width: 560px) {
+  .nb .nb-card.appui { margin-top: var(--s-10); }
+  .nb .appui.appui .oc { --cell: 10px; --cell-gap: 3px; --cell-r: 2px; --c-px: 14px; }
+  .nb .appui.appui .nb-cells { grid-template-columns: repeat(24, var(--cell)); justify-content: center; }
+  .nb .appui.appui .oc-tt { font-size: 17px; }
+  .nb .appui.appui .nb-val b { font-size: 20px; }
+  .nb .appui.appui .nb-mini { grid-column: 1 / -1; grid-row: 2; gap: 2px; padding-bottom: 12px; }
+  .nb .appui.appui .nb-mini .oc-tk { --cell: 10px; }
+  .nb .appui.appui .oc-row.nb-runs { grid-template-columns: minmax(0, 1fr) max-content; }
+  .nb .appui.appui .nb-runs .nb-val { grid-column: 2; grid-row: 1; }
+  .nb .appui.appui .nb-foot { justify-content: center; }
+  .nb-floor { margin-top: var(--s-10); }
+}
