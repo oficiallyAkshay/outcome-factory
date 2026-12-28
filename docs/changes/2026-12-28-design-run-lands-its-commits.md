@@ -1,0 +1,1 @@
+A design run that ends with commits main does not hold now lands them through the build landing steps: the look is asked again, then the work is pushed, merged and checked, so the ticket no longer closes done with its work lost.

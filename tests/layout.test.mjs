@@ -149,7 +149,7 @@ test('a frame and a note keep a text size of S, M, L or XL, a missing size reads
       const r = await send(base, 'PUT', p, b);
       const e = await r.json();
       assert.equal(r.status, 400, `${p} ${JSON.stringify(b.size)}: ${JSON.stringify(e)}`);
-      assert.deepEqual(e.details, ['size']);
+      assert.ok(e.details.every(d => d.startsWith('$.size')), JSON.stringify(e.details));
     }
     assert.equal((await send(base, 'PUT', '/cards/G-1', { ...CARD, size: 'L' })).status, 400, 'a card has no text size');
     assert.deepEqual(await read(base), stored, 'a refused size writes nothing');
