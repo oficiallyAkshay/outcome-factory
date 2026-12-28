@@ -14,7 +14,8 @@ test('a run whose save hangs does not hold back the other cut-off runs, and its 
   const saved = [];
   let release;
   const hung = new Promise(r => { release = r; });
-  const code = { make: () => new Promise(() => {}) };
+  let finish;
+  const code = { make: () => new Promise(r => { finish = r; }) };
   const agent = { save: ({ run }) => { saved.push(run); return run === 'hang#1' ? hung : Promise.resolve(null); } };
   const ctl = createController(db, { lanes: [{ id: 'x', key: 'repo', values: ['x'], slots: 3 }], slots: 3, runbooks: { build }, code, adapters: { agent }, log: () => {} });
   const cut = id => {
@@ -33,5 +34,5 @@ test('a run whose save hangs does not hold back the other cut-off runs, and its 
   const t2 = Date.now(); await ctl.tick();
   assert.ok(Date.now() - t2 < 1500, "a save already asked for is not waited for again");
   assert.equal(saved.filter(r => r === hang).length, 1, 'the save in flight is not asked for twice');
-  release(null); await new Promise(r => setTimeout(r, 50)); // the hung save ends, so its call limit timer is cleared and none is left open for the shared test process
+  release(null); finish?.({}); await new Promise(r => setTimeout(r, 200)); // the hung save ends, so its call limit timer is cleared and none is left open for the shared test process
 });
