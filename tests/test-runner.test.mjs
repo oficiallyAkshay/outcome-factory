@@ -37,6 +37,14 @@ test('the isolated list, the shard and the split', async () => {
   assert.throws(() => shardOf(files, '4/3'), /bad shard/);
 });
 
+test('the speed tests are left out only when the run asks for it, and every other file stays', async () => {
+  const { SPEED, withoutSpeed } = await import('../scripts/test.mjs');
+  const all = ['tests/a.test.mjs', ...SPEED, 'tests/z.test.mjs'];
+  assert.deepEqual(withoutSpeed(all, {}), all);
+  assert.deepEqual(withoutSpeed(all, { OF_SKIP_SPEED: '' }), all, 'main sets it empty');
+  assert.deepEqual(withoutSpeed(all, { OF_SKIP_SPEED: '1' }), ['tests/a.test.mjs', 'tests/z.test.mjs']);
+});
+
 test('the files not on the isolated list share one process; a listed file runs in its own', () => {
   const dir = mkdtempSync(join(tmpdir(), 'of-runner-'));
   try {
@@ -294,4 +302,78 @@ test('a folder of another user in the temp folder is no leak', { skip: !process.
     assert.deepEqual(leftBehind([], dir), ['systemd-private-made-up']);
     assert.deepEqual(leftBehind([], dir, process.getuid() + 1), []);
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// --- one second try of a failed file (OF_TEST_RETRY=1, the gate) ---
+// A file that fails until its counter reaches `passes`; each run of the file adds one line to the counter.
+const failsUntil = (counter, passes) => `import test from 'node:test';\nimport { appendFileSync, readFileSync } from 'node:fs';\nappendFileSync(${JSON.stringify(counter)}, 'x');\n`
+  + `for (const n of ['made']) test(n + ' up', () => { if (readFileSync(${JSON.stringify(counter)}, 'utf8').length < ${passes}) throw new Error('first try'); });\n`;
+function retried(build, env = {}) {
+  const s = sandbox({}, { OF_TEST_RETRY: '1', OF_TEST_AGAIN: '1', GITHUB_ACTIONS: 'true', OF_SHARED_PROCS: '2', ...env });
+  try {
+    s.env.GITHUB_STEP_SUMMARY = join(s.dir, 'summary');
+    const { files, lists = {} } = build(s.dir);
+    for (const [n, body] of Object.entries({ ...files, ...lists })) writeFileSync(join(s.repo, 'tests', n), body);
+    const r = spawnSync(process.execPath, [runner], { cwd: s.repo, encoding: 'utf8', env: s.env });
+    const read = f => { try { return readFileSync(join(s.dir, f), 'utf8'); } catch { return ''; } };
+    const counts = Object.fromEntries(Object.keys(files).map(f => f.split('.')[0]).map(n => [n, read(n).length]));
+    return { status: r.status, out: r.stdout + r.stderr, summary: read('summary'), runs: n => counts[n] };
+  } finally { rmSync(s.dir, { recursive: true, force: true }); }
+}
+
+test('a failed file runs once more; one that passes then is named as unstable and the run passes, in each kind of group', () => {
+  const r = retried(dir => ({
+    files: { 'a.test.mjs': failsUntil(join(dir, 'a'), 2), 'b.test.mjs': failsUntil(join(dir, 'b'), 2), 'c.test.mjs': failsUntil(join(dir, 'c'), 2), 'ok.test.mjs': failsUntil(join(dir, 'ok'), 0) },
+    lists: { 'isolated.txt': 'tests/b.test.mjs\n', 'timed.txt': 'tests/c.test.mjs\n' },
+  }));
+  assert.equal(r.status, 0, r.out);
+  assert.deepEqual(['a', 'b', 'c', 'ok'].map(r.runs), [2, 2, 2, 1], 'only the failed files run again');
+  assert.match(r.out, /^tests: second try of 3 failed files: tests\/a\.test\.mjs, tests\/b\.test\.mjs, tests\/c\.test\.mjs$/m);
+  for (const n of ['a', 'b', 'c']) {
+    assert.match(r.out, new RegExp(`^::warning file=tests/${n}\\.test\\.mjs,title=unstable test::`, 'm'));
+    assert.match(r.summary, new RegExp(`tests/${n}\\.test\\.mjs`));
+  }
+});
+
+test('a file that fails twice fails the run, and the unstable one beside it is still named', () => {
+  const r = retried(dir => ({ files: { 'a.test.mjs': failsUntil(join(dir, 'a'), 99), 'b.test.mjs': failsUntil(join(dir, 'b'), 2) } }));
+  assert.equal(r.status, 1);
+  assert.equal(r.runs('a'), 2, 'one second try, no third');
+  assert.match(r.summary, /b\.test\.mjs/);
+  assert.doesNotMatch(r.summary, /a\.test\.mjs/);
+});
+
+test('no second try without the setting, for too many failed files, or for a process that stopped before its last test', () => {
+  const once = retried(dir => ({ files: { 'a.test.mjs': failsUntil(join(dir, 'a'), 2) } }), { OF_TEST_RETRY: '' });
+  assert.deepEqual([once.status, once.runs('a')], [1, 1]);
+  const many = retried(dir => ({ files: Object.fromEntries([1, 2, 3, 4, 5, 6].map(n => [`f${n}.test.mjs`, failsUntil(join(dir, `f${n}`), 2)])) }));
+  assert.deepEqual([many.status, many.runs('f1')], [1, 1]);
+  // b ends the process after a failed: the tests of c never ran, so a pass of a alone must not pass the run.
+  const cut = retried(dir => ({ files: { 'a.test.mjs': failsUntil(join(dir, 'a'), 2), 'b.test.mjs': "import test from 'node:test';\ntest('ends all', () => { process.kill(process.pid, 'SIGKILL'); });\n", 'c.test.mjs': failsUntil(join(dir, 'c'), 0) } }), { OF_SHARED_PROCS: '1' });
+  assert.notEqual(cut.status, 0, cut.out);
+  assert.equal(cut.runs('a'), 1);
+});
+
+test('a shared process left changed fails the run although its failed file would pass on a second try', () => {
+  const r = retried(dir => ({ files: { 'a.test.mjs': failsUntil(join(dir, 'a'), 2), 'b.test.mjs': "import test from 'node:test';\nprocess.env.MADE_UP_LOAD2 = 'x';\ntest('fine', () => {});\n" } }), { OF_SHARED_PROCS: '1' });
+  assert.notEqual(r.status, 0, r.out);
+  assert.equal(r.runs('a'), 1);
+});
+
+test('a group is run again only when each of its files is known to have ended', async () => {
+  const { toRetry } = await import('../scripts/test.mjs');
+  const at = f => join(process.cwd(), f), files = ['tests/a.test.mjs', 'tests/b.test.mjs'], fail = `fail ${at(files[0])}`;
+  assert.deepEqual(toRetry([{ files, lines: [fail, 'end'] }]), [files[0]], 'the shared process went to its end');
+  assert.deepEqual(toRetry([{ files, lines: [fail, `done ${at(files[1])}`] }]), [files[0]], 'the other file ended in its own process');
+  assert.equal(toRetry([{ files, lines: [fail] }]), null, 'the other file may never have run');
+  assert.equal(toRetry([{ files, lines: ['end'] }]), null, 'a failure with no test');
+  assert.equal(toRetry([{ files, lines: [] }]), null, 'a crash');
+  assert.equal(toRetry([{ files, lines: [`fail ${at('scripts/test-guard.mjs')}`, fail, 'end'] }]), null, 'a failure outside the test files');
+  assert.equal(toRetry([{ files, lines: [fail, 'end'] }, { files: ['tests/c.test.mjs'], lines: [] }]), null, 'one group that cannot be judged stops all');
+});
+
+test('the gate asks for the second try, the search for a breaking commit does not', () => {
+  const of = f => readFileSync(new URL(`../${f}`, import.meta.url), 'utf8');
+  assert.equal(of('.github/workflows/gate.yml').match(/OF_TEST_RETRY: 1/g).length, 2);
+  assert.doesNotMatch(of('scripts/culprit.mjs') + of('.github/workflows/culprit.yml'), /OF_TEST_RETRY/);
 });
