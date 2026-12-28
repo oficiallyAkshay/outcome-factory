@@ -36,7 +36,8 @@ import { settings, saveSettings, saveLanes, saveLaneOrder, setLaneMode, setLaneS
 import { assertValid } from './schema.mjs';
 import { bodySpec, bodyFaults } from './request-bodies.mjs';
 import { reopenForPicks } from './picks.mjs';
-import { isOff, askedOf, startSetup } from './npm-setup.mjs';
+import { isOff, askedOf, startSetup, recordsOf as npmRecords, advanceSteps } from './npm-setup.mjs';
+import { runSetup, stopSetup, isActive, unfinished, sweepTemp } from './npm-run.mjs';
 import { rewriteQuestion, settleUnneeded } from './questions.mjs';
 import { keepSpot } from './spot.mjs';
 import { tracked, doneWhenDetail, CANCEL_CAUSES, OPEN_RUN, CLOSED_STAGE } from './stage.mjs';
@@ -294,7 +295,7 @@ function parseUrl(target) {
   try { return new URL(target, 'http://x'); } catch { throw httpError(400, 'bad request target'); }
 }
 
-export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, pools = [], laneOrder = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], proxy = {}, tailscaleRun = null, pageServer = null, pushFetch = undefined, hooks: hookOpts, repos = null, agent = null, log = console.error, jobs = [], outcomeJob = undefined, tools = integrations(), stream = {}, changes = null, light = null, limits = {}, chatContract = () => null, paused = () => false, onSettings = () => {}, updates = null, githubFor = null, tracker: trackerOpt = null, rules = {}, browserApps = [], meters = {}, guard = {}, impactReaders = null, windowTimes = null, reportCommands = {}, caller = callerOf, machine = createMeters({ config: meters, guard, base: configFile ? dirname(resolve(configFile)) : process.cwd() }) } = {}) {
+export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, pools = [], laneOrder = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], proxy = {}, tailscaleRun = null, pageServer = null, pushFetch = undefined, hooks: hookOpts, repos = null, agent = null, log = console.error, jobs = [], outcomeJob = undefined, tools = integrations(), stream = {}, changes = null, light = null, limits = {}, chatContract = () => null, paused = () => false, onSettings = () => {}, updates = null, githubFor = null, npmSetup = null, tracker: trackerOpt = null, rules = {}, browserApps = [], meters = {}, guard = {}, impactReaders = null, windowTimes = null, reportCommands = {}, caller = callerOf, machine = createMeters({ config: meters, guard, base: configFile ? dirname(resolve(configFile)) : process.cwd() }) } = {}) {
   // An engine passes the memory it holds (the pause, the layout, the agent, the updater, the meters); a process with only the database passes none.
   // Either way every answer below reads these facts from the record (src/engine-facts.mjs): the engine writes the record before it answers.
   const given = arguments[1] ?? {};
@@ -921,10 +922,31 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     } },
     // Set up npm on the quiet row: the package is no longer put off, its setup runs, and each ticket that ended for it opens again (src/npm-setup.mjs).
     { method: 'POST', path: '/api/npm-setup/start', handler: async ({ req, res }) => {
+      await ownerOnly(req, 'starts an npm setup');
       const b = await body(req), pkg = typeof b.package === 'string' ? b.package.trim() : '';
       if (!pkg) throw httpError(400, 'package is the name on npm');
       if (!isOff(db, pkg) && !askedOf(db, pkg).some(x => x.state === 'ended')) throw httpError(404, 'that package is not put off');
-      json(res, 200, { package: pkg, opened: startSetup(db, pkg, { tracker: tracker?.name }) });
+      json(res, 200, { package: pkg, opened: startSetup(db, pkg, { tracker: tracker?.name, fields: b.fields ?? null }) });
+    } },
+    // Run the setup steps of a package (src/npm-run.mjs): the owner's press on Set up npm, or on Try again after a step failed. It starts from the
+    // first step not done. Only the owner presses it: a build session is refused. 202 { package, started }; 409 while one runs; 404 with no setup.
+    { method: 'POST', path: '/api/npm-setup/run', handler: async ({ req, res }) => {
+      await ownerOnly(req, 'starts an npm setup');
+      const b = await body(req), pkg = typeof b.package === 'string' ? b.package.trim() : '';
+      if (!pkg) throw httpError(400, 'package is the name on npm');
+      if (!npmSetup) throw httpError(501, 'this engine has no npm setup');
+      if (!npmRecords(db, pkg).length) throw httpError(404, 'no npm setup is recorded for that package');
+      if (isActive(pkg)) throw httpError(409, 'a setup of that package runs now');
+      advanceSteps(db, pkg, { state: 'running', failed: null });
+      runSetup(db, pkg, npmSetup).catch(e => log(`npm setup of ${pkg}: ${e?.message}`));
+      json(res, 202, { package: pkg, started: true });
+    } },
+    // Stop ends the running npm process and keeps the finished steps.
+    { method: 'POST', path: '/api/npm-setup/stop', handler: async ({ req, res }) => {
+      await ownerOnly(req, 'stops an npm setup');
+      const b = await body(req), pkg = typeof b.package === 'string' ? b.package.trim() : '';
+      if (!pkg) throw httpError(400, 'package is the name on npm');
+      json(res, 200, { package: pkg, stopped: stopSetup(pkg) });
     } },
     // A done ticket goes back to work only with a note that says what is missing (the note is the first thing the new run reads).
     { method: 'POST', path: '/api/tickets/:id/restart', handler: async ({ params, req, res }) => {
@@ -1691,6 +1713,8 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
   let passAt = 0; // when the engine last finished a pass (server.publish)
   let closing = false; // the engine is stopping: a press then answers with that reason
   namePages(db); // a page kept before names existed gets its readable address now
+  // An engine that died part way left a sign-in file and a setup that says running: the file goes, the setup goes on from its first step not done.
+  if (npmSetup) { sweepTemp(npmSetup.tmpRoot); for (const p of unfinished(db)) runSetup(db, p, npmSetup).catch(e => log(`npm setup of ${p}: ${e?.message}`)); }
   const server = createServer(async (req, res) => {
     let p = '';
     try {
