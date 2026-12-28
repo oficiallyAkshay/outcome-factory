@@ -2,19 +2,62 @@
 
 ```bash
 outcome-factory browser [--json] [--config <file>]
+outcome-factory browser check [--live]
 ```
 
-Prints the debugging address of the signed-in browser, or the reason a session may not attach (exit 1).
+Prints the debugging address of the worker browser, or the reason a session may not attach (exit 1).
 
-The signed-in browser is a Chrome the owner signed in to once, on its own profile folder and a fixed debugging port. Set it in the private config: `adapters.agent.browser: { "port": 9333, "profileDir": "~/.outcome-factory/browser/signed-in", "app": "<the browser program that made the profile>" }`. Recent Chrome refuses remote debugging on its default profile, so this is always a dedicated folder. Use the app that made the profile: its sign-ins are encrypted for that app, and another Chrome build opens the same folder signed out.
+## How a worker gets your logins
 
-With `app` set, the engine starts the browser itself. Before an agent run on this machine, when nothing answers on the port, it starts `app` hidden (`--headless=new`, the profile folder, the port, bound to 127.0.0.1), waits for it, and runs the check it has. It shows no window and no Dock icon, and the owner's own Chrome opens as usual beside it. Runs share that one browser; two runs that start together start it once. The engine ends only a browser it started: once no run has used it for 30 minutes, and when the engine stops (an update restart hands jobs over and keeps it). A browser already running on the right folder is attached to and never ended. A browser that does not start is a fault: the step retries and the alarm `engine:browser` shows; no question reaches the owner for it. The one question left is a real expired sign-in, which names the site.
+You sign in only in your own Chrome. The engine reads that Chrome's cookies, read only, and copies the ones for the apps you name into the worker's own hidden browser. A worker never opens a copy of your profile as a running Chrome: such a copy is always signed out, because Chrome ties a profile's logins to the folder and the key store of its own user.
 
-In a browser it started, the engine also closes tabs that jobs leave open. It looks once a minute, and only at pages on `localhost`, `127.0.0.1` or `[::1]`. A page closes when nothing listened on its port at two looks in a row, or when its address and title have not changed for 60 minutes (the engine cannot tell which job uses which tab, and a restart starts the count again). Pages of other sites, the browser's own pages and the last page stay. A browser the engine did not start is left alone. A look or a close that fails is logged and tried again at the next one.
+The copy needs one approval, once: the first import asks the macOS keychain for the key that decrypts your Chrome cookies. Choose "Always Allow" and later imports ask nothing. The engine never writes a cookie to a log or a file outside the worker browser's own folder.
 
-Every agent run on this machine counts as use of the browser, so on a busy machine the 30-minute stop may never come.
+## The setting
 
-The check never trusts the port alone. It asks the Chrome on the port for its browser process, reads that process's `--user-data-dir`, and passes only on an exact match with `profileDir`. Before each agent run the engine does the same and gives the run `OF_BROWSER_CDP` (the address) or `OF_BROWSER_ERROR` (the reason). With no setting, the reason is that no signed-in browser is set up on this machine; `doctor` (its `signed-in browser` line) and `browser` print the same words. The shipped agent instructions tell a screen task behind a sign-in to read `OF_BROWSER_ERROR` before any other work and to ask with that reason, to attach to `OF_BROWSER_CDP`, never to type a password, and to keep writes in a local copy of the app. A second ticket stopped by the same browser reason joins the first ticket's question and takes its answer.
+In the private config, under `adapters.agent.browser`:
+
+```json
+{
+  "port": 9333,
+  "profileDir": "~/.outcome-factory/browser/worker",
+  "app": "<the Chrome for Testing program>",
+  "apps": { "example": { "hosts": ["example.com"] } }
+}
+```
+
+- `apps` names each app a ticket may need, and the sites that hold its login. The names are the ones a worker gives when it needs a login.
+- `app` is the worker's browser: Chrome for Testing, not your own Chrome. The engine starts it hidden (`--headless=new`, the profile folder, the port, bound to 127.0.0.1). It shows no window and no Dock icon, and your own Chrome, its Dock icon and your windows stay as they are.
+- `port` and `profileDir` are fixed. The check never trusts the port alone: it reads the profile folder of the Chrome behind it and passes only on an exact match.
+
+## Tabs
+
+Each run works in tabs of its own in the worker browser. It opens pages and clicks as a person does, and it takes pictures as in any Chrome, so screen checks and design reviews run on these pages. A run leaves its tabs open: the engine closes them.
+
+A run that has the need (its ticket or step names the signed-in browser) is told this, in the shipped build, audit and review instructions. A run with no need gets one sentence only: when it needs a page behind a sign-in, it ends blocked with `"needs": { "app": "<name>" }`, and the known names are the keys of `apps`. With no app in the settings it gets nothing. A board's own index folder gets the same text by the same include.
+
+A page that asks for a sign-in anyway ends the run blocked with the app's name. The worker never types a password, never presses "sign out" and never reads or prints a cookie.
+
+## Writes
+
+A change to a live app works only when the ticket names it. Without that, the write block refuses a post, a send, a publish and a delete on a site of an app.
+
+## Clean-up
+
+The engine closes the tabs that runs leave open. It looks once a minute, and only at pages on `localhost`, `127.0.0.1` or `[::1]` and at the tabs of finished runs. The browser's own pages and the last page stay. The engine ends only a browser it started: once no run has used it for 30 minutes, and when it stops (an update restart hands jobs over and keeps it). A browser that does not start is a retried fault with the alarm `engine:browser`; no question reaches you for it.
+
+## Checks
+
+- `browser check` reads the imported logins of each app in `apps` and says which have none or have expired. It opens no page.
+- `browser check --live` also opens one page of each app in a tab of its own and says whether the page shows a signed-in view.
+- `doctor` prints one line, `browser logins`: the time and result of the last import, the worker browser's state, and the last check. It reads the newest lines of `browser-imports.jsonl` and `browser-starts.jsonl` in the state folder, and says "none yet" for a missing file.
+
+## Limits
+
+- Every worker can use the logins of the apps its ticket names. Treat a login you import as lent to all workers of that ticket.
+- The guards stop mistakes. They are no wall: a worker that is set on harm can still do it with the login it has.
+- A site may sign you out because the worker shares your login. Some sites end a session when two places use it.
+- A site that ties a login to one device may refuse an imported cookie. The check then shows the app as signed out.
 
 ## Check the imported cookies
 
@@ -34,7 +77,7 @@ Measured on 2026-12-27: this Chrome version ties the cookie key to the exact pat
 
 A slot limits jobs, not the browsers a job starts. When `adapters.agent.environment` sets `CHROME` or `PUPPETEER_EXECUTABLE_PATH`, the engine gives each run on this machine a small launcher in its place. The launcher waits for one of 3 places on the machine and then becomes the browser you set: same process, arguments, input, output and exit code. A place is free again when the browser ends, also when it was killed. A browser with a debugging port or pipe (Playwright, Puppeteer) takes a place too. Give such a tool a start limit longer than its default when many browsers may wait.
 
-A start that waits 10 minutes starts without a place and says so on stderr. The signed-in browser above takes no place. A run on another machine does not get the launcher, and a browser that a job starts by another path than these two is not counted.
+A start that waits 10 minutes starts without a place and says so on stderr. The worker browser above takes no place. A run on another machine does not get the launcher, and a browser that a job starts by another path than these two is not counted. A run on another machine has no logins: the browser is on the engine's machine, so a step that needs it runs there.
 
 Back to the [README](../../README.md) · [all commands](./)
 
