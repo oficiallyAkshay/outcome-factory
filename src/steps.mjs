@@ -423,9 +423,9 @@ export function builtins(adapters, rules = {}) {
           db.addEntry({ ticket: ticket.id, kind: 'finding', key: seen, body: { run, error: mergeError } });
           return holdOn({ pr: n, head: s.p.head, next: looked + QUIET_MS });
         }
-        // The same refusal at the same commit, after the agent was told it: no agent can clear it by being sent back again, so the run waits for GitHub's next message.
+        // A refusal at the same commit, after the agent was told one (GitHub words it a little differently each time, so the text is not compared): no agent can clear it by being sent back again, so the run waits for GitHub's next message.
         const refusal = `merge-refused:${run}:${s.p.head}`, told = db.entries(ticket.id, 'finding').find(x => x.key === refusal)?.body;
-        if (told?.error === mergeError) return holdOn({ pr: n, head: s.p.head, next: looked + QUIET_MS });
+        if (told) return holdOn({ pr: n, head: s.p.head, next: looked + QUIET_MS });
         db.addEntry({ ticket: ticket.id, kind: 'finding', key: refusal, body: { error: mergeError, at: looked } });
         throw back({ ...s, mergeError });
       }
