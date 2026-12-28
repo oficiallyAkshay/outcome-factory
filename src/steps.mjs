@@ -321,8 +321,12 @@ export function builtins(adapters, rules = {}) {
         waitMain(db, run, null);
         landNow(db, run);
         endLandWait(db, run);
+        // A done ticket whose open pull request fails goes back to work: its agent runs again on the branch.
+        if (db.ticket(ticket.id)?.stage === 'done') db.reopenDone(ticket.id, adapters.tracker?.name ?? null, { by: 'engine' });
         return landingFault(state, { failure, free, after, text: LAND({ branch: state.branch, fault: isFaultFix(db, ticket.id), guarded: rules.screen?.protected }) });
       };
+      // A done ticket with no open pull request (closed unmerged, or none) starts no run.
+      if (!['red', 'conflict', 'checks', 'green', 'merged', 'nothing'].includes(s.on) && db.ticket(ticket.id)?.stage === 'done') { endLandWait(db, run); return none(db, ticket); }
       const earlier = async () => { const before = await openBefore({ ...ctx, adapters, pr: n }); if (before.length) throw back({ ...s, on: 'earlier', before }); };
       if (s.on === 'nothing') {
         await earlier();
@@ -398,8 +402,10 @@ export function builtins(adapters, rules = {}) {
         if (made === false) note({ same: true });
       }
       if (w) {
-        const age = looked - w.began, c = s.p?.checks ?? {}, unbegun = s.on === 'green' && (c.none ? START_MS : c.missing?.length ? QUIET_MS : 0);
-        if ((s.on === 'checks' && age < LONG_MS) || age < unbegun) return holdOn({ pr: n, head: s.p.head ?? null, next: looked + (age < unbegun ? unbegun - age : QUIET_MS) });
+        const c = s.p?.checks ?? {}, unbegun = s.on === 'green' && (c.none ? START_MS : c.missing?.length ? QUIET_MS : 0);
+        // The wait of an earlier head says nothing of a newer one: its checks get their own START_MS / QUIET_MS from the first look at it.
+        const fresh = unbegun > 0 && !!s.p?.head && !!w.head && w.head !== s.p.head, age = looked - (fresh ? looked : w.began);
+        if ((s.on === 'checks' && age < LONG_MS) || age < unbegun) return holdOn({ pr: n, head: s.p.head ?? null, ...(fresh && { began: looked }), next: looked + (age < unbegun ? unbegun - age : QUIET_MS) });
       }
       if (forMain()) return false;
       if (s.on === 'checks' && !w) {
@@ -584,7 +590,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     if (off.length) throw reask('a ticket of the line review serves no line of the outcome', `Each ticket gives "line", the number of one of this outcome's Done-when lines: ${[...real].sort((x, y) => x - y).join(', ')}. Send the whole RESULT line again.`);
     db.addEntry({ ticket: ticket.id, kind: 'note', key: lineReviewKey(run), body: { text: [part.size && `Line review of line${part.size > 1 ? 's' : ''} ${[...part].join(', ')}.`, gaps.size && `Files for line${gaps.size > 1 ? 's' : ''} ${[...gaps].join(', ')}, which the proof check reads.`].filter(Boolean).join(' ') } });
   }
-  if (gaps.size) r = gapAnswer(db, run, ticket.id, r, outputs, { redo, judges: part.size > 0, repos: rules.repos });
+  if (gaps.size) r = gapAnswer(db, run, ticket.id, r, outputs, { redo, judges: part?.size > 0, repos: rules.repos });
   // A review never files a ticket that waits on an open pick question: the pick files its own tickets when the owner answers (owner, 2026-12-09:
   // OSS-1950 waited on a Pierless pick and wired the outcome ahead of its column). Such a ticket is left out, and its line waits on the owner.
   const waitsOnPick = t => (t.blockedBy ?? []).some(b => !/^#\d+$/.test(b) && db.openQuestion(b)?.body?.picks?.length);

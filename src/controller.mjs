@@ -1543,7 +1543,9 @@ export function createController(db0, cfg) {
   // true: it may go on. 'far': it holds a place on the other machine with no free slot there (the caller places it again, placedBack). 'cell': it keeps its place here and has no free local cell (the caller keeps it in `lacking`). false: any other reason.
   function mayGo(r, held, dead) {
     if (r.job === FILING_JOB || r.job === REPORT_JOB || r.job === PROOF_JOB || !resumesIntoWork(db, r, held)) return true;
-    const why = readyHold(db, db.ticket(r.ticket) ?? { id: r.ticket });
+    let why = readyHold(db, db.ticket(r.ticket) ?? { id: r.ticket });
+    // A done ticket whose pull request is open and not merged goes on with its landing: the tracker's Done holds no run of it back.
+    if (why?.code === 'intent' && db.ticket(r.ticket)?.stage === 'done' && db.pr(r.id) !== null) why = null;
     // A side job asks for no slot and no place, only for room under the limit of side jobs.
     if (!why && SIDE_JOBS.has(r.job)) return fits(db, heated(inMode('live')), r.ticket, { alone: held?.output?.kind === 'transient' });
     if (!why) {
