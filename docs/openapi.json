@@ -1182,6 +1182,30 @@
   },
   "security": [{ "bearer": [] }],
   "paths": {
+    "/api/not-now": {
+      "get": {
+        "summary": "The things the owner put off with Not now: each with the thing, his choice, the date, the ticket that asked and the button that starts it.",
+        "security": [{ "bearer": [] }],
+        "responses": {
+          "200": { "description": "A list of { key, thing, choice, at, ticket, start }; start is { method, path, body } of the button.", "content": { "application/json": { "schema": { "type": "array", "items": { "type": "object", "required": ["key", "thing", "choice", "at", "ticket", "start"], "properties": { "key": { "type": "string" }, "thing": { "type": "string" }, "choice": { "type": "string" }, "at": { "type": "number" }, "ticket": { "type": "string" }, "start": { "type": "object" } } } } } } },
+          "401": { "description": "Missing or wrong token.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
+    "/api/not-now/start": {
+      "post": {
+        "summary": "Start an entry of the Not now list: it is cleared, its question is asked again on the ticket that asked, and a ticket that ended for it opens again. An npm setup entry starts its setup.",
+        "security": [{ "bearer": [] }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["key"], "additionalProperties": false, "properties": { "key": { "type": "string", "description": "The key of an entry of the list." } } } } } },
+        "responses": {
+          "200": { "description": "Started: { key, opened, round? }, the tickets that opened again and the round of the question asked again.", "content": { "application/json": { "schema": { "type": "object", "required": ["key", "opened"], "properties": { "key": { "type": "string" }, "opened": { "type": "array", "items": { "type": "string" } }, "round": { "type": "number" } } } } } },
+          "400": { "description": "No key.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "401": { "description": "Missing or wrong token.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "403": { "description": "A build session sent it: only the owner starts it.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "404": { "description": "That is not put off.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
     "/api/npm-setup/start": {
       "post": {
         "summary": "Set up npm on the quiet row: clears the put-off of a package, records its setup as running and opens again each ticket that ended because the package was put off, so its release runs after the setup.",
@@ -3485,7 +3509,7 @@
                     "heat": { "$ref": "#/components/schemas/Heat" },
                     "side": {
                       "type": "object",
-                      "description": "The side jobs that run on this machine now, which hold no slot, and their limit (the setting sideJobs).",
+                      "description": "The side jobs that run on this machine now, which hold no slot, and their limit (the setting sideJobs), which counts no review and no proof check.",
                       "properties": {
                         "limit": { "type": "integer" },
                         "runs": { "type": "array", "items": { "type": "object", "properties": { "run": { "type": "string" }, "ticket": { "type": "string" }, "job": { "type": "string" }, "title": { "type": ["string", "null"] }, "repo": { "type": ["string", "null"] }, "lane": { "type": ["string", "null"] }, "step": { "type": ["string", "null"] }, "since": { "type": ["integer", "null"], "description": "Milliseconds since 1970." } } } }
@@ -3597,7 +3621,7 @@
                     },
                     "keptHere": {
                       "type": "object",
-                      "description": "The open tickets with a need a step gave, counted by its name, and the holds an earlier version wrote, as old:<kind>.",
+                      "description": "Always empty: no ticket is kept for the engine machine. A run goes by the one placement rule. Kept for the readers that check the field is there.",
                       "additionalProperties": { "type": "integer" }
                     },
                     "free": {
@@ -3612,8 +3636,8 @@
                     },
                     "pinned": {
                       "type": "object",
-                      "description": "Tickets only the engine Mac may host, by what they lack. Worked out at each call from the sheets and the tries; nothing is stored.",
-                      "additionalProperties": { "type": "array", "items": { "type": "object", "properties": { "ticket": { "type": "string" }, "repo": { "type": ["string", "null"], "description": "The ticket's repository, never the thing it lacks." }, "lacks": { "type": ["string", "null"], "description": "The name it needs, or the whole reason of an old hold." }, "step": { "type": ["string", "null"] }, "since": { "type": ["integer", "null"], "description": "When it was written. Milliseconds since 1970." } } } }
+                      "description": "Always empty: no ticket is pinned to the engine machine. Kept for the readers that check the field is there.",
+                      "additionalProperties": { "type": "array", "items": { "type": "object" } }
                     },
                     "remoteHeldFor": {
                       "type": "string",

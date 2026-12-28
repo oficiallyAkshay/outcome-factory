@@ -359,3 +359,13 @@ test('a passing test that prints an Error line does not crowd out a failing test
   assert.match(out, /✖ plan\(\) over 10,000 tickets/);
   assert.match(out, /✖ every alarm raise/);
 });
+
+test('a file that failed first and passed on the second try of its job is no failed test; another job keeps its lines', () => {
+  const at = '2026-12-28T07:00:00.0000000Z ', job = (j, ...lines) => lines.map(l => `${j}\trun\t${at}${l}`);
+  const log = [...job('test 1', '✖ comes and goes (3ms)', '✖ is broken (3ms)', 'tests: second try of 2 failed files: tests/a.test.mjs, tests/b.test.mjs', '✔ comes and goes (3ms)', '✖ is broken (3ms)'),
+    ...job('test 2', '✖ fails elsewhere (3ms)')].join('\n');
+  assert.deepEqual(failedTestsIn(log).map(t => t.name), ['is broken', 'fails elsewhere']);
+  assert.doesNotMatch(failedLogTail(log), /✖ comes and goes/);
+  const one = log.split('\n').slice(0, 5).map(l => l.split('\t')[2]).join('\n'); // the log of one job, as the search reads it
+  assert.deepEqual(failedTestsIn(one).map(t => t.name), ['is broken']);
+});
