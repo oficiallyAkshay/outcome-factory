@@ -15,20 +15,20 @@ const serve = async (db, t) => {
   return async p => (await fetch(`http://127.0.0.1:${srv.address().port}${p}`)).json();
 };
 
-test('the order is runs that go on, then checks, then reviews; a place counts one work stream; a review beats a check', () => {
+test('the order is runs that go on, then reviews, then checks; a place counts one work stream; a review beats a check', () => {
   const list = startOrder({
     goOn: [{ id: 'G1', job: 'review', lane: 'a' }],
     checks: [{ id: 'C1', job: 'proof-check', lane: 'a' }, { id: 'C2', job: 'proof-check', lane: 'b' }, { id: 'G1', job: 'proof-check', lane: 'a' }],
     reviews: [{ id: 'R1', job: 'review', lane: 'a' }, { id: 'C2', job: 'review', lane: 'b' }],
   });
-  assert.deepEqual(list.map(e => `${e.job}:${e.id}`), ['review:G1', 'proof-check:C1', 'proof-check:C2', 'proof-check:G1', 'review:R1', 'review:C2']);
+  assert.deepEqual(list.map(e => `${e.job}:${e.id}`), ['review:G1', 'review:R1', 'review:C2', 'proof-check:C1', 'proof-check:C2', 'proof-check:G1']);
   const db = open(':memory:', { now: () => 5000 });
   saveHereQueue(db, list);
   const lines = hereLines(db);
   assert.deepEqual(lines.get('G1'), { job: 'review', place: 1 });
-  assert.deepEqual(lines.get('C1'), { job: 'proof-check', place: 2 });
-  assert.deepEqual(lines.get('R1'), { job: 'review', place: 4 }, 'stream a: G1, C1, then R1 (the second check of G1 is its own entry)');
-  assert.deepEqual(lines.get('C2'), { job: 'review', place: 2 }, 'stream b: its check first, then its review; the review is the one it shows');
+  assert.deepEqual(lines.get('R1'), { job: 'review', place: 2 }, 'stream a: G1, then R1, before any check');
+  assert.deepEqual(lines.get('C1'), { job: 'proof-check', place: 3 }, 'stream a: its check goes behind both reviews');
+  assert.deepEqual(lines.get('C2'), { job: 'review', place: 1 }, 'stream b: its review first; the review is the one it shows');
   assert.equal(lines.get('nobody'), undefined);
 });
 

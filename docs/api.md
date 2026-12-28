@@ -254,7 +254,7 @@ is left out when none is left. It changes nothing about when a ticket starts. It
 
 A ticket whose proof check or review waits for a slot of this machine or of its work stream carries `hereLine`: `{ job: 'proof-check' | 'review', place }`.
 `place` counts the waiting checks and reviews of the same work stream, from 1, in the order the engine starts them: runs that go on
-first, then the proof checks, oldest first, then the reviews in the order of the start plan. A ticket that waits with both gives its
+first, then the reviews in the order of the start plan, then the proof checks, oldest first. A ticket that waits with both gives its
 review. The field is left out when nothing of the ticket waits. The engine writes the line in each tick, so a wait shows within one
 tick, also after a restart. It changes nothing about when a check or review starts. It is new in API 0.20.0.
 
