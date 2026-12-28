@@ -261,3 +261,13 @@ test('a run held for a later time loses its old mark, so a hold that ended long 
   markSlotWait(db, held);
   assert.equal(idleWaits(db, { free: { burst: 1 } }).runs.length, 1, 'the held run waits from its first pass without a slot, not from the old mark');
 });
+
+test('an alarm left by an earlier engine process clears with no recovery, even when the first tick comes late', () => {
+  const c = at(), db = open(':memory:', { now: c.now });
+  db.alarm({ key: IDLE_ALARM, text: '1 run wait for a slot while a slot is free.' });
+  const state = { bootAt: c.t - IDLE_START_MS - 5 * MIN };
+  watchIdleWaits(db, { free: { local: 1 }, state });
+  assert.equal(db.alarmed(IDLE_ALARM).count, 0);
+  const row = db.alarmRows().find(x => x.key === IDLE_ALARM);
+  assert.deepEqual(JSON.parse(row.recovered_at ?? '[]'), [], 'this process never raised it, so its clear is no recovery');
+});

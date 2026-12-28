@@ -220,3 +220,17 @@ test('a repository whose settings hide the merge methods still merges its pin pu
   assert.deepEqual(seen, []);
   assert.ok(tried.includes('--squash'), tried.join(' | '));
 });
+
+test('a refusal worded "rebase merging is not allowed" on the auto-merge call still falls back to the next method', async () => {
+  const f = fake({ 'ci.yml': wf(OLD) }); const inner = f.kernel.gh; const tried = [];
+  f.kernel.gh = async (args, o) => {
+    if (args[0] === 'pr' && args[1] === 'merge') {
+      tried.push(args.filter(a => /^--(rebase|squash|merge|auto)$/.test(a)).join(' '));
+      if (args.includes('--rebase')) throw new Error('gh exited 1: GraphQL: Merge method rebase merging is not allowed on this repository (enablePullRequestAutoMerge)');
+    }
+    return inner(args, o);
+  };
+  const seen = []; await pinOne('o/R', rel, f.kernel, undefined, r => seen.push(r));
+  assert.deepEqual(seen, []);
+  assert.ok(tried.some(t => t.includes('--squash')), tried.join(' | '));
+});

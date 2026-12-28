@@ -19,7 +19,7 @@ for (const [name, runbook] of [['shipped', SHIPPED], ['old', OLD]]) test(`a push
   assert.doesNotMatch(w.remote(), new RegExp(BRANCH), 'nothing left');
   const q = w.db.openQuestion('A-1').body;
   assert.equal(q.text, 'Let this change go out?');
-  assert.match(q.body, /deploy\/app\.conf \+a = 1/);
+  assert.deepEqual(q.code, [{ path: 'deploy/app.conf', lines: [{ sign: 'added', gone: false, text: 'a = 1' }] }]);
   assert.deepEqual(protectedYes(w.db, 'A-1'), []);
   assert.equal(w.db.waitingStep('r1').output.until.kind, 'question', 'no agent runs while he has not answered');
   w.say('Send them');

@@ -1,0 +1,1 @@
+A question about a stopped change now says in plain words what the change does, why it needs a yes and what each answer does, and sends its stopped lines apart in a `code` field for a code viewer; a key-shaped line is hidden there.

@@ -58,7 +58,7 @@ export async function pinOne(slug, rel, kernel, limiter, failed = () => {}) {
   const arm = async (number, fresh = false) => {
     if (!Number.isInteger(number)) return;
     // A repository whose settings the token cannot read shows no allowed method: a refusal of the method names the next one to try.
-    const refused = e => /(rebase|squash) merges are not allowed|merge commits are not allowed/i.test(String(e?.message ?? e));
+    const refused = e => /(rebase|squash) merg(es|ing) (is|are) not allowed|merge commits? (is|are) not allowed|merge method (rebase|squash|merge)\b[^.]*not allowed/i.test(String(e?.message ?? e));
     const merge = async extra => {
       const order = [method, ...['--rebase', '--squash', '--merge'].filter(m => m !== method)];
       for (const [i, m] of order.entries()) {

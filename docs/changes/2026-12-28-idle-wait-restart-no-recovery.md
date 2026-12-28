@@ -1,0 +1,1 @@
+An idle-wait alarm that an earlier engine process raised now clears with no recovery, even when the first tick after a restart comes more than 2 minutes late, so a restart no longer counts as a recovery of the cause.
