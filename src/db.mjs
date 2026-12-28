@@ -497,7 +497,7 @@ export const SCHEMA_VERSION = MIGRATIONS.length;
 
 // The database holds the only copy of the decision records, so VACUUM INTO copies are kept in <db>.snapshots/: one before a
 // migration climb, the rest on a timer (bin/of.mjs).
-const KEEP = 5, KEEP_DAYS = 7, COMMIT_DAYS = 30, LIMITER_DAYS = 30;
+const KEEP = 5, KEEP_DAYS = 7, COMMIT_DAYS = 30;
 const snapDir = path => `${path}.snapshots`;
 // A copy is <time>-v<schema>.db, or <time>-v<schema>.db.gz once packed. A full copy whose packed one exists is not listed.
 const COPY = /^(\d+-v\d+\.db)(\.gz)?$/;
