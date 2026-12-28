@@ -63,7 +63,7 @@ test('the catch-all stream can be renamed, and an empty name brings the first na
 test('a name that is too long, has a line break or is in use is refused with its reason and writes nothing', async () => {
   const f = file(), a = await start(f), before = readFileSync(f, 'utf8');
   try {
-    for (const [name, reason] of [['x'.repeat(41), /41 characters/], ['two\nlines', /line break/], ['site', /already reads as "Site"/], ['APP PUBLIC', /already reads as "App Public"/]]) {
+    for (const [name, reason] of [['x'.repeat(41), /\$\.name: longer than 40/], ['two\nlines', /line break/], ['site', /already reads as "Site"/], ['APP PUBLIC', /already reads as "App Public"/]]) {
       const r = await post(a.base, name === 'APP PUBLIC' ? 'Site' : 'app-public', { name });
       assert.equal(r.status, 400, name);
       assert.match((await r.json()).error ?? '', reason);

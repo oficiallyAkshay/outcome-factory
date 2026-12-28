@@ -53,7 +53,8 @@ test('a 500 hides the internal text and the server logs it', async () => {
 test('a bad body is a 400 with the code bad_request', async () => {
   const { srv, base } = await serve();
   const b = await shape(await fetch(`${base}/api/lanes/x`, { method: 'POST', body: '{"mode":"bad"}' }), 400, 'bad_request');
-  assert.match(b.error, /mode must be one of/);
+  assert.match(b.error, /\$\.mode: not one of/);
+  assert.ok(b.details.some(d => d.startsWith('$.mode')), 'the faults are listed');
   srv.close(); srv.closeAllConnections?.();
 });
 
