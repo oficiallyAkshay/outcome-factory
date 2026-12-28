@@ -273,13 +273,25 @@ test('at capacity a POST is held for a slot, then 429 with no wait; a drain answ
 	const s = await start(t, { slots: 1, holdMs: 150 });
 	const id = (await s.run('sleep')).json.jobId;
 	const full = await s.run('more');
-	assert.deepEqual([full.status, full.headers.get('retry-after'), full.json.error], [429, null, 'at capacity']);
+	assert.deepEqual([full.status, full.headers.get('retry-after')], [429, null]);
+	assert.match(full.json.error, /^at capacity: 1 of 1 slots busy \[service \d+s\]$/);
 	const drained = s.service.drain();
 	const no = await s.run('later');
 	assert.deepEqual([no.status, no.json.draining], [503, true]);
 	assert.ok(Number(no.headers.get('retry-after')) > 0);
 	await s.call(`/jobs/${id}/cancel`, {});
 	await drained;
+});
+
+test('the refusal at capacity names who holds each slot and for how long, and no word of a brief', async t => {
+	const s = await start(t, { slots: 2, holdMs: 100 });
+	const a = (await s.run('sleep', { caller: 'of:T-8' })).json.jobId;
+	const b = (await s.run('sleep', {})).json.jobId;
+	const full = await s.run('the brief of the refused job', { caller: 'of:T-9' });
+	assert.equal(full.status, 429);
+	assert.match(full.json.error, /^at capacity: 2 of 2 slots busy \[of:T-8 \d+s, service \d+s\]$/);
+	assert.doesNotMatch(JSON.stringify(full.json), /sleep|brief|service-token/);
+	for (const id of [a, b]) await s.call(`/jobs/${id}/cancel`, {});
 });
 
 // Waits until `want` is what /health says of the two limits: [jobs in use, calls in use].
@@ -296,7 +308,8 @@ test('calls have slots of their own: a full kind never holds the other, and ever
 	const s = await start(t, { slots: 1, callSlots: 2, holdMs: 100 });
 	for (let i = 0; i < 2; i++) assert.equal((await s.run('sleep')).status, 202);
 	const full = await s.run('sleep');
-	assert.deepEqual([full.status, full.headers.get('retry-after'), full.json.error], [429, null, 'at capacity']);
+	assert.deepEqual([full.status, full.headers.get('retry-after')], [429, null]);
+	assert.match(full.json.error, /^at capacity: 2 of 2 slots busy \[service \d+s, service \d+s\]$/);
 	const waiting = s.run('sleep');
 	assert.equal((await s.run('sleep', REPO)).status, 202, 'a job starts while a call waits');
 	assert.equal((await waiting).status, 429);
