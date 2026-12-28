@@ -82,6 +82,21 @@ test('a wait on a pull request that is merged or missing ends; a read that fails
   assert.match(w.instructions('W-1')[0].body.text, /pull request 7 of app is merged/);
 });
 
+test('a step that waits again on the same gone thing is not woken a second time', async () => {
+  const w = world();
+  const thing = { type: 'pull-request', repo: 'app', number: 7 };
+  w.wait({ thing, look: { n: 1 }, until: far(w.db) });
+  const readers = { pr: async () => 'merged' };
+  assert.equal((await w.check(readers)).ended.length, 1);
+  // the step runs again and waits for the same pull request: a later time, the same thing
+  w.add(HOUR + 1);
+  w.db.setStep('W-1#1', SID, 'waiting', { thing, look: { n: 1 }, until: far(w.db) });
+  assert.equal((await w.check(readers)).ended.length, 0, 'the same thing ended the same step once already');
+  assert.equal(w.instructions('W-1').length, 1);
+  assert.equal(w.db.waitingStep('W-1#1').output.until.kind, 'time');
+  assert.ok(w.db.waitingStep('W-1#1').output.until.at > w.db.now() + HOUR, 'its own wait stands');
+});
+
 test('a wait on a process that has ended ends; a process on another machine is not read', async () => {
   const w = world();
   const child = spawn('sleep', ['30'], { stdio: 'ignore' });

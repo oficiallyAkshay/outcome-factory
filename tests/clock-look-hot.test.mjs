@@ -1,5 +1,5 @@
-// A due Clock look on a hot Mac takes a slot like any run: with the heat cap at 1 and a build in that slot it waits, and it starts
-// when the build ends. The heat withdraw never stops a look that runs.
+// A due Clock look on a hot Mac: with the heat cap at 1 of 2 slots and a build in that slot, one look starts above the cap, and a
+// second one waits (src/place.mjs aboveCap). The heat withdraw never stops a look that runs, and stops no build for it.
 // Live, 2026-12-28: after a pause 134 proof checks started within a minute and the engine froze.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -20,16 +20,18 @@ const READS = typedProof({ target: { comparison: '>=', number: 3, unit: 'count' 
 const REVIEW = { id: 'review', steps: [{ id: 'wait', kind: 'wait', until: 'never' }] };
 const until = async (fn, ms = 4000) => { const end = Date.now() + ms; while (Date.now() < end) { if (fn()) return true; await new Promise(r => setTimeout(r, 5)); } return false; };
 
-test('a due Clock look waits while the heat cap is at 1 and a build holds it, and starts when the build ends', async () => {
+test('with the heat cap at 1 and a build in that slot, one due Clock look starts beside it and a second waits until it ends', async () => {
   const clock = { now: T0 };
   const db = open(':memory:', { now: () => clock.now });
   db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'Goal G', body: LINES }); db.setTypedProof('G', 1, READS); filed(db, 'G');
+  db.upsertTicket({ id: 'K', source: 's', job: 'review', intent: 'open', title: 'Goal K', body: LINES }); db.setTypedProof('K', 1, READS); filed(db, 'K');
   db.upsertTicket({ id: 'B', source: 's', job: 'review', intent: 'open', title: 'Goal B', body: '## Done when\n- The editor ships\n' });
   db.upsertTicket({ id: 'b1', source: 's', parent: 'B', outcome: 'B', job: 'build', intent: 'open', repo: 'r', line: 1, title: 'Build the editor' });
   const heat = join(mkdtempSync(join(tmpdir(), 'heat-')), 'verdict');
   writeFileSync(heat, 'hot\n'); // Virama: the Mac is hot
   const adapters = { tracker: local({ db }) };
-  adapters.agent = { run: async a => ({ status: 'done', result: 'read', proof: { sessionId: 's1', turns: 1 }, checkIns: a.outputs.due.proofs.map(p => ({ line: p.line, value: 1, made: new Date(clock.now).toISOString(), method: 'GET /api/reads' })) }) };
+  let read; const reading = new Promise(ok => { read = ok; });
+  adapters.agent = { run: async a => (await reading, { status: 'done', result: 'read', proof: { sessionId: 's1', turns: 1 }, checkIns: a.outputs.due.proofs.map(p => ({ line: p.line, value: 1, made: new Date(clock.now).toISOString(), method: 'GET /api/reads' })) }) };
   const { code, waits } = builtins(adapters);
   let free; const gate = new Promise(ok => { free = ok; });
   const ctl = createController(db, { lanes: [{ id: 'main', catchAll: true, slots: 2 }], slots: 2, minFreeGb: 0, disk: () => 1e12, heatFile: () => heat,
@@ -41,16 +43,19 @@ test('a due Clock look waits while the heat cap is at 1 and a build holds it, an
   assert.deepEqual((({ total, reason }) => ({ total, reason }))(db.heat()), { total: 1, reason: 'hot' }, 'the heat cap is at 1');
   clock.now = T0 + 6 * HOUR; // the look is due
   await ctl.tick();
-  assert.equal(db.runsOf('G').filter(r => r.job === PROOF_JOB).length, 0, 'the look waits: the build has the slot');
-  assert.equal(db.kv('proofsched:heldon:G'), 'no free slot on this machine');
+  const look = db.runsOf('G').find(r => r.job === PROOF_JOB), second = () => db.runsOf('K').find(r => r.job === PROOF_JOB);
+  assert.ok(look, 'the look starts above the cap');
+  assert.equal(second(), undefined, 'the second look waits');
+  assert.equal(db.kv('proofsched:heldon:K'), 'no free slot in the work stream main');
   assert.equal(db.runsOf('b1').at(-1).state, 'running', 'the build keeps its slot');
+  read(); // the first look may end now
+  assert.ok(await until(() => db.run(look.id).state === 'done'), `the look finishes (it is ${db.run(look.id).state}, ${db.run(look.id).end_reason ?? 'no reason'})`);
+  await ctl.tick(); // the withdraw plan runs again
+  assert.ok(second(), 'then the second look starts');
+  assert.equal(db.runsOf('b1').at(-1).state, 'running', 'heat stops no build for a look');
+  assert.ok(await until(() => db.run(second().id).state === 'done'), 'the second look finishes');
   free();
   assert.ok(await until(() => db.runsOf('b1').at(-1).state === 'done'), 'the build ends');
-  await ctl.tick();
-  const look = db.runsOf('G').find(r => r.job === PROOF_JOB);
-  assert.ok(look, 'the look starts in the free slot');
-  await ctl.tick(); // the withdraw plan runs again with the look at work
-  assert.ok(await until(() => db.run(look.id).state === 'done'), `the look finishes (it is ${db.run(look.id).state}, ${db.run(look.id).end_reason ?? 'no reason'})`);
   assert.equal(db.checkIns('G', 1)[0]?.value, 1, 'the line gets its reading');
   assert.deepEqual((({ total, reason }) => ({ total, reason }))(db.heat()), { total: 1, reason: 'hot' }, 'the heat cap is still at 1');
   await ctl.settle();
