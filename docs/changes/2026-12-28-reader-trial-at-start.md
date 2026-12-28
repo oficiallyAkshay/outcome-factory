@@ -1,0 +1,1 @@
+The engine now runs the reader trial at its start, after the other start trials, and keeps a failed record with its cause and one false reading when the reader or light-window trial cannot run, so trial.json shows why a change stays off.

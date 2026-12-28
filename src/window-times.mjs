@@ -50,9 +50,14 @@ export function record(file, batch, { jobs = 0, rename = renameSync } = {}) {
   for (const r of batch) { try { rows.push(check(r, jobs)); } catch (e) { why[e.message] = (why[e.message] ?? 0) + 1; } }
   const leftOut = batch.length - rows.length;
   if (!rows.length) return { saved: 0, leftOut, why };
-  const all = trim([...load(file), ...rows]);
+  // One save is one row (other kinds may repeat): a save the file already holds, or one that repeats in the batch (several listeners saw the same save), is written once.
+  const key = r => `${r.at}|${r.kind}|${r.what}|${r.ms}|${r.ok}`;
+  const have = new Set(load(file).map(key)), fresh = [];
+  for (const r of rows) { if (r.kind === 'save' && have.has(key(r))) continue; have.add(key(r)); fresh.push(r); }
+  if (!fresh.length) return { saved: 0, leftOut, why, repeated: rows.length };
+  const all = trim([...load(file), ...fresh]);
   mkdirSync(dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.tmp`;
   try { writeFileSync(tmp, all.map(r => JSON.stringify(r)).join('\n') + '\n'); rename(tmp, file); } catch (e) { try { unlinkSync(tmp); } catch {} throw e; }
-  return { saved: rows.length, leftOut, why };
+  return { saved: fresh.length, leftOut, why, ...(fresh.length < rows.length ? { repeated: rows.length - fresh.length } : {}) };
 }
