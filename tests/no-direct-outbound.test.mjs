@@ -12,6 +12,7 @@ const LOCAL = 'runs a local command (no remote answer to refuse)';
 const JOB = 'runs inside a job step or a hook; no timer calls it';
 const ALLOWED = {
   'adapters/exec.mjs': 'the process-group runner that src/outbound.mjs and adapters/outbound.mjs give it to the leaf; it reads no answer',
+  'src/command-machines.mjs': 'runs the local command of a question the owner pressed on this machine: ' + LOCAL + '; no timer starts it',
   'adapters/npm.mjs': 'runs the local npm command of one setup the owner pressed: ' + LOCAL + '; no timer starts it',
   'adapters/group-track.mjs': 'tracks the process groups of a job; starts nothing remote',
   'adapters/accounts/cswap.mjs': 'the owner\'s account switch command: ' + LOCAL,
