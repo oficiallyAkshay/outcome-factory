@@ -779,6 +779,22 @@ test('a ticket with its own open question about the budget joins the hold', asyn
   assert.ok(c);
 });
 
+test('a hold that joins while the pass waits on its rerun is not lost, and the round is not reset', async () => {
+  const db = open(':memory:');
+  let now = 1_000_000;
+  db.now = () => now;
+  const refused = builtins({ github: budgetHub() }).waits['github.pr.merged'];
+  await refused(budgetCtx(db, 'T-1'));
+  const round = budgetState(db).round;
+  assert.notEqual(round, null);
+  now += BUDGET_LOOK_MS;
+  await budgetPass(db, { rerun: async () => { await refused(budgetCtx(db, 'T-2')); }, view: async () => 'running' });
+  const s = budgetState(db);
+  assert.deepEqual(s.waiting.map(w => w.ticket).sort(), ['T-1', 'T-2'], 'the ticket that joined during the await stays');
+  assert.equal(s.round, round, 'the round is kept, so the money question is not raised again');
+  assert.equal(s.probe.ticket, 'T-1');
+});
+
 // OSS-4707 replay (pull request 876): the required check is the aggregate `gate` alone. A description edit seconds after a push cut the
 // first run off; its aggregate failed in 3 seconds with its test jobs cancelled, and the newer run had not shown a check yet. The
 // build was sent to a fix round for a failure no code caused, twice. The cut run is named so it runs again, and no fix round is sent.

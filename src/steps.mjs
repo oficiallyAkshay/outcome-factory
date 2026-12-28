@@ -12,7 +12,7 @@ import { choiceFaults, askAgain, reportFaults, settledFaults, askSettled } from 
 import { keep, isRef } from './pictures.mjs';
 import { isDocument, keepDocument, textOf, lostDocument } from './documents.mjs';
 import { budgetHold, budgetOver } from './actions-budget.mjs';
-import { landingState, landingFault, roundsSpent, openBefore, landNow, mayLand, mergesOf, needsLook, branchOf, landWait, holdLanding, endLandWait, landNews, freeRound, failsAsMain, afterNext, LAND, LAND_NEWS, STILL_RUNS_MS, CANCEL_WAIT_MS, QUIET_MS, START_MS, LONG_MS } from './landing.mjs';
+import { landingState, landingFault, roundsSpent, openBefore, landNow, mayLand, mergesOf, needsLook, branchOf, landWait, holdLanding, endLandWait, landNews, freeRound, failsAsMain, afterNext, LAND, LAND_NEWS, BEHIND_TOLD, STILL_RUNS_MS, CANCEL_WAIT_MS, QUIET_MS, START_MS, LONG_MS } from './landing.mjs';
 import { oneLook } from './one-look.mjs';
 import { NO_CHANGE } from '../adapters/github.mjs';
 import { redTests, waitMain, waitsMain, isRepair, MAIN_PASSED } from './main-red.mjs';
@@ -321,8 +321,12 @@ export function builtins(adapters, rules = {}) {
         waitMain(db, run, null);
         landNow(db, run);
         endLandWait(db, run);
+        // A done ticket whose open pull request fails goes back to work: its agent runs again on the branch.
+        if (db.ticket(ticket.id)?.stage === 'done') db.reopenDone(ticket.id, adapters.tracker?.name ?? null, { by: 'engine' });
         return landingFault(state, { failure, free, after, text: LAND({ branch: state.branch, fault: isFaultFix(db, ticket.id), guarded: rules.screen?.protected }) });
       };
+      // A done ticket with no open pull request (closed unmerged, or none) starts no run.
+      if (!['red', 'conflict', 'checks', 'green', 'merged', 'nothing'].includes(s.on) && db.ticket(ticket.id)?.stage === 'done') { endLandWait(db, run); return none(db, ticket); }
       const earlier = async () => { const before = await openBefore({ ...ctx, adapters, pr: n }); if (before.length) throw back({ ...s, on: 'earlier', before }); };
       if (s.on === 'nothing') {
         await earlier();
@@ -409,7 +413,9 @@ export function builtins(adapters, rules = {}) {
       // A clean pull request its agent was already sent back for, at the same commit, and still not merged: the engine merges it, with the head it read, rather than send it back again and again.
       const sent = db.entries(ticket.id, 'instruction').filter(x => x.key.startsWith(`redo:${run}:`) && x.body?.landing === 'green' && (x.body.head ?? null) === (s.p?.head ?? null)).length;
       // No round is left to send the agent back with (red checks of an unrelated cause spent them, then the checks of a new head passed): the engine merges the clean pull request, since a send-back would only fail the step.
-      const noRounds = s.on === 'green' && roundsSpent(db, { run, ticket, sid: ctx.key?.slice(run.length + 1) ?? '', max: ctx.step?.maxRedo ?? 2 });
+      // A branch behind main, after its agent was told once at an earlier commit: the agent brought it up to date, main moved on, and the new head is behind again. Each new head would be a new round, so the loop never ends: the run waits instead.
+      const behindTold = s.on === 'green' && !!s.p?.behind && db.entries(ticket.id, 'instruction').some(x => x.key.startsWith(`redo:${run}:`) && x.body?.landing === 'green' && BEHIND_TOLD.test(x.body.text ?? ''));
+      const noRounds = behindTold || s.on === 'green' && roundsSpent(db, { run, ticket, sid: ctx.key?.slice(run.length + 1) ?? '', max: ctx.step?.maxRedo ?? 2 });
       // A required check that never started, after the agent was told at this commit, is one only an outside poster can set (a status posted from another machine): another send-back changes nothing, so the run waits for its message.
       // A rule of the repository that blocks a clean pull request (a review, a ruleset) is no work of the agent either: it waits for GitHub's message.
       // Checks that fail on main too (the agent was told to end its turn): another send-back at the same commit changes nothing, so the run waits for main to pass.

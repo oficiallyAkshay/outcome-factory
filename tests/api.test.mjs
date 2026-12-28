@@ -565,7 +565,7 @@ test('the engine serves the app pages on its own port, fresh on each page load',
   const { srv, base } = await serve(open(), { web: join(dir, 'current') });
   try {
   const r = await fetch(`${base}/`);
-  assert.deepEqual([r.status, r.headers.get('content-type'), r.headers.get('cache-control'), await r.text()], [200, 'text/html', 'no-cache', 'page 1']);
+  assert.deepEqual([r.status, r.headers.get('content-type'), r.headers.get('cache-control'), await r.text()], [200, 'text/html; charset=utf-8', 'no-cache', 'page 1']);
   // A new page version installed while the engine runs: its scripts wait for the next page load, so one load never mixes two.
   rmSync(join(dir, 'current')); symlinkSync(join(dir, '2'), join(dir, 'current'));
   assert.equal(await (await fetch(`${base}/app.js`)).text(), 'js 1');
