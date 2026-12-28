@@ -18,7 +18,7 @@ import { createHash } from 'node:crypto';
 import { recordStop as stopped, noteClears, restartCheck, RUNBOOK, THIS_MACHINE } from './restart-gate.mjs';
 import { SIDE_JOBS, NO_LIMIT, OWN_CLOCK, SIDE_LIMIT } from './job-kinds.mjs';
 import { mayLand } from './landing.mjs';
-import { slotOrder, markSlotWait, SLOT_WAIT, FAR_HELD, schedule, scheduled, hereFirst, workingRuns, inMode as modeLayout, sideRoom, sideStart, idealPlan, board, usage, mayMove, holdReason, signOf, checkingRuns, fits, readyHold, resumesIntoWork, agentDone, markNoLine, markHeatWait, jobUntaken, UNTAKEN } from './router.mjs';
+import { explainer, slotOrder, markSlotWait, SLOT_WAIT, FAR_HELD, schedule, scheduled, hereFirst, workingRuns, inMode as modeLayout, sideRoom, sideStart, idealPlan, board, usage, mayMove, holdReason, signOf, checkingRuns, fits, readyHold, resumesIntoWork, agentDone, markNoLine, markHeatWait, jobUntaken, UNTAKEN } from './router.mjs';
 import { placeRun, placeDecision, seats, roomHere, goOn, cells, onCells, takeCell, freeCell, railwayFits, limitOf, longestAgentMs, remoteHold } from './place.mjs';
 import { markMacWait, recordMacStart } from './mac-starts.mjs';
 import { recordRoute } from './route-order.mjs';
@@ -1391,7 +1391,14 @@ export function createController(db0, cfg) {
       if (load?.busy) free["local"] = 0;
       if (farHeld || Number(db.kv(DOWN) ?? 0) > db.now()) free.remote = 0;
       // A free slot here counts only for a run the placement rule gives this machine; a free slot elsewhere, for a run not failed there.
-      watchIdleWaits(db, { free, limitMs: pol('idleWait'), state: idleState, remote: adapters.agent?.remoteSlots ?? null });
+      // The tickets in the line that a free place could host: the explainer says `line` for a ready ticket whose next step some place hosts.
+      let ready = [];
+      if (Object.values(free).some(n => Number(n) > 0)) try {
+        const explain = explainer(db, layoutOf(lanes, slots, pools), { paused: false, seat: () => s, remote: far }).explain;
+        ready = db.tickets().filter(t => t.stage === 'ready' && !db.runsOf(t.id).some(r => r.state === 'running')).map(t => ({ t, w: explain(t) })).filter(x => x.w.code === 'line')
+          .map(x => ({ ticket: x.t.id, places: s.could(x.t, false, 0, null), rule: x.w.text }));
+      } catch (e) { log(`ready waits not read: ${e.message ?? e}`); }
+      watchIdleWaits(db, { free, limitMs: pol('idleWait'), state: idleState, remote: adapters.agent?.remoteSlots ?? null, ready });
     } catch (e) { log(`idle waits not checked: ${e.message ?? e}`); }
     // The daily test stop (src/stops-unsaved.mjs): a throwaway repository, no agent and no run slot. Off unless the config of the engine asks (cfg.selfTest).
     if (cfg.selfTest && !chores.has('stops:selftest') && selfTestDue(db))
