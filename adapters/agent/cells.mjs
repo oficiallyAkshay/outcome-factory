@@ -164,7 +164,7 @@ export function farLost(db, runId, e, downSec, { hereOk = true } = {}) {
   // and stops once idle (older, behind), and the ticket is placed again (live, 2026-12-23: two tickets kept for one old cell).
   const refused = lost === null && e?.refused, listed = refused && at.startsWith('burst:') && !e.addressed && /repo must be one of/i.test(String(e.refused));
   if (refused && !listed) {
-    if (!e.secretsRefused) noteRefusal(db, runId, String(e.refused)); // a step with its own sign-ins meets a command without the flag by design
+    noteRefusal(db, runId, String(e.refused));
     if (hereOk) keepHere(db, runId, `its job was refused: ${e.refused}`, { bound: true }); else leaveFar(db, runId);
     return Object.assign(new Error(hereOk ? e.message : `the job was refused, and this machine lacks what the ticket needs: ${e.reason ?? e.message}`), { kind: 'transient', remote: true, lacked: { reach: 'ticket', why: String(e.refused).slice(0, 300) }, ...(hereOk && { retryAt: db.now() }) }); // a refusal of the job runner is a lack of the machine, for the ticket (src/tries.mjs)
   }
