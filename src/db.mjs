@@ -388,7 +388,7 @@ export const INTAKE_FAMILIES = [
   F('place:', 'adapters/agent/remote.mjs', 'text'), F('direct:', 'adapters/agent/remote.mjs', 'text'), F('receiver:down', 'adapters/agent/remote.mjs', 'ms'),
   F('remote:', 'adapters/agent/remote.mjs', 'text'), F('boundhere:', 'src/old-marks.mjs', 'flag'), F('need:', 'src/old-marks.mjs', 'json'),
   F('needlog:', 'src/old-marks.mjs', 'json'), F('releases:shipped', 'src/releases-check.mjs', 'json'), F('intent:owed:', 'src/fixes.mjs', 'text'),
-  F('proofsched:', 'src/proof-schedule.mjs', 'json'), F('proofwait:', 'src/proof-schedule.mjs', 'json'), F('proofwhy:', 'src/proof-why.mjs', 'text'),
+  F('proofsched:', 'src/proof-schedule.mjs', 'text'), F('proofwait:', 'src/proof-schedule.mjs', 'json'), F('proofwhy:', 'src/proof-why.mjs', 'text'),
   F('proofunread:', 'src/proof-unread.mjs', 'text'), F('proofprint:', 'src/proof-print.mjs', 'json'), F('prooflook:', 'src/proof-look.mjs', 'text'),
   F('ghpoll:', 'src/github-poll.mjs', 'json'), F('ghfact:', 'src/kept-facts.mjs', 'json'), F('github:', 'src/github-kernel.mjs', 'json'),
   F('page-load:', 'src/page-loads.mjs', 'json'), F('page-planted:', 'src/page-loads.mjs', 'json'), F('page-before:', 'src/page-loads.mjs', 'flag'),
@@ -425,6 +425,10 @@ export const INTAKE_FAMILIES = [
   F('remote-answer:', 'adapters/agent/cli.mjs', 'json'), F('remote-noanswer:', 'adapters/agent/cli.mjs', 'json'), F('line-links:', 'src/line-links.mjs', 'json'),
   F('build-filing:', 'src/end-checks.mjs', 'json'), F('unfinished:', 'src/fixes.mjs', 'text'), F('diagnose:', 'src/fixes.mjs', 'text'),
   F('watchfix:', 'src/fixes.mjs', 'text'), F('unchanged:', 'src/controller.mjs', 'json'), F('left:', 'adapters/agent/remote.mjs', 'text'),
+  F('filelist:', 'src/ticket-files.mjs', 'json'), F('upload:', 'src/ticket-files.mjs', 'flag'), F('look-route:', 'src/look-route.mjs', 'json'),
+  F('livefollow:', 'src/live-follow.mjs', 'json'), F('question-state:', 'src/db.mjs', 'text'), F('linear-id:', 'adapters/tracker/linear.mjs', 'text'),
+  F('stopped:', 'adapters/agent/cli.mjs', 'json'), F('refused-push:', 'adapters/agent/cli.mjs', 'text'), F('packtry:', 'adapters/agent/remote.mjs', 'json'),
+  F('chatboot:', 'src/chat-service.mjs', 'text'), F('line-links', 'src/line-links.mjs', 'text'), F('stops:selftest', 'src/stops-unsaved.mjs', 'json'),
   F('alarm:', 'src/fixes.mjs', 'text'), F('update:last', 'bin/of.mjs', 'ms'), F('home-opens:n', 'bin/of.mjs', 'json'),
 ];
 // One check of an entry's body against the shape of its kind: addEntry, rewriteEntry and patchEntry all run it.
