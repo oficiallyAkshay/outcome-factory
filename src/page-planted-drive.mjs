@@ -23,7 +23,8 @@ export async function driveBrowser({ place, ticket, ended = null }, { appUrl, to
     const url = `${appUrl}${String(places[place] ?? PLACE_PATHS[place]).replace('{ticket}', ticket)}`;
     await send('Page.navigate', { url });
     // The page's token meta is set by the engine, so the app is signed in; click the Open page control inside the planted card.
-    const script = `(() => { const t = ${JSON.stringify(ticket)}; const b = [...document.querySelectorAll('[data-open-page]')].find(x => { for (let e = x; e; e = e.parentElement) if (e.textContent.includes(t) || e.getAttribute('data-ticket') === t) return true; return false; }); if (!b) return false; b.click(); return true; })()`;
+    // The control counts only once the page has finished loading: a click on a button whose script has not run yet starts no press.
+    const script = `(() => { if (document.readyState !== 'complete') return false; const t = ${JSON.stringify(ticket)}; const b = [...document.querySelectorAll('[data-open-page]')].find(x => { for (let e = x; e; e = e.parentElement) if (e.textContent.includes(t) || e.getAttribute('data-ticket') === t) return true; return false; }); if (!b) return false; b.click(); return true; })()`;
     for (const end = Date.now() + timeoutMs; Date.now() < end; await sleep(500)) {
       const r = await send('Runtime.evaluate', { expression: script, returnByValue: true });
       if (r.result?.value === true) {
