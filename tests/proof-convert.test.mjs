@@ -125,3 +125,16 @@ test('the lines that stay exceptions are named in one comment on the report tick
   await convertOldProofs(db, { ctx: ctx(''), comment: async (...a) => dry.push(a) });
   assert.equal(dry.length, 0);
 });
+
+test('the scheduled pass records a reason for an unreadable source and stores an equal reading', async () => {
+  const { scheduledConvert, CONVERT_EVERY_HOURS } = await import('../src/proof-convert.mjs');
+  assert.ok(CONVERT_EVERY_HOURS <= 24);
+  const db = board([gh(), cmd]);
+  db.addCheckIns('G', 1, [{ value: 3, made: 1000, saw: 'three' }]);
+  db.addCheckIns('G', 2, [{ value: 2, made: 1000, saw: 'two' }]);
+  const sent = [];
+  const r = await scheduledConvert(db, { ctx: ctx('[1,2,3]'), run: async () => { throw Object.assign(new Error('exit 127'), { code: 127 }); }, tracker: { comment: async (...a) => { sent.push(a); } } });
+  assert.equal(r.stored, 1);
+  assert.equal(r.reasoned, 1);
+  assert.equal(judgedNumbers(db).total, 0, 'both lines leave the count');
+});

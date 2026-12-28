@@ -159,3 +159,13 @@ export async function convertOldProofs(db, { apply = false, comment, reportTo = 
 
 // The context a reader needs, as codeRead builds it.
 const ctxOf = ({ run, ctx }) => defaultContext({ machine: ENGINE_MACHINE, ...(run ? { shell: run } : {}), ...(ctx ?? {}) });
+
+// How often the engine runs the pass by itself, in hours (bin/of.mjs, the periodic table): at least once a day.
+export const CONVERT_EVERY_HOURS = 6;
+
+// The scheduled pass: the same pass as `proof convert --apply`, on the engine machine, with the same code reader and the same report
+// ticket comment. A tracker without comments (the local one) reports nothing. Returns the counts, or throws what the pass threw.
+export async function scheduledConvert(db, { tracker, parentJob, run, sync, ctx, log } = {}) {
+  const comment = tracker?.comment ? (id, text, key) => tracker.comment(id, text, key) : undefined;
+  return convertOldProofs(db, { apply: true, comment, parentJob, run, sync, ctx, log });
+}
