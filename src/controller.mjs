@@ -1308,7 +1308,7 @@ export function createController(db0, cfg) {
     // The runbook each job runs now is kept as a hash, so the restart rule sees a changed runbook as a change (src/restart-gate.mjs).
     await gap('clears');
     try {
-      const was = db.recordedTickets(true), judged = new Set(db.tickets().filter(t => was.has(t.id) && ['new', 'ready'].includes(t.stage) && t.job).map(t => t.job));
+      const was = db.recordedTickets(true), judged = new Set([...was].map(id => db.ticket(id)).filter(t => t && ['new', 'ready'].includes(t.stage) && t.job).map(t => t.job));
       let changed = false;
       for (const job of Object.keys(runbooks).filter(j => judged.has(j))) { const h = hashOf(job); if (db.kv(`${RUNBOOK}${job}`) !== h) { db.kv(`${RUNBOOK}${job}`, h); changed = true; } }
       await fullCheck.run('clears', ['tickets', 'runs', 'entries', 'lines'], () => noteClears(db, [...OWN_CLOCK]), changed);
