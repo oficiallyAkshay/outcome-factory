@@ -121,7 +121,7 @@ export function loadConfig(file, { job = false } = {}) {
     const file = wf.files?.length ? [{ id: 'file', kind: 'code', run: 'workflow.file', with: { workflow: wf.id } }] : [];
     runbooks[wf.id] = { id: wf.id, steps: [...file, ...wf.runbooks.map((r, i) => ({ id: `${i + 1}-${r}`, kind: 'workflow', workflow: r }))] };
   }
-  const layout = layoutOf(withLanes(cfg.lanes), cfg.slots ?? DEFAULTS.slots, cfg.pools ?? []);
+  const layout = layoutOf(withLanes(cfg.lanes), cfg.slots ?? DEFAULTS.slots, cfg.pools ?? [], cfg.laneOrder);
   return {
     ...cfg, text, base, runbooks, workflows, streamLists,
     db: join(base, cfg.db ?? 'state/work.db'),
@@ -250,7 +250,7 @@ export function setLaneSlots(file, id, slots) {
     if (!lane) throw httpError(404, `no lane or pool ${id}`);
     lane.slots = slots;
   });
-  return layoutOf(raw.lanes, raw.slots ?? DEFAULTS.slots, raw.pools ?? []);
+  return layoutOf(raw.lanes, raw.slots ?? DEFAULTS.slots, raw.pools ?? [], raw.laneOrder);
 }
 
 // POST /api/lanes/:id { name }: the name people read for a work stream. It writes that field alone; the id stays. An empty name
@@ -287,8 +287,8 @@ export function setModelChoices(file, body) {
   }).adapters.agent;
 }
 
-// PUT /api/lanes/order { ids }: the order the app lists the work streams in, every lane id once. Only laneOrder is written, so
-// every field of every lane stays, lanes by label too.
+// PUT /api/lanes/order { ids }: the order the app lists the work streams in and the order they start work in, every lane id once.
+// Only laneOrder is written, so every field of every lane stays, lanes by label too.
 export function saveLaneOrder(file, body) {
   const ids = body?.ids;
   if (!Array.isArray(ids) || !ids.every(id => typeof id === 'string')) throw httpError(400, 'ids must be a list of lane ids');
@@ -322,7 +322,7 @@ export function saveLanes(file, body) {
     const problems = checkLanes(raw.lanes, raw.pools);
     if (problems.length) throw httpError(400, problems.join('; '), { details: problems });
   });
-  return layoutOf(raw.lanes, 0, raw.pools);
+  return layoutOf(raw.lanes, 0, raw.pools, raw.laneOrder);
 }
 
 // PUT /api/statuses: the tracker's status overrides (adapters.tracker.states) replaced by the body, which holds only what

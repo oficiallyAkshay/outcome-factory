@@ -20,7 +20,7 @@ import { cellView, remoteHold, seats, limitOf, cells, burstCells } from './place
 import { LIMIT, stopBurst, startBurst, openBurst } from './burst.mjs';
 import { crossingOf } from './ring.mjs';
 import { setBlockers } from './old-links.mjs';
-import { layoutOf, listed, modeOf, nameOf, MODES } from './lanes.mjs';
+import { layoutOf, listed, ranked, modeOf, nameOf, MODES } from './lanes.mjs';
 import { readLayout, writeItem } from './layout.mjs';
 import { retryRefused } from './refused-call.mjs';
 import { createHooks, trackerHealth, readRaw, readBytes } from './intake.mjs';
@@ -350,8 +350,8 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
   // `changes`: { on, fault, reading } of the `changes` memory change (bin/of.mjs passes its trial guard); off by default, as it ships.
   const watcher = createWatcher(db, { ...stream, log, label: labelOf, view: rows => placed(rows.map(t => db.ticket(t.id) ?? t)), changes: changes && { ...changes, rows: () => placedAll() } });
   let root = null; // the real page folder, chosen on each page load: a new version installed meanwhile never mixes into one load
-  const layout = (lanes, slots, pools, side) => ({ ...layoutOf(lanes, slots, pools), ...(side && { side }) });
-  let L = layout(lanes, slots, pools, sideJobs);
+  const layout = (lanes, slots, pools, side, order) => ({ ...layoutOf(lanes, slots, pools, order), ...(side && { side }) });
+  let L = layout(lanes, slots, pools, sideJobs, laneOrder);
   // The free places a reason line counts with (src/place.mjs seats): a ticket passed over for a place says so, not "starts next".
   const seat = () => seats(db, { remote: facts().remote ?? null, total: L.total });
   // A write to the live limits from a build session is refused, and the refusal is kept beside the changes (src/caller.mjs).
@@ -378,7 +378,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     try { return await fn({ run: tailscaleRun ?? phone.tailscale(), file: configFile, enginePort: server.address()?.port }); }
     catch (e) { throw e.status ? e : httpError(409, e.message); }
   };
-  let order = laneOrder ?? []; // the saved list order of the work streams (PUT /api/lanes/order): reads only, never the scheduler
+  let order = laneOrder ?? []; // the saved list order of the work streams (PUT /api/lanes/order): the lists use it, and L ranks the streams by it
   const capacityUntil = () => { const t = db.capacityUntil(); return t > db.now() ? t : null; };
   // The one pause is the controller's: the engine passes `paused`, a function that asks it. A file the watcher has not accepted is no pause.
   const isPaused = () => facts().paused || (capacityUntil() ? `starts wait until ${clock(capacityUntil(), { now: db.now() })}, capacity` : db.guardReason() || false);
@@ -1341,10 +1341,12 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       watcher.config();
       json(res, 200, laneView());
     } },
-    // The order the app lists the work streams in: every lane id once. It writes laneOrder alone, so every lane field stays.
+    // The order the app lists the work streams in and they start work in: every lane id once. It writes laneOrder alone, so every
+    // lane field stays.
     { method: 'PUT', path: '/api/lanes/order', handler: async ({ req, res }) => {
       if (!configFile) throw httpError(409, 'no config file');
       order = saveLaneOrder(configFile, await body(req));
+      L = { ...L, lanes: ranked(L.lanes, order) }; // the forecast reads it now; the config reload brings it to the scheduler
       watcher.config();
       json(res, 200, laneView());
     } },
@@ -1834,7 +1836,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
   server.door = door; // the one ticket door for the engine's own runs: a build that gives a filing plan in its result (src/end-checks.mjs)
   server.publish = () => { passAt = Date.now(); return syncEngine(); }; // the engine calls it after each tick
   server.changed = () => { syncEngine(); watcher.config(); }; // the controller's pause or guard reason changed (it is a meta write: no row sends a frame)
-  server.configure = next => { L = layout(next.lanes ?? [], next.machineSlots ?? next.slots, next.pools ?? [], next.sideJobs); order = next.laneOrder ?? []; machine.configure(next.meters, next.guard); syncEngine(); watcher.config(); };
+  server.configure = next => { order = next.laneOrder ?? []; L = layout(next.lanes ?? [], next.machineSlots ?? next.slots, next.pools ?? [], next.sideJobs, order); machine.configure(next.meters, next.guard); syncEngine(); watcher.config(); };
   server.routes = [...routes.map(({ method, path }) => ({ method, path })), ...hooks.names.map(n => ({ method: 'POST', path: `/hooks/${n}` }))];
   const close = server.close.bind(server);
   server.close = cb => { closing = true; clearInterval(npmWatch); watcher.close(); previews.stopAll(); return close(cb); };

@@ -24,7 +24,7 @@ Each `stopped` stage entry records its cause in `cause`: `person` (a person's ca
 | `ready` | Open and buildable (it has a job and is not a gate), with no open run. |
 | `new` | Held, or open with nothing to build. |
 
-An Urgent ticket (`priority` 1) goes before every other ready ticket, whatever its lane, lane rank, outcome order or
+An Urgent ticket (`priority` 1) goes before every other ready ticket, whatever its lane, the lane's place in the order, outcome order or
 own rank, and takes a free slot of its lane before any lane's minimum; a build that is not Urgent gives its slot up to
 it. Its open blockers rank as Urgent too. It needs no outcome: a scoped install still reads it. A pause still stops it.
 
@@ -759,7 +759,7 @@ Claim-to-done is `ended - started` of runs that ended `done`, newest first: the 
 
 ## Throughput
 
-`GET /api/throughput` gives every figure the Home page needs in one read, so a phone on a mobile network reads the board's tickets and run history no more. It is under 50 KB on a board of 5,000 tickets and answers in under 200 ms. The queue is played forward in the scheduler's own order (Urgent first, then the lane's rank, the outcome's turn and the ticket's rank), with each place's slots, the machine total and the blockers. Each ticket takes the measured slot hours of its job, so every hour is an estimate that moves as work finishes. The answer is kept with the board and built again when the board changes.
+`GET /api/throughput` gives every figure the Home page needs in one read, so a phone on a mobile network reads the board's tickets and run history no more. It is under 50 KB on a board of 5,000 tickets and answers in under 200 ms. The queue is played forward in the scheduler's own order (Urgent first, then the [work stream order](reference/lanes.md#which-stream-starts-first), the outcome's turn and the ticket's rank), with each place's slots, the machine total and the blockers. Each ticket takes the measured slot hours of its job, so every hour is an estimate that moves as work finishes. The answer is kept with the board and built again when the board changes.
 
 ```json
 {
@@ -890,7 +890,7 @@ Preflight `OPTIONS` answers `204`. The `x-total-count` and `x-change` headers ar
 `GET /api/lanes` gives each lane and pool with its `slots`, `used` and `mode`, the slots the scheduler uses now (`total`) and
 the machine total (`cap`, the most one lane can use). `POST /api/lanes/:id` with `{ "slots": 6 }`, `{ "mode": "off" }` or both
 writes the lane's config key; the scheduler and the `slots` of `/api/stats` use it on the next tick, with no restart. Slots of
-the live lanes that add up to more than `cap` are not refused: higher-ranked work goes first. A lane with `0` slots starts
+the live lanes that add up to more than `cap` are not refused: the work of the stream that is [first in the order](reference/lanes.md#which-stream-starts-first) goes first. A lane with `0` slots starts
 nothing until it has a slot again.
 
 `GET /api/lanes` and `GET /api/cells` also give `heat`: `machines`, the machines that are hot now (`this machine`, or the other
@@ -964,12 +964,12 @@ names made from an id included) answers 400 with the reason and writes nothing. 
 `GET /api/stats` and `GET /api/throughput` (`streams`) give the `name` beside the `id`; `PUT /api/lanes` and `PUT /api/lanes/order` keep it.
 A rename applies with no restart and sends the `config` message.
 
-`PUT /api/lanes/order` with `{ "ids": ["web", "ops", "rest"] }` saves the order the app lists the work streams in, as the config
-key `laneOrder`. It names every lane id once: an unknown id, a missing one or one named twice answers 400 with the reason. It
+`PUT /api/lanes/order` with `{ "ids": ["web", "ops", "rest"] }` saves the order the app lists the work streams in and they start
+work in, as the config key `laneOrder`. It names every lane id once: an unknown id, a missing one or one named twice answers 400 with the reason. It
 writes `laneOrder` alone, so every field of every lane stays, lanes by label too. `GET /api/lanes`, `GET /api/filing` and
 `GET /api/stats` list the lanes in that order; a lane the order does not name (one added later) comes after the named ones, in
-config order. The order changes only how lanes are listed: never which lane a ticket goes to, the slots, or the order the
-scheduler gives slots.
+config order. The first one listed [starts work first](reference/lanes.md#which-stream-starts-first). The order applies with no
+restart and stops no running build. It never changes which lane a ticket goes to, or the slots.
 
 `GET /api/filing?team=<key>` answers what a draft outcome must find before it is filed: `{ team, labels, repos, key, streams, machines, open }`.
 `labels` is the tracker's labels for the team and the workspace, read now (`null` when the tracker keeps no team labels), `repos`

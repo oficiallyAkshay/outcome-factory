@@ -4294,7 +4294,7 @@
     },
     "/api/lanes/order": {
       "put": {
-        "summary": "Save the order the app lists the work streams in (the config key laneOrder). Body: { ids }, every lane id once. Only laneOrder is written: every field of every lane stays, lanes by label too. GET /api/lanes, GET /api/filing and GET /api/stats then list the lanes in this order; a lane added later comes after the named ones, in config order. The order changes no routing, slots or scheduling order.",
+        "summary": "Save the order the app lists the work streams in and they start work in (the config key laneOrder). Body: { ids }, every lane id once. Only laneOrder is written: every field of every lane stays, lanes by label too. GET /api/lanes, GET /api/filing and GET /api/stats then list the lanes in this order; a lane added later comes after the named ones, in config order. The first stream listed starts work first: the saved order stands in place of the lanes' rank. It applies with no restart, stops no running build, and changes no routing or slots.",
         "security": [{ "bearer": [] }],
         "requestBody": {
           "required": true,
