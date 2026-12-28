@@ -1,0 +1,1 @@
+The planted Open page press now keeps its browser open until the app has sent the start and end calls, and a leftover Chrome profile folder no longer fails a press that ended. The daily press with the page server stopped now runs on the engine's own press code and opens the page in a real tab, so `questions check presses --why` can list it.

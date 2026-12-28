@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createSampler, readConsistent } from '../src/front-sample.mjs';
+import { createSampler, readConsistent, streamParser } from '../src/front-sample.mjs';
 
 const row = (id, v) => ({ id, v });
 
@@ -43,6 +43,37 @@ test('a stream that dropped and came back reads the board again, so rows changed
   const r = await s.sample();
   assert.equal(r.ok, true);
   assert.equal(r.differences, 0);
+});
+
+test('a burst of board messages asks for one more read, not one read each', async () => {
+  let reads = 0, release;
+  const gate = new Promise(r => { release = r; });
+  const read = async () => { reads++; await gate; return { rows: [row('A', 1)], change: 5 }; };
+  const s = createSampler({ read, peek: async () => 5 });
+  const all = [];
+  for (let i = 1; i <= 200; i++) all.push(s.apply(String(i), 'board', {}));
+  all.push(s.apply('201', 'ticket', row('B', 2)));
+  release();
+  await Promise.all(all);
+  assert.ok(reads <= 2, `${reads} reads`);
+  assert.deepEqual([...s.held.keys()].sort(), ['A', 'B']);
+  assert.equal(s.heldChange, 201);
+});
+
+test('messages of a chunk that arrives while an earlier one is applied keep their order', async () => {
+  const seen = [];
+  const feed = streamParser(async (id) => { await new Promise(r => setTimeout(r, id === '1' ? 20 : 0)); seen.push(id); });
+  const m = id => `id: ${id}\nevent: ticket\ndata: {"id":"T"}\n\n`;
+  const a = feed(m(1) + m(2).slice(0, 10));
+  const b = feed(m(2).slice(10) + m(3));
+  await Promise.all([a, b]);
+  assert.deepEqual(seen.sort(), ['1', '2', '3']);
+  // the apply calls themselves happened in order: record call order separately
+  const calls = [];
+  const feed2 = streamParser(id => { calls.push(id); return new Promise(r => setTimeout(r, 10)); });
+  const x = feed2(m(1) + m(2)), y = feed2(m(3));
+  assert.deepEqual(calls, ['1', '2', '3']);
+  await Promise.all([x, y]);
 });
 
 test('a slow full read does not count as a board that is behind: the wait for the stream starts when the read ends', async () => {
