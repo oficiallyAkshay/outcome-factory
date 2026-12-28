@@ -11,7 +11,7 @@ import { readLook, routable } from './look-route.mjs';
 import { changeFaults, ASK_CHANGES, keptChanges, pairsOf } from './page-changes.mjs';
 import { pictured, unpictured, unpaired, stitched, doubtful, dropCode, lookFaults, ASK_AGAIN, ASK_PAIR, ASK_SHOWS, ASK_SPLIT, ASK_ALIKE, ASK_ALIKE_ONE } from './pictures.mjs';
 import { findingsOf, pickQuestion, filePicks, picksOf, pickGated, pickRequired, declaresNoFindings, cutFindings, mendFindings, CUT_BACK, backList, heldWord, withdrawnOf, keepHeld, CHOICES } from './picks.mjs';
-import { aboutLook, pushAnswer, takeInstructions, giveInstructions, raise, classOf, answerInstruction, titled, titleFaults, readingFaults, ASK_TITLE, sendBack, answeredAsks, pickedBefore, asksWhichFixes, pickClosed } from './questions.mjs';
+import { aboutLook, pushAnswer, takeInstructions, giveInstructions, raise, classOf, answerInstruction, titled, titleFaults, readingFaults, ASK_TITLE, sendBack, answeredAsks, pickedBefore, asksWhichFixes, pickClosed, lookOwed, wroteOn } from './questions.mjs';
 import { httpError } from './http-error.mjs';
 import { choiceFaults, pairFaults, askAgain, isThing, reportFaults, settledFaults, askSettled, engineActs, askEngineAct, skipsCheck, SKIP_BACK } from './choice-rules.mjs';
 import { typeOfPage, keepPage, PAGE_BACK, PAGE_BYTES, pageLack, PAGE_ASK, changedHtml } from './pages.mjs';
@@ -20,7 +20,7 @@ import { sleep } from './time.mjs';
 import { previewLack } from './preview.mjs';
 import { isDocument, keepDocument, documentsOf, lostDocument, textOf } from './documents.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
-import { landingText, landsLater, landerOf, holdLanding, endLandWait, landWait, onlyLands, MERGE_WAIT, LAND_MARK, SEEN_MERGED, AFTER_ROUNDS } from './landing.mjs';
+import { needsLook, landingText, landsLater, landerOf, holdLanding, endLandWait, landWait, onlyLands, MERGE_WAIT, LAND_MARK, SEEN_MERGED, AFTER_ROUNDS } from './landing.mjs';
 import { deleteLeftovers } from './leftover-branches.mjs';
 import { keepHere, isAway, placeOf, movedHere } from '../adapters/agent/cells.mjs';
 import { REMOTE_GRACE, REWRITE_WHY } from '../adapters/agent/remote.mjs';
@@ -433,6 +433,10 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         if (walked.again) continue;
         if (walked.fail) return failStep(db, run, sid, walked.fail, rules.classes);
         if (walked.end) return walked.end;
+        const owed = step.kind === 'agent' ? await unapproved(db, { run, runbook, ticket, step, sid, scope, adapters, out: c.out, refuse }) : null;
+        if (owed?.again) continue;
+        if (owed?.fail) return failStep(db, run, sid, owed.fail, rules.classes);
+        if (owed) return owed;
         db.setStep(run, sid, 'done', c.out);
         outputs[step.id] = c.out;
         break;
@@ -640,6 +644,31 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
   const live = runbook.id === PROOF_JOB ? null : await liveCheck(db, { run, runbook, ticket, outputs, scope, adapters, rules });
   if (live?.fail) return failStep(db, run, live.step, Object.assign(new Error(live.fail), { kind: 'fatal', faultCause: 'live-check-failed', notThrown: true }), rules.classes);
   return live ?? { state: 'done', outputs };
+}
+
+// A step whose look question was answered ends done only when that answer approved it (src/questions.mjs lookOwed). Null: go on.
+// A change request is sent back once, to be shown again; an answer that decides nothing holds the step, and nothing is asked again.
+async function unapproved(db, { run, runbook, ticket, step, sid, scope, adapters, out, refuse }) {
+  const owed = await lookOwed(db, ticket.id, sid, adapters.agent.complete && ((...x) => adapters.agent.complete(...x)));
+  if (!owed) return null;
+  const { round, verdict, words, picked, question: asked } = owed;
+  if (verdict === 'none') {
+    const text = `Nothing is approved: the answer to question ${round} ("${asked}") decides nothing, so ${ticket.id} stays open and is not asked again. It waits for the owner to write on the ticket: approve the look, or say what to change.`;
+    const key = `look-owed:${ticket.id}:${round}`;
+    if (db.addEntry({ ticket: ticket.id, kind: 'note', key, body: { text } })) try { await adapters.tracker?.comment?.(ticket.id, text, key); } catch {}
+    db.setStep(run, sid, 'waiting', { unapproved: round, said: wroteOn(db, ticket.id).length, error: text, until: event('look-approval', { recheck: false }) });
+    return { state: 'waiting', step: sid };
+  }
+  // New pictures from a build whose look step comes later are shown there, by the merge question (src/steps.mjs ownerYes).
+  const design = isDesign(runbook), later = runbook.steps.slice(runbook.steps.findIndex(s => s.id === step.id) + 1);
+  if (!design && needsLook(db, ticket) && later.some(s => s.run === 'github.look') && out?.attachments?.length) return null;
+  const text = `The owner asked for a change. This is your main instruction: ${words}\nContext only, not approval: ${picked ? `the owner picked "${picked}" on` : 'this answers'} "${asked}". Make the change, then show the new look again (end blocked with new pictures) before anything merges or closes.`;
+  const key = `look-change:${ticket.id}:${round}`;
+  const draw = design && runbook.steps.some(s => s.id === 'draw');
+  const back = draw && redo(db, { run, runbook, ticket, step, sid, scope, to: 'draw', text, owner: key });
+  if (back) return back;
+  if (!draw && refuse(key, text)) return { again: true };
+  return { fail: Object.assign(new Error(`the owner asked for a change on question ${round} and the step ended done without showing it again`), { kind: 'fatal', shape: true }) };
 }
 
 // The question of a push that waits on the owner for a protected path (src/engine.mjs askProtected), as the waiting result of the step.

@@ -44,7 +44,7 @@ import { settleLoosens } from './proof-why.mjs';
 import { answerBuildFindings } from './build-findings.mjs';
 import { executeRun, backoff, bundleOf, cancelRun, withDeadline } from './runner.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
-import { takeNote, repost, answer, ask, settleUnneeded, trackerCause } from './questions.mjs';
+import { wroteOn, takeNote, repost, answer, ask, settleUnneeded, trackerCause } from './questions.mjs';
 import { parkInTracker } from './status-write.mjs';
 import { askFailure, holdFailure, heldFailure } from './failure.mjs';
 import { fileFix } from './diagnose.mjs';
@@ -1634,6 +1634,8 @@ export function createController(db0, cfg) {
     const u = held.output?.until;
     // An instruction of the owner ends a wait on a clock (a look, a live check hold): the step runs again at once and reads it.
     if (u?.kind === 'time' && (held.output.look || held.output.live) && db.entries(r.ticket).some(e => fromOwner(e) && e.at >= held.at)) return true;
+    // A look that nothing approved waits for the owner's next words (src/runner.mjs unapproved).
+    if (held.output?.unapproved && wroteOn(db, r.ticket).length > held.output.said) return true;
     if (u?.kind === 'question') return db.entries(u.ticket, 'answer').some(a => a.round === u.round) || db.entrySeq(`decided:${u.ticket}:${u.round}`) > 0
       || (!u.answer && db.openQuestion(u.ticket)?.round !== u.round);
     if (u?.kind === 'ticket') { const t = db.ticket(u.ticket); return !t || CLOSED_STAGE.includes(t.stage); }
