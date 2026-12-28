@@ -9,8 +9,7 @@ import { builtins } from '../src/steps.mjs';
 import { missedLooks } from '../src/watch.mjs';
 import { explainer } from '../src/router.mjs';
 import { layoutOf } from '../src/lanes.mjs';
-
-process.env.TZ = 'UTC'; // clock texts are in the machine's zone (src/time.mjs)
+import { clock as said } from '../src/time.mjs';
 
 const REVIEW = { id: 'review', steps: [
   { id: 'children', kind: 'code', run: 'outcome.children' },
@@ -18,7 +17,7 @@ const REVIEW = { id: 'review', steps: [
   { id: 'apply', kind: 'code', run: 'outcome.apply', onFail: 'review', maxRedo: 1 }] };
 const LANES = [{ id: 'l', catchAll: true, slots: 2 }];
 const MIN = 60_000, T0 = Date.UTC(2026, 11, 10, 12);
-const LAST = '12:00 PM on 10 Dec';
+const SINCE = Date.UTC(2026, 11, 10, 12), LAST = said(SINCE, { day: true, now: SINCE });
 
 const wait = next => ({ status: 'done', result: 'watching', verdict: 'wait', lines: [{ line: 1, result: 'wait', next, value: '1 of 4', method: 'count the lines by state' }] });
 
@@ -73,7 +72,7 @@ test('the timer wakes for the alarm and one tick raises it', async () => {
   clock.now = T0 + 121 * MIN;
   await c.tick();
   assert.equal(questions().length, 1);
-  assert.match(questions()[0].body.text, /Watcher G has had no good look since 12:00 PM on 10 Dec/);
+  assert.match(questions()[0].body.text, new RegExp(`Watcher G has had no good look since ${LAST}`));
   await c.tick();
   assert.equal(questions().length, 1, 'once per gap, not once per check');
 });
@@ -87,7 +86,7 @@ test('at engine start a last look older than two intervals raises the same alarm
   await c.tick();
   const q = questions();
   assert.equal(q.length, 1, 'the first tick at start raises it');
-  assert.match(q[0].body.text, /Watcher G has had no good look since 12:00 PM on 10 Dec/);
+  assert.match(q[0].body.text, new RegExp(`Watcher G has had no good look since ${LAST}`));
   assert.equal(q[0].body.missed, T0);
   await c.settle();
   await pass(c);
@@ -112,7 +111,7 @@ test('looks that keep failing for more than one interval raise the alarm, and a 
   await pass(c);
   const q = questions();
   assert.equal(q.length, 1, 'failing for more than one interval raises it');
-  assert.match(q[0].body.text, /Watcher G has had no good look since 12:00 PM on 10 Dec/);
+  assert.match(q[0].body.text, new RegExp(`Watcher G has had no good look since ${LAST}`));
   assert.match(q[0].body.body, /its looks since then have failed/);
   clock.now = T0 + 130 * MIN;
   await pass(c);
@@ -165,7 +164,7 @@ test('a missed slot posts a missed-look note and runs the look on the first tick
   const notes = db.keyed('missed:G:');
   assert.equal(notes.length, 1, 'one missed-look note');
   assert.equal(notes[0].at, clock.now, 'posted on the first tick');
-  assert.match(notes[0].body.text, /Watcher G missed its look: no good look since 12:00 PM on 10 Dec/);
+  assert.match(notes[0].body.text, new RegExp(`Watcher G missed its look: no good look since ${LAST}`));
   assert.equal(db.runsOf('G').length, 2, 'the same tick started the missed look');
   await c.settle();
   assert.equal(db.lines('G')[0].next, clock.now + 60 * MIN, 'the next slot counts from the look that ran');

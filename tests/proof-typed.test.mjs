@@ -2,8 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { proofFaults, proofState, proofChanges, checkInOf, meets, SOURCES, UNITS, EVENTS, STATES, typedView } from '../src/proof-typed.mjs';
-
-process.env.TZ = 'UTC'; // clock texts are in the machine's zone (src/time.mjs)
+import { clock as said } from '../src/time.mjs';
 
 const MIN = 60_000, HOUR = 3_600_000, DAY = 86_400_000, T0 = Date.UTC(2026, 11, 20, 9);
 const FIELDS = {
@@ -27,6 +26,7 @@ const proof = (over = {}) => ({
 });
 const fields = p => proofFaults(p, { machines: ['dev Mac'] }).map(f => f.field);
 const v = (min, value) => ({ value, made: T0 + min * MIN });
+const on = min => said(T0 + min * MIN, { day: true, now: T0 + DAY });
 
 test('a complete proof of each source type is valid, and a file or command needs a named machine', () => {
   assert.deepEqual(Object.keys(SOURCES).sort(), Object.keys(FIELDS).sort(), 'every source type has a case here');
@@ -100,7 +100,7 @@ test('no window: one check-in that meets the target meets the proof', () => {
   const p = proof({ target: 'yes' });
   assert.equal(proofState(p, [], T0).state, 'waiting');
   assert.equal(proofState(p, [v(0, false)], T0).state, 'waiting');
-  assert.deepEqual(proofState(p, [v(0, false), v(5, true)], T0 + HOUR), { state: 'met', at: T0 + 5 * MIN, reason: 'met by the check-in made 9:05 AM on 20 Dec' });
+  assert.deepEqual(proofState(p, [v(0, false), v(5, true)], T0 + HOUR), { state: 'met', at: T0 + 5 * MIN, reason: `met by the check-in made ${on(5)}` });
   assert.equal(proofState(p, [v(5, true)], T0).state, 'waiting', 'a check-in made after now is not counted');
   assert.equal(meets('yes', 1), false, 'a number does not meet a yes target');
   assert.equal(meets({ comparison: '=', number: 1, unit: 'count' }, true), false);
@@ -109,14 +109,14 @@ test('no window: one check-in that meets the target meets the proof', () => {
 test('a window holds when the target is met from the first check-in to one a window later', () => {
   const p = proof({ target: { comparison: '=', number: 0, unit: 'count' }, window: { count: 2, unit: 'hours', reason: 'two runs' } });
   assert.equal(proofState(p, [v(0, 0), v(60, 0)], T0 + DAY).state, 'waiting', 'one hour of two');
-  assert.equal(proofState(p, [v(0, 0), v(60, 0)], T0 + DAY).reason, 'held since 9:00 AM on 20 Dec, until 11:00 AM on 20 Dec');
+  assert.equal(proofState(p, [v(0, 0), v(60, 0)], T0 + DAY).reason, `held since ${on(0)}, until ${on(120)}`);
   assert.equal(proofState(p, [v(0, 0), v(60, 0), v(120, 0)], T0 + DAY).state, 'met');
 });
 
 test('a miss breaks the window, and the next check-in that meets starts it again', () => {
   const p = proof({ target: { comparison: '=', number: 0, unit: 'count' }, window: { count: 2, unit: 'hours', reason: 'two runs' } });
   const broken = [v(0, 0), v(60, 3), v(120, 0)];
-  assert.deepEqual(proofState(p, broken, T0 + DAY), { state: 'waiting', at: T0 + 120 * MIN, reason: 'held since 11:00 AM on 20 Dec, until 1:00 PM on 20 Dec', waitsOn: 'window' });
+  assert.deepEqual(proofState(p, broken, T0 + DAY), { state: 'waiting', at: T0 + 120 * MIN, reason: `held since ${on(120)}, until ${on(240)}`, waitsOn: 'window' });
   assert.equal(proofState(p, [...broken, v(240, 0)], T0 + DAY).state, 'met');
 });
 

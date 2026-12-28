@@ -91,7 +91,7 @@ test('the third heat stop of a ticket in an hour raises one alarm with the times
   const alarms = db.alarms().filter(a => a.key.startsWith('heat:'));
   assert.equal(alarms.length, 1);
   assert.equal(alarms[0].ticket, stopped()[0]);
-  assert.equal((alarms[0].text.match(/\d{4}-\d\d-\d\dT/g) ?? []).length, 3, 'the alarm names the three times');
+  assert.equal((alarms[0].text.match(/\d{1,2}:\d{2} [AP]M/g) ?? []).length, 3, 'the alarm names the three times');
   free(); await ctl.settle();
 });
 
