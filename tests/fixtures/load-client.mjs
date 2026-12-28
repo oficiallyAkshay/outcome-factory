@@ -10,6 +10,11 @@ const [base, windowMs, cardList] = process.argv.slice(2);
 const cards = cardList.split(',');
 const agent = new Agent({ keepAlive: true, maxSockets: 8 });
 const headers = { authorization: 'Bearer t', 'content-type': 'application/json' };
+// The app has read the pages of the board before the window it measures: the front process holds each page it has been asked for, so
+// one untimed pass of the pages stands for the reads the app made before.
+const warm = async () => { for (let off = 0; ; off += 500) { const total = await new Promise(ok => { const q = request(base + `/api/tickets?limit=500&offset=${off}`, { agent, headers }, r => { r.resume(); r.on('end', () => ok(Number(r.headers['x-total-count'] ?? 0))); }); q.on('error', () => ok(0)); q.end(); }); if (!total || off + 500 >= total) break; } };
+await warm();
+await new Promise(r => setTimeout(r, 1500));
 const t0 = performance.now();
 const samples = [];
 

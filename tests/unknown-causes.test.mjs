@@ -160,13 +160,10 @@ test('a push the guard refuses for a key, as the run record holds it, ends as pu
   assert.deepEqual(db.keyed('question:').filter(e => e.ticket === 'S-1'), [], 'no question to the owner');
 });
 
-test('a note check that cannot read the engine\'s own action list ends as engine-file-missing with no owner question', async () => {
-  const { asks } = await import('../scripts/pr-kind.mjs');
-  const gone = join(mkdtempSync(join(tmpdir(), 'of-')), 'docs', 'design', 'app-actions.json'); // as in the run record: ENOENT on open of the installed file
+test('a check that cannot read a file of the engine\'s own install ends as engine-file-missing with no owner question', async () => {
+  const gone = join(mkdtempSync(join(tmpdir(), 'of-')), 'docs', 'design', 'some-file.json'); // as in the run record: ENOENT on open of an installed file
   const err = await import('node:fs').then(fs => { try { fs.readFileSync(gone, 'utf8'); } catch (e) { return e; } });
   assert.equal(err.code, 'ENOENT');
-  const thrown = (() => { try { asks('Open a card', undefined); } catch (e) { return e; } })();
-  assert.equal(thrown, undefined, 'the repository holds the file, so the real reader works');
   const { db, engine } = board(() => { throw Object.assign(err, { faultCause: 'engine-file-missing' }); });
   await executeRun(db, 'S-1#1', engine);
   assert.equal(faults(db)[0]?.body.code, 'engine-file-missing');

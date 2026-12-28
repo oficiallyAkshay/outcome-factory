@@ -1057,8 +1057,8 @@
           "paused": { "type": "boolean" },
           "cards": {
             "type": "object",
-            "description": "Cards the app may show. npm and commands are false until their cards pass; both are read live.",
-            "properties": { "npm": { "type": "boolean" }, "commands": { "type": "boolean" } }
+            "description": "Cards the app may show. npm and commands are false until their cards pass; reviews is false until the page and file cards pass (when false every question is raised, stored, shown and answered in its plain form). All are read live, with no restart.",
+            "properties": { "npm": { "type": "boolean" }, "commands": { "type": "boolean" }, "reviews": { "type": "boolean" } }
           },
           "companions": {
             "type": "object",
@@ -1191,7 +1191,36 @@
           "200": { "description": "The setup is started: { package, opened }, the tickets that opened again.", "content": { "application/json": { "schema": { "type": "object", "required": ["package", "opened"], "properties": { "package": { "type": "string" }, "opened": { "type": "array", "items": { "type": "string" } } } } } } },
           "400": { "description": "No package name.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "401": { "description": "Missing or wrong token.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "403": { "description": "A build session sent it: only the owner starts a setup.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "404": { "description": "The package is not put off and no ticket ended for it.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
+    "/api/npm-setup/run": {
+      "post": {
+        "summary": "Run the npm setup steps of a package from the first step not done: sign in, claim the name, add the trusted publisher, start the release. The owner's press on Set up npm or Try again. A build session is refused.",
+        "security": [{ "bearer": [] }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["package"], "additionalProperties": false, "properties": { "package": { "type": "string", "description": "The package name on npm." } } } } } },
+        "responses": {
+          "202": { "description": "The setup runs: { package, started }.", "content": { "application/json": { "schema": { "type": "object", "required": ["package", "started"], "properties": { "package": { "type": "string" }, "started": { "type": "boolean" } } } } } },
+          "400": { "description": "No package name.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "401": { "description": "Missing or wrong token.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "403": { "description": "A build session sent it: only the owner starts a setup.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "404": { "description": "No setup is recorded for the package.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "409": { "description": "A setup of the package runs now.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
+    "/api/npm-setup/stop": {
+      "post": {
+        "summary": "Stop the running npm setup of a package: its npm process ends and the finished steps are kept. A build session is refused.",
+        "security": [{ "bearer": [] }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["package"], "additionalProperties": false, "properties": { "package": { "type": "string", "description": "The package name on npm." } } } } } },
+        "responses": {
+          "200": { "description": "{ package, stopped }: stopped is false when none ran.", "content": { "application/json": { "schema": { "type": "object", "required": ["package", "stopped"], "properties": { "package": { "type": "string" }, "stopped": { "type": "boolean" } } } } } },
+          "400": { "description": "No package name.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "401": { "description": "Missing or wrong token.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "403": { "description": "A build session sent it.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
         }
       }
     },

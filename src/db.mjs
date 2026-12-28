@@ -223,6 +223,9 @@ function addExtras(db) {
   // The tickets with a run that ended (runTickets), read from the index alone: each planning pass read every run row for it, 61 ms of
   // each pass on a live board (2026-12-25).
   db.exec('CREATE INDEX IF NOT EXISTS runs_ticket_state ON runs (ticket, state)');
+  // The steps of one id (the proof of "fixes close when quiet" joins each fault to the step it names): with only the state index each such
+  // join read every done step again, and the proof's query ran past 4 minutes on a live board of 173,000 steps (2026-12-27).
+  db.exec('CREATE INDEX IF NOT EXISTS steps_id ON steps (id, state, at)');
   // The events a proof can wait for (eventsPast): the first planning pass after each start opened every ticket copy on the board to find
   // the closed ones, 3.8 s in which the engine answered nothing (live, 2026-12-25).
   // SQLite takes such an index only for a query that holds the same condition, so the list of types is the one of eventsPast.
@@ -381,7 +384,8 @@ export const INTAKE_FAMILIES = [
   F('ghpoll:', 'src/github-poll.mjs', 'json'), F('ghfact:', 'src/kept-facts.mjs', 'json'), F('github:', 'src/github-kernel.mjs', 'json'),
   F('page-load:', 'src/page-loads.mjs', 'json'), F('page-planted:', 'src/page-loads.mjs', 'json'), F('page-before:', 'src/page-loads.mjs', 'flag'),
   F('page-name:', 'src/pages.mjs', 'text'), F('page-of:', 'src/pages.mjs', 'text'), F('press:', 'src/page-press.mjs', 'json'),
-  F('chat-press:', 'src/chat-presses.mjs', 'json'), F('planted-chat-', 'src/chat-plant.mjs', 'json'), F('ask-cause:', 'src/ask-cause.mjs', 'json'),
+  F('chat-press:', 'src/chat-presses.mjs', 'json'), F('planted-chat-', 'src/chat-plant.mjs', 'json'),
+  F('chat-plant:runs', 'src/chat-plant.mjs', 'text'), F('chats-press:', 'src/chat-presses.mjs', 'json'), F('chatcase:', 'src/chat-answers.mjs', 'json'), F('ask-cause:', 'src/ask-cause.mjs', 'json'),
   F('sheets:ask', 'src/sheets.mjs', 'ms'), F('runbook-hash:', 'src/controller.mjs', 'hash'), F('cleared:', 'src/restart-gate.mjs', 'json'),
   F('cleared-dropped:', 'src/restart-gate.mjs', 'json'), F('slotwait:', 'src/router.mjs', 'ms'), F('farheld:', 'src/router.mjs', 'text'),
   F('heatwait:', 'src/router.mjs', 'ms'), F('noline:', 'src/router.mjs', 'ms'), F('moot:', 'src/moot.mjs', 'ms'), F('keyed:', 'src/outcomes.mjs', 'flag'),
@@ -408,6 +412,7 @@ export const INTAKE_FAMILIES = [
   F('burst:', 'adapters/agent/railway.mjs', 'json'), F('cellsave:', 'adapters/agent/cells.mjs', 'json'), F('pushfaults:', 'adapters/agent/cells.mjs', 'json'),
   F('report:', 'src/report.mjs', 'json'), F('livecheck:', 'src/live-check.mjs', 'json'), F('linear:', 'adapters/tracker/linear.mjs', 'json'),
   F('github-issues:', 'adapters/tracker/github-issues.mjs', 'json'), F('limiter:', 'src/limiter.mjs', 'json'), F('tracker:', 'adapters/tracker/core.mjs', 'json'),
+  F('update:last', 'bin/of.mjs', 'ms'), F('home-opens:n', 'bin/of.mjs', 'json'),
 ];
 // One check of an entry's body against the shape of its kind: addEntry, rewriteEntry and patchEntry all run it.
 function assertBody(kind, body) {
@@ -1467,7 +1472,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     // with the comment its write posts first. It is kept with the ticket until the stop is written.
     setIntent(id, intent, tracker = null, why = null) {
       const t = api.ticket(id);
-      if (intent === 'cancelled' && why) api.kv(`${STOP_WHY}${id}`, JSON.stringify(why));
+      if (intent === 'cancelled' && why) api.kvJson(`${STOP_WHY}${id}`, why);
       if (tracked(t, tracker)) { if (t.intent !== intent) api.kv(`${OWED_INTENT}${id}`, intent); }
       else if (t) api.upsertTicket({ id, source: t.source, intent }, { by: 'engine' }); // setIntent is the engine's own write: a person's change comes in by the tracker read or the API
       return api.ticket(id)?.stage ?? null;
@@ -1558,7 +1563,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       const t = api.ticket(id); if (!t || t[what] === text) return;
       const key = `send:${what}:${id}`, owed = api.kv(key);
       api.upsertTicket({ id, source: t.source, [what]: text });
-      if (owed === null || owed === '1') api.kv(key, JSON.stringify({ was: t[what] ?? null }));
+      if (owed === null || owed === '1') api.kvJson(key, { was: t[what] ?? null });
     },
     // line: one whole number from 1, a list of them (a ticket may serve several Done-when lines), or null.
     setLine(id, line) {
@@ -1598,7 +1603,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     // pull): kept 7 days under intake `pendingLine:<id>`, applied when the ticket first arrives. { line, at } or null.
     setPendingLine(id, line) {
       api.prunePendingLines();
-      if (line === null) api.dropPendingLine(id); else api.kv(`pendingLine:${id}`, JSON.stringify({ line, at: now() }));
+      if (line === null) api.dropPendingLine(id); else api.kvJson(`pendingLine:${id}`, { line, at: now() });
     },
     pendingLine(id) {
       const v = api.kv(`pendingLine:${id}`);

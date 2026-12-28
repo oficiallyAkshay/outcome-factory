@@ -173,3 +173,11 @@ test('the setup commands in the choices or commands also count as an npm setup q
   await go(db, 'T-1', plain({ text: 'Can you help?', body: '', commands: ['npm publish --access public'] }));
   assert.equal(db.openQuestion('T-1'), null);
 });
+
+test('a question that says "npm": false is raised as asked, with no npm check and no field kept', async () => {
+  const db = board();
+  const r = await go(db, 'T-1', plain({ text: 'May I rename the old repo?', body: 'The npm trusted publisher must be re-pointed.', choices: ['Yes', 'No'], npm: false }));
+  const q = db.openQuestion('T-1');
+  assert.ok(q, JSON.stringify(r) + JSON.stringify(db.entries('T-1', 'instruction')));
+  assert.equal(JSON.stringify(q).includes('"npm"'), false, 'the field is dropped');
+});

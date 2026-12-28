@@ -25,7 +25,7 @@ export function markRead(db, ticket, a) {
   if (!a?.name || !a.version || a.notes) return false;
   const reads = readsOf(db, ticket, a.name);
   if (reads.some(r => r.version === a.version && r.hash === a.hash)) return false;
-  db.kv(keyOf(ticket, a.name), JSON.stringify([...reads.filter(r => r.version !== a.version), { version: a.version, hash: a.hash }].sort((x, y) => x.version - y.version)));
+  db.kvJson(keyOf(ticket, a.name), [...reads.filter(r => r.version !== a.version), { version: a.version, hash: a.hash }].sort((x, y) => x.version - y.version));
   return true;
 }
 

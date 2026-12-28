@@ -6,7 +6,7 @@ import { open } from '../src/db.mjs';
 import { checkSheet, needsOf, mayRun, hasOf, jobNeedsOf, recordNeed, needRow } from '../src/needs.mjs';
 import { checkConfig } from '../src/workflows.mjs';
 import { validate } from '../src/schema.mjs';
-import { seats, placeRun, burstOk, roomHere, cells, needWhy } from '../src/place.mjs';
+import { seats, placeRun, railwayFits, roomHere, cells, needWhy } from '../src/place.mjs';
 import { PROOF_RUNBOOK } from '../src/proof-read.mjs';
 import { remoteOf, reachOf, needsNote, PLACE, STAYWHY } from '../adapters/agent/remote.mjs';
 import { routedAgent } from '../src/engine.mjs';

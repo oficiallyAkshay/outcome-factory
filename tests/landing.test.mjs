@@ -21,7 +21,7 @@ const SHIPPED = JSON.parse(readFileSync(new URL('../template/runbooks/build.json
 const OLD = { id: 'build', steps: [
   { id: 'make', kind: 'agent', index: 'index/build.md', retries: 1 },
   { id: 'push', kind: 'code', run: 'github.push', retries: 1, onFail: 'make', maxRedo: 2 },
-  { id: 'pr', kind: 'code', run: 'github.pr.open', retries: 1, with: { checkSteps: true } },
+  { id: 'pr', kind: 'code', run: 'github.pr.open', retries: 1 },
   { id: 'arm', kind: 'code', run: 'github.pr.arm', retries: 1 },
   { id: 'merged', kind: 'wait', until: 'github.pr.merged', onConflict: 'make', maxRedo: 2 },
   { id: 'report', kind: 'code', run: 'tracker.comment' },

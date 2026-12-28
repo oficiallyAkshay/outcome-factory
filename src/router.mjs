@@ -492,9 +492,9 @@ export function schedule(db, L, { paused = false, busy = false, held } = {}) {
 }
 // The same plan with the tickets it placed and the restart rule refused (src/restart-gate.mjs): { picks, refused }, refused by ticket id.
 export function scheduled(db, L, { paused = false, busy = false, held } = {}) {
-  if (paused || busy) return { picks: [], refused: new Map() };
-  const { picks, refused } = planState(db, inMode(L, 'live'), { held });
-  return { picks, refused };
+  if (paused || busy) return { picks: [], refused: new Map(), passed: [] };
+  const { picks, refused, passed } = planState(db, inMode(L, 'live'), { held });
+  return { picks, refused, passed: [...passed.keys()] }; // passed: ready tickets with no free place of their kind, which wait for a slot
 }
 
 // The builds that should run now if nothing ran: every working build competes again with every ready ticket. A build that is not
@@ -749,7 +749,7 @@ function slotWhy(db, r, t, need, full) {
   if (SIDE_JOBS.has(r.job)) return said('slots-full', full);
   if (need) return said('no-machine', `waits: it ${need}`);
   if (db.kv(`${FAR_HELD}${r.id}`) === 'load' && db.kv(`${PLACE}${r.id}`) === 'remote') return said('slots-full', 'waits for the other machine: it is held for load, so no new run goes there, and no slot is free here or on Railway');
-  // A run that stays here keeps its true reason (stayHere); the rewritten-branch words show only for a rewritten branch. A lack of the
+  // A run that stays here keeps its true reason (keepHere); the rewritten-branch words show only for a rewritten branch. A lack of the
   // other machine that an earlier try found (src/may-host.mjs lackWhy) says why the ticket is kept here too.
   const lack = lackWhy(db, t, OTHER);
   const why = rewriteDue(db, t.id) ? REWRITE_WHY : staysHere(db, r.id) ? db.kv(`${STAYWHY}${r.id}`) : lack ? `the other machine could not run its step: ${lack}` : null;

@@ -161,3 +161,38 @@ test('the count of reads names the reader and the item, never a value', async ()
   assert.ok(!JSON.stringify(counts).includes('made-up-secret-value-9'));
   forgetLimit();
 });
+
+// A job command that takes no --secret-env (the cell client) and a repository whose grant gives every step a sign-in: live, 2026-12-27,
+// each such step was refused on a cell and then kept on the engine machine, 46 runs in line for one slot while 4 slots stood free.
+const refusing = spawned => (cmd, args, opts) => {
+  spawned.push({ args, env: opts.env });
+  const c = new EventEmitter(); c.pid = 0; c.stdout = new EventEmitter(); c.stderr = new EventEmitter();
+  const no = args.includes('--secret-env');
+  c.stdin = Object.assign(new EventEmitter(), { end: () => setImmediate(() => { if (no) c.stderr.emit('data', '[cell] unknown argument --secret-env\n'); else c.stdout.emit('data', 'ok'); c.emit('close', no ? 2 : 0); }) });
+  return c;
+};
+
+test('a command that refuses --secret-env gets the same job again without the granted sign-ins, and the step runs there', async () => {
+  const spawned = [];
+  const out = await remoteCall({ cmd: ['jobs-no-secrets-a'], repo: 'site', branch: 'b', prompt: 'do the work', timeoutMs: 60_000, host: 'https://cell.example', secrets: { SERVICE_KEY: 'made-up-grant-value-9999' }, spawner: refusing(spawned) });
+  assert.equal(out, 'ok');
+  assert.equal(spawned.length, 2, 'the job goes again once');
+  assert.ok(!spawned[1].args.includes('--secret-env') && !spawned[1].args.includes('SERVICE_KEY'), 'the second call names no sign-in');
+  assert.equal(spawned[1].env.SERVICE_KEY, undefined, 'and carries no value');
+  // The next job to that command goes without the flag at once: no refusal for each step.
+  await remoteCall({ cmd: ['jobs-no-secrets-a'], repo: 'site', branch: 'b', prompt: 'more work', timeoutMs: 60_000, host: 'https://cell.example', secrets: { SERVICE_KEY: 'made-up-grant-value-9999' }, spawner: refusing(spawned) });
+  assert.equal(spawned.length, 3);
+  assert.equal(spawned[2].env.SERVICE_KEY, undefined);
+});
+
+test('a step that names its own sign-ins is not sent without them: the refusal stands and the step runs on the engine machine', async () => {
+  const spawned = [];
+  await assert.rejects(remoteCall({ cmd: ['jobs-no-secrets-b'], repo: 'site', branch: 'b', prompt: 'do the work', timeoutMs: 60_000, host: 'https://cell.example', secrets: { SERVICE_KEY: 'made-up-grant-value-9999' }, secretsNeeded: true, spawner: refusing(spawned) }),
+    e => /unknown argument --secret-env/.test(String(e.refused)));
+  assert.equal(spawned.length, 1, 'no second call');
+  // A refusal the command gave a job with granted sign-ins only does not drop the flag for a step that needs them.
+  const more = [];
+  await remoteCall({ cmd: ['jobs-no-secrets-c'], repo: 'site', branch: 'b', prompt: 'p', timeoutMs: 60_000, host: 'https://cell.example', secrets: { SERVICE_KEY: 'v-9999-made-up' }, spawner: refusing(more) });
+  await assert.rejects(remoteCall({ cmd: ['jobs-no-secrets-c'], repo: 'site', branch: 'b', prompt: 'p', timeoutMs: 60_000, host: 'https://cell.example', secrets: { SERVICE_KEY: 'v-9999-made-up' }, secretsNeeded: true, spawner: refusing(more) }));
+  assert.ok(more.at(-1).args.includes('--secret-env'), 'the step that needs them is sent with them and refused');
+});

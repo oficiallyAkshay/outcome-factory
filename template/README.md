@@ -45,6 +45,7 @@ Run it again to pull the newest config. Add `--no-service` to skip the service f
 | `slots` | `2` | The total of jobs that run at the same time, when no lane or pool sets its own. |
 | `sideJobs` | `3` | How many side jobs run on this machine at once: an outcome's review, a proof check, a done report and a filing run. They hold no slot, so no lane, pool or `slots` counts them. Proof checks take all but one of these places. |
 | `code` | none | The folder of code steps that workflows can run, relative to this folder. |
+| `cards` | `{ "reviews": false }` | `reviews` lets a question carry a page or file card. Off by default; every question then keeps its plain form. Read live, with no restart. Turn it on only in a test copy of the board. |
 | `companions` | none | The helper program chosen for each role: `agent`, `logins`, `cleanup`, `resources`. The web page writes it. |
 | `spillproof` | on | Spillproof is a separate open-source tool from the same maker. Before a job makes a repository public, it audits the exact commit for leaked secrets and private words, and a find stops the switch. `enabled: false` turns it off, with no reminder; `privateList` names your private list; `command` names the program. |
 | `cards` | off | `reviews: true` turns on the check of page changes in a question: each change gives its own before and after picture, and the engine sends back a bad pair. Off, no question is refused for its pictures. |

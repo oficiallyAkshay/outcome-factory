@@ -81,9 +81,9 @@ export async function mootCheck(db, { readers = {}, save = async () => {}, repoG
     if (SLOW.includes(t.type) && rec.tried > now - HOUR) continue;
     const res = await readThing(db, t, readers);
     rec.tried = now; out.read++;
-    if (res.state === 'unread') { rec.why = res.why; out.unread++; db.kv(readKey(r.id), JSON.stringify(rec)); continue; }
+    if (res.state === 'unread') { rec.why = res.why; out.unread++; db.kvJson(readKey(r.id), rec); continue; }
     rec.ok = now; rec.why = null; rec.gone = res.state === 'gone' ? rec.gone ?? now : null;
-    db.kv(readKey(r.id), JSON.stringify(rec));
+    db.kvJson(readKey(r.id), rec);
     if (res.state !== 'gone') continue;
     const key = `moot:${r.id}:${held.id}:${held.at}`;
     if (db.entries(r.ticket, 'instruction').some(e => e.key === key) || db.entries(r.ticket, 'note').some(e => e.key === key)) continue; // found gone twice: acts once

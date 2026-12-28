@@ -33,7 +33,7 @@ const rawOf = (db, kind, id) => kind === 'question'
 function addRaw(db, kind, id, key, body) {
   if (kind === 'question') return db.addEntry({ ticket: id, kind: 'chat', round: db.openQuestion(id)?.round ?? db.entries(id, 'question').at(-1)?.round ?? null, key, body });
   const n = String(db.kvKeys(MSG(kind, id)).length + 1).padStart(6, '0');
-  db.kv(`${MSG(kind, id)}${n}`, JSON.stringify({ key, at: nowOf(db), body }));
+  db.kvJson(`${MSG(kind, id)}${n}`, { key, at: nowOf(db), body });
   return true;
 }
 const count = (db, kind, id) => rawOf(db, kind, id).length;

@@ -81,6 +81,22 @@ A start that waits 10 minutes starts without a place and says so on stderr. The 
 
 Back to the [README](../../README.md) · [all commands](./)
 
+## Tabs of each run (the keeper and the relay)
+
+Runs share the one worker browser, each in tabs of its own. When the engine started the browser, it also starts a small process beside it, the keeper, and names it in the same record file (`keeper`: its process, control port and key). The keeper holds one DevTools connection open for as long as the browser runs (Node's own `WebSocket`; it follows new tabs with `Target.setDiscoverTargets`, whose events name the opener of a pop-up), the relay and the table of who owns which tab. It carries no job tag, so it outlasts a job and an update restart of the engine, and the new engine finds it through the record. When the keeper ends, it ends the worker's browser with it, and the engine ends the keeper whenever it ends the browser.
+
+A run with an id gets `OF_BROWSER_CDP`: `http://127.0.0.1:<relay port>/<key>`, the address of a relay with a key for this run only; the raw port is not given to a run. A Playwright `connectOverCDP` script can use it. Through the relay the run sees its own tabs, opens more (`Target.createTarget`, `/json/new`), and controls them. A tab or pop-up opened from a run's tab (`openerId`) belongs to the same run. A run that asks for another run's tab gets "no such tab". A made-up key is "no such run".
+
+The relay refuses the commands that act on the whole browser: `Browser.*` (except `getVersion`; `Browser.setDownloadBehavior`, which Playwright sends at connect, is answered as done and changes nothing), `Storage.*`, `Network.getCookies`, `getAllCookies`, `setCookie`, `setCookies`, `deleteCookies`, `clearBrowserCookies`, `Page.setDownloadBehavior`, `SystemInfo.*` and `IO.*`. Only the engine sets cookies, through the keeper's control port. A new tab is a normal desktop page (1440 by 900); a run can set a phone size for its own tab with `Emulation.setDeviceMetricsOverride`.
+
+**The relay is a guard against mistakes, not a wall.** A worker on this machine that looks for the browser's raw debugging port can find it, and a page script can still read what the page may read. Runs share one login: a sign-out in one tab signs all of them out, and may end that login for the owner too. A run must not open a sign-out address named in the app's settings.
+
+Each line of `browser-starts.jsonl` has a field `owned`: `true` when every open tab belongs to exactly one running run (or to the engine's own look) and no relay key reaches a tab of another run; `false` when one does not (a tab of a run that has ended counts, until its tabs are closed); `null` when no tab is open or there is no keeper yet (the start look). A proof counts the looks whose `owned` is not null.
+
+A run with the browser need gets its logins before its first tab. The engine reads the apps of the ticket's `browser` block, takes the hosts the settings give them (`hosts`, else the host of `address`), reads the owner's Chrome cookies for those hosts (the Chrome folder is `adapters.agent.browser.chromeDir`, default the macOS Chrome folder in the user's Library) and loads them through the keeper. A block with no app that has a host loads nothing and never asks the keychain. When the worker browser starts again while a step runs, its tabs and logins are gone: the step starts again, the new start loads the cookies again, no failed try is counted, and the ticket gets a note that says why.
+
+Not yet built: closing a run's tabs at its end and blocking the writes of a run.
+
 ## Cookie import
 
 `src/cookie-import.mjs` reads the owner's own Chrome cookies, read only, and loads the cookies of the sites a run names into the worker's browser over DevTools. `adapters.agent.browser.from` names the profile folder inside the Chrome folder (default `Default`). The cookie file is copied with its `-wal` and `-journal` to a temporary folder, read there and deleted, so the owner's Chrome is never locked or changed. The key comes from the keychain item `Chrome Safe Storage`; the first read shows the owner the macOS approval window. A value that does not decrypt is left out and counted. Each import writes one line of counts, never a name or a value, to `browser-imports.jsonl` beside `work.db` (newest 1,000 kept): `at`, `ok`, `sites`, `cookies`, `skipped`, `prompt`, `same`, `kept`. After a refused key read there is no second prompt within the hour.
