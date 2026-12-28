@@ -25,7 +25,7 @@ import { slotHolds, slotHoldsText, releaseHolds } from '../src/slot-holds.mjs';
 import { checkOldMarks } from '../src/old-marks.mjs';
 import { macStartsSinceWait } from '../src/mac-starts.mjs';
 import { routeSkips } from '../src/route-order.mjs';
-import { idleRaises } from '../src/idle-wait.mjs';
+import { idleWaitLog, idleWaitLines } from '../src/idle-wait.mjs';
 import { whyText } from '../src/slot-reasons.mjs';
 import { applyCounts, checkThreeCounts, setCounts, commandRefused, NAMES } from '../src/slot-counts.mjs';
 import { editConfig, loadConfig, pinConfig, prunePins, setLaneMode, watchConfig, bootView, restartKeys, saveStatus, dropStreamLists, droppedRepos } from '../src/config.mjs';
@@ -1377,7 +1377,7 @@ const commands = {
       return console.log(sub === 'why' ? (o.json ? JSON.stringify({ free: got.free, waiting: got.waiting }) : whyText(got)) : got.unexplained);
     }
     if (sub === 'check' && o['old-marks']) { const cfg = loadConfig(o.config), far = cfg.adapters?.agent?.remoteSlots, db = open(cfg.db); try { console.log(checkOldMarks(db, { settings: { railwayOnly: far?.railwayOnly ?? [], runbooks: cfg.runbooks, repoNeeds: Object.fromEntries(Object.entries(cfg.adapters?.repos ?? {}).filter(([, x]) => x?.needs?.length).map(([k, x]) => [k, x.needs])) } })); } finally { db.close(); } return; } // src/old-marks.mjs
-    if (sub === 'check' && o['idle-waits']) { const db = open(loadConfig(o.config).db); try { console.log(idleRaises(db, { hours: o.hours === undefined ? 24 : Number(o.hours) })); } finally { db.close(); } return; } // src/idle-wait.mjs
+    if (sub === 'check' && o['idle-waits']) { const db = open(loadConfig(o.config).db); try { const got = idleWaitLog(db, { hours: o.hours === undefined ? 24 : Number(o.hours) }); console.log(o.why ? [...idleWaitLines(got), got.length].join('\n') : got.length); } finally { db.close(); } return; } // src/idle-wait.mjs
     if (sub === 'check' && o['mac-starts']) { const db = open(loadConfig(o.config).db); try { console.log(macStartsSinceWait(db)); } finally { db.close(); } return; } // src/mac-starts.mjs
     if (sub === 'check' && o['route-order']) { const hours = Number(o.hours ?? 24); if (!(hours > 0)) return usageError(usageOf(['slots'])); const db = open(loadConfig(o.config).db); try { console.log(routeSkips(db, hours)); } finally { db.close(); } return; } // src/route-order.mjs
     if (sub === 'check' && o.unnamed) { const db = open(loadConfig(o.config).db); try { console.log(checkUnnamed(db, { cells: burstCells(db) })); } finally { db.close(); } return; } // src/tries.mjs
