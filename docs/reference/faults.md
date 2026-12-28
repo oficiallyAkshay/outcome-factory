@@ -64,7 +64,7 @@ A fault fix stays open after its merge and watches; no agent runs and it holds n
 
 ## faults --reports
 
-`faults --reports` prints the bad fault reports the audits found. The first line is the bare number; the goal is 0. It is the sum of `bad` of the newest PostHog record of each repository (see "The PostHog record of an audit"), plus 1 when the newest record of all is older than 8 days, plus 1 for each of `oficiallyAkshay/outcome-factory` and `oficiallyAkshay/outcome-factory-mac` that has no record yet. Each line after the number names one part that adds to it. It reads the database and changes nothing. A message never leaves the engine, and this count is the check that one did not.
+`faults --reports` prints one number: the bad fault reports the audits found. The goal is 0. A proof reads that number, so it prints nothing else; `faults --reports --list` adds one line after it for each part that adds to it. It is the sum of `bad` of the newest PostHog record of each repository (see "The PostHog record of an audit"), plus 1 when the newest record of all is older than 8 days, plus 1 for each of `oficiallyAkshay/outcome-factory` and `oficiallyAkshay/outcome-factory-mac` that has no record yet. It reads the database and changes nothing. A message never leaves the engine, and this count is the check that one did not.
 
 | Part | Adds |
 | --- | --- |

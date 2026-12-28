@@ -89,3 +89,19 @@ test('faults --reports adds 1 when the engine or the Mac app has no record yet',
   assert.deepEqual(reportsLines(board([rec(ENGINE, 1, 2)])), ['3', 'bad: 2 bad reports in the newest record of each repository', `record: ${MAC} has no record yet`]);
   assert.equal(reportsNow(board([])), 2, 'no record at all: both are missing');
 });
+
+test('faults --reports prints one number a proof can read; --list adds the parts', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const { writeFileSync } = await import('node:fs');
+  const dir = mkdtempSync(join(tmpdir(), 'reports-'));
+  const cfg = join(dir, 'of.json');
+  writeFileSync(cfg, JSON.stringify({ db: 'r.db' }));
+  const db = open(join(dir, 'r.db'));
+  db.close();
+  const run = (...a) => spawnSync(process.execPath, ['--no-warnings', 'bin/of.mjs', 'faults', '--reports', '--config', cfg, ...a], { encoding: 'utf8', cwd: ROOT });
+  assert.equal(run().stdout, '2\n');
+  const listed = run('--list').stdout.trim().split('\n');
+  assert.equal(listed[0], '2');
+  assert.ok(listed.length > 1);
+  rmSync(dir, { recursive: true, force: true });
+});
