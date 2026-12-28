@@ -5967,7 +5967,7 @@
     },
     "/api/config/slots": {
       "get": {
-        "summary": "The slot counts the engine uses now (total, other-mac, railway) and every change row of the slot count table, oldest first. `outcome-factory slots check --counts` reads it.",
+        "summary": "The slot counts the engine uses now (production-mac, railway, this-mac) and every change row of the slot count table, oldest first. `outcome-factory slots check --three-counts` reads it.",
         "responses": {
           "200": {
             "description": "The counts in use and the change record.",
@@ -5977,8 +5977,8 @@
                   "type": "object",
                   "required": ["used", "changes"],
                   "properties": {
-                    "used": { "type": "object", "description": "The counts the engine uses: total, other-mac and railway, each only when the config has it." },
-                    "changes": { "type": "array", "items": { "type": "object", "required": ["at", "name", "old", "new", "source"], "properties": { "at": { "type": "integer" }, "name": { "type": "string", "enum": ["total", "other-mac", "railway"] }, "old": { "type": ["integer", "null"] }, "new": { "type": "integer" }, "source": { "type": "string", "enum": ["app or API", "command", "first start"] } } } }
+                    "used": { "type": "object", "description": "The counts the engine uses: production-mac, railway and this-mac, each only when the config has it." },
+                    "changes": { "type": "array", "items": { "type": "object", "required": ["at", "name", "old", "new", "source"], "properties": { "at": { "type": "integer" }, "name": { "type": "string", "enum": ["total", "other-mac", "production-mac", "railway", "this-mac"] }, "old": { "type": ["integer", "null"] }, "new": { "type": "integer" }, "source": { "type": "string", "enum": ["app or API", "command", "first start"] } } } }
                   }
                 }
               }
@@ -5987,7 +5987,7 @@
         }
       },
       "put": {
-        "summary": "Set the machine total (config key slots) and the remote cells (adapters.agent.remoteSlots.slots) in one write. The placing rule and GET /api/cells take them at once, with no restart; a lower remote count stops no run on the other machine.",
+        "summary": "Set any of the three slot counts (production-mac, railway, this-mac); each count named changes and no other does. The placing rule and GET /api/cells take them at once, with no restart; a lower count stops no run there.",
         "requestBody": {
           "required": true,
           "content": {
@@ -5995,10 +5995,11 @@
               "schema": {
                 "type": "object",
                 "additionalProperties": false,
-                "required": ["total", "remote"],
+                "minProperties": 1,
                 "properties": {
-                  "total": { "type": "integer", "minimum": 1, "maximum": 1000 },
-                  "remote": { "type": "integer", "minimum": 0, "description": "At most total." }
+                  "production-mac": { "type": ["integer", "null"], "minimum": 0, "maximum": 1000 },
+                  "railway": { "type": ["integer", "null"], "minimum": 0, "description": "At most burst.maxCells." },
+                  "this-mac": { "type": ["integer", "null"], "minimum": 0, "maximum": 1000 }
                 }
               }
             }
@@ -6006,23 +6007,23 @@
         },
         "responses": {
           "200": {
-            "description": "The new layout.",
+            "description": "The three counts in force.",
             "content": {
               "application/json": {
                 "schema": {
                   "type": "object",
-                  "required": ["total", "local", "remote"],
+                  "required": ["production-mac", "railway", "this-mac"],
                   "properties": {
-                    "total": { "type": "integer" },
-                    "local": { "type": "integer", "description": "total less remote." },
-                    "remote": { "type": "integer" }
+                    "production-mac": { "type": "integer" },
+                    "railway": { "type": ["integer", "null"] },
+                    "this-mac": { "type": "integer" }
                   }
                 }
               }
             }
           },
-          "400": { "description": "A count that is not a whole number, a total under 1 or over 1000, a negative remote, or a remote above total: the error names the rule. Nothing is written.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
-          "409": { "description": "No config file, remote cells with no adapters.agent.remoteSlots in the config, or a total the lanes' own slots do not add up to. Nothing is written.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+          "400": { "description": "A count that is not a whole number or is out of its range, or an unknown name: the error names the rule. Nothing is written.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "409": { "description": "No config file, production-mac with no adapters.agent.remoteSlots in the config, or railway with no burst block. Nothing is written.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
         }
       }
     },

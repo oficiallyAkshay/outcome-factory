@@ -367,3 +367,26 @@ test('jobs that were only cancelled wait for the rest of their run', async () =>
   assert.equal(w.calls.length, 1);
   assert.equal(w.run().state, 'waiting');
 });
+
+// A ticket that reads Done while its pull request is open and its landing waits: red checks start the agent again on the branch;
+// a pull request that closed without a merge starts nothing.
+test('a done ticket whose open pull request fails its checks gets its agent again, and one whose pull request closed gets none', async () => {
+  const w = world({ turns: [push(), merge] });
+  await w.go();
+  assert.equal(w.run().state, 'waiting');
+  w.db.setIntent('A-1', 'closed');
+  assert.equal(w.db.ticket('A-1').stage, 'done');
+  w.prs[7].checks = RED;
+  w.event('check.finished', { conclusion: 'failure' });
+  await w.go(MIN);
+  assert.equal(w.calls.length, 2, 'the agent runs again on the branch');
+  assert.match(w.told(1), /The checks of pull request 7 failed: gate/);
+
+  const c = world({ turns: [push(), stay] });
+  await c.go();
+  c.db.setIntent('A-1', 'closed');
+  c.prs[7].state = 'closed';
+  c.event('pr.closed');
+  await c.go(MIN);
+  assert.equal(c.calls.length, 1, 'no run starts for a pull request that closed');
+});

@@ -71,8 +71,8 @@ test('a Railway slot with no running cell reads the newest cell sheet whatever i
 
 test('slots check --sheets counts a cell that is up and never sent a sheet', async () => {
   const db = mk();
-  db.slotAdd({ name: 'total', old: null, value: 4, source: 'first start' });
-  db.slotAdd({ name: 'other-mac', old: null, value: 1, source: 'first start' });
+  db.slotAdd({ name: 'this-mac', old: null, value: 3, source: 'first start' });
+  db.slotAdd({ name: 'production-mac', old: null, value: 1, source: 'first start' });
   cell(db, 'c1'); cell(db, 'c2', 'starting');
   assert.equal(checkSheets(db), 3, 'the engine Mac has not written one, the other Mac and the cell sent none');
   const c = ctx({ cells: [{ id: 'c1', state: 'up', url: 'https://c1.example.test' }] });
@@ -82,7 +82,7 @@ test('slots check --sheets counts a cell that is up and never sent a sheet', asy
   assert.equal(checkSheets(db), 0);
   clock.t += HOUR + 1;
   assert.equal(checkSheets(db), 3);
-  db.slotAdd({ name: 'other-mac', old: 1, value: 0, source: 'command' });
+  db.slotAdd({ name: 'production-mac', old: 1, value: 0, source: 'command' });
   assert.equal(checkSheets(db), 2, 'the other Mac is not expected at a count of 0');
   assert.equal(checkSheets(open(':memory:')), 2 + 0, 'no counts: 1 for the unreadable counts, 1 for the engine Mac with no sheet');
 });
@@ -123,7 +123,7 @@ test('a cell record that is not running is not counted as up and is not expected
   const db = mk();
   db.kv(`${CELL}old`, JSON.stringify({ id: 'old', state: 'up', url: 'https://old.example.test', checkedAt: clock.t - 2 * HOUR }));
   db.kv(`${CELL}live`, JSON.stringify({ id: 'live', state: 'up', url: 'https://live.example.test', checkedAt: clock.t }));
-  db.slotCount?.('total');
+  db.slotCount?.('this-mac');
   const asked = [];
   await askSheets(db, ctx({ cells: [JSON.parse(db.kv(`${CELL}old`)), JSON.parse(db.kv(`${CELL}live`))] }), async host => { asked.push(host); return answer(good())(); });
   assert.ok(!asked.includes('https://old.example.test'));
@@ -142,7 +142,7 @@ test('a refused cell sheet raises one alarm that names the field', async () => {
 
 test('a machine that is up and whose sheet has not changed has a sent sheet under 30 minutes old: the engine Mac, the other Mac and a cell', async () => {
   const db = mk(), c = ctx({ cells: [{ id: 'c9', state: 'up', url: 'https://c9.example.test' }] });
-  cell(db, 'c9'); db.slotCount && db.slotCount('other-mac');
+  cell(db, 'c9'); db.slotCount && db.slotCount('production-mac');
   const ask = answer(good({ os: 'mac' })), ages = () => Object.fromEntries(db.sheetRows().filter(r => r.sent).map(r => [r.machine, clock.t - r.at]));
   await askSheets(db, c, ask);
   for (let i = 0; i < 6; i++) { clock.t += 600_000; await askSheets(db, c, ask); } // every 10 minutes for an hour, the sheet never changes
