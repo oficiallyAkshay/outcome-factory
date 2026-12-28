@@ -128,7 +128,7 @@ test('the page files are the front\'s own, and the token is never put in the pag
   } finally { front.close(); rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('the reader change ships off and has its own live reading', () => {
+test('the reader change has its own live reading', () => {
   assert.ok(CHANGES.includes('reader'));
   assert.equal(READERS.reader({ front: 1, slowReads: 0, bytes: 1e6 }).ok, true);
   assert.equal(READERS.reader({ front: 1, slowReads: 1, bytes: 1e6 }).ok, false);
