@@ -3,7 +3,7 @@
 // work while its pull request is open.
 import { write } from '../../src/github-write.mjs';
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { saveWork, dropKept, MIN_GONE } from './save-work.mjs';
+import { saveWork, dropKept, dropEndedKept, MIN_GONE } from './save-work.mjs';
 import { homedir } from 'node:os';
 import { createHash } from 'node:crypto';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -215,12 +215,12 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
       if (!existsSync(path)) return branch(id, ticket);
       return String(await run('git', ['-C', path, 'branch', '--show-current'])).trim() || branch(id, ticket);
     },
-    // An agent that checked out the ticket's own branch name (of/<ticket id>) holds its commits there: the run's branch takes them,
+    // An agent that checked out the ticket's own branch name (of/<ticket id>), or made another branch under of/, holds its commits there: the run's branch takes them,
     // and the worktree goes back to it. The run's branch commits the agent's branch lacks (a resumed run, a branch re-made from the base)
     // join it by a merge, never a force; a conflict keeps the agent's side of the hunk. Returns true when moved.
     async adopt(id, ticket) {
       const path = join(root, name(id)), own = branch(id, ticket), at = await this.branchAt(id, ticket);
-      if (at === own || !ticket || at !== `of/${ticket}`) return false;
+      if (at === own || !ticket || !at.startsWith('of/')) return false; // the ticket's own name or any other of/ branch the agent made
       const tip = String(await run('git', ['-C', path, 'rev-parse', '-q', '--verify', `refs/heads/${own}`]).catch(() => '')).trim();
       if (tip && !(await ok(run('git', ['-C', path, 'merge-base', '--is-ancestor', tip, 'HEAD'])))) {
         const merge = (...x) => run('git', ['-C', path, '-c', 'user.name=Outcome Factory', '-c', 'user.email=noreply@outcome-factory.invalid', 'merge', '-q', '--no-edit', ...x, tip]);
@@ -249,6 +249,7 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
     // The run's uncommitted edits become one commit on its branch (a run that moves to another machine takes only commits).
     async save(id, ticket) { const path = join(root, name(id)); return existsSync(path) ? commitWip(path, id, ticket) : null; },
     dropKept(ticket) { dropKept(join(dirname(root), 'kept', name(ticket))); },
+    dropEndedKept: over => dropEndedKept(join(dirname(root), 'kept'), over),
     // What the last open of a run did, for the handover of its prompt (./resume.mjs): { head, brought, conflicts, parted, reachedMain, rewritten }.
     resumed: id => infos.get(name(id)) ?? null,
     ancestor: async (id, a, z) => ok(run('git', ['-C', join(root, name(id)), 'merge-base', '--is-ancestor', a, z])),

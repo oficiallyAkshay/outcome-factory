@@ -131,6 +131,7 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts, kernel, job
   db?.setTracker?.(adapters.tracker?.name ?? null); // with an outside tracker, the board holds only its tickets (src/db.mjs upsertTicket)
   const rules = {
     screen: cfg.screen ?? {},
+    ...(cfg.cards && { cards: cfg.cards }),
     ...(cfg.filing && { filing: cfg.filing }),
     ...(cfg.lanes && { lanes: cfg.lanes }),
     base: cfg.webhooks?.publicUrl?.replace(/\/+$/, '') || `http://127.0.0.1:${cfg.port}`,
@@ -442,6 +443,8 @@ export function routedAgent(repos, cfg) {
       return saved;
     },
     sweepTmp: ids => forRepo('').sweepTmp?.(ids),
+    // The sweep removes the kept folders of tickets that are over: each repository's agent holds its own kept root.
+    sweepKept: arg => Object.keys(repos).flatMap(n => forRepo(n).sweepKept?.(arg) ?? []),
     // The job service's repository list (src/controller.mjs): read through the no-repository agent, which holds the home folder.
     repoList: () => forRepo('').repoList(),
     sheetAsk: host => forRepo('').sheetAsk(host),

@@ -7,7 +7,8 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { createMac, checkSettings, serve, serviceEnv } from '../cell/mac.mjs';
+import { pathToFileURL } from 'node:url';
+import { createMac, checkSettings, serve, serviceEnv, SHARED } from '../cell/mac.mjs';
 
 const SECRETS = { connect: 'connect-secret-value', CELL_TOKEN: 'service-secret-value', LOGIN: 'login-secret-value' };
 const ARCHIVE = 'a stand-in archive';
@@ -21,12 +22,12 @@ function world(t) {
 	const base = fs.mkdtempSync(path.join(os.tmpdir(), 'cell-mac-'));
 	t.after(() => fs.rmSync(base, { recursive: true, force: true }));
 	const root = path.join(base, 'root'), source = path.join(base, 'cell'), home = path.join(base, 'home'), config = path.join(base, 'settings.json');
-	const release = (tools, mark = '') => { put(path.join(source, 'VERSION'), '1\n'); put(path.join(source, 'tools.json'), JSON.stringify(tools)); put(path.join(source, 'receiver', 'main.mjs'), `// ${mark}\n`); };
+	const release = (tools, mark = '') => { put(path.join(source, 'VERSION'), '1\n'); put(path.join(source, 'tools.json'), JSON.stringify(tools)); put(path.join(source, 'receiver', 'main.mjs'), `// ${mark}\n`); put(path.join(source, 'mac.mjs'), "signals.on('SIGUSR2', step);\n"); for (const f of SHARED) put(path.join(base, 'src', f), ''); };
 	release(TOOLS);
 	put(config, JSON.stringify(SETTINGS));
 
 	const w = { base, root, home, config, source, release, calls: [], loaded: false, bad: new Set(), stuck: false, versions: {} };
-	const current = () => path.basename(fs.readlinkSync(path.join(root, 'current')));
+	const current = () => fs.readlinkSync(path.join(root, 'current')).split(path.sep)[1];
 	const mark = drained => put(path.join(root, 'state', 'running.json'), JSON.stringify({ pid: 1, version: current(), drained }));
 	// The service a stand-in launchd runs: drained while held, then back on whatever `current` names.
 	const restart = () => fs.existsSync(path.join(root, 'state', 'hold')) ? setTimeout(restart, 2) : mark(false);
@@ -136,6 +137,36 @@ test('an update does not wait for a running job: the old service steps aside and
 	assert.equal(fs.readFileSync(path.join(w.root, 'state', 'jobs', 'abc.json'), 'utf8'), '{"state":"running"}');
 });
 
+test('an installed version loads with no checkout beside it', async t => {
+	const w = world(t);
+	fs.cpSync(new URL('../cell', import.meta.url), w.source, { recursive: true });
+	for (const f of SHARED) fs.cpSync(new URL(`../src/${f}`, import.meta.url), path.join(w.base, 'src', f));
+	put(path.join(w.source, 'tools.json'), JSON.stringify(TOOLS));
+	await w.mac.install({}, w.config);
+	for (const d of ['cell', 'src']) fs.rmSync(path.join(w.base, d), { recursive: true });
+	const current = fs.realpathSync(path.join(w.root, 'current'));
+	for (const f of ['mac.mjs', 'receiver/main.mjs']) await import(pathToFileURL(path.join(current, f)).href);
+});
+
+test('a service from before the step-aside signal gets the stop signal it knows, and its old folder still works', async t => {
+	const w = world(t);
+	const { version: first } = await w.mac.install({}, w.config);
+	// The older layout: the cell files in the version's own folder, and no SIGUSR2 in them.
+	const old = path.join(w.root, 'versions', first), link = path.join(w.root, 'current');
+	for (const f of fs.readdirSync(path.join(old, 'cell'))) fs.renameSync(path.join(old, 'cell', f), path.join(old, f));
+	for (const d of ['cell', 'src']) fs.rmSync(path.join(old, d), { recursive: true });
+	put(path.join(old, 'mac.mjs'), "signals.on('SIGTERM', forward);\n");
+	fs.rmSync(link); fs.symlinkSync(path.join('versions', first), link);
+	w.release(TOOLS, 'two');
+	w.calls.length = 0;
+	const { version: second } = await w.mac.update();
+	assert.deepEqual(w.calls.filter(c => c.args[0] === 'kill').map(c => c.args[1]), ['SIGTERM']);
+	assert.equal(w.current(), second);
+	await w.mac.back();
+	assert.equal(w.current(), first);
+	assert.equal((await w.mac.status()).version, first);
+});
+
 test('a service that does not step aside is not switched and no tool is installed', async t => {
 	const w = world(t);
 	const { version: first } = await w.mac.install({}, w.config);
@@ -156,7 +187,7 @@ test('serve passes the step-aside signal on and ends once the receiver has its o
 	const child = Object.assign(new EventEmitter(), { pid: 4242, sent: [], kill(s) { this.sent.push(s); if (s === 'SIGUSR2') setTimeout(() => put(path.join(w.root, 'state', 'retiring', '4242.sock'), ''), 20); } });
 	let opts;
 	const spawn = (cmd, args, o) => { opts = o; return child; };
-	const version = path.join(w.root, 'versions', w.current());
+	const version = fs.realpathSync(path.join(w.root, 'current'));
 	const ended = serve({ root: w.root, version, run, fetchImpl, spawn, signals, pollMs: 5, env: { PATH: '/usr/bin', HOME: w.home } });
 	while (!opts) await new Promise(r => setTimeout(r, 5));
 	await new Promise(r => setTimeout(r, 20));
@@ -194,7 +225,7 @@ test('serve hands the secrets to the receiver only: none is written to disk or p
 		setImmediate(() => child.emit('exit', 0));
 		return child;
 	};
-	const version = path.join(w.root, 'versions', w.current());
+	const version = fs.realpathSync(path.join(w.root, 'current'));
 	assert.equal(await serve({ root: w.root, version, run, fetchImpl, spawn, signals: new EventEmitter(), env: { PATH: '/usr/bin', HOME: w.home } }), 0);
 	assert.equal(started.env.CELL_TOKEN, SECRETS.CELL_TOKEN);
 	assert.equal(started.env.OP_CONNECT_TOKEN, SECRETS.connect);
@@ -228,7 +259,7 @@ test('callSlots reaches the receiver; slots may be 0 only beside it', async t =>
 		put(w.config, JSON.stringify({ ...SETTINGS, ...more }));
 		await w.mac.install({}, w.config);
 		const run = async (cmd, ...a) => cmd === 'security' ? { code: 0, stdout: 'sign-in' } : w.run(cmd, ...a);
-		const env = await serviceEnv({ root: w.root, version: path.join(w.root, 'versions', w.current()), env: { HOME: w.home, CELL_CALL_SLOTS: '9' }, run, fetchImpl });
+		const env = await serviceEnv({ root: w.root, version: fs.realpathSync(path.join(w.root, 'current')), env: { HOME: w.home, CELL_CALL_SLOTS: '9' }, run, fetchImpl });
 		assert.deepEqual([env.CELL_SLOTS, env.CELL_CALL_SLOTS, (await w.mac.status()).callSlots], want);
 	}
 });
@@ -239,8 +270,21 @@ test('repos is optional in the settings', async t => {
 	await w.mac.install({}, w.config);
 	const fetchImpl = async url => ({ ok: true, json: async () => /items\?/.test(url) ? [{ id: 'i' }] : { fields: [{ id: 'credential', value: 'v' }] } });
 	const run = async (cmd, ...a) => cmd === 'security' ? { code: 0, stdout: 'sign-in' } : w.run(cmd, ...a);
-	const env = await serviceEnv({ root: w.root, version: path.join(w.root, 'versions', w.current()), env: { HOME: w.home }, run, fetchImpl });
+	const env = await serviceEnv({ root: w.root, version: fs.realpathSync(path.join(w.root, 'current')), env: { HOME: w.home }, run, fetchImpl });
 	assert.deepEqual([env.CELL_REPOS, env.CELL_REPO_KEYS], ['{}', '{}']);
+});
+
+test('startCheck in the settings reaches the receiver, and a wrong one is refused', async t => {
+	const w = world(t);
+	put(w.config, JSON.stringify({ ...SETTINGS, startCheck: { command: 'node ready.mjs', machine: 'second Mac' } }));
+	await w.mac.install({}, w.config);
+	const fetchImpl = async url => ({ ok: true, json: async () => /items\?/.test(url) ? [{ id: 'i' }] : { fields: [{ id: 'credential', value: 'v' }] } });
+	const run = async (cmd, ...a) => cmd === 'security' ? { code: 0, stdout: 'sign-in' } : w.run(cmd, ...a);
+	const read = () => serviceEnv({ root: w.root, version: fs.realpathSync(path.join(w.root, 'current')), env: { HOME: w.home, CELL_START_CHECK: 'from outside' }, run, fetchImpl });
+	const env = await read();
+	assert.deepEqual([env.CELL_START_CHECK, env.CELL_MACHINE], ['node ready.mjs', 'second Mac']);
+	for (const startCheck of ['node ready.mjs', {}, { command: ' ' }, { command: 'x', machine: 1 }, { command: 'x', file: 'y' }]) assert.throws(() => checkSettings({ ...SETTINGS, startCheck }), /startCheck must be/);
+	assert.deepEqual(checkSettings({ ...SETTINGS, startCheck: { command: 'x' } }).startCheck, { command: 'x' });
 });
 
 test('one item can hold every key, the vault goes by name, and the sign-in may be a private file', async t => {
@@ -256,10 +300,10 @@ test('one item can hold every key, the vault goes by name, and the sign-in may b
 		const json = /vaults\?/.test(url) ? [{ id: 'v9' }] : /items\?/.test(url) ? [{ id: 'i9' }] : { fields: [{ label: 'OTHER', value: 'no' }, { label: 'SERVICE_TOKEN', value: 'yes-value' }] };
 		return { ok: true, json: async () => json };
 	};
-	const env = await serviceEnv({ root: w.root, version: path.join(w.root, 'versions', w.current()), env: { PATH: '/usr/bin', HOME: w.home }, run: w.run, fetchImpl });
+	const env = await serviceEnv({ root: w.root, version: fs.realpathSync(path.join(w.root, 'current')), env: { PATH: '/usr/bin', HOME: w.home }, run: w.run, fetchImpl });
 	assert.deepEqual([env.CELL_TOKEN, env.OP_ITEM, env.CELL_KEY_ITEMS, env.CELL_SPILLPROOF_HASHES, env.CELL_SPILLPROOF_LIST_COMMAND], ['yes-value', 'Shared', '{"SHARE_KEY":"Share key"}', 'hashed words', 'print the words']);
 	assert.deepEqual(asked.map(a => a[0]), ['/v1/vaults?filter=name eq "Factory"', '/v1/vaults/v9/items?filter=title eq "Shared"', '/v1/vaults/v9/items/i9']);
 	assert.ok(asked.every(a => a[1] === `Bearer ${SECRETS.connect}`));
 	fs.chmodSync(file, 0o644);
-	await assert.rejects(serviceEnv({ root: w.root, version: path.join(w.root, 'versions', w.current()), env: { HOME: w.home }, run: w.run, fetchImpl }), /others can read/);
+	await assert.rejects(serviceEnv({ root: w.root, version: fs.realpathSync(path.join(w.root, 'current')), env: { HOME: w.home }, run: w.run, fetchImpl }), /others can read/);
 });

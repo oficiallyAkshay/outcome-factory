@@ -130,9 +130,11 @@ export const isServerFault = e => SERVER_TEXT.test(msg(e)) || isNetworkFault(e);
 
 // The error of a push that could not read the remote main. A network outage (the host does not resolve, the connection drops) is a
 // short fault the step waits out and tries again; any other failure to read it is a refusal that names the cause.
+// A fetch that finds no main ref on the remote (the host answered, the ref is not yet there): a passing fault, tried again.
+const MAIN_MISSING_TEXT = /couldn't find remote ref/i;
 export function mainUnread(branch, e) {
   const why = `push of ${branch} refused: the remote main cannot be read (${String(e?.message ?? e).slice(0, 200)}), so nothing was pushed`;
-  return isServerFault(e) ? Object.assign(new Error(why), { kind: 'transient' }) : Object.assign(new Error(why), { kind: 'refused', faultCause: 'remote-main-unread' });
+  return isServerFault(e) || MAIN_MISSING_TEXT.test(msg(e)) ? Object.assign(new Error(why), { kind: 'transient' }) : Object.assign(new Error(why), { kind: 'refused', faultCause: 'remote-main-unread' });
 }
 
 // The one list of error kinds, and the one ladder that sorts an error into them. A kind set on the error wins; the

@@ -3,12 +3,13 @@
 // `adapters.agent.browser: { "port": <n>, "profileDir": "<folder>", "app": "<program>" }` (private config only; the folder is the owner's).
 // The probe never trusts the port alone: it asks the Chrome behind the port which process it is, reads that process's
 // --user-data-dir, and refuses unless the folder is exactly the configured one (another Chrome on that port is another person's).
-import { execFile as execFileCb, spawn } from 'node:child_process';
+import { execFile as execFileCb, execFileSync, spawn } from 'node:child_process';
 import { connect } from 'node:net';
-import { readFileSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, rmSync, appendFileSync } from 'node:fs';
 import { promisify } from 'node:util';
 import { homedir } from 'node:os';
-import { resolve, dirname } from 'node:path';
+import { resolve, dirname, join } from 'node:path';
+import { chromePath } from '../scripts/chrome.mjs';
 import { sleep } from './time.mjs';
 
 const execFileP = promisify(execFileCb);
@@ -80,7 +81,20 @@ export async function browserEnv(browser, deps) {
 const REASON = /no signed-in browser is set up on this machine|nothing attachable answers on port \d+|no Chrome answers on port \d+|the Chrome on port \d+ (?:does not run the signed-in profile folder|did not say which profile folder it runs)/i;
 export function browserCause({ text = '', body = '', evidence = null } = {}) {
   const all = [text, body, ...[].concat(evidence ?? [])].map(String).join('\n').replace(/\s+/g, ' ');
-  return REASON.exec(all)?.[0].toLowerCase() ?? null;
+  return REASON.exec(all)?.[0].toLowerCase() ?? signInCause(all);
+}
+
+// A browser that opened a sign-in or login page: one cause per host, whoever words the question. The key is the host's name without
+// its www, sign-in subdomain and ending ("github.com/login" and "the GitHub sign-in page" are both "github"). Needs the word browser
+// or Chrome, so a question about a sign-in button of some app is no browser cause.
+const PAGE = /\b(?:sign[- ]?in|log[- ]?in)\s+page\b/i;
+const hostName = h => { const p = h.toLowerCase().split('.').filter(x => !/^(?:www|login|accounts?|auth|signin|sso)$/.test(x)); return (p.length > 1 ? p.slice(0, -1) : p).at(-1) ?? null; };
+function signInCause(all) {
+  if (!PAGE.test(all) || !/\b(?:browser|chrome)\b/i.test(all)) return null;
+  const url = /\bhttps?:\/\/([a-z0-9.-]+\.[a-z]{2,})/i.exec(all)?.[1];
+  const word = /\b([a-z0-9][a-z0-9.-]*)\s+(?:sign[- ]?in|log[- ]?in)\s+page\b/i.exec(all)?.[1];
+  const host = url ? hostName(url) : word && !/^(?:the|a|an|this|that|its|a|signed|out|a)$/i.test(word) ? hostName(word) : null;
+  return host ? `sign-in page: ${host}` : null;
 }
 
 // --- The engine starts the browser itself (adapters.agent.browser.app) -------------------------------------------------
@@ -93,7 +107,17 @@ export const recordFile = ({ port, profileDir } = {}, home = homedir()) => resol
 const alive = pid => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
 const readRecord = file => { try { const r = JSON.parse(readFileSync(file, 'utf8')); return Number.isInteger(r?.pid) ? r : null; } catch { return null; } };
 
-export const browserArgs = ({ port, profileDir }, home = homedir()) => ['--headless=new', `--user-data-dir=${expand(profileDir, home)}`, `--remote-debugging-port=${port}`, '--remote-debugging-address=127.0.0.1', '--no-first-run', '--no-default-browser-check'];
+// The worker's browser: Chrome for Testing on a data folder of its own, `<browser folder>/worker`, never the owner's profile or Chrome.
+export const workerDir = (browser, home = homedir()) => join(resolve(expand(browser.profileDir, home), '..'), 'worker');
+export const workerOf = (browser, home = homedir()) => ({ ...browser, profileDir: workerDir(browser, home) });
+// The flags that keep it quiet: no notifications, muted sound, no sync, no extensions, no default-browser check, no session restore, no update prompt, no external app links.
+export const QUIET_FLAGS = ['--mute-audio', '--disable-notifications', '--disable-sync', '--disable-extensions', '--no-default-browser-check', '--no-first-run', '--disable-session-crashed-bubble', '--hide-crash-restore-bubble', '--disable-component-update', '--disable-background-networking', '--disable-features=ExternalProtocolDialog,MediaRouter,Translate', '--disable-external-intent-requests', '--deny-permission-prompts'];
+export const browserArgs = ({ port, profileDir }, home = homedir()) => ['--headless=new', `--user-data-dir=${expand(profileDir, home)}`, `--remote-debugging-port=${port}`, '--remote-debugging-address=127.0.0.1', ...QUIET_FLAGS];
+
+// Before the engine ends a process it reads that pid's command line now: its --user-data-dir must be exactly the worker's folder.
+// A recorded pid alone is never enough (macOS can give an old pid to the owner's Chrome). No DevTools: a frozen browser does not answer.
+const psSync = pid => { try { return String(execFileSync('ps', ['-p', String(pid), '-o', 'command='], { encoding: 'utf8' })); } catch { return ''; } };
+export const isWorker = (pid, dir, ps = psSync) => sameDir(parseUserDataDir(ps(pid)), dir);
 
 function startProcess(app, args, home) {
   // Out of the job's tag and group: the job's watcher ends everything that carries the tag, and this browser outlives the job.
@@ -107,38 +131,112 @@ function startProcess(app, args, home) {
 // An error the engine retries and raises as the alarm `engine:browser`; never a question to the owner.
 const down = reason => Object.assign(new Error(`the signed-in browser did not start: ${reason}`), { kind: 'transient', browserDown: true });
 
+// --- The quiet checks and the start record ------------------------------------------------------------------------------
+// They touch nothing of the owner's: they only read what the system says (lsappinfo, ps).
+const lsapp = async args => { try { return String((await execFileP('lsappinfo', args)).stdout); } catch { return ''; } };
+const ownerChromePid = async () => {
+  try {
+    const out = String((await execFileP('ps', ['-axo', 'pid=,command='])).stdout);
+    for (const l of out.split('\n')) { const m = /^\s*(\d+)\s+(.*)$/.exec(l); if (m && /Google Chrome\.app\/Contents\/MacOS\/Google Chrome(?: |$)/.test(m[2]) && !/--type=/.test(m[2]) && !/--user-data-dir=.*\/worker(?: |$)/.test(m[2])) return Number(m[1]); }
+  } catch {}
+  return null;
+};
+// What the owner sees before a start: the front app and the process id of his Chrome.
+export async function lookBefore({ lsappinfo = lsapp, owner = ownerChromePid } = {}) {
+  return { front: (await lsappinfo(['front'])).trim(), owner: await owner() };
+}
+// { quiet, why }: why names the first failed check. `before` is from lookBefore (a start only); with none, only the checks that stand alone run.
+export async function quietChecks(pid, before = null, { lsappinfo = lsapp, owner = ownerChromePid } = {}) {
+  const asn = (await lsappinfo(['find', `pid=${pid}`])).trim().split(/\s+/)[0] ?? '';
+  if (asn) {
+    const info = await lsappinfo(['info', '-only', 'ApplicationType', asn]);
+    if (/"?ApplicationType"?\s*=\s*"?Foreground/i.test(info)) return { quiet: false, why: 'foreground-app' };
+    const win = await lsappinfo(['info', '-only', 'visible', asn]);
+    if (/"?visible"?\s*=\s*"?(true|yes|1)/i.test(win)) return { quiet: false, why: 'owns-a-window' };
+  }
+  if (before) {
+    const front = (await lsappinfo(['front'])).trim();
+    if (front !== before.front) return { quiet: false, why: 'front-app-changed' };
+    if (before.owner && (await owner()) !== before.owner) return { quiet: false, why: 'owner-chrome-pid-changed' };
+  }
+  return { quiet: true, why: 'ok' };
+}
+export const startsFile = ({ stateDir, home = homedir(), browser } = {}) => join(stateDir ?? process.env.OF_HOME ?? dirname(recordFile(browser, home)), 'browser-starts.jsonl');
+// One line for each look; never left out because a check failed. The newest 1,000 lines stay.
+export function logLook(file, line, { now = Date.now, keep = 1000 } = {}) {
+  try {
+    mkdirSync(dirname(file), { recursive: true });
+    appendFileSync(file, `${JSON.stringify({ at: now(), id: line.id ?? null, when: line.when, quiet: line.quiet, why: line.why, guard: null, route: null })}\n`);
+    const lines = readFileSync(file, 'utf8').split('\n').filter(Boolean);
+    if (lines.length > keep) writeFileSync(file, `${lines.slice(-keep).join('\n')}\n`);
+  } catch {}
+}
+// A look at the running worker browser (end of a run that had a tab, or the hourly check): the quiet checks, a line, and an end when one fails.
+export async function lookAt(browser, when, { id = null, deps = {} } = {}) {
+  const { home = homedir(), ps = psSync, kill = process.kill.bind(process) } = deps;
+  if (!browser?.app || !browser.profileDir || !Number.isInteger(browser.port)) return null;
+  const w = workerOf(browser, home), r = readRecord(recordFile(browser, home));
+  if (!r || !alive(r.pid) || !isWorker(r.pid, w.profileDir, ps)) return null;
+  const q = await (deps.quiet ?? quietChecks)(r.pid, null, deps);
+  logLook(startsFile({ ...deps, browser }), { id, when, ...q }, deps);
+  if (!q.quiet) { endWorker(browser, { ...deps, kill }); throw Object.assign(down(`quiet check failed: ${q.why}`), { check: q.why }); }
+  return q;
+}
+
+// Ends the worker's browser (only a process whose command line shows exactly the worker's folder) and deletes the folder.
+function endWorker(browser, { home = homedir(), ps = psSync, kill = process.kill.bind(process), signal = 'SIGTERM' } = {}) {
+  const file = recordFile(browser, home), r = readRecord(file), dir = workerDir(browser, home);
+  if (r && alive(r.pid) && isWorker(r.pid, dir, ps)) { try { kill(r.pid, signal); } catch {} rmSync(dir, { recursive: true, force: true }); }
+  if (r) rmSync(file, { force: true });
+  return !!r;
+}
+
 // Checks the browser; starts it when the setting names `app` and nothing answers on the port. Two runs that start together
 // start it once: a lock folder beside the record is taken by one, and the other waits and attaches to what the first started.
-export async function ensureBrowser(browser, deps = {}) {
-  const { start = startProcess, waitMs = 30_000, stepMs = 250, home = homedir(), now = Date.now } = deps;
+// The browser is Chrome for Testing on `<browser folder>/worker`, emptied at each start; the setting's `app` only turns the start on.
+export async function ensureBrowser(browser0, deps = {}) {
+  const { start = startProcess, waitMs = 30_000, stepMs = 250, home = homedir(), now = Date.now, chrome = () => chromePath(), ps = psSync, look = lookBefore, quiet = quietChecks, id = null } = deps;
+  const browser = browser0?.profileDir ? workerOf(browser0, home) : browser0;
   const first = await checkBrowser(browser ?? {}, deps);
   const file = browser?.app && Number.isInteger(browser.port) && browser.profileDir ? recordFile(browser, home) : null;
   if (first.ok) { if (file) touch(file, now); return first; }
-  if (!file || !/^no Chrome answers on port|^nothing attachable/.test(first.reason)) return first; // a port held by another profile is refused, as before
+  if (!file || !/^no Chrome answers on port|^nothing attachable/.test(first.reason)) return first; // a port held by another program is refused, as before
   const lock = `${file}.lock`;
   const t0 = now();
   for (;;) {
     let mine = false;
-    try { mkdirSync(lock); mine = true; } catch (e) { if (e.code !== 'EEXIST') throw down(e.message); }
+    try { mkdirSync(dirname(file), { recursive: true }); mkdirSync(lock); mine = true; } catch (e) { if (e.code !== 'EEXIST') throw down(e.message); }
     if (mine) {
       try {
         const again = await checkBrowser(browser, deps);
         if (again.ok) return again;
         if (!/^no Chrome answers on port|^nothing attachable/.test(again.reason)) return again;
-        const old = readRecord(file); if (old && alive(old.pid)) { try { process.kill(old.pid, 'SIGKILL'); } catch {} }
+        const program = chrome();
+        if (!program) throw down('Chrome for Testing is not installed on this machine');
+        const old = readRecord(file); if (old && alive(old.pid) && isWorker(old.pid, browser.profileDir, ps)) { try { process.kill(old.pid, 'SIGKILL'); } catch {} }
+        rmSync(file, { force: true });
+        rmSync(browser.profileDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); mkdirSync(browser.profileDir, { recursive: true }); // empty at each start
+        const before = await look(deps);
         let child;
-        try { child = start(browser.app, browserArgs(browser, home), home); } catch (e) { throw down(e.message); }
-        mkdirSync(dirname(file), { recursive: true });
+        try { child = start(program, [...browserArgs(browser, home), ...(deps.extraArgs ?? [])], home); } catch (e) { throw down(e.message); }
         writeFileSync(file, JSON.stringify({ pid: child?.pid, at: now(), used: now() }));
+        let up = null;
         while (now() - t0 < waitMs) {
           const r = await checkBrowser(browser, deps);
-          if (r.ok) return r;
+          if (r.ok) { up = r; break; }
           if (child?.pid && !alive(child.pid)) break;
           await sleep(stepMs);
         }
-        rmSync(file, { force: true });
-        try { if (child?.pid) process.kill(child.pid, 'SIGKILL'); } catch {}
-        throw down(`${browser.app} did not answer on port ${browser.port}`);
+        if (!up) {
+          rmSync(file, { force: true });
+          try { if (child?.pid && isWorker(child.pid, browser.profileDir, ps)) process.kill(child.pid, 'SIGKILL'); } catch {}
+          rmSync(browser.profileDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+          throw down(`Chrome for Testing did not answer on port ${browser.port}`);
+        }
+        const q = await quiet(child?.pid, before, deps);
+        logLook(startsFile({ ...deps, browser, home }), { id, when: 'start', ...q }, deps);
+        if (!q.quiet) { endWorker(browser, { ...deps, signal: 'SIGKILL' }); throw Object.assign(down(`quiet check failed: ${q.why}`), { check: q.why }); }
+        return up;
       } finally { rmSync(lock, { recursive: true, force: true }); }
     }
     if (now() - t0 > waitMs + 5000) { rmSync(lock, { recursive: true, force: true }); throw down('another run holds the start and did not finish'); }
@@ -153,21 +251,26 @@ function touch(file, now) { const r = readRecord(file); if (r) { try { writeFile
 export const markUsed = (browser, { home = homedir(), now = Date.now } = {}) => { if (browser?.app && browser.profileDir) touch(recordFile(browser, home), now); };
 
 // The agent environment, starting the browser when it is set to be started.
-export async function startedEnv(browser, deps) {
+// A run with no browser need starts none: it only learns of one already running (or why there is none).
+export async function startedEnv(browser, deps, { need = true } = {}) {
+  if (!need) return browserEnv(browser?.profileDir ? workerOf(browser, deps?.home) : browser, deps);
   try { const r = await ensureBrowser(browser, deps); return r.ok ? { OF_BROWSER_CDP: r.cdpUrl } : { OF_BROWSER_ERROR: r.reason }; }
   catch (e) { if (e?.browserDown) throw e; return { OF_BROWSER_ERROR: String(e?.message ?? e) }; }
 }
 
 // Ends the browser the engine started, once unused for `idle` ms (or at once with `force`, when the engine stops). A browser with no record is
 // not ours and is never ended. Returns true when one was ended.
-export function reapBrowser(browser, { force = false, idle = idleMs, home = homedir(), now = Date.now, kill = process.kill.bind(process) } = {}) {
+export function reapBrowser(browser, { force = false, idle = idleMs, home = homedir(), now = Date.now, kill = process.kill.bind(process), ps = psSync } = {}) {
   if (!browser?.app || !browser.profileDir || !Number.isInteger(browser.port)) return false;
   const file = recordFile(browser, home), r = readRecord(file);
   if (!r) return false;
-  if (!alive(r.pid)) { rmSync(file, { force: true }); return false; }
+  if (!alive(r.pid)) { rmSync(file, { force: true }); rmSync(workerDir(browser, home), { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); return false; }
   if (!force && now() - (r.used ?? r.at) < idle) return false;
+  // A pid that no longer shows the worker's folder is not ours: the record goes, nothing is ended.
+  if (!isWorker(r.pid, workerDir(browser, home), ps)) { rmSync(file, { force: true }); return false; }
   try { kill(r.pid, 'SIGTERM'); } catch {}
   rmSync(file, { force: true });
+  rmSync(workerDir(browser, home), { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   return true;
 }
 
@@ -223,7 +326,7 @@ export async function closeStaleTabs(browser, state = new Map(), deps = {}) {
   if (!stale.length) return [];
   // The record alone is not proof: the Chrome on the port must be the very process the engine started, on the signed-in folder.
   let pid;
-  const check = await checkBrowser(browser, { ...deps, fetchImpl, home, timeoutMs, command: async (...a) => { const info = await command(...a); pid = info?.processInfo?.find(p => p.type === 'browser')?.id; return info; } });
+  const check = await checkBrowser(workerOf(browser, home), { ...deps, fetchImpl, home, timeoutMs, command: async (...a) => { const info = await command(...a); pid = info?.processInfo?.find(p => p.type === 'browser')?.id; return info; } });
   if (!check.ok || pid !== r.pid) return [];
   const closed = [], failed = [];
   let left = pages.length;
@@ -248,3 +351,6 @@ export function tabCloser(browserNow, { log = m => console.error(m), ...deps } =
     finally { busy = false; }
   };
 }
+
+// Whether a list of needs holds the signed-in browser: the one place that names it for the agent adapter.
+export const needsBrowser = needs => (needs ?? []).includes('signed-in-browser');

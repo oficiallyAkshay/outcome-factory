@@ -4,6 +4,26 @@ There is one way to file work the engine runs: write a filing plan, run `outcome
 receipt. The engine checks the whole plan before any write, files the outcome and every ticket on its line, and prints one row
 for each part ([file](reference/file.md)).
 
+## Before you write: measure what the ticket will say
+
+A ticket's numbers become its target, and its causes steer the build. These rules come from one ticket about a slow page: its first
+text gave one timing, taken in a hidden browser, and put most of the wait in the wrong part.
+
+| Area | Rule | The fault it stops |
+|---|---|---|
+| Speed | Time at least five starts, on one machine and the same data. Give each number, the median and the worst. | One run said 6.0 s. Five gave 2.3 to 9.1 s, median 4.6 s. |
+| Speed | Split the time into its parts before you say where it goes, and note which part changes with the machine's load. | The ticket blamed the page. The part that swung was the read. |
+| Speed | Compare two ways in turn (A, B, B, A) with the same number of runs, and compare each part. | One run said a setting did not help. It cut one part by about a quarter. |
+| Speed | A speed line in Done when names the data, the starting state, the number of runs and the statistic. Before and after use the same method. | A before from live data and an after from a small sample pass with no real gain. |
+| Tests | Time a page in a browser that draws frames. Headless Chrome does. A hidden pane or a background tab may not. | The page looked empty for 3 s. The true gap was 1.4 s. |
+| Tests | Start each run with a fresh profile. What an earlier test saved is a case of its own, never the baseline. | The second test opened on a workstream that only the first test had. |
+| Tests | Read live data through a door that refuses writes. Never print a file that holds a key. Stop what you started. | A test changes the live board, or a key lands in a log. |
+| Rigor | Mark each cause as seen in a run, read in the code, or a guess. | A builder takes a guess for a fact. |
+| Rigor | Try the fault a second way before you file it. | A fault of the test is filed as a fault of the product. |
+| Proofs | Look first for real use that is already recorded. When nothing records what the ticket promises, the ticket adds the record. | The target is met in a test, and nobody can tell from real use. |
+| Proofs | One ticket's number does not prove a broad line, such as one that holds small fixes. Put the check in the ticket's Done when. | The line reads met while its other parts are false. |
+| After | When a filed fact is wrong, correct the ticket at once and say at its top what changed. The new text reaches a running build. | The build aims at the wrong part. |
+
 ## 1. Write the filing plan
 
 <!-- example:plan -->
@@ -36,7 +56,7 @@ for each part ([file](reference/file.md)).
 
 - **The outcome.** Title it `Parent: <what is true when it is done>`. The goal is one or two sentences.
 - **Its lines.** Each line is a step on the card. Its title is the proof in words, and its detail is the full sentence. A line only a
-  later outcome's ticket could meet belongs on that later outcome. Six rules:
+  later outcome's ticket could meet belongs on that later outcome. Seven rules:
   1. **The title is the proof.** It names the claim and its target, in 2 to 16 words: "Blocks nothing wrong on 100 real pushes". The card adds only the count.
   2. **One finish.** The lines of an outcome lead to one finish and stand in the order they happen, each with an After row for the lines it
      waits for. Outcomes that wait on each other for the same finish are one outcome. Work that does not hold that finish is another outcome.
@@ -44,6 +64,7 @@ for each part ([file](reference/file.md)).
   4. **What a miss does.** The detail says it. A real fault, such as a wrong block, sets the count back to 0. A weaker result, such as a
      slow push, adds nothing and resets nothing.
   5. **Every ticket moves the count.** A ticket that cannot move the count of its line gets its own line.
+  7. **What the line does not check.** The detail names what the line covers and, for a neighbour that covers the rest, the line that does. "Old jobs start from the new folder" does not say the old code is gone; another line says that. Put a line where the thing it needs exists: a check on a copy of a system comes after the copy is made.
   6. **A new reader understands it.** No insider word, command, path or ticket id. Write "a fresh Mac", not "a clean machine". Your pick or approval
      says so: "You approved the site".
 - **Its sections.** `outcome.sections` is a list of `{ "title", "text" }`, such as `Rulings` (what the owner decided, in their words)
@@ -124,7 +145,7 @@ for each part ([file](reference/file.md)).
   | One real pilot round worked | A yes or no question, once a day |
 - **Proofs.** A line that merged code alone cannot prove gets a typed proof in `outcome.proofs`: one `{ "line": <its number>,
   "proof": {...} }` each; nothing in the line's text is read as a proof. The engine writes it on the line
-  through its one proof writer, the same one the planner and a review use. A proof is `{ target, window, trigger, source, readOn }`:
+  through its one proof writer, the same one the planner and a review use. Store it on the outcome, never on a work ticket: a proof sent to a work ticket stores nothing. A proof is `{ target, window, trigger, source, readOn }`:
   `target` is `"yes"` or `{ comparison, number, unit }`; `window` is `null` (one check-in meets it, the default) or
   `{ count, unit, reason }`, and a window always gives its reason; `trigger` is a clock (every 15 minutes or faster for a source
   code reads, every hour when it calls GitHub) or, for a judged-text source, an event the engine hears (`{ "type": "event", "event": "pr-merged" }`); `source` is a type with
@@ -149,6 +170,10 @@ for each part ([file](reference/file.md)).
   - The source keeps each case: before you ask for a number of cases in a row, check that the source keeps every case and not only the latest one.
   - Count cases, not time. Give a window only when no case can be counted, and never beside a command that already looks back over hours.
   - A proof measures from the day it is filed. It never waits for a merge, a ticket or a release.
+  - A span the count already implies is not a second condition. N checks that run every H hours take N times H hours, so do not also ask for that many days. Work out the arithmetic before you write both.
+  - A total that grows counts from a named start ("N items since the fix"). A window such as "this week" resets and hides the progress.
+  - Replay before you wait. When past cases exist, replay them instead of waiting for new ones, for example the last four weekly picks run through the new code and compared with the old answers. Say how many past cases exist and which are skipped, with the reason for each. If fewer than the target can be replayed, the proof stops and says so; it never pads the count.
+  - Never ask for a part whose own proof needs a second proof layer, such as a release that must itself be tested before the part that uses it. Merge the two, or drop the part.
 
   | Poor | Good |
   |---|---|
@@ -179,6 +204,32 @@ You see why a ticket is not running without opening it.
  { "line": 2, "reason": "A test of the card shows the open question." }]
 ```
 ````
+
+## Check the plan for these faults
+
+These faults come from filing one real plan with 13 tickets. The filing check does not find them, so look for them before a reviewer does. They add to the proof rules above. Where a row and a proof rule differ, the proof rule wins.
+
+| Area | Rule | The fault it stops |
+|---|---|---|
+| Proofs | The first ticket of the chain stores what a proof counts. | A ticket could not close until a later ticket, which waited on it, stored the record. |
+| Proofs | A count of runs on "the code people use" names the list of files that make that code. A change to one of them sets the count to 0, so keep the list and the count small. | Each ticket picks its own list, and an old pass stands for new code. |
+| Proofs | Say what adds nothing and resets nothing: a test session, a closed object, a person who left early. | Test traffic fills the count, or normal use sets it to 0. |
+| Proofs | When two kinds must both work, name both in `measure`, and count one kind only as far as the other. | 40 good cases of one kind hide a broken second kind. |
+| Proofs | Code checks numbers, times, names and states. A second session checks every other statement against the record. | A reply with right numbers and a false cause passes. |
+| Proofs | A command that a ticket still has to build may be a source. Its line reads not met until the command works, and an unread check files no fix while a build ticket of the line is open. | A line gets a weak reason because its command is not there yet. |
+| Proofs | Keep each present command that another outcome's proof reads. | A rename breaks the proof of another outcome. |
+| Rigor | Each miss has a way to its fix. A build files no ticket, so a job files the miss through the ticket door, or the result lists it as an open part with its repository. | The proof finds a fault that nobody repairs. |
+| Rigor | A limit on paid replies or runs says what happens at the limit and after a later change. | The job stops for good and its line can never be met. |
+| Rigor | A last review and the runs before it pass on the same version. | A fix from the review makes the runs old, or a fix from a run makes the review old. |
+| Rigor | A reason that names a review has a ticket that runs it, with a reviewer who did not build the work. | The builder's own pictures close the line. |
+| Tests | Code builds the list of cases from the contract where it can. A missing test, a skipped test and a pass on the second try each count as not passed. | A new action ships with no test and the check stays green. |
+| Tests | A result names the commit of each repository it tested. | A change in the engine breaks the app and the old result still reads 0. |
+| Tests | A case that stops or breaks the engine runs against a second engine with its own empty board. | A test run stops the live engine. |
+| Order | An After row names each line that this line waits for, and no other. It only orders the card: `blockers` hold the tickets. | The card shows a wait that is not real, or hides one that is. |
+| Speed | Fetch the latest main of each repository before you read a rule, run a check or cut a branch. | The plan follows a rule that has changed. |
+| Speed | Give the reviewer the tickets with the outcome. Ask for at most 12 faults, then 6, then 3, each with its exact new text. | Deadlocks between tickets show only when the tickets are there. |
+| Files | Attach a design to each ticket that uses it, because a file on the outcome does not reach its tickets. Send a page as a zip: an agent gets only the first 20,000 characters of a text file in its prompt. | The builder never sees the design. |
+| After | Read each filed ticket again and compare its text, line, blockers and files with the plan. | The receipt shows that a ticket exists, not that it says the right thing. |
 
 ## 2. Run the command
 
@@ -386,3 +437,7 @@ An audit whose text rules that the owner gets no pick ("The owner gets no pick f
 not carry the `owner-review` role, whatever its role record says. A round filed under it, by a schedule or by the engine, does not
 take the role either, unless its own text asks the owner. Its pull request merges with no question when it names no picture, and
 the ticket gets a note that says why. A change that names a picture of a new look still asks him, with the pictures.
+
+## A ticket's browser object
+
+A plan ticket may carry `browser`: `{ "apps": ["repo"], "changes": [{ "app": "repo", "method": "POST", "path": "/api/x", "times": 3 }] }`. The filing door writes it into the ticket's text as one fenced `browser` block, which the engine reads to place the ticket on the machine that has the signed-in browser. A name that `adapters.agent.browser.apps` lacks (`repo` is always known), or a change with no method or path, is refused, and the fault lists the known names. See [reference/browser.md](reference/browser.md).

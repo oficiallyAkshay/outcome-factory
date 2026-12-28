@@ -19,6 +19,7 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
+import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { retiring, endLeft, exec as defaultExec, stateFolder, writeState, KILL_GRACE_MS, JOB_ID_PART, JOB_ID_RE, sameAddress, validAddress, PROTOCOL_VERSION, REMOTE_MAX_TIMEOUT_MINUTES, BUILT_IN_KINDS, MESSAGE_MAX_BYTES, STEP_MAX, STEPS_MAX } from './lib.mjs';
@@ -575,8 +576,13 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 		const socketPath = path.join(retiringDir, `${process.pid}.sock`);
 		fs.rmSync(socketPath, { force: true });
 		const side = http.createServer(server.listeners('request')[0]);
-		side.listen(socketPath, () => { server.close(); server.closeIdleConnections(); });
-		return ending.then(() => new Promise(resolve => { side.close(resolve); side.closeAllConnections(); fs.rmSync(socketPath, { force: true }); }));
+		const refuses = address => new Promise(resolve => {
+			const probe = () => { const c = net.connect(address.port, address.family === 'IPv6' ? '::1' : '127.0.0.1'); c.on('connect', () => { c.destroy(); setImmediate(probe); }); c.on('error', () => resolve()); };
+			probe();
+		});
+		const freed = new Promise(resolve => side.listen(socketPath, () => { const address = server.address(); server.close(); server.closeIdleConnections(); resolve(address ? refuses(address) : undefined); }));
+		// `freed` settles once a call to the port is refused, not once close was asked: a caller waits on it and never on a clock.
+		return Object.assign(ending.then(() => new Promise(resolve => { side.close(resolve); side.closeAllConnections(); fs.rmSync(socketPath, { force: true }); })), { freed });
 	};
 	// Takes no new job; resolves once every running one has ended.
 	const drain = () => {

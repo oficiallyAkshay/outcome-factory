@@ -6,6 +6,7 @@
 import { time } from './until.mjs';
 import { ENGINE_MACHINE } from './proof-typed.mjs';
 import { fromOwner } from './inputs.mjs';
+import { lookThing, readersOf } from './moot.mjs';
 
 export const LIVE = 'live-check', LIVE_ROUNDS = 3;
 const LIVE_TRIES = 3, UNREAD_WAIT_MS = 30 * 60_000, UNREAD_ROUNDS = 48, NOT_YET_MS = 6 * 3600_000, NOT_YET_MAX_MS = 72 * 3600_000, SAFETY_MS = 60 * 60_000, AGAIN_MS = 60_000, PENDING = 'proofsched:pending:'; // PENDING: src/proof-schedule.mjs
@@ -44,7 +45,7 @@ function askLive(db, ticket, live) {
 
 // What the check read, by the line number of liveDue: { value } or { unread, reason }. The answer ends the wait of the run that asked (liveAnswered).
 export function liveRead(db, ticketId, live, got) {
-  const rows = live.parts.map((part, i) => { const c = got.get(i + 1) ?? { unread: true }; const notYet = c.notYet === true && c.noEvent !== true && (c.unread === true || Number(c.value) !== 1); return { part, unread: c.unread === true && c.ended !== true && !notYet && c.noEvent !== true, ...(notYet ? { notYet: true } : {}), seen: c.unread !== true && Number(c.value) === 1, saw: String((c.unread === true ? `not checked: ${c.reason ?? 'no reason given'}` : c.saw) ?? '').slice(0, 500) }; });
+  const rows = live.parts.map((part, i) => { const c = got.get(i + 1) ?? { unread: true }; const notYet = c.notYet === true && c.noEvent !== true && (c.unread === true || Number(c.value) !== 1); return { part, unread: c.unread === true && c.ended !== true && !notYet && c.noEvent !== true, ...(notYet ? { notYet: true, ...(c.watches != null ? { watches: c.watches } : {}) } : {}), seen: c.unread !== true && Number(c.value) === 1, saw: String((c.unread === true ? `not checked: ${c.reason ?? 'no reason given'}` : c.saw) ?? '').slice(0, 500) }; });
   db.tx(() => {
     db.kv(`${ANSWER}${live.run}:${live.round}`, JSON.stringify(rows));
     db.kvDelete(PENDING + ticketId);
@@ -67,9 +68,26 @@ const BACK = rows => `Your change is merged, and its live check on the engine ma
 // Has the check answered the run that waits at this step (src/controller.mjs ended)?
 export const liveAnswered = (db, held) => !!held?.output?.live && answerOf(db, held.output.live.run, held.output.live.round) !== null;
 
+// What a "not yet" answer waits for. Each such row must name it in `watches`, as a look-again does (src/moot.mjs lookThing): a ticket, a
+// pull request, a release, a process, or a time within 24 hours with its reason in `saw`. A time counts once for each part (`timed`):
+// when it passed and the part is still not true, the next answer must name one of the four, or the work goes back to the build.
+// Null `fault` says it is valid: { hold, thing, timed }. The field decides, never a word of the ticket.
+async function namedWaits(db, rows, was, ticket, readers) {
+  const things = [], timed = [...(was.timed ?? [])];
+  for (const r of rows) {
+    const w = await lookThing(db, r.watches, { readers, ticket: db.ticket(ticket.id) ?? ticket, reason: r.saw });
+    const why = w.fault ?? (w.gone ? `what it names has ended (${w.gone})` : w.thing.type === 'time' && timed.includes(r.part) ? 'its time was used already, and the part is still not so: name a ticket, pull request, release or process, or say it is not so' : null);
+    if (why) return { fault: `"not yet" gave no valid thing it waits for (${why})` };
+    if (w.thing.type === 'time') timed.push(r.part);
+    things.push(w.thing);
+  }
+  const times = things.filter(t => t.type === 'time').map(t => t.at), other = things.find(t => t.type !== 'time');
+  return { hold: Math.min(...times, ...(other ? [db.now() + NOT_YET_MS] : [])), ...(other ? { thing: other } : {}), timed: [...new Set(timed)] };
+}
+
 // The end of a run whose build named live checks: null when each was seen (or none was named), { state } while it waits or goes back to
 // its build, { fail } after LIVE_ROUNDS checks that did not pass.
-export function liveCheck(db, { run, runbook, ticket, outputs, scope = '' }) {
+export async function liveCheck(db, { run, runbook, ticket, outputs, scope = '', adapters = {}, rules = {} }) {
   const step = runbook.steps.findLast(s => s.kind === 'agent' && liveParts(outputs[s.id]).length);
   if (!step) return null;
   const sid = `${scope}${runbook.id}/${LIVE}`, prior = db.step(run, sid), was = prior?.output?.live ?? null;
@@ -91,17 +109,24 @@ export function liveCheck(db, { run, runbook, ticket, outputs, scope = '' }) {
     });
     return { state: 'waiting', step: `${scope}${runbook.id}/${step.id}`, redo: step.id };
   }
-  if (was.hold > db.now()) return db.tx(() => { db.setStep(run, sid, 'waiting', { live: was, until: time(was.hold) }); return { state: 'waiting', step: sid }; });
+  // A hold that waits for a ticket, pull request, release or process ends when it ends (src/moot.mjs sets `moot`), or at its time.
+  // A hold stored before the answer named a thing ends at its time; its next check is asked under this rule.
+  if (was.hold > db.now() && !prior.output?.moot) return db.tx(() => { db.setStep(run, sid, 'waiting', { live: was, ...(was.thing ? { thing: was.thing } : {}), until: time(was.hold) }); return { state: 'waiting', step: sid }; });
   const rows = answerOf(db, run, was.round);
-  if (!rows) return waits(was);
-  const bad = rows.filter(r => !r.seen);
+  if (!rows) return waits({ ...was, hold: 0, thing: null }); // the hold ended (by its time or its thing): ask again
+  let bad = rows.filter(r => !r.seen);
   if (bad.length && bad.every(r => r.notYet) && db.now() - (was.since ?? db.now()) < NOT_YET_MAX_MS) {
-    const hold = db.now() + NOT_YET_MS, heldAt = db.now();
-    return db.tx(() => {
-      db.kvDelete(`${ANSWER}${run}:${was.round}`);
-      db.setStep(run, sid, 'waiting', { live: { ...was, hold, heldAt }, until: time(hold) });
-      return { state: 'waiting', step: sid };
-    });
+    const named = await namedWaits(db, bad, was, ticket, readersOf({ db, adapters, rules }));
+    if (!named.fault) {
+      const { hold, thing, timed } = named, heldAt = db.now();
+      return db.tx(() => {
+        db.kvDelete(`${ANSWER}${run}:${was.round}`);
+        db.setStep(run, sid, 'waiting', { live: { ...was, hold, heldAt, timed, thing: thing ?? null }, ...(thing ? { thing } : {}), until: time(hold) });
+        return { state: 'waiting', step: sid };
+      });
+    }
+    // An ordinary failed check: it goes back to its build now, with what was seen and why the wait was refused.
+    bad = bad.map(r => ({ ...r, notYet: false, saw: `${r.saw || 'it was not so'} (${named.fault})` }));
   }
   db.kv(`${ANSWER}${run}`, String(was.round));
   // A check that could not be made (for example, the release it asks about is not installed yet) is no result: the build cannot fix it

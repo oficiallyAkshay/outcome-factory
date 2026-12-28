@@ -1,0 +1,1 @@
+The write audit now excuses a pull request whose branch names a ticket with an agent try on any machine, because an agent that lands its own work opens the pull request with no turn from the limiter, on the engine machine too.

@@ -1,0 +1,1 @@
+The cold-start list now labels each row by the fix that covers its missing part. Before, a start with saved work not held and no reason read "after the fix" for pull request 1065 even when pull request 1710, which added that reason, had not merged yet.

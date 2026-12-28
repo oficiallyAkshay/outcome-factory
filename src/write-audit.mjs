@@ -47,14 +47,14 @@ export function compare(shown, passes) {
 
 // A pull request an agent opened on another machine whose run the engine never reached the landing of (the agent step ended
 // failed, blocked or stopped, or the pull request was merged by the agent) has no record. Its branch still names its ticket (the
-// branch is a digest of the ticket id), and that ticket's run held a try on another machine, which took no turn there.
+// branch is a digest of the ticket id), and that ticket's run held an agent try, whose own `gh pr create` (the landing step) takes no turn on any machine, the engine's own included.
 // The map of branches is built once a pass, and only when a pull request needs it.
 function awayBranches(db, prefix) {
   let map = null;
   return branch => {
     map ??= new Map(db.tickets().flatMap(t => [[branchFor(t.id, prefix), t.id], [ticketBranch(t.id, 'review/'), t.id]]));
     const id = map.get(branch);
-    return !!id && db.runsOf(id).some(r => db.triesOf(r.id).some(t => t.machine !== 'engine Mac'));
+    return !!id && db.runsOf(id).some(r => db.triesOf(r.id).length > 0);
   };
 }
 

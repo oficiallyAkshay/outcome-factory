@@ -25,13 +25,24 @@ test('window times keep the newest 20,000 reads and 5,000 saves, in order, with 
   for (const r of rows) assert.deepEqual(Object.keys(r).sort(), [...NAMED].sort());
 });
 
-test('a row with an id, a title or an unknown field is refused and nothing of its batch is kept', () => {
+test('a row with an id, a title or an unknown field is left out and the good rows of its batch are kept', () => {
   const f = join(dir(), 'w.jsonl');
   record(f, [row('read', 1)]);
   for (const bad of [row('read', 2, { id: 'OSS-1' }), row('read', 2, { title: 'a title' }), row('read', 2, { text: 'x' }), row('read', 2, { what: 'OSS-5770' }), row('read', 2, { what: 'a title with words' }),
     row('nap', 2), row('read', 2, { ok: 'yes' }), row('read', 2, { ms: -1 }), row('read', 2, { jobs: 1.5 }), 'text', null])
-    assert.throws(() => record(f, [row('read', 3), bad]), e => e.status === 400);
-  assert.equal(lines(f).length, 1);
+    { const r = record(f, [row('read', 3), bad]); assert.equal(r.saved, 1); assert.equal(r.leftOut, 1); assert.equal(Object.values(r.why).reduce((a, b) => a + b, 0), 1); }
+  assert.equal(lines(f).length, 12);
+  assert.throws(() => record(f, []), e => e.status === 400);
+});
+
+test('a batch as the live window sends it is saved: a method, one space and a route', () => {
+  const f = join(dir(), 'w.jsonl');
+  const sent = ['GET tickets/{id}', 'POST /api/window-times', 'PUT statuses', 'draw-board'].map((what, i) => row('read', i, { what }));
+  const r = record(f, sent);
+  assert.deepEqual([r.saved, r.leftOut], [4, 0]);
+  assert.deepEqual(lines(f).map(x => x.what), sent.map(x => x.what));
+  const bad = ['GET  tickets', 'FETCH tickets', 'GET tickets/12345678', 'a b'].map((what, i) => row('read', 9 + i, { what }));
+  assert.deepEqual(record(f, bad), { saved: 0, leftOut: 4, why: { 'what is a route pattern or a page name, never an id, a title or a text': 4 } });
 });
 
 test('a restart in the middle of a write leaves a file of valid JSON lines', () => {
@@ -58,7 +69,7 @@ test('POST /api/window-times adds the jobs running when the sender gives none', 
     const ok = await post([bare, row('draw', 6, { jobs: 7 })]);
     assert.equal(ok.status, 200);
     assert.deepEqual(lines(file).map(r => r.jobs), [db.runsIn('running').length, 7]);
-    assert.equal((await post([row('draw', 7, { title: 'x' })])).status, 400);
+    const part = await post([row('draw', 7, { title: 'x' }), row('draw', 8)]); assert.equal(part.status, 200); assert.deepEqual(await part.json(), { saved: 1, leftOut: 1, why: { 'a row takes only at, kind, ms, jobs, ok, what: refused title': 1 } });
   } finally { srv.close(); }
 });
 

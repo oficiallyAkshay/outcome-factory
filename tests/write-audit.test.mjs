@@ -126,18 +126,20 @@ test('a repository that cannot be read does not hold the window of the others, s
   assert.ok(seen[2] > seen[1], 'the readable repository reads from where its last pass ended');
 });
 
-test('a pull request with no record is excused when its branch names a ticket whose run had an agent on another machine', async () => {
+test('a pull request with no record is excused when its branch names a ticket whose run held an agent try, on any machine', async () => {
   const f = mk();
   await auditWrites({ db: f.db, hubs: [hub([])], now: f.now() });
   f.at(EVERY);
   for (const id of ['T-8', 'T-9']) { f.db.upsertTicket({ id, source: 'test', title: id }, { by: 'engine' }); f.db.startRun({ id: `${id}#1`, ticket: id, job: 'build' }); }
   f.db.tryOpen({ run: 'T-8#1', step: 'build/make', ticket: 'T-8', machine: 'cell:abc123' });
   f.db.tryOpen({ run: 'T-9#1', step: 'build/make', ticket: 'T-9', machine: 'engine Mac' });
+  f.db.upsertTicket({ id: 'T-10', source: 'test', title: 'T-10' }, { by: 'engine' });
   const shown = [
+    { type: 'pr', id: 43, at: f.now() - 40 * MIN, mark: `branch ${branchFor('T-10')}` },
     { type: 'pr', id: 41, at: f.now() - 40 * MIN, mark: `branch ${branchFor('T-8')}` },
     { type: 'pr', id: 42, at: f.now() - 40 * MIN, mark: `branch ${branchFor('T-9')}` },
   ];
   const r = await auditWrites({ db: f.db, hubs: [hub(shown)], now: f.now() });
-  assert.deepEqual(r.bypass.map(w => w.id), [42], 'only the ticket whose agent ran on the engine machine is named');
-  assert.equal(r.away, 1);
+  assert.deepEqual(r.bypass.map(w => w.id), [43], 'an agent landing its own pull request takes no turn on the engine machine either; only a ticket with no agent try is named');
+  assert.equal(r.away, 2);
 });
