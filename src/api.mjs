@@ -1210,7 +1210,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     // go back to the settings (remoteSlots.slots, burst.cells). It applies on the next tick, with no restart; a lower limit lets
     // running work finish. The burst limit is never above burst.maxCells.
     { method: 'PUT', path: '/api/cells/limits', handler: async ({ req, res }) => {
-      if (!agent?.remoteSlots && inForce(db, 'other-mac') === null) throw httpError(409, 'remote slots are off'); // a count of 0 turns them off but they stay set
+      if (!agent?.remoteSlots && inForce(db, 'production-mac') === null) throw httpError(409, 'remote slots are off'); // a count of 0 turns them off but they stay set
       const b = await body(req);
       await fromApp(req, 'cell limits', b);
       for (const [k, v] of Object.entries(b ?? {})) {
@@ -1221,8 +1221,8 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       }
       if (Object.keys(b ?? {}).length) {
         const was = { remote: limitOf(db, 'remote', agent.remoteSlots?.slots ?? 0), burst: agent.burst ? limitOf(db, 'burst', agent.burst.cells) : null };
-        const r = setCounts(db, configFile, Object.fromEntries(Object.entries(b).map(([k, v]) => [k === 'remote' ? 'other-mac' : 'railway', v])), 'app or API', { log, raw: { slots: L.total, lanes, pools, adapters: { agent: { ...(agent.remoteSlots && { remoteSlots: { ...agent.remoteSlots } }), ...(agent.burst && { burst: { ...agent.burst } }) } } } });
-        for (const k of Object.keys(b)) noteRunnerChange(db, { what: `${k} cell limit`, by: 'the API', from: was[k], to: k === 'remote' ? r['other-mac'] : r.railway }, log);
+        const r = setCounts(db, configFile, Object.fromEntries(Object.entries(b).map(([k, v]) => [k === 'remote' ? 'production-mac' : 'railway', v])), 'app or API', { log, raw: { slots: L.total, lanes, pools, adapters: { agent: { ...(agent.remoteSlots && { remoteSlots: { ...agent.remoteSlots } }), ...(agent.burst && { burst: { ...agent.burst } }) } } } });
+        for (const k of Object.keys(b)) noteRunnerChange(db, { what: `${k} cell limit`, by: 'the API', from: was[k], to: k === 'remote' ? r['production-mac'] : r.railway }, log);
         agent.setRemote?.(r.remoteSlots); syncEngine();
         placeMemo = null;
         watcher.config();
@@ -1483,16 +1483,16 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       watcher.config();
       json(res, 200, saved);
     } },
-    // The machine total and the remote slots, set together: the placing rule and GET /api/cells take them at once, with no restart.
-    // A lower remote count stops no run there: its cells empty as runs end.
-    // The counts the engine uses now and every change row (src/slot-counts.mjs); `outcome-factory slots check --counts` reads it.
+    // The three slot counts, each set on its own: the placing rule and GET /api/cells take them at once, with no restart.
+    // A lower count stops no run there: its cells empty as runs end.
+    // The counts the engine uses now and every change row (src/slot-counts.mjs); `outcome-factory slots check --three-counts` reads it.
     { method: 'GET', path: '/api/config/slots', handler: ({ res }) => json(res, 200, {
-      used: { total: L.total, ...(facts().remote && { 'other-mac': facts().remote.slots }), ...(facts().burst && { railway: limitOf(db, 'burst', facts().burst.cells) }) },
+      used: { 'this-mac': facts().remote ? Math.max(0, L.total - facts().remote.slots) : L.total, ...(facts().remote && { 'production-mac': facts().remote.slots }), ...(facts().burst && { railway: limitOf(db, 'burst', facts().burst.cells) }) },
       changes: rowsOf(db) }) },
     { method: 'PUT', path: '/api/config/slots', handler: async ({ req, res }) => {
       if (!configFile) throw httpError(409, 'no config file');
       const b = await body(req);
-      await fromApp(req, 'machine total and remote slots', b);
+      await fromApp(req, 'slot counts', b);
       const was = JSON.parse(await readFile(configFile, 'utf8')).adapters?.agent?.remoteSlots ?? null;
       const r = putSlots(db, configFile, b, 'app or API', log);
       L = r.layout;
@@ -1500,7 +1500,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       agent?.setRemote?.(r.remoteSlots); syncEngine();
       placeMemo = null;
       watcher.config();
-      json(res, 200, { total: r.total, local: r.local, remote: r.remote });
+      json(res, 200, { 'production-mac': r['production-mac'], railway: r.railway, 'this-mac': r['this-mac'] });
     } },
     // The model of each kind of job. A change applies to the next step on every machine, with no restart; a step that runs keeps its own.
     { method: 'GET', path: '/api/config/models', handler: async ({ res }) => {
