@@ -167,6 +167,12 @@ test('a gate that passed with its tests skipped is not released; a tested one is
   assert.equal(gateOf([{ ...gate, conclusion: 'failure' }]), 'failure');
   assert.equal(gateOf([{ ...gate, status: 'in_progress', conclusion: null }]), null);
   assert.equal(gateOf([]), null);
+  // A web repository's gate: legs named 'tests (N)', with its macOS leg skipped.
+  const web = (c = 'success') => [gate, { id: 1, name: 'scope', status: 'completed', conclusion: 'success' }, ...[1, 2, 3, 4].map(n => ({ id: 10 + n, name: `tests (${n})`, status: 'completed', conclusion: n === 3 ? c : 'success' })), { id: 20, name: 'macos', status: 'completed', conclusion: 'skipped' }];
+  assert.equal(gateOf(web()), 'success');
+  assert.equal(gateOf(web('skipped')), 'skipped');
+  assert.equal(gateOf(web('cancelled')), 'skipped');
+  assert.equal(gateOf([gate, { id: 1, name: 'scope', status: 'completed', conclusion: 'success' }]), 'skipped');
   const r = scope({ event: 'workflow_run', sha: 'a'.repeat(40), paths: ['src'], git: () => '', gate: () => gateOf(skipped) });
   assert.equal(r.sha, null);
   assert.match(r.reason, /gate did not pass/);
