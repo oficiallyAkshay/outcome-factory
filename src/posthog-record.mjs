@@ -2,7 +2,6 @@
 // key `posthog:<ticket>:<run>`), and the three counts of `outcome-factory faults` that read the entries (docs/reference/faults.md).
 // Reading PostHog is the audit's work; this file only checks, keeps and counts what it gives.
 import { isFaultFix, mergeOf, recordsOf } from './fault-watch.mjs';
-import { fixedBy } from './watch.mjs';
 
 // The repositories whose records the counts read: the engine and the Mac app. Records of any other repository are stored, never counted.
 export const COUNTED_REPOS = Object.freeze(['oficiallyAkshay/outcome-factory', 'oficiallyAkshay/outcome-factory-mac']);
@@ -75,7 +74,7 @@ export function fixRows(db, repo) {
     const id = receiptId(db, rec, t.key), tk = id && db.ticket(id);
     if (!tk || seen.has(id) || tk.stage !== 'done' || !isFaultFix(db, id)) continue;
     seen.add(id);
-    const faults = [...new Set([...recordsOf(db, id).map(r => r.body.code), ...fixedBy(db, id).map(([, f]) => f.fingerprint)].filter(Boolean))];
+    const faults = [...new Set([...recordsOf(db, id).map(r => r.body.code)].filter(Boolean))];
     rows.push({ ticket: id, faults, commit: mergeOf(db, id)?.body?.read?.commit ?? null });
   }
   return rows;
@@ -149,4 +148,27 @@ export function stayedGone(db) {
   let n = 0;
   for (let i = list.length - 1; i >= 0 && list[i].good; i--) n++;
   return n;
+}
+
+// --reports: the sum of `bad` of the newest record of each repository, plus 1 when the newest record of all is older than 8 days, plus 1 for
+// each counted repository with no record yet (the old 8-hour look rule is gone with the watcher). Pure of the clock: `now` is in ms.
+export const REPORTS_STALE_DAYS = 8;
+export function reportsParts(db, now = db.now()) {
+  const newest = new Map();
+  for (const r of recordsAll(db)) newest.set(String(r.body.repo ?? '').trim().toLowerCase(), r.body);
+  const bodies = [...newest.values()];
+  const missing = COUNTED_REPOS.filter(repo => !newest.has(repo.toLowerCase()));
+  const latest = bodies.length ? Math.max(...bodies.map(b => time(b.to))) : null;
+  const stale = latest !== null && now - latest > REPORTS_STALE_DAYS * 86_400_000;
+  const bad = bodies.reduce((n, b) => n + (count(b.bad) ? b.bad : 0), 0);
+  return { bad, stale, missing, total: bad + (stale ? 1 : 0) + missing.length };
+}
+export const reportsNow = (db, now = db.now()) => reportsParts(db, now).total;
+// What faults --reports prints: the number alone on the first line, then one line for each reason that adds to it.
+export function reportsLines(db, now = db.now()) {
+  const p = reportsParts(db, now), lines = [];
+  if (p.bad) lines.push(`bad: ${p.bad} bad reports in the newest record of each repository`);
+  if (p.stale) lines.push(`record: the newest record is older than ${REPORTS_STALE_DAYS} days`);
+  for (const repo of p.missing) lines.push(`record: ${repo} has no record yet`);
+  return [String(p.total), ...lines];
 }
