@@ -42,7 +42,7 @@ test('a mark that keeps a ticket here, or a refused cell job, never sends a Rail
   assert.equal(railwayFits(db, t, remote), true);
   assert.equal(seats(db, { remote, total })(t), 'burst');
   const plain = seats(db, { remote, total }), p = ticket(db, 'P1', 'plain');
-  assert.deepEqual([plain(p), plain(p)], ['burst', 'remote']); // a plain ticket may use the other machine when the cell is taken
+  assert.deepEqual([plain(p), plain(p), plain(p)], ['remote', 'remote', 'burst']); // a plain ticket takes the Production Mac first, then the cell
 });
 
 test('a resume, a hand back and a lost cell: a Railway-only run takes no local cell and no remote slot', () => {

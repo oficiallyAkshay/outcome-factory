@@ -68,7 +68,7 @@ test('an outcome review and a proof check need the live board, by their kind alo
   cell(db);
   assert.deepEqual([at('here'), at('other'), at('cells')], [true, false, false]);
   assert.equal(placeRun(db, t, { remote: agent.remoteSlots, total }), 'local', 'free cells elsewhere take no review');
-  assert.equal(placeRun(db, ticket(db), { remote: agent.remoteSlots, total }), 'burst', 'a build goes anywhere, a free cell first');
+  assert.equal(placeRun(db, ticket(db), { remote: agent.remoteSlots, total }), 'remote', 'a build goes anywhere, the Production Mac first');
 });
 
 test('a need no place has, or only a full place, is a reason on the card of a ready and of a waiting ticket', () => {
