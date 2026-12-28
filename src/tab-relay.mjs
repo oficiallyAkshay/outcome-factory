@@ -55,6 +55,8 @@ export function runFilter({ registry, runId, toClient, toBrowser, fixed = null, 
   const sessions = new Map(); // sessionId -> targetId
   const contexts = new Set();
   const pending = new Map();  // id -> what to do with the answer
+  const held = new Map();     // targetId -> an attach event that came before the answer to this run's order that made the tab
+  let creating = 0;
   const reply = (id, sessionId, error, result) => toClient(JSON.stringify({ id, ...(sessionId && { sessionId }), ...(error ? { error: { code: -32000, message: error } } : { result: result ?? {} }) }));
   const mine = t => !!t && registry.mine(t, runId);
   const NOTAB = 'no such tab';
@@ -62,18 +64,20 @@ export function runFilter({ registry, runId, toClient, toBrowser, fixed = null, 
   function fromClient(text) {
     let m; try { m = JSON.parse(text); } catch { return; }
     const { id, method, params = {}, sessionId } = m;
+    // Playwright sends this at connect. It is answered as done and sent nowhere, so the browser's downloads never change.
+    if (method === 'Browser.setDownloadBehavior') return reply(id, sessionId);
     const why = refusal(method);
     if (why) return reply(id, sessionId, `refused: ${why}`);
     if (fixed) return toBrowser(text);
     if (sessionId && !sessions.has(sessionId)) return reply(id, sessionId, `${NOTAB}: no such session`);
     if (params.targetId && !mine(params.targetId)) return reply(id, sessionId, NOTAB);
     if (!sessionId) {
-      if (method === 'Target.getTargetInfo' && !params.targetId) return reply(id, sessionId, 'refused: Target.getTargetInfo names no tab');
+      if (method === 'Target.getTargetInfo' && !params.targetId) return reply(id, sessionId, null, { targetInfo: { targetId: 'browser', type: 'browser', title: '', url: '', attached: true, canAccessOpener: false } }); // the browser itself, which holds no page
       if (method === 'Target.disposeBrowserContext' && !contexts.has(params.browserContextId)) return reply(id, sessionId, 'refused: not a context of this run');
       if (method === 'Target.getBrowserContexts') return reply(id, sessionId, null, { browserContextIds: [...contexts] });
       if (method === 'Target.createTarget') { // a normal desktop page, in a context this run made or the default one
         if (params.browserContextId && !contexts.has(params.browserContextId)) return reply(id, sessionId, 'refused: not a context of this run');
-        pending.set(id, 'create');
+        pending.set(id, 'create'); creating++;
         return toBrowser(JSON.stringify({ ...m, params }));
       }
       if (method === 'Target.createBrowserContext') { pending.set(id, 'context'); return toBrowser(text); }
@@ -94,11 +98,20 @@ export function runFilter({ registry, runId, toClient, toBrowser, fixed = null, 
     let m; try { m = JSON.parse(text); } catch { return; }
     if (fixed) return toClient(text);
     if (m.id != null && !m.method) {
+      if (m.id < 0) return; // the answer to an order of the relay's own (a detach), never the run's
       const kind = pending.get(m.id); pending.delete(m.id);
+      if (kind === 'create') {
+        creating--;
+        const r0 = m.result ?? {};
+        if (r0.targetId) { registry.claim(r0.targetId, runId); claimed(r0.targetId); }
+        const mineHeld = r0.targetId ? held.get(r0.targetId) : null;
+        // the attach event of the new tab first, as the browser sends it, then the answer; any other held event is a tab of another run
+        for (const [t, h] of [...held]) { held.delete(t); if (h === mineHeld) { sessions.set(h.sessionId, t); toClient(h.text); } else if (!creating) toBrowser(JSON.stringify({ id: -1 - Math.floor(Math.random() * 1e9), method: 'Target.detachFromTarget', params: { sessionId: h.sessionId } })); }
+        return toClient(text);
+      }
       if (m.error || !kind) return toClient(text);
       const r = m.result ?? {};
-      if (kind === 'create' && r.targetId) { registry.claim(r.targetId, runId); claimed(r.targetId); }
-      else if (kind === 'context' && r.browserContextId) contexts.add(r.browserContextId);
+      if (kind === 'context' && r.browserContextId) contexts.add(r.browserContextId);
       else if (kind.attach && r.sessionId) sessions.set(r.sessionId, kind.attach);
       else if (kind === 'targets') return toClient(JSON.stringify({ ...m, result: { ...r, targetInfos: (r.targetInfos ?? []).filter(i => { registry.learn(i); return mine(i.targetId); }) } }));
       return toClient(text);
@@ -115,6 +128,8 @@ export function runFilter({ registry, runId, toClient, toBrowser, fixed = null, 
         const t = p.targetInfo?.targetId;
         registry.learn(p.targetInfo, m.sessionId ? sessions.get(m.sessionId) : null);
         if (mine(t)) { sessions.set(p.sessionId, t); return toClient(text); }
+        // The browser says a new tab is attached before it answers the order that made it: while this run's order is in flight, wait for the answer.
+        if (creating > 0 && t && !registry.ownerOf(t)) { held.set(t, { sessionId: p.sessionId, text }); return; }
         toBrowser(JSON.stringify({ id: -1 - Math.floor(Math.random() * 1e9), method: 'Target.detachFromTarget', params: { sessionId: p.sessionId } }));
         return;
       }
