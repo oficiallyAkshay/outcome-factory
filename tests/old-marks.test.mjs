@@ -47,6 +47,20 @@ test('a run kept here by a failed pack build is free after start, and any other 
   assert.equal(staysHere(db, 'A-2#1'), true);
 });
 
+test('a run kept here because a command refused the granted sign-ins is free after start: it may go to the other places again', () => {
+  const db = mk();
+  for (const id of ['A-1', 'A-2']) { db.upsertTicket(T(id)); start(db, id); }
+  db.kv('stayswhy:A-1#1', 'its job was refused: [cell] unknown argument --secret-env'); db.kv('boundhere:A-1#1', '1'); db.kv('cell:moved:A-1#1', '1');
+  db.kv('stayswhy:A-2#1', 'its job was refused: the brief asks to push to branch x'); db.kv('boundhere:A-2#1', '1');
+  assert.equal(dropOldMarks(db), 1);
+  assert.equal(staysHere(db, 'A-1#1'), false);
+  assert.equal(db.kv('boundhere:A-1#1'), null, 'it is bound here no more');
+  assert.equal(db.kv('cell:moved:A-1#1'), null);
+  assert.equal(staysHere(db, 'A-2#1'), true, 'any other refusal keeps its run here');
+  assert.equal(db.kv('boundhere:A-2#1'), '1');
+  assert.equal(dropOldMarks(db), 0);
+});
+
 test('pinned is worked out from the check at each call, and an entry goes away when a sheet that can host the ticket arrives', () => {
   const db = mk();
   db.upsertTicket(T('A-1'));
