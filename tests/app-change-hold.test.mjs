@@ -52,3 +52,10 @@ test('a run that only reads holds nothing for others', () => {
   db.startRun({ id: 'r1', ticket: 'T-1', job: 'build' });
   assert.equal(holdReason(db, db.ticket('T-2')), null);
 });
+
+test('two tickets with changes for one app are not both picked in the same plan', () => {
+  const db = board({ 'T-1': block(change('shop')), 'T-2': block(change('shop')), 'T-3': block(reads('shop')) });
+  const ids = plan(db, ALL).map(p => p.ticket.id);
+  assert.equal(ids.filter(id => id === 'T-1' || id === 'T-2').length, 1, 'one of the two starts');
+  assert.ok(ids.includes('T-3'), 'the ticket that only reads still starts');
+});
