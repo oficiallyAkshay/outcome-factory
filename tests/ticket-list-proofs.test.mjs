@@ -84,7 +84,7 @@ test('a heard event, a recheck and a spent event make the next check due or dail
   await proveLines(db, 'G');
   assert.deepEqual(scheduleProofs(db, T0).map(x => x.lines), [[2]], 'line 1 met: its proof-met event makes line 2 due');
   checkEnded(db, 'G');
-  db.addEvent({ key: 'gh:merged:1', source: 'github', type: 'pr.merged', ticket: 'G', payload: {} }, { handled: true });
+  db.addEvent({ key: 'gh:merged:1', source: 'github', type: 'pr.merged', ticket: 'G', payload: { number: 1 } }, { handled: true });
   clock.now = T0 + 60 * MIN;
   await serve(db, async get => {
     const [up, feed, ships] = (await get('/api/tickets/G')).lines;

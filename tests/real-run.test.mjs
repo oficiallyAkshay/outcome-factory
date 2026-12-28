@@ -394,7 +394,7 @@ test('a waiting run whose ticket the tracker closed on merge finishes done and r
   db.addEvent({ key: 'e1', source: 'linear', type: 'ticket.upsert', ticket: 'D-1', payload: { ...echo(db.ticket('D-1')), stage: 'done' } });
   await c.tick(); await c.settle();
   assert.equal(db.runsOf('D-1')[0].state, 'waiting');
-  db.addEvent({ key: 'e2', source: 'github', type: 'pr.merged', ticket: 'D-1', payload: {} });
+  db.addEvent({ key: 'e2', source: 'github', type: 'pr.merged', ticket: 'D-1', payload: { number: 1 } });
   for (let i = 0; i < 3; i++) { await c.tick(); await c.settle(); }
   assert.equal(reported, 1);
   assert.equal(db.runsOf('D-1')[0].state, 'done');

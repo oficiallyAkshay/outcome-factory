@@ -423,6 +423,14 @@ function assertBody(kind, body) {
   const bad = validate(shape, body);
   if (bad.length) throw Object.assign(new Error(`invalid ${kind} entry body: ${bad.map(x => `${x.path}: ${x.message}`).join('; ')}`), { errors: bad });
 }
+// The shape of a stored value, one check for each shape word of a family: '' when it fits, else why not.
+const SHAPE_CHECKS = {
+  json: v => { try { JSON.parse(v); return ''; } catch { return 'not JSON'; } },
+  ms: v => (/^\d+$/.test(v) ? '' : 'not a whole number of milliseconds'),
+  flag: v => (v === '1' ? '' : 'not 1'),
+  hash: v => (v.length ? '' : 'empty'),
+  text: () => '',
+};
 const covers = (f, name) => (/[:-]$/.test(f.prefix) ? name.startsWith(f.prefix) : name === f.prefix);
 // The family that owns a name, or null.
 export const ownerOfKey = name => INTAKE_FAMILIES.find(f => covers(f, String(name))) ?? null;
@@ -1973,6 +1981,9 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     // nothing wakes for it, and only the proof scheduler reads it back (eventsOf).
     addEvent(ev, { handled = false } = {}) {
       assertValid('event', ev);
+      const need = SCHEMAS.event.$defs.payloads.properties[ev.type];
+      const wrong = need ? validate(need, ev.payload ?? {}) : [];
+      if (wrong.length) throw new Error(`invalid ${ev.type} event payload: ${wrong.map(x => `${x.path}: ${x.message}`).join('; ')}`);
       const r = st('INSERT OR IGNORE INTO events (key,source,type,ticket,payload,at,handled) VALUES (?,?,?,?,?,?,?)')
         .run(ev.key, ev.source, ev.type, ev.ticket ?? null, JSON.stringify(ev.payload ?? {}), now(), handled ? 1 : 0);
       if (r.changes === 1 && !handled) { bus.emit('event', ev); touch('event'); }
@@ -2318,7 +2329,12 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
         return value;
       }
       if (value === undefined) return st('SELECT value FROM intake WHERE name=?').one(name)?.value ?? null;
-      if (families && !ownerOfKey(name)) throw new Error(`intake name ${name} is under no declared family (INTAKE_FAMILIES in src/db.mjs)`);
+      if (families || job) {
+        const fam = ownerOfKey(name);
+        if (!fam) throw new Error(`intake name ${name} is under no declared family (INTAKE_FAMILIES in src/db.mjs)`);
+        const bad = SHAPE_CHECKS[fam.shape]?.(String(value));
+        if (bad) throw new Error(`intake name ${name} must be shape ${fam.shape}: ${bad}`);
+      }
       st('INSERT INTO intake (name,value) VALUES (?,?) ON CONFLICT(name) DO UPDATE SET value=excluded.value').run(name, String(value));
       return value;
     },

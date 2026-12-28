@@ -47,7 +47,7 @@ function world({ turns, slots = 1 }) {
   w.go = async (ms = 0) => { t += ms; for (let i = 0; i < 6; i++) { await c.tick(); await c.settle(); } };
   w.tick = async () => { await c.tick(); await c.settle(); };
   w.push = (more = {}) => { w.prs[7] = { state: 'open', conflicting: false, behind: false, branch: branchFor('A-1'), head: `h${++n}`, checks: RUNNING, ...more }; };
-  w.event = (type, more = {}) => db.addEvent({ key: `e${++n}`, source: 'github', type, ticket: 'A-1', payload: { repo: 'o/r', prs: [7], sha: w.prs[7].head, ...more } });
+  w.event = (type, more = {}) => db.addEvent({ key: `e${++n}`, source: 'github', type, ticket: 'A-1', payload: { repo: 'o/r', prs: [7], number: 7, sha: w.prs[7].head, ...more } });
   w.run = () => db.runsOf('A-1')[0];
   w.told = i => w.calls[i].instructions.join('\n');
   w.later = ms => { t += ms; };
