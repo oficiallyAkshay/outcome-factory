@@ -7,7 +7,7 @@ const H = 3600_000, NOW = 100 * H;
 const CLEAN = { state: 'open', head: 'aaa', checks: { failing: [], pending: [] } };
 const RED = { state: 'open', head: 'bbb', checks: { failing: ['gate'], pending: [] } };
 const DIRTY = { state: 'open', head: 'ccc', conflicting: true, checks: { failing: [], pending: [] } };
-const hub = (prs, reads) => ({ merged: [], reran: [], async rerunFailed(n) { this.reran.push(n); }, async openPrsAged() { return prs; }, async pr(n) { return reads[n]; }, async mergePr(n, head) { this.merged.push([n, head]); } });
+const hub = (prs, reads) => ({ merged: [], reran: [], closed: [], async closePr(n, c) { this.closed.push([n, c]); }, async rerunFailed(n) { this.reran.push(n); }, async openPrsAged() { return prs; }, async pr(n) { return reads[n]; }, async mergePr(n, head) { this.merged.push([n, head]); } });
 const board = () => {
   const db = open(':memory:');
   for (const id of ['T-1', 'T-2', 'T-3', 'T-4']) db.upsertTicket({ id, source: 'tracker', job: 'build', intent: 'open' });
@@ -71,4 +71,52 @@ test('a failed pull request is answered after 30 minutes, not an hour', async ()
   const db = board(), g = hub([pr(2, { created: NOW - 35 * 60_000 })], { 2: RED });
   await pass(db, g);
   assert.deepEqual(db.pendingEvents().map(e => e.ticket), ['T-2']);
+});
+
+const orphan = (number, extra = old) => ({ number, head: `of/none-${number}`, ...extra });
+const CUT = { state: 'open', head: 'ddd', checks: { failing: ['gate'], pending: [], cancelledAt: 1 } };
+
+test('a stalled pull request with no ticket: cancelled checks run again once a window, failed or conflicting is closed with a reason', async () => {
+  const db = board(), g = hub([orphan(7), orphan(8), orphan(9)], { 7: CUT, 8: RED, 9: DIRTY });
+  await pass(db, g);
+  await pass(db, g);
+  assert.deepEqual(g.reran, [7]);
+  assert.deepEqual(g.closed.map(c => c[0]), [8, 9]);
+  assert.match(g.closed[0][1], /no ticket/);
+  assert.match(g.closed[0][1], /failed checks/);
+  assert.match(g.closed[1][1], /conflict/);
+  assert.deepEqual(db.pendingEvents(), []);
+  assert.ok(db.alarms().some(a => /pull request 8/.test(a.text ?? '')));
+});
+
+test('a stalled draft or rule-blocked pull request is closed with a reason and its ticket starts again for a new pull request', async () => {
+  const db = board(), g = hub([pr(1), pr(2), pr(3)], { 1: { ...CLEAN, refused: true }, 2: { ...CLEAN, unknown: true }, 3: CLEAN });
+  await pass(db, g);
+  await pass(db, g);
+  assert.deepEqual(g.closed.map(c => c[0]), [1, 2]);
+  assert.match(g.closed[0][1], /draft or blocked by a rule/);
+  const ev = db.pendingEvents().filter(e => e.type === 'restart');
+  assert.deepEqual(ev.map(e => e.ticket).sort(), ['T-1', 'T-2']);
+  assert.match(ev[0].payload.note, /new pull request for the same branch/);
+});
+
+test('a ticket restarted twice on the same head and still not ready has its pull request closed and its ticket started again', async () => {
+  const db = board(), g = hub([pr(2)], { 2: RED });
+  let t = NOW;
+  for (let i = 0; i < 3; i++) { await landStale(db, [g], { now: () => t }); t += 31 * 60_000; }
+  assert.equal(g.closed.length, 1);
+  assert.match(g.closed[0][1], /twice/);
+  assert.equal(db.entries('T-2', 'finding').filter(e => e.key.startsWith('stale:restart:2:bbb:')).length, 2);
+  assert.match(db.entries('T-2', 'finding').at(-1).body.error, /is closed/);
+  assert.ok(db.pendingEvents().length >= 1);
+});
+
+test('a pull request that waits for the owner look is left alone when unsaveable, restarted twice or in conflict', async () => {
+  const db = board();
+  for (const id of ['T-5', 'T-6']) db.upsertTicket({ id, source: 'tracker', job: 'build', intent: 'open', roles: ['owner-review'] });
+  const g = hub([{ number: 5, head: 'of/T-5', ...old }, { number: 6, head: 'of/T-6', ...old }], { 5: { ...CLEAN, refused: true }, 6: DIRTY });
+  let t = NOW;
+  for (let i = 0; i < 4; i++) { await landStale(db, [g], { now: () => t }); t += 31 * 60_000; }
+  assert.deepEqual(g.closed, []);
+  assert.deepEqual(db.pendingEvents().filter(e => e.ticket === 'T-5'), []);
 });
