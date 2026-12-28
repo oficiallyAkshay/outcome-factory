@@ -385,7 +385,7 @@ export const INTAKE_FAMILIES = [
   F('page-load:', 'src/page-loads.mjs', 'json'), F('page-planted:', 'src/page-loads.mjs', 'json'), F('page-before:', 'src/page-loads.mjs', 'flag'),
   F('page-name:', 'src/pages.mjs', 'text'), F('page-of:', 'src/pages.mjs', 'text'), F('press:', 'src/page-press.mjs', 'json'),
   F('chat-press:', 'src/chat-presses.mjs', 'json'), F('planted-chat-', 'src/chat-plant.mjs', 'json'),
-  F('chat-plant:runs', 'src/chat-plant.mjs', 'text'), F('chats-press:', 'src/chat-presses.mjs', 'json'), F('chatcase:', 'src/chat-answers.mjs', 'json'), F('ask-cause:', 'src/ask-cause.mjs', 'json'),
+  F('chat-plant:runs', 'src/chat-plant.mjs', 'text'), F('chats-press:', 'src/chat-presses.mjs', 'json'), F('chats-opens:ticket:', 'src/chats-opens.mjs', 'text'), F('chatcase:', 'src/chat-answers.mjs', 'json'), F('ask-cause:', 'src/ask-cause.mjs', 'json'),
   F('sheets:ask', 'src/sheets.mjs', 'ms'), F('runbook-hash:', 'src/controller.mjs', 'hash'), F('cleared:', 'src/restart-gate.mjs', 'json'),
   F('cleared-dropped:', 'src/restart-gate.mjs', 'json'), F('slotwait:', 'src/router.mjs', 'ms'), F('farheld:', 'src/router.mjs', 'text'),
   F('heatwait:', 'src/router.mjs', 'ms'), F('noline:', 'src/router.mjs', 'ms'), F('moot:', 'src/moot.mjs', 'ms'), F('keyed:', 'src/outcomes.mjs', 'flag'),
@@ -2331,7 +2331,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
         const fam = ownerOfKey(name);
         if (!fam) throw new Error(`intake name ${name} is under no declared family (INTAKE_FAMILIES in src/db.mjs)`);
         const bad = SHAPE_CHECKS[fam.shape]?.(String(value));
-        if (bad) throw new Error(`intake name ${name} must be shape ${fam.shape}: ${bad}`);
+        if (bad) throw Object.assign(new Error(`intake name ${name} must be shape ${fam.shape}: ${bad}`), { faultCause: 'intake-shape' });
       }
       st('INSERT INTO intake (name,value) VALUES (?,?) ON CONFLICT(name) DO UPDATE SET value=excluded.value').run(name, String(value));
       return value;

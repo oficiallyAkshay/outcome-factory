@@ -3,6 +3,7 @@
 ```bash
 outcome-factory slots set <production-mac|railway|this-mac> <n>
 outcome-factory slots check --three-counts
+outcome-factory slots check --counts
 outcome-factory slots check --sheets
 outcome-factory slots check --unnamed
 outcome-factory slots holds [--json] [--release <text>]
@@ -19,7 +20,7 @@ The slot counts are three numbers, one for each place that runs work: `productio
 
 At the first start the engine seeds the table from what is in force (a board override wins over the settings file), with the source `first start`, and removes the old `cells:limit:` rows. After that a hand edit of a count in the settings file changes nothing and is never recorded: the engine raises one alarm that names both numbers and the command to run.
 
-`slots check --three-counts` prints one number, 0 when all is well. It adds up the counts the engine uses that differ from their newest record or have none, the records after the first-start seed whose source is not `app or API` or `command`, the records whose old value differs from the new value of the record before, the records with another name, the records of the old `total` or `other-mac` written after a record of a new name, and 1 when there is no record or the engine gives no counts.
+`slots check --three-counts` (also written `--counts`) prints one number, 0 when all is well. It adds up the counts the engine uses that differ from their newest record or have none, the records after the first-start seed whose source is not `app or API` or `command`, the records whose old value differs from the new value of the record before, the records with another name, the records of the old `total` or `other-mac` written after the first record of `production-mac` or `this-mac` (the names only the new scheme writes; a `railway` record before it is checked as a chain), and 1 when there is no record or the engine gives no counts.
 
 `slots check --sheets` prints one number, 0 when each machine the counts and the cell records expect sent its own sheet in the last hour: see [lanes](lanes.md#sheets).
 
