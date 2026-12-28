@@ -635,6 +635,14 @@ function baseOf(db, L, fresh, inc) {
   return { running, inc, busy, all, ctx, urgent, B, cap, used, rank, min, lent };
 }
 
+// The start order the Home forecast reads: Urgent (with its lifted blockers and parents), then the lane's rank (a blocker borrows the
+// rank of the work it holds up), then the outcome's turn. The same rule the start plan sorts by, so the forecast cannot drift from it.
+export function startOrder(db, L) {
+  const { urgent, B, rank, lent, inc } = planMemo(db, `base:${JSON.stringify([L.lanes, L.pools])}`, () => baseOf(db, L, false, new Set()));
+  const turn = byTurn(B, inc), rankOf = t => Math.max(rank[B.route(t)] ?? 0, lent.get(t.id) ?? -Infinity);
+  return (a, b) => urgent.has(b.id) - urgent.has(a.id) || rankOf(b) - rankOf(a) || turn(a, b);
+}
+
 // resuming: the tickets of waiting runs that ask the start plan for a free slot (fits); they compete like running work.
 // L.off: the tickets whose run is on a burst cell (src/place.mjs onCells). Such a run is on Railway: it holds a slot of its lane and
 // none of the machine total, in the start plan and in the withdraw plan alike. L.extra: the burst cells a new run may still take.

@@ -12,7 +12,7 @@ import { createController } from '../src/controller.mjs';
 import { createApi } from '../src/api.mjs';
 import { builtins } from '../src/steps.mjs';
 import { loadConfig } from '../src/config.mjs';
-import { REPORT_RUNBOOK, REPORT_JOB, wantReport, reportsMissing, rulings } from '../src/report.mjs';
+import { REPORT_RUNBOOK, REPORT_JOB, wantReport, reportsMissing, rulings, fillFacts } from '../src/report.mjs';
 import { filed } from './fixtures/filed.mjs';
 
 const REVIEW = { id: 'review', steps: [
@@ -114,15 +114,27 @@ test('an owner order on the outcome or a child ticket is a constraint of the sav
   } finally { srv.close(); }
 });
 
-test('an owner order the report leaves out is sent back once, then saved as a constraint the report did not check', async () => {
-  const { db, c } = world([full]);
+test('an owner order, a line and a pull request the report leaves out are filled by the engine, with no send-back', async () => {
+  const bare = id => { const r = full(id); delete r.changed; r.lines = []; return { ...r, lines: [{ line: 1, state: 'met', evidence: 'pull request 3 merged' }] }; };
+  const { db, c } = world([bare]);
   await c.tick();
   db.upsertTicket({ id: 'G', source: 's', title: 'Ship it', body: BODY, job: 'review', intent: 'open' });
   db.upsertTicket({ id: 'C1', source: 's', parent: 'G', title: 'Publish [package-out]', job: 'build', intent: 'open', line: 1 });
   db.addEntry({ ticket: 'G', kind: 'instruction', key: 'n:G:1', body: { text: 'Keep the old command working.', note: 'keep the old cmd pls' } });
   assert.ok(await drive(c, db, () => db.report('G')), 'a report is saved');
-  assert.ok(db.entries('G', 'instruction').some(e => e.key.startsWith('redo:') && /Keep the old command working/.test(e.body.text)), 'the agent is told the order it left out');
+  assert.equal(db.entries('G', 'instruction').filter(e => e.key.startsWith('redo:')).length, 0, 'the agent is sent nothing back');
   assert.deepEqual(db.report('G').constraints, [{ text: 'Keep the old command working.', result: 'Not checked: the report did not say whether this held.' }]);
+  assert.equal(db.report('G').lines[0].text, 'the package is out', 'the line text comes from the board');
+});
+
+test('fillFacts lists the pull requests of the child tickets when the report gives none, and keeps what it gives', () => {
+  const want = { lines: [], children: [{ title: 'Child', repo: 'o/r', pulls: [{ number: 7, state: 'done', ended: '2026-12-11T12:00:00Z' }] }, { title: 'No repo', pulls: [{ number: 8 }] }] };
+  const r = { kind: 'full', lines: [] };
+  fillFacts(r, want);
+  assert.deepEqual(r.changed.pullRequests, [{ repo: 'o/r', number: 7, title: 'Child', merged: '2026-12-11T12:00:00Z' }]);
+  const own = { kind: 'full', lines: [], changed: { pullRequests: [{ repo: 'a/b', number: 1, title: 'Mine' }] } };
+  fillFacts(own, want);
+  assert.equal(own.changed.pullRequests[0].title, 'Mine');
 });
 
 const RULED = `${BODY}\n\n## Rulings\n\n* Reports are saved in the engine's database.\n* The Chat tab uses [the AI SDK](<https://example.com/x>) parts:\n  * not built from scratch.\n\n## Design\n\n* Not a ruling.`;
