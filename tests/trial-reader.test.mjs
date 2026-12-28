@@ -141,15 +141,14 @@ test('a planted wrong row gives a bad reading', async () => {
   assert.equal(r.ok, false); assert.equal(r.differences, 1);
 });
 
-test('an answer 5 seconds old gives a bad reading, and a sample of an unchanged board gives none', async () => {
+test('an answer that never arrives gives a bad reading, and a sample of an unchanged board gives none', async () => {
   const now = { t: 0 }, { s, state } = sampler({ board: 7, now });
   await s.fill(); s.heldChange = 7;
   assert.equal(await s.sample().then(r => r.ok), true);
   assert.equal(await s.sample(), null, 'the board did not change');
   state.change = 8; state.rows[0] = { id: 'T-0', title: 'new' }; // the stream never delivers it
-  s.behindSince = now.t - 5000; // the held board has been behind for 5 seconds
-  const r = await s.sample();
-  assert.equal(r.ok, false); assert.ok(r.behindMs >= 5000);
+  const r = await s.sample(); // the wait for the stream runs its full 2 seconds, then the reading is bad
+  assert.equal(r.ok, false); assert.ok(r.behindMs > 2000);
 });
 
 test('a start with no record runs the reader trial, switches it on and keeps a reading; a trial that throws leaves a failed record with its cause', async () => {
