@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
-import { seats, roomHere, roomFar, burstOk } from '../src/place.mjs';
+import { seats, roomHere, roomFar, railwayFits } from '../src/place.mjs';
 import { remoteOf, PLACE } from '../adapters/agent/remote.mjs';
 import { needsOf } from '../src/needs.mjs';
 import { CELL } from '../src/burst.mjs';
@@ -39,7 +39,7 @@ test('a mark that keeps a ticket here, or a refused cell job, never sends a Rail
   db.kv('here:B1', 'its job runner refused the step (x)');
   db.kv('nocell:B1', 'the cell refused the job');
   cell(db);
-  assert.equal(burstOk(db, t, remote), true);
+  assert.equal(railwayFits(db, t, remote), true);
   assert.equal(seats(db, { remote, total })(t), 'burst');
   const plain = seats(db, { remote, total }), p = ticket(db, 'P1', 'plain');
   assert.deepEqual([plain(p), plain(p)], ['burst', 'remote']); // a plain ticket may use the other machine when the cell is taken

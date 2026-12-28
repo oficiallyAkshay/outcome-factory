@@ -1,4 +1,4 @@
-// A run that moves to this machine while it works (adapters/agent/cells.mjs stayHere: the Mac send-back, a step that rewrites its
+// A run that moves to this machine while it works (adapters/agent/cells.mjs keepHere: the Mac send-back, a step that rewrites its
 // branch, a job that cannot go to another machine) goes on only into a free local cell, as a run that resumes does. It waits, gives
 // its cell back, and the controller's resume admits one at a time (live, 2026-12-25: three runs moved at once with 1 local slot).
 import { test } from 'node:test';
@@ -7,7 +7,7 @@ import { open } from '../src/db.mjs';
 import { createController } from '../src/controller.mjs';
 import { runJob } from '../src/runner.mjs';
 import { cells } from '../src/place.mjs';
-import { stayHere, movedHere } from '../adapters/agent/cells.mjs';
+import { keepHere, movedHere } from '../adapters/agent/cells.mjs';
 import { remoteOf, PLACE } from '../adapters/agent/remote.mjs';
 
 const clock = () => { let t = 1000; return () => ++t; };
@@ -31,7 +31,7 @@ test('three runs moved to this machine in one pass with 1 local slot: one runs a
   const db = open(':memory:', { now: clock() }), started = [];
   const w = rig(db, started);
   const ids = ['m1', 'm2', 'm3'].map(w.placed);
-  for (const r of ids) assert.equal(stayHere(db, r), true);
+  for (const r of ids) assert.equal(keepHere(db, r), true);
   assert.equal(cells(db).local.length, 3, 'the move alone counts three runs here: over the one local cell');
   // Each run goes on at its agent step: with the mark it waits, so it gives its cell back, and the agent is not started.
   for (const r of ids) {
@@ -55,7 +55,7 @@ test('three runs moved to this machine in one pass with 1 local slot: one runs a
 test('a run that was never placed away takes no mark and does not wait', () => {
   const db = open(':memory:', { now: clock() });
   db.upsertTicket({ id: 'n1', source: 'test', job: 'build', repo: 'x' });
-  assert.equal(stayHere(db, 'n1#1'), false);
+  assert.equal(keepHere(db, 'n1#1'), false);
   assert.equal(movedHere(db, 'n1#1'), false);
 });
 
