@@ -41,7 +41,7 @@ import { addressOf, takesAddress } from '../../src/burst.mjs';
 import { SIDE_JOBS } from '../../src/job-kinds.mjs';
 import { rewriteDue } from '../../src/rewrite-due.mjs';
 import { burstCells, farLost, farUp, farFailed, farWorked, keepHere, staysHere, stayLocal, leaveFar, cellJob, cellStopped, cellGone } from './cells.mjs';
-import { startedEnv, markUsed, lookAt, needsBrowser, needsBrowser as hasBrowserNeed } from '../../src/signed-in-browser.mjs';
+import { startedEnv, markUsed, lookAt, needsBrowser, needsBrowser as hasBrowserNeed, appsOf, cookieSource, workerStamp, restarted } from '../../src/signed-in-browser.mjs';
 import { askedApp, addApp } from '../../src/browser-field.mjs';
 import { PROOF_ASK } from '../../src/proof-typed.mjs';
 import { composeIndex, raiseInstructionAlarms, sentCounts, shippedLines, reviewMode } from '../../src/instructions.mjs';
@@ -409,7 +409,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     return step.lands && own > 0 ? Math.max(own, Math.min(LAND_LIMIT_MS, far ? far.timeoutMin * 60_000 : Infinity)) : own;
   };
 
-  async function call(prompt, { dir, step = {}, vars, account, signal, purpose = 'build', images, onAct, onText, onInit, resume, away, db } = {}) {
+  async function call(prompt, { dir, step = {}, vars, account, signal, purpose = 'build', images, onAct, onText, onInit, resume, away, db, ticketId, ticketBody } = {}) {
     const set = k => step[k] ?? cfg[k];
     const timeout = limitMs(step), silent = (set('silent') ?? 20 * 60) * 1000;
     prompt = landTo(prompt, { base, remote });
@@ -435,7 +435,10 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     const keys = spec.cmd === 'claude' && !account ? await sideKeys({ env: inherited, run }) : {};
     // The engine starts the signed-in browser when the setting names its app (a fault that retries and raises engine:browser, never a question).
     const needBrowser = needsBrowser([...repoNeeds, ...(step.needs ?? [])]);
-    const browser = await startedEnv(cfg.browser, { id: step.id ?? null }, { need: needBrowser });
+    // A run with the need gets the cookies of the apps its ticket's block names, loaded by the engine through the keeper before its first tab.
+    const cookies = needBrowser && cfg.browser?.app ? cookieSource(cfg.browser, appsOf(ticketBody), { stateDir: cfg.db ? dirname(cfg.db) : undefined }) : null;
+    const browser = await startedEnv(cfg.browser, { id: step.id ?? null, ...(cookies && { cookies }) }, { need: needBrowser });
+    const began = needBrowser && cfg.browser?.app ? workerStamp(cfg.browser) : null;
     if (cfg.browser?.app && db) healed(db, 'browser');
     markUsed(cfg.browser);
     const keep = cfg.browser?.app ? setInterval(() => markUsed(cfg.browser), 5 * 60_000) : null;
@@ -447,6 +450,13 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       finally {
         clearInterval(keep); markUsed(cfg.browser);
         if (needBrowser && cfg.browser?.app) await lookAt(cfg.browser, 'run-end', { id: step.id ?? null }).catch(e => { if (e?.browserDown && db) fault(db, 'browser', e); });
+        // The worker's browser started again while this step ran: its tabs and logins are gone, so the step starts again (the start imports the
+        // cookies again) with no failed try, and the ticket says why.
+        if (restarted(began, workerStamp(cfg.browser))) {
+          const why = 'the worker browser restarted while this step ran, so its tabs were lost: the step starts again with its logins loaded again';
+          if (db && ticketId) { try { db.addEntry({ ticket: ticketId, kind: 'note', key: `browser-restart:${step.id ?? began}:${began}`, body: { text: why } }); } catch {} }
+          throw Object.assign(new Error(why), { kind: 'transient', retryAt: db?.now?.() });
+        }
       }
     };
     // `claude` vanished from PATH (the Claude desktop app updated and removed the folder it ran from): look again, once.
@@ -650,7 +660,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       const inTry = async (vars, account) => {
         const temp = runId && !away ? runTmpVars({ dir: makeRunTmp(runId), shims: shimFolder, env: { PATH: limiterVars().PATH ?? process.env.PATH } }) : null;
         if (db && runId) { try { db.noteRun(runId, { agent: preset }); } catch {} } // the run keeps which agent holds its steps (the ticket's now.holder)
-        const opts = { dir: dir ?? own ?? undefined, step, vars: { ...vars, ...temp, ...guard, ...(guard && { PATH: [guardBin(guard), temp?.PATH ?? process.env.PATH].join(delimiter) }), ...granted, ...secrets, ...(runId && { [RUN_VAR]: String(runId) }) }, account, signal, db, ...(away && { away: { ...away, ...(Object.keys({ ...granted, ...farVars() }).length && { secrets: { ...granted, ...farVars() } }) } }), onAct: db && runId ? t => { try { if (away?.via) t = String(t).replace('on the other machine', 'in the job receiver of this machine'); db.noteAct(runId, mask(t)); if (away) { const l = (acts.get(runId) ?? []).concat(mask(t)).slice(-6); acts.set(runId, l); db.kv(`lastacts:${runId}`, l.join('; ')); } } catch {} } : undefined, onText: db && runId ? t => { try { db.kv(`lastmsg:${runId}`, mask(t).slice(0, 1500)); } catch {} } : undefined,
+        const opts = { dir: dir ?? own ?? undefined, step, vars: { ...vars, ...temp, ...guard, ...(guard && { PATH: [guardBin(guard), temp?.PATH ?? process.env.PATH].join(delimiter) }), ...granted, ...secrets, ...(runId && { [RUN_VAR]: String(runId) }) }, account, signal, db, ticketId: ticket?.id, ticketBody: ticket?.body, ...(away && { away: { ...away, ...(Object.keys({ ...granted, ...farVars() }).length && { secrets: { ...granted, ...farVars() } }) } }), onAct: db && runId ? t => { try { if (away?.via) t = String(t).replace('on the other machine', 'in the job receiver of this machine'); db.noteAct(runId, mask(t)); if (away) { const l = (acts.get(runId) ?? []).concat(mask(t)).slice(-6); acts.set(runId, l); db.kv(`lastacts:${runId}`, l.join('; ')); } } catch {} } : undefined, onText: db && runId ? t => { try { db.kv(`lastmsg:${runId}`, mask(t).slice(0, 1500)); } catch {} } : undefined,
           // The session's id is on record from its first line, so a session killed later can be continued (./resume.mjs cutSession).
           onInit: db && runId && ticket?.id && !away ? ({ sessionId }) => { try { recordSession(db, { ticket: ticket.id, run: runId, step: step.id ?? '', sessionId, machine: hostname(), account: account?.name ?? null, folder: dir ?? own ?? null }); } catch {} } : undefined };
         // An answer the engine refused goes back to the session that gave it (resume): only the reasons, nothing redone. A session

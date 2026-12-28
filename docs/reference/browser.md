@@ -93,7 +93,9 @@ The relay refuses the commands that act on the whole browser: `Browser.*` (excep
 
 Each line of `browser-starts.jsonl` has a field `owned`: `true` when every open tab belongs to exactly one running run (or to the engine's own look) and no relay key reaches a tab of another run; `false` when one does not (a tab of a run that has ended counts, until its tabs are closed); `null` when no tab is open or there is no keeper yet (the start look). A proof counts the looks whose `owned` is not null.
 
-Not yet built: importing the owner's cookies for a run (the keeper takes the cookies in its `cookies` order; the importer module is a separate change), closing a run's tabs at its end, blocking the writes of a run, and starting a run's step again after the worker browser restarts.
+A run with the browser need gets its logins before its first tab. The engine reads the apps of the ticket's `browser` block, takes the hosts the settings give them (`hosts`, else the host of `address`), reads the owner's Chrome cookies for those hosts (the Chrome folder is `adapters.agent.browser.chromeDir`, default the macOS Chrome folder in the user's Library) and loads them through the keeper. A block with no app that has a host loads nothing and never asks the keychain. When the worker browser starts again while a step runs, its tabs and logins are gone: the step starts again, the new start loads the cookies again, no failed try is counted, and the ticket gets a note that says why.
+
+Not yet built: closing a run's tabs at its end and blocking the writes of a run.
 
 ## Cookie import
 

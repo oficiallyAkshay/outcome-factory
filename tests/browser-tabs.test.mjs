@@ -106,6 +106,7 @@ after(async () => {
   if (dir) rmSync(dir, { recursive: true, force: true, maxRetries: 40, retryDelay: 100 });
 });
 
+const wsFromPort = async port => (await getJson(`http://127.0.0.1:${port}/json/version`)).webSocketDebuggerUrl;
 const wsOf = async cdp => (await getJson(`${cdp}/json/version`)).webSocketDebuggerUrl;
 async function newTab(c, url) { const r = await c.send('Target.createTarget', { url }); assert.ok(r.result?.targetId, JSON.stringify(r)); return r.result.targetId; }
 async function attach(c, targetId) { const r = await c.send('Target.attachToTarget', { targetId, flatten: true }); return r.result?.sessionId; }
@@ -208,7 +209,7 @@ test('a run started through the engine gets a relay address, a look writes owned
   const { startedEnv, ensureBrowser, lookAt, reapBrowser, recordFile, startsFile } = await import('../src/signed-in-browser.mjs');
   const home = mkdtempSync(join(tmpdir(), 'of-keep-'));
   const cfg = { port: 19500 + (process.pid % 400), profileDir: `${home}/profile`, app: 'x' };
-  const deps = { home, stateDir: home, waitMs: 15000, id: 'run-e', extraArgs: ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage', 'about:blank'], quiet: async () => ({ quiet: true, why: 'ok' }) };
+  const deps = { home, stateDir: home, waitMs: 15000, id: 'run-e', extraArgs: ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage', 'about:blank'], quiet: async () => ({ quiet: true, why: 'ok' }), cookies: async () => [{ name: 'stand_in', value: 'made-up-value', domain: '127.0.0.1', path: '/' }] };
   let rec;
   try {
     const env = await startedEnv(cfg, deps);
@@ -216,6 +217,8 @@ test('a run started through the engine gets a relay address, a look writes owned
     assert.notEqual(env.OF_BROWSER_CDP, `http://127.0.0.1:${cfg.port}`);
     rec = JSON.parse(readFileSync(recordFile(cfg, home), 'utf8'));
     assert.ok(rec.keeper.pid && rec.keeper.control, 'the keeper is named in the record file');
+    const raw = client(await wsFromPort(cfg.port)); await raw.open;
+    try { assert.ok((await raw.send('Storage.getCookies')).result.cookies.some(k => k.name === 'stand_in'), 'the engine loaded the cookies before the first tab'); } finally { raw.close(); }
     const c = client((await getJson(`${env.OF_BROWSER_CDP}/json/version`)).webSocketDebuggerUrl); await c.open;
     const t = (await c.send('Target.createTarget', { url: 'about:blank' })).result.targetId; c.close();
     await lookAt(cfg, 'hour', { id: 'run-e', deps: { home, stateDir: home, quiet: async () => ({ quiet: true, why: 'ok' }) } });
@@ -234,4 +237,24 @@ test('a run started through the engine gets a relay address, a look writes owned
     await sleep(200);
     rmSync(home, { recursive: true, force: true, maxRetries: 40, retryDelay: 100 });
   }
+});
+
+// A Playwright script through the relay. Playwright is no dependency of this repository: the case runs where `playwright-core` is installed
+// and skips by name where it is not.
+let playwright = null;
+const playwrightName = ['playwright', 'core'].join('-'); // by a variable, so no dependency is listed for it
+try { playwright = await import(playwrightName); } catch {}
+const noPlaywright = skip || (playwright ? false : 'playwright-core is not installed here: the connectOverCDP case of browser-tabs is skipped');
+test('a Playwright connectOverCDP script opens a page, clicks and takes a picture through the relay; reading cookies is refused', { skip: noPlaywright }, async () => {
+  const browser = await playwright.chromium.connectOverCDP(pages.a.cdp);
+  try {
+    const context = browser.contexts()[0] ?? await browser.newContext();
+    const page = await context.newPage();
+    await page.goto(`http://127.0.0.1:${site.address().port}/`);
+    await page.click('#b');
+    assert.equal(await page.title(), 'clicked');
+    assert.ok((await page.screenshot()).length > 100);
+    const session = await context.newCDPSession(page);
+    await assert.rejects(session.send('Network.getCookies'), /refused/);
+  } finally { await browser.close().catch(() => {}); }
 });
