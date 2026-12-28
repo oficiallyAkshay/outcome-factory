@@ -1,0 +1,1 @@
+The idle-wait alarm no longer counts a free slot on another place for a waiting run that keeps its own place, so a run placed on the other machine or on a Railway cell stops raising it while it waits there.
