@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { pushGuard, guardBin } from '../adapters/agent/push-guard.mjs';
@@ -14,7 +14,15 @@ import { BRANCH, world } from './fixtures/push-world.mjs';
 const KEY = ['ghp', 'b'.repeat(36)].join('_'), WORD = 'zebrafish', HELD = 'plain-session-value';
 const root = mkdtempSync(join(tmpdir(), 'of-outgoing-'));
 test.after(() => rmSync(root, { recursive: true, force: true }));
-const base = { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(GIT_|GH_)/.test(k))), HOME: root, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 'noreply@example.invalid', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 'noreply@example.invalid' };
+// The engine's limiter, answered at once from a process of its own (the guards run under spawnSync, which blocks this one): every write
+// of the session takes its turn here (adapters/agent/gh-shim.mjs, agentLimit).
+const limiter = spawn(process.execPath, ['-e', `const h = require('node:http'); const s = h.createServer((q, r) => { q.resume(); q.on('end', () => { r.setHeader('content-type', 'application/json'); r.end(q.url.endsWith('/turn') ? '{"go":true}' : '{"ok":true}'); }); }); s.listen(0, '127.0.0.1', () => console.log(s.address().port));`], { stdio: ['ignore', 'pipe', 'inherit'] });
+const limiterPort = await new Promise(r => limiter.stdout.once('data', d => r(String(d).trim())));
+test.after(() => limiter.kill());
+// The sessions the adapter starts in these tests inherit the limiter's address, as a real session gets it from the engine.
+Object.assign(process.env, { OF_LIMITER_URL: `http://127.0.0.1:${limiterPort}`, OF_LIMITER_TOKEN: 'test-token' });
+test.after(() => { delete process.env.OF_LIMITER_URL; delete process.env.OF_LIMITER_TOKEN; });
+const base = { OF_LIMITER_URL: `http://127.0.0.1:${limiterPort}`, OF_LIMITER_TOKEN: 'test-token', ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(GIT_|GH_)/.test(k))), HOME: root, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 'noreply@example.invalid', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 'noreply@example.invalid' };
 const fake = join(root, 'fake'), log = join(root, 'gh.log');
 mkdirSync(fake);
 writeFileSync(join(fake, 'gh'), `#!${process.execPath}\nconst fs = require('node:fs'), a = process.argv.slice(2);\nfs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ args: a, input: a.includes('-') ? fs.readFileSync(0, 'utf8') : null }) + '\\n');\n`);

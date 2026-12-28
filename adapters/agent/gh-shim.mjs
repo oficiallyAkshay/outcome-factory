@@ -41,6 +41,44 @@ const ask = async (fetch, env, path, body) => {
   return r.json();
 };
 
+// The turn of one write: waits until the engine's limiter gives it. Returns false when the engine refused the token (said on `say`).
+export async function takeTurn(kind, key, { env = process.env, fetch = globalThis.fetch, sleep = realSleep, say = t => process.stderr.write(`${t}\n`) } = {}) {
+  let told = false;
+  for (;;) {
+    let go;
+    try { go = await ask(fetch, env, '/api/limiter/turn', { kind, key }); }
+    catch (e) {
+      if (e.fatal) { say(`GitHub write ${kind} refused: ${e.message} (limiter)`); return false; }
+      if (!told) say(`GitHub write ${kind} waits: the engine's limiter cannot be reached (${e.message}); it goes out when the engine is back`);
+      told = true; await sleep(EVERY); continue;
+    }
+    if (go.go) return true;
+    say(`GitHub write ${kind} waits for its turn from the limiter: ${go.error ?? 'the next try is later'}`);
+    told = true; await sleep(Math.max(1000, Math.min(go.at ? go.at - Date.now() : EVERY, 60_000)));
+  }
+}
+
+// How the write ended, told to the limiter. out: { code, err }.
+export async function settleTurn(kind, key, out, { env = process.env, fetch = globalThis.fetch, sleep = realSleep } = {}) {
+  for (let i = 0; i < 6; i++) { // the answer matters to the next turns: tried until the engine takes it
+    try { await ask(fetch, env, '/api/limiter/settle', { kind, key, error: out.code === 0 ? null : String(out.err ?? '').slice(-2000) || `exit ${out.code}` }); break; }
+    catch (e) { if (e.fatal) break; await sleep(EVERY); }
+  }
+}
+
+// The limit of an agent session's guard (cell/receiver/outgoing.mjs): each write of `gh` and each push takes its turn from the engine's
+// limiter. With no address or token in the environment the write is refused, and the words name the limiter.
+export function agentLimit(env = process.env, { fetch = globalThis.fetch, sleep = realSleep, say = t => process.stderr.write(`${t}\n`) } = {}) {
+  return {
+    kind: (tool, args) => writeKind(tool, args),
+    take: async (kind, key) => {
+      if (!env[NAMES.url] || !env[NAMES.token]) return `GitHub write ${kind} did not take a turn from the limiter (no ${NAMES.url} or ${NAMES.token} in this session's environment), so it was not sent`;
+      return (await takeTurn(kind, key, { env, fetch, sleep, say })) ? null : `GitHub write ${kind} did not take a turn from the limiter: the engine refused the limiter token`;
+    },
+    settle: (kind, key, out) => settleTurn(kind, key, out, { env, fetch, sleep }),
+  };
+}
+
 // args: what the job typed after `gh`. Returns the exit code. Everything outside is a parameter, so a test runs it with fakes.
 export async function main(args, { audit = spillAudit, cwd = process.cwd(), env = process.env, fetch = globalThis.fetch, sleep = realSleep, run = runReal, say = t => process.stderr.write(`${t}\n`), id = randomBytes(6).toString('hex') } = {}) {
   const real = realGh(env), kind = writeKind('gh', args);
@@ -59,19 +97,7 @@ export async function main(args, { audit = spillAudit, cwd = process.cwd(), env 
     if (!a.ok) { say(a.line); return 1; }
   }
   const key = `job:${env.OF_RUN ?? 'run'}:${id}`;
-  let told = false;
-  for (;;) {
-    let go;
-    try { go = await ask(fetch, env, '/api/limiter/turn', { kind, key }); }
-    catch (e) {
-      if (e.fatal) { say(`GitHub write ${kind} refused: ${e.message} (limiter)`); return 1; }
-      if (!told) say(`GitHub write ${kind} waits: the engine's limiter cannot be reached (${e.message}); it goes out when the engine is back`);
-      told = true; await sleep(EVERY); continue;
-    }
-    if (go.go) break;
-    say(`GitHub write ${kind} waits for its turn from the limiter: ${go.error ?? 'the next try is later'}`);
-    told = true; await sleep(Math.max(1000, Math.min(go.at ? go.at - Date.now() : EVERY, 60_000)));
-  }
+  if (!await takeTurn(kind, key, { env, fetch, sleep, say })) return 1;
   const out = await run(real, args, env);
   // Just after the switch, the repository is read once more. A sure find makes it private again and tells the owner.
   if (sw && out.code === 0) {
@@ -83,10 +109,7 @@ export async function main(args, { audit = spillAudit, cwd = process.cwd(), env 
       try { await ask(fetch, env, '/api/spillproof/found', { slug, line: b.line }); } catch { /* the line above stands */ }
     }
   }
-  for (let i = 0; i < 6; i++) { // the answer matters to the next turns: tried until the engine takes it
-    try { await ask(fetch, env, '/api/limiter/settle', { kind, key, error: out.code === 0 ? null : String(out.err).slice(-2000) || `exit ${out.code}` }); break; }
-    catch (e) { if (e.fatal) break; await sleep(EVERY); }
-  }
+  await settleTurn(kind, key, out, { env, fetch, sleep });
   return out.code;
 }
 
