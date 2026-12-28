@@ -172,3 +172,22 @@ test('a finished ticket on no line that left a part open starts the look of a wa
   db.refreshStage('G');
   assert.equal(holdReason(db, db.ticket('G')).code, 'watch', 'that look read it');
 });
+
+test('a gap on a whole review (no open child, so no line list to judge) still files for the gap', async () => {
+  const db = open(':memory:');
+  const agent = { run: async () => ({ status: 'done', result: 'looked', verdict: 'more', lines: [{ line: 1, result: 'met', value: 'yes', evidence: 'x' }], tickets: [TICKET] }) };
+  const adapters = { tracker: local({ db }), agent };
+  const { code, waits } = builtins(adapters);
+  const c = createController(db, { lanes: [{ id: 'l', catchAll: true, slots: 4 }], slots: 4, runbooks: { review: REVIEW }, code, waits, adapters });
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', repo: 'desk', body: '## Done when\n- The export works\n- The list loads' });
+  db.setTypedProof('G', 1, typedProof());
+  db.upsertTicket({ id: 'A', source: 's', parent: 'G', job: 'build', intent: 'open', line: 1, repo: 'desk', title: 'Build the export', body: '## Done when\n- The export writes a file' });
+  db.startRun({ id: 'A#2', ticket: 'A', job: 'build' });
+  db.setStep('A#2', 'build/make', 'done', { status: 'done', result: 'Built.' });
+  db.moveRun('A#2', ['running'], 'done');
+  recordMissing(db, 'A', { run: 'A#2', step: 'build/make' }, LEFT);
+  db.upsertTicket({ id: 'A', source: 's', intent: 'closed' });
+  db.upsertTicket({ id: 'B', source: 's', parent: 'G', job: 'build', intent: 'closed', line: 2, repo: 'desk' });
+  for (let i = 0; i < 3; i++) { await c.tick(); await c.settle(); }
+  assert.deepEqual(db.children('G').filter(t => !['A', 'B'].includes(t.id)).map(t => withKey(t.title)), ['Add the export button']);
+});

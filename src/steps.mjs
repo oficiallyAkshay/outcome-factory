@@ -582,7 +582,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     if (off.length) throw reask('a ticket of the line review serves no line of the outcome', `Each ticket gives "line", the number of one of this outcome's Done-when lines: ${[...real].sort((x, y) => x - y).join(', ')}. Send the whole RESULT line again.`);
     db.addEntry({ ticket: ticket.id, kind: 'note', key: lineReviewKey(run), body: { text: [part.size && `Line review of line${part.size > 1 ? 's' : ''} ${[...part].join(', ')}.`, gaps.size && `Files for line${gaps.size > 1 ? 's' : ''} ${[...gaps].join(', ')}, which the proof check reads.`].filter(Boolean).join(' ') } });
   }
-  if (gaps.size) r = gapAnswer(db, run, ticket.id, r, outputs, { redo, judges: part.size > 0, repos: rules.repos });
+  if (gaps.size) r = gapAnswer(db, run, ticket.id, r, outputs, { redo, judges: part?.size > 0, repos: rules.repos });
   // A review never files a ticket that waits on an open pick question: the pick files its own tickets when the owner answers (owner, 2026-12-09:
   // OSS-1950 waited on a Pierless pick and wired the outcome ahead of its column). Such a ticket is left out, and its line waits on the owner.
   const waitsOnPick = t => (t.blockedBy ?? []).some(b => !/^#\d+$/.test(b) && db.openQuestion(b)?.body?.picks?.length);
