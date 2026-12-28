@@ -1,12 +1,12 @@
 // With the local slots at 0, a run that began here and goes back into work moved nowhere and waited for ever. It is now placed again
 // by the rule a new pick has (the other machine, then a Railway cell); its work is saved on its branch first, and a failed save keeps
-// it here with words on the board. A ticket that must run on this Mac stays, and the board says that no local slot is set.
+// it here with words on the board. A run that failed on the other places stays, and the board says that no local slot is set.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { createController } from '../src/controller.mjs';
-import { remoteOf, PLACE, STAYWHY } from '../adapters/agent/remote.mjs';
-import { recordNeed } from '../src/needs.mjs';
+import { remoteOf, PLACE } from '../adapters/agent/remote.mjs';
+const failed = (db, run, ...at) => db.kvJson(`failedat:${run}`, at.map(a => ({ at: a, why: 'its job runner refused the step' })));
 
 const clock = () => { let t = 1000; return () => ++t; };
 const T = id => ({ id, source: 'test', job: 'build', repo: 'x' });
@@ -46,30 +46,28 @@ test('with no local slot a run placed here and sent back to work goes on on anot
   await w.ctl.settle();
 });
 
-test('a run whose step here named a need moves to the machine that has it, its work saved first, also while a local slot is free', async () => {
+test('a run whose step failed here moves to the other machine, its work saved first, also while a local slot is free', async () => {
   const db = open(':memory:', { now: clock() });
-  const w = rig(db, () => true, 4, { other: ['gpu'] });
+  const w = rig(db, () => true, 4);
   const r = w.waiting('a1');
-  db.kv(`${STAYWHY}${r}`, 'it stays on this machine');
-  recordNeed(db, 'a1', ['gpu'], { why: 'it draws', step: 'build/push' });
+  failed(db, r, 'here');
   await w.ctl.tick();
   assert.deepEqual(w.saved, [r]);
   assert.equal(db.kv(`${PLACE}${r}`), 'remote');
   await w.ctl.settle();
 });
 
-test('a run that needs a thing no machine has waits, raises no local-slot alarm, and leaves the local slot to the next ticket', async () => {
+test('a need no machine lists places nothing: the run and a ticket that names a need go to the other machine with no alarm', async () => {
   const db = open(':memory:', { now: clock() });
   const w = rig(db, () => true, 3); // 1 local cell
   const r = w.waiting('a1');
-  recordNeed(db, 'a1', ['gpu'], { why: 'it draws', step: 'build/push' });
-  db.setStep(r, 'build/push', 'waiting', { kind: 'transient', remote: true, error: 'the step needs gpu', until: { kind: 'time', at: db.now() } }); // as the step leaves it (adapters/agent/cli.mjs)
+  db.upsertTicket({ ...T('a1'), labels: ['needs:gpu'] });
   db.upsertTicket({ ...T('n1'), outcome: 'o1', labels: ['needs:signed-in-browser'] });
   for (let i = 0; i < 3; i++) await w.ctl.tick();
-  assert.equal(db.run(r).state, 'waiting');
-  assert.deepEqual(w.saved, []);
+  assert.deepEqual(w.saved, [r], 'the run moved to the other machine');
   assert.deepEqual(db.alarms().filter(a => a.ticket === 'a1'), []);
   assert.ok(await until(() => w.pushes.includes('n1')), w.logs.join('\n'));
+  assert.equal(db.runsOf('n1').every(x => db.kv(`${PLACE}${x.id}`) !== null || x.state === 'done'), true);
   await w.ctl.settle();
 });
 
@@ -85,25 +83,25 @@ test('a failed save keeps the run here, and the board says why', async () => {
   assert.equal(said.ticket, 'b1');
 });
 
-test('a ticket marked for this Mac stays, and the board says it waits for a local slot and that none is set', async () => {
+test('a run that failed on the other machine stays, and the board says it waits for a local slot and that none is set', async () => {
   const db = open(':memory:', { now: clock() });
   const w = rig(db, () => true);
   const r = w.waiting('c1');
-  recordNeed(db, 'c1', ['signed-in-browser'], { why: 'its job runner refused the step' });
+  failed(db, r, 'other');
   await w.ctl.tick();
   assert.equal(db.run(r).state, 'waiting');
   assert.deepEqual(w.saved, [], 'nothing was moved or saved');
   const said = db.alarms().find(a => a.key === `nolocal:${r}`);
-  assert.ok(said && /waits for a local slot/.test(said.text) && /must run on this Mac/.test(said.text) && /no local slot is set \(0 of 0\)/.test(said.text), JSON.stringify(db.alarms()));
+  assert.ok(said && /waits for a local slot/.test(said.text) && /failed on the other places/.test(said.text) && /no local slot is set \(0 of 0\)/.test(said.text), JSON.stringify(db.alarms()));
 });
 
-test('a ticket marked for this Mac that waits behind a busy local slot is no alarm: the slot frees by itself', async () => {
+test('a run that failed on the other machine and waits behind a busy local slot is no alarm: the slot frees by itself', async () => {
   const db = open(':memory:', { now: clock() });
   const w = rig(db, () => true, 3); // 1 local cell
   db.upsertTicket(T('h1'));
   assert.ok(db.startRun({ id: 'h1#1', ticket: 'h1', job: 'build', lane: 'x', ttl: 60_000, runbook: build })); // holds the one local cell
   const r = w.waiting('c1');
-  recordNeed(db, 'c1', ['signed-in-browser'], { why: 'its job runner refused the step' });
+  failed(db, r, 'other');
   await w.ctl.tick();
   assert.equal(db.run(r).state, 'waiting');
   assert.deepEqual(db.alarms().filter(a => a.key.startsWith('nolocal:')), [], JSON.stringify(db.alarms()));

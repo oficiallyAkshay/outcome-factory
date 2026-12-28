@@ -3,10 +3,10 @@
 // stream: labels in the tracker team, and adds the repository, its lane and its remote-cell entry to the config. Each step reads
 // what is there first and adds only what is missing, so a second run changes nothing and no step removes anything. What a person
 // or another repository must still do comes back as `todo`.
-import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, copyFileSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, copyFileSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { validate } from './schema.mjs';
+import { editConfig } from './config.mjs';
 import { exec } from '../adapters/exec.mjs';
 import { processKernel } from './github-process.mjs';
 import { write, writeKind, refuseSkipped } from './github-write.mjs';
@@ -102,6 +102,8 @@ export async function openStream({ name, stream, github, dir, config, tracker = 
     const checks = [...(have?.checks ?? []), { context: GATE, app_id: GITHUB_ACTIONS_APP }];
     if (have) await gh(['api', '-X', 'PATCH', `${api}/required_status_checks`, '--input', '-'], { input: JSON.stringify({ strict: have.strict ?? false, checks }) });
     else await gh(['api', '-X', 'PUT', api, '--input', '-'], { input: JSON.stringify({ required_status_checks: { strict: false, checks }, enforce_admins: false, required_pull_request_reviews: null, restrictions: null }) });
+    // The gate now holds a merge, so a pull request may merge by itself once it passes (src/auto-merge.mjs).
+    await gh(['repo', 'edit', slug, '--enable-auto-merge']);
     row('protection', 'done', `${branch} requires ${GATE}`);
   });
 
@@ -122,13 +124,12 @@ export async function openStream({ name, stream, github, dir, config, tracker = 
   });
 
   await step('config', async () => {
-    const { raw: next, notes } = addToConfig(raw, { name, id, slug, path, slots, isPublic });
+    let notes = [];
+    editConfig(file, fresh => { // the file as it is now: a change saved since this run read it stays
+      ({ raw: fresh, notes } = addToConfig(fresh, { name, id, slug, path, slots, isPublic }));
+      return notes.length ? fresh : false;
+    }, { backup: `${file}.before-${name}` });
     if (!notes.length) return row('config', 'already', takesAddress(raw.adapters?.agent?.remoteSlots?.cmd) ? 'the repository and its lane are there' : 'the repository, its lane and its remote-cell entry are there');
-    const faults = validate('config', next);
-    if (faults.length) throw new Error(`the changed config would not load: ${faults[0].path} ${faults[0].message}`);
-    writeFileSync(`${file}.before-${name}`, readFileSync(file)); // the config as it was
-    writeFileSync(`${file}.tmp`, `${JSON.stringify(next, null, 2)}\n`);
-    renameSync(`${file}.tmp`, file);
     row('config', 'done', `added ${notes.join(', ')}; the old file is ${file}.before-${name}`);
   });
 

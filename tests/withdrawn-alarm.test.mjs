@@ -34,3 +34,12 @@ test('a ticket withdrawn the set count of times raises one alarm, and not before
   }
   assert.equal(alarms(db)[0].count, 1, 'raised once');
 });
+
+test('the alarm recovers once the stops age out of the window', async () => {
+  const { db, ctl } = factory();
+  db.upsertTicket({ id: 'W2', source: 'local', title: 'W2', job: 'build', intent: 'open', blockers: [] });
+  db.alarm({ key: 'withdrawn:W2', ticket: 'W2', text: 'old' });
+  assert.equal(alarms(db).length, 1);
+  await ctl.tick();
+  assert.equal(alarms(db).length, 0, 'no stop in the window: the alarm is cleared');
+});

@@ -1,9 +1,9 @@
-// A repository named in remoteSlots.railwayOnly runs only on a Railway cell and waits when none is free: at a new pick, a
-// resume, a hand back and when its cell is lost or refuses the job. A repository not named is placed as before.
+// remoteSlots.railwayOnly loads, and the sheets read it, but it places nothing: a run of a named repository goes by the one rule (the
+// other machine, a Railway cell, this machine), and capability is found by trying. A repository not named is placed the same way.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
-import { seats, roomHere, roomFar, burstOk } from '../src/place.mjs';
+import { seats, roomHere, roomFar } from '../src/place.mjs';
 import { remoteOf, PLACE } from '../adapters/agent/remote.mjs';
 import { needsOf } from '../src/needs.mjs';
 import { CELL } from '../src/burst.mjs';
@@ -17,45 +17,44 @@ const ticket = (db, id, repo) => { db.upsertTicket({ id, source: 'test', job: 'b
 const run = (db, id) => { assert.ok(db.startRun({ id: `${id}#1`, ticket: id, job: 'build', lane: 'x', ttl: 600_000, runbook: build })); return db.run(`${id}#1`); };
 const cell = (db, up = true) => db.kv(`${CELL}svc-1`, JSON.stringify({ id: 'svc-1', state: up ? 'up' : 'starting', url: 'svc-1.example.invalid', startedAt: db.now(), upAt: db.now(), idleSince: db.now(), run: null }));
 
-test('a new pick of a Railway-only repository waits for a cell though the other machine and this one have free slots', () => {
+test('a new pick of a Railway-only repository goes to the other machine first, as any pick', () => {
   const db = open(':memory:'), t = ticket(db, 'B1', 'bench');
-  assert.equal(seats(db, { remote, total })(t), null);
+  assert.equal(seats(db, { remote, total })(t), 'remote');
   assert.equal(seats(db, { remote, total }).only(t), false);
-  assert.match(seats(db, { remote, total }).why(t), /^needs repo:bench, which only a Railway cell has, and no slot is free there/);
   cell(db);
-  assert.equal(seats(db, { remote, total })(t), 'burst');
+  assert.equal(seats(db, { remote, total })(t), 'remote');
 });
 
-test('a repository that is not named is placed as before', () => {
+test('a repository that is not named, or not listed, is placed the same way', () => {
   const db = open(':memory:'), t = ticket(db, 'P1', 'plain');
   assert.equal(seats(db, { remote, total })(t), 'remote');
   assert.deepEqual(needsOf(db, t, remote), []);
   const own = ticket(db, 'O1', 'other');
-  assert.equal(seats(db, { remote, total })(own), 'local');
+  assert.equal(seats(db, { remote, total })(own), 'remote');
 });
 
-test('a mark that keeps a ticket here, or a refused cell job, never sends a Railway-only ticket to a machine', () => {
+test('old marks place nothing: the picks fill the other machine, then the Railway cell, and never this machine', () => {
   const db = open(':memory:'), t = ticket(db, 'B1', 'bench');
   db.kv('here:B1', 'its job runner refused the step (x)');
   db.kv('nocell:B1', 'the cell refused the job');
   cell(db);
-  assert.equal(burstOk(db, t, remote), true);
-  assert.equal(seats(db, { remote, total })(t), 'burst');
-  assert.equal(seats(db, { remote, total })(ticket(db, 'P1', 'plain')), 'remote');
+  const seat = seats(db, { remote, total });
+  assert.deepEqual([seat(t), seat(ticket(db, 'P1', 'plain')), seat(ticket(db, 'P2', 'plain')), seat(ticket(db, 'P3', 'plain'))], ['remote', 'remote', 'burst', null]);
 });
 
-test('a resume, a hand back and a lost cell: a Railway-only run takes no local cell and no remote slot', () => {
-  const db = open(':memory:'), t = ticket(db, 'B1', 'bench'), r = run(db, 'B1');
-  assert.equal(roomHere(db, r, { remote, total }), false); // a resume or a restart with no place
+test('a resume, a hand back and a lost cell: a run takes a local cell only once the rule leaves it this machine', () => {
+  const db = open(':memory:');
+  ticket(db, 'B1', 'bench');
+  const r = run(db, 'B1');
+  assert.equal(roomHere(db, r, { remote, total }), false); // a resume or a restart with no place: the other machine comes first
   db.kv(`${PLACE}${r.id}`, 'remote'); // handed back to the other machine
-  assert.equal(roomFar(db, r, { remote }), false);
+  assert.equal(roomFar(db, r, { remote }), true);
   db.kvDelete(`${PLACE}${r.id}`);
   assert.equal(seats(db, { remote, total }).hold('local'), 'local'); // a plain run's hold is unchanged
-  db.kv(`${PLACE}${r.id}`, 'burst:svc-gone'); // its cell is lost: the place stays a Railway one
-  assert.equal(roomHere(db, r, { remote, total }), true);
-  const p = ticket(db, 'P1', 'plain'), pr = run(db, 'P1');
-  assert.equal(roomHere(db, pr, { remote, total }), true);
-  assert.ok(p);
+  db.kvJson(`failedat:${r.id}`, [{ at: 'other', why: 'its job was refused' }]);
+  assert.equal(roomHere(db, r, { remote, total }), true, 'no Railway cell is in the settings: this machine is next');
+  cell(db);
+  assert.equal(roomHere(db, r, { remote, total }), false, 'a Railway cell is up: it is next');
 });
 
 test('the other machine and the engine sheets do not list a Railway-only repository; a cell sheet does', () => {

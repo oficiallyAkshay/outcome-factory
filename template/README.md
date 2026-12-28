@@ -26,6 +26,7 @@ Run it again to pull the newest config. Add `--no-service` to skip the service f
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `paused` | `false` | When true, the engine reads and serves but starts no job and ends running sessions, so no agent merges. |
+| `cards` | `{}` | `npm`: show the npm setup card on a question. Off by default; a test copy of the board turns it on. Read live. |
 | `minFreeGb` | `5` | The free disk space in gigabytes under which the engine starts no new job. |
 | `classes` | the built-in list | The owner's classes a stop or a question may carry; a class outside the list becomes `other`. |
 | `port` | `7420` | The port of the API and the web view, on 127.0.0.1 only. |
@@ -44,12 +45,17 @@ Run it again to pull the newest config. Add `--no-service` to skip the service f
 | `slots` | `2` | The total of jobs that run at the same time, when no lane or pool sets its own. |
 | `sideJobs` | `3` | How many side jobs run on this machine at once: an outcome's review, a proof check, a done report and a filing run. They hold no slot, so no lane, pool or `slots` counts them. Proof checks take all but one of these places. |
 | `code` | none | The folder of code steps that workflows can run, relative to this folder. |
+| `cards` | `{ "reviews": false }` | `reviews` lets a question carry a page or file card. Off by default; every question then keeps its plain form. Read live, with no restart. Turn it on only in a test copy of the board. |
 | `companions` | none | The helper program chosen for each role: `agent`, `logins`, `cleanup`, `resources`. The web page writes it. |
 | `spillproof` | on | Spillproof is a separate open-source tool from the same maker. Before a job makes a repository public, it audits the exact commit for leaked secrets and private words, and a find stops the switch. `enabled: false` turns it off, with no reminder; `privateList` names your private list; `command` names the program. |
+| `cards` | off | `reviews: true` turns on the check of page changes in a question: each change gives its own before and after picture, and the engine sends back a bad pair. Off, no question is refused for its pictures. |
 | `update` | `{}` | `auto` (default true) installs a newer release; `everyMinutes` (default 5, at least 5) is the check interval; `everyHours` still works and wins when set. |
 | `updaters` | `[]` | Tools that update themselves on a machine: each `{ "tool", "machine", "version" }`, where `version` is the `sh` command that prints the installed version. A blocked question of how a listed tool's version reaches its machine is not asked: the step waits, `serve` reads the version back every 5 minutes, and a match logs a `release-wait` entry and resumes the run. See `outcome-factory serve`. |
 | `learn` | `{}` | `everyHours`: the interval of the learning pass. Off when not set. |
 | `strays` | `{}` | `everyHours` (default 1): the interval of the stray pull request sweep. |
+| `cards` | `{}` | Cards of the app. `commands` (default `false`) draws a question's commands as cards; it ships off, the engine reads it live, and a card that cannot draw leaves the question in its usual form. |
+| `chatPlant` | `{}` | The planted chat press each hour: `url` of the app (default: the engine's own page server), `chrome` and `selectors` (optional). See [questions](../docs/reference/questions.md). |
+| `chat` | `{}` | `writingContract`: the path of a text file on this machine. Its whole text goes to the chat reply agent and is never logged or stored; with none, or an unreadable file, a short built-in contract is used. `answersOutcome`: the outcome whose line the answers check files a wrong reply under (with none, the check job does not run); `answersLine` (default 1), `answersRepo` and `judgeModel` tune it. |
 | `githubPollSeconds` | `30` | How often the engine reads GitHub for the pull requests, CI runs and releases a waiting proof names; 0 turns it off. |
 | `pullBackoffSeconds` | `30` | The base wait after a failed tracker pull; it doubles per failure in a row. |
 | `pullBackoffMaxMinutes` | `15` | The longest wait after failed pulls. |
@@ -58,6 +64,7 @@ Run it again to pull the newest config. Add `--no-service` to skip the service f
 | `cors` | `[]` | Origins that may call the API from a browser. |
 | `proxy` | none | `{ "logins": [...], "origin": "https://..." }`: the logins a private-network proxy may forward, and the one https origin its page may write from. With none listed, a proxied request gets 403. A boot key. See `docs/api.md`. |
 | `webhooks` | `{}` | `publicUrl`: the public address of this engine; `githubUrl` and `port`: a public address and a local port for the GitHub webhook alone; `fallbackMinutes` (default 10): the interval of the tracker pull and the GitHub poll once webhooks exist. See `outcome-factory webhooks register`. |
+| `limiter` | `{}` | `farUrl`: the address of this engine on the private network, which jobs on the other machine use to ask the GitHub write limiter for a turn. It is never `webhooks.publicUrl`. A port that can be public (443, 8443, 10000) is ignored. A boot key. See `docs/api.md`. |
 | `pullEverySeconds` | `30` | Seconds between tracker pulls. A live key: a change applies at the next pull. The `serve --every` flag overrides it. |
 | `limits` | `{}` | The engine's policy limits. Each key left out keeps its default: `claimTtlSeconds` (60, at least 15), `outputCap` (65536), `resumes` (3), `transientTries` (6), `recheckMinutes` (10), `graceSeconds` (30), `reviewRounds` (3), `stepTimeoutMinutes` (30), `eventTries` (5), `eventRetrySeconds` ([5, 30, 120, 600]; the last value repeats), `stepBackoffSeconds` (15), `stepBackoffMaxMinutes` (15), `startFails` (5), `cancelKillSeconds` (15), `jobKillSeconds` (5), `callSeconds` (120: a tick's adapter call, a gh or git read, an agent interpret call), `pushSeconds` (300: a git push, an agent reply to a note), `killGraceSeconds` (5), `clockJumpSeconds` (5). The planner's model call ends 20 s before `api.modelSeconds`. The defaults of the pull backoff, the webhook fallback and the step timeout are in `src/policy.mjs`; the config keys `pullBackoffSeconds`, `pullBackoffMaxMinutes` and `webhooks.fallbackMinutes` override them. |
 | `api` | restart | Limits of the API's slow routes: `modelSeconds` (200, a planner or agent call), `processSeconds` (30, tool and role calls), `installMinutes` (6) and `busy` (4 concurrent slow requests; more get 429). |
@@ -120,7 +127,7 @@ model) and gives one check-in for each; the engine counts them, sets each line's
 `index/proof-check.md` (the engine's shipped file, then the config's own lines). A paused work stream, or one with 0 slots, starts no check
 and writes the check-in "skipped: stream paused"; a check past the limit waits until one ends.
 
-When the count leaves a proof red (not met, a check-in that misses after the one before it met, a Clock proof that missed 3 check-ins in a row and never met, or unread), a second step, `why` (`index/proof-why.md`), runs in the same session on
+When the count leaves a proof red (a check-in that misses after the one before it met, a Clock proof that missed 3 check-ins in a row with no fix open, or unread), a second step, `why` (`index/proof-why.md`), runs in the same session on
 the work stream's build model. It finds out why and picks one of four for each red proof: not yet (nothing is filed), work (one build
 ticket under the line; the proof keeps counting while it is open, and the line closes once it is done and a good reading follows), cannot read (an unread check-in with the reason; a
 ticket only when the same reason repeats) or proof is wrong (the corrected proof is saved through the edit route; a looser target is
@@ -167,7 +174,7 @@ says `kind: "gate"`.
 | `agent.branchPrefix` | The prefix of each ticket's branch. Default `of/`: ticket `ABC-12` builds on `of/ABC-12`. |
 | `agent.base` | The branch each run starts from, fetched fresh. Default: the remote's default branch. `HEAD` keeps the local checkout. |
 | `agent.remote` | The remote to fetch from. Default `origin`. |
-| `agent.secretVaults` | The 1Password vaults a step's `secrets` may read from. Not set: none. |
+| `agent.secretVaults` | The 1Password vaults the engine reads. A step the engine machine starts itself gets every key of these vaults: each item whose title is a variable name (capitals, digits and `_`, not first a digit), its `credential` field, else its password field, as that variable. A name that starts `CELL_`, `OP_`, `ANTHROPIC_` or `CLAUDE_CODE_OAUTH` is never a key. A step's `secrets` may read only from these vaults. A step on a cell gets the keys of the cell's own vault instead. Not set: none. |
 | `chat.webhook` | A webhook that gets one line per event. Or set `OF_CHAT_WEBHOOK`. |
 | `chat.token` | A Slack bot token. With `chat.channel` it posts through the Slack Web API and replies in a thread; it wins over `chat.webhook`. Or set `OF_CHAT_TOKEN`. |
 | `chat.channel` | The Slack channel id the token posts to. Or set `OF_CHAT_CHANNEL`. |

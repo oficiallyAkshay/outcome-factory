@@ -3,6 +3,10 @@
 ```bash
 outcome-factory questions [--json] [--config <file>]
 outcome-factory questions count --duplicates [--hours <n>] [--config <file>]
+outcome-factory questions check presses [--config <file>]
+outcome-factory questions check chat-opens [--why] [--config <file>]
+outcome-factory questions check chat-replies [--why] [--log <file>] [--config <file>]
+outcome-factory questions check pages [--why] [--config <file>]
 ```
 
 ## The open questions
@@ -95,3 +99,85 @@ outcome-factory questions count --unneeded [--config <file>]
 | Pass not seen | 1 when the closing pass did not run in the last 10 minutes, or no question asked since the pass first ran stores a need. |
 
 The owner's classes are money, client data, brand, security, accounts, deletion, release and owner. With no open question and a working pass the number is 0.
+
+## Presses of Open page
+
+```bash
+outcome-factory questions check presses [--config <file>]
+```
+
+Each press of Open page has a start record and an end record (`POST /api/questions/:ticket/:round/press`, `POST /api/presses/:id/end`, [api](../api.md)). `questions check presses` prints one number: the newest presses in a row that loaded. The goal is a number that only grows.
+
+| Press | Effect |
+| --- | --- |
+| Loaded | Adds 1. |
+| Loaded, slower than 3 seconds | Adds nothing. One made while the page server was stopped counts when it took 10 seconds or less. |
+| Reason, true (the page was removed, the server did not start, the engine is stopping) | Adds nothing and resets nothing. |
+| Reason, false (the app showed a reason while the page is kept and the engine runs) | Resets to 0. |
+| Failed | Resets to 0. |
+| Start record with no end record after 15 seconds | Resets to 0. |
+
+It prints 0 until the records hold one loaded press made while the page server was stopped and one loaded planted press from each of the three places: the Needs page, the graph and the answer sheet. A press whose new tab shows another title or address than the recorded ones counts as failed. It exits with an error and no number when it cannot read the store. It changes nothing.
+
+## The planted press
+
+Each hour the engine presses Open page on a real card of its own planted test question, in a headless browser, by turns on the Needs page, in the graph and on the answer sheet. Once a day it stops the page server first. It runs one press at a time and never touches a real question: the planted question lives on a ticket of its own (`press-test`).
+
+## Chat opens
+
+`questions check chat-opens` prints one number and nothing else: how many of the newest presses on Chat about this question, in a row, ended within 2 seconds with a working field (it takes text and Send can be pressed). It reads the records of `POST /api/chat-presses` and `POST /api/chat-presses/:id/end` and changes nothing. A store it cannot read prints no number and exits 1.
+
+| A press | Effect |
+| --- | --- |
+| Ready within 2 seconds | Adds 1. |
+| Ready after 2 seconds | Adds nothing. |
+| Failed, or no working field | Resets to 0. |
+| The closed note on an open question | Resets to 0. A closed note on a question that is closed adds nothing. |
+| A start with no end after 10 seconds | Resets to 0. A start younger than 10 seconds waits. |
+
+It prints 0 until the good presses hold all four: a planted press from the Needs page, a planted press from the graph, a planted press with the earlier messages held back 5 seconds, and a real press from the Mac app. `--why` prints the number, then one line for each missing case (`missing: no ...`) and one for each failed press. It also names the cause of a press that cannot run: `missing: no planted press has run yet` (the hourly job starts 90 seconds after the engine), `missing: the press browser: ...` (no Chrome or no puppeteer-core) and `missing: the app did not answer the press: ...`. A real press from the Mac app is written by `POST /api/chat-presses` (start) and `POST /api/chat-presses/:id/end` with `place: mac`, stored in the engine store under `chat-press:`.
+
+### The planted press
+
+Each hour the engine drives a headless browser on the app (`chatPlant.url` in the config is optional and defaults to the engine's own page server, and `chatPlant: false` turns the job off; `chatPlant.chrome` and `chatPlant.selectors` are optional, and `puppeteer-core` is an optional dependency that install and update bring in; Chrome is found as the other browser jobs find it). It opens the closed planted question, moves to the open planted one with no reload, presses the chat button, types text and checks that Send turns on. It never sends. By turns it runs on the Needs page and in the graph, and one run in four holds the earlier messages back 5 seconds. The planted questions are no tickets, show nowhere in the app lists and never reach a model. When Chrome or `puppeteer-core` is missing, the engine log says which, the press is recorded as failed, so the number stays 0 and `--why` shows it.
+
+## Chat replies
+
+Every message in a question's chat ends in a reply or a named failure. A message with no reply 90 seconds after it was stored is marked failed with the reason "no reply came within 90 seconds", so the app shows "The reply failed. Send again" for it. Send again (`{ "retry": id }` on `POST /api/questions/:ticket/chat`) sends the same text. A reply is stored only when it is non-empty text from the reply agent: an empty reply, or text that opens as an error, is a failure and never a reply.
+
+`questions check chat-replies` prints one number and nothing else: the newest real messages in a row that got a reply. It reads the chat entries and the engine log and changes nothing. Planted questions are left out.
+
+| A message | Effect |
+| --- | --- |
+| A reply within 30 seconds | Adds 1. |
+| A reply after 30 seconds | Adds nothing. |
+| One failure among the newest 10 messages | Adds nothing and resets nothing. |
+| A second failure among the newest 10 messages | Resets to 0. |
+| No reply and no failure mark after 90 seconds | Resets to 0. A younger message waits. |
+| A reply stored on another question than its message | Resets to 0. |
+
+The engine writes one log line for each fault of the reply agent or of a chat route: `<time> question-chat error <ticket> <message id, or - for a route> <text>`. The command reads the log (`--log <file>`, default `engine.log` beside the database, else `serve.log` of the service in the home folder). A line newer than the oldest counted message that no message shows as a named failure resets the count to 0. `--why` prints the number, then one line for each reset cause and each such log line. A store or a log it cannot read prints no number and exits 1, never 0.
+
+## Kept pages open
+
+`questions check pages` prints one number and nothing else: how many of the newest records of kept pages, in a row, loaded in a real Chrome. It reads the records and changes nothing. A store it cannot read, or a machine with no Chrome (the `CHROME` variable, else Chrome for Testing, else a Chrome or Chromium on the path), prints no number and exits 1.
+
+Each kept page has one record: the page, its address, the time, loaded or not, and why not. The engine makes it when it starts for each kept page with no record, and then each minute, so a page kept since gets its record within a minute. It loads the address in a headless Chrome of its own, one at a time, closed after each load, and gives a load 20 seconds. The record is made once and never changed.
+
+A page loaded when all of these hold:
+
+- Every host part of the address is at most 63 characters of lower case letters, digits and inner hyphens.
+- Chrome shows the page's own `<title>`.
+- A page with a `<video>` reaches the playing state.
+- A page with a link to a second local page opens that page and shows its title.
+
+| A record | Effect |
+| --- | --- |
+| Loaded | Adds 1. |
+| Not loaded | Resets to 0. |
+
+It prints 0 while any kept page has no record, and until the loaded records hold two pages on one ticket and each of five cases: a page kept before the address change (a page kept when the engine first ran this rule), a title of 120 characters, a title with no Latin letter, a page with a video and a page with a link to a second local page. `--why` prints the number, then one line for each page with no record (`missing: no record ...`), one for each missing case (`missing: no ...`) and one for each failed record.
+
+### The planted pages
+
+The engine keeps five test pages on a planted ticket (`planted-pages`) for the cases real questions do not hold yet: an old page, a title of 120 characters, a title with no Latin letter, a page with a video and a page with a link. Their records count. The planted ticket is no ticket and shows nowhere in the app.

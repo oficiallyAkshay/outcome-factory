@@ -4,7 +4,7 @@
 // tag back: the release exists and the tag does not -> refs/tags/app on the commit being released (never an older commit:
 // the first one was removed from history for private data). A release that became a draft (GitHub can do that when its tag
 // is deleted) is published again as a pre-release after the tag is made. The tag there is left alone; no `app` release, no write.
-// Then each picture link of the new feed and held notes is read, and one ::warning:: names each file that does not load.
+// Then one ::warning:: names each card with no picture, and each picture link of the new feed and held notes is read: one ::warning:: names each file that does not load.
 // Nothing here stops the release: a failure is a warning. gh is passed in, as in scripts/release-notes.mjs.
 // Usage (the release workflow): node scripts/app-tag.mjs --repo <owner/name> --commit <sha> [--tag <name>] [notes.json held.json]
 import { execFileSync } from 'node:child_process';
@@ -33,6 +33,13 @@ export function pictureLinks(feed, held) {
   return [...(feed?.entries ?? []), ...(held?.held ?? []).map(h => h.entry)].map(e => e?.picture).filter(l => typeof l === 'string' && /^https:\/\//.test(l));
 }
 
+// One ::warning:: for each card of the feed and held notes that has no picture link at all.
+export function cardsWithoutPicture(feed, held) {
+  const cards = [...(feed?.entries ?? []), ...(held?.held ?? []).map(h => h?.entry)].filter(e => e && typeof e === 'object');
+  return cards.filter(e => !(typeof e.picture === 'string' && /^https:\/\//.test(e.picture)))
+    .map(e => `::warning::the What's new card ${e.title ? `"${e.title}"` : e.version ?? 'without a title'} has no picture`);
+}
+
 // status(url) -> the HTTP status (a thrown error counts as not loading). Returns one ::warning:: line for each link that does not load.
 export async function brokenPictures(links, status) {
   const out = [];
@@ -56,6 +63,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   try {
     const read = f => existsSync(f) ? JSON.parse(readFileSync(f, 'utf8')) : null;
     const [feedFile = 'notes.json', heldFile = 'held.json'] = args;
+    for (const l of cardsWithoutPicture(read(feedFile), read(heldFile))) console.error(l);
     const links = pictureLinks(read(feedFile), read(heldFile));
     const lines = await brokenPictures(links, async u => (await fetch(u, { method: 'HEAD', redirect: 'follow' })).status);
     for (const l of lines) console.error(l);

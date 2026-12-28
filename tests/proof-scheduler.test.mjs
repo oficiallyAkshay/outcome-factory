@@ -6,7 +6,9 @@ import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { createController } from '../src/controller.mjs';
 import { githubHook } from '../adapters/github.mjs';
-import { scheduleProofs, dueProofs, checkEnded, proofClockDue, typedEvent, triggerOf, clockAt, clockDue, FIRST_CLOCK, MAX_GAP } from '../src/proof-schedule.mjs';
+import { scheduleProofs, dueProofs, checkEnded, proofClockDue, nextCheckOf, askCheck, HELD_ON, HELD_AFTER, typedEvent, triggerOf, clockAt, clockDue, FIRST_CLOCK, MAX_GAP } from '../src/proof-schedule.mjs';
+
+import { checkStarted } from '../src/proof-read.mjs';
 
 const MIN = 60_000, HOUR = 3_600_000, DAY = 24 * HOUR, T0 = Date.UTC(2026, 11, 10, 12);
 // A trigger written short: "Clock every 2 hours", "Event pr-merged" or "Event proof-met:<line key>", as its typed trigger.
@@ -35,10 +37,10 @@ test('each typed event wakes its proof, and only after it arrives', async () => 
   assert.equal(release.type, 'release.published');
   const cases = [
     ['ticket-done', db => db.addEvent({ key: 'k', source: 's', type: 'ticket.upsert', ticket: 'G-1', payload: { intent: 'closed' } })],
-    ['pr-merged', db => db.addEvent({ key: 'k', source: 'github', type: 'pr.merged', ticket: 'G-1' })],
+    ['pr-merged', db => db.addEvent({ key: 'k', source: 'github', type: 'pr.merged', ticket: 'G-1', payload: { number: 1 } })],
     ['ci-finished', db => db.addEvent({ key: 'k', source: 'github', type: 'check.finished', ticket: 'G' })],
     ['release-published', db => db.addEvent(release)],
-    ['run-ended', db => { db.startRun({ id: 'G-1#1', ticket: 'G-1', job: 'build' }); db.moveRun('G-1#1', ['running'], 'done'); }],
+    ['run-ended', db => { db.setIntent('G-1', 'open'); db.startRun({ id: 'G-1#1', ticket: 'G-1', job: 'build' }); db.moveRun('G-1#1', ['running'], 'done'); db.setIntent('G-1', 'closed'); }],
     ['report-landed', db => db.addEvent({ key: 'k', source: 'engine', type: 'report.landed', ticket: 'G' })],
   ];
   for (const [event, arrive] of cases) {
@@ -110,7 +112,7 @@ test('the controller\'s timer wakes for the earliest due clock', async () => {
 
 test('a locked proof is never due, by clock or by event', () => {
   const { db, clock, pass } = install(['Clock every 1 minutes', 'Event pr-merged'], { locked: [1, 2] });
-  db.addEvent({ key: 'm', source: 'github', type: 'pr.merged', ticket: 'G-2' });
+  db.addEvent({ key: 'm', source: 'github', type: 'pr.merged', ticket: 'G-2', payload: { number: 1 } });
   for (let i = 0; i < 5; i++) { clock.now += HOUR; assert.deepEqual(pass(), []); }
   assert.equal(proofClockDue(db, clock.now), null);
 });
@@ -147,7 +149,7 @@ test('an outcome has at most one pending check: a clock due again while it is pe
   clock.now += 10 * MIN;
   assert.deepEqual(pass(), [[1]]);
   clock.now += 3 * HOUR;
-  db.addEvent({ key: 'm', source: 'github', type: 'pr.merged', ticket: 'G-2' });
+  db.addEvent({ key: 'm', source: 'github', type: 'pr.merged', ticket: 'G-2', payload: { number: 1 } });
   assert.deepEqual(pass(), [], 'pending: nothing is added');
   assert.deepEqual(dueProofs(db), [{ outcome: 'G', at: T0 + 10 * MIN, lines: [1] }]);
   checkEnded(db, 'G');
@@ -243,4 +245,26 @@ test('one merge wakes a proof once: the engine copy stored after the proof check
   clock.now += MIN;
   assert.deepEqual(pass(), [], 'the engine copy of the same merge is not due again');
   assert.ok(db.event('engine:merged:r:1'), 'the engine copy is still stored for the merge waits');
+});
+
+test('the next check says its phase: queued, held on its reason, then running since its run started', () => {
+  const { db, clock, pass } = install(['Clock every 2 hours']);
+  const next = () => nextCheckOf(db, 'G', db.lines('G')[0]);
+  pass(); clock.now += 3 * HOUR; pass();
+  const at = clock.now;
+  assert.deepEqual(next(), { kind: 'running', at, phase: 'queued' });
+  clock.now += HELD_AFTER + MIN;
+  db.kv(`${HELD_ON}G`, 'its work stream has no slot');
+  assert.deepEqual(next(), { kind: 'running', at, holds: 'waits: its work stream has no slot', phase: 'held' });
+  checkStarted(db, 'G', 'G#proof-1');
+  const started = clock.now;
+  clock.now += MIN;
+  assert.deepEqual(next(), { kind: 'running', at, phase: 'running', started });
+  checkStarted(db, 'G', 'G#proof-1', { quiet: true });
+  assert.equal(next().started, started, 'the same run keeps its start time');
+  checkStarted(db, 'G', 'G#proof-2');
+  assert.equal(next().started, clock.now, 'a new run starts its own');
+  checkEnded(db, 'G');
+  askCheck(db, 'G', 1);
+  assert.equal(next().phase, 'queued', 'a check the owner asked for waits for the next tick');
 });

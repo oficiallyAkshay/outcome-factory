@@ -43,6 +43,16 @@ test('only open rounds and audits under a scheduled parent are read', () => {
   assert.deepEqual(r.lines, shapeReport(board).lines);
 });
 
+test('a schedule set to Owner review: yes keeps the owner\'s pick, and proof shape leaves its tickets alone', () => {
+  const set = (id, line) => board.map(t => (t.id === id ? { ...t, body: `${t.body ?? ''}\n\nOwner review: ${line}` } : t));
+  assert.deepEqual(scheduledAudits(set('P', 'yes')), []);
+  assert.deepEqual(scheduledAudits(set('R', 'yes')), []);
+  assert.deepEqual(scheduledAudits(set('A', 'yes')).map(t => t.id), ['R']);
+  assert.deepEqual(scheduledAudits(set('P', 'no')).map(t => t.id), ['R', 'A']);
+  assert.equal(rulesNoPick({ title: 'Sample Audit', body: `${AUDIT_SHAPE}\n\nOwner review: yes` }), false);
+  assert.equal(rulesNoPick({ title: 'Sample Audit', body: `${AUDIT_SHAPE}\n\nThe text says \`Owner review: yes\` elsewhere.` }), true);
+});
+
 test('proof shape --fix rewrites the flagged tickets and the count is then 0', () => {
   const db = open(':memory:');
   for (const t of board) db.upsertTicket({ source: 's', job: 'build', ...t });

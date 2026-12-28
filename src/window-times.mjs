@@ -8,8 +8,8 @@ export const KINDS = ['read', 'poll', 'save', 'held', 'draw', 'restart'];
 export const KEEP = { read: 20_000, other: 5_000, failed: 200 }; // the newest reads, the newest rows of each other kind, and the newest failed reads or polls (a failed or offline read never pushes a real row out)
 export const MAX_BATCH = 1000;
 const FIELDS = ['at', 'kind', 'ms', 'jobs', 'ok', 'what'];
-// `what` is a route pattern or a page name: no space, no ticket id, no long number, no uuid. A row never carries a title or a text.
-const WHAT = /^[\w/:.{}*-]{1,80}$/, ID = /[A-Za-z]{2,6}-\d+|\d{6,}|[0-9a-f]{8}-[0-9a-f]{4}-/i;
+// `what` is a route pattern (a method, one space and the route, such as `GET tickets/{id}`) or a page name: no other space, no ticket id, no long number, no uuid. A row never carries a title or a text.
+const WHAT = /^(?:(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) )?[\w/:.{}*-]{1,80}$/, ID = /[A-Za-z]{2,6}-\d+|\d{6,}|[0-9a-f]{8}-[0-9a-f]{4}-/i;
 const count = n => Number.isInteger(n) && n >= 0;
 
 export function check(row, jobs) {
@@ -46,10 +46,18 @@ export function trim(rows) {
 // The whole file is written beside itself and renamed over it: a restart in the middle of a write leaves the old file or the new one, never a torn line.
 export function record(file, batch, { jobs = 0, rename = renameSync } = {}) {
   if (!Array.isArray(batch) || !batch.length || batch.length > MAX_BATCH) throw httpError(400, `rows is a list of 1 to ${MAX_BATCH} rows`);
-  const rows = batch.map(r => check(r, jobs)); // the whole batch or none
-  const all = trim([...load(file), ...rows]);
+  const rows = [], why = {}; // a bad row is left out and counted by its reason; the good rows of the batch are kept
+  for (const r of batch) { try { rows.push(check(r, jobs)); } catch (e) { why[e.message] = (why[e.message] ?? 0) + 1; } }
+  const leftOut = batch.length - rows.length;
+  if (!rows.length) return { saved: 0, leftOut, why };
+  // One save is one row (other kinds may repeat): a save the file already holds, or one that repeats in the batch (several listeners saw the same save), is written once.
+  const key = r => `${r.at}|${r.kind}|${r.what}|${r.ms}|${r.ok}`;
+  const have = new Set(load(file).map(key)), fresh = [];
+  for (const r of rows) { if (r.kind === 'save' && have.has(key(r))) continue; have.add(key(r)); fresh.push(r); }
+  if (!fresh.length) return { saved: 0, leftOut, why, repeated: rows.length };
+  const all = trim([...load(file), ...fresh]);
   mkdirSync(dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.tmp`;
   try { writeFileSync(tmp, all.map(r => JSON.stringify(r)).join('\n') + '\n'); rename(tmp, file); } catch (e) { try { unlinkSync(tmp); } catch {} throw e; }
-  return rows.length;
+  return { saved: fresh.length, leftOut, why, ...(fresh.length < rows.length ? { repeated: rows.length - fresh.length } : {}) };
 }

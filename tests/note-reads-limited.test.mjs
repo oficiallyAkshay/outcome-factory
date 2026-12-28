@@ -28,7 +28,7 @@ test('15 notes together start at most 2 reads; all are kept, in order, and other
   await tick(c);
   assert.equal(started.length, 2, 'only 2 reads start');
   db.upsertTicket(T('Z-1'));
-  db.addEvent({ key: 'other', source: 'github', type: 'pr.merged', ticket: 'Z-1', payload: {} });
+  db.addEvent({ key: 'other', source: 'github', type: 'pr.merged', ticket: 'Z-1', payload: { number: 1 } });
   await tick(c);
   assert.ok(!db.pendingEvents().some(e => e.key === 'other'), 'another event is handled while notes wait');
   for (let i = 0; i < 40 && db.pendingEvents().length; i++) {

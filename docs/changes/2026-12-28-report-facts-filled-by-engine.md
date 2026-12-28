@@ -1,0 +1,1 @@
+The done report no longer asks its writer to copy facts the engine already holds: the engine fills each "Done when" line, the pull requests of the child tickets and each owner order the report leaves out, and a report is no longer sent back for an order it missed.

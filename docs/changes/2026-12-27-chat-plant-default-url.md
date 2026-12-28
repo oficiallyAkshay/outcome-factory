@@ -1,0 +1,1 @@
+The hourly planted chat press now runs without a `chatPlant.url` setting: it opens the engine's own page server unless the setting names another app. Before, the job never queued, so the planted press records stayed empty.

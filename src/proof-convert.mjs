@@ -10,7 +10,7 @@
 // A judged yes proof that names no evidence (src/proof-check.mjs noEvidence) gets the evidence its words name, when code can read and
 // fingerprint it (a pull request of a named repository, a web page); else its reason on the outcome says what the proof lacks.
 // Without `apply` nothing is written: the pass only reports what it would do.
-import { judgedNumbers, noEvidence } from './proof-check.mjs';
+import { judgedNumbers, noEvidence, rewordedNumber } from './proof-check.mjs';
 import { codeRead } from './proof-read.mjs';
 import { sourceText, ENGINE_MACHINE, proofFaults } from './proof-typed.mjs';
 import { selectValue } from './proof-select.mjs';
@@ -71,12 +71,52 @@ export function evidenceNamed(...words) {
 function reasonFor(db, outcome, title, reason) {
   const have = reasonsOf(db, outcome);
   have.set(reasonKey(title), reason);
-  db.kv(`lineReasons:${outcome}`, JSON.stringify(Object.fromEntries(have)));
+  db.kvJson(`lineReasons:${outcome}`, Object.fromEntries(have));
 }
 
-// The pass. opts: apply (write), ctx and run/sync (passed to codeRead), parentJob, log (one line each). Returns the counts and the lines.
-export async function convertOldProofs(db, { apply = false, run, sync = syncCheckouts, ctx, parentJob, log = () => {} } = {}) {
-  const before = judgedNumbers(db, { parentJob }), out = { stored: 0, rewritten: 0, reasoned: 0, measured: 0, locked: 0, before: before.total, lines: [] };
+const LACKS = 'No evidence code can read: the line names no pull request or web page to fingerprint, so an agent reads the question once a day.';
+export const REPORT_TICKET = 'OSS-4660';
+
+// The open lines whose recorded reason is the no-evidence one, in board order. A line an earlier pass reasoned is listed too.
+export function lackingLines(db) {
+  const out = [];
+  for (const t of db.tickets()) {
+    const why = reasonsOf(db, t.id);
+    for (const l of db.lines(t.id)) if (l.state !== 'met' && why.get(reasonKey(l.text)) === LACKS) out.push({ outcome: t.id, line: l.line, title: String(l.text ?? '').split('\n')[0] });
+  }
+  return out;
+}
+
+// A number reworded as a judged yes is no conversion: the line gets its typed proof back (the source an edit moved it away from, with a
+// selector that gives the last agent reading, checked once), else the reason on its outcome names what code lacks to read it.
+async function settleReworded(db, r, l, title, { apply, out, note, run, sync, ctx }) {
+  const was = rewordedNumber(l), agent = agentRead(db, r.outcome, r.line);
+  const say = why => { if (apply) reasonFor(db, r.outcome, title, why); out.reasoned++; note(r, `reason: ${why}`); };
+  const type = was.source?.type;
+  if (!type || !READERS[type]) return say('A number reworded as a judged yes: no typed source code can read is on record for this line, so an agent reads it.');
+  let proof = { ...l.proof, target: was.target, source: was.source, readOn: type === 'command' ? ENGINE_MACHINE : l.proof.readOn };
+  if (proofFaults(proof, { select: true }).length) {
+    const text = type === 'command' ? null : await READERS[type](was.source, ctxOf({ run, ctx })).catch(() => null);
+    const select = text == null || !agent ? null : chooseSelector(text, agent.value, { was: was.source.select ?? '', saw: String(agent.saw ?? '') });
+    if (!select) return say(`A number reworded as a judged yes: the ${type} source has no selector code can run that gives the number, so an agent reads it.`);
+    proof = { ...proof, source: { ...was.source, select } };
+    if (proofFaults(proof, { select: true }).length) return say(`A number reworded as a judged yes: the ${type} source has no selector code can run that gives the number, so an agent reads it.`);
+  }
+  const c = await codeRead(proof, { run, sync, ctx });
+  if (c.unread) return say(`A number reworded as a judged yes: code cannot read the ${type} source now: ${String(c.reason).replace(/\s+/g, ' ').slice(0, 200)}`);
+  if (agent && String(agent.value) !== String(c.value)) return say(`A number reworded as a judged yes: the ${type} source gives ${c.value} by code and the agent read ${agent.value}, so an agent reads it.`);
+  if (apply) {
+    db.setTypedProof(r.outcome, r.line, proof, 'engine');
+    const now = db.now();
+    db.addCheckIns(r.outcome, r.line, [{ value: c.value, method: c.method, source: sourceText(proof), made: now, began: now }]);
+  }
+  out.restored++; note(r, `typed proof restored: ${type}, code reads ${c.value}`);
+}
+
+// The pass. opts: comment (async (ticket, text, key): the tracker's comment, called once on `reportTo` with every line that stays an
+// exception, whether this pass or an earlier one reasoned it), apply (write), ctx and run/sync (passed to codeRead), parentJob, log (one line each). Returns the counts and the lines.
+export async function convertOldProofs(db, { apply = false, comment, reportTo = REPORT_TICKET, run, sync = syncCheckouts, ctx, parentJob, log = () => {} } = {}) {
+  const before = judgedNumbers(db, { parentJob }), out = { stored: 0, rewritten: 0, reasoned: 0, restored: 0, measured: 0, locked: 0, before: before.total, lines: [] };
   const note = (r, what) => { out.lines.push({ outcome: r.outcome, line: r.line, what }); log(`${r.outcome}\tline ${r.line}\t${what}`); };
   for (const r of before.rows) {
     const l = db.lines(r.outcome).find(x => x.line === r.line);
@@ -89,6 +129,7 @@ export async function convertOldProofs(db, { apply = false, run, sync = syncChec
       out.measured++; note(r, `measure "${measure}"`);
       continue;
     }
+    if (r.part === 'reworded') { await settleReworded(db, r, l, title, { apply, out, note, run, sync, ctx }); continue; }
     if (r.part !== 'converted') continue;
     if (lockOn(db, r.outcome, l).locked) { out.locked++; note(r, 'locked: left for the next pass'); continue; }
     const type = p.source.type, say = why => { if (apply) reasonFor(db, r.outcome, title, why); out.reasoned++; note(r, `reason: ${why}`); };
@@ -125,9 +166,18 @@ export async function convertOldProofs(db, { apply = false, run, sync = syncChec
     const fine = items.length && !proofFaults(proof, { select: true }).length;
     const readable = fine && (await Promise.all(items.map(async e => { try { selectValue(e.select, await READERS[e.type](e, ctxOf({ run, ctx }))); return true; } catch { return false; } }))).every(Boolean);
     if (readable) { if (apply) db.setTypedProof(r.outcome, r.line, proof, 'engine'); out.evidenced++; note(r, `evidence ${items.map(e => e.type).join(', ')}`); continue; }
-    const why = 'No evidence code can read: the line names no pull request or web page to fingerprint, so an agent reads the question once a day.';
+    const why = LACKS;
     if (apply) reasonFor(db, r.outcome, title, why);
     out.lacking++; note(r, `reason: ${why}`);
+  }
+  // The exceptions are named on the report ticket: each line, and what code lacks to read it.
+  out.commented = 0;
+  if (apply && comment) {
+    const rows = lackingLines(db);
+    if (rows.length) {
+      await comment(reportTo, `Judged proofs that stay with an agent, because code lacks evidence to read (${rows.length}):\n${rows.map(x => `- ${x.outcome} line ${x.line}: ${x.title.slice(0, 120)}. Code lacks: a pull request, file, page or ticket query named in the line to fingerprint.`).join('\n')}`, `convert-lacking:${reportTo}`);
+      out.commented = rows.length;
+    }
   }
   out.noEvidenceAfter = apply ? noEvidence(db, { parentJob }).total : null;
   out.after = apply ? judgedNumbers(db, { parentJob }).total : null;
@@ -136,3 +186,13 @@ export async function convertOldProofs(db, { apply = false, run, sync = syncChec
 
 // The context a reader needs, as codeRead builds it.
 const ctxOf = ({ run, ctx }) => defaultContext({ machine: ENGINE_MACHINE, ...(run ? { shell: run } : {}), ...(ctx ?? {}) });
+
+// How often the engine runs the pass by itself, in hours (bin/of.mjs, the periodic table): at least once a day.
+export const CONVERT_EVERY_HOURS = 6;
+
+// The scheduled pass: the same pass as `proof convert --apply`, on the engine machine, with the same code reader and the same report
+// ticket comment. A tracker without comments (the local one) reports nothing. Returns the counts, or throws what the pass threw.
+export async function scheduledConvert(db, { tracker, parentJob, run, sync, ctx, log } = {}) {
+  const comment = tracker?.comment ? (id, text, key) => tracker.comment(id, text, key) : undefined;
+  return convertOldProofs(db, { apply: true, comment, parentJob, run, sync, ctx, log });
+}

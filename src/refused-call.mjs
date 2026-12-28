@@ -8,8 +8,7 @@ import { allowed, within } from '../adapters/outbound.mjs';
 // a retry, so a timed pass goes through `guarded` with its name, its target (the repository or the tracker item) and its inputs: a
 // hash of the settings it reads, the id of this engine start and the sign-in it uses. After a stop fault (src/error-kind.mjs) the
 // inputs are stored and the call is skipped for that target while they stay the same. It never reopens on a timer. It is called
-// once again when the inputs differ, when `forget` is called (the engine's own write that makes or changes the thing named, and
-// POST /api/alarms/:key/retry), or at the engine's next start. A success clears the alarm; a new refusal counts from 1 again.
+// once again when the inputs differ, when `forget` is called (POST /api/alarms/:key/retry), or at the engine's next start. A success clears the alarm; a new refusal counts from 1 again.
 export const SKIPPED = Symbol('refused call skipped');
 export const START_ID = `${process.pid}-${Date.now().toString(36)}`;
 const STORE = 'refusal:', PARTS = 'refusalparts:', REFUSED = 'refused:';
@@ -61,7 +60,7 @@ export async function guarded(db, { name, target, settings = null, signIn = 'log
     // A refusal is held and the inputs differ: the call is allowed again, and the log says what allowed it.
     if (held != null && !quiet) {
       release();
-      const was = JSON.parse(db.kv(`${PARTS}${id}`) ?? 'null');
+      const was = db.kvJson(`${PARTS}${id}`);
       allowed({ db, call: name, target }, !was ? 'inputs changed' : was.start !== parts.start ? 'engine start' : was.settings !== parts.settings ? 'settings changed' : 'sign-in changed');
     }
   } catch {}
@@ -77,7 +76,7 @@ export async function guarded(db, { name, target, settings = null, signIn = 'log
       if (e) {
         const untried = lender && e.signIn === 'login' && !e.lentTried, answer = String(e.message ?? e).slice(0, 300) + (e.status && !String(e.message ?? '').includes(String(e.status)) ? ` (answered ${e.status})` : '');
         try {
-          db.kv(store, hash); db.kv(`${PARTS}${id}`, JSON.stringify(parts));
+          db.kv(store, hash); db.kvJson(`${PARTS}${id}`, parts);
           const text = `${name} of ${target} was refused: ${answer}. ${untried ? 'The engine holds another sign-in for this kind of call that was not tried. ' : ''}Give the permission or fix the setting. The engine asks again after a settings change, its next start or Try again.`;
           // The same answer to a call made again (an engine start, a settings change) is no new refusal: the alarm that stands keeps its count.
           const same = retried && db.alarms().some(a => a.key === refusedKey(name, target) && a.text === text);

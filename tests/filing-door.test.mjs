@@ -13,6 +13,7 @@ import { createApi } from '../src/api.mjs';
 import { claim, release } from '../src/claim.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 import { fileChild } from '../src/child.mjs';
+import { readBrowser } from '../src/browser-field.mjs';
 
 const bin = fileURLToPath(new URL('../bin/of.mjs', import.meta.url));
 const lanes = [{ id: 'of', key: 'repo', values: ['r'], slots: 1, mode: 'live' }, { id: 'rest', catchAll: true, slots: 1 }];
@@ -30,12 +31,12 @@ const plan = (o = {}) => ({
 });
 const auth = { authorization: 'Bearer made-up', 'content-type': 'application/json' };
 
-async function engine({ create = null, seed = () => {}, labels = null, extra = {} } = {}) {
+async function engine({ create = null, seed = () => {}, labels = null, extra = {}, browserApps = [] } = {}) {
   const db = open();
   seed(db);
   const board = local({ db });
   const tracker = { ...board, ...(create ? { create: t => create(t, board) } : {}), ...(labels ? { labels } : {}), ...extra };
-  const srv = createApi(db, { tracker, lanes, repos: { r: {} }, token: 'made-up', log: () => {} }).listen(0, '127.0.0.1');
+  const srv = createApi(db, { tracker, lanes, repos: { r: {} }, browserApps, token: 'made-up', log: () => {} }).listen(0, '127.0.0.1');
   await new Promise(r => srv.once('listening', r));
   const base = `http://127.0.0.1:${srv.address().port}`;
   const send = async p => { const r = await fetch(`${base}/api/filing`, { method: 'POST', headers: auth, body: JSON.stringify(p) }); return { ...(await r.json()), http: r.status }; };
@@ -339,5 +340,55 @@ test('a plan with an unknown field is refused, the fault names the field, and no
     const s = await send(plan({ outcome: { ...plan().outcome, sections: [{ title: 'Done when', text: 'x' }] } }));
     assert.equal(s.http, 422);
     assert.equal(db.tickets().length, before, 'nothing is written');
+  } finally { srv.close(); }
+});
+
+const schedule = (extra = {}) => ({ measure: 'a round of the audit is filed each week', target: { comparison: '>=', number: 1, unit: 'count' }, window: { count: 7, unit: 'days', reason: 'one round each week' },
+  trigger: { type: 'clock', every: 7, unit: 'days' }, source: { type: 'metric', provider: 'posthog', name: 'weekly rounds', select: 'field:count' }, readOn: 'anywhere', watchOnly: true, ...extra });
+const scheduled = (o = {}, p = schedule()) => ({ key: 'sched', outcome: { title: 'Parent: the weekly audit runs', goal: 'The audit runs each week and files its own rounds.', lines: ['A round is filed\nOne round is filed each week.'],
+  proofs: [{ line: 1, proof: p }] }, tickets: [], fates: [], ...o });
+
+test('an outcome with a schedule and no ticket files, and it waits on the outcome its plan names before anything can start', async () => {
+  const other = { id: 'O-5', source: 't', title: 'Parent: first work', body: '## Done when\n\n- Work done\n      It is done.\n', job: 'review', intent: 'open', labels: ['stream:of'], repo: 'r' };
+  const { db, srv, send } = await engine({ seed: db => db.upsertTicket(other) });
+  try {
+    const r = await send(scheduled({ outcome: { ...scheduled().outcome, stream: 'of' }, fates: [{ outcome: 'O-5', fate: 'blocks' }] }));
+    assert.equal(r.http, 200, JSON.stringify(r.faults));
+    const head = db.tickets().find(t => t.title === 'Parent: the weekly audit runs');
+    assert.ok(head, 'the outcome is filed');
+    assert.deepEqual(head.blockers, ['O-5'], 'the wait is set in the write that made it');
+    assert.equal(db.children(head.id).length, 0);
+  } finally { srv.close(); }
+});
+
+test('the same plan with no schedule and no ticket is refused, and nothing is written', async () => {
+  const { db, srv, send } = await engine();
+  try {
+    const before = db.tickets().length;
+    const p = scheduled();
+    const r = await send({ ...p, outcome: { ...p.outcome, proofs: undefined, reasons: [{ line: 1, reason: 'A test shows it files each week.' }] } });
+    assert.equal(r.http, 422);
+    assert.ok(r.faults.some(f => f.text.includes('the plan has no ticket')));
+    const w = await send(scheduled({}, schedule({ watchOnly: undefined })));
+    assert.equal(w.http, 422, 'a proof that is not watch-only is no schedule');
+    assert.equal(db.tickets().length, before);
+  } finally { srv.close(); }
+});
+
+test('a plan ticket takes a browser object: the door writes the block, and an unknown app or a change with no method is refused with the known names', async () => {
+  const { db, srv, send } = await engine({ browserApps: ['shop'] });
+  const withBrowser = (key, browser) => plan({ key, tickets: [{ ...plan().tickets[0], browser }, plan().tickets[1]] });
+  try {
+    const bad = await send(withBrowser('b1', { apps: ['moon'] }));
+    assert.equal(bad.status, 'refused');
+    assert.match(bad.faults.find(x => x.rule === 'browser').text, /moon.*Known names: repo, shop/);
+    const noMethod = await send(withBrowser('b2', { apps: ['shop'], changes: [{ app: 'shop', path: '/x' }] }));
+    assert.match(noMethod.faults.find(x => x.rule === 'browser').text, /method/);
+    assert.equal(db.tickets().length, 0, 'a refused plan writes nothing');
+    const ok = await send(withBrowser('b3', { apps: ['repo', 'shop'], changes: [{ app: 'shop', method: 'POST', path: '/x', times: 2 }] }));
+    assert.equal(ok.status, 'filed');
+    const filed = db.ticket(ok.receipt.rows.find(r => r.row === 'ticket').id);
+    assert.deepEqual(readBrowser(filed.body).value.apps, ['repo', 'shop']);
+    assert.match(filed.body, /Add the route\./, 'the ticket keeps its words');
   } finally { srv.close(); }
 });

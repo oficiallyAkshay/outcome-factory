@@ -21,11 +21,11 @@ const carried = [{ version: '0.4.0', date: '2026-12-09', title: 'Use older power
   { version: '0.2.0', date: '2026-11-20', title: 'See a motion', sentence: 'An older motion' }];
 const old = { entries: carried }; // the feed of the release before, in the one shape every published feed has
 
-test('a feed entry built from a pull request holds its title, sentence, picture and walkthrough steps', () => {
+test('a feed entry built from a pull request holds its title, sentence and picture, and carries no steps even when the body has a Steps line', () => {
   const r = buildRelease({ repo: 'o/r', version: '0.5.0', date: '2026-12-11', pulls: pulls.slice(0, 1) });
   assert.deepEqual(r.feed.entries, [{ version: '0.5.0', date: '2026-12-11', title: 'Export a board', sentence: 'Export a board as CSV',
-    picture: 'https://github.com/o/r/releases/download/v0.5.0/note-190-export.svg',
-    steps: [{ target: '#board-menu', text: 'Open the board menu.', until: 'click' }, { target: '[data-action=export]', text: 'Pick Export as CSV.' }] }]);
+    picture: 'https://github.com/o/r/releases/download/v0.5.0/note-190-export.svg' }]);
+  assert.equal('steps' in r.feed.entries[0], false);
   assert.deepEqual(r.assets, [{ path: '.github/notes/export.svg', name: 'note-190-export.svg' }], 'the committed picture becomes a release asset');
   assert.deepEqual(validate('notes', r.feed), []);
 });
@@ -92,7 +92,7 @@ test('app notes are read from the annotated tags under refs/app-notes/ merged af
   const drawn = appNotes([{ ref: 'refs/app-notes/20261211T031255Z-42', sha: 'd' }], '2026-12-11T03:12:54Z',
     () => 'Title: Pick a theme\nNote: Pick a theme\nPicture: https://example.com/theme.svg\nSteps: [{"target": "#theme", "text": "Pick a theme."}]');
   assert.deepEqual(buildRelease({ repo: 'o/r', version: '0.5.0', date: '2026-12-11', appPulls: drawn }).feed.entries[0],
-    { version: '0.5.0', date: '2026-12-11', title: 'Pick a theme', sentence: 'Pick a theme', picture: 'https://example.com/theme.svg', steps: [{ target: '#theme', text: 'Pick a theme.' }] });
+    { version: '0.5.0', date: '2026-12-11', title: 'Pick a theme', sentence: 'Pick a theme', picture: 'https://example.com/theme.svg' });
 });
 
 test('a repeated title keeps only its oldest entry, and a feature with "No note" adds nothing', () => {
@@ -182,7 +182,7 @@ test('the v0.32.0 release from the v0.31.0 feed and app notes 144 and 147 fits t
 test('every rewrite matches an entry of a published feed or a recorded app note, so none is a dead key', () => {
   const lines = [...published.entries.map(e => `${e.version} ${e.line}`), ...[published31, published374, published696].flatMap(f => f.entries.map(e => `${e.version} ${e.sentence}`)),
     ...[[144, frames], [147, whatsNew], [151, undo]].map(([n, a]) => `app ${n} ${a.message.split('\n')[0].slice('Note: '.length)}`)];
-  for (const r of REWRITES) assert.ok(lines.includes(`${r.app === undefined ? r.version : `app ${r.app}`} ${r.line}`), `${r.version ?? r.app} "${r.line}"`);
+  for (const r of REWRITES.filter(w => w.line)) assert.ok(lines.includes(`${r.app === undefined ? r.version : `app ${r.app}`} ${r.line}`), `${r.version ?? r.app} "${r.line}"`);
   const again = buildRelease({ repo: 'o/r', version: '0.29.6', date: '2026-12-13', feed: next }).feed;
   assert.deepEqual(JSON.parse(JSON.stringify(again).replaceAll('/download/v0.29.6/', '/download/v0.29.5/')), next,
     'a feed already rewritten is carried as it is, each rewrite picture linked again as an asset of the new release');
@@ -334,16 +334,16 @@ test('the release after v0.32.1 gives every note before 0.12.0 a title, sentence
 const under = (number, outcome, title) => ({ number, merged_at: `2026-12-2${number % 10}T05:00:00Z`,
   body: `Kind: feature\nTitle: ${title}\nNote: ${title} now\nPicture: .github/notes/${number}.svg\nSteps: [{"target": "#x", "text": "Open it."}]${outcome ? `\nOutcome: ${outcome}` : ''}` });
 
-test('a feature merged under an open outcome ships with no note in the release text or the feed, and is held with its picture and steps', () => {
+test('a feature merged under an open outcome ships with no note in the release text or the feed, and is held with its picture', () => {
   const r = buildRelease({ repo: 'o/r', version: '0.66.0', date: '2026-12-22', pulls: [under(271, 'OSS-1', 'Use issues as tickets')], feed: old, states: { 'OSS-1': 'open' } });
   assert.equal(r.text, '');
   assert.deepEqual(r.feed, old);
   assert.deepEqual(r.held, [{ outcome: 'OSS-1', merged: '2026-12-21T05:00:00Z', entry: { title: 'Use issues as tickets', sentence: 'Use issues as tickets now',
-    picture: 'https://github.com/o/r/releases/download/v0.66.0/note-271-271.svg', steps: [{ target: '#x', text: 'Open it.' }] } }]);
+    picture: 'https://github.com/o/r/releases/download/v0.66.0/note-271-271.svg' } }]);
   assert.deepEqual(r.assets, [{ path: '.github/notes/271.svg', name: 'note-271-271.svg' }], 'its picture goes up with the release that ships its code');
 });
 
-test('the first release after the outcome is done carries the held note once, with its picture and steps, also past several releases', () => {
+test('the first release after the outcome is done carries the held note once, with its picture, also past several releases', () => {
   let r = buildRelease({ repo: 'o/r', version: '0.66.0', date: '2026-12-22', pulls: [under(271, 'OSS-1', 'Use issues as tickets')], feed: old, states: { 'OSS-1': 'open' } });
   r = buildRelease({ repo: 'o/r', version: '0.66.1', date: '2026-12-23', feed: r.feed, held: r.held, states: { 'OSS-1': 'open' } });
   r = buildRelease({ repo: 'o/r', version: '0.67.0', date: '2026-12-24', pulls: [under(272, null, 'See runs')], feed: r.feed, held: r.held, states: { 'OSS-1': 'open' } });
@@ -351,7 +351,7 @@ test('the first release after the outcome is done carries the held note once, wi
   r = buildRelease({ repo: 'o/r', version: '0.67.1', date: '2026-12-25', feed: r.feed, held: r.held, states: { 'OSS-1': 'done' } });
   assert.deepEqual(r.held, []);
   assert.deepEqual(r.feed.entries[0], { version: '0.67.1', date: '2026-12-25', title: 'Use issues as tickets', sentence: 'Use issues as tickets now',
-    picture: 'https://github.com/o/r/releases/download/v0.66.0/note-271-271.svg', steps: [{ target: '#x', text: 'Open it.' }] });
+    picture: 'https://github.com/o/r/releases/download/v0.66.0/note-271-271.svg' });
   assert.match(r.text, /^## What's new in v0\.67\.1\n\n- \*\*Use issues as tickets\.\*\* /);
   assert.deepEqual(validate('notes', r.feed), []);
   r = buildRelease({ repo: 'o/r', version: '0.67.2', date: '2026-12-26', feed: r.feed, held: r.held, states: {} });
@@ -378,11 +378,58 @@ test('outcome states are read from the tracker by id, and no key or a failed rea
   assert.deepEqual(await outcomeStates(['OSS-1'], { fetch }), {});
 });
 
-test('a note that says "Steps: none, in the menu bar" reaches the feed with no steps, and the feed passes the schema', () => {
+test('a note that says "Steps: none, in the menu bar" is not refused and reaches the feed with no steps, and the feed passes the schema', () => {
   const body = 'Kind: feature\nTitle: Try again from menu\nNote: Try again from the menu bar when a run stops\nPicture: https://example.com/menu.svg\nSteps: none, in the menu bar';
   const r = buildRelease({ repo: 'o/r', version: '0.5.0', date: '2026-12-11', pulls: [{ number: 375, merged_at: '2026-12-11T06:30:00Z', body }] });
   const e = r.feed.entries[0];
   assert.equal(e.sentence, 'Try again from the menu bar when a run stops');
   assert.equal('steps' in e, false);
   assert.deepEqual(validate('notes', r.feed), []);
+});
+
+test('a note whose committed picture the checkout lacks warns with its pull request, and still publishes', async () => {
+  const { missingWarning } = await import('../scripts/release-notes.mjs');
+  const r = buildRelease({ repo: 'o/r', version: '0.5.0', date: '2026-12-11', pulls: pulls.slice(0, 1), exists: () => false });
+  assert.deepEqual(r.missing, [190]);
+  assert.equal(r.feed.entries.length, 1);
+  assert.equal(r.feed.entries[0].picture, undefined);
+  assert.match(missingWarning(r.missing), /^::warning::pull request 190 /);
+  assert.deepEqual(buildRelease({ repo: 'o/r', version: '0.5.0', date: '2026-12-11', pulls: pulls.slice(0, 1) }).missing, []);
+});
+
+test('the 0.140.0 note "Run tickets in Docker containers" gets its drawing in the built feed', () => {
+  const feed = { entries: [{ version: '0.140.0', date: '2026-12-26', title: 'Run tickets in Docker containers', sentence: 'Run each ticket in its own Docker container.' }] };
+  const r = buildRelease({ repo: 'o/r', version: '0.141.0', date: '2026-12-27', feed, rewrites: REWRITES });
+  const e = r.feed.entries.find(x => x.version === '0.140.0');
+  assert.equal(e.picture, 'https://github.com/o/r/releases/download/v0.141.0/note-0.140.0-docker-cells.svg');
+  assert.deepEqual(r.assets, [{ path: 'docs/design/illustrations/docker-cells.svg', name: 'note-0.140.0-docker-cells.svg' }]);
+});
+
+test('a new note with no picture is listed for the record step to refuse, and one with a picture is not', () => {
+  assert.deepEqual(buildRelease({ repo: 'o/r', version: '0.5.0', date: '2026-12-11', pulls: pulls.slice(0, 1) }).unpictured, []);
+  assert.deepEqual(buildRelease({ repo: 'o/r', version: '0.5.0', date: '2026-12-11', pulls: pulls.slice(0, 1), exists: () => false }).unpictured, [190]);
+  assert.deepEqual(buildRelease({ repo: 'o/r', version: '0.5.0', date: '2026-12-11', pulls: [{ number: 194, merged_at: '2026-12-11T08:00:00Z', body: 'Kind: feature\nTitle: Pick a theme\nNote: Pick a theme' }] }).unpictured, [194]);
+});
+
+test('the carried receiver note is dropped from the feed, so no card has no picture', () => {
+  const e = { version: '0.149.0', date: '2026-12-26', title: 'Run local jobs through the receiver', sentence: 'Jobs in your local slots can now run in the job receiver on the same Mac, set in the settings file.' };
+  assert.equal(rewritten(e, REWRITES), null);
+});
+
+test('a Linear key refused for every outcome exits non-zero after the files are written, and no key is a skipped read that stays green', async () => {
+  const { mkdtempSync } = await import('node:fs'), { tmpdir } = await import('node:os'), { join } = await import('node:path');
+  const { writeRelease } = await import('../scripts/release-notes.mjs');
+  const here = process.cwd(), dir = mkdtempSync(join(tmpdir(), 'rn-'));
+  const body = 'Kind: feature\nTitle: Drop a board\nNote: Drop a board from its menu\nPicture: https://example.com/a.svg\nOutcome: ZED-1';
+  const input = { repo: 'o/r', version: '1.0.0', pulls: [{ number: 5, merged_at: '2026-12-11T05:00:00Z', body }], appPulls: [], feed: null, held: [] };
+  const fetch = async () => ({ ok: false, status: 401, json: async () => ({}) });
+  const quiet = console.error; console.error = () => {};
+  process.chdir(dir);
+  try {
+    assert.equal(await writeRelease(input, { key: 'bad', fetch }), 1);
+    assert.ok(existsSync('notes.json') && existsSync('held.json') && existsSync('release-notes.md'));
+    assert.equal(await writeRelease(input, { fetch }), 0);
+    assert.ok(JSON.parse(readFileSync('held.json', 'utf8')).held.length === 1, 'the note stays held');
+    assert.equal(await writeRelease({ ...input, pulls: [] }, { fetch }), 0);
+  } finally { process.chdir(here); console.error = quiet; }
 });

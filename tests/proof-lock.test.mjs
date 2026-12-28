@@ -125,19 +125,20 @@ test('a build ticket filed under the line later locks the proof again until it i
   assert.equal(line1(db).mark.since, T0, 'the count never restarted');
 });
 
-test('an unlocked proof is marked waiting, met by a check-in that meets its target, and not met once its due date passed', async () => {
+test('an unlocked proof is marked waiting for as long as it takes, and met by a check-in that meets its target', async () => {
   const { db, clock, adapters } = world();
   await proveLines(db, 'G', adapters);
   assert.equal(line1(db).mark.state, 'waiting');
   db.addCheckIns('G', 1, [{ value: 2, made: T0 + MIN }]);
   await proveLines(db, 'G', adapters);
   assert.equal(line1(db).mark.state, 'waiting', '2 is short of 3');
-  clock.now = line1(db).due + MIN;
+  assert.equal(line1(db).due, null, 'its words give no date');
+  clock.now = T0 + 400 * 24 * HOUR;
   await proveLines(db, 'G', adapters);
-  assert.equal(line1(db).mark.state, 'not met', 'its due date passed');
+  assert.equal(line1(db).mark.state, 'waiting', 'no date ends the wait');
   db.addCheckIns('G', 1, [{ value: 3, made: clock.now }]);
   await proveLines(db, 'G', adapters);
-  assert.equal(line1(db).mark.state, 'met', 'a check-in that meets the target meets it, also after the date');
+  assert.equal(line1(db).mark.state, 'met', 'a check-in that meets the target meets it, however late');
 });
 
 test('a met line a new ticket opens again forgets the old mark: the old readings never count again', async () => {

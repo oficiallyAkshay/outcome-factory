@@ -17,7 +17,7 @@ import { OWED_INTENT } from '../src/stage.mjs';
 
 const REQUIRED = { name: 'string', stage: 'string', maintainer: 'string', parentJob: 'string', defaultJob: 'string', pull: 'function', comment: 'function', create: 'function' };
 const OPTIONAL = { pollSeconds: 'number', setsPriority: 'boolean', push: 'function', webhook: 'function', hook: 'object', toTicket: 'function', roles: 'function',
-  block: 'function', unblock: 'function', setRepo: 'function', setStream: 'function', updateBody: 'function', setTitle: 'function', setParent: 'function', tick: 'function', moveTo: 'function', read: 'function', include: 'function', forDb: 'function', repoFallback: 'function', statuses: 'function', setStates: 'function', attach: 'function', deadline: 'function', labels: 'function', makeLabel: 'function', lastComment: 'function', limit: 'function', probe: 'function', closedAmong: 'function' };
+  block: 'function', unblock: 'function', setRepo: 'function', setStream: 'function', updateBody: 'function', setTitle: 'function', setParent: 'function', tick: 'function', moveTo: 'function', read: 'function', include: 'function', forDb: 'function', repoFallback: 'function', statuses: 'function', setStates: 'function', attach: 'function', files: 'function', download: 'function', deadline: 'function', labels: 'function', makeLabel: 'function', lastComment: 'function', limit: 'function', probe: 'function', closedAmong: 'function' };
 
 // A fake Linear: one in-memory team answering the GraphQL calls the adapter makes, with real-shaped rate-limit headers.
 function fakeLinear() {
@@ -61,7 +61,7 @@ function fakeLinear() {
     if (/workflowStates/.test(q)) return { workflowStates: { nodes: STATES } };
     if (/viewer/.test(q)) return { viewer: { id: 'me' } };
     if (/issues\(/.test(q)) {
-      const since = v.filter.updatedAt?.gte;
+      const since = (v.filter.or?.[0] ?? v.filter).updatedAt?.gte;
       return { issues: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: issues.filter(i => !since || i.updatedAt >= since).map(node) } };
     }
     if (/AttachmentFilter/.test(q)) return { attachments: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } }; // links changed since: none here
@@ -110,7 +110,7 @@ const ADAPTERS = [
       const adapter = githubIssues({ apiKey: 'test-key', repo: 'o/r', team: 'GH', fetchImpl: api.fetchImpl, now: now ?? (() => clock.t), pushFrom: 'start', ...(states ? { states } : {}) });
       return { adapter, db, api, clock, statusOf: id => api.statusOf(id),
         parent: async () => api.add({ title: 'Parent: a goal', labels: ['for-of'] }) && `GH-${api.issues.length}`,
-        bodyOf: id => api.find(id).body, titleOf: id => api.find(id).title, commentsOf: id => api.find(id).comments.map(c => c.body),
+        bodyOf: id => api.find(id).body.replace(/\n<!-- outcome-factory:create:[^>]*-->$/, ''), titleOf: id => api.find(id).title, commentsOf: id => api.find(id).comments.map(c => c.body),
         parentOf: id => { const p = api.find(id).parent; return p ? `GH-${p}` : null; },
         blockersOf: async id => (await adapter.pull()).find(e => e.ticket === id).payload.blockers };
     },

@@ -21,7 +21,7 @@ export const VERSION = pkg.version;
 // Where releases come from: OF_RELEASE_REPO, else release.json, which the release workflow writes into the package
 // (owner/name of the repository it ran in). A copy from git has neither and does not look for updates.
 const stamped = (() => { try { return JSON.parse(readFileSync(join(ROOT, 'release.json'), 'utf8')).repo ?? null; } catch { return null; } })();
-const REPO = process.env.OF_RELEASE_REPO || stamped;
+export const REPO = process.env.OF_RELEASE_REPO || stamped;
 // How often serve checks for a release, in hours: "everyHours" when an existing config sets it, else "everyMinutes", else 5 minutes.
 // Every merge is released, so a fix reaches a running engine within 5 minutes; 12 reads an hour sits far inside GitHub's 60 for an address.
 export const updateHours = (u = {}) => u.everyHours ?? (u.everyMinutes ?? 5) / 60;
@@ -198,9 +198,12 @@ async function installManaged(home, { version, tarball, digest, fetchImpl = outF
     if (JSON.parse(readFileSync(join(tmp, 'package.json'), 'utf8')).version !== version) throw new Error('the package is not the version it claims');
     rmSync(dir, { recursive: true, force: true }); renameSync(tmp, dir);
   }
+  const link = join(home, 'current');
+  const live = () => { try { return readlinkSync(link) === version; } catch { return false; } };
   const bad = await check(dir, version, { db, config });
-  if (bad) { rmSync(dir, { recursive: true, force: true }); throw Object.assign(new Error(bad), { check: true }); }
-  const link = join(home, 'current'), next = join(home, '.current.next'); rmSync(next, { force: true }); symlinkSync(version, next); renameSync(next, link);
+  // A version the link already points at is what the next start runs: a failed second check never removes it.
+  if (bad) { if (!live()) rmSync(dir, { recursive: true, force: true }); throw Object.assign(new Error(bad), { check: true }); }
+  const next = join(home, '.current.next'); rmSync(next, { force: true }); symlinkSync(version, next); renameSync(next, link);
   return dir;
 }
 

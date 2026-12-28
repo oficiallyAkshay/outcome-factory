@@ -64,7 +64,9 @@ const NO_PICK = [
   /\bno owner pick\b/i,
   /\b(?:the owner|he) (?:does not|is not asked to|never) picks?\b/i,
 ];
-export const rulesNoPick = t => { const s = unquoted(`${t?.title ?? ''}\n${t?.body ?? ''}`); return /\baudit/i.test(s) && NO_PICK.some(re => re.test(s)); };
+// The line `Owner review: yes` outranks every sentence beside it: it is the one setting of who picks.
+export const reviewYes = t => /^\s*Owner review:\s*yes\b/im.test(unquoted(t?.body));
+export const rulesNoPick = t => { const s = unquoted(`${t?.title ?? ''}\n${t?.body ?? ''}`); return !reviewYes(t) && /\baudit/i.test(s) && NO_PICK.some(re => re.test(s)); };
 // Is this ticket kept from the owner-review role? Its own text rules no pick, or its parent's does (a schedule files the next round
 // of an audit from its parent) and its own text does not ask the owner.
 export const noPick = (t, parent = null) => rulesNoPick(t) || (rulesNoPick(parent) && !asksOwner(t));

@@ -1,15 +1,15 @@
 // A build whose `leftOut` list names part of its Done when as open files nothing (src/build-findings.mjs undoneEntries, recordMissing): it
 // goes back once to finish it, and a part it still names is stored on its ticket for the review of its outcome. A ticket under no
-// open outcome has no review, so it stays open for the part. The engine reads the list and never the prose of the result.
+// open outcome has no review: the part goes back once the same way and is then kept on the ticket. No part keeps a ticket open: it
+// closes when its work merges, and the line's proof reads what still runs. The engine reads the list and never the prose of the result.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
-import { runJob, executeRun } from '../src/runner.mjs';
+import { runJob } from '../src/runner.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 import { undoneEntries, sameLine, missingOf, reviewed } from '../src/build-findings.mjs';
 import { cliAgent, RESULT_RESENDS } from '../adapters/agent/cli.mjs';
 import { parseResult, isShapeFault } from '../adapters/agent/result.mjs';
-import { LOOK_BACK } from '../src/look-again.mjs';
 import { diagnose } from '../src/diagnose.mjs';
 
 const BUILD = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }, { id: 'report', kind: 'code', run: 'report' }] };
@@ -48,15 +48,17 @@ for (const [name, result] of [['the desk walk', WALK], ['the pool and phone queu
   });
 }
 
-test('a ticket under no open outcome has no review: its missing part keeps it open and files nothing', async () => {
+test('a ticket under no open outcome has no review: its missing part goes back once, is then kept on the ticket, and files nothing', async () => {
   for (const change of [db => db.upsertTicket({ id: 'B-1', source: 'test', parent: null }), db => db.upsertTicket({ id: 'O-1', source: 'test', intent: 'closed' })]) {
     const { db, go, filed, left, calls } = setup([POOL]);
     change(db);
     const res = await go('B-1#1');
-    assert.equal(res.state, 'waiting', 'it stays open and looks again');
+    assert.equal(res.state, 'done', 'the part keeps the ticket open no more');
     assert.equal(calls(), 2);
     assert.match(db.entries('B-1', 'instruction')[0].body.text, /under no open outcome, so no review reads what it leaves open/);
-    assert.deepEqual(left(), []);
+    assert.doesNotMatch(db.entries('B-1', 'instruction')[0].body.text, /look-again/);
+    assert.deepEqual(left(), POOL.leftOut, 'the part is kept on the ticket');
+    assert.match(db.runSteps('B-1#1')[0].output.result, /Not finished, kept on this ticket/);
     assert.deepEqual(filed(), []);
   }
 });
@@ -113,19 +115,20 @@ test('words that say the opposite of the fields decide none of the four things',
   // The opposite way: state running with words that say it is done, state own with words that say it is new work.
   const s2 = setup([{ result: 'The job ended and the page is new work.', leftOut: [{ part: 'the export job has ended', state: 'running' }, { part: 'a brand new page for another team', state: 'own' }] }]);
   const r2 = await s2.go('B-1#1');
-  assert.equal(r2.state, 'waiting', 'running and own wait and look again');
+  assert.equal(r2.state, 'done', 'running and own end done: the line\'s proof reads them');
+  assert.equal(s2.calls(), 1, 'no send-back');
   assert.equal(s2.filed().length, 0);
 });
 
-test('the send-back for running and own parts names the state; a new part that equals the title or a Done-when line is not filed', async () => {
-  assert.match(LOOK_BACK(['the job'], ['the page']), /something still runs/);
+test('a new part that equals the title or a Done-when line is the ticket itself: not filed, not sent back, and the ticket ends done', async () => {
   const t = { title: 'Find and fix every fault on the desk', body: '## Done when\n- The desk runs end to end.\n- The phone queue posts' };
   assert.ok(sameLine(t, 'the desk runs end to end'));
   assert.ok(sameLine(t, 'Find and fix every fault on the desk.'));
   assert.ok(!sameLine(t, 'the desk runs end to end, and more'));
-  const { go, filed } = setup([{ result: 'Built.', leftOut: [part('Find and fix every fault on the desk.')] }]);
+  const { go, filed, calls } = setup([{ result: 'Built.', leftOut: [part('Find and fix every fault on the desk.')] }]);
   const res = await go('B-1#1');
-  assert.equal(res.state, 'waiting', 'it waits and looks again');
+  assert.equal(res.state, 'done');
+  assert.equal(calls(), 1);
   assert.equal(filed().length, 0, 'a ticket never files itself');
 });
 
@@ -194,16 +197,16 @@ test('a build under a parent with no review of its own keeps its missing part as
   const { db, go, left } = setup([POOL]);
   db.upsertTicket({ id: 'O-1', source: 'test', job: 'build', repo: 'desk' });
   assert.equal(reviewed(db, db.ticket('B-1')), false);
-  assert.equal((await go('B-1#1')).state, 'waiting');
-  assert.deepEqual(left(), []);
+  assert.equal((await go('B-1#1')).state, 'done');
+  assert.deepEqual(left(), POOL.leftOut, 'kept on the ticket');
 });
 
-test('a failed gate on a ticket no review reads goes back once, and its finding then keeps the ticket open', async () => {
+test('a failed gate on a ticket no review reads goes back once, and its finding is then stored on the ticket', async () => {
   const bad = { result: 'Checked.', gate: 'fail', leftOut: [], findings: [{ key: 'slow', title: 'The list is slow', problem: 'It takes 4 s.', evidence: 'timed', needsOwner: false }] };
   for (const change of [{ id: 'B-1', source: 'test', parent: null }, { id: 'O-1', source: 'test', intent: 'closed' }]) {
     const { db, go, calls, filed } = setup([bad]);
     db.upsertTicket(change);
-    assert.equal((await go('B-1#1')).state, 'waiting');
+    assert.equal((await go('B-1#1')).state, 'done');
     assert.equal(calls(), 2, 'sent back once to fix it');
     assert.match(db.entries('B-1', 'instruction')[0].body.text, /no review reads what it leaves open: "The list is slow"/);
     assert.deepEqual(filed(), []);
@@ -211,30 +214,4 @@ test('a failed gate on a ticket no review reads goes back once, and its finding 
   const fixed = setup([bad, { result: 'Fixed.', gate: 'pass', leftOut: [], findings: [] }]);
   fixed.db.upsertTicket({ id: 'B-1', source: 'test', parent: null });
   assert.equal((await fixed.go('B-1#1')).state, 'done');
-});
-
-test('the same part open at 5 looks in a row is a stuck ticket: one alarm, no question; another part starts the count again', async () => {
-  const world = said => {
-    const db = open(':memory:');
-    let n = 0;
-    db.upsertTicket({ id: 'B', source: 'test', title: 'Build the export', job: 'build', intent: 'open', repo: 'desk' });
-    db.startRun({ id: 'B#1', ticket: 'B', job: 'build' });
-    const engine = { runbooks: { build: BUILD }, code: { report: () => 'reported' }, adapters: { agent: { run: async () => ({ status: 'done', result: 'x', leftOut: [part(said(n++))] }) }, tracker: local({ db }) } };
-    const look = async () => {
-      const w = db.waitingStep('B#1');
-      if (w) { db.setStep('B#1', w.id, 'waiting', { ...w.output, until: { ...w.output.until, at: 0 } }); db.moveRun('B#1', ['waiting'], 'running'); }
-      return executeRun(db, 'B#1', engine);
-    };
-    return { db, look, calls: () => n };
-  };
-  const s = world(() => 'the export');
-  for (let i = 0; i < 6; i++) await s.look();
-  assert.equal(s.calls(), 7);
-  assert.equal(s.db.entries('B', 'note').filter(e => e.key.startsWith('looks-again:')).length, 5);
-  assert.equal(s.db.entries('B', 'question').length, 0);
-  assert.equal(s.db.alarms().filter(a => a.ticket === 'B').length, 1);
-  assert.match(s.db.alarms().find(a => a.ticket === 'B').text, /looked again 5 times and the same part is still open/);
-  const moving = world(n => `the export, part ${n}`);
-  for (let i = 0; i < 9; i++) await moving.look();
-  assert.deepEqual(moving.db.alarms(), []);
 });

@@ -114,10 +114,10 @@ test('a ticket that repeats closed work goes back once, and `again` files it wit
   }
 });
 
-test('a proof that is not met with every ticket of its line done is a gap, once', async () => {
+test('a proof line that reads not met with every ticket of its line done is a gap, once', async () => {
   const s = world([{ verdict: 'met' }], { left: null }), { db } = s;
-  const red = { ...db, lines: id => db.lines(id).map(l => (l.line === 1 ? { ...l, mark: { state: 'not met', reason: 'the due date passed' } } : l)) };
-  assert.deepEqual(gapLines(red, db.ticket('G')).map(g => [g.why, g.reason]), [['red', 'the due date passed']]);
+  const red = { ...db, lines: id => db.lines(id).map(l => (l.line === 1 ? { ...l, state: 'not met', mark: { state: 'waiting', reason: 'no check-in has met the target yet' } } : l)) };
+  assert.deepEqual(gapLines(red, db.ticket('G')).map(g => [g.why, g.reason]), [['red', 'no check-in has met the target yet']]);
   const [g] = gapLines(red, db.ticket('G'));
   db.addEntry({ ticket: 'G', kind: 'note', key: 'gaps:G#1', body: { text: 'Looked.', looked: [{ name: g.name, why: g.why, finished: g.finished }] } });
   assert.deepEqual(gapLines(red, db.ticket('G')), []);
@@ -171,4 +171,23 @@ test('a finished ticket on no line that left a part open starts the look of a wa
   db.moveRun('G#1', ['running'], 'done', { reason: 'keep_open' });
   db.refreshStage('G');
   assert.equal(holdReason(db, db.ticket('G')).code, 'watch', 'that look read it');
+});
+
+test('a gap on a whole review (no open child, so no line list to judge) still files for the gap', async () => {
+  const db = open(':memory:');
+  const agent = { run: async () => ({ status: 'done', result: 'looked', verdict: 'more', lines: [{ line: 1, result: 'met', value: 'yes', evidence: 'x' }], tickets: [TICKET] }) };
+  const adapters = { tracker: local({ db }), agent };
+  const { code, waits } = builtins(adapters);
+  const c = createController(db, { lanes: [{ id: 'l', catchAll: true, slots: 4 }], slots: 4, runbooks: { review: REVIEW }, code, waits, adapters });
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', repo: 'desk', body: '## Done when\n- The export works\n- The list loads' });
+  db.setTypedProof('G', 1, typedProof());
+  db.upsertTicket({ id: 'A', source: 's', parent: 'G', job: 'build', intent: 'open', line: 1, repo: 'desk', title: 'Build the export', body: '## Done when\n- The export writes a file' });
+  db.startRun({ id: 'A#2', ticket: 'A', job: 'build' });
+  db.setStep('A#2', 'build/make', 'done', { status: 'done', result: 'Built.' });
+  db.moveRun('A#2', ['running'], 'done');
+  recordMissing(db, 'A', { run: 'A#2', step: 'build/make' }, LEFT);
+  db.upsertTicket({ id: 'A', source: 's', intent: 'closed' });
+  db.upsertTicket({ id: 'B', source: 's', parent: 'G', job: 'build', intent: 'closed', line: 2, repo: 'desk' });
+  for (let i = 0; i < 3; i++) { await c.tick(); await c.settle(); }
+  assert.deepEqual(db.children('G').filter(t => !['A', 'B'].includes(t.id)).map(t => withKey(t.title)), ['Add the export button']);
 });

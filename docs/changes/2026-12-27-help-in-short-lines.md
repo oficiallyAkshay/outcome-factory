@@ -1,0 +1,1 @@
+The command help now prints one command per line, none over 100 bytes. Each command's --help shows only its own usage, and every usage line comes from one list, so `slots check --unnamed` shows in the main help too. An unknown command prints the help once.

@@ -2,9 +2,9 @@
 // second `serve` stands down and anything that wants the engine reads its address from there instead of guessing a port.
 import { readFileSync, writeFileSync, renameSync, rmSync, mkdirSync, openSync, closeSync, writeSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, createHmac } from 'node:crypto';
 import { homedir } from 'node:os';
-import { startOf } from './proc-start.mjs';
+import { startOf, alive } from './proc-start.mjs';
 
 export const engineHome = (env = process.env) => env.OF_HOME || join(homedir(), '.outcome-factory');
 export const claimFile = (home = engineHome()) => join(home, 'engine.json');
@@ -17,7 +17,6 @@ export function readClaim(home = engineHome()) {
   } catch { return null; }
 }
 
-const alive = pid => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
 
 // The pid is the process that was recorded, not a later one that reused the number: alive, and (when a start time was
 // recorded) the same start time. A record without a start time is judged by the pid alone: claim() and lock() below still write
@@ -46,9 +45,23 @@ export function holder(home = engineHome()) {
 
 // Written after the port is bound, so the port in it is the real one; one rename, so a reader never sees half of it.
 // It also holds the API token (the file is readable by its owner only): a local tool reads it from here.
+// The file holds only the file token, derived from the owner credential: it opens every route but the owner-only ones (src/api.mjs ownerOnly).
 export const newToken = () => randomBytes(24).toString('hex');
+export const fileToken = owner => createHmac('sha256', String(owner)).update('file').digest('hex');
+// The owner credential for the owner's app and command line: OF_TOKEN in their environment, else <home>/owner.token (0600, written by serve
+// when OF_TOKEN is unset). Never in engine.json, which a job's tools read.
+export const ownerFile = (home = engineHome()) => join(home, 'owner.token');
+export function ownerToken({ home = engineHome(), env = process.env } = {}) {
+  if (env.OF_TOKEN) return env.OF_TOKEN;
+  try { return readFileSync(ownerFile(home), 'utf8').trim() || null; } catch { return null; }
+}
+export function keepOwnerToken({ home = engineHome(), token, env = process.env }) {
+  if (env.OF_TOKEN) return;
+  mkdirSync(home, { recursive: true });
+  writeFileSync(ownerFile(home), token + '\n', { mode: 0o600 });
+}
 export function claim({ home = engineHome(), port, version, pid = process.pid, now = new Date(), token }) {
-  const c = { pid, port, url: `http://127.0.0.1:${port}`, version, startedAt: now.toISOString(), ...(startOf(pid) && { procStart: startOf(pid) }), ...(token && { token }) };
+  const c = { pid, port, url: `http://127.0.0.1:${port}`, version, startedAt: now.toISOString(), ...(startOf(pid) && { procStart: startOf(pid) }), ...(token && { token: fileToken(token) }) };
   mkdirSync(home, { recursive: true });
   const tmp = `${claimFile(home)}.${pid}.tmp`;
   writeFileSync(tmp, JSON.stringify(c) + '\n', { mode: 0o600 });

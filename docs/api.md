@@ -41,14 +41,14 @@ a closed or cancelled ticket to an open state, or a restart lifts a stop, the ru
 makes the ticket `done` or `stopped`.
 
 A known path with the wrong method gets `405` and an `allow` header. An unknown path gets `404`.
-Errors are JSON with one shape: `{ "error": "message", "code": "not_found", "details"? }`. `code` is a machine word (`bad_request`, `unauthorized`, `forbidden`, `not_found`, `method_not_allowed`, `conflict`, `payload_too_large`, `not_implemented`, `answer_conflict`, `ticket_owned`, `not_in_tracker`, `no_outcome`, `no_line`, `no_blocker`, `not_outcome`, `cycle`, `crossing`, `layout_refused`, `busy`, `unavailable`, `timeout`, `bad_gateway`, `client_closed`, `internal`, `error`); `unavailable` is a `503` answer (a hook that has no secret); `timeout` is the `504` deadline; `bad_gateway` is the `502` answer when the planner agent fails; `client_closed` is `499`; `busy` is the `429` answer of a route that is at its limit (it sends `retry-after`); `error` is any other 4xx status with no word of its own; a failed config or lanes check is `bad_request` with the list of problems in `details`. `details` carries extra fields where a route has them. A `500` says only `internal error` and the engine logs the cause.
+Errors are JSON with one shape: `{ "error": "message", "code": "not_found", "details"? }`. `code` is a machine word (`bad_request`, `unauthorized`, `forbidden`, `not_found`, `method_not_allowed`, `conflict`, `payload_too_large`, `not_implemented`, `answer_conflict`, `ticket_owned`, `not_in_tracker`, `no_outcome`, `no_line`, `no_blocker`, `not_outcome`, `cycle`, `crossing`, `layout_refused`, `busy`, `unavailable`, `timeout`, `bad_gateway`, `client_closed`, `internal`, `error`); `unavailable` is a `503` answer (a hook that has no secret); `timeout` is the `504` deadline; `bad_gateway` is the `502` answer when the planner agent fails; `client_closed` is `499`; `busy` is the `429` answer of a route that is at its limit (it sends `retry-after`); `error` is any other 4xx status with no word of its own; a failed config or lanes check is `bad_request` with the list of problems in `details`. A JSON body is checked against its operation's `requestBody` schema in `openapi.json` before the handler runs: a body the spec refuses is `bad_request` with each fault in `details`. `details` carries extra fields where a route has them. A `500` says only `internal error` and the engine logs the cause.
 
 ## Token
 
-`serve` always runs with a token: `OF_TOKEN` when set, else one made at boot and written to the claim file (`engine.json`, readable by its owner only).
+`serve` always runs with a token: `OF_TOKEN` when set, else one made at boot and written to `owner.token` in the engine home (readable by its owner only). The claim file (`engine.json`) holds only a file token derived from it: it opens every route except the owner-only ones (answers, notes, file reads, npm setup, chat filing), which answer `401` to it. The owner's app and `outcome-factory` send the owner credential (`OF_TOKEN`, else `owner.token`).
 When a token is set, every `/api/` request, GET included, needs `Authorization: Bearer <token>`, else `401`. Only `GET /api/version` and `GET /api/blobs/:hash` are open (a blob's SHA-256 is its capability). The compare takes the same time for any wrong value.
 A request whose `Host` is not `localhost`, `127.0.0.1` or `[::1]`, or that carries a proxy header (`Forwarded`, `Via`, `X-Real-IP`, `X-Forwarded-*`, `Tailscale-*`), came through a proxy and gets `403` unless it names a login in `proxy.logins` (see Private network proxy). A bare request for `GET /api/blobs/:hash` with a foreign `Host` and no proxy header stays open. A page may call the API from the engine's own origin or an origin in `cors`, not from any local port.
-The engine adds the token to `index.html` as `<meta name="of-token">`. `EventSource` cannot send a header, so `GET /api/stream` also takes `?token=<token>`. Webhooks under `/hooks/` keep their signature and skip both checks.
+The engine never writes the token into a served page: `GET /` returns `index.html` as it is, so a local account that reads the page learns no token. The app is given the token another way. `EventSource` cannot send a header, so `GET /api/stream` also takes `?token=<token>`. Webhooks under `/hooks/` keep their signature and skip both checks.
 
 ## Private network proxy
 
@@ -82,7 +82,7 @@ the list stays. A field that only the clock or a stored engine mark moves (the t
 ## Runs
 
 A run's `state` is `running`, `waiting`, `interrupted`, `cancelling`, `cancelled`, `superseded`, `done` or `failed`.
-A run carries `slot` and `machine`. `slot` is the slot the run holds now: `local`, `remote`, `burst:<cell>`, or empty (a run that stays on this machine has no place and a reason in its stay note); a run that went on into work and has no job yet adds `+goes`. `machine` is the machine of its last try: `engine Mac`, `other Mac` or `cell:<id>`, never a slot kind such as `railway`. The rows `place:<run>` and `cell:goes:<run>` of the intake table no longer exist: the first start with this version copies the rows of live runs into `slot` and deletes every such row. The rows `here:`, `heremeta:`, `heretry:`, `versions:`, `nocell:` and a slot value `here` are deleted at start in the same way; nothing reads them. `GET /api/cells` takes `keptHere` and `pinned` from the sheets and the tries at each call, never from a stored row.
+A run carries `slot` and `machine`. `slot` is the slot the run holds now: `local`, `remote`, `burst:<cell>`, or empty (a run on this machine has no place); a run that went on into work and has no job yet adds `+goes`. `machine` is the machine of its last try: `engine Mac`, `other Mac` or `cell:<id>`, never a slot kind such as `railway`. The rows `place:<run>` and `cell:goes:<run>` of the intake table no longer exist: the first start with this version copies the rows of live runs into `slot` and deletes every such row. The rows `here:`, `heremeta:`, `heretry:`, `versions:`, `nocell:`, `stayswhy:`, `boundhere:`, `need:`, `needlog:`, `no-ability:`, `noability-asked:` and a slot value `here` are deleted at start in the same way; nothing reads them. The one record of placement is `failedat:<run>`, the places a run failed on, which dies with the run ([where a run may go](reference/lanes.md#where-a-run-may-go)).
 A try is one send of one agent step to one machine, kept in the `tries` table: the run, the step, the number of the try, the ticket, the machine, the hash of the machine's sheet, the needs of the run (JSON, from `needsOf`), a hash of the ticket text and its answers, the start and the end, `ended` and `why`. `ended` is `done`, `failed`, `lacked`, `cancelled` or `restart`. `lacked` means the step could not finish because of something that machine does not have, and it carries `reach`: `ticket` (the ticket's later runs also lack it: a blocked answer that says it needs the engine, a refusal of the job by the job runner, a job stopped at the longest time the machine allows, an archived repository) or `run` (this run only: rule files that cannot be built or sent, a push refused because the job rewrote the branch, no answer from the machine after the set number of tries). An account or usage limit, a cancel, an engine restart, heat, a single network drop, a cell that went down and a Railway call limit are never `lacked`. A step sent again after a result fault is the same try. An engine start closes every open try `restart`. A try records what happened and holds no verdict about where a ticket may run. `outcome-factory slots check --unnamed` prints one number, 0 when each step sent in the last 24 hours has a try that names its machine and sheet ([slots](reference/slots.md)).
 A run that ended `cancelled` stores its cause in `withdrawn_by`: `heat`, `order`, `pause`, `restart`, `person`, `ended`, `renumbered`, `sign`, `blocker`, `outcome`, `waits`, `moved`, `fix`, `parked`, `settled`, or a hold code (`stage`, `tracker`, `intent`, `gate`, `tworepos`, `unknownrepo`, `nojob`, `norepo`, `unfiled`, `kids`, `billing`, `question`, `fixes`, `watch`). There is no `other`: a cancel that names none stores none, and `outcome-factory stops --no-cause` counts it. `person` always has an entry of kind `person` with the key `person:<run id>`.
 
@@ -90,7 +90,7 @@ A run that ended `cancelled` stores its cause in `withdrawn_by`: `heat`, `order`
 A run's worktree is removed whenever the run ends; its ticket branch (`of/<ticket>` by default) stays while its pull request is open,
 and the next run of the ticket pushes to the same branch, so it updates the same pull request.
 
-A step that fails does not end its run, and only a failure in one of the owner's classes (money, client data, brand, security, accounts, deletion, release, owner) is asked: the step waits on a question, `Try again` or `Drop it` (`{ failure, asked }`, or `{ failure, joins: { ticket, round } }` when the same error already asks on another ticket of the same repository), and the question carries the class the step stored. `Try again` runs the step again with his note; only `Drop it` fails the run and stops the ticket. An agent RESULT of `failed` carries `result` (why), `tried` and `suggestion`. Any other failure, an agent `failed` included, is stored as an entry (`stepfail:<ticket>:<step>:<n>`, with what handled it in `stephandled:<ticket>:<step>:<n>`) and runs again `limits.unknownTries` times (default 3; 0 is no retry), each after a longer wait, with one instruction entry before each try (the try, the last reason, what was tried, what the agent suggested). The tries are counted for the ticket and the step since the step last passed, so a new run, a pause or a restart does not reset them. After the last, one fix ticket is filed (kind `unfinished` for an agent `failed`, titled "Unblock <ticket>: its step could not finish") and the ticket waits on it. With no fix to file, a ticket that is itself a fix, or a fix already filed for the step, nothing is asked and no second fix is filed: the step runs again after a wait that doubles (up to a day), and one alarm `engine:stuck:<ticket>:<step>` names the ticket, step and cause until the step passes or the ticket is Canceled or Done. After seven days of such retries with no pass the ticket moves to Backlog with a note, and runs nothing until a person moves it out. A fix ticket that is done, cancelled or failed holds nothing: the blocker comes off and the step runs again. A step the owner refused with Stop on the outbound screen is not retried.
+A step that fails does not end its run, and only a failure in one of the owner's classes (money, client data, brand, security, accounts, deletion, release, owner) is asked: the step waits on a question, `Try again` or `Drop it` (`{ failure, asked }`, or `{ failure, joins: { ticket, round } }` when the same error already asks on another ticket of the same repository), and the question carries the class the step stored. `Try again` runs the step again with his note; only `Drop it` fails the run and stops the ticket. An agent RESULT of `failed` carries `result` (why), `tried` and `suggestion`. Any other failure, an agent `failed` included, is stored as an entry (`stepfail:<ticket>:<step>:<n>`, with what handled it in `stephandled:<ticket>:<step>:<n>`) and runs again `limits.unknownTries` times (default 3; 0 is no retry), each after a longer wait, with one instruction entry before each try (the try, the last reason, what was tried, what the agent suggested). The tries are counted for the ticket and the step since the step last passed, so a new run, a pause or a restart does not reset them. After the last, one fix ticket is filed (kind `unfinished` for an agent `failed`, titled "Unblock <ticket>: its step could not finish") and the ticket waits on it. With no fix to file, a ticket that is itself a fix, or a fix already filed for the step, nothing is asked and no second fix is filed: the step runs again after a wait that doubles (up to a day), and one alarm `engine:stuck:<ticket>:<step>` names the ticket, step and cause until the step passes or the ticket is Canceled or Done. After seven days of such retries with no pass the ticket moves to Backlog with a note, and runs nothing until a person moves it out. A fix ticket that is done, cancelled or failed holds nothing: the blocker comes off and the step runs again. A landing step (`build/landed`) whose fix ticket closed while its pull request still has a failed check that is not red on main goes back to its agent with the failing log: up to three rounds, counted apart from the first fix rounds, the wait between them doubling from 30 minutes. A fix ticket for a landing that closes while its pull request is open with a failed check opens again and goes back to build. A step the owner refused with Stop on the outbound screen is not retried.
 
 A failed step's output, and the `finding` entry of a failed run, carry `kind`: `transient`, `conflict`, `checks-failed`,
 `billing`, `refused` (a push the remote turned away), `silent` (an agent alive with no output for `adapters.agent.silent` seconds,
@@ -169,9 +169,9 @@ carries `after` (the keys of the lines it follows, or `{ reason }`), null with n
 due proof, `{ value, made }` or `{ unread: true, reason }`; each is kept as one `sample` entry on the outcome, dated by `made` (the time
 the proof was made), and a check-in given again is kept once. A paused work stream stores `{ skipped: "stream paused" }`.
 After each check and on each engine tick, a proof line carries `mark` (src/proof-watch.mjs): `{ state, reason, since, from, lock? }`,
-its state (`locked`, `waiting`, `met` or `not met`, from `proofState`), when counting began, and the check-in its count restarted after.
+its state (`locked`, `waiting` or `met`, from `proofState`), when counting began, and the check-in its count restarted after.
 A line already met is never checked again. Neither the mark nor the tick files a ticket or asks the owner: a proof the count leaves red
-(not met, a check-in that misses after the one before it met the target, a Clock proof that missed 3 check-ins in a row and never met, or an unread check-in of this check) gets the proof check's why
+(a check-in that misses after the one before it met the target, a Clock proof that missed 3 check-ins in a row with no fix open, or an unread check-in of this check) gets the proof check's why
 step (src/proof-why.mjs), in the same session, on the work stream's build model (`models.build`, else `model`, else Claude's default:
 the CLI names it, so the resumed session does not keep the read step's small model). It answers `why: [{ line, pick, reason, ticket?,
 proof? }]`, one pick for each red proof: `not-yet` files nothing; `work` files one build ticket under the line (`ticket`: its title and
@@ -186,7 +186,9 @@ Code reads every typed proof; the proof check's session reads only judged-text p
 the configured model), is told each proof's source, where it is read and the method of its last good check-in, and changes nothing.
 An open owner question holds only the proofs of the lines it names (`watch`). An answer the engine cannot read goes back to the same
 session with the reason, twice; then each proof gets an unread check-in with that reason, and the owner is never asked. A met proof
-closes its line (state met, the tracker's tick) and emits "proof met".
+closes its line (state met, the tracker's tick) and emits "proof met". When a ticket under a line closes, the line's proof is read once
+more (the wake), on top of its own clock. A read where the data has not landed yet is pending: it files nothing and resets no count. A
+`work` fix for a red proof after a merge names the last merged ticket under the line and its pull request.
 
 The After rows of an outcome are checked as a set when its text is read: a row that closes a cycle (`a` after `b` after `a`, a line
 after itself) is stored as `after: { reason }` on each line it holds, such as
@@ -226,14 +228,17 @@ that fails the filing check also carries `filing`: `{ text: "Not fully filed", l
 fault; null when it passes. A ticket that is not an outcome has neither field.
 `GET /api/tickets` gives each line with a proof what its card draws: `typedProof` (its state and reason, its lock with the ticket
 count, its newest 7 check-ins with their reasons, and `next`) and `nextCheck`, the same as `GET /api/tickets/:id` gives; it reads the
-check-ins and the scheduler's records of the whole list at once, so its store reads do not grow with the count of proof lines. A line
+check-ins and the scheduler's records of the whole list at once, so its store reads do not grow with the count of proof lines. It keeps a
+check-in's `items` and `itemsCut` only on the newest check-in that has them; `GET /api/tickets/:id` sends them on every check-in. A line
 with no proof keeps the plain line record. The list has no `parents`, `locked`, `waitsFor` or `reason` (the lock is in `typedProof`).
 `typedProof.next` is the line's next check by the proof scheduler's own rule (src/proof-schedule.mjs `nextCheckOf`), the one both routes
 use: null for a met or locked proof, else `{ kind, at, event?, line? }`. `kind` is `running` (its outcome's check holds the line now;
 `at` is when it was taken), `due` (due now and waiting for its outcome's check; `at` is the clock time it fell due, else now), `clock`
 (`at` is the next clock time, counted from the unlock and the last check, so every read gives the same time: a proof on every 60
 minutes checked 20 minutes ago is next checked in 40 minutes), `daily` (an event that cannot come again: `at` is a day after the last
-check) or `event` (`at` null; `event` is the event it waits for, and `line` the line a `proof-met` event names).
+check) or `event` (`at` null; `event` is the event it waits for, and `line` the line a `proof-met` event names). A `running` next
+check also has `phase`: `queued` (no run has started), `held` (the engine could not start it; `holds` says on what) or `running`
+(`started`: when its run began, ms).
 Each ticket in the list also carries `heldBy`: `[{ id, lane, by }]`, the tickets that hold it with the work stream each sits in, so
 a graph draws a holder from another stream as a node and the hold as an edge (`by`: `blocker` for an open blocker, `question` for the
 ticket whose question a waiting run of it joined). Its `explain` is built from the engine's own fields: a held start names the pause
@@ -276,10 +281,20 @@ read), `file` (path, read), `command` (command, read), `board-query` (query), `m
 `anywhere` or a named machine: `engine Mac` (`ENGINE_MACHINE`, the Mac the engine runs on, always one) or a machine of `filing.machines`; a file or command source needs a machine. `proofFaults(proof, { machines, repos, select })` (`select: true` at the doors)
 returns each missing or wrong field by name (with `repos` given, a bare repository name not among them is refused), `[{ field, reason }]`. A check-in is `{ value, made }` (yes, no or a number; a stored 1
 or 0 of a `"yes"` proof reads as yes or no), `{ skipped: <reason>, made }` or `{ unread: <reason>, made }`; `checkInOf` also reads a
-stored sample row. `proofState(proof, checkIns, now, { locked, due })` gives `locked`, `waiting`, `met` or `not met`: with no window
+stored sample row. `proofState(proof, checkIns, now, { locked })` gives `locked`, `waiting` or `met`: with no window
 one value that meets the target meets it; with a window the values that meet it must run, with no miss between them, from the first
-to one made a window later, and a miss starts the run again, also after the run was long enough: the run that stands now is judged. Skipped and unread check-ins never count for or against the target. Not
-met means the line's due date passed.
+to one made a window later, and a miss starts the run again, also after the run was long enough: the run that stands now is judged. Skipped and unread check-ins never count for or against the target. A proof has no `not met` state and no due date: it
+waits for as long as it takes (a line's `not met` is a review's verdict only).
+
+**What a reader draws.** A proof may also carry `kind` (`count`, `streak`, `list` or `before-after`: how the number is drawn; with none
+the app chooses from the target) and `items` (`{ path, name, ok, is?, url? }`: where the named things behind the number are in the JSON
+text the source already gives; `path` is a dotted path to a list, `""` the whole text; `name`, `ok` and `url` are dotted paths inside
+one item; an item passes when `ok` is true, or, with `is`, when the value equals that text). `items` is refused for `judged-text` and
+with the `number` and `match` selectors, whose text is no JSON: print JSON and use `field:` or `count:`. No count reads `kind` or
+`items`, a change of one is no edit and restarts no count, and a save that sends none keeps the line's while the target and source
+stay. The read that gives the value also gives the items: a value check-in may carry `items` (`[{ name, ok, url? }]`, at most 50,
+each name at most 120 characters, `url` http or https only) and `itemsCut` (how many were left out; what does not pass is kept first). A fault in reading items never
+changes the value and never makes the check unread: the check-in is stored without them.
 
 The proof scheduler (src/proof-schedule.mjs) decides on each tick when a proof is due; it starts nothing, and its output is the list
 of outcomes with due proofs (`dueProofs(db)`: `[{ outcome, at, lines }]`). It reads only unlocked proofs of open outcomes, from their
@@ -295,17 +310,41 @@ outcome with no pending check. No webhook or public address is needed; webhooks 
 
 **Edit a proof.** `GET /api/tickets/:id/lines/:line/proof` reads one line's typed proof (`:line` is its number or its key), and
 `PUT` with `{ "proof": <the whole typed proof>, "by": "owner" | "<agent name>" }` saves it through the one proof writer
-(src/proof-write.mjs). Both answer `{ line, key, proof, state, reason, lock, checkIns, edits, next }` (`TypedProofView` in docs/openapi.json).
-A save runs the filing check and answers 400 with code `proof_refused` and each fault in `details`, or `no_by` with no `by`. A
+(src/proof-write.mjs). Both answer `{ line, key, proof, state, waitsOn, reason, lock, checkIns, edits, baseline, stalled, goalDate, next }` (`TypedProofView` in docs/openapi.json).
+Both `PUT` and the trial refuse a ticket that is not an outcome with 409 and code `not_an_outcome`: the reply names the outcome ticket to use when the work ticket belongs to one, and nothing is stored. A save runs the filing check and answers 400 with code `proof_refused` and each fault in `details`, or `no_by` with no `by`. A
 loosening (a value meets the new target and not the old, a target of another kind or unit, a shorter window or no window) is taken
 only from the owner: from anyone else it answers 403 with code `owner_only`, and nothing is written; an agent may tighten. No check-in
 is ever deleted. A new target judges the stored check-ins again (those since the last source change); a new source or `readOn` keeps
 every earlier check-in as history (`counts: false`) and the count starts again from the save; any other change keeps the count. Right
 after a save the engine counts the line again from the stored check-ins, so a shorter window or an easier target can meet it then.
 Each edit is kept on the line in `edits`: `[{ by, at, changes: [{ field, from, to }] }]`, oldest first; a first proof is no edit.
-`typedProof` on each line of `GET /api/tickets/:id` is the same view: `state` is `locked`, `waiting`, `met` or `not met` from the
+`typedProof` on each line of `GET /api/tickets/:id` is the same view: `state` is `locked`, `waiting` or `met` from the
 engine's live count, `lock` is `{ locked, waitsFor }`, and each check-in is `{ kind, value?, reason?, made, source?, counts }`,
 `reason` naming why a check-in was `skipped` or `unread`. A look stores a skipped check-in as `{ skipped: <reason> }`.
+These fields are facts for a reader. None sets a state, files anything or asks the owner:
+- `waitsOn`: null unless the proof is waiting, else one of `first-check` (no value yet), `target` (the newest value misses), `window`
+  (good so far, the window is not complete), `tickets` (the count is complete and build tickets are open), `last-check` (the count is
+  complete and needs one good check after the last merge) or `date` (the line runs until a date in its words).
+- `baseline`: `{ value, made, beforeWork }`, the oldest value of the present source, when there are 2 or more values, else null.
+  `beforeWork` is true when it was read before the first build ticket under the line was done, or none is done.
+- `stalled`: `{ since, days }` when the proof waits on `target` and its value has not moved for 14 days or more, over at least 2
+  value check-ins (`since`: when the present value was first read), else null.
+- `goalDate`: a date the line's own words hold (an ISO date, "within N days" or "weeks", "until <date>"), in ms, else null. A "within"
+  date is the line's stored `due`, and null once the owner answered "Watch 30 more days", which moves it.
+
+**Try an edit.** `POST /api/tickets/:id/lines/:line/proof/trial` with `{ "proof": <the whole typed proof>, "by": "owner" | "<agent name>" }`
+writes nothing and answers what `PUT` would: 200 with `{ ok, faults: [{ field, reason }], loosens: [text], restarts, kept, dropped,
+view }`. `view` is the typed proof as it would be right after the save, with `next`: the trial runs the save and its count and takes
+both back, so the two cannot differ. `loosens` names each loosening (from the owner they are no fault). `restarts` is true when the
+source or `readOn` changes, so the count starts again; `kept` and `dropped` count the readings that count now and still would, or no
+longer would. A draft the save would refuse is 200 with `ok: false`, its `faults`, `view: null`, `restarts: false` and both counts 0.
+A trial makes the next list read slower, so call it when the person stops editing or asks, never on each key.
+It is 400 `no_by` with no `by`, 404 for no such line, and 409 for a line with no proof (`no_proof`) or a closed outcome (`closed`).
+
+**The answer that settled a line.** Each line of both reads may carry `pick`: `{ ticket, round, at }` or null, on a met line that an
+answer of the owner settled: the ticket and round its `settled` names (a waived line), else, for a proof with target `yes` and trigger
+`ticket-done`, his newest answer on a done ticket under the line (never one the engine decided for him). The question and its options
+are in that ticket's entries. `GET /api/tickets` leaves `pick` out on a line with no proof and no pick.
 
 **Remove a line's proof.** `DELETE /api/tickets/:id/lines/:line/proof` with `{ by: "owner", reason, pick? }` takes the proof off a line that needs none, with a reason of at most 200 characters (the reason a new outcome's line gives in place of a proof). The line keeps the reason (`removed: { by, at, reason, pick }`), its check-ins stay as history, and no check is scheduled. With `pick` true (the default) the last recorded answer of his on a done ticket under the line meets it as a waived line; an answer on a ticket that is still open or was cancelled (a round turned down, a side question) does not, and neither does a done ticket with no answer. With `pick: false` the line review, or the outcome's review, judges it once its tickets are done, also when they were done before the removal. A met line stays met (409 `met`). A build session gets 403 `owner_only`, as does any `by` but `owner`; no reason is 400 `no_reason`, one over 200 characters 400 `reason_long`; no proof, a met line or a closed outcome is 409.
 
@@ -378,6 +417,10 @@ ordered list of short rules, each a string or `{ rule, source, workstream, lane,
 A runbook step may carry `label`: a short line in plain present tense (`Writing the change`, `Waiting for the merge`). A ticket's
 `now` and every step row (`GET /api/runs/:id`, the stream's `step` messages) carry the label from the runbook the run started
 with, or null.
+A ticket's `now` also carries `holder`, one word for who holds the step now: `owner` (the step waits on an open question), `github` (a wait or
+code step on GitHub: checks, merge, deploy, release), `spillproof` (the agent's newest call is a push, which the leak screen reads), `agent`
+(an agent step; `agent` then names the agent preset of the run, such as `claude-code`, `codex` or `gemini-cli`, as the run recorded it) or `engine`
+(every other step, and a step with no clear holder).
 
 A run carries `epoch`, which a takeover (a claim, or a move to running from another state) adds one to; a job renews its claim only at the epoch
 it started under, so a job that lost its run stops. A run that ends carries `end_reason`: `keep_open` (a review that wrote more work or asked, so
@@ -434,14 +477,16 @@ Answers `201 { key, added: true }`. Send the same `key` again and nothing more i
 Without a key the server makes one. The next tick reads the note as an answer to an open question, a new question, or an
 instruction. A comment on the tracker is never read.
 
+A note may also carry `spot`: `{ picture, x, y, w, h }`, a picture of the open question (its hash) and a box as parts of the picture's width and height. The engine cuts that part out of the picture, keeps the cut on the ticket as a file, and gives the build the note, the cut and the name of the change the picture shows, at its next step. The note answers nothing and stops nothing. A spot outside the picture, on a picture that is not in the question, or on a ticket with no open question is refused with 400. A note without a spot works as before.
+
 ## What's new
 
 `GET /api/notes?since=1.4.0` answers `{ entries }`: the notes feed of the newest release (shape: `schemas/notes.json`), app and engine
 notes, newest first, with only the entries of versions newer than `since`. Without `since`, every entry. No entry has an
 audience: an older feed's `audience` is dropped when the engine reads it. Each entry holds `version`,
 `date`, `title` (2 to 6 words on what the user can now do; every entry has one), `sentence` (the note, one sentence), `picture` (an https link to its drawn
-picture, which never moves; absent when it has none) and `steps` (the in-app walkthrough: a list of `{ target, text, until? }`, the control a
-step marks, what it says and the action that moves it on; absent when it has none). An older feed is read in this shape: its `line` is the
+picture, which never moves; absent when it has none) and `steps` (an older entry's in-app walkthrough: a list of `{ target, text, until? }`; a new
+entry has none). An older feed is read in this shape: its `line` is the
 sentence, a still is the picture, and a motion is dropped.
 The app keeps the version it last showed and sends it as `since`, so it shows what is new since it was last opened. The engine reads
 the feed from `releases/latest/download/notes.json` of the repository it updates from and keeps a good read 5 minutes. No release
@@ -462,9 +507,19 @@ checkout), `commit` and `branch` (from the page's `page.json`, else from git), a
 After the merge of page work (a pull request that changes `web/` in the repository whose `web/page.json` holds the app page), the
 build's report says `Not live` in place of `Done` while the served page does not hold the merge commit, and names both.
 
+## npm setup
+
+A build that needs npm setup asks once, with typed fields, when its release is ready. A package that is set up or put off raises no card.
+
+`GET /api/not-now` lists what the owner put off with Not now, for any question that has commands and for an npm setup card. Each row is `{ key, thing, choice, at, ticket, start }`: the thing asked (the repository and the commands), the choice he pressed ("Not now", or a choice that declines such as "Leave it archived"), the time, the ticket that asked and the button that starts it. The key is the repository and the list of commands, never the ticket and never the words, so a later ticket that asks the same thing raises no question: its build is told to take its way for "no" and the ticket carries a note. Two lists that are not the same list are asked again. `POST /api/not-now/start` with `{ key }` clears the entry, asks its question again on the ticket that asked and opens each ticket that ended for it; it answers `200 { key, opened, round? }`, 400 without a key, 403 to a build session or 404 when the key is not put off. An npm setup entry starts its setup.
+
+`POST /api/npm-setup/start` with `{ package }` is Set up npm on the quiet row of a package the owner put off. It clears the put-off, records the setup as running and opens again each ticket that ended for it, so the release runs after the setup. It answers `200 { package, opened }`, 400 without a package name, or 404 when the package is not put off and no ticket ended for it.
+
+`POST /api/npm-setup/run` with `{ package }` runs the npm setup steps of a package from the first step not done: check the machine, sign in, claim the name, add the trusted publisher, start the release (`src/npm-run.mjs`). It answers `202 { package, started }`, 400 without a package name, 404 when no setup is recorded, or 409 while one runs. `POST /api/npm-setup/stop` with `{ package }` ends the running npm process and keeps the finished steps: `200 { package, stopped }`. Both, and `/start`, answer 403 to a build session: only the owner's press starts a setup.
+
 ## Refused calls
 
-A timed call (the runner watch, the GitHub poll, the Clonometer check, the required-checks watch, the stray sweep, the screen status, the update check, the tracker pull and push, the filing of an off-tracker ticket) that GitHub or the tracker answers with a refusal no retry can clear (an HTTP 403 with no rate or write limit sign, a 404 or 410 for a thing the settings name, "Repository not found") is made once. The engine stores the call's inputs (a hash of the settings it reads, the id of this engine start and the sign-in it uses) and skips that call for that target while they stay the same. A rate or write limit, a 5xx answer, a timeout, a network fault and a 401 are no refusals and keep their timed retry. A read refused to the pool's sign-in is made once with the login in the same attempt. One alarm `engine:refused:<name>:<target>` names the call, the target and the answer; it clears at the next success, and a new refusal counts from 1.
+A timed call (the GitHub poll, the Clonometer check, the required-checks watch, the stray sweep, the screen status, the update check, the tracker pull and push, the filing of an off-tracker ticket) that GitHub or the tracker answers with a refusal no retry can clear (an HTTP 403 with no rate or write limit sign, a 404 or 410 for a thing the settings name, "Repository not found") is made once. The engine stores the call's inputs (a hash of the settings it reads, the id of this engine start and the sign-in it uses) and skips that call for that target while they stay the same. A rate or write limit, a 5xx answer, a timeout, a network fault and a 401 are no refusals and keep their timed retry. A read refused to the pool's sign-in is made once with the login in the same attempt. One alarm `engine:refused:<name>:<target>` names the call, the target and the answer; it clears at the next success, and a new refusal counts from 1.
 
 `POST /api/alarms/:key/retry` forgets one refusal, so the next pass calls once. The key is URL-encoded and is the alarm's whole key. It answers `200 { key, retry: true }`, or 404 when no refused alarm with that key stands. Each refused alarm in `GET /api/stats` carries `retry: true`.
 
@@ -597,12 +652,19 @@ and in `question` of an outcome review. The engine keeps the page and every loca
 also those reached with `../`) in the blob store before the worktree goes; a page made on a remote machine comes back with its branch (commit it, or put
 it under `.report/`). A file the page names that is missing, a path outside the worktree, or a page over 100 MB sends the question back to the agent once,
 with the names. The question holds `page: { title, id, entry, files, count, bytes }`, `files` mapping each kept path to its blob hash, so the page stays as
-long as the question does. `GET /api/questions/:ticket/:round/page` (token as every route) returns its `url`: a host of its own,
-`<id>.page.localhost:<port>`, which is another origin than the engine's, so a script in the page cannot read the token or call the API (its policy also allows
+long as the question does. `GET /api/questions/:ticket/:round/page` (token as every route) returns its `url`: a host of its own that names the page,
+`<ticket id>-<page title>.page.localhost:<port>` (lower case; letters, digits and hyphens; at most 63 characters before `.page`, which a browser needs; a second page of one ticket, or a title that shortens to the same text, gets `-2`, `-3` at the end; a title with no Latin letter gives the ticket id and the page's file name, or `page`). The engine keeps the map from each name to its page and names a page kept earlier at start, so a page has the same address for good. A name that maps to no page answers `404`. The old 64 character host still answers but no read gives it out. The host is
+another origin than the engine's, which is another origin than the engine's, so a script in the page cannot read the token or call the API (its policy also allows
 only its own files). Only a request from the engine machine with no proxy header opens it; it is never public and its address holds no secret. Videos answer
 range requests with 206. `GET /api/blobs/:hash` is as before: HTML downloads and never shows.
 
+**A press of Open page** is checked and recorded. Before it opens a tab, the app calls `POST /api/questions/:ticket/:round/press` with `{ "place": "needs"|"graph"|"sheet" }`. The engine writes the start record, asks for the page at its own host name (a real request) and answers `{ ok: true, url, press }`, or `{ ok: false, reason, press }` with one plain sentence: the page was removed, the page server did not start, or the engine is stopping. When nothing answers at the page's address, the engine starts the page server and waits up to 10 seconds. The app then calls `POST /api/presses/:id/end` with `{ "result": "loaded"|"reason"|"failed", "title", "url" }` (`id` is `press`): `loaded` means the new tab showed the page's own title at the recorded address, `reason` that the app showed the sentence. `outcome-factory questions check presses` counts them ([questions](reference/questions.md)). The API version is 0.18.0.
+
 A question can ask for a preview of its commit: `preview: { commit }` (a commit sha of 7 to 40 hexadecimal characters; an agent gives it in its RESULT line beside `page`).
+`POST /api/chat-presses` with `{ ticket, place }` records the start of a press on Chat about this question and answers `201` with `{ id, at }`. `place` is `needs` (the Needs page), `graph` or `mac` (the Mac app). `POST /api/chat-presses/:id/end` with `{ outcome, reason? }` records its end (`reason` is optional text, kept to 200 characters, shown in `--why` for a failed press): `ready` (the field takes text and Send can be pressed), `closed` (the closed note showed) or `failed`; a second end answers `409`. Each press keeps one start record and one end record, and `outcome-factory questions check chat-opens` counts them. The engine's own planted press uses the same two calls on the planted questions (`planted-chat-open`, `planted-chat-closed`): they are no tickets, `GET /api/questions/:ticket/chat` answers for them with no messages, and `POST` refuses them with `409`, so no model is called. API version 0.17.0.
+
+One chat serves every object that has a contract (`src/chat-kinds.mjs`): a kind is `question` or `proof`. `GET /api/chats/contracts` lists each contract: its `noun`, an `example` message, the `files` it takes and its `acts`, each with its label, its engine `route` or the named app `form` it opens, whether it needs a reason, whether it is a quick action, the `body` it sends and what it `takes` from a proposal (`text` for an edit, `ticket` for a filing). A question lists no action: a chat never answers it. A proof lists Check now, Check and count (the check route with `{ "count": true }`: the reading counts as a scheduled one does, shows who asked and moves no schedule), Mark met and Remove (each needs a reason), Open the edit (the Edit proof form, with the proposed text) and File the ticket (`POST /api/tickets/:id/lines/:line/file`, which files the proposed ticket under that line through the one ticket door). The app reads this one list. `GET /api/chats/:kind/:id` reads the chat of one object (a question's id is its ticket; a proof's id is `<outcome>:<line key>`, so an edited proof keeps its chat) with its `messages`, whether it is `open`, the words that say it is read only when it is closed, and its `acts` with their routes filled in. A met proof, a removed proof and an answered or closed question are read only; when a met proof opens again, the same chat opens again. `POST /api/chats/:kind/:id` with `{ text }` (and `files`: up to four `{ hash, transcript? }`, each a file already added to the object's ticket with `POST /api/tickets/:id/attachments`, for a proof the outcome; a voice note carries its `transcript`), or `{ retry: "<message id>" }` for a failed message, answers `200` with an AI SDK UI message stream (protocol v1): `start`, `text-start`, `text-delta`, `text-end`, one `tool-input-available` for each action the reply proposes, `finish`, then `[DONE]`. A reply that fails sends an `error` chunk instead. Stop (closing the connection) ends the reply and keeps the part that came, marked `stopped`. A reply that sends nothing for 90 seconds, or that a dropped connection or a restart cuts, ends as failed, keeps its part (`partial`) and is sent again with `retry`. A proposed action is a tool call and nothing more: the engine runs none, and an action that is not in the contract is dropped. It runs only when the owner presses it, through that action's own route. The reply agent gets a picture and a PDF as files it sees, a text file and a voice note's transcript as text, and is told the name of each file it cannot read. A file over 20 MB answers `413` and a kind the contract does not take answers `415`, each with the answer box's words, `details.text` holding the message text; the message stays in the chat marked failed. A closed chat answers `409`, a message that already has its reply answers `409`, and no such kind, object or message answers `404`. `POST /api/chat-presses` also takes `{ kind, id, place, version }` for any kind with a contract (`place` may be `outcome`), and its end is sent the same way; a press on a question is also kept in the question record that `questions check chat-opens` reads.
+
 `GET /api/questions/:ticket/chat` reads the chat of a ticket's questions: one chat across all its rounds, oldest message first, each with `from` (`owner` or `agent`), `text` and `at`. It reads the same after a restart and after a new round opens, and it reads when the question is closed. `POST /api/questions/:ticket/chat` with `{ text }` sends the owner's message to a read-only reply agent that uses the outcome chat's model setting. A message never goes through the answer: it records no answer, starts no round and changes no work. A closed question refuses a new message with 409. When the reply fails, the message stays and reads `status: "failed"`; send it again with `{ retry: "<message id>" }`. An answer sends the chat as it stands to the cell agent, the owner's words marked as his and the reply agent's as advice. A reply that comes after the answer shows in the chat and does not reach the cell agent.
 
 `POST /api/questions/:ticket/:round/preview` starts it, `GET` reads its state and `DELETE` stops it; all need the engine's token. The engine makes a clean worktree at
@@ -656,6 +718,19 @@ has its answer adds nothing when the request repeats the stored answer (`200`, `
 choice or text answers `409` with code `answer_conflict`. `409` when the ticket has no question in that round, `400` for a
 choice the question does not offer or for neither a choice nor text. A free note still goes to `/notes`.
 
+The app also sends `"by": "owner"` and, for a new page or file card, `"card": "page"` or `"file"`. The answer entry then keeps `by` and `card` beside `choice` and `text`; the proof of the real-reviews-used line counts them. The old card sends no `card`, and an answer by the supervisor or a build, or to a planted test question, never keeps either field.
+
+### What changed in a file since the version read
+
+A question that carries a plan or report gives each versioned file a `since` field. The engine keeps, for each ticket and file name, the versions the owner read: a version is read when he answers the question that held it, or when the app reports that he closed its card after he opened its text. An answer or a close from a build session or the chat marks nothing (`403`). The card compares with the last read version older than the one it shows, so a second look at the same question still shows the changes.
+
+```
+POST /api/tickets/T-1/files/read
+{ "round": 2, "name": "plan.md" }
+```
+
+Answers `200 { name, version, added }`; `409` when that round has no such file. `since` is `{ "whole": "first" }` when no older version was read, `{ "whole": "most" }` when more than half of the parts changed (the whole file is then the change), else `{ "from": <version>, "changes": [...], "removed": [...] }`. Each change has `status` (`added`, `changed` or `moved`), `kind` (heading, paragraph, item, row or code), the `heading` it is under, its new `text`, and its `old` text (a changed part) or `from` heading (a moved part). A change of only spaces or line ends is no change.
+
 ## Stats
 
 ```json
@@ -676,7 +751,7 @@ Claim-to-done is `ended - started` of runs that ended `done`, newest first: the 
 
 `tracker_limit` (Linear): `{ until, remaining, calls }`. `until` is the end of the tracker's rate limit, or `null` when none holds; `calls` lists the tracker calls of the last hour by kind (`issues`, `issueUpdate`, ...), most first. While a limit holds, the board shows one line with its end and the kind that used the most calls.
 
-`proof_wait`: `{ last, avg_ms, max_ms }` of the newest 10 proof checks, newest first. Each entry of `last` is `{ run, outcome, at, started, waited_ms, held?, manual? }`: `at` is when the check was taken, `started` when its run started, `waited_ms` the wait between them, and `held` what held it while it waited (a check that started at once has none). A check starts beside builds on a hot machine too, at most 2 at a time. `outcome-factory proof waits` prints the newest 20.
+`proof_wait`: `{ last, avg_ms, max_ms }` of the newest 10 proof checks, newest first. Each entry of `last` is `{ run, outcome, at, started, waited_ms, held?, manual? }`: `at` is when the check was taken, `started` when its run started, `waited_ms` the wait between them, and `held` what held it while it waited (a check that started at once has none). A check starts beside builds on a hot machine too, and every due check starts at once. `outcome-factory proof waits` prints the newest 20.
 
 ## Throughput
 
@@ -802,6 +877,8 @@ notification from stalling the stream.
 
 A page the engine serves may call the API from its own origin. A front end on another origin or port must be listed in the config.
 To allow other origins, set `"cors": ["https://ui.example"]` in the config (`"*"` allows any).
+`GET /api/alive` is answered by the engine alone: `{ alive, pass, passAgeMs }`, the age of the engine's last pass. When the engine is away, the front process answers a list from its last answer with the headers `x-engine-away: true` and `x-engine-away-since` (when it went away), and answers any other request at once with `503 { error: "engine away", engineAway: true, since }`, so the window can hold a save. A save that carries an `idempotency-key` header lands once: the engine stores the key and its answer, a copy sent again gets that answer again (`x-replayed: true`), and a copy whose answer was lost with a stopped engine gets `409 { applied: "unknown" }` and never runs again. The engine starts the front process again within 2 seconds when it dies; after 3 deaths in a minute it raises the alarm `engine:front-dies` once and tries again with a growing wait (1 s, 2 s, 4 s, up to 1 minute). The engine never answers on the port itself, so an open window keeps its page while the front process is away.
+
 Preflight `OPTIONS` answers `204`. The `x-total-count` and `x-change` headers are exposed. Every `/api/` answer carries `x-change`, the change number of the board when the answer was written.
 
 ## Lanes
@@ -821,13 +898,13 @@ cool spell. A Railway cell has no heat rule. `heat.total` of `GET /api/stats` is
 
 `GET /api/cells` also gives `free` (one entry `{kind, code, why}` for each free slot, so its length is the slot count less the busy slots) and `waiting` (one entry `{ticket, title, code, why}` for each ready or waiting ticket). The `code` of a free slot is one of `starts-next`, `no-ready-ticket`, `none-may-run-here`, `machine-down`, `over-load`, `no-fresh-sheet`, `heat`; the `why` of a ticket is the text on its card. A ticket is never said to wait for a slot while a free slot may host it. `GET /api/cells/unexplained` gives `{ "unexplained": n }`: the number `slots check --unexplained` prints. The cells that runs take are two lists, `local` and `remote`. A cell is `null` when it is free; else it
 holds its `run`, `ticket`, `title`, `repo`, `lane` and the `step` that runs now. Without remote slots (`adapters.agent.remoteSlots`)
-`remote` is empty and `local` has one cell for each slot. `side` is apart from the slots: `{ limit, runs }`, the setting `sideJobs`
+`remote` is empty and `local` has one cell for each slot. `side` is apart from the slots: `{ limit, runs }`, the setting `sideJobs` (which counts no review and no proof check)
 and the side jobs that run on this machine now (an outcome's review, a proof check, a done report, a filing run), each with its `job`. `remoteDownUntil` is set while no run is placed on the other machine,
 because its last job was not taken or 3 jobs in a row failed there with the same words, with `remoteDownReason`, the reason line the job runner gave
 (or the words of those failures). A hold that comes once the other machine has taken no job for longer than `downSec` (no
 finished step there since the first hold) raises one engine alarm (`engine:remote-down`) with that reason; a shorter outage raises
 none, however many runs it held. A finished step there closes it, and the stream sends the cleared alarm (`recovered`).
-`keptHere` counts the open tickets with a need that a step gave, by its name, and the holds an earlier version wrote, as `old:<kind>`. `pinned` lists the same tickets by the same names, each as `{ ticket, repo, lacks, step, since }`: the ticket's repository, the name it needs (for an old hold its whole reason), the step, and when it was written. A run goes only where the settings give every name it needs ([where a run may go](reference/lanes.md#where-a-run-may-go)). A need goes when the ticket is over, its text changes or a person answers on it; an old hold goes when the next step of its ticket starts.
+`keptHere` and `pinned` are always empty objects: nothing keeps a ticket for this machine, and a run goes by the one rule ([where a run may go](reference/lanes.md#where-a-run-may-go)). They stay for the readers that check the fields are there.
 `remoteHeldFor` is `"load"` while no new run is placed there because its last meter is past
 `adapters.agent.remoteSlots.guard`; runs already there go on. With `adapters.agent.burst`, `burst` is the open burst (`id`, `openedAt`, `cells` asked, `running`,
 `state`), or `null` when none is open, `burstCells` is the third row (each Railway cell that is `up` or `starting`, with its `commit`, `latest` (false when main has a newer change to the files the cell runs) and its `run` or
@@ -849,23 +926,23 @@ stops now, a busy one too. It answers `{ closed, cells: [{ id, gone }] }`; `gone
 Without a burst block it answers 409. The burst then stays stopped: `POST /api/burst/start` starts it again on the next tick and answers
 `{ started }`, false when it was not stopped (409 without a burst block).
 
-`PUT /api/config/slots` with `{ "total": 10, "remote": 4 }` sets the machine total (the config key `slots`) and the remote cells
-(`adapters.agent.remoteSlots.slots`) in one write, and answers `{ "total", "local", "remote" }`. Both are whole numbers, `total`
-at least 1 and `remote` from 0 to `total`; a body that breaks a rule answers 400 with that rule and writes nothing. Remote cells
-with no `adapters.agent.remoteSlots` in the config, or a total the lanes' own slots do not add up to (only lanes by label share
-the machine total), answer 409 with the reason. The placing rule and `GET /api/cells` take the counts at once, with no restart. A
-lower remote count stops no run on the other machine: no new run goes there until fewer run than the count.
+`PUT /api/config/slots` with any of `{ "production-mac": 4, "railway": 3, "this-mac": 6 }` sets each count it names and changes no
+other, and answers all three. Each is a whole number of 0 or more (`production-mac` and `this-mac` up to 1000, `railway` up to
+`burst.maxCells`), or `null` to go back to the value in the settings file; a body that breaks a rule answers 400 with that rule and
+writes nothing. `production-mac` with no `adapters.agent.remoteSlots` in the config answers 409. No count limits another: no total is
+stored or read. The placing rule and `GET /api/cells` take the counts at once, with no restart. A lower count stops no run there: no
+new run goes there until fewer run than the count.
 
 Every slot count is written through one function and kept in one table on the board, `slot_counts`: one row for each change, with
-the time, the name (`total`, `other-mac`, `railway`), the old value, the new value and the source (`app or API`, `command` or
+the time, the name (`production-mac`, `railway`, `this-mac`), the old value, the new value and the source (`app or API`, `command` or
 `first start`). The old value of a row is the new value of the row before it, and the newest row of a name is the count in force. A
-write of the value already in force adds no row. `total` is 1 to 1000, `other-mac` is 0 to `total` and `railway` is 0 to
-`burst.maxCells`; a refused write changes nothing and names the fault. `PUT /api/config/slots`, `PUT /api/cells/limits` (its
-`remote` is `other-mac` and its `burst` is `railway`; `null` goes back to the value in the settings file and records that change) and
-`outcome-factory slots set <name> <n>` all call it, and it writes the settings file too, so the file shows the same numbers. The
-engine reads the counts from the table. A hand edit of a count in the file changes nothing and is never recorded: one alarm names
-both numbers and the command to run. The engine Mac count is `total` less `other-mac`. `GET /api/config/slots` answers
-`{ used, changes }`: the counts the engine uses and every row, oldest first.
+write of the value already in force adds no row. The rows of the old `total` and `other-mac` stay as the record: at the first start
+`this-mac` is the old total less the old `other-mac`, and `production-mac` is the old `other-mac`. `PUT /api/config/slots`,
+`PUT /api/cells/limits` (its `remote` is `production-mac` and its `burst` is `railway`; `null` goes back to the value in the settings
+file and records that change) and `outcome-factory slots set <name> <n>` all call it, and it writes the settings file too, so the
+file shows the same numbers. The engine reads the counts from the table. A hand edit of a count in the file changes nothing and is
+never recorded: one alarm names both numbers and the command to run. `GET /api/config/slots` answers `{ used, changes }`: the counts
+the engine uses and every row, oldest first.
 
 `GET /api/config/models` answers `{ "models" }`: the model of each kind of job. `PUT /api/config/models` with
 `{ "build": "sonnet", "review": "opus" }` changes the ones it names and answers the same shape. The jobs are `build` (every ticket
@@ -980,6 +1057,6 @@ The keys match the Linear pull, which reads only what changed since its cursor, 
 A new event wakes the controller at once instead of at the next interval.
 The server listens on 127.0.0.1, so a webhook reaches it through a tunnel or a reverse proxy.
 
-`POST /api/limiter/turn` with `{ kind, key }` gives a job's GitHub write its turn from the one limiter: `{ go: true }`, or `{ go: false, at, error }` with the next try. `POST /api/limiter/settle` with `{ kind, key, error }` tells the limiter how the write ended (`error` null for a pass). A job's own token, which the engine derives from the API token, opens only these two routes and `POST /api/spillproof/found` with `{ slug, line }`, which a job sends after it made a repository private again because a second Spillproof audit found a leak: the engine raises one alarm for the owner. The `gh` a job finds first on its PATH (`adapters/agent/gh-shim.mjs`) calls them: a read goes straight to GitHub, a write waits for its turn, and with the engine out of reach it waits and says so. A job with no limiter address has its write refused, and the error names the limiter.
+`POST /api/limiter/turn` with `{ kind, key }` gives a job's GitHub write its turn from the one limiter: `{ go: true }`, or `{ go: false, at, error }` with the next try. `POST /api/limiter/settle` with `{ kind, key, error }` tells the limiter how the write ended (`error` null for a pass). A job's own token, which the engine derives from the API token, opens only these two routes and `POST /api/spillproof/found` with `{ slug, line }`, which a job sends after it made a repository private again because a second Spillproof audit found a leak: the engine raises one alarm for the owner. The `gh` a job finds first on its PATH (`adapters/agent/gh-shim.mjs`) calls them: a read goes straight to GitHub, a write waits for its turn, and with the engine out of reach it waits and says so. A job with no limiter address has its write refused, and the error names the limiter. The other machine's jobs get their address from `limiter.farUrl` in the config, never from `webhooks.publicUrl`: set it to the engine machine's own address on the private network, served (for example with `tailscale serve`) on a port that has no Funnel. A `farUrl` on port 443, 8443 or 10000 is ignored, since those ports can be public. The job token is still required.
 
-`POST /api/window-times` keeps the times the window measures, because the engine cannot time a wait alone: while its one thread is busy, a request waits before the engine knows of it. The body is `{ rows }`, 1 to 1,000 rows of `{ at, kind, ms, jobs?, ok, what }`: `at` the time in milliseconds, `kind` one of `read`, `poll`, `save`, `held`, `draw` or `restart`, `ms` the time measured, `jobs` the jobs running then (the engine adds the number running now when the sender gives none), `ok` false for a failure or a given-up wait, and `what` the route pattern or the page name, never an id, a title or a text. A row with another field, or a `what` that holds an id, a number of six digits or more or a space, is refused with 400 and nothing of its batch is saved. Each row is one JSON object a line in `state/window-times.jsonl` beside the work database. The newest 20,000 reads and the newest 5,000 rows of each other kind stay, in the order they came; a failed read or poll (`ok` false) has its own cap of 200, so failures never push real rows out. A line without a numeric `at` and a known `kind`, such as one that uses `ts`, is dropped at the next write. The file is written whole beside itself and renamed over the old one, so a restart in the middle of a write leaves every line valid JSON.
+`POST /api/window-times` keeps the times the window measures, because the engine cannot time a wait alone: while its one thread is busy, a request waits before the engine knows of it. The body is `{ rows }`, 1 to 1,000 rows of `{ at, kind, ms, jobs?, ok, what }`: `at` the time in milliseconds, `kind` one of `read`, `poll`, `save`, `held`, `draw` or `restart`, `ms` the time measured, `jobs` the jobs running then (the engine adds the number running now when the sender gives none), `ok` false for a failure or a given-up wait, and `what` a method, one space and the route pattern (such as `GET tickets/{id}`) or a page name, never an id, a title or a text. A row with another field, or a `what` that holds an id, a number of six digits or more or any other space, is left out and the good rows of its batch are saved. The answer is `{ saved, leftOut, why }`, where `why` counts the left-out rows by reason, so a sender never splits a batch. A body that is not a list of 1 to 1,000 rows is refused with 400. Each row is one JSON object a line in `state/window-times.jsonl` beside the work database. The newest 20,000 reads and the newest 5,000 rows of each other kind stay, in the order they came; a failed read or poll (`ok` false) has its own cap of 200, so failures never push real rows out. A line without a numeric `at` and a known `kind`, such as one that uses `ts`, is dropped at the next write. The file is written whole beside itself and renamed over the old one, so a restart in the middle of a write leaves every line valid JSON.

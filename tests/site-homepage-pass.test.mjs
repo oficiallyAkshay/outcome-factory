@@ -85,14 +85,16 @@ test('the footer column headings are h2 after the page headings, styled as befor
 });
 
 test('the demo window title uses no long dash', () => {
-  for (const f of ['story.js', 'story3.js']) assert.doesNotMatch(read(f), /Outcome Factory (—|\\u2014)/, f);
+  for (const f of ['story3.js']) assert.doesNotMatch(read(f), /Outcome Factory (—|\\u2014)/, f);
 });
 
 test('the page holds one Footfall credit, in the closing footer, at 4.5:1 or more', () => {
   const html = read('index.html'), wraps = html.match(/data-footfall/g) || [];
   assert.equal(wraps.length, 1);
   assert.match(html, /<section class="scene dark closer" id="download">[\s\S]*data-footfall[\s\S]*<\/section>/);
-  const css = read('scenes/polish3.css'), tok = (n) => css.match(new RegExp(`--${n}: (#[0-9a-f]{6})`))[1];
+  const css = read('scenes/polish3.css'), tokens = read('tokens.css');
+  const tok = (n) => { const v = css.match(new RegExp(`--${n}: (#[0-9a-f]{6}|var\\(--[\\w-]+\\))`))[1];
+    return v[0] === '#' ? v : tokens.match(new RegExp(`${v.slice(4, -1)}: (#[0-9a-f]{6})`))[1]; };
   const mute = css.match(/:root \.ffwrap \.footfall-footer \.k-pow \{ --k-mute: var\(--(tx-\d)\); \}/)[1];
   const rgb = (s) => [1, 3, 5].map((i) => parseInt(s.slice(i, i + 2), 16));
   const lum = (c) => c.map((v) => (v /= 255) <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4).reduce((s, v, i) => s + v * [0.2126, 0.7152, 0.0722][i], 0);

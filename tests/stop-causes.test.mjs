@@ -226,3 +226,24 @@ test('a database it cannot read prints no number and exits 1', async () => {
     assert.equal(r.stdout.trim(), '');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('a renumber that cancels the old open run writes a stopped entry and the inputs record', () => {
+  const db = open(':memory:');
+  const id = ticketRun(db, 'F-1');
+  db.upsertTicket(T('F-2'));
+  assert.ok(db.startRun({ id: 'r-F-2', ticket: 'F-2', job: 'ship', lane: 'main' }));
+  db.renumber('F-1', 'F-2');
+  const r = db.run(id);
+  assert.equal(r.state, 'cancelled');
+  assert.ok(r.inputs, 'the run keeps the record of its inputs');
+  assert.equal(db.entries('F-2').filter(e => e.kind === 'stopped' && e.body.run === id).length, 1);
+});
+
+test('startRun refuses a missing ticket and a closed one', () => {
+  const db = open(':memory:');
+  assert.equal(db.startRun({ id: 'x#1', ticket: 'NONE-1', job: 'ship' }), false);
+  db.upsertTicket(T('G-1'));
+  db.upsertTicket({ id: 'G-1', source: 'local', intent: 'closed' });
+  assert.equal(db.startRun({ id: 'x#2', ticket: 'G-1', job: 'ship' }), false);
+  assert.equal(db.run('x#2'), undefined);
+});

@@ -157,6 +157,23 @@ test('a repository that does not allow auto-merge keeps a pin pull request whose
   assert.ok(!f.calls.some(a => a[0] === 'pr' && a[1] === 'merge' && !a.includes('--auto')));
 });
 
+test('a fresh pin pull request that is not clean yet raises no failure; an old one does', async () => {
+  const mk = created => {
+    const f = fake({ 'ci.yml': wf(OLD) }, { prs: [{ number: 4, created_at: created }] }); const inner = f.kernel.gh;
+    f.kernel.gh = async args => {
+      if (args[0] === 'pr' && args.includes('--auto')) throw new Error('GraphQL: Auto merge is not allowed for this repository (enablePullRequestAutoMerge)');
+      if (args[0] === 'pr' && args[1] === 'view') return JSON.stringify({ mergeStateStatus: 'UNKNOWN' });
+      return inner(args);
+    };
+    return f;
+  };
+  const seen = [];
+  await pinOne('o/R', rel, mk(new Date().toISOString()).kernel, undefined, r => seen.push(r));
+  assert.deepEqual(seen, []);
+  await pinOne('o/R', rel, mk(new Date(Date.now() - 9 * 3_600_000).toISOString()).kernel, undefined, r => seen.push(r));
+  assert.equal(seen.length, 1);
+});
+
 test('a green pin pull request that will not merge puts the reason in the alarm', async () => {
   const db = open(':memory:');
   const seen = [];
@@ -179,4 +196,27 @@ test('a green pin pull request that will not merge puts the reason in the alarm'
   };
   await watchPins(db, { kernel, log() {} });
   assert.match(db.alarms().find(a => a.key === pinAlarmKey('o/R')).text, /behind v9\.9\.9 \(its pin pull request did not merge: Resource not accessible by personal access token\)/);
+});
+
+test('a repository that refuses rebase merges has its pin pull request squashed', async () => {
+  const f = fake({ 'ci.yml': wf(OLD) }); const inner = f.kernel.gh;
+  f.kernel.gh = async args => (args[1] === 'repos/o/R' ? JSON.stringify({ default_branch: 'main', allow_rebase_merge: false, allow_squash_merge: true }) : inner(args));
+  await pinOne('o/R', rel, f.kernel);
+  const m = f.calls.filter(a => a[0] === 'pr' && a[1] === 'merge');
+  assert.ok(m.length && m.every(a => a.includes('--squash') && !a.includes('--rebase')));
+});
+
+test('a repository whose settings hide the merge methods still merges its pin pull request by the method it allows', async () => {
+  const f = fake({ 'ci.yml': wf(OLD) }); const inner = f.kernel.gh; const tried = [];
+  f.kernel.gh = async (args, o) => {
+    if (args[0] === 'pr' && args[1] === 'merge') {
+      tried.push(args.filter(a => /^--(rebase|squash|merge|auto)$/.test(a)).join(' '));
+      if (args.includes('--auto')) throw new Error('GraphQL: Pull request is in clean status (enablePullRequestAutoMerge)');
+      if (args.includes('--rebase')) throw new Error('gh exited 1: GraphQL: Rebase merges are not allowed on this repository. (mergePullRequest)');
+    }
+    return inner(args, o);
+  };
+  const seen = []; await pinOne('o/R', rel, f.kernel, undefined, r => seen.push(r));
+  assert.deepEqual(seen, []);
+  assert.ok(tried.includes('--squash'), tried.join(' | '));
 });

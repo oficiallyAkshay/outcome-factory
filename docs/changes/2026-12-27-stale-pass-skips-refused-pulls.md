@@ -1,0 +1,1 @@
+The stale pass leaves a green draft pull request, or one that a branch rule blocks, alone: it no longer tries a merge that GitHub refuses every 5 minutes or writes a "did not merge" finding each hour.

@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { createServer } from 'node:net';
-import { install, doctor, engineFaults } from '../src/setup.mjs';
+import { install, doctor, engineFaults, format } from '../src/setup.mjs';
 import { open } from '../src/db.mjs';
 import { exec } from '../adapters/exec.mjs';
 import { loadConfig } from '../src/config.mjs';
@@ -59,7 +59,7 @@ test('doctor passes a good setup and names the fix for each failure', async () =
   const src = configRepo();
   const good = await doctor(join(src, 'outcome-factory.json'), { run: okRun, env: { LINEAR_API_KEY: 'k', PATH: '/bin' }, node: '22.13.0', ...here });
   assert.deepEqual(good.lines.filter(l => !l.ok).map(l => l.name), []);
-  assert.deepEqual(good.lines.map(l => l.name), ['node', 'node:sqlite', 'gh auth', 'agent cli', 'agent login', 'tracker key', 'config', 'outbound screen', 'signed-in browser', 'spillproof', 'engine faults', 'port']);
+  assert.deepEqual(good.lines.map(l => l.name), ['node', 'node:sqlite', 'gh auth', 'agent cli', 'agent login', 'tracker key', 'config', 'outbound screen', 'signed-in browser', 'browser logins', 'spillproof', 'engine faults', 'port']);
   // With no browser setting, the doctor line says the words a run gets in OF_BROWSER_ERROR, and it still passes (a browser is optional).
   assert.equal(good.lines.find(l => l.name === 'signed-in browser').detail, NO_BROWSER);
 
@@ -129,6 +129,14 @@ test('doctor fails a config whose agent step names a missing index file', async 
   assert.match(line.detail, /gone\.md/);
 });
 
+test('doctor passes the config check on a fresh init, whose index folder holds no shipped file', async () => {
+  const src = tmp('of-fresh-');
+  execFileSync('node', [join(root, 'bin/of.mjs'), 'init', src], { stdio: 'ignore' });
+  const r = await doctor(join(src, 'outcome-factory.json'), { run: okRun, env: { LINEAR_API_KEY: 'k', PATH: '/bin' }, node: '22.13.0', ...here });
+  const line = r.lines.find(l => l.name === 'config');
+  assert.equal(line.ok, true, line.detail);
+});
+
 test('the template runs every job in a lane or a pool and has a README that explains every field', () => {
   const cfg = loadConfig(join(root, 'template/outcome-factory.json'));
   const pooled = new Set(cfg.pools.flatMap(p => p.jobs));
@@ -138,6 +146,26 @@ test('the template runs every job in a lane or a pool and has a README that expl
   for (const k of Object.keys(JSON.parse(readFileSync(join(root, 'template/outcome-factory.json'), 'utf8')))) assert.match(readme, new RegExp('`' + k + '`'), `README misses ${k}`);
   for (const k of ['id', 'key', 'values', 'catchAll', 'slots', 'jobs', 'order']) assert.match(readme, new RegExp('`' + k + '`'));
   assert.ok(Array.isArray(JSON.parse(readFileSync(join(root, 'template/tools.json'), 'utf8'))));
+});
+
+test('doctor after init has no FAIL and no line over 200 characters, and SKIPs what is not set up', async () => {
+  const dir = tmp('of-');
+  execFileSync(process.execPath, ['--no-warnings', join(root, 'bin/of.mjs'), 'init', '.'], { cwd: dir, encoding: 'utf8', env: { ...process.env, LINEAR_API_KEY: '' } });
+  const r = await doctor(join(dir, 'outcome-factory.json'), { run: async (c, a) => { if (c === 'spillproof') throw new Error('nf'); return okRun(c, a); }, env: { PATH: '/bin' }, node: '22.13.0', ...here });
+  const out = r.lines.map(format);
+  assert.deepEqual(out.filter(l => l.startsWith('FAIL') && !/^FAIL (gh auth|agent|port)/.test(l)), []);
+  assert.equal(r.lines.find(l => l.name === 'config').ok, true);
+  assert.deepEqual(out.filter(l => l.split('\n').some(x => x.length > 200)), []);
+  assert.match(out.find(l => l.includes('signed-in browser')), /^SKIP /);
+  assert.match(out.find(l => l.includes('spillproof')), /^SKIP /);
+});
+
+test('doctor lists each missing index file once, on its own line', async () => {
+  const src = configRepo();
+  for (const f of ['build', 'review']) writeFileSync(join(src, `runbooks/${f}.json`), readFileSync(join(src, `runbooks/${f}.json`), 'utf8').replaceAll(/index\/[a-z-]+\.md/g, 'index/gone-x.md'));
+  const r = await doctor(join(src, 'outcome-factory.json'), { run: okRun, env: { LINEAR_API_KEY: 'k', PATH: '/bin' }, node: '22.13.0', ...here });
+  const lines = r.lines.find(l => l.name === 'config').detail.split('\n').filter(l => /gone-x\.md/.test(l));
+  assert.equal(lines.length, 1);
 });
 
 test('the CLI runs doctor and prints a pass or fail line per check', () => {
@@ -206,4 +234,16 @@ test('doctor takes the gh sign-in for GitHub Issues with no GITHUB_TOKEN, and ch
   const none = await doctor(file, { run: async (cmd, args) => (cmd === 'gh' && args[0] !== 'auth' ? Promise.reject(new Error('no')) : okRun(cmd, args)), env: { PATH: '/bin' }, node: '22.13.0', ...here, tokenOf: () => '' });
   const key = none.lines.find(l => l.name === 'tracker key');
   assert.deepEqual([key.ok, key.detail], [false, 'GITHUB_TOKEN not found and gh is not signed in']);
+});
+
+test('doctor tells a missing config to run init and a broken one to fix the file', async () => {
+  const src = mkdtempSync(join(tmpdir(), 'of-nocfg-'));
+  const opts = { run: async () => '', env: {}, node: '22.13.0' };
+  const none = await doctor(join(src, 'outcome-factory.json'), opts);
+  assert.match(none.lines.find(l => l.name === 'config').fix, /outcome-factory init/);
+  writeFileSync(join(src, 'broken.json'), '{ not json');
+  const broken = await doctor(join(src, 'broken.json'), opts);
+  const fix = broken.lines.find(l => l.name === 'config').fix;
+  assert.match(fix, /^fix .*broken\.json/);
+  assert.doesNotMatch(fix, /init/);
 });

@@ -20,3 +20,14 @@ export function ghEnv({ folder, limiter, spillproof, env = process.env, node = p
 
 // The Spillproof setting of the config, as the variables the shim reads. On is the default: only `enabled: false` writes OF_SPILLPROOF=off.
 export const spillVars = c => (c?.enabled === false ? { OF_SPILLPROOF: 'off' } : { ...(c?.command && { OF_SPILLPROOF_CMD: c.command }), ...(c?.privateList && { OF_SPILLPROOF_LIST: c.privateList }) });
+
+// The address the other machine's jobs reach the limiter at: its own setting `limiter.farUrl` (a private-network address, served on a
+// port that has no Funnel), never webhooks.publicUrl. A port Funnel can open to the public internet (443, 8443, 10000) is refused.
+export function farLimiterUrl(cfg) {
+  const raw = cfg?.limiter?.farUrl;
+  if (!raw) return null;
+  let u; try { u = new URL(raw); } catch { return null; }
+  const port = Number(u.port || (u.protocol === 'https:' ? 443 : 80));
+  if ([443, 8443, 10000].includes(port)) return null;
+  return String(raw).replace(/\/+$/, '');
+}

@@ -2,4 +2,5 @@
  "key":{"type":"string","minLength":1,"maxLength":500},
  "source":{"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9._-]*$","maxLength":100},
  "type":{"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9._-]*$","maxLength":100},
- "ticket":{"oneOf":[{"$ref":"ticket#/$defs/id"},{"type":"null"}]},"payload":{"type":"object"}}}
+ "ticket":{"oneOf":[{"$ref":"ticket#/$defs/id"},{"type":"null"}]},"payload":{"type":"object"}},
+ "$defs":{"payloads":{"properties":{"pr.merged":{"type":"object","required":["number"],"properties":{"number":{"type":"integer","minimum":1}}}}}}}

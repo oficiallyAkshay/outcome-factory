@@ -1,19 +1,19 @@
 /* Footer v3: three calm zones, a hairline on top */
-footer.foot { padding: 56px var(--pad) 28px; border-top: 1px solid #1f1f22; background: #0d0c0a; color: #6f6b63; font-size: 14px; }
+footer.foot { padding: 56px var(--pad) 28px; border-top: 1px solid var(--of-c-1f1f22); background: var(--of-ground); color: var(--of-c-6f6b63); font-size: 14px; }
 .foot .fgrid { width: min(1240px, 100%); margin: 0 auto; display: grid; grid-template-columns: 1.3fr 1.2fr 1fr; gap: 40px; align-items: start; text-align: left; }
-.foot .fbrand { display: flex; align-items: center; gap: 10px; color: #f2efe9; font-size: 17px; font-weight: 600; letter-spacing: -.01em; }
-.foot .fbrand .inf { width: 28px; height: 29px; color: var(--of-paper, #f2efe9); flex: none; }
-.foot .fline { margin: 10px 0 0; color: #a9a59d; font-size: 14px; }
+.foot .fbrand { display: flex; align-items: center; gap: 10px; color: var(--of-paper); font-size: 17px; font-weight: 600; letter-spacing: -.01em; }
+.foot .fbrand .inf { width: 28px; height: 29px; color: var(--of-paper, var(--of-paper)); flex: none; }
+.foot .fline { margin: 10px 0 0; color: var(--of-c-a9a59d); font-size: 14px; }
 .foot .fcols { display: flex; gap: 56px; }
 .foot .fcol { display: flex; flex-direction: column; gap: 10px; }
-.foot .fcol h2 { margin: 0 0 4px; font-size: 12px; font-weight: 600; letter-spacing: .12em; text-transform: uppercase; color: #6f6b63; }
-.foot .fcol a { color: #a9a59d; text-decoration: none; transition: color .2s; }
-.foot .fcol a:hover, .foot .fcol a:focus-visible { color: #f2efe9; }
-.foot .fcol a small { margin-left: 6px; font-size: 12px; color: #6f6b63; }
+.foot .fcol h2 { margin: 0 0 4px; font-size: 12px; font-weight: 600; letter-spacing: .12em; text-transform: uppercase; color: var(--of-c-6f6b63); }
+.foot .fcol a { display: inline-flex; align-items: center; min-height: 24px; color: var(--of-c-a9a59d); text-decoration: none; transition: color .2s; }
+.foot .fcol a:hover, .foot .fcol a:focus-visible { color: var(--of-paper); }
+.foot .fcol a small { margin-left: 6px; font-size: 12px; color: var(--of-c-6f6b63); }
 .foot .fnote { display: flex; flex-direction: column; align-items: flex-start; gap: 12px; }
-.foot .fbadge { display: inline-block; padding: 3px 10px; border: 1px solid #2c2e34; border-radius: 999px; background: #141516; color: #a9a59d; font-size: 12px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; }
-.foot .fnote p { margin: 0; color: #a9a59d; }
-.foot .fbase { width: min(1240px, 100%); margin: 44px auto 0; padding-top: 18px; border-top: 1px solid #141516; font-size: 12px; color: #6f6b63; text-align: left; }
+.foot .fbadge { display: inline-block; padding: 3px 10px; border: 1px solid var(--of-c-2c2e34); border-radius: 999px; background: var(--of-c-141516); color: var(--of-c-a9a59d); font-size: 12px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; }
+.foot .fnote p { margin: 0; color: var(--of-c-a9a59d); }
+.foot .fbase { width: min(1240px, 100%); margin: 44px auto 0; padding-top: 18px; border-top: 1px solid var(--of-c-141516); font-size: 12px; color: var(--of-c-6f6b63); text-align: left; }
 @media (max-width: 900px) {
   .foot .fgrid { grid-template-columns: 1fr; gap: 32px; }
 }

@@ -44,7 +44,7 @@ test('with the engine out of reach the write waits, says so once, and goes out w
   const r = rig(async (url) => { if (/turn$/.test(url) && down-- > 0) throw new Error('ECONNREFUSED'); return { ok: true, status: 200, json: async () => ({ go: true }) }; });
   assert.equal(await main(['issue', 'create'], r.opts), 0);
   assert.equal(r.said.length, 1);
-  assert.match(r.said[0], /limiter cannot be reached.*goes out when the engine is back/);
+  assert.match(r.said[0], /waits for the limiter: it cannot be reached.*goes out when the limiter is back/);
   assert.equal(r.ran.length, 1);
 });
 
@@ -93,4 +93,13 @@ test('the engine gives a turn to the job token on the two limiter routes only', 
     assert.equal((await fetch(`${base}/api/runs`, { headers: { authorization: `Bearer ${jobToken('engine-token')}` } })).status, 401);
     assert.ok(db.limitLogs().some(l => l.kind === 'pr.merge' && l.event === 'turn'));
   } finally { api.close(); }
+});
+
+test('the other machine reaches the limiter at limiter.farUrl, never at webhooks.publicUrl', async () => {
+  const { farLimiterUrl } = await import('../adapters/agent/job-gh.mjs');
+  const cfg = { webhooks: { publicUrl: 'https://hooks.example.invalid' } };
+  assert.equal(farLimiterUrl(cfg), null, 'the public webhook address is no limiter address');
+  assert.equal(farLimiterUrl({ ...cfg, limiter: { farUrl: 'http://engine-mac.tail.invalid:7421/' } }), 'http://engine-mac.tail.invalid:7421');
+  for (const port of [443, 8443, 10000]) assert.equal(farLimiterUrl({ limiter: { farUrl: `https://engine-mac.tail.invalid:${port}` } }), null, `port ${port} has Funnel`);
+  assert.equal(farLimiterUrl({ limiter: { farUrl: 'https://engine-mac.tail.invalid' } }), null, 'a bare https address is port 443');
 });

@@ -6,6 +6,7 @@
 // is finished, with no copy, by the next run of the same plan. A plan with `into` (an open outcome's id) in place of `outcome` adds its
 // tickets to that outcome under the same rules: the outcome's Chat tab files through it (src/chat.mjs).
 import { shownOf } from './lanes.mjs';
+import { browserFaults, withBrowser } from './browser-field.mjs';
 import { createHash } from 'node:crypto';
 import { REPAIR_ROLE } from './main-red.mjs';
 import { checkFiling } from './filing-check.mjs';
@@ -50,7 +51,7 @@ export function planKey(plan) {
 // body, repo, line, blockers }) in plan order. into: the open outcome the tickets go under, with no new outcome and no fates.
 // The fields a plan knows, at each level: a field outside them is a fault that names it (checkPlan), never dropped in silence.
 const KNOWN = { plan: ['key', 'into', 'outcome', 'tickets', 'fates', 'allowOff'], outcome: ['title', 'goal', 'lines', 'proofs', 'reasons', 'stream', 'parent', 'sections'],
-  ticket: ['key', 'title', 'body', 'done', 'repo', 'role', 'priority', 'line', 'blockers'], fate: ['outcome', 'fate', 'why'] };
+  ticket: ['key', 'title', 'body', 'done', 'repo', 'role', 'priority', 'line', 'blockers', 'browser'], fate: ['outcome', 'fate', 'why'] };
 const RESERVED = ['done when', 'other outcomes'];
 const unknownIn = (x, known, where) => (x && typeof x === 'object' && !Array.isArray(x) ? Object.keys(x).filter(k => !known.includes(k)).map(k => `${where}${k}`) : []);
 export function unknownFields(plan) {
@@ -63,7 +64,8 @@ export function shapePlan(plan) {
   const lines = (Array.isArray(o.lines) ? o.lines : []).map(lineText).filter(Boolean);
   const tickets = (Array.isArray(plan?.tickets) ? plan.tickets : []).map((t, i) => {
     const done = (Array.isArray(t?.done) ? t.done : []).map(text).filter(Boolean);
-    return { key: text(t?.key) || `t${i + 1}`, title: text(t?.title), body: done.length ? `${text(t?.body)}\n\n${doneSection(done)}`.trim() : text(t?.body),
+    const body = done.length ? `${text(t?.body)}\n\n${doneSection(done)}`.trim() : text(t?.body), browser = t?.browser ?? null;
+    return { key: text(t?.key) || `t${i + 1}`, title: text(t?.title), body: browser && typeof browser === 'object' && !Array.isArray(browser) ? withBrowser(body, browser) : body, browser,
       repo: text(t?.repo) || null, role: text(t?.role) || null, priority: t?.priority ?? null, line: Number.isInteger(t?.line) ? t.line : null, blockers: (Array.isArray(t?.blockers) ? t.blockers : []).map(text).filter(Boolean) };
   });
   const repos = [...new Set(tickets.map(t => t.repo).filter(Boolean))];
@@ -138,7 +140,7 @@ function order(tickets, fault) {
 //  - repos, labels, team: as the filing check reads them. screen: the config's screen rules. machines: the config's filing.machines,
 //    the machines a typed proof may be read on (src/proof-write.mjs).
 // Returns { key, ok, faults, notes, shaped, order }.
-export function checkPlan(db, plan, { streamsFor = () => () => null, inStream = () => [], repos = [], labels = null, team = null, screen = {}, parentJob = 'review', defaultJob = 'build', machines, repoInfo, home: fixHome = null, streams = [] } = {}) {
+export function checkPlan(db, plan, { streamsFor = () => () => null, inStream = () => [], repos = [], labels = null, team = null, screen = {}, parentJob = 'review', defaultJob = 'build', machines, repoInfo, home: fixHome = null, streams = [], browserApps = [] } = {}) {
   const key = planKey(plan), p = shapePlan(plan), extra = [];
   const fault = (ticket, rule, text) => extra.push({ ticket, rule, text });
   const round = roundOf(db, p.parent, parentJob), moved = round ? [{ ticket: PLAN_OUTCOME, rule: 'parent', text: `the parent ${p.parent} is a work ticket: the outcome is filed under its outcome ${round}` }] : [];
@@ -157,12 +159,17 @@ export function checkPlan(db, plan, { streamsFor = () => () => null, inStream = 
       else if (RESERVED.includes(x.title.toLowerCase())) fault(PLAN_OUTCOME, 'plan', `section "${x.title}" is written by the filing itself: name it otherwise`);
     }
   }
-  if (!p.tickets.length) fault(PLAN_OUTCOME, 'plan', 'the plan has no ticket');
+  // An outcome that only runs a schedule has no ticket of its own: its clock makes them. Every line then holds a watch-only proof on a
+  // clock, and the fates name what it waits for (the wait is part of the one write that makes the outcome).
+  const scheduled = !p.into && p.lines.length > 0 && p.lines.every((_, i) => p.proofs.some(x => x?.line === i + 1 && x.proof?.watchOnly === true && x.proof?.trigger?.type === 'clock'));
+  if (!p.tickets.length && !scheduled) fault(PLAN_OUTCOME, 'plan', 'the plan has no ticket: an outcome with no ticket gives every line a watch-only proof on a clock (docs/filing.md, "An outcome that only runs a schedule")');
   const keys = new Set();
   for (const t of p.tickets) {
     if (keys.has(t.key)) fault(planId(t.key), 'plan', `two tickets have the key ${t.key}`);
     keys.add(t.key);
     if (!t.title) fault(planId(t.key), 'plan', 'has no title');
+    // A ticket's browser object: a name the settings lack, or a change with no method or path, is refused with the known names.
+    if (t.browser !== null) for (const f of browserFaults(t.browser, browserApps)) fault(planId(t.key), 'browser', f);
     if (t.role && t.role !== REPAIR_ROLE) fault(planId(t.key), 'plan', `has the role "${t.role}": a plan ticket may take only the role ${REPAIR_ROLE}`);
     if (t.priority !== null && !Object.hasOwn(PRIORITIES, t.priority)) fault(planId(t.key), 'plan', `has the priority ${JSON.stringify(t.priority)}: give one of ${Object.keys(PRIORITIES).join(', ')}`);
     for (const b of t.blockers) {
@@ -191,7 +198,8 @@ export function checkPlan(db, plan, { streamsFor = () => () => null, inStream = 
   // A plan ticket that waits on an open ticket under another outcome is refused: the outcomes link instead (src/ring.mjs crossingOf).
   const every = [...db.tickets().filter(x => x.id !== outcome.id), outcome, ...tickets], crossing = (w, b) => crossingOf(every, w, b, x => x.id === outcome.id);
   // Into an open outcome: its own filing faults are not this plan's, so only the faults of the plan's tickets count.
-  const all = checkFiling(outcome, home ? [...db.children(home.id), ...tickets] : tickets, { streamOf, repos, labels, team, crossing, home: fixHome, board: every });
+  const all = checkFiling(outcome, home ? [...db.children(home.id), ...tickets] : tickets, { streamOf, repos, labels, team, crossing, home: fixHome, board: every,
+    rows: scheduled ? p.proofs.map(x => ({ line: x.line, proof: x.proof })) : [] });
   const mine = new Set(tickets.map(t => t.id));
   const checked = home ? { faults: all.faults.filter(f => mine.has(f.ticket)), notes: all.notes.filter(n => mine.has(n.ticket)) } : all;
   // The fates: each named fate names an open outcome; another open outcome of the work stream with none is kept (defaulted).

@@ -1,19 +1,28 @@
 // The load test of the live board's size (tests/fixtures/load-board.mjs): 6,400 tickets, 8 jobs writing, and a client in its own
 // process reading and saving as the app window does. It prints one table of how long the window waits.
-// Until the switch-on ticket lands it reports; from then on a slow route fails the gate. Set OF_LOAD_ENFORCE=1 to see it fail.
+// A read whose slowest 1 in 100 waits over the limit fails the gate on Linux. On macOS the table is only printed: the shared macOS runners
+// stall every route at random, and this test was 13 of the 17 failed macOS legs of pull requests in 4 hours, against 1 of 90 failed Linux
+// legs (2026-12-28). OF_LOAD_ENFORCE=1 holds the limit anywhere.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { run, table, OUTCOMES, PER_OUTCOME, JOBS, WINDOW_MS } from './fixtures/load-board.mjs';
 
-const ENFORCED = false;
-const enforce = ENFORCED || process.env.OF_LOAD_ENFORCE === '1';
+const enforce = process.platform !== 'darwin' || process.env.OF_LOAD_ENFORCE === '1';
 
-test(`the window of a ${OUTCOMES * (PER_OUTCOME + 1)}-ticket board with ${JOBS} jobs writing is answered, and its waits are printed`, { timeout: 60_000 }, async () => {
-  const r = await run();
-  const t = table(r.samples, r.calibMs);
+test(`the window of a ${OUTCOMES * (PER_OUTCOME + 1)}-ticket board with ${JOBS} jobs writing is answered, and its waits are printed`, { timeout: 90_000 }, async () => {
+  let r = await run(), t = table(r.samples, r.calibMs);
+  const slowReads = x => x.rows.filter(y => y.slow && y.route.startsWith('GET ')).map(y => y.route);
+  // A stall of a shared runner slows every route once, at random. A read that is really slow is slow again in a second window, so a
+  // read fails the gate only when it is slow in both.
+  if (enforce && slowReads(t).length) {
+    console.log(`first window, slow reads: ${slowReads(t).join(', ')}; a second window runs`);
+    const first = new Set(slowReads(t)), second = await run(), t2 = table(second.samples, second.calibMs);
+    r = second; t = { ...t2, rows: t2.rows.map(y => ({ ...y, slow: y.slow && first.has(y.route) })) };
+  }
   console.log(`load of the live board: ${r.tickets} tickets, ${r.jobs} jobs, ${WINDOW_MS / 1000} s window, board built in ${(r.built / 1000).toFixed(1)} s, ${enforce ? 'enforced' : 'reports only'}\n${t.text}`);
   assert.equal(r.jobs, JOBS);
   for (const route of ['GET /api/version', 'GET /api/tickets (500)', 'GET /api/tickets/:id', 'POST /api/tickets/:id/notes', 'GET /api/questions (open)'])
     assert.ok(t.rows.some(x => x.route === route && x.n >= 1), `the client got answers on ${route}`);
-  if (enforce) assert.deepEqual(t.rows.filter(x => x.slow).map(x => x.route), [], 'routes whose slowest 1 in 100 waited over the limit');
+  // A read that waits over the limit fails the gate. A save (POST) is printed, not enforced: the target is the reads.
+  if (enforce) assert.deepEqual(slowReads(t), [], 'reads whose slowest 1 in 100 waited over the limit');
 });

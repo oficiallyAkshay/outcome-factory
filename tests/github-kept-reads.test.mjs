@@ -33,11 +33,16 @@ const fault = (status, err, body = '') => {
 const pull = { state: 'open', merged: false, mergeable: true, mergeable_state: 'clean', head: { ref: 'b', sha: 'abc', repo: { full_name: 'o/r' } }, base: { ref: 'main', repo: { full_name: 'o/r' } } };
 const check = (id, status, conclusion) => ({ id, name: 'gate', status, conclusion, html_url: `https://x/${id}`, details_url: `https://x/actions/runs/${id}/job/1` });
 
-test('a pull request look is REST reads only, each once, with the lent token', async () => {
-  const { g, calls } = world(args => (/pulls\/7$/.test(args[2]) ? pull : /check-runs/.test(args[2]) ? { check_runs: [check(1, 'completed', 'success')] } : { statuses: [] }));
+test('a pull request look is REST reads only, each once, with the lent token; the rules of its base are read once a day', async () => {
+  const { g, calls } = world(args => (/pulls\/7$/.test(args[2]) ? pull : /check-runs/.test(args[2]) ? { check_runs: [check(1, 'completed', 'success')] }
+    : /rules\/branches/.test(args[2]) ? [{ type: 'required_status_checks', parameters: { required_status_checks: [{ context: 'gate' }] } }] : { statuses: [] }));
+  const look = ['ghs_lent: gh api -i repos/o/r/pulls/7', 'ghs_lent: gh api -i repos/o/r/commits/abc/check-runs?per_page=100', 'ghs_lent: gh api -i repos/o/r/commits/abc/status?per_page=100'];
   const p = await g.pr(7);
   assert.deepEqual([p.state, p.head, p.checks.failing, p.checks.pending], ['open', 'abc', [], []]);
-  assert.deepEqual(calls, ['ghs_lent: gh api -i repos/o/r/pulls/7', 'ghs_lent: gh api -i repos/o/r/commits/abc/check-runs?per_page=100', 'ghs_lent: gh api -i repos/o/r/commits/abc/status?per_page=100']);
+  assert.deepEqual(calls, [...look, 'ghs_lent: gh api -i repos/o/r/rules/branches/main']);
+  calls.length = 0;
+  await g.pr(7);
+  assert.ok(!calls.some(c => /rules|protection/.test(c)), calls.join('\n'));
 });
 
 test('main is read over REST: a running or cancelled commit is passed over, the newest finished run decides', async () => {
@@ -96,4 +101,14 @@ test('a 404 of a kept read stays a 404: its headers never read as a spent limit'
 
 test('the answer of gh api -i is read as its status, ETag and body', () => {
   assert.deepEqual(readAnswer('HTTP/2.0 200 OK\r\nEtag: "x"\r\n\r\n{}\r\n\r\n'), { status: 200, etag: '"x"', body: '{}\r\n\r\n' });
+});
+
+test('a merged pull request is not asked for again, an open one still is', async t => {
+  const keepDir = mkdtempSync(join(tmpdir(), 'of-kept-'));
+  t.after(() => rmSync(keepDir, { recursive: true, force: true }));
+  const merged = { ...pull, state: 'closed', merged: true, merged_at: '2026-12-26T10:00:00Z' };
+  const answer = args => `HTTP/2.0 200 OK\r\nEtag: "e"\r\n\r\n${JSON.stringify(/pulls\/8$/.test(args[2]) ? merged : /pulls\/7$/.test(args[2]) ? pull : /check-runs/.test(args[2]) ? { check_runs: [] } : { statuses: [] })}`;
+  const asked = [];
+  for (const n of [8, 7, 8, 7]) { const w = world(answer, { keepDir }); await w.g.pr(n); asked.push(...w.calls.filter(c => /pulls\/\d+( |$)/.test(c)).map(c => /pulls\/(\d+)/.exec(c)[1])); }
+  assert.deepEqual(asked, ['8', '7', '7'], 'pull 8 is asked once; pull 7, still open, is asked each time');
 });

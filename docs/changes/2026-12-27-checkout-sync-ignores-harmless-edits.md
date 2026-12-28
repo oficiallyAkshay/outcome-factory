@@ -1,0 +1,1 @@
+A managed checkout with untracked files or edits the update does not touch is now fast-forwarded before a command proof runs. Only an edit that clashes with the update, or a diverged history, leaves it alone, and the proof's check-in is unread with that reason.

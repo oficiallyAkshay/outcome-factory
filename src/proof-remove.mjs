@@ -20,11 +20,16 @@ export function removeLineProof(db, outcome, l, { by, reason, pick = true }) {
   db.removeProof(outcome, l.line, { by, reason: why, pick: pick !== false });
 }
 
+// His last answer among one ticket's `answers`: never one the engine decided for him (its round has a decision). Null with none.
+export const lastOwnAnswer = (answers, decisions) => {
+  const decided = new Set(decisions.map(d => d.round));
+  return answers.filter(a => fromOwner(a) && !decided.has(a.round)).at(-1) ?? null;
+};
+
 // The owner's answer on each done ticket under line `line`, oldest ticket first: { ticket, round }. Only the last answer of a ticket
 // counts, and only once the ticket is done: an answer on an open or cancelled ticket (a round turned down, a side question) is no pick.
 const answersUnder = (db, outcome, line) => ticketsUnder(db, outcome, line).filter(t => t.stage === 'done' && t.intent !== 'cancelled').flatMap(t => {
-  const decided = new Set(db.entries(t.id, 'decision').map(d => d.round));
-  const last = db.entries(t.id, 'answer').filter(a => fromOwner(a) && !decided.has(a.round)).at(-1);
+  const last = lastOwnAnswer(db.entries(t.id, 'answer'), db.entries(t.id, 'decision'));
   return last ? [{ ticket: t.id, round: last.round }] : [];
 });
 

@@ -28,7 +28,7 @@ function setup(...turns) {
   const go = () => runJob(db, { run: 'A#1', runbook: RUNBOOK, ticket: db.ticket('A'), adapters: { agent, tracker: local({ db }) }, code: {} });
   return { db, go, heard };
 }
-const done = (...findings) => ({ status: 'done', result: 'found', findings, attachments: findings.map(f => f.image) });
+const done = (...findings) => ({ status: 'done', skill: 'skills/audit@pinned', parts: [{ part: 'all', ran: 'ran' }], result: 'found', findings, attachments: findings.map(f => f.image) });
 const choiceOf = (q, start) => q.choices.find(c => c.label.startsWith(start));
 const named = (q, name) => (q.attachments ?? []).some(a => a.name === name);
 

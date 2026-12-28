@@ -294,6 +294,40 @@ export async function faultReturns(db, adapters = {}) {
   return n;
 }
 
+// A fix ticket for a landing (its fault record names a step that lands a pull request) closes only when that pull request is merged or
+// closed. One that ended while the pull request is open with a failed check goes back to its build, with the failing checks as its
+// instruction. Each fix is looked at once in LANDING_LOOK_MS, and once the pull request is merged or closed, never again.
+export const LANDING_LOOK_MS = 10 * 60_000;
+export async function landingFixReturns(db, adapters = {}) {
+  let n = 0;
+  for (const fix of faultFixes(db)) {
+    const t = db.ticket(fix);
+    if (!t || !ended(t) || db.kv(`landlook:${fix}`) === 'over') continue;
+    const rec = recordsOf(db, fix).find(r => /(^|\/)landed$/.test(r.body?.step ?? '') && r.body?.ticket);
+    if (!rec) continue;
+    const { ticket: broke, step } = rec.body, last = Number(db.kv(`landlook:${fix}`) ?? 0);
+    if (db.now() - last < LANDING_LOOK_MS) continue;
+    db.kv(`landlook:${fix}`, String(db.now()));
+    if (db.runsOf(broke).some(r => db.step(r.id, step)?.state === 'done')) { db.kv(`landlook:${fix}`, 'over'); continue; }
+    const run = db.runsOf(broke).findLast(r => db.pr(r.id)), pr = run && db.pr(run.id), bt = db.ticket(broke);
+    if (!pr || !bt) continue;
+    const hub = adapters.githubFor?.(bt) ?? adapters.github;
+    const p = await Promise.resolve(hub?.pr?.(pr)).catch(() => null);
+    if (!p) continue;
+    if (p.state !== 'open') { db.kv(`landlook:${fix}`, 'over'); continue; }
+    const failing = p.checks?.failing ?? [];
+    if (!failing.length) continue;
+    const key = `landback:${fix}:${db.keyed(`${K.back}${fix}:`).length + 1}`;
+    if (exact(db, key)) continue;
+    const text = `This fix ticket closed while pull request ${pr} of ${broke} is still open and its check still fails: ${failing.join(', ')}${p.checks.ran?.length ? ` (run ${p.checks.ran.join(', ')})` : ''}. A fix for a landing closes only when that pull request is merged or closed. Build the change again so the check passes.`;
+    const opened = t.stage === 'done' ? db.reopenDone(fix, adapters.tracker?.name ?? null, { by: 'engine' }) : db.reopen(fix, adapters.tracker?.name ?? null);
+    if (!opened) continue;
+    sendFixBack(db, fix, { record: key.slice(`landback:${fix}:`.length), text, then: () => put(db, key, fix, `The fix closed with the pull request ${pr} still red: it is sent back to its build.`, { pr, failing }) });
+    n++;
+  }
+  return n;
+}
+
 // Send the fix ticket back to its build behind the revert (when there is one), with `text` as the instruction. A new round of its facts
 // starts. Done once for each record; a restart finds the entries and finishes whatever is missing.
 export function sendFixBack(db, fix, { revert = null, record, text, then = null }) {

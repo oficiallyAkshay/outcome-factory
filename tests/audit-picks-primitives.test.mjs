@@ -21,7 +21,7 @@ const FINDINGS = [
   { key: 'no-security-policy', title: 'No security policy', problem: 'The repository has no security policy.', evidence: 'repo root' },
   { key: 'stale-pull-request', title: 'A stale pull request', problem: 'Pull request 105 is three weeks old.', evidence: 'pr 105' },
 ];
-const OUT = { status: 'done', result: 'Two findings.', findings: FINDINGS };
+const OUT = { status: 'done', skill: 'skills/audit@pinned', parts: [{ part: 'all', ran: 'ran' }], result: 'Two findings.', findings: FINDINGS };
 const RB = id => ({ id, steps: [{ id: 'make', kind: 'agent', index: 'i.md' }, { id: 'report', kind: 'code', run: 'report' }] });
 
 function setup({ out = OUT, labels = [], runbook = 'build', tracker, repo = 'ensemble', rules = {}, size } = {}) {
@@ -83,7 +83,7 @@ test('a role read that fails never lets findings pass unasked: the owner is aske
 });
 
 test('findings past the output cap still go to the owner', async () => {
-  const big = { status: 'done', result: 'x', findings: [{ key: 'a-finding', title: 'T', problem: 'p'.repeat(5000), evidence: 'e' }] };
+  const big = { status: 'done', skill: 'skills/audit@pinned', parts: [{ part: 'all', ran: 'ran' }], result: 'x', findings: [{ key: 'a-finding', title: 'T', problem: 'p'.repeat(5000), evidence: 'e' }] };
   const { db, go } = setup({ out: big, labels: ['role:audit-pick'], size: 500 });
   assert.equal((await go()).state, 'waiting');
   assert.equal(db.openQuestion('OSS-2').body.picks.length, 1);
@@ -141,7 +141,7 @@ test('a private word in a pick for a public tracker is filed as the generic phra
   const dir = mkdtempSync(join(tmpdir(), 'of-picks-'));
   const wordsFile = join(dir, 'words.txt');
   writeFileSync(wordsFile, 'secret project\n');
-  const out = { status: 'done', result: 'x', findings: [{ key: 'leak', title: 'A leak', problem: 'The secret project name is in the docs.', evidence: 'docs' }] };
+  const out = { status: 'done', skill: 'skills/audit@pinned', parts: [{ part: 'all', ran: 'ran' }], result: 'x', findings: [{ key: 'leak', title: 'A leak', problem: 'The secret project name is in the docs.', evidence: 'docs' }] };
   const rules = { screen: { wordsFile } };
   const { db, go, filed } = setup({ out, labels: ['role:audit-pick'], rules, tracker: d => screened({ tracker: local({ db: d }) }, { screen: rules.screen, db: d }).tracker });
   await go();

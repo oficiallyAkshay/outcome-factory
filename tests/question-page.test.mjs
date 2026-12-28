@@ -9,7 +9,8 @@ import { open } from '../src/db.mjs';
 import { runJob } from '../src/runner.mjs';
 import { builtins } from '../src/steps.mjs';
 import { createApi } from '../src/api.mjs';
-import { rangeOf } from '../src/pages.mjs';
+import { ask } from '../src/questions.mjs';
+import { rangeOf, pageName } from '../src/pages.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 
 const WAYS = [{ label: 'Approve the design', description: 'The page ships as shown; about 1 day of work.' }, { label: 'Ask for changes', description: 'The page is made again; about 2 days.' }];
@@ -67,7 +68,7 @@ test('a page with a video, a picture through ../ and a second page is read back 
     assert.equal((await get(port, host, '/site/bg.png')).body.toString(), 'bg');
     assert.equal((await get(port, host, '/site/none.png')).status, 404);
     const open = await (await fetch(`http://127.0.0.1:${port}/api/questions/A/1/page`, { headers: { authorization: 'Bearer sekret' } })).json();
-    assert.equal(open.url, `http://${host}/site/index.html`);
+    assert.equal(open.url, `http://${pageName(db, 'A', page)}.page.localhost:${port}/site/index.html`);
     assert.equal((await fetch(`http://127.0.0.1:${port}/api/questions/A/1/page`)).status, 401, 'the address is given only to someone who may open the engine');
   } finally { srv.close(); }
 });
@@ -139,14 +140,14 @@ test('every read of the question gives the app the page address, and the tracker
   try {
     for (const state of ['open', 'all']) {
       const rows = await (await fetch(`http://127.0.0.1:${port}/api/questions?state=${state}`, { headers: { authorization: 'Bearer sekret' } })).json();
-      assert.equal(rows[0].page.url, `http://${page.id}.page.localhost:${port}/site/index.html`);
+      assert.equal(rows[0].page.url, `http://${pageName(db, 'A', page)}.page.localhost:${port}/site/index.html`);
     }
   } finally { srv.close(); }
   const { srv: s2, port: p2 } = await serve(db);
   try {
     const t = await (await fetch(`http://127.0.0.1:${p2}/api/tickets/A`, { headers: { authorization: 'Bearer sekret' } })).json();
     const q = t.entries.find(e => e.kind === 'question');
-    assert.equal(q.body.page.url, `http://${page.id}.page.localhost:${p2}/site/index.html`, 'the ticket read gives the address too');
+    assert.equal(q.body.page.url, `http://${pageName(db, 'A', page)}.page.localhost:${p2}/site/index.html`, 'the ticket read gives the address too');
     assert.equal(db.openQuestion('A').body.page.url, undefined, 'and still never stores it');
   } finally { s2.close(); }
   const posted = [];
@@ -155,11 +156,96 @@ test('every read of the question gives the app the page address, and the tracker
   db2.upsertTicket({ id: 'B', source: 's', title: 'T', job: 'build', intent: 'open' });
   const round = ask(db2, 'B', { text: 'Judge the page. What should happen?', choices: WAYS, suggestion: WAYS[0].label, evidence: ['x'], page, need: { kind: 'ticket' } });
   await post(db2, 'B', round, { tracker: { comment: async (_t, text) => { posted.push(text); } } }, { base: 'http://127.0.0.1:4100' });
-  assert.match(posted[0], new RegExp(`Page: http://${page.id}\\.page\\.localhost:4100/site/index\\.html`));
+  assert.match(posted[0], new RegExp(`Page: http://${pageName(db2, 'B', page)}\\.page\\.localhost:4100/site/index\\.html`));
   const other = [];
   const db3 = open(':memory:');
   db3.upsertTicket({ id: 'C', source: 's', title: 'T', job: 'build', intent: 'open' });
   const r3 = ask(db3, 'C', { text: 'Judge the page. What should happen?', choices: WAYS, suggestion: WAYS[0].label, evidence: ['x'], page, need: { kind: 'ticket' } });
   await post(db3, 'C', r3, { tracker: { comment: async (_t, text) => { other.push(text); } } }, { base: 'https://engine.example.org' });
   assert.doesNotMatch(other[0], /Page:/);
+});
+
+// The browser's rule for a host: every part is 1 to 63 characters of a-z, 0-9 and hyphen (written from the rule, not from our pattern).
+const browserAccepts = url => { const h = new URL(url).hostname; return h.split('.').every(p => p.length >= 1 && p.length <= 63 && /^[a-z0-9-]+$/.test(p)) && !/^-|-$/.test(h.split('.')[0]); };
+const asked = (db, ticket, title, file = 'site/index.html', body = '<p>x</p>') => {
+  const page = { title, id: db.putBlob(Buffer.from(JSON.stringify({ entry: file, files: { [file]: db.putBlob(Buffer.from(body + title), 'text/html') } })), 'application/vnd.outcome-factory.page+json'), entry: file, files: {}, count: 1, bytes: 1 };
+  const round = db.entries(ticket, 'question').length + 1;
+  db.addEntry({ ticket, kind: 'question', round, body: { text: 'Judge the page. What should happen?', choices: WAYS, class: 'other', suggestion: WAYS[0].label, evidence: ['x'], attachments: [], page }, key: `q:${ticket}:${round}` });
+  pageName(db, ticket, page);
+  return page;
+};
+const urlsOf = async db => { const { srv, port } = await serve(db); try { return (await (await fetch(`http://127.0.0.1:${port}/api/questions?state=all`, { headers: { authorization: 'Bearer sekret' } })).json()).map(q => q.page.url); } finally { srv.close(); } };
+
+test('every address the engine gives for a kept page is a host a browser accepts, and no two pages share one', async () => {
+  const db = open(':memory:');
+  for (const id of ['T-1', 'T-2', 'T-3']) db.upsertTicket({ id, source: 's', title: 'T', job: 'build', intent: 'open' });
+  asked(db, 'T-1', 'The design');
+  asked(db, 'T-1', 'word '.repeat(24).trim(), 'a/b.html'); // 119 characters
+  asked(db, 'T-1', 'The design', 'other.html'); // a second page of one ticket with the same title
+  asked(db, 'T-2', '设计稿', 'site/my page.html');
+  asked(db, 'T-2', '', 'plain.html');
+  asked(db, 'T-3', 'A very long title that goes on and on', 'c.html');
+  asked(db, 'T-3', 'A very long title that goes on and on!', 'd.html'); // shortens to the same text
+  const urls = await urlsOf(db);
+  assert.equal(urls.length, 7);
+  for (const u of urls) assert.ok(browserAccepts(u), u);
+  assert.equal(new Set(urls.map(u => new URL(u).hostname)).size, 7, 'two pages never share an address');
+  assert.match(urls[3], /^http:\/\/t-2-my-page\.page\.localhost/);
+  assert.match(urls[4], /^http:\/\/t-2-plain\.page\.localhost/);
+  assert.match(urls[0], /^http:\/\/t-1-the-design\.page\.localhost/);
+  assert.match(urls[2], /^http:\/\/t-1-the-design-2\.page\.localhost/);
+  assert.ok(new URL(urls[1]).hostname.split('.')[0].length <= 63);
+  assert.doesNotMatch(new URL(urls[1]).hostname, /--|\.-|-\./);
+});
+
+test('a title with no Latin letter and an empty title with no file name give a readable name', async () => {
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'T-9', source: 's', title: 'T', job: 'build', intent: 'open' });
+  const page = asked(db, 'T-9', '日本語', '.html');
+  const u = new URL((await urlsOf(db))[0]);
+  assert.equal(u.hostname, 't-9-page.page.localhost');
+  assert.equal(pageName(db, 'T-9', page), 't-9-page');
+});
+
+test('a page kept before names existed gets its address at engine start, and keeps it after a restart', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-names-')), file = join(dir, 'e.db');
+  const db = open(file);
+  db.upsertTicket({ id: 'T-5', source: 's', title: 'T', job: 'build', intent: 'open' });
+  const page = asked(db, 'T-5', 'Old page');
+  for (const k of db.kvKeys('page-')) db.kvDelete(k); // as the old code left it: no names
+  const first = await urlsOf(db);
+  assert.match(first[0], /t-5-old-page\.page\.localhost/);
+  db.close();
+  const again = open(file);
+  assert.deepEqual((await urlsOf(again)).map(u => new URL(u).hostname), first.map(u => new URL(u).hostname), 'the same name after a restart');
+  assert.equal(pageName(again, 'T-5', page), 't-5-old-page');
+  again.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+// A request by the real name: the name resolves to this machine (as a browser does for *.localhost) and no Host is written by hand.
+const byName = (port, name, path, headers = {}) => new Promise((ok, no) => {
+  const r = request({ host: name, port, path, headers, lookup: (h, o, cb) => (o?.all ? cb(null, [{ address: '127.0.0.1', family: 4 }]) : cb(null, '127.0.0.1', 4)) }, res => { const b = []; res.on('data', c => b.push(c)); res.on('end', () => ok({ status: res.statusCode, headers: res.headers, body: Buffer.concat(b) })); });
+  r.on('error', no); r.end();
+});
+
+test('a page opens through its readable name: its entry, a second file and a range of a video; a name of no page is 404', async () => {
+  const { db } = await build(({ dir }) => { make(dir); blocked({ path: 'site/index.html', title: 'The design' }); });
+  const { page } = db.openQuestion('A').body;
+  const { srv, port } = await serve(db);
+  try {
+    const url = new URL((await (await fetch(`http://127.0.0.1:${port}/api/questions/A/1/page`, { headers: { authorization: 'Bearer sekret' } })).json()).url);
+    assert.ok(browserAccepts(url.href));
+    const entry = await byName(port, url.hostname, url.pathname);
+    assert.equal(entry.status, 200);
+    assert.match(entry.body.toString(), /clip\.mp4/);
+    assert.equal((await byName(port, url.hostname, '/site/other.html')).status, 200);
+    const part = await byName(port, url.hostname, '/site/media/clip.mp4', { range: 'bytes=10-19' });
+    assert.equal(part.status, 206);
+    assert.deepEqual(part.body, VIDEO.subarray(10, 20));
+    assert.equal((await byName(port, 'a-1-nothing.page.localhost', '/x')).status, 404);
+    assert.equal((await get(port, hostOf(page, port), '/site/other.html')).status, 200, 'the old 64 character host still answers');
+    assert.equal((await byName(port, url.hostname, url.pathname, { 'x-forwarded-for': 'c' })).status, 403, 'a proxy header is refused');
+    assert.equal((await get(port, url.host, url.pathname, { via: '1.1 proxy' })).status, 403);
+  } finally { srv.close(); }
 });

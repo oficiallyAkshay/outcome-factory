@@ -371,3 +371,26 @@ test('a redo given its own undone send-back that ends with no RESULT line is not
   // A shape fault that is not a bare answer fault still names the used-up send-back.
   assert.equal(diagnose(db, { ticket: 'S-10', run: used, ...fault, error: 'the agent waits and names no ticket to wait for' }).kind, 'once-only:undone');
 });
+
+// OSS-3311: the live system itself failed its check three times. That is no fault of the engine, so no engine fix is filed, nothing is asked,
+// and the step is held with one alarm that names the live result.
+test('a live check that did not pass three times files no engine fix and asks no question; the step is held', async () => {
+  const db = board();
+  db.upsertTicket({ id: 'S-1', source: 'local', title: 'S-1', job: 'build', parent: 'O-1', outcome: 'O-1' });
+  const fail = Object.assign(new Error('the live check did not pass 3 times: Both bars hold in every hourly line (rust memory 57 MB, the bar is 5)'), { kind: 'fatal', faultCause: 'live-check-failed', notThrown: true });
+  const engine = { runbooks: { build }, rules, adapters: { tracker: local({ db }), agent: { run: async () => { throw fail; } } } };
+  const run = 'S-1#1';
+  assert.ok(db.startRun({ id: run, ticket: 'S-1', job: 'build', runbook: bundleOf({ build }, 'build') }));
+  await executeRun(db, run, engine);
+  assert.equal(fixesUnder(db, 'O-1').length + fixesOf(db).length, 0, 'no engine fix ticket');
+  assert.equal(db.openQuestion('S-1'), null, 'no question to the owner');
+  assert.equal(db.entries('S-1', 'question').length, 0);
+  assert.equal(stuck(db, 'S-1').length, 1, 'one alarm holds the step');
+  assert.match(stuck(db, 'S-1')[0].text, /live check did not pass 3 times/);
+});
+
+test('diagnose: a live-check-failed cause is a verdict about the live system, never an engine cause', () => {
+  const found = diagnose(open(':memory:'), { ticket: 'S-1', run: 'S-1#1', sid: 'build/make', error: 'the live check did not pass 3 times: x', kind: 'fatal', cause: 'live-check-failed' });
+  assert.equal(found.where, 'verdict');
+  assert.equal(found.kind, 'live-check-failed');
+});

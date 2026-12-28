@@ -99,11 +99,14 @@ export const isGithubLimit = e => !e?.claudeAuth && !e?.claudeCredit && GITHUB_L
 // write limit, and a 404 for a thing that may be made later (a branch, a check, a release not yet out) are not stop faults.
 // The error carries the HTTP status (`status`) and, when the answer held a limit sign, `limited` (x-ratelimit-remaining 0 or retry-after).
 // `named`: the caller reads a thing the settings name, so its 404 or 410 is a stop fault too (the error may also carry `named`).
+// The one reader of an HTTP status from error text: curl ("returned error: 403"), HTTP/1.1, HTTP/2.0 and gh ("HTTP 403"), the engine's "answered 403".
+const STATUS_TEXT = /\b(?:HTTP[ /]*(?:\d(?:\.\d)? )?|returned error: |answered )([1-5]\d\d)\b/i;
+export const statusOf = text => Number(STATUS_TEXT.exec(String(text ?? ''))?.[1]) || undefined;
 const REPO_GONE_TEXT = /\bRepository not found\b|Could not resolve to a Repository/i;
 export function isStopFault(e, { named = false } = {}) {
   if (!e || e.claudeAuth || e.claudeCredit || e.timedOut || e.rateLimited || e.retryAt || e.limited) return false;
   if (e.setting === 'refused' || e.setting === 'missing') return true;
-  const status = Number(e.status ?? e.statusCode ?? /\b(?:answered|HTTP) (\d{3})\b/.exec(msg(e))?.[1]);
+  const status = Number(e.status ?? e.statusCode) || statusOf(msg(e));
   if (status === 403) return !(isGithubLimit(e) || isPrLimit(e) || isRateFault(e));
   if (status === 404 || status === 410) return !!(named || e.named) && !isGithubLimit(e);
   return REPO_GONE_TEXT.test(msg(e)) && !isShortFault(e);
@@ -116,14 +119,22 @@ const NET_TIMEOUT_TEXT = /^(?:\S*\/)?(?:git|gh) timed out after \d+ ms\b/;
 export const isMachineFault = e => !!e && !GITHUB_CUT_TEXT.test(msg(e)) && !isMergeRefusal(e) && !isRepoFault(e)
   && (!!e.claudeAuth || !!e.claudeCredit || CLAUDE_AUTH_TEXT.test(msg(e)) || CLAUDE_CREDIT_TEXT.test(msg(e)) || isLocalFault(e) || isServerFault(e) || isRateFault(e) || NET_TIMEOUT_TEXT.test(msg(e)));
 
+// A blocked answer whose reason is a passing fault (the push screen did not answer, a rate limit, a network fault or a lost sign-in) is no
+// need of a machine and no question: the step waits and runs again. The reason is read as the words of an error.
+const PUSH_SCREEN_TEXT = /push (screen|guard)[^.\n]{0,80}(did not answer|no answer|not answer|unanswered|could not (fetch|read|reach)|cannot (fetch|read|reach)|timed out|unreachable)|(word list)[^.\n]{0,60}(could not|cannot|unable|not fetch)/i;
+// An agent that lacks a tool its brief did not allow ends with one line saying so: the next run is given the allowance, so the step waits and runs again.
+const TOOL_REFUSAL_TEXT = /\bwithout an allowance for (it|them)\b|\(--allowed-tools\)/i;
+export const isPassingFault = text => { const e = { message: String(text ?? '') }; return PUSH_SCREEN_TEXT.test(e.message) || TOOL_REFUSAL_TEXT.test(e.message) || isRateFault(e) || isServerFault(e); };
 export const isRateFault = e => RATE_TEXT.test(msg(e)) || LIMIT_TEXT.test(msg(e)) || Number(e?.status ?? e?.statusCode) === 429;
 export const isServerFault = e => SERVER_TEXT.test(msg(e)) || isNetworkFault(e);
 
 // The error of a push that could not read the remote main. A network outage (the host does not resolve, the connection drops) is a
 // short fault the step waits out and tries again; any other failure to read it is a refusal that names the cause.
+// A fetch that finds no main ref on the remote (the host answered, the ref is not yet there): a passing fault, tried again.
+const MAIN_MISSING_TEXT = /couldn't find remote ref/i;
 export function mainUnread(branch, e) {
   const why = `push of ${branch} refused: the remote main cannot be read (${String(e?.message ?? e).slice(0, 200)}), so nothing was pushed`;
-  return isServerFault(e) ? Object.assign(new Error(why), { kind: 'transient' }) : Object.assign(new Error(why), { kind: 'refused', faultCause: 'remote-main-unread' });
+  return isServerFault(e) || MAIN_MISSING_TEXT.test(msg(e)) ? Object.assign(new Error(why), { kind: 'transient' }) : Object.assign(new Error(why), { kind: 'refused', faultCause: 'remote-main-unread' });
 }
 
 // The one list of error kinds, and the one ladder that sorts an error into them. A kind set on the error wins; the

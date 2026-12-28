@@ -15,6 +15,7 @@ import { ended, hasReview } from './board-facts.mjs';
 import { doneWhenDetail, deriveKey, titleKeys } from './stage.mjs';
 import { readAfter, afterFault } from './after.mjs';
 import { proofsFaults, reasonsFaults } from './proof-write.mjs';
+import { LINE_WORDS } from './filing-check.mjs';
 
 export const AUDIT_PREFERENCE = {
   source: 'audit-pick', shape: 'per-repo',
@@ -104,14 +105,13 @@ export function reuseRefusal(db, id, { allowed, skip = [] } = {}) {
 // Schema, then the rules a schema cannot say: depth, size, one key per sibling, `needs` naming earlier siblings, a root that
 // holds children. Returns { errors: [text] }.
 // A head's Done-when line is what the owner reads on the card (owner, 2026-12-12: "why is the done when lines copy still so
-// garbage"): a short plain title, then at most one sentence of detail after a line break. A check (a command, a path, a URL, a
-// count to match) belongs in a ticket's `done`, never in a head's line.
-export const LINE_WORDS = 8;
+// garbage"): a plain title that names the claim and its target, then at most one sentence of detail after a line break. A command, a
+// path or a URL belongs in a ticket's `done`, never in a head's line.
 const CODE = /`|https?:\/\/|\b(?:curl|grep|npx|shasum|jq)\b|\s--?[a-z][\w-]*\b|(?:^|\s)(?:[\w.-]+\/)+[\w.-]+/i;
 export function lineFault(l) {
   const [title = '', ...rest] = String(l ?? '').split('\n'), t = title.replace(/\s*\[[a-z0-9][a-z0-9-]*\]\s*$/, '').trim(), detail = rest.join(' ').trim(); // a line's own [key] is no word
   const words = t.split(/\s+/).filter(Boolean).length;
-  if (words > LINE_WORDS) return `the line title "${t.slice(0, 60)}" has ${words} words; give a short plain title of at most ${LINE_WORDS} words (2 to 5 is best), then a line break and one sentence of detail`;
+  if (words > LINE_WORDS) return `the line title "${t.slice(0, 60)}" has ${words} words; give a plain title of at most ${LINE_WORDS} words that names the claim and its target, then a line break and one sentence of detail`;
   if (CODE.test(t) || CODE.test(detail)) return `the line "${t.slice(0, 60)}" holds a command, path, URL or file name; say in plain words what the owner sees, and put the check in a ticket's \`done\``;
   return null;
 }

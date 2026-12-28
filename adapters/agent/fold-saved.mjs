@@ -39,7 +39,7 @@ export async function foldSaved({ git, tip, main, remoteTip = null, title }) {
 // The new ids go on every `saved:` entry of the ticket (the commits and the head), and `folded` lists what each saved commit became:
 // the ancestor check and the missing-commit alarm read them.
 export function recordFolded(db, ticket, stands) {
-  if (!db?.raw || !db.entries || !Object.keys(stands ?? {}).length) return 0;
+  if (!db?.rewriteEntry || !db.entries || !Object.keys(stands ?? {}).length) return 0;
   let n = 0;
   for (const e of db.entries(ticket, 'saved')) {
     const body = { ...e.body };
@@ -50,7 +50,7 @@ export function recordFolded(db, ticket, stands) {
     body.commits = commits;
     if (body.head) body.head = to(body.head);
     body.folded = { ...(body.folded ?? {}), ...Object.fromEntries(mine.map(c => [c, stands[c]])) };
-    db.raw.prepare('UPDATE entries SET body=? WHERE key=?').run(JSON.stringify(body), e.key);
+    db.rewriteEntry(e.key, body);
     n++;
   }
   return n;

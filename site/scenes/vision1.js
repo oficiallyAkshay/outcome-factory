@@ -6,7 +6,7 @@
   const wait = (ms, t) => new Promise((res, rej) => setTimeout(() => (t === token ? res() : rej(new Error('stop'))), ms));
   const NS = 'http://www.w3.org/2000/svg';
   const sv = (n, a, p) => { const e = document.createElementNS(NS, n); for (const k in a) e.setAttribute(k, a[k]); if (p) p.appendChild(e); return e; };
-  const SIZE = [34, 24, 19, 16, 15], COL = ['#f2efe9', '#e2ded4', '#c9c4b9', '#aaa599', '#928d82'];
+  const SIZE = [34, 24, 19, 16, 15], COL = [ofc('f2efe9'), ofc('e2ded4'), ofc('c9c4b9'), ofc('aaa599'), ofc('928d82')];
   const CAPS = ['This is how the best operators think: ten steps ahead.', 'Outcome Factory thinks that far, then does it.', 'It brings you the one part that is yours.', 'Plan ten steps ahead. Watch it happen.'];
   // id, parent, angle in degrees, text. Angles are hand-set so the branches fan out with air between them.
   const DEF = [
@@ -60,7 +60,7 @@
       c.ln.style.strokeDasharray = c.plen; c.ln.style.strokeDashoffset = c.plen;
       const dyo = -(5 + c.size * 0.1);
       c.tx = sv('text', { class: 'v1-tx', 'font-size': c.size, fill: c.col }, grp);
-      const tp = sv('textPath', { href: '#v1p' + c.id, startOffset: c.off }, c.tx); c.ts = sv('tspan', { dy: dyo }, tp); c.ans = sv('tspan', { fill: '#E0A458' }, tp);
+      const tp = sv('textPath', { href: '#v1p' + c.id, startOffset: c.off }, c.tx); c.ts = sv('tspan', { dy: dyo }, tp); c.ans = sv('tspan', { fill: 'var(--of-amber)' }, tp);
       c.stroke = sv('path', { class: 'v1-st', d, transform: `translate(0 ${-(5 + c.size * 0.1 + c.size * 0.3)})` }, grp);
       c.stroke.style.strokeDasharray = `${c.tw} ${c.plen + 20}`; c.stroke.style.strokeDashoffset = c.tw + 4; c.stroke.style.opacity = 1;
       c.grp = grp; c.dyo = dyo;
@@ -95,7 +95,7 @@
     await Promise.all(c.kids.map((k, i) => wait(i * 280, t).then(() => grow(k, t))));
   }
   function strike(c) {
-    c.cr.setAttribute('opacity', 0); c.tx.classList.remove('amber'); c.tx.classList.add('done'); c.ans.setAttribute('fill', '#8fd08e');
+    c.cr.setAttribute('opacity', 0); c.tx.classList.remove('amber'); c.tx.classList.add('done'); c.ans.setAttribute('fill', ofc('8fd08e'));
     c.stroke.style.strokeDasharray = `${c.tw + c.aw} ${c.plen + 20}`;
     c.stroke.style.strokeDashoffset = c.tw + c.aw + 4; void c.stroke.getBoundingClientRect(); c.stroke.style.strokeDashoffset = 0;
   }

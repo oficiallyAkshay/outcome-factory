@@ -46,7 +46,7 @@
 .v3demo .story .qadd-card.typed .typed { opacity: 1; }
 
 /* The Learnings column: the star of the right side. */
-.v3demo .story .inspector.lpanel { width: 360px; flex: none; padding: 0; gap: 0; background: var(--side, #0A0B0C); border-left: 1px solid var(--line, #23252A); overflow: hidden; }
+.v3demo .story .inspector.lpanel { width: 360px; flex: none; padding: 0; gap: 0; background: var(--side, var(--of-c-0a0b0c)); border-left: 1px solid var(--line, var(--of-c-23252a)); overflow: hidden; }
 .v3demo .story .lpanel .lrn { height: 100%; display: flex; flex-direction: column; padding: 14px 0 0; overflow: hidden; }
 .v3demo .story .lpanel .lh { display: flex; align-items: baseline; justify-content: space-between; padding: 0 18px 10px; border-bottom: 1px solid var(--sep); }
 .v3demo .story .lpanel .lh b { font-size: 15px; font-weight: 590; color: var(--text); }
@@ -71,7 +71,7 @@
 .v3demo .story .lchip .pill i { background: var(--acc); }
 .v3demo .story .dlink { position: absolute; left: 0; top: 0; width: 100%; height: 100%; pointer-events: none; z-index: 30; opacity: 0; transition: opacity .35s; overflow: visible; }
 .v3demo .story .dlink.on { opacity: 1; }
-.v3demo .story .dlink path { fill: none; stroke: var(--acc, #E0A458); stroke-width: 1.2; opacity: .85; }
+.v3demo .story .dlink path { fill: none; stroke: var(--acc); stroke-width: 1.2; opacity: .85; }
 .v3demo .story .dconf { position: absolute; left: 0; top: 0; z-index: 60; pointer-events: none; }
 @media (prefers-reduced-motion: reduce) { .v3demo .story .lpanel .lrow.fresh { animation: none; } }
 
@@ -108,15 +108,15 @@
 
 .v3demo .story .ptrack { position: absolute; z-index: 7; pointer-events: none; }
 .v3demo .story .pick { position: sticky; width: min(780px, 94%); margin: 0 auto; text-align: center; pointer-events: auto; }
-.v3demo .story .pick .ph { margin: 0; font-size: clamp(26px, 2.8vw, 40px); line-height: 1.12; font-weight: 600; letter-spacing: -.02em; color: #f2efe9; text-shadow: 0 2px 18px rgba(0,0,0,.6); }
-.v3demo .story .pick .psub { margin: 6px 0 14px; font-size: 15px; color: #a9a7a1; }
+.v3demo .story .pick .ph { margin: 0; font-size: clamp(26px, 2.8vw, 40px); line-height: 1.12; font-weight: 600; letter-spacing: -.02em; color: var(--of-paper); text-shadow: 0 2px 18px rgba(0,0,0,.6); }
+.v3demo .story .pick .psub { margin: 6px 0 14px; font-size: 15px; color: var(--of-c-a9a7a1); }
 .v3demo .story .pcards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
-.v3demo .story .pcard { display: flex; flex-direction: column; gap: 10px; text-align: left; font: inherit; color: #f2efe9; padding: 12px 14px 14px; border-radius: 12px; border: 1px solid rgba(255,255,255,.14); background: rgba(24,24,26,.96); cursor: pointer; box-shadow: 0 10px 30px rgba(0,0,0,.45); transition: border-color .15s, transform .15s, background .15s; }
+.v3demo .story .pcard { display: flex; flex-direction: column; gap: 10px; text-align: left; font: inherit; color: var(--of-paper); padding: 12px 14px 14px; border-radius: 12px; border: 1px solid rgba(255,255,255,.14); background: rgba(24,24,26,.96); cursor: pointer; box-shadow: 0 10px 30px rgba(0,0,0,.45); transition: border-color .15s, transform .15s, background .15s; }
 .v3demo .story .pcard:hover { border-color: var(--ln-4, rgba(242,239,233,.22)); transform: translateY(-2px); background: rgba(32,30,26,.98); }
 .v3demo .story .pcard .pr { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .v3demo .story .pcard .pt { font-size: 16px; font-weight: 600; white-space: nowrap; }
-.v3demo .story .pcard .ptag { font-size: 12px; color: #a9a7a1; border: 1px solid rgba(255,255,255,.16); border-radius: 999px; padding: 2px 9px; }
-.v3demo .story .pcard .pg { font-size: 14px; line-height: 1.4; color: #cfccc5; }
+.v3demo .story .pcard .ptag { font-size: 12px; color: var(--of-c-a9a7a1); border: 1px solid rgba(255,255,255,.16); border-radius: 999px; padding: 2px 9px; }
+.v3demo .story .pcard .pg { font-size: 14px; line-height: 1.4; color: var(--of-c-cfccc5); }
 .v3demo .story .pcard .pgo { align-self: flex-start; margin-top: auto; }
 @media (max-width: 720px) { .v3demo .story .pcards { grid-template-columns: 1fr; } }
 .v3demo .story .stage .composer { z-index: 9; left: calc(50% - 180px); width: min(720px, calc(100% - 460px)); }

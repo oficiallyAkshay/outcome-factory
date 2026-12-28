@@ -53,6 +53,7 @@ const OPEN_ENTRY = {
   proof: 'a "why" pick (src/proof-why.mjs)',
   after: 'a node of the filing plan',
   notYet: 'a "checkIns" entry (src/proof-read.mjs)',
+  noEvent: 'a "checkIns" entry (src/proof-read.mjs)',
 };
 
 test('the field reader finds the top-level fields of a RESULT object with placeholders', () => {

@@ -2,7 +2,7 @@
 // what is its tracker's own (sign-in, status defaults, poll timings, API calls, toTicket) and calls these parts.
 // How to write an adapter: README.md next to this file. The contract every adapter passes: tests/tracker-contract.test.mjs.
 import { createHash } from 'node:crypto';
-import { intentOf as intentOfStage, OWED_INTENT, STAGE_OF_INTENT } from '../../src/stage.mjs';
+import { intentOf as intentOfStage, OWED_INTENT, STAGE_OF_INTENT, WRITE_STAGES } from '../../src/stage.mjs';
 import { PUSH_TRIES } from '../../src/policy.mjs';
 import { signOf } from '../../src/sign.mjs';
 import { exec } from '../exec.mjs';
@@ -53,7 +53,7 @@ export const fitsOf = (all, status, alike = () => false) => {
 // GET /api/statuses: each tracker status (`all`: { name, type, team }) with its meaning (open, held, closed, cancelled, or null
 // when nothing maps it) now and by default, and each write with its status now and by default, the statuses it fits in each
 // team, and an ask for each write that fits two or more statuses in a team, with none picked.
-export const WRITES = ['ready', 'running', 'waiting', 'done', 'stopped'];
+export const WRITES = WRITE_STAGES;
 export function statusView(map, all, alike) {
   const means = (s, v) => (s.type === 'canceled' ? 'cancelled' : v === undefined ? null : map.intentOf(v)); // a cancelled type is closed for good
   const has = (m, k) => Object.keys(m ?? {}).some(x => statusKey(x) === statusKey(k));
@@ -122,6 +122,24 @@ export async function putFile(fetchImpl, url, { type, data, headers = [] }) {
   if (!url) throw new Error('the tracker gave no upload address');
   const r = await fetchImpl(url, { method: 'PUT', headers: { 'content-type': type, 'cache-control': 'public, max-age=31536000', ...Object.fromEntries((headers ?? []).map(h => [h.key, h.value])) }, body: data });
   if (!r.ok) throw new Error(`the upload answered ${r.status}`);
+}
+
+// A file's bytes read from a tracker's own upload host with the tracker's key, at most `max` of them. The key goes to that host
+// only: another address is refused and a redirect is not followed. Each refusal says why in words the ticket can show.
+export async function getFile(fetchImpl, url, { host, key, max, timeoutMs = 120_000 }) {
+  const to = new URL(url);
+  if (to.protocol !== 'https:' || to.hostname !== host) throw new Error(`its address is not on ${host}`);
+  const large = () => new Error(`too large (at most ${max / 1024 / 1024} MB)`);
+  let r;
+  try { r = await fetchImpl(url, { headers: { authorization: key }, redirect: 'error', signal: AbortSignal.timeout(timeoutMs) }); }
+  catch { throw new Error('the upload host did not answer'); }
+  if (!r.ok) throw new Error(`the upload host answered ${r.status}`);
+  if (Number(r.headers.get('content-length') ?? 0) > max) throw large();
+  const parts = []; let size = 0;
+  try { for await (const part of r.body ?? []) { if ((size += part.length) > max) break; parts.push(part); } }
+  catch { throw new Error('the download broke off'); }
+  if (size > max) throw large();
+  return { data: Buffer.concat(parts), type: String(r.headers.get('content-type') || 'application/octet-stream').split(';')[0].trim() };
 }
 
 // One HTTP door to the tracker with its rate limit. A rate limit never sleeps the caller (the loop or a job): the call
@@ -310,11 +328,12 @@ export function recentStates(now = Date.now) {
 // returns { items, next }; `visit(item, since, mark)` returns the item's events, or null to leave it out (`since` is null on
 // a whole read; `mark` is the stored position either way). `linked(from)` returns { ids, newest }: more items to read
 // with `page(since, after, ids)`, ones changed in a way the position cannot see, found from their own position (`<name>:links-since`, the read position
-// until it has one, and again after each whole read, which covers them). A ticket's change is judged by its content, not its time: an upsert whose payload (less
+// until it has one, and again after each whole read). `partial`: a whole read that leaves some items out (closed ones) never moves the
+// position, or an item left out that changed before the newest one read would never be asked for again. A ticket's change is judged by its content, not its time: an upsert whose payload (less
 // `seen`) hashes the same as the last one stored writes nothing, and its event key is that hash. The position and the
 // hashes live in the work database (`<name>:since`, `<name>:hash:<ticket>`) and move only on `events.commit()`, once the
 // caller stored the events.
-export async function pullChanged({ db, name, full = false, page, visit, linked = null, changedAt = i => i.updatedAt, onCommit = () => {} }) {
+export async function pullChanged({ db, name, full = false, partial = false, page, visit, linked = null, changedAt = i => i.updatedAt, onCommit = () => {} }) {
   const key = `${name}:since`;
   const mark = db?.kv(key) ?? null, since = full ? null : mark;
   const events = [], hashes = new Map(), read = new Set();
@@ -338,7 +357,7 @@ export async function pullChanged({ db, name, full = false, page, visit, linked 
   };
   do {
     const { items, next } = await page(since, after);
-    for (const i of items) if (await take(i) && (!newest || changedAt(i) > newest)) newest = changedAt(i);
+    for (const i of items) { await take(i); if (!newest || changedAt(i) > newest) newest = changedAt(i); } // a dropped item moves the mark too: it is not asked for again
     after = next;
   } while (after);
   let links = null;
@@ -348,7 +367,7 @@ export async function pullChanged({ db, name, full = false, page, visit, linked 
     if (ids.length) { after = null; do { const { items, next } = await page(since, after, ids); for (const i of items) await take(i); after = next; } while (after); }
   }
   events.commit = () => {
-    if (db && newest && newest !== db.kv(key)) db.kv(key, newest);
+    if (db && newest && !partial && newest !== db.kv(key)) db.kv(key, newest);
     if (db && !since) db.kvDelete(`${name}:links-since`); else if (db && links?.newest) db.kv(`${name}:links-since`, links.newest);
     if (db) for (const [t, h] of hashes) db.kv(`${name}:hash:${t}`, h);
     onCommit();
@@ -423,7 +442,8 @@ export async function pushStages({ db, name, out, intentOut = {}, pushFrom = 'no
     }
     if (statusKey(status) !== statusKey(out.done) && ((db.ticket(id) && signOf(db.ticket(id), x => db.ticket(x), x => db.children(x))) || (!owned && await inBacklog?.(id)))) { if (!owned) owe(id); return false; }
     const wrote = await writeStatus({ db, moveTo, comment, id, status, cause: why.cause ?? 'stage', by: why.by, text: why.text, ref: why.ref, current: now, stopped: out.stopped });
-    if (wrote === 'kept' || wrote === 'refused') return true; // the tracker already reads it as closed, or the write was not sent (one alarm)
+    if (wrote === 'kept' || wrote === 'refused') { db.kvDelete(`${name}:last:${id}`); return true; }
+    db.kv(`${name}:last:${id}`, wrote ? statusKey(status) : ''); // the tracker already reads it as closed, or the write was not sent (one alarm)
     if (!wrote) db.addEntry({ ticket: id, kind: 'finding', key: `nostate:${scopeOf(id)}:${status}`, body: { error: `${name}: team ${scopeOf(id)} has no workflow state "${status}": map it in states.out` } });
     else if (read) apply(id, await read(id));
     return true;
@@ -441,7 +461,12 @@ export async function pushStages({ db, name, out, intentOut = {}, pushFrom = 'no
         const { cause = 'failed', by, text } = e.body;
         if (STOP_CAUSES.includes(cause) && cause !== 'failed') { if (out.stopped) await move(e.ticket, out.stopped, false, { cause, by, text, ref: e.seq }); } // a person's cancel or a listed close
         else await stopComment(e.ticket); // a failed run (or a cancelled run no rule names): the status stays
-      } else if (out[e.body.stage]) await move(e.ticket, out[e.body.stage]);
+      } else if (out[e.body.stage]) {
+        // A status equal to the last one pushed for this ticket reads and writes nothing (a waiting-to-running flip maps to In Progress again).
+        const to = out[e.body.stage];
+        if (statusKey(to) !== statusKey(out.done) && db.kv(`${name}:last:${e.ticket}`) === statusKey(to)) { keep(e.seq); continue; }
+        await move(e.ticket, to);
+      }
     } catch (err) {
       // An entry that keeps failing (a status the team lacks, a deleted item) must not block every later one: each try
       // is counted on an alarm row, so a restart keeps the count; after a few it is skipped and recorded on its ticket.
@@ -478,7 +503,7 @@ export async function pushStages({ db, name, out, intentOut = {}, pushFrom = 'no
       if (t && held(id) !== want) {
         if (!status) throw new Error('no tracker status is mapped for it');
         let why = {};
-        try { why = JSON.parse(db.kv(`${STOP_WHY}${id}`) ?? '{}'); } catch {}
+        try { why = (db.kvJson(`${STOP_WHY}${id}`) ?? {}); } catch {}
         if (!await move(id, status, true, want === 'cancelled' ? why : { cause: 'intent' })) continue; // owed until the sign is off
       }
       db.kvDelete(k); db.clearAlarm(`owed:${id}`);

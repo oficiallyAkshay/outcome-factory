@@ -13,12 +13,16 @@ const HEAD = /^\s*parent:/i;
 const repoLabels = t => (t.labels ?? []).map(String).filter(l => l.startsWith('repo:'));
 const linesOf = t => [t.line].flat().flatMap(l => (typeof l === 'string' ? l.split(',') : [l])).map(Number).filter(n => Number.isInteger(n) && n > 0);
 
-// The title rules of a Done-when line: a 2 to 5 word title with its sentence indented under it.
+// The most words in a Done-when line's title. The title is the proof in words, the claim plus its target ("Blocks nothing wrong on 100
+// real pushes"), so it needs room for both. The filing check and a review's plan (src/filing.mjs) read this one limit.
+export const LINE_WORDS = 16;
+
+// The title rules of a Done-when line: a title of 2 to LINE_WORDS words with its sentence indented under it.
 export function lineTitleFaults(lines) {
   const out = [];
   lines.forEach((l, i) => {
     const words = l.text.split(/\s+/).length, line = i + 1;
-    if (words > 5) out.push({ line, text: `line ${line} title is over 5 words: "${l.text}"` });
+    if (words > LINE_WORDS) out.push({ line, text: `line ${line} title is over ${LINE_WORDS} words: "${l.text}"` });
     if (words < 2) out.push({ line, text: `line ${line} title is under 2 words` });
     if (!l.detail) out.push({ line, text: `line ${line} has no description under it` });
   });

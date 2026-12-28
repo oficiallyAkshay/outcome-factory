@@ -2,11 +2,12 @@
 import { forget } from '../src/refused-call.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, statSync, writeFileSync, rmdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { createServer } from 'node:net';
 import { createKernel, RateLimited } from '../src/github-kernel.mjs';
-import { createKernelClient, serveKernel, socketPathFor, SOCKET_ENV } from '../src/github-kernel-socket.mjs';
+import { createKernelClient, serveKernel, engineSocket, socketPathFor, SOCKET_ENV } from '../src/github-kernel-socket.mjs';
 import { lender } from '../adapters/github.mjs';
 import { write } from '../src/github-write.mjs';
 import engine from '../src/engine.mjs';
@@ -24,7 +25,7 @@ const fault = (status, words, extra) => {
 const notModified = () => fault('304 Not Modified', 'HTTP 304');
 const spent = () => fault('403 Forbidden', 'API rate limit exceeded (HTTP 403)', { remaining: 0 });
 const temp = t => { const d = mkdtempSync(join(tmpdir(), 'of-gk-')); t.after(() => rmSync(d, { recursive: true, force: true })); return d; };
-const kv = () => { const m = new Map(); return { kv: (k, v) => (v === undefined ? m.get(k) ?? null : void m.set(k, v)), kvKeys: p => [...m.keys()].filter(k => k.startsWith(p)).sort(), kvDelete: k => m.delete(k) }; };
+const kv = () => { const m = new Map(); const o = { kv: (k, v) => (v === undefined ? m.get(k) ?? null : void m.set(k, v)), kvKeys: p => [...m.keys()].filter(k => k.startsWith(p)).sort(), kvDelete: k => m.delete(k) }; o.kvJson = (k, ...v) => v.length ? o.kv(k, JSON.stringify(v[0])) : JSON.parse(o.kv(k) ?? "null"); return o; };
 
 // says(args, token): what GitHub answers. pool: the tokens the pool lends, in turn (the next one after a spent report). null: no pool.
 function world(says, { pool = null, ...more } = {}) {
@@ -174,6 +175,16 @@ test('a socket left by a dead engine is removed; a file in its place is left', a
   assert.equal(socketPathFor(join(dir, 'work.db')), path);
   const long = socketPathFor(join(dir, 'x'.repeat(120), 'work.db'));
   assert.ok(Buffer.byteLength(long) <= 100 && long === socketPathFor(join(dir, 'x'.repeat(120), 'work.db')));
+});
+
+test('the engine listens beside its database, and on a short path when that one is too long for a socket', async t => {
+  const dir = temp(t), long = join(dir, 'x'.repeat(120));
+  assert.equal(engineSocket(join(dir, 'work.db')), join(dir, 'engine.sock'));
+  const path = engineSocket(join(long, 'work.db')), server = createServer();
+  assert.notEqual(path, socketPathFor(join(long, 'work.db')));
+  await new Promise((ok, no) => { server.once('error', no); server.listen(path, ok); });
+  await new Promise(ok => server.close(ok));
+  try { rmdirSync(dirname(path)); } catch {} // an engine of this user may have a socket there: then it stays
 });
 
 test('an engine that restarts in the middle of a read: the read is asked of the next one; a write is not sent again', async t => {
@@ -361,7 +372,7 @@ test('what is simply not there costs one call: 404 from a sign-in that reads the
   let t = Date.now();
   const gone = () => { throw fault('404 Not Found', 'Not Found (HTTP 404)'); };
   const { kernel, calls } = world(args => (args[2].includes('/variables/') ? gone() : answer({})), { pool: ['ghs_one'], now: () => t });
-  const variable = () => assert.rejects(kernel.get('repos/o/r/actions/variables/CI_RUNNER'), e => e.status === 404);
+  const variable = () => assert.rejects(kernel.get('repos/o/r/actions/variables/SOME_NAME'), e => e.status === 404);
   await variable();
   await variable();
   assert.deepEqual(who(calls), ['ghs_one', 'login', 'ghs_one'], 'the login said 404 too: not asked again this hour');

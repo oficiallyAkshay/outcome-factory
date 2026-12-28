@@ -4,14 +4,14 @@
 // closed ticket, a removed ticket, and moves that change the lane, explain, order or progress of other tickets.
 // After each change it compares the window with a full read of GET /api/tickets: one check for each change, one mismatch for each
 // ticket that differs. The trial record passes only with at least one check and no mismatch; then the guard may switch the change on.
-import { open } from './db.mjs';
+import { open, openReader } from './db.mjs';
 import { createApi } from './api.mjs';
-import { DatabaseSync } from 'node:sqlite';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { sleep } from './time.mjs';
+import { alive } from './proc-start.mjs';
 
 const PAGE = 1000; // the most tickets one read of the list gives
 
@@ -23,24 +23,30 @@ const copyFile = (from, to) => promisify(execFile)('cp', [process.platform === '
 // Runs `run(copy)` on a copy of the work database, then removes the copy. The copy lies beside the database, never in the temp folder,
 // which can be memory. The log file is copied last, while a read holds it: every page the copy of the database caught half
 // written is whole in the log. The stored files, the snapshots and the settings are not copied: the ticket list reads none of them.
-export async function withCopy(dbFile, run, { copy = copyFile } = {}) {
+export async function withCopy(dbFile, run, { copy = copyFile, before = null } = {}) {
   const file = resolve(dbFile), name = `${basename(file)}.trial-`;
-  for (const f of readdirSync(dirname(file))) { // the copy of a trial that was killed
-    const pid = f.startsWith(name) && /^(\d+)-/.exec(f.slice(name.length))?.[1];
-    if (pid && !alive(Number(pid))) rmSync(join(dirname(file), f), { recursive: true, force: true });
-  }
+  cleanTrialCopies(file);
+  before?.(file); // the disk check of a trial: it throws, and nothing is copied
   const dir = mkdtempSync(join(dirname(file), `${name}${process.pid}-`)), to = join(dir, basename(file));
   try {
-    const live = new DatabaseSync(file, { readOnly: true });
+    const live = openReader(file, 5000);
     try {
-      live.exec('PRAGMA busy_timeout=5000; BEGIN'); live.prepare('SELECT count(*) FROM sqlite_master').get();
+      live.exec('BEGIN'); live.prepare('SELECT count(*) FROM sqlite_master').get();
       await copy(file, to);
       if (existsSync(`${file}-wal`)) await copy(`${file}-wal`, `${to}-wal`);
     } finally { live.close(); }
     return await run(to);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
-const alive = pid => { try { process.kill(pid, 0); return true; } catch (e) { return e.code !== 'ESRCH'; } };
+// The copy of a trial that was killed: its folder lies beside the database, named after the process that made it. The engine removes
+// each one whose process is gone at its start, and every trial does the same before it copies.
+export function cleanTrialCopies(dbFile) {
+  const file = resolve(dbFile), name = `${basename(file)}.trial-`;
+  for (const f of readdirSync(dirname(file))) {
+    const pid = f.startsWith(name) && /^(\d+)-/.exec(f.slice(name.length))?.[1];
+    if (pid && !alive(Number(pid))) rmSync(join(dirname(file), f), { recursive: true, force: true });
+  }
+}
 
 // A trial ticket. With a connected tracker the database takes only its tickets, so the trial's own carry its name on the copy.
 const T = (db, id, o = {}) => ({ id, source: db.tracker() ?? 'trial', title: id, job: 'build', ...o });
@@ -68,10 +74,10 @@ function seed(db) {
 }
 
 // Every ticket, page by page, as a window reads the list.
-export const readAll = async base => {
+export const readAll = async (base, token = 'trial') => {
   const out = [];
   for (;;) {
-    const page = await (await fetch(`${base}/api/tickets?limit=${PAGE}&offset=${out.length}`, { headers: { authorization: 'Bearer trial' } })).json();
+    const page = await (await fetch(`${base}/api/tickets?limit=${PAGE}&offset=${out.length}`, { headers: { authorization: `Bearer ${token}` } })).json();
     out.push(...page);
     if (page.length < PAGE) return out;
   }
@@ -116,7 +122,7 @@ export async function differences(w, full, wait = 30_000) {
 }
 
 // `serve(copyFile, lanes)` returns { db, srv, base, close } for the copy; the default serves the real API on it.
-async function serveCopy(file, lanes) {
+export async function serveCopy(file, lanes) {
   const db = open(file, { log: () => {} });
   seed(db);
   const srv = createApi(db, { lanes, slots: 2, stream: { catchupMs: 50 }, changes: { on: () => true }, token: 'trial' }).listen(0, '127.0.0.1');

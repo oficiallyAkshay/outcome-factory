@@ -139,7 +139,7 @@ export async function askChildFindings(db, adapters, rules, outcome) {
 // part, `plan` the number (from 1) of the ticket of a review's plan that holds it. A part that is held is no undone part.
 const entryOf = x => (typeof x === 'object' && x ? { part: String(x.part ?? x.title ?? x.text ?? ''), state: x.state, repo: x.repo, ticket: x.ticket, plan: x.plan, skipped: x.skipped, line: x.line } : { part: String(x ?? '') });
 const listed = out => (Array.isArray(out?.leftOut) ? out.leftOut : out?.leftOut ? [out.leftOut] : []).map(entryOf).map(e => ({ ...e, part: e.part.replace(/\s+/g, ' ').trim() })).filter(e => e.part);
-export const STATES = ['running', 'own', 'new', 'live']; // live: src/live-check.mjs
+const STATES = ['running', 'own', 'new', 'live']; // live: src/live-check.mjs
 export function undoneEntries(out, skipped = () => false) {
   if (out?.status !== 'done') return [];
   const seen = new Set();
@@ -157,7 +157,7 @@ export function unaccountedLines(ticket, out) {
   const open = listed(out).map(e => Number(e.line));
   return Array.from({ length: n }, (_, i) => i + 1).filter(i => !met.includes(i) && !open.includes(i));
 }
-export const ACCOUNT_BACK = (ticket, lines) => { const all = doneWhenDetail(ticket?.body); return `Your result gives no word on these Done-when items of the ticket: ${lines.map(i => `${i}. "${String(all[i - 1].text).slice(0, 200)}"`).join('; ')}. Send the whole RESULT line again. Give each item met as {"line": <its number from 1>, "evidence": "<what you read back>"} in "met", or open as an entry of "leftOut" with "line": <its number>, its "state" and "repo" (the engine files or waits on it as any leftOut entry). Build any item you can still build first.`; };
+export const ACCOUNT_BACK = (ticket, lines) => { const all = doneWhenDetail(ticket?.body); return `Your result gives no word on these Done-when items of the ticket: ${lines.map(i => `${i}. "${String(all[i - 1].text).slice(0, 200)}"`).join('; ')}. Send the whole RESULT line again. Give each item met as {"line": <its number from 1>, "evidence": "<what you read back>"} in "met", or open as an entry of "leftOut" with "line": <its number>, its "state" and "repo" (the engine handles it as any leftOut entry). Build any item you can still build first.`; };
 
 // A part the owner told the ticket to skip (live, 2026-12-25: "skip only the npm publish. do the rest" was listed as left out, filed as
 // a ticket and asked of him again). An entry marks it as `skipped: { ticket, round }`, the answer that said so. The mark counts only
@@ -203,14 +203,19 @@ export function leftOutParts(r) {
 }
 export const OPEN_BACK = parts => `Your "leftOut" list names these parts as open, and your plan has no ticket for them: ${parts.map(p => `"${p.slice(0, 300)}"`).join('; ')}. The engine files nothing from a review's summary text: your plan is the one place that files its findings. Add to "tickets", with verdict more, the fewest tickets that cover them: one for each root cause, each with its "line" and its "repo" (the repository it changes). One ticket may hold several parts. A part that is no missing work (it waits on a date, on the owner or on another line, or an open ticket already holds it) is no open part: leave it out of "leftOut", or give it as {"part", "ticket": "<the open ticket that holds it>"}. A part that a ticket of your plan holds is {"part", "plan": <that ticket's number in your plan, from 1>}. Send the whole RESULT line again.`;
 
-// A new part whose text equals the ticket's title or one of its Done-when lines exactly is the ticket itself: it stays open for it
-// (live, 2026-12-22: three tickets in a row for one long job). The state decides the rest, never the words.
+// A new part whose text equals the ticket's title or one of its Done-when lines exactly is the ticket itself: no ticket is filed for it,
+// and the line's proof reads it (live, 2026-12-22: three tickets in a row for one long job). The state decides the rest, never the words.
 const FILED_TITLE = /^Build what \S+ left undone(?: \([^)]*\))?: /; // a ticket an earlier engine filed for a part left undone
 const flat = s => String(s ?? '').toLowerCase().replace(/\s+/g, ' ').replace(/[.;]+$/, '').trim();
 export const sameLine = (ticket, part) => [String(ticket?.title ?? '').replace(FILED_TITLE, ''), ...doneWhenDetail(ticket?.body).map(l => l.text)].some(l => flat(l) && flat(l) === flat(part));
 
 const slugOf = s => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60);
 export const UNDONE_BACK = parts => `Your "leftOut" list names these parts as open: ${parts.map(p => `"${p.slice(0, 300)}"`).join('; ')}. Finish them now, in this ticket. What you cannot finish stays in "leftOut" (one entry each, with its "repo") when you end done again: the engine reports it to the review of the outcome, and no ticket is filed for it.`;
+// The same send-back for a ticket under no open outcome: no review reads what it leaves open, so the part stays on the ticket.
+export const ALONE_BACK = parts => `This ticket is under no open outcome, so no review reads what it leaves open: ${parts.map(p => `"${p.slice(0, 300)}"`).join('; ')}. Finish them now, in this ticket. What you cannot finish stays in "leftOut" when you end done again: the engine keeps it on this ticket, and no ticket is filed for it.`;
+// The owner's earlier answers a send-back of open parts names, so a part one of them dropped is marked and never asked again.
+// `answers`: { ticket, round } each (answerMarks). With none, there is nothing to say.
+export const MARKS_BACK = answers => (answers.length ? `The owner answered earlier: ${answers.map(a => `${a.ticket} round ${a.round}`).join(', ')}. A part which one of those answers dropped or skipped is marked "skipped":{"ticket":"..","round":..} on its "leftOut" entry, with that ticket and round, and is never asked again: mark it and end done.` : '');
 
 // May a build of this ticket file tickets? Only when that is the ticket's own job: it is an audit, its Done when says that it files, or it is
 // an audit ruled no pick. Every other gap is the review's to file. The filing plan of a result (src/end-checks.mjs filePlan) and a call from
@@ -225,8 +230,8 @@ export function buildRefusal(db, id, parentJob = 'review') {
 }
 
 // Whether a review will read what this ticket left open: its parent has a review of its own and has not ended. A build ticket that only
-// holds children has none. With no review nobody files its missing part, so the part is the ticket's own and the ticket stays open
-// (src/end-checks.mjs undoneBack).
+// holds children has none. With no review nobody files its missing part, so the part is the ticket's own: it goes back once and is then
+// kept on the ticket (src/end-checks.mjs undoneBack).
 export const reviewed = (db, ticket, parentJob = 'review') => { const p = ticket?.parent ? db.ticket(ticket.parent) : null; return hasReview(p, parentJob) && !ended(p); };
 
 // The parts and findings of that record (src/missing.mjs), as the build named them.

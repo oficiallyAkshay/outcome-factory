@@ -28,7 +28,7 @@ export async function checkRoots(git, { branch, commit, main, own }) {
   let extra;
   try { extra = await foreignRoots(git, commit, main); }
   catch (e) { throw Object.assign(new Error(`push of ${branch} refused: the remote main cannot be read (${String(e?.message ?? e).slice(0, 200)}), so nothing was pushed`), { kind: 'refused', faultCause: 'remote-main-unread', cause: e }); }
-  if (extra.length) throw Object.assign(new Error(`push of ${branch} refused: its history starts at ${extra.slice(0, 3).map(r => r.slice(0, 12)).join(', ')}, where ${short(main)} of the remote does not start (old history), so nothing was pushed; start again from the remote main`), { kind: 'refused', oldHistory: true });
+  if (extra.length) throw Object.assign(new Error(`push of ${branch} refused: its history starts at ${extra.slice(0, 3).map(r => r.slice(0, 12)).join(', ')}, where ${short(main)} of the remote does not start (old history), so nothing was pushed; start again from the remote main`), { kind: 'refused', oldHistory: true, faultCause: 'old-history' });
 }
 
 // Moves every local branch and remote-tracking branch of old history out of refs/heads and refs/remotes (to refs/old-history/), so
@@ -52,3 +52,9 @@ export async function retireOldHistory(git, { main, own }) {
 
 // The one plain line a ticket gets after a refusal of old history.
 export const oldHistoryLine = moved => `The clone held ${moved.length ? `${moved.length} branch${moved.length > 1 ? 'es' : ''} of the old history of this repository` : 'a branch of the old history of this repository'}. The engine pushed none of it, moved ${moved.length > 1 ? 'them' : 'it'} out of the branches, and started this run again from the remote main.`;
+
+// A remote address as owner/name, however it is spelled (https or ssh, with or without .git or a user), so a second clone matches.
+export const repoSlug = url => {
+  const m = String(url ?? '').trim().match(/([^/:\s]+)\/([^/:\s]+?)(?:\.git)?\/?$/);
+  return m ? `${m[1]}/${m[2]}`.toLowerCase() : null;
+};

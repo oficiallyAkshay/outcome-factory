@@ -46,7 +46,7 @@ async function install() {
   const adapters = { agent, tracker };
   const { code, waits } = builtins(adapters);
   const c = createController(db, { lanes: LANES, slots: 2, runbooks: { review: REVIEW, build: BUILD }, code, waits, adapters });
-  db.upsertTicket({ id: 'W', source: 's', job: 'review', intent: 'open', title: 'Watch the errors', body: BODY(['No crash is seen for 30 days']) });
+  db.upsertTicket({ id: 'W', source: 's', job: 'review', intent: 'open', title: 'Watch the errors', body: BODY(['No crash is seen within 30 days']) });
   db.upsertTicket({ id: 'F', source: 's', job: 'review', intent: 'open', title: 'Fix the watched crashes', body: BODY(['Each crash the owner picks is fixed']) });
   filed(db, 'W'); filed(db, 'F');
   await code['outcome.apply']({ db, run: 'W#1', ticket: db.ticket('W'), step: {}, outputs: { review: LOOK } });

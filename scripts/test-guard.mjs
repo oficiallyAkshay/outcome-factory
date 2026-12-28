@@ -1,6 +1,7 @@
 // The check of the shared test process (scripts/test.mjs): all the files in tests/ that are not isolated run in one Node
 // process, so a test that changes something the process shares and does not put it back changes what later files see.
 // snapshot() reads what a test may change; changes() names what differs. The environment is named by variable name, never value.
+import { END, put } from './test-failed.mjs';
 import { setImmediate as turn, setTimeout as sleep } from 'node:timers/promises';
 
 // The globals that tests replace.
@@ -65,7 +66,7 @@ export function guard({ beforeEach, afterEach, after }, { pristine, loadedBy, wh
   }));
   after(async () => {
     const left = changes(pristine, await snapshot()).filter(([k]) => !reported.has(k));
-    if (!left.length) return;
+    if (!left.length) return put(END); // read by scripts/test.mjs
     process.exitCode = 1; // a failed hook of the root test does not always fail the run
     throw new Error(`the shared test process ends changed and nothing put it back: ${left.map(([k, s]) => `${s} (by ${loadedBy.get(k) ? `${loadedBy.get(k)}, when it loaded` : `a hook of ${since.get(k) || 'an unknown file'}`})`).join('; ')}. Put it back in an after hook, or list the file in tests/isolated.txt with its reason.`);
   });

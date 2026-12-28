@@ -32,11 +32,11 @@ test('a lower remote count stops no run there, and no new run goes there until 4
   assert.equal(agent.remoteSlots.slots, 4);
   assert.equal(agent.setRemote(far(4)), false, 'the same settings again change nothing');
   for (let i = 1; i <= 6; i++) assert.equal(db.run(`R${i}#1`).state, 'running', 'a lower count stops no run');
-  assert.equal(placeRun(db, add('N1'), { remote: agent.remoteSlots, total }), 'local', '6 run there: no new remote placement');
+  assert.equal(placeRun(db, add('N1'), { remote: agent.remoteSlots, total }), null, '6 run there: no new remote placement, and a new run waits');
   db.moveRun('R1#1', ['running'], 'done');
-  assert.equal(placeRun(db, db.ticket('N1'), { remote: agent.remoteSlots, total }), 'local', '5 run there: still none');
+  assert.equal(placeRun(db, db.ticket('N1'), { remote: agent.remoteSlots, total }), null, '5 run there: still none');
   db.moveRun('R2#1', ['running'], 'done');
-  assert.equal(placeRun(db, db.ticket('N1'), { remote: agent.remoteSlots, total }), 'local', '4 run there: the cells are full');
+  assert.equal(placeRun(db, db.ticket('N1'), { remote: agent.remoteSlots, total }), null, '4 run there: the cells are full');
   db.moveRun('R3#1', ['running'], 'done');
   assert.equal(placeRun(db, db.ticket('N1'), { remote: agent.remoteSlots, total }), 'remote', '3 run there: a cell is free');
 });
@@ -45,18 +45,18 @@ test('a higher remote count: the next listed run takes a remote cell', () => {
   const { db, add, start } = board();
   const agent = cliAgent({ run: async () => '', remoteSlots: far(4) });
   for (let i = 1; i <= 4; i++) { assert.equal(placeRun(db, add(`R${i}`), { remote: agent.remoteSlots, total }), 'remote'); start(`R${i}`); }
-  assert.equal(placeRun(db, add('N1'), { remote: agent.remoteSlots, total }), 'local', 'the 4 cells are full');
+  assert.equal(placeRun(db, add('N1'), { remote: agent.remoteSlots, total }), null, 'the 4 cells are full: it waits');
   agent.setRemote(far(6));
   assert.equal(placeRun(db, db.ticket('N1'), { remote: agent.remoteSlots, total }), 'remote');
 });
 
-test('the repository list and the home repository apply live too, and none of the settings needs a restart', () => {
+test('the repository list and the home repository place nothing, settings taken out apply live, and none of them needs a restart', () => {
   const { db, add } = board();
   const agent = routedAgent({ priv: { path: '/nowhere', github: 'o/priv' }, other: { path: '/nowhere2', github: 'o/other' } }, { remoteSlots: far(2) });
   db.upsertTicket({ id: 'O1', source: 'test', job: 'build', repo: 'other' });
   db.upsertTicket({ id: 'H1', source: 'test', job: 'audit' });
-  assert.equal(placeRun(db, db.ticket('O1'), { remote: agent.remoteSlots, total }), 'local');
-  assert.equal(placeRun(db, db.ticket('H1'), { remote: agent.remoteSlots, total }), 'local', 'no home repository: a run with no repository is local');
+  assert.equal(placeRun(db, db.ticket('O1'), { remote: agent.remoteSlots, total }), 'remote', 'a repository that is not listed goes there first');
+  assert.equal(placeRun(db, db.ticket('H1'), { remote: agent.remoteSlots, total }), 'remote', 'no home repository: the step send finds it out');
   agent.setRemote(far(2, { repos: ['priv', 'other'], home: 'priv' }));
   assert.equal(placeRun(db, db.ticket('O1'), { remote: agent.remoteSlots, total }), 'remote');
   assert.equal(placeRun(db, db.ticket('H1'), { remote: agent.remoteSlots, total }), 'remote');
@@ -85,14 +85,14 @@ test('PUT /api/config/slots refuses a bad body with the rule that failed, and th
   const before = readFileSync(s.file, 'utf8');
   try {
     for (const [b, rule] of [
-      [{ total: 4, remote: 5 }, 'remote must be at most total'],
-      [{ total: 6, remote: -1 }, 'remote must be 0 or more'],
-      [{ total: 'ten', remote: 2 }, 'total and remote must be whole numbers'],
-      [{ total: 0, remote: 0 }, 'total must be 1 to 1000'],
+      [{ total: 4 }, 'unknown field'],
+      [{ 'production-mac': -1 }, 'below 0'],
+      [{ 'this-mac': 'ten' }, 'this-mac: expected integer'],
+      [{}, 'fewer than 1 fields'],
     ]) {
       const r = await s.put(b);
       assert.equal(r.status, 400, JSON.stringify(b));
-      assert.match((await r.json()).error, new RegExp(rule), JSON.stringify(b));
+      assert.match((await r.json()).error, new RegExp(rule.replace(/[$.]/g, "\\$&")), JSON.stringify(b));
       assert.equal(readFileSync(s.file, 'utf8'), before, 'the file is unchanged');
     }
   } finally { s.srv.close(); }
@@ -101,9 +101,9 @@ test('PUT /api/config/slots refuses a bad body with the rule that failed, and th
 test('PUT /api/config/slots writes both counts, and GET /api/cells shows the new layout at once', async () => {
   const s = await start();
   try {
-    const r = await s.put({ total: 10, remote: 4 });
+    const r = await s.put({ 'production-mac': 4, 'this-mac': 6 });
     assert.equal(r.status, 200);
-    assert.deepEqual(await r.json(), { total: 10, local: 6, remote: 4 });
+    assert.deepEqual(await r.json(), { 'production-mac': 4, railway: null, 'this-mac': 6 });
     const saved = JSON.parse(readFileSync(s.file, 'utf8'));
     assert.equal(saved.slots, 10);
     assert.equal(saved.adapters.agent.remoteSlots.slots, 4);
@@ -118,13 +118,12 @@ test('PUT /api/config/slots writes both counts, and GET /api/cells shows the new
 test('PUT /api/config/slots: remote cells need remote settings, and lanes with their own slots keep their sum', async () => {
   const none = await start({ slots: 6, lanes: [{ id: 'Engine', slots: 4 }, { id: 'rest', catchAll: true, slots: 2 }] });
   try {
-    assert.equal((await none.put({ total: 6, remote: 2 })).status, 409);
-    assert.equal((await none.put({ total: 6, remote: 0 })).status, 200, 'no remote cells with no remote settings is fine');
+    assert.equal((await none.put({ 'production-mac': 2 })).status, 409);
+    assert.equal((await none.put({ 'this-mac': 6 })).status, 200, 'this machine alone needs no remote settings');
   } finally { none.srv.close(); }
   const fixed = await start({ lanes: [{ id: 'a', key: 'repo', values: ['a'], slots: 3 }], adapters: { agent: { remoteSlots: far(1) } } });
   try {
-    const r = await fixed.put({ total: 10, remote: 2 });
-    assert.equal(r.status, 409);
-    assert.match((await r.json()).error, /machine total to 3/);
+    const r = await fixed.put({ 'this-mac': 10 });
+    assert.equal(r.status, 200, 'a count above the lanes\' own slots is accepted: no total caps a machine');
   } finally { fixed.srv.close(); }
 });
