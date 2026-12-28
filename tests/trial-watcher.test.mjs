@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
@@ -48,4 +48,20 @@ test('an engine start with no record runs the trial and switches the watcher on;
   } finally { rmSync(dir, { recursive: true, force: true }); }
   ({ dir, g } = setup());
   try { g.override('watcher', 'off'); assert.equal(await watcherTrialAtStart({ guard: g, root, run: pass }), 'old'); } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('the watcher section gets a new reading on each live-reading tick', async () => {
+  const { dir, g } = setup();
+  try {
+    const { watcherReading } = await import('../src/trial-watcher.mjs');
+    assert.equal(await watcherReading(g, dir), null); // off: no reading
+    g.record('watcher', { checks: 20, mismatches: 0 }); g.turnOn('watcher');
+    const n = () => JSON.parse(readFileSync(join(dir, 'trial.json'), 'utf8')).watcher.readings.length;
+    const before = n();
+    assert.equal(await watcherReading(g, dir), true); // no watcher runs on this folder: a clean reading is not given
+    assert.equal(await watcherReading(g, dir), true);
+    assert.equal(n(), before + 2);
+    const last = JSON.parse(readFileSync(join(dir, 'trial.json'), 'utf8')).watcher.readings.at(-1);
+    assert.equal(last.ok, false); assert.match(last.detail, /0 watcher/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
