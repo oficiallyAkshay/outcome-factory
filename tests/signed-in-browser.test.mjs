@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, cpSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { tmpdir, hostname } from 'node:os';
 import { join } from 'node:path';
 import { checkBrowser, browserEnv, browserCause, parseUserDataDir, NO_BROWSER } from '../src/signed-in-browser.mjs';
 
@@ -79,6 +79,13 @@ test('with the setting and nothing on the port, a run gets OF_BROWSER_CDP for a 
     assert.deepEqual(await startedEnv(withApp(home), deps), { OF_BROWSER_CDP: 'http://127.0.0.1:9444' });
     assert.equal(st.starts, 1); assert.equal(st.app, '/apps/Chrome');
     assert.match(rd(join(home, 'browser-starts.jsonl'), 'utf8'), /"when":"start","quiet":true/);
+    await lookAt(withApp(home), 'run-end', { id: 'r1', deps: { ...deps, quiet: (pid, b, d) => quietChecks(pid, null, { ...d, lsappinfo: async () => '', ps: () => `C ${QUIET_FLAGS.join(' ')}` }) } });
+    const lines = rd(join(home, 'browser-starts.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l));
+    assert.deepEqual(lines.map(l => [l.when, l.quiet]), [['start', true], ['run-end', true]]);
+    assert.equal(lines[1].machine, hostname());
+    assert.deepEqual(lines[1].checks.map(c => c.name), ['no-dock-icon', 'no-window', 'no-focus-taken', 'no-notification', 'no-sound', 'owner-chrome-untouched']);
+    assert.ok(lines[1].checks.every(c => c.ok === true));
+    assert.doesNotMatch(JSON.stringify(lines), /cookie/i);
     assert.ok(st.args.includes('--headless=new') && st.args.includes(`--user-data-dir=${home}/worker`) && st.args.includes('--remote-debugging-port=9444') && st.args.includes('--remote-debugging-address=127.0.0.1'));
     assert.equal(browserArgs(withApp(home), home).length, st.args.length);
     assert.ok(existsSync(recordFile(withApp(home), home)));
@@ -246,7 +253,7 @@ test('a start whose process shows as a foreground app is ended and gives no tab'
   const home = mk(join(tmpdir(), 'of-b-')); const { st, deps } = fake(home); const killed = [];
   try {
     const asn = ['find'];
-    deps.quiet = (pid, before) => quietChecks(pid, before, { lsappinfo: async a => (a[0] === 'find' ? 'ASN:0x0-1' : a[0] === 'info' && a[2] === 'ApplicationType' ? '"ApplicationType"="Foreground"' : 'ASN:0x0-9'), owner: async () => 1 });
+    deps.quiet = (pid, before) => quietChecks(pid, before, { lsappinfo: async a => (a[0] === 'find' ? 'ASN:0x0-1' : a[0] === 'info' && a[2] === 'ApplicationType' ? '"ApplicationType"="Foreground"' : 'ASN:0x0-9'), owner: async () => 1, ps: () => '' });
     deps.start = (app, args) => { st.starts++; st.up = true; return { pid: process.pid }; };
     const real = process.kill; process.kill = (p, sig) => { if (sig === 'SIGKILL' || sig === 'SIGTERM') { killed.push([p, sig]); return true; } return real(p, sig); };
     try { await assert.rejects(ensureBrowser(withApp(home), { ...deps, id: 's1' }), e => e.browserDown === true && e.check === 'foreground-app' && /foreground-app/.test(e.message)); }
@@ -254,16 +261,21 @@ test('a start whose process shows as a foreground app is ended and gives no tab'
     assert.deepEqual(killed, [[process.pid, 'SIGKILL']]);
     assert.equal(existsSync(recordFile(withApp(home), home)), false); assert.equal(existsSync(workerDir(withApp(home), home)), false);
     const line = JSON.parse(rd(join(home, 'browser-starts.jsonl'), 'utf8').trim());
-    assert.deepEqual({ ...line, at: 0 }, { at: 0, id: 's1', when: 'start', quiet: false, why: 'foreground-app', guard: null, route: null });
+    assert.deepEqual({ ...line, at: 0 }, { at: 0, machine: hostname(), id: 's1', when: 'start', quiet: false, why: 'foreground-app', checks: line.checks, guard: null, route: null });
+    assert.ok(line.checks.some(c => c.name === 'no-dock-icon' && !c.ok));
+    assert.equal(line.checks.length, 6);
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
 test('the quiet checks read the front app, a window and the owner Chrome pid', async () => {
   const ls = (front, win = '') => async a => (a[0] === 'find' ? 'ASN:1' : a[0] === 'front' ? front : a[2] === 'ApplicationType' ? '"ApplicationType"="BackgroundOnly"' : win);
-  assert.deepEqual(await quietChecks(5, { front: 'A', owner: 9 }, { lsappinfo: ls('A'), owner: async () => 9 }), { quiet: true, why: 'ok' });
+  assert.equal((await quietChecks(5, { front: 'A', owner: 9 }, { lsappinfo: ls('A'), owner: async () => 9, ps: () => '' })).why, 'ok');
   assert.equal((await quietChecks(5, { front: 'A', owner: 9 }, { lsappinfo: ls('B'), owner: async () => 9 })).why, 'front-app-changed');
   assert.equal((await quietChecks(5, { front: 'A', owner: 9 }, { lsappinfo: ls('A'), owner: async () => 10 })).why, 'owner-chrome-pid-changed');
   assert.equal((await quietChecks(5, null, { lsappinfo: ls('A', '"visible"=true'), owner: async () => 10 })).why, 'owns-a-window');
-  assert.deepEqual(await quietChecks(5, null, { lsappinfo: async () => '', owner: async () => 10 }), { quiet: true, why: 'ok' });
+  assert.equal((await quietChecks(5, null, { lsappinfo: async () => '', owner: async () => 10, ps: () => '' })).quiet, true);
+  const loud = await quietChecks(5, null, { lsappinfo: async () => '', ps: () => 'Chrome --headless=new' });
+  assert.deepEqual(loud.checks.filter(c => !c.ok).map(c => c.name), ['no-notification', 'no-sound']);
+  assert.equal(loud.quiet, false);
 });
 test('a record whose pid belongs to another folder, or has none, ends nothing and is removed', () => {
   const home = mk(join(tmpdir(), 'of-b-')); const cfgB = withApp(home); const killed = [];
@@ -293,11 +305,11 @@ test('a look at a running worker writes one line, and a failed check ends it', a
   try {
     writeFileSync(recordFile(cfgB, home), JSON.stringify({ pid: process.pid, at: 1, used: 1 }));
     const deps = { home, stateDir: home, ps: () => `C --user-data-dir=${home}/worker`, kill: p => killed.push(p), quiet: async () => ({ quiet: true, why: 'ok' }) };
-    assert.equal((await lookAt(cfgB, 'hour', { deps })).quiet, true);
+    assert.equal((await lookAt(cfgB, 'hourly', { deps })).quiet, true);
     await assert.rejects(lookAt(cfgB, 'run-end', { id: 'r', deps: { ...deps, quiet: async () => ({ quiet: false, why: 'owns-a-window' }) } }), e => e.check === 'owns-a-window');
     assert.deepEqual(killed, [process.pid]);
     const lines = rd(join(home, 'browser-starts.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l));
-    assert.deepEqual(lines.map(l => [l.when, l.quiet]), [['hour', true], ['run-end', false]]);
+    assert.deepEqual(lines.map(l => [l.when, l.quiet]), [['hourly', true], ['run-end', false]]);
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
 test('browser-starts.jsonl keeps the newest 1000 lines', async () => {

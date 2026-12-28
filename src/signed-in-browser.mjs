@@ -7,7 +7,7 @@ import { execFile as execFileCb, execFileSync, spawn } from 'node:child_process'
 import { connect } from 'node:net';
 import { readFileSync, writeFileSync, mkdirSync, rmSync, appendFileSync } from 'node:fs';
 import { promisify } from 'node:util';
-import { homedir } from 'node:os';
+import { homedir, hostname } from 'node:os';
 import { resolve, dirname, join } from 'node:path';
 import { chromePath } from '../scripts/chrome.mjs';
 import { sleep } from './time.mjs';
@@ -145,28 +145,34 @@ const ownerChromePid = async () => {
 export async function lookBefore({ lsappinfo = lsapp, owner = ownerChromePid } = {}) {
   return { front: (await lsappinfo(['front'])).trim(), owner: await owner() };
 }
-// { quiet, why }: why names the first failed check. `before` is from lookBefore (a start only); with none, only the checks that stand alone run.
-export async function quietChecks(pid, before = null, { lsappinfo = lsapp, owner = ownerChromePid } = {}) {
+// { quiet, why, checks }: every check runs, so a line names each one that failed; `why` is the first failed name ('ok' when none).
+// `before` is from lookBefore (a start only); with none, the checks of focus and of the owner's Chrome are not made and stand as passed.
+// The notification and sound checks read the browser's own command line: it must carry the flags that silence both (unreadable: passed).
+export async function quietChecks(pid, before = null, { lsappinfo = lsapp, owner = ownerChromePid, ps = psSync } = {}) {
   const asn = (await lsappinfo(['find', `pid=${pid}`])).trim().split(/\s+/)[0] ?? '';
+  let dock = true, win = true;
   if (asn) {
-    const info = await lsappinfo(['info', '-only', 'ApplicationType', asn]);
-    if (/"?ApplicationType"?\s*=\s*"?Foreground/i.test(info)) return { quiet: false, why: 'foreground-app' };
-    const win = await lsappinfo(['info', '-only', 'visible', asn]);
-    if (/"?visible"?\s*=\s*"?(true|yes|1)/i.test(win)) return { quiet: false, why: 'owns-a-window' };
+    dock = !/"?ApplicationType"?\s*=\s*"?Foreground/i.test(await lsappinfo(['info', '-only', 'ApplicationType', asn]));
+    win = !/"?visible"?\s*=\s*"?(true|yes|1)/i.test(await lsappinfo(['info', '-only', 'visible', asn]));
   }
-  if (before) {
-    const front = (await lsappinfo(['front'])).trim();
-    if (front !== before.front) return { quiet: false, why: 'front-app-changed' };
-    if (before.owner && (await owner()) !== before.owner) return { quiet: false, why: 'owner-chrome-pid-changed' };
-  }
-  return { quiet: true, why: 'ok' };
+  const cmd = String(ps(pid) ?? '');
+  const checks = [
+    { name: 'no-dock-icon', ok: dock, why: 'foreground-app' },
+    { name: 'no-window', ok: win, why: 'owns-a-window' },
+    { name: 'no-focus-taken', ok: !before || (await lsappinfo(['front'])).trim() === before.front, why: 'front-app-changed' },
+    { name: 'no-notification', ok: !cmd || cmd.includes('--disable-notifications'), why: 'notifications-on' },
+    { name: 'no-sound', ok: !cmd || cmd.includes('--mute-audio'), why: 'sound-on' },
+    { name: 'owner-chrome-untouched', ok: !before?.owner || (await owner()) === before.owner, why: 'owner-chrome-pid-changed' },
+  ];
+  const bad = checks.find(c => !c.ok);
+  return { quiet: !bad, why: bad?.why ?? 'ok', checks: checks.map(({ name, ok }) => ({ name, ok })) };
 }
 export const startsFile = ({ stateDir, home = homedir(), browser } = {}) => join(stateDir ?? process.env.OF_HOME ?? dirname(recordFile(browser, home)), 'browser-starts.jsonl');
 // One line for each look; never left out because a check failed. The newest 1,000 lines stay.
 export function logLook(file, line, { now = Date.now, keep = 1000 } = {}) {
   try {
     mkdirSync(dirname(file), { recursive: true });
-    appendFileSync(file, `${JSON.stringify({ at: now(), id: line.id ?? null, when: line.when, quiet: line.quiet, why: line.why, guard: null, route: null })}\n`);
+    appendFileSync(file, `${JSON.stringify({ at: now(), machine: line.machine ?? hostname(), id: line.id ?? null, when: line.when, quiet: line.quiet, why: line.why, checks: line.checks ?? [], guard: null, route: null })}\n`);
     const lines = readFileSync(file, 'utf8').split('\n').filter(Boolean);
     if (lines.length > keep) writeFileSync(file, `${lines.slice(-keep).join('\n')}\n`);
   } catch {}
