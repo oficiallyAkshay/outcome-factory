@@ -817,7 +817,7 @@ function slotPlace(db, r) {
   return ` (${nth(line.findIndex(x => x.id === r.id) + 1)} of ${plural(line.length, 'run')} waiting for this machine, waited ${plural(minutes, 'minute')})`;
 }
 
-const said = (code, text) => ({ code, text });
+const said = (code, text, on) => ({ code, text, ...(on && { on: [on] }) });
 // A step held by a failed launch: the other machine or a cell refused the job (adapters/agent/remote.mjs), so no slot is the cause.
 const LAUNCH_WORDS = /took no job|^\[cell\]/;
 const isLaunchFault = o => o.launch === true || LAUNCH_WORDS.test(String(o.failure?.error ?? o.error ?? ''));
@@ -852,8 +852,8 @@ function waitWhy(db, t, need = () => null) {
     const words = String(o.failure?.error ?? o.error ?? 'no words').slice(0, 120);
     if (o.ended) return said('waits', 'its old wait has ended and the run goes on');
     if (o.unapproved) return said('waits', 'Waits for your words: write on this ticket in the app');
-    if (u?.kind === 'question') return said('question', u.ticket !== t.id ? `waits on question ${u.round} of ${u.ticket}: the same ${o.browser ? 'missing browser' : 'fault'} stopped both` : 'Waits for your answer');
-    if (u?.kind === 'ticket') return said('blocked', `waits for ${u.ticket} to finish`);
+    if (u?.kind === 'question') return u.ticket !== t.id ? said('question', `waits on question ${u.round} of ${u.ticket}: the same ${o.browser ? 'missing browser' : 'fault'} stopped both`, u.ticket) : said('question', 'Waits for your answer');
+    if (u?.kind === 'ticket') return said('blocked', `waits for ${u.ticket} to finish`, u.ticket);
     if (u?.kind === 'event') {
       if (o.release) return said('waits', `waits for ${o.release.tool} ${o.release.version} on ${o.release.machine}`);
       if (o.quiet) return said('waits', 'waits for a moment with no run in progress on the other machine');
@@ -925,7 +925,8 @@ export const READY_CODES = ['line', 'slots-full', 'launch-fault', 'heat', 'work-
 
 // seat: gives the free places of the start plan (src/place.mjs seats), asked once and only when a reason needs the plan.
 // remote: the remote slots as the engine reads them. With it, a ticket is never told to wait for a slot while a free slot may host it.
-// explainer(...)(ticket) is the text; explainer(...).explain(ticket) is { code, text }, the one source of both.
+// explainer(...)(ticket) is the text; explainer(...).explain(ticket) is { code, text, on? }, the one source of both. on: the tickets
+// the reason says it waits for that are not done, the API view's `blockedBy`.
 export function explainer(db, L, { paused = false, all = null, seat = null, remote = null } = {}) {
   let s, byId, hc, queue, faults;
   // The heat cap lowers the machine total as the controller's start plan does (src/controller.mjs heated): the card counts the same slots.
@@ -933,7 +934,8 @@ export function explainer(db, L, { paused = false, all = null, seat = null, remo
   if (hot) L = { ...L, total: heat.total };
   const state = () => (s ??= planState(db, { ...inMode(L, 'live'), ...(seat && { seat: seat() }) }));
   const holds = () => (hc ??= holdContext(db, all ?? db.tickets())); // one read of the board for every ticket this explainer explains
-  const say = (code, text) => ({ code, text });
+  const say = (code, text, on) => ({ code, text, ...(on && { on }) });
+  const named = hold => hold.open ?? hold.on; // the tickets a hold of holdReason names
   // Is a place the rule leaves to the ticket up with a free slot now (src/place.mjs seats takes)? A ticket that has one is never told to
   // wait for a slot: it waits only for its turn in the line. run: the waiting run of the ticket, whose failed places count.
   const runOf = t => db.runsOf(t.id).find(x => x.state === 'waiting')?.id ?? null;
@@ -947,12 +949,12 @@ export function explainer(db, L, { paused = false, all = null, seat = null, remo
     if (cut) return say('heat', `waits: the heat cap holds ${cut.machine} at ${cut.total} of ${cut.settings} slots, and this run may run only there${has}${note}`);
     return say('work-elsewhere', `waits: it may run only on this machine, and this machine has no slot${has}${note}`);
   };
-  const explain = t => {
+  const reason = t => {
     if (t.stage === 'done') return say('done', 'done');
     // A run sent back to an earlier step holds no slot until it is picked again: its ticket waits, and the card says what for.
     if (t.stage === 'waiting' && db.runsOf(t.id).some(r => r.state === 'waiting' && !db.waitingStep(r.id)) && !db.runsOf(t.id).some(r => r.state === 'running') && !holdsWork(db, t.id)) {
       const hold = holdReason(db, { ...t, stage: 'ready' }, holds());
-      if (hold) return say(hold.code, hold.text);
+      if (hold) return say(hold.code, hold.text, named(hold));
     }
     if (t.stage === 'running') {
       // A review or a proof check that a restart cut takes a slot again before it works.
@@ -978,11 +980,11 @@ export function explainer(db, L, { paused = false, all = null, seat = null, remo
     }
     const hold = holdReason(db, t, holds());
     // The owner's own hold (a stop sign) names itself; past that, no line comes first: the ticket never runs even once the rest clears.
-    if (hold?.code !== 'signed' && untiedNow(state().B, t)) return say('no-stream', state().B.unplaced(t) ? UNPLACED_WHY : NO_LANE_WHY);
-    if (hold && hold.code !== 'blocked') return say(hold.code, hold.text);
+    if (hold?.code !== 'signed' && untiedNow(state().B, t)) return say('no-stream', state().B.unplaced(t) ? UNPLACED_WHY : NO_LANE_WHY, hold && named(hold));
+    if (hold && hold.code !== 'blocked') return say(hold.code, hold.text, named(hold));
     const cycle = cycleOf(byId ??= new Map(db.tickets().map(x => [x.id, x])), t.id);
-    if (cycle) return say('cycle', `blocker cycle: ${cycle.join(' → ')}`);
-    if (hold) return say(hold.code, hold.text);
+    if (cycle) return say('cycle', `blocker cycle: ${cycle.join(' → ')}`, hold ? named(hold) : [cycle[1]]);
+    if (hold) return say(hold.code, hold.text, named(hold));
     const st = state();
     const at = st.B.route(t);
     const mode = modeOf([...L.lanes, ...L.pools].find(x => x.id === at) ?? {});
@@ -1011,6 +1013,12 @@ export function explainer(db, L, { paused = false, all = null, seat = null, remo
     const slots = Math.min(st.cap[at], L.total ?? Infinity);
     const heated = hot && slots < st.cap[at];
     return say(heated ? 'heat' : 'line', `${nth(queue.at.get(t.id) ?? (queue.size.get(at) ?? 0) + 1)} in ${at}, ${plural(slots, 'slot')}${heated ? ` while ${hotNames(heat)} hot` : ''}${note}`);
+  };
+  // A ticket that is done blocks nothing, and neither does one the tracker cancelled or the board never read.
+  const explain = t => {
+    const { on, ...r } = reason(t);
+    const open = (on ?? []).filter(id => { const x = id !== t.id && db.ticket(id); return x && x.stage !== 'done' && !cancelled(x); });
+    return open.length ? { ...r, on: open } : r;
   };
   return Object.assign(t => explain(t).text, { explain, picks: () => state().picks });
 }

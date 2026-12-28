@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Outcome Factory API",
-    "version": "0.18.0",
+    "version": "0.19.0",
     "description": "Read the work database, follow changes live, and send events. See docs/api.md."
   },
   "servers": [
@@ -332,6 +332,11 @@
             "description": "In lists: one plain line on why the ticket is not starting, or that it starts next."
           },
           "wait": { "$ref": "#/components/schemas/WaitForTurn" },
+          "blockedBy": {
+            "type": "array",
+            "description": "On a ticket of the list or of its own read, only when the reason in explain waits for other tickets: the ids of those that are not done. Left out otherwise.",
+            "items": { "type": "string" }
+          },
           "heldBy": {
             "type": "array",
             "description": "In lists: the tickets that hold this one, each with the work stream it sits in, so a graph draws a holder from another stream: its open blockers (by blocker) and the ticket whose question a waiting run of it joined (by question).",
