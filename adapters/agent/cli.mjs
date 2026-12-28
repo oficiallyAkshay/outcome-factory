@@ -922,7 +922,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
         // The step answers that it cannot run where it is (blocked, with what it needs): the run failed on that place and goes to the next
         // one by the rule (./cells.mjs moveOn), with no try charged. Nothing is kept on the ticket: its next run is placed from the start.
         const needs = r.status === 'blocked' ? [r.needs ?? []].flat().filter(Boolean) : [];
-        if (far && db && runId && ticket?.id && needs.length && (away || !SIDE_JOBS.has(db.run(runId)?.job)) && failsOnPlace(far, away && !away.via ? kindAt : 'here', needs)) {
+        if (far && db && runId && ticket?.id && needs.length && (away || !SIDE_JOBS.has(db.run(runId)?.job)) && failsOnPlace(db, runId, far, away && !away.via ? kindAt : 'here', needs)) {
           const why = String(r.result ?? '').trim() || `it needs ${needs.join(', ')}`;
           throw Object.assign(moveOn(db, runId, why, far, { at: away && !away.via ? kindAt : 'here' }), { proof });
         }
