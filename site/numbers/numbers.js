@@ -98,7 +98,7 @@ function page(doc, fetchFn) {
       }
     }
     line(link(t, p), f.tickets_done, 'rgba(242,239,233,.11)', 8, 'rgba(242,239,233,.75)', 3.2);
-    line(link(p, o), f.pull_requests, 'rgba(143,208,142,.24)', 6, '#8fd08e', 3.2);
+    line(link(p, o), f.pull_requests, 'rgba(143,208,142,.24)', 6, 'var(--of-c-8fd08e)', 3.2);
     if (empty) return;
     if (f.tickets_open !== null) {
       const q = box('.nb-queue');
@@ -117,9 +117,9 @@ function page(doc, fetchFn) {
       loop = 'M' + mx + ' ' + edge + 'C' + (mx + 16) + ' ' + low + ' ' + t.x + ' ' + (low + 12) + ' ' + t.x + ' ' + t.b;
       fail.style.left = (t.x - 4) + 'px'; fail.style.top = (low + 8) + 'px';
     }
-    s('path', { d: loop, fill: 'none', stroke: '#d0644f', 'stroke-width': w, 'stroke-linecap': 'round' });
+    s('path', { d: loop, fill: 'none', stroke: 'var(--of-c-d0644f)', 'stroke-width': w, 'stroke-linecap': 'round' });
     const tip = down ? 'M' + (t.r + 8) + ' ' + (t.y - 5) + 'L' + t.r + ' ' + t.y + 'L' + (t.r + 8) + ' ' + (t.y + 5) : 'M' + (t.x - 5) + ' ' + (t.b + 8) + 'L' + t.x + ' ' + t.b + 'L' + (t.x + 5) + ' ' + (t.b + 8);
-    s('path', { d: tip, fill: 'none', stroke: '#d0644f', 'stroke-width': 2 });
+    s('path', { d: tip, fill: 'none', stroke: 'var(--of-c-d0644f)', 'stroke-width': 2 });
   }
 
   const paint = () => draw(seen && !reduce && root.dataset.state !== 'empty');
