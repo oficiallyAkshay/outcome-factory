@@ -78,6 +78,7 @@ export async function runSetup(db, pkg, deps) {
   };
   try {
     const mine = pickMachine(await deps.machines?.());
+    advanceSteps(db, pkg, { state: 'running', machine: { canRun: !mine.none, ...(mine.none ? { why: mine.none } : {}) } });
     if (mine.none) throw new Fail('check', mine.none);
     stopped();
     const have = await npm.version();

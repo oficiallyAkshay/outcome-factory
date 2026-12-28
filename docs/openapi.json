@@ -1250,6 +1250,31 @@
         }
       }
     },
+    "/api/tickets/{id}/npm": {
+      "post": {
+        "summary": "The owner's press on the npm card of a ticket's open question: Set up npm, or Try again from the failed step. It runs the setup of the card's package; each step shows on the question as body.npm (state, steps with label and state, url, canRun, why, error, run). A build session is refused.",
+        "security": [{ "bearer": [] }],
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": {
+          "202": { "description": "{ package, started }: the setup runs.", "content": { "application/json": { "schema": { "type": "object", "required": ["package", "started"], "properties": { "package": { "type": "string" }, "started": { "type": "boolean" } } } } } },
+          "403": { "description": "A build session sent it.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "404": { "description": "The ticket has no npm card open.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "409": { "description": "A setup of that package runs now, or it is done.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
+    "/api/tickets/{id}/npm/stop": {
+      "post": {
+        "summary": "Stop the running setup of the npm card of a ticket's open question: its npm process ends and the finished steps are kept. A build session is refused.",
+        "security": [{ "bearer": [] }],
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": {
+          "200": { "description": "{ package, stopped }: stopped is false when none ran.", "content": { "application/json": { "schema": { "type": "object", "required": ["package", "stopped"], "properties": { "package": { "type": "string" }, "stopped": { "type": "boolean" } } } } } },
+          "403": { "description": "A build session sent it.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "404": { "description": "The ticket has no npm card open.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
     "/api/alarms/{key}/retry": {
       "post": {
         "summary": "Try again on a refused call: forgets the refusal, so the next timed pass calls once. The key is the whole alarm key (engine:refused:<name>:<target>), URL-encoded.",

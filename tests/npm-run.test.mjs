@@ -358,3 +358,95 @@ test('this machine is read for the picker: a Mac or a display has a browser, and
   assert.deepEqual([bare.browser, bare.npm], [false, null]);
   assert.equal((await localMachine({ version: async () => '11.12.0' }, { platform: 'linux', display: ':0' })).browser, true);
 });
+
+// ---- the press on the card of a ticket's question, and what the question shows (body.npm)
+import { ask as askQuestion } from '../src/questions.mjs';
+async function cardWorld(opts = {}) {
+  const w = world({ ...opts, seed: false });
+  w.db.addEntry({ ticket: 'T-1', kind: 'instruction', key: 'seed', body: { text: 'x' } });
+  askQuestion(w.db, 'T-1', { classes: ['accounts', 'other'], need: { kind: 'step', step: 'make' }, evidence: ['the release checks passed'], ...npmCard(FIELDS, pickMachine(opts.machines ?? [GOOD])) });
+  w.api = createApi(w.db, { token: 'k', npmSetup: w.deps, caller: async req => (req.headers['x-of-run'] ? { run: req.headers['x-of-run'], by: 'header' } : null) });
+  await new Promise(ok => w.api.listen(0, '127.0.0.1', ok));
+  w.post = (path = '') => fetch(`http://127.0.0.1:${w.api.address().port}/api/tickets/T-1/npm${path}`, { method: 'POST', headers: { authorization: 'Bearer k' }, body: '{}' });
+  w.card = () => w.db.openQuestion('T-1').body.npm;
+  w.until = async f => { for (let i = 0; i < 200 && !f(); i++) await new Promise(r => setTimeout(r, 10)); };
+  return w;
+}
+const states = c => c.steps.map(s => s.state).join(',');
+
+test('the press runs the setup and the question shows each step running, then done, the approval address, and the release run', async t => {
+  const w = await cardWorld();
+  t.after(() => w.api.close());
+  const seen = [];
+  const login = w.npm.login;
+  w.npm.login = async o => login({ ...o, onUrl: u => { o.onUrl(u); seen.push(w.card()); } });
+  assert.equal(w.card().state, undefined, 'no state before the press');
+  assert.equal((await w.post()).status, 202);
+  await w.until(() => w.card().state === 'done');
+  const c = w.card();
+  assert.equal(c.state, 'done');
+  assert.deepEqual(c.steps.map(s => s.label), ['Signed in to npm', 'Claim the name', 'Add the trusted publisher', 'Start the release']);
+  assert.equal(states(c), 'done,done,done,done');
+  assert.match(c.run, /actions\/runs\/T-1/);
+  assert.equal(c.package, PKG);
+  assert.equal(seen[0].state, 'running');
+  assert.equal(seen[0].url, URL, 'the address shows while npm waits');
+  assert.equal(states(seen[0]), 'running,waiting,waiting,waiting');
+  assert.equal(c.url, undefined, 'no address once approved');
+  assert.equal(c.canRun, true);
+});
+
+test('a failed trusted publisher shows its reason, keeps two steps done, and the second press starts there', async t => {
+  const w = await cardWorld({ npm: standIn({ fail: { trust: 'E403 trust refused' } }) });
+  t.after(() => w.api.close());
+  await w.post();
+  await w.until(() => w.card().state === 'failed');
+  let c = w.card();
+  assert.equal(states(c), 'done,done,failed,waiting');
+  assert.equal(c.steps[2].reason, c.error);
+  assert.match(c.error, /trust refused/);
+  w.npm.cfg.fail = {};
+  const before = w.npm.calls.length;
+  assert.equal((await w.post()).status, 202);
+  await w.until(() => w.card().state === 'done');
+  const again = w.npm.calls.slice(before).map(x => x[0]);
+  assert.ok(!again.includes('publish') && !again.includes('owners'), 'the name is not claimed again');
+  assert.equal(states(w.card()), 'done,done,done,done');
+});
+
+test('no machine with a browser gives canRun false and the reason, and no npm process starts', async t => {
+  const w = await cardWorld({ machines: [{ ...GOOD, browser: false }] });
+  t.after(() => w.api.close());
+  assert.equal(w.card().state, undefined);
+  await w.post();
+  await w.until(() => w.card().state === 'failed');
+  const c = w.card();
+  assert.equal(c.canRun, false);
+  assert.match(c.why, /has no browser/);
+  assert.equal(w.npm.calls.length, 0);
+});
+
+test('Stop during the run ends the npm process and keeps the finished steps', async t => {
+  const w = await cardWorld({ npm: standIn({ owners: ['maker'], hang: 'login' }) });
+  t.after(() => w.api.close());
+  await w.post();
+  await w.until(() => w.card().url);
+  assert.equal(w.card().steps[0].state, 'running');
+  const res = await w.post('/stop');
+  assert.deepEqual(await res.json(), { package: PKG, stopped: true });
+  await w.until(() => w.card().state === 'failed');
+  assert.match(w.card().error, /stopped/);
+  assert.ok(last(w).steps.check.done, 'the finished step stays');
+  assert.deepEqual(tempLeft(w.tmpRoot), []);
+  assert.equal((await w.post('/stop')).status, 200);
+});
+
+test('a build session cannot press the card, and a ticket with no card gets 404', async t => {
+  const w = await cardWorld();
+  t.after(() => w.api.close());
+  const url = p => `http://127.0.0.1:${w.api.address().port}${p}`;
+  const res = await fetch(url('/api/tickets/T-1/npm'), { method: 'POST', headers: { authorization: 'Bearer k', 'x-of-run': 'T-1#1' }, body: '{}' });
+  assert.equal(res.status, 403);
+  assert.equal((await fetch(url('/api/tickets/T-9/npm'), { method: 'POST', headers: { authorization: 'Bearer k' }, body: '{}' })).status, 404);
+  assert.equal(w.npm.calls.length, 0);
+});
