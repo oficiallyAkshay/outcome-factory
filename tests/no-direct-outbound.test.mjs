@@ -58,6 +58,7 @@ const ALLOWED = {
   'src/signed-in-browser.mjs': 'starts the local signed-in browser and reads its debugging address: ' + LOCAL,
   'src/keeper.mjs': 'reads the command line of the worker browser before it ends it, and talks to that browser only on 127.0.0.1: ' + LOCAL,
   'src/write-plant.mjs': 'the word fetch is script text of the stand-in pages it serves on 127.0.0.1, run by the worker browser; the file calls nothing itself: ' + LOCAL,
+  'src/write-block.mjs': 'the word fetch is script text put into the pages of the worker browser, where it sends a beacon as a request the guard can hold; the file calls nothing itself: ' + LOCAL,
   'src/spillproof.mjs': 'runs the local Spillproof command before a repository goes public, from a job step: ' + JOB,
   'src/start-check.mjs': 'runs the owner\'s start check command before a job starts on this machine: ' + LOCAL,
   'src/steps.mjs': 'runs the commands of a step: ' + JOB,

@@ -27,6 +27,9 @@ export async function startGuard(link, { policyFor, runOf = () => null, onRefuse
       await link.send('Fetch.enable', { patterns: PAUSE_ALL }, sid);
       // Commands past Fetch.enable answer only once the target runs, so they are sent in order ahead of the order to run.
       const rest = [link.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }, sid).catch(() => {})];
+      // The script also goes in with the document itself, so a page whose response was not held (a pop-up or a first page that started
+      // before the guard) still gets it before any of its own scripts. A target that has no Page domain (a worker) answers with an error.
+      if (!/worker/.test(String(info?.type))) rest.push(link.send('Page.addScriptToEvaluateOnNewDocument', { source: socketGuardScript(policyFor(owner.get(sid)?.runId ?? null)), runImmediately: true }, sid).catch(() => {}));
       const resumed = waiting !== false ? settle(sid) : null;
       await resumed;
       await Promise.all(rest);
