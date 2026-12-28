@@ -61,6 +61,7 @@ import { modeOf, layoutOf, byLabel, STREAM } from '../src/lanes.mjs';
 import { scheduler, pullSeconds } from '../src/scheduler.mjs';
 import { pace as joinPasses } from '../src/pace.mjs';
 import { FULL_MS } from '../src/pass-gate.mjs';
+import { signInTasks, signInOf } from '../src/sign-in-live.mjs';
 import { githubPoll, watched } from '../src/github-poll.mjs';
 import { culpritCount } from '../src/culprit-count.mjs';
 import { github } from '../adapters/github.mjs';
@@ -763,6 +764,7 @@ const commands = {
         await openHome({ file: join(base, 'state', 'home-opens.jsonl'), version: VERSION, drive, fresh: n % 2 === 1, github: () => b.kernel.counts().total, jobs: () => b.db.openRuns().filter(r => r.state === 'running').length, hot: async () => (await b.machine.read()).thermal?.state === 'hot' });
         return true;
       })) },
+      ...signInTasks({ db: b.db, browser: () => b.cfg.adapters?.agent?.browser, stateDir: dirname(b.cfg.db), track: (n, f) => work.track(n, f) }),
       clonometer: { hours: () => 1, first: 60_000, retry: 15 * 60_000, run: work.track('clonometer', clonometerJob) },
       live: { hours: () => 10 / 60, first: 90_000, run: work.track('live', liveOne) },
       releases: { hours: () => RELEASE_READ_MINUTES / 60, first: 60_000, run: work.track('releases', releasesOne) },
@@ -786,6 +788,9 @@ const commands = {
     const engineCpu = () => { const at = Date.now(), u = process.cpuUsage(), us = u.user + u.system; const pct = at > lastCpu.at ? Math.round((us - lastCpu.us) / 10 / (at - lastCpu.at) * 10) / 10 : undefined; lastCpu = { at, us }; return pct; };
     const memoryLog = () => { try { logMemory(logFile(b.cfg.db), reading(readMemory({ serve: process.pid }), Date.now(), engineCpu())); } catch (e) { console.error(`memory log: ${e.message}`); } };
     sched.interval(memoryLog, MEMORY_EVERY_MS).unref();
+    // While a sign-in question is open: look again each hour, and at once when the owner answers (src/sign-in-live.mjs).
+    const signIn = signInOf(b.db, { browser: () => b.cfg.adapters?.agent?.browser, stateDir: dirname(b.cfg.db) });
+    sched.interval(serial(e => console.error(`sign-in look: ${e.message}`))(() => signIn.tick()), 30_000).unref();
     const closeTabs = tabCloser(() => b.cfg.adapters?.agent?.browser);
     // Runs the engine still holds (a step id starts with its run's id): a killed run's tabs, downloads and line are finished at the start.
     const holding = { has: id => { try { return b.db.openRuns().some(r => String(id).startsWith(r.id)); } catch { return true; } } };
