@@ -219,7 +219,7 @@ function moveLists(db, cfg) {
 async function toEngine(path, body) {
   const engine = await running();
   if (!engine) return null;
-  const r = await engineCall({ ...engine, token: ownerToken() ?? engine.token }, path, { method: 'POST', body: body ?? {} }); // the owner credential, not the file's token
+  const r = await engineCall({ ...engine, ...(ownerToken() ? { token: ownerToken() } : {}) }, path, { method: 'POST', body: body ?? {} }); // the owner credential, not the file's token
   const answer = await r.json().catch(() => ({}));
   if (!r.ok) throw Object.assign(new Error(answer.error ?? `the engine answered ${r.status}`), { details: answer.details });
   return answer;
