@@ -466,3 +466,11 @@ test('a clean pull request still a draft at the commit its agent was told about 
   assert.equal(r.state, 'waiting', JSON.stringify(r));
   assert.equal(w.calls.filter(c => c.step.id === 'land').length, 2, 'told once at this commit, then the run waits');
 });
+
+test('a clean pull request with checks that fail on main too, told once at its commit, waits for GitHub and is not sent back again and again', async () => {
+  const w = world({ turns: [(_, x) => { x.prs[7] = PR({ checks: { failing: [], pending: [], cancelled: [], onMain: ['unit'] } }); }] });
+  let r = await w.job(SHIPPED);
+  for (let i = 0; i < 6 && r.state === 'waiting'; i++) { w.later(15 * 60_000); r = await w.job(SHIPPED); }
+  assert.equal(r.state, 'waiting', JSON.stringify(r));
+  assert.equal(w.calls.filter(c => c.step.id === 'land').length, 2, 'told once at this commit, then the run waits');
+});
