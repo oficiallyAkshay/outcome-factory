@@ -68,7 +68,7 @@ test('the shipped runbook: one agent writes and merges, and the engine pushes, o
   assert.equal(r.state, 'done', JSON.stringify([r, w.db.waitingStep('r1')?.output]));
   assert.equal(w.calls.length, 1, 'no second agent: the work is on main');
   assert.match(w.calls[0].landing, new RegExp(LAND_MARK));
-  assert.match(w.calls[0].landing, /Do not wait for the checks and do not read them/);
+  assert.match(w.calls[0].landing, /Wait for its checks yourself/);
   assert.ok(w.calls[0].landing.includes(`HEAD:${branchFor('A-1')}`));
   assert.equal(w.calls[0].step.lands, true, 'it has the time to land');
   assert.deepEqual(w.engine, []);
@@ -114,7 +114,7 @@ for (const [name, pull, says] of [
   assert.ok(told.includes(branchFor('A-1')), 'an agent on another machine has read nothing before');
   assert.equal(w.calls[0].resume, 's0', 'a local agent keeps its session');
   assert.equal(db.run('old').state, 'done');
-  assert.deepEqual(w.engine, pull.checks?.pending.length ? ['armMerge'] : [], 'the engine itself changes nothing on GitHub, but auto-merge while the checks run');
+  assert.deepEqual(w.engine, [], 'the engine itself changes nothing on GitHub: it turns on no auto-merge');
 });
 
 test('an old run whose steps to push and open are still ahead passes them with no push and no pull request', async () => {
@@ -220,31 +220,6 @@ const autoWorld = (more = {}) => {
   return w;
 };
 
-test('auto-merge is turned on once while the checks run, and after GitHub merged, the agent is started once more to give its result', async () => {
-  const w = autoWorld({ turns: [opens(), () => ({ result: 'added the sum' })] });
-  assert.equal((await w.job(SHIPPED)).state, 'waiting');
-  w.later(3_600_000);
-  await w.job(SHIPPED);
-  assert.deepEqual(w.armed, [[7, 'h1', 'main']]);
-  w.prs[7] = PR({ state: 'merged' }); w.differs = false;
-  w.later(3_600_000);
-  assert.equal((await w.job(SHIPPED)).state, 'done');
-  assert.equal(w.calls.length, 2, 'the result is asked for once');
-  assert.match(w.calls[1].instructions.join('\n'), /Pull request 7 is merged.*Send only the whole RESULT line/s);
-  assert.match(String(w.comments.at(-1)), /added the sum/);
-  await disarmEnded(w.db, w.adapters);
-  assert.deepEqual(w.off, [], 'a done run needs nothing turned off');
-});
-
-test('an agent that only waits again after the merge is not asked for its result twice', async () => {
-  const w = autoWorld({ turns: [opens(), waiting] });
-  await w.job(SHIPPED);
-  w.prs[7] = PR({ state: 'merged' }); w.differs = false;
-  w.later(3_600_000);
-  assert.equal((await w.job(SHIPPED)).state, 'done');
-  assert.equal(w.calls.length, 2);
-});
-
 test('a green pull request with auto-merge on gets a moment for GitHub, then its agent starts', async () => {
   const w = autoWorld({ turns: [opens(), merges()] });
   await w.job(SHIPPED);
@@ -255,44 +230,6 @@ test('a green pull request with auto-merge on gets a moment for GitHub, then its
   w.later(3_600_000);
   assert.equal((await w.job(SHIPPED)).state, 'done');
   assert.equal(w.calls.length, 2);
-});
-
-test('a repository that refuses auto-merge keeps the older way: the agent merges, and it is asked once for a head', async () => {
-  const w = autoWorld({ turns: [opens(), merges()] });
-  let asked = 0;
-  w.hub.armMerge = async () => { asked++; return false; };
-  await w.job(SHIPPED);
-  w.later(3_600_000);
-  await w.job(SHIPPED);
-  assert.equal(asked, 1);
-  w.prs[7] = PR();
-  w.later(3_600_000);
-  assert.equal((await w.job(SHIPPED)).state, 'done');
-  assert.equal(w.calls.length, 2);
-});
-
-test('auto-merge goes off when the engine is paused or the run ends without done, is tried again after a fault, and stays off for the owner\'s look', async () => {
-  const w = autoWorld({ turns: [opens()] });
-  await w.job(SHIPPED);
-  await disarmEnded(w.db, w.adapters);
-  assert.deepEqual(w.off, [], 'a run that waits keeps it');
-  await disarmEnded(w.db, w.adapters, { paused: true });
-  assert.deepEqual(w.off, [7]);
-  w.prs[7].armed = false;
-  w.later(3_600_000);
-  await w.job(SHIPPED);
-  assert.equal(w.armed.length, 2, 'on again after the pause');
-  assert.ok(w.db.moveRun('r1', ['running', 'waiting'], 'cancelled'));
-  const off = w.hub.disarmMerge;
-  w.hub.disarmMerge = async () => { throw new Error('no answer'); };
-  await disarmEnded(w.db, w.adapters);
-  w.hub.disarmMerge = off;
-  await disarmEnded(w.db, w.adapters);
-  await disarmEnded(w.db, w.adapters);
-  assert.deepEqual(w.off, [7, 7]);
-  const look = { ...w.db.ticket('A-1'), roles: ['owner-review'] };
-  assert.equal(await arm(w.db, { run: 'r2', ticket: look, hub: w.hub, pr: 7, p: PR({ checks: RUNS }) }), false);
-  assert.equal(w.armed.length, 2);
 });
 
 test('a ticket is not done while the pull request of an earlier run is open', async () => {
@@ -398,7 +335,7 @@ test('a fault fix with no test goes back to its session when its step ends, and 
   assert.deepEqual(w.calls.slice(0, 3).map(c => c.step.id), ['make', 'make', 'land']);
   assert.equal(w.calls[1].resume, 's1');
   assert.match(w.calls[1].instructions.join('\n'), /faultTest: required/);
-  assert.equal(w.db.step('r1', 'build/landed').state, 'done', 'the test the build named stands for the landing step');
+  assert.equal(w.db.step('r1', 'build/landed').state, 'waiting', 'the test the build named stands for the landing step; the merged fault fix is then watched');
 });
 
 test('a merged fault fix whose test the merge does not hold reaches an agent again', async () => {
@@ -409,7 +346,7 @@ test('a merged fault fix whose test the merge does not hold reaches an agent aga
   await w.job(SHIPPED);
   assert.deepEqual(w.calls.map(c => c.step.id), ['make', 'land']);
   assert.match(w.calls[1].instructions.join('\n'), /src\/b\.mjs is not a file this change holds/);
-  assert.equal(w.db.step('r1', 'build/landed').state, 'done');
+  assert.equal(w.db.step('r1', 'build/landed').state, 'waiting', 'the merged fault fix is watched');
 });
 
 test('when the build ended while its checks ran, the landing step gives the result of the build', async () => {
@@ -633,4 +570,23 @@ test('a clean pull request that is behind main again at each new head is waited 
   for (let i = 0; i < 8; i++) { w.later(15 * 60_000); w.prs[7] = PR({ behind: true, head: `h${100 + i}` }); r = await w.job(SHIPPED); }
   assert.equal(r.state, 'waiting', JSON.stringify(r));
   assert.deepEqual(w.calls.map(c => c.step.id), ['make', 'land', 'land'], 'told once that the branch is behind, then the run waits whatever the head');
+});
+
+test('the landing text keeps the agent on its pull request until it is merged, and never tells it to end its turn while checks run', () => {
+  const text = LAND({ branch: 'of/a' });
+  assert.doesNotMatch(text, /Do not wait for the checks|do not read them|end your turn at once/);
+  assert.match(text, /Wait for its checks/);
+  assert.match(text, /first failed (job|check)/);
+  assert.match(text, /gh pr checks[^\n]*--watch/);
+  assert.match(text, /merge it yourself/);
+  assert.match(text, /not counted against the time limit of the step|queue/);
+  assert.match(text, /fails on main too/);
+});
+
+test('the engine turns on no auto-merge while the checks of a pull request run: its agent merges it', async () => {
+  const w = autoWorld({ turns: [opens()] });
+  await w.job(SHIPPED);
+  w.later(3_600_000);
+  await w.job(SHIPPED);
+  assert.deepEqual(w.armed, []);
 });
