@@ -10,7 +10,7 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { open } from '../src/db.mjs';
 import { createController } from '../src/controller.mjs';
-import { remoteOf } from '../adapters/agent/remote.mjs';
+import { remoteOf, DOWN } from '../adapters/agent/remote.mjs';
 import { markSlotWait } from '../src/router.mjs';
 import { idleWaits, watchIdleWaits, idleRaises, IDLE_ALARM, IDLE_WAIT_MS, IDLE_START_MS } from '../src/idle-wait.mjs';
 
@@ -20,11 +20,11 @@ const work = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }
 const merge = { id: 'build', steps: [{ id: 'make', kind: 'code', run: 'make' }, { id: 'merged', kind: 'wait' }] };
 
 // A run that waits; `slot`: it found no free slot (the mark the tick writes), `until`: what ends its wait, `rb`: its runbook.
-function waiting(db, id, { slot = true, until = { kind: 'time', at: db.now() }, rb = work, step = 'build/make', job = 'build' } = {}) {
+function waiting(db, id, { slot = true, until = { kind: 'time', at: db.now() }, rb = work, step = 'build/make', job = 'build', remote = false } = {}) {
   db.upsertTicket({ id, source: 'test', job, repo: 'x', outcome: 'o' });
   const run = `${id}#1`;
   assert.ok(db.startRun({ id: run, ticket: id, job, lane: 'x', ttl: 60_000, runbook: rb }));
-  db.setStep(run, step, 'waiting', { until });
+  db.setStep(run, step, 'waiting', { until, ...(remote && { remote: true }) });
   assert.ok(db.moveRun(run, ['running'], 'waiting'));
   if (slot) markSlotWait(db, run);
   return run;
@@ -121,6 +121,36 @@ test('the tick raises the alarm while a run waits for this machine and the other
   assert.ok(a, 'raised');
   assert.match(a.text, /the other machine 1/);
   for (const go of held.splice(0)) go();
+  await ctl.settle();
+});
+
+test('a free slot of this machine counts only for a run that may take it; a free slot of the other machine or Railway counts for every run', () => {
+  const c = at(), db = open(':memory:', { now: c.now });
+  const kept = waiting(db, 'kept'), here = waiting(db, 'here');
+  c.t += IDLE_WAIT_MS + 1;
+  const mayLocal = r => r.ticket !== 'kept';
+  assert.deepEqual(idleWaits(db, { free: { local: 1 }, mayLocal }).runs.map(r => r.run), [here], 'the run this machine would not take is not listed');
+  assert.deepEqual(idleWaits(db, { free: { local: 1 }, mayLocal: () => false }), { runs: [], places: [], oldestMs: 0 });
+  const both = idleWaits(db, { free: { local: 1, remote: 1 }, mayLocal: () => false });
+  assert.deepEqual(both.runs.map(r => r.run).sort(), [here, kept].sort());
+  assert.deepEqual(both.places, ['remote'], 'only the places that count for a listed run are named');
+  assert.deepEqual(idleWaits(db, { free: { burst: 2 }, mayLocal: () => false }).runs.length, 2);
+});
+
+test('the tick raises no alarm for a free slot of this machine when the run is placed again and this machine would not take it', async () => {
+  const c = at(), db = open(':memory:', { now: c.now });
+  // This machine takes only a ticket no other place can host; the other machine may host `far` but is down, so it frees no slot.
+  // The run's job came back from the other machine, so it is placed again (src/place.mjs seats), and this machine does not take it.
+  const remote = remoteOf({ cmd: ['runner'], slots: 1, repos: ['far'], thisMachine: 'needed' });
+  const ctl = createController(db, { lanes: [{ id: 'sys', slots: 2, rank: 1 }], slots: 2, runbooks: { build: { id: 'build', steps: [{ id: 'make', kind: 'code', run: 'make' }] } }, code: { make: async () => ({ ok: true }) }, adapters: { agent: { remoteSlots: remote } }, log: () => {} });
+  const run = waiting(db, 'w', { rb: work, remote: true });
+  db.upsertTicket({ id: 'w', source: 'test', job: 'build', repo: 'far', outcome: 'o', labels: ['stream:sys'] });
+  db.kv(DOWN, c.t + 24 * 60 * MIN);
+  c.t += IDLE_START_MS + IDLE_WAIT_MS + MIN;
+  await ctl.tick(); await ctl.tick(); await ctl.tick();
+  assert.equal(db.run(run).state, 'waiting', 'this machine does not take it');
+  assert.ok(idleWaits(db, { free: { local: 1 } }).runs.length, 'it still waits for a slot past the limit');
+  assert.equal(db.alarmed(IDLE_ALARM).count, 0, 'no alarm: the free slot here is not one it may take');
   await ctl.settle();
 });
 

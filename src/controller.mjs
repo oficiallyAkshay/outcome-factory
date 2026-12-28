@@ -1376,11 +1376,15 @@ export function createController(db0, cfg) {
     // Work that waits while a slot is free (src/idle-wait.mjs): the free slots of each place that is up, after this pass's starts. A
     // machine held for load or down, or an outage that holds every start, frees no slot.
     try {
-      const total = layoutOf(lanes, slots, pools).total, s = seats(db, { remote: far, total, held: farHeld, caps: caps() });
+      const total = layoutOf(lanes, slots, pools).total, s = seats(db, { remote: far, total, held: farHeld, caps: caps(), longestOf: longestFor });
       const free = outage ? {} : s.free ? { ...s.free } : { local: Math.max(0, total - cells(db)["local"].length) };
       if (load?.busy) free["local"] = 0;
       if (farHeld || Number(db.kv(DOWN) ?? 0) > db.now()) free.remote = 0;
-      watchIdleWaits(db, { free, limitMs: pol('idleWait'), state: idleState });
+      // A free slot here counts for a run that goes on here as it is, and for a run placed again (its job came back from the other
+      // machine, as the walk above reads it) only when the placement rule lets this machine take its ticket (src/place.mjs seats().needed).
+      const placedAgain = r => db.kv(`${PLACE}${r.id}`) !== null || (!!db.waitingStep(r.id)?.output?.remote && !staysHere(db, r.id));
+      const mayLocal = r => !placedAgain(r) || s.needed(db.ticket(r.ticket) ?? { id: r.ticket });
+      watchIdleWaits(db, { free, limitMs: pol('idleWait'), state: idleState, mayLocal });
     } catch (e) { log(`idle waits not checked: ${e.message ?? e}`); }
     // The daily test stop (src/stops-unsaved.mjs): a throwaway repository, no agent and no run slot. Off unless the config of the engine asks (cfg.selfTest).
     if (cfg.selfTest && !chores.has('stops:selftest') && selfTestDue(db))
