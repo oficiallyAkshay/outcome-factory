@@ -34,7 +34,7 @@ test('the page holds no sample figure, no look switch and says the numbers are s
   const html = readFileSync(new URL('../site/index.html', import.meta.url), 'utf8');
   const block = html.slice(html.indexOf('<h2', html.indexOf('id="numbers"')), html.indexOf('id="download"'));
   assert.ok(!/data-look|mock:change|data-state="sample"/.test(html));
-  assert.ok(!/\d/.test(block.replace(/<[^>]*>/g, '').replace('1 square = 100', '').replace(/&#\d+;/g, '')), 'no digit in the text of the block');
+  assert.ok(!/\d/.test(block.split('<').map(s => s.slice(s.indexOf('>') + 1)).join(' ').replace('1 square = 100', '').replace(/&#\d+;/g, '')), 'no digit in the text of the block');
   assert.ok(block.includes('chose to share'));
   assert.ok(block.includes(NOT_YET));
   for (const f of ['numbers.js', 'numbers.css']) assert.ok(!/mock:change|data-look/.test(readFileSync(new URL('../site/numbers/' + f, import.meta.url), 'utf8')));
