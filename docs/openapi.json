@@ -2740,6 +2740,7 @@
                       },
                       "evidence": {},
                       "page": { "type": "object", "description": "A page to judge: its title, entry file, file count and bytes, and `files` (path to blob hash) of every local file it uses. See GET /api/questions/{ticket}/{round}/page." },
+                      "code": { "type": "array", "description": "The lines an outbound-screen stop holds, for a code viewer: one entry for each file with its `path` and its `lines` in order. Each line has `sign` (`added`, `removed` or `other`), `gone` (true when only an earlier commit holds it) and its whole `text`; a line shaped like a key, or one that holds a private word, has `hidden` true and no text. The question's `body` is plain words and says how many lines are here; a client that does not know this field shows the body alone.", "items": { "type": "object", "properties": { "path": { "type": "string" }, "lines": { "type": "array", "items": { "type": "object", "properties": { "sign": { "type": "string", "enum": ["added", "removed", "other"] }, "gone": { "type": "boolean" }, "hidden": { "type": "boolean" }, "text": { "type": "string" } } } } } } },
                       "preview": { "type": "object", "description": "A site to judge at a commit: the engine starts it from the repository's preview setting. See POST /api/questions/{ticket}/{round}/preview.", "properties": { "commit": { "type": "string" } } },
                       "attachments": {
                         "type": "array",

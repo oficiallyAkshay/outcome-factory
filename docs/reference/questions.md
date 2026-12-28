@@ -196,3 +196,9 @@ A command that cannot be undone (the place `undo`) is asked twice. The build giv
 | `idleMinutes` | How long a step may print nothing before it fails. 10 by default. |
 
 One command is one step. The run stops at the first step that fails and keeps its output; the same press again starts from that step. A step that prints nothing for 10 minutes, or asks for input, fails with that reason. The output is cleaned of secrets before it is stored, and a command sees no variable of the engine or the board. The npm setup uses the same step runner (`src/step-run.mjs`).
+
+## A stopped change
+
+When the outbound screen stops a change, its question says in plain words what the change does, why it needs a yes and what each answer does for it. The words come from the build's own summary; with none, the question says only how many files and lines the stopped part holds, and never guesses. A protected path reads: this folder holds the engine's settings, so a change to it needs your yes, and nothing private was found.
+
+The stopped lines are not in the text. They are in the question's `code` field: each file with its path and its lines in order, each with its sign (`added` or `removed`), whether only an earlier commit holds it, and its whole text. A line shaped like a key, or one that holds a private word, is never in the field: it is marked `hidden`. The text ends with how many lines are in the app, so a tracker post shows the plain words alone. See [the API](../api.md).

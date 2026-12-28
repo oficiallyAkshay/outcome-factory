@@ -115,7 +115,7 @@ export function titled(q) {
 // quoted: the engine wrote the question and its text quotes other words (an error, a title); `choiceFaults` does not read it.
 // reports: the raw reports under a watch question (src/watch.mjs), kept apart from its body so the app can fold them away.
 // A pick, screen, approval or round-cap question is the engine's own too. Any other must give one choice for each thing.
-export function ask(db, ticket, { text, choices = [], suggestion = null, undoable = false, needsOwner = false, evidence = null, attachments = [], cap = false, screen = null, approval = null, multi = false, picks = null, quoted = false, asked = null, body = null, commands = null, commandFacts = null, commandEnv = null, watch = null, missed = null, status = null, change = null, reports = null, page = null, preview = null, changes = null, cause = null, need = null, npm = null, class: cls, classes }) {
+export function ask(db, ticket, { text, choices = [], suggestion = null, undoable = false, needsOwner = false, evidence = null, attachments = [], cap = false, screen = null, approval = null, multi = false, picks = null, quoted = false, asked = null, body = null, code = null, commands = null, commandFacts = null, commandEnv = null, watch = null, missed = null, status = null, change = null, reports = null, page = null, preview = null, changes = null, cause = null, need = null, npm = null, class: cls, classes }) {
   const unneeded = needFault(need);
   if (unneeded) throw Object.assign(new Error(`a question needs its need: ${unneeded}`), { kind: 'fatal' });
   const detail = typeof body === 'string' ? body.replace(/\r/g, '').trim().slice(0, QUESTION_CHARS) : '';
@@ -146,7 +146,7 @@ export function ask(db, ticket, { text, choices = [], suggestion = null, undoabl
     // A plan or report gets its version, and the question and its approve choices name it (src/documents.mjs).
     attachments = versioned(db, ticket, attachments, change);
     ({ text, choices: typed, suggestion } = nameVersion({ text, choices: typed, suggestion }, attachments));
-    if (!db.addEntry({ ticket, kind: 'question', round, body: { text: tidyQuestion(text), choices: typed, class: classOf(cls, classes), suggestion, ...(undoable === true ? { undoable: true } : {}), ...(needsOwner === true ? { needsOwner: true } : {}), evidence, attachments, ...(cap ? { cap: true } : {}), ...(watch ? { watch } : {}), ...(missed ? { missed } : {}), ...(status ? { status } : {}), ...(multi ? { multi: true } : {}), ...(picks ? { picks } : {}), ...(cause ? { cause } : {}), need: needOf(need), ...(npm?.package ? { npm } : {}), ...(asked ? { asked } : {}), ...(follows ? { follows } : {}), ...(detail ? { body: detail } : {}), ...(Array.isArray(reports) && reports.length ? { reports: reports.slice(0, 50).map(r => String(r).slice(0, QUESTION_CHARS)) } : {}), ...(cmds.length ? { commands: cmds, where: whereOf({ commands: cmds, commandFacts }, commandEnv ?? {}) } : {}), ...(screen ? { screen } : {}), ...(approval ? { approval } : {}), ...(page?.id ? { page } : {}), ...(preview?.commit ? { preview: { commit: preview.commit } } : {}), ...(Array.isArray(changes) && changes.length ? { changes } : {}) }, key: `q:${ticket}:${round}` })) return round - 1;
+    if (!db.addEntry({ ticket, kind: 'question', round, body: { text: tidyQuestion(text), choices: typed, class: classOf(cls, classes), suggestion, ...(undoable === true ? { undoable: true } : {}), ...(needsOwner === true ? { needsOwner: true } : {}), evidence, attachments, ...(cap ? { cap: true } : {}), ...(watch ? { watch } : {}), ...(missed ? { missed } : {}), ...(status ? { status } : {}), ...(multi ? { multi: true } : {}), ...(picks ? { picks } : {}), ...(cause ? { cause } : {}), need: needOf(need), ...(npm?.package ? { npm } : {}), ...(asked ? { asked } : {}), ...(follows ? { follows } : {}), ...(detail ? { body: detail } : {}), ...(Array.isArray(code) && code.length ? { code } : {}), ...(Array.isArray(reports) && reports.length ? { reports: reports.slice(0, 50).map(r => String(r).slice(0, QUESTION_CHARS)) } : {}), ...(cmds.length ? { commands: cmds, where: whereOf({ commands: cmds, commandFacts }, commandEnv ?? {}) } : {}), ...(screen ? { screen } : {}), ...(approval ? { approval } : {}), ...(page?.id ? { page } : {}), ...(preview?.commit ? { preview: { commit: preview.commit } } : {}), ...(Array.isArray(changes) && changes.length ? { changes } : {}) }, key: `q:${ticket}:${round}` })) return round - 1;
     if (page?.id) pageName(db, ticket, page); // the page's readable address is kept with the question
     db.refreshStage(ticket);
     return round;
@@ -984,12 +984,6 @@ export function cleared(db, ticket, stops) {
     const choices = [{ label: APPROVE, description: SECRET_SAYS.approve }, { label: REMOVE, description: SECRET_SAYS.remove }, ...(sample ? [{ label: REWRITE, description: SECRET_SAYS.rewrite }] : []), { label: REFUSE, description: SECRET_SAYS.refuse }];
     throw Object.assign(new Error(`outbound screen stopped: ${reason}`), { blocked: true, question: { text: `Send ${lines} shaped like a key in ${paths.length === 1 ? paths[0].split('/').pop() : `${paths.length} files`}?`, body, choices, screen: key, class: 'security', suggestion: sample ? REWRITE : REMOVE, evidence: `the screen's rules that stopped it: ${reason}; the builder already tried once` } });
   }
-  // Plain words, short lines: what stopped and how much, then at most 5 stopped lines cut to 100 characters. A private word is
-  // named (the owner wants it, 2026-12-09); a credential line is never quoted.
-  const show = l => (KEY_SHAPES.some(p => p.test(l.text)) ? `${l.path} adds a line that looks like a credential` : `${l.path} ${l.sign}${String(l.text).replace(/\s+/g, ' ').slice(0, 100)}`) + (l.gone ? ' (only in an earlier commit)' : '');
-  const quote = s => s.rule === 'private-words' ? s.lines.map(l => { const w = (l.found ?? []).map(x => `"${x}"`).join(', '); return l.sign === 'text' ? `the ${l.path} holds a private word${w ? `: ${w}` : ''}` : `${l.path} holds a private word${w ? `: ${w}` : ''}`; })
-    : s.lines.map(show);
-  const all = [...new Set(stops.flatMap(quote))];
   // OSS-5157: a protected file he already had taken out, written again, goes back to the build once with his answer: he is not asked it twice.
   if (protectedOnly(stops)) {
     const paths = keyPaths(stops);
@@ -1015,11 +1009,56 @@ export function cleared(db, ticket, stops) {
   const stopLines = stops.flatMap(s => s.lines), gone = stopLines.filter(l => l.gone).length, onGitHub = stopLines.some(l => l.pushed);
   const earlier = gone ? [`${gone} of these ${gone === 1 ? 'line is' : 'lines are'} only in an earlier commit of the branch: the change as it stands no longer holds ${gone === 1 ? 'it' : 'them'}.`,
     ...(onGitHub ? ['That commit is already on GitHub, and the engine does not rewrite a commit that is there, so taking the lines out again does not end this.'] : [])] : [];
-  const body = [`The outbound screen stopped it: ${reason}.`, ...(why ? [why] : []), ...earlier, ...all.slice(0, 5), ...(all.length > 5 ? [`And ${all.length - 5} more.`] : [])].join('\n');
+  const body = plainBody(db, ticket, stops, { why, earlier, whole, asked });
+  const code = codeOf(stops);
   const choices = whole ? WHOLE_CHOICES : asked ? ASKED_CHOICES : SCREEN_CHOICES;
   const suggestion = sensitive ? REMOVE : asked ? APPROVE : whole ? REFUSE : REMOVE;
   if (protectedOnly(stops)) db.addEntry({ ticket, kind: 'note', key: `screen-paths:${ticket}:${key}`, body: { text: keyPaths(stops).join('\n'), read: { exact: exactKey(stops) } } });
-  throw Object.assign(new Error(`outbound screen stopped: ${reason}`), { blocked: true, question: { text: 'Let this change go out?', body, choices, screen: key, class: 'security', suggestion, evidence: `the screen's rules that stopped it: ${reason}${why ? `. ${why}` : ''}` } });
+  throw Object.assign(new Error(`outbound screen stopped: ${reason}`), { blocked: true, question: { text: 'Let this change go out?', body, ...(code.length ? { code } : {}), choices, screen: key, class: 'security', suggestion, evidence: `the screen's rules that stopped it: ${reason}${why ? `. ${why}` : ''}` } });
+}
+
+// The body of a stop says in plain words what the change does, why it was stopped and what each answer does for it: no code, path or rule
+// name (owner, 2026-12-28: "explain such things in simple language instead of quoting the code directly"). The stopped lines are in the
+// question's `code` field, which the app shows in a code viewer; a post that does not know the field shows this text alone.
+const KEY_LINE = l => KEY_SHAPES.some(p => p.test(String(l.text ?? '')));
+const SIGNS = { '+': 'added', '-': 'removed' };
+const countOf = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+// A key-shaped line, or any line of a secret stop, is never in the field: it is marked hidden. A private word is not quoted either; the body names it.
+export function codeOf(stops) {
+  const files = new Map();
+  for (const s of stops) for (const l of s.lines) {
+    const hidden = s.rule === 'secret' || s.rule === 'secret-value' || s.rule === 'private-words' || KEY_LINE(l);
+    const list = files.get(l.path) ?? files.set(l.path, []).get(l.path);
+    list.push({ sign: SIGNS[l.sign] ?? 'other', gone: l.gone === true, ...(hidden ? { hidden: true } : { text: String(l.text ?? '') }) });
+  }
+  return [...files].map(([path, lines]) => ({ path, lines }));
+}
+// What the build says it did: the result of its newest finished agent step of the ticket's runs, in plain words (a code span is dropped).
+function buildSummary(db, ticket) {
+  try {
+    for (const r of [...(db.runsOf?.(ticket) ?? [])].reverse()) for (const st of [...(db.runSteps?.(r.id) ?? [])].reverse()) {
+      const t = st.output?.result;
+      if (typeof t === 'string' && t.trim()) return t.replace(/`[^`]*`/g, '').replace(/\s+/g, ' ').trim().split(/(?<=[.!?])\s/).slice(0, 2).join(' ').slice(0, 300);
+    }
+  } catch {}
+  return null;
+}
+function plainBody(db, ticket, stops, { why, earlier, whole, asked }) {
+  const lines = stops.flatMap(s => s.lines), paths = new Set(lines.map(l => l.path));
+  const added = lines.filter(l => l.sign === '+').length, removed = lines.filter(l => l.sign === '-').length;
+  const repo = db.ticket?.(ticket)?.repo, summary = buildSummary(db, ticket);
+  const did = summary ? `${summary}${repo ? ` It goes to ${repo}.` : ''}`
+    : `The part of the change that was stopped touches ${countOf(paths.size, 'file', 'files')}: ${countOf(added, 'line added', 'lines added')} and ${countOf(removed, 'line removed', 'lines removed')}.${repo ? ` It goes to ${repo}.` : ''}`;
+  const rules = new Set(stops.map(s => s.rule)), says = [];
+  if (rules.has('protected')) says.push(`This folder holds the engine's settings, so a change to it needs your yes.${rules.size === 1 ? ' Nothing private was found.' : ''}`);
+  if (rules.has('secret')) says.push('One or more lines look like a credential, such as a key. They are hidden here.');
+  if (rules.has('private-words')) { const w = [...new Set(stops.filter(x => x.rule === 'private-words').flatMap(x => x.lines.flatMap(l => l.found ?? [])))].map(x => `"${x}"`).join(', '); says.push(`The change holds a private word${w ? `: ${w}` : ''}. The line is not shown here.`); }
+  for (const r of rules) if (!['protected', 'secret', 'private-words'].includes(r)) says.push('The screen stopped it for a rule that needs your yes.');
+  const gone = lines.filter(l => l.gone).length;
+  const goes = whole ? 'Send them: the change goes out as it is. Stop: nothing goes out and this run ends.'
+    : asked ? 'Send them: the change goes out as the ticket asks. Take them out: the stopped lines are deleted and the rest goes out, so the ticket is not met. Stop: nothing goes out.'
+    : `Send them: the change goes out with all ${countOf(lines.length, 'stopped line', 'stopped lines')}. Take them out: the agent deletes them and sends the rest. Stop: nothing goes out and this run ends.`;
+  return [did, ...says, ...(why ? [why] : []), ...earlier, goes, `The ${countOf(lines.length, 'line', 'lines')} in ${countOf(paths.size, 'file', 'files')} ${lines.length === 1 ? 'is' : 'are'} in the app${gone ? `; ${gone} of them only in an earlier commit` : ''}.`].join('\n');
 }
 
 // The owner's yes for a protected path, as the push guard of an agent's session compares it (src/agent-push.mjs): the hash of the exact

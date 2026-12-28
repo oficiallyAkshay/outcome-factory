@@ -50,6 +50,13 @@ export async function importOrThrow(importer, args) {
   return line;
 }
 
+// A failed import is an engine fault, except one macOS refused for want of Full Disk Access: only the owner can grant that, so it is
+// raised under its own owner-class key (src/alarm-classes.mjs) and never makes a fix ticket that cannot clear it.
+export function importAlarm(alarm, app, e) {
+  const text = `The import of the cookies of ${app} failed: ${String(e?.message ?? e).slice(0, 200)}`;
+  alarm(/Full Disk Access/.test(String(e?.message)) ? `engine:sign-in-access:${app}` : `engine:sign-in:${app}`, text);
+}
+
 const CHOICES = [
   { label: 'I have signed in', description: 'The engine imports the login again and looks again at once; every waiting ticket then starts by itself.' },
   { label: 'Skip this site', description: 'The tickets that need it stay held with that reason, and nothing asks again.' },
@@ -135,7 +142,7 @@ export function createGate({ apps = {}, load, reimport, raise = () => ({ joined:
     if (seen === 'challenge') return { go: true, note: 'challenge' };
     if (seen === 'in') { s.okAt = now(); s.mode = 'ok'; return { go: true }; }
     if (local) {
-      try { await reimport(app); } catch (e) { return e?.refused ? { go: false, why: 'keychain' } : (alarm(`engine:sign-in:${app}`, `The import of the cookies of ${app} failed: ${String(e?.message ?? e).slice(0, 200)}`), { go: false, why: 'import-failed' }); }
+      try { await reimport(app); } catch (e) { return e?.refused ? { go: false, why: 'keychain' } : (importAlarm(alarm, app, e), { go: false, why: 'import-failed' }); }
       if (await looks(app) === 'in') { s.okAt = now(); return { go: true, repaired: true }; }
       return { go: false, why: 'signed-out' };
     }
@@ -146,7 +153,7 @@ export function createGate({ apps = {}, load, reimport, raise = () => ({ joined:
     try { await (isPlanted(app) ? plant.reimport() : reimport(app)); }
     catch (e) {
       if (e?.refused) { askAll(app, s, KEYCHAIN_CAUSE); return { go: false, why: 'keychain' }; }
-      alarm(`engine:sign-in:${app}`, `The import of the cookies of ${app} failed: ${String(e?.message ?? e).slice(0, 200)}`);
+      importAlarm(alarm, app, e);
       s.mode = 'ok'; return { go: false, why: 'import-failed' };
     }
     s.lastImport = now();

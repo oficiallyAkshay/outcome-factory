@@ -115,7 +115,7 @@ import { tracker } from '../src/drain.mjs';
 import { register, secrets } from '../src/webhooks.mjs';
 import { hookHealth } from '../src/hook-health.mjs';
 import { hookDoor } from '../src/hook-door.mjs';
-import { readMemory, formatMemory } from '../src/memory.mjs';
+import { readMemory, readMemoryBeside, formatMemory } from '../src/memory.mjs';
 import { reading, append as logMemory, mark as markMemory, readLog, logFile, windowMax, overheadMax, EVERY_MS as MEMORY_EVERY_MS } from '../src/memory-log.mjs';
 import { trialGuard, trialFile } from '../src/trial.mjs';
 import { runJobsTrial } from '../src/trial-jobs.mjs';
@@ -815,7 +815,7 @@ const commands = {
     // The memory of each part with the number of running jobs, every 5 minutes (src/memory-log.mjs).
     let lastCpu = { at: Date.now(), us: (u => u.user + u.system)(process.cpuUsage()) };
     const engineCpu = () => { const at = Date.now(), u = process.cpuUsage(), us = u.user + u.system; const pct = at > lastCpu.at ? Math.round((us - lastCpu.us) / 10 / (at - lastCpu.at) * 10) / 10 : undefined; lastCpu = { at, us }; return pct; };
-    const memoryLog = () => { try { logMemory(logFile(b.cfg.db), reading(readMemory({ serve: process.pid }), Date.now(), engineCpu())); } catch (e) { console.error(`memory log: ${e.message}`); } };
+    const memoryLog = serial(e => console.error(`memory log: ${e.message}`))(async () => { logMemory(logFile(b.cfg.db), reading(await readMemoryBeside({ serve: process.pid }), Date.now(), engineCpu())); }); // beside the engine's thread, one at a time, each read with a time limit
     sched.interval(memoryLog, MEMORY_EVERY_MS).unref();
     // While a sign-in question is open: look again each hour, and at once when the owner answers (src/sign-in-live.mjs).
     const signIn = signInOf(b.db, { browser: () => b.cfg.adapters?.agent?.browser, stateDir: dirname(b.cfg.db) });
