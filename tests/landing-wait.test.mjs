@@ -10,7 +10,7 @@ import { createController } from '../src/controller.mjs';
 import { builtins } from '../src/steps.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
-import { LAND, landWait } from '../src/landing.mjs';
+import { LAND, landWait, MERGE_WAIT } from '../src/landing.mjs';
 import { takeInstructions, giveInstructions } from '../src/questions.mjs';
 import { recordHandled } from '../src/step-fails.mjs';
 
@@ -19,7 +19,7 @@ const MIN = 60_000, checks = (more = {}) => ({ failing: [], pending: [], cancell
 const RUNNING = checks({ pending: ['gate'] }), RED = checks({ failing: ['gate'] });
 
 // The word the landing text tells an agent to end with: the engine must take that one.
-const WORD = LAND({ branch: 'b' }).match(/"waitsFor":"([^"]+)"/)[1];
+const WORD = MERGE_WAIT;
 
 // A board with one slot. `turns`: what each start of the agent does to the pull request 7 of A-1; it ends waiting unless it gives 'done'.
 function world({ turns, slots = 1 }) {
@@ -224,10 +224,10 @@ test('a run that goes on to land its change takes the free slot before new work,
   assert.equal(w.others.length, before, 'and no second new build went before it');
 });
 
-test('every agent, also one on another machine or with no session to go on in, ends its turn and never waits for checks', async () => {
+test('every agent, also one on another machine or with no session to go on in, gets the text that keeps it on its pull request', async () => {
   const far = LAND({ branch: 'b' });
-  assert.match(far, /Do not wait for the checks and do not read them/);
-  assert.doesNotMatch(far, /sleep \d|gh pr checks/);
+  assert.match(far, /Wait for its checks yourself/);
+  assert.doesNotMatch(far, /sleep \d/);
   const db = open(':memory:'); db.upsertTicket({ id: 'T-1', source: 't', job: 'build' }); db.startRun({ id: 'r1', ticket: 'T-1', job: 'build' });
   const said = `RESULT: {"status":"waiting","waitsFor":"${WORD}","result":"pushed"}`, stream = `${JSON.stringify({ type: 'system', subtype: 'init', session_id: 'S-1', model: 'm' })}\n${JSON.stringify({ type: 'result', subtype: 'success', is_error: false, num_turns: 1, session_id: 'S-1', result: said, usage: {} })}\n`;
   const ask = async preset => {
@@ -238,14 +238,14 @@ test('every agent, also one on another machine or with no session to go on in, e
   };
   for (const preset of ['claude-code', 'codex']) {
     const { input, waiting } = await ask(preset);
-    assert.match(input, /Do not wait for the checks/, preset);
+    assert.match(input, /Wait for its checks yourself/, preset);
     assert.equal(waiting.condition, WORD, preset);
   }
 });
 
 test('work an older version sent back gets the landing text of today, once, and keeps the other words of its instructions', async () => {
   const now = LAND({ branch: 'b' });
-  const old = now.replace(/^3\. Do not wait[^\n]*/m, '3. Wait for the checks yourself: `sleep 300`, then `gh pr checks <number>`, for $& and $1.');
+  const old = now.replace(/^3\. Wait for its checks[^\n]*/m, '3. Wait for the checks yourself: `sleep 300`, then `gh pr checks <number>`, for $& and $1.');
   assert.notEqual(old, now);
   const kept = [`The checks of pull request 7 failed: gate. Finish the landing now. \n${old}`, 'Keep the blue button.', `Pull request 7 conflicts with main. Finish the landing now. \n${old}`];
   const once = text => text.split(now).length - 1;
