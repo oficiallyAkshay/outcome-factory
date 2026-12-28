@@ -38,6 +38,7 @@ import { bodySpec, bodyFaults } from './request-bodies.mjs';
 import { reopenForPicks } from './picks.mjs';
 import { isOff, askedOf, startSetup, recordsOf as npmRecords, advanceSteps } from './npm-setup.mjs';
 import { runSetup, stopSetup, isActive, unfinished, sweepTemp } from './npm-run.mjs';
+import { press as pressRun, view as runView, stop as stopCommandRun, recover as recoverRuns, tickWaiting, PressError as RunPressError } from './command-run.mjs';
 import { rewriteQuestion, settleUnneeded } from './questions.mjs';
 import { keepSpot } from './spot.mjs';
 import { tracked, doneWhenDetail, CANCEL_CAUSES, OPEN_RUN, CLOSED_STAGE } from './stage.mjs';
@@ -295,7 +296,7 @@ function parseUrl(target) {
   try { return new URL(target, 'http://x'); } catch { throw httpError(400, 'bad request target'); }
 }
 
-export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, pools = [], laneOrder = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], proxy = {}, tailscaleRun = null, pageServer = null, pushFetch = undefined, hooks: hookOpts, repos = null, agent = null, log = console.error, jobs = [], outcomeJob = undefined, tools = integrations(), stream = {}, changes = null, light = null, limits = {}, chatContract = () => null, paused = () => false, onSettings = () => {}, updates = null, githubFor = null, npmSetup = null, tracker: trackerOpt = null, rules = {}, browserApps = [], meters = {}, guard = {}, impactReaders = null, windowTimes = null, reportCommands = {}, caller = callerOf, machine = createMeters({ config: meters, guard, base: configFile ? dirname(resolve(configFile)) : process.cwd() }) } = {}) {
+export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, pools = [], laneOrder = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], proxy = {}, tailscaleRun = null, pageServer = null, pushFetch = undefined, hooks: hookOpts, repos = null, agent = null, log = console.error, jobs = [], outcomeJob = undefined, tools = integrations(), stream = {}, changes = null, light = null, limits = {}, chatContract = () => null, paused = () => false, onSettings = () => {}, updates = null, githubFor = null, npmSetup = null, commandRun = null, tracker: trackerOpt = null, rules = {}, browserApps = [], meters = {}, guard = {}, impactReaders = null, windowTimes = null, reportCommands = {}, caller = callerOf, machine = createMeters({ config: meters, guard, base: configFile ? dirname(resolve(configFile)) : process.cwd() }) } = {}) {
   // An engine passes the memory it holds (the pause, the layout, the agent, the updater, the meters); a process with only the database passes none.
   // Either way every answer below reads these facts from the record (src/engine-facts.mjs): the engine writes the record before it answers.
   const given = arguments[1] ?? {};
@@ -360,6 +361,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     if (why) throw httpError(403, why);
   };
   // The owner's own writes (an answer, a note) are stored as source ui: a build session may not make them (run id from caller()).
+  const needRun = () => { if (!commandRun || (commandRun.on && !commandRun.on())) throw httpError(501, 'this engine runs no commands: the command cards are off'); };
   const ownerOnly = async (req, what) => {
     const c = await caller(req);
     if (c) throw httpError(403, `only the owner ${what}: a build session may not (run ${c.run})`, { code: 'owner_only' });
@@ -947,6 +949,38 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       const b = await body(req), pkg = typeof b.package === 'string' ? b.package.trim() : '';
       if (!pkg) throw httpError(400, 'package is the name on npm');
       json(res, 200, { package: pkg, stopped: stopSetup(pkg) });
+    } },
+    // Run the commands of a question (src/command-run.mjs). GET gives what the card shows (its place, whether it runs, its fingerprint) and the run so far.
+    // POST is the owner's press with the fingerprint the card showed: 202 { started } and the steps run one by one; 200 { busy } or { done } starts
+    // nothing; 409 code card_changed with the new fingerprint when anything differs (the card is drawn again); 403 for a build session, the chat or the
+    // supervisor (only the app's own press sends "by": "owner"). Stop ends the process and all it started; it also cancels a run that waits for its machine.
+    { method: 'GET', path: '/api/tickets/:id/run', handler: ({ params, url, res }) => {
+      needRun();
+      const round = Number(url.searchParams.get('round'));
+      if (!db.ticket(params.id)) throw httpError(404, 'no ticket');
+      const v = Number.isInteger(round) ? runView(db, params.id, round, commandRun) : null;
+      if (!v) throw httpError(404, 'no question in that round');
+      json(res, 200, v);
+    } },
+    { method: 'POST', path: '/api/tickets/:id/run', handler: async ({ params, req, res }) => {
+      await ownerOnly(req, 'runs the commands of a question');
+      needRun();
+      if (!db.ticket(params.id)) throw httpError(404, 'no ticket');
+      const b = await body(req);
+      if (!Number.isInteger(b.round)) throw httpError(400, 'round is the number of the question');
+      let r;
+      try { r = pressRun(db, { ticket: params.id, round: b.round, fingerprint: b.fingerprint, by: b.by }, commandRun); }
+      catch (e) { if (e instanceof RunPressError) throw httpError(e.status, e.message, { code: e.code, details: e.extra }); throw e; }
+      r.done?.catch(e => log(`run of ${params.id}: ${e?.message}`)).finally(() => db.wake());
+      const { done: _done, ...shown } = r;
+      json(res, r.started ? 202 : 200, shown);
+    } },
+    { method: 'POST', path: '/api/tickets/:id/run/stop', handler: async ({ params, req, res }) => {
+      await ownerOnly(req, 'stops a run');
+      needRun();
+      const b = await body(req);
+      if (!Number.isInteger(b.round)) throw httpError(400, 'round is the number of the question');
+      json(res, 200, { round: b.round, stopped: stopCommandRun(db, params.id, b.round) });
     } },
     // A done ticket goes back to work only with a note that says what is missing (the note is the first thing the new run reads).
     { method: 'POST', path: '/api/tickets/:id/restart', handler: async ({ params, req, res }) => {
@@ -1714,6 +1748,8 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
   let closing = false; // the engine is stopping: a press then answers with that reason
   namePages(db); // a page kept before names existed gets its readable address now
   // An engine that died part way left a sign-in file and a setup that says running: the file goes, the setup goes on from its first step not done.
+  // A run of commands that said running when the engine died has an unknown step; a run that waits for its machine is looked at every 30 seconds.
+  if (commandRun) { recoverRuns(db); const beat = setInterval(async () => { await commandRun.look?.().catch(() => {}); for (const p of tickWaiting(db, commandRun)) p.catch(e => log(`run of commands: ${e?.message}`)); }, commandRun.tickMs ?? 30_000); beat.unref(); commandRun.stopTick = () => clearInterval(beat); }
   if (npmSetup) { sweepTemp(npmSetup.tmpRoot); for (const p of unfinished(db)) runSetup(db, p, npmSetup).catch(e => log(`npm setup of ${p}: ${e?.message}`)); }
   const server = createServer(async (req, res) => {
     let p = '';
@@ -1798,6 +1834,6 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
   server.configure = next => { L = layout(next.lanes ?? [], next.machineSlots ?? next.slots, next.pools ?? [], next.sideJobs); order = next.laneOrder ?? []; machine.configure(next.meters, next.guard); syncEngine(); watcher.config(); };
   server.routes = [...routes.map(({ method, path }) => ({ method, path })), ...hooks.names.map(n => ({ method: 'POST', path: `/hooks/${n}` }))];
   const close = server.close.bind(server);
-  server.close = cb => { closing = true; watcher.close(); previews.stopAll(); return close(cb); };
+  server.close = cb => { closing = true; commandRun?.stopTick?.(); watcher.close(); previews.stopAll(); return close(cb); };
   return server;
 }

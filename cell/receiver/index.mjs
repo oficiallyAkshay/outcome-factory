@@ -13,6 +13,9 @@
 //   POST /jobs/<id>/cancel[?hold=<s>]      stop it; held until it has ended: { state, saved: <commit> | null, nothing?: true, unsaved?: <why> }.
 //                  `saved` is a commit origin took. No `saved` in the answer: the job has not ended yet, so ask GET /jobs/<id>
 //   POST /jobs/<id>/message                give its agent a message before its next tool call
+//   POST /command { press, canon, n, idleMs? }: one command of a question the owner pressed to run; the step runs here and its answer is held until it ends:
+//                  200 { ok, code, output, reason?, stopped? }; 403 with no press of the owner, a press the engine did not sign, an old press or
+//                  commands that are not the ones the press names; the request closing stops the step with its whole process group
 //   GET  /repos, /room (with slots and callSlots, as /health), /sheet
 // A job with no `repo` is a call: it works in an empty folder of its own. With config.callSlots set, calls have slots and a line of their own.
 // Every route but /health and /version needs the bearer token. Every refusal is { ok: false, error }.
@@ -25,6 +28,7 @@ import { fileURLToPath } from 'node:url';
 import { retiring, endLeft, exec as defaultExec, stateFolder, writeState, KILL_GRACE_MS, JOB_ID_PART, JOB_ID_RE, sameAddress, validAddress, PROTOCOL_VERSION, REMOTE_MAX_TIMEOUT_MINUTES, BUILT_IN_KINDS, MESSAGE_MAX_BYTES, STEP_MAX, STEPS_MAX } from './lib.mjs';
 import { LIST_HEADER } from './screen.mjs';
 import { globalShapes } from '../../src/credential-shapes.mjs';
+import { runStep, argvOf, childEnv, pressFault, cleanText, IDLE_MS } from './command.mjs';
 
 export const MAX_BODY_BYTES = 2 * 1024 * 1024;
 export const RETRY_AFTER_S = 30;
@@ -496,6 +500,24 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 		return send({ status: 200, body: { jobId: id, state: 'delivered' } });
 	}
 
+	// One command of a question the owner pressed (src/command-run.mjs). The press is proved by the engine's signature with the shared token.
+	async function postCommand(req, res, send) {
+		const raw = await readBody(req);
+		if (raw === null) return send(refuse(413, 'the body is too big'));
+		let b;
+		try { b = JSON.parse(raw); } catch { return send(refuse(400, 'body is not JSON')); }
+		const canon = b?.canon, n = b?.n;
+		if (!canon || !Array.isArray(canon.commands) || !Number.isInteger(n) || typeof canon.commands[n] !== 'string') return send(refuse(400, 'canon.commands and n name the command to run'));
+		const fault = pressFault(token, b.press, canon, now());
+		if (fault) return send(refuse(403, fault, { code: 'no_press' }));
+		if (config.commandFolders && canon.folder != null && !(canon.folder in config.commandFolders)) return send(refuse(403, `this machine has no folder named ${canon.folder}`, { code: 'no_folder' }));
+		const ac = new AbortController();
+		res.on('close', () => { if (!res.writableEnded) ac.abort(); });
+		const idleMs = Number.isInteger(b.idleMs) && b.idleMs >= 1000 && b.idleMs <= IDLE_MS ? b.idleMs : IDLE_MS;
+		const out = await runStep({ argv: argvOf(canon.commands[n]), cwd: config.commandFolders?.[canon.folder] ?? config.scratch ?? undefined, env: childEnv(env), idleMs, signal: ac.signal, clean: t => cleanText(t, secrets) });
+		return send({ status: 200, body: { ok: out.code === 0, ...out } });
+	}
+
 	// The body, or null when it is over the limit.
 	const readBody = req => new Promise(resolve => {
 		let size = 0;
@@ -546,6 +568,7 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 		}
 		if (m && get && !m[2]) return getJob(m[1], url, res, send);
 		if (m && req.method === 'POST' && m[2]) return action(m[1], m[2], url, req, res, send);
+		if (req.method === 'POST' && route === '/command') return postCommand(req, res, send);
 		if (req.method === 'POST' && route === '/run') return postRun(req, res, send);
 		return send(refuse(404, 'not found'));
 	}
