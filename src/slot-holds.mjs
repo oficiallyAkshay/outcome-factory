@@ -2,7 +2,7 @@
 // full reason, so a person can judge each one. It changes nothing: the database is opened read only, since open() (src/db.mjs) may
 // write, and counting the cells (src/place.mjs) may drop a hold. Only `--release <text>` lets holds go (releaseHolds).
 import { writeFileSync } from 'node:fs';
-import { DatabaseSync } from 'node:sqlite';
+import { openReader } from './db.mjs';
 import { NEED } from './needs.mjs';
 
 // One row for each: { ticket, repo, stage, title, need, step, since, reason, key, value }. repo: the ticket's repository, a field of its
@@ -12,7 +12,7 @@ const KINDS = {
   [NEED]: (value, r = JSON.parse(value)) => ({ need: r.needs.join(', '), meta: r, reason: r.why }),
 };
 export function slotHolds(path) {
-  const raw = new DatabaseSync(path, { readOnly: true });
+  const raw = openReader(path);
   try {
     const ticket = raw.prepare('SELECT stage, title, repo FROM tickets WHERE id=?');
     const rows = raw.prepare('SELECT name, value FROM intake WHERE substr(name, 1, ?)=? ORDER BY name');

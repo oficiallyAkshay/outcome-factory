@@ -1,0 +1,1 @@
+A run with the browser need now gets the cookies of the apps its ticket's block names, loaded by the engine through the keeper before its first tab. When the worker browser restarts while a step runs, the step starts again with the cookies loaded again, no failed try is counted, and the ticket gets a note that says why.

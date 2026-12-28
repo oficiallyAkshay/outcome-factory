@@ -19,7 +19,7 @@ export async function stopEngine({ sched, api, ctl, db, release, drain, endBrows
     api.close();
     await ctl.shutdown();
     await drain?.();
-    try { endBrowser?.(); } catch {} // the browser the engine started goes with it; an update restart (restartEngine) hands jobs over and keeps it
+    try { await endBrowser?.(); } catch {} // the browser the engine started goes with it; an update restart (restartEngine) hands jobs over and keeps it
     db.close();
   } catch (e) {
     err(`stop failed: ${e.message}`);

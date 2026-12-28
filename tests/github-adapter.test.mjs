@@ -61,3 +61,14 @@ test('the open pull requests, their heads and the one of a branch are read over 
   assert.ok(calls.every(c => c.startsWith('api repos/o/r/')), calls.join('\n'));
 });
 
+
+test('runWorkflow starts the workflow file on the default branch, and workflowRuns reads only the runs made since a time', async () => {
+  const when = Date.parse('2026-12-28T10:00:00Z');
+  const h = hub(path => (/workflows\/release\.yml\/runs/.test(path) ? { workflow_runs: [
+    { html_url: 'https://github.com/o/r/actions/runs/2', status: 'completed', conclusion: 'failure', created_at: '2026-12-28T10:01:00Z' },
+    { html_url: 'https://github.com/o/r/actions/runs/1', status: 'completed', conclusion: 'success', created_at: '2026-12-28T09:00:00Z' }] } : /^repos\/o\/r$/.test(path) ? { default_branch: 'main' } : ''));
+  await h.g.runWorkflow('release.yml');
+  assert.ok(h.calls.some(c => /api -X POST .*actions\/workflows\/release\.yml\/dispatches -f ref=main/.test(c)), h.calls.join('\n'));
+  assert.deepEqual(await h.g.workflowRuns('release.yml', when), [{ url: 'https://github.com/o/r/actions/runs/2', status: 'completed', conclusion: 'failure' }]);
+  await assert.rejects(github({ run: async () => '', kernel: { gh: async () => '' } }).runWorkflow('release.yml'), /no repository/);
+});

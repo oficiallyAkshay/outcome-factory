@@ -9,6 +9,8 @@ import { mergeCauses } from '../src/cause.mjs';
 import { unstick } from '../src/unstick.mjs';
 import { duplicatesCount } from '../src/question-counts.mjs';
 import { layoutOf } from '../src/lanes.mjs';
+import { askSignIn, closeSignIn, signInCause, KEYCHAIN_CAUSE } from '../src/sign-in.mjs';
+import { blockedCause } from '../src/cause.mjs';
 
 const build = { id: 'build', steps: [{ id: 'work', kind: 'agent', index: 'build.md' }] };
 function start(db, id, extra = {}) {
@@ -183,4 +185,36 @@ test('a waiting run that joined a question by its step is held by that question 
   assert.deepEqual([holdsOf(db, 'Q-1', 1), holdsOf(db, 'Q-1', 2), holdsOf(db, 'J-1', 1)], [['Q-1', 'J-1'], ['Q-1', 'J-2'], ['J-1']]);
   again(db, run);
   assert.deepEqual(holdsOf(db, 'Q-1', 1), ['Q-1'], 'a run that goes on is held no more');
+});
+
+// The signed-out app (src/sign-in.mjs): before a run starts, the engine finds the app signed out and asks once for the site.
+test('3 tickets that need one signed-out app make one question that names the site, and the answer starts all 3 with no failed try', async () => {
+  const db = open(':memory:');
+  mergeCauses(db); // the rule's start is recorded, as at an engine start
+  const ids = ['G-1', 'G-2', 'G-3'];
+  for (const id of ids) start(db, id);
+  for (const id of ids) assert.ok(db.moveRun(`r-${id}`, ['running'], 'waiting'));
+  const made = ids.map(id => askSignIn(db, id, signInCause('example'), { run: `r-${id}`, step: 'work', waiting: 3 }));
+  assert.deepEqual(db.openQuestionIds(), ['G-1'], 'one question, not 3');
+  assert.equal(made[0].asked, 1);
+  assert.deepEqual(made.slice(1).map(m => m.joins), [{ ticket: 'G-1', round: 1 }, { ticket: 'G-1', round: 1 }]);
+  const q = db.openQuestion('G-1');
+  assert.equal(q.text ?? q.body.text, 'Sign in to example in your own Chrome');
+  assert.deepEqual(q.body.cause, { kind: 'sign-in', key: 'example' });
+  assert.deepEqual(holdsOf(db, 'G-1', q.round).sort(), ids);
+  assert.equal(duplicatesCount(db), 0);
+  assert.ok(closeSignIn(db, 'G-1', q.round));
+  stop = false;
+  for (const id of ids) { again(db, `r-${id}`); assert.equal((await run(db, id, SAME)).state, 'done', id); }
+  assert.ok(ids.every(id => db.runsOf(id).every(r => r.state === 'done')));
+  assert.deepEqual(db.openQuestionIds(), []);
+});
+
+test('the keychain question is asked once for every site, and a page that turns into a sign-in page in a run takes the same cause', () => {
+  const db = open(':memory:');
+  for (const id of ['K-1', 'K-2']) start(db, id);
+  const a = askSignIn(db, 'K-1', KEYCHAIN_CAUSE, { run: 'r-K-1', step: 'work' }), b = askSignIn(db, 'K-2', KEYCHAIN_CAUSE, { run: 'r-K-2', step: 'work' });
+  assert.ok(a.asked && b.joins);
+  assert.equal((db.openQuestion('K-1').text ?? db.openQuestion('K-1').body.text), 'Approve the keychain window, with Always Allow');
+  assert.deepEqual(blockedCause({ text: 'The browser shows the example sign-in page at https://example.com/login' }), { kind: 'sign-in', key: 'example' });
 });

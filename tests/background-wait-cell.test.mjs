@@ -1,5 +1,6 @@
 // A run that waits for its own background work keeps its Railway cell until its look (at most 2 hours); a run that waits for
-// anything else lets the cell stop; a cell lost anyway resumes the run at once with a prompt that says the work ended.
+// anything else lets the cell stop; a cell lost anyway resumes the run at once. A build no longer waits to look again (its step ends
+// done, src/look-again.mjs), so only a wait an older engine left behind is held this way, until the engine ends it at start.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { railwayCells } from '../adapters/agent/railway.mjs';
@@ -7,7 +8,6 @@ import { burstCells, freeCell, cellView } from '../src/place.mjs';
 import { backgroundOn } from '../adapters/agent/cells.mjs';
 import { PLACE } from '../adapters/agent/remote.mjs';
 import { WANT } from '../src/burst.mjs';
-import { lookCame, BACKGROUND_MAX_MS } from '../src/look-again.mjs';
 import { standIn, world, TOKEN, RAILWAY } from './fixtures/railway-stand-in.mjs';
 
 const provider = s => railwayCells({ settings: { ...RAILWAY, api: s.url, upMinutes: 10 }, vaults: ['Builds'], reader: async () => TOKEN, log: () => {} });
@@ -60,7 +60,7 @@ test('a run that waits for a merge or a time with no background work still lets 
   } finally { await s.close(); }
 });
 
-test('a lost cell resumes a run that waits for background work at once, and the prompt says the work ended', async () => {
+test('a lost cell resumes a run that waits for background work at once', async () => {
   const { s, db, burst, tick, p, now } = await rig(true, 100);
   try {
     s.services.get('svc-1').status = 'FAILED'; // the machine goes down
@@ -70,7 +70,5 @@ test('a lost cell resumes a run that waits for background work at once, and the 
     const out = db.runSteps('T-1#1').find(x => x.id === 'build/make').output;
     assert.equal(out.look.lost, true);
     assert.ok(out.until.at <= at + 1000 && out.until.at < at + 100 * 60_000, 'the look is due now, not in 100 minutes');
-    assert.match(lookCame(out.look), /background work was lost[^]*ended/i);
-    assert.equal(BACKGROUND_MAX_MS, 2 * 3600_000);
   } finally { await s.close(); }
 });

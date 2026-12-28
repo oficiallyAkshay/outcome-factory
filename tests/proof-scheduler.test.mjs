@@ -37,7 +37,7 @@ test('each typed event wakes its proof, and only after it arrives', async () => 
   assert.equal(release.type, 'release.published');
   const cases = [
     ['ticket-done', db => db.addEvent({ key: 'k', source: 's', type: 'ticket.upsert', ticket: 'G-1', payload: { intent: 'closed' } })],
-    ['pr-merged', db => db.addEvent({ key: 'k', source: 'github', type: 'pr.merged', ticket: 'G-1' })],
+    ['pr-merged', db => db.addEvent({ key: 'k', source: 'github', type: 'pr.merged', ticket: 'G-1', payload: { number: 1 } })],
     ['ci-finished', db => db.addEvent({ key: 'k', source: 'github', type: 'check.finished', ticket: 'G' })],
     ['release-published', db => db.addEvent(release)],
     ['run-ended', db => { db.setIntent('G-1', 'open'); db.startRun({ id: 'G-1#1', ticket: 'G-1', job: 'build' }); db.moveRun('G-1#1', ['running'], 'done'); db.setIntent('G-1', 'closed'); }],
@@ -112,7 +112,7 @@ test('the controller\'s timer wakes for the earliest due clock', async () => {
 
 test('a locked proof is never due, by clock or by event', () => {
   const { db, clock, pass } = install(['Clock every 1 minutes', 'Event pr-merged'], { locked: [1, 2] });
-  db.addEvent({ key: 'm', source: 'github', type: 'pr.merged', ticket: 'G-2' });
+  db.addEvent({ key: 'm', source: 'github', type: 'pr.merged', ticket: 'G-2', payload: { number: 1 } });
   for (let i = 0; i < 5; i++) { clock.now += HOUR; assert.deepEqual(pass(), []); }
   assert.equal(proofClockDue(db, clock.now), null);
 });
@@ -149,7 +149,7 @@ test('an outcome has at most one pending check: a clock due again while it is pe
   clock.now += 10 * MIN;
   assert.deepEqual(pass(), [[1]]);
   clock.now += 3 * HOUR;
-  db.addEvent({ key: 'm', source: 'github', type: 'pr.merged', ticket: 'G-2' });
+  db.addEvent({ key: 'm', source: 'github', type: 'pr.merged', ticket: 'G-2', payload: { number: 1 } });
   assert.deepEqual(pass(), [], 'pending: nothing is added');
   assert.deepEqual(dueProofs(db), [{ outcome: 'G', at: T0 + 10 * MIN, lines: [1] }]);
   checkEnded(db, 'G');

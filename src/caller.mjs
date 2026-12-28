@@ -42,13 +42,13 @@ export async function callerOf(req, { peer = peerRun } = {}) {
 // settings file` or `build session <run>`; a refused change keeps `refused: true`.
 export function noteRunnerChange(db, change, log = () => {}) {
   const entry = { at: db.now(), ...change };
-  db.kv(RUNNER_CHANGES, JSON.stringify([entry, ...runnerChanges(db)].slice(0, KEEP)));
+  db.kvJson(RUNNER_CHANGES, [entry, ...runnerChanges(db)].slice(0, KEEP));
   log(`job runner setting: ${entry.what} ${entry.refused ? 'refused' : 'changed'} by ${entry.by}: ${JSON.stringify(entry.from ?? null)} -> ${JSON.stringify(entry.to ?? null)}`);
   return entry;
 }
 
 export function runnerChanges(db) {
-  try { const l = JSON.parse(db.kv(RUNNER_CHANGES) ?? '[]'); return Array.isArray(l) ? l : []; } catch { return []; }
+  try { const l = (db.kvJson(RUNNER_CHANGES) ?? []); return Array.isArray(l) ? l : []; } catch { return []; }
 }
 
 // A config reload: a job runner setting (adapters.agent.remoteSlots) the API did not write is a change by the settings file.

@@ -1,0 +1,1 @@
+A build is no longer woken to merge while a check of its newest commit is not listed yet. A pull request whose checks do not appear yet, or whose required check has not started in the first minutes of the wait, reads as still checking, so it takes a free round instead of an instruction to merge.

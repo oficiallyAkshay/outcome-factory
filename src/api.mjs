@@ -9,11 +9,12 @@ import { ownerAlarms } from './owner-alerts.mjs';
 import { todoOf } from './alarm-classes.mjs';
 import { createServer } from 'node:http';
 import { readFile, realpath, stat } from 'node:fs/promises';
-import { randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { writeLimiter } from './pr-limit.mjs';
+import { fileToken } from './claim.mjs';
 import { jobToken } from '../adapters/agent/job-gh.mjs';
-import { join, extname, relative, isAbsolute, sep, dirname, resolve } from 'node:path';
-import { PLACE_ENTRIES, explainer, board, usage, workingRuns, checkingRuns, outcomeKey, holdersOf, urgentCounts } from './router.mjs';
+import { join, relative, isAbsolute, sep, dirname, resolve } from 'node:path';
+import { PLACE_ENTRIES, explainer, board, usage, workingRuns, checkingRuns, outcomeKey, holdersOf, startOrder } from './router.mjs';
 import { whyView, checkUnexplained } from './slot-reasons.mjs';
 import { cellView, remoteHold, seats, limitOf, cells, burstCells } from './place.mjs';
 import { LIMIT, stopBurst, startBurst, openBurst } from './burst.mjs';
@@ -34,12 +35,17 @@ import { record as recordWindowTimes } from './window-times.mjs';
 import { VERSION, notesSince } from './update.mjs';
 import { settings, saveSettings, saveLanes, saveLaneOrder, setLaneMode, setLaneSlots, setLaneName, setModelChoices, modelsOf, saveStates } from './config.mjs';
 import { assertValid } from './schema.mjs';
+import { bodySpec, bodyFaults } from './request-bodies.mjs';
 import { reopenForPicks } from './picks.mjs';
-import { rewriteQuestion, settleUnneeded } from './questions.mjs';
+import { listOff, startNotNow } from './not-now.mjs';
+import { isOff, askedOf, startSetup, recordsOf as npmRecords, advanceSteps } from './npm-setup.mjs';
+import { runSetup, stopSetup, isActive, unfinished, sweepTemp } from './npm-run.mjs';
+import { rewriteQuestion, settleUnneeded, ask as askQuestion, post as postQuestion } from './questions.mjs';
 import { keepSpot } from './spot.mjs';
 import { tracked, doneWhenDetail, CANCEL_CAUSES, OPEN_RUN, CLOSED_STAGE } from './stage.mjs';
 import { coverFaults, writeProofs, writeReasons } from './proof-write.mjs';
 import { typedView, withEngine, fixesDone } from './proof-typed.mjs';
+import { isOutcome } from './board-facts.mjs';
 import { goalDate } from './proof-panel.mjs';
 import { DAY } from './time.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
@@ -76,7 +82,6 @@ import { once } from './idempotency.mjs';
 import { writeStatus } from './status-write.mjs';
 import { readFacts, writeFacts } from './engine-facts.mjs';
 
-const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript', '.svg': 'image/svg+xml', '.json': 'application/json' };
 // The API answers only a request whose Host names this machine (a DNS-rebound name is refused), and only a page
 // served by the engine itself, or listed in "cors", may call it from a browser.
 const PAGE_HOST = /^([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\.page\.localhost(?::\d+)?$/;
@@ -86,7 +91,6 @@ const levelOf = runs => runs.some(r => r.startsWith('file:')) ? 'runbook' : !run
 const lessonView = ({ runs, scope, ...l }) => { const [kind, name] = scope.split(/:(.*)/); return { ...l, scope: kind, ...(name ? { [kind]: name } : {}), sources: runs, level: levelOf(runs) }; };
 
 const UI_TICKET_FIELDS = ['id', 'title', 'body', 'repo', 'job', 'parent', 'blockers', 'rank', 'kind', 'intent', 'line'];
-const UI_EVENT_TYPES = ['ticket.upsert', 'note'];
 // Raise it, with info.version in docs/openapi.json, when a route is added or changes: a page names the lowest API it needs.
 const API_VERSION = '0.18.0';
 
@@ -140,7 +144,7 @@ function labeler(db) {
 const PUSHING = /\bgit push\b|\bpush(?:ing|es)?\b/i;
 function holderOf(db, label, r) {
   const d = label.def?.(r.run, r.step), kind = d?.kind, key = String(d?.until ?? d?.run ?? '');
-  if (r.state === 'waiting' && db.openQuestion(r.ticket)) return { holder: 'owner' };
+  if (r.state === 'waiting' && (db.openQuestion(r.ticket) || db.waitingStep(r.run)?.output?.unapproved)) return { holder: 'owner' };
   if ((kind === 'wait' || kind === 'code') && key.startsWith('github.')) return { holder: 'github' };
   if (kind !== 'agent') return { holder: 'engine' };
   if (r.state === 'running' && r.act && r.act_at >= r.at && PUSHING.test(r.act)) return { holder: 'spillproof' };
@@ -292,7 +296,9 @@ function parseUrl(target) {
   try { return new URL(target, 'http://x'); } catch { throw httpError(400, 'bad request target'); }
 }
 
-export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, pools = [], laneOrder = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], proxy = {}, tailscaleRun = null, pageServer = null, pushFetch = undefined, hooks: hookOpts, repos = null, agent = null, log = console.error, jobs = [], outcomeJob = undefined, tools = integrations(), stream = {}, changes = null, limits = {}, paused = () => false, onSettings = () => {}, updates = null, githubFor = null, tracker: trackerOpt = null, rules = {}, meters = {}, guard = {}, impactReaders = null, windowTimes = null, reportCommands = {}, caller = callerOf, machine = createMeters({ config: meters, guard, base: configFile ? dirname(resolve(configFile)) : process.cwd() }) } = {}) {
+// A save is confirmed inside this many milliseconds, whatever board work is still running behind it.
+export const SAVE_WAIT_MS = 800;
+export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, pools = [], laneOrder = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], proxy = {}, tailscaleRun = null, pageServer = null, pushFetch = undefined, hooks: hookOpts, repos = null, agent = null, log = console.error, jobs = [], outcomeJob = undefined, tools = integrations(), stream = {}, changes = null, light = null, limits = {}, chatContract = () => null, paused = () => false, onSettings = () => {}, updates = null, githubFor = null, npmSetup = null, tracker: trackerOpt = null, rules = {}, browserApps = [], meters = {}, guard = {}, impactReaders = null, windowTimes = null, reportCommands = {}, caller = callerOf, machine = createMeters({ config: meters, guard, base: configFile ? dirname(resolve(configFile)) : process.cwd() }) } = {}) {
   // An engine passes the memory it holds (the pause, the layout, the agent, the updater, the meters); a process with only the database passes none.
   // Either way every answer below reads these facts from the record (src/engine-facts.mjs): the engine writes the record before it answers.
   const given = arguments[1] ?? {};
@@ -310,13 +316,18 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     try { return { tracker: tracker.name, ...await tracker.statuses() }; }
     catch (e) { throw httpError(502, `the tracker did not answer: ${String(e.message ?? e).slice(0, 160)}`); }
   };
-  const body = async req => {
-    const raw = await readRaw(req);
-    if (!raw) return {};
-    let v;
-    try { v = JSON.parse(raw); } catch { throw httpError(400, 'body is not JSON'); }
-    if (v === null || typeof v !== 'object' || Array.isArray(v)) throw httpError(400, 'body must be a JSON object');
-    return v;
+  // A request's body is read once, so the router's check against the spec and the handler's own read see the same one.
+  const bodies = new WeakMap(), noBody = new WeakSet();
+  const body = req => {
+    if (!bodies.has(req)) bodies.set(req, (async () => {
+      const raw = await readRaw(req);
+      if (!raw) { noBody.add(req); return {}; }
+      let v;
+      try { v = JSON.parse(raw); } catch { throw httpError(400, 'body is not JSON'); }
+      if (v === null || typeof v !== 'object' || Array.isArray(v)) throw httpError(400, 'body must be a JSON object');
+      return v;
+    })());
+    return bodies.get(req);
   };
   // A preview of a site at a question's commit (src/preview.mjs): its command comes from the repository settings only.
   const previews = createPreviews({ repos, ticketRepo: id => db.ticket(id)?.repo ?? null, answered: (t, r) => db.entries(t, 'answer').some(e => e.round === r), hot: async () => (await machine.read().catch(() => ({}))).thermal?.state === 'hot', log });
@@ -352,7 +363,9 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     if (why) throw httpError(403, why);
   };
   // The owner's own writes (an answer, a note) are stored as source ui: a build session may not make them (run id from caller()).
+  const owners = new WeakSet(); // requests that carried the owner credential, not the file token
   const ownerOnly = async (req, what) => {
+    if (token && !owners.has(req)) throw httpError(401, `only the owner ${what}: this token opens no owner route`, { code: 'owner_only' });
     const c = await caller(req);
     if (c) throw httpError(403, `only the owner ${what}: a build session may not (run ${c.run})`, { code: 'owner_only' });
   };
@@ -507,6 +520,14 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
   // are the same; GET /api/tickets/:id gives the whole ticket. A closed ticket a run works on now keeps its whole row.
   const closedRow = t => (!CLOSED_STAGE.includes(t.stage) || t.now ? t
     : { id: t.id, title: t.title, stage: t.stage, intent: t.intent, parent: t.parent, line: t.line, created: t.created, opened: t.opened, updated: t.updated, blockers: t.blockers, short: true });
+  // The reading of one served short page: its rows are the full rows at their places, a closed row keeps every short field as it
+  // was and has no text, an open row is whole.
+  const lightDiff = (full, sent) => {
+    const keys = ['id', 'title', 'stage', 'intent', 'parent', 'line', 'created', 'opened', 'updated', 'blockers'];
+    let d = sent.length === full.length ? 0 : 1;
+    sent.forEach((r, i) => { const t = full[i]; if (!t || r.id !== t.id) d++; else if (r.short ? keys.some(k => JSON.stringify(r[k]) !== JSON.stringify(t[k])) || ['body', 'lines', 'reasons'].some(k => k in r) : JSON.stringify(r) !== JSON.stringify(JSON.parse(JSON.stringify(t)))) d++; });
+    return { ok: d === 0, detail: `${d} difference(s) between the short list and a full read`, each: true };
+  };
   const listPage = (offset, limit, short = false) => {
     const ctx = placeCtx(), list = placedAll(), key = `${offset}:${limit}${short ? ':short' : ''}`;
     const pages = (ctx.pages ??= new Map());
@@ -586,7 +607,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     let read = { team: team ?? null, labels: null };
     try { if (tracker.labels) read = await tracker.labels(team); }
     catch (e) { throw httpError(502, `the tracker did not answer: ${String(e.message ?? e).slice(0, 160)}`); }
-    return fileFiling(db, { tracker, repos: keys, home: rules.filing?.alarms?.under ?? null }, plan, { streamsFor, inStream, parentJob, streams: [...L.lanes, ...L.pools].filter(l => !l.catchAll).map(l => ({ id: l.id, mode: modeOf(l) })), home: rules.filing?.alarms?.under ?? null, repos: keys, labels: read.labels, team: read.team, teamFrom: team, screen: rules.screen, machines: withEngine(rules.filing?.machines), repoInfo: repos ?? undefined });
+    return fileFiling(db, { tracker, repos: keys, home: rules.filing?.alarms?.under ?? null }, plan, { streamsFor, inStream, parentJob, streams: [...L.lanes, ...L.pools].filter(l => !l.catchAll).map(l => ({ id: l.id, mode: modeOf(l) })), home: rules.filing?.alarms?.under ?? null, repos: keys, labels: read.labels, team: read.team, teamFrom: team, screen: rules.screen, machines: withEngine(rules.filing?.machines), repoInfo: repos ?? undefined, browserApps });
   };
   // The ticket and Done-when line a proof route names (its number or key); 404 when either is missing.
   const lineOf = ({ id, line }) => {
@@ -594,6 +615,13 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     const l = db.lines(id).find(x => String(x.line) === line || (x.key && x.key === line));
     if (!l) throw httpError(404, 'no such Done-when line');
     return { l };
+  };
+  // The proof door (PUT and trial) takes an outcome only: a work ticket is refused (409 not_an_outcome), naming its outcome when it has one.
+  const outcomeOnly = id => {
+    const t = db.ticket(id);
+    if (isOutcome(db, t, tracker?.parentJob ?? outcomeJob ?? REVIEW_JOB)) return;
+    const up = t.outcome ?? t.parent;
+    throw httpError(409, up ? `${id} is a work ticket: send the proof to its outcome ticket ${up}` : `${id} is a work ticket, not an outcome: send the proof to an outcome ticket`, { code: 'not_an_outcome' });
   };
   // When the first build ticket under line l was done (ms), or null with none: a reading before it is from before the work. The time is
   // the ticket's own record of it; `updated` moves with every later write, so it serves only a ticket with no such record.
@@ -686,7 +714,11 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     { method: 'GET', path: '/api/tickets', handler: ({ url, res }) => {
       const { limit, offset } = page(url, 100), closed = url.searchParams.get('closed');
       if (closed !== null && closed !== 'short') throw httpError(400, 'closed must be short');
-      const { total, body } = listPage(offset, limit, closed === 'short');
+      // With the `light-window` change (`light`: { on, reading }) the short list is sent only while it is on; off, a full read answers.
+      // Each short page sent adds one live reading: the short rows equal the full ones in the fields they keep, and carry no text.
+      const short = closed === 'short' && (!light || light.on());
+      const { total, body } = listPage(offset, limit, short);
+      if (short && light) { try { light.reading(lightDiff(placedAll().slice(offset, offset + limit), JSON.parse(body))); } catch (e) { light.reading({ ok: false, detail: `the reading failed: ${String(e?.message ?? e).slice(0, 120)}` }); } }
       res.writeHead(200, { 'content-type': 'application/json', 'x-total-count': total });
       res.end(body);
     } },
@@ -706,6 +738,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     { method: 'GET', path: '/api/tickets/:id/lines/:line/proof', handler: ({ params, res }) => json(res, 200, proofLine(params)) },
     { method: 'PUT', path: '/api/tickets/:id/lines/:line/proof', handler: async ({ params, req, res }) => {
       const b = await body(req), { l } = lineOf(params);
+      outcomeOnly(params.id);
       const by = editor(b);
       try { writeProofs(db, params.id, [{ line: l.line, proof: b.proof }], { ...writerRules(), by }); }
       catch (e) { if (e.faults) throw httpError(e.code === 'owner_only' ? 403 : 400, e.message, { code: e.code ?? 'proof_refused', details: e.faults }); throw e; }
@@ -717,6 +750,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     // dropped, view } (src/proof-trial.mjs). A refused draft is 200 with ok false; 409 for a line with no proof or a closed outcome.
     { method: 'POST', path: '/api/tickets/:id/lines/:line/proof/trial', handler: async ({ params, req, res }) => {
       const b = await body(req), { l } = lineOf(params), t = db.ticket(params.id), by = editor(b);
+      outcomeOnly(params.id);
       if (!l.proof) throw httpError(409, `line ${l.line} has no proof to edit`, { code: 'no_proof' });
       if (t.intent !== 'open' || t.stage === 'done') throw httpError(409, `${t.id} is closed: its lines are closed`, { code: 'closed' });
       json(res, 200, await trialProof(db, params.id, l, { proof: b.proof, by }, { ...writerRules(), view: () => proofLine(params) }));
@@ -775,9 +809,28 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     // The owner's check of one proof now (src/proof-read.mjs checkNow): 200 when code read it (its manual check-in is the last of the
     // proof view's), 202 when the line is queued for a proof check run; 409 for no proof, met, locked, held, busy, a closed outcome, or a run read while the
     // engine starts nothing (isPaused: the owner's pause, the capacity wait or the guard).
-    { method: 'POST', path: '/api/tickets/:id/lines/:line/check', handler: async ({ params, res }) => {
-      const { l } = lineOf(params), r = await checkNow(db, params.id, l, { paused: isPaused(), ctx: { slug: n => repos?.[n]?.github } });
+    // With { count: true } the reading counts as a scheduled one does (it can meet the target, a bad one resets a held count) and moves no
+    // schedule; only the owner asks for it (a build session is refused, 403). A second press while a counted reading runs is 409 busy.
+    { method: 'POST', path: '/api/tickets/:id/lines/:line/check', handler: async ({ params, req, res }) => {
+      const b = await body(req);
+      if (b.count !== undefined && typeof b.count !== 'boolean') throw httpError(400, 'count is true or false');
+      if (b.count) await ownerOnly(req, 'asks for a check that counts');
+      const { l } = lineOf(params), r = await checkNow(db, params.id, l, { paused: isPaused(), ctx: { slug: n => repos?.[n]?.github }, count: b.count === true, adapters: { tracker } });
       json(res, r.read === 'code' ? 200 : 202, { read: r.read, proof: proofLine(params) });
+    } },
+    // The ticket a chat proposes, filed under this proof's line through the one ticket door (POST /api/filing): { ticket: { title, repo, body,
+    // done[] } }. The line is this one, never the proposal's. Owner only. The door's own faults come back as 422 with their words.
+    { method: 'POST', path: '/api/tickets/:id/lines/:line/file', handler: async ({ params, req, res }) => {
+      await ownerOnly(req, 'files a ticket from a chat');
+      const b = await body(req), { l } = lineOf(params), t = db.ticket(params.id), x = b.ticket;
+      if (!x || typeof x !== 'object' || Array.isArray(x) || typeof x.title !== 'string' || !x.title.trim()) throw httpError(400, 'ticket is { title, repo, body, done }: give the title of the ticket to file');
+      if (CLOSED_STAGE.includes(t.stage)) throw httpError(409, `${t.id} is ${t.stage}: its lines are closed`);
+      const title = x.title.trim();
+      if (db.children(params.id).some(c => c.line === l.line && c.title.startsWith(title))) throw httpError(409, `a ticket titled "${title}" is already filed under line ${l.line}`);
+      const key = `proof-${createHash('sha256').update(`${params.id}\n${l.line}\n${title}`).digest('hex').slice(0, 12)}`;
+      const r = await door({ key, into: params.id, tickets: [{ key: 'ticket', ...x, line: l.line }] });
+      if (r.status === 'refused') throw httpError(422, r.faults.map(f => f.text ?? String(f)).join('; ') || 'the ticket door refused the ticket');
+      json(res, r.status === 'partial' ? 502 : 200, { ok: r.status === 'filed', status: r.status, receipt: r.receipt });
     } },
     // An outcome's done report, its repositories marked private or not from GitHub (an hour's cache), its impact measures read live from npm, GitHub, the run log and the engine's tickets on every call (no cache),
     // and its Work counts and building time read from the board, so a report saved before them shows them too.
@@ -840,13 +893,17 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       if (!headTest()(t) && !db.children(t.id).length) throw httpError(400, 'a stop sign goes on an outcome only', { code: 'not_outcome' });
       const started = under(t.id).slice(1).some(id => db.ticket(id)?.stage === 'done' || db.runsOf(id).length > 0);
       const [state, intent] = b.signed ? ['Backlog', 'held'] : [started ? 'In Progress' : 'Todo', 'open'];
-      if (tracker?.moveTo && tracked(t, tracker.name)) {
-        let took;
-        try { took = await writeStatus({ db, tracker, id: t.id, status: state, cause: 'sign' }); }
-        catch (e) { throw httpError(502, `the tracker did not take it: ${String(e.message ?? e).slice(0, 160)}`); }
-        if (!took) throw httpError(502, `the tracker has no ${state} state for ${t.id}`);
-      }
+      // The sign is saved here first and confirmed at once; the tracker write is board work and never holds the confirmation past SAVE_WAIT_MS.
+      // A tracker that refuses puts the old sign back, whether it answers inside the wait or after it.
+      const before = { id: t.id, source: t.source, intent: t.intent, signed: t.signed ?? false };
       db.upsertTicket({ id: t.id, source: t.source, intent, signed: b.signed });
+      if (tracker?.moveTo && tracked(t, tracker.name)) {
+        const write = writeStatus({ db, tracker, id: t.id, status: state, cause: 'sign' }).then(took => { if (!took) throw new Error(`the tracker has no ${state} state for ${t.id}`); });
+        const undo = e => { db.upsertTicket(before); db.wake(); return e; };
+        const first = await Promise.race([write.then(() => null, e => ({ e })), new Promise(r => setTimeout(() => r(false), SAVE_WAIT_MS).unref())]);
+        if (first === false) write.catch(e => { undo(e); log(`sign of ${t.id} was refused by the tracker and put back: ${String(e.message ?? e).slice(0, 160)}`); });
+        else if (first) { undo(first.e); throw httpError(502, `the tracker did not take it: ${String(first.e.message ?? first.e).slice(0, 160)}`); }
+      }
       settleUnneeded(db, [t.id]);
       db.wake();
       json(res, 200, placed([db.ticket(t.id)])[0]);
@@ -858,7 +915,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       if (![add, remove].every(l => Array.isArray(l) && l.every(x => typeof x === 'string'))) throw httpError(400, 'add and remove are lists of ticket ids');
       if (!db.ticket(params.id)) throw httpError(404, 'no ticket');
       if (!tracker) throw httpError(501, 'this engine has no tracker to write blocks to');
-      const t = await setBlockers(db, tracker, params.id, { add, remove }, rules.filing?.alarms?.under ?? null);
+      const t = await setBlockers(db, tracker, params.id, { add, remove }, rules.filing?.alarms?.under ?? null, { waitMs: SAVE_WAIT_MS, log });
       db.wake();
       json(res, 200, placed([t])[0]);
     } },
@@ -871,6 +928,58 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       if (b.findings !== undefined && !(Array.isArray(b.findings) && b.findings.every(f => f && typeof f.key === 'string' && typeof f.problem === 'string'))) throw httpError(400, 'findings is a list of { key, title, problem, evidence }');
       const r = reopenForPicks(db, params.id, { result: b.result ?? null, findings: b.findings ?? null, tracker: tracker?.name });
       json(res, r.added ? 201 : 200, r);
+    } },
+    // Set up npm on the quiet row: the package is no longer put off, its setup runs, and each ticket that ended for it opens again (src/npm-setup.mjs).
+    { method: 'POST', path: '/api/npm-setup/start', handler: async ({ req, res }) => {
+      await ownerOnly(req, 'starts an npm setup');
+      const b = await body(req), pkg = typeof b.package === 'string' ? b.package.trim() : '';
+      if (!pkg) throw httpError(400, 'package is the name on npm');
+      if (!isOff(db, pkg) && !askedOf(db, pkg).some(x => x.state === 'ended')) throw httpError(404, 'that package is not put off');
+      json(res, 200, { package: pkg, opened: startSetup(db, pkg, { tracker: tracker?.name, fields: b.fields ?? null }) });
+    } },
+    // What the owner put off with Not now: the thing, his choice, the date, the ticket and the button that starts it (src/not-now.mjs).
+    { method: 'GET', path: '/api/not-now', handler: ({ res }) => json(res, 200, listOff(db)) },
+    // Start an entry of the list: it is cleared, the question is asked again on its ticket, and a ticket that ended for it opens again.
+    // An npm setup entry starts its setup instead. 200 { key, opened, round? }; 400 without a key; 404 when it is not put off.
+    { method: 'POST', path: '/api/not-now/start', handler: async ({ req, res }) => {
+      await ownerOnly(req, 'starts a thing put off');
+      const b = await body(req), key = typeof b.key === 'string' ? b.key.trim() : '';
+      if (!key) throw httpError(400, 'key is the key of an entry of the list');
+      if (key.startsWith('npm:')) {
+        if (!listOff(db).some(x => x.key === key)) throw httpError(404, 'that is not put off');
+        json(res, 200, { key, opened: startSetup(db, key.slice(4), { tracker: tracker?.name }) });
+        return;
+      }
+      const r = startNotNow(db, key, { tracker: tracker?.name });
+      if (!r) throw httpError(404, 'that is not put off');
+      let round = null;
+      if (r.question?.text && r.ticket) {
+        const before = db.entries(r.ticket, 'question').length;
+        round = askQuestion(db, r.ticket, { classes: rules.classes, ...r.question });
+        if (round > before) await postQuestion(db, r.ticket, round, { tracker }, { classes: rules.classes });
+      }
+      db.wake();
+      json(res, 200, { key, opened: r.opened, ...(round ? { round } : {}) });
+    } },
+    // Run the setup steps of a package (src/npm-run.mjs): the owner's press on Set up npm, or on Try again after a step failed. It starts from the
+    // first step not done. Only the owner presses it: a build session is refused. 202 { package, started }; 409 while one runs; 404 with no setup.
+    { method: 'POST', path: '/api/npm-setup/run', handler: async ({ req, res }) => {
+      await ownerOnly(req, 'starts an npm setup');
+      const b = await body(req), pkg = typeof b.package === 'string' ? b.package.trim() : '';
+      if (!pkg) throw httpError(400, 'package is the name on npm');
+      if (!npmSetup) throw httpError(501, 'this engine has no npm setup');
+      if (!npmRecords(db, pkg).length) throw httpError(404, 'no npm setup is recorded for that package');
+      if (isActive(pkg)) throw httpError(409, 'a setup of that package runs now');
+      advanceSteps(db, pkg, { state: 'running', failed: null });
+      runSetup(db, pkg, npmSetup).catch(e => log(`npm setup of ${pkg}: ${e?.message}`));
+      json(res, 202, { package: pkg, started: true });
+    } },
+    // Stop ends the running npm process and keeps the finished steps.
+    { method: 'POST', path: '/api/npm-setup/stop', handler: async ({ req, res }) => {
+      await ownerOnly(req, 'stops an npm setup');
+      const b = await body(req), pkg = typeof b.package === 'string' ? b.package.trim() : '';
+      if (!pkg) throw httpError(400, 'package is the name on npm');
+      json(res, 200, { package: pkg, stopped: stopSetup(pkg) });
     } },
     // A done ticket goes back to work only with a note that says what is missing (the note is the first thing the new run reads).
     { method: 'POST', path: '/api/tickets/:id/restart', handler: async ({ params, req, res }) => {
@@ -977,7 +1086,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     // A reply may propose an action of the contract as a tool call: the engine runs none, the owner presses it. A closed chat answers 409.
     { method: 'POST', path: '/api/chats/:kind/:id', handler: async ({ params, req, res, signal }) => {
       const b = await body(req);
-      const p = prepareChat(db, agent, { kind: params.kind, id: params.id, text: b.text, files: b.files, retry: typeof b.retry === 'string' ? b.retry : null, signal, log });
+      const p = prepareChat(db, agent, { kind: params.kind, id: params.id, text: b.text, files: b.files, retry: typeof b.retry === 'string' ? b.retry : null, signal, log, contractFile: chatContract });
       if (p.error) throw httpError(p.status, p.error, { ...(p.id ? { details: { id: p.id, text: p.text } } : {}) });
       res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', 'x-vercel-ai-ui-message-stream': 'v1' });
       await p.run(c => { if (!res.writableEnded && !res.destroyed) res.write(`data: ${JSON.stringify(c)}\n\n`); });
@@ -1134,7 +1243,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     // go back to the settings (remoteSlots.slots, burst.cells). It applies on the next tick, with no restart; a lower limit lets
     // running work finish. The burst limit is never above burst.maxCells.
     { method: 'PUT', path: '/api/cells/limits', handler: async ({ req, res }) => {
-      if (!agent?.remoteSlots && inForce(db, 'other-mac') === null) throw httpError(409, 'remote slots are off'); // a count of 0 turns them off but they stay set
+      if (!agent?.remoteSlots && inForce(db, 'production-mac') === null) throw httpError(409, 'remote slots are off'); // a count of 0 turns them off but they stay set
       const b = await body(req);
       await fromApp(req, 'cell limits', b);
       for (const [k, v] of Object.entries(b ?? {})) {
@@ -1145,8 +1254,8 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       }
       if (Object.keys(b ?? {}).length) {
         const was = { remote: limitOf(db, 'remote', agent.remoteSlots?.slots ?? 0), burst: agent.burst ? limitOf(db, 'burst', agent.burst.cells) : null };
-        const r = setCounts(db, configFile, Object.fromEntries(Object.entries(b).map(([k, v]) => [k === 'remote' ? 'other-mac' : 'railway', v])), 'app or API', { log, raw: { slots: L.total, lanes, pools, adapters: { agent: { ...(agent.remoteSlots && { remoteSlots: { ...agent.remoteSlots } }), ...(agent.burst && { burst: { ...agent.burst } }) } } } });
-        for (const k of Object.keys(b)) noteRunnerChange(db, { what: `${k} cell limit`, by: 'the API', from: was[k], to: k === 'remote' ? r['other-mac'] : r.railway }, log);
+        const r = setCounts(db, configFile, Object.fromEntries(Object.entries(b).map(([k, v]) => [k === 'remote' ? 'production-mac' : 'railway', v])), 'app or API', { log, raw: { slots: L.total, lanes, pools, adapters: { agent: { ...(agent.remoteSlots && { remoteSlots: { ...agent.remoteSlots } }), ...(agent.burst && { burst: { ...agent.burst } }) } } } });
+        for (const k of Object.keys(b)) noteRunnerChange(db, { what: `${k} cell limit`, by: 'the API', from: was[k], to: k === 'remote' ? r['production-mac'] : r.railway }, log);
         agent.setRemote?.(r.remoteSlots); syncEngine();
         placeMemo = null;
         watcher.config();
@@ -1407,16 +1516,16 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       watcher.config();
       json(res, 200, saved);
     } },
-    // The machine total and the remote slots, set together: the placing rule and GET /api/cells take them at once, with no restart.
-    // A lower remote count stops no run there: its cells empty as runs end.
-    // The counts the engine uses now and every change row (src/slot-counts.mjs); `outcome-factory slots check --counts` reads it.
+    // The three slot counts, each set on its own: the placing rule and GET /api/cells take them at once, with no restart.
+    // A lower count stops no run there: its cells empty as runs end.
+    // The counts the engine uses now and every change row (src/slot-counts.mjs); `outcome-factory slots check --three-counts` reads it.
     { method: 'GET', path: '/api/config/slots', handler: ({ res }) => json(res, 200, {
-      used: { total: L.total, ...(facts().remote && { 'other-mac': facts().remote.slots }), ...(facts().burst && { railway: limitOf(db, 'burst', facts().burst.cells) }) },
+      used: { 'this-mac': facts().remote ? Math.max(0, L.total - facts().remote.slots) : L.total, ...(facts().remote && { 'production-mac': facts().remote.slots }), ...(facts().burst && { railway: limitOf(db, 'burst', facts().burst.cells) }) },
       changes: rowsOf(db) }) },
     { method: 'PUT', path: '/api/config/slots', handler: async ({ req, res }) => {
       if (!configFile) throw httpError(409, 'no config file');
       const b = await body(req);
-      await fromApp(req, 'machine total and remote slots', b);
+      await fromApp(req, 'slot counts', b);
       const was = JSON.parse(await readFile(configFile, 'utf8')).adapters?.agent?.remoteSlots ?? null;
       const r = putSlots(db, configFile, b, 'app or API', log);
       L = r.layout;
@@ -1424,7 +1533,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       agent?.setRemote?.(r.remoteSlots); syncEngine();
       placeMemo = null;
       watcher.config();
-      json(res, 200, { total: r.total, local: r.local, remote: r.remote });
+      json(res, 200, { 'production-mac': r['production-mac'], railway: r.railway, 'this-mac': r['this-mac'] });
     } },
     // The model of each kind of job. A change applies to the next step on every machine, with no restart; a step that runs keeps its own.
     { method: 'GET', path: '/api/config/models', handler: async ({ res }) => {
@@ -1462,14 +1571,12 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       if (!db.ticket(ticket) && !lines.length) throw httpError(404, 'no ticket');
       json(res, 200, lines.filter(l => l.value != null).map(({ line, text, value, at }) => ({ line, text, value, at })));
     } },
-    // The app's door: source is always 'ui' and the types are only those the controller acts on (a type with no handler would
+    // The app's door: source is always 'ui' and the types are the ones the spec's Event names, those the controller acts on (a type with no handler would
     // answer 200 and do nothing). A tracker event comes only from its adapter, so this door cannot forge tracker truth.
     { method: 'POST', path: '/api/events', handler: async ({ req, res }) => {
       const ev = await body(req);
-      if (!UI_EVENT_TYPES.includes(ev?.type)) throw httpError(400, `type must be one of: ${UI_EVENT_TYPES.join(', ')}`);
       // Its key is namespaced, so it cannot collide with a tracker event's key (linear:ID:ts) and swallow it, and its
       // payload is checked per type, so a bad one is refused here, not dead-lettered by the controller later.
-      if (typeof ev.key !== 'string' || !ev.key) throw httpError(400, 'key is required');
       const p = ev.payload;
       if (ev.type === 'ticket.upsert') {
         if (!p || typeof p !== 'object' || Array.isArray(p)) throw httpError(400, 'payload must be an object');
@@ -1512,7 +1619,20 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     try { return await Promise.race([work, stop]); }
     finally { clearTimeout(timer); ctx.res.off('close', left); busyBy[cls]--; if (!ac.signal.aborted) ac.abort(); }
   };
-  const compiled = routes.map(r => ({ ...r, re: new RegExp(`^${r.path.replace(/:(\w+)/g, '(?<$1>[^/]+)')}$`) }));
+  // A JSON body is checked against its operation's requestBody schema in docs/openapi.json before the handler runs: a body the spec
+  // refuses never reaches a handler, and a body the spec allows is the handler's to run. No route checks a field the spec states.
+  const compiled = routes.map(r => {
+    const spec = bodySpec(r.method, r.path);
+    const handler = !spec ? r.handler : async ctx => {
+      const b = await body(ctx.req);
+      if (spec.required || !noBody.has(ctx.req)) {
+        const faults = bodyFaults(spec.schema, b);
+        if (faults.length) throw httpError(400, `body is invalid: ${faults.join('; ')}`, { details: faults });
+      }
+      return r.handler(ctx);
+    };
+    return { ...r, handler, re: new RegExp(`^${r.path.replace(/:(\w+)/g, '(?<$1>[^/]+)')}$`) };
+  });
 
   // Railway's total is its limit while a burst is open, and never fewer than the cells that exist (src/place.mjs cellView).
   function slotsView() {
@@ -1531,14 +1651,9 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
   async function throughputNow() {
     const ctx = placeCtx(), at = Date.now();
     if (!ctx.throughput) {
-      const { B, all } = ctx, rates = ratesNow(), hours = rates.hours, rank = Object.fromEntries([...L.lanes, ...L.pools].map(x => [x.id, x.rank ?? 0]));
-      const route = t => B.route(t), streamOf = t => B.place.get(outcomeKey(t))?.lane ?? null, byId = ctx.byId;
-      // Urgent (priority 1) goes first, with its open blockers and parents; then the lane's rank and the outcome's turn (src/router.mjs).
-      const urgent = new Set(), lift = t => { if (!t || urgent.has(t.id) || CLOSED_STAGE.includes(t.stage)) return; urgent.add(t.id); for (const b of t.blockers ?? []) lift(byId.get(b)); lift(byId.get(t.parent)); };
-      const going = new Set(db.openRuns().map(r => r.ticket));
-      for (const t of all) if (urgentCounts(B, L, t, going.has(t.id))) lift(t);
-      const turn = (a, b) => { const pa = B.place.get(outcomeKey(a)), pb = B.place.get(outcomeKey(b)); return pa.order - pb.order || pa.created - pb.created || b.rank - a.rank || a.id.localeCompare(b.id); };
-      const before = (a, b) => urgent.has(b.id) - urgent.has(a.id) || (rank[route(b)] ?? 0) - (rank[route(a)] ?? 0) || turn(a, b);
+      const { B, all } = ctx, rates = ratesNow(), hours = rates.hours;
+      const route = t => B.route(t), streamOf = t => B.place.get(outcomeKey(t))?.lane ?? null;
+      const before = startOrder(db, L); // the scheduler's own order (src/router.mjs)
       const lanes = listed(L.lanes, order).map(l => ({ id: l.id, name: nameOf(l), slots: l.slots, off: modeOf(l) === 'off' }));
       const p = throughputPlan(all, { asking: new Set(db.openQuestionIds()), lanes, pools: L.pools, total: L.total, route, streamOf, before, used: usage(db, L, B), hours });
       const finished = new Map(db.raw.prepare(`SELECT ticket, job, max(ended) ended FROM runs WHERE state='done' AND ended IS NOT NULL GROUP BY ticket`).all().map(r => [r.ticket, r]));
@@ -1626,6 +1741,8 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
   let passAt = 0; // when the engine last finished a pass (server.publish)
   let closing = false; // the engine is stopping: a press then answers with that reason
   namePages(db); // a page kept before names existed gets its readable address now
+  // An engine that died part way left a sign-in file and a setup that says running: the file goes, the setup goes on from its first step not done.
+  if (npmSetup) { sweepTemp(npmSetup.tmpRoot); for (const p of unfinished(db)) runSetup(db, p, npmSetup).catch(e => log(`npm setup of ${p}: ${e?.message}`)); }
   const server = createServer(async (req, res) => {
     let p = '';
     try {
@@ -1677,7 +1794,11 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
         const want = Buffer.from(`Bearer ${token}`);
         // A job's own token (src/api.mjs, jobToken) opens only the two limiter routes: a job's gh write asks for a turn there.
         const job = token && req.method === 'POST' && /^\/api\/(limiter\/(turn|settle)|spillproof\/found)$/.test(p) && (jobWant => sent.length === jobWant.length && timingSafeEqual(sent, jobWant))(Buffer.from(`Bearer ${jobToken(token)}`));
-        if (token && !job && !(blob || picture || (req.method === 'GET' && p === '/api/version')) && !(sent.length === want.length && timingSafeEqual(sent, want))) return fail(res, httpError(401, 'token missing or wrong'));
+        const isOwner = token && sent.length === want.length && timingSafeEqual(sent, want);
+        if (isOwner) owners.add(req);
+        const fileWant = Buffer.from(`Bearer ${fileToken(token)}`); // the token in engine.json: every route but the owner-only ones
+        const isFile = token && sent.length === fileWant.length && timingSafeEqual(sent, fileWant);
+        if (token && !job && !(blob || picture || (req.method === 'GET' && p === '/api/version')) && !isOwner && !isFile) return fail(res, httpError(401, 'token missing or wrong'));
         const params = Object.fromEntries(Object.entries(hit.m.groups ?? {}).map(([k, v]) => [k, decodeURIComponent(v)]));
         syncEngine(); loadFacts();
         const guard = guards.get(`${hit.r.method} ${hit.r.path}`);
@@ -1693,7 +1814,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       if (!inside(file)) return fail(res, httpError(403, 'path outside the web folder'));
       if (!(await stat(file)).isFile()) return fail(res, httpError(404, 'no such file'));
       const data = await readFile(file);
-      res.writeHead(200, { 'content-type': TYPES[extname(file)] ?? 'application/octet-stream', 'cache-control': 'no-cache' });
+      res.writeHead(200, { 'content-type': typeOfPage(file), 'cache-control': 'no-cache' });
       res.end(data);
     } catch (e) {
       const api = e.apiError ? e : e.status >= 400 && e.status < 500 ? httpError(e.status, e.message, { code: /^[a-z_]+$/.test(e.code) ? e.code : undefined, details: e.details }) : e instanceof URIError || e.errors ? httpError(400, e.message, { details: e.errors }) : null;

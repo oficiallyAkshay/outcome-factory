@@ -27,6 +27,7 @@ test('each kind of active step names its holder, in the list and in the one-tick
     ['D', 'build/deployed', 'waiting', 'github'],
     ['O', 'build/ask', 'waiting', 'owner'],
     ['N', 'build/unknown', 'running', 'engine'],
+    ['L', 'build/make', 'waiting', 'owner'], // a look nothing approved: no question is open
   ];
   for (const [id, step, state] of cases) {
     db.upsertTicket({ id, source: 't', job: 'build', title: id });
@@ -34,6 +35,7 @@ test('each kind of active step names its holder, in the list and in the one-tick
     db.setStep(`${id}#1`, step, state, state === 'waiting' ? { until: { kind: 'event', events: [] } } : undefined);
     if (state === 'waiting') db.moveRun(`${id}#1`, ['running'], 'waiting');
   }
+  db.setStep('L#1', 'build/make', 'waiting', { unapproved: 1, until: { kind: 'event', events: [] } });
   db.noteRun('A#1', { agent: 'codex' });
   db.noteRun('S#1', { agent: 'gemini-cli' });
   db.noteAct('S#1', 'Pushing the branch');

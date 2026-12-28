@@ -222,6 +222,23 @@ export function workCounts(db, t, r) {
   };
 }
 
+// The facts the agent would only copy, filled from the board data: each "Done when" line it left out (or gave with no text), and the
+// merged pull requests of the child tickets when it listed none. What it did give stays as it wrote it.
+export function fillFacts(r, want) {
+  const have = new Map((Array.isArray(r.lines) ? r.lines : []).filter(x => x && typeof x === 'object').map(x => [x.line, x]));
+  for (const l of want.lines ?? []) {
+    const x = have.get(l.line);
+    if (x) { x.text = String(x.text ?? '').trim() ? x.text : l.text; x.key ??= l.key; }
+    else (r.lines = Array.isArray(r.lines) ? r.lines : []).push({ line: l.line, key: l.key, text: l.text, state: l.state, evidence: String(l.evidence ?? '').trim() || 'The last review gave no evidence.' });
+  }
+  if (Array.isArray(r.lines)) r.lines.sort((a, b) => a.line - b.line);
+  const c = r.changed && typeof r.changed === 'object' ? r.changed : (r.changed = {});
+  if (!Array.isArray(c.pullRequests) || !c.pullRequests.length) {
+    const prs = (want.children ?? []).flatMap(k => (k.pulls ?? []).filter(p => k.repo ?? want.repo).map(p => ({ repo: k.repo ?? want.repo, number: p.number, title: k.title, ...(p.state === 'done' && p.ended ? { merged: p.ended } : {}) })));
+    if (prs.length) c.pullRequests = prs; else if (!Object.keys(c).length && r.kind === 'short') delete r.changed;
+  }
+}
+
 const NOT_CHECKED = 'Not checked: the report did not say whether this held.';
 // The orders the report's constraints leave out, matched on the order's text.
 const unsaid = (r, want) => {
@@ -276,13 +293,12 @@ export function saveAgentReport(db, { run, key, ticket, outputs, step }) {
   else if (r.outcome !== ticket.id) errors = [`$.report.outcome: must be ${ticket.id}`];
   else if (want.kind && r.kind !== want.kind) errors = [`$.report.kind: must be ${want.kind} (the outcome is ${want.stage})`];
   else if (r.kind === 'full' && !(r.impact?.length > 0)) errors = ['$.report.impact: a full report gives at least one impact measure'];
-  else if (unsaid(r, want).length && used() < (step.maxRedo ?? 1))
-    errors = unsaid(r, want).map(o => `$.report.constraints: the owner's order "${o.text}" is not listed; give it as {"text":"${o.text}","result":"<whether it held, and why, in one line>"}`);
   else {
     try {
       mendTexts(r);
       settleLines(db, ticket.id, r);
-      // An order still left out after the send-back is listed as not checked, so the section never drops one.
+      fillFacts(r, want);
+      // An order the report leaves out is listed as not checked, so the section never drops one.
       if (unsaid(r, want).length) r.constraints = [...(Array.isArray(r.constraints) ? r.constraints : []), ...unsaid(r, want).map(o => ({ text: o.text, result: NOT_CHECKED }))];
       Object.assign(r, boardFacts(db, db.ticket(ticket.id) ?? ticket, r));
       const open = !settled(db.ticket(ticket.id) ?? ticket);
@@ -290,7 +306,7 @@ export function saveAgentReport(db, { run, key, ticket, outputs, step }) {
         // A preview of an open outcome: checked against the same shape, kept for reading, not saved as a report.
         const bad = validate('report', r);
         if (bad.length) throw Object.assign(new Error('the preview does not fit'), { errors: bad });
-        db.kv(`${PREVIEW}${ticket.id}`, JSON.stringify(r));
+        db.kvJson(`${PREVIEW}${ticket.id}`, r);
         return { saved: false, preview: true, kind: r.kind };
       }
       db.saveReport(r);

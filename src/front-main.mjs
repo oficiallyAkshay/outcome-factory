@@ -2,8 +2,8 @@
 // { socket, token, db, web, port } over the channel it was forked with; it answers { bound } once the port is held.
 import { createFront } from './front.mjs';
 
-process.once('message', ({ socket, token, db, web, port }) => {
-  const front = createFront({ socket, token, db, web, log: m => console.error(`front: ${m instanceof Error ? m.message : m}`) });
+process.once('message', ({ socket, token, db, web, port, sampleMs }) => {
+  const front = createFront({ socket, token, db, web, sampleMs, onReading: r => process.send({ reading: r }), log: m => console.error(`front: ${m instanceof Error ? m.message : m}`) });
   front.once('error', e => { process.send({ failed: e.message }); process.exit(1); });
   front.listen(port, '127.0.0.1', () => { front.start(); process.send({ bound: front.address().port }); });
   const end = () => { try { front.close(); } catch {} process.exit(0); };

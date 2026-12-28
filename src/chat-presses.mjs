@@ -34,14 +34,14 @@ export function pressStart(db, b, now = db.now()) {
     const c = kindOf(kind);
     if (!c) throw new PressError(400, `no chat for the kind ${kind}`);
     if (!c.closed(db, target)) throw new PressError(404, `no such ${c.noun}`);
-    db.kv(`${ANY}${id}:start`, JSON.stringify({ kind, id: target, place: b.place, version, held: b.held === true, at: now }));
+    db.kvJson(`${ANY}${id}:start`, { kind, id: target, place: b.place, version, held: b.held === true, at: now });
     return { id, at: now };
   }
   const planted = isPlanted(target);
   if (!planted && !db.ticket(target)) throw new PressError(404, 'no ticket');
   const open = planted ? target === PLANTED_OPEN : !!db.openQuestion(target);
-  db.kv(`${PREFIX}${id}:start`, JSON.stringify({ ticket: target, place: b.place, planted, held: b.held === true, open, at: now }));
-  if (!planted) db.kv(`${ANY}${id}:start`, JSON.stringify({ kind, id: target, place: b.place, version, held: b.held === true, at: now }));
+  db.kvJson(`${PREFIX}${id}:start`, { ticket: target, place: b.place, planted, held: b.held === true, open, at: now });
+  if (!planted) db.kvJson(`${ANY}${id}:start`, { kind, id: target, place: b.place, version, held: b.held === true, at: now });
   for (const k of db.kvKeys(PREFIX)) { const at = Number(k.slice(PREFIX.length).split('-')[0]); if (at < now - KEEP_MS) db.kvDelete(k); }
   for (const k of db.kvKeys(ANY)) { const at = Number(k.slice(ANY.length).split('-')[0]); if (at < now - KEEP_MS) db.kvDelete(k); }
   return { id, at: now };
@@ -105,6 +105,14 @@ export function chatOpens(db, now = db.now()) {
     if (verdict === 'bad') { count = 0; why.push(`${new Date(p.at).toISOString()} ${p.ticket} ${p.place}${p.planted ? ' planted' : ''}: ${reason}`); }
     else if (verdict === 'good') { count++; good.push(p); }
   }
+  // A planted press that failed for want of a browser: one line of its own, with the newest cause.
+  const browser = presses.filter(p => p.planted && p.end?.outcome === 'failed' && /puppeteer-core is not installed|no Chrome found/.test(p.end.reason ?? '')).pop();
+  if (browser) why.unshift(`missing: the press browser: ${browser.end.reason}`);
+  // No planted press at all, or the app did not answer: one line of its own, so the cause is named and not left to guess.
+  const planted = presses.filter(p => p.planted);
+  if (!planted.length) why.unshift('missing: no planted press has run yet: the hourly chatPlant job starts 90 seconds after the engine starts, so check the engine log for "planted chat press"');
+  const silent = planted.filter(p => p.end?.outcome === 'failed' && /ERR_CONNECTION|ECONNREFUSED|net::ERR|Navigation timeout|chatPlant\.url is not set/.test(p.end.reason ?? '')).pop();
+  if (silent) why.unshift(`missing: the app did not answer the press: ${silent.end.reason}`);
   const missing = CASES.filter(([, f]) => !good.some(f)).map(([name]) => `missing: no ${name}`);
   return { count: missing.length ? 0 : count, why: [...missing, ...why] };
 }

@@ -1,0 +1,332 @@
+{
+ "note": "The commands of 41 past questions, written with made-up names and numbered in the order of the hand-sorted table of 2026-12-27 (here, machine, sign-in, file, password, undo). place is the hand-sorted place.",
+ "questions": [
+  {
+   "id": "past-01",
+   "place": "here",
+   "commands": [
+    "git fetch origin",
+    "git status"
+   ]
+  },
+  {
+   "id": "past-02",
+   "place": "here",
+   "commands": [
+    "gh pr checks 12"
+   ]
+  },
+  {
+   "id": "past-03",
+   "place": "here",
+   "commands": [
+    "git log --oneline -5"
+   ]
+  },
+  {
+   "id": "past-04",
+   "place": "here",
+   "commands": [
+    "curl -s http://localhost:8080/api/tickets/T-1"
+   ]
+  },
+  {
+   "id": "past-05",
+   "place": "here",
+   "commands": [
+    "gh run view 123"
+   ]
+  },
+  {
+   "id": "past-06",
+   "place": "machine",
+   "commands": [
+    "launchctl list"
+   ],
+   "facts": {
+    "machine": "mini"
+   }
+  },
+  {
+   "id": "past-07",
+   "place": "machine",
+   "commands": [
+    "launchctl kickstart gui/501/com.example.job"
+   ],
+   "facts": {
+    "machine": "mini"
+   }
+  },
+  {
+   "id": "past-08",
+   "place": "machine",
+   "commands": [
+    "launchctl print gui/501/com.example.job"
+   ],
+   "facts": {
+    "machine": "mini"
+   }
+  },
+  {
+   "id": "past-09",
+   "place": "machine",
+   "commands": [
+    "brew install jq"
+   ],
+   "facts": {
+    "machine": "mini"
+   }
+  },
+  {
+   "id": "past-10",
+   "place": "machine",
+   "commands": [
+    "tailscale status"
+   ],
+   "facts": {
+    "machine": "mini"
+   }
+  },
+  {
+   "id": "past-11",
+   "place": "machine",
+   "commands": [
+    "node -e \"console.log(1)\""
+   ],
+   "facts": {
+    "machine": "mini"
+   }
+  },
+  {
+   "id": "past-12",
+   "place": "machine",
+   "commands": [
+    "docker ps"
+   ],
+   "facts": {
+    "machine": "mini"
+   }
+  },
+  {
+   "id": "past-13",
+   "place": "machine",
+   "commands": [
+    "docker logs web"
+   ],
+   "facts": {
+    "machine": "mini"
+   }
+  },
+  {
+   "id": "past-14",
+   "place": "machine",
+   "commands": [
+    "git pull"
+   ],
+   "facts": {
+    "machine": "mini"
+   }
+  },
+  {
+   "id": "past-15",
+   "place": "machine",
+   "commands": [
+    "ls"
+   ],
+   "facts": {
+    "machine": "mini"
+   }
+  },
+  {
+   "id": "past-16",
+   "place": "machine",
+   "commands": [
+    "ps"
+   ],
+   "facts": {
+    "machine": "mini"
+   }
+  },
+  {
+   "id": "past-17",
+   "place": "machine",
+   "commands": [
+    "./scripts/restart.sh"
+   ],
+   "facts": {
+    "machine": "mini",
+    "script": {
+     "repo": "tools"
+    }
+   }
+  },
+  {
+   "id": "past-18",
+   "place": "sign-in",
+   "commands": [
+    "gh auth login"
+   ]
+  },
+  {
+   "id": "past-19",
+   "place": "sign-in",
+   "commands": [
+    "npm login"
+   ]
+  },
+  {
+   "id": "past-20",
+   "place": "sign-in",
+   "commands": [
+    "railway login"
+   ]
+  },
+  {
+   "id": "past-21",
+   "place": "sign-in",
+   "commands": [
+    "gh auth refresh -s workflow"
+   ]
+  },
+  {
+   "id": "past-22",
+   "place": "sign-in",
+   "commands": [
+    "gh auth login --web"
+   ]
+  },
+  {
+   "id": "past-23",
+   "place": "sign-in",
+   "commands": [
+    "npm login"
+   ]
+  },
+  {
+   "id": "past-24",
+   "place": "sign-in",
+   "commands": [
+    "gh auth refresh -h github.com -s repo"
+   ]
+  },
+  {
+   "id": "past-25",
+   "place": "file",
+   "commands": [
+    "git add <your file>"
+   ]
+  },
+  {
+   "id": "past-26",
+   "place": "file",
+   "commands": [
+    "gh pr create --body-file <your file>"
+   ]
+  },
+  {
+   "id": "past-27",
+   "place": "file",
+   "commands": [
+    "git show <path to your log file>"
+   ]
+  },
+  {
+   "id": "past-28",
+   "place": "file",
+   "commands": [
+    "gh release view <tag>"
+   ]
+  },
+  {
+   "id": "past-29",
+   "place": "file",
+   "commands": [
+    "git checkout <your branch>"
+   ]
+  },
+  {
+   "id": "past-30",
+   "place": "password",
+   "commands": [
+    "sudo launchctl list"
+   ]
+  },
+  {
+   "id": "past-31",
+   "place": "password",
+   "commands": [
+    "sudo brew install jq"
+   ]
+  },
+  {
+   "id": "past-32",
+   "place": "password",
+   "commands": [
+    "sudo launchctl kickstart system/com.example.job"
+   ]
+  },
+  {
+   "id": "past-33",
+   "place": "password",
+   "commands": [
+    "sudo tailscale status"
+   ]
+  },
+  {
+   "id": "past-34",
+   "place": "password",
+   "commands": [
+    "sudo docker ps"
+   ]
+  },
+  {
+   "id": "past-35",
+   "place": "password",
+   "commands": [
+    "sudo git pull"
+   ]
+  },
+  {
+   "id": "past-36",
+   "place": "password",
+   "commands": [
+    "sudo launchctl print system/com.example.job"
+   ]
+  },
+  {
+   "id": "past-37",
+   "place": "password",
+   "commands": [
+    "sudo brew info jq"
+   ]
+  },
+  {
+   "id": "past-38",
+   "place": "password",
+   "commands": [
+    "sudo docker logs web"
+   ]
+  },
+  {
+   "id": "past-39",
+   "place": "password",
+   "commands": [
+    "sudo ls /var/log"
+   ]
+  },
+  {
+   "id": "past-40",
+   "place": "password",
+   "commands": [
+    "sudo ps"
+   ]
+  },
+  {
+   "id": "past-41",
+   "place": "undo",
+   "commands": [
+    "git push --force origin of/example"
+   ]
+  }
+ ]
+}

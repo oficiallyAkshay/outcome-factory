@@ -34,16 +34,12 @@ export async function toolFailures({ tools = toolList(), env = process.env, run 
 export const loginFailures = ({ env = process.env, home = env.HOME ?? '/home/node', exists = fs.existsSync } = {}) =>
 	env.CLAUDE_CODE_OAUTH_TOKEN || env.ANTHROPIC_API_KEY || exists(`${home}/.claude/.credentials.json`) ? [] : ['no Claude login'];
 
-export const keyFailures = async ({ provider, required = [] }) => {
-	if (!(await provider.ping())) return [`the key store (${provider.kind}) is not reached`];
-	if (!required.length) return [];
-	const got = await provider.load(required).catch(() => null);
-	return got === null ? [`the key store (${provider.kind}) could not be read`] : required.filter(n => !(n in got)).map(n => `key ${n} is missing`);
-};
+// The key store answers. Which keys the vault holds is no check: every job gets all of them, and a job whose read fails says why.
+export const keyFailures = async ({ provider }) => (await provider.ping() ? [] : [`the key store (${provider.kind}) is not reached`]);
 
 export const diskFailures = ({ dir, minMb, statfs = fs.statfsSync } = {}) => {
 	try { const s = statfs(dir); const free = (s.bavail * s.bsize) / 1048576; return free < minMb ? [`disk has ${Math.round(free)} MB free, the list needs ${minMb}`] : []; } catch { return ['disk cannot be read']; }
 };
 
-export const allFailures = async ({ provider, required, dir, tools = toolList(), env = process.env, run = exec }) =>
-	[...await toolFailures({ tools, env, run }), ...loginFailures({ env }), ...await keyFailures({ provider, required }), ...diskFailures({ dir, minMb: tools.minFreeDiskMb })];
+export const allFailures = async ({ provider, dir, tools = toolList(), env = process.env, run = exec }) =>
+	[...await toolFailures({ tools, env, run }), ...loginFailures({ env }), ...await keyFailures({ provider }), ...diskFailures({ dir, minMb: tools.minFreeDiskMb })];

@@ -36,9 +36,9 @@ export const eventTimes = db => new Map(db.raw.prepare(`SELECT ticket, max(at) a
 export function firstWait(db, id, waitAt) {
   const change = changeAt(db, id);
   let was = null;
-  try { was = JSON.parse(db.kv(firstKey(id))); } catch { /* none */ }
+  try { was = db.kvJson(firstKey(id)); } catch { /* none */ }
   const rec = !was || was.change !== change ? { change, at: Math.max(waitAt, change) } : { change, at: Math.min(was.at, Math.max(waitAt, change)) };
-  if (!was || was.change !== rec.change || was.at !== rec.at) db.kv(firstKey(id), JSON.stringify(rec));
+  if (!was || was.change !== rec.change || was.at !== rec.at) db.kvJson(firstKey(id), rec);
   return rec;
 }
 
@@ -70,12 +70,12 @@ export async function oldWaitCheck(db, { readers = {}, save = async () => true, 
   for (const r of db.runsIn('waiting')) {
     if (live.has(r.id)) continue;
     const held = db.waitingStep(r.id);
-    if (!held) continue;
+    if (!held || held.output?.unapproved) continue; // a look nothing approved waits for the owner, however long
     out.read++;
     const rec = firstWait(db, r.ticket, held.at);
     if (now - rec.at <= LIMIT_MS) continue;
     if (now - Math.max(rec.at, (events ??= eventTimes(db)).get(r.ticket) ?? 0) <= LIMIT_MS) continue; // an outside event since then starts the age again
-    if (await exempt(db, r, held, readers)) { db.kv(exemptKey(r.id), JSON.stringify({ at: now })); out.kept++; continue; }
+    if (await exempt(db, r, held, readers)) { db.kvJson(exemptKey(r.id), { at: now }); out.kept++; continue; }
     // The save comes first: a save that fails leaves the run waiting, and the next tick tries again.
     let whole = false;
     try { whole = await save(r); } catch { whole = false; }
@@ -152,15 +152,15 @@ export function oldWaitParts(db, now = db.now(), placed = new Set()) {
   let events = null;
   for (const r of db.runsIn('waiting')) {
     const held = db.waitingStep(r.id);
-    if (!held) continue;
+    if (!held || held.output?.unapproved) continue;
     let rec = null;
-    try { rec = JSON.parse(db.kv(firstKey(r.ticket))); } catch { /* none */ }
+    try { rec = db.kvJson(firstKey(r.ticket)); } catch { /* none */ }
     const change = changeAt(db, r.ticket), from0 = rec && rec.change === change ? Math.min(rec.at, Math.max(held.at, change)) : Math.max(held.at, change);
     if (now - from0 <= LIMIT_MS) continue;
     const from = Math.max(from0, (events ??= eventTimes(db)).get(r.ticket) ?? 0);
     if (now - from <= LIMIT_MS) continue;
     let ex = null;
-    try { ex = JSON.parse(db.kv(exemptKey(r.id))); } catch { /* none */ }
+    try { ex = db.kvJson(exemptKey(r.id)); } catch { /* none */ }
     if (ex?.at > now - 2 * HOUR) continue;
     p.waiting++;
   }

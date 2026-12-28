@@ -8,8 +8,9 @@ import { fileURLToPath } from 'node:url';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const files = d => readdirSync(join(root, d), { withFileTypes: true }).flatMap(e => (e.isDirectory() ? files(join(d, e.name)) : /\.mjs$/.test(e.name) ? [join(d, e.name)] : []));
-// The guard of an agent's git and gh is one file for the engine and for a cell, which holds no engine code.
-const all = [...['src', 'adapters', 'bin'].flatMap(files), 'cell/receiver/outgoing.mjs'];
+// The guard of an agent's git and gh is one file for the engine and for a cell, which holds no engine code, and so is the rule of
+// which vault item is a key and what its value is (cell/receiver/keys.mjs, which imports nothing). The path of Chrome for Testing is one file of scripts/, used by the worker's browser and by the tools.
+const all = [...['src', 'adapters', 'bin'].flatMap(files), 'cell/receiver/outgoing.mjs', 'cell/receiver/keys.mjs', 'scripts/chrome.mjs'];
 const IMPORT = /(?:\bimport\s+(?:[^'"]*?\sfrom\s+)?|\bexport\s+[^'"]*?\sfrom\s+|\bimport\s*\(\s*)['"](\.[^'"]+)['"]/g;
 const graph = new Map(all.map(f => [f, [...readFileSync(join(root, f), 'utf8').matchAll(IMPORT)].map(m => relative(root, resolve(root, dirname(f), m[1])))]));
 const leaf = f => graph.get(f)?.every(leaf) ?? false;

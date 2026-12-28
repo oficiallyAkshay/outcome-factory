@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { open } from '../src/db.mjs';
@@ -158,7 +158,7 @@ test('the command prints one number, and an unreadable log or store exits with a
   const dir = mkdtempSync(join(tmpdir(), 'chatr-'));
   const cfg = join(dir, 'of.json');
   writeFileSync(cfg, JSON.stringify({ db: 'chat.db' }));
-  const run = (...a) => spawnSync(process.execPath, ['bin/of.mjs', 'questions', 'check', 'chat-replies', '--config', cfg, ...a], { encoding: 'utf8' });
+  const run = (...a) => spawnSync(process.execPath, ['bin/of.mjs', 'questions', 'check', 'chat-replies', '--config', cfg, ...a], { encoding: 'utf8', env: { ...process.env, HOME: dir } });
   const noStore = run();
   assert.notEqual(noStore.status, 0);
   assert.equal(noStore.stdout, '');
@@ -167,6 +167,11 @@ test('the command prints one number, and an unreadable log or store exits with a
   assert.notEqual(noLog.status, 0);
   assert.equal(noLog.stdout, '');
   assert.match(noLog.stderr, /cannot read the engine log/);
+  mkdirSync(join(dir, '.outcome-factory'));
+  writeFileSync(join(dir, '.outcome-factory', 'serve.log'), '');
+  const viaService = run();
+  assert.equal(viaService.status, 0);
+  assert.equal(viaService.stdout, '0\n');
   writeFileSync(join(dir, 'engine.log'), '');
   const good = run();
   assert.equal(good.status, 0);

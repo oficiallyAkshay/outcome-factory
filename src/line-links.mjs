@@ -152,7 +152,7 @@ export async function lineLinksStep(db, { agent, tracker } = {}, { signal, paren
   const todo = linkOutcomes(db, { parentJob, now });
   const next = todo.find(t => !String(db.kv(outcomeKey(t.id)) ?? '').startsWith('{'));
   if (!next) {
-    const results = todo.map(t => { try { return JSON.parse(db.kv(outcomeKey(t.id))); } catch { return null; } }).filter(Boolean);
+    const results = todo.map(t => { try { return db.kvJson(outcomeKey(t.id)); } catch { return null; } }).filter(Boolean);
     db.kv(LINKS_KEY, linksReport(results));
     return null;
   }
@@ -163,7 +163,7 @@ export async function lineLinksStep(db, { agent, tracker } = {}, { signal, paren
     if (tries < TRIES) { db.kv(outcomeKey(next.id), String(tries)); throw e; }
     result = { id: next.id, title: next.title ?? '', stage: next.stage, failed: `the call failed ${TRIES} times: ${String(e.message ?? e).slice(0, 200)}` };
   }
-  db.kv(outcomeKey(next.id), JSON.stringify(result));
+  db.kvJson(outcomeKey(next.id), result);
   try { if (tracker?.comment) await tracker.comment(next.id, linksComment(result), outcomeKey(next.id)); }
   catch (e) { db.alarm({ key: outcomeKey(next.id), ticket: next.id, text: `the line links of ${next.id} were not posted: ${String(e.message ?? e).slice(0, 200)}` }); }
   return result;
