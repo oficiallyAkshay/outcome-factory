@@ -12,8 +12,10 @@ const build = { id: 'build', steps: [make] };
 test('a run whose save hangs does not hold back the other cut-off runs, and its save is asked for once', async () => {
   const db = open(':memory:', { now: clock() });
   const saved = [];
+  let release;
+  const hung = new Promise(r => { release = r; });
   const code = { make: () => new Promise(() => {}) };
-  const agent = { save: ({ run }) => { saved.push(run); return run === 'hang#1' ? new Promise(() => {}) : Promise.resolve(null); } };
+  const agent = { save: ({ run }) => { saved.push(run); return run === 'hang#1' ? hung : Promise.resolve(null); } };
   const ctl = createController(db, { lanes: [{ id: 'x', key: 'repo', values: ['x'], slots: 3 }], slots: 3, runbooks: { build }, code, adapters: { agent }, log: () => {} });
   const cut = id => {
     db.upsertTicket({ id, source: 'test', job: 'build', repo: 'x' });
@@ -31,4 +33,5 @@ test('a run whose save hangs does not hold back the other cut-off runs, and its 
   const t2 = Date.now(); await ctl.tick();
   assert.ok(Date.now() - t2 < 1500, "a save already asked for is not waited for again");
   assert.equal(saved.filter(r => r === hang).length, 1, 'the save in flight is not asked for twice');
+  release(null); await new Promise(r => setTimeout(r, 50)); // the hung save ends, so its call limit timer is cleared and none is left open for the shared test process
 });
