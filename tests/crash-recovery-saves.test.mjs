@@ -27,12 +27,13 @@ test('a run whose save hangs does not hold back the other cut-off runs, and its 
   };
   const hang = cut('hang'), fine = cut('fine');
   const t = Date.now();
-  await Promise.race([ctl.tick(), new Promise((_, no) => setTimeout(() => no(new Error('the tick waited for a save that never ends')), 9000))]);
+  let guard;
+  try { await Promise.race([ctl.tick(), new Promise((_, no) => { guard = setTimeout(() => no(new Error('the tick waited for a save that never ends')), 9000); })]); } finally { clearTimeout(guard); }
   assert.ok(Date.now() - t < 5000, "the tick waits for the saves a few seconds in all");
   assert.equal(db.run(fine).state, 'running', 'the run whose save ended goes on');
   assert.equal(db.run(hang).state, 'interrupted', 'the run whose save is not done waits');
   const t2 = Date.now(); await ctl.tick();
   assert.ok(Date.now() - t2 < 1500, "a save already asked for is not waited for again");
   assert.equal(saved.filter(r => r === hang).length, 1, 'the save in flight is not asked for twice');
-  release(null); finish?.({}); await new Promise(r => setTimeout(r, 200)); // the hung save ends, so its call limit timer is cleared and none is left open for the shared test process
+  release(null); finish?.({}); await ctl.settle(); await new Promise(r => setTimeout(r, 200)); // the hung save ends, so its call limit timer is cleared and none is left open for the shared test process
 });
