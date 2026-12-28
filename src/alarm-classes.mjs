@@ -14,6 +14,7 @@ export const ALARM_CLASSES = {
   'engine:claude-login': owner('Sign in to Claude again: run outcome-factory claude login.'),
   'engine:claude-credit': owner('Add credit to the Anthropic account, or sign in with the Claude plan.'),
   'engine:restart': owner('Restart the engine so the changed setting takes effect.'),
+  'engine:sign-in-access': owner("Give the engine's program Full Disk Access in System Settings, Privacy and Security, so it can read the Chrome cookie file."),
   'engine:refused': owner('Give the engine the permission the refused call needs, or remove the call from the settings.'),
   'engine:config': owner('Correct or add the setting the alarm names.'),
   'slot-counts': owner('Set the count with outcome-factory slots set <name> <n>, or put the settings file back to the number the alarm names.'),
