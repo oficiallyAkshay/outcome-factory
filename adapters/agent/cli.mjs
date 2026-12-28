@@ -19,7 +19,7 @@ import { foldSaved, recordFolded } from './fold-saved.mjs';
 import { keptNotes } from './notes.mjs';
 import { needsOf } from '../../src/needs.mjs';
 import { findingsOf, countOf, keyOf, brief as refusedBrief, stopReason } from '../../src/refused-push.mjs';
-import { nonFastForward, pushCheckFaults, PUSHFAULTS, CELLSAVE } from './cells.mjs';
+import { failsOnPlace, nonFastForward, pushCheckFaults, PUSHFAULTS, CELLSAVE } from './cells.mjs';
 import { cellRunner, jobSheet, remoteOf, remoteCall, isPoolShark, remoteNote, homeNote, commitNote, jobMinutes, jobThere, jobAsk, jobState, stopJob, REMOTE_GRACE, jobRepos, saveLead, dropUnfinished, picturesCommit, liftPictures, hiddenPictures, needsNote, PLACE, LEFT, RECEIVER, DIRECT, RECEIVER_DOWN, REWRITE_WHY, PACKTRY, PACK_TRIES } from './remote.mjs';
 import { pushGuard, guardBin, heldPush, addSecretNames } from './push-guard.mjs';
 import { landsLater, onlyLands, landTo, currentLanding, LAND_MARK, LAND_LIMIT_MS } from '../../src/landing-step.mjs';
@@ -916,7 +916,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
         // The step answers that it cannot run where it is (blocked, with what it needs): the run failed on that place and goes to the next
         // one by the rule (./cells.mjs moveOn), with no try charged. Nothing is kept on the ticket: its next run is placed from the start.
         const needs = r.status === 'blocked' ? [r.needs ?? []].flat().filter(Boolean) : [];
-        if (far && db && runId && ticket?.id && needs.length && (away || !SIDE_JOBS.has(db.run(runId)?.job))) {
+        if (far && db && runId && ticket?.id && needs.length && (away || !SIDE_JOBS.has(db.run(runId)?.job)) && failsOnPlace(far, away && !away.via ? kindAt : 'here', needs)) {
           const why = String(r.result ?? '').trim() || `it needs ${needs.join(', ')}`;
           throw Object.assign(moveOn(db, runId, why, far, { at: away && !away.via ? kindAt : 'here' }), { proof });
         }
