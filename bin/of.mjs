@@ -32,7 +32,7 @@ import { createController, verdictFiles, freeBytes } from '../src/controller.mjs
 import { tableGrowth, growthText } from '../src/db-growth.mjs';
 import { createApi } from '../src/api.mjs';
 import { npmCli } from '../adapters/npm.mjs';
-import { pressCount } from '../src/page-press.mjs';
+import { pressReport } from '../src/page-press.mjs';
 import { plantedPress as plantedPagePress } from '../src/page-planted.mjs';
 import { driveBrowser } from '../src/page-planted-drive.mjs';
 import { createMeters } from '../src/meters.mjs';
@@ -339,7 +339,7 @@ const FORMS = {
   phone: ['phone on|off|status [--https n] [--json]'],
   restart: ['restart <id>'],
   report: ['report <id>', 'report missing|backfill [--since d] [--team T]'],
-  questions: ['questions [--json]', 'questions count --duplicates|--retry [--terms]|--unneeded [--hours n]', 'questions check chat-opens [--why]', 'questions check chat-replies [--why] [--log <file>]', 'questions check pages [--why]', 'questions check presses'],
+  questions: ['questions [--json]', 'questions count --duplicates|--retry [--terms]|--unneeded [--hours n]', 'questions check chat-opens [--why]', 'questions check chat-replies [--why] [--log <file>]', 'questions check pages [--why]', 'questions check presses [--why]'],
   chats: ['chats check opens|answers|cases|runs [--why]'],
   alarms: ['alarms check unacted|retries|messages'],
   releases: ['releases check --shipped|--culprits [--repo <owner/name>]'],
@@ -1172,10 +1172,12 @@ const commands = {
       // `questions check chat-opens`: one number and nothing else; --why adds one line for each missing case and each failed press. An unreadable store exits 1.
       if (what === 'presses') {
         try {
-          const cfg = loadConfig(o.config);
+          // Run from a folder with no config (a board worktree), it reads the board's own config folder.
+          const file = !existsSync(resolve(o.config)) && o.config === 'outcome-factory.json' && existsSync(join(homedir(), '.outcome-factory', 'config', o.config)) ? join(homedir(), '.outcome-factory', 'config', o.config) : o.config;
+          const cfg = loadConfig(file);
           if (!existsSync(cfg.db)) throw new Error(`no database at ${cfg.db}`);
           const db = open(cfg.db);
-          try { console.log(pressCount(db)); } finally { db.close(); }
+          try { const r = pressReport(db); console.log(o.why ? [r.count, ...r.missing.map(m => `missing: ${m}`), ...r.rows.slice(0, 30)].join('\n') : r.count); } finally { db.close(); }
         } catch (e) { console.error(`questions check presses: cannot read the store: ${String(e?.message ?? e).split('\n')[0]}`); process.exitCode = 1; }
         return;
       }
@@ -1195,7 +1197,7 @@ const commands = {
         } catch (e) { console.error(`questions check chat-replies: ${String(e?.message ?? e).split('\n')[0]}`); process.exitCode = 1; } finally { db?.close(); }
         return;
       }
-      if (what !== 'chat-opens' && what !== 'pages') return usageError('usage: questions check chat-opens|chat-replies|pages [--why] | questions check presses');
+      if (what !== 'chat-opens' && what !== 'pages') return usageError('usage: questions check chat-opens|chat-replies|pages|presses [--why]');
       let db;
       try {
         const cfg = loadConfig(o.config);

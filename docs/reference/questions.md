@@ -3,7 +3,7 @@
 ```bash
 outcome-factory questions [--json] [--config <file>]
 outcome-factory questions count --duplicates [--hours <n>] [--config <file>]
-outcome-factory questions check presses [--config <file>]
+outcome-factory questions check presses [--why] [--config <file>]
 outcome-factory questions check chat-opens [--why] [--config <file>]
 outcome-factory questions check chat-replies [--why] [--log <file>] [--config <file>]
 outcome-factory questions check pages [--why] [--config <file>]
@@ -103,7 +103,7 @@ The owner's classes are money, client data, brand, security, accounts, deletion,
 ## Presses of Open page
 
 ```bash
-outcome-factory questions check presses [--config <file>]
+outcome-factory questions check presses [--why] [--config <file>]
 ```
 
 Each press of Open page has a start record and an end record (`POST /api/questions/:ticket/:round/press`, `POST /api/presses/:id/end`, [api](../api.md)). `questions check presses` prints one number: the newest presses in a row that loaded. The goal is a number that only grows.
@@ -117,7 +117,7 @@ Each press of Open page has a start record and an end record (`POST /api/questio
 | Failed | Resets to 0. |
 | Start record with no end record after 15 seconds | Resets to 0. |
 
-It prints 0 until the records hold one loaded press made while the page server was stopped and one loaded planted press from each of the three places: the Needs page, the graph and the answer sheet. A press whose new tab shows another title or address than the recorded ones counts as failed. It exits with an error and no number when it cannot read the store. It changes nothing.
+It prints 0 until the records hold one loaded press made while the page server was stopped and one loaded planted press from each of the three places: the Needs page, the graph and the answer sheet. A press whose new tab shows another title or address than the recorded ones counts as failed. It exits with an error and no number when it cannot read the store. It changes nothing. `--why` prints the number, one `missing:` line for each case still absent, then the 30 newest presses, each with its start, its end, its place, its outcome and the reason it counted, added nothing or reset. Run from a folder with no config file, it reads the config in the board's own config folder.
 
 ## The planted press
 
