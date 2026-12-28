@@ -1177,12 +1177,13 @@ const commands = {
         if (!c.repo) throw new Error('no app repository is set (chat.cases.repo)');
         const repos = { app: c.repo, engine: c.engineRepo ?? RELEASE_REPO };
         const hub = w => github({ repo: repos[w], readToken: cfg.adapters?.github?.readToken });
+        const { kernel } = await buildEngine(cfg);
         const deps = {
           run: async () => (await hub('app').read(`repos/${repos.app}/actions/workflows/${c.workflow ?? 'chat-cases.yml'}/runs?branch=main&status=completed&per_page=1`)).workflow_runs?.[0] ?? null,
           result: async run => {
             const dir = mkdtempSync(join(tmpdir(), 'chat-cases-'));
             try {
-              execFileSync('gh', ['run', 'download', String(run.id), '-R', repos.app, '-n', 'chat-cases', '-D', dir], { stdio: 'pipe' });
+              await kernel.gh(['run', 'download', String(run.id), '-R', repos.app, '-n', 'chat-cases', '-D', dir], { timeout: 120_000, own: true });
               return readFileSync(join(dir, 'chat-cases.json'), 'utf8');
             } finally { rmSync(dir, { recursive: true, force: true }); }
           },
