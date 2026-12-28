@@ -4,6 +4,7 @@
 import { createHash } from 'node:crypto';
 import { runJob } from '../adapters/agent/remote.mjs';
 import { basename } from 'node:path';
+import { readFileSync } from 'node:fs';
 import { checkSheet, SHEET_FIELDS, SHEET_EXTRA } from './needs.mjs';
 import { CELL } from './burst.mjs';
 import { sleep } from './time.mjs';
@@ -15,6 +16,19 @@ export const ASK_EVERY_MS = 600_000, ASK_LIMIT_MS = 30_000;
 export const ASK_NOW = 'sheets:ask'; // kv: a time (ms) or 1: something changed (settings, a cell turned healthy, a remote call failed), ask at the next tick
 export const NO_FRESH = 'no fresh sheet';
 export const UP_STALE_MS = 900_000; // a cell record that says up, whose health was last read longer ago than this, is not running: the cell tick reads it every minute
+// The oldest build whose sheet counts: the cell version of this engine (cell/VERSION), the first one whose sender runs the five checks.
+export const MIN_BUILD = `cell-${readFileSync(new URL('../cell/VERSION', import.meta.url), 'utf8').trim()}`;
+const parts = v => String(v).split('.').map(n => Number.parseInt(n, 10) || 0);
+// A build is stale when it is `dev` or a cell version older than `min`. A commit hash has no order, so it is never stale.
+export function staleBuild(build, min = MIN_BUILD) {
+  const b = String(build ?? '');
+  if (b === 'dev') return true;
+  if (!b.startsWith('cell-')) return false;
+  const x = parts(b.slice(5)), y = parts(min.replace(/^cell-/, ''));
+  for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) < (y[i] ?? 0);
+  return false;
+}
+export const staleWhy = build => `stale sheet: build ${build} is older than ${MIN_BUILD}`;
 export const alarmKey = machine => `sheet:${machine}`;
 export const REPOS_ALARM = 'sheet:repos';
 
@@ -83,7 +97,11 @@ export function sheetFor(db, machine, ctx, now = db.now()) {
     return r ? { ok: true, sheet: JSON.parse(r.body), sent: true, at: r.at } : ctx.far ? { ok: true, sheet: composed('cell', ctx, { names: ctx.runnerNames ?? null }), sent: false, at: now } : { ok: false, why: NO_FRESH };
   }
   const r = lastSent(db, machine);
-  if (r) return now - r.at <= FRESH_MS ? { ok: true, sheet: JSON.parse(r.body), sent: true, at: r.at } : { ok: false, why: NO_FRESH };
+  if (r) {
+    if (now - r.at > FRESH_MS) return { ok: false, why: NO_FRESH };
+    const sheet = JSON.parse(r.body);
+    return staleBuild(sheet.build) ? { ok: false, stale: true, why: staleWhy(sheet.build) } : { ok: true, sheet, sent: true, at: r.at };
+  }
   if (!ctx.far) return { ok: false, why: NO_FRESH };
   return { ok: true, sheet: composed(machine === OTHER ? OTHER : 'cell', ctx, { names: ctx.runnerNames ?? null }), sent: false, at: now };
 }
@@ -127,6 +145,12 @@ export const putEngine = (db, ctx) => put(db, ENGINE, engineSheet(ctx), true); /
 export async function askSheets(db, ctx, ask) {
   putEngine(db, ctx);
   sweepNamesAlarms(db);
+  const upNames = new Set((ctx.cells ?? []).filter(c => isUp(c, db.now())).map(c => cellName(c.id)));
+  // A cell that is no longer up sends no good sheet, so nothing else would clear its alarms: clear them here.
+  for (const a of db.alarms?.() ?? []) {
+    const machine = a.key.startsWith('sheet:cell:') ? a.key.slice(6) : null;
+    if (machine && !upNames.has(machine)) { db.clearAlarm?.(alarmKey(machine)); clearNamesAlarm(db, machine); }
+  }
   if (!ctx.far) return;
   const cells = (ctx.cells ?? []).filter(c => isUp(c, db.now()) && c.url), ms = ctx.limitMs ?? ASK_LIMIT_MS * 2;
   await Promise.allSettled([within(one(db, OTHER, undefined, ctx, ask), ms), ...cells.map(c => within(one(db, cellName(c.id), c.url, ctx, ask, c.ref ?? ctx.runner ?? 'cell'), ms))]);

@@ -271,7 +271,9 @@ test('repos is optional in the settings', async t => {
 	const fetchImpl = async url => ({ ok: true, json: async () => /items\?/.test(url) ? [{ id: 'i' }] : { fields: [{ id: 'credential', value: 'v' }] } });
 	const run = async (cmd, ...a) => cmd === 'security' ? { code: 0, stdout: 'sign-in' } : w.run(cmd, ...a);
 	const env = await serviceEnv({ root: w.root, version: fs.realpathSync(path.join(w.root, 'current')), env: { HOME: w.home }, run, fetchImpl });
-	assert.deepEqual([env.CELL_REPOS, env.CELL_REPO_KEYS], ['{}', '{}']);
+	assert.deepEqual([env.CELL_REPOS, env.CELL_REPO_KEYS, env.CELL_KEYS], ['{}', undefined, undefined]);
+	// An older settings file with key lists still loads; the lists go nowhere.
+	assert.doesNotThrow(() => checkSettings({ ...SETTINGS, keys: ['A'], repoKeys: { 'acme/app': ['B'] }, keyItems: { C: 'Item' } }));
 });
 
 test('startCheck in the settings reaches the receiver, and a wrong one is refused', async t => {
@@ -301,7 +303,7 @@ test('one item can hold every key, the vault goes by name, and the sign-in may b
 		return { ok: true, json: async () => json };
 	};
 	const env = await serviceEnv({ root: w.root, version: fs.realpathSync(path.join(w.root, 'current')), env: { PATH: '/usr/bin', HOME: w.home }, run: w.run, fetchImpl });
-	assert.deepEqual([env.CELL_TOKEN, env.OP_ITEM, env.CELL_KEY_ITEMS, env.CELL_SPILLPROOF_HASHES, env.CELL_SPILLPROOF_LIST_COMMAND], ['yes-value', 'Shared', '{"SHARE_KEY":"Share key"}', 'hashed words', 'print the words']);
+	assert.deepEqual([env.CELL_TOKEN, env.OP_ITEM, env.CELL_KEY_ITEMS, env.CELL_SPILLPROOF_HASHES, env.CELL_SPILLPROOF_LIST_COMMAND], ['yes-value', 'Shared', undefined, 'hashed words', 'print the words']);
 	assert.deepEqual(asked.map(a => a[0]), ['/v1/vaults?filter=name eq "Factory"', '/v1/vaults/v9/items?filter=title eq "Shared"', '/v1/vaults/v9/items/i9']);
 	assert.ok(asked.every(a => a[1] === `Bearer ${SECRETS.connect}`));
 	fs.chmodSync(file, 0o644);

@@ -3,6 +3,7 @@
 ```bash
 outcome-factory slots set <production-mac|railway|this-mac> <n>
 outcome-factory slots check --three-counts
+outcome-factory slots check --counts
 outcome-factory slots check --sheets
 outcome-factory slots check --unnamed
 outcome-factory slots holds [--json] [--release <text>]
@@ -11,6 +12,7 @@ outcome-factory slots check --old-marks
 outcome-factory slots check --mac-starts
 outcome-factory slots check --unexplained
 outcome-factory slots check --route-order --hours <n>
+outcome-factory slots check --idle-waits [--hours n]
 ```
 
 The slot counts are three numbers, one for each place that runs work: `production-mac` (the slots on the production Mac, `adapters.agent.remoteSlots.slots`), `railway` (the Railway cells, `adapters.agent.burst.cells`) and `this-mac`. No total and no share of one is stored or read, and no count limits another. One table on the board keeps every change: the time, the name, the old value, the new value and the source (`app or API`, `command` or `first start`). The newest row of a name is the count in force. A write of the value already in force adds no row. The old rows named `total` and `other-mac` stay as the record; at the first start `this-mac` is the old total less the old `other-mac`, and `production-mac` is the old `other-mac`.
@@ -19,13 +21,15 @@ The slot counts are three numbers, one for each place that runs work: `productio
 
 At the first start the engine seeds the table from what is in force (a board override wins over the settings file), with the source `first start`, and removes the old `cells:limit:` rows. After that a hand edit of a count in the settings file changes nothing and is never recorded: the engine raises one alarm that names both numbers and the command to run.
 
-`slots check --three-counts` prints one number, 0 when all is well. It adds up the counts the engine uses that differ from their newest record or have none, the records after the first-start seed whose source is not `app or API` or `command`, the records whose old value differs from the new value of the record before, the records with another name, the records of the old `total` or `other-mac` written after a record of a new name, and 1 when there is no record or the engine gives no counts.
+`slots check --three-counts` (also written `--counts`) prints one number, 0 when all is well. It adds up the counts the engine uses that differ from their newest record or have none, the records after the first-start seed whose source is not `app or API` or `command`, the records whose old value differs from the new value of the record before, the records with another name, the records of the old `total` or `other-mac` written after the first record of `production-mac` or `this-mac` (the names only the new scheme writes; a `railway` record before it is checked as a chain), and 1 when there is no record or the engine gives no counts.
 
 `slots check --sheets` prints one number, 0 when each machine the counts and the cell records expect sent its own sheet in the last hour: see [lanes](lanes.md#sheets).
 
 `slots why` prints one reason for each free slot and each waiting ticket, from the running engine (the same text as `GET /api/cells` and the card). `slots check --old-marks` prints one number: old marks and runs that stay by an old mark, tries of the last 24 hours whose needs or sheet differ from a second table, 1 when a ticket needs what a free-slot machine lacks and no refusal row of the last 24 hours says so, and 1 when no try was recorded in 24 hours. `slots check --unexplained` prints one number: free slots and waiting tickets with no reason or two, and tickets told to wait for a slot while a free slot may host them. Both print 0 when all is well.
 
 `slots check --mac-starts` prints one number: the starts of runs that need a Mac since the last one that waited for the engine Mac while the other Mac had a free slot (all starts when none did). Each such start leaves one record with the Mac it ran on and whether it waited; nothing reads the records to decide.
+
+`slots check --idle-waits` prints one number: how many times in the last `--hours` (24 by default) the engine raised the alarm that work waits while a slot is free. The engine raises that one alarm when, for two ticks in a row, a run has waited for a slot longer than `limits.idleWaitSeconds` (120 by default) while a place that is up (this machine, the other machine or a Railway cell) has a free slot. Side jobs and runs that wait for a pull request, an answer, another ticket or a time not yet come do not count. A free slot of the other machine or of a Railway cell counts for every waiting run that has not failed there. A free slot of this machine counts for a run only when the placement rule gives this machine that run: the run failed on every other place the settings hold ([where a run may go](lanes.md#where-a-run-may-go)). It never raises in the first 2 minutes after an engine start, and it clears itself when no run waits so.
 
 `slots holds` lists the tickets that may not go to every machine, with the reason of each, and lets some go only when you ask: see [holds](holds.md).
 

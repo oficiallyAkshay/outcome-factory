@@ -14,6 +14,7 @@
 // its own route: the service never runs one, and `by` is always 'owner'.
 import { questionBlocks, chatImages } from './question-chat.mjs';
 import { proofBlocks } from './chat-record.mjs';
+import { isPlanted, plantedState } from './chat-planted.mjs';
 
 const PART = ['kind', 'noun', 'reads', 'example', 'files', 'closed', 'acts'];
 const ROUTE = /^(GET|POST|PUT|PATCH|DELETE) \/api\/\S+$/;
@@ -60,6 +61,7 @@ export const QUESTION = {
     return { blocks: q ? questionBlocks(db, ticket, q).blocks : [], images: q ? chatImages(db, q.body) : [] };
   },
   closed(db, ticket) {
+    if (isPlanted(ticket)) return plantedState('question', ticket);
     if (!db.ticket(ticket)) return null;
     return db.openQuestion(ticket) ? { closed: false, words: '' } : { closed: true, words: 'This question is answered or closed. Its chat is read only.' };
   },
@@ -82,6 +84,7 @@ export const PROOF = {
     return { blocks: proofBlocks(db, p.outcome, l) };
   },
   closed(db, id) {
+    if (isPlanted(id)) return plantedState('proof', id);
     const l = lineOfProof(db, id);
     if (!l) return null;
     if (l.removed) return { closed: true, words: 'This proof was removed. Its chat is read only.' };

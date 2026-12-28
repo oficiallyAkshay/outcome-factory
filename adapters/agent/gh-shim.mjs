@@ -5,26 +5,36 @@
 // machine that runs jobs (the other Mac, a Railway cell).
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { accessSync, constants, realpathSync } from 'node:fs';
+import { accessSync, closeSync, constants, openSync, readSync, realpathSync } from 'node:fs';
 import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { unreachable, writeKind } from '../../src/github-write.mjs';
 import { publicSwitch, audit as spillAudit } from '../../src/spillproof.mjs';
 import { sleep as realSleep } from '../../src/time.mjs';
+import { backoff } from '../../src/until.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const NAMES = { url: 'OF_LIMITER_URL', token: 'OF_LIMITER_TOKEN' };
 const EVERY = 10_000; // how often a waiting write looks again: a pace the engine named is waited out; an engine out of reach is tried at first this often
 const FAR = 300_000; // the longest wait between two tries of a limiter out of reach: the wait doubles up to this
 
-// The real gh: the first `gh` on PATH that is not the folder of this shim (OF_REAL_GH names it when the job's start knew it).
+// Whether a file is a wrapper of this shim (job-gh.mjs writes `exec node gh-shim.mjs`): the file is read, never run.
+const isWrapper = file => {
+  let fd;
+  try { fd = openSync(file, 'r'); const buf = Buffer.alloc(2048); const n = readSync(fd, buf, 0, 2048, 0); return buf.subarray(0, n).toString('utf8').includes('gh-shim.mjs'); }
+  catch { return false; } finally { if (fd !== undefined) try { closeSync(fd); } catch { /* closed */ } }
+};
+
+// The real gh: OF_REAL_GH when the job's start knew it, else the first `gh` on PATH that is neither the folder of this shim nor a wrapper
+// of it (a job whose environment lost both would otherwise start itself without end). Null when the machine has no real gh.
 export function realGh(env = process.env) {
-  if (env.OF_REAL_GH) return env.OF_REAL_GH;
-  const own = env.OF_GH_SHIM_DIR ? realpathSync(env.OF_GH_SHIM_DIR) : null;
+  if (env.OF_REAL_GH && !isWrapper(env.OF_REAL_GH)) return env.OF_REAL_GH;
+  let own = null;
+  try { own = env.OF_GH_SHIM_DIR ? realpathSync(env.OF_GH_SHIM_DIR) : null; } catch { /* folder gone */ }
   for (const d of String(env.PATH ?? '').split(delimiter).filter(Boolean)) {
-    try { if (own && realpathSync(d) === own) continue; accessSync(join(d, 'gh'), constants.X_OK); return join(d, 'gh'); } catch { /* not here */ }
+    try { if (own && realpathSync(d) === own) continue; const f = join(d, 'gh'); accessSync(f, constants.X_OK); if (!isWrapper(f)) return f; } catch { /* not here */ }
   }
-  return 'gh';
+  return null;
 }
 
 const runReal = (bin, args, env) => new Promise(res => {
@@ -51,7 +61,7 @@ export async function takeTurn(kind, key, { env = process.env, fetch = globalThi
     catch (e) {
       if (e.fatal) { say(`GitHub write ${kind} refused: ${e.message} (limiter)`); return false; }
       if (!told) say(unreachable(kind, e).message);
-      told = true; await sleep(Math.min(EVERY * 2 ** outOfReach++, FAR)); continue;
+      told = true; await sleep(backoff(++outOfReach, EVERY, FAR)); continue;
     }
     outOfReach = 0;
     if (go.go) return true;
@@ -84,6 +94,7 @@ export function agentLimit(env = process.env, { fetch = globalThis.fetch, sleep 
 // args: what the job typed after `gh`. Returns the exit code. Everything outside is a parameter, so a test runs it with fakes.
 export async function main(args, { audit = spillAudit, cwd = process.cwd(), env = process.env, fetch = globalThis.fetch, sleep = realSleep, run = runReal, say = t => process.stderr.write(`${t}\n`), id = randomBytes(6).toString('hex') } = {}) {
   const real = realGh(env), kind = writeKind('gh', args);
+  if (!real) { say('No real gh was found on this machine: every gh on the PATH is this wrapper, so it stops here.'); return 127; }
   if (!kind) return (await run(real, args, env)).code;
   if (!env[NAMES.url] || !env[NAMES.token]) {
     say(`GitHub write ${kind} (gh ${args.slice(0, 2).join(' ')}) is refused on this machine: it did not ask the engine's limiter for a turn (no ${NAMES.url} or ${NAMES.token} in this job's environment)`);

@@ -3,7 +3,7 @@
 ```bash
 outcome-factory questions [--json] [--config <file>]
 outcome-factory questions count --duplicates [--hours <n>] [--config <file>]
-outcome-factory questions check presses [--config <file>]
+outcome-factory questions check presses [--why] [--config <file>]
 outcome-factory questions check chat-opens [--why] [--config <file>]
 outcome-factory questions check chat-replies [--why] [--log <file>] [--config <file>]
 outcome-factory questions check pages [--why] [--config <file>]
@@ -103,7 +103,7 @@ The owner's classes are money, client data, brand, security, accounts, deletion,
 ## Presses of Open page
 
 ```bash
-outcome-factory questions check presses [--config <file>]
+outcome-factory questions check presses [--why] [--config <file>]
 ```
 
 Each press of Open page has a start record and an end record (`POST /api/questions/:ticket/:round/press`, `POST /api/presses/:id/end`, [api](../api.md)). `questions check presses` prints one number: the newest presses in a row that loaded. The goal is a number that only grows.
@@ -117,7 +117,7 @@ Each press of Open page has a start record and an end record (`POST /api/questio
 | Failed | Resets to 0. |
 | Start record with no end record after 15 seconds | Resets to 0. |
 
-It prints 0 until the records hold one loaded press made while the page server was stopped and one loaded planted press from each of the three places: the Needs page, the graph and the answer sheet. A press whose new tab shows another title or address than the recorded ones counts as failed. It exits with an error and no number when it cannot read the store. It changes nothing.
+It prints 0 until the records hold one loaded press made while the page server was stopped and one loaded planted press from each of the three places: the Needs page, the graph and the answer sheet. A press whose new tab shows another title or address than the recorded ones counts as failed. It exits with an error and no number when it cannot read the store. It changes nothing. `--why` prints the number, one `missing:` line for each case still absent, then the 30 newest presses, each with its start, its end, its place, its outcome and the reason it counted, added nothing or reset. Run from a folder with no config file, it reads the config in the board's own config folder.
 
 ## The planted press
 
@@ -139,7 +139,7 @@ It prints 0 until the good presses hold all four: a planted press from the Needs
 
 ### The planted press
 
-Each hour the engine drives a headless browser on the app (`chatPlant.url` in the config is optional and defaults to the engine's own page server, and `chatPlant: false` turns the job off; `chatPlant.chrome` and `chatPlant.selectors` are optional, and `puppeteer-core` is an optional dependency that install and update bring in; Chrome is found as the other browser jobs find it). It opens the closed planted question, moves to the open planted one with no reload, presses the chat button, types text and checks that Send turns on. It never sends. By turns it runs on the Needs page and in the graph, and one run in four holds the earlier messages back 5 seconds. The planted questions are no tickets, show nowhere in the app lists and never reach a model. When Chrome or `puppeteer-core` is missing, the engine log says which, the press is recorded as failed, so the number stays 0 and `--why` shows it.
+Every 15 minutes the engine drives a headless browser on the app (`chatPlant.url` in the config is optional and defaults to the engine's own page server, and `chatPlant: false` turns the job off; `chatPlant.chrome` and `chatPlant.selectors` are optional, and `puppeteer-core` is an optional dependency that install and update bring in; Chrome is found as the other browser jobs find it). It opens the closed planted question, moves to the open planted one with no reload, presses the chat button, types text and checks that Send turns on. It never sends. By turns it runs on a planted question and on a planted proof ([chats check opens](chats.md#opens)); the question runs on the Needs page and in the graph by turns, and one question run in four holds the earlier messages back 5 seconds. A failed press keeps a picture of the page. The planted questions are no tickets, show nowhere in the app lists and never reach a model. When Chrome or `puppeteer-core` is missing, the engine log says which, the press is recorded as failed, so the number stays 0 and `--why` shows it.
 
 ## Chat replies
 
@@ -156,7 +156,7 @@ Every message in a question's chat ends in a reply or a named failure. A message
 | No reply and no failure mark after 90 seconds | Resets to 0. A younger message waits. |
 | A reply stored on another question than its message | Resets to 0. |
 
-The engine writes one log line for each fault of the reply agent or of a chat route: `<time> question-chat error <ticket> <message id, or - for a route> <text>`. The command reads the log (`--log <file>`, default `engine.log` beside the database). A line newer than the oldest counted message that no message shows as a named failure resets the count to 0. `--why` prints the number, then one line for each reset cause and each such log line. A store or a log it cannot read prints no number and exits 1, never 0.
+The engine writes one log line for each fault of the reply agent or of a chat route: `<time> question-chat error <ticket> <message id, or - for a route> <text>`. The command reads the log (`--log <file>`, default `engine.log` beside the database, else `serve.log` of the service in the home folder). A line newer than the oldest counted message that no message shows as a named failure resets the count to 0. `--why` prints the number, then one line for each reset cause and each such log line. A store or a log it cannot read prints no number and exits 1, never 0.
 
 ## Kept pages open
 

@@ -214,3 +214,7 @@ export function githubIssues({
   };
   return api;
 }
+
+// The descriptor adapters/tracker/index.mjs lists: how the engine, setup and the fault counts know this tracker.
+// signIn: with no key the adapter uses the gh sign-in, so setup checks that instead of a missing key.
+export const descriptor = { kind: 'github-issues', connector: 'github', keyEnv: 'GITHUB_TOKEN', signIn: true, make: (config, { scope, limiter, designJob }) => githubIssues({ ...scope, ...(limiter && { limiter }), ...config, designJob }) };

@@ -8,7 +8,7 @@
 //   - work: work is missing or broke. One build ticket is filed under the line (src/fixes.mjs, kind `proof`). It locks the proof
 //     (src/proof-look.mjs lockOn) until it is done; then the proof is checked again at once (src/proof-look.mjs recheckOn).
 //   - unread: the source is down or out of reach. The check-in is unread with the reason, and the next trigger tries again. A ticket
-//     is filed only when the same reason (src/stage.mjs faultOf) repeats on the next why.
+//     is filed only when the same reason repeats for as many reads as any unread proof (src/proof-unread.mjs runDue).
 //   - wrong: a bad source or target. The session gives the corrected typed proof, saved through the edit route's one writer
 //     (src/proof-write.mjs writeProofs, by `proof-check`). A tighter target saves; a looser one is one question to the owner, and his
 //     "Loosen it" saves it (settleLoosens).
@@ -29,8 +29,8 @@ import { writeProofs, proofsFaults } from './proof-write.mjs';
 import { proveLines } from './proof-watch.mjs';
 import { meets, valueOf, restartOf, sourceText, withEngine, redWhileOpen, fixesDone, lockOf } from './proof-typed.mjs';
 import { raise } from './questions.mjs';
-import { faultOf } from './stage.mjs';
 import { recheckOn, ticketsUnder, ownFixes } from './proof-look.mjs';
+import { fileUnreadFix, UNREAD_FIX_AFTER } from './proof-unread.mjs';
 import { stalled } from './proof-panel.mjs';
 import { spent, triggerOf, nextClock, MAX_GAP } from './proof-schedule.mjs';
 
@@ -38,7 +38,7 @@ export const WHY_INDEX = 'index/proof-why.md';
 export const PICKS = ['not-yet', 'work', 'unread', 'wrong'];
 export const LOOSEN = 'Loosen it', KEEP = 'Keep it';
 const lid = (outcome, l) => `${outcome}:${l.key ?? `#${l.line}`}`;
-const UNREAD = 'proofwhy:unread:', LOOSE = 'proofwhy:loosen:', FIXED = 'proofwhy:fixed:';
+const LOOSE = 'proofwhy:loosen:', FIXED = 'proofwhy:fixed:';
 // A Clock proof that misses this many check-ins in a row with no fix open is red, whether or not it met its target before: it would else
 // wait for ever.
 export const NEVER_MET = 3;
@@ -231,19 +231,16 @@ export async function explainRed(db, run, ticket, outputs, adapters = {}, rules 
     const l = db.lines(id).find(x => x.line === r.line), w = got.get(r.line);
     if (!l?.proof) continue;
     if (after(r)) w.covered = took.get(w.covered) ?? null;
-    if (w.pick !== 'unread') db.kvDelete(UNREAD + lid(id, l));
     const done = { line: l.line, pick: w.pick };
     if (w.pick === 'not-yet' && KEEPS_MISSING.has(r.state)) db.kvJson(NOTYET + lid(id, l), db.checkIns(id, l.line).at(-1)?.value ?? null);
     if (w.pick === 'not-yet') note(db, id, run, l, `Line ${l.line} is red (${r.reason}), and its proof check found it is not yet met: ${w.reason}. ${r.state === 'missed' ? 'Its trigger cannot come again, so it is checked again once a day until it is met.' : 'It waits for its next trigger.'}`);
     if (w.pick === 'work') { Object.assign(done, await fileWork(db, adapters, id, run, l, r, w.ticket, w.reason, w.covered, w.gap)); took.set(l.line, done.filed ?? done.linked ?? done.open); delete done.open; }
     if (w.pick === 'unread') {
       if (r.state !== 'unread' && !l.mark?.lock) db.addCheckIns(id, l.line, [{ unread: true, reason: w.reason, made: db.now(), source: sourceText(l.proof) }]);
-      const same = db.kv(UNREAD + lid(id, l)) === faultOf(w.reason);
-      db.kv(UNREAD + lid(id, l), faultOf(w.reason));
-      if (same) done.filed = (await fileWork(db, adapters, id, run, l, r, { title: `Fix: ${l.text}: its source cannot be read`,
-        body: [`The proof of line ${l.line} ("${l.text}") reads ${r.source}, and two proof checks in a row could not read it for the same reason: ${w.reason}.`,
-          'Find why the source cannot be read and fix that.', '', 'Done when:', `- The proof check of line ${l.line} reads its source again.`].join('\n') }, w.reason)).filed;
-      else note(db, id, run, l, `Line ${l.line}'s source could not be read: ${w.reason}. The next trigger tries again; the same reason again files a ticket.`);
+      // The fix waits for the same count as every unread proof (src/proof-unread.mjs runDue), never two reads.
+      const fixId = await fileUnreadFix(db, adapters, id, l, run, l.proof.readOn, rules.filing?.alarms);
+      if (fixId) done.filed = fixId;
+      else note(db, id, run, l, `Line ${l.line}'s source could not be read: ${w.reason}. The next trigger tries again; the same reason in ${UNREAD_FIX_AFTER} reads in a row files a ticket.`);
     }
     if (w.pick === 'wrong') Object.assign(done, await fixProof(db, adapters, rules, id, run, l, w));
     out.push(done);

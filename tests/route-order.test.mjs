@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { seats, placeDecision } from '../src/place.mjs';
 import { remoteOf, DOWN, PLACE } from '../adapters/agent/remote.mjs';
+import { failPlace } from '../adapters/agent/cells.mjs';
 import { CELL } from '../src/burst.mjs';
 import { world } from './fixtures/railway-stand-in.mjs';
 import { recordRoute, routeSkips } from '../src/route-order.mjs';
@@ -20,7 +21,9 @@ function hold(db, id, where) {
   assert.ok(db.startRun({ id, ticket: id.split('#')[0], job: 'build', lane: 'x', owner: 'me' }));
   if (where === 'remote') db.kv(`${PLACE}${id}`, 'remote');
 }
-// The table: each row sets the places, and says which place the ticket takes.
+// The table: each row sets the places, and says which place the ticket takes. A place that is full, down, held or closed is waited
+// for, not skipped; a place that cannot host the step is one the run failed on (src/place.mjs: the rule leaves this Mac only once
+// every other place failed or the settings hold none).
 // Production Mac: free, full (its slots held), down, held (load), 0 slots, cannot host. Railway: free, full, closed, cannot host.
 const cases = [
   ['Production Mac free, Railway free', {}, 'remote'],
@@ -28,27 +31,34 @@ const cases = [
   ['Production Mac down, Railway free', { down: true }, 'burst'],
   ['Production Mac held for load, Railway free', { held: 'load' }, 'burst'],
   ['Production Mac 0 slots, Railway free', { slots: 0 }, 'burst'],
-  ['Production Mac cannot host the repository, Railway free', { repos: ['other'] }, 'burst'],
+  ['Production Mac cannot host the step, Railway free', { failed: ['other'] }, 'burst'],
   ['Railway has no cell up, Production Mac free', { closed: true }, 'remote'],
   ['Railway full, Production Mac free', { cellBusy: true }, 'remote'],
-  ['Production Mac full, Railway full, this Mac free', { full: true, cellBusy: true }, 'local'],
-  ['Production Mac full, Railway has no cell up, this Mac free', { full: true, closed: true }, 'local'],
-  ['Production Mac full, Railway cannot host, this Mac free', { full: true, cellRepos: ['other'] }, 'local'],
-  ['Production Mac 0 slots, Railway has no cell up, this Mac free', { slots: 0, closed: true }, 'local'],
+  ['Production Mac full, Railway full: the run waits', { full: true, cellBusy: true }, null],
+  ['Production Mac full, Railway closed: the run waits', { full: true, closed: true }, null],
+  ['Production Mac free, Railway cannot host the step', { failed: ['cells'] }, 'remote'],
+  ['Production Mac full, Railway cannot host the step: the run waits', { full: true, failed: ['cells'] }, null],
+  ['Production Mac and Railway both cannot host the step: this Mac', { failed: ['other', 'cells'] }, 'local'],
+  ['Production Mac cannot host, Railway has no cell up yet: the run waits for one', { failed: ['other'], closed: true }, null],
 ];
 
 for (const [name, c, want] of cases) {
   test(`place: ${name}`, () => {
     const { db } = world();
-    const n = c.slots ?? 2, remote = { ...remoteOf({ ...base, slots: n, repos: c.repos ?? base.repos }), cellRepos: c.cellRepos ?? base.cellRepos };
+    const n = c.slots ?? 2, remote = remoteOf({ ...base, slots: n });
     if (!c.closed) up(db, 'svc-1');
     if (c.cellBusy) { hold(db, 'h0#1', 'remote'); db.kv(`${PLACE}h0#1`, 'burst:svc-1'); }
     if (c.full) for (let i = 0; i < n; i++) hold(db, `f${i}#1`, 'remote');
     if (c.down) db.kv(DOWN, db.now() + 3_600_000);
     db.upsertTicket(ticket);
-    const got = placeDecision(db, db.ticket('t1'), { remote, total: n + 1, held: c.held ?? null });
+    let run = null;
+    if (c.failed) {
+      run = 't1#1'; assert.ok(db.startRun({ id: run, ticket: 't1', job: 'build', lane: 'x', owner: 'me' }));
+      for (const at of c.failed) failPlace(db, run, 'it cannot run there', remote, { at });
+    }
+    const got = placeDecision(db, db.ticket('t1'), { remote, total: n + 1 + (run ? 1 : 0), held: c.held ?? null, run });
     assert.equal(got.where, want);
-    if (want) assert.equal(got.could[0], want, 'the place taken is the first place that could host it');
+    assert.equal(got.could[0] ?? null, want, 'the place taken is the first place that could host it');
   });
 }
 

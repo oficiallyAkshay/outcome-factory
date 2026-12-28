@@ -130,7 +130,7 @@ and writes the check-in "skipped: stream paused"; a check past the limit waits u
 When the count leaves a proof red (a check-in that misses after the one before it met, a Clock proof that missed 3 check-ins in a row with no fix open, or unread), a second step, `why` (`index/proof-why.md`), runs in the same session on
 the work stream's build model. It finds out why and picks one of four for each red proof: not yet (nothing is filed), work (one build
 ticket under the line; the proof keeps counting while it is open, and the line closes once it is done and a good reading follows), cannot read (an unread check-in with the reason; a
-ticket only when the same reason repeats) or proof is wrong (the corrected proof is saved through the edit route; a looser target is
+ticket only when the same reason repeats for 6 reads in a row, or a day of them on a daily proof) or proof is wrong (the corrected proof is saved through the edit route; a looser target is
 one question to the owner). It investigates and files, and never writes a fix itself. At most one open ticket filed by a proof is under
 a line at a time.
 
@@ -164,7 +164,7 @@ says `kind: "gate"`.
 | `github.readToken` | `{ "lend": [<command>], "report": [<command>] }`: a pool that lends a GitHub token for the engine's REST reads. A GitHub App installation has its own hourly budget, apart from the login's, so the reads spend that one and the login keeps its 5,000 calls for the writes. `lend` prints one JSON line `{ secret, lease, lease_ends_at }`; `report` takes `<lease> --remaining <n> --reset-at <time>`. Pool Shark's `lend` and `report` fit. A write, a pull request call and any read the lent token is refused go with the `gh` login, as with no pool. |
 | `github.mergeToken` | No merge uses it now: the agent merges with `gh`, and never gets this token. An older config may still hold it. |
 | `github.deploy` | The deploy environment to wait for after a merge, such as `production` (also a key of each `repos` entry). The `deployed` step of the build runbook then holds the run until every deployment of the merged commit in that environment reports success, and fails it when one fails or errors. Empty: no wait. |
-| `github.releaseWorkflow` | The workflow file that releases the repository when it has no version tags, such as `app.yml` (also a key of each `repos` entry). A watch's merged fix is then in the version the first successful run of it on the base branch that holds the merge prints as `"version": "x.y.z"`, and a fix no run holds yet starts this workflow, not `release.yml`. Empty: version tags and `release.yml`. |
+| `github.releaseWorkflow` | The workflow file that releases the repository when it has no version tags, such as `app.yml` (also a key of each `repos` entry). A merged fix is then in the version the first successful run of it on the base branch that holds the merge prints as `"version": "x.y.z"`, and a fix no run holds yet starts this workflow, not `release.yml`. Empty: version tags and `release.yml`. |
 | `repos` | `{ "<name>": { "path": "<local clone>", "github": "owner/name", "requiredCheck": "<check>" } }`. `init --repo <path>` writes it. A goal's `--repo` names one. |
 | `agent.preset` | The agent CLI: `claude-code` (the default), `codex` or `gemini-cli`. |
 | `agent.cmd` | Any other agent CLI: the command to run. A custom `cmd` also needs `agent.args` and `agent.output`; without them it keeps the preset's arguments. |
@@ -174,7 +174,7 @@ says `kind: "gate"`.
 | `agent.branchPrefix` | The prefix of each ticket's branch. Default `of/`: ticket `ABC-12` builds on `of/ABC-12`. |
 | `agent.base` | The branch each run starts from, fetched fresh. Default: the remote's default branch. `HEAD` keeps the local checkout. |
 | `agent.remote` | The remote to fetch from. Default `origin`. |
-| `agent.secretVaults` | The 1Password vaults a step's `secrets` may read from. Not set: none. |
+| `agent.secretVaults` | The 1Password vaults the engine reads. A step the engine machine starts itself gets every key of these vaults: each item whose title is a variable name (capitals, digits and `_`, not first a digit), its `credential` field, else its password field, as that variable. A name that starts `CELL_`, `OP_`, `ANTHROPIC_` or `CLAUDE_CODE_OAUTH` is never a key. A step's `secrets` may read only from these vaults. A step on a cell gets the keys of the cell's own vault instead. Not set: none. |
 | `chat.webhook` | A webhook that gets one line per event. Or set `OF_CHAT_WEBHOOK`. |
 | `chat.token` | A Slack bot token. With `chat.channel` it posts through the Slack Web API and replies in a thread; it wins over `chat.webhook`. Or set `OF_CHAT_TOKEN`. |
 | `chat.channel` | The Slack channel id the token posts to. Or set `OF_CHAT_CHANNEL`. |
@@ -192,7 +192,7 @@ says `kind: "gate"`.
 | `kind` | `code` (a built-in call), `agent` (an agent run from an index file), `wait` (until a condition is true), `workflow` (another runbook). |
 | `run` | For `code`: the call, such as `repo.check`, `github.look`, `tracker.comment`. |
 | `index` | For `agent`: the index file, relative to this folder. `doctor` fails when neither the engine nor this folder has one of that name. |
-| `when` | For `agent` and `code`: the id of a built-in check, such as `watch.fresh` or `github.unlanded` (the work is not on main yet). The step runs only when the check says yes; else it is done with nothing to give. |
+| `when` | For `agent` and `code`: the id of a built-in check, such as `github.unlanded` (the work is not on main yet). The step runs only when the check says yes; else it is done with nothing to give. |
 | `until` | For `wait`: the condition, such as `github.pr.merged`. |
 | `workflow` | For `workflow`: the runbook id to run. |
 | `retries` | How many times to run the step again when it fails. |

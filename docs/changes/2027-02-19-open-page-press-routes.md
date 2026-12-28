@@ -1,0 +1,1 @@
+The app's Open page press now reaches the engine: the engine answers the press and end calls the app makes, so each real and planted press leaves a start record and an end record. `questions check presses --why` lists the newest presses with the reason each counted, added nothing or reset.

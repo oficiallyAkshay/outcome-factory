@@ -1,0 +1,1 @@
+The test shards are split by a stored table of file times in tests/shard-times.json instead of by count, so no one shard holds most of the slow files. Before, Linux shard 2 of 5 took 147 seconds against 99 to 107 for the others. Every test file still runs once, on the same platform; the table seeds each file's weight from its size until measured times replace it.
