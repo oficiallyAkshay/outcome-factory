@@ -29,7 +29,6 @@ export const WATCHING = 'Watching that the fault stays gone';
 export const UNCONFIRMED = 'Unconfirmed: the broken step did not run';
 const K = { merged: 'faultmerged:', rel: 'faultrel:', held: 'faultheld:', pass: 'faultpass:', test: 'faulttest:', end: 'faultend:', reopen: 'faultreopen:', start: 'faultrelstart:', back: 'faultback:', ret: 'faultreturn:' };
 const rk = roundKey;
-export const roundOf = (db, fix) => db.keyed(`${K.back}${fix}:`).length;
 export const freeKey = fix => `faultfree:${fix}`;
 
 const exact = (db, key) => db.keyed(key).find(e => e.key === key) ?? null;
@@ -324,13 +323,3 @@ export function sendFixBack(db, fix, { revert = null, record, text, then = null 
     then?.();
   });
 }
-// A watched fix that ended (confirmed or unconfirmed) is opened again when its finding or fault comes back on a version that holds it.
-// No revert. Returns true when it opened. A fix the owner closed or cancelled is left.
-export function reopenFix(db, fix, tracker = null, record = 'again') {
-  const e = endOf(db, fix), why = e?.body?.read?.reason;
-  if (!e || (why !== 'confirmed' && why !== 'unconfirmed')) return false;
-  const opened = why === 'confirmed' ? db.reopenDone(fix, tracker?.name ?? null, { by: 'engine' }) : db.reopen(fix, tracker?.name ?? null);
-  if (opened) put(db, `${K.reopen}${fix}:${record}`, fix, `The same fault came again: ${fix} is open again.`, { record });
-  return !!opened;
-}
-
