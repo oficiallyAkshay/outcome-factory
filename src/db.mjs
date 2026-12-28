@@ -26,7 +26,9 @@ import { thingOf } from './thing.mjs';
 import { familyOf, classOf, causeOf, WAIT_DEFAULT_MS, OLD_MERGE_ALARM } from './alarm-classes.mjs';
 import { MIRROR_FAILED } from './engine-alarm.mjs';
 import { isShortFault } from './error-kind.mjs';
+import { reEscape } from './text.mjs';
 import { blobStore, cover, mirrorSteps, copyWhole, copyWholeAsync, sweepCopies, restoreFiles, filesDir, MARK } from './blobs.mjs';
+import { alive as runs } from './proc-start.mjs';
 
 
 // The types of the events a proof can wait for, beside a closed ticket.
@@ -145,6 +147,11 @@ function addExtras(db) {
   // Starts of a step with no progress between them, and why it was last started (startedStep): what a loop report reads.
   if (!has('steps', 'fresh')) db.exec('ALTER TABLE steps ADD COLUMN fresh INTEGER NOT NULL DEFAULT 0');
   if (!has('steps', 'why')) db.exec('ALTER TABLE steps ADD COLUMN why TEXT');
+  // When a run last left its slot to wait (left_slot). `ended` means only that the run is over: a run still open never has one. A run an
+  // older build left waiting with an end time takes it as its left-slot time first, before the trigger that refuses the pair is made.
+  if (!has('runs', 'left_slot')) db.exec(`ALTER TABLE runs ADD COLUMN left_slot INTEGER; UPDATE runs SET left_slot=ended, ended=NULL WHERE state IN (${OPEN}) AND ended IS NOT NULL`);
+  db.exec(`CREATE TRIGGER IF NOT EXISTS runs_open_not_ended BEFORE INSERT ON runs WHEN NEW.state IN (${OPEN}) AND NEW.ended IS NOT NULL BEGIN SELECT RAISE(ABORT, 'a run that is open has no end time'); END;
+    CREATE TRIGGER IF NOT EXISTS runs_open_not_ended_update BEFORE UPDATE ON runs WHEN NEW.state IN (${OPEN}) AND NEW.ended IS NOT NULL BEGIN SELECT RAISE(ABORT, 'a run that is open has no end time'); END;`);
   if (!has('runs', 'act')) db.exec('ALTER TABLE runs ADD COLUMN act TEXT');
   if (!has('runs', 'act_at')) db.exec('ALTER TABLE runs ADD COLUMN act_at INTEGER');
   // The agent preset the run's agent steps use (noteRun), read from the run so a change of the default setting never relabels it.
@@ -177,7 +184,7 @@ function addExtras(db) {
     ended TEXT CHECK (ended IS NULL OR ended IN ('done','failed','lacked','cancelled','restart')), why TEXT,
     reach TEXT CHECK (reach IS NULL OR reach IN ('ticket','run')),
     CHECK ((ended IS 'lacked') = (reach IS NOT NULL)))`);
-  // The history of refusals (src/may-host.mjs): one row for each ticket, machine and reason; its last time moves at most once an hour. Nothing reads it to decide.
+  // The history of refusals (written by earlier versions): one row for each ticket, machine and reason; its last time moves at most once an hour. Nothing reads it to decide.
   // One row for each start of a run that needs a Mac (src/mac-starts.mjs). Nothing reads it to decide.
   db.exec(`CREATE TABLE IF NOT EXISTS mac_starts (run TEXT PRIMARY KEY, ticket TEXT NOT NULL, machine TEXT NOT NULL, waited INTEGER NOT NULL, at INTEGER NOT NULL)`);
   db.exec(`CREATE TABLE IF NOT EXISTS slot_refusals (ticket TEXT NOT NULL, machine TEXT NOT NULL, reason TEXT NOT NULL, step TEXT, first INTEGER NOT NULL, last INTEGER NOT NULL, PRIMARY KEY (ticket, machine, reason))`);
@@ -223,6 +230,9 @@ function addExtras(db) {
   // The tickets with a run that ended (runTickets), read from the index alone: each planning pass read every run row for it, 61 ms of
   // each pass on a live board (2026-12-25).
   db.exec('CREATE INDEX IF NOT EXISTS runs_ticket_state ON runs (ticket, state)');
+  // The steps of one id (the proof of "fixes close when quiet" joins each fault to the step it names): with only the state index each such
+  // join read every done step again, and the proof's query ran past 4 minutes on a live board of 173,000 steps (2026-12-27).
+  db.exec('CREATE INDEX IF NOT EXISTS steps_id ON steps (id, state, at)');
   // The events a proof can wait for (eventsPast): the first planning pass after each start opened every ticket copy on the board to find
   // the closed ones, 3.8 s in which the engine answered nothing (live, 2026-12-25).
   // SQLite takes such an index only for a query that holds the same condition, so the list of types is the one of eventsPast.
@@ -372,27 +382,28 @@ export const INTAKE_FAMILIES = [
   F('answer-post:', 'src/questions.mjs', 'flag'), F('qneed:', 'src/questions.mjs', 'json'), F('owner-redo:', 'src/questions.mjs', 'flag'),
   F('unneeded:', 'src/questions.mjs', 'ms'), F('budget:', 'src/actions-budget.mjs', 'json'), F('push:', 'src/push.mjs', 'json'),
   F('capacity', 'src/owner-alerts.mjs', 'ms'), F('runner-changes', 'src/caller.mjs', 'json'), F('lineReasons:', 'src/proof-write.mjs', 'json'),
-  F('stayswhy:', 'src/old-marks.mjs', 'text'), F('cell:moved:', 'src/place.mjs', 'text'), F('cell:goes:', 'src/place.mjs', 'ms'),
+  F('stayswhy:', 'src/old-marks.mjs', 'text'), F('failedat:', 'adapters/agent/cells.mjs', 'json'), F('cell:moved:', 'src/place.mjs', 'text'), F('cell:goes:', 'src/place.mjs', 'ms'),
   F('place:', 'adapters/agent/remote.mjs', 'text'), F('direct:', 'adapters/agent/remote.mjs', 'text'), F('receiver:down', 'adapters/agent/remote.mjs', 'ms'),
-  F('remote:', 'adapters/agent/remote.mjs', 'json'), F('boundhere:', 'src/place.mjs', 'flag'), F('need:', 'src/needs.mjs', 'json'),
-  F('needlog:', 'src/needs.mjs', 'json'), F('releases:shipped', 'src/releases-check.mjs', 'json'), F('intent:owed:', 'src/fixes.mjs', 'text'),
+  F('remote:', 'adapters/agent/remote.mjs', 'json'), F('boundhere:', 'src/old-marks.mjs', 'flag'), F('need:', 'src/old-marks.mjs', 'json'),
+  F('needlog:', 'src/old-marks.mjs', 'json'), F('releases:shipped', 'src/releases-check.mjs', 'json'), F('intent:owed:', 'src/fixes.mjs', 'text'),
   F('proofsched:', 'src/proof-schedule.mjs', 'json'), F('proofwait:', 'src/proof-schedule.mjs', 'json'), F('proofwhy:', 'src/proof-why.mjs', 'json'),
   F('proofunread:', 'src/proof-unread.mjs', 'json'), F('proofprint:', 'src/proof-print.mjs', 'json'), F('prooflook:', 'src/proof-look.mjs', 'json'),
   F('ghpoll:', 'src/github-poll.mjs', 'json'), F('ghfact:', 'src/kept-facts.mjs', 'json'), F('github:', 'src/github-kernel.mjs', 'json'),
   F('page-load:', 'src/page-loads.mjs', 'json'), F('page-planted:', 'src/page-loads.mjs', 'json'), F('page-before:', 'src/page-loads.mjs', 'flag'),
   F('page-name:', 'src/pages.mjs', 'text'), F('page-of:', 'src/pages.mjs', 'text'), F('press:', 'src/page-press.mjs', 'json'),
-  F('chat-press:', 'src/chat-presses.mjs', 'json'), F('planted-chat-', 'src/chat-plant.mjs', 'json'), F('ask-cause:', 'src/ask-cause.mjs', 'json'),
+  F('chat-press:', 'src/chat-presses.mjs', 'json'), F('planted-chat-', 'src/chat-plant.mjs', 'json'),
+  F('chat-plant:runs', 'src/chat-plant.mjs', 'text'), F('chats-press:', 'src/chat-presses.mjs', 'json'), F('chatcase:', 'src/chat-answers.mjs', 'json'), F('ask-cause:', 'src/ask-cause.mjs', 'json'),
   F('sheets:ask', 'src/sheets.mjs', 'ms'), F('runbook-hash:', 'src/controller.mjs', 'hash'), F('cleared:', 'src/restart-gate.mjs', 'json'),
   F('cleared-dropped:', 'src/restart-gate.mjs', 'json'), F('slotwait:', 'src/router.mjs', 'ms'), F('farheld:', 'src/router.mjs', 'text'),
   F('heatwait:', 'src/router.mjs', 'ms'), F('noline:', 'src/router.mjs', 'ms'), F('moot:', 'src/moot.mjs', 'ms'), F('keyed:', 'src/outcomes.mjs', 'flag'),
   F('send:', 'src/outcomes.mjs', 'json'), F('engine:version', 'src/engine.mjs', 'text'), F('engine:claude-login', 'src/controller.mjs', 'json'),
   F('engine:claude-credit', 'src/controller.mjs', 'json'), F('oldwait:', 'src/old-waits.mjs', 'json'), F('hook:', 'src/hook-health.mjs', 'ms'),
-  F('noability-asked:', 'src/no-ability.mjs', 'json'), F('no-ability:', 'src/no-ability.mjs', 'json'), F('refusal:', 'src/refused-call.mjs', 'hash'),
+  F('noability-asked:', 'src/old-marks.mjs', 'json'), F('no-ability:', 'src/old-marks.mjs', 'json'), F('refusal:', 'src/refused-call.mjs', 'hash'),
   F('refusalparts:', 'src/refused-call.mjs', 'json'), F('engine-opened:', 'src/inputs.mjs', 'ms'), F('look-after:', 'src/runner.mjs', 'ms'),
   F('merges:', 'src/runner.mjs', 'json'), F('finished:', 'src/runner.mjs', 'json'), F('savedSig:', 'src/controller.mjs', 'hash'),
   F('saved:', 'adapters/agent/cli.mjs', 'json'), F('stopheld:', 'adapters/agent/cli.mjs', 'json'), F('alarmcause:', 'src/alarm-fix.mjs', 'json'),
   F('alarmdue:', 'src/alarm-fix.mjs', 'ms'), F('alarmhold:', 'src/alarm-fix.mjs', 'json'), F('alarmpass:', 'src/alarm-fix.mjs', 'ms'),
-  F('alarm-unfiled:', 'src/alarm-fix.mjs', 'json'), F('macwait:', 'src/mac-starts.mjs', 'json'), F('stop-causes-since', 'src/stops-count.mjs', 'ms'),
+  F('alarm-unfiled:', 'src/alarm-fix.mjs', 'json'), F('macwait:', 'src/mac-starts.mjs', 'json'), F('idlewait:', 'src/idle-wait.mjs', 'json'), F('stop-causes-since', 'src/stops-count.mjs', 'ms'),
   F('status-causes-since', 'src/stops-count.mjs', 'ms'), F('causes-since', 'src/cause.mjs', 'ms'), F('cause:', 'src/cause.mjs', 'json'),
   F('learn', 'src/lessons.mjs', 'text'), F('look:', 'src/watch.mjs', 'json'), F('lookStream:', 'src/watch.mjs', 'text'), F('lookDeadline:', 'src/watch.mjs', 'ms'),
   F('watch:', 'src/watch.mjs', 'json'), F('fixof:', 'src/watch.mjs', 'text'), F('findingq:', 'src/watch.mjs', 'json'), F('finding:', 'src/watch.mjs', 'json'),
@@ -408,6 +419,7 @@ export const INTAKE_FAMILIES = [
   F('burst:', 'adapters/agent/railway.mjs', 'json'), F('cellsave:', 'adapters/agent/cells.mjs', 'json'), F('pushfaults:', 'adapters/agent/cells.mjs', 'json'),
   F('report:', 'src/report.mjs', 'json'), F('livecheck:', 'src/live-check.mjs', 'json'), F('linear:', 'adapters/tracker/linear.mjs', 'json'),
   F('github-issues:', 'adapters/tracker/github-issues.mjs', 'json'), F('limiter:', 'src/limiter.mjs', 'json'), F('tracker:', 'adapters/tracker/core.mjs', 'json'),
+  F('alarm:', 'src/fixes.mjs', 'text'), F('update:last', 'bin/of.mjs', 'ms'), F('home-opens:n', 'bin/of.mjs', 'json'),
 ];
 // One check of an entry's body against the shape of its kind: addEntry, rewriteEntry and patchEntry all run it.
 function assertBody(kind, body) {
@@ -416,6 +428,14 @@ function assertBody(kind, body) {
   const bad = validate(shape, body);
   if (bad.length) throw Object.assign(new Error(`invalid ${kind} entry body: ${bad.map(x => `${x.path}: ${x.message}`).join('; ')}`), { errors: bad });
 }
+// The shape of a stored value, one check for each shape word of a family: '' when it fits, else why not.
+const SHAPE_CHECKS = {
+  json: v => { try { JSON.parse(v); return ''; } catch { return 'not JSON'; } },
+  ms: v => (/^\d+$/.test(v) ? '' : 'not a whole number of milliseconds'),
+  flag: v => (v === '1' ? '' : 'not 1'),
+  hash: v => (v.length ? '' : 'empty'),
+  text: () => '',
+};
 const covers = (f, name) => (/[:-]$/.test(f.prefix) ? name.startsWith(f.prefix) : name === f.prefix);
 // The family that owns a name, or null.
 export const ownerOfKey = name => INTAKE_FAMILIES.find(f => covers(f, String(name))) ?? null;
@@ -525,10 +545,11 @@ function snapshot(db, path, version) {
 }
 // The child ends itself when its parent is gone (a kill or a crash runs no exit handler) or its time is up. A thread of its own
 // watches, as VACUUM INTO and quick_check hold the thread they run on.
-const WATCH = `const { parent, limit } = require('node:worker_threads').workerData;
+const WATCH = `const alive = ${runs};
+const { parent, limit } = require('node:worker_threads').workerData;
 const end = () => process.kill(process.pid, 'SIGKILL');
 setTimeout(end, limit);
-setInterval(() => { try { process.kill(parent, 0); if (process.ppid === parent) return; } catch { /* no such process */ } end(); }, 500);`;
+setInterval(() => { if (alive(parent) && process.ppid === parent) return; end(); }, 500);`;
 // The work of one child process at the lowest priority, so it never holds the event loop of the caller. With a second path it first
 // copies the file there (VACUUM INTO reads one committed state, and writers go on meanwhile), checks the copy and links the stored
 // files that its emptied rows point to (cover in src/blobs.mjs). It then runs the damage check (quick_check) on the file itself: a
@@ -602,7 +623,6 @@ export const checkDamage = async (file, { timeout = 10 * 60_000, onChild = null 
 const COPY_LIMIT = 30 * 60_000;
 // Removes what earlier copies left: half files and a copy that failed its check. No copy that any list shows has such a name.
 const LEFT = /^\d+-v\d+\.db(\.gz|\.files)?(\.\d+)?\.(part(-journal|-wal|-shm)?|bad)$/;
-const runs = pid => { try { process.kill(pid, 0); return true; } catch (e) { return e.code !== 'ESRCH'; } };
 // The age counts both ways: a half file dated in the future (the clock was set back) is no newer than one that old.
 function beingMade(dir, f) {
   const maker = /\.(\d+)\.part/.exec(f)?.[1];
@@ -914,6 +934,14 @@ export function plainRows(p) {
   return p;
 }
 
+// The one read-only open of a work database (or a copy of it): it never writes, never migrates, and a missing file fails here
+// instead of being made. `timeout` is its busy wait in ms; none sets none.
+export function openReader(path, timeout = null) {
+  const db = new DatabaseSync(path, { readOnly: true });
+  if (timeout != null) db.exec(`PRAGMA busy_timeout=${Number(timeout)}`);
+  return db;
+}
+
 export function open(path = ':memory:', { now = () => Date.now(), copyTo = null, pack: packCopies = false, log = m => console.error(m), check = false, job = false, families = false } = {}) {
   const overlaps = checkFamilies();
   if (overlaps.length) throw new Error(`intake families overlap: ${overlaps.join('; ')}`);
@@ -976,12 +1004,28 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
   };
   // A part of the entries as a dependency: 'entries:<kind>' or 'entries#<the start of a key, up to its first colon>'. It moves when
   // such an entry is added, or when any entry changes in a way the view cannot place (addedEntries).
-  const partOf = d => (d.startsWith('entries:') || d.startsWith('entries#') ? `${view.parts.all}.${view.parts.get(d) ?? 0}` : view.tabs.get(d));
+  // A derived dependency moves only when what a plan reads of a table moves, not on every write to it: a running job renews its claim, notes its
+  // work and writes its running step all the time (live, 2026-12-27: each write made the plan over every ticket again, one core held). The
+  // value is read again only when the table's write count changed since it was last read, so a pass of many asks reads it once.
+  //  runs~: a run's row but for its claim time, what it is doing, its cost and its tokens; the runs that ended only by their number in each state.
+  //  steps~: the steps that run, redo or wait (a waiting step with what it waits on), never a running step's count of tries.
+  const DERIVED = {
+    'runs~': { from: 'runs', sig: () => JSON.stringify([
+      st(`SELECT * FROM runs WHERE state IN (${sqlList(OPEN_RUN)}) ORDER BY id`).all().map(r => { for (const k of ['act', 'act_at', 'change', 'claim_until', 'cost', 'tokens', 'ci_minutes', 'ci_cost']) delete r[k]; return r; }),
+      st(`SELECT state, count(*) n, max(ended) e FROM runs WHERE state NOT IN (${sqlList(OPEN_RUN)}) GROUP BY state ORDER BY state`).all()]) },
+    'steps~': { from: 'steps', sig: () => JSON.stringify(st(`SELECT run, id, state, CASE WHEN state='waiting' THEN output END o, CASE WHEN state='waiting' THEN at END a FROM steps WHERE state IN ('running','redo','waiting') ORDER BY run, id`).all()) },
+  };
+  const derived = d => {
+    const x = DERIVED[d], n = view.tabs.get(x.from), e = view.derived.get(d) ?? view.derived.set(d, { n: null, sig: null, moves: 0 }).get(d);
+    if (e.n !== n) { e.n = n; const g = x.sig(); if (g !== e.sig) { e.sig = g; e.moves++; } }
+    return `${d}${e.moves}`;
+  };
+  const partOf = d => (d.startsWith('entries:') || d.startsWith('entries#') ? `${view.parts.all}.${view.parts.get(d) ?? 0}` : DERIVED[d] ? derived(d) : view.tabs.get(d));
   const sigOf = deps => deps.map(d => (d === ANY ? view.at : partOf(d))).join(',');
   let view, proofEvents;
   const dropView = () => {
     proofEvents = { to: 0, list: [] };
-    view = { at: null, tabs: new Map(), rows: new Map(), memo: new Map(), n: 0, parts: Object.assign(new Map(), { all: 0 }), book: new Map(), size: 0, change: null, last: null };
+    view = { at: null, tabs: new Map(), rows: new Map(), memo: new Map(), n: 0, parts: Object.assign(new Map(), { all: 0 }), book: new Map(), size: 0, change: null, last: null, derived: new Map() };
     ticketsCache = null; wrote = true;
   };
   dropView();
@@ -1451,7 +1495,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     // with the comment its write posts first. It is kept with the ticket until the stop is written.
     setIntent(id, intent, tracker = null, why = null) {
       const t = api.ticket(id);
-      if (intent === 'cancelled' && why) api.kv(`${STOP_WHY}${id}`, JSON.stringify(why));
+      if (intent === 'cancelled' && why) api.kvJson(`${STOP_WHY}${id}`, why);
       if (tracked(t, tracker)) { if (t.intent !== intent) api.kv(`${OWED_INTENT}${id}`, intent); }
       else if (t) api.upsertTicket({ id, source: t.source, intent }, { by: 'engine' }); // setIntent is the engine's own write: a person's change comes in by the tracker read or the API
       return api.ticket(id)?.stage ?? null;
@@ -1542,7 +1586,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       const t = api.ticket(id); if (!t || t[what] === text) return;
       const key = `send:${what}:${id}`, owed = api.kv(key);
       api.upsertTicket({ id, source: t.source, [what]: text });
-      if (owed === null || owed === '1') api.kv(key, JSON.stringify({ was: t[what] ?? null }));
+      if (owed === null || owed === '1') api.kvJson(key, { was: t[what] ?? null });
     },
     // line: one whole number from 1, a list of them (a ticket may serve several Done-when lines), or null.
     setLine(id, line) {
@@ -1582,7 +1626,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     // pull): kept 7 days under intake `pendingLine:<id>`, applied when the ticket first arrives. { line, at } or null.
     setPendingLine(id, line) {
       api.prunePendingLines();
-      if (line === null) api.dropPendingLine(id); else api.kv(`pendingLine:${id}`, JSON.stringify({ line, at: now() }));
+      if (line === null) api.dropPendingLine(id); else api.kvJson(`pendingLine:${id}`, { line, at: now() });
     },
     pendingLine(id) {
       const v = api.kv(`pendingLine:${id}`);
@@ -1907,7 +1951,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       });
     },
     tryEnd: (id, ended, why = null, reach = null) => st('UPDATE tries SET "end"=?, ended=?, why=?, reach=? WHERE id=? AND ended IS NULL').run(now(), ended, why == null ? null : String(why).slice(0, 600), ended === 'lacked' ? reach : null, id).changes === 1,
-    // One refusal of a slot (src/may-host.mjs): a new row, or the last time of the row moved when an hour has passed.
+    // One refusal of a slot (written by earlier versions): a new row, or the last time of the row moved when an hour has passed.
     refusalNote({ ticket, machine, reason, step = null }) {
       const at = now(), r = String(reason).slice(0, 300);
       return st('INSERT INTO slot_refusals (ticket,machine,reason,step,first,last) VALUES (?,?,?,?,?,?) ON CONFLICT(ticket,machine,reason) DO UPDATE SET last=excluded.last, step=excluded.step WHERE excluded.last - slot_refusals.last >= 3600000').run(ticket, machine, r, step, at, at).changes === 1;
@@ -1918,8 +1962,11 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     // An engine start: every open try ends `restart`.
     triesRestart: () => st(`UPDATE tries SET "end"=?, ended='restart', why='the engine restarted' WHERE ended IS NULL`).run(now()).changes,
     triesOf: run => st('SELECT id, run, step, n, ticket, machine, sheet, needs, inputs, start, "end", ended, why, reach FROM tries WHERE run=? ORDER BY id').all(run).map(t => ({ ...t, needs: t.needs == null ? null : JSON.parse(t.needs) })),
-    // The tries of a ticket and step that ended `lacked` (src/may-host.mjs).
+    // The tries of a ticket and step that ended `lacked` (history of earlier versions: nothing places a run by them).
     lackedTries: (ticket, step) => (step == null ? st("SELECT id, run, step, ticket, machine, sheet, inputs, why, reach FROM tries WHERE ticket=? AND ended='lacked'").all(ticket) : st("SELECT id, run, step, ticket, machine, sheet, inputs, why, reach FROM tries WHERE ticket=? AND step=? AND ended='lacked'").all(ticket, step)),
+    // Every lacked try, and the end of one's lack (src/old-marks.mjs): it stays in the table as a failed try and bars no place.
+    lackedAll: () => st("SELECT id, why FROM tries WHERE ended='lacked'").all(),
+    tryLackOver: id => st("UPDATE tries SET ended='failed', reach=NULL WHERE id=? AND ended='lacked'").run(id).changes === 1,
     // The rows `slots check --unnamed` counts (src/tries.mjs).
     firstTry: () => st('SELECT min(start) AS at FROM tries').get().at ?? null,
     triesSince: since => st('SELECT t.id, t.run, t.step, t.machine, t.sheet, t.ended, t.start, r.state AS runState FROM tries t LEFT JOIN runs r ON r.id=t.run WHERE t.start>=? OR t.ended IS NULL').all(since),
@@ -1947,6 +1994,9 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     // nothing wakes for it, and only the proof scheduler reads it back (eventsOf).
     addEvent(ev, { handled = false } = {}) {
       assertValid('event', ev);
+      const need = SCHEMAS.event.$defs.payloads.properties[ev.type];
+      const wrong = need ? validate(need, ev.payload ?? {}) : [];
+      if (wrong.length) throw new Error(`invalid ${ev.type} event payload: ${wrong.map(x => `${x.path}: ${x.message}`).join('; ')}`);
       const r = st('INSERT OR IGNORE INTO events (key,source,type,ticket,payload,at,handled) VALUES (?,?,?,?,?,?,?)')
         .run(ev.key, ev.source, ev.type, ev.ticket ?? null, JSON.stringify(ev.payload ?? {}), now(), handled ? 1 : 0);
       if (r.changes === 1 && !handled) { bus.emit('event', ev); touch('event'); }
@@ -1959,6 +2009,8 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       if (want && !proofEvents.to) return eventsNear.all(JSON.stringify([...want]), since === -Infinity ? Number.MIN_SAFE_INTEGER : since).map(r => ({ ...r, payload: JSON.parse(r.payload) }));
       return eventsIn(proofEventList(), tickets, since);
     },
+    // The stored events of a type whose payload text holds `needle` (a SQL LIKE pattern), handled or not, oldest first.
+    eventsOfType: (type, needle) => st('SELECT * FROM events WHERE type=? AND payload LIKE ? ORDER BY at, rowid').all(type, needle).map(r => ({ ...r, payload: JSON.parse(r.payload) })),
     eventSeen: (ticket, since, types) => !!st(`SELECT 1 FROM events WHERE ticket=? AND at>=? AND type IN (SELECT value FROM json_each(?))`).get(ticket, since, JSON.stringify(types)),
     pendingEvents: (at = now()) => st('SELECT * FROM events WHERE handled=0 AND (retry_at IS NULL OR retry_at<=?) ORDER BY at, rowid').all(at)
       .map(r => ({ ...r, payload: JSON.parse(r.payload) })),
@@ -2091,8 +2143,8 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       const was = to === 'cancelling' || to === 'cancelled' ? api.run(id)?.state : null; // a move out of cancelling only settles a cut already written
       const take = to === 'running' && !from.every(f => f === 'running');
       const set = to === 'running' ? ['claim_until=?', 'owner=COALESCE(?,owner)', ...(take ? ['epoch=epoch+1'] : [])] : to === 'cancelling' ? [] : to === 'interrupted' ? ['claim_until=NULL']
-        : ['ended=?', 'claim_until=NULL'];
-      const args = to === 'running' ? [claimUntil ?? null, owner ?? null] : set.includes('ended=?') ? [now()] : [];
+        : [to === 'waiting' ? 'left_slot=?' : 'ended=?', 'claim_until=NULL']; // a wait leaves the slot and ends nothing
+      const args = to === 'running' ? [claimUntil ?? null, owner ?? null] : set.some(x => x.endsWith('=?') && /^(ended|left_slot)/.test(x)) ? [now()] : [];
       if (by != null && !CAUSES.includes(by)) throw new Error(`a run is cancelled for a cause on the list, not "${by}"`);
       if (reason) { set.push('end_reason=?'); args.push(reason); } else if (reason === null) set.push('end_reason=NULL');
       // The cause is stored on every cancel, with or without an end reason; the move from cancelling to cancelled, with none given, keeps it.
@@ -2135,12 +2187,12 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       // calls that carry their own epoch), so a writer added later is fenced without anyone remembering to list it.
       const free = new Set(['on', 'off', 'wake', 'now', 'ticket', 'board', 'outcome', 'outcomes', 'tickets', 'lines', 'checkIns', 'watched', 'proofLines', 'removedLines', 'findings', 'alarms', 'alarmRows', 'alarmed', 'keyed', 'entries', 'questionView', 'allLines', 'capacityUntil', 'guardReason', 'heat', 'pr', 'openQuestion', 'openQuestionIds', 'workQuestionIds',
         'blob', 'runInputs', 'runRecord', 'runTickets', 'lastEnds', 'firstDone', 'inTx', 'writes', 'pendingEvents', 'nextEventRetry', 'run', 'runbookOf', 'runs', 'activeSteps', 'openRuns', 'checkingRuns', 'step', 'runSteps', 'forRun', 'lessonId', 'lessonRefusal',
-        'lessons', 'lessonsFor', 'slotCount', 'slotRows', 'sheetRows', 'outboundLogs', 'outboundLast', 'kvKeys', 'kvPrefixed', 'triesOf', 'refusalNote', 'refusalRows', 'lackedTries', 'firstTry', 'triesSince', 'triesFrom', 'sentSteps', 'slotRuns', 'slotRowsLeft', 'allCheckIns', 'children', 'parentIds', 'page', 'changesAfter', 'topChange', 'countAfter', 'stageCounts', 'stoppedIds', 'runsIn', 'runsOf', 'runsEndedSince', 'endedRunMarks', 'doneRuns', 'runsEndedAfter',
-        'entrySeq', 'failCount', 'eventsKeyed', 'entriesAfter', 'filedOutcomes', 'stops', 'recordOf', 'recordedTickets', 'inputsNow', 'event', 'eventSeen', 'eventsOf', 'waitingStep', 'commitFiles', 'accountUsage', 'accountUntil', 'renewClaim', 'setLessonRules', 'close', 'viewMemo']);
+        'lessons', 'lessonsFor', 'slotCount', 'slotRows', 'sheetRows', 'outboundLogs', 'outboundLast', 'kvKeys', 'kvPrefixed', 'triesOf', 'refusalNote', 'refusalRows', 'lackedTries', 'lackedAll', 'firstTry', 'triesSince', 'triesFrom', 'sentSteps', 'slotRuns', 'slotRowsLeft', 'allCheckIns', 'children', 'parentIds', 'page', 'changesAfter', 'topChange', 'countAfter', 'stageCounts', 'stoppedIds', 'runsIn', 'runsOf', 'runsEndedSince', 'endedRunMarks', 'doneRuns', 'runsEndedAfter',
+        'entrySeq', 'failCount', 'eventsKeyed', 'entriesAfter', 'filedOutcomes', 'stops', 'recordOf', 'recordedTickets', 'inputsNow', 'event', 'eventSeen', 'eventsOf', 'eventsOfType', 'waitingStep', 'commitFiles', 'accountUsage', 'accountUntil', 'renewClaim', 'setLessonRules', 'close', 'viewMemo']);
       const h = { ...api };
       for (const m of Object.keys(api))
         if (typeof api[m] === 'function' && !free.has(m)) h[m] = (...a) => api.tx(() => {
-          if (!((m === 'kv' || m === 'meta') && a[1] === undefined)) held();
+          if (!((m === 'kv' || m === 'meta') && a[1] === undefined) && !(m === 'kvJson' && a.length < 2)) held();
           return api[m](...a);
         });
       // Their files are written before the fence opens its transaction.
@@ -2193,7 +2245,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       if (t.length > max) return 'too long';
       let words;
       try { words = typeof privateWords === 'function' ? privateWords() : privateWords; } catch { return 'private word list unreadable'; }
-      if ((words ?? []).some(w => w instanceof RegExp ? w.test(t) : new RegExp(`\\b${String(w).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(t))) return 'private word';
+      if ((words ?? []).some(w => w instanceof RegExp ? w.test(t) : new RegExp(`\\b${reEscape(w)}\\b`, 'i').test(t))) return 'private word';
       return null;
     },
     keepLesson({ text, scope = 'all', status = 'proposed', source = null }) {
@@ -2272,8 +2324,8 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     limitAsks: (service, kind, since = 0) => st('SELECT run, kind, asked, opened FROM limiter_asks WHERE service=? AND kind=? AND asked>=? ORDER BY asked').all(service, kind, since),
     limitFault: (service, kind, run, cause) => { st('INSERT INTO limiter_faults (service,kind,run,cause,at) VALUES (?,?,?,?,?)').run(service, kind, run, String(cause).slice(0, 300), now()); },
     // The failed writes, oldest first: { service, kind, run, cause, at }.
-    limitFaults: ({ service, kind, since = 0 } = {}) => st('SELECT service, kind, run, cause, at FROM limiter_faults WHERE at>=? ORDER BY id').all(since)
-      .filter(x => (!service || x.service === service) && (!kind || x.kind === kind)),
+    limitFaults: ({ service, kind, since = 0 } = {}) => st('SELECT service, kind, run, cause, at FROM limiter_faults WHERE at>=? AND (? IS NULL OR service=?) AND (? IS NULL OR kind=?) ORDER BY id')
+      .all(since, service || null, service || null, kind || null, kind || null),
     // The limiter's record, oldest first: { service, kind, event, at }; narrowed by service, kind, event and a time to start from.
     limitLogs: ({ service, kind, event, since = 0 } = {}) => st(`SELECT service, kind, event, at FROM limiter_log WHERE at>=? ${service ? 'AND service=?' : ''} ${kind ? 'AND kind=?' : ''} ${event ? 'AND event=?' : ''} ORDER BY id`)
       .all(since, ...[service, kind, event].filter(Boolean)),
@@ -2290,9 +2342,22 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
         return value;
       }
       if (value === undefined) return st('SELECT value FROM intake WHERE name=?').one(name)?.value ?? null;
-      if (families && !ownerOfKey(name)) throw new Error(`intake name ${name} is under no declared family (INTAKE_FAMILIES in src/db.mjs)`);
+      if (families || job) {
+        const fam = ownerOfKey(name);
+        if (!fam) throw new Error(`intake name ${name} is under no declared family (INTAKE_FAMILIES in src/db.mjs)`);
+        const bad = SHAPE_CHECKS[fam.shape]?.(String(value));
+        if (bad) throw new Error(`intake name ${name} must be shape ${fam.shape}: ${bad}`);
+      }
       st('INSERT INTO intake (name,value) VALUES (?,?) ON CONFLICT(name) DO UPDATE SET value=excluded.value').run(name, String(value));
       return value;
+    },
+    // The one reader and writer of JSON in the intake table: kvJson(name) is the parsed value, or null when nothing is stored or the
+    // stored text is not JSON; kvJson(name, value) stores JSON.stringify(value).
+    kvJson(name, ...value) {
+      if (value.length) { api.kv(name, JSON.stringify(value[0])); return value[0]; }
+      const text = api.kv(name);
+      if (text == null) return null;
+      try { return JSON.parse(text); } catch { return null; }
     },
     commitFiles: (repo, sha) => { const r = st('SELECT body FROM commit_files WHERE repo=? AND sha=?').get(String(repo).toLowerCase(), sha); return r ? JSON.parse(r.body) : null; },
     // Keeps one commit's { files, message }; rows older than COMMIT_DAYS go.

@@ -1,0 +1,1 @@
+A GitHub write whose limiter or limiter database cannot be reached now makes no write and waits with a growing back-off, in the engine and in a job's `gh`. The ticket's step shows that it waits for the limiter and the cause, and the write goes out once when the limiter is back.

@@ -73,7 +73,7 @@ export function retryInstruction(db, { ticket, run, sid, failure, where }) {
 
 // The cause of a failed step, read from the run's record: { where, kind, cause } or null when none is found.
 // A run record written before the cause was named holds only the error text of a landing (src/landing.mjs landingFault): read it back to the same cause code.
-const LANDING_TEXT = [[/^merge conflict on pull request \d+$/, 'landing-conflict'], [/^pull request \d+ is open and not merged$/, 'landing-unfinished']];
+const LANDING_TEXT = [[/^merge conflict on pull request \d+$/, 'landing-conflict'], [/^the checks of pull request \d+ still run$/, 'landing-checks-running'], [/^pull request \d+ is open and not merged$/, 'landing-unfinished']];
 export function diagnose(db, { ticket, run, sid, error, kind, class: cls, failed, shape, cause }) {
   if (failed) return null; // the agent said why itself: its own question carries that
   const text = String(error ?? '');

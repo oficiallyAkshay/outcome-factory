@@ -6,7 +6,7 @@
 // no read transaction stays open and the write-ahead file can shrink. After a change it asks the engine for each kept read again, one
 // at a time, and sends each answer as it comes with the change number the engine gave it.
 import { parentPort, workerData } from 'node:worker_threads';
-import { DatabaseSync } from 'node:sqlite';
+import { openReader } from './db.mjs';
 import { request } from 'node:http';
 import { sleep } from './time.mjs';
 import { createSampler } from './front-sample.mjs';
@@ -16,8 +16,7 @@ let db = null, version = null, wanted = new Map(), running = false, again = fals
 
 const version$ = () => {
   try {
-    db ??= new DatabaseSync(dbPath, { readOnly: true });
-    db.exec('PRAGMA busy_timeout=250');
+    db ??= openReader(dbPath, 250);
     return db.prepare('PRAGMA data_version').get().data_version;
   } catch { try { db?.close(); } catch {} db = null; return null; }
 };

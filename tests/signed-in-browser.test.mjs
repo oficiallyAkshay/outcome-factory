@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, cpSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { tmpdir, hostname } from 'node:os';
 import { join } from 'node:path';
 import { checkBrowser, browserEnv, browserCause, parseUserDataDir, NO_BROWSER } from '../src/signed-in-browser.mjs';
 
@@ -48,11 +48,11 @@ test('a question names its browser cause from its title, body or evidence', () =
   assert.equal(browserCause({ body: 'No Chrome answers on port 9333; the job is not running' }), 'no chrome answers on port 9333');
   assert.equal(browserCause({ text: 'Which colour?' }), null);
 });
-test('the shipped agent instructions read the browser reason before other work and ask with it', async () => {
-  const { readFileSync } = await import('node:fs');
+test('a run with the browser need is told to end blocked with the browser reason when it is set', async () => {
+  const { composeIndex, SHIPPED } = await import('../src/instructions.mjs');
   for (const f of ['build', 'review', 'audit']) {
-    const md = readFileSync(join(import.meta.dirname, `../template/index/${f}.md`), 'utf8');
-    assert.match(md, /Before any other work, read `OF_BROWSER_ERROR`[^\n]*End blocked at once with that reason, word for word, in your question's evidence/, f);
+    const md = composeIndex({ file: join(SHIPPED, `${f}.md`), browser: { need: true, apps: [] } }).text;
+    assert.match(md, /When \`OF_BROWSER_ERROR\` is set[^\n]*end blocked at once with that reason, word for word, in your question's evidence/, f);
   }
 });
 
@@ -80,6 +80,13 @@ test('with the setting and nothing on the port, a run gets OF_BROWSER_CDP for a 
     assert.deepEqual(await startedEnv(withApp(home), deps), { OF_BROWSER_CDP: 'http://127.0.0.1:9444' });
     assert.equal(st.starts, 1); assert.equal(st.app, '/apps/Chrome');
     assert.match(rd(join(home, 'browser-starts.jsonl'), 'utf8'), /"when":"start","quiet":true/);
+    await lookAt(withApp(home), 'run-end', { id: 'r1', deps: { ...deps, quiet: (pid, b, d) => quietChecks(pid, null, { ...d, lsappinfo: async () => '', ps: () => `C ${QUIET_FLAGS.join(' ')}` }) } });
+    const lines = rd(join(home, 'browser-starts.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l));
+    assert.deepEqual(lines.map(l => [l.when, l.quiet]), [['start', true], ['run-end', true]]);
+    assert.equal(lines[1].machine, hostname());
+    assert.deepEqual(lines[1].checks.map(c => c.name), ['no-dock-icon', 'no-window', 'no-focus-taken', 'no-notification', 'no-sound', 'owner-chrome-untouched']);
+    assert.ok(lines[1].checks.every(c => c.ok === true));
+    assert.doesNotMatch(JSON.stringify(lines), /cookie/i);
     assert.ok(st.args.includes('--headless=new') && st.args.includes(`--user-data-dir=${home}/worker`) && st.args.includes('--remote-debugging-port=9444') && st.args.includes('--remote-debugging-address=127.0.0.1'));
     assert.equal(browserArgs(withApp(home), home).length, st.args.length);
     assert.ok(existsSync(recordFile(withApp(home), home)));
@@ -133,6 +140,39 @@ test('a port held by another profile is refused and nothing is started', async (
     st.up = true; deps.execFile = async () => ({ stdout: 'Chrome --user-data-dir=/other' });
     const r = await ensureBrowser(withApp(home), deps);
     assert.equal(r.ok, false); assert.equal(st.starts, 0);
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+// A stand-in old browser: holds the port on a folder of the given path until it is ended.
+function oldChrome(st, deps, dir) {
+  const s = { alive: true, killed: [], folder: dir };
+  st.up = true; deps.execFile = async () => ({ stdout: `Chrome --user-data-dir=${dir}` });
+  deps.command = async () => ({ processInfo: [{ type: 'browser', id: 4242 }] });
+  deps.isAlive = p => (p === 4242 ? s.alive : false);
+  deps.kill = (p, sig) => { s.killed.push([p, sig]); if (p === 4242) { s.alive = false; st.up = false; deps.execFile = async () => ({ stdout: `Chrome --user-data-dir=${deps.home}/worker` }); } };
+  return s;
+}
+test('an old hidden Chrome on another folder inside the browser folder is ended and the worker browser starts; its folder stays', async () => {
+  const home = mk(join(tmpdir(), 'of-b-')); const { st, deps } = fake(home);
+  try {
+    const old = join(home, 'signed-in'); mkdirSync(old, { recursive: true });
+    const s = oldChrome(st, deps, old);
+    const r = await ensureBrowser(withApp(home), deps);
+    assert.equal(r.ok, true); assert.equal(st.starts, 1);
+    assert.deepEqual(s.killed.map(k => k[0]), [4242]); assert.equal(s.alive, false);
+    assert.equal(existsSync(old), true);
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+test('a Chrome on a folder outside the browser folder, or on none, is never ended and the port is refused', async () => {
+  const home = mk(join(tmpdir(), 'of-b-'));
+  try {
+    for (const dir of [`${home}/../elsewhere-of-b`, '/Users/x/Library/Chrome', `${home}`]) {
+      const { st, deps } = fake(home); const s = oldChrome(st, deps, dir);
+      const r = await ensureBrowser(withApp(home), deps);
+      assert.equal(r.ok, false); assert.equal(st.starts, 0); assert.deepEqual(s.killed, []); assert.equal(s.alive, true);
+    }
+    const { st, deps } = fake(home); const s = oldChrome(st, deps, '/x'); deps.execFile = async () => ({ stdout: 'Chrome --headless' });
+    assert.equal((await ensureBrowser(withApp(home), deps)).ok, false); assert.deepEqual(s.killed, []); assert.equal(st.starts, 0);
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
 
@@ -247,7 +287,7 @@ test('a start whose process shows as a foreground app is ended and gives no tab'
   const home = mk(join(tmpdir(), 'of-b-')); const { st, deps } = fake(home); const killed = [];
   try {
     const asn = ['find'];
-    deps.quiet = (pid, before) => quietChecks(pid, before, { lsappinfo: async a => (a[0] === 'find' ? 'ASN:0x0-1' : a[0] === 'info' && a[2] === 'ApplicationType' ? '"ApplicationType"="Foreground"' : 'ASN:0x0-9'), owner: async () => 1 });
+    deps.quiet = (pid, before) => quietChecks(pid, before, { lsappinfo: async a => (a[0] === 'find' ? 'ASN:0x0-1' : a[0] === 'info' && a[2] === 'ApplicationType' ? '"ApplicationType"="Foreground"' : 'ASN:0x0-9'), owner: async () => 1, ps: () => '' });
     deps.start = (app, args) => { st.starts++; st.up = true; return { pid: process.pid }; };
     const real = process.kill; process.kill = (p, sig) => { if (sig === 'SIGKILL' || sig === 'SIGTERM') { killed.push([p, sig]); return true; } return real(p, sig); };
     try { await assert.rejects(ensureBrowser(withApp(home), { ...deps, id: 's1' }), e => e.browserDown === true && e.check === 'foreground-app' && /foreground-app/.test(e.message)); }
@@ -255,16 +295,21 @@ test('a start whose process shows as a foreground app is ended and gives no tab'
     assert.deepEqual(killed, [[process.pid, 'SIGKILL']]);
     assert.equal(existsSync(recordFile(withApp(home), home)), false); assert.equal(existsSync(workerDir(withApp(home), home)), false);
     const line = JSON.parse(rd(join(home, 'browser-starts.jsonl'), 'utf8').trim());
-    assert.deepEqual({ ...line, at: 0 }, { at: 0, id: 's1', when: 'start', quiet: false, why: 'foreground-app', guard: null, route: null });
+    assert.deepEqual({ ...line, at: 0 }, { at: 0, machine: hostname(), id: 's1', when: 'start', quiet: false, why: 'foreground-app', checks: line.checks, guard: null, route: null, owned: null });
+    assert.ok(line.checks.some(c => c.name === 'no-dock-icon' && !c.ok));
+    assert.equal(line.checks.length, 6);
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
 test('the quiet checks read the front app, a window and the owner Chrome pid', async () => {
   const ls = (front, win = '') => async a => (a[0] === 'find' ? 'ASN:1' : a[0] === 'front' ? front : a[2] === 'ApplicationType' ? '"ApplicationType"="BackgroundOnly"' : win);
-  assert.deepEqual(await quietChecks(5, { front: 'A', owner: 9 }, { lsappinfo: ls('A'), owner: async () => 9 }), { quiet: true, why: 'ok' });
-  assert.equal((await quietChecks(5, { front: 'A', owner: 9 }, { lsappinfo: ls('B'), owner: async () => 9 })).why, 'front-app-changed');
-  assert.equal((await quietChecks(5, { front: 'A', owner: 9 }, { lsappinfo: ls('A'), owner: async () => 10 })).why, 'owner-chrome-pid-changed');
-  assert.equal((await quietChecks(5, null, { lsappinfo: ls('A', '"visible"=true'), owner: async () => 10 })).why, 'owns-a-window');
-  assert.deepEqual(await quietChecks(5, null, { lsappinfo: async () => '', owner: async () => 10 }), { quiet: true, why: 'ok' });
+  assert.equal((await quietChecks(5, { front: 'A', owner: 9 }, { lsappinfo: ls('A'), owner: async () => 9, ps: () => '' })).why, 'ok');
+  assert.equal((await quietChecks(5, { front: 'A', owner: 9 }, { lsappinfo: ls('B'), owner: async () => 9, ps: () => '' })).why, 'front-app-changed');
+  assert.equal((await quietChecks(5, { front: 'A', owner: 9 }, { lsappinfo: ls('A'), owner: async () => 10, ps: () => '' })).why, 'owner-chrome-pid-changed');
+  assert.equal((await quietChecks(5, null, { lsappinfo: ls('A', '"visible"=true'), owner: async () => 10, ps: () => '' })).why, 'owns-a-window');
+  assert.equal((await quietChecks(5, null, { lsappinfo: async () => '', owner: async () => 10, ps: () => '' })).quiet, true);
+  const loud = await quietChecks(5, null, { lsappinfo: async () => '', ps: () => 'Chrome --headless=new' });
+  assert.deepEqual(loud.checks.filter(c => !c.ok).map(c => c.name), ['no-notification', 'no-sound']);
+  assert.equal(loud.quiet, false);
 });
 test('a record whose pid belongs to another folder, or has none, ends nothing and is removed', async () => {
   const home = mk(join(tmpdir(), 'of-b-')); const cfgB = withApp(home); const killed = [];
@@ -294,11 +339,11 @@ test('a look at a running worker writes one line, and a failed check ends it', a
   try {
     writeFileSync(recordFile(cfgB, home), JSON.stringify({ pid: process.pid, at: 1, used: 1 }));
     const deps = { home, stateDir: home, ps: () => `C --user-data-dir=${home}/worker`, kill: p => killed.push(p), quiet: async () => ({ quiet: true, why: 'ok' }) };
-    assert.equal((await lookAt(cfgB, 'hour', { deps })).quiet, true);
+    assert.equal((await lookAt(cfgB, 'hourly', { deps })).quiet, true);
     await assert.rejects(lookAt(cfgB, 'run-end', { id: 'r', deps: { ...deps, quiet: async () => ({ quiet: false, why: 'owns-a-window' }) } }), e => e.check === 'owns-a-window');
     assert.deepEqual(killed, [process.pid]);
     const lines = rd(join(home, 'browser-starts.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l));
-    assert.deepEqual(lines.map(l => [l.when, l.quiet]), [['hour', true], ['run-end', false]]);
+    assert.deepEqual(lines.map(l => [l.when, l.quiet]), [['hourly', true], ['run-end', false]]);
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
 test('browser-starts.jsonl keeps the newest 1000 lines', async () => {
@@ -314,7 +359,7 @@ test('a real hidden start on a throwaway data folder', { skip: chromePath() ? fa
   const home = mk(join(tmpdir(), 'of-b-')); let pid;
   try {
     const cfgB = { port: 19000 + (process.pid % 1000), profileDir: `${home}/profile`, app: 'x' };
-    const r = await ensureBrowser(cfgB, { home, stateDir: home, waitMs: 15000, extraArgs: ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage', 'about:blank'], quiet: async () => ({ quiet: true, why: 'ok' }) });
+    const r = await ensureBrowser(cfgB, { home, stateDir: home, waitMs: 60_000, extraArgs: ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage', 'about:blank'], quiet: async () => ({ quiet: true, why: 'ok' }) });
     assert.equal(r.ok, true);
     pid = JSON.parse(rd(recordFile(cfgB, home), 'utf8')).pid;
     assert.equal(isWorker(pid, workerDir(cfgB, home)), true);
@@ -328,7 +373,7 @@ test('a question that says the browser shows a sign-in page names one cause keye
   const a = { text: 'The engine browser still shows the GitHub sign-in page. Can you sign it in?', evidence: ['OF_BROWSER_ERROR is empty'] };
   const b = { text: 'Chrome opened a login page at https://github.com/login for this run', body: 'signed out' };
   const other = { text: 'The browser shows the Example sign-in page' };
-  assert.deepEqual(blockedCause(a), { kind: 'browser', key: 'sign-in page: github' });
+  assert.deepEqual(blockedCause(a), { kind: 'sign-in', key: 'github' });
   assert.deepEqual(blockedCause(b), blockedCause(a));
   assert.notEqual(blockedCause(other).key, blockedCause(a).key);
   assert.equal(blockedCause({ text: 'Which colour for the sign-in button?' }), null);

@@ -6,7 +6,7 @@ import { homedir } from 'node:os';
 import { createServer } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { SHIPPED } from './instructions.mjs';
-import { checkBrowser, NO_BROWSER } from './signed-in-browser.mjs';
+import { checkBrowser, browserLine, NO_BROWSER } from './signed-in-browser.mjs';
 import { exec } from '../adapters/exec.mjs';
 import { PRESETS } from '../adapters/agent/cli.mjs';
 import { ghToken, READY_LABEL } from '../adapters/tracker/github-issues.mjs';
@@ -16,7 +16,7 @@ import { loadConfig, DEFAULTS } from './config.mjs';
 import { checkConfig } from './workflows.mjs';
 import { screenState } from './screen.mjs';
 import { spillproofOn, SPILLPROOF_LINE } from './spillproof.mjs';
-import { DatabaseSync } from 'node:sqlite';
+import { openReader } from './db.mjs';
 import { createKernel } from './github-kernel.mjs';
 
 // The reason the last boot failed (a bad migration, a bad runbook, a port in use) sits in a file beside the database, where
@@ -31,7 +31,7 @@ export function engineFaults(dbPath) {
     let db;
     // A reader never writes: open() would migrate the database of an engine that still runs the old version.
     try {
-      db = new DatabaseSync(dbPath, { readOnly: true });
+      db = openReader(dbPath);
       out.push(...db.prepare(`SELECT text, count FROM alarms WHERE key NOT LIKE 'tracker:%' AND count>0 AND text<>'' ORDER BY last DESC, key`).all().map(a => `${a.text} (x${a.count})`));
       // The disk and load guard's reason is in the API only: nothing clears it when the engine stops.
       const meta = k => db.prepare('SELECT value FROM meta WHERE key=?').get(k)?.value;
@@ -168,6 +168,7 @@ export async function doctor(configPath, { run = exec, env = process.env, node =
     line('signed-in browser', b.ok || idle, b.ok ? `Chrome on its own profile folder at ${b.cdpUrl}` : idle ? `not running; the engine starts ${set.app} on its own profile folder before the first run that needs it` : b.reason, set.app ? 'check that app, port and profileDir are right, and that the profile is signed in' : 'set "app" (the program that made the profile) so the engine starts the browser itself');
   }
   else if (cfg) skip('signed-in browser', NO_BROWSER);
+  if (cfg) line('browser logins', true, browserLine(dirname(cfg.db)));
   // Spillproof guards the switch to public. On by default; off means no line at all. Missing, setup offers it and installs nothing.
   if (cfg && spillproofOn(cfg.spillproof)) {
     const cmd = cfg.spillproof?.command || 'spillproof';

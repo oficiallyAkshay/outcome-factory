@@ -266,7 +266,7 @@ const WHY = { class: 'no cause class', 'loop-cause': 'no cause', origin: 'no pla
 /** What faults --reports prints: the count alone on the first line, then one line per bad group: its fingerprint and what is missing. */
 export function reportsLines(db, { plan = PLAN } = {}) {
   let last = null;
-  try { last = JSON.parse(db.kv(REPORTS_KEY) ?? 'null'); } catch {}
+  try { last = db.kvJson(REPORTS_KEY); } catch {}
   const lines = (last?.groups ?? []).map(g => `${g.fingerprint} ${WHY[g.why] ?? g.why}`);
   if (!last) lines.push('no look has read PostHog yet');
   else {
@@ -279,10 +279,33 @@ export function reportsLines(db, { plan = PLAN } = {}) {
 /** What faults --reports prints: the stored number, plus 1 for each sender with no classed report yet, plus 1 for a look older than 8 hours. */
 export function reportsNow(db, { plan = PLAN } = {}) {
   let last = null;
-  try { last = JSON.parse(db.kv(REPORTS_KEY) ?? 'null'); } catch {}
+  try { last = db.kvJson(REPORTS_KEY); } catch {}
   if (!last) return 1 + Object.keys(SENDERS).length;
   const stale = db.now() - last.at > (plan.reports?.lookStaleHours ?? 8) * HOUR;
   return (last.count ?? 0) + Object.values(last.senders ?? {}).filter(s => !s?.first).length + (stale ? 1 : 0);
+}
+
+// ---- The count on its own clock ----------------------------------------------------------------------------------------------
+// The bad-report count must not depend on the watcher ticket: a person may stop it, and `faults --reports` would then never leave
+// "no look has read PostHog yet". This read runs on the engine's clock with no agent. It reads the faults the way the look does,
+// stores REPORTS_KEY with reportCount, and makes no finding, ticket or question. It reads the vault item the watcher ticket names,
+// whatever the ticket's state: stopping the watcher stops its filing, not this check.
+export const COUNT_EVERY = HOUR;
+export async function readReportCount({ db, adapters = {}, fetchFn = globalThis.fetch, now = db.now(), every = COUNT_EVERY }) {
+  let last = null;
+  try { last = db.kvJson(REPORTS_KEY); } catch {}
+  if (last?.at != null && now - last.at < every) return null;
+  const ticket = db.tickets().find(t => t.job === JOB && /^\s*[-*]?\s*Vault item:/im.test(t.body ?? ''));
+  if (!ticket || ticket.intent === 'open') return null; // an open watcher stores the count with each look
+  const w = watcherOf(ticket.body), read = adapters.agent?.secrets;
+  if (typeof read !== 'function') throw fatal('the agent adapter cannot read vault items, so the report count cannot read PostHog');
+  const { POSTHOG_READ_KEY: key, POSTHOG_PROJECT_ID: project } = await read([
+    { env: 'POSTHOG_READ_KEY', vault: w.vault, item: w.item, field: PLAN.fields.key },
+    { env: 'POSTHOG_PROJECT_ID', vault: w.vault, item: w.item, field: PLAN.fields.project }]);
+  const faults = await hogql(fetchFn, { host: PLAN.host, project, key }, queries().faults);
+  const stored = { ...reportCount(faults, { now }), at: db.now() };
+  db.kvJson(REPORTS_KEY, stored);
+  return stored;
 }
 
 // ---- The look ------------------------------------------------------------------------------------------------------------
@@ -329,7 +352,7 @@ export async function posthogLook({ db, ticket, step = {}, adapters = {}, fetchF
   const [faults, usage] = [await hogql(fetchFn, at, q.faults), await hogql(fetchFn, at, q.usage)];
   const seen = findingsOf(faults, usage, { now, plan: { ...PLAN, days } });
   // Stored only after both reads answered: a failed look keeps the old number and the old time.
-  db.kv(REPORTS_KEY, JSON.stringify({ ...reportCount(faults, { now }), at: db.now() }));
+  db.kvJson(REPORTS_KEY, { ...reportCount(faults, { now }), at: db.now() });
   const lines = db.lines(ticket.id);
   if (!lines.length) throw fatal('the watcher has no Done-when line to wait on');
   // The questions open from before grouping close first, so their findings count as new reports to group.

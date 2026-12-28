@@ -10,7 +10,7 @@
 // This file is a leaf (src/db.mjs loads it).
 
 export const TYPES = ['ticket', 'question', 'pull-request', 'release', 'process', 'repository', 'time'];
-// What a "look-again" wait may name (an agent's `watches`): never a question, a repository or a time.
+// What a wait for a time may name as the thing it watches (thingOf below): never a question, a repository or a time.
 export const WATCHABLE = ['ticket', 'pull-request', 'release', 'process'];
 
 const s = v => typeof v === 'string' && v.length > 0;
@@ -45,7 +45,7 @@ export function deriveThing(until, output, run, look = {}) {
   return look.pr ? { type: 'pull-request', repo, number: look.pr } : { type: 'repository', repo };
 }
 
-// The thing a step output names: an explicit one that fits its `until`, else the one the `until` names. A look-again (a time) may name a
+// The thing a step output names: an explicit one that fits its `until`, else the one the `until` names. A wait for a time may name a
 // watched ticket, pull request, release or process; an event may name any; the other kinds always read their own.
 export function thingOf(output, run, look) {
   const t = output?.thing, u = output?.until;

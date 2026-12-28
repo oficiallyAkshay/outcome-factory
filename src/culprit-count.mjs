@@ -55,9 +55,9 @@ async function missed(read, ok, f) {
 
 // The stored number, or a fresh read when the stored one is older than READ_GAP_MS. A failed read with no number in the gap throws.
 export async function culpritCount(db, read, now = Date.now(), note = () => {}) {
-  const kept = JSON.parse(db.kv(KEY) ?? 'null');
+  const kept = db.kvJson(KEY);
   if (kept && now - kept.at < READ_GAP_MS) return kept.n;
   const n = await countCulprits(read, now, note);
-  db.kv(KEY, JSON.stringify({ at: now, n }));
+  db.kvJson(KEY, { at: now, n });
   return n;
 }

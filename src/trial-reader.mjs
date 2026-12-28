@@ -8,23 +8,22 @@
 // The trial stays out of the way: one at a time (a lock file), at low priority for the processor and the disk, waiting between changes
 // while the engine holds back new jobs for heat or load, at most MAX_RSS of memory (then it stops, and a stopped trial is no pass), and
 // it checks the free disk before it copies the board. The copy is removed at its end; a copy a crash left is removed at the engine's start.
-import { open } from './db.mjs';
+import { open, openReader } from './db.mjs';
 import { createApi } from './api.mjs';
 import { createFront } from './front.mjs';
 import { withCopy } from './trial-changes.mjs';
-import { DatabaseSync } from 'node:sqlite';
 import { request } from 'node:http';
 import { spawnSync } from 'node:child_process';
 import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, rmSync, statfsSync, statSync, writeSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { setPriority } from 'node:os';
 import { sleep } from './time.mjs';
+import { alive } from './proc-start.mjs';
 
 export const REPLAY = 5000;
 export const MAX_RSS = 1024 ** 3; // 1 GB
 const ROUTES = ['/api/tickets', '/api/questions', '/api/runs', '/api/lanes', '/api/stats', '/api/throughput'];
 const T = (db, id, o = {}) => ({ id, source: db.tracker() ?? 'trial', title: id, job: 'build', ...o });
-const alive = pid => { try { process.kill(pid, 0); return true; } catch (e) { return e.code !== 'ESRCH'; } };
 
 // The one trial at a time: a lock file beside the database holds the process of the trial that runs. A lock of a dead process is taken over.
 export function lockTrial(dbFile) {
@@ -46,8 +45,7 @@ export function readerHoldBack(dbFile) {
   return () => {
     let db;
     try {
-      db = new DatabaseSync(resolve(dbFile), { readOnly: true });
-      db.exec('PRAGMA busy_timeout=1000');
+      db = openReader(resolve(dbFile), 1000);
       const m = k => db.prepare('SELECT value FROM meta WHERE key=?').get(k)?.value ?? null;
       return !!(JSON.parse(m('heat') ?? 'null')?.machines?.length || m('guard_reason') || Number(m('capacity_until') ?? 0) > Date.now());
     } catch { return false; } finally { try { db?.close(); } catch { /* closed */ } }
@@ -178,4 +176,21 @@ export async function runReaderTrial({ guard, dbFile, lanes = [{ id: 'main', cat
   let on = false;
   if (switchOn && record.result === 'passed') { guard.turnOn('reader'); on = true; }
   return { record, on };
+}
+
+// At each engine start: the reader has no record yet (a first start, or none that passed) -> its trial runs on a copy of the board, one
+// at a time and at low priority, and on a pass switches the change on (the front process takes the port at the next start). A failed
+// record stays a day before the next try; a trial that throws leaves a failed record naming the cause. An owner's off is kept. Never throws.
+export async function readerTrialAtStart({ guard, run = runReaderTrial, now = Date.now, ...o }) {
+  try {
+    guard.register();
+    const e = guard.entry('reader');
+    if (guard.valid('reader') || e.override === 'off' || (e.record && now() - e.record.at < 24 * 60 * 60 * 1000)) return guard.active('reader') ? 'new' : 'old';
+    try { await run({ guard, now, ...o }); }
+    catch (err) {
+      if (!err.record) guard.record('reader', { checks: 0, mismatches: 0, error: String(err?.message ?? err).slice(0, 200) });
+      guard.reading('reader', { ok: false, detail: `the trial did not run: ${String(err?.message ?? err).slice(0, 120)}`, each: true });
+    }
+  } catch { /* the file cannot be written; the next start tries again */ }
+  return guard.active('reader') ? 'new' : 'old';
 }

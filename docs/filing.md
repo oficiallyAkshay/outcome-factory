@@ -228,7 +228,7 @@ These faults come from filing one real plan with 13 tickets. The filing check do
 | Order | An After row names each line that this line waits for, and no other. It only orders the card: `blockers` hold the tickets. | The card shows a wait that is not real, or hides one that is. |
 | Speed | Fetch the latest main of each repository before you read a rule, run a check or cut a branch. | The plan follows a rule that has changed. |
 | Speed | Give the reviewer the tickets with the outcome. Ask for at most 12 faults, then 6, then 3, each with its exact new text. | Deadlocks between tickets show only when the tickets are there. |
-| Files | Attach a design to each ticket that uses it, because a file on the outcome does not reach its tickets. Send a page as a zip: an agent gets only the first 20,000 characters of a text file in its prompt. | The builder never sees the design. |
+| Files | Attach a design to each ticket that uses it (on Linear, as an attachment or a file in the description, never in a comment), because a file on the outcome does not reach its tickets. Send a page as a zip: an agent gets only the first 20,000 characters of a text file in its prompt. | The builder never sees the design. |
 | After | Read each filed ticket again and compare its text, line, blockers and files with the plan. | The receipt shows that a ticket exists, not that it says the right thing. |
 
 ## 2. Run the command
@@ -311,6 +311,10 @@ under the same parent and Done-when line, its text naming its branch, pull reque
 the board copy with a note that names the new ticket. Closed ones stay as history. Until then the ticket starts no run;
 one the tracker refuses raises one alarm that names it and the reason, and is tried again after 15 minutes.
 
+## Which job a ticket takes
+
+A ticket takes the default job unless a `job:` label names another. A ticket whose text asks a person to pick or approve a look takes the design job. So does any other ticket of the default job whose text names a page, when the engine reads that it changes what a person sees: it reads the title and body once, before the first step. Write a `job:` label to keep such a ticket on the job it names ([the design runbook](reference/runbook.md#the-design-runbook)).
+
 ## A ticket's priority
 
 A plan ticket may carry `"priority"`: `urgent`, `high`, `medium` or `low`. The door sets it in the write that makes the ticket, so an
@@ -336,12 +340,14 @@ the text as it was, and a read that fails adds nothing.
 ## Fix tickets the engine files
 
 The engine files some fix tickets by itself: an engine fault that stopped a step, a red proof whose proof check found work missing
-or broke (or the same unread reason twice; at most one open under a line). A proof that code cannot read waits twice as long before each next read, up to a day, and is read at once when the cause clears. The cause is the reason code of the unread check-in, never its words, so two reasons that differ only in a number are one cause. After the second unread read for one cause, exactly one open fix ticket names the cause and the machine, also when the cause is the machine and not the repository (a checkout that is behind, a script in no branch), and the owner's Fix it on a watch finding. Each kind is one entry of the fix index in `src/fixes.mjs`: what files
+or broke (or the same unread reason twice; at most one open under a line). A proof that code cannot read waits twice as long before each next read, up to a day, and is read at once when the cause clears. The cause is the reason code of the unread check-in, never its words, so two reasons that differ only in a number are one cause. A read where the data has not landed yet is pending: it files no fix, resets no count of good cases in a row and is no failure. Unread is never a pass. Once every ticket under the line is closed, after 6 unread or pending reads in a row for one cause, or one day of them for a proof read once a day, exactly one open fix ticket names the cause and the machine, also when the cause is the machine and not the repository (a checkout that is behind, a script in no branch), and the owner's Fix it on a watch finding. Each kind is one entry of the fix index in `src/fixes.mjs`: what files
 it, its title and text, the ticket it goes under, the line it serves and the causes it fixes. One writer builds every one of them
 and files it through the ticket door (`fileChild`). One miss files one fix: before a proof miss or an outcome review files a fix, the engine
 compares it with every open build ticket of the whole outcome, not only of its own Done-when line. When one already covers the root cause (the
 session names it in `covered`, or the new title is a near-copy of its title), nothing new is filed and that ticket takes the line too. While a fix ticket for the same cause is open, a new finding joins it and files
 no copy. To add a fix kind, add an entry to the index.
+
+When a ticket under a Done-when line closes, the engine reads that line's proof once more: the wake. The read says whether the proof now passes, whether the data landed, and whether the proof needs a change. The wake comes on top of the proof's own clock and never replaces it. A fix filed for a red proof after a merge names the last merged ticket under the line: "The last change under this line was <ticket> (pull request <repository> #<number>), merged <time>. This failure may come from it." The engine writes only the facts it stored for that merge.
 
 A line with an open build ticket under it wakes no proof-check agent for a bad reading alone: the work is on its way. The line goes to the
 why step once for each build ticket that lands and still leaves a miss, and once when a proof that had held breaks. The step gets each open
@@ -391,18 +397,14 @@ A build files no ticket. A `new` part is sent back once to finish it now. A part
 ticket as one record, `{ missing: [{ part, state, repo }], findings }`, and the build ends; its done comment names each part. The
 findings of a result whose `gate` is `fail` that are not the owner's call go into the same record. The review of the outcome reads
 the record and files the fewest tickets that cover it. A ticket has no review when it has no parent, or its parent is closed or is no
-outcome with a review of its own. Its `new` parts and those findings are then its own work, so the ticket stays open and looks again, as for
-an `own` part. After 5 looks with the same parts open and nothing committed, the step ends with the fault code `stuck`: the engine files one
-fix for it or raises one alarm, and asks nothing. A `filing` plan from a build whose ticket does not file tickets goes back once; when it
+outcome with a review of its own. Its `new` parts and those findings then go back to the build once, and a part left after that is kept
+on the ticket. A `filing` plan from a build whose ticket does not file tickets goes back once; when it
 comes again, nothing is filed and its titles are stored as missing parts. The same build is refused at `outcome-factory file` and the API. The setting `filing.leftoverParts` does nothing now; a config that has it still loads. An entry
 that an open ticket already holds is `{"part", "ticket"}` and is not recorded. A `new` part whose text equals the build's title or one
-of its Done-when lines exactly is the ticket itself: the ticket stays open. For a `running` or `own` part the build is asked once to
-end with `"status":"waiting"`, `"waitsFor":"look-again"`, `"lookIn"` (the minutes to its next look) and `"watches"` (the ticket, pull request, release or process it watches, typed; one with no typed thing goes back once). A build that lists the
-part again waits too: its first look is in 30 minutes, and each next one is twice as far, up to a day. The ticket stays open, its run
-holds no slot while it waits, and the same run looks again at that time. A build whose branch holds commits not on main does not wait
-in its build step: the look may need its own merge. Its run lands the work first, then waits, and the look
-comes after the merge. A look that finds it right ends the ticket; one that finds a fault commits a fix, which goes out as a second
-change on the same ticket.
+of its Done-when lines exactly is the ticket itself. A ticket never waits to look again and never holds for a live check: it closes when its
+work merges. A `running` or `own` part is noted on the ticket and left to the line's proof, which reads it on its own clock and once more
+when the ticket closes. A run that waited to look again, or held for a live check, when the engine updated ends as done at start, and the
+proof of its line is read.
 
 A review's findings are filed once, by its plan: the engine files nothing from a review's summary. A review that lists an open part in
 its `leftOut` field with no ticket for it is sent back once to add the ticket, with its line and its repository. An entry is held by

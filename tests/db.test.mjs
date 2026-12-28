@@ -223,6 +223,13 @@ test('the account pool tables come from a migration, and the intake table has on
   db.close();
 });
 
+test('a read of the steps of one id by its name uses an index, not a scan of every done step', () => {
+  const db = open(':memory:');
+  const plan = db.raw.prepare(`EXPLAIN QUERY PLAN SELECT 1 FROM steps s WHERE s.id=? AND s.state='done' AND s.at>?`).all('build/merged', 0).map(r => r.detail).join('\n');
+  assert.match(plan, /USING (COVERING )?INDEX steps_id/);
+  db.close();
+});
+
 test('a step restart after a wait or a redo does not count as a crash cut-off', () => {
   const db = open(':memory:');
   db.upsertTicket({ id: 'a', source: 'test', job: 'build', outcome: 'x' });
@@ -542,4 +549,21 @@ test('keyed parses the bodies of a stored list once, and a write to that list pa
     db.addEntry({ ticket: 'K', kind: 'note', key: 'kp:5', body: { text: 't', read: { n: 5 } } });
     assert.deepEqual(db.keyed('kp:').map(e => e.body.read.n), [0, 1, 2, 3, 4, 5]);
   } finally { JSON.parse = real; }
+});
+
+test('a run that waits keeps no end time, so a 15 day old waiting run keeps its inputs, and the database refuses an open run with an end time', () => {
+  let t = 0;
+  const db = open(':memory:', { now: () => t });
+  db.upsertTicket({ id: 'T-1', source: 't', job: 'build' });
+  db.startRun({ id: 'wait', ticket: 'T-1', job: 'build' });
+  db.recordInputs('wait', 'a', { command: 'the waiting prompt' });
+  assert.ok(db.moveRun('wait', ['running'], 'waiting'));
+  const row = db.raw.prepare(`SELECT ended, left_slot FROM runs WHERE id='wait'`).get();
+  assert.equal(row.ended, null, 'a wait ends nothing');
+  assert.equal(row.left_slot, 0, 'it records when the run left its slot');
+  t = 15 * DAY;
+  assert.equal(db.pruneRunInputs(), 0);
+  assert.equal(db.runInputs('wait').length, 1, 'the inputs of a waiting run stay');
+  assert.throws(() => db.raw.prepare(`UPDATE runs SET ended=5 WHERE id='wait'`).run(), /a run that is open has no end time/);
+  assert.throws(() => db.raw.prepare(`INSERT INTO runs (id, ticket, job, state, started, ended) VALUES ('x','T-1','build','running',1,2)`).run(), /a run that is open has no end time/);
 });

@@ -14,7 +14,7 @@
 // every loop slower raises the bar in step. Ticks, whole-board reads and list builds are counted against fixed limits.
 // Lower the bar by environment variable to see the test fail: OF_REPLAY_BUSY_MAX=1 node --test tests/serve-idle-*.test.mjs
 import { spawn } from 'node:child_process';
-import { Agent, request } from 'node:http';
+import { Agent, request, createServer } from 'node:http';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -139,11 +139,14 @@ async function engine(path) {
   const db = open(path, { log: () => {} });
   const slots = Number(process.env.OF_REPLAY_JOBS ?? 1); // a slot for each running job, so the engine stops none of them
   const adapters = process.env.OF_REPLAY_LIVE ? { tracker: liveTracker(() => wake()) } : {};
-  // No side job starts (sideJobs 0): a review takes no slot, so on this board each open outcome's review would run and leave a report, and
-  // the window would measure those starts, not an engine at rest.
-  const ctl = createController(db, { between: true, lanes: [{ id: 'm', catchAll: true, slots }], slots, sideJobs: 0, ttl: DAY, log: () => {}, runbooks, waits, code: {}, adapters, process: { db: path, engine: JOB_ENGINE } });
+  // No side job starts (a pool of reviews with 0 slots, and sideJobs 0): a review takes no slot, so on this board each open outcome's
+  // review would run and leave a report, and the window would measure those starts, not an engine at rest.
+  const ctl = createController(db, { between: true, lanes: [{ id: 'm', catchAll: true, slots }], pools: [{ id: 'reviews', jobs: ['review'], slots: 0 }], slots, sideJobs: 0, ttl: DAY, log: () => {}, runbooks, waits, code: {}, adapters, process: { db: path, engine: JOB_ENGINE } });
   const api = createApi(db, { token: 't', lanes: [{ id: 'm', catchAll: true, slots }], slots, log: () => {} });
   await new Promise(r => api.listen(0, '127.0.0.1', r));
+  // The front process (the load test) passes what it does not hold on to the engine over this socket, as it does live.
+  let sock = null;
+  if (process.env.OF_REPLAY_SOCKET) { sock = createServer((q, s) => api.emit('request', q, s)); await new Promise(r => sock.listen(process.env.OF_REPLAY_SOCKET, r)); }
   const one = serial(() => {});
   let timer = null;
   const arm = () => { clearTimeout(timer); const ms = ctl.nextDue(); if (ms != null) timer = setTimeout(() => wake(), Math.min(Math.max(ms + 5, 1000), 2 ** 31 - 1)); };
@@ -170,7 +173,7 @@ async function engine(path) {
       db.allLines = lines;
       process.send({ busy: (c.user + c.system) / 1000 / wall, cpuMs: (c.user + c.system) / 1000, calibMs: (before + calibrate()) / 2, ticks: n, builds, writes: stamp() - w0 });
     }
-    if (m.stop) { clearTimeout(timer); clearInterval(beat); api.closeAllConnections?.(); api.close(); await ctl.shutdown({ grace: 10 }); db.close(); process.exit(0); }
+    if (m.stop) { clearTimeout(timer); clearInterval(beat); api.closeAllConnections?.(); api.close(); sock?.closeAllConnections?.(); sock?.close(); await ctl.shutdown({ grace: 10 }); db.close(); process.exit(0); }
   });
   process.send({ port: api.address().port });
 }

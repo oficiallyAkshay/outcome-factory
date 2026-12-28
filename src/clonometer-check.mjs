@@ -5,6 +5,7 @@
 // This file stays a leaf (adapters/github.mjs imports it), so it imports no kernel. The facts come from the hub (adapters/github.mjs counterFacts); this file only judges them.
 
 export const CLONOMETER_ACTION = 'oficiallyAkshay/clonometer';
+export const TOKEN_SECRET = 'TRAFFIC_TOKEN';
 export const BADGE_FILE = 'badges/clones.json';
 // A workflow runs the counter when it names the action by owner, or by the owner of its own repository (a checkout of the action, then a local use).
 export const runsCounter = text => String(text ?? '').includes(CLONOMETER_ACTION) || /\$\{\{\s*github\.repository_owner\s*\}\}\/clonometer\b/.test(String(text ?? ''));
@@ -22,7 +23,7 @@ export function judge(f, now = Date.now()) {
   const faults = [];
   if (!flows.length) faults.push('no workflow runs the counter on the default branch');
   else if (!flows.some(w => w.conclusion)) { if (!flows.some(w => waiting(w, now))) faults.push('the counter has no finished run'); }
-  else if (flows.every(w => !w.conclusion || (w.conclusion === 'failure' && w.before !== 'success'))) faults.push('the last finished run of the counter failed');
+  else if (flows.every(w => !w.conclusion || (w.conclusion === 'failure' && w.before !== 'success'))) faults.push(f.tokenMissing ? `the last finished run of the counter failed because the repository has no ${TOKEN_SECRET} secret: add it` : 'the last finished run of the counter failed');
   if (!String(f.readme ?? '').includes(BADGE_FILE)) faults.push(`the README does not read ${BADGE_FILE}`);
   return faults.length ? `${faults.join('; ')}` : null;
 }
@@ -75,7 +76,8 @@ export async function watchClonometer(db, hubs, { kernel, make, guard = (_s, _x,
     try { facts = await guard(slug, [...known.keys()], () => hub.counterFacts()); } catch (e) { unread.push(`${slug}: ${e?.message ?? e}`); continue; }
     if (typeof facts === 'symbol') continue; // refused before: not read this pass
     const why = judge(facts);
-    if (why) { db.alarm({ key: alarmKey(slug), text: `${slug}: ${why}` }); raised.push(slug); }
+    // A failed counter in a repository with no token secret is the owner's to fix (a token only he can make): no engine ticket can clear it.
+    if (why) { db.alarm({ key: alarmKey(slug), text: `${slug}: ${why}`, ...(facts.tokenMissing && { class: 'owner' }) }); raised.push(slug); }
     else db.clearAlarm(alarmKey(slug));
   }
   if (whole) for (const a of db.alarms()) if (a.key.startsWith('clonometer:') && !seen.has(a.key.slice(11))) db.clearAlarm(a.key);

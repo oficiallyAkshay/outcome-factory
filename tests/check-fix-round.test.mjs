@@ -152,7 +152,7 @@ test('a fix round for a refused note tells the agent to update the open pull req
   assert.equal(res.state, 'done', JSON.stringify(res));
   assert.match(prompts[1], /Rule 2, short sentences/, "the fix round holds the gate's words");
   assert.match(prompts[1], /update the open one of this branch with `gh pr edit`/);
-  assert.match(prompts[1], /`Title:`, `Note:`, `Picture:` and `Steps:`/);
+  assert.match(prompts[1], /`Title:`, `Note:` and `Picture:`/);
 });
 
 // The installed engine holds only the package's files: a script that src/ imports (the note check above) ships with it.
@@ -223,6 +223,23 @@ test('a failing check counts when main is green, still running or holds no run o
     assert.deepEqual((await view(main).checks(3)).failing, ['lint'], name);
   }
   assert.deepEqual((await view([{ id: 2, name: 'lint', status: 'completed', conclusion: 'failure' }, { id: 1, name: 'lint', status: 'completed', conclusion: 'success' }]).checks(3)).failing, [], 'newest run on main red');
+});
+
+// Replay of the stuck landing of a pull request whose `gate` failed only because its jobs were cancelled, while the newest `gate` run on
+// main was cancelled too (each push to main cancels the run before it). A cancelled run on main says nothing of main: the failure stays
+// the branch's, so the agent is told of a failed check and not "open and not merged" again and again.
+test('a check cancelled on main is no proof that main is red', async () => {
+  const gh = async (cmd, args) => {
+    const line = [cmd, ...args].join(' ');
+    if (line.includes('api rate_limit')) return JSON.stringify({ resources: { core: { remaining: 5000, reset: 9e9 }, graphql: { remaining: 5000, reset: 9e9 } } });
+    if (line.includes('commits/main/check-runs')) return JSON.stringify({ check_runs: [{ id: 1, name: 'gate', status: 'completed', conclusion: 'cancelled' }] });
+    if (line.startsWith('gh pr view')) return JSON.stringify({ state: 'OPEN', baseRefName: 'main', statusCheckRollup: [{ __typename: 'CheckRun', name: 'gate', status: 'COMPLETED', conclusion: 'FAILURE' }] });
+    return '';
+  };
+  const hub = github({ repo: 'o/r', run: gh });
+  const checks = (await hub.pr(3)).checks;
+  assert.deepEqual(checks.failing, ['gate']);
+  assert.equal(checks.onMain, undefined);
 });
 
 // The failing log of a run that holds several failed jobs keeps every job's own last lines: a long job never crowds the others out
@@ -341,4 +358,14 @@ test('a passing test that prints an Error line does not crowd out a failing test
   const out = failedLogTail([...noise, ...fails, ...tail, 'test\tRun\t##[error]Process completed with exit code 1.'].join('\n'));
   assert.match(out, /✖ plan\(\) over 10,000 tickets/);
   assert.match(out, /✖ every alarm raise/);
+});
+
+test('a file that failed first and passed on the second try of its job is no failed test; another job keeps its lines', () => {
+  const at = '2026-12-28T07:00:00.0000000Z ', job = (j, ...lines) => lines.map(l => `${j}\trun\t${at}${l}`);
+  const log = [...job('test 1', '✖ comes and goes (3ms)', '✖ is broken (3ms)', 'tests: second try of 2 failed files: tests/a.test.mjs, tests/b.test.mjs', '✔ comes and goes (3ms)', '✖ is broken (3ms)'),
+    ...job('test 2', '✖ fails elsewhere (3ms)')].join('\n');
+  assert.deepEqual(failedTestsIn(log).map(t => t.name), ['is broken', 'fails elsewhere']);
+  assert.doesNotMatch(failedLogTail(log), /✖ comes and goes/);
+  const one = log.split('\n').slice(0, 5).map(l => l.split('\t')[2]).join('\n'); // the log of one job, as the search reads it
+  assert.deepEqual(failedTestsIn(one).map(t => t.name), ['is broken']);
 });
