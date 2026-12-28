@@ -1,0 +1,1 @@
+A new job, twin-seeds, runs the twin pass test with no fault planted on seeds 1 to 20 at 200 changes, one matrix entry for each seed, by hand or once a week and never on a pull request. Each seed writes its result to the run summary.
