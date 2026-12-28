@@ -485,8 +485,8 @@ A note may also carry `spot`: `{ picture, x, y, w, h }`, a picture of the open q
 notes, newest first, with only the entries of versions newer than `since`. Without `since`, every entry. No entry has an
 audience: an older feed's `audience` is dropped when the engine reads it. Each entry holds `version`,
 `date`, `title` (2 to 6 words on what the user can now do; every entry has one), `sentence` (the note, one sentence), `picture` (an https link to its drawn
-picture, which never moves; absent when it has none) and `steps` (the in-app walkthrough: a list of `{ target, text, until? }`, the control a
-step marks, what it says and the action that moves it on; absent when it has none). An older feed is read in this shape: its `line` is the
+picture, which never moves; absent when it has none) and `steps` (an older entry's in-app walkthrough: a list of `{ target, text, until? }`; a new
+entry has none). An older feed is read in this shape: its `line` is the
 sentence, a still is the picture, and a motion is dropped.
 The app keeps the version it last showed and sends it as `since`, so it shows what is new since it was last opened. The engine reads
 the feed from `releases/latest/download/notes.json` of the repository it updates from and keeps a good read 5 minutes. No release
