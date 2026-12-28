@@ -508,3 +508,12 @@ test('auditWhole: a ticket filed from findings (title ends in a findings line ke
   m.c.db.tickets = () => [{ id: m.c.ticket.id, title: 'Audit round repeated-shape [sample-findings]', parent: 'P' }, { id: 'P', title: 'Parent: Sample is audited on a schedule' }];
   assert.deepEqual(await entry('auditWhole')(m.c), GO);
 });
+
+test('auditWhole: a findings ticket whose title key is escaped or followed by another key owes no skill and no parts (repeated-shape fault)', async () => {
+  for (const title of ['Audit round repeated-shape \\[sample-findings\\]', 'Audit round repeated-shape [sample-findings] [other-key]']) {
+    const m = mk({ out: { status: 'done', result: 'r' } });
+    m.c.runbook = { id: 'build', steps: [m.c.step] };
+    m.c.db.tickets = () => [{ id: m.c.ticket.id, title, parent: 'P' }, { id: 'P', title: 'Parent: Sample is audited on a schedule' }];
+    assert.deepEqual(await entry('auditWhole')(m.c), GO, title);
+  }
+});
