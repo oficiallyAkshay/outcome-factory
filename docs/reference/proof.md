@@ -51,6 +51,8 @@ The one pass over the old proofs of open outcomes. It reuses the code reader of 
 - A `judged-text` proof that stays and has no `measure` gets one, in the words of its line.
 - A judged yes proof that names no evidence (`proof audit --no-evidence`) gets the evidence its words name when code can read it (a pull request written `owner/name#12`, a web address). Otherwise the line's reason on its outcome says the proof lacks evidence, so the audit lists it as an exception.
 
+The engine runs this pass with `--apply` by itself: seven minutes after start, then every 6 hours (so at least once a day, and a restart does not reset the clock). It runs on the engine Mac, with the same code reader, and names the exceptions on the report ticket as the command does. A fault of the pass raises the alarm `proofConvert`.
+
 Without `--apply` it writes nothing and prints what it would do: one row for each line, then a summary row with the counts and the audit number before (and after, with `--apply`).
 
 ## proof shape
