@@ -4,7 +4,7 @@
 // questions, and 8 jobs that write acts, steps and entries as live jobs do. The engine is the child of serve-idle.mjs; the client
 // is a process of its own (load-client.mjs). Each request's wait is printed in one table, with a fixed loop of the same machine as
 // its yardstick, so a slow CI Mac does not fail it by itself.
-import { spawn } from 'node:child_process';
+import { spawn, fork } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { open } from '../../src/db.mjs';
 
 const ENGINE = fileURLToPath(new URL('./serve-idle.mjs', import.meta.url));
+const FRONT = fileURLToPath(new URL('../../src/front-main.mjs', import.meta.url));
 const CLIENT = fileURLToPath(new URL('./load-client.mjs', import.meta.url));
 export const OUTCOMES = 320, PER_OUTCOME = 19, JOBS = 8, QUESTIONS = 120, CLOSED_SHARE = 0.88;
 export const WINDOW_MS = 10_000;
@@ -87,14 +88,19 @@ export async function run() {
   const { db: made, cards, running } = board(path);
   made.close();
   const built = Date.now() - began;
-  const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', ENGINE], { env: { ...process.env, OF_REPLAY_ENGINE: path, OF_REPLAY_JOBS: String(JOBS) }, stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
+  const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', ENGINE], { env: { ...process.env, OF_REPLAY_ENGINE: path, OF_REPLAY_JOBS: String(JOBS), OF_REPLAY_SOCKET: join(dir, 'engine.sock') }, stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
   child.on('error', () => {});
   const job = open(path, { log: () => {} });
   const timers = [];
-  let client;
+  let client, front = null;
   try {
     const port = await new Promise((ok, no) => { child.once('message', m => ok(m.port)); child.once('exit', c => no(new Error(`the engine exited ${c}`))); });
     await new Promise(r => setTimeout(r, 1000)); // the engine's first tick has run before it names its port
+    // The window reads through the front process, as the app does live: the real src/front-main.mjs on the engine's socket.
+    front = fork(FRONT, [], { stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
+    front.on('error', () => {});
+    const frontPort = await new Promise((ok, no) => { front.once('message', m => (m.bound ? ok(m.bound) : no(new Error(m.failed ?? 'the front refused')))); front.once('exit', c => no(new Error(`the front exited ${c}`))); front.send({ socket: join(dir, 'engine.sock'), token: 't', db: path, web: null, port: 0 }); });
+    await new Promise(r => setTimeout(r, 1500)); // the front's first ready answers
     const calibBefore = calibrate();
     // Each job (this process, on its own connection, as a job process does) writes what its agent does after 2 to 8 s, a step every
     // 30 s and an entry every 10 s, the jobs not in step with each other.
@@ -106,7 +112,7 @@ export async function run() {
       timers.push(setTimeout(() => { job.setStep(id, 'build/merged', 'running', { act: `step ${n}` }); timers.push(setInterval(() => job.setStep(id, 'build/merged', 'running', { act: `step ${n}` }), 30_000)); }, 3000 + j * 1000));
       timers.push(setInterval(() => job.addEntry({ ticket: id.slice(0, -2), kind: 'note', round: 1, key: `job:${id}:${n++}`, body: { text: 'What the job did.' } }), 10_000 + j * 700));
     });
-    client = spawn(process.execPath, [CLIENT, `http://127.0.0.1:${port}`, String(WINDOW_MS), cards.join(',')], { stdio: ['ignore', 'pipe', 'inherit'] });
+    client = spawn(process.execPath, [CLIENT, `http://127.0.0.1:${frontPort}`, String(WINDOW_MS), cards.join(',')], { stdio: ['ignore', 'pipe', 'inherit'] });
     let out = '';
     client.stdout.on('data', d => { out += d; });
     await new Promise((ok, no) => { client.once('exit', ok); client.once('error', no); });
@@ -115,6 +121,7 @@ export async function run() {
   } finally {
     for (const t of timers) { clearInterval(t); clearTimeout(t); }
     if (client && client.exitCode === null) client.kill('SIGKILL');
+    if (front && front.exitCode === null) front.kill('SIGKILL');
     if (child.exitCode === null && child.signalCode === null) {
       const gone = new Promise(r => child.once('exit', r));
       child.send({ stop: true });

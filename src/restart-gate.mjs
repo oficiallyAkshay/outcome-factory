@@ -54,7 +54,7 @@ export function restartCheck(db, t, { side = [], cap = null, placed = false, hol
   const hold = (cause, quiet = false) => ({ ok: false, cause, run: last.id, quiet });
   if (by === 'waits' || by === 'fix') {
     const named = stop?.on?.length ? stop.on : (db.runSteps(last.id).flatMap(s => s.output?.waitsOn ?? []));
-    if (named.length && named.every(id => closedAfter(db, id, last.ended ?? last.started))) return ok('b');
+    if (named.length && named.every(id => closedAfter(db, id, last.started))) return ok('b'); // closed after the run began: a close while the run was still going counts, or the ticket waits for ever on what already ended
     // A wait for a ticket that is still open names what it waits for: a wait, never a fault. Only a wait on tickets that were already closed is one.
     const stillOpen = named.some(id => { const w = db.ticket(id); return w && !CLOSED_STAGE.includes(w.stage); });
     return hold(`it waited for ${named.join(', ') || 'a ticket'}, and nothing it waited for ended after that run`, stillOpen);
@@ -100,10 +100,10 @@ export function noteClears(db, side = []) {
     let g; try { g = restartCheck(db, t, { side, hashes }); } catch { continue; }
     const clear = g.ok && /^[bcf]$/.test(g.rule);
     if (prior && JSON.parse(prior).run === last.id) {
-      if (!clear) { db.kvDelete(`${CLEARED}${t.id}`); db.kv(`${DROPPED}${t.id}`, JSON.stringify({ run: last.id, rule: JSON.parse(prior).rule, why: g.ok ? `rule ${g.rule} is no cause` : g.cause, at: now })); } // the entry is cleared and says why
+      if (!clear) { db.kvDelete(`${CLEARED}${t.id}`); db.kvJson(`${DROPPED}${t.id}`, { run: last.id, rule: JSON.parse(prior).rule, why: g.ok ? `rule ${g.rule} is no cause` : g.cause, at: now }); } // the entry is cleared and says why
       continue;
     } // a cause the rule no longer bears out is no cause: its entry would count the ticket as overdue for ever
-    if (clear) db.kv(`${CLEARED}${t.id}`, JSON.stringify({ run: last.id, rule: g.rule, at: now }));
+    if (clear) db.kvJson(`${CLEARED}${t.id}`, { run: last.id, rule: g.rule, at: now });
   }
 }
 

@@ -222,7 +222,7 @@ export const HELD_ON = 'proofsched:heldon:', HELD_AFTER = 15 * 60_000;
 const WAIT = 'proofwait:', WAIT_KEEP = 200;
 export function proofWaited(db, d, run, heldOn = null) {
   const started = db.now();
-  db.kv(WAIT + run, JSON.stringify({ run, outcome: d.outcome, at: d.at, started, waited_ms: Math.max(0, started - d.at), ...(heldOn ? { held: heldOn } : {}), ...(d.manual ? { manual: true } : {}) }));
+  db.kvJson(WAIT + run, { run, outcome: d.outcome, at: d.at, started, waited_ms: Math.max(0, started - d.at), ...(heldOn ? { held: heldOn } : {}), ...(d.manual ? { manual: true } : {}) });
   for (const k of db.kvKeys(WAIT).map(k => [k, db.kvJson(k).started]).sort((a, b) => b[1] - a[1]).slice(WAIT_KEEP).map(x => x[0])) db.kvDelete(k);
 }
 // The newest `n` waits, newest first: [{ run, outcome, at, started, waited_ms, held?, manual? }].
@@ -344,11 +344,11 @@ export function scheduleProofs(db, now = db.now(), { paused = () => false } = {}
         if (!(recheckDue(db, outcome, l) && !lockOn(db, outcome, l).open) && clockAt(t.clock, unlock, full) > now) { extra.push(l.line); db.kv(FULL + k, String(full ?? unlock)); } else db.kv(FULL + k, String(now));
       }
       for (const l of due) { db.kv(LAST + lid(outcome, l), String(now)); db.kvDelete(HELD + lid(outcome, l)); if (!lockOn(db, outcome, l).open) rechecked(db, outcome, l); }
-      db.kv(PENDING + outcome, JSON.stringify({ at: now, lines: due.map(l => l.line), ...(extra.length ? { extra } : {}), ...(wake.length ? { wake } : {}) }));
+      db.kvJson(PENDING + outcome, { at: now, lines: due.map(l => l.line), ...(extra.length ? { extra } : {}), ...(wake.length ? { wake } : {}) });
       // A line the owner asked to check that fell due here is read by this check and counts as usual.
       for (const prefix of [ASKED, COUNTED]) {
         const left = askedLines(db, outcome, prefix).filter(n => !due.some(l => l.line === n));
-        if (left.length) db.kv(prefix + outcome, JSON.stringify(left)); else db.kvDelete(prefix + outcome);
+        if (left.length) db.kvJson(prefix + outcome, left); else db.kvDelete(prefix + outcome);
       }
     });
     added.push({ outcome, at: now, lines: due.map(l => l.line) });
@@ -362,7 +362,7 @@ export function scheduleProofs(db, now = db.now(), { paused = () => false } = {}
       const outcome = k.slice(prefix.length), lines = askedLines(db, outcome, prefix);
       if (!open(db, outcome) || !lines.length) { db.kvDelete(k); continue; }
       if (db.kv(PENDING + outcome) !== null) continue;
-      db.tx(() => { db.kv(PENDING + outcome, JSON.stringify({ at: now, lines, ...mark })); db.kvDelete(k); });
+      db.tx(() => { db.kvJson(PENDING + outcome, { at: now, lines, ...mark }); db.kvDelete(k); });
       added.push({ outcome, at: now, lines, ...mark });
     }
   }
@@ -380,7 +380,7 @@ export function askCheck(db, outcome, line, { count = false } = {}) {
   if (p && JSON.parse(p).lines?.includes(line)) return true;
   const had = askedLines(db, outcome, prefix);
   if (count && had.includes(line)) return false;
-  if (!had.includes(line)) db.kv(prefix + outcome, JSON.stringify([...had, line]));
+  if (!had.includes(line)) db.kvJson(prefix + outcome, [...had, line]);
   return true;
 }
 

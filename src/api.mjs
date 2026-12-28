@@ -12,7 +12,7 @@ import { readFile, realpath, stat } from 'node:fs/promises';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { writeLimiter } from './pr-limit.mjs';
 import { jobToken } from '../adapters/agent/job-gh.mjs';
-import { join, extname, relative, isAbsolute, sep, dirname, resolve } from 'node:path';
+import { join, relative, isAbsolute, sep, dirname, resolve } from 'node:path';
 import { PLACE_ENTRIES, explainer, board, usage, workingRuns, checkingRuns, outcomeKey, holdersOf, urgentCounts } from './router.mjs';
 import { whyView, checkUnexplained } from './slot-reasons.mjs';
 import { cellView, remoteHold, seats, limitOf, cells, burstCells } from './place.mjs';
@@ -36,7 +36,8 @@ import { settings, saveSettings, saveLanes, saveLaneOrder, setLaneMode, setLaneS
 import { assertValid } from './schema.mjs';
 import { bodySpec, bodyFaults } from './request-bodies.mjs';
 import { reopenForPicks } from './picks.mjs';
-import { isOff, askedOf, startSetup } from './npm-setup.mjs';
+import { isOff, askedOf, startSetup, recordsOf as npmRecords, advanceSteps } from './npm-setup.mjs';
+import { runSetup, stopSetup, isActive, unfinished, sweepTemp } from './npm-run.mjs';
 import { rewriteQuestion, settleUnneeded } from './questions.mjs';
 import { keepSpot } from './spot.mjs';
 import { tracked, doneWhenDetail, CANCEL_CAUSES, OPEN_RUN, CLOSED_STAGE } from './stage.mjs';
@@ -79,7 +80,6 @@ import { once } from './idempotency.mjs';
 import { writeStatus } from './status-write.mjs';
 import { readFacts, writeFacts } from './engine-facts.mjs';
 
-const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript', '.svg': 'image/svg+xml', '.json': 'application/json' };
 // The API answers only a request whose Host names this machine (a DNS-rebound name is refused), and only a page
 // served by the engine itself, or listed in "cors", may call it from a browser.
 const PAGE_HOST = /^([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\.page\.localhost(?::\d+)?$/;
@@ -294,7 +294,9 @@ function parseUrl(target) {
   try { return new URL(target, 'http://x'); } catch { throw httpError(400, 'bad request target'); }
 }
 
-export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, pools = [], laneOrder = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], proxy = {}, tailscaleRun = null, pageServer = null, pushFetch = undefined, hooks: hookOpts, repos = null, agent = null, log = console.error, jobs = [], outcomeJob = undefined, tools = integrations(), stream = {}, changes = null, light = null, limits = {}, chatContract = () => null, paused = () => false, onSettings = () => {}, updates = null, githubFor = null, tracker: trackerOpt = null, rules = {}, browserApps = [], meters = {}, guard = {}, impactReaders = null, windowTimes = null, reportCommands = {}, caller = callerOf, machine = createMeters({ config: meters, guard, base: configFile ? dirname(resolve(configFile)) : process.cwd() }) } = {}) {
+// A save is confirmed inside this many milliseconds, whatever board work is still running behind it.
+export const SAVE_WAIT_MS = 800;
+export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, pools = [], laneOrder = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], proxy = {}, tailscaleRun = null, pageServer = null, pushFetch = undefined, hooks: hookOpts, repos = null, agent = null, log = console.error, jobs = [], outcomeJob = undefined, tools = integrations(), stream = {}, changes = null, light = null, limits = {}, chatContract = () => null, paused = () => false, onSettings = () => {}, updates = null, githubFor = null, npmSetup = null, tracker: trackerOpt = null, rules = {}, browserApps = [], meters = {}, guard = {}, impactReaders = null, windowTimes = null, reportCommands = {}, caller = callerOf, machine = createMeters({ config: meters, guard, base: configFile ? dirname(resolve(configFile)) : process.cwd() }) } = {}) {
   // An engine passes the memory it holds (the pause, the layout, the agent, the updater, the meters); a process with only the database passes none.
   // Either way every answer below reads these facts from the record (src/engine-facts.mjs): the engine writes the record before it answers.
   const given = arguments[1] ?? {};
@@ -887,13 +889,17 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       if (!headTest()(t) && !db.children(t.id).length) throw httpError(400, 'a stop sign goes on an outcome only', { code: 'not_outcome' });
       const started = under(t.id).slice(1).some(id => db.ticket(id)?.stage === 'done' || db.runsOf(id).length > 0);
       const [state, intent] = b.signed ? ['Backlog', 'held'] : [started ? 'In Progress' : 'Todo', 'open'];
-      if (tracker?.moveTo && tracked(t, tracker.name)) {
-        let took;
-        try { took = await writeStatus({ db, tracker, id: t.id, status: state, cause: 'sign' }); }
-        catch (e) { throw httpError(502, `the tracker did not take it: ${String(e.message ?? e).slice(0, 160)}`); }
-        if (!took) throw httpError(502, `the tracker has no ${state} state for ${t.id}`);
-      }
+      // The sign is saved here first and confirmed at once; the tracker write is board work and never holds the confirmation past SAVE_WAIT_MS.
+      // A tracker that refuses puts the old sign back, whether it answers inside the wait or after it.
+      const before = { id: t.id, source: t.source, intent: t.intent, signed: t.signed ?? false };
       db.upsertTicket({ id: t.id, source: t.source, intent, signed: b.signed });
+      if (tracker?.moveTo && tracked(t, tracker.name)) {
+        const write = writeStatus({ db, tracker, id: t.id, status: state, cause: 'sign' }).then(took => { if (!took) throw new Error(`the tracker has no ${state} state for ${t.id}`); });
+        const undo = e => { db.upsertTicket(before); db.wake(); return e; };
+        const first = await Promise.race([write.then(() => null, e => ({ e })), new Promise(r => setTimeout(() => r(false), SAVE_WAIT_MS).unref())]);
+        if (first === false) write.catch(e => { undo(e); log(`sign of ${t.id} was refused by the tracker and put back: ${String(e.message ?? e).slice(0, 160)}`); });
+        else if (first) { undo(first.e); throw httpError(502, `the tracker did not take it: ${String(first.e.message ?? first.e).slice(0, 160)}`); }
+      }
       settleUnneeded(db, [t.id]);
       db.wake();
       json(res, 200, placed([db.ticket(t.id)])[0]);
@@ -921,10 +927,31 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     } },
     // Set up npm on the quiet row: the package is no longer put off, its setup runs, and each ticket that ended for it opens again (src/npm-setup.mjs).
     { method: 'POST', path: '/api/npm-setup/start', handler: async ({ req, res }) => {
+      await ownerOnly(req, 'starts an npm setup');
       const b = await body(req), pkg = typeof b.package === 'string' ? b.package.trim() : '';
       if (!pkg) throw httpError(400, 'package is the name on npm');
       if (!isOff(db, pkg) && !askedOf(db, pkg).some(x => x.state === 'ended')) throw httpError(404, 'that package is not put off');
-      json(res, 200, { package: pkg, opened: startSetup(db, pkg, { tracker: tracker?.name }) });
+      json(res, 200, { package: pkg, opened: startSetup(db, pkg, { tracker: tracker?.name, fields: b.fields ?? null }) });
+    } },
+    // Run the setup steps of a package (src/npm-run.mjs): the owner's press on Set up npm, or on Try again after a step failed. It starts from the
+    // first step not done. Only the owner presses it: a build session is refused. 202 { package, started }; 409 while one runs; 404 with no setup.
+    { method: 'POST', path: '/api/npm-setup/run', handler: async ({ req, res }) => {
+      await ownerOnly(req, 'starts an npm setup');
+      const b = await body(req), pkg = typeof b.package === 'string' ? b.package.trim() : '';
+      if (!pkg) throw httpError(400, 'package is the name on npm');
+      if (!npmSetup) throw httpError(501, 'this engine has no npm setup');
+      if (!npmRecords(db, pkg).length) throw httpError(404, 'no npm setup is recorded for that package');
+      if (isActive(pkg)) throw httpError(409, 'a setup of that package runs now');
+      advanceSteps(db, pkg, { state: 'running', failed: null });
+      runSetup(db, pkg, npmSetup).catch(e => log(`npm setup of ${pkg}: ${e?.message}`));
+      json(res, 202, { package: pkg, started: true });
+    } },
+    // Stop ends the running npm process and keeps the finished steps.
+    { method: 'POST', path: '/api/npm-setup/stop', handler: async ({ req, res }) => {
+      await ownerOnly(req, 'stops an npm setup');
+      const b = await body(req), pkg = typeof b.package === 'string' ? b.package.trim() : '';
+      if (!pkg) throw httpError(400, 'package is the name on npm');
+      json(res, 200, { package: pkg, stopped: stopSetup(pkg) });
     } },
     // A done ticket goes back to work only with a note that says what is missing (the note is the first thing the new run reads).
     { method: 'POST', path: '/api/tickets/:id/restart', handler: async ({ params, req, res }) => {
@@ -1691,6 +1718,8 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
   let passAt = 0; // when the engine last finished a pass (server.publish)
   let closing = false; // the engine is stopping: a press then answers with that reason
   namePages(db); // a page kept before names existed gets its readable address now
+  // An engine that died part way left a sign-in file and a setup that says running: the file goes, the setup goes on from its first step not done.
+  if (npmSetup) { sweepTemp(npmSetup.tmpRoot); for (const p of unfinished(db)) runSetup(db, p, npmSetup).catch(e => log(`npm setup of ${p}: ${e?.message}`)); }
   const server = createServer(async (req, res) => {
     let p = '';
     try {
@@ -1758,7 +1787,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       if (!inside(file)) return fail(res, httpError(403, 'path outside the web folder'));
       if (!(await stat(file)).isFile()) return fail(res, httpError(404, 'no such file'));
       const data = await readFile(file);
-      res.writeHead(200, { 'content-type': TYPES[extname(file)] ?? 'application/octet-stream', 'cache-control': 'no-cache' });
+      res.writeHead(200, { 'content-type': typeOfPage(file), 'cache-control': 'no-cache' });
       res.end(data);
     } catch (e) {
       const api = e.apiError ? e : e.status >= 400 && e.status < 500 ? httpError(e.status, e.message, { code: /^[a-z_]+$/.test(e.code) ? e.code : undefined, details: e.details }) : e instanceof URIError || e.errors ? httpError(400, e.message, { details: e.errors }) : null;

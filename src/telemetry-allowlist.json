@@ -8,6 +8,7 @@
     "version": "a version number of digits and dots, such as 0.3.0",
     "counts": "a set of numbers, each under a word from the keys list",
     "group": "a set of the fields listed under it",
+    "place": "a file of the program's own code and the kind of fault, joined by a colon, such as src/git.mjs:stuck",
     "source": "a file of the program's own code, relative to its source folder, such as src/engine.mjs",
     "symbol": "the name of a function in the program's own code",
     "app_source": "a file of the Mac app or its web pages, relative to the repository, such as mac/Board.swift or web/app.js"
@@ -27,6 +28,7 @@
       "kind": "usage", "sender": "app", "summary": "A summary of counts and timings, at most every 6 hours.",
       "fields": {
         "schema": { "type": "number", "summary": "The version of this summary's shape." },
+        "diag_schema": { "type": "number", "summary": "The version of the fault report's shape (engine_fault)." },
         "engine_up": { "type": "boolean", "summary": "Whether the engine answered when the summary was made." },
         "paused": { "type": "boolean", "summary": "Whether the engine was paused." },
         "questions_open": { "type": "number", "summary": "How many questions wait for an answer." },
@@ -118,11 +120,12 @@
       "slots": { "type": "number", "summary": "How many run slots the engine has." },
       "workstreams": { "type": "number", "summary": "How many work streams are set up." }
     } },
-    "engine_fault": { "kind": "error", "sender": "engine", "summary": "The engine met a fault: at most one report for each kind and code place in one launch.", "fields": {
+    "engine_fault": { "kind": "error", "sender": "engine", "summary": "The engine met a fault: at most one report an hour for each cause class and code place.", "fields": {
       "kind": { "type": "word", "values": ["crash", "uncaught", "loop", "stuck", "idle", "slow", "connect"], "summary": "The kind of fault." },
       "file": { "type": "source", "summary": "The file of our own code where the fault was met." },
       "line": { "type": "number", "summary": "The line in that file." },
       "function": { "type": "symbol", "summary": "The function of our own code where the fault was met." },
+      "place": { "type": "place", "summary": "The code place and the kind of fault, as file:kind." },
       "connector": { "type": "word", "values": ["linear", "github", "jira", "local", "slack", "claude", "other"], "summary": "The kind of connector that failed to connect." },
       "step_kind": { "type": "word", "values": ["code", "agent", "wait", "workflow"], "summary": "For a stuck run or a loop: the kind of its open step, a job (code) or an agent." },
       "step": { "type": "symbol", "summary": "For a stuck run on a job step: the engine function the step runs, such as github.push." },

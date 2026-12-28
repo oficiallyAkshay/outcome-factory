@@ -12,7 +12,7 @@ import { screened } from '../src/engine.mjs';
 import { executeRun, bundleOf } from '../src/runner.mjs';
 import { raise, settleChoice } from '../src/questions.mjs';
 import { engineAct, engineActs } from '../src/choice-rules.mjs';
-import { placeRun, rewriteDue, burstOk } from '../src/place.mjs';
+import { placeRun, rewriteDue, railwayFits } from '../src/place.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 import { remoteOf, PLACE, STAYWHY } from '../adapters/agent/remote.mjs';
 
@@ -60,7 +60,7 @@ test('a hit in the text of an earlier commit sends the step to a local cell, nev
   assert.equal(db.entries('W-1', 'question').length, 0);
   // A new run of the ticket, while no build took the instruction: a local cell, though the other machine and a burst cell are free.
   const t = db.ticket('W-1');
-  assert.equal(burstOk(db, t, remote), false, 'no Railway cell takes it');
+  assert.equal(railwayFits(db, t, remote), false, 'no Railway cell takes it');
   assert.equal(placeRun(db, t, { remote, total }), 'local');
   assert.equal(placeRun(db, t, { remote, total, full: true }), null, 'with no local cell free it waits; it never goes to a Railway cell');
   db.addEntry({ ticket: 'W-1', kind: 'instruction', key: `g:${sent.key}`, body: { given: sent.key, run, step: 'build/make' } });

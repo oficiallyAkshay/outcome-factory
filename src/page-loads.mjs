@@ -5,7 +5,7 @@
 import { posix } from 'node:path';
 import { pageOf, pageUrl, pageName, PAGE_TYPE } from './pages.mjs';
 
-const REC = 'page-load:', PLANTED = 'page-planted:', BEFORE = 'page-before:', SEEN = 'page-load:since';
+const REC = 'page-load:', PLANTED = 'page-planted:', BEFORE = 'page-before:', SEEN = 'page-load:since', CURSOR = 'page-cursor';
 export const PLANTED_TICKET = 'planted-pages';
 export const LOAD_MS = 20_000; // a load is given this long
 const LABEL = 63, PART = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/;
@@ -52,10 +52,10 @@ function judgeLoad(spec, got, address) {
   return '';
 }
 
-// Every kept page: { ticket, page } of the questions, then the planted ones.
-export function keptPages(db) {
+// Every kept page of the question entries after `after` (0: all): { ticket, page } of the questions, then the planted ones.
+export function keptPages(db, after = 0) {
   const out = [];
-  for (const e of db.entriesAfter(0, { kind: 'question' })) if (e.body?.page?.id) out.push({ ticket: e.ticket, page: e.body.page });
+  for (const e of db.entriesAfter(after, { kind: 'question' })) if (e.body?.page?.id) out.push({ ticket: e.ticket, page: e.body.page });
   for (const k of db.kvKeys(PLANTED)) { const v = db.kvJson(k); out.push({ ticket: v.ticket, page: v.page, before: v.before, planted: true }); }
   const seen = new Set();
   return out.filter(p => !seen.has(`${p.ticket}:${p.page.id}`) && seen.add(`${p.ticket}:${p.page.id}`));
@@ -76,7 +76,9 @@ function markBefore(db) {
 export async function loadKept(db, { port, load, now = () => db.now() }) {
   markBefore(db);
   const made = [];
-  for (const { ticket, page, before, planted } of keptPages(db)) {
+  // Only the questions after the last one scanned: each page before it already has a record, made or failed.
+  const cursor = Number(db.kv(CURSOR) ?? 0), last = db.entrySeq?.() ?? null;
+  for (const { ticket, page, before, planted } of keptPages(db, cursor)) {
     if (recordOf(db, ticket, page.id)) continue;
     const address = pageUrl(page, port, pageName(db, ticket, page));
     const spec = specOf(db, page);
@@ -85,9 +87,10 @@ export async function loadKept(db, { port, load, now = () => db.now() }) {
     if (bad) why = bad;
     else { try { why = judgeLoad(spec, await load(address, spec), address); } catch (e) { why = `Chrome did not load it: ${String(e?.message ?? e).split('\n')[0]}`; } }
     const rec = { ticket, page: page.id, address, at: now(), loaded: !why, why, title: String(page.title ?? ''), video: !!spec?.video, link: !!spec?.link, before: !!(before ?? db.kv(`${BEFORE}${page.id}`)), planted: !!planted };
-    db.kv(`${REC}${ticket}:${page.id}`, JSON.stringify(rec));
+    db.kvJson(`${REC}${ticket}:${page.id}`, rec);
     made.push(rec);
   }
+  db.kv(CURSOR, String(last));
   return made;
 }
 
@@ -135,6 +138,6 @@ export function plantPages(db) {
     const files = { 'index.html': db.putBlob(Buffer.from(html(p.title, p.body ?? '')), 'text/html; charset=utf-8') };
     for (const [name, [data, type]] of Object.entries(p.extra ?? {})) files[name] = db.putBlob(data, type);
     const id = db.putBlob(Buffer.from(JSON.stringify({ entry: 'index.html', files })), PAGE_TYPE);
-    db.kv(`${PLANTED}${p.key}`, JSON.stringify({ ticket: PLANTED_TICKET, before: !!p.before, page: { title: p.title, id, entry: 'index.html', files, count: Object.keys(files).length, bytes: 0 } }));
+    db.kvJson(`${PLANTED}${p.key}`, { ticket: PLANTED_TICKET, before: !!p.before, page: { title: p.title, id, entry: 'index.html', files, count: Object.keys(files).length, bytes: 0 } });
   }
 }

@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { open } from '../src/db.mjs';
 import { needRow, NEED, recordNeed } from '../src/needs.mjs';
-import { placeRun, cellView, longestAgentMs, seats, burstOk } from '../src/place.mjs';
+import { placeRun, cellView, longestAgentMs, seats, railwayFits } from '../src/place.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
 import { remoteCall, remoteOf, remoteNote, homeNote, commitNote, needsNote, jobMinutes, SAVE_EDITS, UNFINISHED_MARK, dropUnfinished, PLACE, DOWN, DIRECT, RECEIVER, RECEIVER_DOWN, FAILS, FAILS_IN_ROW, DOWN_WHY, STAYWHY, jobRepos } from '../adapters/agent/remote.mjs';
 import { farFailed, OUT } from '../adapters/agent/cells.mjs';
@@ -1060,11 +1060,11 @@ test('the words of a ticket place nothing: only a declared need does', () => {
   const t = (body, labels = []) => ({ id: 'T-9', repo: 'r', job: 'build', body, labels });
   for (const body of ['Check the page signed in to the app.', 'Open the page with OF_BROWSER_CDP.', "Read the board's database for the held rows.", 'Build the Mac app and take a screenshot of the Mac app window.', 'Fix the footer text.']) {
     assert.equal(seats(db, { remote, total: 3 })(t(body)), 'remote', body);
-    assert.equal(burstOk(db, t(body), remote), true, body);
+    assert.equal(railwayFits(db, t(body), remote), true, body);
   }
   const named = t('Fix the footer text.', ['needs:signed-in-browser']);
   assert.equal(seats(db, { remote, total: 3 })(named), 'local');
-  assert.equal(burstOk(db, named, remote), false);
+  assert.equal(railwayFits(db, named, remote), false);
 });
 
 test('a step here that names a need this machine has asks the owner once, as any blocked step', async () => {

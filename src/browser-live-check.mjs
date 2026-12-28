@@ -17,6 +17,8 @@ import { QUIET_FLAGS } from './signed-in-browser.mjs';
 import { grayOf } from './pictures.mjs';
 import { sleep } from './time.mjs';
 
+const LOOPBACK = '127.0.0.1';
+
 const execFileP = promisify(execFileCb);
 export const CHECKS = ['signed-in', 'second-site', 'pictures', 'no-dock', 'no-window', 'chrome-untouched', 'no-values', 'link-apart', 'file-apart'];
 export const KEYCHAIN_WAIT_MS = 5 * 60_000;
@@ -198,7 +200,7 @@ export function systemProbes({ run = async (c, a) => (await execFileP(c, a, { ma
     async windowCount(pids, dir) { try { const f = join(dir, 'win.swift'); writeFileSync(f, SWIFT); return Number((await run('swift', [f, ...pids.map(String)])).trim()); } catch { return NaN; } },
     // the command line of each process that holds a connection from this client port
     async clientCommands(port) {
-      const procs = parseLsof(await run('lsof', ['-nP', `-iTCP@127.0.0.1:${port}`, '-Fpc']).catch(() => '')).filter(p => p.pid !== process.pid);
+      const procs = parseLsof(await run('lsof', ['-nP', `-iTCP@${LOOPBACK}:${port}`, '-Fpc']).catch(() => '')).filter(p => p.pid !== process.pid);
       return Promise.all(procs.map(p => run('ps', ['-p', String(p.pid), '-o', 'command=']).catch(() => '')));
     },
     open: target => run('open', [target]),

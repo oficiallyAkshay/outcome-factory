@@ -21,7 +21,7 @@ const SHIPPED = JSON.parse(readFileSync(new URL('../template/runbooks/build.json
 const OLD = { id: 'build', steps: [
   { id: 'make', kind: 'agent', index: 'index/build.md', retries: 1 },
   { id: 'push', kind: 'code', run: 'github.push', retries: 1, onFail: 'make', maxRedo: 2 },
-  { id: 'pr', kind: 'code', run: 'github.pr.open', retries: 1, with: { checkSteps: true } },
+  { id: 'pr', kind: 'code', run: 'github.pr.open', retries: 1 },
   { id: 'arm', kind: 'code', run: 'github.pr.arm', retries: 1 },
   { id: 'merged', kind: 'wait', until: 'github.pr.merged', onConflict: 'make', maxRedo: 2 },
   { id: 'report', kind: 'code', run: 'tracker.comment' },
@@ -529,4 +529,14 @@ test('a clean pull request whose head GitHub did not give is waited for after on
   for (let i = 0; i < 8 && r.state === 'waiting'; i++) { w.later(15 * 60_000); r = await w.job(SHIPPED); }
   assert.equal(r.state, 'waiting', JSON.stringify(r));
   assert.deepEqual(w.calls.map(c => c.step.id), ['make', 'land', 'land'], 'the agent is sent back as before, then the engine waits');
+});
+
+test('a clean pull request that is behind main again at each new head is waited for after one send-back, not sent back for every head', async () => {
+  let n = 0;
+  const w = world({ turns: [(_, x) => { x.prs[7] = PR({ behind: true, head: `h${++n}` }); }] });
+  w.hub.mergePr = async () => { throw new Error('must not merge'); };
+  let r = await w.job(SHIPPED);
+  for (let i = 0; i < 8; i++) { w.later(15 * 60_000); w.prs[7] = PR({ behind: true, head: `h${100 + i}` }); r = await w.job(SHIPPED); }
+  assert.equal(r.state, 'waiting', JSON.stringify(r));
+  assert.deepEqual(w.calls.map(c => c.step.id), ['make', 'land', 'land'], 'told once that the branch is behind, then the run waits whatever the head');
 });

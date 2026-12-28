@@ -1,0 +1,1 @@
+The first minute after an engine start no longer runs its four start trials together. Before, the jobs, watcher, changes and sleep trials all began in the first seconds, beside the first pass, and used about half of one core. They now run one after another, the first after 20 seconds and each after a 5 second rest, so the load spreads over the first two minutes.

@@ -49,7 +49,7 @@ export async function plantedPress(db, { drive, stopServer = null, now = Date.no
     const before = pressesOf(db).length;
     try { await drive({ place, ticket, round }); } catch (e) {
       const n = (Number(db.kvKeys('press:').at(-1)?.slice(6)) || 0) + 1, t = now();
-      db.kv(`press:${String(n).padStart(9, '0')}`, JSON.stringify({ n, ticket, round, place, planted: true, started: t, ended: t, ms: 0, stoppedServer: stopped, result: 'failed', answer: null, drive: String(e?.message ?? e).slice(0, 200) }));
+      db.kvJson(`press:${String(n).padStart(9, '0')}`, { n, ticket, round, place, planted: true, started: t, ended: t, ms: 0, stoppedServer: stopped, result: 'failed', answer: null, drive: String(e?.message ?? e).slice(0, 200) });
     }
     return { place, stopped, presses: pressesOf(db).length - before };
   } finally { busy = false; }

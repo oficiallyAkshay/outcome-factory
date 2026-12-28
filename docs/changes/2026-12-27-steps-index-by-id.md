@@ -1,0 +1,1 @@
+The work database now keeps an index of its steps by id, state and time, so a proof that joins each fault to the step it names reads in about a second and no longer runs past its 60-second limit on a board of many thousands of steps.

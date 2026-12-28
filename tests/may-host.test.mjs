@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { mayHost, noHost, lackOn, mayTake, pinnedOf } from '../src/may-host.mjs';
-import { placeRun, burstOk } from '../src/place.mjs';
+import { placeRun, railwayFits } from '../src/place.mjs';
 import { ENGINE, OTHER, RAILWAY, cellName, hashOf } from '../src/sheets.mjs';
 import { inputsHash } from '../src/tries.mjs';
 
@@ -85,7 +85,7 @@ test('the start pass asks the same question: a lack of the other Mac sends the t
   db.tryEnd(id, 'lacked', 'it needs the engine', 'ticket');
   assert.equal(mayTake(db, OTHER, ticket, { ...remote }), false, 'a lack of the ticket refuses the other Mac');
   assert.equal(mayTake(db, OTHER, { ...ticket, body: 'plain work, now with an answer' }, remote), true, 'a changed ticket text counts it no more');
-  assert.equal(burstOk(db, ticket, remote, 60_000), true, 'a cell has another sheet and is not refused');
+  assert.equal(railwayFits(db, ticket, remote, 60_000), true, 'a cell has another sheet and is not refused');
   assert.equal(typeof placeRun, 'function');
 });
 

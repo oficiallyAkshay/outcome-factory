@@ -4,7 +4,7 @@ import { checkRoots, ownRoot } from '../src/roots.mjs';
 import { run as outboundRun } from './outbound.mjs';
 // The commands of this adapter go through src/outbound.mjs: a refused answer of `gh` or `git` is logged with its target.
 const outRun = target => (cmd, args, opts) => outboundRun({ call: cmd === 'git' ? 'git' : 'gh', target }, cmd, args, opts);
-import { runsCounter } from '../src/clonometer-check.mjs';
+import { runsCounter, TOKEN_SECRET } from '../src/clonometer-check.mjs';
 import { keptFacts, FACT_DAY } from '../src/kept-facts.mjs';
 import { StringDecoder } from 'node:string_decoder';
 import { logArgs, diffSplitter } from '../src/screen.mjs';
@@ -667,6 +667,11 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
         if (!row.conclusion) row.since = (await json('api', `${api}/commits?path=${encodeURIComponent(f.path)}&${ref.replace('ref=', 'sha=')}&per_page=1`).catch(() => null))?.[0]?.commit?.committer?.date ?? null;
         seen.workflows.push(row);
       }
+      // The secret names the counter needs (a name list needs no secret value). A failed counter with no such secret is the owner's to fix; an unreadable list leaves it unknown.
+      if (seen.workflows.some(w => w.conclusion === 'failure')) {
+        const names = (await json('api', `${api}/actions/secrets?per_page=100`).catch(() => null))?.secrets;
+        if (Array.isArray(names) && !names.some(x => x?.name === TOKEN_SECRET)) seen.tokenMissing = true;
+      }
       seen.readme = text(await json('api', `${api}/readme?${ref}`).catch(missing));
       return seen;
     },
@@ -678,6 +683,16 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
         const f = await json('api', `${api}/contents/${path}?${ref}`);
         return typeof f?.content === 'string' ? Buffer.from(f.content, 'base64').toString('utf8') : null;
       } catch (e) { if (/\b404\b|not found/i.test(String(e?.message ?? e))) return null; throw e; }
+    },
+    // Start a run of a workflow file on the default branch (the npm setup starts the release this way), and read the runs it has made
+    // since a time (ms): [{ url, status, conclusion }], newest first. A fault throws.
+    async runWorkflow(file) {
+      if (!repo) throw new Error('no repository');
+      await put('api.post', `dispatch:${file}:${Date.now()}`, async () => gh('api', '-X', 'POST', `${api}/actions/workflows/${file}/dispatches`, '-f', `ref=${(await mainName()) ?? 'main'}`));
+    },
+    async workflowRuns(file, since) {
+      const rows = (await json('api', `${api}/actions/workflows/${file}/runs?event=workflow_dispatch&per_page=20`))?.workflow_runs ?? [];
+      return rows.filter(r => Date.parse(r.created_at) >= since).map(r => ({ url: r.html_url, status: r.status, conclusion: r.conclusion }));
     },
     // Idempotent: read the remote branch, then push with that value as the lease, so a branch that moved since the read
     // is refused; a branch that is not there yet must still not be. Same tip: nothing to push.

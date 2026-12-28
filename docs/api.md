@@ -485,8 +485,8 @@ A note may also carry `spot`: `{ picture, x, y, w, h }`, a picture of the open q
 notes, newest first, with only the entries of versions newer than `since`. Without `since`, every entry. No entry has an
 audience: an older feed's `audience` is dropped when the engine reads it. Each entry holds `version`,
 `date`, `title` (2 to 6 words on what the user can now do; every entry has one), `sentence` (the note, one sentence), `picture` (an https link to its drawn
-picture, which never moves; absent when it has none) and `steps` (the in-app walkthrough: a list of `{ target, text, until? }`, the control a
-step marks, what it says and the action that moves it on; absent when it has none). An older feed is read in this shape: its `line` is the
+picture, which never moves; absent when it has none) and `steps` (an older entry's in-app walkthrough: a list of `{ target, text, until? }`; a new
+entry has none). An older feed is read in this shape: its `line` is the
 sentence, a still is the picture, and a motion is dropped.
 The app keeps the version it last showed and sends it as `since`, so it shows what is new since it was last opened. The engine reads
 the feed from `releases/latest/download/notes.json` of the repository it updates from and keeps a good read 5 minutes. No release
@@ -512,6 +512,8 @@ build's report says `Not live` in place of `Done` while the served page does not
 A build that needs npm setup asks once, with typed fields, when its release is ready. A package that is set up or put off raises no card.
 
 `POST /api/npm-setup/start` with `{ package }` is Set up npm on the quiet row of a package the owner put off. It clears the put-off, records the setup as running and opens again each ticket that ended for it, so the release runs after the setup. It answers `200 { package, opened }`, 400 without a package name, or 404 when the package is not put off and no ticket ended for it.
+
+`POST /api/npm-setup/run` with `{ package }` runs the npm setup steps of a package from the first step not done: check the machine, sign in, claim the name, add the trusted publisher, start the release (`src/npm-run.mjs`). It answers `202 { package, started }`, 400 without a package name, 404 when no setup is recorded, or 409 while one runs. `POST /api/npm-setup/stop` with `{ package }` ends the running npm process and keeps the finished steps: `200 { package, stopped }`. Both, and `/start`, answer 403 to a build session: only the owner's press starts a setup.
 
 ## Refused calls
 

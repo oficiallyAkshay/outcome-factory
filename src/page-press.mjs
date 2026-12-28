@@ -19,7 +19,7 @@ export const REASONS = {
 const read = (db, k) => { try { return db.kvJson(k); } catch { return null; } };
 // Every press, oldest first.
 export const pressesOf = db => db.kvKeys(KEY).map(k => read(db, k)).filter(Boolean);
-const save = (db, p) => db.kv(keyOf(p.n), JSON.stringify(p));
+const save = (db, p) => db.kvJson(keyOf(p.n), p);
 
 // One real request for the page's own host name, to the engine's own port: { ok, status } or { ok: false } when nothing answers.
 export function probe({ port, host, path, timeoutMs = 2000 }) {
