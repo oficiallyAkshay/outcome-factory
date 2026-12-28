@@ -82,6 +82,7 @@ import { servedPage } from './page-source.mjs';
 import { createPreviews } from './preview.mjs';
 import { heldRows } from './held-rows.mjs';
 import { holdsOf } from './holds.mjs';
+import { hereLines, HERE_QUEUE } from './here-wait.mjs';
 import { LOOPBACK_HOST, PROXY_HEADER } from './front.mjs';
 import { once } from './idempotency.mjs';
 import { writeStatus } from './status-write.mjs';
@@ -431,9 +432,19 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
   const actsOnly = (m, change) => Math.max(db.topChange('runs'), db.topChange('steps'), db.topChange('entries')) === Number(change)
     && m.entries === listEntries() && ['tickets', 'outcomes', 'lines', 'alarms', 'lessons'].every(t => db.topChange(t) <= m.change)
     && db.changesAfter('runs', m.change).every(r => m.runs.get(r.id) === runSig(r)) && (db.topChange('steps') <= m.change || stepSig() === m.steps);
+  // The place in line of a waiting proof check or review (src/here-wait.mjs): the line is a store value that moves no change number, so a
+  // kept list is patched when it moves, and a row gets `hereLine` once for the whole list, never for each ticket.
+  const withLine = (r, v) => { const { hereLine: _was, ...rest } = r; return v ? { ...rest, hereLine: v } : rest; };
+  const linePatched = memo => {
+    const q = db.kv(HERE_QUEUE), here = hereLines(db), { list, pages, ...was } = memo.ctx, moved = [];
+    const rows = list?.map((r, i) => (JSON.stringify(r.hereLine ?? null) === JSON.stringify(here.get(r.id) ?? null) ? r : (moved.push(i), withLine(r, here.get(r.id)))));
+    const kept = pages && new Map([...pages].filter(([k]) => { const [o, n] = k.split(':').map(Number); return !moved.some(i => i >= o && i < o + n); }));
+    return { ...memo, q, ctx: { ...was, here, ...(rows && { list: rows }), ...(kept && { pages: kept }) } };
+  };
   const placeCtx = () => {
     const change = db.meta('change'), paused = isPaused(), at = Date.now();
     if (placeMemo && placeMemo.paused === paused && placeMemo.L === L && at - placeMemo.at < MEMO_MS) {
+      if (placeMemo.q !== db.kv(HERE_QUEUE)) placeMemo = linePatched(placeMemo);
       if (placeMemo.change === change) return placeMemo.ctx;
       if (actsOnly(placeMemo, change)) {
         const { list, pages, ...was } = placeMemo.ctx, now = nowOf(db, labelOf), same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
@@ -446,8 +457,8 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       }
     }
     const all = db.tickets();
-    const ctx = { all, byId: new Map(all.map(t => [t.id, t])), B: board(db, L, all), isHead: headTest(), why: explainer(store, L, { paused, all, seat, remote: facts().remote ?? null }), now: nowOf(db, labelOf), filed: db.filedOutcomes(), stops: db.stops() };
-    placeMemo = { change, paused, L, at, ctx, runs: new Map(db.openRuns().map(r => [r.id, runSig(r)])), steps: stepSig(), entries: listEntries() };
+    const ctx = { all, byId: new Map(all.map(t => [t.id, t])), B: board(db, L, all), isHead: headTest(), why: explainer(store, L, { paused, all, seat, remote: facts().remote ?? null }), now: nowOf(db, labelOf), filed: db.filedOutcomes(), stops: db.stops(), here: hereLines(db) };
+    placeMemo = { change, paused, L, at, q: db.kv(HERE_QUEUE), ctx, runs: new Map(db.openRuns().map(r => [r.id, runSig(r)])), steps: stepSig(), entries: listEntries() };
     return ctx;
   };
   // The whole list reads every outcome's lines in one query, not one per ticket.
@@ -559,10 +570,10 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     const p = B.place.get(outcomeKey(t));
     return { heldBy: holdersOf(store, t, B, byId), lane: p?.lane ?? null, ...(p && isHead(t) ? { order: p.pos, holdsWork: holdsWork(t, B) } : {}) };
   };
-  const placed = (tickets, { B, isHead, why, now, filed, stops, lines = null, byId = null } = placeCtx()) => tickets.map(t => {
+  const placed = (tickets, { B, isHead, why, now, filed, stops, here = hereLines(db), lines = null, byId = null } = placeCtx()) => tickets.map(t => {
     const p = B.place.get(outcomeKey(t));
     const { text, on } = why.explain(t);
-    const out = { ...t, heldBy: holdersOf(store, t, B, byId), roles: t.roles ?? [], line: t.line ?? null, signed: !!t.signed, lane: p?.lane ?? null, explain: text, ...(on && { blockedBy: on }), lines: lines ? lines.get(t.id) ?? [] : db.lines(t.id), now: now.get(t.id) ?? null, filed: filed.get(t.id) ?? [], stopped: stops.get(t.id) ?? null };
+    const out = { ...t, heldBy: holdersOf(store, t, B, byId), roles: t.roles ?? [], line: t.line ?? null, signed: !!t.signed, lane: p?.lane ?? null, explain: text, ...(on && { blockedBy: on }), ...(here.get(t.id) && { hereLine: here.get(t.id) }), lines: lines ? lines.get(t.id) ?? [] : db.lines(t.id), now: now.get(t.id) ?? null, filed: filed.get(t.id) ?? [], stopped: stops.get(t.id) ?? null };
     return p && isHead(t) ? { ...out, order: p.pos, holdsWork: holdsWork(t, B) } : out;
   });
   // The open outcomes ("Parent:" heads) of each work stream, for a draft's fates (scripts/check-filing.mjs --draft).

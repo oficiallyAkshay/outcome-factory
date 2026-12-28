@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Outcome Factory API",
-    "version": "0.19.0",
+    "version": "0.20.0",
     "description": "Read the work database, follow changes live, and send events. See docs/api.md."
   },
   "servers": [
@@ -336,6 +336,15 @@
             "type": "array",
             "description": "On a ticket of the list or of its own read, only when the reason in explain waits for other tickets: the ids of those that are not done. Left out otherwise.",
             "items": { "type": "string" }
+          },
+          "hereLine": {
+            "type": "object",
+            "required": ["job", "place"],
+            "description": "On a ticket of the list or of its own read, only while a proof check or a review of it waits for a slot of this machine or of its work stream: which one, and its place in the line of that work stream (1 starts first), counted in the order the engine starts them. A ticket that waits with both gives its review. Left out otherwise.",
+            "properties": {
+              "job": { "type": "string", "enum": ["proof-check", "review"] },
+              "place": { "type": "integer", "minimum": 1 }
+            }
           },
           "heldBy": {
             "type": "array",

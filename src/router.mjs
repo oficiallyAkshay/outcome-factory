@@ -496,8 +496,10 @@ export function schedule(db, L, { paused = false, busy = false, held } = {}) {
 // The same plan with the tickets it placed and the restart rule refused (src/restart-gate.mjs): { picks, refused }, refused by ticket id.
 export function scheduled(db, L, { paused = false, busy = false, held } = {}) {
   if (paused || busy) return { picks: [], refused: new Map(), passed: [] };
-  const { picks, refused, passed } = planState(db, inMode(L, 'live'), { held, picksOnly: true });
-  return { picks, refused, passed: [...passed.keys()] }; // passed: ready tickets with no free place of their kind, which wait for a slot
+  const { picks, refused, passed, ready } = planState(db, inMode(L, 'live'), { held, picksOnly: true });
+  // waitingReviews: the reviews the plan did not start, in the order it starts them (the list of the ticket line, src/here-wait.mjs).
+  const taken = new Set(picks.map(p => p.ticket.id));
+  return { picks, refused, passed: [...passed.keys()], waitingReviews: ready.filter(t => HERE_JOBS.has(t.job) && !taken.has(t.id) && !refused.has(t.id)) }; // passed: ready tickets with no free place of their kind, which wait for a slot
 }
 
 // The builds that should run now if nothing ran: every working build competes again with every ready ticket. A build that is not
@@ -703,7 +705,7 @@ function planState(db, L, { fresh = false, resuming = new Set(), alone = false, 
   // slot at all can pick none: it goes over those and not over every ticket of the board.
   const quick = lean || picksOnly, anyFree = Object.keys(cap).some(k => used[k] < cap[k]), anyCap = Object.keys(cap).some(k => cap[k] > 0);
   const sideOnly = quick && !anyFree && !resuming.size;
-  const pool = sideOnly ? (anyCap ? live.filter(t => SIDE_JOBS.has(t.job) && !busy.has(t.id) && holdOf(t, false) === null && B.route(t) && !B.unplaced(t)) : []) : fresh ? asked : [...new Map([...[...inc].map(id => ctx.byId.get(id)).filter(t => t && asked.includes(t)), ...(alone ? [] : open())].map(t => [t.id, t])).values()];
+  const pool = sideOnly ? (anyCap ? live.filter(t => (SIDE_JOBS.has(t.job) || (HERE_JOBS.has(t.job) && !inc.has(t.id))) && !busy.has(t.id) && holdOf(t, false) === null && B.route(t) && !B.unplaced(t)) : []) : fresh ? asked : [...new Map([...[...inc].map(id => ctx.byId.get(id)).filter(t => t && asked.includes(t)), ...(alone ? [] : open())].map(t => [t.id, t])).values()];
   const turn = byTurn(B, inc);
   const seat = L.seat;
   // Two tickets that each hold a waiting run take their slot in the order of the walk over waiting runs (slotOrder), so the plan that
@@ -725,7 +727,10 @@ function planState(db, L, { fresh = false, resuming = new Set(), alone = false, 
   // lean (an ask for one run's slot reads picks only; picksOnly: the start plans read picks, refused and passed, never the ready list): a ticket that no pick can take is left out before the sort. A non-side ticket picks only
   // in a lane with a free slot (used < cap) and, with the total full and no burst cell left, only on a burst cell (off). Slots in use only grow
   // and room and extra only fall in the loops, so a ticket they would skip now they skip then too; the side jobs stay.
-  const mayPick = !(lean || picksOnly) ? () => true : t => { const at = B.route(t); return SIDE_JOBS.has(t.job) || (used[at] < cap[at] && (room > 0 || extra > 0 || off.has(t.id))); };
+  const mayPickNow = !(lean || picksOnly) ? () => true : t => { const at = B.route(t); return SIDE_JOBS.has(t.job) || (used[at] < cap[at] && (room > 0 || extra > 0 || off.has(t.id))); };
+  // An outcome's review that no slot takes stays in the ready list, so the order it waits in is the order the plan starts it in; the loops below skip it as before.
+  const lifted = new Set(pool.filter(t => HERE_JOBS.has(t.job) && !inc.has(t.id) && !mayPickNow(t)).map(t => t.id));
+  const mayPick = t => lifted.has(t.id) || mayPickNow(t);
   planBuilds.scanned += pool.length;
   // The withdraw plan picks no new review: one that waits stops no running work.
   const ready = pool.filter(t => !(fresh && HERE_JOBS.has(t.job) && !inc.has(t.id)) && mayPick(t) && (!alone || inc.has(t.id)) && can(t) && B.route(t) && !(held.has(t.repo ?? '') && !inc.has(t.id) && !busy.has(t.id)) && (inc.has(t.id) || busy.has(t.id) || !B.unplaced(t)) && !(fresh && !inc.has(t.id) && ctx.kids.has(t.id))).sort((a, b) => landsNow.has(b.id) - landsNow.has(a.id) || urgent.has(b.id) - urgent.has(a.id) || keepsHere(b) - keepsHere(a) || rankOf(b) - rankOf(a) || (seat ? stays(b) - stays(a) : 0) || (waitRun.has(a.id) && waitRun.has(b.id) ? bySlot(waitRun.get(a.id), waitRun.get(b.id)) : 0) || turn(a, b));
@@ -755,7 +760,7 @@ function planState(db, L, { fresh = false, resuming = new Set(), alone = false, 
   }
   // An Urgent ticket takes a free slot of its lane in the first pass, before any lane's minimum.
   for (const below of [(at, t) => used[at] + left(t, at) < (urgent.has(t.id) || landsNow.has(t.id) ? cap[at] : Math.min(min[at], cap[at])), (at, t) => used[at] + left(t, at) < cap[at]]) for (const t of ready) {
-    if (SIDE_JOBS.has(t.job)) continue;
+    if (SIDE_JOBS.has(t.job) || lifted.has(t.id)) continue;
     const at = B.route(t);
     const away = off.has(t.id), over = !away && room <= 0;
     // A review never runs on a burst cell: with the machine total full it waits.

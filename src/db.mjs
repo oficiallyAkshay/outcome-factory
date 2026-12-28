@@ -421,6 +421,7 @@ export const INTAKE_FAMILIES = [
   F('livefollow:', 'src/live-follow.mjs', 'json'), F('question-state:', 'src/db.mjs', 'text'), F('linear-id:', 'adapters/tracker/linear.mjs', 'text'),
   F('stopped:', 'adapters/agent/cli.mjs', 'json'), F('refused-push:', 'adapters/agent/cli.mjs', 'text'), F('packtry:', 'adapters/agent/remote.mjs', 'json'),
   F('chatboot:', 'src/chat-service.mjs', 'text'), F('line-links', 'src/line-links.mjs', 'text'), F('stops:selftest', 'src/stops-unsaved.mjs', 'json'),
+  F('herewait:', 'src/here-wait.mjs', 'ms'), F('herelast', 'src/here-wait.mjs', 'text'), F('herequeue', 'src/here-wait.mjs', 'json'),
   F('alarm:', 'src/fixes.mjs', 'text'), F('pause:', 'src/pause-record.mjs', 'json'), F('update:last', 'bin/of.mjs', 'ms'), F('home-opens:n', 'bin/of.mjs', 'json'),
 ];
 // One check of an entry's body against the shape of its kind: addEntry, rewriteEntry and patchEntry all run it.
