@@ -1,0 +1,1 @@
+A page of the closed-ticket short list is now kept only when its list is the one the page was cut from, so a write that lands during a read no longer leaves old page bytes that the next read sends as a difference from a full read.
