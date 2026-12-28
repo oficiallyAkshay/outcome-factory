@@ -41,7 +41,7 @@ import { addressOf, takesAddress } from '../../src/burst.mjs';
 import { SIDE_JOBS } from '../../src/job-kinds.mjs';
 import { rewriteDue } from '../../src/rewrite-due.mjs';
 import { burstCells, farLost, farUp, farFailed, farWorked, stayHere, staysHere, stayLocal, leaveFar, cellJob, cellStopped, cellGone } from './cells.mjs';
-import { startedEnv, markUsed, lookAt, needsBrowser } from '../../src/signed-in-browser.mjs';
+import { startedEnv, markUsed, lookAt, needsBrowser, needsBrowser as hasBrowserNeed } from '../../src/signed-in-browser.mjs';
 import { askedApp, addApp } from '../../src/browser-field.mjs';
 import { PROOF_ASK } from '../../src/proof-typed.mjs';
 import { composeIndex, raiseInstructionAlarms, sentCounts, shippedLines, reviewMode } from '../../src/instructions.mjs';
@@ -154,7 +154,8 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
   // The index file lives in the install folder (home), outside the worktree the agent works in, so its text goes into
   // the prompt: the agent never needs leave to read it.
   // The text of a board's index file is the shipped file of the running engine with the board's own lines after it (src/instructions.mjs).
-  const indexOf = (index, outputs) => composeIndex({ file: resolve(home, index), mode: basename(index) === 'review.md' ? reviewMode(outputs) : null, proof: PROOF_ASK });
+  // browser: the run has the need when the ticket or its steps name the signed-in browser (src/needs.mjs); the known apps are the names of adapters.agent.browser.apps.
+  const indexOf = (index, outputs, need = false) => composeIndex({ file: resolve(home, index), mode: basename(index) === 'review.md' ? reviewMode(outputs) : null, proof: PROOF_ASK, browser: { need, apps: Object.keys(cfg.browser?.apps ?? {}) } });
   const p = PRESETS[preset];
   if (!p && !cfg.cmd) throw new Error(`unknown agent preset: ${preset}`);
   const spec = { ...p, ...Object.fromEntries(['cmd', 'args', 'output'].filter(k => cfg[k] !== undefined).map(k => [k, cfg[k]])) };
@@ -510,7 +511,8 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       const folder = dir ?? own ?? cwd ?? repo;
       // A start after a saved stop always leaves its record, even with no worktree or folder of its own (a kill that saved no head).
       if (was && db?.entries && ticket?.id && runId) ensureResumed({ db, run: runId, ticket, saved: was, instructions, last });
-      const composed = index ? indexOf(index, outputs) : null, text = composed?.text ?? null;
+      const needsBrowser = [...needsOf(db ?? { kv: () => null }, ticket, far), ...[runbook, ...Object.values(runbook?.children ?? {})].flatMap(b => b?.steps ?? [step]).flatMap(x => x.needs ?? [])].some(n => hasBrowserNeed([n]));
+      const composed = index ? indexOf(index, outputs, needsBrowser) : null, text = composed?.text ?? null;
       if (composed?.composed && db) raiseInstructionAlarms(db, dirname(resolve(home, index)), { fault, healed });
       const attached = db && ticket?.id ? agentFiles(db, ticket.id, folder) : ''; // the files the person added in the app (src/attachment-files.mjs)
       const merged = merges.map(m => `#${m.number} ${m.title}`).join('\n');
@@ -680,12 +682,12 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
         };
         // `again`: the step goes there once more for the commit a build left out (below).
         const farStep = async (again = false) => {
-          const was = (() => { try { return JSON.parse(db.kv(kept) ?? 'null'); } catch { return null; } })();
+          const was = db.kvJson(kept);
           let got = was ? { text: was.text, raw: was.text } : null, before = was?.before ?? null;
           // The step's tries that got no answer (exit 5): their count, and the job the last one left there. A new request is one the
           // job runner has not answered: its text names the run and, after a try with no answer, the next try.
           const noAnswer = `remote-noanswer:${runId}:${step.id ?? ''}`;
-          const lost = (() => { try { return JSON.parse(db.kv(noAnswer) ?? 'null'); } catch { return null; } })();
+          const lost = db.kvJson(noAnswer);
           if (!got) {
             before = away.bare ? null : String(await farGit(dir, 'rev-parse', 'HEAD')).trim();
             // After no answer: is the old job still there? Then the step waits for it and sends nothing. If it is not, the step goes

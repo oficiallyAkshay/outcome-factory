@@ -89,7 +89,7 @@ export function tellHomeless(db, lanes = []) {
   const found = !L.lanes.some(l => !l.catchAll) ? [] : all.filter(t => !settled(t) && (t.intent ?? 'open') === 'open'
     && (B.unplaced(t) || !B.route(t)) && !off.has(B.place.get(outcomeKey(t))?.lane));
   let seen = {};
-  try { seen = JSON.parse(db.kv('homeless') ?? '{}'); } catch {}
+  try { seen = (db.kvJson('homeless') ?? {}); } catch {}
   const next = Object.fromEntries(found.map(t => [t.id, seen[t.id] ?? db.now()]));
   if (JSON.stringify(next) !== JSON.stringify(seen)) db.kv('homeless', JSON.stringify(next));
   const late = Object.keys(next).filter(id => db.now() - next[id] >= HOMELESS_GRACE).sort();

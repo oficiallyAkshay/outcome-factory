@@ -6,7 +6,7 @@ import { homedir } from 'node:os';
 import { createServer } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { SHIPPED } from './instructions.mjs';
-import { checkBrowser, NO_BROWSER } from './signed-in-browser.mjs';
+import { checkBrowser, browserLine, NO_BROWSER } from './signed-in-browser.mjs';
 import { exec } from '../adapters/exec.mjs';
 import { PRESETS } from '../adapters/agent/cli.mjs';
 import { ghToken, READY_LABEL } from '../adapters/tracker/github-issues.mjs';
@@ -168,6 +168,7 @@ export async function doctor(configPath, { run = exec, env = process.env, node =
     line('signed-in browser', b.ok || idle, b.ok ? `Chrome on its own profile folder at ${b.cdpUrl}` : idle ? `not running; the engine starts ${set.app} on its own profile folder before the first run that needs it` : b.reason, set.app ? 'check that app, port and profileDir are right, and that the profile is signed in' : 'set "app" (the program that made the profile) so the engine starts the browser itself');
   }
   else if (cfg) skip('signed-in browser', NO_BROWSER);
+  if (cfg) line('browser logins', true, browserLine(dirname(cfg.db)));
   // Spillproof guards the switch to public. On by default; off means no line at all. Missing, setup offers it and installs nothing.
   if (cfg && spillproofOn(cfg.spillproof)) {
     const cmd = cfg.spillproof?.command || 'spillproof';

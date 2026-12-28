@@ -20,6 +20,7 @@ const sameDir = (a, b) => typeof a === 'string' && a.length > 0 && resolve(a) ==
 
 // The one reason a machine with no browser setting gives: the run's OF_BROWSER_ERROR, `doctor` and `browser` all say these words, so
 // an agent stopped by it can tell a missing setting from a browser that is down. It also names the case of a setting that names no `app`: the engine starts nothing then.
+export const needsBrowser = needs => (needs ?? []).includes('signed-in-browser');
 export const NO_BROWSER = 'no signed-in browser is set up on this machine (the owner sets adapters.agent.browser, with the app that made its profile)';
 
 // The --user-data-dir value of a `ps` command line (it ends at the next ` --` flag), or null.
@@ -440,5 +441,12 @@ export function tabCloser(browserNow, { log = m => console.error(m), ...deps } =
   };
 }
 
-// Whether a list of needs holds the signed-in browser: the one place that names it for the agent adapter.
-export const needsBrowser = needs => (needs ?? []).includes('signed-in-browser');
+// The doctor's one line: the last import of the cookies, the state of the worker browser and the last check, from the newest lines of
+// browser-imports.jsonl and browser-starts.jsonl in the state folder. A file that is missing or holds no readable line says "none yet".
+// A row: { at, result } for an import; { at, state } for a start; { at, check } for a check (a row may hold more than one of these).
+export function browserLine(stateDir) {
+  const rows = name => { try { return readFileSync(join(stateDir, name), 'utf8').split('\n').flatMap(l => { try { const r = JSON.parse(l); return r && typeof r === 'object' ? [r] : []; } catch { return []; } }); } catch { return []; } };
+  const last = (list, key) => list.findLast(r => r[key] != null), said = (r, key) => (r ? `${r.at ?? 'at an unknown time'} ${r[key]}` : 'none yet');
+  const starts = rows('browser-starts.jsonl'), imp = last(rows('browser-imports.jsonl'), 'result'), state = last(starts, 'state');
+  return `last import: ${said(imp, 'result')}; worker browser: ${state ? state.state : 'none yet'}; last check: ${said(last(starts, 'check'), 'check')}`;
+}
