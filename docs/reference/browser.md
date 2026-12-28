@@ -16,6 +16,20 @@ Every agent run on this machine counts as use of the browser, so on a busy machi
 
 The check never trusts the port alone. It asks the Chrome on the port for its browser process, reads that process's `--user-data-dir`, and passes only on an exact match with `profileDir`. Before each agent run the engine does the same and gives the run `OF_BROWSER_CDP` (the address) or `OF_BROWSER_ERROR` (the reason). With no setting, the reason is that no signed-in browser is set up on this machine; `doctor` (its `signed-in browser` line) and `browser` print the same words. The shipped agent instructions tell a screen task behind a sign-in to read `OF_BROWSER_ERROR` before any other work and to ask with that reason, to attach to `OF_BROWSER_CDP`, never to type a password, and to keep writes in a local copy of the app. A second ticket stopped by the same browser reason joins the first ticket's question and takes its answer.
 
+## Check the imported cookies
+
+```bash
+outcome-factory browser check --live --sites <file> [--config <file>]
+```
+
+Tests on this machine that the owner's cookies, imported into the worker's own browser, open signed-in pages, and that his own Chrome is left alone. It starts Chrome for Testing hidden on a new temporary data folder, imports the cookies of the two sites with `src/cookie-import.mjs`, opens each site, runs 9 checks, ends the browser and deletes the folder. No copy of his profile is ever opened as a running Chrome. The first run shows him the macOS keychain approval window: the command says so in one line and waits up to 5 minutes; a refusal or no answer is a failed run with every check not passed, and the reason.
+
+The sites file is a private JSON list of two sites, kept outside the repository: `[{ "name", "address", "signedInMark" }]`. `signedInMark` is a text, or a CSS selector, that only a signed-in page has. In the result file and in every output the sites are `site 1` and `site 2`: no name, no address and no cookie value.
+
+The 9 checks: `signed-in`, `second-site`, `pictures` (one picture of each page in `browser-check/` beside `work.db`, taken after the mark showed, not one flat colour), `no-dock` (`lsappinfo` lists no process of the worker's browser as a foreground app), `no-window` (no window on screen; the front app is the same before and after), `chrome-untouched` (his Chrome kept its process id, or was not started; no process started on his profile folder; nothing new in the folder; his cookie file has the same name and size), `no-values` (no imported value in the result file, the output or the log), `link-apart` and `file-apart` (a link, and an `.html` file, opened by macOS while the worker's browser runs do not reach it; each opens one small local page in his own browser, once). The command writes `browser-check.json` beside `work.db`: `{ at, way: "import", checks: [{ name, ok, why }] }`. Exit 0: all 9 pass. Exit 1: any other result, also a temporary folder or a browser process left behind. It never quits, restarts or closes a tab of his Chrome, and works the same with his Chrome open or closed.
+
+Measured on 2026-12-27: this Chrome version ties the cookie key to the exact path of the profile folder, so a copy of his profile, opened as a running Chrome, is always signed out. Cookies are therefore imported, never a profile copied. Measured on 2026-12-25: a hidden second Chrome that the engine runs is listed by `lsappinfo` as `BackgroundOnly`, and his Chrome beside it as `Foreground`.
+
 ## How many browsers jobs run at once
 
 A slot limits jobs, not the browsers a job starts. When `adapters.agent.environment` sets `CHROME` or `PUPPETEER_EXECUTABLE_PATH`, the engine gives each run on this machine a small launcher in its place. The launcher waits for one of 3 places on the machine and then becomes the browser you set: same process, arguments, input, output and exit code. A place is free again when the browser ends, also when it was killed. A browser with a debugging port or pipe (Playwright, Puppeteer) takes a place too. Give such a tool a start limit longer than its default when many browsers may wait.

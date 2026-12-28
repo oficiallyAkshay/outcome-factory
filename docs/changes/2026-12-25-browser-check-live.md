@@ -1,0 +1,1 @@
+Added `outcome-factory browser check --live --sites <file>`, which imports the owner's cookies into the worker's hidden Chrome for Testing, runs 9 checks that signed-in pages open and that his own Chrome stays untouched, and writes `browser-check.json` with way `import`.
