@@ -20,6 +20,7 @@ import { PLACE } from '../adapters/agent/remote.mjs';
 
 const PART = 'Does the board show the new badge on a live card?';
 const LEFT = { leftOut: [{ part: PART, state: 'live' }] };
+const T0 = 1_800_000_000_000, PR = { type: 'pull-request', repo: 'desk', number: 7 };
 const BUILD = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: '/b.md' }, { id: 'ship', kind: 'code', run: 'ship' }] };
 
 // checks: what each proof check answers, in order (a check-in's fields, or an Error).
@@ -99,7 +100,7 @@ test('three checks that did not pass stop the build for a person, and a new roun
 });
 
 test('a check about something that has not happened yet is looked at again later, never sent back to the build', async () => {
-  const notYet = { unread: true, notYet: true, reason: 'no such ticket has resolved yet', saw: 'status lists the only candidate as failing' };
+  const notYet = { unread: true, notYet: true, watches: PR, reason: 'no such ticket has resolved yet', saw: 'status lists the only candidate as failing' };
   const w = world({ checks: [notYet, notYet, notYet, notYet, { value: 1, saw: 'a ticket resolved on another machine' }] });
   await w.pass(12);
   assert.equal(w.calls.check.length, 1, 'it waits before it looks again');
@@ -113,7 +114,7 @@ test('a check about something that has not happened yet is looked at again later
 });
 
 test('a check that stays not yet for three days goes back like one that did not pass', async () => {
-  const notYet = { unread: true, notYet: true, reason: 'still nothing', saw: 'nothing' };
+  const notYet = { unread: true, notYet: true, watches: PR, reason: 'still nothing', saw: 'nothing' };
   const w = world({ checks: [notYet], makes: [LEFT, { leftOut: [] }] });
   await w.pass(4);
   w.clock.now += 73 * 3600_000; await w.pass(8);
@@ -173,7 +174,7 @@ test('the shape and the words: live is a state of leftOut, no other machine is a
 });
 
 test('a check that read 0 because a needed event on another machine has not happened is looked at again, never sent back', async () => {
-  const zero = { value: 0, notYet: true, saw: 'works.seen holds 3 builds items; merge other mac, merge railway and fork pull request are not seen' };
+  const zero = { value: 0, notYet: true, watches: PR, saw: 'works.seen holds 3 builds items; merge other mac, merge railway and fork pull request are not seen' };
   const w = world({ checks: [zero, zero, zero, zero, { value: 1, saw: 'all builds items seen' }] });
   await w.pass(12);
   assert.equal(w.calls.make.length, 1, 'the build was not sent back');
@@ -214,7 +215,7 @@ test('a live check that read "not yet" and declares that no event can change it 
 });
 
 test('an instruction of the owner ends the 6 hour hold of a live check at once, and the build reads it', async () => {
-  const notYet = { unread: true, notYet: true, reason: 'not yet', saw: 'nothing yet' };
+  const notYet = { unread: true, notYet: true, watches: PR, reason: 'not yet', saw: 'nothing yet' };
   const w = world({ checks: [notYet], makes: [LEFT, { leftOut: [] }] });
   await w.pass(5);
   assert.equal(w.calls.make.length, 1, 'held');
@@ -243,4 +244,50 @@ test('a live check that declares it needs the engine machine waits for it, and i
   await w.pass(3);
   assert.equal(w.runs(PROOF_JOB).length, 0, 'it waits for the engine machine');
   assert.match(explainer(w.db, w.L)(w.db.ticket('T')), /live check on the engine machine, which has what it needs \(engine\)/);
+});
+
+// A "not yet" answer names what it waits for (src/moot.mjs lookThing), or it is an ordinary failed check.
+test('a bare "not yet" goes back to the build at once and starts no hold', async () => {
+  const bare = { unread: true, notYet: true, reason: 'the job has not run' };
+  const w = world({ checks: [bare], makes: [LEFT, { leftOut: [] }] });
+  await w.pass(5);
+  assert.equal(w.calls.make.length, 2, 'sent back with what was seen, no 6 hour wait');
+  assert.match(w.calls.make[1].instructions.join('\n'), /the job has not run[^]*no valid thing it waits for \(it names no thing\)/);
+  assert.equal(w.db.runSteps(w.runs('build')[0].id).filter(s => /live-check/.test(s.id) && s.state === 'waiting' && s.output?.live?.hold).length, 0);
+});
+
+test('a "not yet" that names a pull request waits for it, and for no more than the hold', async () => {
+  const named = { unread: true, notYet: true, watches: PR, reason: 'the pull request is open', saw: 'pull request 7 is not merged' };
+  const w = world({ checks: [named, { value: 1, saw: 'it is merged and live' }] });
+  await w.pass(5);
+  assert.equal(w.calls.make.length, 1, 'not sent back');
+  const held = w.db.runSteps(w.runs('build')[0].id).find(s => /live-check/.test(s.id) && s.state === 'waiting');
+  assert.deepEqual([held.output.thing.type, held.output.thing.number], ['pull-request', 7], 'the wait names its thing');
+  w.clock.now += 7 * 3600_000; await w.pass(6);
+  assert.equal(w.db.ticket('T').stage, 'done');
+});
+
+test('a named time holds once for a part, and a second time for it goes back to the build', async () => {
+  const at = h => ({ unread: true, notYet: true, watches: { type: 'time', at: T0 + h * 3600_000 }, saw: 'the nightly job runs at the named time' });
+  const w = world({ checks: [at(3), at(7)], makes: [LEFT, { leftOut: [] }] });
+  await w.pass(5);
+  assert.deepEqual([w.calls.check.length, w.calls.make.length], [1, 1], 'held once for the time');
+  w.clock.now = T0 + 3.5 * 3600_000; await w.pass(5);
+  assert.equal(w.calls.check.length, 2, 'asked again when the time came');
+  assert.equal(w.calls.make.length, 2, 'a second time for the same part is refused: back to the build');
+  assert.match(w.calls.make[1].instructions.join('\n'), /its time was used already/);
+});
+
+test('an old stored hold with no named thing ends at its time and gets a new check under the rule', async () => {
+  const named = { unread: true, notYet: true, watches: PR, saw: 'not merged' }, bare = { unread: true, notYet: true, saw: 'still nothing' };
+  const w = world({ checks: [named, bare], makes: [LEFT, { leftOut: [] }] });
+  await w.pass(5);
+  const [run] = w.runs('build'), held = w.db.runSteps(run.id).find(s => /live-check/.test(s.id) && s.state === 'waiting');
+  const { thing: _t, timed: _d, ...old } = held.output.live, hold = w.clock.now + 3600_000; // the shape stored before the rule: a hold with no thing
+  w.db.setStep(run.id, held.id, 'waiting', { live: { ...old, hold }, until: { kind: 'time', at: hold } });
+  w.clock.now += 1800_000; await w.pass(3);
+  assert.equal(w.calls.check.length, 1, 'the old hold still runs to its time');
+  w.clock.now += 1900_000; await w.pass(6);
+  assert.equal(w.calls.check.length, 2, 'then it gets a new check');
+  assert.equal(w.calls.make.length, 2, 'and the new check, naming nothing, goes back to the build');
 });
