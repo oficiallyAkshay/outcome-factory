@@ -256,6 +256,7 @@ export function listReads(db, tickets, lines) {
     ticket: id => byId.get(id) ?? null,
     children: id => kids.get(id) ?? [],
     kv: name => (PREFIXES.some(x => name.startsWith(x)) ? kvOf(name) : db.kv(name)),
+    kvJson: name => { const text = PREFIXES.some(x => name.startsWith(x)) ? kvOf(name) : db.kv(name); if (text == null) return null; try { return JSON.parse(text); } catch { return null; } },
     // The filing records of the proof's own fixes (src/proof-look.mjs ownFixes), from the one read of the whole board.
     // One map for each prefix, shared by every line of the list: a reader does not change it.
     kvPrefixed: prefix => byPrefix.get(prefix) ?? byPrefix.set(prefix, new Map([...kvAll()].filter(([k]) => k.startsWith(prefix)))).get(prefix),
