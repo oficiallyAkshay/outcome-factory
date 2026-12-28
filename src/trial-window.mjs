@@ -69,9 +69,15 @@ export const runLightWindowTrial = o => trial('light-window', o);
 export const runSleepTrial = o => trial('sleep', o);
 
 // One live reading of `name` against the serving engine; written to the trial file by the guard. Never throws.
+// The board's change marker is read from one row first: when it has not moved since the last reading, nothing is read or written.
+const seen = new WeakMap();
 export async function liveReading(guard, name, base, token) {
   if (!guard.active(name)) return null;
   try {
+    const marker = (await fetch(`${base}/api/tickets?limit=1`, { headers: { authorization: `Bearer ${token}` } })).headers.get('x-change');
+    const last = seen.get(guard) ?? seen.set(guard, {}).get(guard);
+    if (marker !== null && last[name] === marker) return true;
+    last[name] = marker;
     const r = await READ[name](base, token);
     guard.reading(name, { ...READERS[name]({ differences: r.mismatches, reads: r.reads ?? 0 }), each: true });
   } catch (e) { guard.reading(name, { ok: false, detail: `the reading failed: ${String(e?.message ?? e).slice(0, 120)}`, each: true }); }

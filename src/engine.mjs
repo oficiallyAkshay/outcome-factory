@@ -7,7 +7,7 @@ import { clearUnreadCommands } from './proof-unread.mjs';
 import { guarded, SKIPPED } from './refused-call.mjs';
 import { recordFault } from './fault-record.mjs';
 import { factsText } from './facts.mjs';
-import { trialGuard, trialFile, READERS } from './trial.mjs';
+import { trialGuard, trialFile } from './trial.mjs';
 import { join, dirname, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -53,7 +53,7 @@ import { designJobFor } from './design-gate.mjs';
 // The "jobs" switch: the lighter start (denied servers) runs only while its trial record is valid and on; a fault puts the old start back.
 function jobsSwitch(file, db) {
   const g = trialGuard({ file: trialFile(file), root: join(dirname(fileURLToPath(import.meta.url)), '..'), alarm: x => db?.alarm?.(x) });
-  return { denyOn: () => g.active('jobs'), onDenyFault: e => g.fault('jobs', e), onDenyOk: () => g.reading('jobs', READERS.jobs({ leftOutServers: 0, missingToolFailures: 0 })) };
+  return { denyOn: () => g.active('jobs'), onDenyFault: e => g.fault('jobs', e) };
 }
 
 export async function buildEngine(cfg, { db, detect = cswapAccounts, kernel, job = false } = {}) {
