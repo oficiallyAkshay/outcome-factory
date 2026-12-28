@@ -164,7 +164,7 @@ says `kind: "gate"`.
 | `github.readToken` | `{ "lend": [<command>], "report": [<command>] }`: a pool that lends a GitHub token for the engine's REST reads. A GitHub App installation has its own hourly budget, apart from the login's, so the reads spend that one and the login keeps its 5,000 calls for the writes. `lend` prints one JSON line `{ secret, lease, lease_ends_at }`; `report` takes `<lease> --remaining <n> --reset-at <time>`. Pool Shark's `lend` and `report` fit. A write, a pull request call and any read the lent token is refused go with the `gh` login, as with no pool. |
 | `github.mergeToken` | No merge uses it now: the agent merges with `gh`, and never gets this token. An older config may still hold it. |
 | `github.deploy` | The deploy environment to wait for after a merge, such as `production` (also a key of each `repos` entry). The `deployed` step of the build runbook then holds the run until every deployment of the merged commit in that environment reports success, and fails it when one fails or errors. Empty: no wait. |
-| `github.releaseWorkflow` | The workflow file that releases the repository when it has no version tags, such as `app.yml` (also a key of each `repos` entry). A watch's merged fix is then in the version the first successful run of it on the base branch that holds the merge prints as `"version": "x.y.z"`, and a fix no run holds yet starts this workflow, not `release.yml`. Empty: version tags and `release.yml`. |
+| `github.releaseWorkflow` | The workflow file that releases the repository when it has no version tags, such as `app.yml` (also a key of each `repos` entry). A merged fix is then in the version the first successful run of it on the base branch that holds the merge prints as `"version": "x.y.z"`, and a fix no run holds yet starts this workflow, not `release.yml`. Empty: version tags and `release.yml`. |
 | `repos` | `{ "<name>": { "path": "<local clone>", "github": "owner/name", "requiredCheck": "<check>" } }`. `init --repo <path>` writes it. A goal's `--repo` names one. |
 | `agent.preset` | The agent CLI: `claude-code` (the default), `codex` or `gemini-cli`. |
 | `agent.cmd` | Any other agent CLI: the command to run. A custom `cmd` also needs `agent.args` and `agent.output`; without them it keeps the preset's arguments. |
@@ -192,7 +192,7 @@ says `kind: "gate"`.
 | `kind` | `code` (a built-in call), `agent` (an agent run from an index file), `wait` (until a condition is true), `workflow` (another runbook). |
 | `run` | For `code`: the call, such as `repo.check`, `github.look`, `tracker.comment`. |
 | `index` | For `agent`: the index file, relative to this folder. `doctor` fails when neither the engine nor this folder has one of that name. |
-| `when` | For `agent` and `code`: the id of a built-in check, such as `watch.fresh` or `github.unlanded` (the work is not on main yet). The step runs only when the check says yes; else it is done with nothing to give. |
+| `when` | For `agent` and `code`: the id of a built-in check, such as `github.unlanded` (the work is not on main yet). The step runs only when the check says yes; else it is done with nothing to give. |
 | `until` | For `wait`: the condition, such as `github.pr.merged`. |
 | `workflow` | For `workflow`: the runbook id to run. |
 | `retries` | How many times to run the step again when it fails. |

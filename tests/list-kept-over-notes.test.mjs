@@ -126,9 +126,9 @@ test('the list equals one read from scratch after each kind of entry and each ot
   try {
     await same('start');
     // What each kind says when it is read: a kind with no body here gets a plain text.
-    const BODY = { stage: { stage: 'done' }, stopped: { run: 'x', reason: 'order', on: [] }, made: { id: 'G' }, answer: { choice: 'x', text: '' }, instruction: { text: 'go', rewrites: true }, watchfix: { outcome: 'G' },
+    const BODY = { stage: { stage: 'done' }, stopped: { run: 'x', reason: 'order', on: [] }, made: { id: 'G' }, answer: { choice: 'x', text: '' }, instruction: { text: 'go', rewrites: true },
       question: { text: 'Which?', choices: [{ label: 'x' }] }, sample: { line: 1, value: 1, source: 'x', made: 500 } };
-    const HEADS = ['x', 'n', 'stale', 'settled', 'look:W', 'fixof:G', 'billing', 'norepo:B', 'unknownrepo', 'outcome:K-0', 'sample:G:#1', 'stopped'];
+    const HEADS = ['x', 'n', 'stale', 'settled', 'look:W', 'billing', 'norepo:B', 'unknownrepo', 'outcome:K-0', 'sample:G:#1', 'stopped'];
     let n = 0;
     for (const kind of Object.keys(SCHEMAS.entry.$defs)) for (const id of ['B', 'K-1', 'W']) {
       job.raw.prepare('INSERT INTO entries (key,ticket,kind,round,body,at) VALUES (?,?,?,?,?,?)').run(`x:${++n}`, id, kind, 1, JSON.stringify(BODY[kind] ?? { text: 'x' }), 2 + n);
@@ -188,7 +188,6 @@ test('each entry the list reads moves the list at once', board(async ({ db, job 
     await step('entries:stage', () => raw('stage:R-1', 'R-1', 'stage', { stage: 'done' }));
     await step('entries#stale', () => raw('stale:S#1', 'S', 'note', { text: 'x' }));
     await step('entries#n', () => raw('n:B:1', 'B', 'note', { text: 'go on' }));
-    await step('entries#fixof', () => raw('fixof:F:W', 'W', 'watchfix', { text: 'x', outcome: 'F' }));
     await step('entries:made', () => raw('outcome:K-0:outcome', 'K-0', 'made', { id: 'N' }));
     await step('entries#look', () => raw('look:L:L#1', 'L', 'note', { text: 'x' }));
     await step('entries#sample', () => job.addCheckIns('G', 2, [{ line: 2, value: 60, source: 'x', made: db.now() - 5 }]));
