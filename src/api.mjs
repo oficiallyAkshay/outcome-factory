@@ -38,6 +38,8 @@ import { bodySpec, bodyFaults } from './request-bodies.mjs';
 import { reopenForPicks } from './picks.mjs';
 import { isOff, askedOf, startSetup, recordsOf as npmRecords, advanceSteps } from './npm-setup.mjs';
 import { runSetup, stopSetup, isActive, unfinished, sweepTemp } from './npm-run.mjs';
+import { passPublished } from './npm-publish.mjs';
+import { RECHECK_MS as NPM_RECHECK_MS } from './npm-setup.mjs';
 import { rewriteQuestion, settleUnneeded } from './questions.mjs';
 import { keepSpot } from './spot.mjs';
 import { tracked, doneWhenDetail, CANCEL_CAUSES, OPEN_RUN, CLOSED_STAGE } from './stage.mjs';
@@ -1715,6 +1717,9 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
   namePages(db); // a page kept before names existed gets its readable address now
   // An engine that died part way left a sign-in file and a setup that says running: the file goes, the setup goes on from its first step not done.
   if (npmSetup) { sweepTemp(npmSetup.tmpRoot); for (const p of unfinished(db)) runSetup(db, p, npmSetup).catch(e => log(`npm setup of ${p}: ${e?.message}`)); }
+  // Each set-up package is read at npm again and again until its first real release is recorded (src/npm-publish.mjs).
+  const npmWatch = npmSetup?.registry ? setInterval(() => passPublished(db, { registry: npmSetup.registry, log }).catch(e => log(`npm publish pass: ${e?.message}`)), npmSetup.recheckMs ?? NPM_RECHECK_MS) : null;
+  npmWatch?.unref();
   const server = createServer(async (req, res) => {
     let p = '';
     try {
@@ -1798,6 +1803,6 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
   server.configure = next => { L = layout(next.lanes ?? [], next.machineSlots ?? next.slots, next.pools ?? [], next.sideJobs); order = next.laneOrder ?? []; machine.configure(next.meters, next.guard); syncEngine(); watcher.config(); };
   server.routes = [...routes.map(({ method, path }) => ({ method, path })), ...hooks.names.map(n => ({ method: 'POST', path: `/hooks/${n}` }))];
   const close = server.close.bind(server);
-  server.close = cb => { closing = true; watcher.close(); previews.stopAll(); return close(cb); };
+  server.close = cb => { closing = true; clearInterval(npmWatch); watcher.close(); previews.stopAll(); return close(cb); };
   return server;
 }

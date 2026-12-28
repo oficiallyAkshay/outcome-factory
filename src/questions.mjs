@@ -2,6 +2,7 @@
 // an answer names a choice only when it is that choice exactly (its label); any other words are a free-text answer.
 // No timers: a question stays open until it is answered. A ticket has at most one open question.
 import { answered as npmAnswered } from './npm-setup.mjs';
+import { isTestTicket } from './test-ticket.mjs';
 import { startFollow } from './live-follow.mjs';
 import { approvalKey, protectedOnly, refusal, refusalLines, KEY_SHAPES, inCommit } from './screen.mjs';
 import { LAND_MARK } from './landing-step.mjs';
@@ -769,8 +770,7 @@ export const answerInstruction = (question, choice, text, db = null, chatTicket 
 
 // The [real-reviews-used] count reads two fields of an answer: `by` ("owner") and `card` ("page" or "file"). Only the owner's own press
 // of a real question keeps them: never an answer by the supervisor or a build, and never one to a planted test question.
-const TEST_TICKET = /^(?:press-test|planted-pages|planted-chat-.*)$/;
-export const isTestTicket = ticket => TEST_TICKET.test(String(ticket ?? ''));
+export { isTestTicket };
 const whoOf = (ticket, by, card) => by !== 'owner' || isTestTicket(ticket) ? {} : { by: 'owner', ...(card === 'page' || card === 'file' ? { card } : {}) };
 
 export function answer(db, ticket, { round, choice = null, text = '', note, by, card, kept }) {
