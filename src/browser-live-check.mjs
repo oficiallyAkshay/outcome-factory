@@ -175,17 +175,18 @@ async function until(fn, ms, step = 100) { const end = Date.now() + ms; for (;;)
 const markExpr = mark => `(() => { const m = ${JSON.stringify(mark)}; if (document.documentElement.outerHTML.includes(m)) return true; try { return !!document.querySelector(m); } catch { return false; } })()`;
 
 // Opens `address` in a new tab of the browser at `base`, waits (by the page's own state) for the signed-in mark, then takes a picture.
-// Returns { ok, why, png }. Closes only the tab it opened.
-export async function readSite(base, site, { fetchImpl = fetch, waitMs = 30_000 } = {}) {
+// Returns { ok, why, png }, and with `whileOpen` also `owned`: its answer, asked while the tab is still open. Closes only the tab it opened.
+export async function readSite(base, site, { fetchImpl = fetch, waitMs = 30_000, whileOpen = null } = {}) {
   let tab, s;
+  const look = async r => (whileOpen ? { ...r, owned: await Promise.resolve().then(whileOpen).catch(() => null) } : r);
   try {
     tab = await (await fetchImpl(`${base}/json/new?${encodeURIComponent(site.address)}`, { method: 'PUT' })).json();
     s = await cdpSession(tab.webSocketDebuggerUrl);
     await s.send('Page.enable');
     const seen = await until(async () => (await s.send('Runtime.evaluate', { expression: markExpr(site.signedInMark) }).catch(() => ({}))).result?.value === true, waitMs, 250);
-    if (!seen) return { ok: false, why: 'the signed-in mark is not on the page', png: null };
+    if (!seen) return await look({ ok: false, why: 'the signed-in mark is not on the page', png: null });
     const shot = await s.send('Page.captureScreenshot', { format: 'png' });
-    return { ok: true, why: 'the signed-in mark shows', png: Buffer.from(shot.data, 'base64') };
+    return await look({ ok: true, why: 'the signed-in mark shows', png: Buffer.from(shot.data, 'base64') });
   } catch (e) { return { ok: false, why: `the page did not load: ${e.message}`, png: null }; }
   finally { s?.close(); if (tab?.id) try { await fetchImpl(`${base}/json/close/${tab.id}`); } catch {} }
 }

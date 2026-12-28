@@ -53,11 +53,11 @@ async function tabText(cdpUrl, address, { WebSocketImpl = globalThis.WebSocket, 
 }
 
 // The real load of an app's check page, and the real import of its cookies into the worker browser through the keeper.
-export async function browserLoad(browser, app) {
+export async function browserLoad(browser, app, { stateDir, start = ensureBrowser } = {}) {
   const address = browser.apps?.[app]?.address;
   if (!address) return { error: `${app} has no address in the settings` };
   try {
-    const r = await ensureBrowser(browser);
+    const r = await start(browser, { stateDir }); // the start's quiet checks go in the engine's own state folder
     if (!r.ok) return { error: r.reason };
     return await tabText(r.cdpUrl, address);
   } catch (e) { return { error: String(e?.message ?? e) }; }
@@ -65,7 +65,7 @@ export async function browserLoad(browser, app) {
 export async function browserReimport(browser, app, { stateDir, importer = importCookies, start = ensureBrowser, keeper = ensureKeeper, order = keeperOrder } = {}) {
   const only = hostsOf(browser.apps, [app]);
   if (!only.length) throw new Error(`${app} has no host in the settings`);
-  const r = await start(browser);
+  const r = await start(browser, { stateDir });
   if (!r.ok) throw new Error(r.reason);
   const k = await keeper(workerOf(browser));
   if (!k) throw new Error('the worker browser has no keeper');
@@ -123,7 +123,7 @@ export function liveSignIn({ db, browser = {}, stateDir, now = Date.now, load, r
   // The apps are read at each look, so a settings change applies with no restart.
   const gate = createGate({
     apps: new Proxy({}, { get: (_t, k) => apps()[k] }), dir, now, alarm,
-    load: app => (load ?? (a => browserLoad(br(), a)))(app),
+    load: app => (load ?? (a => browserLoad(br(), a, { stateDir: dir })))(app),
     reimport: app => (reimport ?? (a => browserReimport(br(), a, { stateDir: dir })))(app),
     raise: o => {
       const r = askSignIn(db, o.ticket, o.cause, { waiting: o.waiting, cannotShare: o.cannotShare });

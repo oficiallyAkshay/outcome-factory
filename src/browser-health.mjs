@@ -115,18 +115,20 @@ export const healthLine = r => r.notSet ? ['not set: no worker browser is set up
 // environment; `readPage` opens the app's check page in a tab of its own and looks for the signed-in mark; `plant` plants one change for
 // the write block; `cleanup` closes the tab and writes the run's line. A signed-out app is recorded and asks nobody.
 export async function plantedLooks(ctx) {
-  const { apps = [], now = Date.now, start, readPage, plant, cleanup, lookLine, log = () => {} } = ctx;
+  const { apps = [], now = Date.now, start, readPage, plant, quietNow = async () => null, cleanup, lookLine, log = () => {} } = ctx;
   if (notSet(ctx) || !apps.length) return [];
   const out = [];
   for (const app of apps) {
     const run = `planted-${now()}-${out.length}`;
-    const r = { app, run, signedIn: false, guard: null, route: null };
+    const r = { app, run, signedIn: false, guard: null, route: null, owned: null };
     try {
       const env = await start(run, app);
-      try { const page = await readPage(env, app); r.signedIn = page?.ok === true; } catch (e) { r.why = String(e?.message ?? e); }
+      try { const page = await readPage(env, app); r.signedIn = page?.ok === true; r.owned = page?.owned ?? null; if (!r.signedIn) r.why = page?.why; } catch (e) { r.why = String(e?.message ?? e); }
       const g = await plant(env);
       r.guard = g?.guard ?? null; r.route = g?.route ?? null;
-      lookLine({ id: run, when: 'run-end', quiet: g?.guard === 'ok', why: g?.guard === 'ok' ? 'ok' : 'write-block-planted-change', guard: r.guard, route: r.route });
+      const q = await quietNow().catch(e => ({ quiet: false, why: `the quiet checks did not run: ${String(e?.message ?? e).slice(0, 120)}`, checks: [] }));
+      const ok = g?.guard === 'ok' && q?.quiet !== false;
+      lookLine({ id: run, when: 'run-end', quiet: ok, why: ok ? 'ok' : g?.guard === 'ok' ? q.why : 'write-block-planted-change', checks: q?.checks ?? [], guard: r.guard, route: r.route, owned: r.owned });
     } catch (e) { r.why = String(e?.message ?? e); r.error = e; }
     finally { try { await cleanup(run, app); } catch (e) { log(`planted look clean-up: ${e.message}`); } }
     out.push(r);

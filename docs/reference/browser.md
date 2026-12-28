@@ -67,7 +67,7 @@ The engine checks the worker browser each hour, and once after an engine update 
 
 A fault of 1 or 2 is repaired at once and logged. A fault that is there again at the next check raises one alarm (`engine:browser`), not one an hour. A fault of 3, 4, 5 or 6 closes the browser to new runs until the check passes: a run that needs it waits, and nobody is asked. The note is `browser-closed.json` in the state folder.
 
-Every 15 minutes, for each app in `apps`, the engine does what a run does and changes nothing: it imports the app's cookies, opens the app's `checkPage` (else its `address`) in a tab of its own, looks for its `signedInMark`, plants one change for the write block, and closes the tab. It writes the records a run writes: a line in `browser-imports.jsonl`, a look in `browser-starts.jsonl` (`when: "run-end"`, with `guard` and `route`) and a line in `browser-runs.jsonl` with `run: "planted-<time>"`. A signed-out app is recorded and asks you nothing.
+Every 15 minutes, for each app in `apps`, the engine does what a run does and changes nothing: it imports the app's cookies, opens the app's `address` in a tab of its own, looks for its `signedIn` mark, plants one change for the write block, and closes the tab. It writes the records a run writes: a line in `browser-imports.jsonl`, a look in `browser-starts.jsonl` (`when: "run-end"`, with the quiet `checks`, `guard`, `route` and `owned`: whether each open tab had one running owner while the app's tab was open) and a line in `browser-runs.jsonl` with `run: "planted-<time>"`. A signed-out app is recorded and asks you nothing.
 
 ## Limits
 
