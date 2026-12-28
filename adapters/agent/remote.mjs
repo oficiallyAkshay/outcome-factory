@@ -284,10 +284,11 @@ export async function hiddenPictures(git, dir) {
 
 // A process outside the job's group and without its tag: when the job's process is gone (a cancel ends it with a kill that cannot
 // be caught) while the command still waits, it ends the command and cancels the job on the other machine.
-const GUARD = `const [job, client, file, ...cmd] = process.argv.slice(1);
+const GUARD = `const alive = ${alive};
+const [job, client, file, ...cmd] = process.argv.slice(1);
 setInterval(() => {
-  if (!alive(client)) process.exit();
-  if (alive(job)) return;
+  if (!alive(Number(client))) process.exit();
+  if (alive(Number(job))) return;
   try { process.kill(-Number(client), 'SIGKILL'); } catch {}
   let id = ''; try { id = require('node:fs').readFileSync(file, 'utf8').trim(); } catch {}
   if (id) require('node:child_process').spawnSync(cmd[0], [...cmd.slice(1), 'cancel', id], { stdio: 'ignore', timeout: 120000 });
