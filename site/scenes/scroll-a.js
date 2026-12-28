@@ -134,7 +134,7 @@
         else if (n === 6) draw = L(.868, .885); else draw = L(.876, .89);
         w.p.style.strokeDashoffset = (1 - draw).toFixed(4);
         const goAmt = w.f === 1 ? E(.725, .735) : 0;
-        w.p.style.stroke = mixHex('#34343A', '#4f7a4f', goAmt);
+        w.p.style.stroke = mixHex(ofc('34343a'), ofc('4f7a4f'), goAmt);
         w.p.style.opacity = draw > 0 ? (n === 6 || n === 7 ? 1 : 1) * out : 0;
       });
       // ---- cards
@@ -171,9 +171,9 @@
         const t0 = c.t0; t0.style.opacity = (tChat * (1 - tCard)).toFixed(3);
         px(t0, { left: t0l, top: t0t, width: w - (six ? 52 : 28), height: six ? 22 : lerp(20, 40, fold), fontSize: t0f });
         t0.style.whiteSpace = (!six && fold > .5) ? 'normal' : 'nowrap'; t0.style.fontWeight = six ? 590 : lerp(590, 500, fold);
-        t0.style.color = six ? '#F7F8F8' : mixHex('#F7F8F8', '#c8ced8', fold);
+        t0.style.color = six ? ofc('f7f8f8') : mixHex(ofc('f7f8f8'), ofc('c8ced8'), fold);
         const t = c.t; t.style.opacity = tCard; px(t, { left: 18, top: lerp(14, 37, m), width: w - 60, fontSize: 17 });
-        t.style.color = mixHex('#F7F8F8', '#aab0ba', i === 1 ? E(.725, .735) : 0); if (i === 0) t.style.color = mixHex('#F7F8F8', '#f2efe9', m);
+        t.style.color = mixHex(ofc('f7f8f8'), ofc('aab0ba'), i === 1 ? E(.725, .735) : 0); if (i === 0) t.style.color = mixHex(ofc('f7f8f8'), ofc('f2efe9'), m);
         t.style.fontWeight = 600;
         // chat window parts
         const chat = E(.21 + .004 * i, .25 + .004 * i) * (1 - E(.36, .4));
@@ -198,8 +198,8 @@
           c.k1.style.opacity = (rev1 > 0 ? 1 : 0) * fade; c.k2.style.opacity = (rev2 > 0 ? 1 : 0) * fade;
           c.k1.classList.toggle('on', i === 1 && p > .7); c.k2.classList.toggle('on', i === 1 && p > .725);
           c.sq.style.opacity = L(gs, gs + .01) * (1 - Math.min(1, m * 1.6));
-          c.sq.style.background = i === 1 && p > .725 ? '#2A2E35' : '#191A1B'; c.sq.classList.toggle('dn', i === 1 && p > .725);
-          c.sq.style.setProperty('--tk', 1); c.sq.firstChild; c.sq.style.boxShadow = i === 1 && p > .725 ? 'inset 0 0 0 1px #2A2E35' : 'inset 0 0 0 1px #3E3E44';
+          c.sq.style.background = i === 1 && p > .725 ? ofc('2a2e35') : ofc('191a1b'); c.sq.classList.toggle('dn', i === 1 && p > .725);
+          c.sq.style.setProperty('--tk', 1); c.sq.firstChild; c.sq.style.boxShadow = i === 1 && p > .725 ? ('inset 0 0 0 1px ' + ofc('2a2e35')) : ('inset 0 0 0 1px ' + ofc('3e3e44'));
           c.sq.style.setProperty('opacity', (L(gs, gs + .01) * (1 - Math.min(1, m * 1.6))).toFixed(3));
           c.fsq.style.opacity = m; px(c.fsq, { right: 18, top: lerp(18, 41, m) });
           c.lk.style.opacity = i === 4 ? L(.77, .78) : 0;

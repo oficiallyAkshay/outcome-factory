@@ -1,6 +1,6 @@
 .breakdown { width: min(1180px, 100%); margin-top: 48px; }
-.breakdown.breakdown .bd-stage { position: relative; height: 520px; display: grid; grid-template-columns: 300px minmax(0,1fr); background: #0F1011; border: 1px solid #23252A; border-radius: 12px; overflow: hidden; text-align: left; }
-.breakdown.breakdown .bd-left { position: relative; z-index: 3; display: flex; flex-direction: column; gap: 16px; padding: 22px 22px 18px; border-right: 1px solid #23252A; background: #0F1011; }
+.breakdown.breakdown .bd-stage { position: relative; height: 520px; display: grid; grid-template-columns: 300px minmax(0,1fr); background: var(--of-c-0f1011); border: 1px solid var(--of-c-23252a); border-radius: 12px; overflow: hidden; text-align: left; }
+.breakdown.breakdown .bd-left { position: relative; z-index: 3; display: flex; flex-direction: column; gap: 16px; padding: 22px 22px 18px; border-right: 1px solid var(--of-c-23252a); background: var(--of-c-0f1011); }
 .breakdown.breakdown .bd-crumb { font-weight: 500; color: var(--dim); display: flex; align-items: center; gap: 8px; }
 .breakdown.breakdown .bd-crumb i { font-style: normal; font-size: 12px; color: var(--faint); border: 1px solid var(--line2); border-radius: 999px; padding: 0 8px; }
 .breakdown.breakdown .bd-q { font-size: 12px; color: var(--muted); }
@@ -28,7 +28,7 @@
 .breakdown.breakdown .bd-right, .bd-left { transition: opacity .5s; }
 @media (max-width: 760px) {
   .breakdown.breakdown .bd-stage { grid-template-columns: 1fr; grid-template-rows: auto 1fr; height: 600px; }
-  .breakdown.breakdown .bd-left { border-right: 0; border-bottom: 1px solid #23252A; padding: 14px; gap: 8px; }
+  .breakdown.breakdown .bd-left { border-right: 0; border-bottom: 1px solid var(--of-c-23252a); padding: 14px; gap: 8px; }
   .breakdown.breakdown .bd-sent { font-size: 19px; } .bd-say { min-height: 0; padding: 10px 12px; } .bd-q { display: none; }
   .breakdown.breakdown .bd-stats { margin-top: 0; grid-template-columns: repeat(4, auto); gap: 10px; }
   .breakdown.breakdown .bd-stat { flex-direction: column; gap: 0; } .bd-stat b { font-size: 20px; min-width: 0; } .bd-stat span { font-size: 11px; }

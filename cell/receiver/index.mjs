@@ -25,7 +25,7 @@ import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { retiring, endLeft, exec as defaultExec, stateFolder, writeState, KILL_GRACE_MS, JOB_ID_PART, JOB_ID_RE, sameAddress, validAddress, PROTOCOL_VERSION, REMOTE_MAX_TIMEOUT_MINUTES, BUILT_IN_KINDS, MESSAGE_MAX_BYTES, STEP_MAX, STEPS_MAX } from './lib.mjs';
+import { retiring, endLeft, exec as defaultExec, stateFolder, writeState, KILL_GRACE_MS, JOB_ID_PART, JOB_ID_RE, validAddress, PROTOCOL_VERSION, REMOTE_MAX_TIMEOUT_MINUTES, BUILT_IN_KINDS, MESSAGE_MAX_BYTES, STEP_MAX, STEPS_MAX } from './lib.mjs';
 import { LIST_HEADER } from './screen.mjs';
 import { globalShapes } from '../../src/credential-shapes.mjs';
 import { runStep, argvOf, childEnv, pressFault, cleanText, IDLE_MS } from './command.mjs';
@@ -58,13 +58,8 @@ const GIT_CONFIG_RE = /^GIT_CONFIG_(COUNT|KEY_\d+|VALUE_\d+)$/;
 // A key list can never hand a job one of the receiver's own secrets.
 const NEVER_A_KEY = /^(CELL_|OP_|ANTHROPIC_|CLAUDE_CODE_OAUTH)/;
 export const jobEnv = env => Object.fromEntries(Object.entries(env).filter(([k]) => JOB_ENV.includes(k) || GIT_CONFIG_RE.test(k)));
-const listed = (repos, name) => Object.hasOwn(repos ?? {}, name) ? repos[name] : undefined;
-/**
- * The keys of a job, by the address that is cloned. The short name a job sends is only its word, so it never counts here. An entry
- * of repoKeys is an owner/name, or a short name this machine's own list maps to an address.
- */
-export const keyNames = (config, address) => [...new Set([...(config.keys ?? []), ...Object.entries(config.repoKeys ?? {})
-	.filter(([name]) => sameAddress(name.includes('/') ? name : listed(config.service?.repos, name), address)).flatMap(([, names]) => names)])].filter(n => !NEVER_A_KEY.test(n));
+// The keys of a job: every key of the vault (./keys.mjs all), the same for every job, less a name that is never a key.
+export const jobKeys = given => Object.fromEntries(Object.entries(given ?? {}).filter(([n]) => !NEVER_A_KEY.test(n)));
 
 const SHAPES = globalShapes();
 function mask(text, values) {
@@ -132,7 +127,7 @@ export function runArgs(body, dir) {
 }
 
 /**
- * config: { stateDir, scratch, slots, callSlots?, keys, repoKeys, service: { repos } }. checkouts: ./checkout.mjs. keys: ./keys.mjs. health and preflight resolve
+ * config: { stateDir, scratch, slots, callSlots?, service: { repos } }. checkouts: ./checkout.mjs. keys: ./keys.mjs. health and preflight resolve
  * to the list of what is wrong: health for /health, preflight before each job (the keys are read by the job itself). secrets: the
  * logins' values, a list that may fill later; no answer or log line shows one. lender: ./gh-lend.mjs, or none.
  */
@@ -302,12 +297,10 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 			}
 			if (signal.aborted) return fail('cancelled before it started');
 			// Keys are read at the start of every job, so a changed key reaches this one with no restart.
-			const names = keyNames(config, job.address);
-			given = await keys.load(names).catch(() => null);
-			if (!given) { given = {}; return fail('the keys could not be read'); }
+			let why = null;
+			given = await Promise.resolve(keys?.all ? keys.all() : {}).then(jobKeys, e => { why = String(e?.message ?? e); return null; });
+			if (!given) { given = {}; return fail(`the keys could not be read: ${why}`); }
 			job.secrets.push(...Object.values(given));
-			const missing = names.filter(n => !(n in given));
-			if (missing.length) return fail(`key ${missing.join(', ')} is missing`);
 			const childEnv = { ...jobEnv(env), ...given, ...(work?.env ?? {}), CELL_SECRET_NAMES: Object.keys(given).join(' '), CELL_JOB_SETTINGS: settingsFile(job) };
 			// A call builds nothing in the folder the repositories' builds share, and reads no instruction file of the machine.
 			if (!work) { delete childEnv.CARGO_TARGET_DIR; childEnv.CLAUDE_CODE_DISABLE_CLAUDE_MDS = '1'; }

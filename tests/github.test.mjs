@@ -879,6 +879,9 @@ test('a pull request whose failed checks are all cancelled jobs carries the time
   const job = (name, conclusion, extra = {}) => ({ __typename: 'CheckRun', name, status: 'COMPLETED', conclusion, detailsUrl: 'https://x/runs/5/job/1', ...extra });
   const pr = rollup => gh([['pr view', { state: 'OPEN', statusCheckRollup: rollup }]]).g.pr(3);
   const cancelled = job('test (24)', 'CANCELLED', { startedAt: '2026-12-26T10:00:00Z', completedAt: '2026-12-26T10:15:30Z' });
-  assert.equal((await pr([cancelled, job('ci', 'FAILURE')])).checks.cancelledAt, Date.parse('2026-12-26T10:15:30Z'));
+  assert.equal((await pr([cancelled, job('gate', 'FAILURE')])).checks.cancelledAt, Date.parse('2026-12-26T10:15:30Z'));
+  // five failed test jobs, one cancelled job and a failed gate: a failure, so no rerun
+  const tests = [1, 2, 3, 4, 5].map(n => job(`test (${n})`, 'FAILURE'));
+  assert.equal((await pr([cancelled, ...tests, job('gate', 'FAILURE')])).checks.cancelledAt, undefined);
   assert.equal((await pr([cancelled, job('lint', 'FAILURE', { detailsUrl: 'https://x/runs/6/job/1' })])).checks.cancelledAt, undefined);
 });

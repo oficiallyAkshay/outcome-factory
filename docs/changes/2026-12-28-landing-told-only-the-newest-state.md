@@ -1,0 +1,1 @@
+An agent that lands its change is now told only what its pull request shows at that moment. Before, the text of an older failed check stayed at the top of each later round, so the agent merged main into a pull request that had passed, and all its tests ran again.

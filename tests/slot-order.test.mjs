@@ -1,7 +1,6 @@
 // Runs that wait for a slot of this machine go in order: a run whose change is built first, then the run that waited longest for a slot,
 // counted from the first time it found none (kept with the run, so a restart keeps it). Live, 2026-12-23: a new build took the slot
 // that two finished changes had waited for.
-import { recordNeed } from '../src/needs.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync } from 'node:fs';
@@ -18,6 +17,8 @@ const push = { id: 'push', kind: 'code', run: 'push' };
 const plain = { id: 'build', steps: [{ id: 'make', kind: 'code', run: 'make' }, push] };
 const agentic = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }, push] };
 const remote = remoteOf({ cmd: ['runner'], slots: 2, repos: ['x'] }), total = 3; // 2 remote cells, 1 local cell
+// A run that failed on the other machine (no Railway cell is up): the rule leaves it this machine alone.
+const failedOther = (db, run) => db.kvJson(`failedat:${run}`, [{ at: 'other', why: 'its step needs the Mac screen' }]);
 const age = db => { for (let i = 0; i < 20; i++) db.now(); };
 
 // The push step holds its slot for good and notes which run took it: `order` is the runs in the order they went on.
@@ -35,12 +36,11 @@ function waiting(db, id, { built = false, ends = 5, n = 1, ...more } = {}) {
   db.setStep(run, 'build/make', 'done', { status: 'done' });
   db.setStep(run, 'build/push', 'waiting', { until: { kind: 'time', at: db.now() + ends } });
   assert.ok(db.moveRun(run, ['running'], 'waiting'));
-  recordNeed(db, id, ['signed-in-browser'], { why: 'its step needs the Mac screen' });
+  failedOther(db, run);
   return run;
 }
 function holder(db, id) {
   db.upsertTicket(T(id));
-  recordNeed(db, id, ['signed-in-browser'], { why: 'a step needs the Mac screen' });
   assert.ok(db.startRun({ id: `${id}#1`, ticket: id, job: 'build', lane: 'x', ttl: 60_000, runbook: plain }));
   return `${id}#1`;
 }

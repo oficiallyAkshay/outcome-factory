@@ -197,3 +197,34 @@ test('the other Mac keeps the no time limit it sent only when the settings set n
   assert.equal(fromRunner(body, OTHER, ctx({ far: { ...far, noLimit: true } })).minutes, null);
   assert.equal(fromRunner(good({ minutes: 200 }), OTHER, ctx({ far: { ...far, noLimit: true } })).minutes, 90, 'a number is still capped');
 });
+
+test('a sheet from an older build is stale, and a current sheet with a missing thing names it in lacks', async () => {
+  const { open } = await import('../src/db.mjs');
+  const { sheetFor, staleBuild, MIN_BUILD, OTHER, hashOf } = await import('../src/sheets.mjs');
+  const db = open(':memory:', { now: () => 1_800_000_000_000 });
+  const put = body => db.sheetPut({ machine: OTHER, hash: hashOf(body), body: JSON.stringify(body), sent: true });
+  const base = { os: 'mac', repos: ['alpha'], minutes: 120, browser: false, board: true, rewrite: false, vault: false };
+  put({ ...base, build: 'dev' });
+  const old = sheetFor(db, OTHER, {});
+  assert.equal(old.ok, false);
+  assert.equal(old.stale, true);
+  assert.match(old.why, /^stale sheet: build dev is older than cell-/);
+  const current = { ...base, build: MIN_BUILD, engine: true, app: false, lacks: { 'desktop-app': 'Outcome Factory.app is not in /Applications' } };
+  db.sheetPut({ machine: OTHER, hash: hashOf(current), body: JSON.stringify(current), sent: true });
+  const got = sheetFor(db, OTHER, {});
+  assert.equal(got.ok, true);
+  assert.match(got.sheet.lacks['desktop-app'], /not in \/Applications/);
+  assert.equal(staleBuild('cell-0.0.1'), true);
+  assert.equal(staleBuild('0123abc'), false);
+});
+
+test('the sheet alarm of a cell that is no longer up is cleared on the next pass; the alarm of a cell that is up stays', async () => {
+  const db = mk();
+  const upCell = { id: 'c8', state: 'up', url: 'https://c8.example.test', checkedAt: clock.t };
+  const downCell = { id: 'c9', state: 'up', url: 'https://c9.example.test', checkedAt: clock.t };
+  await askSheets(db, ctx({ cells: [upCell, downCell] }), answer(good({ vault: 'yes' })));
+  const open = () => db.alarms().filter(x => x.key.startsWith('sheet:cell:')).map(x => x.key).sort();
+  assert.deepEqual(open(), ['sheet:cell:c8', 'sheet:cell:c9']);
+  await askSheets(db, ctx({ cells: [upCell, { ...downCell, state: 'stopped' }] }), async () => ({ code: 2, out: '' }));
+  assert.deepEqual(open(), ['sheet:cell:c8']);
+});

@@ -1,13 +1,14 @@
 // A build told to rewrite its branch (a rebase on main after a conflict, one commit on top of main) needs a force push. The job
-// service on the other machine refuses every force push by design, so that step can never end there: it runs on this machine, in a
-// local cell, and waits for one when none is free. A step that does not rewrite its branch keeps its place on the other machine.
+// service on the other machine refuses every force push by design, so that step fails there and the run goes to the next place: with
+// no Railway cell, a local cell, and it waits for one when none is free. A step that does not rewrite its branch keeps its place.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { createController } from '../src/controller.mjs';
 import { cellView, placeRun, rewriteDue } from '../src/place.mjs';
 import { landingFault, LAND } from '../src/landing.mjs';
-import { remoteOf, PLACE, STAYWHY } from '../adapters/agent/remote.mjs';
+import { remoteOf, PLACE } from '../adapters/agent/remote.mjs';
+import { failedAt } from '../adapters/agent/cells.mjs';
 
 const remote = remoteOf({ cmd: ['runner'], slots: 2, repos: ['x'] }), total = 3; // 2 remote cells, 1 local cell
 const build = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }, { id: 'merged', kind: 'wait', until: 'merged', onConflict: 'make' }] };
@@ -36,10 +37,18 @@ function rig(breaks, github) {
   return { db, ctl, ran, told, blocks, logs, cellsNow };
 }
 const T = (id, repo) => ({ id, source: 'test', title: id, job: 'build', intent: 'open', repo });
+// A run that failed on the other machine, so only this machine is left to it: it takes the one local cell on the next pass.
+const hereRun = (db, id) => {
+  db.upsertTicket(T(id, 'other'));
+  assert.ok(db.startRun({ id: `${id}#1`, ticket: id, job: 'build', lane: 'm', ttl: 60_000, runbook: build }));
+  db.setStep(`${id}#1`, 'build/make', 'waiting', { until: { kind: 'time', at: db.now() } });
+  assert.ok(db.moveRun(`${id}#1`, ['running'], 'waiting'));
+  db.kvJson(`failedat:${id}#1`, [{ at: 'other', why: 'its job was refused' }]);
+};
 
 test('a conflict in a repository that allows rebase merges only is settled by a merge of main too: the run keeps its place on the other machine', async () => {
   const w = rig('conflict', { rebaseOnly: async () => true });
-  w.db.upsertTicket(T('L-1', 'other')); // holds the one local cell
+  hereRun(w.db, 'L-1'); // holds the one local cell
   w.db.upsertTicket(T('R-1', 'x'));
   await w.ctl.tick();
   assert.ok(await until(() => w.db.runsIn('waiting').some(r => r.ticket === 'R-1')), 'the conflict sends the build back');
@@ -58,7 +67,7 @@ test('a conflict in a repository that allows rebase merges only is settled by a 
 
 test('a conflict with main is settled by a merge of main: no rewrite mark, so the build runs on the other machine while this machine has 0 free local cells', async () => {
   const w = rig('conflict');
-  w.db.upsertTicket(T('L-1', 'other')); // holds the one local cell for the whole test
+  hereRun(w.db, 'L-1'); // holds the one local cell for the whole test
   w.db.upsertTicket(T('R-1', 'x'));
   await w.ctl.tick();
   assert.ok(await until(() => w.db.runsIn('waiting').some(r => r.ticket === 'R-1')), 'the conflict sends the build back');
@@ -102,19 +111,19 @@ test('a new run of a ticket whose old rebase instruction no build has taken is p
   assert.equal(placeRun(db, db.ticket('R-1'), { remote, total }), 'remote');
 });
 
-test('a run that stays here after a refused push of a rewritten branch takes a local cell for its next try, never a remote one', async () => {
+test('a run that failed on the other machine after a refused push of a rewritten branch takes a local cell for its next try, never a remote one', async () => {
   const w = rig({});
   w.db.upsertTicket(T('R-1', 'x'));
   const run = 'R-1#1';
   assert.ok(w.db.startRun({ id: run, ticket: 'R-1', job: 'build', lane: 'm', ttl: 60_000, runbook: build }));
-  // As the adapter leaves it (adapters/agent/cli.mjs): the place says it stays, and the step waits out a fault of the other machine.
-  w.db.kv(`${STAYWHY}${run}`, 'it stays on this machine');
+  // As the adapter leaves it (adapters/agent/cli.mjs): the run failed on the other machine, and the step waits to go on.
+  w.db.kvJson(`failedat:${run}`, [{ at: 'other', why: 'its branch is rewritten' }]);
   w.db.setStep(run, 'build/make', 'waiting', { retryAt: w.db.now(), tries: 1, faults: 1, kind: 'transient', remote: true, error: 'the push of the other machine to the branch of/R-1 was refused: the job rewrote the branch', until: { kind: 'time', at: w.db.now() } });
   assert.ok(w.db.moveRun(run, ['running'], 'waiting'));
   await w.ctl.tick();
   assert.ok(await until(() => w.ran.length === 1), w.logs.join('\n'));
   assert.deepEqual(w.ran, ['R-1 here']);
-  assert.notEqual(w.db.kv(`${STAYWHY}${run}`), null);
+  assert.deepEqual(failedAt(w.db, run).map(f => f.at), ['other']);
   assert.ok(w.logs.some(l => l.startsWith(`${run} resumes from waiting local`)), w.logs.join('\n'));
   await w.ctl.settle();
 });

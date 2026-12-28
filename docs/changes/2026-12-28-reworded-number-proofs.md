@@ -1,0 +1,1 @@
+`proof convert` now settles a number target reworded as a judged yes: the line gets its typed proof back, or a reason on its outcome says what code lacks to read it, and `proof audit --judged-numbers` counts such a line until then.

@@ -138,3 +138,29 @@ test('the scheduled pass records a reason for an unreadable source and stores an
   assert.equal(r.reasoned, 1);
   assert.equal(judgedNumbers(db).total, 0, 'both lines leave the count');
 });
+
+// A number target reworded as a judged yes (src/proof-check.mjs rewordedNumber): the pass restores a typed proof or records a reason.
+function reworded(from) {
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'Goal', body: '## Done when\n- Line 1\n- Line 2' });
+  db.setTypedProof('G', 1, from);
+  db.setTypedProof('G', 2, { ...judged, target: { comparison: '>=', number: 1, unit: 'count' } });
+  db.setTypedProof('G', 1, judged);
+  db.setTypedProof('G', 2, judged);
+  return db;
+}
+
+test('a number reworded as a judged yes ends with a typed proof or a reason', async () => {
+  const db = reworded({ ...gh(), target: { comparison: '>=', number: 1, unit: 'count' } });
+  assert.equal(judgedNumbers(db).reworded, 2);
+  const dry = await convertOldProofs(db, { ctx: ctx('[1,2,3]') });
+  assert.equal(dry.restored + dry.reasoned, 2, 'a dry run lists the rows');
+  assert.equal(judgedNumbers(db).reworded, 2, 'and writes nothing');
+  db.addCheckIns('G', 1, [{ value: 3, made: 1000, saw: 'three' }]);
+  const r = await convertOldProofs(db, { apply: true, ctx: ctx('[1,2,3]') });
+  assert.equal(r.restored, 1);
+  assert.equal(r.reasoned, 1);
+  assert.equal(db.lines('G')[0].proof.source.type, 'github-query');
+  assert.equal(db.lines('G')[0].proof.target.number, 1);
+  assert.equal(judgedNumbers(db).total, 0);
+});

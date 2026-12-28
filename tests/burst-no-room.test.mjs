@@ -1,5 +1,5 @@
 // A refusal for no room in the Claude logins puts every Railway cell on hold, not one cell (adapters/agent/cells.mjs farLost,
-// src/burst.mjs noRoomHold): no new cell starts, no job goes to Railway, waiting jobs take a free slot on a Mac, the hold ends at the
+// src/burst.mjs noRoomHold): no new cell starts, no job goes to Railway, a waiting job waits (a hold is no failure of a run), the hold ends at the
 // reset time or after a recheck with one cell, and a refusal for another reason still affects only its own cell.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -20,7 +20,7 @@ function onCell(db, id, ticket) {
 }
 const fill = (db, id, ticket) => { db.upsertTicket({ id: ticket, source: 'test', job: 'build', repo: 'priv' }); assert.ok(db.startRun({ id, ticket, job: 'build', lane: 'x', owner: 'me' })); db.kv(`${PLACE}${id}`, 'remote'); };
 
-test('a no-room refusal holds every cell: no new cell, no job to Railway, the waiting job starts on a Mac', () => {
+test('a no-room refusal holds every cell: no new cell, no job to Railway, and the waiting job waits', () => {
   const { db } = world();
   up(db, 'svc-1'); up(db, 'svc-2');
   fill(db, 'R1#1', 'R1');
@@ -30,8 +30,8 @@ test('a no-room refusal holds every cell: no new cell, no job to Railway, the wa
   assert.equal(burstCells(db).find(c => c.id === 'svc-1').state, 'up', 'the cell is sound: it is not marked dead');
   assert.equal(freeCell(db), null, 'no job goes to a cell');
   db.upsertTicket({ id: 'T2', source: 'test', job: 'build', repo: 'priv' });
-  assert.equal(placeRun(db, db.ticket('T2'), { remote, total }), 'local', 'the waiting job takes a Mac slot');
-  // With the Mac full, it waits and asks for no cell.
+  assert.equal(placeRun(db, db.ticket('T2'), { remote, total }), null, 'the hold is no failure of the run: it does not take a local slot');
+  // With the Mac full too, it waits and asks for no cell.
   fill(db, 'L1#1', 'L1'); db.kvDelete(`${PLACE}L1#1`); fill(db, 'L2#1', 'L2'); db.kvDelete(`${PLACE}L2#1`);
   assert.equal(placeRun(db, db.ticket('T2'), { remote, total }), null);
   const view = cellView(db, { remote, total, burst: { cells: 4, maxCells: 4 } });

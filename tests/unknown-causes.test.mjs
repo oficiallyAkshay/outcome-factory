@@ -10,6 +10,9 @@ import { executeRun, bundleOf } from '../src/runner.mjs';
 import { builtins } from '../src/steps.mjs';
 import { landingFault } from '../src/landing.mjs';
 import { patchResumed } from '../adapters/agent/resume.mjs';
+import { cellJob, jobLeft } from '../adapters/agent/cells.mjs';
+import { JOB } from '../src/burst.mjs';
+import { PLACE } from '../adapters/agent/remote.mjs';
 import { exec } from '../adapters/exec.mjs';
 import { routedAgent } from '../src/engine.mjs';
 import { local } from '../adapters/tracker/local.mjs';
@@ -30,8 +33,8 @@ function board(code, rb = { id: 'build', steps: [{ id: 'make', kind: 'code', run
 }
 
 test('the four codes are listed and the list names each as an engine fault', () => {
-  for (const c of Object.keys(RAISED)) assert.equal(CODES[c]?.engine, !['saved-commit-missing', 'live-check-failed', 'landing-unfinished', 'landing-conflict', 'landing-checks-running', 'old-history'].includes(c), c); // main's alarm already carries the lost saved commit, so it files no fix
-  assert.deepEqual(Object.keys(RAISED), ['agent-killed', 'behind-base', 'branch-parted', 'base-moved', 'head-moved', 'diff-unreadable', 'audit-no-findings', 'no-filing-door', 'remote-main-unread', 'worktree-branch', 'note-refused', 'not-a-work-tree', 'branch-unread', 'unknown-repo', 'pr-closed', 'pr-empty', 'unknown-revision', 'engine-file-missing', 'push-key-refused', 'push-screen-unset', 'saved-commit-missing', 'filing-owed', 'gate-no-findings', 'stuck', 'live-check-failed', 'landing-unfinished', 'landing-conflict', 'landing-checks-running', 'job-raw-database', 'old-history', 'push-screen-refused']);
+  for (const c of Object.keys(RAISED)) assert.equal(CODES[c]?.engine, !['saved-commit-missing', 'landing-unfinished', 'landing-conflict', 'landing-checks-running', 'old-history'].includes(c), c); // main's alarm already carries the lost saved commit, so it files no fix
+  assert.deepEqual(Object.keys(RAISED), ['agent-killed', 'behind-base', 'branch-parted', 'base-moved', 'head-moved', 'diff-unreadable', 'audit-no-findings', 'no-filing-door', 'remote-main-unread', 'worktree-branch', 'note-refused', 'not-a-work-tree', 'branch-unread', 'unknown-repo', 'pr-closed', 'pr-empty', 'unknown-revision', 'engine-file-missing', 'push-key-refused', 'push-screen-unset', 'saved-commit-missing', 'filing-owed', 'gate-no-findings', 'stuck', 'landing-unfinished', 'landing-conflict', 'landing-checks-running', 'job-raw-database', 'intake-shape', 'old-history', 'push-screen-refused', 'step-cut-off']);
 });
 
 test('a process killed by a signal ends as agent-killed, not unknown', async () => {
@@ -215,6 +218,7 @@ test('an old run record of a landing in conflict, with no cause written, is read
   const found = diagnose(db, { ticket: 'S-1', run: 'S-1#1', sid: 'build/landed', error: 'merge conflict on pull request 1767', kind: 'conflict', class: null, failed: null, shape: false, cause: null });
   assert.equal(found?.where, 'engine');
   assert.equal(found?.kind, 'landing-conflict');
+  for (const kind of [undefined, null, 'checks-failed']) assert.equal(diagnose(db, { ticket: 'S-1', run: 'S-1#1', sid: 'build/landed', error: 'merge conflict on pull request 1767', kind, class: null, failed: null, shape: false, cause: null })?.kind, 'landing-conflict', `kind ${kind}`);
   const ch = diagnose(db, { ticket: 'S-1', run: 'S-1#1', sid: 'build/landed', error: 'the checks of pull request 195 still run', kind: 'fatal', class: null, failed: null, shape: false, cause: null });
   assert.equal(ch?.kind, 'landing-checks-running', 'an old record of running checks reads back to its own cause');
   assert.equal(diagnose(db, { ticket: 'S-1', run: 'S-1#1', sid: 'build/landed', error: 'something else broke', kind: 'fatal', class: null, failed: null, shape: false, cause: null }), null, 'other text stays unknown');
@@ -257,4 +261,20 @@ test('a green pull request whose merge was refused with no failed check and no c
   const told = landingFault(state, { text: 'land it' }).sendBack;
   assert.match(told, /end your turn as step 3 says and do not merge origin\/main/);
   assert.match(told, /Merge origin\/main only for a conflict that GitHub reports \(step 5\) or for a failed check \(step 4\)/);
+});
+
+test('a job sent to a burst cell is marked in the intake as JSON, and a value of the wrong shape ends with its own code', async () => {
+  const { db, engine } = board(() => {});
+  const strict = open(':memory:', { families: true });
+  strict.kv(`${PLACE}S-1#1`, 'burst:cell7');
+  cellJob(strict, 'S-1#1', true);
+  assert.equal(strict.kvJson(`${JOB}cell7`), 'S-1#1', 'the mark holds the run');
+  assert.equal(jobLeft(strict, 'cell7', null), true);
+  cellJob(strict, 'S-1#1', false);
+  assert.equal(strict.kv(`${JOB}cell7`), null, 'a job that ended closes the mark');
+  await executeRun(db, 'S-1#1', { ...engine, code: { make: () => { strict.kv(`${JOB}cell7`, 'S-1#1'); } } });
+  const [r] = faults(db);
+  assert.equal(r.body.code, 'intake-shape');
+  assert.match(r.body.error ?? '', /must be shape json: not JSON/);
+  assert.deepEqual(db.keyed('unknown:S-1#1:'), [], 'no timed retry as an unknown fault');
 });

@@ -51,7 +51,7 @@ test('a busy cell with no recorded commit takes no new run and stops when its ru
   } finally { await s.close(); rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('an older cell whose run only waits stops, so a new cell can start; one that holds background work stays', async () => {
+test('an older cell whose run only waits stops, so a new cell can start', async () => {
   const s = await standIn(), dir = madeUp();
   try {
     const w = world({ idleMinutes: 600 }), { db, burst, tick } = w;
@@ -61,8 +61,8 @@ test('an older cell whose run only waits stops, so a new cell can start; one tha
     const cells = burstCells(db).filter(c => c.state === 'up');
     assert.equal(cells.length, 2);
     for (const id of ['B1', 'B2']) busy(db, `${id}#1`, id);
-    for (const [i, id] of ['B1', 'B2'].entries()) {
-      db.setStep(`${id}#1`, 's', 'waiting', i ? { look: { background: true }, until: { kind: 'time', at: db.now() + 3_600_000 } } : { until: { kind: 'time', at: db.now() + 3_600_000 } });
+    for (const id of ['B1', 'B2']) {
+      db.setStep(`${id}#1`, 's', 'waiting', { until: { kind: 'time', at: db.now() + 3_600_000 } });
       assert.ok(db.moveRun(`${id}#1`, ['running'], 'waiting'));
     }
     const at = id => db.kv(`${PLACE}${id}#1`).slice('burst:'.length);
@@ -75,7 +75,7 @@ test('an older cell whose run only waits stops, so a new cell can start; one tha
     tick(30_000); await p.tick(db, burst);
     assert.ok(!up(plain), 'the older cell stops while its run waits');
     assert.ok(cellGone(db, 'B1#1'), 'and the run is placed again when it goes on');
-    assert.ok(up(background), 'a cell that holds background work stays until its look');
+    assert.ok(!up(background), 'the second older cell stops too: no wait holds a cell for background work');
   } finally { await s.close(); rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -95,7 +95,7 @@ test('a cell with no commit stays as before when there is no upload', async () =
   } finally { await s.close(); }
 });
 
-test('a ticket one cell refuses for its repository runs on another cell, with no mark that keeps it here', async () => {
+test('a ticket one cell refuses for its repository runs on another cell, and a refusal of the other machine fails only the run there', async () => {
   const s = await standIn();
   try {
     const w = world({ idleMinutes: 600 }), { db, burst, tick } = w;
@@ -110,9 +110,9 @@ test('a ticket one cell refuses for its repository runs on another cell, with no
     assert.ok(c.older && c.behind && c.run === null);
     assert.ok(takeCell(db, 'B1#1'));
     assert.notEqual(db.kv(`${PLACE}B1#1`), `burst:${first}`, 'the ticket runs on the other cell');
-    // The same refusal from the other machine keeps this run here with the refusal's words, and never the ticket.
+    // The same refusal from the other machine fails this run there with the refusal's words, and never the ticket.
     db.kv(`${PLACE}B1#1`, 'remote');
     farLost(db, 'B1#1', Object.assign(new Error('refused'), { remoteDown: true, refused: 'repo must be one of: a, b' }), 300);
-    assert.deepEqual([db.kv(`${PLACE}B1#1`), db.kv('stayswhy:B1#1')], [null, 'its job was refused: repo must be one of: a, b']);
+    assert.deepEqual([db.kv(`${PLACE}B1#1`), db.kvJson('failedat:B1#1')], [null, [{ at: 'other', why: 'its job was refused: repo must be one of: a, b' }]]);
   } finally { await s.close(); }
 });
