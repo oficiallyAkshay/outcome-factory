@@ -137,10 +137,13 @@ export function cellRunner({ burst, vaults = [], reader, keychainRun }) {
 // The live step lines (--steps): on by default, as the load guard is, for every job runner but poolshark, which does not take the
 // flag; `steps: false` turns them off, `steps: true` turns them on for poolshark too.
 const NO_STEPS = new Set(['poolshark']);
+const runnerName = cmd => basename(String(cmd[0])).replace(/\.(c|m)?js$/, '');
 export function stepsOf(r) {
   if (typeof r.steps === 'boolean') return r.steps;
-  return !NO_STEPS.has(basename(String(r.cmd[0])).replace(/\.(c|m)?js$/, ''));
+  return !NO_STEPS.has(runnerName(r.cmd));
 }
+// Is this job runner Pool Shark? Its jobs pick a login first: the card names it until the agent's session begins (onSession).
+export const isPoolShark = cmd => runnerName(cmd) === 'poolshark';
 
 // The load guard on the other machine (src/place.mjs remoteHold): the documented limits when the settings name none; false or an
 // object with no limit in it turns it off. It holds nothing without a meters.remote source.
@@ -301,6 +304,7 @@ setInterval(() => {
 // A job that failed or gave no answer carries `remote`: the fault of that job, not of this machine.
 // cwd: the run's worktree, a clone of the repository (a runner may read the repository and its remote from it).
 // onNote(line): each line the command says while it waits (queued, running) and, with `steps`, each step line, for the card.
+// onSession(): once, at the first sign that the agent's session began: the job line "running" (a login is picked) or the first step line.
 // A flag the engine adds by itself (OPTIONAL) that the command refuses as an unknown argument (exit 2) is no fault: the same job
 // goes again at once without it, and that command gets the flag no more until the engine starts again.
 export function remoteCall(o) {
@@ -374,7 +378,7 @@ const UNKNOWN_FLAG = /unknown (?:argument|option|flag)s?:?\s*['"`]?(--[A-Za-z][\
 // The OPTIONAL flag a refusal names as an unknown argument, or null: such a refusal is the command's, never the ticket's.
 export const optionalFlagIn = reason => { const flag = UNKNOWN_FLAG.exec(String(reason ?? ''))?.[1]; return OPTIONAL.has(flag) ? flag : null; };
 
-function callOnce({ cmd, guarded = false, cwd, repo, address, branch, prompt, model, timeoutMs, timeoutMin = 120, stopWaitMs, permissionMode, caller, host, steps = false, signal, onNote, env = process.env, grace = REMOTE_GRACE, spawner = spawn, vars }) {
+function callOnce({ cmd, guarded = false, cwd, repo, address, branch, prompt, model, timeoutMs, timeoutMin = 120, stopWaitMs, permissionMode, caller, host, steps = false, signal, onNote, onSession, env = process.env, grace = REMOTE_GRACE, spawner = spawn, vars }) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(Object.assign(new Error(`${cmd[0]} aborted`), { aborted: true }));
     const minutes = jobMinutes(timeoutMs, timeoutMin);
@@ -411,15 +415,17 @@ function callOnce({ cmd, guarded = false, cwd, repo, address, branch, prompt, mo
     signal?.addEventListener('abort', onAbort, { once: true });
     timer = setTimeout(() => stop(Object.assign(new Error(`${cmd[0]} gave no answer ${Math.round((minutes * 60_000 + grace) / 60_000)} minutes after the step began`), { timedOut: true, kind: 'transient', remote: true })), Math.min(minutes * 60_000 + grace, 2 ** 31 - 1));
     child.stdout.on('data', d => { out += d; if (out.length > 2 * KEEP) out = out.slice(-KEEP); });
-    let line = '';
+    let line = '', began = false;
+    const session = () => { if (!began) { began = true; try { onSession?.(); } catch {} } };
     const read = lines => {
       for (const l of lines) {
         const m = JOB_LINE.exec(l);
         if (m && m[1] !== id) { id = m[1]; try { writeFileSync(idFile, id); } catch {} }
+        if (m && m[2] === 'running') session();
         if (m) { try { onNote?.(`${m[2] === 'queued' ? 'Queued' : 'Running'} on the other machine (job ${id})`); } catch {} }
         // A step line holds what the agent there read or ran: masked as a local step's act is.
         const s = steps && !m ? STEP_LINE.exec(l.trim()) : null;
-        if (s) { try { onNote?.(mask(s[1])); } catch {} }
+        if (s) { session(); try { onNote?.(mask(s[1])); } catch {} }
       }
     };
     child.stderr.on('data', d => {

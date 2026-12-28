@@ -142,7 +142,7 @@ function labeler(db) {
 }
 
 // Who holds a step now: 'owner' (it waits on an open question), 'github' (a wait or code step on GitHub), 'spillproof' (the agent's newest
-// call is a push, which the leak screen reads), 'agent' (with the run's own preset), else 'engine'. Only a ticket's build is held by an agent or GitHub: every step of another job is 'engine'.
+// call is a push, which the leak screen reads), 'poolshark' (a job runner starts the step through Pool Shark and no session has begun), 'agent' (with the run's own preset), else 'engine'. Only a ticket's build is held by an agent or GitHub: every step of another job is 'engine'.
 const PUSHING = /\bgit push\b|\bpush(?:ing|es)?\b/i;
 function holderOf(db, label, r) {
   const d = label.def?.(r.run, r.step), kind = d?.kind, key = String(d?.until ?? d?.run ?? '');
@@ -151,6 +151,7 @@ function holderOf(db, label, r) {
   if ((kind === 'wait' || kind === 'code') && key.startsWith('github.')) return { holder: 'github' };
   if (kind !== 'agent') return { holder: 'engine' };
   if (r.state === 'running' && r.act && r.act_at >= r.at && PUSHING.test(r.act)) return { holder: 'spillproof' };
+  if (r.state === 'running' && r.pool) return { holder: 'poolshark', ...(r.agent ? { agent: r.agent } : {}) };
   return { holder: 'agent', ...(r.agent ? { agent: r.agent } : {}) };
 }
 
@@ -414,7 +415,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
   const store = db.shared ?? db; // the rows as the store keeps them, read only: the list copies none of them
   const MEMO_MS = 30_000;
   const CARD_CHECK_INS = 7; // the newest check-ins a line card in the list draws
-  const ACT_ONLY = new Set(['act', 'act_at', 'change', 'claim_until']);
+  const ACT_ONLY = new Set(['act', 'act_at', 'pool', 'change', 'claim_until']);
   const runSig = r => JSON.stringify(Object.entries(r).filter(([k]) => !ACT_ONLY.has(k)));
   // A step write is read the same way: the list reads steps only through the waiting steps (a reason names what a wait reads) and the
   // runs that only re-check a wait (they hold no slot in the start plan). A running job writes its step about every 30 s, and each

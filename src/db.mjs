@@ -154,6 +154,8 @@ function addExtras(db) {
     CREATE TRIGGER IF NOT EXISTS runs_open_not_ended_update BEFORE UPDATE ON runs WHEN NEW.state IN (${OPEN}) AND NEW.ended IS NOT NULL BEGIN SELECT RAISE(ABORT, 'a run that is open has no end time'); END;`);
   if (!has('runs', 'act')) db.exec('ALTER TABLE runs ADD COLUMN act TEXT');
   if (!has('runs', 'act_at')) db.exec('ALTER TABLE runs ADD COLUMN act_at INTEGER');
+  // 1 while a step the run's job runner started through Pool Shark has no session yet (noteAct's neighbour): the card names poolshark.
+  if (!has('runs', 'pool')) db.exec('ALTER TABLE runs ADD COLUMN pool INTEGER');
   // The agent preset the run's agent steps use (noteRun), read from the run so a change of the default setting never relabels it.
   if (!has('runs', 'agent')) db.exec('ALTER TABLE runs ADD COLUMN agent TEXT');
   // Which rule withdrew the run (moveRun's `by`): heat, order, pause, sign, blocker, outcome, waits, moved, fix, parked, settled or
@@ -1011,7 +1013,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
   //  steps~: the steps that run, redo or wait (a waiting step with what it waits on), never a running step's count of tries.
   const DERIVED = {
     'runs~': { from: 'runs', sig: () => JSON.stringify([
-      st(`SELECT * FROM runs WHERE state IN (${sqlList(OPEN_RUN)}) ORDER BY id`).all().map(r => { for (const k of ['act', 'act_at', 'change', 'claim_until', 'cost', 'tokens', 'ci_minutes', 'ci_cost']) delete r[k]; return r; }),
+      st(`SELECT * FROM runs WHERE state IN (${sqlList(OPEN_RUN)}) ORDER BY id`).all().map(r => { for (const k of ['act', 'act_at', 'pool', 'change', 'claim_until', 'cost', 'tokens', 'ci_minutes', 'ci_cost']) delete r[k]; return r; }),
       st(`SELECT state, count(*) n, max(ended) e FROM runs WHERE state NOT IN (${sqlList(OPEN_RUN)}) GROUP BY state ORDER BY state`).all()]) },
     'steps~': { from: 'steps', sig: () => JSON.stringify(st(`SELECT run, id, state, CASE WHEN state='waiting' THEN output END o, CASE WHEN state='waiting' THEN at END a FROM steps WHERE state IN ('running','redo','waiting') ORDER BY run, id`).all()) },
   };
@@ -2098,7 +2100,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       try { same = !!rec && api.inputsNow(id, rec) === rec.inputs; } catch { same = false; }
       return () => { if (same) try { st('UPDATE runs SET inputs=? WHERE id=?').run(api.inputsNow(id, rec), rec.id); } catch { /* the next start reads the ticket as it is */ } };
     },
-    activeSteps: () => st("SELECT r.ticket, r.id run, r.job, r.agent, r.act, r.act_at, s.id step, s.state, s.at FROM runs r JOIN steps s ON s.run=r.id WHERE r.state IN ('running','waiting') AND s.state IN ('running','waiting') ORDER BY s.at, s.rowid").all(),
+    activeSteps: () => st("SELECT r.ticket, r.id run, r.job, r.agent, r.act, r.act_at, r.pool, s.id step, s.state, s.at FROM runs r JOIN steps s ON s.run=r.id WHERE r.state IN ('running','waiting') AND s.state IN ('running','waiting') ORDER BY s.at, s.rowid").all(),
     // The waiting runs that joined another ticket's question: by = the run's ticket. The list of questions asks this for each question,
     // so it is one kept query for the few steps that join: 100 questions that each read 290 waiting runs took 230 ms (2026-12-25).
     joins: () => st(`SELECT r.ticket AS by, json_extract(s.output,'$.joins.ticket') AS ticket, json_extract(s.output,'$.joins.round') AS round
@@ -2172,6 +2174,10 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     // What the agent is doing now: a short phrase, kept on the run. Throttled by the caller; a run that ended keeps none.
     noteAct(id, text) {
       if (st(`UPDATE runs SET act=?, act_at=? WHERE id=? AND state IN ('running','waiting')`).run(String(text).slice(0, 80), now(), id).changes) changed('act');
+    },
+    // Pool Shark is picking a login for the run's step (on) or the agent's session began or the step ended (off). A stream change like an act.
+    notePool(id, on) {
+      if (st(`UPDATE runs SET pool=? WHERE id=? AND state IN ('running','waiting') AND pool IS NOT ?`).run(on ? 1 : null, id, on ? 1 : null).changes) changed('act');
     },
     step: (run, id) => {
       const r = st('SELECT * FROM steps WHERE run=? AND id=?').get(run, id);

@@ -418,7 +418,9 @@ A runbook step may carry `label`: a short line in plain present tense (`Writing 
 `now` and every step row (`GET /api/runs/:id`, the stream's `step` messages) carry the label from the runbook the run started
 with, or null.
 A ticket's `now` also carries `holder`, one word for who holds the step now: `owner` (the step waits on an open question), `github` (a wait or
-code step on GitHub: checks, merge, deploy, release), `spillproof` (the agent's newest call is a push, which the leak screen reads), `agent`
+code step on GitHub: checks, merge, deploy, release), `spillproof` (the agent's newest call is a push, which the leak screen reads), `poolshark` (a job runner starts the step through Pool Shark
+and no session has begun: it picks a login; it ends at the job line "running" or the first step line, and then the holder is `agent`; with `agent`
+naming the run's preset), `agent`
 (an agent step of a ticket's build; `agent` then names the agent preset of the run, such as `claude-code`, `codex` or `gemini-cli`, as the run recorded it) or `engine`
 (every step of the engine's own jobs: review, proof check, report and filing, agent steps too; and every other step with no clear holder).
 
