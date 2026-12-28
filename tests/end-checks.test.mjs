@@ -29,7 +29,7 @@ function mk(over = {}) {
 test('the list holds each end check once, in its order', () => {
   assert.deepEqual(END_CHECKS.map(f => f.name), ['news', 'proof', 'notMerged', 'noChangeCommits', 'noPictureFiles', 'noRunFolderFiles', 'faultTest', 'liveDoing', 'seenRead', 'seenBuild', 'readFindings', 'cutFinding', 'noChange', 'heldList',
     'gateFailBack', 'gateAgree', 'gateOwner', 'requiredAsk', 'requiredEnd', 'gateNoFindings', 'noFindingsNote', 'undoneBack', 'undoneKeep',
-    'filePlan', 'filingOwed', 'capOut', 'noPickFindings', 'pickedOnce', 'auditWhole', 'auditRanked', 'questionShape', 'pickPictures', 'askPick', 'findingsBack', 'buildFindings']);
+    'filePlan', 'filingOwed', 'capOut', 'noPickFindings', 'pickedOnce', 'auditWhole', 'auditPosthog', 'auditRanked', 'questionShape', 'pickPictures', 'askPick', 'findingsBack', 'buildFindings']);
 });
 
 test('the walk: a send-back made runs the agent again, one already made goes on or fails, and fail and end stop the walk', async () => {
@@ -521,4 +521,10 @@ test('auditWhole: a findings ticket whose title key is escaped or followed by an
     m.c.db.tickets = () => [{ id: m.c.ticket.id, title, parent: 'P' }, { id: 'P', title: 'Parent: Sample is audited on a schedule' }];
     assert.deepEqual(await entry('auditWhole')(m.c), GO, title);
   }
+});
+
+test('auditWhole: a result that ships a change under an audit-looking title owes no skill and no parts (repeated-shape fault)', async () => {
+  const m = auditRun({ prKind: 'fix', faultTest: { file: 'tests/x.test.mjs', name: 'x' } });
+  assert.deepEqual(await entry('auditWhole')(m.c), GO);
+  assert.ok((await entry('auditWhole')(auditRun({}).c)).back, 'a read-only audit result still owes both fields');
 });

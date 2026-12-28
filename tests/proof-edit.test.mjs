@@ -162,3 +162,23 @@ test('a check-in keeps what the reader saw', () => {
   assert.equal(got.get(1).saw, 'README line 4 names the guide');
   assert.equal('saw' in readCheckIns({ checkIns: [{ line: 1, value: 1 }] }, [{ line: 1 }], T0).get(1), false);
 });
+
+test('a proof sent to a work ticket is refused and stores nothing; the outcome ticket still stores', async t => {
+  const w = await world(proof());
+  t.after(() => w.srv.close());
+  w.db.upsertTicket({ id: 'W', source: 's', job: 'build', intent: 'open', title: 'Work', body: BODY, parent: 'G' });
+  const put = async (id, path = '') => {
+    const r = await fetch(`${w.base}/api/tickets/${id}/lines/1/proof${path}`, { method: path ? 'POST' : 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ proof: proof({ target: { comparison: '>=', number: 9, unit: 'count' } }), by: 'owner' }) });
+    return { status: r.status, body: await r.json() };
+  };
+  const before = JSON.stringify(w.db.lines('W'));
+  for (const path of ['', '/trial']) {
+    const r = await put('W', path);
+    assert.equal(r.status, 409);
+    assert.equal(r.body.code, 'not_an_outcome');
+    assert.match(r.body.error ?? r.body.message, /outcome ticket G/);
+  }
+  assert.equal(JSON.stringify(w.db.lines('W')), before, 'nothing is stored on the work ticket');
+  assert.equal((await put('G')).status, 200);
+  assert.equal(w.db.lines('G')[0].proof.target.number, 9);
+});

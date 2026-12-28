@@ -512,3 +512,12 @@ test('landingState reads an unlisted required check as green once the wait outla
   const s = await landingState({ db: w.db, run: 'r1', ticket: w.db.ticket('A-1'), outputs: {}, step: {}, adapters: w.adapters });
   assert.equal(s.on, 'green');
 });
+
+test('a clean pull request whose head GitHub did not give is waited for after one send-back, not sent back again and again', async () => {
+  const w = world({ turns: [(_, x) => { x.prs[7] = PR({ head: null }); }] });
+  w.hub.mergePr = async () => { throw new Error('must not merge'); };
+  let r = await w.job(SHIPPED);
+  for (let i = 0; i < 8 && r.state === 'waiting'; i++) { w.later(15 * 60_000); r = await w.job(SHIPPED); }
+  assert.equal(r.state, 'waiting', JSON.stringify(r));
+  assert.deepEqual(w.calls.map(c => c.step.id), ['make', 'land', 'land'], 'the agent is sent back as before, then the engine waits');
+});
