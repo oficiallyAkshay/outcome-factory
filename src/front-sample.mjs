@@ -62,7 +62,7 @@ export function createSampler({ read, peek, now = Date.now, sleep = timeSleep, p
       while (wanted) {
         wanted = false;
         await s.fill();
-        buffer = buffer.filter(m => Number(m[0]) > s.heldChange);
+        buffer = buffer.filter(m => Number(m[0]) >= s.heldChange); // equal: a clock-moved row keeps its number
       }
     } finally {
       const rest = buffer; buffer = []; running = null;

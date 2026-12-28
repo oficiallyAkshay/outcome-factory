@@ -176,3 +176,15 @@ test('a row a clock moved while a slow full read ran is no bad reading: it keeps
   assert.equal(r.differences, 0);
   assert.equal(r.ok, true);
 });
+
+test('a row a clock moved, sent with the change number the read already holds, is kept when it arrives while the board is read again', async () => {
+  let release;
+  const gate = new Promise(r => { release = r; });
+  const read = async () => { const snap = { rows: [row('A', 1)], change: 5 }; await gate; return snap; };
+  const s = createSampler({ read, peek: async () => 5 });
+  const first = s.apply('5', 'board', {});
+  const second = s.apply('5', 'ticket', row('A', 2)); // a clock moved the row: the stream sends it under the number it already had
+  release();
+  await Promise.all([first, second]);
+  assert.deepEqual(s.held.get('A'), row('A', 2));
+});
