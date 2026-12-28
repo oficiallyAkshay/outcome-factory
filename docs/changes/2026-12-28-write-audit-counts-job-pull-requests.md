@@ -1,0 +1,1 @@
+The hourly write audit counts a pull request from a factory job branch (a learning pass, the leak guard, the daily report or a headless Claude job) as a factory write and names it when it took no turn, and counts a write with a turn behind it as a factory write even with no mark.

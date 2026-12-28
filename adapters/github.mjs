@@ -923,7 +923,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       for (const p of pulls) {
         if (at(p.created_at) < since) break;
         const head = p.head?.ref ?? '';
-        out.push({ type: 'pr', id: p.number, at: at(p.created_at), mark: head.startsWith(prefix) || head.startsWith('review/') ? `branch ${head}` : '' });
+        out.push({ type: 'pr', id: p.number, at: at(p.created_at), head, mark: head.startsWith(prefix) || head.startsWith('review/') ? `branch ${head}` : '' });
       }
       for (const i of active ? await list('issues?state=all&sort=created&direction=desc') : []) {
         if (at(i.created_at) < since) break;

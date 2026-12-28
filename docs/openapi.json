@@ -1072,7 +1072,21 @@
               "resources": { "type": ["string", "null"] }
             }
           },
-          "runnerChanges": {
+          "pauses": {
+            "type": "array",
+            "description": "Each pause now on: who set it, when and why. A pause with no author shows who as unknown.",
+            "items": {
+              "type": "object",
+              "required": ["way", "who", "at", "why"],
+              "properties": {
+                "way": { "type": "string", "enum": ["owner", "guard", "capacity"] },
+                "who": { "type": "string" },
+                "at": { "type": "integer" },
+                "why": { "type": "string" }
+              }
+            }
+          },
+"runnerChanges": {
             "type": "array",
             "description": "GET only: the last 20 changes of the cell limits and the job runner setting, newest first; a change a build session asked for is refused and has refused: true.",
             "items": {
@@ -4951,7 +4965,21 @@
                         }
                       }
                     },
-                    "capacity_until": {
+                    "pauses": {
+                      "type": "array",
+                      "description": "Each pause now on: who set it, when and why. A pause with no author shows who as unknown.",
+                      "items": {
+                        "type": "object",
+                        "required": ["way", "who", "at", "why"],
+                        "properties": {
+                          "way": { "type": "string", "enum": ["owner", "guard", "capacity"] },
+                          "who": { "type": "string" },
+                          "at": { "type": "integer" },
+                          "why": { "type": "string" }
+                        }
+                      }
+                    },
+"capacity_until": {
                       "type": [
                         "integer",
                         "null"
@@ -5873,7 +5901,7 @@
         }
       },
       "post": {
-        "summary": "Change some settings: { paused?, companions?, cards? }. The file is checked against the config schema and written whole; the engine reloads it without a restart (companions reach job processes only; the controller's own agent keeps its boot preset until a restart).",
+        "summary": "Change some settings: { paused?, by?, why?, companions?, cards? }. A new pause stores who (`by`), when and why (`why`), shows them as `pauses` here and in GET /api/stats, and raises one owner notice. The file is checked against the config schema and written whole; the engine reloads it without a restart (companions reach job processes only; the controller's own agent keeps its boot preset until a restart).",
         "requestBody": {
           "content": {
             "application/json": {
@@ -5882,6 +5910,8 @@
                 "additionalProperties": false,
                 "properties": {
                   "paused": { "type": "boolean" },
+                  "by": { "type": "string", "maxLength": 80, "description": "Who sets the pause; shown as unknown when left out." },
+                  "why": { "type": "string", "maxLength": 200, "description": "Why the pause is set." },
                   "cards": { "type": "object" },
                   "companions": { "type": "object" }
                 }

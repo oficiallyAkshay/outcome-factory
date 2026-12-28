@@ -24,7 +24,7 @@ test('GET /api/config returns paused and the configured companions', async () =>
   const { srv, base } = await serve(open(), { configFile: file });
   try {
     assert.deepEqual(await (await fetch(`${base}/api/config`)).json(),
-      { paused: true, cards: { npm: false, commands: false, reviews: false }, companions: { agent: null, logins: 'claude-swap', cleanup: null, resources: null }, runnerChanges: [] });
+      { paused: true, cards: { npm: false, commands: false, reviews: false }, companions: { agent: null, logins: 'claude-swap', cleanup: null, resources: null }, pauses: [], runnerChanges: [] });
   } finally { srv.close(); }
 });
 
