@@ -47,3 +47,13 @@ test('totals count the board once until a ticket, line, entry or alarm is writte
   assert.equal(reads, 2);
   db.close();
 });
+
+test('totals count only outcomes, never a done ticket that has lines and is no outcome', () => {
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'HEAD-1', source: 't', title: 'a', body: '## Done when\n\n- one' });
+  db.upsertTicket({ id: 'KID-1', source: 't', parent: 'HEAD-1', body: '## Done when\n\n- two' });
+  db.upsertTicket({ id: 'LONE-1', source: 't', body: '## Done when\n\n- three' });
+  for (const id of ['HEAD-1', 'KID-1', 'LONE-1']) db.raw.prepare(`UPDATE tickets SET stage='done' WHERE id=?`).run(id);
+  assert.deepEqual(totals(db, 0).outcomes, { filed: 1, completed: 1 });
+  db.close();
+});

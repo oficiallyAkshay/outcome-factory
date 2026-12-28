@@ -116,6 +116,9 @@ text gave one timing, taken in a hidden browser, and put most of the wait in the
 - **Where it goes.** `into` names an open outcome (not a question, a work ticket, or a closed, cancelled or failed outcome).
   `outcome.parent` names an open ticket. A blocker is an open ticket, or one that failed and still holds. Each rule is checked
   before any write, and the fault says which rule failed.
+  A new outcome whose title equals the title of an open outcome under the same parent (the leading `Parent:` and the case are ignored) is
+  refused with the rule `twin`, naming that outcome: a round keeps one outcome for one set of fixes, so a second run of an audit adds to it
+  with `into`, or titles its outcome for what is different. The same plan sent again is no twin of its own outcome.
 - **Every line has a proof or a reason.** A new outcome gives each line a typed proof in `outcome.proofs`, or a short reason in
   `outcome.reasons` (one `{ "line": <its number>, "reason": "<one sentence, at most 200 characters>" }` each) that says
   what settles it with no proof. The plan check, the filing door, a goal, the planner and the draft check (a fenced ` ```reasons ` block)
@@ -228,7 +231,7 @@ These faults come from filing one real plan with 13 tickets. The filing check do
 | Order | An After row names each line that this line waits for, and no other. It only orders the card: `blockers` hold the tickets. | The card shows a wait that is not real, or hides one that is. |
 | Speed | Fetch the latest main of each repository before you read a rule, run a check or cut a branch. | The plan follows a rule that has changed. |
 | Speed | Give the reviewer the tickets with the outcome. Ask for at most 12 faults, then 6, then 3, each with its exact new text. | Deadlocks between tickets show only when the tickets are there. |
-| Files | Attach a design to each ticket that uses it, because a file on the outcome does not reach its tickets. Send a page as a zip: an agent gets only the first 20,000 characters of a text file in its prompt. | The builder never sees the design. |
+| Files | Attach a design to each ticket that uses it (on Linear, as an attachment or a file in the description, never in a comment), because a file on the outcome does not reach its tickets. Send a page as a zip: an agent gets only the first 20,000 characters of a text file in its prompt. | The builder never sees the design. |
 | After | Read each filed ticket again and compare its text, line, blockers and files with the plan. | The receipt shows that a ticket exists, not that it says the right thing. |
 
 ## 2. Run the command
@@ -310,6 +313,10 @@ engine looks for an open ticket on its board that the tracker does not hold. It 
 under the same parent and Done-when line, its text naming its branch, pull request and open question, and then closes
 the board copy with a note that names the new ticket. Closed ones stay as history. Until then the ticket starts no run;
 one the tracker refuses raises one alarm that names it and the reason, and is tried again after 15 minutes.
+
+## Which job a ticket takes
+
+A ticket takes the default job unless a `job:` label names another. A ticket whose text asks a person to pick or approve a look takes the design job. So does any other ticket of the default job whose text names a page, when the engine reads that it changes what a person sees: it reads the title and body once, before the first step. Write a `job:` label to keep such a ticket on the job it names ([the design runbook](reference/runbook.md#the-design-runbook)).
 
 ## A ticket's priority
 
