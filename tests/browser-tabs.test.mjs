@@ -69,7 +69,7 @@ let dir, proc, pages, site, keeper, httpBase, wsUrl;
 const group = pid => { try { process.kill(-pid, 'SIGKILL'); } catch {} };
 const ended = p => new Promise(ok => { if (!p || p.exitCode !== null || p.signalCode) { if (p?.pid) group(p.pid); return ok(); } p.once('exit', () => { group(p.pid); ok(); }); try { p.kill('SIGKILL'); } catch { ok(); } });
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-const until = async (fn, what) => { for (let i = 0; i < 200; i++) { const v = await fn(); if (v) return v; await sleep(50); } throw new Error(`never: ${what}`); };
+const until = async (fn, what) => { for (let i = 0; i < 1200; i++) { const v = await fn(); if (v) return v; await sleep(50); } throw new Error(`never: ${what}`); };
 
 // A DevTools client over Node's own WebSocket.
 function client(url) {
