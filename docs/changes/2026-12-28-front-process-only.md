@@ -1,0 +1,1 @@
+The front process now always holds the port, so the engine no longer answers on it when the process is off or down. A bad live reading restarts the front process with one alarm, and the `reader` change stays on. After 3 deaths in a minute the engine raises one alarm and tries again with a growing wait, up to 1 minute. Routes and answers are as they were.
