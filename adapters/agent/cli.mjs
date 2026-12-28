@@ -488,6 +488,8 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     repoList: () => (far ? jobRepos({ cmd: far.cmd, cwd: far.homeDir ?? cwd }) : Promise.resolve(null)),
     // The job runner's `sheet` for the other Mac or, with a host, a cell (src/sheets.mjs): { code, out } or null.
     sheetAsk: host => (far ? runnerOf(host).then(({ cmd, env }) => jobSheet({ cmd, env, host, cwd: far.homeDir ?? cwd }), () => null) : Promise.resolve(null)),
+    // A job to the other Mac's own receiver that updates it from current main (src/sheets.mjs updateStale); rejects when it cannot run.
+    sheetUpdate: async prompt => { if (!far?.homeDir) throw new Error('no home folder to start the job from'); await call(prompt, { dir: far.homeDir, away: { repo: await farName(far.homeDir), branch: base, caller: 'sheet-update', cwd: far.homeDir, bare: true } }); },
     setRemote: r => { far = remoteOf(r); },
     setLimiter: l => { jobLimit = l; },
     // At an engine start: the temp folders of runs that are no longer open go (./run-tmp.mjs).

@@ -1,0 +1,1 @@
+When the other Mac's sheet is stale, the engine sends its receiver an update job from current main and asks for the sheet again; if it cannot, or the sheet is still stale a cycle later, it raises one hand step that names the cell guide commands and each thing the Mac lacks.
