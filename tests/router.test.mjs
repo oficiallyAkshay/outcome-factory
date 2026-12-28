@@ -134,15 +134,17 @@ test('a running ticket takes a slot of the lane it routes to', () => {
   assert.equal(explain(db, 'ABC-2', L()), 'running now');
 });
 
-test('a running ticket the other machine could not run says why it runs here', () => {
+test('a running ticket whose run failed on a place says why it runs at the next one; a lacked try of an earlier version says nothing', () => {
   const db = fresh();
   goal(db, 'ABC-1', { repo: 'web-app' }); kid(db, 'ABC-2', 'ABC-1');
   db.startRun({ id: 'ABC-2#1', ticket: 'ABC-2', job: 'build', lane: 'web' }); db.setIntent('ABC-2', 'open');
   const body = { os: 'linux', repos: ['web-app'], minutes: 90, browser: false, board: false, rewrite: false, vault: false, build: 'r1' };
   db.sheetPut({ machine: OTHER, hash: hashOf(body), body: JSON.stringify(body), sent: true });
   db.tryOpen({ run: 'ABC-2#1', step: 'make', ticket: 'ABC-2', machine: OTHER, sheet: hashOf(body), needs: [], inputs: inputsHash(db, db.ticket('ABC-2')) });
-  db.tryEnd(1, 'lacked', 'its job runner refused the step (web-app: the job service rejected the job: repo must be one of alpha, beta)', 'ticket');
-  assert.equal(explain(db, 'ABC-2', L()), 'running now on this machine: its job runner refused the step (web-app: the job service rejected the job: repo must be one of alpha, beta)');
+  db.tryEnd(1, 'lacked', 'its job runner refused the step', 'ticket');
+  assert.equal(explain(db, 'ABC-2', L()), 'running now');
+  db.kvJson('failedat:ABC-2#1', [{ at: 'other', why: 'its job was refused: repo must be one of alpha, beta' }]);
+  assert.equal(explain(db, 'ABC-2', L()), 'running now: the other machine could not run it (its job was refused: repo must be one of alpha, beta)');
 });
 
 test('outcomeKey: the outcome, else the parent, else the ticket', () => {

@@ -15,12 +15,12 @@ import { PLACE } from '../adapters/agent/remote.mjs';
 
 const BUILD = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: '/b.md' }] };
 const LANES = [{ id: 'main', catchAll: true, slots: 4 }];
-const FAR = { slots: 1, repos: ['app'], timeoutMin: 120 };
+const FAR = { slots: 3, repos: ['app'], timeoutMin: 120 };
 const waits = w => { throw Object.assign(new Error('agent waiting'), { kind: 'fatal', waiting: { reason: 'the job service restarts only with no job in it', ...w } }); };
 const idle = async () => { for (let i = 0; i < 20; i++) await new Promise(ok => setTimeout(ok, 5)); };
 
-// Two outcomes. T-1 and A-2 are builds of outcome A and run here. B-1 is a build of outcome B and runs on the other machine until
-// the test lets it end. T-1 waits for a quiet moment there at its first start.
+// Two outcomes. T-1 and A-2 are builds of outcome A. B-1 is a build of outcome B and runs on the other machine until the test lets it
+// end. All three go to the other machine, the first place of the rule, which has a slot for each. T-1 waits for a quiet moment there at its first start.
 function world({ ask = () => waits({ on: [], condition: QUIET }) } = {}) {
   let t = 1_000_000_000;
   const db = open(':memory:', { now: () => t });

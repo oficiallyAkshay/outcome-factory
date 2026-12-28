@@ -28,7 +28,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0 # zizmor: ignore[artipacked] the tag lookups below read the remote with the checkout's token
         with: { ref: '${{ env.RELEASE_SHA }}', fetch-depth: 0, fetch-tags: true } # all history and tags: the scope reads the newest release tag
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version: 22 }
       - name: Pick the commit to release, or stop when there is none
         id: scope

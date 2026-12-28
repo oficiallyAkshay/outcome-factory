@@ -221,3 +221,16 @@ test('a turn nobody took is given up after five minutes and its room goes to the
   c.at(6 * 60_000);
   assert.equal(go('merge', 'g'), null, 'its room is free again');
 });
+
+test('limitFaults narrows by service and kind in the query and returns the same rows as a filter would', () => {
+  const c = clock(), db = mem(c);
+  db.limitFault('github', 'pr.new', 'r1', 'a'); c.at(1);
+  db.limitFault('github', 'merge', 'r2', 'b'); c.at(1);
+  db.limitFault('slack', 'pr.new', 'r3', 'c');
+  const all = db.limitFaults();
+  assert.equal(all.length, 3);
+  for (const f of [{ service: 'github' }, { kind: 'pr.new' }, { service: 'github', kind: 'pr.new' }, { service: 'none' }]) {
+    assert.deepEqual(db.limitFaults(f), all.filter(x => (!f.service || x.service === f.service) && (!f.kind || x.kind === f.kind)));
+  }
+  assert.deepEqual(db.limitFaults({ service: 'github', kind: 'merge' }).map(x => x.run), ['r2']);
+});

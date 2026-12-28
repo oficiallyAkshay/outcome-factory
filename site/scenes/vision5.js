@@ -6,17 +6,17 @@
   const clamp = (x, a = 0, b = 1) => Math.max(a, Math.min(b, x));
   const eio = p => p < .5 ? 4 * p * p * p : 1 - Math.pow(-2 * p + 2, 3) / 2;
   const eo = p => 1 - Math.pow(1 - p, 3);
-  const CREAM = '#e9e4da', BLUE = '#c9d8ff', GREEN = '#8fd08e', AMBER = getComputedStyle(document.documentElement).getPropertyValue('--of-amber').trim();
+  const CREAM = ofc('e9e4da'), BLUE = ofc('c9d8ff'), GREEN = ofc('8fd08e'), AMBER = getComputedStyle(document.documentElement).getPropertyValue('--of-amber').trim();
 
   const stage = document.createElement('div'); stage.className = 'v5stage';
   const cap = document.createElement('div'); cap.className = 'v5cap';
   root.append(stage, cap);
   const svg = E('svg', { viewBox: '0 0 1240 520', preserveAspectRatio: 'xMidYMid meet' }, stage);
   svg.innerHTML = `<defs>
-    <radialGradient id="v5st" cx=".36" cy=".3" r=".8"><stop offset="0" stop-color="#fbf8f1"/><stop offset=".55" stop-color="#e9e4da"/><stop offset="1" stop-color="#b3ad9f"/></radialGradient>
-    <radialGradient id="v5sg" cx=".36" cy=".3" r=".8"><stop offset="0" stop-color="#f4fbf0"/><stop offset=".55" stop-color="#cfeccb"/><stop offset="1" stop-color="#7fbf7e"/></radialGradient>
-    <linearGradient id="v5bd" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#0c0d10"/><stop offset="1" stop-color="#15171b"/></linearGradient>
-    <radialGradient id="v5hz" cx=".5" cy=".3" r=".6"><stop offset="0" stop-color="#c9d8ff" stop-opacity=".07"/><stop offset="1" stop-color="#c9d8ff" stop-opacity="0"/></radialGradient>
+    <radialGradient id="v5st" cx=".36" cy=".3" r=".8"><stop offset="0" stop-color="${ofc('fbf8f1')}"/><stop offset=".55" stop-color="${ofc('e9e4da')}"/><stop offset="1" stop-color="${ofc('b3ad9f')}"/></radialGradient>
+    <radialGradient id="v5sg" cx=".36" cy=".3" r=".8"><stop offset="0" stop-color="${ofc('f4fbf0')}"/><stop offset=".55" stop-color="${ofc('cfeccb')}"/><stop offset="1" stop-color="${ofc('7fbf7e')}"/></radialGradient>
+    <linearGradient id="v5bd" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${ofc('0c0d10')}"/><stop offset="1" stop-color="${ofc('15171b')}"/></linearGradient>
+    <radialGradient id="v5hz" cx=".5" cy=".3" r=".6"><stop offset="0" stop-color="${ofc('c9d8ff')}" stop-opacity=".07"/><stop offset="1" stop-color="${ofc('c9d8ff')}" stop-opacity="0"/></radialGradient>
     <filter id="v5b4" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur stdDeviation="4"/></filter>
     <filter id="v5b2" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="2.2"/></filter>
     <filter id="v5b10" x="-100%" y="-100%" width="300%" height="300%"><feGaussianBlur stdDeviation="10"/></filter>
@@ -32,11 +32,11 @@
 
   // board
   const bc = [[-.8, -.8], [22.8, -.8], [22.8, 7.8], [-.8, 7.8]].map(([c, r]) => P(c, r));
-  E('polygon', { points: bc.map(p => p.x.toFixed(1) + ',' + p.y.toFixed(1)).join(' '), fill: 'url(#v5bd)', stroke: '#1d1f25', 'stroke-width': 1.2 }, gBoard);
+  E('polygon', { points: bc.map(p => p.x.toFixed(1) + ',' + p.y.toFixed(1)).join(' '), fill: 'url(#v5bd)', stroke: ofc('1d1f25'), 'stroke-width': 1.2 }, gBoard);
   E('ellipse', { cx: 620, cy: 250, rx: 600, ry: 200, fill: 'url(#v5hz)' }, gBoard);
   for (let r = 0; r <= 7; r++) for (let c = 0; c <= 22; c++) {
     const p = P(c, r);
-    E('circle', { cx: p.x, cy: p.y, r: 1.7 * p.s, fill: '#cfd6e6', opacity: (.1 + .16 * r / 7).toFixed(3) }, gDots);
+    E('circle', { cx: p.x, cy: p.y, r: 1.7 * p.s, fill: ofc('cfd6e6'), opacity: (.1 + .16 * r / 7).toFixed(3) }, gDots);
   }
 
   // graph

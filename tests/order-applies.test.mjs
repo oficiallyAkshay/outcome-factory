@@ -333,11 +333,15 @@ test('2 of 3 local cells in use, the other machine full and tickets placed highe
   for (const id of ['r1', 'r2', 'l1', 'l2']) assert.ok(['running', 'done'].includes(db.run(`${id}#1`).state), `${id} goes on`);
 });
 
-test('an Urgent ticket that the start plan can start in a free local cell stops nothing', async () => {
+// The one placement rule: a new run goes to the other machine or a Railway cell, and to this machine only after it failed on both. So a free
+// local cell does not seat the Urgent ticket: with the other machine full it takes the cell of the lowest build there, once, and the
+// builds on this machine are kept.
+test('an Urgent ticket with the other machine full takes one cell there, not the free local cell, and stops no local build', async () => {
   const db = open(':memory:', { now: clock() });
   const ctl = crowded(db, true);
   for (let i = 0; i < 3; i++) await ctl.tick();
-  assert.deepEqual(db.runs().filter(r => r.withdrawn_by === 'order').map(r => r.ticket), []);
+  assert.deepEqual(db.runs().filter(r => r.withdrawn_by === 'order').map(r => r.ticket), ['r2']);
+  for (const id of ['l1', 'l2']) assert.ok(['running', 'done'].includes(db.run(`${id}#1`).state), `${id} goes on`);
 });
 
 test('an Urgent ticket that the start plan cannot start stops one running build', async () => {

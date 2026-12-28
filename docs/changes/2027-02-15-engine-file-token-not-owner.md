@@ -1,0 +1,1 @@
+The token in the engine file now opens every route except the owner-only ones, so a local agent that reads it gets 401 when it answers a question or adds a note. The owner's app and the command line send the owner credential.
