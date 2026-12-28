@@ -49,6 +49,7 @@
     "landing-conflict": { "place": "code", "checks": false, "engine": false },
     "landing-checks-running": { "place": "code", "checks": false, "engine": false },
     "job-raw-database": { "place": "code", "checks": false, "engine": true },
+    "intake-shape": { "place": "code", "checks": false, "engine": true },
     "old-history": { "place": "code", "checks": false, "engine": false },
     "restart-unchanged": { "place": "none", "checks": false, "engine": true }
   }

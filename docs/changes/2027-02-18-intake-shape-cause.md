@@ -1,0 +1,1 @@
+A burst cell's job mark is now stored as JSON, as its intake family declares, so a step that sends a job to a cell no longer breaks with "must be shape json: not JSON". A value of the wrong shape under a declared intake name now ends with its own cause, `intake-shape`, in place of `unknown`.

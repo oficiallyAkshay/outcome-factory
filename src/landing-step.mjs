@@ -6,6 +6,12 @@ export const landsLater = (runbook, step) => {
   const at = runbook?.steps?.findIndex(s => s.id === step?.id) ?? -1;
   return runbook?.steps?.slice(at + 1).find(s => s.run === 'github.push' || s.until === CHECK) ?? null;
 };
+// A step of the design runbook before its build step writes a brief, a drawing, a review or a question, never the code that lands.
+export const designsOnly = (runbook, step) => {
+  if (runbook?.id !== 'design') return false;
+  const at = runbook.steps?.findIndex(s => s.id === step?.id) ?? -1, build = runbook.steps?.findIndex(s => s.id === 'build') ?? -1;
+  return at >= 0 && build >= 0 && at < build;
+};
 // The mark of a push the guard refused only for a protected path, beside the guard's settings (src/agent-push.mjs).
 export const heldFile = settings => `${settings}.held`;
 export const LAND_MARK = 'Land the work yourself';

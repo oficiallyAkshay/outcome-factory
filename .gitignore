@@ -2,3 +2,4 @@ docs/one-pager/
 release.json
 .motion/
 .github/tools/node_modules/
+.gh-shim/

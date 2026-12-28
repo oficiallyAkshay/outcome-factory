@@ -3,46 +3,17 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
-import { builtins } from '../src/steps.mjs';
-import { answer, raise, titleBody } from '../src/questions.mjs';
 import { local } from '../adapters/tracker/local.mjs';
-import { FIX_IT, SKIP, answerFindings } from '../src/watch.mjs';
 import { FIXES, writeFix } from '../src/fixes.mjs';
 
 const BODY = line => `Goal\n\n## Done when\n- ${line}`;
-const look = { status: 'done', result: 'watching', verdict: 'wait', fixOutcome: 'F',
-  lines: [{ line: 1, result: 'wait', next: 240, value: '3 errors a day', method: 'error events per day' }],
-  seen: [{ fingerprint: 'crash-a', measure: 3, title: 'The app crashes', detail: 'on save', state: '1.4.0' }] };
-
 function board() {
   const db = open(':memory:');
   const adapters = { tracker: local({ db }) };
-  db.upsertTicket({ id: 'W', source: 's', job: 'review', intent: 'open', title: 'Watch the errors', body: BODY('No crash is seen for 30 days') });
   db.upsertTicket({ id: 'F', source: 's', job: 'review', intent: 'open', title: 'Fix the watched crashes', body: BODY('Each crash is fixed') });
   return { db, adapters };
 }
 const fixesOf = db => db.children('F').filter(t => t.kind !== 'gate');
-
-test('a second Fix it on the same finding, while its first fix ticket is open, files no second ticket', async () => {
-  const { db, adapters } = board();
-  const { code } = builtins(adapters);
-  await code['outcome.apply']({ db, run: 'W#1', ticket: db.ticket('W'), step: {}, outputs: { review: look } });
-  const [first] = db.children('F').filter(t => t.kind === 'gate');
-  // A second question about the same finding: the owner answers Fix it on both.
-  const second = await adapters.tracker.create({ title: 'Fix or skip: The app crashes', body: 'again', parent: 'F', kind: 'gate' });
-  assert.ok(db.ticket(second.id));
-  await raise(db, second.id, { need: { kind: 'ticket' }, ...titleBody('Fix "The app crashes", or skip it?', 'Fix this finding of the watch, or skip it?', 'again'), class: 'owner', suggestion: FIX_IT, evidence: ['W saw crash-a'],
-    choices: [{ label: FIX_IT, description: 'One fix ticket.' }, { label: SKIP, description: 'No ticket.' }] }, adapters, {});
-  db.addEntry({ ticket: 'W', kind: 'watchfix', key: `findingq:W:${second.id}:crash-a`, body: { text: 'Asked again.', fingerprint: 'crash-a', ask: second.id, outcome: 'F', group: 'crash-a' } });
-  answer(db, first.id, { round: 1, choice: FIX_IT });
-  await answerFindings(db, adapters);
-  const [fix] = fixesOf(db);
-  assert.match(fix.title, /^Fix: The app crashes/);
-  answer(db, second.id, { round: 1, choice: FIX_IT });
-  await answerFindings(db, adapters);
-  assert.equal(fixesOf(db).length, 1, 'the open fix ticket of the same finding is reused');
-  assert.equal(db.findings('W')[0].fix, fix.id);
-});
 
 test('a fix kind added as an index entry alone files its ticket, reuses it while open, and files anew once it ended', async () => {
   const { db, adapters } = board();

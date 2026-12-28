@@ -9,7 +9,7 @@ import { open } from '../src/db.mjs';
 import { createApi } from '../src/api.mjs';
 import { keepPage } from '../src/pages.mjs';
 import { ask } from '../src/questions.mjs';
-import { pressCount, pressesOf } from '../src/page-press.mjs';
+import { pressCount, pressReport, pressesOf } from '../src/page-press.mjs';
 import { PLANTED_TICKET, plantedPress } from '../src/page-planted.mjs';
 
 const CH = [{ label: 'Yes', description: 'Ship it as shown.' }, { label: 'No', description: 'Make it again.' }];
@@ -133,4 +133,45 @@ test('the planted press works on its own ticket and never writes on a real quest
   const last = pressesOf(db).at(-1);
   assert.deepEqual([last.planted, last.result, last.place], [true, 'failed', 'needs']);
   assert.equal(db.openQuestion('A').round, 1);
+});
+
+// --- the routes the app calls ----------------------------------------------
+test('the press the app makes (tickets/<id>/page/press and its end) leaves a start record and an end record', async () => {
+  const { db } = world();
+  const { srv, port } = await serve(db);
+  try {
+    const s = await call(port, 'POST', '/api/tickets/A/page/press', { round: 1, url: 'x' });
+    assert.equal(s.status, 200, 'the engine has the route the app calls'); // it answered 404 before: the app then opened a plain link and recorded nothing
+    assert.equal(s.body.ok, true);
+    const e = await call(port, 'POST', '/api/tickets/A/page/press/end', { press: s.body.press, loaded: true });
+    assert.equal(e.body.result, 'failed'); // the app opened another address than the recorded one
+    const s2 = await call(port, 'POST', '/api/tickets/A/page/press', { round: 1, url: s.body.url });
+    const e2 = await call(port, 'POST', '/api/tickets/A/page/press/end', { press: s2.body.press, loaded: true });
+    assert.equal(e2.body.result, 'loaded');
+    const gone = await call(port, 'POST', '/api/tickets/A/page/press', { round: 9, url: 'x' });
+    assert.equal(gone.body.ok, false);
+    assert.deepEqual(pressesOf(db).slice(-1).map(p => [p.result, p.trueReason]), [['reason', true]]); // a reason has no end call, so it is ended at once
+    assert.equal(pressesOf(db).every(p => p.ended), true);
+  } finally { srv.close(); }
+});
+test('a planted press made by the app is placed by the place the planted press is driving', async () => {
+  const { db } = world();
+  const { srv, port } = await serve(db);
+  try {
+    await plantedPress(db, { drive: async () => {} });
+    const s = await call(port, 'POST', `/api/tickets/${PLANTED_TICKET}/page/press`, { round: db.openQuestion(PLANTED_TICKET).round, url: 'x' });
+    const p = pressesOf(db).find(x => x.n === s.body.press);
+    assert.deepEqual([p.planted, p.place], [true, 'needs']);
+  } finally { srv.close(); }
+});
+test('--why lists the newest presses with the reason each counted, added nothing or reset', () => {
+  const db = open(':memory:'); base(db);
+  rec(db, { result: 'failed' }); rec(db, {}); rec(db, { ms: 3500 });
+  const r = pressReport(db, NOW);
+  assert.equal(r.count, 1);
+  assert.match(r.rows[0], /nothing: loaded in 3500 ms, over 3000 ms/);
+  assert.match(r.rows[1], /counted: loaded in 500 ms/);
+  assert.match(r.rows[2], /reset: failed/);
+  const empty = pressReport(open(':memory:'), NOW);
+  assert.deepEqual([empty.count, empty.rows.length, empty.missing.length], [0, 0, 1]);
 });
