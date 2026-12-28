@@ -223,6 +223,9 @@ function addExtras(db) {
   // The tickets with a run that ended (runTickets), read from the index alone: each planning pass read every run row for it, 61 ms of
   // each pass on a live board (2026-12-25).
   db.exec('CREATE INDEX IF NOT EXISTS runs_ticket_state ON runs (ticket, state)');
+  // The steps of one id (the proof of "fixes close when quiet" joins each fault to the step it names): with only the state index each such
+  // join read every done step again, and the proof's query ran past 4 minutes on a live board of 173,000 steps (2026-12-27).
+  db.exec('CREATE INDEX IF NOT EXISTS steps_id ON steps (id, state, at)');
   // The events a proof can wait for (eventsPast): the first planning pass after each start opened every ticket copy on the board to find
   // the closed ones, 3.8 s in which the engine answered nothing (live, 2026-12-25).
   // SQLite takes such an index only for a query that holds the same condition, so the list of types is the one of eventsPast.
