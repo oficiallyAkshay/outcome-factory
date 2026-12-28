@@ -15,9 +15,9 @@ import { startRelay, DESKTOP } from './tab-relay.mjs';
 import { startGuard } from './write-guard.mjs';
 import { ChangeCounts, keepCookie } from './write-block.mjs';
 import { startPlant, plantPolicy, runPlant, nextRoute } from './write-plant.mjs';
+import { alive } from './proc-start.mjs';
 
 const psOf = pid => { try { return String(execFileSync('ps', ['-p', String(pid), '-o', 'command='], { encoding: 'utf8' })); } catch { return ''; } };
-const alive = pid => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
 
 // opts: { ws, http, record, chromePid, dir, token }. Resolves { control, relay, stop, registry } once both servers listen.
 export async function startKeeper({ ws, http, record = null, chromePid = null, dir = null, downloads = null, token = randomBytes(16).toString('hex'), exit = () => {}, WebSocketImpl, fetchImpl = fetch } = {}) {
