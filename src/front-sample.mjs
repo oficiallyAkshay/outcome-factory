@@ -43,13 +43,32 @@ export function createSampler({ read, peek, now = Date.now, sleep = timeSleep, p
   const s = { held: new Map(), heldChange: 0, behindSince: null, last: null };
   s.fill = async () => { const { rows, change } = await read(); s.held = new Map(rows.map(r => [r.id, r])); s.heldChange = change; };
   // One stream message, as a window applies it: `ticket` sets a row; `board` and `reset` read the list again.
-  // One message at a time, in the order they came: a read for a `board` message must not end after a later `ticket` message and overwrite it.
-  let queue = Promise.resolve();
-  s.apply = (id, event, data) => (queue = queue.catch(() => {}).then(() => step(id, event, data)));
-  const step = async (id, event, data) => {
+  // Messages are applied in the order they came. While the list is read (or a read is wanted), later messages wait in `buffer`, and
+  // the read that ends applies the ones newer than itself: a read that began before a message must not overwrite it. Any number of
+  // `board` and `reset` messages that arrive meanwhile ask for one more read, never one read each, so a burst of changes keeps neither
+  // a queue of full reads nor their memory, and the held board does not fall behind by the length of that queue.
+  let buffer = [], wanted = false, running = null;
+  const put = (id, event, data) => {
     if (event === 'ticket') { s.held.set(data.id, data); s.heldChange = Math.max(s.heldChange, Number(id) || 0); }
-    else if (event === 'board' || event === 'reset') await s.fill();
     else if (Number(id) > s.heldChange) s.heldChange = Number(id);
+  };
+  const settle = async () => {
+    try {
+      while (wanted) {
+        wanted = false;
+        await s.fill();
+        buffer = buffer.filter(m => Number(m[0]) > s.heldChange);
+      }
+    } finally {
+      const rest = buffer; buffer = []; running = null;
+      for (const m of rest) put(...m);
+    }
+  };
+  s.apply = (id, event, data) => {
+    if (event === 'board' || event === 'reset') { wanted = true; running ??= settle(); }
+    else if (running) buffer.push([id, event, data]);
+    else put(id, event, data);
+    return running ?? Promise.resolve();
   };
   // The stream came back after it dropped: what changed while it was away never arrives, so the board is read again.
   s.reconnected = () => s.apply('0', 'reset', {});
@@ -57,7 +76,7 @@ export function createSampler({ read, peek, now = Date.now, sleep = timeSleep, p
   // stream to arrive; a row that still differs, or a board behind for longer, is a bad reading.
   s.sample = async () => {
     const board = await peek();
-    await queue.catch(() => {});
+    await (running ?? Promise.resolve()).catch(() => {});
     if (board === s.last) return null;
     // The full read can take longer than BEHIND_MS on a big board, and the board moves meanwhile. So the wait for the stream starts when
     // the read ends, and rows are compared only when the held board stands at the change number of the read; a board that moved on
@@ -66,7 +85,7 @@ export function createSampler({ read, peek, now = Date.now, sleep = timeSleep, p
     for (let t = 0; t < 5; t++) {
       full = await read();
       since = now();
-      while (s.heldChange < full.change && now() - since <= BEHIND_MS) { await sleep(pollMs); await queue.catch(() => {}); }
+      while (s.heldChange < full.change && now() - since <= BEHIND_MS) { await sleep(pollMs); await (running ?? Promise.resolve()).catch(() => {}); }
       if (s.heldChange <= full.change) break;
     }
     const d = countDifferences(s.held, full.rows);
@@ -76,4 +95,20 @@ export function createSampler({ read, peek, now = Date.now, sleep = timeSleep, p
     return r;
   };
   return s;
+}
+
+// The text of a stream, in chunks, as messages. Every message of a chunk goes to `apply` at once and in order, never one after another
+// behind an await, so a chunk that arrives meanwhile cannot put its messages before them. Gives a promise for all of them.
+export function streamParser(apply) {
+  let buf = '';
+  return chunk => {
+    buf += chunk;
+    const parts = buf.split('\n\n'); buf = parts.pop();
+    const done = [];
+    for (const p of parts) {
+      const event = /^event: (.+)$/m.exec(p)?.[1], data = /^data: (.+)$/m.exec(p)?.[1], id = /^id: (.+)$/m.exec(p)?.[1];
+      if (event && data) try { done.push(Promise.resolve(apply(id, event, JSON.parse(data))).catch(() => {})); } catch { /* a message that is no JSON */ }
+    }
+    return Promise.all(done);
+  };
 }

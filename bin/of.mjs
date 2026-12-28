@@ -37,7 +37,7 @@ import { createController, verdictFiles, freeBytes } from '../src/controller.mjs
 import { tableGrowth, growthText } from '../src/db-growth.mjs';
 import { createApi } from '../src/api.mjs';
 import { npmCli } from '../adapters/npm.mjs';
-import { pressReport } from '../src/page-press.mjs';
+import { pressReport, startPress, endPress } from '../src/page-press.mjs';
 import { plantedPress as plantedPagePress } from '../src/page-planted.mjs';
 import { driveBrowser } from '../src/page-planted-drive.mjs';
 import { createMeters } from '../src/meters.mjs';
@@ -96,7 +96,10 @@ import { reportsMissing } from '../src/report.mjs';
 import { raiseInstructionAlarms, checkInstructions } from '../src/instructions.mjs';
 import { privateWords, screenHistory, screenState } from '../src/screen.mjs';
 import { exec, runTree } from '../adapters/exec.mjs';
-import { checkBrowser, reapBrowser, tabCloser, lookAt, startupCleanup, watchBrowser } from '../src/signed-in-browser.mjs';
+import { checkBrowser, reapBrowser, tabCloser, lookAt, startupCleanup, watchBrowser, healthTools, startedEnv, cookieSource, cleanupRun, noteRun, startsFile, logLook } from '../src/signed-in-browser.mjs';
+import { chromePath } from '../scripts/chrome.mjs';
+import { readSite } from '../src/browser-live-check.mjs';
+import { runHealth, healthLine, plantedLooks, PLANT_EVERY_MS } from '../src/browser-health.mjs';
 import { browserCheckLive, exitCode as liveExitCode } from '../src/browser-live-check.mjs';
 import { settleStrays } from '../src/strays.mjs';
 import { landStale } from '../src/stale-prs.mjs';
@@ -556,7 +559,8 @@ const commands = {
     const hookOpts = { prefix: b.cfg.adapters.agent?.branchPrefix, tracker: b.adapters.tracker, ...(b.adapters.heard && { onTold: t => b.adapters.heard.heard(t) }), ...b.hooks,
       names: () => Object.values(b.cfg.adapters?.repos ?? {}).map(r => r.github).filter(Boolean), keeps: repo => watched(b.db).has(`${repo} ci-finished`) };
     const pages = { front: null, args: null }; // the page server is the front process when one holds the port (the press route starts it again when it is down)
-    const api = createApi(b.db, { token, pageServer: { start: async () => { if (!pages.front || (pages.front.child.exitCode === null && pages.front.child.signalCode === null)) return; const f = await startFront({ ...pages.args, keepSocket: true }); if (f) pages.front = f; } }, windowTimes: join(dirname(resolve(b.cfg.db)), 'state', 'window-times.jsonl'), meters: b.cfg.meters, guard: b.cfg.guard, machine: b.machine, lanes: b.cfg.lanes, laneOrder: b.cfg.laneOrder, slots: b.cfg.machineSlots ?? b.cfg.slots, sideJobs: b.cfg.sideJobs, pools: b.cfg.pools, configFile: resolve(o.config), web: b.cfg.web, cors: b.cfg.cors, proxy: b.cfg.proxy, repos: b.repos ?? b.cfg.adapters.repos, agent: b.adapters.agent, rules: b.rules, browserApps: Object.keys(b.cfg.adapters.agent?.browser?.apps ?? {}), githubFor: b.adapters.githubFor, commandRun: commandRunDeps({ file: resolve(o.config), port }), npmSetup: { npm: npmCli(), registry: pkg => b.adapters.npm.registry(pkg), machines: b.adapters.npmMachines, github: id => b.adapters.githubFor(b.db.ticket(id)) }, reportCommands: b.cfg.adapters.reportCommands, chatContract: () => b.cfg.chat?.writingContract ?? null, jobs: Object.keys(b.cfg.runbooks), outcomeJob: b.cfg.adapters.tracker?.parentJob, paused: () => b.ctl.isPaused(),
+    const pageServerStart = async () => { if (!pages.front || (pages.front.child.exitCode === null && pages.front.child.signalCode === null)) return; const f = await startFront({ ...pages.args, keepSocket: true }); if (f) pages.front = f; };
+    const api = createApi(b.db, { token, pageServer: { start: pageServerStart}, windowTimes: join(dirname(resolve(b.cfg.db)), 'state', 'window-times.jsonl'), meters: b.cfg.meters, guard: b.cfg.guard, machine: b.machine, lanes: b.cfg.lanes, laneOrder: b.cfg.laneOrder, slots: b.cfg.machineSlots ?? b.cfg.slots, sideJobs: b.cfg.sideJobs, pools: b.cfg.pools, configFile: resolve(o.config), web: b.cfg.web, cors: b.cfg.cors, proxy: b.cfg.proxy, repos: b.repos ?? b.cfg.adapters.repos, agent: b.adapters.agent, rules: b.rules, browserApps: Object.keys(b.cfg.adapters.agent?.browser?.apps ?? {}), githubFor: b.adapters.githubFor, commandRun: commandRunDeps({ file: resolve(o.config), port }), npmSetup: { npm: npmCli(), registry: pkg => b.adapters.npm.registry(pkg), machines: b.adapters.npmMachines, github: id => b.adapters.githubFor(b.db.ticket(id)) }, reportCommands: b.cfg.adapters.reportCommands, chatContract: () => b.cfg.chat?.writingContract ?? null, jobs: Object.keys(b.cfg.runbooks), outcomeJob: b.cfg.adapters.tracker?.parentJob, paused: () => b.ctl.isPaused(),
       light: (g => ({ on: () => g.active('light-window'), reading: r => g.reading('light-window', r) }))(trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) })), // off until its trial passes
       changes: (g => ({ on: () => g.active('changes'), fault: e => g.fault('changes', e), reading: r => g.reading('changes', r) }))(trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) })), // off until its trial passes
       onSettings: ({ paused }) => { b.cfg = { ...b.cfg, paused }; b.ctl.configure({ paused }); }, // the controller takes the pause even when a full reload then fails on an unrelated file
@@ -760,7 +764,13 @@ const commands = {
       phone: { hours: () => 5 / 60, first: 45_000, run: work.track('phone', phoneOne) },
       required: { hours: () => 1, first: 30_000, run: work.track('required', requiredOne) },
       // The planted press of Open page: one card, one place by turns each hour; once a day the page server is stopped first (src/page-planted.mjs).
-      press: { hours: () => 1, first: 5 * 60_000, run: work.track('press', serial(e => console.error(`planted press: ${e.message}`))(async () => { const f = pages.front; await plantedPagePress(b.db, { drive: a => driveBrowser(a, { appUrl: `http://127.0.0.1:${f?.port ?? port}`, token }), stopServer: f ? async () => { f.child.kill(); await sleep(300); } : null }); return true; })) },
+      press: { hours: () => 1, first: 5 * 60_000, run: work.track('press', serial(e => console.error(`planted press: ${e.message}`))(async () => { const f = pages.front; await plantedPagePress(b.db, { drive: a => driveBrowser(a, { appUrl: `http://127.0.0.1:${f?.port ?? port}`, token }), stopServer: f ? async () => { f.child.kill(); await sleep(300); } : null, pressStopped: async ({ place, ticket, round }) => {
+        const chrome = findChrome(); if (!chrome) throw new Error('no Chrome for Testing on this machine');
+        const r = await startPress(b.db, { ticket, round, place, planted: true, port: f?.port ?? port, startServer: pageServerStart, stopping: () => false });
+        if (!r.ok) { endPress(b.db, r.press, { result: 'reason' }); return; }
+        const got = await chromeLoad(chrome)(r.url, {}).catch(() => null); // a real tab opens the page the press checked
+        endPress(b.db, r.press, got ? { result: 'loaded', title: got.title, url: r.url } : { result: 'failed' });
+      } }); return true; })) },
       // The chat answers check (src/chat-answers.mjs): one reply each ten minutes, until 20 in a row or 60 replies; the contract and the reply code decide when it starts again.
       chatAnswers: { hours: () => 1 / 6, first: 150_000, run: work.track('chatAnswers', serial(e => console.error(`chat answers: ${e.message}`))(async () => { await answersJob(b); return true; })) },
       // The planted chat press (src/chat-plant.mjs): every 15 minutes, by turns on a question and a proof, on chatPlant.url or else the engine's own page server.
@@ -817,6 +827,31 @@ const commands = {
     sched.interval(() => { reapBrowser(b.cfg.adapters?.agent?.browser).catch(e => console.error(`browser: ${e.message}`)); closeTabs(); watchBrowser(b.cfg.adapters?.agent?.browser, watched).catch(e => console.error(`browser: ${e.message}`)); }, 60_000).unref(); // the browser the engine started: ended once no run has used it for a while, and the tabs jobs left open closed
     // Each hour while the worker's browser runs: the quiet checks, one line in browser-starts.jsonl, and an end plus the alarm when one fails.
     sched.interval(async () => { try { await lookAt(b.cfg.adapters?.agent?.browser ?? {}, 'hourly', { deps: { stateDir: dirname(b.cfg.db) } }); } catch (e) { if (e?.browserDown) fault(b.db, 'browser', e); else console.error(`browser: ${e.message}`); } }, 60 * 60_000).unref();
+    // The routine check of the hidden browser (src/browser-health.mjs): each hour and once after an engine update or a new Chrome for Testing, at
+    // most one at a time, with the planted looks of each app every 15 minutes. No model call; a fault of the check goes the way of the browser alarm.
+    {
+      const stateDir = dirname(b.cfg.db), cfgOf = () => b.cfg.adapters?.agent?.browser, one = serial(e => console.error(`browser check: ${e.message}`));
+      const tools = () => healthTools(cfgOf(), { stateDir, running: id => holding.has(id) });
+      const base = () => ({ browser: cfgOf(), stateDir, ...tools(), onAlarm: a => fault(b.db, 'browser', new Error(a.text)), log: l => console.log(new Date().toISOString(), `browser check: ${l.parts.filter(p => !p.ok).map(p => `${p.name} ${p.fixed ? 'fixed' : 'fault'}`).join(', ') || 'all parts pass'}`) });
+      const seen = { key: null };
+      const keyNow = () => { try { return `${VERSION}|${chromePath()}`; } catch { return String(VERSION); } };
+      const check = one(() => runHealth(base()));
+      const looks = one(async () => {
+        const br = cfgOf(), apps = Object.keys(br?.apps ?? {});
+        if (!br?.app || !apps.length) return;
+        const t = tools(), file = startsFile({ stateDir, browser: br });
+        await plantedLooks({ ...base(), apps,
+          start: (run, app) => { noteRun(br, { run, ticket: null, apps: [app] }); return startedEnv(br, { id: run, stateDir, ignoreClosed: true, cookies: cookieSource(br, [app], { stateDir }) }); },
+          readPage: async (env, app) => { const a = br.apps[app]; if (!a?.signedInMark || !(a.checkPage ?? a.address)) return { ok: false, why: 'no check page or mark is set for this app' }; return readSite(env.OF_BROWSER_CDP, { address: a.checkPage ?? a.address, signedInMark: a.signedInMark }); },
+          plant: () => t.plant(),
+          lookLine: l => logLook(file, l),
+          cleanup: (run, app) => cleanupRun(br, { run, apps: [app], ticket: null }, { stateDir }) });
+      });
+      sched.interval(check, 60 * 60_000).unref();
+      sched.interval(() => { const k = keyNow(); if (seen.key !== k) { seen.key = k; check(); } }, 10 * 60_000).unref(); // the first look after the engine's start, and one more when the version or Chrome for Testing changes
+      setTimeout(() => { seen.key = keyNow(); check(); }, 90_000).unref();
+      sched.interval(looks, PLANT_EVERY_MS).unref();
+    }
     trialGuard({ file: trialFile(b.cfg.db), root }).register();
     for (const name of ['light-window', 'sleep']) { const g = trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) }); sched.interval(serial(e => console.error(`${name} reading: ${e.message}`))(() => liveBase && liveReading(g, name, liveBase, token)), 60_000).unref(); }
     { const g = trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) }); sched.interval(serial(e => console.error(`watcher reading: ${e.message}`))(() => watcherReading(g, dirname(resolve(b.cfg.db)))), 60_000).unref(); }
@@ -1149,8 +1184,15 @@ const commands = {
   // The signed-in Chrome of adapters.agent.browser: prints its debugging address, or why a session may not attach (exit 1).
   // `browser check --live --sites <file>`: the owner's cookies imported into the worker's browser, 9 checks (docs/reference/browser.md).
   async browser([sub] = []) {
+    if (sub === 'check' && !o.live) {
+      // The routine check by hand: one line for each part (exit 1 on a fault). It starts no browser and opens no page.
+      const cfg = loadConfig(o.config), br = cfg.adapters?.agent?.browser, stateDir = dirname(resolve(cfg.db));
+      const r = await runHealth({ browser: br, stateDir, ...(br?.app ? healthTools(br, { stateDir }) : {}), alarm: () => {}, running: () => true });
+      for (const l of healthLine(r)) console.log(l);
+      if (!r.ok) process.exitCode = 1;
+      return;
+    }
     if (sub === 'check') {
-      if (!o.live) return console.log('usage: browser check --live --sites <file>');
       try {
         const cfg = loadConfig(o.config);
         process.exitCode = liveExitCode(await browserCheckLive({ config: cfg, sitesFile: o.sites, stateDir: dirname(resolve(cfg.db)) }));

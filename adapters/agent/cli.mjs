@@ -455,7 +455,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     // The write block: the keeper's guard holds this run to the settings' apps and the ticket's named changes, and to nothing else live.
     const enginePort = Number(process.env.OF_PORT || 0);
     const blockPolicy = needBrowser && cfg.browser?.app ? writePolicy(cfg.browser, ticketBody, ticketId, { engine: enginePort ? ['127.0.0.1', 'localhost'].map(host => ({ host, port: enginePort })) : [] }) : null;
-    const browser = await startedEnv(cfg.browser, { id: step.id ?? null, ...(cookies && { cookies }), ...(blockPolicy && { policy: blockPolicy }) }, { need: needBrowser });
+    const browser = await startedEnv(cfg.browser, { id: step.id ?? null, stateDir: cfg.db ? dirname(cfg.db) : undefined, ...(cookies && { cookies }), ...(blockPolicy && { policy: blockPolicy }) }, { need: needBrowser });
     const began = needBrowser && cfg.browser?.app ? workerStamp(cfg.browser) : null;
     const tidy = needBrowser && cfg.browser?.app && step.id ? { run: step.id, ticket: ticketId ?? null, apps: appsOf(ticketBody) } : null;
     if (tidy) noteRun(cfg.browser, tidy);
