@@ -66,6 +66,7 @@ export function hereUse(db, { L, total = L.total, machine = total, remote = null
   const limit = Math.max(0, Math.min(total - (remote?.slots ?? 0), localCap));
   return {
     keep: localKeep(db, limit).here,
+    reviewKeep: reviewKeep(db, limit),
     busy: [...onThis, ...stopping.filter(r => !isAway(db, r.id))].filter(other).length,
     limit,
     // The machine total as Settings give it (`slots`): the slots of the streams do not lower it.
@@ -76,12 +77,18 @@ export function hereUse(db, { L, total = L.total, machine = total, remote = null
 }
 // Why a run that runs only here, of the work stream `lane`, waits now; null when it may work. anyStream: a proof check the owner
 // asked for, in a stream with no slot: it takes a slot of the machine alone. ignoreKeep: read the wait as if no slot were kept for
-// a build (src/place.mjs localKeep): the mark of a wait asks it, so a slot that is kept is no wait of its own.
+// a build or a review (src/place.mjs localKeep, reviewKeep): the mark of a wait asks it, so a slot that is kept is no wait of its own.
+// check: the run is a proof check the owner did not ask for; it leaves the free slot to a review that waits.
 export const HERE_FULL = 'no free slot on this machine';
-export function hereWait(use, lane, { anyStream = false, ignoreKeep = false } = {}) {
+export function hereWait(use, lane, { anyStream = false, ignoreKeep = false, check = false } = {}) {
   if (!anyStream && use.lanes[lane] !== undefined && use.used[lane] >= use.lanes[lane]) return `no free slot in the work stream ${lane}`;
   const limit = anyStream ? Math.max(use.limit, use.settings) : use.limit;
-  if (use.busy < limit) return !ignoreKeep && use.busy >= limit - (use.keep ?? 0) ? 'the free slot of this machine is kept for a build that waits' : null;
+  if (use.busy < limit) {
+    if (ignoreKeep) return null;
+    const forReview = check ? use.reviewKeep ?? 0 : 0, kept = Math.max(use.keep ?? 0, forReview);
+    if (use.busy < limit - kept) return null;
+    return forReview > (use.keep ?? 0) ? 'the free slot of this machine is kept for a review that waits' : 'the free slot of this machine is kept for a build that waits';
+  }
   return limit === 0 ? 'no slot is set for this machine' : HERE_FULL;
 }
 
@@ -103,6 +110,14 @@ export function localKeep(db, limit) {
     if (db.kv(HERE_LAST) === 'here') build = false; else here = false;
   }
   return { build: build ? 1 : 0, here: here ? 1 : 0 };
+}
+// A review goes before a proof check: checks start first and there are far more of them, so with every local slot taken by checks a
+// waiting review would never get one. While a review waits for a slot of this machine alone and no review works here, a proof check
+// leaves one local slot free (a check the owner asked for may still take it). With 1 local slot the review goes first. The wait is the
+// mark `reviews` of src/here-wait.mjs, which a tick that finds no such wait ends. limit: the local slots now.
+export function reviewKeep(db, limit) {
+  if (!(limit >= 1) || !hereWaiting(db, 'reviews')) return 0;
+  return cells(db).local.some(r => r.job === 'review') ? 0 : 1;
 }
 // Is every local slot in use now (the limit read as roomHere reads it)? The wait of a build for a slot counts only then.
 export const localFull = (db, { total, remote = null, localCap = Infinity }) => {

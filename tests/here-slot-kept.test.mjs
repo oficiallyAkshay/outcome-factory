@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { open } from '../src/db.mjs';
 import { createController } from '../src/controller.mjs';
-import { roomHere, placeRun, goOn, hereUse, hereWait, localKeep } from '../src/place.mjs';
+import { roomHere, placeRun, goOn, hereUse, hereWait, localKeep, reviewKeep } from '../src/place.mjs';
 import { markHereWait, clearHereWait, HERE_LAST } from '../src/here-wait.mjs';
 import { remoteOf } from '../adapters/agent/remote.mjs';
 
@@ -131,4 +131,56 @@ test('a tick lets no build into the last local slot while a check waits (the mar
   assert.equal(db.run(c.id).state, 'running', 'with no check waiting the build goes on');
   await ctl.shutdown({ grace: 0 });
   rmSync(dir, { recursive: true, force: true });
+});
+
+// A review goes before a proof check: checks start first and are far more, so a waiting review could never get a slot.
+test('a proof check leaves the last local slot to a review that waits and no review works here; an owner-asked check may take it', () => {
+  const db = open(':memory:', { now: clock() });
+  const w = rig(db);
+  w.start('a'); w.start('b'); // 2 of 3 local slots, builds
+  const use = () => hereUse(db, w.at);
+  assert.equal(hereWait(use(), 'x', { check: true }), null, 'no review waits: a check takes the free slot');
+  markHereWait(db, 'reviews');
+  assert.equal(reviewKeep(db, 3), 1);
+  assert.match(hereWait(use(), 'x', { check: true }), /kept for a review that waits/);
+  assert.equal(hereWait(use(), 'x'), null, 'a review (or a run that goes on) is no check: it takes the slot');
+  assert.equal(hereWait(use(), 'x', { check: false }), null, 'a check the owner asked for takes it too');
+  assert.equal(hereWait(use(), 'x', { check: true, ignoreKeep: true }), null, 'a kept slot is no wait of its own');
+  db.moveRun('b#1', ['running'], 'cancelled', { reason: 'test' });
+  db.moveRun('b#1', ['running'], 'cancelled', { reason: 'test' });
+  w.start('r1', 'review'); // a review works here: the wait is served
+  assert.equal(reviewKeep(db, 3), 0);
+  assert.equal(hereWait(use(), 'x', { check: true }), null);
+  clearHereWait(db, 'reviews');
+});
+
+test('with one local slot a waiting review goes before a check, and the mark ends after its time', () => {
+  let t = 1000;
+  const db = open(':memory:', { now: () => ++t });
+  const w = rig(db, { slots: 2, total: 3 }); // 1 local slot, free
+  assert.equal(hereWait(hereUse(db, w.at), 'x', { check: true }), null);
+  markHereWait(db, 'reviews');
+  assert.match(hereWait(hereUse(db, w.at), 'x', { check: true }), /kept for a review/);
+  assert.equal(hereWait(hereUse(db, w.at), 'x'), null, 'the review takes it');
+  t += 4 * 60_000;
+  assert.equal(reviewKeep(db, 1), 0, 'a mark that is not renewed keeps nothing');
+  assert.equal(hereWait(hereUse(db, w.at), 'x', { check: true }), null);
+});
+
+test('a tick marks a review that waits for this machine, and ends the mark when none waits', async () => {
+  const db = open(':memory:', { now: clock() });
+  const held = { id: 'build', steps: [{ id: 's', kind: 'code', run: 'hold' }] }, remote = remoteOf({ cmd: ['runner'], slots: 2, repos: [] });
+  for (const id of ['B-1', 'B-2', 'B-3']) {
+    db.upsertTicket({ id, source: 'test', job: 'build', repo: 'x', intent: 'open', title: id, blockers: [] });
+    assert.ok(db.startRun({ id: `${id}#1`, ticket: id, job: 'build', lane: 'main', ttl: 60_000, runbook: held })); // the 3 local slots
+  }
+  db.upsertTicket({ id: 'O-1', source: 'test', job: 'review', intent: 'open', title: 'O', blockers: [] });
+  const ctl = createController(db, { lanes: [{ id: 'main', catchAll: true, slots: 5 }], slots: 5, runbooks: { build: held, review }, code: { hold: () => new Promise(() => {}) }, waits: { never: async () => false }, adapters: { agent: { remoteSlots: remote } } });
+  await ctl.tick();
+  assert.notEqual(db.kv('herewait:reviews'), null, 'the review waits for a slot of this machine alone');
+  assert.equal(db.runsOf('O-1').length, 0, 'it did not start');
+  db.moveRun('B-3#1', ['running'], 'cancelled', { reason: 'test' }); // a slot is free: the review goes on
+  await ctl.tick();
+  assert.equal(db.kv('herewait:reviews'), null, 'no review waits for the machine now: the mark ends in the tick');
+  await ctl.shutdown({ grace: 0 });
 });

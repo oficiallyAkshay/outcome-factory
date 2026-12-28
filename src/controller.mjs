@@ -698,7 +698,7 @@ export function createController(db0, cfg) {
   // The work streams where such a run or proof check waits now, read again in each tick: a new build leaves each one slot.
   const waitingHere = new Set();
   // The waits of this tick that the machine keeps a slot for (src/place.mjs localKeep). A mark is made at once, so a start later in the same tick sees it; a kind with no wait in a whole tick ends its mark.
-  const noted = { here: false, builds: false }, goOnQueue = [], checkQueue = [];
+  const noted = { here: false, builds: false, reviews: false }, goOnQueue = [], checkQueue = [];
   const noteKind = kind => { noted[kind] = true; markHereWait(db, kind); };
   // A run that runs only here waits for a slot of this machine alone (not for its work stream, and not only for a slot a build keeps).
   const hereFull = (r, at, lane) => { try { return hereWait(hereUse(db, at, r.id), lane, { ignoreKeep: true }) === HERE_FULL; } catch { return false; } };
@@ -715,7 +715,7 @@ export function createController(db0, cfg) {
     if (lane != null) waitingHere.add(lane);
     if (isAway(db, r.id)) return;
     goOnQueue.push({ id: r.ticket, job: r.job, lane });
-    if (hereFull(r, at, lane)) noteKind('here');
+    if (hereFull(r, at, lane)) { noteKind('here'); if (r.job === 'review') noteKind('reviews'); }
   };
   // The ticket as a place reads it: a proof check runs only here whatever the job of its outcome is.
   const whoOf = r => { const t = db.ticket(r.ticket) ?? { id: r.ticket }; return HERE_JOBS.has(r.job) ? { ...t, job: r.job } : t; };
@@ -1143,7 +1143,7 @@ export function createController(db0, cfg) {
         if (db.moveRun(r.id, ['running'], 'interrupted')) cutLapsed.add(r.id);
       }
     }
-    waitingHere.clear(); noted.here = noted.builds = false; goOnQueue.length = 0; checkQueue.length = 0;
+    waitingHere.clear(); noted.here = noted.builds = noted.reviews = false; goOnQueue.length = 0; checkQueue.length = 0;
     // The run that was already on this machine goes first; a run placed on the other machine keeps its place and asks no local cell.
     const lapsedFirst = db.runsIn('interrupted', 'running').filter(r => r.state === 'interrupted' || r.claim_until < db.now()).sort((a, b) => Number(isAway(db, a.id)) - Number(isAway(db, b.id)));
     for (const r of lapsedFirst) {
@@ -1387,11 +1387,16 @@ export function createController(db0, cfg) {
         if (!t || SIDE_JOBS.has(t.job)) continue;
         if (HERE_JOBS.has(t.job)) {
           const lane = board(db, at.L).route(t) ?? t.lane ?? null;
-          if (hereWait(hereUse(db, at), lane, { ignoreKeep: true }) === HERE_FULL) noteKind('here');
+          if (hereWait(hereUse(db, at), lane, { ignoreKeep: true }) === HERE_FULL) { noteKind('here'); if (t.job === 'review') noteKind('reviews'); }
         } else if (seat.only(t) && localFull(db, at)) noteKind('builds');
       }
+      // A review the plan did not start waits for a slot of this machine alone: a proof check leaves one free for it (src/place.mjs reviewKeep).
+      for (const t of waitingReviews ?? []) {
+        if (t.job !== 'review' || !(Math.min(at.total - (at.remote?.slots ?? 0), at.localCap) > 0)) continue;
+        if (hereWait(hereUse(db, at), board(db, at.L).route(t) ?? t.lane ?? null, { ignoreKeep: true }) === HERE_FULL) { noteKind('here'); noteKind('reviews'); }
+      }
       saveHereQueue(db, startOrder({ goOn: goOnQueue, checks: checkQueue, reviews: (waitingReviews ?? []).map(t => ({ id: t.id, job: t.job, lane: board(db, at.L).route(t) ?? t.lane ?? null })) }));
-      if (!(load?.busy || room || outage)) for (const kind of ['here', 'builds']) if (!noted[kind]) clearHereWait(db, kind);
+      if (!(load?.busy || room || outage)) for (const kind of ['here', 'builds', 'reviews']) if (!noted[kind]) clearHereWait(db, kind);
     } catch (e) { log(`waits for this machine not kept: ${e.message ?? e}`); }
     try { await reportRefused(refused); } catch (e) { log(`refused starts not reported: ${e.message ?? e}`); }
     const laneSlots = id => [...layoutOf(lanes, slots, pools).lanes, ...layoutOf(lanes, slots, pools).pools].find(x => x.id === id)?.slots ?? null;
@@ -1538,7 +1543,9 @@ export function createController(db0, cfg) {
   // a full disk or an outage) keeps one pending too. A stream that has 0 slots reads nothing, and each due proof gets the check-in
   // "skipped: stream paused"; a check the owner asked for starts there, on a slot of this machine alone. A check whose run ended
   // without counting (it failed or was cancelled) ends, and its proofs are due again at once, twice in a row at most
-  // (src/proof-schedule.mjs checkFailed). These checks start ahead of the builds that wait for the same slot.
+  // (src/proof-schedule.mjs checkFailed). These checks start ahead of the builds that wait for the same slot, and after the reviews: while
+// a review waits for a slot of this machine alone and none works here, a check leaves one local slot free (src/place.mjs reviewKeep);
+// a check the owner asked for may still take it.
   async function startProofChecks(stopped) {
     if (!runbooks[PROOF_JOB]) return 0;
     let n = 0, paused, B, full, use = null; // use: the slots in use, read again after each start
@@ -1559,12 +1566,12 @@ export function createController(db0, cfg) {
       // A check the owner asked for (d.manual, or d.asked when it counts: src/proof-read.mjs checkNow) starts in a paused stream too.
       if (lane != null && cap === 0 && !d.manual && !d.asked) { skipCheck(db, d); log(`${d.outcome} proof check skipped: its work stream is paused`); continue; }
       use ??= hereUse(db, cellsOf());
-      const wait = hereWait(use, lane, { anyStream: cap === 0 });
+      const wait = hereWait(use, lane, { anyStream: cap === 0, check: !(d.manual || d.asked) });
       if (wait) {
         heldOnSlot(d, wait);
         if (lane != null && cap > 0 && use.limit > 0) waitingHere.add(lane);
         if (use.limit > 0) checkQueue.push({ id: d.outcome, job: PROOF_JOB, lane });
-        // Only a wait for a full machine keeps a slot: one held by its stream, or by a slot kept for a build, does not.
+        // Only a wait for a full machine keeps a slot: one held by its stream, or by a slot kept for a build or a review, does not.
         if (hereWait(use, lane, { anyStream: cap === 0, ignoreKeep: true }) === HERE_FULL) noteKind('here');
         continue;
       }
