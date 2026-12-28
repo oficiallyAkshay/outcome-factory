@@ -44,6 +44,21 @@ test('a run that waits on a closed ticket starts at most once more, then the tic
   assert.equal(alarms(db)[0].count, 1);
 });
 
+test('a ticket whose awaited ticket closed while its run was still going starts again, with no fault report', async () => {
+  const { db, ctl } = factory({ slots: 2 });
+  put(db, 'D');
+  put(db, 'W');
+  await ctl.tick();
+  const first = db.runsIn('running').find(r => r.ticket === 'W');
+  assert.ok(first);
+  // D closes while the run of W is still going; the run then ends as a wait for D, after D closed.
+  put(db, 'D', { intent: 'closed' });
+  withdraw(db, first, 'waits', ['D']);
+  for (let i = 0; i < 3; i++) await ctl.tick();
+  assert.equal(db.runsOf('W').length, 2, 'what it waited for ended after the run began, so it starts again');
+  assert.equal(alarms(db).length, 0, 'no fault report');
+});
+
 test('a ticket held while the ticket it waits for is still open raises no fault report', async () => {
   const { db, ctl } = factory({ slots: 2 });
   put(db, 'D');
