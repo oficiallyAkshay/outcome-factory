@@ -249,7 +249,7 @@ on this machine (`running now on this machine: <reason>`).
 A ticket whose run waits for a turn to open a pull request also carries `wait`, beside the words of `explain` (`GET /api/tickets/:id/why` gives it too, only while the ticket waits for a turn): `{ turn: true, service: "github", kind: "pr.new", since, until, ms, problem, cause }`. `since` and `until` are times in ms (when the wait began and when the next try is), `ms` is their difference. A wait over 30 minutes has `problem: true` and a `cause`: `queue` (the engine's own pace of new pull requests) or `refusal` (GitHub's limit); under that, `problem` is `false` and `cause` is `null`. A wait for a turn is a wait: it is never a fault, a stop or blocked work. `wait` is left out when the ticket waits for no turn.
 
 An open build ticket never stops, hides or restarts a proof's count (src/proof-typed.mjs `lockOf`, src/proof-look.mjs `lockOn`). Tickets are
-children of the line, never of the proof. A build ticket has a job other than `review`, `posthog-watch`, `report` and `filing`, and is
+children of the line, never of the proof. A build ticket has a job other than `review`, `report` and `filing`, and is
 not a gate; it is open until its stage is done or stopped, or its intent closed or cancelled. `lockOn` gives `{ locked, waitsFor, open }`
 and is the one place that decides: `waitsFor` and `open` count the open build tickets under the line (they hold the line's close), and
 `locked` says whether the proof may be read meanwhile. `locked` is true only for a `judged-text` proof on a clock faster than a day
@@ -591,7 +591,7 @@ A question entry's `body` is a typed record:
 | `stream` | none | the outcome has no stream label and no repository |
 | `budget` | none | the Actions budget still holds a waiting pull request |
 | `billing` | `repo` | the ticket is open |
-| `ticket` | none | the ticket stays open: approvals, picks, the outbound screen and watcher findings |
+| `ticket` | none | the ticket stays open: approvals, picks and the outbound screen |
 
 No flag is stored. `needEnded` computes from the steps, blockers and tickets as they are now whether a need is over. One pass, `settleUnneeded`, runs at start, after each read of events and in each unstick pass. It closes each open question whose need is over with the note `settled:<ticket>:<round>` and the reason, which goes to the tracker ticket as any note does. A question with joined tickets stays while any of them needs it. A pause or a restart changes no need, and a repeat of the pass writes nothing. The pass keeps the time it first ran and the time it last ran (`unneeded:first`, `unneeded:last`). An answer that arrives after the close is kept as a note. The outbound screen question keeps its own settle function and has need `ticket`. A question has no age limit. At the first start each open question without a need takes one from what holds it (the step of a run that names its round, or the marker of an unstick rule), else `ticket`.
 

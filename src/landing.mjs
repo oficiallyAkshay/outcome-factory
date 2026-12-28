@@ -7,8 +7,8 @@
 import { backoff } from './until.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
 import { hubFor } from './pr-home.mjs';
-import { asksOwner, noPick } from './roles.mjs';
-import { isWatchFix, REVERT } from './watch.mjs';
+import { noPick } from './roles.mjs';
+import { REVERT } from './watch.mjs';
 import { isFaultFix } from './fault-watch.mjs';
 import { pageTicket } from './design-gate.mjs';
 import { rootOf } from './filing.mjs';
@@ -49,11 +49,9 @@ export const landerOf = (runbook, wait = landingWait(runbook)) => {
 };
 
 // ---- Who must look first ----------------------------------------------------------------------------------------------------
-// Work for the owner's look merges only after his yes. A revert of a fix a watch still sees needs none. A watch files a fix only
-// after he ruled on it, so it needs none unless its own text asks him for a look.
+// Work for the owner's look merges only after his yes. A revert of a fix a watch still sees needs none.
 export function needsLook(db, ticket) {
   if (ticket.roles?.includes(REVERT)) return false;
-  if (isWatchFix(db, ticket.id)) return asksOwner(ticket);
   return noPick(ticket, ticket.parent ? db.ticket(ticket.parent) : null) || !!ticket.roles?.includes('owner-review');
 }
 

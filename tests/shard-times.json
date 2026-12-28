@@ -35,7 +35,6 @@
   "tests/npm-run.test.mjs": 3,
   "tests/order-applies.test.mjs": 3,
   "tests/outcome-readiness.test.mjs": 3,
-  "tests/posthog-watch.test.mjs": 3,
   "tests/proof-code-read.test.mjs": 4,
   "tests/proof-why.test.mjs": 4,
   "tests/questions.test.mjs": 5,
