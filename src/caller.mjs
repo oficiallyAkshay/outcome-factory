@@ -42,7 +42,7 @@ export async function callerOf(req, { peer = peerRun } = {}) {
 // settings file` or `build session <run>`; a refused change keeps `refused: true`.
 export function noteRunnerChange(db, change, log = () => {}) {
   const entry = { at: db.now(), ...change };
-  db.kv(RUNNER_CHANGES, JSON.stringify([entry, ...runnerChanges(db)].slice(0, KEEP)));
+  db.kvJson(RUNNER_CHANGES, [entry, ...runnerChanges(db)].slice(0, KEEP));
   log(`job runner setting: ${entry.what} ${entry.refused ? 'refused' : 'changed'} by ${entry.by}: ${JSON.stringify(entry.from ?? null)} -> ${JSON.stringify(entry.to ?? null)}`);
   return entry;
 }

@@ -85,7 +85,7 @@ export async function loadKept(db, { port, load, now = () => db.now() }) {
     if (bad) why = bad;
     else { try { why = judgeLoad(spec, await load(address, spec), address); } catch (e) { why = `Chrome did not load it: ${String(e?.message ?? e).split('\n')[0]}`; } }
     const rec = { ticket, page: page.id, address, at: now(), loaded: !why, why, title: String(page.title ?? ''), video: !!spec?.video, link: !!spec?.link, before: !!(before ?? db.kv(`${BEFORE}${page.id}`)), planted: !!planted };
-    db.kv(`${REC}${ticket}:${page.id}`, JSON.stringify(rec));
+    db.kvJson(`${REC}${ticket}:${page.id}`, rec);
     made.push(rec);
   }
   return made;
@@ -135,6 +135,6 @@ export function plantPages(db) {
     const files = { 'index.html': db.putBlob(Buffer.from(html(p.title, p.body ?? '')), 'text/html; charset=utf-8') };
     for (const [name, [data, type]] of Object.entries(p.extra ?? {})) files[name] = db.putBlob(data, type);
     const id = db.putBlob(Buffer.from(JSON.stringify({ entry: 'index.html', files })), PAGE_TYPE);
-    db.kv(`${PLANTED}${p.key}`, JSON.stringify({ ticket: PLANTED_TICKET, before: !!p.before, page: { title: p.title, id, entry: 'index.html', files, count: Object.keys(files).length, bytes: 0 } }));
+    db.kvJson(`${PLANTED}${p.key}`, { ticket: PLANTED_TICKET, before: !!p.before, page: { title: p.title, id, entry: 'index.html', files, count: Object.keys(files).length, bytes: 0 } });
   }
 }

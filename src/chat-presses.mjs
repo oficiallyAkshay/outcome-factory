@@ -34,14 +34,14 @@ export function pressStart(db, b, now = db.now()) {
     const c = kindOf(kind);
     if (!c) throw new PressError(400, `no chat for the kind ${kind}`);
     if (!c.closed(db, target)) throw new PressError(404, `no such ${c.noun}`);
-    db.kv(`${ANY}${id}:start`, JSON.stringify({ kind, id: target, place: b.place, version, held: b.held === true, at: now }));
+    db.kvJson(`${ANY}${id}:start`, { kind, id: target, place: b.place, version, held: b.held === true, at: now });
     return { id, at: now };
   }
   const planted = isPlanted(target);
   if (!planted && !db.ticket(target)) throw new PressError(404, 'no ticket');
   const open = planted ? target === PLANTED_OPEN : !!db.openQuestion(target);
-  db.kv(`${PREFIX}${id}:start`, JSON.stringify({ ticket: target, place: b.place, planted, held: b.held === true, open, at: now }));
-  if (!planted) db.kv(`${ANY}${id}:start`, JSON.stringify({ kind, id: target, place: b.place, version, held: b.held === true, at: now }));
+  db.kvJson(`${PREFIX}${id}:start`, { ticket: target, place: b.place, planted, held: b.held === true, open, at: now });
+  if (!planted) db.kvJson(`${ANY}${id}:start`, { kind, id: target, place: b.place, version, held: b.held === true, at: now });
   for (const k of db.kvKeys(PREFIX)) { const at = Number(k.slice(PREFIX.length).split('-')[0]); if (at < now - KEEP_MS) db.kvDelete(k); }
   for (const k of db.kvKeys(ANY)) { const at = Number(k.slice(ANY.length).split('-')[0]); if (at < now - KEEP_MS) db.kvDelete(k); }
   return { id, at: now };

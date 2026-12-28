@@ -100,10 +100,10 @@ export function noteClears(db, side = []) {
     let g; try { g = restartCheck(db, t, { side, hashes }); } catch { continue; }
     const clear = g.ok && /^[bcf]$/.test(g.rule);
     if (prior && JSON.parse(prior).run === last.id) {
-      if (!clear) { db.kvDelete(`${CLEARED}${t.id}`); db.kv(`${DROPPED}${t.id}`, JSON.stringify({ run: last.id, rule: JSON.parse(prior).rule, why: g.ok ? `rule ${g.rule} is no cause` : g.cause, at: now })); } // the entry is cleared and says why
+      if (!clear) { db.kvDelete(`${CLEARED}${t.id}`); db.kvJson(`${DROPPED}${t.id}`, { run: last.id, rule: JSON.parse(prior).rule, why: g.ok ? `rule ${g.rule} is no cause` : g.cause, at: now }); } // the entry is cleared and says why
       continue;
     } // a cause the rule no longer bears out is no cause: its entry would count the ticket as overdue for ever
-    if (clear) db.kv(`${CLEARED}${t.id}`, JSON.stringify({ run: last.id, rule: g.rule, at: now }));
+    if (clear) db.kvJson(`${CLEARED}${t.id}`, { run: last.id, rule: g.rule, at: now });
   }
 }
 

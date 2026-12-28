@@ -440,7 +440,7 @@ async function filePlan(c) {
   if (!got) {
     const r = await c.adapters.door(own);
     got = { status: r.status, text: receiptText(r), ids: r.receipt.rows.filter(x => x.done && x.id).map(x => x.id) };
-    if (r.status === 'filed') c.db.kv(kept, JSON.stringify(got));
+    if (r.status === 'filed') c.db.kvJson(kept, got);
   }
   if (got.status !== 'filed') {
     const why = got.text.replace(/\n/g, '; ').slice(0, 2500);

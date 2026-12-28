@@ -76,7 +76,7 @@ const titleKey = t => String(t ?? '').split('\n')[0].replace(/\s*\\?\[[a-z0-9][a
 export function writeReasons(db, outcome, reasons, titles) {
   const have = reasonsOf(db, outcome), next = {};
   for (const r of Array.isArray(reasons) ? reasons : []) if (Number.isInteger(r?.line) && titles[r.line - 1] !== undefined && String(r.reason ?? '').trim()) next[titleKey(titles[r.line - 1])] = String(r.reason).trim();
-  if (Object.keys(next).length) db.kv(`lineReasons:${outcome}`, JSON.stringify({ ...Object.fromEntries(have), ...next }));
+  if (Object.keys(next).length) db.kvJson(`lineReasons:${outcome}`, { ...Object.fromEntries(have), ...next });
 }
 export const reasonsOf = (db, outcome) => new Map(Object.entries((db.kvJson(`lineReasons:${outcome}`) ?? {})));
 export const reasonKey = titleKey;

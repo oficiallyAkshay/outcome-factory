@@ -24,7 +24,7 @@ export function keys(db) {
   const kept = db.kv(KEYS);
   const jwk = kept ? JSON.parse(kept) : (() => {
     const j = generateKeyPairSync('ec', { namedCurve: 'prime256v1' }).privateKey.export({ format: 'jwk' });
-    db.kv(KEYS, JSON.stringify(j));
+    db.kvJson(KEYS, j);
     return j;
   })();
   return { privateKey: createPrivateKey({ key: jwk, format: 'jwk' }), publicKey: b64(Buffer.concat([Buffer.from([4]), unb64(jwk.x), unb64(jwk.y)])) };
@@ -47,7 +47,7 @@ export function subscribe(db, sub) {
   const endpoint = String(sub?.endpoint ?? ''), p256dh = String(sub?.keys?.p256dh ?? ''), auth = String(sub?.keys?.auth ?? '');
   const fault = endpointFault(endpoint) ?? (unb64(p256dh).length !== 65 || unb64(p256dh)[0] !== 4 ? 'keys.p256dh must be a 65 byte public key' : unb64(auth).length !== 16 ? 'keys.auth must be 16 bytes' : null);
   if (fault) throw Object.assign(new Error(fault), { status: 400 });
-  db.kv(`${SUB}${idOf(endpoint)}`, JSON.stringify({ endpoint, keys: { p256dh, auth } }));
+  db.kvJson(`${SUB}${idOf(endpoint)}`, { endpoint, keys: { p256dh, auth } });
   return subscriptions(db).length;
 }
 /** Removes a phone's subscription; true when it was saved. */
@@ -128,13 +128,13 @@ export function createAlerts(db, { fetch, subject, idle = () => false, now = Dat
       await ownerPass(db, { send: a => send(db, a, { fetch, subject, now }), alertOf, now, settleMs, state: alarmState }).catch(e => { log(`alarm alert not sent: ${e.message}`); });
       // Questions: those that are open and were not named yet. Answered ones fall out before the alert is made.
       const open = openKeys(db), told = toldSet(db);
-      if (!told) { db.kv(TOLD, JSON.stringify([...open])); } // the first look only learns what is open: no alert for old questions
+      if (!told) { db.kvJson(TOLD, [...open]); } // the first look only learns what is open: no alert for old questions
       else {
         const kept = [...told].filter(x => open.has(x));
         const fresh = [...open].filter(x => !told.has(x));
-        if (!fresh.length) { pending = null; if (kept.length !== told.size) db.kv(TOLD, JSON.stringify(kept)); }
+        if (!fresh.length) { pending = null; if (kept.length !== told.size) db.kvJson(TOLD, kept); }
         else if (pending == null) pending = now();
-        else if (now() - pending >= settleMs && await go(alertOf('questions', open.size))) { pending = null; db.kv(TOLD, JSON.stringify([...open])); }
+        else if (now() - pending >= settleMs && await go(alertOf('questions', open.size))) { pending = null; db.kvJson(TOLD, [...open]); }
       }
       // No work: told once, and again only after work came back.
       if (!idle()) { idleSince = null; db.kvDelete(IDLE); }
