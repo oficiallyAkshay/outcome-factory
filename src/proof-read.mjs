@@ -17,7 +17,7 @@
 //   - why (agent) and explain (code): only when the count left a proof red, the same session finds out why and picks one of four for
 //     each red proof; the engine acts on the pick (src/proof-why.mjs).
 // A paused work stream's proofs are still read, with no why step. A stream with 0 slots starts nothing: each due proof gets the check-in "skipped: stream paused". A check
-// takes no slot; past the limit of side jobs (sideJobs) it stays pending and starts when one ends.
+// takes no slot and has no limit: every due check starts at once.
 import { dueProofs, checkEnded, checkCounted, holdEvent, askCheck, askedCounted } from './proof-schedule.mjs';
 import { httpError } from './http-error.mjs';
 import { proveLines, closeMet, lockOn } from './proof-watch.mjs';
