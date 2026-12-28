@@ -1,0 +1,1 @@
+Page work now always takes the design job. A ticket whose text names a page is read once, before its first step, and takes the design job when it changes what a person sees. After you pick a look, the same designer builds it in the real page, and a fresh reviewer must pass the finished page before it lands.

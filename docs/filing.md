@@ -311,6 +311,10 @@ under the same parent and Done-when line, its text naming its branch, pull reque
 the board copy with a note that names the new ticket. Closed ones stay as history. Until then the ticket starts no run;
 one the tracker refuses raises one alarm that names it and the reason, and is tried again after 15 minutes.
 
+## Which job a ticket takes
+
+A ticket takes the default job unless a `job:` label names another. A ticket whose text asks a person to pick or approve a look takes the design job. So does any other ticket of the default job whose text names a page, when the engine reads that it changes what a person sees: it reads the title and body once, before the first step. Write a `job:` label to keep such a ticket on the job it names ([the design runbook](reference/runbook.md#the-design-runbook)).
+
 ## A ticket's priority
 
 A plan ticket may carry `"priority"`: `urgent`, `high`, `medium` or `low`. The door sets it in the write that makes the ticket, so an

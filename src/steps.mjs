@@ -21,7 +21,7 @@ import { fileTree, fixLineOf, filePicksUnder, addLines } from './outcome-file.mj
 import { withKey, withAfterRow, withoutLine, stampKeys, doneWhenDetail, tracked, CLOSED_STAGE } from './stage.mjs';
 import { coveredBy, linkLine, engineRepo } from './fixes.mjs';
 import { ENGINE_LINE_TICKET, unservedLines } from './filing-check.mjs';
-import { sealReview, pageTicket, pageFiles, pageFaults, PAGE_METHOD_BACK } from './design-gate.mjs';
+import { sealReview, pageTicket, pageFiles, pageFaults, PAGE_METHOD_BACK, matchFaults, MATCH_BACK } from './design-gate.mjs';
 import { SCREEN } from './seen-build.mjs';
 import { screenLines, mockLines, hasMock } from './seen-build.mjs';
 import { seenLineFaults, settleSeen, SEEN_LINE_BACK } from './seen-review.mjs';
@@ -167,6 +167,11 @@ export function builtins(adapters, rules = {}) {
       const faults = pageFaults(outputs);
       if (faults.length) { const msg = PAGE_METHOD_BACK(faults); throw Object.assign(new Error(msg), { reask: msg }); }
       return 'the brief, the reference board and a passed review are held';
+    },
+    'design.matched': ({ outputs }) => {
+      const faults = matchFaults(outputs);
+      if (faults.length) { const msg = MATCH_BACK(faults); throw Object.assign(new Error(msg), { reask: msg }); }
+      return 'a fresh reviewer passed the finished page';
     },
     'design.seal': async ({ db, run, ticket, outputs }) => sealReview(db, { dir: await adapters.agent?.dir?.({ run, ticket }), outputs, ticket, run }),
     'tracker.comment': async ({ db, run, ticket, outputs, step }) => {

@@ -79,6 +79,7 @@ End with "done" only when the pull request says MERGED, when it is closed becaus
 
 export const HOLD = why => `${HOLD_MARK}: ${why}. Commit on this branch and end with your RESULT line. Do not open a pull request and do not merge. Do not push, unless you run on another machine and are told to push your commits there. The engine starts an agent again to land the work.`;
 const LOOK_WHY = 'the owner must say yes to the look first', PAGE_WHY = 'a fresh agent reviews the page change first';
+const MATCH_WHY = 'a fresh agent checks the built page first';
 
 
 // The text a step's agent gets, or null for a step that lands nothing. rules.filing.alarms.under: the standing fix outcome, which never closes.
@@ -91,6 +92,7 @@ export function landingText(db, { runbook, step, ticket, run, rules = {}, branch
   const land = page => LAND({ branch, outcome, fault: isFaultFix(db, ticket.id), page, guarded: rules.screen?.protected });
   if ((onlyLands(step) || mayLand(db, run)) && (gated || !looks)) return land(false);
   if (looks) return HOLD(LOOK_WHY);
+  if (later.some(s => s.run === 'design.matched')) return HOLD(MATCH_WHY);
   const review = later.some(s => s.when === 'design.pageChanged');
   return review && pageTicket(ticket) ? HOLD(PAGE_WHY) : land(review);
 }
