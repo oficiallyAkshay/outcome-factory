@@ -28,11 +28,13 @@ const RULE_PLACE = { remote: 'other', burst: 'cells' }; // the names of the plac
 const due = (u, now) => !u || (u.kind === 'time' ? !(Number(u.at) > now) : u.kind === 'event');
 
 // free: the free slots of each place that is up ({ local, remote, burst }; a place that is down or held gives 0 or is left out).
+// hot: heat leaves this machine no free slot, but one proof check or review may start above the heat limit (src/place.mjs aboveCap): a
+// run that runs only here counts that as a free slot of this machine; nothing else does.
 // remote: the remote slots setting (adapters.agent.remoteSlots), which says the places the rule holds. Returns { runs: [{ run, ticket, since }], places: the places with a
 // free slot that a listed run may take, oldestMs }; empty when no run may take a free slot.
-export function idleWaits(db, { free = {}, limitMs = IDLE_WAIT_MS, now = db.now(), remote = null } = {}) {
-  const open = Object.keys(PLACE_WORDS).filter(k => Number(free[k]) > 0);
-  if (!open.length) return { runs: [], places: [], oldestMs: 0 };
+export function idleWaits(db, { free = {}, limitMs = IDLE_WAIT_MS, now = db.now(), remote = null, hot = false } = {}) {
+  const open = Object.keys(PLACE_WORDS).filter(k => Number(free[k]) > 0), hotHere = hot && !open.includes('local');
+  if (!open.length && !hotHere) return { runs: [], places: [], oldestMs: 0 };
   const runs = [], used = new Set();
   for (const r of db.runsIn('waiting')) {
     if (SIDE_JOBS.has(r.job)) continue;
@@ -40,29 +42,29 @@ export function idleWaits(db, { free = {}, limitMs = IDLE_WAIT_MS, now = db.now(
     if (!Number.isFinite(since) || now - since <= limitMs) continue;
     const step = db.waitingStep(r.id);
     if (step && (!resumesIntoWork(db, r, step) || !due(step.output?.until, now))) continue;
-    const failed = failedOn(db, r.id), kept = KEPT_PLACE(db.kv(`${PLACE}${r.id}`)), its = open.filter(p => kept ? p === kept : (HERE_JOBS.has(r.job) ? p === 'local' : p === 'local' ? mayHere(db, r.id, remote) : !failed.has(RULE_PLACE[p])));
+    const failed = failedOn(db, r.id), kept = KEPT_PLACE(db.kv(`${PLACE}${r.id}`)), its = (hotHere && HERE_JOBS.has(r.job) ? ['local', ...open] : open).filter(p => kept ? p === kept : (HERE_JOBS.has(r.job) ? p === 'local' : p === 'local' ? mayHere(db, r.id, remote) : !failed.has(RULE_PLACE[p])));
     if (!its.length) continue;
     its.forEach(p => used.add(p));
     runs.push({ run: r.id, ticket: r.ticket, since, places: its });
   }
   runs.sort((a, b) => a.since - b.since);
-  return runs.length ? { runs, places: open.filter(p => used.has(p)), oldestMs: now - runs[0].since } : { runs: [], places: [], oldestMs: 0 };
+  return runs.length ? { runs, places: [...open, ...(hotHere ? ['local'] : [])].filter(p => used.has(p)), oldestMs: now - runs[0].since, ...(hotHere && used.has('local') && { hot: true }) } : { runs: [], places: [], oldestMs: 0 };
 }
 
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
-export const idleText = ({ runs, places, oldestMs }, free) => `${plural(runs.length, 'run')} wait for a slot while a slot is free, the oldest for ${plural(Math.floor(oldestMs / 60_000), 'minute')}: free slots on ${places.map(p => `${PLACE_WORDS[p]} ${free[p]}`).join(', ')}.`;
+export const idleText = ({ runs, places, oldestMs, hot }, free) => `${plural(runs.length, 'run')} wait for a slot while a slot is free, the oldest for ${plural(Math.floor(oldestMs / 60_000), 'minute')}: free slots on ${places.map(p => (p === 'local' && hot && !(free[p] > 0) ? 'this machine 1 above the heat limit' : `${PLACE_WORDS[p]} ${free[p]}`)).join(', ')}.`;
 
 // The record of each tick: every run that waits for a slot and every ready ticket that waits for its turn, beside a free slot that could
 // host its next step, with the time it was first seen so. ready: [{ ticket, places, rule }] from the caller (a ticket in the line whose
 // next step a free place can host: a ticket whose stream is full or off, or that waits for a blocker, a merge or an answer, is not given).
 // A row that passes the limit is logged once in IDLE_WAITS with its ticket, the free places and the rule that kept it out.
-export function recordIdleWaits(db, { free = {}, ready = [], limitMs = IDLE_WAIT_MS, now = db.now(), remote = null } = {}) {
+export function recordIdleWaits(db, { free = {}, ready = [], limitMs = IDLE_WAIT_MS, now = db.now(), remote = null, hot = false } = {}) {
   const old = db.kvJson(IDLE_ROWS) ?? {}, rows = {};
   const add = (key, ticket, run, since, places, rule) => {
     const was = old[key];
     rows[key] = { ticket, run, since: was?.since ?? since, places, rule, counted: was?.counted ?? false };
   };
-  for (const r of idleWaits(db, { free, limitMs: -1, now, remote }).runs)
+  for (const r of idleWaits(db, { free, limitMs: -1, now, remote, hot }).runs)
     add(`run:${r.run}`, r.ticket, r.run, now, r.places, `the run waits for a slot though ${r.places.map(p => PLACE_WORDS[p]).join(' and ')} could host it`);
   for (const t of ready) {
     const places = (t.places ?? []).filter(p => Number(free[p]) > 0);
@@ -80,10 +82,10 @@ export const idleWaitLog = (db, { hours = 24, now = db.now() } = {}) => (db.kvJs
 export const idleWaitLines = (list) => list.map(w => `${w.ticket}${w.run ? ` (run ${w.run})` : ''}: free ${w.places.map(p => PLACE_WORDS[p]).join(', ')}: ${w.rule}`);
 
 // One tick's check. state: { bootAt, seen } kept by the caller across ticks (seen: the ticks in a row the list held). Returns the list.
-export function watchIdleWaits(db, { free, limitMs = IDLE_WAIT_MS, state, now = db.now(), remote = null, ready = [] }) {
-  recordIdleWaits(db, { free, ready, limitMs, now, remote });
+export function watchIdleWaits(db, { free, limitMs = IDLE_WAIT_MS, state, now = db.now(), remote = null, ready = [], hot = false }) {
+  recordIdleWaits(db, { free, ready, limitMs, now, remote, hot });
   const starting = now - (state.bootAt ?? now) < IDLE_START_MS;
-  const got = starting ? { runs: [] } : idleWaits(db, { free, limitMs, now, remote });
+  const got = starting ? { runs: [] } : idleWaits(db, { free, limitMs, now, remote, hot });
   if (!got.runs.length) {
     state.seen = 0;
     // An alarm left from before the engine's start is cleared by the restart, not by the cause going away: no recovery (each deploy

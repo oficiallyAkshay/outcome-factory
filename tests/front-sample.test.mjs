@@ -163,3 +163,16 @@ test('a row the stream moved while a slow full read ran is no bad reading: the r
   assert.equal(r.differences, 0);
   assert.equal(r.ok, true);
 });
+
+test('a row a clock moved while a slow full read ran is no bad reading: it keeps the change number the read has', async () => {
+  let clock = 0;
+  const board = { rows: [row('A', 1)], change: 5 };
+  let s;
+  // The read takes its snapshot, then a clock moves row A (no new change number) and the stream sends it before the read returns.
+  const read = async () => { const snap = { rows: board.rows.map(r => ({ ...r })), change: board.change }; clock += 3000; await s.apply('5', 'ticket', row('A', 2)); clock += 1; return snap; };
+  s = createSampler({ read, peek: async () => 6, now: () => clock, sleep: async ms => { clock += ms; }, settleMs: 0 });
+  s.held = new Map([['A', row('A', 1)]]); s.heldChange = 5; s.filledAt = 5;
+  const r = await s.sample();
+  assert.equal(r.differences, 0);
+  assert.equal(r.ok, true);
+});

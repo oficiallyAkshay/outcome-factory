@@ -6,6 +6,7 @@ import { ENGINE, OTHER, RAILWAY } from './sheets.mjs';
 import { REASON_CODES, READY_CODES } from './router.mjs';
 import { placesLeft, mayHere } from '../adapters/agent/cells.mjs';
 import { SIDE_JOBS, HERE_JOBS } from './job-kinds.mjs';
+import { hereWaiting } from './here-wait.mjs';
 import { CLOSED_TICKET } from './stage.mjs';
 import { clock } from './time.mjs';
 import { FULL_SEC } from '../adapters/agent/remote.mjs';
@@ -52,16 +53,19 @@ export function whyView(db, { view, explain, remote, heat = null, all = db.ticke
   const slots = { local: view["local"] ?? [], remote: view.remote ?? [], burst: (view.burstCells ?? []).filter(c => c.state === 'up').map(c => c.run) };
   for (const [kind, rows] of Object.entries(slots)) {
     const cut = Math.max(0, (heat?.[kind === 'burst' ? 'burst' : kind]?.settings ?? 0) - (heat?.[kind === 'burst' ? 'burst' : kind]?.total ?? Infinity));
-    let spare = rows.filter(r => r === null).length - cut;
+    let spare = rows.filter(r => r === null).length - cut, above = false;
+    // Heat cuts every free slot here, but while a proof check or a review waits and none works here, one of them may start in it (src/place.mjs aboveCap).
+    if (kind === 'local' && cut > 0 && spare <= 0 && rows.some(r => r === null) && !rows.some(r => r && HERE_JOBS.has(db.run(r.run)?.job)) && (hereWaiting(db, 'here') || ready.some(w => HERE_JOBS.has(byId.get(w.ticket)?.job)))) { spare = 1; above = true; }
     const kept = kind === 'local' && !!remote && !mayHere(db, null, remote);
     while (spare-- > 0) {
       let code, why, ticket = null, by = null;
       if (kind === 'remote' && Number(view.remoteDownUntil) > now && view.remoteFull) ({ code, why } = { code: 'machine-down', why: `Full: ${view.remoteFull}. Tries again in ${FULL_SEC} seconds.` });
       else if (kind === 'remote' && Number(view.remoteDownUntil) > now) ({ code, why } = { code: 'machine-down', why: `the other machine takes no new run until ${clock(view.remoteDownUntil, { day: true, now })}${view.remoteDownReason ? `: ${view.remoteDownReason}` : ''}` });
       else if (kind === 'remote' && view.remoteHeldFor) ({ code, why } = { code: 'over-load', why: 'the other machine is over its load guard, so no new run goes there' });
+      else if (above && !ready.some(w => !taken.has(w.ticket) && HERE_JOBS.has(byId.get(w.ticket)?.job))) ({ code, why } = { code: 'starts-next', why: 'a proof check or a review starts here next, above the heat limit' });
       else if (!waiting.length) ({ code, why } = { code: 'no-ready-ticket', why: freeLine(kept, 0) });
       else {
-        const may = w => mayOn(db, byId.get(w.ticket), kind, remote);
+        const may = w => mayOn(db, byId.get(w.ticket), kind, remote) && (!above || HERE_JOBS.has(byId.get(w.ticket)?.job));
         const pick = ready.find(w => !taken.has(w.ticket) && may(w) && (!seat || placed.get(w.ticket) === kind));
         if (pick) { taken.add(pick.ticket); ({ code, why, ticket } = { code: 'starts-next', why: `${pick.ticket} starts here next`, ticket: pick.ticket }); }
         else if (ready.some(may)) ({ code, why } = { code: 'no-ready-ticket', why: kept ? freeLine(kept) : 'Free: Every ready ticket that can run here already has a slot' });

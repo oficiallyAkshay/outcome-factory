@@ -19,8 +19,8 @@ import { recordStop as stopped, noteClears, restartCheck, RUNBOOK, THIS_MACHINE 
 import { SIDE_JOBS, HERE_JOBS, OWN_CLOCK, SIDE_LIMIT } from './job-kinds.mjs';
 import { markHereWait, clearHereWait, saveHereQueue, startOrder, HERE_LAST } from './here-wait.mjs';
 import { mayLand } from './landing.mjs';
-import { explainer, slotOrder, markSlotWait, SLOT_WAIT, FAR_HELD, schedule, scheduled, hereFirst, workingRuns, inMode as modeLayout, sideRoom, sideStart, idealPlan, board, usage, mayMove, holdReason, signOf, checkingRuns, fits, readyHold, resumesIntoWork, agentDone, markNoLine, markHeatWait, jobUntaken, UNTAKEN } from './router.mjs';
-import { placeRun, placeDecision, seats, roomHere, hereUse, hereWait, HERE_FULL, localFull, goOn, cells, onCells, takeCell, freeCell, railwayFits, limitOf, longestAgentMs, remoteHold } from './place.mjs';
+import { explainer, slotOrder, markSlotWait, clearHeldSlotWaits, SLOT_WAIT, FAR_HELD, schedule, scheduled, hereFirst, workingRuns, inMode as modeLayout, sideRoom, sideStart, idealPlan, board, usage, mayMove, holdReason, signOf, checkingRuns, fits, readyHold, resumesIntoWork, agentDone, markNoLine, markHeatWait, jobUntaken, UNTAKEN } from './router.mjs';
+import { placeRun, placeDecision, seats, roomHere, hereUse, hereWait, aboveCap, HERE_FULL, localFull, goOn, cells, onCells, takeCell, freeCell, railwayFits, limitOf, longestAgentMs, remoteHold } from './place.mjs';
 import { markMacWait, recordMacStart } from './mac-starts.mjs';
 import { recordRoute } from './route-order.mjs';
 import { burstTick, openBurst, noRoomRecheck, WANT } from './burst.mjs';
@@ -85,6 +85,7 @@ import { readMain, lookMain, replayCulprits, nextMainLook, offRepos, isRepair, L
 import { urgentTicket as urgentByTree } from './board-facts.mjs';
 import { spreadAt, SPREAD_MS } from './spread.mjs';
 import { auditWrites } from './write-audit.mjs';
+import { watchSwitch } from './limiter.mjs';
 import { sleep, clock, sameClock } from './time.mjs';
 import { watchIdleWaits } from './idle-wait.mjs';
 // A run that only looks at its wait again holds no slot, but each look is a job process of about 60 MB. After an engine start, or when main
@@ -921,9 +922,10 @@ export function createController(db0, cfg) {
     const priorityOf = r => { const p = db.ticket(r.ticket)?.priority ?? 0; return p === 0 ? 5 : p; };
     const sustained = h => h.since != null && h.last - h.since >= heatStopMs;
     for (const [h, runs, cap, name] of [[here, at.local, m.localCap, THIS_MACHINE], [there, far ? at.remote : [], m.remoteCap, farMeter?.name ?? OTHER_MACHINE]]) {
-      let over = runs.length - cap;
+      // One proof check or review here may work above the heat limit (src/place.mjs aboveCap): it never makes heat stop a build for it.
+      let over = runs.length - (h === here && runs.some(r => HERE_JOBS.has(r.job)) ? 1 : 0) - cap;
       if (h.cap == null || over <= 0 || !sustained(h)) continue;
-      // Heat stops no proof check and no review: they are short, and they never start past the local slots heat leaves.
+      // Heat stops no proof check and no review: they are short, and only one of them may start past the local slots heat leaves.
       const first = runs.filter(r => r.state === 'running' && !HERE_JOBS.has(r.job) && !stays(r, db.ticket(r.ticket) ?? {})).map(r => ({ r, urgent: priorityOf(r) === 1, recent: stopsIn(r.ticket, HEAT_ALARM_MS), p: priorityOf(r) }))
         .sort((a, b) => a.urgent - b.urgent || a.recent - b.recent || b.p - a.p || b.r.started - a.r.started || (a.r.id < b.r.id ? 1 : -1));
       for (const { r } of first) {
@@ -1030,6 +1032,7 @@ export function createController(db0, cfg) {
     for (const h of adapters.githubs ?? []) if (h?.slug && !looked.has(h.slug)) { looked.add(h.slug); await slow(`look ${h.slug}`, () => look(h, true)); await replayCulprits(mainCtx(h)).catch(e => log(`main of ${h.slug}: ${e.message ?? e}`)); }
     // Once an hour: the writes GitHub shows against the turns the limiter gave (src/write-audit.mjs). It reads every repository, so the
     // tick never waits for it: awaited here it held every start and resume for 2 minutes in each hour (live, 2026-12-25).
+    try { watchSwitch(db0); } catch (e) { log(`limiter switch: ${e.message ?? e}`); } // an off switch that has reached its end clears its alarm
     slow('write-audit', () => auditWrites({ db: db0, hubs: adapters.githubs ?? [adapters.github], prefix: adapters.agent?.branchPrefix })).catch(e => log(`write audit: ${e.message ?? e}`));
     await gap('events');
     db.board(); // the tick's view of the board: its ticket, children and stop-sign lookups read it until a write changes the board
@@ -1284,7 +1287,7 @@ export function createController(db0, cfg) {
       // Too many looks go now: this one keeps its wait, and goes when one of them ends (its exit wakes the loop).
       if (look && looksGoing().length >= LOOKS_AT_ONCE) { mayAnswers.set(r.id, 'later'); looksWait = true; continue; }
       const back = may === 'far' ? await placedBack(r) : null;
-      if (may === 'far' && !back) continue; // it keeps its place on the other machine and waits there
+      if (may === 'far' && !back) { continue; } // it keeps its place on the other machine and waits there
       const full = overRuns.has(r.id);
       // A run whose job the other machine did not take has no place (adapters/agent/cli.mjs): it is placed again, there or in a
       // free local cell, and waits while neither has room.
@@ -1308,6 +1311,7 @@ export function createController(db0, cfg) {
       if (restartAt.delete(r.id)) db.kvDelete(`${RESTART}${r.id}`);
       launch(r.id, look); started++;
     }
+    clearHeldSlotWaits(db, r => { const h = db.waitingStep(r.id); return !!h && db.now() < waitAt(h, r.id); });
     // A short fault of one run holds that run only (live, 2026-12-25: a cut answer of GitHub on one merge held every start with 12 slots free).
     // Every start waits only for an outage: a fault known to hit every run, or the same fault on two tickets in the last five minutes.
     const outageNow = outageOf(faultRuns, db.now());
@@ -1473,7 +1477,9 @@ export function createController(db0, cfg) {
         ready = db.tickets().filter(t => t.stage === 'ready' && !db.runsOf(t.id).some(r => r.state === 'running')).map(t => ({ t, w: explain(t) })).filter(x => x.w.code === 'line')
           .map(x => ({ ticket: x.t.id, places: s.could(x.t, false, 0, null), rule: x.w.text }));
       } catch (e) { log(`ready waits not read: ${e.message ?? e}`); }
-      watchIdleWaits(db, { free, limitMs: pol('idleWait'), state: idleState, remote: adapters.agent?.remoteSlots ?? null, ready });
+      // Heat leaves no free slot here, but one proof check or review may start above the heat limit (src/place.mjs aboveCap).
+      const hot = !outage && !load?.busy && !(Number(free["local"]) > 0) && aboveCap(db, { total, remote: far, localCap: caps().local });
+      watchIdleWaits(db, { free, limitMs: pol('idleWait'), state: idleState, remote: adapters.agent?.remoteSlots ?? null, ready, hot });
     } catch (e) { log(`idle waits not checked: ${e.message ?? e}`); }
     // The daily test stop (src/stops-unsaved.mjs): a throwaway repository, no agent and no run slot. Off unless the config of the engine asks (cfg.selfTest).
     if (cfg.selfTest && !chores.has('stops:selftest') && selfTestDue(db))
@@ -1546,7 +1552,8 @@ export function createController(db0, cfg) {
   // without counting (it failed or was cancelled) ends, and its proofs are due again at once, twice in a row at most
   // (src/proof-schedule.mjs checkFailed). These checks start ahead of the builds that wait for the same slot, and after the reviews: while
 // a review waits for a slot of this machine alone and none works here, a check leaves one local slot free (src/place.mjs reviewKeep);
-// a check the owner asked for may still take it.
+// a check the owner asked for may still take it. With heat lowering the local slots, one check or review may start above that limit while
+// none works here (src/place.mjs aboveCap): the review goes first.
   async function startProofChecks(stopped) {
     if (!runbooks[PROOF_JOB]) return 0;
     let n = 0, paused, B, full, use = null; // use: the slots in use, read again after each start

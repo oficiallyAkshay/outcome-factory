@@ -12,7 +12,7 @@ import { endPress, pressReport, pressesOf, startPress } from '../src/page-press.
 import { chromeLoad } from '../src/page-chrome.mjs';
 
 const chrome = chromePath();
-const APP = `<!doctype html><title>app</title><div data-ticket="${PLANTED_TICKET}"><a data-open-page id="b" href="#">Open page</a></div><script>
+const APP = `<!doctype html><title>app</title><div data-ticket="${PLANTED_TICKET}"><a data-open-page id="b" href="#">Open page</a></div><script src="/late.js"></script><script>
 document.getElementById('b').onclick = async e => { e.preventDefault();
   const post = (p, b) => fetch(p, { method: 'POST', headers: { authorization: 'Bearer t', 'content-type': 'application/json' }, body: JSON.stringify(b) }).then(r => r.json());
   const r = await post('/api/tickets/${PLANTED_TICKET}/page/press', { round: 1, url: '' });
@@ -27,6 +27,7 @@ async function rig() {
   const api = createApi(db, { token: 't' }).listen(0, '127.0.0.1');
   await new Promise(r => api.once('listening', r));
   const app = createServer((req, res) => {
+    if (req.url === '/late.js') return void setTimeout(() => { res.setHeader('content-type', 'text/javascript'); res.end(''); }, 1500); // the button exists well before the page's script has run
     if (!req.url.startsWith('/api/')) { res.setHeader('content-type', 'text/html'); return res.end(APP); }
     const { origin, referer, ...headers } = req.headers; // the engine takes the call as its own page's
     const up = request({ host: '127.0.0.1', port: api.address().port, path: req.url, method: req.method, headers: { ...headers, host: `127.0.0.1:${api.address().port}` } }, r => { res.writeHead(r.statusCode, r.headers); r.pipe(res); });

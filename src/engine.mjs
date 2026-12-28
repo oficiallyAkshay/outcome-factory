@@ -61,7 +61,7 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts, kernel, job
   // Every lesson writer is held to the screen's word list, read at each check.
   db?.setLessonRules?.({ privateWords: () => privateWords(cfg.screen) });
   if (db?.raw) { const has = !!cfg.adapters?.agent?.remoteSlots?.has; if (has) db.alarm({ key: 'engine:config:has-not-read', text: 'adapters.agent.remoteSlots.has is in the settings file and is not read: the engine reads what each machine has from its sheet. Take it out of the file.' }); else db.clearAlarm?.('engine:config:has-not-read'); }
-  if (db?.raw && !job) setEnabled(db, cfg.limiter?.enabled); // the config's switch of the write limiter, for every process (src/limiter.mjs)
+  if (db?.raw && !job) setEnabled(db, cfg.limiter?.enabled, cfg.limiter?.off); // the config's switch of the write limiter, for every process (src/limiter.mjs)
   if (db?.raw) dropOldMarks(db); // the stored marks that held a run on one place go: one rule places each run (adapters/agent/cells.mjs placesLeft)
   if (db?.raw) backfillPickLabels(db);
   if (db?.raw) mendCutPicks(db); // an open pick question's cut findings take their full text from the run's report
