@@ -1,0 +1,1 @@
+The engine now ends an old hidden Chrome that holds the worker browser's port when its data folder is another folder inside the engine's browser folder, waits until it is gone, and starts the worker browser. It keeps the old folder, and a Chrome on any other folder is never ended.

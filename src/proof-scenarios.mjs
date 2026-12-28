@@ -53,7 +53,7 @@ export function scratch({ ids = ['G'], lines = ['Posts have 3 reads [reads]'], p
   const c = createController(db, { lanes: [{ id: 'main', catchAll: true, slots }], slots: Math.max(slots, 1), sideJobs, runbooks: { [PROOF_JOB]: structuredClone(PROOF_RUNBOOK), review: REVIEW }, code, waits: { ...waits, never: async () => false }, adapters, log: t => said.push(t) });
   const pass = async (n = 3) => { for (let i = 0; i < n; i++) { await c.tick(); if (!hold) await c.settle(); } };
   const later = async ms => { clock.now += ms; await pass(); };
-  const release = async () => { while (!waiting.length) await sleep(1); waiting.splice(0).forEach(ok => ok()); await c.settle(); };
+  const release = async (n = 1) => { while (waiting.length < n) await sleep(1); waiting.splice(0).forEach(ok => ok()); await c.settle(); };
   const reads = () => calls.filter(a => a.step.id === 'read');
   const whys = () => calls.filter(a => a.step.id === 'why');
   const filedWork = (id = 'G') => db.children(id).filter(t => t.job === 'build' && !/-s\d+$/.test(t.id));
@@ -68,7 +68,7 @@ const close = (db, id) => db.upsertTicket({ id, source: 's', intent: 'closed' })
 // Each event trigger, with how the engine stores it when it arrives.
 const ARRIVE = {
   'ticket-done': db => db.addEvent({ key: 'e', source: 's', type: 'ticket.upsert', ticket: 'G-s1', payload: { intent: 'closed' } }),
-  'pr-merged': db => db.addEvent({ key: 'e', source: 'github', type: 'pr.merged', ticket: 'G-s1' }),
+  'pr-merged': db => db.addEvent({ key: 'e', source: 'github', type: 'pr.merged', ticket: 'G-s1', payload: { number: 1 } }),
   'ci-finished': db => db.addEvent({ key: 'e', source: 'github', type: 'check.finished', ticket: 'G' }),
   'release-published': db => db.addEvent({ key: 'e', source: 'github', type: 'release.published', ticket: null, payload: { repo: 'scratch/r', tag: 'v1.0.0' } }),
   'run-ended': db => { db.setIntent('G-s1', 'open'); db.startRun({ id: 'G-s1#1', ticket: 'G-s1', job: 'build' }); db.moveRun('G-s1#1', ['running'], 'done'); db.setIntent('G-s1', 'closed'); },
@@ -125,21 +125,16 @@ export const CASES = [
       expect(w.db.checkIns('G', 1).map(x => x.skipped).join() === 'stream paused', 'no "skipped: stream paused" check-in');
       return w;
     } },
-  { name: 'past the limit of side jobs a check is queued, and it starts when one ends',
+  { name: 'every due check starts at once, past the limit of side jobs',
     async run(make) {
-      const w = make({ ids: ['G', 'H'], sideJobs: 2, hold: true, read: () => ({ value: 5 }) });
+      const w = make({ ids: ['G', 'H'], sideJobs: 1, hold: true, read: () => ({ value: 5 }) });
       const checks = id => w.db.runsOf(id).filter(r => r.job === PROOF_JOB).length;
       await w.pass();
       w.clock.now += HOUR;
       await w.pass(2);
-      expect(checks('G') + checks('H') === 1, 'the limit did not hold one check');
-      const queued = checks('G') ? 'H' : 'G';
-      expect(w.db.checkIns(queued, 1).length === 0, 'the queued check was skipped, not queued');
-      await w.release();
-      await w.c.tick();
-      expect(checks(queued) === 1, 'the queued check did not start when one ended');
-      await w.release();
-      expect(w.db.checkIns(queued, 1)[0]?.value === 5, 'the queued check was not counted');
+      expect(checks('G') === 1 && checks('H') === 1, 'a due check waited for another one');
+      await w.release(2);
+      expect(w.db.checkIns('G', 1)[0]?.value === 5 && w.db.checkIns('H', 1)[0]?.value === 5, 'a check was not counted');
       return w;
     } },
   { name: 'a question on another line stops nothing; one on the proof\'s own line holds it',
@@ -191,8 +186,13 @@ export const CASES = [
       await w.later(HOUR);
       expect(w.db.checkIns('G', 1).at(-1)?.unread === true, 'no unread check-in');
       expect(w.filedWork().length === 0, 'the first unread filed a ticket');
-      await w.later(2 * HOUR); // an unread read waits twice its clock
+      const reads = () => w.db.checkIns('G', 1).filter(x => x.unread === true).length;
+      for (let i = 0; i < 40 && !w.filedWork().length; i++) {
+        expect(reads() < 7, 'no ticket came by the sixth unread read');
+        await w.later(2 * HOUR); // an unread read waits twice its clock
+      }
       expect(w.filedWork().length === 1, 'the repeated reason did not file one ticket');
+      expect(reads() >= 6, `the ticket came at ${reads()} unread reads, before the same count as other unread proofs`);
       return w;
     } },
   { name: 'red, proof is wrong: a corrected proof that loosens asks the owner, and his "Loosen it" saves it',

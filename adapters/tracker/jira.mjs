@@ -187,3 +187,6 @@ export function jira({
   };
   return api;
 }
+
+// The descriptor adapters/tracker/index.mjs lists: how the engine, setup and the fault counts know this tracker.
+export const descriptor = { kind: 'jira', connector: 'jira', keyEnv: 'JIRA_API_KEY', make: (config, { scope, designJob }) => jira({ ...scope, ...config, designJob }) };

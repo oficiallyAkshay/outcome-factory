@@ -37,7 +37,11 @@
   "Run every part of the audit. A part that was not run (a question of the list unanswered, a check you could not make, a repository you could not read) is named in `result`, and the audit ends with `\"gate\":\"fail\"` and a finding that names it: an audit with a part not run is never a pass.",
   "A finding about a class of inputs (verbs, flags, forms, paths, states) names the rule that decides the class. Its fix changes that rule (for example: count every command as a write unless it is a known read), never the list of cases seen.",
   "A Done-when line that fixes behaviour gets a proof that runs the behaviour on main: a command that runs the fixed path or its test and prints how many cases still fail, target 0. A word count in source is allowed only for a removal or a structure line (a file gone, one owner of a list), because it shows that a change landed, not that the fault is gone.",
-  "The line `Owner review: yes` in the ticket or one above it is the one exception: rank the findings with the gain of each, file nothing, and give the owner the list to pick from."
+  "The line `Owner review: yes` in the ticket or one above it is the one exception: rank the findings with the gain of each, file nothing, and give the owner the list to pick from.",
+  "A fault that comes from outside the code (a dropped connection, a full disk, a slow server) is proved against the real failure: a test that makes a real socket reset or fills a real folder. A test that only raises the exception the fix catches shows the fix, not the fault, and the fault stays on main (one dropped-connection fix had to be filed twice for this reason).",
+  "A line gets a `reason` in place of a typed proof only when merged code settles it for good (a design that matches its mock, a one-time move, a removal). A line whose fault could return gets a typed proof, even when a test covers it today. A reason such as \"A test shows ...\" on a behaviour line is not enough: nearly half of the fix lines of one audit day had no typed proof. When this machine lacks `docs/filing.md`, read it from GitHub (the repository's default branch): never file a plain reason because the page was missing.",
+  "A round holds one fix outcome for each audit. When this audit runs again, never file a second outcome with the same title: the engine refuses it as a twin. Add the new tickets with `into` in the filing plan, set to the id of the open outcome, or give the new outcome a title that names what is different.",
+  "A machine that cannot read the board cannot check open tickets, and the engine does the check that stops a twin outcome. Name the board in `parts` as `notRun` with what this machine lacks; never write a finding as new when only the board could tell."
  ],
  "build\u002emd": [
   "# Build",
@@ -131,36 +135,9 @@
   "You may run on any machine, and you never wait for the engine machine to make a last check there (a screenshot of the desktop app, a read of the live factory, a test on the live board). Ship the code, end done, and give each such check as `{\"part\":\"<one yes or no question: where to look and what must be there>\",\"state\":\"live\"}` in `leftOut`: the ticket closes when its work merges, and the line's proof reads what is true on the engine machine afterwards.",
   "A ticket's Done when holds only what is true once its change is merged and live. A number read over time belongs to the line's proof: when only that is left, end done; never wait to repeat the proof's own check. When this ticket must wait for other tickets to finish first (the owner said to wait, or the work needs theirs), end with `RESULT: {\"status\":\"waiting\",\"result\":\"<why, in one line>\",\"waitsOn\":[\"<id>\"]}`. The engine links them as blockers, ends the run and starts the ticket again once they are done. A ticket under another outcome links the two outcomes instead, so this whole outcome waits; your branch is kept. A small fix that sits under the fix outcome never takes that link: it moves into the other outcome, and the wait there is a ticket link. Name tickets only when the work needs their result. When it needs a condition instead, never name the tickets that stand in its way: for a moment with no run in progress on the other machine, end with `RESULT: {\"status\":\"waiting\",\"result\":\"<why, in one line>\",\"waitsFor\":\"no-remote-run\"}` and no `waitsOn`. The engine then holds this ticket alone, links nothing, looks again by itself every minute and starts the ticket again when no other run is in progress there. When the only part left is that something still runs (a long job, a deploy, a number read over time), end done with it in `\"leftOut\"` as `running`: never wait to look again. The ticket closes when its work merges, and the proof of its Done-when line reads what is left. A line that needs a release or the live system is read by that proof after the merge. Never ask the owner whether to wait, and never report a wait as a question.",
   "5. End with one line: RESULT: {\"status\":\"done\",\"result\":\"<what changed and the tests you ran>\",\"prKind\":\"feature\"|\"fix\",\"title\":\"...\",\"note\":\"...\",\"picture\":\"...\"}",
-  "   A `feature` also carries its note, or the gate check fails its pull request. Write `\"title\"`: 2 to 6 words on what the user can now do (\"Export a board\"), and `\"note\"`: one plain sentence a user reads in the release on what they can now do (\"Export a board as CSV from its menu\"); the gate refuses a note that breaks the checked rules of the repository's `docs/plain-writing\u002emd` (one sentence, at most 25 words, active voice, no jargon, nothing private, a title of 2 to 6 words that the notes feed does not hold yet, nothing about What's new itself). A feature only a developer feels (a route, a field, the API) gives `\"noNote\"` (why, in one line) in place of the title, note and picture: it gets no release note and stays in `docs/changelog\u002emd`. Draw the picture to the release note guide ([illustrations\u002emd](https://github\u002ecom/oficiallyAkshay/outcome-factory/blob/main/docs/design/illustrations\u002emd)): one idea, drawn as an .svg (a pane skeleton, a diagram or a logo pair), never a recording, a terminal or a screenshot; no ring round the focus; one amber accent; room on the dot grid; text at least 10 px on the smallest card. Save it under `.github/notes/`, commit it, and name its path in `\"picture\"`. The gate check draws the note on the What's new page at 1440, 1000 and 700 px and fails it against those checks. A `fix` needs none of these."
- ],
- "group\u002emd": [
-  "# Group a watch's reports",
-  "This ticket is a watcher. Its look found new reports. You group them by root problem, so the owner gets one question per problem, not one per report. You never change files, run builds, commit, file tickets or ask the owner.",
-  "The earlier step output `look` holds:",
-  "- `seen`: every finding of this look, each `{\"fingerprint\", \"title\", \"detail\", \"measure\", \"state\", \"impact\"}`. The `detail` names the fault kind, the code place when one is reported, and the repository (`Repository:` line).",
-  "- `fresh`: the fingerprints of the new reports. Group these.",
-  "- `open`: the groups already open, each `{\"group\", \"cause\", \"question\"}` (a question waits for the owner) or `{\"group\", \"cause\", \"fix\"}` (a fix ticket is open), with its `findings`.",
-  "## How to group",
-  "1. Read each fresh report. Where the fault kind and place do not say the cause, read the code at that place in its repository (`gh api repos/<owner>/<repo>/contents/<path>`, or `gh search code`). Read only what you need.",
-  "2. Put a report in an open group when it has the same root problem. Use that group's `group` key exactly. An open question then lists it, and an open fix ticket covers it.",
-  "3. Only when no open group fits, start a new group: a short key in lower case with dashes (for example `mac-app-slow-launch`).",
-  "4. Several reports of one cause are one group: variants of one slowness, one crash seen in several functions of one call path, one fault seen on several versions. Two different causes are two groups, even when the symptom looks the same.",
-  "5. A report you cannot place stays alone: leave it out.",
-  "## Your answer",
-  "End with one RESULT line:",
-  "`RESULT: {\"status\":\"done\",\"result\":\"<how many groups, in one line>\",\"groups\":[{\"group\":\"<key>\",\"cause\":\"<the likely cause, one plain sentence>\",\"fingerprints\":[\"<fingerprint>\", ...]}]}`",
-  "Each group lists the fresh fingerprints it takes. `cause` says what goes wrong and where, in plain words; the owner reads it in the question. Never invent a number. Give no `verdict`, `lines`, `seen` or `findings`: the engine keeps the findings and asks the owner.",
-  "This ticket is a watcher. Its look found new reports. You group them by root problem, so the owner gets one question per problem, not one per report, and you say for each group what the user feels, the cause and the fix, so the owner can rule on it. You never change files, run builds, commit, file tickets or ask the owner.",
-  "1. Read each fresh report, alone or not. Read the code at its place in its repository (`gh api repos/<owner>/<repo>/contents/<path>`, or `gh search code`) to find the cause and the fix. Read only what you need.",
-  "5. A report that fits no other is a group of its own. Every fresh fingerprint is in exactly one group.",
-  "`RESULT: {\"status\":\"done\",\"result\":\"<how many groups, in one line>\",\"groups\":[{\"group\":\"<key>\",\"title\":\"...\",\"felt\":\"...\",\"cause\":\"...\",\"confidence\":\"known|likely|unknown\",\"fix\":\"...\",\"fingerprints\":[\"<fingerprint>\", ...]}]}`",
-  "Each group lists the fresh fingerprints it takes. The owner reads the other fields in the question, one line each, in plain words. Keep each one short: one clause, no code names (no file, function or class names).",
-  "- `title`: what the user feels, as a short statement. Example: \"The app freezes for 5 seconds or more\".",
-  "- `felt`: what the user sees or cannot do. Example: \"the menu bar app stops responding\".",
-  "- `cause`: what goes wrong, in plain words. Example: \"the 5-second refresh does all its work on the thread that draws the screen\".",
-  "- `confidence`: `known` when the code you read shows the cause, `likely` when it points to it, `unknown` when you cannot tell.",
-  "- `fix`: the change that removes the cause. Example: \"do that work in the background\". With an `unknown` cause, the fix starts with \"Record\" and says what to record so the next report names the cause. It never reads as a repair.",
-  "Never invent a number. Give no `verdict`, `lines`, `seen` or `findings`: the engine keeps the findings and asks the owner."
+  "   A `feature` also carries its note, or the gate check fails its pull request. Write `\"title\"`: 2 to 6 words on what the user can now do (\"Export a board\"), and `\"note\"`: one plain sentence a user reads in the release on what they can now do (\"Export a board as CSV from its menu\"); the gate refuses a note that breaks the checked rules of the repository's `docs/plain-writing\u002emd` (one sentence, at most 25 words, active voice, no jargon, nothing private, a title of 2 to 6 words that the notes feed does not hold yet, nothing about What's new itself). A feature only a developer feels (a route, a field, the API) gives `\"noNote\"` (why, in one line) in place of the title, note and picture: it gets no release note and stays in `docs/changelog\u002emd`. Draw the picture to the release note guide ([illustrations\u002emd](https://github\u002ecom/oficiallyAkshay/outcome-factory/blob/main/docs/design/illustrations\u002emd)): one idea, drawn as an .svg (a pane skeleton, a diagram or a logo pair), never a recording, a terminal or a screenshot; no ring round the focus; one amber accent; room on the dot grid; text at least 10 px on the smallest card. Save it under `.github/notes/`, commit it, and name its path in `\"picture\"`. The gate check draws the note on the What's new page at 1440, 1000 and 700 px and fails it against those checks. A `fix` needs none of these.",
+  "   The ticket lists its Done-when items. Number them from 1 and account for each one in the same result line. `\"met\"`: one entry `{\"line\":<its number>,\"evidence\":\"<what you read back>\"}` for each item you met. An item still open is an entry of `\"leftOut\"` with `\"line\":<its number>` beside its `part`, `state` and `repo`. An item with neither is sent back.",
+  "   Example of a done result: RESULT: {\"status\":\"done\",\"result\":\"<what changed>\",\"prKind\":\"fix\",\"met\":[{\"line\":1,\"evidence\":\"read the file back\"}],\"leftOut\":[{\"part\":\"<the open item>\",\"line\":2,\"state\":\"own\"}]}"
  ],
  "proof-check\u002emd": [
   "# Proof check",
@@ -506,7 +483,10 @@
   "# Design question",
   "The pictures passed review and are sealed. Ask the owner which look to take or whether to approve it. Use the same pictures, unchanged: a picture changed after the review needs a new review, and the engine refuses the question.",
   "End with RESULT: {\"status\":\"blocked\", ...} as the build runbook's asking part says: one whole short question, a choice for each direction with its picture in \"image\" and its impact in \"description\", a suggestion and its evidence. Draw each option as its own design; the engine puts one line under the question on which steps ran.",
-  "When the owner has answered, end done and say what he picked."
+  "When the owner has answered, end done and say what he picked.",
+  "When the owner's words already pick this look and the pictures show it unchanged, do not ask again: end done and name the pick.",
+  "When the owner's words already pick this look and the pictures show it unchanged, do not ask again: end done, name the pick, and copy the owner's words that pick it, exactly, into design.pick.",
+  "Else: the pictures passed review and are sealed. Ask the owner which look to take or whether to approve it. Use the same pictures, unchanged: a picture changed after the review needs a new review, and the engine refuses the question."
  ],
  "design-brief\u002emd": [
   "# Design brief",
@@ -518,20 +498,23 @@
   "5. Name the platform standard the look must meet (web, or a native Mac window with Apple's current guidelines).",
   "6. Change no file of the repository. End with one line:",
   "   RESULT: {\"status\":\"done\",\"result\":\"<the brief in one line>\",\"design\":{\"brief\":{\"rules\":[\"<file read>\"],\"approved\":[\"<approved work studied>\"],\"platform\":\"<the standard>\"},\"board\":[{\"source\":\"<web address or file>\",\"note\":\"<what it teaches>\"}]}}",
-  "The engine refuses a look question to the owner while the brief or the board is empty."
+  "The engine refuses a look question to the owner while the brief or the board is empty.",
+  "1. Read the ticket. Restate the goal in one line. Read the repository's AGENTS\u002emd or CLAUDE\u002emd first. Read the owner's words about this page, every earlier answer included, and quote them in the brief."
  ],
  "design-draw\u002emd": [
   "# Design drawing",
   "Read the brief the step before wrote. Draw each option as its own, clearly different direction. Save each picture in your worktree and do not commit it. Take each picture from the real thing (a headless browser, or the view itself), cropped to the part that changes.",
   "When the review step sent the drawing back, fix every fault it named. After three failed reviews of one direction, drop it and draw a new idea under a new direction name.",
   "End with one line:",
-  "RESULT: {\"status\":\"done\",\"result\":\"<what you drew>\",\"design\":{\"direction\":\"<a short name of this direction>\",\"pictures\":[\"<path of each picture>\"]}}"
+  "RESULT: {\"status\":\"done\",\"result\":\"<what you drew>\",\"design\":{\"direction\":\"<a short name of this direction>\",\"pictures\":[\"<path of each picture>\"]}}",
+  "Read the brief the step before wrote. Draw each option as its own, clearly different direction. Design each option inside the real full page of the product, never as a cropped or separate picture. Save each picture in your worktree and do not commit it. Take each picture from the real thing (a headless browser, or the view itself): the whole page at desktop and at phone width, in real states, the state with no data included."
  ],
  "design-review\u002emd": [
   "# Design review",
   "You are a fresh reviewer: you did not draw these pictures. Read the brief and the reference board, then open each picture the drawing step named. Judge each against the brief, the design rules it names and the platform standard. Look for generic, flat, cheap, confusing or off-brand work, and for text that is cut or too small. Change nothing.",
   "End with one line. `pass` is true only when no fault is left; `reviewed` names every picture you opened, exactly as the drawing step named it.",
-  "RESULT: {\"status\":\"done\",\"result\":\"<verdict in one line>\",\"design\":{\"pass\":true,\"reviewed\":[\"<path>\"],\"faults\":[\"<each fault, when pass is false>\"]}}"
+  "RESULT: {\"status\":\"done\",\"result\":\"<verdict in one line>\",\"design\":{\"pass\":true,\"reviewed\":[\"<path>\"],\"faults\":[\"<each fault, when pass is false>\"]}}",
+  "You are a fresh reviewer: you did not draw these pictures. Read the brief and the reference board, then open each picture the drawing step named. Open the real page too, not only the pictures. Judge the whole page against the owner's words, the brief, the design rules it names and the platform standard. Look for generic, flat, cheap, confusing or off-brand work, and for text that is cut or too small. Change nothing."
  ],
  "design-page-review\u002emd": [
   "# Page review",
@@ -578,5 +561,17 @@
  ],
  "signed-in-browser\u002emd": [
   "Your tabs are signed in. The engine put the owner's logins for the apps this ticket names into the worker browser, and your run has tabs of its own. Attach to `OF_BROWSER_CDP` over the Chrome debugging protocol (for example Playwright `chromium\u002econnectOverCDP`), open your own tab, and open pages and click as a person does. Take pictures as in any Chrome: a screen check and a design review run on these pages. A change to a live app works only when the ticket names it; otherwise write nothing there. When `OF_BROWSER_ERROR` is set, no such browser exists: end blocked at once with that reason, word for word, in your question's evidence, and do not call the line met. When a page asks for a sign-in, end blocked with `\"needs\": { \"app\": \"<name>\" }` and the app's name. Never type a password, never press \"sign out\", and never read or print a cookie. Leave the tabs open: the engine closes them."
+ ],
+ "design-build\u002emd": [
+  "# Design build",
+  "You are the designer who drew the looks. Build the picked look in the real page of the product. Remove the looks that were not picked and all sample data. Run only the test files of the files you change. Commit on this branch and do not push.",
+  "When the ticket asks only for a pick, change nothing and say so.",
+  "End with your RESULT line, as the build runbook says."
+ ],
+ "design-match\u002emd": [
+  "# Design match",
+  "You are a fresh reviewer: you did not build this page. Open the full real page at desktop and at phone width, with a headless browser, and take a picture of each. Compare the page with the look the owner picked and with the owner's own words. Name each difference, also a small one. Change nothing.",
+  "End with one line. `pass` is true only when no difference is left; `reviewed` names every picture you took.",
+  "RESULT: {\"status\":\"done\",\"result\":\"<verdict in one line>\",\"design\":{\"pass\":true,\"reviewed\":[\"<picture path>\"],\"faults\":[\"<each difference, when pass is false>\"]}}"
  ]
 }

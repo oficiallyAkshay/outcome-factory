@@ -1,0 +1,1 @@
+The engine no longer carries the code for a ticket that waits to look again or for a live check: the live-check-failed fault, the hold of a cell for background work, and the owner-instruction rule for those waits are gone, and a judged-text proof that reads unread files its fix after the same count of reads as any other unread proof.

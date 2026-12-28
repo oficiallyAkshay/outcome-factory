@@ -201,7 +201,6 @@ test('the other Mac keeps the no time limit it sent only when the settings set n
 test('a sheet from an older build is stale, and a current sheet with a missing thing names it in lacks', async () => {
   const { open } = await import('../src/db.mjs');
   const { sheetFor, staleBuild, MIN_BUILD, OTHER, hashOf } = await import('../src/sheets.mjs');
-  const { lackedBySheet } = await import('../src/needs.mjs');
   const db = open(':memory:', { now: () => 1_800_000_000_000 });
   const put = body => db.sheetPut({ machine: OTHER, hash: hashOf(body), body: JSON.stringify(body), sent: true });
   const base = { os: 'mac', repos: ['alpha'], minutes: 120, browser: false, board: true, rewrite: false, vault: false };
@@ -214,18 +213,18 @@ test('a sheet from an older build is stale, and a current sheet with a missing t
   db.sheetPut({ machine: OTHER, hash: hashOf(current), body: JSON.stringify(current), sent: true });
   const got = sheetFor(db, OTHER, {});
   assert.equal(got.ok, true);
-  assert.ok(lackedBySheet(got.sheet).some(l => l.name === 'desktop-app' && /not in \/Applications/.test(l.why)));
+  assert.match(got.sheet.lacks['desktop-app'], /not in \/Applications/);
   assert.equal(staleBuild('cell-0.0.1'), true);
   assert.equal(staleBuild('0123abc'), false);
 });
 
-test('a ticket card says the sheet is stale when the newest sheet is from an older build', async () => {
-  const { mayHost } = await import('../src/may-host.mjs');
-  const db = open(':memory:', { now: () => 1_800_000_000_000 });
-  const body = { os: 'mac', repos: ['alpha'], minutes: 120, browser: false, board: false, rewrite: false, vault: false, build: 'dev' };
-  db.sheetPut({ machine: OTHER, hash: 'h', body: JSON.stringify(body), sent: true });
-  const far = { cmd: ['r'], slots: 1, repos: ['alpha'], timeoutMin: 90, has: { here: [], other: [], cells: [] } };
-  const got = mayHost(db, OTHER, { id: 'T-1#1', ticket: 'T-1', step: 'make', needs: ['signed-in-browser'], inputs: 'x' }, { remote: far, sheet: { far } });
-  assert.equal(got.ok, false);
-  assert.match(got.reason, /stale sheet: build dev is older than cell-/);
+test('the sheet alarm of a cell that is no longer up is cleared on the next pass; the alarm of a cell that is up stays', async () => {
+  const db = mk();
+  const upCell = { id: 'c8', state: 'up', url: 'https://c8.example.test', checkedAt: clock.t };
+  const downCell = { id: 'c9', state: 'up', url: 'https://c9.example.test', checkedAt: clock.t };
+  await askSheets(db, ctx({ cells: [upCell, downCell] }), answer(good({ vault: 'yes' })));
+  const open = () => db.alarms().filter(x => x.key.startsWith('sheet:cell:')).map(x => x.key).sort();
+  assert.deepEqual(open(), ['sheet:cell:c8', 'sheet:cell:c9']);
+  await askSheets(db, ctx({ cells: [upCell, { ...downCell, state: 'stopped' }] }), async () => ({ code: 2, out: '' }));
+  assert.deepEqual(open(), ['sheet:cell:c8']);
 });

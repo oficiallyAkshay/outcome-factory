@@ -5,7 +5,7 @@
 //    through the ticket door (src/child.mjs fileChild), and each cause names it from then on.
 //  - one cause, one ticket (coveredBy, linkLine): a proof miss and an outcome review compare a new fix with every open build ticket of
 //    the whole outcome, not only of its own Done-when line. One that already covers the cause takes the line, and nothing new is filed.
-// Not here: the watcher's Fix-or-skip question, a revert, the owner's approved picks, and a runbook's own filing step (src/workflows.mjs).
+// Not here: a revert, the owner's approved picks, and a runbook's own filing step (src/workflows.mjs).
 import { fileChild, repoKeyOf } from './child.mjs';
 import { wordsOf, nearWords } from './instructions.mjs';
 import { OWED_INTENT, withKey } from './stage.mjs';
@@ -18,8 +18,6 @@ import { DAY } from './time.mjs';
 const lineId = l => l.key ?? `#${l.line}`;
 // A fix ticket that ended, unless the engine opened it again and the tracker has not taken that yet.
 export const fixEnded = (db, id) => done(db.ticket(id)) && db.kv(`${OWED_INTENT}${id}`) !== 'open';
-// A ticket's text with the raw reports under it.
-export const rawBelow = (text, reports) => [text, '', 'Raw reports:', ...reports.map(x => `- ${x}`)].join('\n');
 
 // The fix index. Each entry reads the facts its trigger gives:
 //  trigger: what files it. under(f): the ticket it is filed under. line(f): the Done-when line of that ticket it serves, or null.
@@ -156,16 +154,6 @@ export const FIXES = {
       f.prior ? `The earlier fix ${f.prior} is done and the engine has restarted since, yet the cause is raised again. Find what that fix missed.` : null,
       'Find why this alarm keeps firing and fix that cause.',
       `The engine files no other ticket for ${f.cause} while this one is open; an alarm raised on this ticket joins it.`].filter(Boolean).join('\n\n'),
-  },
-  // The owner's Fix it on a watch's finding question (src/watch.mjs). One for each finding while its fix is open.
-  watcher: {
-    trigger: 'the owner answered Fix it on a watch\'s finding question',
-    under: f => f.outcome,
-    line: () => null,
-    causes: f => f.fingerprints.map(fp => `watchfix:${f.watcher}:${fp}`),
-    key: f => `fix:${f.ask}`,
-    title: f => `Fix: ${f.name}`,
-    body: f => rawBelow([...f.lines, f.words ? `The owner wrote: ${f.words}` : null, `Found by the watch of ${f.watcher}.`].filter(Boolean).join('\n'), f.reports),
   },
 };
 

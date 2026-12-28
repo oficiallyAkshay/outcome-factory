@@ -4,10 +4,11 @@
 // result (`landingState`) and starts the agent again when the work is not on main yet (`landingFault`). This file holds the texts the
 // agent gets and that read. A run that began under an older runbook meets the same rules: its steps `github.push` and `github.pr.open`
 // do nothing, and its merge wait sends the work back to the agent with the landing text (src/steps.mjs).
+import { backoff } from './until.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
 import { hubFor } from './pr-home.mjs';
-import { asksOwner, noPick } from './roles.mjs';
-import { isWatchFix, REVERT } from './watch.mjs';
+import { noPick } from './roles.mjs';
+import { REVERT } from './watch.mjs';
 import { isFaultFix } from './fault-watch.mjs';
 import { pageTicket } from './design-gate.mjs';
 import { rootOf } from './filing.mjs';
@@ -36,7 +37,7 @@ export const afterRounds = (db, ticket, run) => db.entries(ticket, 'instruction'
 // The time the next round after the fix may start, or null when it may start now.
 export function afterNext(db, ticket, run) {
   const made = afterRounds(db, ticket, run);
-  return made.length ? made.at(-1).at + Math.min(AFTER_WAIT_MS * 2 ** (made.length - 1), AFTER_MAX_MS) : null;
+  return made.length ? made.at(-1).at + backoff(made.length, AFTER_WAIT_MS, AFTER_MAX_MS) : null;
 }
 
 // ---- The runbook ------------------------------------------------------------------------------------------------------------
@@ -48,11 +49,9 @@ export const landerOf = (runbook, wait = landingWait(runbook)) => {
 };
 
 // ---- Who must look first ----------------------------------------------------------------------------------------------------
-// Work for the owner's look merges only after his yes. A revert of a fix a watch still sees needs none. A watch files a fix only
-// after he ruled on it, so it needs none unless its own text asks him for a look.
+// Work for the owner's look merges only after his yes. A revert of a fix a watch still sees needs none.
 export function needsLook(db, ticket) {
   if (ticket.roles?.includes(REVERT)) return false;
-  if (isWatchFix(db, ticket.id)) return asksOwner(ticket);
   return noPick(ticket, ticket.parent ? db.ticket(ticket.parent) : null) || !!ticket.roles?.includes('owner-review');
 }
 
@@ -65,20 +64,24 @@ const PROTECTED = paths => `Protected paths: ${paths.join(', ')}. Only the owner
 
 // Step 3 of the text. No agent waits for checks: a waiting agent holds a slot and does nothing. Where its session cannot go on (another
 // machine, an agent with no resume), a new one starts with the state of the pull request and this text.
-const WAIT = `3. Do not wait for the checks and do not read them. After each push, and after each check you start again, end your turn at once with RESULT: {"status":"waiting","waitsFor":"${MERGE_WAIT}","result":"<what you pushed>"}. The engine hears from GitHub when the checks end, starts you again and says what they gave, also when the pull request is in conflict, merged or closed. Leave nothing you need uncommitted.`;
+const WAIT = `3. Do not wait for the checks and do not read them. After each push, and after each check you start again, end your turn at once with RESULT: {"status":"waiting","waitsFor":"${MERGE_WAIT}","result":"<what you pushed>"}. The engine turns on auto-merge where the repository allows it, so GitHub merges the pull request once its checks pass; do not turn it on or off yourself. The engine hears from GitHub when the checks end, starts you again and says what they gave, also when the pull request is in conflict, merged or closed. Leave nothing you need uncommitted.`;
 export const LAND = ({ branch, outcome = null, fault = false, page = false, guarded = [] } = {}) => `${LAND_MARK}. The work is finished only when its pull request is merged. Nobody else does any part of this, and you wait for no turn: go through these steps now, whatever other pull requests do. Where other text says that the engine pushes, opens the pull request or merges, this text wins.${page ? `\n${PAGE_FIRST}` : ''}${guarded.length ? `\n${PROTECTED(guarded)}` : ''}
-1. Push: \`git push origin HEAD:${branch}\`. A push that is refused says why: fix that, commit and push again. Never skip a hook (no --no-verify) and never force a push.
+1. Bring in the newest main before each push, so a conflict shows here and not at the merge: \`git fetch origin\`, then \`git merge origin/main\` (never a rebase). Then push: \`git push origin HEAD:${branch}\`. A push that is refused says why: fix that, commit and push again. Never skip a hook (no --no-verify) and never force a push.
 2. Open the pull request with \`gh pr create\`, or update the open one of this branch with \`gh pr edit\`. Its body says in plain words what changed, and holds the line \`Kind: fix\` or \`Kind: feature\` (the same as "prKind" of your RESULT). A feature also has these lines, each on one line: \`Title:\`, \`Note:\` and \`Picture:\`, or only \`No note: <why>\` when a developer alone feels it.${outcome ? ` A feature with a note also has the line \`Outcome: ${outcome}\`.` : ''}${fault ? ' Say in the body that the ticket stays open until the fault is shown gone. The change must hold the test that reproduces the cause before you merge it, and "faultTest" of your RESULT names it.' : ''} When you made screenshots or a list of differences from a mock, the body shows them too. Name no ticket and nothing private: write the body in a file outside the repository, run \`git hook run commit-msg -- <file>\` (the screen of your commit messages), take out what it refuses, and give that file with --body-file. When the ticket names an open pull request to go on with, merge its branch into yours, open your own and close that one with a comment that names yours.
 ${WAIT}
 4. A red check: read its failing log (\`gh run view <run> --log-failed\`), fix the cause, run only the test files of the files you changed, commit, push and go on from step 3. A job that was cancelled, or failed for a cause outside your change, runs again once with \`gh run rerun <run> --failed\`. Close and reopen the pull request when a required check never starts.
 5. A conflict: ${MERGE_TEXT}, resolve it so both sides keep their intent, commit, push and go on from step 3.
-6. Every check of your newest commit has ended and none failed: \`gh pr merge <number> --squash --match-head-commit <that commit>\` (another method only when the repository refuses a squash). Then \`gh pr view <number> --json state\` must say MERGED. When it does not, read why and go on from the step that fits.
+6. Every check of your newest commit has ended, none failed, and GitHub has not merged it: \`gh pr merge <number> --squash --match-head-commit <that commit>\` (another method only when the repository refuses a squash). Then \`gh pr view <number> --json state\` must say MERGED. When it does not, read why and go on from the step that fits.
 7. When main already holds the work, merge origin/main into the branch and take the side of main where they differ, push, and close the pull request with a comment that says main holds the work.
 Read GitHub only with the plain \`gh\` command, with no token of your own: it uses the shared read keys where the machine has them. When GitHub says its rate limit is spent, wait for the reset time it names and try again. When a check fails in seconds with a notice about the Actions budget, end your turn with the waiting RESULT of step 3.
 End with "done" only when the pull request says MERGED, when it is closed because main holds the work, or when there was nothing to change. ${LAND_END}`;
 
+// Asked once after auto-merge merged the work of an agent that had only ended its turn for the checks.
+export const MERGED_TEXT = n => `Pull request ${n} is merged: its checks passed and GitHub merged it. Your last turn ended before you gave the result of the work. Push nothing and open no pull request. Send only the whole RESULT line now, with "status":"done" and every field your instructions ask for.`;
+
 export const HOLD = why => `${HOLD_MARK}: ${why}. Commit on this branch and end with your RESULT line. Do not open a pull request and do not merge. Do not push, unless you run on another machine and are told to push your commits there. The engine starts an agent again to land the work.`;
 const LOOK_WHY = 'the owner must say yes to the look first', PAGE_WHY = 'a fresh agent reviews the page change first';
+const MATCH_WHY = 'a fresh agent checks the built page first';
 
 
 // The text a step's agent gets, or null for a step that lands nothing. rules.filing.alarms.under: the standing fix outcome, which never closes.
@@ -91,6 +94,7 @@ export function landingText(db, { runbook, step, ticket, run, rules = {}, branch
   const land = page => LAND({ branch, outcome, fault: isFaultFix(db, ticket.id), page, guarded: rules.screen?.protected });
   if ((onlyLands(step) || mayLand(db, run)) && (gated || !looks)) return land(false);
   if (looks) return HOLD(LOOK_WHY);
+  if (later.some(s => s.run === 'design.matched')) return HOLD(MATCH_WHY);
   const review = later.some(s => s.when === 'design.pageChanged');
   return review && pageTicket(ticket) ? HOLD(PAGE_WHY) : land(review);
 }
@@ -205,7 +209,10 @@ export async function landingState({ db, run, ticket, outputs, step, adapters, c
   // wait begun yet the pull request reads as checking, so no agent is told to merge while one may still appear. The wait then holds the
   // START_MS / QUIET_MS window itself (src/steps.mjs).
   const c = p.checks ?? {};
-  if (!failed && !landWait(db, run) && (c.none || c.missing?.length)) return { on: 'checks', ...found };
+  // With a wait begun, the head's checks get their window (START_MS / QUIET_MS) from the first look at THIS head: a newer head, or a window
+  // not yet spent, is still checking, so green means every check of the newest head ended or was never going to start.
+  const w = landWait(db, run), window = c.none ? START_MS : QUIET_MS;
+  if (!failed && (c.none || c.missing?.length) && (!w || (w.head && p.head && w.head !== p.head) || db.now() - w.began < window)) return { on: 'checks', ...found };
   return { on: failed ? 'red' : 'green', ...found };
 }
 

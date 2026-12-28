@@ -37,7 +37,7 @@ test('a waiting run wakes only on the event its wait names', async () => {
   await turn(c);
   assert.equal(checks(), 2, 'an event the wait does not name wakes nothing');
   merge();
-  db.addEvent({ key: 'm1', source: 'github', type: 'pr.merged', ticket: 'A-1', payload: {} });
+  db.addEvent({ key: 'm1', source: 'github', type: 'pr.merged', ticket: 'A-1', payload: { number: 7 } });
   await turn(c);
   assert.equal(checks(), 3, 'only the run whose event arrived is checked');
   assert.equal(db.runsOf('A-1')[0].state, 'done');

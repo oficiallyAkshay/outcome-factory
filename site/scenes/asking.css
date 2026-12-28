@@ -1,5 +1,5 @@
 .asking { width: 100%; max-width: 1100px; margin: clamp(24px, 4vh, 48px) auto 0; }
-.asking .ak-fit { width: 100%; position: relative; border: 1px solid #1d1d1f; border-radius: 10px; overflow: hidden; background: #010102; }
+.asking .ak-fit { width: 100%; position: relative; border: 1px solid var(--of-c-1d1d1f); border-radius: 10px; overflow: hidden; background: var(--of-c-010102); }
 .asking .ak-stage { width: 1100px; height: 440px; transform-origin: 0 0; position: relative; transition: opacity .5s; }
 .asking .ak-stage.out { opacity: 0; }
 .asking .ak-stage .appui-canvas { position: absolute; left: 0; top: 0; }

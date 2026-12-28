@@ -145,6 +145,12 @@ export const putEngine = (db, ctx) => put(db, ENGINE, engineSheet(ctx), true); /
 export async function askSheets(db, ctx, ask) {
   putEngine(db, ctx);
   sweepNamesAlarms(db);
+  const upNames = new Set((ctx.cells ?? []).filter(c => isUp(c, db.now())).map(c => cellName(c.id)));
+  // A cell that is no longer up sends no good sheet, so nothing else would clear its alarms: clear them here.
+  for (const a of db.alarms?.() ?? []) {
+    const machine = a.key.startsWith('sheet:cell:') ? a.key.slice(6) : null;
+    if (machine && !upNames.has(machine)) { db.clearAlarm?.(alarmKey(machine)); clearNamesAlarm(db, machine); }
+  }
   if (!ctx.far) return;
   const cells = (ctx.cells ?? []).filter(c => isUp(c, db.now()) && c.url), ms = ctx.limitMs ?? ASK_LIMIT_MS * 2;
   await Promise.allSettled([within(one(db, OTHER, undefined, ctx, ask), ms), ...cells.map(c => within(one(db, cellName(c.id), c.url, ctx, ask, c.ref ?? ctx.runner ?? 'cell'), ms))]);

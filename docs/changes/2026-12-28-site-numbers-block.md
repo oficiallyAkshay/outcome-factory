@@ -1,0 +1,1 @@
+The website shows a numbers block, "Everybody's factories, so far", with totals read from the shared product file; an unread number says "not enough data yet" and the block says the numbers come from people who chose to share.
