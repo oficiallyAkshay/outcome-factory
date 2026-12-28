@@ -105,7 +105,7 @@ export function openBurst(db) {
 export function closeBurst(db, why) {
   const b = openBurst(db);
   if (!b) return false;
-  db.kv(`${ROW}${b.id}`, JSON.stringify({ ...b, state: 'closed', closedAt: db.now(), why }));
+  db.kvJson(`${ROW}${b.id}`, { ...b, state: 'closed', closedAt: db.now(), why });
   db.kvDelete(OPEN);
   db.addEvent({ key: `engine:burst-closed:${b.id}`, source: 'engine', type: 'burst-closed', payload: { id: b.id, why } }, { handled: true });
   return true;
@@ -131,7 +131,7 @@ export function startBurst(db) {
 // The cell provider started a cell in the open burst: the row is no longer `starting` (adapters/agent/railway.mjs).
 export function cellStarted(db) {
   const b = openBurst(db);
-  if (b?.state === 'starting') db.kv(`${ROW}${b.id}`, JSON.stringify({ ...b, state: 'open' }));
+  if (b?.state === 'starting') db.kvJson(`${ROW}${b.id}`, { ...b, state: 'open' });
   if (db.alarms().some(a => a.key === NO_CELL)) db.clearAlarm(NO_CELL);
 }
 
@@ -143,7 +143,7 @@ export function burstTick(db, burst) {
   if (db.now() >= burst.endsAt) closeBurst(db, 'endsAt');
   else if (!openBurst(db) && !burstStopped(db)) {
     const id = `burst-${db.now()}`, row = { id, openedAt: db.now(), cells: burst.cells, running: 0, state: 'starting' };
-    db.kv(`${ROW}${id}`, JSON.stringify(row));
+    db.kvJson(`${ROW}${id}`, row);
     db.kv(OPEN, id);
     db.addEvent({ key: `engine:burst-opened:${id}`, source: 'engine', type: 'burst-opened', payload: { ...row, maxCells: burst.maxCells, endsAt: burst.endsAt, idleMinutes: burst.idleMinutes, maxDollarsPerHour: burst.maxDollarsPerHour } }, { handled: true });
   }
@@ -154,7 +154,7 @@ export function burstTick(db, burst) {
     last = [r.ended, r.rid];
     if (db.kvDelete(`${SLOT}${r.id}`) && r.state === 'done') { done.count++; done.last = [...done.last, r.id].slice(-10); }
   }
-  db.kv(DONE, JSON.stringify(done));
+  db.kvJson(DONE, done);
   db.kv(AT, last.join(':'));
   return openBurst(db);
 }

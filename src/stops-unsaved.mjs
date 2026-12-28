@@ -113,7 +113,7 @@ export async function runSelfTest({ scratch = join(tmpdir(), 'of-stops-selftest'
 export async function selfTest(db, opts = {}) {
   const r = await runSelfTest(opts);
   const resumed = r.resumed?.whole === true;
-  db.kv(KEY, JSON.stringify({ at: db.now(), whole: r.whole, resumed, files: r.files.map(f => `${f.path}:${f.ok ? 'ok' : 'bad'}`), ...(r.error && { error: r.error }), ...(r.resumeError && { resumeError: r.resumeError }) }));
+  db.kvJson(KEY, { at: db.now(), whole: r.whole, resumed, files: r.files.map(f => `${f.path}:${f.ok ? 'ok' : 'bad'}`), ...(r.error && { error: r.error }), ...(r.resumeError && { resumeError: r.resumeError }) });
   if (r.whole && resumed) db.clearAlarm('engine:stops-selftest');
   else db.alarm({ key: 'engine:stops-selftest', text: r.whole ? `The daily test stop saved its work, but the start from it did not bring it back whole, so a real next run may start without it: ${r.resumeError ?? 'the start did not run'}` : `The daily test stop did not save all its work, so a real stop may lose work: ${r.error}` });
   return r;

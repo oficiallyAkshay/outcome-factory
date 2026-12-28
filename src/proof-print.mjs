@@ -42,7 +42,7 @@ export const lastRead = (db, outcome, l) => { try { return db.kvJson(key(outcome
 // Keep what the read gave: the fingerprint of a good read (`print` null for a legacy proof with no evidence), or a failure with its count.
 export function noteRead(db, outcome, l, { print = null, ok, now = db.now() }) {
   const was = lastRead(db, outcome, l);
-  db.kv(key(outcome, l), JSON.stringify(ok ? { print, at: now } : { print: was?.print ?? null, at: now, failed: (was?.failed ?? 0) + 1, ...(was?.okAt ?? was?.at ? { okAt: was.okAt ?? was.at } : {}) }));
+  db.kvJson(key(outcome, l), ok ? { print, at: now } : { print: was?.print ?? null, at: now, failed: (was?.failed ?? 0) + 1, ...(was?.okAt ?? was?.at ? { okAt: was.okAt ?? was.at } : {}) });
 }
 
 // A last read from before the proof's last change of source or machine answered the old proof: it counts for nothing.

@@ -1317,7 +1317,7 @@ export async function executeRun(db, runId, engine, { ttl = (engine.policy ?? DE
     try {
       // What the save of this stop did is kept for the sweep, whose own call finds the folder gone and would otherwise record an empty save.
       const saved = await engine.adapters?.agent?.finish?.({ run: runId, done: res.state === 'done', ticket });
-      if (saved && res.state !== 'done') db.kv(`finished:${runId}`, JSON.stringify(saved));
+      if (saved && res.state !== 'done') db.kvJson(`finished:${runId}`, saved);
     }
     catch (e) { log(`${runId} worktree not removed: ${e.message ?? e}`); }
   }

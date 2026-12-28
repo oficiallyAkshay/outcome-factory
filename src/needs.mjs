@@ -53,13 +53,13 @@ export function jobNeedsOf(runbooks = {}) {
 export const NEED = 'need:', NEED_LOG = 'needlog:';
 const LOG_ROWS = 20, LOG_KEPT_MS = 2 * 86_400_000;
 export function needLog(db, id) { try { return db.kvJson(`${NEED_LOG}${id}`); } catch { return null; } }
-const logNeed = (db, id, needs) => db.kv(`${NEED_LOG}${id}`, JSON.stringify([...(needLog(db, id) ?? []), { at: db.now(), needs }].slice(-LOG_ROWS)));
+const logNeed = (db, id, needs) => db.kvJson(`${NEED_LOG}${id}`, [...(needLog(db, id) ?? []), { at: db.now(), needs }].slice(-LOG_ROWS));
 const textOf = t => (t ? createHash('sha1').update(`${t.title}\n${t.body ?? ''}`).digest('hex').slice(0, 12) : null);
 const answersOf = (db, id) => db.entries(id, 'answer').length;
 export function needRow(db, id) { try { return db.kvJson(`${NEED}${id}`); } catch { return null; } }
 export function recordNeed(db, id, names, { why = '', step = null } = {}) {
   const needs = [...new Set([...(needRow(db, id)?.needs ?? []), ...names])];
-  db.kv(`${NEED}${id}`, JSON.stringify({ needs, why: String(why).slice(0, 500), step, at: db.now(), text: textOf(db.ticket(id)), answers: answersOf(db, id) }));
+  db.kvJson(`${NEED}${id}`, { needs, why: String(why).slice(0, 500), step, at: db.now(), text: textOf(db.ticket(id)), answers: answersOf(db, id) });
   logNeed(db, id, needs);
   // The ticket says it too, once for each list of names, also after another machine took the run.
   db.addEntry({ ticket: id, kind: 'note', key: `needs:${id}:${needs.join(',')}`, body: { text: `${step ? `The step ${step}` : 'A step'} needs ${names.join(', ')}, which its machine lacks${why ? `: ${String(why).slice(0, 500)}` : ''}` } });

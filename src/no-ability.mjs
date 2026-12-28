@@ -16,7 +16,7 @@ const list = (db, key) => { try { return (db.kvJson(key) ?? []); } catch { retur
 export function raiseWaiting(db, n, ids, keep = null) {
   const waiting = [...new Set(ids)].filter(id => { const t = db.ticket(id); return id === keep || (t && t.stage !== 'done'); });
   if (!waiting.length) { db.kvDelete(`${WAITERS}${n}`); db.clearAlarm?.(`no-ability:${n}`); return waiting; }
-  db.kv(`${WAITERS}${n}`, JSON.stringify(waiting));
+  db.kvJson(`${WAITERS}${n}`, waiting);
   db.alarm({ key: `no-ability:${n}`, text: `No machine has ${n}. These tickets wait for it: ${waiting.join(', ')}.` });
   return waiting;
 }
@@ -26,7 +26,7 @@ export const waitersOf = (db, n) => list(db, `${WAITERS}${n}`);
 export function meetUnknown(db, ticket, remote, names, why = '') {
   const asked = list(db, `${ASKED}${ticket}`);
   if (names.some(n => !asked.includes(n))) {
-    db.kv(`${ASKED}${ticket}`, JSON.stringify([...new Set([...asked, ...names])]));
+    db.kvJson(`${ASKED}${ticket}`, [...new Set([...asked, ...names])]);
     const have = offered(remote);
     return { send: `No machine has ${names.join(', ')}${why ? `, which you asked for because: ${String(why).slice(0, 500)}` : ''}. The abilities that exist: ${have.length ? have.join(', ') : 'none'}. Go on with the work, using only those, or end with a result that does not need an ability.` };
   }

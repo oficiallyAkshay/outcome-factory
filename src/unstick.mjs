@@ -399,7 +399,7 @@ export async function unfiledPass(db, adapters = {}, rules = {}) {
   const kids = db.board?.().kids ?? new Map(db.tickets().map(t => [t.id, db.children(t.id)]));
   const named = db.tickets().filter(t => t.job === 'review' && open(t) && !isGate(t))
     .map(t => ({ t, lines: unservedLines(db.lines(t.id), kids.get(t.id) ?? []) })).filter(x => x.lines.length);
-  db.kv(UNFILED_KEY, JSON.stringify(named.map(x => x.t.id)));
+  db.kvJson(UNFILED_KEY, named.map(x => x.t.id));
   if (!named.length) return [];
   const n = named.length, list = named.slice(0, 20).map(x => `- ${x.t.id} "${x.t.title ?? ''}": line${x.lines.length > 1 ? 's' : ''} ${x.lines.join(', ')}`);
   const label = 'I will file their tickets';
