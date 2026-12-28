@@ -533,10 +533,10 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     return { ok: d === 0, detail: `${d} difference(s) between the short list and a full read`, each: true };
   };
   const listPage = (offset, limit, short = false) => {
-    const ctx = placeCtx(), list = placedAll(), key = `${offset}:${limit}${short ? ':short' : ''}`;
+    const list = placedAll(), ctx = placeCtx(), key = `${offset}:${limit}${short ? ':short' : ''}`; // the memo placedAll built or kept, so the pages and the list are one
     const pages = (ctx.pages ??= new Map());
     if (!pages.has(key)) { const rows = list.slice(offset, offset + limit); pages.set(key, Buffer.from(JSON.stringify(short ? rows.map(closedRow) : rows))); } // bytes, so a send encodes nothing
-    return { total: list.length, body: pages.get(key) };
+    return { total: list.length, body: pages.get(key), rows: list.slice(offset, offset + limit) }; // `rows`: the list this page was cut from
   };
   // A sign holds work when nothing before it is still open: no card that links into the signed outcome (a blocker of it or of a
   // ticket under it, outside it) is open, so the sign is now what work waits on. A signed outcome with nothing before it holds work at once.
@@ -719,10 +719,11 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       const { limit, offset } = page(url, 100), closed = url.searchParams.get('closed');
       if (closed !== null && closed !== 'short') throw httpError(400, 'closed must be short');
       // With the `light-window` change (`light`: { on, reading }) the short list is sent only while it is on; off, a full read answers.
-      // Each short page sent adds one live reading: the short rows equal the full ones in the fields they keep, and carry no text.
+      // Each short page sent adds one live reading: the short rows equal the full ones in the fields they keep, and carry no text. The page is
+      // read against the list it was cut from: a write of another process after the cut builds a newer list, and that is no difference.
       const short = closed === 'short' && (!light || light.on());
-      const { total, body } = listPage(offset, limit, short);
-      if (short && light) { try { light.reading(lightDiff(placedAll().slice(offset, offset + limit), JSON.parse(body))); } catch (e) { light.reading({ ok: false, detail: `the reading failed: ${String(e?.message ?? e).slice(0, 120)}` }); } }
+      const { total, body, rows } = listPage(offset, limit, short);
+      if (short && light) { try { light.reading(lightDiff(rows, JSON.parse(body))); } catch (e) { light.reading({ ok: false, detail: `the reading failed: ${String(e?.message ?? e).slice(0, 120)}` }); } }
       res.writeHead(200, { 'content-type': 'application/json', 'x-total-count': total });
       res.end(body);
     } },

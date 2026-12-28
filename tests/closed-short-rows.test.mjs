@@ -169,3 +169,24 @@ test('light-window: off serves the full list; on serves short rows and adds one 
     await get(); assert.equal(readings.length, 2);
   } finally { srv.close(); }
 });
+
+// A write that lands between the page and its reading (another process writes the same database) moves the change number, so the next
+// read of the board builds a new list. The reading of a served page compares the page with the list it was cut from, never with a
+// list built after it: a ticket added in between is no difference.
+test('light-window: a write that lands after the page is cut is no difference in the reading', async () => {
+  const db = board(), readings = [];
+  const wrapped = Object.create(db); let armed = false, reads = 0;
+  // The page is cut with two reads of the change number (the memo, then the list); the third is the reading's own.
+  wrapped.meta = (n, v) => {
+    if (armed && n === 'change' && ++reads === 3) db.upsertTicket({ id: 'Z-1', source: 't', title: 'added after the page', job: 'build', body: TEXT, rank: 1000 });
+    return db.meta(n, v);
+  };
+  const srv = createApi(wrapped, { light: { on: () => { armed = true; return true; }, reading: r => readings.push(r) } }).listen(0, '127.0.0.1');
+  await new Promise(r => srv.once('listening', r));
+  try {
+    const r = await fetch(`http://127.0.0.1:${srv.address().port}/api/tickets?closed=short&limit=500`);
+    await r.arrayBuffer();
+    assert.equal(readings.length, 1);
+    assert.deepEqual([readings[0].ok, readings[0].detail], [true, '0 difference(s) between the short list and a full read']);
+  } finally { srv.close(); }
+});
