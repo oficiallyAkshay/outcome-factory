@@ -1,12 +1,15 @@
 // A finished change must reach main by itself. An open pull request on the engine's branches that has sat for STALE_MS (30 minutes), whose ticket has
-// no live run and has had none for STALE_MS, is taken one of two ways: green and clean, it is merged here; red, in conflict or behind
-// main, its ticket starts again, so an agent fixes it. Work that waits for the owner's look is left alone. One pass every 5 minutes.
+// no live run and has had none for STALE_MS, is taken one of these ways: green and clean, it is merged here; red, in conflict or behind
+// main, its ticket starts again, so an agent fixes it; cancelled checks only, they run again; a draft or rule-blocked one, or one already
+// restarted twice on the same head, is closed and its ticket starts again for a new pull request; one with no ticket is closed when failed
+// or in conflict. Work that waits for the owner's look is left alone. One pass every 5 minutes.
 import { branchFor } from '../adapters/agent/worktree.mjs';
 import { recordedTicket } from './pull-record.mjs';
 import { needsLook } from './landing.mjs';
 import { guarded, SKIPPED } from './refused-call.mjs';
 
 export const STALE_MS = 30 * 60_000;
+const RESTARTS = 2; // restarts on one head before its pull request is closed
 
 // What the pull request reads as: 'clean' (merge it), 'dirty' (red, conflicting or behind main) or null (checks still run, or GitHub has not said).
 export function readiness(p) {
@@ -27,12 +30,26 @@ export async function landStale(db, hubs, { prefix = 'of/', afterMs = STALE_MS, 
       if (!pr.created || now() - pr.created < afterMs) continue;
       const id = recordedTicket(db, { repo: hub.slug, number: pr.number, branch: pr.head });
       const t = (id && db.ticket(id)) || byBranch.get(pr.head) || (pr.head.startsWith(prefix) ? db.ticket(pr.head.slice(prefix.length)) : null);
-      if (!t || open.has(t.id)) continue;
+      if (t ? open.has(t.id) : !pr.head.startsWith(prefix)) continue;
+      const window = Math.floor(now() / afterMs);
+      if (!t) { await answerOrphan(db, hub, pr, window); continue; }
       const last = db.runsOf(t.id).at(-1);
       if (last && now() - Number(last.ended ?? last.started ?? 0) < afterMs) continue;
       const p = await hub.pr(pr.number), ready = readiness(p);
-      if (!ready) continue;
       const say = (key, error) => db.addEntry({ ticket: t.id, kind: 'finding', body: { error }, key });
+      const unsaveable = p?.state === 'open' && (p.unknown || p.refused);
+      const tries = ready === 'dirty' && !(p.checks?.cancelledAt && !p.conflicting && !p.behind && hub.rerunFailed)
+        ? db.entries(t.id, 'finding').filter(e => e.key?.startsWith(`stale:restart:${pr.number}:${p.head}:`)).length : 0;
+      if ((unsaveable || tries >= RESTARTS) && hub.closePr && !needsLook(db, t)) {
+        const why = unsaveable ? 'GitHub refuses to merge it (a draft or blocked by a rule)' : `its ticket was restarted twice on the same head and it is still not ready`;
+        if (!say(`stale:close:${pr.number}:${p?.head ?? pr.head}`, `pull request ${pr.number} is closed: ${why}`)) continue;
+        try { await hub.closePr(pr.number, `Closed by Outcome Factory: ${why}. The branch stays. A new pull request for the same branch finishes the work.`); }
+        catch (e) { say(`stale:close:${pr.number}:${p?.head ?? pr.head}:refused:${window}`, `pull request ${pr.number} did not close: ${e?.message ?? e}`); continue; }
+        db.addEvent({ key: `restart:${t.id}:${db.now()}`, source: 'stale-prs', type: 'restart', ticket: t.id,
+          payload: { note: `Pull request ${pr.number} of this ticket was closed (${why}). The branch is kept. Open a new pull request for the same branch and finish the work.` } });
+        continue;
+      }
+      if (!ready) continue;
       if (ready === 'clean') {
         if (needsLook(db, t)) continue;
         try { await hub.mergePr(pr.number, p.head); say(`stale:merge:${pr.number}:${p.head}`, `merged pull request ${pr.number}: it was green and clean with no run on its ticket`); }
@@ -41,15 +58,37 @@ export async function landStale(db, hubs, { prefix = 'of/', afterMs = STALE_MS, 
       }
       // Only cancelled checks (a cut run, not a fault of the change), no conflict, not behind main: the checks run again, no agent is needed.
       if (p.checks?.cancelledAt && !p.conflicting && !p.behind && hub.rerunFailed) {
-        const key = `stale:rerun:${pr.number}:${p.head}:${Math.floor(now() / afterMs)}`;
+        const key = `stale:rerun:${pr.number}:${p.head}:${window}`;
         if (!say(key, `pull request ${pr.number} has only cancelled checks and no run works on its ticket: the checks run again`)) continue; // once a window
         try { await hub.rerunFailed(pr.number); }
         catch (e) { say(`${key}:refused`, `pull request ${pr.number} has only cancelled checks but they did not start again: ${e?.message ?? e}`); }
         continue;
       }
-      if (!say(`stale:restart:${pr.number}:${p.head}:${Math.floor(now() / afterMs)}`, `pull request ${pr.number} is not ready to merge and no run works on its ticket: the ticket starts again`)) continue;
+      if (!say(`stale:restart:${pr.number}:${p.head}:${window}`, `pull request ${pr.number} is not ready to merge and no run works on its ticket: the ticket starts again`)) continue;
       db.addEvent({ key: `restart:${t.id}:${db.now()}`, source: 'stale-prs', type: 'restart', ticket: t.id,
         payload: { note: `Pull request ${pr.number} of this ticket has been open for over 30 minutes and is not ready to merge (red checks, a conflict or behind main). Finish it: fix it and merge it, or close it with the reason when main holds the work.` } });
     }
   }
+}
+
+// A stalled pull request no ticket holds: cancelled checks run again once a window; failed or in conflict, nothing can finish it, so it is closed.
+// The finding is an alarm (no ticket carries it), once for each pull request, head and window.
+async function answerOrphan(db, hub, pr, window) {
+  const p = await hub.pr(pr.number);
+  if (p?.state !== 'open') return;
+  const cut = p.checks?.cancelledAt && !p.conflicting && !p.behind && hub.rerunFailed;
+  const bad = p.conflicting || p.behind || p.checks?.failing?.length || p.unknown || p.refused;
+  if (!cut && !bad) return;
+  const key = `stale:orphan:${hub.slug ?? 'repository'}:${pr.number}:${p.head}:${cut ? window : 'close'}`;
+  if (db.kv(key)) return;
+  const reason = p.conflicting ? 'it conflicts with main' : p.behind ? 'it is behind main' : p.checks?.failing?.length ? 'it has failed checks' : 'GitHub refuses to merge it';
+  db.kv(key, '1');
+  if (cut) {
+    db.alarm({ key: `stale:orphan:${pr.number}`, text: `pull request ${pr.number} has no ticket and only cancelled checks: the checks run again` });
+    try { await hub.rerunFailed(pr.number); } catch (e) { db.alarm({ key: `stale:orphan:${pr.number}`, text: `pull request ${pr.number} has no ticket and its cancelled checks did not start again: ${e?.message ?? e}` }); }
+    return;
+  }
+  if (!hub.closePr) return;
+  db.alarm({ key: `stale:orphan:${pr.number}`, text: `pull request ${pr.number} has no ticket and ${reason}: it is closed` });
+  await hub.closePr(pr.number, `Closed by Outcome Factory: no ticket holds this pull request and ${reason}, so nothing can finish it. The branch stays.`);
 }

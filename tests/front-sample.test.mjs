@@ -44,3 +44,18 @@ test('a stream that dropped and came back reads the board again, so rows changed
   assert.equal(r.ok, true);
   assert.equal(r.differences, 0);
 });
+
+test('a slow full read does not count as a board that is behind: the wait for the stream starts when the read ends', async () => {
+  let clock = 0;
+  const board = { rows: [row('A', 1)], change: 5 };
+  let s;
+  const read = async () => { const snap = { rows: board.rows.map(r => ({ ...r })), change: board.change }; clock += 30_000; return snap; };
+  const sleep = async () => { clock += 100; await s.apply('6', 'ticket', row('B', 1)); }; // the stream message arrives just after the read
+  s = createSampler({ read, peek: async () => board.change, now: () => clock, sleep });
+  await s.fill();
+  board.rows = [row('A', 1), row('B', 1)]; board.change = 6;
+  const r = await s.sample();
+  assert.equal(r.differences, 0);
+  assert.equal(r.ok, true);
+  assert.equal(r.behindMs, 0);
+});

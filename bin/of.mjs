@@ -14,6 +14,8 @@ import { planGoal } from '../src/outcomes.mjs';
 import { fileURLToPath } from 'node:url';
 import { shapeReport, fixShape } from '../src/audit-shape.mjs';
 import { open, openReader } from '../src/db.mjs';
+import { beginPause, endPause, pauses } from '../src/pause-record.mjs';
+import { userInfo } from 'node:os';
 import { writeLimiter } from '../src/pr-limit.mjs';
 import { githubWait } from '../src/limit-wait.mjs';
 import { githubRefused } from '../src/limit-refused.mjs';
@@ -28,13 +30,13 @@ import { routeSkips } from '../src/route-order.mjs';
 import { idleWaitLog, idleWaitLines } from '../src/idle-wait.mjs';
 import { whyText } from '../src/slot-reasons.mjs';
 import { applyCounts, checkThreeCounts, setCounts, commandRefused, NAMES } from '../src/slot-counts.mjs';
-import { editConfig, loadConfig, pinConfig, prunePins, setLaneMode, watchConfig, bootView, restartKeys, saveStatus, dropStreamLists, droppedRepos } from '../src/config.mjs';
+import { saveSettings, editConfig, loadConfig, pinConfig, prunePins, setLaneMode, watchConfig, bootView, restartKeys, saveStatus, dropStreamLists, droppedRepos } from '../src/config.mjs';
 import { moveStreamLists } from '../src/unstick.mjs';
 import { createController, verdictFiles, freeBytes } from '../src/controller.mjs';
 import { tableGrowth, growthText } from '../src/db-growth.mjs';
 import { createApi } from '../src/api.mjs';
 import { npmCli } from '../adapters/npm.mjs';
-import { pressReport } from '../src/page-press.mjs';
+import { pressReport, startPress, endPress } from '../src/page-press.mjs';
 import { plantedPress as plantedPagePress } from '../src/page-planted.mjs';
 import { driveBrowser } from '../src/page-planted-drive.mjs';
 import { createMeters } from '../src/meters.mjs';
@@ -149,11 +151,14 @@ const platform = createPlatform();
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 // A value flag with no value before the next flag or at the end of the command (`stops --hours --repeats`, `stops --repeats --hours`, `releases check --repo --culprits`) takes its default, as without it: parseArgs refuses it as ambiguous.
 const VALUE_FLAGS = new Set(['--config', '--sites', '--hours', '--repo', '--team', '--since', '--dir', '--github', '--stream', '--use', '--slots', '--port', '--https', '--schema', '--mark', '--every', '--param', '--github-limit', '--least', '--release']);
-const argv = process.argv.slice(2).filter((a, i, all) => !(VALUE_FLAGS.has(a) && (all[i + 1] === undefined || all[i + 1].startsWith('-'))));
+// `pause --why <text>` takes a text; every other command keeps `--why` as the flag that prints the reasons.
+let pauseWhy; const raw = process.argv.slice(2);
+if (raw[0] === 'pause') { const i = raw.findIndex(a => a === '--why' || a.startsWith('--why=')); if (i >= 0) { pauseWhy = raw[i].includes('=') ? raw[i].slice(6) : raw[i + 1]; raw.splice(i, raw[i].includes('=') ? 1 : 2); } }
+const argv = raw.filter((a, i, all) => !(VALUE_FLAGS.has(a) && (all[i + 1] === undefined || all[i + 1].startsWith('-'))));
 // A bad flag ends in one plain line, like a fault the engine raises on purpose, not in parseArgs' stack.
 const parse = () => parseArgs({ args: argv, allowPositionals: true, options: {
   sites: { type: 'string' },
-  config: { type: 'string', default: process.env.OF_CONFIG || 'outcome-factory.json' }, every: { type: 'string' }, json: { type: 'boolean' }, window: { type: 'boolean' }, release: { type: 'string' }, overhead: { type: 'boolean' }, mark: { type: 'string' }, param: { type: 'string', multiple: true }, schema: { type: 'string' },
+  config: { type: 'string', default: process.env.OF_CONFIG || 'outcome-factory.json' }, by: { type: 'string' }, every: { type: 'string' }, json: { type: 'boolean' }, window: { type: 'boolean' }, release: { type: 'string' }, overhead: { type: 'boolean' }, mark: { type: 'string' }, param: { type: 'string', multiple: true }, schema: { type: 'string' },
   untyped: { type: 'boolean' }, reports: { type: 'boolean' }, unknown: { type: 'boolean' }, unneeded: { type: 'boolean' }, dir: { type: 'string' }, repo: { type: 'string', multiple: true }, team: { type: 'string' }, since: { type: 'string' }, 'no-service': { type: 'boolean' }, check: { type: 'boolean' }, 'three-counts': { type: 'boolean' }, counts: { type: 'boolean' }, sheets: { type: 'boolean' }, unnamed: { type: 'boolean' }, 'old-marks': { type: 'boolean' }, 'mac-starts': { type: 'boolean' }, 'idle-waits': { type: 'boolean' }, 'route-order': { type: 'boolean' }, unexplained: { type: 'boolean' }, preview: { type: 'boolean' }, unproved: { type: 'boolean' }, console: { type: 'boolean' }, live: { type: 'boolean' }, stream: { type: 'string' }, use: { type: 'string' }, github: { type: 'string' }, public: { type: 'boolean' }, slots: { type: 'string' }, port: { type: 'string' }, https: { type: 'string' }, fix: { type: 'boolean' }, 'judged-numbers': { type: 'boolean' }, 'no-evidence': { type: 'boolean' }, apply: { type: 'boolean' }, list: { type: 'boolean' }, culprits: { type: 'boolean' }, hours: { type: 'string' }, days: { type: 'string' }, keep: { type: 'string' }, shipped: { type: 'boolean' }, 'github-limit': { type: 'string' }, least: { type: 'string' }, canceled: { type: 'boolean' }, cold: { type: 'boolean' }, unsaved: { type: 'boolean' }, repeats: { type: 'boolean' }, typed: { type: 'boolean' }, 'allow-off': { type: 'boolean' }, unchanged: { type: 'boolean' }, 'unread-repeats': { type: 'boolean' }, duplicates: { type: 'boolean' }, terms: { type: 'boolean' }, retry: { type: 'boolean' }, 'no-cause': { type: 'boolean' }, 'moot-waits': { type: 'boolean' }, 'old-waits': { type: 'boolean' }, 'closed-early': { type: 'boolean' }, 'audit-reads': { type: 'boolean' }, 'root-tickets': { type: 'boolean' }, 'stayed-gone': { type: 'boolean' }, why: { type: 'boolean' }, log: { type: 'string' }, help: { type: 'boolean', short: 'h' } } });
 let parsed;
 try { parsed = parse(); } catch (e) {
@@ -338,6 +343,8 @@ const FORMS = {
   doctor: ['doctor'],
   serve: ['serve [--port n]'],
   tick: ['tick'],
+  pause: ['pause --why "<text>" [--by <name>]'],
+  resume: ['resume'],
   status: ['status [--github-limit wait|refused [--hours n] [--least n]]'],
   burst: ['burst stop|start'],
   phone: ['phone on|off|status [--https n] [--json]'],
@@ -542,7 +549,8 @@ const commands = {
     const hookOpts = { prefix: b.cfg.adapters.agent?.branchPrefix, tracker: b.adapters.tracker, ...(b.adapters.heard && { onTold: t => b.adapters.heard.heard(t) }), ...b.hooks,
       names: () => Object.values(b.cfg.adapters?.repos ?? {}).map(r => r.github).filter(Boolean), keeps: repo => watched(b.db).has(`${repo} ci-finished`) };
     const pages = { front: null, args: null }; // the page server is the front process when one holds the port (the press route starts it again when it is down)
-    const api = createApi(b.db, { token, pageServer: { start: async () => { if (!pages.front || (pages.front.child.exitCode === null && pages.front.child.signalCode === null)) return; const f = await startFront({ ...pages.args, keepSocket: true }); if (f) pages.front = f; } }, windowTimes: join(dirname(resolve(b.cfg.db)), 'state', 'window-times.jsonl'), meters: b.cfg.meters, guard: b.cfg.guard, machine: b.machine, lanes: b.cfg.lanes, laneOrder: b.cfg.laneOrder, slots: b.cfg.machineSlots ?? b.cfg.slots, sideJobs: b.cfg.sideJobs, pools: b.cfg.pools, configFile: resolve(o.config), web: b.cfg.web, cors: b.cfg.cors, proxy: b.cfg.proxy, repos: b.repos ?? b.cfg.adapters.repos, agent: b.adapters.agent, rules: b.rules, browserApps: Object.keys(b.cfg.adapters.agent?.browser?.apps ?? {}), githubFor: b.adapters.githubFor, commandRun: commandRunDeps({ file: resolve(o.config), port }), npmSetup: { npm: npmCli(), registry: pkg => b.adapters.npm.registry(pkg), machines: b.adapters.npmMachines, github: id => b.adapters.githubFor(b.db.ticket(id)) }, reportCommands: b.cfg.adapters.reportCommands, chatContract: () => b.cfg.chat?.writingContract ?? null, jobs: Object.keys(b.cfg.runbooks), outcomeJob: b.cfg.adapters.tracker?.parentJob, paused: () => b.ctl.isPaused(),
+    const pageServerStart = async () => { if (!pages.front || (pages.front.child.exitCode === null && pages.front.child.signalCode === null)) return; const f = await startFront({ ...pages.args, keepSocket: true }); if (f) pages.front = f; };
+    const api = createApi(b.db, { token, pageServer: { start: pageServerStart}, windowTimes: join(dirname(resolve(b.cfg.db)), 'state', 'window-times.jsonl'), meters: b.cfg.meters, guard: b.cfg.guard, machine: b.machine, lanes: b.cfg.lanes, laneOrder: b.cfg.laneOrder, slots: b.cfg.machineSlots ?? b.cfg.slots, sideJobs: b.cfg.sideJobs, pools: b.cfg.pools, configFile: resolve(o.config), web: b.cfg.web, cors: b.cfg.cors, proxy: b.cfg.proxy, repos: b.repos ?? b.cfg.adapters.repos, agent: b.adapters.agent, rules: b.rules, browserApps: Object.keys(b.cfg.adapters.agent?.browser?.apps ?? {}), githubFor: b.adapters.githubFor, commandRun: commandRunDeps({ file: resolve(o.config), port }), npmSetup: { npm: npmCli(), registry: pkg => b.adapters.npm.registry(pkg), machines: b.adapters.npmMachines, github: id => b.adapters.githubFor(b.db.ticket(id)) }, reportCommands: b.cfg.adapters.reportCommands, chatContract: () => b.cfg.chat?.writingContract ?? null, jobs: Object.keys(b.cfg.runbooks), outcomeJob: b.cfg.adapters.tracker?.parentJob, paused: () => b.ctl.isPaused(),
       light: (g => ({ on: () => g.active('light-window'), reading: r => g.reading('light-window', r) }))(trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) })), // off until its trial passes
       changes: (g => ({ on: () => g.active('changes'), fault: e => g.fault('changes', e), reading: r => g.reading('changes', r) }))(trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) })), // off until its trial passes
       onSettings: ({ paused }) => { b.cfg = { ...b.cfg, paused }; b.ctl.configure({ paused }); }, // the controller takes the pause even when a full reload then fails on an unrelated file
@@ -746,7 +754,13 @@ const commands = {
       phone: { hours: () => 5 / 60, first: 45_000, run: work.track('phone', phoneOne) },
       required: { hours: () => 1, first: 30_000, run: work.track('required', requiredOne) },
       // The planted press of Open page: one card, one place by turns each hour; once a day the page server is stopped first (src/page-planted.mjs).
-      press: { hours: () => 1, first: 5 * 60_000, run: work.track('press', serial(e => console.error(`planted press: ${e.message}`))(async () => { const f = pages.front; await plantedPagePress(b.db, { drive: a => driveBrowser(a, { appUrl: `http://127.0.0.1:${f?.port ?? port}`, token }), stopServer: f ? async () => { f.child.kill(); await sleep(300); } : null }); return true; })) },
+      press: { hours: () => 1, first: 5 * 60_000, run: work.track('press', serial(e => console.error(`planted press: ${e.message}`))(async () => { const f = pages.front; await plantedPagePress(b.db, { drive: a => driveBrowser(a, { appUrl: `http://127.0.0.1:${f?.port ?? port}`, token }), stopServer: f ? async () => { f.child.kill(); await sleep(300); } : null, pressStopped: async ({ place, ticket, round }) => {
+        const chrome = findChrome(); if (!chrome) throw new Error('no Chrome for Testing on this machine');
+        const r = await startPress(b.db, { ticket, round, place, planted: true, port: f?.port ?? port, startServer: pageServerStart, stopping: () => false });
+        if (!r.ok) { endPress(b.db, r.press, { result: 'reason' }); return; }
+        const got = await chromeLoad(chrome)(r.url, {}).catch(() => null); // a real tab opens the page the press checked
+        endPress(b.db, r.press, got ? { result: 'loaded', title: got.title, url: r.url } : { result: 'failed' });
+      } }); return true; })) },
       // The chat answers check (src/chat-answers.mjs): one reply each ten minutes, until 20 in a row or 60 replies; the contract and the reply code decide when it starts again.
       chatAnswers: { hours: () => 1 / 6, first: 150_000, run: work.track('chatAnswers', serial(e => console.error(`chat answers: ${e.message}`))(async () => { await answersJob(b); return true; })) },
       // The planted chat press (src/chat-plant.mjs): every 15 minutes, by turns on a question and a proof, on chatPlant.url or else the engine's own page server.
@@ -886,6 +900,16 @@ const commands = {
       }
     } finally { db.close(); }
   },
+  // docs/reference/pause.md: the settings route's pause, from the command line. The record and the one notice come first, then the setting.
+  async pause() {
+    if (!pauseWhy?.trim()) return usageError(usageOf([cmd]));
+    const who = o.by?.trim() || userInfo().username, db = open(loadConfig(o.config).db);
+    try { beginPause(db, 'owner', { who, why: pauseWhy }); saveSettings(o.config, { paused: true }); const p = pauses(db).find(x => x.way === 'owner'); console.log(`paused by ${p.who}: ${p.why}`); } finally { db.close(); }
+  },
+  async resume() {
+    const db = open(loadConfig(o.config).db);
+    try { saveSettings(o.config, { paused: false }); endPause(db, 'owner'); console.log('resumed: starts are allowed again'); } finally { db.close(); }
+  },
   async status() {
     const engine = await running();
     // The config and the database, never a controller: its constructor writes.
@@ -911,7 +935,7 @@ const commands = {
     const burstOn = !!cfg.adapters?.agent?.burst, shown = burstOn ? openBurst(db) : null, burst = burstOn ? { open: shown, stopped: burstStopped(db), cellDone: burstDone(db) } : null;
     const burstLine = !burstOn ? [] : [shown ? `burst ${shown.state}: ${shown.cells} cells asked, ${shown.running} running, opened ${new Date(shown.openedAt).toISOString()}`
       : burst.stopped ? `burst: stopped (${burst.stopped}); outcome-factory burst start starts it again` : 'burst: none open', `burst cells: ${burst.cellDone.count} runs ended done on a burst cell${burst.cellDone.last.length ? ` (last ${burst.cellDone.last.at(-1)})` : ''}`];
-    console.log(o.json ? JSON.stringify({ engine, paused: cfg.paused, stages: by, next, screen: screenState(cfg.screen), tickAgeMs: age, faults, noLine, holdOff: off, ...(tracker && { tracker }), ...(burstOn && { burst }) }) : [line, `last tick finished ${age == null ? 'never' : `${Math.round(age / 1000)} s ago`}`, `tickets ${total} ${JSON.stringify(by)}`, `next ${next.join(' ') || '-'}`, `outbound screen: ${screenState(cfg.screen).detail}`, ...(cfg.paused ? ['paused: no job starts until the pause is lifted'] : []), ...failing, ...faults.map(f => `fault: ${f}`), ...burstLine, ...[offLine(off)].filter(Boolean), ...noLine].join('\n'));
+    console.log(o.json ? JSON.stringify({ engine, paused: cfg.paused, pauses: pauses(db), stages: by, next, screen: screenState(cfg.screen), tickAgeMs: age, faults, noLine, holdOff: off, ...(tracker && { tracker }), ...(burstOn && { burst }) }) : [line, `last tick finished ${age == null ? 'never' : `${Math.round(age / 1000)} s ago`}`, `tickets ${total} ${JSON.stringify(by)}`, `next ${next.join(' ') || '-'}`, `outbound screen: ${screenState(cfg.screen).detail}`, ...(cfg.paused ? ['paused: no job starts until the pause is lifted'] : []), ...pauses(db).map(p => `pause (${p.way}): by ${p.who} at ${new Date(p.at).toISOString()}: ${p.why}`), ...failing, ...faults.map(f => `fault: ${f}`), ...burstLine, ...[offLine(off)].filter(Boolean), ...noLine].join('\n'));
   },
   // The owner's off switch for a burst (docs/reference/burst.md): the open burst closes and every Railway cell stops now, a busy one
   // too, each stop confirmed with Railway. The serving engine does it; with none serving it is done here, and the token is read

@@ -1,8 +1,7 @@
-// The landing of a ticket's work. The agent that wrote the change also pushes it, opens its pull request, fixes red checks, settles a
-// conflict and merges, with no line. While its checks run it ends its turn, the run holds no slot, and the engine starts it again
-// at GitHub's message (`landWait`): in the same session where that can go on, else in a new one. The engine starts the agent, reads the
-// result (`landingState`) and starts the agent again when the work is not on main yet (`landingFault`). This file holds the texts the
-// agent gets and that read. A run that began under an older runbook meets the same rules: its steps `github.push` and `github.pr.open`
+// The landing of a ticket's work. The agent that wrote the change also pushes it, opens its pull request, waits for its checks, fixes red
+// checks, settles a conflict and merges, and keeps its slot until the merge. The engine starts an agent again, on the same branch with the
+// state of the pull request, only when the agent's process is lost or it ends its turn before the merge (`landWait`, `landingState`,
+// `landingFault`). This file holds the texts the agent gets and that read. A run that began under an older runbook meets the same rules: its steps `github.push` and `github.pr.open`
 // do nothing, and its merge wait sends the work back to the agent with the landing text (src/steps.mjs).
 import { backoff } from './until.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
