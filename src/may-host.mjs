@@ -30,7 +30,7 @@ export function withSheet(db, remote, ctx = {}, machine = OTHER) {
   let got = null;
   if (ctx.sheets?.has(machine)) got = ctx.sheets.get(machine);
   else { try { got = sheetFor(db, machine, ctx.sheet ?? {}, ctx.now ?? db.now()); } catch {} ctx.sheets?.set(machine, got); } // ctx.sheets: answers already read for this call
-  if (!got?.ok) return { remote, why: {} };
+  if (!got?.ok) return { remote, why: {}, stale: got?.stale ? got.why : null };
   const place = placeOfMachine(machine);
   return { remote: { ...remote, has: { ...remote.has, [place]: [...new Set([...(remote.has[place] ?? []), ...hasFromSheet(got.sheet)])] } }, why: Object.fromEntries(lackedBySheet(got.sheet).map(l => [l.name, l.why])) };
 }
@@ -49,8 +49,9 @@ export function lackOn(db, run, hash) {
 export function mayHost(db, slot, run, ctx = {}) {
   const held = ctx.holds?.(slot) ?? null;
   if (held) return { ok: false, reason: held };
-  const { remote, why } = slot === OTHER ? withSheet(db, ctx.remote, ctx, slot) : { remote: ctx.remote, why: {} };
+  const { remote, why, stale } = slot === OTHER ? withSheet(db, ctx.remote, ctx, slot) : { remote: ctx.remote, why: {} };
   const need = lacking(remote, placeOfMachine(slot), run.needs ?? []);
+  if (need.length && stale) return { ok: false, reason: `it lacks ${need.join(', ')} (${stale})`, need };
   if (need.length) return { ok: false, reason: `it lacks ${need.map(n => (why[n] ? `${n} (${why[n]})` : n)).join(', ')}`, need };
   const lacked = lackOn(db, run, sheetHash(db, slot, ctx));
   return lacked ? { ok: false, reason: lacked } : { ok: true };

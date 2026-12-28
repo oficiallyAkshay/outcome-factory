@@ -45,10 +45,10 @@ export function whyView(db, { view, explain, remote, heat = null, all = db.ticke
     let spare = rows.filter(r => r === null).length - cut;
     const machine = KINDS[kind];
     while (spare-- > 0) {
-      let code, why, ticket = null, by = null;
+      let sheetGot, code, why, ticket = null, by = null;
       if (kind === 'remote' && Number(view.remoteDownUntil) > now) ({ code, why } = { code: 'machine-down', why: `the other machine takes no new run until ${new Date(view.remoteDownUntil).toISOString().slice(0, 16).replace('T', ' ')} UTC${view.remoteDownReason ? `: ${view.remoteDownReason}` : ''}` });
       else if (kind === 'remote' && view.remoteHeldFor) ({ code, why } = { code: 'over-load', why: 'the other machine is over its load guard, so no new run goes there' });
-      else if (kind !== 'local' && !sheetFor(db, machine, remote ? { far: remote } : {}, now).ok) ({ code, why } = { code: 'no-fresh-sheet', why: `${machine} has no fresh sheet: ${NO_FRESH}` });
+      else if (kind !== 'local' && !(sheetGot = sheetFor(db, machine, remote ? { far: remote } : {}, now)).ok) ({ code, why } = { code: 'no-fresh-sheet', why: `${machine} has no fresh sheet: ${sheetGot.why ?? NO_FRESH}` });
       else if (!waiting.length) ({ code, why } = { code: 'no-ready-ticket', why: 'no ticket is ready to start' });
       else {
         const may = w => byId.has(w.ticket) && !SIDE_JOBS.has(byId.get(w.ticket).job) && (kind !== 'local' || needsHere(db, byId.get(w.ticket), remote)) && mayHost(db, machine, runOf(byId.get(w.ticket)), { remote }).ok;

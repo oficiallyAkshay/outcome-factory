@@ -197,3 +197,35 @@ test('the other Mac keeps the no time limit it sent only when the settings set n
   assert.equal(fromRunner(body, OTHER, ctx({ far: { ...far, noLimit: true } })).minutes, null);
   assert.equal(fromRunner(good({ minutes: 200 }), OTHER, ctx({ far: { ...far, noLimit: true } })).minutes, 90, 'a number is still capped');
 });
+
+test('a sheet from an older build is stale, and a current sheet with a missing thing names it in lacks', async () => {
+  const { open } = await import('../src/db.mjs');
+  const { sheetFor, staleBuild, MIN_BUILD, OTHER, hashOf } = await import('../src/sheets.mjs');
+  const { lackedBySheet } = await import('../src/needs.mjs');
+  const db = open(':memory:', { now: () => 1_800_000_000_000 });
+  const put = body => db.sheetPut({ machine: OTHER, hash: hashOf(body), body: JSON.stringify(body), sent: true });
+  const base = { os: 'mac', repos: ['alpha'], minutes: 120, browser: false, board: true, rewrite: false, vault: false };
+  put({ ...base, build: 'dev' });
+  const old = sheetFor(db, OTHER, {});
+  assert.equal(old.ok, false);
+  assert.equal(old.stale, true);
+  assert.match(old.why, /^stale sheet: build dev is older than cell-/);
+  const current = { ...base, build: MIN_BUILD, engine: true, app: false, lacks: { 'desktop-app': 'Outcome Factory.app is not in /Applications' } };
+  db.sheetPut({ machine: OTHER, hash: hashOf(current), body: JSON.stringify(current), sent: true });
+  const got = sheetFor(db, OTHER, {});
+  assert.equal(got.ok, true);
+  assert.ok(lackedBySheet(got.sheet).some(l => l.name === 'desktop-app' && /not in \/Applications/.test(l.why)));
+  assert.equal(staleBuild('cell-0.0.1'), true);
+  assert.equal(staleBuild('0123abc'), false);
+});
+
+test('a ticket card says the sheet is stale when the newest sheet is from an older build', async () => {
+  const { mayHost } = await import('../src/may-host.mjs');
+  const db = open(':memory:', { now: () => 1_800_000_000_000 });
+  const body = { os: 'mac', repos: ['alpha'], minutes: 120, browser: false, board: false, rewrite: false, vault: false, build: 'dev' };
+  db.sheetPut({ machine: OTHER, hash: 'h', body: JSON.stringify(body), sent: true });
+  const far = { cmd: ['r'], slots: 1, repos: ['alpha'], timeoutMin: 90, has: { here: [], other: [], cells: [] } };
+  const got = mayHost(db, OTHER, { id: 'T-1#1', ticket: 'T-1', step: 'make', needs: ['signed-in-browser'], inputs: 'x' }, { remote: far, sheet: { far } });
+  assert.equal(got.ok, false);
+  assert.match(got.reason, /stale sheet: build dev is older than cell-/);
+});
