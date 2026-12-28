@@ -311,7 +311,7 @@ async function sweep(db, api, say, all = false) {
       db.kvDelete(`${CELL}${c.id}`);
       db.kvDelete(`${JOB}${c.id}`);
       db.kvDelete(`${CELLSAVE}${c.id}`);
-      if (db.alarms().some(a => a.key === `${LEAK}${c.id}`)) db.clearAlarm(`${LEAK}${c.id}`);
+      if (db.alarms().some(a => a.key === `${LEAK}${c.id}`)) db.clearAlarm(`${LEAK}${c.id}`, { counted: false }); // Railway's own lag ended: the engine's retries worked, so no recovery for the repeat rule
       say(`burst cell ${c.id} stopped (${c.why})`);
       out.set(c.id, true);
       continue;
@@ -370,7 +370,7 @@ function starved(db, burst) {
   const short = openBurst(db) && Number(db.kv(WANT) ?? 0) > ready && busy < Math.min(burst.maxCells, limitOf(db, 'burst', burst.cells));
   if (!short) {
     db.kvDelete(WAITED);
-    if (db.alarms().some(a => a.key === STARVED)) db.clearAlarm(STARVED);
+    if (db.alarms().some(a => a.key === STARVED)) db.clearAlarm(STARVED, { counted: false }); // the wait ended by itself: no recovery
     return;
   }
   const since = Number(db.kv(WAITED) ?? 0) || (db.kv(WAITED, now), now);
