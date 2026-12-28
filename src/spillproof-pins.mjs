@@ -55,7 +55,7 @@ export async function pinOne(slug, rel, kernel, limiter, failed = () => {}) {
   // Nothing else merges a pin pull request (the first ones sat 7 hours with green checks), so each is armed to merge itself once its checks pass.
   // The merge method is one the repository allows: rebase when it does (or says nothing), else squash, else a merge commit.
   const method = info.allow_rebase_merge === false ? (info.allow_squash_merge === false ? '--merge' : '--squash') : '--rebase';
-  const arm = async number => {
+  const arm = async (number, fresh = false) => {
     if (!Number.isInteger(number)) return;
     // A repository whose settings the token cannot read shows no allowed method: a refusal of the method names the next one to try.
     const refused = e => /(rebase|squash) merges are not allowed|merge commits are not allowed/i.test(String(e?.message ?? e));
@@ -72,18 +72,19 @@ export async function pinOne(slug, rel, kernel, limiter, failed = () => {}) {
       const clean = /clean status/i.test(String(e?.message ?? e)) || (await gh(['pr', 'view', String(number), '-R', slug, '--json', 'mergeStateStatus']).then(r => JSON.parse(r).mergeStateStatus === 'CLEAN', () => false));
       // A merge that fails is never silent: its reason goes to the caller, which words it in the alarm (a green pull request that stays open names why).
       if (clean) await merge([]).catch(e2 => failed(why(e2)));
-      else failed(`${why(e)}; GitHub does not read it as clean`);
+      // A pull request younger than the grace has its checks running (or its mergeability still computed): that is no fault, the next pass merges it.
+      else if (!fresh) failed(`${why(e)}; GitHub does not read it as clean`);
     }
   };
   if (had.length) {
-    await arm(had[0].number).catch(e => failed(why(e)));
+    await arm(had[0].number, !had[0].created_at || Date.now() - Date.parse(had[0].created_at) <= PIN_GRACE_MS).catch(e => failed(why(e)));
     return had.some(x => !x.created_at || Date.now() - Date.parse(x.created_at) > PIN_GRACE_MS) ? 'open' : 'pending';
   }
   const tip = (await api(`repos/${slug}/git/ref/heads/${encodeURIComponent(base)}`)).object.sha;
   await send(['api', `repos/${slug}/git/refs`, '-f', `ref=refs/heads/${branch}`, '-f', `sha=${tip}`], 'ref').catch(e => { if (!/already exists|422/i.test(String(e?.message ?? e))) throw e; });
   for (const e of edits) await send(['api', '-X', 'PUT', `repos/${slug}/contents/${e.path}`, '-f', `message=Move the Spillproof step to ${rel.tag}`, '-f', `content=${Buffer.from(e.next).toString('base64')}`, '-f', `sha=${e.sha}`, '-f', `branch=${branch}`], `put:${e.path}`);
   const pr = await send(['api', `repos/${slug}/pulls`, '-f', `title=Move the Spillproof step to ${rel.tag}`, '-f', `head=${branch}`, '-f', `base=${base}`, '-f', `body=Pins the Spillproof step to the commit of its ${rel.tag} release.\n\nKind: fix`], 'pull');
-  await arm(Number(JSON.parse(pr || '{}').number)).catch(e => failed(why(e)));
+  await arm(Number(JSON.parse(pr || '{}').number), true).catch(e => failed(why(e)));
   return 'opened';
 }
 

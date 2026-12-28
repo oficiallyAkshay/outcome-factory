@@ -32,6 +32,14 @@ export function npmFaults(npm) {
 export const fieldsOf = npm => ({ package: npm.package.trim(), repo: npm.repo.trim(), workflow: npm.workflow.trim(), environment: String(npm.environment ?? '').trim() });
 export const NPM_BACK = faults => `The npm setup question was refused: ${faults.join('; ')}. Ask only after your other release checks passed, and give the typed fields "npm": {"package","repo","workflow","environment"} (the environment may be empty). The engine writes the card text from them. Send the whole RESULT line again.`;
 
+// A question with no typed "npm" field that still asks about npm setup in its own words (npm trust, a trusted publisher, npm publish).
+const SETUP_WORDS = /\bnpm\s+trust\b|trusted[\s-]+publish|\bnpm\s+publish\b|npm\s+setup/i;
+export function untypedNpmSetup(q) {
+  if (!q || q.npm !== undefined) return false;
+  const parts = [q.text, q.body, ...(q.choices ?? []).flatMap(c => (typeof c === 'string' ? [c] : [c?.label, c?.description])), ...(q.commands ?? [])];
+  return SETUP_WORDS.test(parts.filter(x => typeof x === 'string').join('\n'));
+}
+
 // The one card text of an npm setup, the same for every ask.
 export function npmCard(n) {
   const f = fieldsOf(n);
