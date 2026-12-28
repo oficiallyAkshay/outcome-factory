@@ -21,7 +21,7 @@ import { fileTree, fixLineOf, filePicksUnder, addLines } from './outcome-file.mj
 import { withKey, withAfterRow, withoutLine, stampKeys, doneWhenDetail, tracked, CLOSED_STAGE } from './stage.mjs';
 import { coveredBy, linkLine, engineRepo } from './fixes.mjs';
 import { ENGINE_LINE_TICKET, unservedLines } from './filing-check.mjs';
-import { sealReview, pageTicket, pageFiles, pageFaults, PAGE_METHOD_BACK, matchFaults, MATCH_BACK, designYes, saidAfter, readSaid } from './design-gate.mjs';
+import { sealReview, pageTicket, pageFiles, pageFaults, PAGE_METHOD_BACK, matchFaults, MATCH_BACK, RELOOK_BACK, designYes, saidAfter, readSaid } from './design-gate.mjs';
 import { SCREEN } from './seen-build.mjs';
 import { screenLines, mockLines, hasMock } from './seen-build.mjs';
 import { seenLineFaults, settleSeen, SEEN_LINE_BACK } from './seen-review.mjs';
@@ -31,13 +31,12 @@ import { recordPull } from './pull-record.mjs';
 import { finishedLines, gapLines, gapsOnly, GAPS } from './router.mjs';
 import { ended } from './board-facts.mjs';
 import { handledSince } from './step-fails.mjs';
-import { isFaultFix, testAnswer, watchFix, backToBuild, roundOf, endOf } from './fault-watch.mjs';
+import { isFaultFix, testAnswer, watchFix } from './fault-watch.mjs';
 import { faultTestFault } from '../adapters/agent/result.mjs';
 import { closeOutcome, capDecision, reviewRounds, lineReviewKey, tickMet, REVIEW_ROUNDS } from './outcomes.mjs';
 import { reportData, saveAgentReport } from './report.mjs';
 import { readDue, countProofs, PROOF_SENDS } from './proof-read.mjs';
 import { explainRed } from './proof-why.mjs';
-import { posthogLook } from './posthog-watch.mjs';
 import { servedPage, pageLive } from './page-source.mjs';
 import { proveLines, lineStates } from './proof-watch.mjs';
 import { readAfterRow } from './after.mjs';
@@ -48,7 +47,7 @@ import { hubFor } from './pr-home.mjs';
 import { arm, armedFor } from './auto-merge.mjs';
 import { event } from './until.mjs';
 import { engineUploaded } from './ticket-files.mjs';
-import { shapeFaults, withoutEmpty, ownerAnswerFaults, ownerAnswers, judgedRows, recordFindings, applyWatchAnswer, nameFixOutcome, askFindings, fixMerged, releasedFixes, heldFixes, noteRan, readFixes, revertFixes, reportStillSeen, regroupOnce, putGroups, lookKey, WATCH_MORE, WATCH_STOP } from './watch.mjs';
+import { shapeFaults, withoutEmpty, ownerAnswerFaults, ownerAnswers, judgedRows, applyWatchAnswer, lookKey, WATCH_MORE, WATCH_STOP } from './watch.mjs';
 
 const pullOf = (db, run) => db.pr(run) ?? (() => { throw new Error('no pull request opened in this run'); })();
 
@@ -142,6 +141,7 @@ async function ownerYes(db, run, ticket, outputs, adapters, design) {
     suggestion: 'Merge it', evidence: [what.toLowerCase()], files: dir ? make.attachments.map(f => resolvePath(dir, f)) : [], ...(kept.length ? { attachments: kept } : {}) } });
 }
 
+const MATCHED = 'matched-head:', RELOOK = 'relook:'; // run notes: the commit the page check saw, and the head sent back for a new check
 const REPORT_ROOM = 30_000; // characters of the children's reports a review reads, in all
 export function builtins(adapters, rules = {}) {
   const hub = (ticket, run) => hubFor(adapters, ticket, run);
@@ -176,6 +176,37 @@ export function builtins(adapters, rules = {}) {
     if ((design || needsLook(db, ticket)) && !mayLand(db, run) && (!noPr(outputs) || await unlanded(ctx))) await ownerYes(db, run, ticket, outputs, adapters, design);
     return null;
   };
+  // The commit of the run's branch that the page check looked at.
+  const headOf = async ({ ticket, run, outputs }) => {
+    const h = hub(ticket, run), at = { branch: branchOf(ticket, outputs, {}, adapters.agent?.branchPrefix), ticket: ticket.id };
+    return await Promise.resolve(h?.localHead?.(at)).catch(() => null) ?? (await Promise.resolve(h?.branchFacts?.(at.branch)).catch(() => null))?.tip ?? null;
+  };
+  // After the owner's yes to a look, a commit made while the work lands that changes a page file is checked against that look again,
+  // before anything merges: an error that sends the run back to the check, once for each head. Null when nothing is due.
+  const relook = async (ctx, own, s) => {
+    const { db, run, outputs } = ctx, was = db.meta(`${MATCHED}${run}`), head = s.p?.head;
+    if (!outputs.matched || !was || !head || was === head || db.meta(`${RELOOK}${run}`) === head) return null;
+    const files = await Promise.resolve(own.changedBetween?.(was, head)).catch(() => null);
+    if (!files) return null;
+    if (!files.some(f => SCREEN.test(f))) { db.meta(`${MATCHED}${run}`, head); return null; }
+    await Promise.resolve(own.disarmMerge?.(s.pr)).catch(() => {});
+    db.meta(`${RELOOK}${run}`, head);
+    endLandWait(db, run);
+    return Object.assign(new Error('page files changed while the work lands'), { kind: 'fatal', redoTo: 'match', sendBack: RELOOK_BACK(head) });
+  };
+  // The owner's yes to a changed page that no longer matches the look he approved (an answer that sends it back is read like a merge question).
+  const askRelook = ({ db, ticket }, head, faults) => {
+    const approval = `merge:${ticket.id}:relook:${String(head).slice(0, 12)}`, q = db.entries(ticket.id, 'question').findLast(e => e.body?.approval === approval);
+    const r = ruling(db, ticket.id, q, ['Merge it']);
+    if (r?.go) return;
+    if (r?.stop) throw Object.assign(new Error('the owner did not approve the merge'), { kind: 'fatal' });
+    if (r && !r.sent) throw sendBack(Object.assign(new Error('the owner sent the change back'), { kind: 'fatal' }), ticket.id, q.round, r, 'The merge is not approved. Change this branch and commit.');
+    throw Object.assign(new Error('the page changed while it landed and waits for the owner\'s yes'), { blocked: true, question: { approval, class: 'brand',
+      text: 'The page changed while it landed and no longer matches the look you approved. Merge it?',
+      body: `A commit made while the work landed changed a page, and a fresh reviewer found it differs from the approved look:\n${faults.map(f => `- ${f}`).join('\n')}`,
+      choices: [{ label: 'Merge it', description: 'The changed page goes live as it is now.' }, { label: 'Do not merge', description: 'With a note, the work goes back to be fixed. With no note, the run stops.' }],
+      suggestion: 'Do not merge', evidence: ['page changed while landing'] } });
+  };
   const code = {
     'shell': async ({ step, ticket }) => (await exec('sh', ['-c', step.command ?? 'true'], { env: { OF_TICKET: ticket.id }, timeout: timeoutOf(step) }).catch(content)).trim(),
     'question.ask': ({ db, ticket, step }) => raise(db, ticket.id, { need: { kind: 'ticket' }, text: step.text ?? `Is ${ticket.id} ready to go on?`, body: step.body, choices: step.choices, class: step.class, suggestion: step.suggestion, evidence: step.evidence }, adapters, rules),
@@ -199,9 +230,15 @@ export function builtins(adapters, rules = {}) {
       if (faults.length) { const msg = PAGE_METHOD_BACK(faults); throw Object.assign(new Error(msg), { reask: msg }); }
       return 'the brief, the reference board and a passed review are held';
     },
-    'design.matched': ({ outputs }) => {
-      const faults = matchFaults(outputs);
-      if (faults.length) { const msg = MATCH_BACK(faults); throw Object.assign(new Error(msg), { reask: msg }); }
+    'design.matched': async ctx => {
+      const { db, run, ticket, outputs } = ctx, faults = matchFaults(outputs), again = db.meta(`${RELOOK}${run}`);
+      // A page changed while the work lands and no longer matches the look: the owner is asked before it merges.
+      if (faults.length && again) askRelook(ctx, again, faults);
+      else if (faults.length) { const msg = MATCH_BACK(faults); throw Object.assign(new Error(msg), { reask: msg }); }
+      // The head that was checked: a page file a later commit changes starts the check again (relook).
+      const head = await headOf(ctx);
+      if (head) db.meta(`${MATCHED}${run}`, head);
+      if (again) db.meta(`${RELOOK}${run}`, null);
       return 'a fresh reviewer passed the finished page';
     },
     'design.seal': async ({ db, run, ticket, outputs }) => sealReview(db, { dir: await adapters.agent?.dir?.({ run, ticket }), outputs, ticket, run }),
@@ -269,10 +306,6 @@ export function builtins(adapters, rules = {}) {
       // The proof lines this run files for and never judges. A run that only they start carries an empty `judge`: a line review too.
       const gaps = gapped.map(({ line, why, reason, finished }) => ({ line, why, reason, finished }));
       const lineOnly = judge.length > 0 || (gaps.length > 0 && gapsOnly(db, ticket));
-      // The merged fixes of this watch's findings: a look says for each one it sees again whether its state holds the fix (holdsFix).
-      const fixes = db.findings(ticket.id).filter(f => f.state === 'fixed' && f.fixedIn).map(f => ({ fingerprint: f.fingerprint, ticket: f.fix, fixedIn: f.fixedIn }));
-      // A fixed finding with no `fixedIn` has no fix that anything holds: the proof counts it as a problem, never as fixed.
-      const unfixed = db.findings(ticket.id).filter(f => f.state === 'fixed' && !f.fixedIn).map(f => ({ fingerprint: f.fingerprint, ticket: f.fix ?? null }));
       // A child whose report says Gate FAIL with findings of the owner nobody asked: the apply step asks them (src/build-findings.mjs).
       const unaskedOf = t => { const f = t.kind === 'gate' ? [] : unaskedFindings(db, t.id); return f.length ? { unasked: f.map(x => x.title || x.key) } : {}; };
       // A child's last pull request and the kind it was marked with, so the review can check the kind against the change.
@@ -283,7 +316,7 @@ export function builtins(adapters, rules = {}) {
       // `created` is when the child was made (the stored creation time, never a later sync): a rule that counts days from a ticket reads it.
       return [...kids.map(t => alarmed({ id: t.id, title: t.title, stage: t.stage, kind: t.kind, created: iso(t.created), line: t.line ?? null, ...(t.tie ? { tie: t.tie } : {}), blockers: t.blockers, ...pulled(t), ...told.get(t.id), ...reported(t), ...unaskedOf(t) })),
         ...(own.length ? [{ id: ticket.id, kind: 'outcome', alarms: own }] : []),
-        ...(lines.length ? [{ id: ticket.id, kind: 'lines', database: db.file ? `file:${db.file}?mode=ro` : null, lines, ...(lineOnly ? { judge } : {}), ...(gaps.length ? { gaps } : {}), ...(fixes.length ? { fixes } : {}), ...(unfixed.length ? { problems: unfixed.map(u => `${u.fingerprint} is fixed with no fixedIn${u.ticket ? ` (fix ${u.ticket})` : ''}: no merged change holds it`) } : {}), ...(answers.length ? { answers } : {}), ...(lastAudit(db, ticket.id) ? { audit: lastAudit(db, ticket.id) } : {}) }] : [])];
+        ...(lines.length ? [{ id: ticket.id, kind: 'lines', database: db.file ? `file:${db.file}?mode=ro` : null, lines, ...(lineOnly ? { judge } : {}), ...(gaps.length ? { gaps } : {}), ...(answers.length ? { answers } : {}), ...(lastAudit(db, ticket.id) ? { audit: lastAudit(db, ticket.id) } : {}) }] : [])];
     }),
     // What the review's agent needs to decide a filing shape: the preferences that apply, the open outcomes it may extend, the
     // configured repos, and the owner's picked findings that wait for a shape (src/filing.mjs).
@@ -303,10 +336,6 @@ export function builtins(adapters, rules = {}) {
     'outcome.apply': data(async ({ db, run, ticket, outputs, step }) => (await askChildFindings(db, adapters, rules, ticket.id), applyReview(db, run, ticket, outputs, adapters, rules, { rounds: step.rounds ?? rules.policy?.reviewRounds ?? REVIEW_ROUNDS, redo: !!step.onFail })
       .then(done => { lookedAtGaps(db, run, ticket.id, outputs, done); return done; })
       .catch(e => { throw e?.reask ? e : Object.assign(e instanceof Error ? e : new Error(String(e)), { reask: reviewRedo(e) }); }))),
-    // The PostHog watcher's look (src/posthog-watch.mjs): its answer is an outcome review that waits, read by outcome.apply.
-    'posthog.look': ({ db, ticket, step }) => posthogLook({ db, ticket, step, adapters, fetchFn: adapters.fetch }),
-    // A grouping look starts its agent only when the look found new reports (src/watch.mjs groupContext).
-    'watch.fresh': data(({ outputs }) => Object.values(outputs).some(v => Array.isArray(v?.fresh) && v.fresh.length > 0)),
     'github.release': async ({ run, ticket, step }) => hub(ticket, run).release({ tag: step.tag, title: step.title, notes: step.notes, target: step.target, ticket: ticket.id }),
   };
   // Nothing of this run is off main. Unless the owner had its stopped lines taken out (OSS-3502): then main holds none of it, and the
@@ -324,8 +353,6 @@ export function builtins(adapters, rules = {}) {
       db.addEntry({ ticket: ticket.id, kind: 'finding', key: `landed:${run}:${n}`, body: { run, merged: n, head: p.head ?? null } });
     }
     db.addEvent({ key: `engine:merged:${run}:${n}`, source: 'engine', type: 'pr.merged', ticket: ticket.id, payload: { number: n } }, { handled: true });
-    // A watch finding fixed by this ticket is fixed now, in the state that holds the merge (src/watch.mjs).
-    await fixMerged(db, ticket.id, own, n);
   };
   // A fault fix names the test that reproduces the cause, in a file its change holds (src/fault-watch.mjs). The end of the agent's step asks
   // for it first (src/end-checks.mjs faultTest); this reads the files the merge holds.
@@ -433,12 +460,14 @@ export function builtins(adapters, rules = {}) {
       }
       // Checks that are no budget refusal: when the probe's started, the waiting pull requests run again, the oldest first.
       if (n !== null) await budgetOver(db, { ticket, rerun: rerunOf });
+      if (n !== null && ['checks', 'green'].includes(s.on)) { const again = await relook(ctx, own, s); if (again) throw again; }
       // A branch GitHub cannot rebase-merge (it holds a merge commit, in a repository that takes only rebase merges): the engine makes its
       // one commit with REST only, on any machine, with no agent and no slot, once for each head, as soon as a head with a merge commit is seen: while its checks still run, so they run once, on the new head.
       if ((s.on === 'checks' || (s.on === 'green' && !s.p.checks?.missing?.length)) && n !== null && own.oneCommit && s.p?.head && !db.entrySeq(`own-commit:${run}:${s.p.head}`)) {
         const note = body => db.addEntry({ ticket: ticket.id, kind: 'finding', key: `own-commit:${run}:${s.p.head}`, body: { run, ...body } });
         const made = await Promise.resolve(own.oneCommit(n)).catch(err => { if (err?.retryAt || err?.rateLimited) throw err; note({ error: String(err?.message ?? err) }); return null; });
-        if (made?.head) { note({ head: made.head }); if (s.on === 'checks') await arm(db, { run, ticket, hub: own, pr: n, p: { ...s.p, head: made.head, armed: false } }); return holdOn({ pr: n, head: made.head, next: looked + START_MS }); }
+        if (made?.head) { note({ head: made.head }); if (db.meta(`${MATCHED}${run}`) === s.p.head) db.meta(`${MATCHED}${run}`, made.head); // its tree is the checked one
+           if (s.on === 'checks') await arm(db, { run, ticket, hub: own, pr: n, p: { ...s.p, head: made.head, armed: false } }); return holdOn({ pr: n, head: made.head, next: looked + START_MS }); }
         if (made === false) note({ same: true });
       }
       // GitHub merges it once the checks pass (src/auto-merge.mjs). A pull request that just passed gets a moment for that before its agent starts.
@@ -643,17 +672,6 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
   const onPick = new Set((r.tickets ?? []).filter(waitsOnPick).flatMap(t => [t.line].flat()));
   if (onPick.size && r.lines) r = { ...r, lines: r.lines.map(l => (onPick.has(l?.line) && l.waits === undefined ? { ...l, waits: 'owner' } : l)) };
   if (!only) {
-    let due = [];
-    const reverts = [], stillSeen = [];
-    // The finding questions open from before the watch grouped by root problem close once, and their findings are grouped again.
-    if (Array.isArray(r.seen)) regroupOnce(db, ticket.id, adapters.tracker?.name);
-    // A grouping look's groups (the PostHog watcher's group step), put on the findings they name once this look's are kept.
-    const groups = Object.values(outputs).flatMap(v => (Array.isArray(v?.groups) ? v.groups : []));
-    // The fix tickets this watch filed, read first: a stopped one sets its finding back to new, with the reason (src/watch.mjs).
-    const why = await readFixes(db, ticket.id, adapters);
-    // A fixed finding that names its merge commit names the version once a release holds it, before this look's findings are kept;
-    // a merged fix in no release starts one, and one still in none after a day is asked again with what failed (src/watch.mjs).
-    for (const [fp, text] of await releasedFixes(db, ticket.id, t => adapters.githubFor?.(t) ?? adapters.github, policy, now)) why.set(fp, text);
     db.tx(() => {
       // A proof line's state is the engine's, from the check-ins of its proof check (src/proof-watch.mjs lineStates).
       judged = r.lines?.length ? db.judgeLines(ticket.id, run, judgedRows(r, db.lines(ticket.id), now, policy, lineStates(db, ticket.id, now), db.run(run)?.started ?? now)) : db.lines(ticket.id);
@@ -667,31 +685,11 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
         const withAfter = parent && withAfterRow(db.ticket(ticket.id).body, parent.line, parent.text, readAfterRow(l.afterRow).after ?? []);
         if (withAfter) db.rebody(ticket.id, withAfter);
       }
-      if (r.fixOutcome) nameFixOutcome(db, ticket.id, r.fixOutcome.trim());
-      if (Array.isArray(r.seen) && r.seen.length) due = recordFindings(db, ticket.id, r.seen, { reverts, stillSeen });
-      if (groups.length) putGroups(db, ticket.id, groups);
       if (part) judged = judged.filter(l => part.has(l.line));
       const open = judged.filter(l => l.state !== 'met' && l.state !== 'wait').map(l => l.line);
       if (r.verdict === 'met' && open.length) throw new Error(`the review said met, but ${open.length > 1 ? 'lines' : 'line'} ${open.join(', ')} ${open.length > 1 ? 'are' : 'is'} not met`);
     });
     await tickMet(db, ticket, adapters);
-    // A look that reports what it saw confirms each fix whose finding it has not seen on the fix's version for the stop window.
-    if (Array.isArray(r.seen)) { noteRan(db, ticket.id, r.ran); await heldFixes(db, ticket.id, adapters, policy, now); }
-    // Each finding due a question is asked on its own question ticket under the fix outcome (src/watch.mjs), never on this outcome.
-    // A fix after which the finding still shows is reverted, and the finding is asked again; a stopped fix's finding is asked again.
-    // A watched fix is never copied: a closed one opens again, an open one is reverted (a placed finding) and goes back to its build behind
-    // the revert, or goes back with no revert (no place, or one fix for several findings). After two send-backs the finding is asked again.
-    const sent = new Set();
-    const back = (items, revertIds) => { for (const fp of backToBuild(db, ticket.id, items, revertIds, adapters.tracker)) sent.add(fp); };
-    // A fix the engine ended is opened again with no revert; a fix sent back twice is asked again; any other fix is reverted, as before.
-    const toRevert = reverts.filter(v => { const t = db.ticket(v.fix), why = endOf(db, v.fix)?.body?.read?.reason; return t && why !== 'confirmed' && why !== 'unconfirmed' && (ended(t) || roundOf(db, v.fix) < 2); });
-    const made = await revertFixes(db, ticket.id, toRevert, adapters);
-    for (const v of made) why.set(v.fingerprint, `The fix ${v.fix} did not hold: ${v.id} reverts it, with no merge question.${v.state ? ` It still shows on ${v.state}, a version that holds the fix.` : ''}`);
-    back(reverts, new Map(made.map(v => [v.fingerprint, v.id])));
-    back(stillSeen);
-    await reportStillSeen(db, ticket.id, stillSeen.filter(x => !sent.has(x.fingerprint)), adapters);
-    for (const fp of sent) why.delete(fp);
-    await askFindings(db, ticket.id, [...due, ...why.keys()].filter(fp => !sent.has(fp)), adapters, rules, why);
     // Each proof line's mark, from its check-ins and its lock (src/proof-watch.mjs).
     await proveLines(db, ticket.id);
   }
