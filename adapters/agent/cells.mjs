@@ -37,11 +37,19 @@ export function placesHeld(db, remote) {
   const other = limitOf(db, 'remote', remote.slots) > 0, cellsOn = !!(openBurst(db) || burstCells(db).length) && limitOf(db, 'burst', 1) > 0;
   return [other && 'other', cellsOn && 'cells', 'here'].filter(Boolean);
 }
-// The places this run may still go, in the order of the rule: the other places it has not failed on, else this machine unless it failed
-// here too. [] once it failed on every place the settings hold. runId null: a new pick, which failed nowhere.
-export function placesLeft(db, runId, remote) {
+// The places this run has not failed on, in the order of the rule: the other places it has not failed on, else this machine unless it
+// failed here too. [] once it failed on every place the settings hold: the run that fails again then has no place left (moveOn). runId
+// null: a new pick, which failed nowhere.
+function untried(db, runId, remote) {
   const failed = failedOn(db, runId), away = placesHeld(db, remote).filter(p => p !== 'here' && !failed.has(p));
   return away.length ? away : failed.has('here') ? [] : ['here'];
+}
+// Where this run may go now, in the order of the rule: the places it has not failed on. Once it failed on every place the settings hold
+// and its retry came, it goes on at the last place, this machine, so a waiting run always has a place. Every question of where a waiting
+// run may go reads this; only moveOn asks whether a place is left after another failure (untried).
+export function placesLeft(db, runId, remote) {
+  const left = untried(db, runId, remote);
+  return left.length ? left : ['here'];
 }
 export const mayHere = (db, runId, remote) => placesLeft(db, runId, remote)[0] === 'here';
 
@@ -57,7 +65,7 @@ export function failPlace(db, runId, why, remote = undefined, { at = kindOf(plac
   db.kvJson(`${FAILED_AT}${runId}`, [...was, { at, why: String(why ?? 'no reason given').slice(0, 300) }]);
   leaveFar(db, runId);
   if (moved) db.kv(`${MOVED}${runId}`, db.now());
-  return remote === undefined ? ['here'] : placesLeft(db, runId, remote);
+  return remote === undefined ? ['here'] : untried(db, runId, remote);
 }
 // A run placed away whose next step cannot go there (it rewrites its branch, which needs a force push no job service makes) fails on that
 // place between two steps (src/runner.mjs): it waits before its next agent step until it is placed again. False: it holds no place away.
