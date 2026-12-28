@@ -8,6 +8,7 @@
 //   closed   (db, id) => null (no such object) | { closed: boolean, words }: a closed object's chat is read only, and `words` say so
 //   acts     [{ id, label, route | form, needsReason, quick, by: 'owner' }]: what a reply may propose and the owner may press
 //            route: "METHOD /api/path/:param" run through the engine's own route; form: the name of an app form it opens
+//            takes: 'text' | 'ticket' (optional): the proposal carries the proposed text of an edit, or the proposed ticket to file
 //   params   (db, id) => { name: value }: fills the :params of an act's route
 // The app reads the contracts from GET /api/chats/contracts, so there is one list. An act is run only when the owner presses it, through
 // its own route: the service never runs one, and `by` is always 'owner'.
@@ -37,6 +38,7 @@ export function contractFaults(c) {
     if (!a?.route && !a?.form) out.push(`${at} has neither an engine route nor a named app form`);
     if (a?.route && a?.form) out.push(`${at} has both a route and a form`);
     if (a?.route && !ROUTE.test(String(a.route))) out.push(`${at} has a route that is not "METHOD /api/path"`);
+    if (a?.takes !== undefined && !['text', 'ticket'].includes(a.takes)) out.push(`${at} takes text or ticket`);
     if (a?.form !== undefined && (typeof a.form !== 'string' || !a.form.trim())) out.push(`${at} has a form with no name`);
     if (a?.by !== 'owner') out.push(`${at} can run without the owner pressing it (by is owner)`);
   }
@@ -61,10 +63,7 @@ export const QUESTION = {
     return db.openQuestion(ticket) ? { closed: false, words: '' } : { closed: true, words: 'This question is answered or closed. Its chat is read only.' };
   },
   params: (db, ticket) => ({ ticket }),
-  acts: [
-    { id: 'answer', label: 'Answer', route: 'POST /api/tickets/:ticket/answer', needsReason: false, quick: true, ...OWNER },
-    { id: 'reword', label: 'Reword the question', route: 'PUT /api/questions/:ticket', needsReason: false, quick: false, ...OWNER },
-  ],
+  acts: [], // a chat never answers a question: the owner answers it on its own card
 };
 
 // A proof is an outcome and the key of its line, written `<outcome>:<key>`: an edited proof keeps the key, so it keeps its chat.
@@ -95,8 +94,13 @@ export const PROOF = {
   params(db, id) { const l = lineOfProof(db, id); return l ? { id: splitProof(id).outcome, line: l.line } : {}; },
   acts: [
     { id: 'check', label: 'Check now', route: 'POST /api/tickets/:id/lines/:line/check', needsReason: false, quick: true, ...OWNER },
-    { id: 'edit', label: 'Edit the proof', form: 'proof-editor', needsReason: false, quick: false, ...OWNER },
-    { id: 'remove', label: 'Remove the proof', route: 'DELETE /api/tickets/:id/lines/:line/proof', needsReason: true, quick: false, ...OWNER },
+    // The same route with { count: true }: the reading counts as a scheduled one does.
+    { id: 'check-count', label: 'Check and count', route: 'POST /api/tickets/:id/lines/:line/check', body: { count: true }, needsReason: false, quick: true, ...OWNER },
+    { id: 'met', label: 'Mark met', route: 'POST /api/tickets/:id/lines/:line/met', needsReason: true, quick: true, ...OWNER },
+    { id: 'remove', label: 'Remove the proof', route: 'DELETE /api/tickets/:id/lines/:line/proof', needsReason: true, quick: true, ...OWNER },
+    { id: 'edit', label: 'Open the edit', form: 'proof-editor', takes: 'text', needsReason: false, quick: false, ...OWNER },
+    // The proposed ticket is filed under this proof's line through the one ticket door.
+    { id: 'file', label: 'File the ticket', route: 'POST /api/tickets/:id/lines/:line/file', takes: 'ticket', needsReason: false, quick: false, ...OWNER },
   ],
 };
 
@@ -113,7 +117,7 @@ export function registerKind(c) {
 
 // The contract as the app reads it: no function, each route as a shape.
 export const publicContract = c => ({ kind: c.kind, noun: c.noun, example: c.example, files: c.files,
-  acts: c.acts.map(a => ({ id: a.id, label: a.label, ...(a.route ? { route: a.route } : { form: a.form }), needsReason: a.needsReason, quick: a.quick })) });
+  acts: c.acts.map(a => ({ id: a.id, label: a.label, ...(a.route ? { route: a.route } : { form: a.form }), ...(a.body ? { body: a.body } : {}), ...(a.takes ? { takes: a.takes } : {}), needsReason: a.needsReason, quick: a.quick })) });
 // An act's route with the object's own ids in it: "POST /api/tickets/A-1/lines/2/check".
 export function routeOf(c, db, id, act) {
   const p = c.params?.(db, id) ?? {};
