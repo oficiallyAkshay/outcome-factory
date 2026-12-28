@@ -1,0 +1,171 @@
+// `trial run reader`: the front process against a full read on a copy of the board, the live sample, the guard rules of the change
+// and the limits that keep the trial out of the way.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { fileURLToPath } from 'node:url';
+import { trialGuard, READERS } from '../src/trial.mjs';
+import { runReaderTrial, lockTrial, checkDisk, REPLAY, MAX_RSS } from '../src/trial-reader.mjs';
+import { cleanTrialCopies } from '../src/trial-changes.mjs';
+import { createSampler, judge } from '../src/front-sample.mjs';
+import { createFront } from '../src/front.mjs';
+
+const root = fileURLToPath(new URL('..', import.meta.url));
+function setup() {
+  const dir = mkdtempSync(join(tmpdir(), 'trial-reader-'));
+  writeFileSync(join(dir, 'board.db'), '');
+  return { dir, db: join(dir, 'board.db'), g: trialGuard({ file: join(dir, 'trial.json'), root }) };
+}
+const quick = { lowPriority: false, timePass: false, wait: 3000 };
+
+test('the replay is at least 5,000 changes and the limit is 1 GB', () => { assert.ok(REPLAY >= 5000); assert.equal(MAX_RSS, 1024 ** 3); });
+
+test('a passed trial replays every kind of change, records its memory, run time and pass times, and switches on', async () => {
+  const { dir, db, g } = setup();
+  try {
+    const { record, on } = await runReaderTrial({ guard: g, dbFile: db, replay: 36, ...quick, timePass: true });
+    assert.equal(record.result, 'passed', JSON.stringify(record.steps));
+    assert.equal(record.checks, 36); assert.equal(record.mismatches, 0); assert.equal(on, true);
+    assert.ok(record.peakRssBytes > 0 && record.peakRssBytes < MAX_RSS); assert.ok(record.runMs > 0);
+    assert.equal(typeof record.passMs.without, 'number'); assert.equal(typeof record.passMs.with, 'number');
+    assert.equal(g.active('reader'), true);
+    assert.deepEqual(readdirSync(dir).filter(f => f.includes('.trial-')), [], 'the copy is deleted at the end');
+    assert.equal(existsSync(`${db}.reader-trial.lock`), false);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a trial that stops above the memory limit is no pass and leaves the change off', async () => {
+  const { dir, db, g } = setup();
+  try {
+    await assert.rejects(runReaderTrial({ guard: g, dbFile: db, replay: 30, ...quick, maxRss: 1 }), /stopped: it holds \d+ bytes of memory, over the limit of 1/);
+    assert.equal(g.active('reader'), false); assert.equal(g.valid('reader'), false);
+    assert.deepEqual(readdirSync(dir).filter(f => f.includes('.trial-')), []);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('the disk is checked before the board is copied', async () => {
+  const { dir, db, g } = setup();
+  try {
+    assert.throws(() => checkDisk(db, () => 0), /0 bytes of disk are free/);
+    await assert.rejects(runReaderTrial({ guard: g, dbFile: db, replay: 5, ...quick, free: () => 0 }), /stopped before it copied the board/);
+    assert.deepEqual(readdirSync(dir).filter(f => f.includes('.trial-')), [], 'nothing was copied');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a second trial is refused while one runs, and a lock of a dead process is taken over', () => {
+  const { dir, db } = setup();
+  try {
+    const unlock = lockTrial(db);
+    assert.throws(() => lockTrial(db), /already runs/);
+    unlock();
+    const dead = spawnSync(process.execPath, ['-e', '']).pid;
+    writeFileSync(`${db}.reader-trial.lock`, String(dead));
+    lockTrial(db)();
+    assert.equal(existsSync(`${db}.reader-trial.lock`), false);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('the trial waits between changes while the engine holds back new jobs', async () => {
+  const { dir, db, g } = setup();
+  try {
+    let polls = 0;
+    const { record } = await runReaderTrial({ guard: g, dbFile: db, replay: 12, ...quick, holdPollMs: 5, holdBack: () => ++polls <= 4 });
+    assert.equal(record.waitedForHoldBack, 4); assert.equal(record.result, 'passed');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a killed trial leaves no copy after the engine starts again', () => {
+  const { dir, db } = setup();
+  try {
+    const dead = spawnSync(process.execPath, ['-e', '']).pid;
+    const left = join(dir, `board.db.trial-${dead}-abc`), mine = join(dir, `board.db.trial-${process.pid}-abc`);
+    mkdirSync(left); writeFileSync(join(left, 'board.db'), 'x'); mkdirSync(mine);
+    cleanTrialCopies(db);
+    assert.equal(existsSync(left), false); assert.equal(existsSync(mine), true, 'a copy of a live trial stays');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('an update that changes a file of the front process keeps the pass valid and starts no trial', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'trial-reader-files-'));
+  try {
+    mkdirSync(join(dir, 'src'));
+    writeFileSync(join(dir, 'src/front.mjs'), 'one'); writeFileSync(join(dir, 'src/front-helper.mjs'), 'one'); writeFileSync(join(dir, 'src/held-rows.mjs'), 'one');
+    const g = trialGuard({ file: join(dir, 'trial.json'), root: dir });
+    g.record('reader', { checks: 5000, mismatches: 0 }); g.turnOn('reader');
+    g.record('changes', { checks: 9, mismatches: 0 }); g.turnOn('changes');
+    writeFileSync(join(dir, 'src/front.mjs'), 'two'); writeFileSync(join(dir, 'src/held-rows.mjs'), 'two'); // an update
+    let ran = 0;
+    assert.equal(await g.decide('reader', async () => { ran++; return { checks: 1, mismatches: 0 }; }), 'new');
+    assert.equal(ran, 0); assert.equal(g.valid('reader'), true); assert.equal(g.active('reader'), true);
+    assert.equal(g.valid('changes'), false, 'a change that is not stable still goes stale');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('50 clean readings in a row count as 50', () => {
+  const { dir, g } = setup();
+  try {
+    let t = 1_000_000;
+    const timed = trialGuard({ file: join(dir, 'timed.json'), root, now: () => t });
+    timed.record('reader', { checks: 5000, mismatches: 0 }); timed.turnOn('reader');
+    for (let i = 0; i < 50; i++) { timed.reading('reader', READERS.reader({ front: 1, slowReads: 0, bytes: 1, differences: 0, behindMs: 0 })); t += 1000; }
+    const n = JSON.parse(readFileSyncSafe(join(dir, 'timed.json'))).reader.readings.length;
+    assert.equal(n, 50);
+    assert.equal(timed.check('reader'), 1);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+const readFileSyncSafe = f => spawnSync('cat', [f], { encoding: 'utf8' }).stdout;
+
+test('a reading with a difference or an answer more than 2 seconds behind is bad', () => {
+  assert.equal(READERS.reader({ front: 1, slowReads: 0, bytes: 1, differences: 1 }).ok, false);
+  assert.equal(READERS.reader({ front: 1, slowReads: 0, bytes: 1, behindMs: 2001 }).ok, false);
+  assert.equal(judge({ differences: 0, heldChange: 9, boardChange: 9, behindSince: null, now: 0 }).ok, true);
+});
+
+const rows = n => Array.from({ length: n }, (_, i) => ({ id: `T-${i}`, title: `t${i}` }));
+function sampler({ planted, board, now }) {
+  const state = { change: board, rows: rows(3) };
+  const s = createSampler({ read: async () => ({ rows: structuredClone(state.rows), change: state.change }), peek: async () => state.change, now: () => now.t, sleep: async ms => { now.t += ms; }, pollMs: 100 });
+  return { s, state };
+}
+
+test('a planted wrong row gives a bad reading', async () => {
+  const now = { t: 0 }, { s, state } = sampler({ board: 7, now });
+  await s.fill(); s.heldChange = 7;
+  assert.equal((await s.sample()).ok, true);
+  state.change = 8; s.heldChange = 8; s.held.set('T-1', { id: 'T-1', title: 'wrong' });
+  const r = await s.sample();
+  assert.equal(r.ok, false); assert.equal(r.differences, 1);
+});
+
+test('an answer 5 seconds old gives a bad reading, and a sample of an unchanged board gives none', async () => {
+  const now = { t: 0 }, { s, state } = sampler({ board: 7, now });
+  await s.fill(); s.heldChange = 7;
+  assert.equal(await s.sample().then(r => r.ok), true);
+  assert.equal(await s.sample(), null, 'the board did not change');
+  state.change = 8; state.rows[0] = { id: 'T-0', title: 'new' }; // the stream never delivers it
+  s.behindSince = now.t - 5000; // the held board has been behind for 5 seconds
+  const r = await s.sample();
+  assert.equal(r.ok, false); assert.ok(r.behindMs >= 5000);
+});
+
+test('with the change off the old way answers the next read', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'trial-reader-front-'));
+  const sock = join(dir, 'e.sock');
+  const engine = createServer((req, res) => { res.writeHead(200, { 'content-type': 'application/json', 'x-change': '3' }); res.end('[]'); });
+  await new Promise(r => engine.listen(sock, r));
+  let on = true;
+  const readings = [];
+  const front = createFront({ socket: sock, token: 't', on: () => on, sampleMs: 0, onReading: r => readings.push(r), log: () => {} });
+  await new Promise(r => front.listen(0, '127.0.0.1', r));
+  const get = () => fetch(`http://127.0.0.1:${front.address().port}/api/tickets`, { headers: { authorization: 'Bearer t' } });
+  try {
+    await get(); // the first read goes to the engine and is kept
+    assert.equal((await get()).headers.get('x-answered-by'), 'front');
+    on = false; // a bad reading switched it off
+    assert.equal((await get()).headers.get('x-answered-by'), null);
+  } finally { front.close(); await new Promise(r => engine.close(r)); rmSync(dir, { recursive: true, force: true }); }
+});
