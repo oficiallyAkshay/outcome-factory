@@ -11,6 +11,7 @@ tests/serve-idle-replay.test.mjs # measures the CPU of its engine, and a poll cu
 tests/moved-run-waits-for-cell.test.mjs # the admitted run's agent never ends, so the step's deadline timer stays open past the test
 tests/signed-in-browser.test.mjs # starts one real hidden Chrome for Testing on a throwaway folder and waits for its port
 tests/browser-live-check.test.mjs # starts one Chrome for Testing on a throwaway folder and stand-in sites on 127.0.0.1
+tests/browser-write-block.test.mjs # starts one throwaway browser, a keeper and stand-in sites on 127.0.0.1; the browser and its folder must end before the process shares
 tests/ask-classes.test.mjs # starts a stand-in limiter process (tests/fixtures/limiter-stub.mjs) that ends with the process
 tests/outgoing-guard.test.mjs # starts a stand-in limiter process (tests/fixtures/limiter-stub.mjs) that ends with the process
 tests/protected-push.test.mjs # starts a stand-in limiter process (tests/fixtures/limiter-stub.mjs) that ends with the process
