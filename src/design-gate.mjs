@@ -70,7 +70,7 @@ export const ASK_DESIGN = (faults, q = '') => `The engine did not show the owner
 
 // The one line the owner reads under a look question: which steps ran and which did not, with the reason.
 export function stepsLine(outputs = {}, runbook = null) {
-  const ids = (runbook?.steps ?? []).map(s => s.id).filter(id => id !== 'ask' && id !== 'report');
+  const ids = (runbook?.steps ?? []).map(s => s.id).filter(id => !['ask', 'report', 'look', 'land', 'landed'].includes(id));
   const ran = ids.filter(id => outputs[id] && !outputs[id].skipped);
   const miss = ids.filter(id => !ran.includes(id));
   const reviews = outputs.seal?.rounds ?? 1;
