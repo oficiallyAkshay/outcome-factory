@@ -848,9 +848,14 @@ export function takeInstructions(db, ticket, run, step, taken = []) {
   const given = new Set(all.filter(e => e.body.given).map(e => e.body.given));
   const mine = e => (e.key.includes(PROOF_RUN) ? e.key.includes(`${run}:`) : !String(run ?? '').includes(PROOF_RUN));
   const out = [];
+  // A send-back of the landing says what the pull request shows at that moment, so a later one of the same run replaces it: the older one is
+  // taken and not told. The one for a fault's test (landing 'test') asks for work of its own and always stays.
+  const state = e => e.key.startsWith(`redo:${run}:`) && e.body.landing && e.body.landing !== 'test';
+  const newest = all.findLast(state);
   for (const e of all) {
     if (e.body.given || given.has(e.key) || !mine(e)) continue;
     taken.push(e.key);
+    if (state(e) && e !== newest) continue;
     out.push((oldConflict(e.body) ? e.body.text.replace(REBASE_TEXT, MERGE_TEXT) : e.body.text) + reportRead(db, ticket, e.key));
   }
   return out;

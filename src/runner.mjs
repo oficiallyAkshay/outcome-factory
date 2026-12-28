@@ -331,6 +331,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
     // (as src/end-checks.mjs undoneBack does): a send-back used up by an earlier round never stops the redo's own fault. Redos are bounded.
     const redoTag = () => { const n = redosOf(db, ticket.id, run); return n ? `:redo${n}` : ''; };
     // Why the step starts (src/db.mjs START_WHY): from what it was left in, then a send-back or a retry. Only a start anew counts toward a loop.
+    let taken = []; // the keys of the instructions the agent of this step was last started with
     let why = { running: 'restart', interrupted: 'resume', waiting: 'answer', redo: 'redo', failed: 'retry' }[prior?.state] ?? 'first';
     for (;;) {
       // A run that left its place (leavePlace) goes on only into a place the controller gives it (src/place.mjs goOn): it
@@ -362,7 +363,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           const lastBrief = db.runInputs(run).filter(i => i.role === 'brief').at(-1);
           if (lastBrief && String(db.blob(lastBrief.hash)?.data) !== `${live.title ?? ''}\n${live.body ?? ''}`)
             db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `changed:${run}:${sid}:${live.updated}`, body: { text: 'The ticket text changed since your last step. Read the new text above and change your work to match it.' } });
-          const taken = [];
+          taken = [];
           const instructions = takeInstructions(db, ticket.id, run, sid, taken);
           // Only send-backs pending: the step resumes the session they name. Any other news (an answer, a changed ticket) starts fresh.
           const pending = db.entries(ticket.id, 'instruction').filter(x => taken.includes(x.key));
@@ -458,6 +459,9 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         if (e?.waiting?.condition === MERGE_WAIT && step.kind === 'agent' && !scope && landsLater(runbook, step)) {
           const o = { status: 'done', result: String(e.waiting.reason ?? ''), landing: true };
           if (lands) holdLanding(db, run);
+          // The agent did what it was told as far as its checks. Left as not given, a send-back for checks that failed at an older commit led
+          // every later round, and the agent merged main into a green branch, which started all its tests again (live, 2026-12-28).
+          giveInstructions(db, ticket.id, run, sid, taken);
           db.setStep(run, sid, 'done', o); outputs[step.id] = o;
           break;
         }
