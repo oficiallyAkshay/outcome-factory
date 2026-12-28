@@ -89,8 +89,8 @@ export function createSampler({ read, peek, now = Date.now, sleep = timeSleep, p
       for (let t = 0; t < 5; t++) {
         full = await read();
         since = now();
-        while (s.heldChange < full.change && now() - since <= BEHIND_MS) { await sleep(pollMs); await (running ?? Promise.resolve()).catch(() => {}); }
-        if (s.heldChange <= full.change) break;
+        while (s.heldChange < full.change && now() - since <= BEHIND_MS && countDifferences(s.held, full.rows) > 0) { await sleep(pollMs); await (running ?? Promise.resolve()).catch(() => {}); }
+        if (s.heldChange <= full.change || countDifferences(s.held, full.rows) === 0) break;
       }
       return { full, since, d: countDifferences(s.held, full.rows) };
     };
@@ -101,7 +101,7 @@ export function createSampler({ read, peek, now = Date.now, sleep = timeSleep, p
       await sleep(settleStepMs); await (running ?? Promise.resolve()).catch(() => {});
       ({ full, since, d } = await once());
     }
-    s.behindSince = s.heldChange < full.change ? since : null;
+    s.behindSince = d > 0 && s.heldChange < full.change ? since : null; // equal rows are current, whatever the change number
     const r = judge({ differences: d, heldChange: s.heldChange, boardChange: full.change, behindSince: s.behindSince, now: now() });
     s.last = full.change;
     return r;

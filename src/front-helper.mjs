@@ -58,7 +58,7 @@ function look() {
 }
 
 parentPort.on('message', m => {
-  if (m.type === 'want') { wanted.set(m.key, m.path); if (wanted.size > 40) wanted.delete(wanted.keys().next().value); round(); }
+  if (m.type === 'want') { wanted.set(m.key, m.path); if (wanted.size > 16) wanted.delete(wanted.keys().next().value); round(); }
   else if (m.type === 'drop') wanted.delete(m.key);
   else if (m.type === 'wake') round();
   else if (m.type === 'stop') { clearTimeout(timer); try { db?.close(); } catch {} process.exit(0); }
