@@ -29,7 +29,11 @@ export function failedAt(db, runId) {
   if (!runId) return [];
   try { const v = db.kvJson(`${FAILED_AT}${runId}`); return Array.isArray(v) ? v : []; } catch { return []; }
 }
-export const failedOn = (db, runId) => new Set(failedAt(db, runId).map(f => f.at));
+// A fault of the run itself, not of the place: its pictures or files sit in that run's folder only, or it needed the live engine. It says
+// nothing about whether the place can host the ticket, so a place that gave it counts as failed only from its second such fault (a run
+// that keeps failing the same way there is not sent back for ever).
+export const runLocalFault = why => /pictures?\b[^.]*\b(never reach|sit in|only in)|\b(attached )?files?\b[^.]*\b(sit|left|stay)\b[^.]*\b(run'?s? )?folder|\blive engine\b/i.test(String(why ?? ''));
+export const failedOn = (db, runId) => new Set(failedAt(db, runId).filter(f => !f.local || f.at === 'here' || f.n >= 2).map(f => f.at));
 // The places the settings hold now: the other machine while its slots are above 0, Railway cells while a burst is open or a cell is up and
 // their limit is above 0, and this machine always. With no remote slots there is this machine alone.
 export function placesHeld(db, remote) {
@@ -61,8 +65,9 @@ export const mayHere = (db, runId, remote) => placesLeft(db, runId, remote)[0] =
 export const MOVED = 'cell:moved:'; // cell:moved:<run id> = the run left its place and has not been placed again
 export const movedHere = (db, runId) => db.kv(`${MOVED}${runId}`) !== null;
 export function failPlace(db, runId, why, remote = undefined, { at = kindOf(placeOf(db, runId)), moved = false } = {}) {
-  const was = failedAt(db, runId).filter(f => f.at !== at);
-  db.kvJson(`${FAILED_AT}${runId}`, [...was, { at, why: String(why ?? 'no reason given').slice(0, 300) }]);
+  const all = failedAt(db, runId), was = all.filter(f => f.at !== at), local = runLocalFault(why);
+  const n = local ? 1 + (all.find(f => f.at === at && f.local)?.n ?? 0) : 0;
+  db.kvJson(`${FAILED_AT}${runId}`, [...was, { at, why: String(why ?? 'no reason given').slice(0, 300), ...(local ? { local: true, n } : {}) }]);
   leaveFar(db, runId);
   if (moved) db.kv(`${MOVED}${runId}`, db.now());
   return remote === undefined ? ['here'] : untried(db, runId, remote);
