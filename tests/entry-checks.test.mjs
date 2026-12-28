@@ -27,3 +27,9 @@ test('the openapi spec declares the restart body', () => {
   const body = spec.paths['/api/tickets/{id}/restart'].post.requestBody;
   assert.equal(body.content['application/json'].schema.properties.note.type, 'string');
 });
+
+test('a job waits 30 seconds for its turn to write, and the engine 5', () => {
+  const wait = db => db.raw.prepare('PRAGMA busy_timeout').get().timeout;
+  assert.equal(wait(open(':memory:', { job: true })), 30_000);
+  assert.equal(wait(open(':memory:')), 5000);
+});
