@@ -55,7 +55,7 @@ test('a resume, a hand back and a lost cell: a Railway-only run takes no local c
   db.kv(`${PLACE}${r.id}`, 'burst:svc-gone'); // its cell is lost: the place stays a Railway one
   assert.equal(roomHere(db, r, { remote, total }), true);
   const p = ticket(db, 'P1', 'plain'), pr = run(db, 'P1');
-  assert.equal(roomHere(db, pr, { remote, total }), true);
+  assert.equal(roomHere(db, pr, { remote, total }), false); // a run that another place may host leaves this Mac
   assert.ok(p);
 });
 
