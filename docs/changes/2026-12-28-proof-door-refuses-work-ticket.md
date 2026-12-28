@@ -1,0 +1,1 @@
+The proof door (`PUT /api/tickets/<id>/lines/<n>/proof` and its `proof/trial` twin) now refuses a ticket that is not an outcome with 409 `not_an_outcome`, naming the outcome ticket to use, instead of replying 200 and storing nothing.
