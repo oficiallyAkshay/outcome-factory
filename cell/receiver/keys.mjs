@@ -9,9 +9,12 @@
 //            may still be variables of this process, read by name.
 // Never a key: a name that starts CELL_, OP_, ANTHROPIC_ or CLAUDE_CODE_OAUTH, the cell's logins (CELL_LOGIN_ITEMS), its GitHub
 // Apps (CELL_GH_READ_APPS), and a value that is the cell's own token or the key server's sign-in.
+// The engine uses the same rule for a step on its own machine (adapters/agent/vault-keys.mjs): isKey and keyValue are the one rule.
 const NAME = /^[A-Z_][A-Z0-9_]*$/;
 const NEVER_A_KEY = /^(CELL_|OP_|ANTHROPIC_|CLAUDE_CODE_OAUTH)/;
-const isKey = n => NAME.test(n) && !NEVER_A_KEY.test(n);
+export const isKey = n => typeof n === 'string' && NAME.test(n) && !NEVER_A_KEY.test(n);
+// The value of a key item: its `credential` field, else its password field.
+export const keyValue = i => { const fs = i?.fields ?? []; return (fs.find(x => x.id === 'credential' || x.label === 'credential') ?? fs.find(x => x.purpose === 'PASSWORD'))?.value; };
 
 export function envKeys(env = process.env) {
 	return { kind: 'env', ping: async () => true, load: async names => Object.fromEntries(names.filter(n => env[n] !== undefined && env[n] !== '').map(n => [n, env[n]])), all: async () => ({}), readable: async () => false };
@@ -34,7 +37,7 @@ export function connectKeys({ host, token, vault, item: shared, skip = {}, fetch
 		const found = await call(`${at}?filter=${encodeURIComponent(`title eq "${title.replace(/"/g, '')}"`)}`);
 		return found.length ? call(`${at}/${found[0].id}`) : null;
 	};
-	const valueOf = i => { const fs = i?.fields ?? []; return (fs.find(x => x.id === 'credential' || x.label === 'credential') ?? fs.find(x => x.purpose === 'PASSWORD'))?.value; };
+	const valueOf = keyValue;
 	const titles = new Set(skip.titles ?? []), values = new Set((skip.values ?? []).filter(Boolean));
 	let lastOk = null; // the last read of the vault: true it worked, false it failed, null none yet
 	return {

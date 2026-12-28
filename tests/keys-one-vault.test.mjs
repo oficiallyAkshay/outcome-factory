@@ -136,7 +136,7 @@ test('a settings file that still holds repoSecrets loads, and the grant is ignor
 	assert.doesNotThrow(() => assertValid('config', { adapters: { agent: { secretVaults: ['Shared'], repoSecrets: { site: grant } } } }));
 	let env;
 	const run = async (cmd, args, opts) => { env = opts.env; return `${JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'RESULT: {"status":"done","result":"ok"}', total_cost_usd: 0, usage: {} })}\n`; };
-	const agent = cliAgent({ run, secretVaults: ['Shared'] }, { secretReader: async () => assert.fail('no item is read for a grant'), grant, repoName: 'site' });
+	const agent = cliAgent({ run, secretVaults: ['Shared'] }, { secretReader: async () => assert.fail('no item is read for a grant') });
 	await agent.run({ step: { id: 'a' }, index: 'i.md', ticket: { id: 'T-1', title: 't' }, outputs: {} });
 	assert.equal(env.SERVICE_KEY, undefined);
 });

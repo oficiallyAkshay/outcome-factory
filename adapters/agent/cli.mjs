@@ -22,7 +22,7 @@ import { unknownOf, meetUnknown, HOLD_ON } from '../../src/no-ability.mjs';
 import { findingsOf, countOf, keyOf, brief as refusedBrief, stopReason } from '../../src/refused-push.mjs';
 import { nonFastForward, pushCheckFaults, PUSHFAULTS, CELLSAVE } from './cells.mjs';
 import { cellRunner, jobSheet, remoteOf, remoteCall, remoteNote, homeNote, commitNote, jobMinutes, jobThere, jobAsk, jobState, stopJob, REMOTE_GRACE, jobRepos, saveLead, dropUnfinished, picturesCommit, liftPictures, hiddenPictures, needsNote, PLACE, LEFT, BOUND, RECEIVER, DIRECT, RECEIVER_DOWN, STAYWHY, REWRITE_WHY, PACKTRY, PACK_TRIES } from './remote.mjs';
-import { pushGuard, guardBin, heldPush } from './push-guard.mjs';
+import { pushGuard, guardBin, heldPush, addSecretNames } from './push-guard.mjs';
 import { landsLater, onlyLands, landTo, currentLanding, LAND_MARK, LAND_LIMIT_MS } from '../../src/landing-step.mjs';
 import { ghEnv, spillVars } from './job-gh.mjs';
 import { browserVars } from './browser-turn.mjs';
@@ -36,6 +36,7 @@ import { startCheck, REFUSED } from '../../src/start-check.mjs';
 import { isDocument } from '../../src/documents.mjs';
 import { agentFiles } from '../../src/attachment-files.mjs';
 import { secretEnv, opReader, mask } from '../../src/secrets.mjs';
+import { vaultKeys } from './vault-keys.mjs';
 import { fault, faultSoon, healed } from '../../src/engine-alarm.mjs';
 import { addressOf, takesAddress } from '../../src/burst.mjs';
 import { SIDE_JOBS } from '../../src/job-kinds.mjs';
@@ -133,7 +134,8 @@ export const CHECK_MODEL = 'haiku';
 // the step names this one, the account's own default (OSS-3325's why step ran on the read step's small model, 2026-12-21).
 export const FOLLOW_MODEL = 'default';
 // scratch: where a run with no repository gets its folder. The engine sets it; it is no config option.
-// secretReader: how a step's 1Password items are read; tests pass a fake.
+// secretReader: how a step's 1Password items are read; tests pass a fake. Its `vault` lists a vault for the keys of a step here
+// (./vault-keys.mjs); a reader without it gives no vault keys.
 // packRun: how the pack filler is run (./pack.mjs); tests pass a fake.
 // address: the GitHub address (owner/name) of the repository its remote jobs work in, from the engine's own settings (src/engine.mjs).
 // needs: what every run of the repository needs of a place (adapters.repos.<name>.needs, src/needs.mjs).
@@ -166,6 +168,8 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
   let far = remoteOf(cfg.remoteSlots);
   // A call to a burst cell, or about a job sent to one, has its own command and token (./remote.mjs cellRunner).
   const cellRun = cellRunner({ burst: cfg.burst, vaults: cfg.secretVaults ?? [], reader: secretReader, keychainRun });
+  // The keys of the allowed vaults, for a step this machine starts itself: one listing per run, shared by runs for a few minutes.
+  const vaultFor = vaultKeys({ vaults: cfg.secretVaults ?? [], read: secretReader?.vault });
   // cell: its id or address; true in a record of an engine from before cells had their own command, so its job went through that one.
   const refOf = (cell, db) => cell === true ? 'before' : db?.kvKeys ? burstCells(db).find(c => c.id === cell || (c.url && c.url === cell))?.ref ?? null : null;
   // RECEIVER: the job receiver of this machine. With its setting gone, a question about an old job of it gets no answer.
@@ -558,7 +562,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       // The 1Password items the step names (src/secrets.mjs), as environment variables; their values are masked in all it writes.
       const secrets = await secretEnv(step.secrets, { vaults: cfg.secretVaults ?? [], reader: secretReader });
       // The engine passes no key to another machine: a cell gives each job every key of its own vault (cell/receiver/keys.mjs). A step
-      // that names items of its own reads them here, so it runs here. adapters.agent.repoSecrets is read no more.
+      // that names items of its own reads them here, so it runs here. A step here also gets every key of the allowed vaults (below).
       const ownOnly = !!step.secrets?.length;
       // A run the engine placed on the other machine (src/place.mjs) sends this step there. A step with 1Password items, or with
       // edits in the worktree that no commit holds, runs here: neither reaches the other machine. So does a step whose limit is
@@ -659,11 +663,15 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
         }
         if (db) for (const a of db.alarms?.() ?? []) if (a.key.startsWith('engine:start-check:')) { try { db.clearAlarm(a.key); } catch {} }
       }
+      // A step this machine starts itself gets every key of the vaults the config allows, by the cell's rule; its own items win. Read
+      // only now that it is placed here: a step elsewhere gets that machine's keys. An unreadable vault fails the step with its name.
+      const vaultEnv = away ? {} : await vaultFor(runId);
+      if (guard && Object.keys(vaultEnv).length) addSecretNames(guard, Object.keys(vaultEnv));
       const tried = db && runId ? openTry(db, { ...tryFacts(), machine: machineOf(away, at.startsWith('burst:') ? at.slice('burst:'.length) : null) }) : null;
       const inTry = async (vars, account) => {
         const temp = runId && !away ? runTmpVars({ dir: makeRunTmp(runId), shims: shimFolder, env: { PATH: limiterVars().PATH ?? process.env.PATH } }) : null;
         if (db && runId) { try { db.noteRun(runId, { agent: preset }); } catch {} } // the run keeps which agent holds its steps (the ticket's now.holder)
-        const opts = { dir: dir ?? own ?? undefined, step, vars: { ...vars, ...temp, ...guard, ...(guard && { PATH: [guardBin(guard), temp?.PATH ?? process.env.PATH].join(delimiter) }), ...secrets, ...(runId && { [RUN_VAR]: String(runId) }) }, account, signal, db, ticketId: ticket?.id, ticketBody: ticket?.body, ...(away && { away: { ...away, ...(Object.keys(farVars()).length && { vars: farVars() }) } }), onAct: db && runId ? t => { try { if (away?.via) t = String(t).replace('on the other machine', 'in the job receiver of this machine'); db.noteAct(runId, mask(t)); if (away) { const l = (acts.get(runId) ?? []).concat(mask(t)).slice(-6); acts.set(runId, l); db.kv(`lastacts:${runId}`, l.join('; ')); } } catch {} } : undefined, onText: db && runId ? t => { try { db.kv(`lastmsg:${runId}`, mask(t).slice(0, 1500)); } catch {} } : undefined,
+        const opts = { dir: dir ?? own ?? undefined, step, vars: { ...vaultEnv, ...vars, ...temp, ...guard, ...(guard && { PATH: [guardBin(guard), temp?.PATH ?? process.env.PATH].join(delimiter) }), ...secrets, ...(runId && { [RUN_VAR]: String(runId) }) }, account, signal, db, ticketId: ticket?.id, ticketBody: ticket?.body, ...(away && { away: { ...away, ...(Object.keys(farVars()).length && { vars: farVars() }) } }), onAct: db && runId ? t => { try { if (away?.via) t = String(t).replace('on the other machine', 'in the job receiver of this machine'); db.noteAct(runId, mask(t)); if (away) { const l = (acts.get(runId) ?? []).concat(mask(t)).slice(-6); acts.set(runId, l); db.kv(`lastacts:${runId}`, l.join('; ')); } } catch {} } : undefined, onText: db && runId ? t => { try { db.kv(`lastmsg:${runId}`, mask(t).slice(0, 1500)); } catch {} } : undefined,
           // The session's id is on record from its first line, so a session killed later can be continued (./resume.mjs cutSession).
           onInit: db && runId && ticket?.id && !away ? ({ sessionId }) => { try { recordSession(db, { ticket: ticket.id, run: runId, step: step.id ?? '', sessionId, machine: hostname(), account: account?.name ?? null, folder: dir ?? own ?? null }); } catch {} } : undefined };
         // An answer the engine refused goes back to the session that gave it (resume): only the reasons, nothing redone. A session

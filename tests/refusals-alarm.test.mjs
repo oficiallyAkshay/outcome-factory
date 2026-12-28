@@ -73,9 +73,9 @@ test('a job taken while refusals are still in the window does not end the alarm,
   assert.equal(w.alarms().length, 0);
 });
 
-test('a step that names its own sign-ins is refused by a command that takes none, by design, and raises no alarm', () => {
+test('no refusal is excused as by design any more: the job sender sends no key flag, so every refusal counts toward the alarm', () => {
   const w = world();
   for (const id of ['T-1', 'T-2', 'T-3', 'T-4']) w.refuse(id, '[cell] unknown argument --secret-env', { secretsRefused: true });
-  assert.deepEqual(w.alarms(), []);
-  assert.match(w.db.kv(`${STAYWHY}T-1#1`), /unknown argument --secret-env/, 'the run is still kept here with the words');
+  assert.equal(w.alarms().length, 1, 'a flag an older sender set is not read');
+  assert.match(w.db.kv(`${STAYWHY}T-1#1`), /unknown argument --secret-env/, 'the run is kept here with the words');
 });

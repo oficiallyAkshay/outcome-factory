@@ -5,7 +5,8 @@ import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
 import { screened } from '../src/engine.mjs';
-import { opReader, guardedReader, secretEnv, secretFaults, mask, forget, MASK, TOKEN_VAR, grantOf, grantedEnv, forgetLimit, onLimit, limitHeld, readCounts } from '../src/secrets.mjs';
+import * as secretsModule from '../src/secrets.mjs';
+import { opReader, guardedReader, secretEnv, secretFaults, mask, forget, MASK, TOKEN_VAR, forgetLimit, onLimit, limitHeld, readCounts } from '../src/secrets.mjs';
 import { remoteCall } from '../adapters/agent/remote.mjs';
 import { EventEmitter } from 'node:events';
 
@@ -87,12 +88,9 @@ const GRANT = [{ env: 'SERVICE_KEY', vault: 'Shared', item: 'Test sign-in', fiel
 const fakeVault = { 'Test sign-in/key': 'made-up-grant-value-9999' };
 const grantReader = async ({ item, field }) => { const v = fakeVault[`${item}/${field}`]; if (v === undefined) throw new Error(`"${item}" isn't an item in any vault`); return v; };
 
-test('the grant helpers still read only what a list names, and a step on a cell is sent no key at all', async () => {
-  assert.deepEqual(grantOf({ site: GRANT }, 'site'), GRANT);
-  assert.deepEqual(grantOf({ site: GRANT }, 'other'), [], 'a repository with no entry is allowed nothing');
-  assert.deepEqual(grantOf({ site: GRANT }, 'constructor'), []);
-  const got = await grantedEnv(GRANT, { vaults: ['Shared'], reader: grantReader, repo: 'site' });
-  assert.deepEqual(got, { SERVICE_KEY: 'made-up-grant-value-9999' });
+test('the grant helpers are gone, and a step on a cell is sent no key at all', async () => {
+  for (const name of ['grantOf', 'grantedEnv', 'missingQuestion', 'itemMissing']) assert.equal(secretsModule[name], undefined, `${name} is removed`);
+  const got = { SERVICE_KEY: 'made-up-grant-value-9999' };
   const get = guardedReader(GRANT, ['Shared'], grantReader);
   await assert.rejects(get({ vault: 'Shared', item: 'Other item', field: 'key' }), /is not named/);
   // A step on a cell: the engine sends no key. The cell gives the job every key of its own vault (cell/receiver/keys.mjs).
@@ -116,7 +114,7 @@ test('a repository grant (adapters.agent.repoSecrets) is read no more: nothing i
   db.upsertTicket({ id: 'T-1', source: 't', job: 'build' });
   let reads = 0;
   const counting = async ref => { reads++; return grantReader(ref); };
-  const agent = cliAgent({ run, secretVaults: ['Shared'] }, { secretReader: counting, grant: GRANT, repoName: 'site' });
+  const agent = cliAgent({ run, secretVaults: ['Shared'] }, { secretReader: counting });
   await agent.run({ db, run: 'r2', step: { id: 'a' }, index: 'i.md', ticket, outputs: {} });
   assert.equal(reads, 0);
   const stored = db.runInputs('r2').map(i => String(db.blob(i.hash).data)).join('\n');
@@ -124,7 +122,7 @@ test('a repository grant (adapters.agent.repoSecrets) is read no more: nothing i
   assert.ok(!stored.includes('made-up-grant-value'));
   // An item the grant names that the vault lacks asks nothing: the agent starts.
   let started = false;
-  const gone = cliAgent({ run: async (...a) => { started = true; return run(...a); }, secretVaults: ['Shared'] }, { secretReader: counting, grant: [{ ...GRANT[0], item: 'Absent' }], repoName: 'site' });
+  const gone = cliAgent({ run: async (...a) => { started = true; return run(...a); }, secretVaults: ['Shared'] }, { secretReader: counting });
   await gone.run({ db, run: 'r3', step: { id: 'a' }, index: 'i.md', ticket, outputs: {} });
   assert.equal(started, true);
   assert.equal(reads, 0);
