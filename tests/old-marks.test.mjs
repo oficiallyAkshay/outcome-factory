@@ -61,6 +61,20 @@ test('a run kept here because a command refused the granted sign-ins is free aft
   assert.equal(dropOldMarks(db), 0);
 });
 
+test('a ticket barred from a place because a command refused the granted sign-ins may go there again after start', () => {
+  const db = mk();
+  for (const id of ['A-1', 'A-2']) db.upsertTicket(T(id));
+  const h = sheet(db, OTHER);
+  const lack = (id, why) => { const n = db.tryOpen({ run: `${id}#1`, step: 'make', ticket: id, machine: OTHER, sheet: h, needs: [], inputs: inputsHash(db, db.ticket(id)) }); db.tryEnd(n?.id ?? n, 'lacked', why, 'ticket'); };
+  lack('A-1', '[cell] unknown argument --secret-env');
+  lack('A-2', 'the brief asks to push to branch x');
+  assert.deepEqual(pinnedOf(db, far).lacked.map(x => x.ticket).sort(), ['A-1', 'A-2']);
+  assert.equal(dropOldMarks(db), 1);
+  assert.deepEqual(pinnedOf(db, far).lacked.map(x => x.ticket), ['A-2'], 'any other refusal still bars its ticket');
+  assert.equal(db.lackedTries('A-1', 'make').length, 0);
+  assert.equal(dropOldMarks(db), 0);
+});
+
 test('pinned is worked out from the check at each call, and an entry goes away when a sheet that can host the ticket arrives', () => {
   const db = mk();
   db.upsertTicket(T('A-1'));
