@@ -120,6 +120,14 @@ export function freeRound(db, { run, ticket, state, waited }) {
   return rounds.length < ROUNDS && (state.on === 'checks' ? same < STILL_ROUNDS : !!waited && same === 0);
 }
 
+// Can the agent of this run be sent back for the landing once more? The count is the one of `redo` (src/runner.mjs): rounds of the landing that
+// are not free, since the owner's last "Try again". With none left, a clean pull request is not failed for it: the engine merges it itself.
+export function roundsSpent(db, { run, ticket, sid, max = 2 }) {
+  const made = db.entries(ticket.id, 'instruction').filter(x => x.key.startsWith(`redo:${run}:${sid}:`));
+  const since = made.slice(made.findLastIndex(x => x.key.includes(':retry:')) + 1).filter(x => x.body?.landing && !x.body.free && !x.body.after);
+  return since.length >= max;
+}
+
 // Does the pull request fail only as the red main does, after its agent had a round for that? Then no agent can end it: the run waits for
 // main (src/main-red.mjs). main: the failed tests of the red main, null when it passes.
 export function failsAsMain(db, { run, ticket, state, main, tests = [] }) {

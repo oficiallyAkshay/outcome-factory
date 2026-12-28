@@ -197,6 +197,18 @@ test('a clean pull request its agent was sent back for once is merged by the eng
   assert.deepEqual(w.calls.map(c => c.step.id), ['make', 'land', 'land']);
 });
 
+test('a clean pull request at a new head, after red rounds spent every send-back, is merged by the engine and the step does not fail', async () => {
+  const w = world({ turns: [(_, x) => { x.prs[7] = PR({ head: 'h14' }); }] });
+  const merged = [];
+  w.hub.mergePr = async (n, head) => { merged.push([n, head]); w.prs[n] = PR({ state: 'merged' }); w.differs = false; };
+  w.db.startRun({ id: 'r1', ticket: 'A-1', job: 'build', runbook: SHIPPED });
+  for (let n = 1; n <= 13; n++) w.db.addEntry({ ticket: 'A-1', kind: 'instruction', key: `redo:r1:build/landed:${n}`, body: { text: 'red', landing: 'red', head: `h${n}` } });
+  let r = await w.job(SHIPPED);
+  for (let i = 0; i < 4 && r.state === 'waiting'; i++) { w.later(15 * 60_000); r = await w.job(SHIPPED); }
+  assert.equal(r.state, 'done', JSON.stringify(r));
+  assert.deepEqual(merged, [[7, 'h14']]);
+});
+
 test('a ticket is not done while the pull request of an earlier run is open', async () => {
   const w = world({ prs: { 5: PR({ branch: 'of/older' }) }, turns: [merges(), (_, x) => { x.prs[5].state = 'closed'; }] });
   w.db.startRun({ id: 'r0', ticket: 'A-1', job: 'build', runbook: SHIPPED }); w.db.setPr('r0', 5); w.db.moveRun('r0', ['running'], 'failed');
