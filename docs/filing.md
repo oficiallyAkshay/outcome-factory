@@ -393,7 +393,7 @@ comes again, nothing is filed and its titles are stored as missing parts. The sa
 that an open ticket already holds is `{"part", "ticket"}` and is not recorded. A `new` part whose text equals the build's title or one
 of its Done-when lines exactly is the ticket itself: the ticket stays open. For a `running` or `own` part the build is asked once to
 end with `"status":"waiting"`, `"waitsFor":"look-again"`, `"lookIn"` (the minutes to its next look) and `"watches"` (the ticket, pull request, release or process it watches, typed; one with no typed thing goes back once). A build that lists the
-part again waits too: its first look is in 30 minutes, and each next one is twice as far, up to a day. The ticket stays open, its run
+part again waits too. For a part that still runs, its first look is in 30 minutes, and each next one is twice as far, up to a day. For a part that is the ticket's own work, nothing in time ends the wait, so the first look is one minute out: the run lands its change, then goes back to that part. The ticket stays open, its run
 holds no slot while it waits, and the same run looks again at that time. A build whose branch holds commits not on main does not wait
 in its build step: the look may need its own merge. Its run lands the work first, then waits, and the look
 comes after the merge. A look that finds it right ends the ticket; one that finds a fault commits a fix, which goes out as a second

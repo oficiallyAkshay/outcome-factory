@@ -328,6 +328,7 @@ test('a part of state own is merged, then goes on to that part', async () => {
   assert.equal(res.state, 'waiting', 'the run waits for the live step');
   assert.ok(s.prs[0].merged, 'merged first');
   assert.notEqual(db.ticket('L-1').stage, 'done');
+  assert.equal(db.waitingStep('L-1#1')?.output.until.at, db.now() + 60_000, 'the build\'s own work is looked at in a minute, not in 30');
   s.add(LOOK_BASE_MS + 1);
   assert.equal((await s.go()).state, 'done', 'the look after the merge does the live step');
   assert.match(s.told.at(-1), /Your change is merged/);

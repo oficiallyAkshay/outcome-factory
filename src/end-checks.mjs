@@ -397,20 +397,24 @@ async function undoneKeep(c) {
   if (!runs.length && !own.length) return GO;
   // Only a part that still runs, on a line whose proof reads a number over time: the proof reads it, so the ticket ends done, never waits.
   if (!own.length && timeOnly(c.db, c.db.ticket(c.ticket.id) ?? c.ticket, { thing: { type: 'time' } })) return GO;
-  return stayOpen(c, [...runs, ...own].join('; '), runs.length ? [] : alone);
+  return stayOpen(c, [...runs, ...own].join('; '), runs.length ? [] : alone, !runs.length);
 }
 
 // The ticket stays open for `why`: what its branch holds merges first, then it looks again later. `alone`: the open parts no review reads.
 // The same ones at SAME_LOOKS looks in a row, with no commit between them, are a ticket that makes no progress: the step ends with the
 // cause `stuck`, which files one engine fix or holds the step with one alarm (src/diagnose.mjs, src/failure.mjs), and asks nothing.
 export const SAME_LOOKS = 5;
-async function stayOpen(c, why, alone = []) {
-  const all = [c.out?.lookAfter?.reason, why].filter(Boolean).join('; ');
-  if (await c.mergesFirst(c.out)) { c.out = { ...c.out, lookAfter: c.lookAfter(null, all) }; return GO; }
-  if (!alone.length) return end(c.lookLater(null, all));
+// `ownOnly`: no open part still runs, so each is the build's own work. Nothing in time ends its wait, so the first look is one minute
+// out (the merge, then the work), never the 30-minute default (live, 2026-12-27: a build left its own last part, and its ticket sat
+// 30 minutes after the merge). Later looks double as before, and SAME_LOOKS still stops a part that never gets done.
+export const OWN_LOOK_MINUTES = 1;
+async function stayOpen(c, why, alone = [], ownOnly = false) {
+  const all = [c.out?.lookAfter?.reason, why].filter(Boolean).join('; '), soon = ownOnly && !c.look ? OWN_LOOK_MINUTES : null;
+  if (await c.mergesFirst(c.out)) { c.out = { ...c.out, lookAfter: c.lookAfter(soon, all) }; return GO; }
+  if (!alone.length) return end(c.lookLater(soon, all));
   const id = createHash('sha256').update(JSON.stringify([...alone].sort())).digest('hex').slice(0, 12), key = `no-progress:${c.ticket.id}:${id}`;
   const n = c.look?.alone?.id === id ? c.look.alone.n : 0;
-  if (n < SAME_LOOKS && !c.db.entries(c.ticket.id, 'note').some(e => e.key === key)) return end(c.lookLater(null, all, false, null, { id, n: n + 1 }));
+  if (n < SAME_LOOKS && !c.db.entries(c.ticket.id, 'note').some(e => e.key === key)) return end(c.lookLater(soon, all, false, null, { id, n: n + 1 }));
   const text = `${c.ticket.id} looked again ${SAME_LOOKS} times and the same part is still open, with nothing committed: ${alone.join('; ')}`.slice(0, 1000);
   note(c, key, text);
   return fail(fatal(text, { faultCause: 'stuck', notThrown: true }));
@@ -437,7 +441,7 @@ async function filePlan(c) {
     const had = c.undone?.parts ?? [], known = new Set(had.map(e => e.part)), wanted = [].concat(plan?.tickets ?? []).filter(t => t?.title);
     const parts = (wanted.length ? wanted : [plan?.outcome].filter(o => o?.title)).map(t => ({ part: String(t.title), state: 'new', repo: t.repo })).filter(e => !known.has(e.part) && known.add(e.part));
     if (!parts.length) return GO;
-    if (!reviewed(c.db, self, c.adapters?.tracker?.parentJob)) return stayOpen(c, parts.map(e => e.part).join('; '), parts.map(e => e.part));
+    if (!reviewed(c.db, self, c.adapters?.tracker?.parentJob)) return stayOpen(c, parts.map(e => e.part).join('; '), parts.map(e => e.part), true);
     c.undone = { ...c.undone, parts: [...had, ...parts] };
     recordMissing(c.db, self.id, { run: c.run, step: c.sid }, { missing: storedParts(c, self) });
     return GO;
@@ -605,7 +609,7 @@ async function buildFindings(c) {
   const { asked } = await askBuildFindings(c.db, c.adapters, c.rules, self, dropCode(own).list.map(f => pictured(c.db, dir, f)));
   if (asked.length && c.out && typeof c.out === 'object') c.out = { ...c.out, asked };
   const alone = findingsAlone(c);
-  if (alone.length) return stayOpen(c, alone.join('; '), alone);
+  if (alone.length) return stayOpen(c, alone.join('; '), alone, true);
   const rest = own.filter(f => !needsOwner(f)).map(f => missingFinding(f, self.repo));
   if (rest.length) recordMissing(c.db, self.id, { run: c.run, step: c.sid }, { missing: storedParts(c, self), findings: rest });
   return GO;
