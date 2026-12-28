@@ -180,3 +180,32 @@ test('an unmarked write with a turn behind it is a factory write, not a person\'
   const out = compare([{ type: 'pr', id: 1, at: 1000, mark: '' }], [{ kind: 'pr.new', at: 1100 }]);
   assert.deepEqual([out.people, out.factory, out.bypass.length], [0, 1, 0]);
 });
+
+test('while the limiter is switched off a write with no turn is counted as unturned and raises no alarm', async () => {
+  const { setEnabled } = await import('../src/limiter.mjs');
+  const f = mk();
+  await auditWrites({ db: f.db, hubs: [hub([])], now: f.now() });
+  setEnabled(f.db, false);
+  f.at(EVERY);
+  const shown = [{ type: 'pr', id: 21, at: f.now() - 40 * MIN, mark: 'branch of/b-off' }];
+  const r = await auditWrites({ db: f.db, hubs: [hub(shown)], now: f.now() });
+  assert.equal(r.bypass.length, 0);
+  assert.equal(r.unturned, 1);
+  assert.equal(f.db.alarmed(KEY).count, 0);
+  // switched on again: the same kind of write is a bypass
+  setEnabled(f.db, true);
+  f.at(EVERY);
+  const again = [{ type: 'pr', id: 22, at: f.now() - 40 * MIN, mark: 'branch of/b-on' }];
+  const r2 = await auditWrites({ db: f.db, hubs: [hub(again)], now: f.now() });
+  assert.equal(r2.bypass.length, 1);
+});
+
+test('the gone-repository alarm clears once the repository leaves the list of hubs', async () => {
+  const f = mk();
+  const gone = { slug: 'acme/gone', recentWrites: async () => { throw new Error('gh: Not Found (HTTP 404)'); } };
+  await auditWrites({ db: f.db, hubs: [hub([]), gone], now: f.now() });
+  assert.equal(f.db.alarmed(`${KEY}:gone:acme/gone`).count, 1);
+  f.at(EVERY);
+  await auditWrites({ db: f.db, hubs: [hub([])], now: f.now() });
+  assert.equal(f.db.alarmed(`${KEY}:gone:acme/gone`).count, 0);
+});

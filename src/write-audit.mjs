@@ -5,6 +5,7 @@
 // A leaf: it imports only the alarm text rules through the database it is given. The read is `hub.recentWrites(since)`, a few
 // listings of the repository (adapters/github.mjs), on the existing read budget.
 import { MINUTE, HOUR, clock } from './time.mjs';
+import { isEnabled } from './limiter.mjs';
 export const EVERY = HOUR;
 // A write is judged only after this long (its turn is recorded just after it goes out), and a turn may come this long after the write.
 export const GRACE = 5 * MINUTE;
@@ -58,12 +59,16 @@ export async function auditWrites({ db, hubs, prefix, now = db.now(), every = EV
   let last; try { last = db.kvJson(STATE); } catch { /* none yet */ }
   const upto = now - GRACE, since = last?.upto ?? now - every;
   if (last && now - last.at < every) return null;
-  const record = { at: now, upto, people: 0, factory: 0, held: 0, bypass: [], failed: [] };
+  const record = { at: now, upto, people: 0, factory: 0, held: 0, unturned: 0, bypass: [], failed: [] };
+  // With the limiter switched off (the setting limiter.enabled) a job's write is sent with no turn on purpose: that is no bypass.
+  const off = !isEnabled(db);
   // Each repository reads from its own cursor: one that cannot be read must not hold every other repository's window open, or
   // their old writes are read and named again each pass.
   const cursors = { ...(last?.cursors ?? {}) };
   // A repository GitHub says is gone (404) is named once and leaves the list for good; the list is kept in the pass record.
   const gone = new Set(last?.gone ?? []);
+  // A repository that left the list of hubs no longer holds its alarm open.
+  for (const slug of [...gone]) if (!(hubs ?? []).some(h => h?.slug === slug)) { db.clearAlarm(`${KEY}:gone:${slug}`); gone.delete(slug); }
   const open_ = (hubs ?? []).filter(h => h?.recentWrites && !gone.has(h.slug));
   const earliest = Math.min(since, ...open_.map(h => cursors[h.slug] ?? since));
   const passes = db.limitLogs({ since: earliest - BEFORE }).filter(r => r.service === 'github' && r.event === 'pass').map(r => ({ kind: r.kind, at: r.at }));
@@ -83,6 +88,7 @@ export async function auditWrites({ db, hubs, prefix, now = db.now(), every = EV
     const out = compare(shown, passes);
     const held = out.bypass.filter(w => w.type === 'pr' && w.at > now - PR_GRACE);
     out.bypass = out.bypass.filter(w => !held.includes(w));
+    if (off) { record.unturned += out.bypass.length; out.bypass = []; }
     for (const w of held) reach = Math.min(reach, w.at - 1);
     cursors[hub.slug] = reach;
     record.held += held.length;
