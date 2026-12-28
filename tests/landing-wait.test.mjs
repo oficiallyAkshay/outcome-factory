@@ -174,6 +174,20 @@ test('checks that have not started yet are waited for, and a repository with non
   assert.equal(none.run().state, 'done');
 });
 
+test('a head that shows no check yet is waited for when the agent ended done with no wait open, and is not sent back as green', async () => {
+  const w = world({ turns: [w2 => { w2.push({ checks: checks({ none: true }) }); return 'done'; }, merge] });
+  await w.go();
+  console.error('TOLD', w.calls.map((c,i)=>w.told(i).slice(0,400)));
+  assert.equal(w.calls.length, 1, 'no send-back at the first look: the checks have not begun');
+  assert.equal(w.run().state, 'waiting');
+  w.prs[7].checks = checks();
+  w.event('check.finished');
+  await w.go(3 * MIN);
+  assert.equal(w.calls.length, 2);
+  assert.match(w.told(1), /no check of it failed, and it is not merged/);
+  assert.equal(w.run().state, 'done');
+});
+
 test('a run that goes on to land its change takes the free slot before new work, also Urgent work', async () => {
   const w = world({ turns: [push(), merge] });
   await w.go();
