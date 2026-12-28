@@ -22,6 +22,7 @@ const VAULT = {
   BUILD_KEY: credential('value-build-1111'), DEPLOY_TOKEN: password('value-deploy-2222'), 'Reader login': password('value-login-3333'),
   CELL_TOKEN: credential('value-cell-4444'), OP_CONNECT_TOKEN: credential('value-op-5555'), ANTHROPIC_API_KEY: credential('value-an-6666'),
   CLAUDE_CODE_OAUTH_TOKEN: credential('value-oauth-7777'), '9_LEADS': credential('value-digit-8888'), EMPTY_KEY: [], SHORT: credential('abc'),
+  GH_TOKEN: credential('value-gh-1212'), GITHUB_TOKEN: credential('value-github-1313'),
 };
 // A fake reader: one field of one item (a step's own `secrets`), and `vault`, the list of one vault with each kept item's fields.
 function fakeReader(vaults = { Shared: VAULT }) {
@@ -46,7 +47,7 @@ test('a step on the engine machine gets every key of each allowed vault, by the 
   assert.equal(env.BUILD_KEY, 'value-build-1111', 'the credential field, and the first vault named wins a name both hold');
   assert.equal(env.SITE_KEY, 'value-site-0000', 'every allowed vault is read');
   assert.equal(env.DEPLOY_TOKEN, 'value-own-9999', 'the step\'s own item wins over a vault key of the same name');
-  for (const name of ['Reader login', 'CELL_TOKEN', 'OP_CONNECT_TOKEN', 'ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', '9_LEADS', 'EMPTY_KEY', 'SHORT']) assert.equal(env[name], undefined, `${name} is no key`);
+  for (const name of ['Reader login', 'CELL_TOKEN', 'OP_CONNECT_TOKEN', 'ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', '9_LEADS', 'EMPTY_KEY', 'SHORT', 'GH_TOKEN', 'GITHUB_TOKEN']) assert.equal(env[name], undefined, `${name} is no key`);
   // The rule is the cell's own: the names it keeps are exactly those isKey keeps.
   assert.deepEqual(Object.keys(VAULT).filter(isKey).sort(), ['BUILD_KEY', 'DEPLOY_TOKEN', 'EMPTY_KEY', 'SHORT']);
   assert.equal(mask('it used value-build-1111 and value-site-0000'), `it used ${MASK} and ${MASK}`, 'each value is masked in what leaves');

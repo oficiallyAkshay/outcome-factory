@@ -23,6 +23,7 @@ import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { retiring, endLeft, exec as defaultExec, stateFolder, writeState, KILL_GRACE_MS, JOB_ID_PART, JOB_ID_RE, validAddress, PROTOCOL_VERSION, REMOTE_MAX_TIMEOUT_MINUTES, BUILT_IN_KINDS, MESSAGE_MAX_BYTES, STEP_MAX, STEPS_MAX } from './lib.mjs';
+import { NEVER_A_KEY } from './keys.mjs';
 import { LIST_HEADER } from './screen.mjs';
 import { globalShapes } from '../../src/credential-shapes.mjs';
 
@@ -51,8 +52,6 @@ const BRANCH_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$/;
 const JOB_ENV = ['HOME', 'PATH', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LC_ALL', 'TMPDIR', 'GH_TOKEN', 'RUSTUP_HOME', 'CARGO_HOME', 'CARGO_TARGET_DIR', 'PLAYWRIGHT_BROWSERS_PATH',
 	'SPILLPROOF_CLI', 'SPILLPROOF_HOME', 'POOLSHARK_CONFIG', 'POOLSHARK_STATE_DIR', 'DISABLE_AUTOUPDATER'];
 const GIT_CONFIG_RE = /^GIT_CONFIG_(COUNT|KEY_\d+|VALUE_\d+)$/;
-// A key list can never hand a job one of the receiver's own secrets.
-const NEVER_A_KEY = /^(CELL_|OP_|ANTHROPIC_|CLAUDE_CODE_OAUTH)/;
 export const jobEnv = env => Object.fromEntries(Object.entries(env).filter(([k]) => JOB_ENV.includes(k) || GIT_CONFIG_RE.test(k)));
 // The keys of a job: every key of the vault (./keys.mjs all), the same for every job, less a name that is never a key.
 export const jobKeys = given => Object.fromEntries(Object.entries(given ?? {}).filter(([n]) => !NEVER_A_KEY.test(n)));

@@ -138,7 +138,7 @@ Every job gets every key of the one vault the cell reads. There is no list of ke
 
 - The vault is set by `OP_CONNECT_HOST`, `OP_CONNECT_TOKEN` and `OP_VAULT` (1Password Connect). Without all three the cell reads no vault, and a job gets no key.
 - The title of an item is the name of its key. A title must be a variable name: capital letters, digits and `_`, not first a digit. The value is the item's `credential` field, else its password. With `OP_ITEM`, each field of that one item whose label is a variable name is a key too.
-- An item with another title, such as a login or a GitHub App, is not a key. A name that starts with `CELL_`, `OP_`, `ANTHROPIC_` or `CLAUDE_CODE_OAUTH` is never a key. The cell's logins (`CELL_LOGIN_ITEMS`), its GitHub Apps (`CELL_GH_READ_APPS`) and a value that is the cell's own token or the key server's sign-in are never given to a job.
+- An item with another title, such as a login or a GitHub App, is not a key. A name that starts with `CELL_`, `OP_`, `ANTHROPIC_` or `CLAUDE_CODE_OAUTH` is never a key. `GH_TOKEN` and `GITHUB_TOKEN` are never keys: a job uses the cell's own GitHub sign-in. The cell's logins (`CELL_LOGIN_ITEMS`), its GitHub Apps (`CELL_GH_READ_APPS`) and a value that is the cell's own token or the key server's sign-in are never given to a job.
 - The receiver reads the vault at the start of every ticket, so a key that is added, changed or taken out reaches the next ticket with no restart.
 - A key goes into the job's environment only, never into a record, a step line or a log. Its value is masked in the answer.
 - When the vault cannot be read, the job fails with `the keys could not be read:` and the reason. It never runs with no keys.

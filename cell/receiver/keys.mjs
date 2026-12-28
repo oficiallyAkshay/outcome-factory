@@ -7,11 +7,12 @@
 //            name is a key too. An item with another title (a login, a GitHub App, a note) is not a key.
 //   env      the three settings are not all set: the cell reads no vault, and a job gets no key. Its logins (login-items.mjs)
 //            may still be variables of this process, read by name.
-// Never a key: a name that starts CELL_, OP_, ANTHROPIC_ or CLAUDE_CODE_OAUTH, the cell's logins (CELL_LOGIN_ITEMS), its GitHub
+// Never a key: a name that starts CELL_, OP_, ANTHROPIC_ or CLAUDE_CODE_OAUTH; GH_TOKEN and GITHUB_TOKEN (a job pushes with the
+// machine's own GitHub sign-in, and one from the vault would take its place); the cell's logins (CELL_LOGIN_ITEMS), its GitHub
 // Apps (CELL_GH_READ_APPS), and a value that is the cell's own token or the key server's sign-in.
 // The engine uses the same rule for a step on its own machine (adapters/agent/vault-keys.mjs): isKey and keyValue are the one rule.
 const NAME = /^[A-Z_][A-Z0-9_]*$/;
-const NEVER_A_KEY = /^(CELL_|OP_|ANTHROPIC_|CLAUDE_CODE_OAUTH)/;
+export const NEVER_A_KEY = /^(CELL_|OP_|ANTHROPIC_|CLAUDE_CODE_OAUTH|(GH|GITHUB)_TOKEN$)/;
 export const isKey = n => typeof n === 'string' && NAME.test(n) && !NEVER_A_KEY.test(n);
 // The value of a key item: its `credential` field, else its password field.
 export const keyValue = i => { const fs = i?.fields ?? []; return (fs.find(x => x.id === 'credential' || x.label === 'credential') ?? fs.find(x => x.purpose === 'PASSWORD'))?.value; };
