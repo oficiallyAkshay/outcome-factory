@@ -46,7 +46,7 @@ export function appendKept(file, line, keep = KEEP_LINES) {
 // the gate asks the one keychain question; any other failure of the import is an alarm, never a question.
 export async function importOrThrow(importer, args) {
   const line = await importer(args);
-  if (!line?.ok) throw Object.assign(new Error(line?.prompt ? 'the keychain did not give the key' : 'the import did not finish'), { refused: !!line?.prompt });
+  if (!line?.ok) throw Object.assign(new Error(line?.prompt ? 'the keychain did not give the key' : line?.error ? `the import did not finish: ${line.error}` : 'the import did not finish'), { refused: !!line?.prompt });
   return line;
 }
 
@@ -97,7 +97,9 @@ export const closeSignIn = (db, ticket, round) => answer(db, ticket, { round, te
 // The gate. apps: { <name>: { signedIn } } from the settings (`signedIn`: text only a signed-in page has). Given: load(app) -> { status, text } | { error }; reimport(app) -> resolves
 // when the cookies are loaded, throws an error with `refused` when the keychain did not give its key; raise({ app, ticket, cause,
 // waiting, cannotShare, planted }) -> { joined: boolean } makes or joins the question; close({ app, planted }) closes it; alarm(key, text).
-export function createGate({ apps = {}, load, reimport, raise = () => ({ joined: false }), close = () => {}, alarm = () => {}, now = Date.now, dir, plant = null } = {}) {
+// `local`: the gate of a second Mac (src/receiver-browser.mjs). It asks nobody: a site still signed out after the new import, or a keychain that
+// refused, ends as { go: false, why: 'signed-out' | 'keychain' } and the run goes to the engine's Mac, which has its own cookies.
+export function createGate({ apps = {}, load, reimport, raise = () => ({ joined: false }), close = () => {}, alarm = () => {}, now = Date.now, dir, plant = null, local = false } = {}) {
   const state = new Map();
   const st = app => state.get(app) ?? state.set(app, { mode: 'ok', okAt: 0, waiting: new Set(), joining: new Set(), pending: null, imports: [], relapses: 0, cannot: false, lastLook: 0, case: null, round: null }).get(app);
   const runs = () => `${dir}/${RUNS_FILE}`, outs = () => `${dir}/${SIGNOUTS_FILE}`;
@@ -132,6 +134,11 @@ export function createGate({ apps = {}, load, reimport, raise = () => ({ joined:
     if (seen === 'down') { alarm(`engine:sign-in:${app}`, `The check page of ${app} did not load, or its server failed. The engine tries again later and asks no one.`); return { go: false, why: 'down' }; }
     if (seen === 'challenge') return { go: true, note: 'challenge' };
     if (seen === 'in') { s.okAt = now(); s.mode = 'ok'; return { go: true }; }
+    if (local) {
+      try { await reimport(app); } catch (e) { return e?.refused ? { go: false, why: 'keychain' } : (alarm(`engine:sign-in:${app}`, `The import of the cookies of ${app} failed: ${String(e?.message ?? e).slice(0, 200)}`), { go: false, why: 'import-failed' }); }
+      if (await looks(app) === 'in') { s.okAt = now(); return { go: true, repaired: true }; }
+      return { go: false, why: 'signed-out' };
+    }
     // Signed out. A relapse within an hour of the last good import counts.
     s.relapses = s.lastImport && now() - s.lastImport < HOUR_MS ? s.relapses + 1 : 0;
     s.mode = 'renew'; for (const t of [ticket, ...s.joining]) { s.waiting.add(t); open(s).tickets.add(t); }

@@ -51,6 +51,7 @@
     "job-raw-database": { "place": "code", "checks": false, "engine": true },
     "intake-shape": { "place": "code", "checks": false, "engine": true },
     "old-history": { "place": "code", "checks": false, "engine": false },
-    "restart-unchanged": { "place": "none", "checks": false, "engine": true }
+    "restart-unchanged": { "place": "none", "checks": false, "engine": true },
+    "cwd-interrupted": { "place": "code", "checks": false, "engine": true }
   }
 }

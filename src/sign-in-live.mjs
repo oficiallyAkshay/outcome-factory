@@ -4,7 +4,7 @@
 // planted case each hour (bin/of.mjs). docs/reference/browser.md, "Sign-in check".
 import { createServer, request } from 'node:http';
 import { createGate, askSignIn, closeSignIn, importOrThrow, signInCause, KEYCHAIN_CAUSE, questionFor, HOUR_MS } from './sign-in.mjs';
-import { appsOf, ensureBrowser, ensureKeeper, hostsOf, workerOf, workerDir, browserTmp, expand } from './signed-in-browser.mjs';
+import { appsOf, ensureBrowser, ensureKeeper, hostsOf, workerOf, workerDir, browserTmp, chromeFolder } from './signed-in-browser.mjs';
 import { importCookies } from './cookie-import.mjs';
 import { keeperOrder } from './keeper.mjs';
 import { storedCause, openCause, labelsOf } from './cause.mjs';
@@ -53,7 +53,7 @@ async function tabText(cdpUrl, address, { WebSocketImpl = globalThis.WebSocket, 
 }
 
 // The real load of an app's check page, and the real import of its cookies into the worker browser through the keeper.
-async function browserLoad(browser, app) {
+export async function browserLoad(browser, app) {
   const address = browser.apps?.[app]?.address;
   if (!address) return { error: `${app} has no address in the settings` };
   try {
@@ -62,16 +62,16 @@ async function browserLoad(browser, app) {
     return await tabText(r.cdpUrl, address);
   } catch (e) { return { error: String(e?.message ?? e) }; }
 }
-async function browserReimport(browser, app, { stateDir, importer = importCookies } = {}) {
+export async function browserReimport(browser, app, { stateDir, importer = importCookies, start = ensureBrowser, keeper = ensureKeeper, order = keeperOrder } = {}) {
   const only = hostsOf(browser.apps, [app]);
   if (!only.length) throw new Error(`${app} has no host in the settings`);
-  const r = await ensureBrowser(browser);
+  const r = await start(browser);
   if (!r.ok) throw new Error(r.reason);
-  const k = await ensureKeeper(workerOf(browser));
+  const k = await keeper(workerOf(browser));
   if (!k) throw new Error('the worker browser has no keeper');
   const got = [];
-  await importOrThrow(importer, { profileDir: browser.chromeDir ? expand(browser.chromeDir) : undefined, from: browser.from, relay: { send: async (_m, p) => { got.push(p); return { success: true }; } }, only, stateDir, workerDir: workerDir(browser), copyDir: browserTmp(browser) });
-  if (got.length) await keeperOrder(k, 'cookies', { cookies: got });
+  await importOrThrow(importer, { profileDir: chromeFolder(browser), from: browser.from, relay: { send: async (_m, p) => { got.push(p); return { success: true }; } }, only, stateDir, workerDir: workerDir(browser), copyDir: browserTmp(browser) });
+  if (got.length) await order(k, 'cookies', { cookies: got });
 }
 
 // The stand-in app of the planted case: a server on 127.0.0.1 that ends its login on demand. Closed by `close` in every case.

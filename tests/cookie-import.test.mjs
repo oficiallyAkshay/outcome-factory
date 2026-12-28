@@ -138,3 +138,16 @@ test('keeps only the newest 1000 lines and counts kept profile folders', async (
     assert.equal(JSON.parse(lines.at(-1)).kept, 1);
   } finally { t.done(); }
 });
+
+test('an import that fails says why, so the sign-in alarm names the cause', async () => {
+  const { mkdtempSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { importOrThrow } = await import('../src/sign-in.mjs');
+  const root = mkdtempSync(join(tmpdir(), 'of-noprofile-'));
+  const line = await importCookies({ profileDir: join(root, 'none'), relay: { send: async () => ({ success: true }) }, only: ['example.test'], stateDir: join(root, 's'), browsersDir: root });
+  assert.equal(line.ok, false);
+  assert.equal(line.prompt, false);
+  assert.match(line.error, /no cookie file/);
+  await assert.rejects(importOrThrow(async () => line, {}), /the import did not finish: no cookie file/);
+});

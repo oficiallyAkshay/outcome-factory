@@ -22,7 +22,7 @@ import { ensureTools, installed, machineReport, ownTools, toolPaths } from './re
 export const LABEL = 'dev.outcome-factory.cell';
 // Longer than the longest job, so a stop drains.
 export const STOP_S = (REMOTE_MAX_TIMEOUT_MINUTES + 5) * 60;
-const SETTINGS = ['repos', 'keys', 'repoKeys', 'keyItems', 'slots', 'callSlots', 'port', 'host', 'label', 'connectHost', 'vault', 'item', 'keychainService', 'connectTokenFile', 'tokenItem', 'ghTokenItem', 'toolRepos', 'sheet', 'engine', 'boardDir', 'hashList', 'listCommand', 'ghReadApps', 'startCheck'];
+const SETTINGS = ['repos', 'keys', 'repoKeys', 'keyItems', 'slots', 'callSlots', 'port', 'host', 'label', 'connectHost', 'vault', 'item', 'keychainService', 'connectTokenFile', 'tokenItem', 'ghTokenItem', 'toolRepos', 'sheet', 'engine', 'boardDir', 'hashList', 'listCommand', 'ghReadApps', 'startCheck', 'browser'];
 const SOURCE = path.dirname(fileURLToPath(import.meta.url));
 
 export function checkSettings(config) {
@@ -312,7 +312,7 @@ export async function serviceEnv({ root, version, env = process.env, run = exec,
 		...out,
 		PATH: [p.bin, tools.rustBin, env.PATH ?? ''].filter(Boolean).join(':'),
 		CELL_TOKEN: got[c.tokenItem], CELL_REPOS: JSON.stringify(c.repos ?? {}),
-		CELL_SHEET: JSON.stringify(c.sheet ?? {}), ...(env.OF_BROWSER_CDP && { OF_BROWSER_CDP: env.OF_BROWSER_CDP }), ...(env.OF_BROWSER_ERROR && { OF_BROWSER_ERROR: env.OF_BROWSER_ERROR }), ...(c.engine?.address && { CELL_ENGINE_ADDRESS: c.engine.address }), ...(c.engine?.token && { CELL_ENGINE_TOKEN: c.engine.token }), ...(c.boardDir && { CELL_BOARD_DIR: homePath(c.boardDir, env) }), CELL_SLOTS: String(c.slots), ...(c.callSlots !== undefined && { CELL_CALL_SLOTS: String(c.callSlots) }), CELL_HOST: c.host, PORT: String(c.port), CELL_SCRATCH: p.scratch, CELL_RETIRING_DIR: path.join(p.state, 'retiring'), POOLSHARK_STATE_DIR: p.state,
+		CELL_SHEET: JSON.stringify(c.sheet ?? {}), ...(c.browser && { CELL_BROWSER: JSON.stringify(c.browser) }), CELL_BROWSER_MODULE: fileURLToPath(new URL('../src/receiver-browser.mjs', import.meta.url)), ...(env.OF_BROWSER_CDP && { OF_BROWSER_CDP: env.OF_BROWSER_CDP }), ...(env.OF_BROWSER_ERROR && { OF_BROWSER_ERROR: env.OF_BROWSER_ERROR }), ...(c.engine?.address && { CELL_ENGINE_ADDRESS: c.engine.address }), ...(c.engine?.token && { CELL_ENGINE_TOKEN: c.engine.token }), ...(c.boardDir && { CELL_BOARD_DIR: homePath(c.boardDir, env) }), CELL_SLOTS: String(c.slots), ...(c.callSlots !== undefined && { CELL_CALL_SLOTS: String(c.callSlots) }), CELL_HOST: c.host, PORT: String(c.port), CELL_SCRATCH: p.scratch, CELL_RETIRING_DIR: path.join(p.state, 'retiring'), POOLSHARK_STATE_DIR: p.state,
 		OP_CONNECT_HOST: c.connectHost, OP_CONNECT_TOKEN: connect, OP_VAULT: c.vault, ...(c.item && { OP_ITEM: c.item }), DISABLE_AUTOUPDATER: '1',
 		CARGO_HOME: path.join(p.scratch, 'cargo'), CARGO_TARGET_DIR: path.join(p.scratch, 'cargo-target'),
 		RUSTUP_HOME: tools.rustup ?? env.RUSTUP_HOME ?? path.join(env.HOME ?? os.homedir(), '.rustup'),

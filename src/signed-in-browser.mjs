@@ -366,12 +366,14 @@ export async function takeRefusals(browser, id, deps = {}) {
   if (!r?.keeper || !id) return [];
   return (await keeperOrder(r.keeper, 'refusals', { runId: id }, deps).catch(() => ({}))).refused ?? [];
 }
+// The owner's Chrome folder every cookie import reads: the setting `chromeDir`, else the macOS Chrome folder in the user's Library.
+export const chromeFolder = (browser, home = homedir()) => (browser?.chromeDir ? expand(browser.chromeDir, home) : join(home, 'Library', 'Application Support', 'Google', 'Chrome'));
 // The function a run's start calls to get the cookies of its apps: it reads the owner's Chrome cookies (src/cookie-import.mjs, read only,
 // one line of counts) and returns the ones of those hosts for the keeper to load. null when the block names no app with a host.
 export function cookieSource(browser, names, { importer = importCookies, stateDir, home = homedir() } = {}) {
   const only = hostsOf(browser?.apps, names);
   if (!only.length) return null;
-  const profileDir = browser.chromeDir ? expand(browser.chromeDir, home) : join(home, 'Library', 'Application Support', 'Google', 'Chrome');
+  const profileDir = chromeFolder(browser, home);
   return async () => {
     const got = [];
     await importer({ profileDir, from: browser.from, refused: browser.refusedSites ?? [], relay: { send: async (_method, params) => { got.push(params); return { success: true }; } }, only, stateDir, workerDir: workerDir(browser, home), copyDir: browserTmp(browser, home) });
@@ -572,7 +574,7 @@ const orderOf = (browser, home, deps) => async (name, body) => {
 // When a run ends, stops, fails or is cancelled: close its tabs, delete its downloads, write one line for each app of its block.
 export async function cleanupRun(browser, info, { home = homedir(), stateDir, now = Date.now, ...deps } = {}) {
   if (!browser?.app || !browser.profileDir) return [];
-  return cleanRun({ browserDir: browserFolder(browser, home), stateDir: stateDir ?? process.env.OF_HOME ?? browserFolder(browser, home), run: info.run, ticket: info.ticket, apps: info.apps ?? [], hostsOf: n => hostsOf(browser.apps, [n]), started: info.started !== false, end: info.end ?? 'end', order: orderOf(browser, home, deps), now });
+  return cleanRun({ browserDir: browserFolder(browser, home), stateDir: stateDir ?? process.env.OF_HOME ?? browserFolder(browser, home), run: info.run, ticket: info.ticket, apps: info.apps ?? [], hostsOf: n => hostsOf(browser.apps, [n]), started: info.started !== false, end: info.end ?? 'end', order: orderOf(browser, home, deps), now, machine: info.machine, keys: info.keys });
 }
 // At engine start: finish the clean-up of runs that were killed, delete the downloads and cookie copies nothing uses, and end a browser whose
 // keeper is gone (its data folder with it). `running` is the set of run ids the engine still holds.
