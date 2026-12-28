@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { hold, settle } from '../src/limiter.mjs';
-import { auditWrites, compare, KEY, EVERY } from '../src/write-audit.mjs';
+import { auditWrites, compare, KEY, EVERY, GRACE, STATE } from '../src/write-audit.mjs';
 import { recordPull, madeAway } from '../src/pull-record.mjs';
 import { markRanAway, ranAway } from '../src/tries.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
@@ -159,4 +159,31 @@ test('a pull request opened by an agent that ran in the job receiver of the engi
   // The landing look records the pull request the same way.
   recordPull(f.db, { ticket: 'T-5', repo: 'acme/app', branch: branchFor('T-5'), number: 53, away: ranAway(f.db, 'T-5#1') });
   assert.ok(madeAway(f.db, 'acme/app', 53));
+});
+
+test('a hub that always fails does not freeze the audit upto, and is named in an alarm', async () => {
+  const f = mk();
+  const down = { slug: 'acme/down', recentWrites: async () => { throw new Error('refused'); } };
+  await auditWrites({ db: f.db, hubs: [hub([]), down], now: f.now() });
+  f.at(EVERY);
+  const r = await auditWrites({ db: f.db, hubs: [hub([]), down], now: f.now() });
+  assert.equal(f.db.kvJson(STATE).upto, f.now() - GRACE, 'the kept upto moves to now minus the grace');
+  assert.equal(r.failed.length, 1);
+  assert.ok(f.db.alarmed(`${KEY}:unread`), 'the unreadable repository raises an alarm');
+});
+
+test('a repository that returns 404 is named once and leaves the audit list', async () => {
+  const f = mk();
+  let reads = 0;
+  const gone = { slug: 'acme/gone', recentWrites: async () => { reads++; throw new Error('gh exited 1: gh: Not Found (HTTP 404)'); } };
+  await auditWrites({ db: f.db, hubs: [hub([]), gone], now: f.now() });
+  assert.equal(reads, 1);
+  assert.equal(f.db.alarmed(`${KEY}:gone:acme/gone`).count, 1);
+  f.at(EVERY);
+  const r = await auditWrites({ db: f.db, hubs: [hub([]), gone], now: f.now() });
+  f.at(EVERY);
+  await auditWrites({ db: f.db, hubs: [hub([]), gone], now: f.now() });
+  assert.equal(reads, 1, 'never read again');
+  assert.equal(r.failed.length, 0);
+  assert.equal(f.db.alarmed(`${KEY}:gone:acme/gone`).count, 1, 'named once');
 });

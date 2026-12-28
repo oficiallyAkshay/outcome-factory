@@ -17,7 +17,7 @@ export const GRACE = 5 * MINUTE;
 export const PR_GRACE = 30 * MINUTE;
 const BEFORE = MINUTE; // a turn recorded this much before the time GitHub gives (the clocks differ)
 export const KEY = 'engine:write-bypass';
-const STATE = 'writeaudit:last';
+export const STATE = 'writeaudit:last';
 // Each pass, kept for two days: { at, since, upto, bypass } (upto is where the next pass reads from, so a failed read does not move it).
 export const LOG = 'writeaudit:log';
 const LOG_KEEP = 48;
@@ -72,14 +72,24 @@ export async function auditWrites({ db, hubs, prefix, now = db.now(), every = EV
   // their old writes are read and named again each pass.
   const cursors = { ...(last?.cursors ?? {}) };
   const awayBranch = awayBranches(db, prefix);
-  const open_ = (hubs ?? []).filter(h => h?.recentWrites);
+  // A repository GitHub says is gone (404) is named once and leaves the list for good; the list is kept in the pass record.
+  const gone = new Set(last?.gone ?? []);
+  const open_ = (hubs ?? []).filter(h => h?.recentWrites && !gone.has(h.slug));
   const earliest = Math.min(since, ...open_.map(h => cursors[h.slug] ?? since));
   const passes = db.limitLogs({ since: earliest - BEFORE }).filter(r => r.service === 'github' && r.event === 'pass').map(r => ({ kind: r.kind, at: r.at }));
   for (const hub of open_) {
     let shown, reach = upto;
     const hubSince = cursors[hub.slug] ?? since;
     try { shown = (await hub.recentWrites(hubSince, { prefix })).filter(w => w.at > hubSince && w.at <= upto); }
-    catch (e) { record.failed.push(`${hub.slug ?? 'repository'}: ${String(e.message ?? e).slice(0, 120)}`); cursors[hub.slug] = hubSince; continue; }
+    catch (e) {
+      const text = String(e.message ?? e);
+      cursors[hub.slug] = hubSince;
+      if (/\b404\b|Not Found/i.test(text) && hub.slug) {
+        gone.add(hub.slug); delete cursors[hub.slug];
+        db.alarm({ key: `${KEY}:gone:${hub.slug}`, text: `${hub.slug} is gone on GitHub (404), so the hourly write audit no longer reads it.` });
+      } else record.failed.push(`${hub.slug ?? 'repository'}: ${text.slice(0, 120)}`);
+      continue;
+    }
     const out = compare(shown, passes);
     // A pull request an agent opened on another machine took no turn there; the engine recorded it when it found it. It is counted, not named.
     const away = out.bypass.filter(w => w.type === 'pr' && (madeAway(db, hub.slug, w.id) || awayBranch(String(w.mark).replace(/^branch /, ''))));
@@ -91,14 +101,17 @@ export async function auditWrites({ db, hubs, prefix, now = db.now(), every = EV
     record.people += out.people; record.factory += out.factory; record.away += away.length;
     record.bypass.push(...out.bypass.map(w => ({ repo: hub.slug, type: w.type, id: w.id, at: w.at, mark: w.mark })));
   }
-  // A hub that could not be read keeps its own cursor: the next pass reads it again from the same time.
-  const reached = Math.min(upto, ...Object.values(cursors).filter(c => c >= since));
-  db.kvJson(STATE, { ...record, upto: reached, cursors });
+  // A hub that could not be read keeps its own cursor: the next pass reads it again from the same time. It never holds the
+  // audit's own upto, which always moves to now minus the grace.
+  const reached = upto;
+  db.kvJson(STATE, { ...record, upto: reached, cursors, gone: [...gone] });
   let log = []; try { log = (db.kvJson(LOG) ?? []); } catch { /* none yet */ }
   db.kvJson(LOG, [...log, { at: now, since, upto: reached, bypass: record.bypass.length }].slice(-LOG_KEEP));
   if (record.bypass.length) {
     const made = [...new Set(record.bypass.map(w => w.mark))];
     db.alarm({ key: KEY, text: `${record.bypass.length} GitHub write${record.bypass.length > 1 ? 's' : ''} in the last hour took no turn from the limiter, so its record is short: ${record.bypass.slice(0, 5).map(w => `${w.repo} ${words(w)}`).join('; ')}. Made by: ${made.join(', ')}.` });
   } else if (!record.failed.length) db.clearAlarm(KEY);
+  if (record.failed.length) db.alarm({ key: `${KEY}:unread`, text: `The hourly write audit could not read ${record.failed.length} repositor${record.failed.length > 1 ? 'ies' : 'y'}: ${record.failed.slice(0, 3).join('; ')}.` });
+  else db.clearAlarm(`${KEY}:unread`);
   return record;
 }
