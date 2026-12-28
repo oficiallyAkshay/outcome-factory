@@ -86,7 +86,7 @@ import { reportsMissing } from '../src/report.mjs';
 import { raiseInstructionAlarms, checkInstructions } from '../src/instructions.mjs';
 import { privateWords, screenHistory, screenState } from '../src/screen.mjs';
 import { exec, runTree } from '../adapters/exec.mjs';
-import { checkBrowser, reapBrowser, tabCloser } from '../src/signed-in-browser.mjs';
+import { checkBrowser, reapBrowser, tabCloser, lookAt } from '../src/signed-in-browser.mjs';
 import { settleStrays } from '../src/strays.mjs';
 import { landStale } from '../src/stale-prs.mjs';
 import { tidyPulls } from '../src/pull-words.mjs';
@@ -520,7 +520,7 @@ const commands = {
     const hookOpts = { prefix: b.cfg.adapters.agent?.branchPrefix, tracker: b.adapters.tracker, ...(b.adapters.heard && { onTold: t => b.adapters.heard.heard(t) }), ...b.hooks,
       names: () => Object.values(b.cfg.adapters?.repos ?? {}).map(r => r.github).filter(Boolean), keeps: repo => watched(b.db).has(`${repo} ci-finished`) };
     const pages = { front: null, args: null }; // the page server is the front process when one holds the port (the press route starts it again when it is down)
-    const api = createApi(b.db, { token, pageServer: { start: async () => { if (!pages.front || (pages.front.child.exitCode === null && pages.front.child.signalCode === null)) return; const f = await startFront({ ...pages.args, keepSocket: true }); if (f) pages.front = f; } }, windowTimes: join(dirname(resolve(b.cfg.db)), 'state', 'window-times.jsonl'), meters: b.cfg.meters, guard: b.cfg.guard, machine: b.machine, lanes: b.cfg.lanes, laneOrder: b.cfg.laneOrder, slots: b.cfg.machineSlots ?? b.cfg.slots, sideJobs: b.cfg.sideJobs, pools: b.cfg.pools, configFile: resolve(o.config), web: b.cfg.web, cors: b.cfg.cors, proxy: b.cfg.proxy, repos: b.repos ?? b.cfg.adapters.repos, agent: b.adapters.agent, rules: b.rules, browserApps: Object.keys(b.cfg.adapters.agent?.browser?.apps ?? {}), githubFor: b.adapters.githubFor, reportCommands: b.cfg.adapters.reportCommands, jobs: Object.keys(b.cfg.runbooks), outcomeJob: b.cfg.adapters.tracker?.parentJob, paused: () => b.ctl.isPaused(),
+    const api = createApi(b.db, { token, pageServer: { start: async () => { if (!pages.front || (pages.front.child.exitCode === null && pages.front.child.signalCode === null)) return; const f = await startFront({ ...pages.args, keepSocket: true }); if (f) pages.front = f; } }, windowTimes: join(dirname(resolve(b.cfg.db)), 'state', 'window-times.jsonl'), meters: b.cfg.meters, guard: b.cfg.guard, machine: b.machine, lanes: b.cfg.lanes, laneOrder: b.cfg.laneOrder, slots: b.cfg.machineSlots ?? b.cfg.slots, sideJobs: b.cfg.sideJobs, pools: b.cfg.pools, configFile: resolve(o.config), web: b.cfg.web, cors: b.cfg.cors, proxy: b.cfg.proxy, repos: b.repos ?? b.cfg.adapters.repos, agent: b.adapters.agent, rules: b.rules, browserApps: Object.keys(b.cfg.adapters.agent?.browser?.apps ?? {}), githubFor: b.adapters.githubFor, reportCommands: b.cfg.adapters.reportCommands, chatContract: () => b.cfg.chat?.writingContract ?? null, jobs: Object.keys(b.cfg.runbooks), outcomeJob: b.cfg.adapters.tracker?.parentJob, paused: () => b.ctl.isPaused(),
       light: (g => ({ on: () => g.active('light-window'), reading: r => g.reading('light-window', r) }))(trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) })), // off until its trial passes
       changes: (g => ({ on: () => g.active('changes'), fault: e => g.fault('changes', e), reading: r => g.reading('changes', r) }))(trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) })), // off until its trial passes
       onSettings: ({ paused }) => { b.cfg = { ...b.cfg, paused }; b.ctl.configure({ paused }); }, // the controller takes the pause even when a full reload then fails on an unrelated file
@@ -757,6 +757,8 @@ const commands = {
     sched.interval(memoryLog, MEMORY_EVERY_MS).unref();
     const closeTabs = tabCloser(() => b.cfg.adapters?.agent?.browser);
     sched.interval(() => { try { reapBrowser(b.cfg.adapters?.agent?.browser); } catch (e) { console.error(`browser: ${e.message}`); } closeTabs(); }, 60_000).unref(); // the browser the engine started: ended once no run has used it for a while, and the tabs jobs left open closed
+    // Each hour while the worker's browser runs: the quiet checks, one line in browser-starts.jsonl, and an end plus the alarm when one fails.
+    sched.interval(async () => { try { await lookAt(b.cfg.adapters?.agent?.browser ?? {}, 'hour', { deps: { stateDir: dirname(b.cfg.db) } }); } catch (e) { if (e?.browserDown) fault(b.db, 'browser', e); else console.error(`browser: ${e.message}`); } }, 60 * 60_000).unref();
     trialGuard({ file: trialFile(b.cfg.db), root }).register();
     for (const name of ['light-window', 'sleep']) { const g = trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) }); sched.interval(serial(e => console.error(`${name} reading: ${e.message}`))(() => liveBase && liveReading(g, name, liveBase, token)), 60_000).unref(); }
     const watch = {};
