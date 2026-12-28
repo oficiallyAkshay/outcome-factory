@@ -26,7 +26,7 @@ const KEPT = /^\/api\/(tickets|questions|runs)$/;
 // Open routes: no token needed (the engine decides the rest).
 const OPEN = /^\/api\/(version|blobs\/[^/]+|notes\/pictures\/[^/]+\/[^/]+)$/;
 const HOP = new Set(['connection', 'keep-alive', 'transfer-encoding', 'upgrade', 'proxy-connection', 'te', 'trailer']);
-const MAX_KEPT = 40, KEEP_UNUSED_MS = 10 * 60_000;
+const MAX_KEPT = 16, KEEP_UNUSED_MS = 10 * 60_000;
 
 const clean = h => Object.fromEntries(Object.entries(h).filter(([k]) => !HOP.has(k) && k !== 'content-length'));
 const same = (a, b) => { const x = Buffer.from(a), y = Buffer.from(b); return x.length === y.length && timingSafeEqual(x, y); };

@@ -78,18 +78,23 @@ export function createSampler({ read, peek, now = Date.now, sleep = timeSleep, p
     const board = await peek();
     await (running ?? Promise.resolve()).catch(() => {});
     if (board === s.last) return null;
-    // The full read can take longer than BEHIND_MS on a big board, and the board moves meanwhile. So the wait for the stream starts when
-    // the read ends, and rows are compared only when the held board stands at the change number of the read; a board that moved on
-    // during the read is read again.
-    let full, since = null;
-    for (let t = 0; t < 5; t++) {
+    // The full read can take longer than BEHIND_MS on a big board, and the board moves meanwhile. So the wait starts when the read ends.
+    // The held board is as current as the board when its rows equal the full read's rows: a change number that moved no row sends no
+    // message, and waiting for one would call an idle board behind. While rows differ and the held board is not ahead of the read, the
+    // stream gets up to BEHIND_MS to bring them. A held board that is ahead of the read (the board moved on) is compared on a newer read.
+    let full, since = null, d = 0, settled = false;
+    for (let t = 0; t < 5 && !settled; t++) {
       full = await read();
       since = now();
-      while (s.heldChange < full.change && now() - since <= BEHIND_MS) { await sleep(pollMs); await (running ?? Promise.resolve()).catch(() => {}); }
-      if (s.heldChange <= full.change) break;
+      for (;;) {
+        d = countDifferences(s.held, full.rows);
+        if (d === 0 || now() - since > BEHIND_MS) { settled = d === 0 || s.heldChange <= full.change; break; }
+        if (s.heldChange > full.change) break;
+        await sleep(pollMs); await (running ?? Promise.resolve()).catch(() => {});
+      }
     }
-    const d = countDifferences(s.held, full.rows);
-    s.behindSince = s.heldChange < full.change ? since : null;
+    if (!settled) return null; // the board kept moving past every read: no case, the next sample tries again
+    s.behindSince = d > 0 && s.heldChange < full.change ? since : null;
     const r = judge({ differences: d, heldChange: s.heldChange, boardChange: full.change, behindSince: s.behindSince, now: now() });
     s.last = full.change;
     return r;
