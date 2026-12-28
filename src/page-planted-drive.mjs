@@ -11,7 +11,7 @@ import { chromePath } from '../scripts/chrome.mjs';
 // Where each place is in the app (the app's own addresses), overridable in the config as `pagePress.places`.
 export const PLACE_PATHS = { needs: '/#/needs', graph: '/#/graph', sheet: '/#/ticket/{ticket}' };
 
-export async function driveBrowser({ place, ticket }, { appUrl, token, places = PLACE_PATHS, timeoutMs = 30_000, chrome = chromePath() } = {}) {
+export async function driveBrowser({ place, ticket, ended = null }, { appUrl, token, places = PLACE_PATHS, timeoutMs = 30_000, endMs = 20_000, chrome = chromePath() } = {}) {
   if (!chrome) throw new Error('no Chrome for Testing on this machine');
   const dir = mkdtempSync(join(tmpdir(), 'of-press-chrome-'));
   const child = launchChrome(chrome, ['--no-sandbox', '--no-first-run', `--user-data-dir=${dir}`, 'about:blank']);
@@ -26,8 +26,18 @@ export async function driveBrowser({ place, ticket }, { appUrl, token, places = 
     const script = `(() => { const t = ${JSON.stringify(ticket)}; const b = [...document.querySelectorAll('[data-open-page]')].find(x => { for (let e = x; e; e = e.parentElement) if (e.textContent.includes(t) || e.getAttribute('data-ticket') === t) return true; return false; }); if (!b) return false; b.click(); return true; })()`;
     for (const end = Date.now() + timeoutMs; Date.now() < end; await sleep(500)) {
       const r = await send('Runtime.evaluate', { expression: script, returnByValue: true });
-      if (r.result?.value === true) { link.close(); return; }
+      if (r.result?.value === true) {
+        // The browser stays open until the app has made both calls: closing it at the click would cut the start call off.
+        for (const end = Date.now() + endMs; ended && !ended(); await sleep(200)) if (Date.now() > end) { link.close(); throw new Error('the app pressed Open page but the press has no end record'); }
+        link.close(); return;
+      }
     }
     throw new Error(`no Open page control on the planted card at ${place}`);
-  } finally { child.kill(); rmSync(dir, { recursive: true, force: true }); void token; }
+  } finally {
+    child.kill('SIGKILL');
+    await new Promise(r => { if (child.exitCode !== null || child.signalCode) r(); else child.once('exit', r); });
+    // A helper process of Chrome may still write into the profile folder: a folder left behind never fails a press that ended.
+    try { rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch { /* left for the system's temp clean-up */ }
+    void token;
+  }
 }
