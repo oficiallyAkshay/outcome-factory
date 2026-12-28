@@ -31,6 +31,8 @@ const REQUEST_MS = 30_000, HOLD_S = 25, PACE_MS = 3000, LOST_PACE_MS = 2000, LOS
 const EDGE_MS = 2 * 60_000, EDGE_PACE_MS = 5000, BUSY_TRIES = 3, GRACE_MS = 2 * 60_000, KEEP_MS = 3 * 86_400_000;
 const CANCEL_WAIT_MS = 60_000; // the engine's wait for one answer when OF_WAIT_MS does not name it
 const LIST_HEADER = '# spillproof wordlist v2';
+// The browser the engine's run names for this job (adapters/agent/cli.mjs): { run, ticket, body, machine } as JSON in OF_BROWSER_JOB.
+const browserOf = env => { try { const b = JSON.parse(env.OF_BROWSER_JOB ?? 'null'); return b && typeof b.run === 'string' ? b : null; } catch { return null; } };
 const NEEDS = ['os', 'repos', 'minutes', 'browser', 'board', 'rewrite', 'vault', 'build'];
 const VALUES = { '--kind': 'kind', '--repo': 'repo', '--address': 'address', '--branch': 'branch', '--timeout': 'timeout', '--permission-mode': 'permissionMode', '--model': 'model', '--caller': 'caller', '--host': 'host' };
 
@@ -204,7 +206,7 @@ export async function main(argv, { env = process.env, fetch = globalThis.fetch, 
   }
   let id = randomBytes(6).toString('hex');
   const body = { protocol: 1, jobId: id, kind: o.kind, prompt, detach: true, repo: o.repo, ...(o.address && { address: o.address }), branch: o.branch, timeoutMin: minutes,
-    ...(o.permissionMode && { permissionMode: o.permissionMode }), ...(o.model && { model: o.model }), ...(o.caller && { caller: o.caller }), ...(o.steps && { steps: true }), ...(list && { words: { sha256: list.sha256 } }), ...((env.OF_LIMITER_URL && env.OF_LIMITER_TOKEN) || env.OF_LIMITER_OFF === '1' ? { limiter: { ...(env.OF_LIMITER_URL && env.OF_LIMITER_TOKEN && { url: env.OF_LIMITER_URL, token: env.OF_LIMITER_TOKEN }), ...(env.OF_LIMITER_OFF === '1' && { off: true }) } } : {}) };
+    ...(o.permissionMode && { permissionMode: o.permissionMode }), ...(o.model && { model: o.model }), ...(o.caller && { caller: o.caller }), ...(o.steps && { steps: true }), ...(browserOf(env) && { browser: browserOf(env) }), ...(list && { words: { sha256: list.sha256 } }), ...((env.OF_LIMITER_URL && env.OF_LIMITER_TOKEN) || env.OF_LIMITER_OFF === '1' ? { limiter: { ...(env.OF_LIMITER_URL && env.OF_LIMITER_TOKEN && { url: env.OF_LIMITER_URL, token: env.OF_LIMITER_TOKEN }), ...(env.OF_LIMITER_OFF === '1' && { off: true }) } } : {}) };
   if (receiver) remember(env, id, o.host); // the id is ours: a stop during the send still finds the job
 
   const refused = `the job service rejected the job`;
@@ -265,6 +267,7 @@ export async function main(argv, { env = process.env, fetch = globalThis.fetch, 
       const j = a.json;
       if (j?.jobId !== id) return end(EXIT.FAILED, `job failed: the job service answered ${a.status}${j?.error ? `: ${oneLine(j.error)}` : ''}`);
       steps(j.steps);
+      if (Array.isArray(j.browserLines) && j.browserLines.length) say(`browser-lines ${JSON.stringify(j.browserLines)}`);
       if (a.status === 200 && j.exitCode === 0) { stdout(`${typeof j.result === 'string' ? j.result : ''}\n`); return EXIT.OK; }
       const reason = oneLine(j.reason ?? j.error).replace(/^the job ran past its timeout/, 'timed out').slice(0, 2000);
       if (j.exitCode === 3) return end(EXIT.NOT_TAKEN, `the job service has no lane with room${reason ? ` (${reason})` : ''}`);

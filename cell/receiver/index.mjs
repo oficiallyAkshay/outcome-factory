@@ -98,6 +98,7 @@ export function bodyError(body, repos) {
 	const { kind, prompt, model, timeoutMin, repo, address, branch, permissionMode, detach, steps, caller, parent, jobId, maxTokens, textOnly } = body;
 	if (!BUILT_IN_KINDS.includes(kind)) return refuse(400, `kind must be ${BUILT_IN_KINDS.join(', ')}`);
 	if (jobId !== undefined && !(typeof jobId === 'string' && JOB_ID_RE.test(jobId))) return refuse(400, 'jobId must be 12 hex characters');
+	if (body.browser !== undefined && !(body.browser && typeof body.browser === 'object' && typeof body.browser.run === 'string' && body.browser.run)) return refuse(400, 'browser must be an object with a run');
 	if (typeof prompt !== 'string' || !prompt.trim()) return refuse(400, 'prompt must be a non-empty string');
 	if (model !== undefined && !(typeof model === 'string' && /^[A-Za-z0-9][A-Za-z0-9._[\]-]{0,63}$/.test(model))) return refuse(400, 'model must be a model id');
 	if (timeoutMin !== undefined && !(Number.isInteger(timeoutMin) && timeoutMin >= 1 && timeoutMin <= REMOTE_MAX_TIMEOUT_MINUTES)) return refuse(400, `timeoutMin must be a whole number from 1 to ${REMOTE_MAX_TIMEOUT_MINUTES}`);
@@ -137,7 +138,7 @@ export function runArgs(body, dir) {
  * logins' values, a list that may fill later; no answer or log line shows one. lender: ./gh-lend.mjs, or none.
  */
 export function createService({ config, token, checkouts, keys, command = ['poolshark'], env = process.env, exec = defaultExec, now = Date.now, cellVersion = '0.0.0', poolshark, spillproof,
-	health = async () => [], preflight = health, sheet = () => null, holdMs = HOLD_MAX_MS, killGraceMs = KILL_GRACE_MS, healthTtlMs = 15_000, secrets = [], lender = null, renewMs = RENEW_MS, log: logTo = () => {} }) {
+	health = async () => [], preflight = health, sheet = () => null, holdMs = HOLD_MAX_MS, killGraceMs = KILL_GRACE_MS, healthTtlMs = 15_000, secrets = [], lender = null, renewMs = RENEW_MS, browserJob = null, log: logTo = () => {} }) {
 	const major = Number.parseInt(cellVersion, 10); // `cell` stays a whole number: a client from before 5.1.0 knows a receiver by it
 	if (!token) throw new Error('the service needs a token');
 	const log = text => logTo(mask(text, secrets));
@@ -294,7 +295,7 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 		const { id } = job;
 		const signal = job.ac.signal;
 		const fail = (reason, status = 200) => ({ status, body: { jobId: id, exitCode: 1, reason } });
-		let work = null, given = {}, answer;
+		let work = null, given = {}, answer, browserRun = null, browserLines = [];
 		try {
 			if (job.address) {
 				work = await checkouts.prepare({ jobId: id, address: job.address, branch: body.branch, listFile, limiterOff: limiterOff(body), step: text => { addStep(job, text); wake(job); } });
@@ -305,8 +306,14 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 			let why = null;
 			given = await Promise.resolve(keys?.all ? keys.all() : {}).then(jobKeys, e => { why = String(e?.message ?? e); return null; });
 			if (!given) { given = {}; return fail(`the keys could not be read: ${why}`); }
+			// A job that names the signed-in browser gets its tab from the worker browser of this Mac (src/receiver-browser.mjs): a refusal fails the job
+			// here, and the engine sends the run to its own Mac, asking no one.
+			if (body.browser && browserJob) {
+				browserRun = await browserJob({ request: body.browser });
+				if (!browserRun.ok) return fail(`${browserRun.code}: ${browserRun.reason}`);
+			}
 			job.secrets.push(...Object.values(given), ...(body.limiter?.token ? [body.limiter.token] : []));
-			const childEnv = { ...jobEnv(env), ...given, ...(work?.env ?? {}), ...limiterEnv(body), CELL_SECRET_NAMES: Object.keys(given).join(' '), CELL_JOB_SETTINGS: settingsFile(job) };
+			const childEnv = { ...jobEnv(env), ...given, ...(work?.env ?? {}), ...limiterEnv(body), ...(browserRun?.env ?? {}), CELL_SECRET_NAMES: Object.keys(given).join(' '), CELL_JOB_SETTINGS: settingsFile(job) };
 			// A call builds nothing in the folder the repositories' builds share, and reads no instruction file of the machine.
 			if (!work) { delete childEnv.CARGO_TARGET_DIR; childEnv.CLAUDE_CODE_DISABLE_CLAUDE_MDS = '1'; }
 			const cwd = work?.dir ?? path.join(callsDir, id);
@@ -325,12 +332,13 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 				clearInterval(reading);
 				readSteps(job);
 				read = lentDone?.() ?? {};
+				if (browserRun?.ok) browserLines = await browserRun.finish({ keys: Object.keys(given).length > 0 });
 				// A script the job put in the background would run on for hours, with no one to read its result, and keep the machine full.
 				const left = await endLeft(`CELL_JOB_SETTINGS=${childEnv.CELL_JOB_SETTINGS}`, { env, graceMs: Math.min(2000, killGraceMs) }).catch(() => 0);
 				if (left) log(`job ${id} left ${left} processes running: ended`);
 				if (!work) fs.rmSync(cwd, { recursive: true, force: true });
 			}
-			answer = { ...readOutput(id, r, job), ...read };
+			answer = { ...readOutput(id, r, job), ...read, ...(browserLines.length && { browserLines }) };
 			return { status: 200, body: answer, stopped: r.timedOut || r.aborted || /(^|; then )timed out$/.test(answer.reason ?? '') };
 		} catch (e) {
 			return fail(`the job could not be run: ${redact(e?.message ?? e, job.secrets).slice(0, 200)}`);

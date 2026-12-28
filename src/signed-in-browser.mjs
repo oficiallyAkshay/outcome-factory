@@ -572,7 +572,7 @@ const orderOf = (browser, home, deps) => async (name, body) => {
 // When a run ends, stops, fails or is cancelled: close its tabs, delete its downloads, write one line for each app of its block.
 export async function cleanupRun(browser, info, { home = homedir(), stateDir, now = Date.now, ...deps } = {}) {
   if (!browser?.app || !browser.profileDir) return [];
-  return cleanRun({ browserDir: browserFolder(browser, home), stateDir: stateDir ?? process.env.OF_HOME ?? browserFolder(browser, home), run: info.run, ticket: info.ticket, apps: info.apps ?? [], hostsOf: n => hostsOf(browser.apps, [n]), started: info.started !== false, end: info.end ?? 'end', order: orderOf(browser, home, deps), now });
+  return cleanRun({ browserDir: browserFolder(browser, home), stateDir: stateDir ?? process.env.OF_HOME ?? browserFolder(browser, home), run: info.run, ticket: info.ticket, apps: info.apps ?? [], hostsOf: n => hostsOf(browser.apps, [n]), started: info.started !== false, end: info.end ?? 'end', order: orderOf(browser, home, deps), now, machine: info.machine, keys: info.keys });
 }
 // At engine start: finish the clean-up of runs that were killed, delete the downloads and cookie copies nothing uses, and end a browser whose
 // keeper is gone (its data folder with it). `running` is the set of run ids the engine still holds.

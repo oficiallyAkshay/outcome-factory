@@ -53,7 +53,7 @@ async function tabText(cdpUrl, address, { WebSocketImpl = globalThis.WebSocket, 
 }
 
 // The real load of an app's check page, and the real import of its cookies into the worker browser through the keeper.
-async function browserLoad(browser, app) {
+export async function browserLoad(browser, app) {
   const address = browser.apps?.[app]?.address;
   if (!address) return { error: `${app} has no address in the settings` };
   try {
@@ -62,7 +62,7 @@ async function browserLoad(browser, app) {
     return await tabText(r.cdpUrl, address);
   } catch (e) { return { error: String(e?.message ?? e) }; }
 }
-async function browserReimport(browser, app, { stateDir, importer = importCookies } = {}) {
+export async function browserReimport(browser, app, { stateDir, importer = importCookies } = {}) {
   const only = hostsOf(browser.apps, [app]);
   if (!only.length) throw new Error(`${app} has no host in the settings`);
   const r = await ensureBrowser(browser);

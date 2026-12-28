@@ -84,6 +84,7 @@ export const SETTLED = 5;
 export const NO_ROOM = /no lane with room|no account has room|has no headroom/i;
 export const resetOf = text => { const t = Date.parse(/resets? (?:at|on) (\d{4}-\d\d-\d\d[T ][0-9:.]+(?:Z|[+-]\d\d:?\d\d)?)/i.exec(String(text ?? ''))?.[1] ?? ''); return Number.isFinite(t) ? t : null; };
 const KEEP = 4 * 1024 * 1024;
+export const BROWSER_LINES = /^\[cell\] browser-lines (\[.*\])\s*$/;
 const JOB_LINE = /\bjob ([A-Za-z0-9_-]{6,64}) is (queued|running)\b/;
 const STEP_LINE = /^(?:\[[^\]\s]+\] )?step (\S.*)$/; // with --steps: what the agent there does now, after the command's own "[<name>] " when it writes one
 // A push the remote refused (not a fast-forward, a hook): the fault of that ticket's branch, never of either machine.
@@ -381,7 +382,7 @@ const UNKNOWN_FLAG = /unknown (?:argument|option|flag)s?:?\s*['"`]?(--[A-Za-z][\
 // The OPTIONAL flag a refusal names as an unknown argument, or null: such a refusal is the command's, never the ticket's.
 export const optionalFlagIn = reason => { const flag = UNKNOWN_FLAG.exec(String(reason ?? ''))?.[1]; return OPTIONAL.has(flag) ? flag : null; };
 
-function callOnce({ cmd, guarded = false, cwd, repo, address, branch, prompt, model, timeoutMs, timeoutMin = 120, stopWaitMs, permissionMode, caller, host, steps = false, signal, onNote, onSession, env = process.env, grace = REMOTE_GRACE, spawner = spawn, vars }) {
+function callOnce({ cmd, guarded = false, cwd, repo, address, branch, prompt, model, timeoutMs, timeoutMin = 120, stopWaitMs, permissionMode, caller, host, steps = false, signal, onNote, onSession, onBrowserLines, env = process.env, grace = REMOTE_GRACE, spawner = spawn, vars }) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(Object.assign(new Error(`${cmd[0]} aborted`), { aborted: true }));
     const minutes = jobMinutes(timeoutMs, timeoutMin);
@@ -422,6 +423,9 @@ function callOnce({ cmd, guarded = false, cwd, repo, address, branch, prompt, mo
     const session = () => { if (!began) { began = true; try { onSession?.(); } catch {} } };
     const read = lines => {
       for (const l of lines) {
+        // The lines a job wrote in browser-runs.jsonl on the other Mac, sent back with its answer (cell/client.mjs): the engine writes them in its own.
+        const b = BROWSER_LINES.exec(l);
+        if (b) { try { onBrowserLines?.(JSON.parse(b[1])); } catch {} continue; }
         const m = JOB_LINE.exec(l);
         if (m && m[1] !== id) { id = m[1]; try { writeFileSync(idFile, id); } catch {} }
         if (m && m[2] === 'running') session();
