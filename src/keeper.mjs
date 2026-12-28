@@ -56,7 +56,7 @@ export async function startKeeper({ ws, http, record = null, chromePid = null, d
     return { ...p, debugPorts: [debugPort], used: i => counts.get(p.ticket ?? runId, i) };
   };
   let guardFault = null;
-  await startGuard(link, {
+  const guard = await startGuard(link, {
     policyFor, runOf: t => registry.ownerOf(t),
     onRefuse: ({ runId, text }) => {
       if (!runId || runId === ENGINE) { plant?.refusals.push(text); return; }
@@ -72,8 +72,7 @@ export async function startKeeper({ ws, http, record = null, chromePid = null, d
     registry, keys, browser: { ws, http }, WebSocketImpl, fetchImpl,
     listTargets: async () => (await (await fetchImpl(`${http}/json/list`)).json()),
     createTab: async (runId, url) => {
-      const { targetId } = await link.send('Target.createTarget', { url });
-      registry.claim(targetId, runId);
+      const { targetId } = await guard.open(url, id => registry.claim(id, runId));
       return (await pages()).find(t => t.id === targetId) ?? { id: targetId, type: 'page', url, title: '' };
     },
     closeTab: targetId => link.send('Target.closeTarget', { targetId }),
@@ -138,7 +137,7 @@ export async function startKeeper({ ws, http, record = null, chromePid = null, d
       try {
         const out = await runPlant({
           route: r, plant: server, refusals: () => pl.refusals,
-          open: async url => { const { targetId } = await link.send('Target.createTarget', { url }); registry.claim(targetId, ENGINE); return { close: async () => { try { await link.send('Target.closeTarget', { targetId }); } catch {} } }; },
+          open: async url => { const { targetId } = await guard.open(url, id => registry.claim(id, ENGINE)); return { close: async () => { try { await link.send('Target.closeTarget', { targetId }); } catch {} } }; },
           until: async fn => { for (let i = 0; i < 100; i++) { if (await fn()) return; } throw new Error('the planted page did not finish'); },
         });
         lastPlant = out;

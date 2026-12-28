@@ -214,7 +214,7 @@ after(async () => {
 
 // Opens one page of the route in a tab and waits until the page and everything it started has had its turn.
 async function visit(route) {
-  const { targetId } = await link.send('Target.createTarget', { url: `http://127.0.0.1:${other.address().port}/page/${route}` });
+  const { targetId } = await guard.open(`http://127.0.0.1:${other.address().port}/page/${route}`);
   await until(async () => (await (await fetch(`http://127.0.0.1:${home.port}/json/list`)).json()).some(t => t.id === targetId && t.title === route), `the ${route} page loads`);
   return targetId;
 }
@@ -234,6 +234,7 @@ for (const [route, path] of [['form', 'POST /form'], ['frame', 'POST /frame-post
   test(`the ${route} route does not reach the stand-in app`, { skip }, async () => {
     await visit(route); await quiet();
     assert.equal(count('app', path), 0, `${path} arrived`);
+    if (route === 'worker') await until(() => home.refused.some(t => /sw-post/.test(t)), 'the service worker\'s request is refused');
     if (route === 'worker') assert.ok(home.refused.some(t => /sw-post/.test(t)), 'the service worker\'s request was seen and refused');
   });
 }

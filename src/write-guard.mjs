@@ -3,7 +3,7 @@
 // Every target (a tab, a pop-up, a frame, a dedicated worker, a service worker) is attached with `waitForDebuggerOnStart`, gets
 // `Fetch.enable` on every URL, and only then runs. A target whose guard cannot be set up is closed, never left open.
 import { createHash } from 'node:crypto';
-import { decide, socketGuardScript, injectHtml, cspAllow, refusalText } from './write-block.mjs';
+import { decide, socketGuardScript, socketPatterns, injectHtml, cspAllow, refusalText } from './write-block.mjs';
 
 // Every request is held at the request stage.
 // A document's response is held as well: the web socket script is put into it before it is made (see src/write-block.mjs).
@@ -15,12 +15,14 @@ const b64 = text => Buffer.from(text).toString('base64');
 // `onFault(text)` when the guard itself cannot hold (the keeper ends the browser).
 export async function startGuard(link, { policyFor, runOf = () => null, onRefuse = () => {}, onSent = () => {}, onFault = () => {} } = {}) {
   const owner = new Map(); // sessionId -> { targetId, runId }
+  const ready = new Map(); // targetId -> { sid, done }: the guard's session of a tab and the promise that its setup is complete
   const settle = async (sid, params) => { try { await link.send('Runtime.runIfWaitingForDebugger', {}, sid); } catch {} void params; };
 
   async function setup(sid, info, parentSid, waiting) {
     const parent = parentSid ? owner.get(parentSid) : null;
     const targetId = parent?.targetId ?? info?.targetId;
     owner.set(sid, { targetId, runId: parent?.runId ?? runOf(targetId) ?? runOf(info?.targetId) ?? null, type: info?.type });
+    let finish; if (!parent && info?.type === 'page') ready.set(targetId, { sid, done: new Promise(ok => { finish = ok; }) });
     try {
       // Fetch.enable answers while the target waits; Network commands answer only once it runs, so they are sent without waiting, in
       // order, ahead of the order to run. The first request of the target is held by Fetch.enable already.
@@ -30,13 +32,15 @@ export async function startGuard(link, { policyFor, runOf = () => null, onRefuse
       // The script also goes in with the document itself, so a page whose response was not held (a pop-up or a first page that started
       // before the guard) still gets it before any of its own scripts. A target that has no Page domain (a worker) answers with an error.
       if (!/worker/.test(String(info?.type))) rest.push(link.send('Page.addScriptToEvaluateOnNewDocument', { source: socketGuardScript(policyFor(owner.get(sid)?.runId ?? null)), runImmediately: true }, sid).catch(() => {}));
+      // A second wall for web sockets, in the browser's own network layer, for any Chrome where the page script is not in time.
+      rest.push(link.send('Network.enable', {}, sid).catch(() => {}), link.send('Network.setBlockedURLs', { urlPatterns: socketPatterns(policyFor(owner.get(sid)?.runId ?? null)) }, sid).catch(() => {}));
       const resumed = waiting !== false ? settle(sid) : null;
       await resumed;
       await Promise.all(rest);
     } catch (e) {
       onFault(`the guard could not be set on ${info?.type ?? 'a target'}: ${String(e?.message ?? e)}`);
       try { await link.send('Target.closeTarget', { targetId: info?.targetId }); } catch {}
-    }
+    } finally { finish?.(); }
   }
 
   link.on('Target.attachedToTarget', (p, parentSid) => {
@@ -100,5 +104,18 @@ export async function startGuard(link, { policyFor, runOf = () => null, onRefuse
     if (t.type !== 'page' || t.attached) continue;
     try { await link.send('Target.attachToTarget', { targetId: t.targetId, flatten: true }); } catch {}
   }
-  return { sessions: () => owner.size };
+  // Opens a tab the guard holds before its first page exists: the tab starts blank, the guard is set on it, and only then does it go to `url`.
+  // A tab created with its address already in it can run its first scripts before the guard's script is in, in some Chrome versions.
+  // `beforeGo(targetId)` runs when the tab is guarded and before it goes to the address (a run claims its tab there).
+  async function open(url, beforeGo = () => {}) {
+    const { targetId } = await link.send('Target.createTarget', { url: 'about:blank' });
+    let held = null;
+    for (let i = 0; i < 400 && !(held = ready.get(targetId)); i++) await new Promise(r => setTimeout(r, 25));
+    if (!held) { try { await link.send('Target.closeTarget', { targetId }); } catch {} throw new Error('the guard did not take the new tab'); }
+    await held.done;
+    await beforeGo(targetId);
+    if (url !== 'about:blank') await link.send('Page.navigate', { url }, held.sid);
+    return { targetId };
+  }
+  return { sessions: () => owner.size, open };
 }
