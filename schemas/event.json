@@ -3,4 +3,4 @@
  "source":{"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9._-]*$","maxLength":100},
  "type":{"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9._-]*$","maxLength":100},
  "ticket":{"oneOf":[{"$ref":"ticket#/$defs/id"},{"type":"null"}]},"payload":{"type":"object"}},
- "$defs":{"payloads":{"pr.merged":{"type":"object","required":["number"],"properties":{"number":{"type":"integer","minimum":1}}}}}}
+ "$defs":{"payloads":{"properties":{"pr.merged":{"type":"object","required":["number"],"properties":{"number":{"type":"integer","minimum":1}}}}}}}

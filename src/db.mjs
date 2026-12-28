@@ -1976,7 +1976,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     // nothing wakes for it, and only the proof scheduler reads it back (eventsOf).
     addEvent(ev, { handled = false } = {}) {
       assertValid('event', ev);
-      const need = SCHEMAS.event.$defs.payloads[ev.type];
+      const need = SCHEMAS.event.$defs.payloads.properties[ev.type];
       const wrong = need ? validate(need, ev.payload ?? {}) : [];
       if (wrong.length) throw new Error(`invalid ${ev.type} event payload: ${wrong.map(x => `${x.path}: ${x.message}`).join('; ')}`);
       const r = st('INSERT OR IGNORE INTO events (key,source,type,ticket,payload,at,handled) VALUES (?,?,?,?,?,?,?)')
