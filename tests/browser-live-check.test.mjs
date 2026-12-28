@@ -130,6 +130,9 @@ test('chrome-untouched: only new processes on his folder that are not his own Ch
   const stranger = parsePs(` 501 1 /App/Google Chrome --user-data-dir=${root}\n 900 1 /opt/chrome --user-data-dir=${root}\n`);
   assert.equal(startedOnProfile(before, stranger, root, 501), 1);
   assert.equal(startedOnProfile([], parsePs(` 900 1 /opt/chrome --user-data-dir=${root}\n`), root, null), 1);
+  assert.equal(startedOnProfile([], parsePs(` 900 1 /opt/chrome --user-data-dir=${root}/Default\n`), root, null), 1);
+  // Chrome for Testing keeps its crash reports in a folder beside his whose name starts the same.
+  assert.equal(startedOnProfile([], parsePs(` 901 1 /opt/helper --database=${root} for Testing/Crashpad --url=x\n`), root, null), 0);
 });
 test('link-apart and file-apart: a request from the worker\'s browser or none at all fails', () => {
   assert.equal(apart('link', { asked: true, client: 'other' }).ok, true);

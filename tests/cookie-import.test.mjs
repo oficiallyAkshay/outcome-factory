@@ -47,6 +47,16 @@ test('a value encrypted with a known key is loaded into the relay with its value
   } finally { t.done(); }
 });
 
+// Chrome keeps the expiry in microseconds since 1601: past the largest whole number JavaScript holds, so a plain read throws.
+test('a cookie with a real Chrome expiry is read, with its expiry in seconds', async () => {
+  const t = setup();
+  try {
+    makeProfile(t.root, [{ host: '.example.com', name: 'sid', enc: encrypt('.example.com', 'v'), expires: 13436029252543765n }]);
+    const cookies = await readCookies({ profileDir: t.root, keyProvider });
+    assert.deepEqual(cookies.map(c => [c.name, c.expires]), [['sid', 1791555652]]);
+  } finally { t.done(); }
+});
+
 test('a value whose host hash differs is left out; a non-v10 value is skipped', async () => {
   const t = setup();
   try {

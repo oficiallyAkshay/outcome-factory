@@ -114,9 +114,11 @@ export function pictureCheck(pngs) {
 }
 // Before: { pid, cookie: { name, size }, entries, procs }. After: the same, read again. `startedOnProfile`: processes new since `before`
 // whose command names his profile folder and that are no part of his own Chrome.
+// Does the command name this folder or a path in it? A folder whose name only starts the same (`Chrome for Testing`) is another one.
+const namesFolder = (command, root) => command.split(root).slice(1).some(rest => !/^[\w.-]| for Testing/.test(rest.slice(0, 12)));
 export function startedOnProfile(procsBefore, procsAfter, root, ownerPid) {
   const had = new Set(procsBefore.map(p => p.pid)), mine = ownerPid ? new Set(descendants(procsAfter, ownerPid)) : new Set();
-  return procsAfter.filter(p => !had.has(p.pid) && p.command.includes(root) && !mine.has(p.pid)).length;
+  return procsAfter.filter(p => !had.has(p.pid) && namesFolder(p.command, root) && !mine.has(p.pid)).length;
 }
 export function chromeUntouched({ before, after, started }) {
   const why = [];
