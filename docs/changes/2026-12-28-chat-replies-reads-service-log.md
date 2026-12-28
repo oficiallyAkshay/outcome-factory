@@ -1,0 +1,1 @@
+`questions check chat-replies` now reads the service log in the home folder when no `engine.log` sits beside the database. Before, it exited 1 with "cannot read the engine log" on a Mac where the service writes only `serve.log`, so the proof of every message getting a reply could not be read.
