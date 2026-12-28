@@ -1,11 +1,11 @@
-// Side jobs (src/job-kinds.json): an outcome review and a proof check run on this machine beside the slots. They hold no slot, one
-// limit of their own (the setting sideJobs) says how many run at once, and a full limit is the reason on the card.
+// Side jobs (src/job-kinds.json): an outcome review and a proof check run on this machine beside the slots. They hold no slot, and
+// no limit holds them back: every one that is ready starts at once.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { createController } from '../src/controller.mjs';
 import { layoutOf } from '../src/lanes.mjs';
-import { explainer, usage, idealPlan, hereFirst, sideRuns } from '../src/router.mjs';
+import { explainer, usage, idealPlan, hereFirst, sideRuns, sideRoom } from '../src/router.mjs';
 import { cells, cellView, roomFar, roomHere, seats, takeCell } from '../src/place.mjs';
 import { remoteOf, PLACE } from '../adapters/agent/remote.mjs';
 import { recordStop } from '../src/restart-gate.mjs';
@@ -18,59 +18,45 @@ const T = (id, job, o = {}) => ({ id, source: 'local', title: id, job, intent: '
 const until = async (ok, ms = 4000) => { const end = Date.now() + ms; while (!ok() && Date.now() < end) await new Promise(r => setTimeout(r, 5)); return ok(); };
 
 // A controller whose agent steps wait until the test ends them by ticket.
-function world({ slots = 1, sideJobs, remoteSlots } = {}) {
+function world({ slots = 1, remoteSlots } = {}) {
   const db = open(':memory:'), going = new Map();
   const adapters = { agent: { ...(remoteSlots && { remoteSlots }), run: a => new Promise(ok => going.set(a.ticket.id, r => { going.delete(a.ticket.id); ok({ status: 'done', result: 'ok', ...r }); })) } };
-  const ctl = createController(db, { lanes: [{ id: 'main', catchAll: true, slots }], slots, ...(sideJobs && { sideJobs }), runbooks: { build: agentBook('build'), review: agentBook('review') }, adapters, code: {}, waits: {}, minFreeGb: 0, disk: () => 1e12 });
-  const L = { ...layoutOf([{ id: 'main', catchAll: true, slots }], slots, []), ...(sideJobs && { side: sideJobs }) };
+  const ctl = createController(db, { lanes: [{ id: 'main', catchAll: true, slots }], slots, runbooks: { build: agentBook('build'), review: agentBook('review') }, adapters, code: {}, waits: {}, minFreeGb: 0, disk: () => 1e12 });
+  const L = layoutOf([{ id: 'main', catchAll: true, slots }], slots, []);
   const running = job => db.runsIn('running').filter(r => r.job === job).map(r => r.ticket).sort();
   const add = (id, job, o) => { db.upsertTicket(T(id, job, o)); if (job === 'review') filed(db, id); };
   return { db, ctl, going, L, running, add, end: async id => { await until(() => going.has(id)); going.get(id)(); await until(() => !db.openRuns().some(r => r.ticket === id)); } };
 }
 
-test('reviews start while builds hold every slot, three at once, and the fourth says what it waits for', async () => {
-  const w = world();
+test('every ready review starts while builds hold every slot, past the setting sideJobs', async () => {
+  const w = world(), ids = Array.from({ length: 8 }, (_, i) => `r${i + 1}`);
+  w.ctl.configure({ sideJobs: 1 });
   w.add('b1', 'build'); w.add('b2', 'build');
   await w.ctl.tick();
   assert.equal(w.running('build').length, 1);
-  for (const id of ['r1', 'r2', 'r3', 'r4']) w.add(id, 'review');
+  for (const id of ids) w.add(id, 'review');
   await w.ctl.tick();
-  assert.equal(w.running('review').length, 3, 'the limit when the settings give none');
+  assert.deepEqual(w.running('review'), ids);
   assert.equal(w.running('build').length, 1, 'no build is stopped and none more starts');
   assert.deepEqual(usage(w.db, w.L), { main: 1 }, 'a review holds no slot of its lane');
-  assert.deepEqual([cells(w.db)["local"].length, sideRuns(w.db).length], [1, 3]);
-  const left = ['r1', 'r2', 'r3', 'r4'].find(id => !w.running('review').includes(id)), say = explainer(w.db, w.L);
-  assert.match(say(w.db.ticket(left)), /^waits: 3 of 3 side jobs run on this machine now \(the setting sideJobs\)\. It needs no slot/);
+  assert.deepEqual([cells(w.db)["local"].length, sideRuns(w.db).length, sideRoom(w.db, 3)], [1, 8, 3], 'the limit of the other side jobs counts none of them');
   const build = ['b1', 'b2'].find(id => !w.running('build').includes(id));
-  assert.match(say(w.db.ticket(build)), /^1st in main, 1 slot/, 'the waiting review stands in no line for a slot');
-  await w.end(w.running('review')[0]);
-  await w.ctl.tick();
-  assert.ok(w.running('review').includes(left), 'it starts when one ends');
+  assert.match(explainer(w.db, w.L)(w.db.ticket(build)), /^1st in main, 1 slot/, 'a review stands in no line for a slot');
   const view = cellView(w.db, { remote: null, total: 1, side: 3 });
-  assert.deepEqual([view["local"].length, view.side.limit, view.side.runs.map(r => r.job)], [1, 3, ['review', 'review', 'review']], 'shown apart from the slots');
+  assert.deepEqual([view["local"].length, view.side.limit, view.side.runs.map(r => r.job)], [1, 3, ids.map(() => 'review')], 'shown apart from the slots');
 });
 
-test('the setting sideJobs is live, and 0 is refused', async () => {
-  const w = world({ sideJobs: 1 });
-  for (const id of ['r1', 'r2', 'r3']) w.add(id, 'review');
-  await w.ctl.tick();
-  assert.equal(w.running('review').length, 1);
-  w.ctl.configure({ sideJobs: 2 });
-  await w.ctl.tick();
-  assert.equal(w.running('review').length, 2);
+test('the setting sideJobs takes a whole number from 1', () => {
   assert.equal(validate('config', { db: 'x', sideJobs: 0 }).length, 1);
   assert.deepEqual(validate('config', { db: 'x', sideJobs: 5 }), []);
 });
 
-test('an urgent review past the limit stops no build and keeps no local slot free', async () => {
-  const w = world({ slots: 2, sideJobs: 1 });
-  w.add('b1', 'build'); w.add('r1', 'review');
+test('an urgent review stops no build and keeps no local slot free', async () => {
+  const w = world({ slots: 2 });
+  w.add('b1', 'build');
   await w.ctl.tick();
-  w.add('r2', 'review', { priority: 1 });
-  const fresh = idealPlan(w.db, w.L);
-  assert.ok(!fresh.picks.some(p => p.ticket.id === 'r2'));
-  const seat = seats(w.db, { remote: null, total: 2 });
-  assert.equal(hereFirst(w.db, { ...w.L, side: 5, seat }).count, 0, 'no local slot is reserved for it');
+  w.add('r1', 'review', { priority: 1 });
+  assert.equal(hereFirst(w.db, { ...w.L, seat: seats(w.db, { remote: null, total: 2 }) }).count, 0, 'no local slot is reserved for it');
   await w.ctl.tick();
   assert.deepEqual([w.running('build'), w.running('review')], [['b1'], ['r1']]);
   assert.equal(w.db.runs().filter(r => r.end_reason === 'withdrawn').length, 0);
@@ -108,34 +94,22 @@ test('a review that an earlier version sent to another machine keeps its cell th
   assert.equal(roomFar(db, db.run('r1#1'), { remote }), true, 'it goes on there');
   assert.equal(roomHere(db, db.run('r3#1'), { remote, total: 1 }), true, 'no local slot is asked');
   db.upsertTicket(T('b1', 'build'));
-  assert.equal(seats(db, { remote, total: 2 })(db.ticket('b1')), 'local', 'the taken cells take no build');
+  assert.equal(seats(db, { remote, total: 2 })(db.ticket('b1')), null, 'the taken cells take no build, and a new build waits for them, not for this machine');
   assert.equal(seats(db, { remote, total: 1 })(db.ticket('r1')), 'local', 'its next run is here, with no local slot free');
 });
 
-test('a review that goes back to work, or that a restart cut, asks the limit and no slot', async () => {
-  const w = world({ sideJobs: 1 });
+test('a review that goes back to work, or that a restart cut, goes on at once and asks no slot', async () => {
+  const w = world();
   w.add('b1', 'build'); w.add('r1', 'review');
   await w.ctl.tick();
   assert.deepEqual([w.running('build'), w.running('review')], [['b1'], ['r1']]);
-  w.db.upsertTicket(T('r2', 'review')); filed(w.db, 'r2');
-  assert.ok(w.db.startRun({ id: 'r2#1', ticket: 'r2', job: 'review', lane: 'main', ttl: 600_000, runbook: agentBook('review') }));
+  const begin = id => { w.db.upsertTicket(T(id, 'review')); filed(w.db, id); assert.ok(w.db.startRun({ id: `${id}#1`, ticket: id, job: 'review', lane: 'main', ttl: 600_000, runbook: agentBook('review') })); };
+  begin('r2');
   w.db.setStep('r2#1', 'review/go', 'waiting', { kind: 'retry', retry: 1, error: 'x', until: { kind: 'time', at: w.db.now() - 1 } });
   w.db.moveRun('r2#1', ['running'], 'waiting');
+  // Another engine process ended with two reviews at work: both are interrupted, and both go on.
+  for (const id of ['r3', 'r4']) { begin(id); w.db.moveRun(`${id}#1`, ['running'], 'interrupted'); }
   await w.ctl.tick();
-  assert.equal(w.db.run('r2#1').state, 'waiting', 'the limit is full');
-  await w.end('r1');
-  await w.ctl.tick();
-  assert.equal(w.db.run('r2#1').state, 'running', 'it goes on while the build holds the one slot');
-  // Another engine process ended with two reviews at work: both are interrupted, and one goes on.
-  for (const id of ['r3', 'r4']) {
-    w.db.upsertTicket(T(id, 'review')); filed(w.db, id);
-    assert.ok(w.db.startRun({ id: `${id}#1`, ticket: id, job: 'review', lane: 'main', ttl: 600_000, runbook: agentBook('review') }));
-    w.db.moveRun(`${id}#1`, ['running'], 'interrupted');
-  }
-  await w.ctl.tick();
-  assert.deepEqual(['r3#1', 'r4#1'].map(id => w.db.run(id).state), ['interrupted', 'interrupted']);
-  await w.end('r2');
-  await w.ctl.tick();
-  assert.deepEqual(['r3#1', 'r4#1'].map(id => w.db.run(id).state).sort(), ['interrupted', 'running']);
+  assert.deepEqual(['r2#1', 'r3#1', 'r4#1'].map(id => w.db.run(id).state), ['running', 'running', 'running']);
   assert.deepEqual(w.running('build'), ['b1']);
 });

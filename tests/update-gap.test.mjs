@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { createController } from '../src/controller.mjs';
 import { update, pace, urgentNote, MIN_GAP_MS } from '../src/update.mjs';
+import { FAILED_AT } from '../adapters/agent/cells.mjs';
 
 test('the first pass resumes a lapsed run from the stored state while a slow read goes on, and never takes a live one', async () => {
   const db = open(':memory:');
@@ -11,6 +12,8 @@ test('the first pass resumes a lapsed run from the stored state while a slow rea
   db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build', lane: 'm', ttl: 60_000, owner: 'old-engine' });
   db.startRun({ id: 'T-2#1', ticket: 'T-2', job: 'build', lane: 'm', ttl: 60_000, owner: 'old-engine' });
   db.moveRun('T-1#1', ['running'], 'interrupted'); // the job of the old engine died with it
+  // It failed on the other machine, the only other place the settings hold, so the rule leaves it this machine (adapters/agent/cells.mjs).
+  db.kvJson(`${FAILED_AT}T-1#1`, [{ at: 'other', why: 'test' }]);
   const logs = [];
   let metered = 0;
   const slow = [];

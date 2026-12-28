@@ -66,7 +66,7 @@
     frame(620, 252);
     st(tag2, { opacity: 1 }); st(tag, { top: 72 }); st(h, { opacity: 1 });
     rows[0].lt.style.transitionDelay = '0s';
-    rows.forEach((r, i) => { st(r, { top: 92 + i * 52, height: 52, opacity: 1, borderTopColor: '#23252A' }); st(r.lt, { left: 16, top: 16 }); r.sq.forEach(s => st(s, { top: 17 })); });
+    rows.forEach((r, i) => { st(r, { top: 92 + i * 52, height: 52, opacity: 1, borderTopColor: ofc('23252a') }); st(r.lt, { left: 16, top: 16 }); r.sq.forEach(s => st(s, { top: 17 })); });
   }
   // Every stage after that: the card becomes one row of a bigger one. Its title drops into the first row, its insides fold away under it.
   function fold(title, kids) {

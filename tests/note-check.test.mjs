@@ -123,11 +123,11 @@ test('the gate reads the note from the pull request: the picture from its files,
 
 test('the gate runs the base\'s note check on every pull request, reading the pull request\'s files only for its picture', () => {
   const gate = readFileSync(new URL('../.github/workflows/gate.yml', import.meta.url), 'utf8');
-  const job = gate.slice(gate.indexOf('\n  note:'), gate.indexOf('\n  gate:'));
-  assert.match(job, /if: github\.event_name == 'pull_request'/);
-  assert.match(job, /ref: '\$\{\{ github\.event\.pull_request\.base\.sha \}\}', path: base/);
-  assert.match(job, /then node base\/scripts\/note-check\.mjs;/);
-  assert.match(job, /PR_BODY: \$\{\{ github\.event\.pull_request\.body \}\}\n\s+HEAD_DIR: head/);
+  const job = gate.slice(gate.indexOf('\n      - id: note\n'), gate.indexOf('\n  # One stable check name'));
+  assert.match(job, /if: \$\{\{ !cancelled\(\) && github\.event_name == 'pull_request' \}\}/);
+  assert.match(gate, /ref: '\$\{\{ github\.event\.pull_request\.base\.sha \}\}', path: base/);
+  assert.match(job, /then node scripts\/note-check\.mjs;[^\n]*\n\s+working-directory: base/);
+  assert.match(job, /PR_BODY: \$\{\{ github\.event\.pull_request\.body \}\}\n\s+HEAD_DIR: \$\{\{ github\.workspace \}\}\/head/);
   assert.doesNotMatch(gate, /Motion|motion/, 'the gate asks for no motion or still');
 });
 

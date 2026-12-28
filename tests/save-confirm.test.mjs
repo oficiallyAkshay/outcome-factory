@@ -50,3 +50,31 @@ test('one save writes exactly one row, however many listeners send it', () => {
   record(f, [{ ...row, at: 2, ok: false }]);
   assert.deepEqual(lines(f).map(r => [r.at, r.ok]), [[1798432401502, true], [2, false]]);
 });
+
+const blockerSetup = db => { db.upsertTicket({ id: 'B-1', source: 'linear', job: 'build' }); db.upsertTicket({ id: 'B-2', source: 'linear', job: 'build' }); };
+async function putBlockers(srv, id, b) { return fetch(`http://127.0.0.1:${srv.address().port}/api/tickets/${id}/blockers`, { method: 'PUT', body: JSON.stringify(b) }); }
+
+test('a blockers save made while the tracker is slow is confirmed within 1 s, and a refusal after that puts the old blockers back', async () => {
+  const db = open(':memory:'); blockerSetup(db);
+  let refuse; const slow = new Promise((_, rej) => { refuse = rej; });
+  const srv = createApi(db, { tracker: { name: 'linear', block: () => slow, unblock: () => slow }, log: () => {} }).listen(0, '127.0.0.1');
+  await new Promise(r => srv.once('listening', r));
+  try {
+    const t0 = Date.now(), r = await putBlockers(srv, 'B-2', { add: ['B-1'] });
+    assert.equal(r.status, 200); assert.ok(Date.now() - t0 < 1000, `confirmed in ${Date.now() - t0} ms`);
+    assert.deepEqual(db.ticket('B-2').blockers, ['B-1']);
+    refuse(new Error('tracker down'));
+    for (let i = 0; i < 50 && db.ticket('B-2').blockers?.length; i++) await new Promise(r => setTimeout(r, 20));
+    assert.deepEqual(db.ticket('B-2').blockers ?? [], [], 'the old blockers are back');
+  } finally { srv.close(); }
+});
+
+test('a blockers save the tracker refuses at once answers 502 and keeps the old blockers', async () => {
+  const db = open(':memory:'); blockerSetup(db);
+  const srv = createApi(db, { tracker: { name: 'linear', block: async () => { throw new Error('no'); } }, log: () => {} }).listen(0, '127.0.0.1');
+  await new Promise(r => srv.once('listening', r));
+  try {
+    assert.equal((await putBlockers(srv, 'B-2', { add: ['B-1'] })).status, 502);
+    assert.deepEqual(db.ticket('B-2').blockers ?? [], []);
+  } finally { srv.close(); }
+});
