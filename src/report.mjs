@@ -290,7 +290,7 @@ export function saveAgentReport(db, { run, key, ticket, outputs, step }) {
         // A preview of an open outcome: checked against the same shape, kept for reading, not saved as a report.
         const bad = validate('report', r);
         if (bad.length) throw Object.assign(new Error('the preview does not fit'), { errors: bad });
-        db.kv(`${PREVIEW}${ticket.id}`, JSON.stringify(r));
+        db.kvJson(`${PREVIEW}${ticket.id}`, r);
         return { saved: false, preview: true, kind: r.kind };
       }
       db.saveReport(r);

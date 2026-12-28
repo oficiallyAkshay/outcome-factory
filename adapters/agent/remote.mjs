@@ -314,22 +314,26 @@ export function remoteCall(o) {
     return remoteCall(o);
   });
 }
-// One question to the job service through the command (`<verb> <id>`): { code, out }, or null for no answer in time or a command
-// that did not start.
-export function jobAsk({ cmd, verb, id, cwd, env = process.env, spawner = spawn, waitMs = 30_000 }) {
+// One short call of the job command: `<cmd> <...args>` with OF_JOB_TAG left out of its environment, stdout collected, killed after waitMs.
+// Resolves done(code, out) when it closes, or null for no answer in time or a command that did not start. The one spawn body of the
+// job commands (jobAsk, jobRepos, jobSheet, src/sheets.mjs runnerVersion).
+export function runJob({ cmd, args, cwd, env = process.env, spawner = spawn, waitMs = 30_000, set = {}, done = (code, out) => ({ code, out }) }) {
   return new Promise(resolve => {
     let out = '', timer;
     const end = v => { clearTimeout(timer); resolve(v); };
     try {
       const clean = Object.fromEntries(Object.entries(env).filter(([k, v]) => k !== 'OF_JOB_TAG' && v !== undefined));
-      const c = spawner(cmd[0], [...cmd.slice(1), verb, id], { ...(cwd && { cwd }), env: { ...clean, OF_WAIT_MS: String(waitMs) }, stdio: ['ignore', 'pipe', 'ignore'] });
+      const c = spawner(cmd[0], [...cmd.slice(1), ...args], { ...(cwd && { cwd }), env: { ...clean, ...set }, stdio: ['ignore', 'pipe', 'ignore'] });
       timer = setTimeout(() => { try { c.kill('SIGKILL'); } catch {} end(null); }, waitMs);
       c.stdout.on('data', d => { out += d; });
       c.on('error', () => end(null));
-      c.on('close', code => end({ code, out }));
+      c.on('close', code => end(done(code, out)));
     } catch { end(null); }
   });
 }
+// One question to the job service through the command (`<verb> <id>`): { code, out }, or null for no answer in time or a command
+// that did not start.
+export const jobAsk = ({ cmd, verb, id, cwd, env, spawner, waitMs = 30_000 }) => runJob({ cmd, args: [verb, id], cwd, env, spawner, waitMs, set: { OF_WAIT_MS: String(waitMs) } });
 // Is the job still there? Asks the job service through the command (`status <id>`): queued or running is yes; any other answer, a
 // command that does not know `status` and one that does not answer in 30 seconds are no, so the step may go there again.
 export const jobThere = async o => { const a = await jobAsk({ ...o, verb: 'status' }); return !!a && a.code === 0 && /\b(?:queued|running)\b/i.test(a.out); };
@@ -356,37 +360,11 @@ export async function stopJob({ cmd, id, cwd, env, spawner, waitMs = 60_000 }) {
 }
 // The repositories the job service knows now: asks the command (`repos`, one name a line or separated by commas) and gives null for
 // no answer, a failure, an empty list or no answer in time, so the marks stay.
-export function jobRepos({ cmd, cwd, env = process.env, spawner = spawn, waitMs = 30_000 }) {
-  return new Promise(resolve => {
-    let out = '', timer;
-    const end = v => { clearTimeout(timer); resolve(v); };
-    try {
-      const clean = Object.fromEntries(Object.entries(env).filter(([k, v]) => k !== 'OF_JOB_TAG' && v !== undefined));
-      const c = spawner(cmd[0], [...cmd.slice(1), 'repos'], { ...(cwd && { cwd }), env: clean, stdio: ['ignore', 'pipe', 'ignore'] });
-      timer = setTimeout(() => { try { c.kill('SIGKILL'); } catch {} end(null); }, waitMs);
-      c.stdout.on('data', d => { out += d; });
-      c.on('error', () => end(null));
-      c.on('close', code => { const names = out.split(/[\s,]+/).filter(Boolean); end(code === 0 && names.length ? names : null); });
-    } catch { end(null); }
-  });
-}
+export const jobRepos = ({ cmd, cwd, env, spawner, waitMs }) => runJob({ cmd, args: ['repos'], cwd, env, spawner, waitMs, done: (code, out) => { const names = out.split(/[\s,]+/).filter(Boolean); return code === 0 && names.length ? names : null; } });
 // The sheet of a machine (src/sheets.mjs): asks the command (`sheet [--host <address>]`, one JSON line with the fields of checkSheet).
 // { code, out }, or null for no answer in 30 seconds or a command that did not start. A command that does not know the verb gives a
 // code other than 0 or no JSON line, and the engine composes the sheet (src/sheets.mjs).
-export function jobSheet({ cmd, host, cwd, env = process.env, spawner = spawn, waitMs = 30_000 }) {
-  return new Promise(resolve => {
-    let out = '', timer;
-    const end = v => { clearTimeout(timer); resolve(v); };
-    try {
-      const clean = Object.fromEntries(Object.entries(env).filter(([k, v]) => k !== 'OF_JOB_TAG' && v !== undefined));
-      const c = spawner(cmd[0], [...cmd.slice(1), 'sheet', ...(host ? ['--host', host] : [])], { ...(cwd && { cwd }), env: clean, stdio: ['ignore', 'pipe', 'ignore'] });
-      timer = setTimeout(() => { try { c.kill('SIGKILL'); } catch {} end(null); }, waitMs);
-      c.stdout.on('data', d => { out += d; });
-      c.on('error', () => end(null));
-      c.on('close', code => end({ code, out }));
-    } catch { end(null); }
-  });
-}
+export const jobSheet = ({ cmd, host, cwd, env, spawner, waitMs }) => runJob({ cmd, args: ['sheet', ...(host ? ['--host', host] : [])], cwd, env, spawner, waitMs });
 const OPTIONAL = new Map([['--steps', 'steps'], ['--caller', 'caller'], ['--address', 'address']]); // flag: the call's field that adds it
 // The command line: the OPTIONAL flags it refused, each with the time it did. A refusal lasts DROP_MS, then the flag is tried again:
 // one refusal (a job service being deployed with an older version) never keeps the live steps off every later job for good.

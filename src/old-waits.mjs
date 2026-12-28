@@ -38,7 +38,7 @@ export function firstWait(db, id, waitAt) {
   let was = null;
   try { was = db.kvJson(firstKey(id)); } catch { /* none */ }
   const rec = !was || was.change !== change ? { change, at: Math.max(waitAt, change) } : { change, at: Math.min(was.at, Math.max(waitAt, change)) };
-  if (!was || was.change !== rec.change || was.at !== rec.at) db.kv(firstKey(id), JSON.stringify(rec));
+  if (!was || was.change !== rec.change || was.at !== rec.at) db.kvJson(firstKey(id), rec);
   return rec;
 }
 
@@ -75,7 +75,7 @@ export async function oldWaitCheck(db, { readers = {}, save = async () => true, 
     const rec = firstWait(db, r.ticket, held.at);
     if (now - rec.at <= LIMIT_MS) continue;
     if (now - Math.max(rec.at, (events ??= eventTimes(db)).get(r.ticket) ?? 0) <= LIMIT_MS) continue; // an outside event since then starts the age again
-    if (await exempt(db, r, held, readers)) { db.kv(exemptKey(r.id), JSON.stringify({ at: now })); out.kept++; continue; }
+    if (await exempt(db, r, held, readers)) { db.kvJson(exemptKey(r.id), { at: now }); out.kept++; continue; }
     // The save comes first: a save that fails leaves the run waiting, and the next tick tries again.
     let whole = false;
     try { whole = await save(r); } catch { whole = false; }

@@ -82,7 +82,7 @@ export function mergeCauses(db) {
   for (const t of db.openQuestionIds()) {
     const q = db.openQuestion(t), c = q && causeFor(db, t, q);
     if (!c?.key) continue;
-    if (!storedCause(db, t, q)) db.kv(`cause:${t}:${q.round}`, JSON.stringify(c)); // an older lone question stores its cause too, once; its text stays
+    if (!storedCause(db, t, q)) db.kvJson(`cause:${t}:${q.round}`, c); // an older lone question stores its cause too, once; its text stays
     const k = JSON.stringify([c.kind, c.key, classOfBody(q.body), labelsOf(q.body?.choices)]);
     (groups.get(k) ?? groups.set(k, []).get(k)).push({ t, q, c });
   }
@@ -91,7 +91,7 @@ export function mergeCauses(db) {
     if (list.length < 2) continue;
     const [keep, ...rest] = list, to = { ticket: keep.t, round: keep.q.round };
     db.tx(() => {
-      if (!keep.q.body?.cause) db.kv(`cause:${keep.t}:${keep.q.round}`, JSON.stringify(keep.c));
+      if (!keep.q.body?.cause) db.kvJson(`cause:${keep.t}:${keep.q.round}`, keep.c);
       for (const x of rest) {
         const held = holdsOf(db, x.t, x.q.round);
         db.addEntry({ ticket: x.t, kind: 'note', round: x.q.round, key: `settled:${x.t}:${x.q.round}`, body: { text: `Question ${x.q.round} is closed with no answer needed: it asked the same as question ${to.round} on ${to.ticket}, which now holds this ticket.` } });

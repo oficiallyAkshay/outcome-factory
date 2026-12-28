@@ -131,7 +131,7 @@ export function takeCell(db, runId) {
   if (!c) return false;
   db.kv(`${PLACE}${runId}`, `burst:${c.id}`);
   db.kv(`${SLOT}${runId}`, c.id);
-  db.kv(`${CELL}${c.id}`, JSON.stringify({ ...c, run: runId, idleSince: null }));
+  db.kvJson(`${CELL}${c.id}`, { ...c, run: runId, idleSince: null });
   return true;
 }
 

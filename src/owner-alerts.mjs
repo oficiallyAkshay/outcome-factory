@@ -60,7 +60,7 @@ export async function ownerPass(db, { send, alertOf, now, settleMs, state }) {
         if (q != null && q >= rec.first) { rec.sent = q; rec.n = 1; dirty = true; }
       } else if ((rec.retry ?? 0) <= t) due.push({ g, rec });
     }
-    if (dirty) db.kv(CAUSE + g.cause, JSON.stringify(rec));
+    if (dirty) db.kvJson(CAUSE + g.cause, rec);
   }
   if (!(t - Number(db.kv(RAN) ?? 0) < 60_000)) db.kv(RAN, String(t));
   if (!due.length) { state.pending = null; return 0; }
@@ -71,7 +71,7 @@ export async function ownerPass(db, { send, alertOf, now, settleMs, state }) {
   for (const { g, rec } of due) {
     if (out?.sent > 0) { rec.sent = t; rec.n = (rec.n ?? 0) + 1; rec.retry = null; }
     else rec.retry = t + RETRY_MS;
-    db.kv(CAUSE + g.cause, JSON.stringify(rec));
+    db.kvJson(CAUSE + g.cause, rec);
   }
   return out?.sent > 0 ? due.length : 0;
 }

@@ -5,6 +5,7 @@
  "suggestion":{"type":["string","null"]},
  "undoable":{"type":"boolean"},"needsOwner":{"type":"boolean"},
  "commands":{"type":"array","maxItems":20,"items":{"type":"string","minLength":1,"maxLength":8000}},
+ "where":{"type":"object","description":"Where the commands can run: place (here, machine, sign-in, file, password, undo or nowhere), the reason in plain words, the machine's name, and whether the run button shows.","properties":{"place":{"enum":["here","machine","sign-in","file","password","undo","nowhere"]},"reason":{"type":"string","maxLength":2000},"machine":{"type":["string","null"],"maxLength":200},"runnable":{"type":"boolean"},"back":{"type":"boolean"},"facts":{}},"required":["place","reason","runnable"]},
  "class":{"type":"string","minLength":1},
  "evidence":{"anyOf":[{"type":"string"},{"type":"array","items":{"type":"string"}}]},
  "attachments":{"type":"array","items":{"type":"object","required":["hash","name","type"],"properties":{"hash":{"type":"string","minLength":1},"name":{"type":"string"},"type":{"type":"string"},"title":{"type":"string"}}}},

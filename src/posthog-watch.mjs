@@ -329,7 +329,7 @@ export async function posthogLook({ db, ticket, step = {}, adapters = {}, fetchF
   const [faults, usage] = [await hogql(fetchFn, at, q.faults), await hogql(fetchFn, at, q.usage)];
   const seen = findingsOf(faults, usage, { now, plan: { ...PLAN, days } });
   // Stored only after both reads answered: a failed look keeps the old number and the old time.
-  db.kv(REPORTS_KEY, JSON.stringify({ ...reportCount(faults, { now }), at: db.now() }));
+  db.kvJson(REPORTS_KEY, { ...reportCount(faults, { now }), at: db.now() });
   const lines = db.lines(ticket.id);
   if (!lines.length) throw fatal('the watcher has no Done-when line to wait on');
   // The questions open from before grouping close first, so their findings count as new reports to group.

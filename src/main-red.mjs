@@ -48,7 +48,7 @@ export async function watchRequired(db, hubs) {
     // A repository whose read is refused is read once, then skipped while the settings and the engine start stay the same (src/refused-call.mjs); unread is not named.
     try { const got = await guarded(db, { name: 'required-checks', target: String(hub.slug), settings: hub.slug, named: true }, () => (hub.requiredRead ? hub.requiredRead() : checksOf(hub))); if (got !== SKIPPED && !got.length) off.push(String(hub.slug)); } catch { /* unread: not named */ }
   }
-  db.kv(OFF, JSON.stringify(off.sort()));
+  db.kvJson(OFF, off.sort());
   return off;
 }
 export const offRepos = db => { try { return (db.kvJson(OFF) ?? []); } catch { return []; } };
@@ -60,7 +60,7 @@ const load = (db, slug) => {
   try { s = db.kvJson(keyOf(slug)); } catch {}
   return { red: false, ticket: null, rerun: null, flaky: [], ...s };
 };
-const save = (db, slug, s) => db.kv(keyOf(slug), JSON.stringify(s));
+const save = (db, slug, s) => db.kvJson(keyOf(slug), s);
 
 // Closes a repair ticket that has nothing left to do, with `why` as its comment. A started build keeps it when `builtStays`; else only
 // a build with an open pull request keeps it (that pull request merges as any other).
@@ -77,7 +77,7 @@ async function closeRepair(ctx, s, res, why, { builtStays }) {
   if (ctx.tracker?.moveTo) {
     try { await writeStatus({ db, tracker: ctx.tracker, id: t.id, status: 'Canceled', cause: 'nothing left', text: why, ref: res.sha, current: await ctx.tracker.read?.(t.id) }); } catch (e) { faulted(ctx, `close ${t.id}`)(e); }
   } else { try { await ctx.tracker?.comment?.(t.id, why, `mainred:close:${t.id}:${res.sha}`); } catch (e) { faulted(ctx, `comment on ${t.id}`)(e); } }
-  db.kv(`${STOP_WHY}${t.id}`, JSON.stringify({ cause: 'nothing left', text: why }));
+  db.kvJson(`${STOP_WHY}${t.id}`, { cause: 'nothing left', text: why });
   db.upsertTicket({ id: t.id, source: t.source, intent: 'cancelled' });
 }
 

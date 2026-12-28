@@ -143,7 +143,7 @@ export function fingerprint(contractFile) {
 export const casesOf = db => db.kvKeys(CASE).map(k => db.kvJson(k)).sort((a, b) => a.seq - b.seq);
 export function keepCase(db, c) {
   const seq = db.kvKeys(CASE).length + 1;
-  db.kv(`${CASE}${String(seq).padStart(8, '0')}`, JSON.stringify({ ...c, seq }));
+  db.kvJson(`${CASE}${String(seq).padStart(8, '0')}`, { ...c, seq });
   return seq;
 }
 
@@ -207,7 +207,7 @@ export async function runAnswers(db, deps, { rounds = 1 } = {}) {
     if (open) db.kv(OPEN, 'null');
     const used = casesOf(db).filter(c => c.fp === fp).length, allowed = BUDGET + Number(db.kv(`${MORE}${fp}`) ?? 0);
     if (used >= allowed) {
-      if (!db.kv(`${ASKED}${fp}:${allowed}`)) { db.kv(`${ASKED}${fp}:${allowed}`, '1'); const a = await deps.ask?.(`The chat answers check used ${used} replies and holds ${count} of ${TOTAL} passes. Run ${BUDGET} more?`); if (a) db.kv(`${ASKQ}${fp}`, JSON.stringify(a)); }
+      if (!db.kv(`${ASKED}${fp}:${allowed}`)) { db.kv(`${ASKED}${fp}:${allowed}`, '1'); const a = await deps.ask?.(`The chat answers check used ${used} replies and holds ${count} of ${TOTAL} passes. Run ${BUDGET} more?`); if (a) db.kvJson(`${ASKQ}${fp}`, a); }
       return { stopped: 'budget', ran, count };
     }
     const turn = Number(db.kv(TURN) ?? 0);
@@ -239,7 +239,7 @@ export async function fileMiss(db, deps, row) {
     ticket = await deps.file(plan);
     if (ticket) db.kv(`${TICKETS}${key}`, ticket);
   }
-  db.kv(OPEN, JSON.stringify({ ticket, key, fp: row.fp }));
+  db.kvJson(OPEN, { ticket, key, fp: row.fp });
   return ticket;
 }
 

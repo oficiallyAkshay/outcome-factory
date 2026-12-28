@@ -47,6 +47,14 @@ test('an event with a number that is not listed is refused', () => {
 
 test('the telemetry page lists every number of the daily event and no other', () => {
   const page = readFileSync(new URL('../docs/telemetry.md', import.meta.url), 'utf8');
-  const listed = [...page.matchAll(/^\| `([a-z0-9_.]+)` \|/gm)].map(m => m[1]);
+  const listed = [...page.split('## The fault event')[0].matchAll(/^\| `([a-z0-9_.]+)` \|/gm)].map(m => m[1]);
   assert.deepEqual([...listed].sort(), [...event].sort());
+});
+
+test('the telemetry page lists every field of the fault event and diag_schema, and no other', () => {
+  const page = readFileSync(new URL('../docs/telemetry.md', import.meta.url), 'utf8');
+  const [, faultPart] = page.split('## The fault event');
+  const listed = [...faultPart.matchAll(/^\| `([a-z0-9_.]+)` \|/gm)].map(m => m[1]);
+  assert.deepEqual([...listed].sort(), Object.keys(ALLOWLIST.events.engine_fault.fields).sort());
+  assert.ok(event.includes('diag_schema'));
 });

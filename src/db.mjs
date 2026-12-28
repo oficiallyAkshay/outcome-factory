@@ -1467,7 +1467,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     // with the comment its write posts first. It is kept with the ticket until the stop is written.
     setIntent(id, intent, tracker = null, why = null) {
       const t = api.ticket(id);
-      if (intent === 'cancelled' && why) api.kv(`${STOP_WHY}${id}`, JSON.stringify(why));
+      if (intent === 'cancelled' && why) api.kvJson(`${STOP_WHY}${id}`, why);
       if (tracked(t, tracker)) { if (t.intent !== intent) api.kv(`${OWED_INTENT}${id}`, intent); }
       else if (t) api.upsertTicket({ id, source: t.source, intent }, { by: 'engine' }); // setIntent is the engine's own write: a person's change comes in by the tracker read or the API
       return api.ticket(id)?.stage ?? null;
@@ -1558,7 +1558,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       const t = api.ticket(id); if (!t || t[what] === text) return;
       const key = `send:${what}:${id}`, owed = api.kv(key);
       api.upsertTicket({ id, source: t.source, [what]: text });
-      if (owed === null || owed === '1') api.kv(key, JSON.stringify({ was: t[what] ?? null }));
+      if (owed === null || owed === '1') api.kvJson(key, { was: t[what] ?? null });
     },
     // line: one whole number from 1, a list of them (a ticket may serve several Done-when lines), or null.
     setLine(id, line) {
@@ -1598,7 +1598,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     // pull): kept 7 days under intake `pendingLine:<id>`, applied when the ticket first arrives. { line, at } or null.
     setPendingLine(id, line) {
       api.prunePendingLines();
-      if (line === null) api.dropPendingLine(id); else api.kv(`pendingLine:${id}`, JSON.stringify({ line, at: now() }));
+      if (line === null) api.dropPendingLine(id); else api.kvJson(`pendingLine:${id}`, { line, at: now() });
     },
     pendingLine(id) {
       const v = api.kv(`pendingLine:${id}`);

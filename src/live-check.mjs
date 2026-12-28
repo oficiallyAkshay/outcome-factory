@@ -27,7 +27,7 @@ export const liveDue = (ticket, live) => live.parts.map((part, i) => ({ line: i 
 export function liveRead(db, ticketId, live, got) {
   const rows = live.parts.map((part, i) => { const c = got.get(i + 1) ?? { unread: true }; return { part, unread: c.unread === true, seen: c.unread !== true && Number(c.value) === 1, saw: String((c.unread === true ? `not checked: ${c.reason ?? 'no reason given'}` : c.saw) ?? '').slice(0, 500) }; });
   db.tx(() => {
-    db.kv(`${ANSWER}${live.run}:${live.round}`, JSON.stringify(rows));
+    db.kvJson(`${ANSWER}${live.run}:${live.round}`, rows);
     db.kvDelete(PENDING + ticketId);
     db.addEntry({ ticket: ticketId, kind: 'note', key: `live-check:${live.run}:${live.round}`, body: { text: `The live check on the engine machine: ${rows.map(r => `${r.seen ? 'seen' : 'not seen'}: ${r.part}${r.saw ? ` (${r.saw})` : ''}`).join('; ')}` } });
   });

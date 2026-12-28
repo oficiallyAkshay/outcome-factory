@@ -118,7 +118,7 @@ export function createKernel({ run = defaultRun, lend, keepDir, db, now = Date.n
       for (const [h, by] of Object.entries(kept)) {
         try {
           if (!db?.kv) { add((mem[h] ??= {}), by); continue; }
-          db.kv(key + h, JSON.stringify(add(stored(h, key), by)));
+          db.kvJson(key + h, add(stored(h, key), by));
           for (const k of db.kvKeys?.(key)?.slice(0, -KEPT_HOURS) ?? []) db.kvDelete(k);
         } catch { /* a count that cannot be written never stops a call */ }
       }
