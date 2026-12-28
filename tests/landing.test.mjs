@@ -68,7 +68,7 @@ test('the shipped runbook: one agent writes and merges, and the engine pushes, o
   assert.equal(r.state, 'done', JSON.stringify([r, w.db.waitingStep('r1')?.output]));
   assert.equal(w.calls.length, 1, 'no second agent: the work is on main');
   assert.match(w.calls[0].landing, new RegExp(LAND_MARK));
-  assert.match(w.calls[0].landing, /Do not wait for the checks and do not read them/);
+  assert.match(w.calls[0].landing, /Wait for its checks yourself/);
   assert.ok(w.calls[0].landing.includes(`HEAD:${branchFor('A-1')}`));
   assert.equal(w.calls[0].step.lands, true, 'it has the time to land');
   assert.deepEqual(w.engine, []);
@@ -633,4 +633,15 @@ test('a clean pull request that is behind main again at each new head is waited 
   for (let i = 0; i < 8; i++) { w.later(15 * 60_000); w.prs[7] = PR({ behind: true, head: `h${100 + i}` }); r = await w.job(SHIPPED); }
   assert.equal(r.state, 'waiting', JSON.stringify(r));
   assert.deepEqual(w.calls.map(c => c.step.id), ['make', 'land', 'land'], 'told once that the branch is behind, then the run waits whatever the head');
+});
+
+test('the landing text keeps the agent on its pull request until it is merged, and never tells it to end its turn while checks run', () => {
+  const text = LAND({ branch: 'of/a' });
+  assert.doesNotMatch(text, /Do not wait for the checks|do not read them|end your turn at once/);
+  assert.match(text, /Wait for its checks/);
+  assert.match(text, /first failed (job|check)/);
+  assert.match(text, /gh pr checks[^\n]*--watch/);
+  assert.match(text, /merge it yourself/);
+  assert.match(text, /not counted against the time limit of the step|queue/);
+  assert.match(text, /fails on main too/);
 });
