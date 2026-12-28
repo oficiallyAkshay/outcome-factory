@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // The test legs of one gate run (.github/workflows/gate.yml, job scope), as the matrix the test job reads.
-// Linux runs the suite in five shards on each Node version. The account has five macOS runners for all its repositories, and a
+// Linux runs the suite in five shards on each Node version it gets. The account has five macOS runners for all its repositories, and a
 // pull request waited up to 31 minutes for one (2026-12-20), so a pull request runs its macOS leg only when it changes a file that
 // reads the platform, the gate or the package. A push to main always runs the whole suite on macOS, so a break that only
 // macOS shows is seen on main.
@@ -55,23 +55,24 @@ export function changedTests(files, { exists, read, allTests }) {
   return [...out].sort();
 }
 
-// The legs as matrix rows. A push to main runs macOS in the same three shards as a pull request, on Node 22.
+// The legs as matrix rows. A push to main runs macOS in the same three shards as a pull request, on Node 24.
 export function legs(event, mac, tests = []) {
   const out = [];
-  for (const node of [22, 24]) for (let part = 1; part <= SHARDS; part++) out.push({ os: 'ubuntu-latest', node, shard: `${part}/${SHARDS}` });
-  // The macOS legs are the slowest, so each event runs one Node version there: a pull request 24, a push to main 22, the oldest one the
-  // package supports. Main ran both, 30 runner minutes for each merge: on 2026-12-24 its legs held four of the account's five runners with
-  // ten more queued, and every pull request with a macOS leg waited behind them. Linux runs both versions on every event.
-  if (event !== 'pull_request') for (let part = 1; part <= MAC_SHARDS; part++) out.push({ os: 'macos-latest', node: 22, shard: `${part}/${MAC_SHARDS}`, limit: MAIN_MAC_LIMIT });
-  else if (mac) for (let part = 1; part <= MAC_SHARDS; part++) out.push({ os: 'macos-latest', node: 24, shard: `${part}/${MAC_SHARDS}` });
-  else if (tests.length) out.push({ os: 'macos-latest', node: 24, shard: '1/1', files: tests.join(' '), limit: FILES_LEG_LIMIT });
+  // A pull request runs Linux on Node 22 only, the oldest version the package supports; main runs both. Both on every pull request took 41% of
+  // all pull request runner time (3,864 of 9,411 minutes in 9 hours, 2026-12-27), and Node 24 alone failed in 15 of 116 red Linux runs.
+  for (const node of event === 'pull_request' ? [22] : [22, 24]) for (let part = 1; part <= SHARDS; part++) out.push({ os: 'ubuntu-latest', node, shard: `${part}/${SHARDS}` });
+  // The macOS legs are the slowest, so each event runs one Node version there: a pull request 22, as on Linux, and a push to main 24, so
+  // main sees what a pull request does not. Main ran both, 30 runner minutes for each merge: on 2026-12-24 its legs held four of the account's five runners with
+  // ten more queued, and every pull request with a macOS leg waited behind them.
+  if (event !== 'pull_request') for (let part = 1; part <= MAC_SHARDS; part++) out.push({ os: 'macos-latest', node: 24, shard: `${part}/${MAC_SHARDS}`, limit: MAIN_MAC_LIMIT });
+  else if (mac) for (let part = 1; part <= MAC_SHARDS; part++) out.push({ os: 'macos-latest', node: 22, shard: `${part}/${MAC_SHARDS}` });
+  else if (tests.length) out.push({ os: 'macos-latest', node: 22, shard: '1/1', files: tests.join(' '), limit: FILES_LEG_LIMIT });
   return out;
 }
 
 // The legs in two stages. `first` is every Linux leg, and the one short macOS leg of changed test files: it takes one runner for a minute or two,
 // and started after Linux it made a pull request wait for a runner a second time (17 minutes in all on 2026-12-27). `after` is the other macOS legs: they start only when every Linux leg passed, so a pull
-// request that fails on Linux takes no macOS runner (2026-12-24: 13 jobs waited for 5). On a push to main they also start only when the
-// commit is still the newest on main, or a fourth one (gate.yml, step newest): twelve main runs waited for a runner that day.
+// request that fails on Linux takes no macOS runner (2026-12-24: 13 jobs waited for 5).
 export function stages(event, mac, tests = []) {
   const rows = legs(event, mac, tests), after = (r) => r.os === 'macos-latest' && !r.files;
   return { first: rows.filter((r) => !after(r)), after: rows.filter(after) };

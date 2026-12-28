@@ -102,7 +102,7 @@ export function newerGreen(main, failed, passed) {
 }
 
 // The commit of `passed` that really ran the tests, newest first in `commits`: a gate run that skipped them (an older main commit,
-// .github/workflows/gate.yml) is success too, but it says nothing about the commit. `tested(sha)` is asked for passed commits only,
+// until 2026-12-28) is success too, but it says nothing about the commit. `tested(sha)` is asked for passed commits only,
 // until one answers yes; an unreadable answer counts as not tested. Returns the list to give pickRange or newerGreen.
 export async function testedPasses(commits, passed, tested) {
   const set = new Set(passed), out = [];

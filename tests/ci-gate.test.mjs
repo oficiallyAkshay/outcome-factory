@@ -1,10 +1,7 @@
 // Required-check hygiene: the branch rule requires one check, `gate`. These tests lock what keeps that one name honest.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { FILES_LEG_LIMIT, MAIN_MAC_LIMIT, MAC_SHARDS, SHARDS, changedTests, legs, macChanged, stages } from '../scripts/gate-legs.mjs';
 
@@ -45,8 +42,8 @@ test('ci-gate: a newer push cancels an older pull request run, never a run on ma
   assert.match(gate, /cancel-in-progress: \$\{\{ github\.event_name == 'pull_request' \}\}/);
 });
 
-test('ci-gate: a description edit and a push do not cancel each other, and each push to main has its own group', () => {
-  assert.match(gate, /group: gate-\$\{\{ github\.event_name == 'push' && github\.sha \|\| github\.ref \}\}-\$\{\{ github\.event\.action == 'edited' && 'edit' \|\| 'code' \}\}/);
+test('ci-gate: a description edit and a push do not cancel each other; on main one run goes to its end and only the newest commit waits; a rerun takes no place in that line', () => {
+  assert.match(gate, /group: gate-\$\{\{ github\.event_name == 'push' && github\.run_attempt > 1 && github\.run_id \|\| github\.ref \}\}-\$\{\{ github\.event\.action == 'edited' && 'edit' \|\| 'code' \}\}/);
 });
 
 test('ci-gate: no other workflow names a job gate, so only gate.yml can report the required check', () => {
@@ -62,12 +59,13 @@ test('ci-gate: every gate.yml job has a timeout and the token is read-only', () 
 
 // The test legs come from scripts/gate-legs.mjs: the scope job prints them and the test job's matrix reads them.
 const names = (rows) => rows.map((l) => `${l.os} ${l.node} ${l.shard}`);
-const LINUX = [22, 24].flatMap((node) => [1, 2, 3, 4, 5].map((part) => `ubuntu-latest ${node} ${part}/5`));
+const linux = (...nodes) => nodes.flatMap((node) => [1, 2, 3, 4, 5].map((part) => `ubuntu-latest ${node} ${part}/5`));
+const LINUX = linux(22), LINUX_MAIN = linux(22, 24);
 
-test('ci-gate: a pull request runs Linux in five shards on both Node versions, and macOS in three on one only for a platform change; push to main runs macOS in the same three on the other', () => {
+test('ci-gate: a pull request runs Linux in five shards on Node 22 only, and macOS in three on Node 22 for a platform change; a push to main runs Linux on Node 22 and 24, and macOS on 24', () => {
   assert.deepEqual(names(legs('pull_request', false)), LINUX);
-  assert.deepEqual(names(legs('pull_request', true)), [...LINUX, 'macos-latest 24 1/3', 'macos-latest 24 2/3', 'macos-latest 24 3/3']);
-  assert.deepEqual(names(legs('push', false)), [...LINUX, 'macos-latest 22 1/3', 'macos-latest 22 2/3', 'macos-latest 22 3/3']);
+  assert.deepEqual(names(legs('pull_request', true)), [...LINUX, 'macos-latest 22 1/3', 'macos-latest 22 2/3', 'macos-latest 22 3/3']);
+  assert.deepEqual(names(legs('push', false)), [...LINUX_MAIN, 'macos-latest 24 1/3', 'macos-latest 24 2/3', 'macos-latest 24 3/3']);
 });
 
 test('ci-gate: each of main\'s macOS legs gets 15 minutes, and the Linux legs keep the limit of the job', () => {
@@ -79,7 +77,7 @@ test('ci-gate: each of main\'s macOS legs gets 15 minutes, and the Linux legs ke
 
 test('ci-gate: a pull request that changes tests gets one macOS leg with only those files and a 5 minute limit; a platform change gets today\'s legs and no extra one; no test change gets none', () => {
   const one = legs('pull_request', false, ['tests/a.test.mjs', 'tests/b.test.mjs']);
-  assert.deepEqual(names(one), [...LINUX, 'macos-latest 24 1/1']);
+  assert.deepEqual(names(one), [...LINUX, 'macos-latest 22 1/1']);
   assert.equal(one.at(-1).files, 'tests/a.test.mjs tests/b.test.mjs');
   assert.equal(one.at(-1).limit, FILES_LEG_LIMIT);
   assert.equal(FILES_LEG_LIMIT, 5);
@@ -144,99 +142,20 @@ test('ci-gate: a pull request starts its macOS shards only after the Linux legs 
   assert.ok(!jobsOf(gate).some((j) => /^test-mac-/.test(j)), 'one job holds the macOS legs');
   const pr = stages('pull_request', true), tests = stages('pull_request', false, ['tests/a.test.mjs']);
   assert.deepEqual(names(pr.first), LINUX);
-  assert.deepEqual(names(pr.after), ['macos-latest 24 1/3', 'macos-latest 24 2/3', 'macos-latest 24 3/3']);
-  assert.deepEqual(names(tests.first), [...LINUX, 'macos-latest 24 1/1']);
+  assert.deepEqual(names(pr.after), ['macos-latest 22 1/3', 'macos-latest 22 2/3', 'macos-latest 22 3/3']);
+  assert.deepEqual(names(tests.first), [...LINUX, 'macos-latest 22 1/1']);
   assert.deepEqual(tests.after, []);
   assert.deepEqual(stages('pull_request', false), { first: legs('pull_request', false), after: [] });
   const push = stages('push', false);
-  assert.deepEqual(names(push.first), LINUX);
-  assert.deepEqual(names(push.after), ['macos-latest 22 1/3', 'macos-latest 22 2/3', 'macos-latest 22 3/3']);
+  assert.deepEqual(names(push.first), LINUX_MAIN);
+  assert.deepEqual(names(push.after), ['macos-latest 24 1/3', 'macos-latest 24 2/3', 'macos-latest 24 3/3']);
 });
 
-test('ci-gate: an older main commit skips its tests and the gate reads that as passed, never cancelled; a pull request always runs it', () => {
-  const n = block(gate, 'scope');
-  assert.ok(!jobsOf(gate).includes('newest'), 'no job of its own: it would wait for a runner again');
-  assert.match(n, /run: \$\{\{ steps\.newest\.outputs\.run \}\}/);
-  assert.match(n, /commits\/main/);
-  assert.match(n, /\$head" = "\$GITHUB_SHA"/, 'compares main\'s head with this run\'s commit');
-  assert.match(n, /\$EVENT" != push \]; then run true/, 'a pull request always runs it');
-  assert.match(n, /main unreadable: the tests run/, 'an unreadable main runs it');
-  assert.doesNotMatch(n, /cancel/i);
-  assert.match(gate, /concurrency:\n  group: gate-\$\{\{ github\.event_name == 'push' && github\.sha/, 'each main push keeps its own group');
-  const g = block(gate, 'gate');
-  assert.match(g, /needs: \[scope, test, test-mac, pack\]/);
-  assert.match(g, /test-mac\.result }}" = skipped/, 'a skipped macOS test passes the gate');
-});
-
-test('ci-gate: an older main commit skips its Linux tests too, never cancels them; the gate reads the skip as passed', () => {
-  const t = block(gate, 'test');
-  assert.match(t, /needs: \[scope\]/);
-  assert.match(t, /if: needs\.scope\.outputs\.run == 'true'/, 'a skipped main commit runs no Linux test');
+test('ci-gate: each run that starts tests its commit, on main too: no step skips the tests, and a skipped Linux test never passes the gate', () => {
   assert.doesNotMatch(gate, /cancel-in-progress: true/);
-  assert.match(block(gate, 'gate'), /needs\.test\.result }}" = skipped/, 'a skipped Linux test passes the gate');
-});
-
-// The step's own script, with a stand-in for gh: the newest main commit, an older one, every fourth one, and answers that cannot be read.
-test('ci-gate: on main the newest commit and every fourth one run the tests, so a busy main is still tested and released', () => {
-  const lines = block(gate, 'scope').split('\n'), at = lines.findIndex(l => l.trim() === '- id: newest');
-  const from = lines.findIndex((l, i) => i > at && l.trim() === 'run: |') + 1, to = lines.findIndex((l, i) => i > from && l.trim() === 'env:');
-  const script = lines.slice(from, to).map(l => l.slice(10)).join('\n');
-  const dir = mkdtempSync(join(tmpdir(), 'newest-'));
-  try {
-    writeFileSync(join(dir, 'gh'), `#!/bin/sh
-case "$*" in
-  *commits/main*) [ -n "$HEAD_IS" ] || exit 1; echo "$HEAD_IS";;
-  *) [ -n "$COUNT" ] && printf 'Link: <https://x/commits?sha=a&per_page=1&page=2>; rel="next", <https://x/commits?sha=a&per_page=1&page=%s>; rel="last"\\r\\n' "$COUNT";;
-esac
-exit 0
-`, { mode: 0o755 });
-    const run = env => {
-      const out = join(dir, 'out');
-      writeFileSync(out, '');
-      execFileSync('bash', ['-eo', 'pipefail', '-c', script], { env: { PATH: `${dir}:${process.env.PATH}`, GITHUB_OUTPUT: out, GITHUB_REPOSITORY: 'o/r', GITHUB_SHA: 'a', EVENT: 'push', ...env } });
-      return readFileSync(out, 'utf8').trim();
-    };
-    assert.equal(run({ HEAD_IS: 'a', COUNT: '1171' }), 'run=true', 'the newest');
-    assert.equal(run({ HEAD_IS: 'b', COUNT: '1171' }), 'run=false', 'an older one');
-    assert.equal(run({ HEAD_IS: 'b', COUNT: '1172' }), 'run=true', 'every fourth');
-    assert.equal(run({ HEAD_IS: 'b' }), 'run=true', 'no count');
-    assert.equal(run({}), 'run=true', 'main unreadable');
-    assert.equal(run({ EVENT: 'pull_request', HEAD_IS: 'b', COUNT: '1171' }), 'run=true', 'a pull request');
-  } finally { rmSync(dir, { recursive: true, force: true }); }
-});
-
-test('ci-gate: on main one macOS test runs and only the newest commit waits behind it; a pull request leg waits for nobody', () => {
-  const mac = block(gate, 'test-mac');
-  assert.match(mac, /group: test-mac-\$\{\{ github\.event_name == 'push' && format\('main-\{0\}', matrix\.shard\) \|\| format\('\{0\}-\{1\}', github\.run_id, matrix\.shard\) \}\}/);
-  assert.match(mac, /cancel-in-progress: false/, 'a macOS test that runs always finishes');
-  assert.match(block(gate, 'gate'), /steps\.replaced\.outputs\.mac \}\}" = skipped/, 'a replaced macOS test passes the gate');
-});
-
-// The gate job's own step, with a stand-in for gh that applies the step's jq filter to a list of jobs.
-test('ci-gate: a macOS test on main counts as replaced only when it never got a runner; a stopped one and an unread answer fail the gate', (t) => {
-  try { execFileSync('jq', ['--version']); } catch { return t.skip('no jq on this machine'); }
-  const lines = block(gate, 'gate').split('\n'), at = lines.findIndex(l => l.trim() === '- id: replaced');
-  assert.match(lines[at + 1], /if: github\.event_name == 'push' && needs\.test-mac\.result == 'cancelled'/);
-  const from = lines.findIndex((l, i) => i > at && l.trim() === 'run: |') + 1, to = lines.findIndex((l, i) => i > from && l.trim() === 'env:');
-  const script = lines.slice(from, to).map(l => l.slice(10)).join('\n');
-  const dir = mkdtempSync(join(tmpdir(), 'replaced-'));
-  try {
-    writeFileSync(join(dir, 'gh'), '#!/bin/sh\n[ -n "$JOBS" ] || exit 1\nprintf %s "$JOBS" | jq -r "$4"\n', { mode: 0o755 });
-    const run = jobs => {
-      const out = join(dir, 'out');
-      writeFileSync(out, '');
-      execFileSync('bash', ['-eo', 'pipefail', '-c', script], { env: { PATH: `${dir}:${process.env.PATH}`, GITHUB_OUTPUT: out, GITHUB_REPOSITORY: 'o/r', GITHUB_RUN_ID: '1', GITHUB_RUN_ATTEMPT: '1', JOBS: jobs ? JSON.stringify({ jobs }) : '' } });
-      return readFileSync(out, 'utf8').trim();
-    };
-    const mac = (runner_id, conclusion = 'cancelled') => ({ name: 'test-mac (macos-latest, 22, 1/3, 15)', conclusion, runner_id });
-    assert.equal(run([mac(0)]), 'mac=skipped', 'never got a runner');
-    assert.equal(run([mac(null), { name: 'pack', conclusion: 'success', runner_id: 4 }]), 'mac=skipped');
-    assert.equal(run([mac(12)]), '', 'stopped while it ran');
-    assert.equal(run([mac(0), mac(7, 'success'), mac(0)]), 'mac=skipped', 'a newer commit replaced the legs that waited');
-    assert.equal(run([mac(0), mac(7)]), '', 'one leg was stopped while it ran');
-    assert.equal(run([{ name: 'pack', conclusion: 'success', runner_id: 4 }]), '', 'no macOS job in the answer');
-    assert.equal(run(null), '', 'unread');
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  assert.doesNotMatch(block(gate, 'test'), /^ {4}if:/m);
+  assert.doesNotMatch(block(gate, 'test-mac'), /concurrency:/, 'the whole run waits in one line, not its macOS legs');
+  assert.doesNotMatch(block(gate, 'gate'), /needs\.test\.result \}\}" = skipped/);
 });
 
 test('ci-gate: the four short checks are the steps of one job, each with its own id, run when not cancelled, and each fails the gate by itself', () => {

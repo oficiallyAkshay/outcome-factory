@@ -952,6 +952,21 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       const how = METHODS.find(m => ok.includes(m)) ?? 'squash';
       await put('pr.merge', `merge:${number}:${head}`, () => gh('pr', 'merge', String(number), `--${how}`, '--match-head-commit', head));
     },
+    // Turn on auto-merge: GitHub merges the pull request once its required checks pass (src/auto-merge.mjs). False where it cannot wait for
+    // them: with no required check GitHub merges at once on this call, so it is never made there, and a repository may not allow it (kept a day).
+    async armMerge(number, head, base) {
+      if (facts.get(repo, 'noautomerge', FACT_DAY)?.value || !(await rulesRead(base)).length) return false;
+      const ok = await allowed().catch(e => { if (isRateFault(e) || e.rateLimited) throw e; return METHODS; });
+      const how = METHODS.find(m => ok.includes(m)) ?? 'squash';
+      try { await put('pr.merge', `arm:${number}:${head}`, () => gh('pr', 'merge', String(number), '--auto', `--${how}`, '--match-head-commit', head)); }
+      catch (e) { if (!/auto.?merge is not allowed/i.test(String(e?.message ?? e))) throw e; facts.set(repo, 'noautomerge', true); return false; }
+      return true;
+    },
+    // Turn it off again. A pull request that is merged or closed, or that has none on, needs nothing.
+    async disarmMerge(number) {
+      const p = await prView(number, 'state,autoMergeRequest');
+      if (p?.state === 'OPEN' && p.autoMergeRequest) await put('pr.merge', `disarm:${number}`, () => gh('pr', 'merge', String(number), '--disable-auto'));
+    },
     // Every open pull request, whoever pushed it: its head commit and base, and the status contexts its head already carries
     // (the screen's status sweep, src/engine.mjs, screens a head that lacks its context).
     async prHeads() {
@@ -974,7 +989,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     async prState(number) { const p = await prView(number, 'state'); return p ? String(p.state).toLowerCase() : null; },
     // The pull request in no host's words, so another host could fit; state is 'open', 'merged' or 'closed'.
     async pr(number) {
-      const p = await prView(number, 'state,mergeable,mergeStateStatus,unknown,statusCheckRollup,headRefName,headRefOid,baseRefName', { settle: true });
+      const p = await prView(number, 'state,mergeable,mergeStateStatus,unknown,statusCheckRollup,headRefName,headRefOid,baseRefName,autoMergeRequest', { settle: true });
       if (!p) return p;
       const rollup = await gated(p.statusCheckRollup, p.baseRefName);
       const { failing, pending: required } = summarizeChecks(rollup);
@@ -989,7 +1004,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       const others = absent.length ? summarizeChecks(p.statusCheckRollup ?? []).pending : [], running = others.length > 0;
       const missing = running ? [] : absent;
       // unknown: GitHub still had not said whether it merges, so conflicting and behind are no answer yet.
-      return { state: String(p.state).toLowerCase(), conflicting: p.mergeable === 'CONFLICTING', behind: p.mergeStateStatus === 'BEHIND', ...(['DRAFT', 'BLOCKED'].includes(p.mergeStateStatus) && { refused: p.mergeStateStatus.toLowerCase() }), ...(p.unknown && { unknown: true }),
+      return { state: String(p.state).toLowerCase(), conflicting: p.mergeable === 'CONFLICTING', behind: p.mergeStateStatus === 'BEHIND', ...(['DRAFT', 'BLOCKED'].includes(p.mergeStateStatus) && { refused: p.mergeStateStatus.toLowerCase() }), ...(p.unknown && { unknown: true }), ...(p.autoMergeRequest && { armed: true }), ...(p.baseRefName && { base: p.baseRefName }),
         checks: { failing, ...(rollup.onMain && { onMain: rollup.onMain }), pending: running ? [...new Set([...pending, ...absent])] : pending, ...(running && { running: others }), ...(missing.length && { missing }), ...(p.statusCheckRollup && !p.statusCheckRollup.length && { none: true }), cancelled: [...new Set(cancelledOf(failing.length ? newest(p.statusCheckRollup) : rollup))], ...(failing.length && failedRuns(rollup, failing).length && { ran: failedRuns(rollup, failing).map(([id]) => id) }), ...(failing.length && cutOf(newest(p.statusCheckRollup)).length && { cut: cutOf(newest(p.statusCheckRollup)) }), ...(failing.length && cancelOnlyAt(newest(p.statusCheckRollup)) && { cancelledAt: cancelOnlyAt(newest(p.statusCheckRollup)) }) }, branch: p.headRefName, head: p.headRefOid };
     },
     // The pull request as the host shows it, raw: the app's CI line reads it ({ url, state, mergeStateStatus, statusCheckRollup }).

@@ -12,7 +12,7 @@ import { choiceFaults, askAgain, reportFaults, settledFaults, askSettled } from 
 import { keep, isRef } from './pictures.mjs';
 import { isDocument, keepDocument, textOf, lostDocument } from './documents.mjs';
 import { budgetHold, budgetOver } from './actions-budget.mjs';
-import { landingState, landingFault, roundsSpent, openBefore, landNow, mayLand, mergesOf, needsLook, branchOf, landWait, holdLanding, endLandWait, landNews, freeRound, failsAsMain, afterNext, LAND, LAND_NEWS, BEHIND_TOLD, STILL_RUNS_MS, CANCEL_WAIT_MS, QUIET_MS, START_MS, LONG_MS } from './landing.mjs';
+import { landingState, landingFault, roundsSpent, openBefore, landNow, mayLand, mergesOf, needsLook, branchOf, landWait, holdLanding, endLandWait, landNews, freeRound, failsAsMain, afterNext, LAND, LAND_NEWS, BEHIND_TOLD, MERGED_TEXT, STILL_RUNS_MS, CANCEL_WAIT_MS, QUIET_MS, START_MS, LONG_MS } from './landing.mjs';
 import { oneLook } from './one-look.mjs';
 import { NO_CHANGE } from '../adapters/github.mjs';
 import { redTests, waitMain, waitsMain, isRepair, MAIN_PASSED } from './main-red.mjs';
@@ -45,6 +45,7 @@ import { meets, valueOf, checkInOf, withEngine } from './proof-typed.mjs';
 import { writeProofs } from './proof-write.mjs';
 import { mergeBody, MERGE_ASK_BACK } from './merge-ask.mjs';
 import { hubFor } from './pr-home.mjs';
+import { arm, armedFor } from './auto-merge.mjs';
 import { event } from './until.mjs';
 import { shapeFaults, withoutEmpty, ownerAnswerFaults, ownerAnswers, judgedRows, recordFindings, applyWatchAnswer, nameFixOutcome, askFindings, fixMerged, releasedFixes, heldFixes, noteRan, readFixes, revertFixes, reportStillSeen, regroupOnce, putGroups, lookKey, WATCH_MORE, WATCH_STOP } from './watch.mjs';
 
@@ -57,6 +58,8 @@ const data = fn => ctx => (refuseCut(ctx.outputs, ctx.step?.id ?? 'that reads it
 const reads = fn => Object.assign(fn, { reads: true });
 // No pull request is due: a step said so (NO_CHANGE), or an audit ended with its pick or with no findings (`noChange`: an audit changes nothing, so no push, no pull request, no title for the outbound screen to stop on).
 // A pull request the landing check found merged counts before either: its address is that step's output.
+// The agent that landed the work ended its turn for the checks and has not given its result since.
+const owesResult = ({ outputs, step }) => { const o = outputs[step?.onConflict]; return Object.values(outputs).some(v => v?.landing === true) && !(o?.status === 'done' && !o.landing); };
 const noPr = outputs => { const vs = Object.values(outputs); return !vs.some(v => typeof v === 'string' && /\/pull\/\d+$/.test(v)) && vs.some(v => v === NO_CHANGE || v?.noChange === true); };
 
 const PICTURE = /\.(?:png|jpe?g|gif|webp|svg)$/i; // a file that shows a look
@@ -347,6 +350,10 @@ export function builtins(adapters, rules = {}) {
       if (s.on === 'merged') {
         await noteMerge(ctx, own, s);
         await earlier();
+        // GitHub merged it while the agent waited for the checks, so the agent never gave the result of its work: it is started once for that.
+        if (owesResult(ctx) && armedFor(db, run) && db.ticket(ticket.id)?.stage !== 'done'
+          && db.addEntry({ ticket: ticket.id, kind: 'finding', key: `automerged:${run}:${n}`, body: { run, pr: n } }))
+          throw Object.assign(back(s), { landing: 'merged', free: true, message: `pull request ${n} merged by itself: the result of the work is asked for`, sendBack: MERGED_TEXT(n) });
         await faultTested(ctx, own, s, back);
         endLandWait(db, run);
         if (s.p.branch) await own.deleteBranch?.(s.p.branch);
@@ -398,9 +405,13 @@ export function builtins(adapters, rules = {}) {
       if ((s.on === 'checks' || (s.on === 'green' && !s.p.checks?.missing?.length)) && n !== null && own.oneCommit && s.p?.head && !db.entrySeq(`own-commit:${run}:${s.p.head}`)) {
         const note = body => db.addEntry({ ticket: ticket.id, kind: 'finding', key: `own-commit:${run}:${s.p.head}`, body: { run, ...body } });
         const made = await Promise.resolve(own.oneCommit(n)).catch(err => { if (err?.retryAt || err?.rateLimited) throw err; note({ error: String(err?.message ?? err) }); return null; });
-        if (made?.head) { note({ head: made.head }); return holdOn({ pr: n, head: made.head, next: looked + START_MS }); }
+        if (made?.head) { note({ head: made.head }); if (s.on === 'checks') await arm(db, { run, ticket, hub: own, pr: n, p: { ...s.p, head: made.head, armed: false } }); return holdOn({ pr: n, head: made.head, next: looked + START_MS }); }
         if (made === false) note({ same: true });
       }
+      // GitHub merges it once the checks pass (src/auto-merge.mjs). A pull request that just passed gets a moment for that before its agent starts.
+      if (s.on === 'checks' && n !== null) await arm(db, { run, ticket, hub: own, pr: n, p: s.p });
+      if (s.on === 'green' && n !== null && s.p?.head && armedFor(db, run) && !s.p.behind && !s.p.checks?.missing?.length && !s.p.checks?.onMain?.length
+        && db.addEntry({ ticket: ticket.id, kind: 'finding', key: `automerge-wait:${run}:${s.p.head}`, body: { run, pr: n } })) return holdOn({ pr: n, head: s.p.head, next: looked + START_MS });
       if (w) {
         const c = s.p?.checks ?? {}, unbegun = s.on === 'green' && (c.none ? START_MS : c.missing?.length ? QUIET_MS : 0);
         // The wait of an earlier head says nothing of a newer one: its checks get their own START_MS / QUIET_MS from the first look at it.
