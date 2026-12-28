@@ -1,0 +1,1 @@
+A command that cannot be undone is asked about twice: the first press runs only the steps before it, and the second press, good for that one command for 10 minutes, runs it after the engine checks any copy.
