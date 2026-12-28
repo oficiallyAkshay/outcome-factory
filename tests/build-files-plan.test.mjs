@@ -78,13 +78,12 @@ test('a plan from a build whose ticket does not file goes back once with the rea
   assert.match(a.back.text, /The reviews file/);
   db.addEntry({ ticket: 'T-1', kind: 'instruction', key: a.back.key, body: { text: a.back.text } });
   const c = mk({ filing: plan() });
-  const waits = [];
-  Object.assign(c, { sid: 'build/make', mergesFirst: async () => false, lookLater: (minutes, why) => (waits.push(why), { state: 'waiting' }) });
-  assert.deepEqual((await filePlan(c)).end, { state: 'waiting' }, 'no review reads this ticket, so it stays open for the titles');
-  assert.deepEqual(waits, ['Build the first part; Build the second part']);
+  Object.assign(c, { sid: 'build/make' });
+  assert.deepEqual(await filePlan(c), GO, 'no review reads this ticket: its titles are kept on it, and it never waits for them');
+  assert.deepEqual(missingOf(db, 'T-1').missing.map(m => m.part), ['Build the first part', 'Build the second part']);
   assert.equal(c.out.filing, undefined);
   assert.equal(db.tickets().length, 1, 'nothing is filed');
-  assert.match(db.entries('T-1', 'note').at(-1).body.text, /filed nothing/);
+  assert.ok(db.entries('T-1', 'note').some(e => /filed nothing/.test(e.body.text)));
 });
 
 test('a result with no plan is left as it is, and a walk of the list ends done', async () => {
