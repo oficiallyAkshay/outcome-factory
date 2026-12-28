@@ -9,7 +9,7 @@ import { parentPort, workerData } from 'node:worker_threads';
 import { openReader } from './db.mjs';
 import { request } from 'node:http';
 import { sleep } from './time.mjs';
-import { createSampler } from './front-sample.mjs';
+import { createSampler, readConsistent } from './front-sample.mjs';
 
 const { db: dbPath, socket, token, everyMs = 250, minGapMs = 250, sampleMs = 60_000 } = workerData;
 let db = null, version = null, wanted = new Map(), running = false, again = false, timer = null, lastRound = 0;
@@ -79,14 +79,7 @@ const fresh = path => new Promise((ok, no) => {
   req.on('error', no);
   req.end();
 });
-const readAll = async () => {
-  const rows = []; let change = 0;
-  for (;;) {
-    const a = await fresh(`/api/tickets?limit=1000&offset=${rows.length}`), page = JSON.parse(a.body);
-    change = a.change; rows.push(...page);
-    if (page.length < 1000) return { rows, change };
-  }
-};
+const readAll = () => readConsistent(async offset => { const a = await fresh(`/api/tickets?limit=1000&offset=${offset}`); return { change: a.change, rows: JSON.parse(a.body) }; });
 if (sampleMs > 0) {
   const sampler = createSampler({ read: readAll, peek: async () => (await fresh('/api/tickets?limit=1')).change });
   const listen = () => {

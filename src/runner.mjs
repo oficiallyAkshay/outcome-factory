@@ -845,7 +845,7 @@ async function waitStep(db, { run, sid, step, ctx, prior, ticket, runbook, scope
     // The work is not on main yet (src/landing.mjs landingFault): its agent goes on with it at once, in its own session when that session
     // is on this machine. A runbook with no agent to send it to waits for whoever merges it.
     if (e?.landing || e?.sendBack) {
-      const to = landerOf(runbook, step)?.id;
+      const to = e.redoTo ?? landerOf(runbook, step)?.id; // `redoTo`: an earlier step the check names (a page changed while it landed)
       if (!to && e.landing) { db.setStep(run, sid, 'waiting', { ...(check.wake ? { wake: check.wake, ...(ctx.said && { said: ctx.said }) } : {}), until: event(check.wake) }); return { state: 'waiting', step: sid }; }
       const r = to && redo(db, { run, runbook, ticket, step, sid, scope, to, text: e.sendBack, head: e.head, owner: e.ownerKey, landing: e.landing ?? null, free: !!e.free, after: !!e.after, rewrites: !!e.rewrites });
       if (r) return r;
