@@ -517,3 +517,9 @@ test('auditWhole: a findings ticket whose title key is escaped or followed by an
     assert.deepEqual(await entry('auditWhole')(m.c), GO, title);
   }
 });
+
+test('auditWhole: a result that ships a change under an audit-looking title owes no skill and no parts (repeated-shape fault)', async () => {
+  const m = auditRun({ prKind: 'fix', faultTest: { file: 'tests/x.test.mjs', name: 'x' } });
+  assert.deepEqual(await entry('auditWhole')(m.c), GO);
+  assert.ok((await entry('auditWhole')(auditRun({}).c)).back, 'a read-only audit result still owes both fields');
+});

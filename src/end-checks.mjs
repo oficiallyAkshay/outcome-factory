@@ -531,6 +531,8 @@ async function auditWhole(c) {
   // The review step of a scheduled audit ticket reads a finished audit: it has no parts of its own to list.
   // A step that only lands what an earlier step built (src/landing-step.mjs onlyLands) ends with the landing, not with an audit result.
   if (!doneAgent(c) || c.runbook.id === 'review' || onlyLands(c.step, c.outputs) || !isAudit(nowTicket(c), c.db.tickets?.(), c.runbook.id)) return GO;
+  // A result that ships a change (a pull request kind, a fault test) is a build under an audit-looking title, not a read-only audit.
+  if (c.out?.prKind || c.out?.faultTest) return GO;
   const { faults, needs } = auditFaults(c.out);
   if (faults.length) return back(`audit-whole:${c.at}`, AUDIT_WHOLE_BACK(faults), { otherwise: fatal(`the audit result lacks: ${faults.join('; ')}`, { shape: true }) });
   if (needs.length) return back(`audit-needs:${c.at}`, AUDIT_NEEDS_BACK(needs), { otherwise: fatal(`the audit left parts for a machine that has them: ${needs.join('; ')}`, { shape: true }) });
