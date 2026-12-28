@@ -74,7 +74,7 @@ import { createHooks, serial, periodic, pullAndTick, trackerHealth, fault, fault
 import { checkFile, formatErrors, SCHEMAS } from '../src/schema.mjs';
 import { planWorkflow, formatPlan, checkConfig } from '../src/workflows.mjs';
 import { buildEngine, allSteps } from '../src/engine.mjs';
-import { serveKernel, socketPathFor, SOCKET_ENV } from '../src/github-kernel-socket.mjs';
+import { serveKernel, engineSocket, socketPathFor, SOCKET_ENV } from '../src/github-kernel-socket.mjs';
 import { nameKernel } from '../src/github-process.mjs';
 import { createPlatform } from '../adapters/platform/index.mjs';
 import { passingStreak, readRecords } from '../src/start-check.mjs';
@@ -306,7 +306,7 @@ async function jobsTrial(cfg, g, switchOn = true) {
 // The front process: forked with the engine's socket, token and database; it answers with the port it holds. It always holds the port;
 // null only when it cannot start (the keeper then tries again with a growing wait). `alarm` is raised once for a bad live reading.
 async function startFront({ db, token, web, port, keepSocket = false, guard = null, alarm = () => {} }) {
-  const socket = join(dirname(resolve(db)), 'engine.sock');
+  const socket = engineSocket(db);
   if (!keepSocket) try { rmSync(socket, { force: true }); } catch {}
   try {
     const child = fork(fileURLToPath(new URL('../src/front-main.mjs', import.meta.url)), [], { stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
@@ -551,7 +551,7 @@ const commands = {
     const readerGuard = trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) });
     cleanTrialCopies(b.cfg.db); // the copy of a trial that a crash left
     pages.args = { db: b.cfg.db, token, web: b.cfg.web && resolve(b.cfg.web), port, guard: readerGuard, alarm: a => b.db.alarm(a) };
-    const socket = join(dirname(resolve(b.cfg.db)), 'engine.sock');
+    const socket = engineSocket(b.cfg.db);
     try { rmSync(socket, { force: true }); } catch {}
     let liveBase = null; // where the serving engine answers: the window trials take a reading there about every minute while they are on
     let ending = false;
