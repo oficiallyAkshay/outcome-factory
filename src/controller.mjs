@@ -1005,7 +1005,7 @@ export function createController(db0, cfg) {
     for (const r of db.runsIn('waiting')) {
       const t = db.ticket(r.ticket);
       if (!t || r.job === REPORT_JOB) continue;
-      if (t.intent !== 'cancelled' && !(t.intent === 'closed' && !db.runSteps(r.id).some(s => s.state === 'waiting'))) continue;
+      if (t.intent !== 'cancelled' && !(t.intent === 'closed' && (st => st.length && st.every(s => s.state === 'redo'))(db.runSteps(r.id)))) continue;
       const said = trackerCause(db, r, t.intent);
       if (!db.moveRun(r.id, ['waiting'], 'cancelled', { by: said })) continue;
       movedNote(r, said);

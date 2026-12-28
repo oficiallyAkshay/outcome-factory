@@ -442,6 +442,7 @@
           "started": {
             "type": "integer"
           },
+          "left_slot": { "type": ["integer", "null"], "description": "When the run last left its slot to wait. Null before it waits; `ended` is set only once the run is over." },
           "ended": {
             "type": [
               "integer",
