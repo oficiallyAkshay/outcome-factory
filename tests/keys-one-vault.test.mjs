@@ -66,13 +66,13 @@ test('a cell with no vault settings reads no keys; a vault that cannot be read i
 	await assert.rejects(keyProvider(env).all(), e => /the vault .* could not be read: the key server answered 503/.test(e.message) && !/value-/.test(e.message));
 });
 
-async function service(t, keys) {
+async function service(t, keys, own = {}) {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cell-vault-'));
 	const program = "process.stdout.write(JSON.stringify({ result: JSON.stringify(Object.keys(process.env).filter(k => /^[A-Z_]+$/.test(k) && process.env[k].startsWith('value-')).sort()) }))";
 	const s = createService({
 		config: { stateDir: path.join(dir, 'state'), scratch: dir, slots: 1, service: { repos: {} } }, token: 'service-token', keys,
 		checkouts: { prepare: async () => ({ dir, env: {}, finish: async () => ({}) }) },
-		env: { PATH: process.env.PATH, TMPDIR: dir }, command: [process.execPath, '-e', program, '--'], health: async () => [], preflight: async () => [],
+		env: { PATH: process.env.PATH, TMPDIR: dir, ...own }, command: [process.execPath, '-e', program, '--'], health: async () => [], preflight: async () => [],
 	});
 	s.server.listen(0, '127.0.0.1');
 	await once(s.server, 'listening');
@@ -87,6 +87,15 @@ test('every job gets every key of the vault, for any repository and for a call',
 		const a = await run(body);
 		assert.deepEqual(JSON.parse(a.result), ['BUILD_KEY', 'DEPLOY_TOKEN'], JSON.stringify(body));
 	}
+});
+
+test('a GitHub token in the vault never takes the place of the cell\'s own sign-in', async t => {
+	const { env } = await connect(t, { items: { BUILD_KEY: 'value-build', GITHUB_TOKEN: 'value-vault-item' }, shared: { title: 'Shared', fields: { GH_TOKEN: 'value-vault-field', SHARE_KEY: 'value-share' } } });
+	const keys = keyProvider({ ...env, OP_ITEM: 'Shared' });
+	assert.deepEqual(await keys.all(), { BUILD_KEY: 'value-build', SHARE_KEY: 'value-share' });
+	// The job holds the cell's own token, which does not start with "value-", so the vault's is not in the list.
+	const run = await service(t, { ...keys, all: async () => ({ BUILD_KEY: 'value-build', GH_TOKEN: 'value-vault-field' }) }, { GH_TOKEN: 'own-sign-in' });
+	assert.deepEqual(JSON.parse((await run({ repo: 'app', branch: 'work', address: 'acme/app' })).result), ['BUILD_KEY']);
 });
 
 test('a job on a cell whose vault cannot be read fails and says why', async t => {
