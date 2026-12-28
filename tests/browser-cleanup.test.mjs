@@ -113,7 +113,7 @@ async function openTab(reg, path = '/') {
   const c = client(await wsOf(reg.cdp)); await c.open;
   const { result } = await c.send('Target.createTarget', { url: `http://127.0.0.1:${site.address().port}${path}` });
   const { result: att } = await c.send('Target.attachToTarget', { targetId: result.targetId, flatten: true });
-  await until(async () => (await c.send('Runtime.evaluate', { expression: 'document.readyState', returnByValue: true }, att.sessionId)).result?.result?.value === 'complete', 'the page loads');
+  await until(async () => (await c.send('Runtime.evaluate', { expression: 'location.href !== "about:blank" && document.readyState === "complete"', returnByValue: true }, att.sessionId)).result?.result?.value === true, 'the page loads');
   return { c, targetId: result.targetId, sessionId: att.sessionId, eval: expression => c.send('Runtime.evaluate', { expression, userGesture: true }, att.sessionId) };
 }
 
@@ -124,7 +124,7 @@ before(async () => {
     if (req.url === '/f') { res.setHeader('content-disposition', 'attachment; filename="report.txt"'); return res.end('made-up file'); }
     res.setHeader('content-type', 'text/html');
     if (req.url === '/pop') return res.end('<title>pop</title>');
-    res.end('<title>home</title><a id="p" href="/pop" target="_blank">pop</a><a id="d" href="/f" download>d</a><script>onbeforeunload=e=>{e.preventDefault();e.returnValue="x"}</script>');
+    setTimeout(() => res.end('<title>home</title><a id="p" href="/pop" target="_blank">pop</a><a id="d" href="/f" download>d</a><script>onbeforeunload=e=>{e.preventDefault();e.returnValue="x"}</script>'), 200); // late on purpose: a new tab first holds an empty page that also reads as complete
   });
   await new Promise(ok => site.listen(0, '127.0.0.1', ok));
   proc = spawn(chrome, ['--headless=new', '--no-sandbox', '--no-first-run', `--user-data-dir=${join(dir, 'p')}`, '--remote-debugging-port=0', '--remote-debugging-address=127.0.0.1', 'about:blank'], { stdio: 'ignore', detached: true });

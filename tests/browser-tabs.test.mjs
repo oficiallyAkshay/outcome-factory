@@ -139,7 +139,7 @@ test('a run opens a page, clicks and takes a picture through the relay; a pop-up
     await a.send('Target.setDiscoverTargets', { discover: true });
     const t = await newTab(a, `http://127.0.0.1:${site.address().port}/`);
     const s = await attach(a, t);
-    await until(async () => (await a.send('Runtime.evaluate', { expression: 'document.readyState', returnByValue: true }, s)).result?.result?.value === 'complete', 'the page loads');
+    await until(async () => (await a.send('Runtime.evaluate', { expression: 'location.href !== "about:blank" && document.readyState === "complete"', returnByValue: true }, s)).result?.result?.value === true, 'the page loads');
     assert.equal((await a.send('Runtime.evaluate', { expression: 'window.innerWidth', returnByValue: true }, s)).result.result.value, 1440, 'a normal desktop size');
     await a.send('Runtime.evaluate', { expression: 'document.getElementById("b").click()' }, s);
     assert.equal((await a.send('Runtime.evaluate', { expression: 'document.title', returnByValue: true }, s)).result.result.value, 'clicked');
