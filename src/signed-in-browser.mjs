@@ -13,6 +13,8 @@ import { fileURLToPath } from 'node:url';
 import { chromePath } from '../scripts/chrome.mjs';
 import { sleep } from './time.mjs';
 import { keeperOrder } from './keeper.mjs';
+import { importCookies } from './cookie-import.mjs';
+import { readBrowser } from './browser-field.mjs';
 
 const execFileP = promisify(execFileCb);
 export const expand = (p, home = homedir()) => resolve(String(p).replace(/^~(?=\/|$)/, home));
@@ -294,6 +296,31 @@ async function relayEnv(browser, id, { cookies, ...deps }) {
 }
 
 function touch(file, now) { const r = readRecord(file); if (r) { try { writeFileSync(file, JSON.stringify({ ...r, used: now() })); } catch {} } }
+// --- Cookies for a run, and a restart of the worker's browser ---------------------------------------------------------------------
+// The apps a ticket's browser block names, and the hosts the settings give them (`hosts`, else the host of `address`).
+export const appsOf = body => { const r = readBrowser(body); return r.found && !r.fault && Array.isArray(r.value?.apps) ? r.value.apps : []; };
+export const hostsOf = (apps, names) => [...new Set(names.flatMap(n => {
+  const a = apps?.[n];
+  if (!a) return [];
+  if (Array.isArray(a.hosts)) return a.hosts;
+  try { return [new URL(a.address).hostname]; } catch { return []; }
+}))];
+// The function a run's start calls to get the cookies of its apps: it reads the owner's Chrome cookies (src/cookie-import.mjs, read only,
+// one line of counts) and returns the ones of those hosts for the keeper to load. null when the block names no app with a host.
+export function cookieSource(browser, names, { importer = importCookies, stateDir, home = homedir() } = {}) {
+  const only = hostsOf(browser?.apps, names);
+  if (!only.length) return null;
+  const profileDir = browser.chromeDir ? expand(browser.chromeDir, home) : join(home, 'Library', 'Application Support', 'Google', 'Chrome');
+  return async () => {
+    const got = [];
+    await importer({ profileDir, from: browser.from, relay: { send: async (_method, params) => { got.push(params); return { success: true }; } }, only, stateDir, workerDir: workerDir(browser, home) });
+    return got;
+  };
+}
+// Which start of the worker's browser a run began on: the record's pid and time. A later stamp that differs (or none) means it restarted.
+export const workerStamp = (browser, home = homedir()) => { const r = browser?.profileDir ? readRecord(recordFile(browser, home)) : null; return r ? `${r.pid}:${r.at}` : null; };
+export const restarted = (began, now) => !!began && began !== now;
+
 // A run marks the browser used (at its start, while it runs, and at its end).
 export const markUsed = (browser, { home = homedir(), now = Date.now } = {}) => { if (browser?.app && browser.profileDir) touch(recordFile(browser, home), now); };
 
