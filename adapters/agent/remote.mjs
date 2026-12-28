@@ -36,8 +36,6 @@ import { alive } from '../../src/proc-start.mjs';
 
 export const PLACE = 'place:'; // place:<run id> = 'remote' (the intake table): the run's agent steps go to the other machine
 export const PACKTRY = 'packtry:', PACK_TRIES = 3; // packtry:<run id> = how many times in a row the rule files of its step could not be built (./cli.mjs)
-export const STAYWHY = 'stayswhy:'; // stayswhy:<run id> = the run stays on this machine for the rest of its steps, in a local cell, and why (./cells.mjs keepHere); the card shows it
-export const BOUND = 'boundhere:'; // boundhere:<run id> = 1: the run stays here until it ends, also while no local slot is free (src/controller.mjs placedAway)
 export const REWRITE_WHY = 'its branch is rewritten, and the other machine cannot push that';
 export const LEFT = 'left:'; // left:<run id> = why work of the run is only on the other machine (a commit or edit its step did not push): the run keeps its place there (./cli.mjs handBack)
 export const DOWN = 'remote:down'; // until this time (ms) no new run is placed there: its last job was not taken, or its jobs keep failing alike
@@ -95,7 +93,7 @@ const finite = v => typeof v === 'number' && Number.isFinite(v);
 // once in two minutes, beside a local limit of 1 (live, 2026-12-25).
 export function remoteOf(r) {
   if (!r || !Array.isArray(r.cmd) || !r.cmd.length || !(r.slots >= 0)) return null;
-  return { cmd: r.cmd.map(String), slots: r.slots, repos: r.repos ?? [], ...(Array.isArray(r.railwayOnly) && r.railwayOnly.length && { railwayOnly: r.railwayOnly.map(String) }), timeoutMin: r.timeoutMin ?? 120, ...(r.timeoutMin === null && { noLimit: true }), downSec: r.downSec ?? 300, ...(Array.isArray(r.receiver?.cmd) && r.receiver.cmd.length && { receiver: r.receiver.cmd.map(String) }), ...(finite(r.stopWaitSec) && r.stopWaitSec > 0 && { stopWaitMs: r.stopWaitSec * 1000 }), ...(r.thisMachine === 'needed' && { thisMachine: 'needed' }), ...(r.home && { home: String(r.home) }), ...(r.homeDir && { homeDir: String(r.homeDir) }), ...(Array.isArray(r.files) && r.files.length && { files: r.files.map(String) }), ...(stepsOf(r) && { steps: true }), ...guardOf(r.guard), has: hasOf(r), repoNeeds: repoNeedsOf(r) };
+  return { cmd: r.cmd.map(String), slots: r.slots, repos: r.repos ?? [], ...(Array.isArray(r.railwayOnly) && r.railwayOnly.length && { railwayOnly: r.railwayOnly.map(String) }), timeoutMin: r.timeoutMin ?? 120, ...(r.timeoutMin === null && { noLimit: true }), downSec: r.downSec ?? 300, ...(Array.isArray(r.receiver?.cmd) && r.receiver.cmd.length && { receiver: r.receiver.cmd.map(String) }), ...(finite(r.stopWaitSec) && r.stopWaitSec > 0 && { stopWaitMs: r.stopWaitSec * 1000 }), ...(r.home && { home: String(r.home) }), ...(r.homeDir && { homeDir: String(r.homeDir) }), ...(Array.isArray(r.files) && r.files.length && { files: r.files.map(String) }), ...(stepsOf(r) && { steps: true }), ...guardOf(r.guard), has: hasOf(r), repoNeeds: repoNeedsOf(r) };
 }
 
 // Where each repository may go: `far` with two lists of repository keys, `repos` for the other machine and `cellRepos` for a cell.

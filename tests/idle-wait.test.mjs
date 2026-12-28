@@ -11,6 +11,8 @@ import { fileURLToPath } from 'node:url';
 import { open } from '../src/db.mjs';
 import { createController } from '../src/controller.mjs';
 import { remoteOf, DOWN } from '../adapters/agent/remote.mjs';
+import { FAILED_AT } from '../adapters/agent/cells.mjs';
+import { CELL } from '../src/burst.mjs';
 import { markSlotWait } from '../src/router.mjs';
 import { idleWaits, watchIdleWaits, idleRaises, IDLE_ALARM, IDLE_WAIT_MS, IDLE_START_MS } from '../src/idle-wait.mjs';
 
@@ -104,44 +106,52 @@ test('no raise in the first 2 minutes after an engine start', () => {
   assert.equal(db.alarmed(IDLE_ALARM).count, 1);
 });
 
-test('the tick raises the alarm while a run waits for this machine and the other machine has a free slot', async () => {
+test('the tick raises the alarm for a free slot of this machine only once the waiting run failed on the other machine', async () => {
   const c = at(), db = open(':memory:', { now: c.now });
-  // One slot here, one on the other machine, which takes the repository `far` only: a ticket of `near` runs only here.
-  const remote = remoteOf({ cmd: ['runner'], slots: 1, repos: ['far'] });
+  // One slot here, one on the other machine; the rule gives the first run, h, the other machine's slot. The work stream allows one run
+  // at a time, so w waits while the slot here is free.
+  const remote = remoteOf({ cmd: ['runner'], slots: 1 });
   const held = [];
-  const ctl = createController(db, { lanes: [{ id: 'sys', slots: 2, rank: 1 }], slots: 2, runbooks: { build: { id: 'build', steps: [{ id: 'make', kind: 'code', run: 'make' }] } }, code: { make: () => new Promise(ok => held.push(() => ok({ ok: true }))) }, adapters: { agent: { remoteSlots: remote } }, log: () => {} });
+  const ctl = createController(db, { lanes: [{ id: 'sys', slots: 1, rank: 1 }, { id: 'spare', slots: 1, rank: 2 }], slots: 2, runbooks: { build: { id: 'build', steps: [{ id: 'make', kind: 'code', run: 'make' }] } }, code: { make: () => new Promise(ok => held.push(() => ok({ ok: true }))) }, adapters: { agent: { remoteSlots: remote } }, log: () => {} });
   db.upsertTicket({ id: 'h', source: 'test', job: 'build', repo: 'near', outcome: 'o', labels: ['stream:sys'] });
-  await ctl.tick(); // h takes the one slot here
+  await ctl.tick();
   const run = waiting(db, 'w', { rb: work });
   db.upsertTicket({ id: 'w', source: 'test', job: 'build', repo: 'near', outcome: 'o', labels: ['stream:sys'] });
   c.t += IDLE_START_MS + IDLE_WAIT_MS + MIN;
   await ctl.tick(); await ctl.tick();
   assert.equal(db.run(run).state, 'waiting');
+  assert.equal(db.alarmed(IDLE_ALARM).count, 0, 'the run failed nowhere: the free slot here is not one it may take');
+  db.kvJson(`${FAILED_AT}${run}`, [{ at: 'other', why: 'refused' }]);
+  await ctl.tick(); await ctl.tick();
   const a = db.alarms().find(x => x.key === IDLE_ALARM);
-  assert.ok(a, 'raised');
-  assert.match(a.text, /the other machine 1/);
+  assert.ok(a, 'raised once the run failed on the other machine');
+  assert.match(a.text, /this machine 1/);
   for (const go of held.splice(0)) go();
   await ctl.settle();
 });
 
-test('a free slot of this machine counts only for a run that may take it; a free slot of the other machine or Railway counts for every run', () => {
+test('a free slot of this machine counts for a run only once it failed on every other place; a free slot elsewhere counts for every run not failed there', () => {
   const c = at(), db = open(':memory:', { now: c.now });
-  const kept = waiting(db, 'kept'), here = waiting(db, 'here');
+  // The other machine and a Railway cell are both up, so the rule sends a run there first (adapters/agent/cells.mjs placesLeft).
+  const remote = remoteOf({ cmd: ['runner'], slots: 1 });
+  db.kvJson(`${CELL}c1`, { id: 'c1', state: 'up' });
+  const fresh = waiting(db, 'fresh'), half = waiting(db, 'half'), both = waiting(db, 'both');
+  db.kvJson(`${FAILED_AT}${half}`, [{ at: 'other', why: 'refused' }]);
+  db.kvJson(`${FAILED_AT}${both}`, [{ at: 'other', why: 'refused' }, { at: 'cells', why: 'refused' }]);
   c.t += IDLE_WAIT_MS + 1;
-  const mayLocal = r => r.ticket !== 'kept';
-  assert.deepEqual(idleWaits(db, { free: { local: 1 }, mayLocal }).runs.map(r => r.run), [here], 'the run this machine would not take is not listed');
-  assert.deepEqual(idleWaits(db, { free: { local: 1 }, mayLocal: () => false }), { runs: [], places: [], oldestMs: 0 });
-  const both = idleWaits(db, { free: { local: 1, remote: 1 }, mayLocal: () => false });
-  assert.deepEqual(both.runs.map(r => r.run).sort(), [here, kept].sort());
-  assert.deepEqual(both.places, ['remote'], 'only the places that count for a listed run are named');
-  assert.deepEqual(idleWaits(db, { free: { burst: 2 }, mayLocal: () => false }).runs.length, 2);
+  assert.deepEqual(idleWaits(db, { free: { local: 1 }, remote }).runs.map(r => r.run), [both], 'only the run that failed on both other places may take this machine');
+  const other = idleWaits(db, { free: { remote: 1 }, remote });
+  assert.deepEqual(other.runs.map(r => r.run).sort(), [fresh].sort(), 'a free slot of the other machine counts for each run that has not failed there');
+  assert.deepEqual(idleWaits(db, { free: { burst: 1 }, remote }).runs.map(r => r.run).sort(), [fresh, half].sort(), 'a free Railway slot counts for each run that has not failed on a cell');
+  const all = idleWaits(db, { free: { local: 1, remote: 1 }, remote });
+  assert.deepEqual(all.runs.map(r => r.run).sort(), [both, fresh].sort());
+  assert.deepEqual(all.places, ['local', 'remote'], 'only the places that count for a listed run are named');
 });
 
-test('the tick raises no alarm for a free slot of this machine when the run is placed again and this machine would not take it', async () => {
+test('the tick raises no alarm for a free slot of this machine while the run has not failed on the other machine, which is down', async () => {
   const c = at(), db = open(':memory:', { now: c.now });
-  // This machine takes only a ticket no other place can host; the other machine may host `far` but is down, so it frees no slot.
-  // The run's job came back from the other machine, so it is placed again (src/place.mjs seats), and this machine does not take it.
-  const remote = remoteOf({ cmd: ['runner'], slots: 1, repos: ['far'], thisMachine: 'needed' });
+  // The other machine is in the settings but down, so it frees no slot; the run has failed nowhere, so the rule does not give it this machine.
+  const remote = remoteOf({ cmd: ['runner'], slots: 1 });
   const ctl = createController(db, { lanes: [{ id: 'sys', slots: 2, rank: 1 }], slots: 2, runbooks: { build: { id: 'build', steps: [{ id: 'make', kind: 'code', run: 'make' }] } }, code: { make: async () => ({ ok: true }) }, adapters: { agent: { remoteSlots: remote } }, log: () => {} });
   const run = waiting(db, 'w', { rb: work, remote: true });
   db.upsertTicket({ id: 'w', source: 'test', job: 'build', repo: 'far', outcome: 'o', labels: ['stream:sys'] });

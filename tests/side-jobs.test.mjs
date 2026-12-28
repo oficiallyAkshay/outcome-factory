@@ -108,7 +108,7 @@ test('a review that an earlier version sent to another machine keeps its cell th
   assert.equal(roomFar(db, db.run('r1#1'), { remote }), true, 'it goes on there');
   assert.equal(roomHere(db, db.run('r3#1'), { remote, total: 1 }), true, 'no local slot is asked');
   db.upsertTicket(T('b1', 'build'));
-  assert.equal(seats(db, { remote, total: 2 })(db.ticket('b1')), 'local', 'the taken cells take no build');
+  assert.equal(seats(db, { remote, total: 2 })(db.ticket('b1')), null, 'the taken cells take no build, and a new build waits for them, not for this machine');
   assert.equal(seats(db, { remote, total: 1 })(db.ticket('r1')), 'local', 'its next run is here, with no local slot free');
 });
 
