@@ -247,15 +247,6 @@ function addExtras(db) {
   db.exec(`CREATE TABLE IF NOT EXISTS outbound_log (id INTEGER PRIMARY KEY AUTOINCREMENT, call TEXT NOT NULL, target TEXT NOT NULL, signIn TEXT NOT NULL DEFAULT 'login',
     event TEXT NOT NULL CHECK (event IN ('refused','good','allowed','planted')), answer TEXT, why TEXT, at INTEGER NOT NULL)`);
   db.exec('CREATE INDEX IF NOT EXISTS outbound_log_call ON outbound_log (call, target, id)');
-  // The findings of each watched outcome's looks (src/watch.mjs recordFindings): one row per outcome and fingerprint, kept across looks.
-  db.exec(`CREATE TABLE IF NOT EXISTS watch_findings (outcome TEXT NOT NULL, fingerprint TEXT NOT NULL, title TEXT, detail TEXT, measure REAL NOT NULL,
-    seen TEXT, state TEXT NOT NULL DEFAULT 'new' CHECK (state IN ('new','asked','fixing','fixed','skipped','dropped')), skipMeasure REAL, fix TEXT,
-    fixedIn TEXT, looks INTEGER NOT NULL DEFAULT 1, at INTEGER NOT NULL, PRIMARY KEY (outcome, fingerprint))`);
-  // A finding's impact now and at its skip ({ installs, events }, JSON): a skip comes back when either count doubles.
-  for (const c of ['impact', 'skipImpact']) if (!has('watch_findings', c)) db.exec(`ALTER TABLE watch_findings ADD COLUMN ${c} TEXT`);
-  // A finding's root problem (src/watch.mjs): the group key a look gave it and the likely cause; one question and one fix cover a group.
-  // Its `root` (JSON): what the grouping look said of the group, { title, felt, confidence, fix }, written in its question and fix ticket.
-  for (const c of ['grp', 'cause', 'root']) if (!has('watch_findings', c)) db.exec(`ALTER TABLE watch_findings ADD COLUMN ${c} TEXT`);
   // A proof check (src/proof-read.mjs) runs beside its outcome's own run: one open run per ticket counts every job but it, and a
   // ticket has at most one open proof check.
   const one = db.prepare(`SELECT sql FROM sqlite_master WHERE type='index' AND name='runs_one_open'`).get()?.sql ?? '';
@@ -408,13 +399,12 @@ export const INTAKE_FAMILIES = [
   F('alarm-unfiled:', 'src/alarm-fix.mjs', 'json'), F('macwait:', 'src/mac-starts.mjs', 'json'), F('idlewait:', 'src/idle-wait.mjs', 'json'), F('stop-causes-since', 'src/stops-count.mjs', 'ms'),
   F('status-causes-since', 'src/stops-count.mjs', 'ms'), F('causes-since', 'src/cause.mjs', 'ms'), F('cause:', 'src/cause.mjs', 'json'),
   F('learn', 'src/lessons.mjs', 'text'), F('look:', 'src/watch.mjs', 'json'), F('lookStream:', 'src/watch.mjs', 'text'), F('lookDeadline:', 'src/watch.mjs', 'ms'),
-  F('watch:', 'src/watch.mjs', 'json'), F('fixof:', 'src/watch.mjs', 'text'), F('findingq:', 'src/watch.mjs', 'json'), F('finding:', 'src/watch.mjs', 'json'),
-  F('fixmerged:', 'src/watch.mjs', 'ms'), F('fixrelstart:', 'src/watch.mjs', 'ms'), F('fixrel:', 'src/watch.mjs', 'ms'), F('fixheld:', 'src/watch.mjs', 'json'),
-  F('fixran:', 'src/watch.mjs', 'ms'), F('missed:', 'src/watch.mjs', 'ms'), F('homeless', 'src/intake.mjs', 'json'), F('periodic:', 'src/intake.mjs', 'ms'),
+  F('watch:', 'src/watch.mjs', 'json'),
+  F('missed:', 'src/watch.mjs', 'ms'), F('homeless', 'src/intake.mjs', 'json'), F('periodic:', 'src/intake.mjs', 'ms'),
   F('rescan:', 'src/intake.mjs', 'text'), F('writeaudit:', 'src/write-audit.mjs', 'json'), F('stop:why:', 'src/main-red.mjs', 'json'),
   F('pull:', 'src/pull-record.mjs', 'json'), F('pullbranch:', 'src/pull-record.mjs', 'json'), F('pullaway:', 'src/pull-record.mjs', 'flag'),
   F('stepfail:', 'src/step-fails.mjs', 'json'), F('stephandled:', 'src/step-fails.mjs', 'json'), F('landing-hold-freed:', 'src/step-fails.mjs', 'ms'),
-  F('plan:', 'src/filing-door.mjs', 'json'), F('filing:', 'src/filing-door.mjs', 'text'), F('reports:last', 'src/posthog-watch.mjs', 'json'),
+  F('plan:', 'src/filing-door.mjs', 'json'), F('filing:', 'src/filing-door.mjs', 'text'),
   F('unfiled-named', 'src/unstick.mjs', 'json'), F('stream-set:', 'src/unstick.mjs', 'json'), F('cells:limit:', 'src/slot-counts.mjs', 'ms'),
   F('status:asked:', 'src/controller.mjs', 'ms'), F('pickwait:', 'src/controller.mjs', 'ms'), F('restart-spread:', 'src/controller.mjs', 'json'),
   F('mainred:', 'src/main-red.mjs', 'text'), F('mainwait:', 'src/main-red.mjs', 'ms'), F('parked-by-hand:', 'src/hand-park.mjs', 'ms'),
@@ -424,7 +414,7 @@ export const INTAKE_FAMILIES = [
   F('page-cursor', 'src/page-loads.mjs', 'text'), F('lastmsg:', 'adapters/agent/cli.mjs', 'text'), F('lastacts:', 'adapters/agent/cli.mjs', 'text'),
   F('remote-answer:', 'adapters/agent/cli.mjs', 'json'), F('remote-noanswer:', 'adapters/agent/cli.mjs', 'json'), F('line-links:', 'src/line-links.mjs', 'json'),
   F('build-filing:', 'src/end-checks.mjs', 'json'), F('unfinished:', 'src/fixes.mjs', 'text'), F('diagnose:', 'src/fixes.mjs', 'text'),
-  F('watchfix:', 'src/fixes.mjs', 'text'), F('unchanged:', 'src/controller.mjs', 'json'), F('left:', 'adapters/agent/remote.mjs', 'text'),
+  F('unchanged:', 'src/controller.mjs', 'json'), F('left:', 'adapters/agent/remote.mjs', 'text'),
   F('filelist:', 'src/ticket-files.mjs', 'json'), F('upload:', 'src/ticket-files.mjs', 'flag'), F('look-route:', 'src/look-route.mjs', 'json'),
   F('livefollow:', 'src/live-follow.mjs', 'json'), F('question-state:', 'src/db.mjs', 'text'), F('linear-id:', 'adapters/tracker/linear.mjs', 'text'),
   F('stopped:', 'adapters/agent/cli.mjs', 'json'), F('refused-push:', 'adapters/agent/cli.mjs', 'text'), F('packtry:', 'adapters/agent/remote.mjs', 'json'),
@@ -891,11 +881,10 @@ function noPickRoles(db) {
   db.exec('COMMIT');
 }
 
-// A finding at fixed names where its fix is. One written before that rule with no `fixedIn` has no fix that anything holds: a planted
-// fault (ruled removed) is dropped, any other goes back to new so the watcher asks again. Done at open while one is left.
-function unheldFixes(db) {
-  if (!db.prepare(`SELECT 1 FROM watch_findings WHERE state='fixed' AND (fixedIn IS NULL OR fixedIn='') LIMIT 1`).get()) return;
-  db.exec(`UPDATE watch_findings SET state = CASE WHEN fingerprint LIKE '%#plantedError' THEN 'dropped' ELSE 'new' END WHERE state='fixed' AND (fixedIn IS NULL OR fixedIn='')`);
+// The PostHog watcher is gone and its findings table with it: a database that still holds the table loses it at open (no schema number, so an
+// older build still opens the database). The six faults it held as skipped are in posthog-skips.json at the top of the repository.
+function dropFindings(db) {
+  if (db.prepare(`SELECT 1 FROM sqlite_master WHERE type='table' AND name='watch_findings'`).get()) db.exec('DROP TABLE watch_findings');
 }
 
 // What a process that was not told needs to know of the stored files (src/blobs.mjs): where the second copy is, and, from the serving
@@ -969,7 +958,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     const done = job && metaOf(db, 'opened_by') === CODE;
     migrate(db, path !== ':memory:' ? path : null, done);
     if (path !== ':memory:' && (copyTo || packCopies)) fileReaders(db, copyTo, packCopies, packCopies && check);
-    if (!done) { reportTitles(db); unheldFixes(db); }
+    if (!done) { reportTitles(db); dropFindings(db); }
     noPickRoles(db); // at every open: a parent's text can rule a ticket's role after the engine started
     if (check && path !== ':memory:' && metaOf(db, 'opened_by') !== CODE) db.prepare(`INSERT INTO meta (key,value) VALUES ('opened_by',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`).run(CODE);
   } catch (e) {
@@ -1389,12 +1378,12 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
           st('UPDATE tickets SET line=coalesce(line,?), tie=coalesce(tie,?), lane=coalesce(lane,?), created=coalesce(?,created) WHERE id=?').run(old.line == null ? null : lineStore(old.line), old.tie ?? null, old.lane ?? null, old.created ?? null, to);
           st('DELETE FROM tickets WHERE id=?').run(from);
           api.bumpChange(); // a delete fires no change trigger, and the ticket list is keyed on the change number
-          for (const t of ['lines', 'reports', 'watch_findings']) if (st(`SELECT 1 FROM ${t} WHERE outcome=?`).get(from)) st(`DELETE FROM ${t} WHERE outcome=?`).run(to);
+          for (const t of ['lines', 'reports']) if (st(`SELECT 1 FROM ${t} WHERE outcome=?`).get(from)) st(`DELETE FROM ${t} WHERE outcome=?`).run(to);
           st('DELETE FROM question_views WHERE ticket=? AND round IN (SELECT round FROM question_views WHERE ticket=?)').run(to, from);
           st('DELETE FROM outcomes WHERE id=? AND EXISTS (SELECT 1 FROM outcomes WHERE id=?)').run(to, from);
         } else st('UPDATE tickets SET id=? WHERE id=?').run(to, from);
         for (const [t, c] of [['tickets', 'parent'], ['tickets', 'outcome'], ['runs', 'ticket'], ['alarms', 'ticket'], ['question_views', 'ticket'],
-          ['outcomes', 'id'], ['lines', 'outcome'], ['reports', 'outcome'], ['watch_findings', 'outcome']]) st(`UPDATE ${t} SET ${c}=? WHERE ${c}=?`).run(to, from);
+          ['outcomes', 'id'], ['lines', 'outcome'], ['reports', 'outcome']]) st(`UPDATE ${t} SET ${c}=? WHERE ${c}=?`).run(to, from);
         st(`UPDATE layout SET id=? WHERE kind='cards' AND id=?`).run(to, from);
         for (const c of ['blockers', 'closedBlockers'])
           st(`UPDATE tickets SET ${c}=(SELECT json_group_array(CASE value WHEN ? THEN ? ELSE value END) FROM json_each(tickets.${c})) WHERE EXISTS (SELECT 1 FROM json_each(tickets.${c}) WHERE value=?)`).run(from, to, from);
@@ -1566,16 +1555,6 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     // The lines of every outcome, by outcome: a whole ticket list's one read of them, kept until a line is written (a step or act
     // write builds the list again but changes no line). Shared: a reader does not change it.
     allLines: () => memo('allLines', ['lines'], () => linesBy('', allRead ??= db.prepare(linesSql('')))),
-    // The findings the looks of an outcome saw, and one written whole (src/watch.mjs decides its state).
-    findings: outcome => st('SELECT fingerprint, title, detail, measure, seen, state, skipMeasure, fix, fixedIn, looks, impact, skipImpact, grp, cause, root, at FROM watch_findings WHERE outcome=? ORDER BY fingerprint').all(outcome)
-      .map(f => ({ ...f, impact: f.impact ? JSON.parse(f.impact) : null, skipImpact: f.skipImpact ? JSON.parse(f.skipImpact) : null, root: f.root ? JSON.parse(f.root) : null })),
-    dropFinding: (outcome, fingerprint) => st('DELETE FROM watch_findings WHERE outcome=? AND fingerprint=?').run(outcome, fingerprint).changes === 1,
-    putFinding(outcome, f) {
-      const COLS = ['fingerprint', 'title', 'detail', 'measure', 'seen', 'state', 'skipMeasure', 'fix', 'fixedIn', 'looks', 'impact', 'skipImpact', 'grp', 'cause', 'root'];
-      const val = c => (['impact', 'skipImpact', 'root'].includes(c) ? (f[c] ? JSON.stringify(f[c]) : null) : f[c] ?? null);
-      st(`INSERT INTO watch_findings (outcome,${COLS},at) VALUES (?,${COLS.map(() => '?')},?) ON CONFLICT(outcome,fingerprint) DO UPDATE
-        SET ${COLS.slice(1).map(c => `${c}=excluded.${c}`)}, at=excluded.at`).run(outcome, ...COLS.map(val), now());
-    },
     // The next look of a line at wait (ms), or null for none: the look clock of a proof line (src/watch.mjs restoreLookClocks).
     lookAt(outcome, line, at) {
       st(`UPDATE lines SET next=? WHERE outcome=? AND line=? AND state='wait'`).run(at, outcome, line);
@@ -2364,7 +2343,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
         const wrong = !fam ? `intake name ${name} is under no declared family (INTAKE_FAMILIES in src/db.mjs)` : bad ? `intake name ${name} must be shape ${fam.shape}: ${bad}` : null;
         // A wrong row of the list is a fault of the list, never of the work: a database in memory (a test) refuses the write, and a
         // file keeps the value and says so once for each family. Refusing stopped every proof check of a live board (2026-12-28).
-        if (wrong && path === ':memory:') throw new Error(wrong);
+        if (wrong && path === ':memory:') throw Object.assign(new Error(wrong), bad ? { faultCause: 'intake-shape' } : {});
         if (wrong && !toldFamilies.has(fam?.prefix ?? name.split(':')[0])) { toldFamilies.add(fam?.prefix ?? name.split(':')[0]); log(`${wrong}; kept`); }
       }
       st('INSERT INTO intake (name,value) VALUES (?,?) ON CONFLICT(name) DO UPDATE SET value=excluded.value').run(name, String(value));

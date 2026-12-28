@@ -69,7 +69,7 @@ test('the values the engine writes fit the declared shapes', () => {
   const strict = open(':memory:', { families: true });
   const live = { 'prooflook:method:T-1:key': 'command: gh pr list', 'proofunread:open:T-1:cell:cause': 'T-2', 'proofwhy:open:T-1:key': 'T-2', 'linear:hash:T-1': 'ab12cd34ef',
     'burst:slot:T-1#build-1': 'cell-1', 'burst:lost:T-1#build-1': 'cell-1', 'burst:at': 'soon', 'oldwait:ask:T-1#build-1': 'kept', 'landlook:T-1': 'over', 'report:seen:T-1': 'r-1',
-    'moot:read:T-1#build-1': '{"at":1}', 'moot:T-1': '12', 'page-cursor': 'c-1', 'left:T-1#build-1': 'a commit', 'lastmsg:T-1#build-1': 'Done.', 'watchfix:w:f': 'T-2',
+    'moot:read:T-1#build-1': '{"at":1}', 'moot:T-1': '12', 'page-cursor': 'c-1', 'left:T-1#build-1': 'a commit', 'lastmsg:T-1#build-1': 'Done.',
     'filelist:T-1': '[]', 'upload:x': '1', 'look-route:T-1': '{"look":false}', 'question-state:T-1': '1 00af', 'proofsched:heldon:T-1': 'load', 'stops:selftest': '{"at":1}',
     'linear-id:x': 'T-1', 'stopped:T-1#build-1': '{}', 'refused-push:T-1': '038966de', 'packtry:T-1#build-1': '1', 'chatboot:m': 'b', 'livefollow:T-1': '{}' };
   for (const [name, value] of Object.entries(live)) assert.doesNotThrow(() => strict.kv(name, value), name);

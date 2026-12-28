@@ -1,0 +1,1 @@
+The live reading of the front process no longer reports false differences: its held board applies each stream message in order, so a refill never overwrites a newer row, and it reads the list at one change number.

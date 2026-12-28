@@ -1,0 +1,8 @@
+[
+  { "fingerprint": "engine_fault:loop", "events": 68, "installs": 1 },
+  { "fingerprint": "engine_fault:crash:src/db.mjs#verdictResults", "events": 1, "installs": 1 },
+  { "fingerprint": "engine_fault:slow:bin/of.mjs#timed", "events": 4, "installs": 1 },
+  { "fingerprint": "engine_fault:stuck:agent", "events": 25, "installs": 1 },
+  { "fingerprint": "engine_fault:stuck:code.github.push", "events": 1, "installs": 1 },
+  { "fingerprint": "daily_usage:slow-runs", "events": 1, "installs": 1 }
+]

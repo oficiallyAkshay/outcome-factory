@@ -93,7 +93,7 @@ test('a step that reads an earlier output as data says in plain words that the o
   const { code } = builtins({ tracker: { name: 'fake' } });
   const cut = cutRow(Array.from({ length: 5000 }, (_, i) => ({ id: idOf(i) })));
   // Each step that reads a list or an object from an earlier step, with the output it reads.
-  const readers = { 'outcome.apply': 'review', 'proofs.any': 'due', 'proofs.count': 'read', 'proofs.red': 'count', 'proofs.explain': 'why', 'report.save': 'report', 'watch.fresh': 'look' };
+  const readers = { 'outcome.apply': 'review', 'proofs.any': 'due', 'proofs.count': 'read', 'proofs.red': 'count', 'proofs.explain': 'why', 'report.save': 'report' };
   for (const [name, from] of Object.entries(readers)) {
     let fault = null;
     try { await code[name]({ db, run: 'G#1', key: 'G#1/job/reader', ticket: db.ticket('G'), outputs: { [from]: cut }, step: { id: 'reader' } }); }
