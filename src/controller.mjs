@@ -19,7 +19,7 @@ import { recordStop as stopped, noteClears, restartCheck, RUNBOOK, THIS_MACHINE 
 import { SIDE_JOBS, HERE_JOBS, OWN_CLOCK, SIDE_LIMIT } from './job-kinds.mjs';
 import { markHereWait, clearHereWait, saveHereQueue, startOrder, HERE_LAST } from './here-wait.mjs';
 import { mayLand } from './landing.mjs';
-import { explainer, slotOrder, markSlotWait, SLOT_WAIT, FAR_HELD, schedule, scheduled, hereFirst, workingRuns, inMode as modeLayout, sideRoom, sideStart, idealPlan, board, usage, mayMove, holdReason, signOf, checkingRuns, fits, readyHold, resumesIntoWork, agentDone, markNoLine, markHeatWait, jobUntaken, UNTAKEN } from './router.mjs';
+import { explainer, slotOrder, markSlotWait, clearHeldSlotWaits, SLOT_WAIT, FAR_HELD, schedule, scheduled, hereFirst, workingRuns, inMode as modeLayout, sideRoom, sideStart, idealPlan, board, usage, mayMove, holdReason, signOf, checkingRuns, fits, readyHold, resumesIntoWork, agentDone, markNoLine, markHeatWait, jobUntaken, UNTAKEN } from './router.mjs';
 import { placeRun, placeDecision, seats, roomHere, hereUse, hereWait, HERE_FULL, localFull, goOn, cells, onCells, takeCell, freeCell, railwayFits, limitOf, longestAgentMs, remoteHold } from './place.mjs';
 import { markMacWait, recordMacStart } from './mac-starts.mjs';
 import { recordRoute } from './route-order.mjs';
@@ -1284,7 +1284,7 @@ export function createController(db0, cfg) {
       // Too many looks go now: this one keeps its wait, and goes when one of them ends (its exit wakes the loop).
       if (look && looksGoing().length >= LOOKS_AT_ONCE) { mayAnswers.set(r.id, 'later'); looksWait = true; continue; }
       const back = may === 'far' ? await placedBack(r) : null;
-      if (may === 'far' && !back) continue; // it keeps its place on the other machine and waits there
+      if (may === 'far' && !back) { continue; } // it keeps its place on the other machine and waits there
       const full = overRuns.has(r.id);
       // A run whose job the other machine did not take has no place (adapters/agent/cli.mjs): it is placed again, there or in a
       // free local cell, and waits while neither has room.
@@ -1308,6 +1308,7 @@ export function createController(db0, cfg) {
       if (restartAt.delete(r.id)) db.kvDelete(`${RESTART}${r.id}`);
       launch(r.id, look); started++;
     }
+    clearHeldSlotWaits(db, r => { const h = db.waitingStep(r.id); return !!h && db.now() < waitAt(h, r.id); });
     // A short fault of one run holds that run only (live, 2026-12-25: a cut answer of GitHub on one merge held every start with 12 slots free).
     // Every start waits only for an outage: a fault known to hit every run, or the same fault on two tickets in the last five minutes.
     const outageNow = outageOf(faultRuns, db.now());

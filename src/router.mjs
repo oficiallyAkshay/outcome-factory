@@ -820,6 +820,9 @@ export const SLOT_WAIT = 'slotwait:';
 // A run placed on the other machine that finds it held for load and no place here: the hold's reason, kept for the board (src/controller.mjs placedBack).
 export const FAR_HELD = 'farheld:';
 export const markSlotWait = (db, id) => { if (db.kv(`${SLOT_WAIT}${id}`) === null) db.kv(`${SLOT_WAIT}${id}`, db.now()); };
+// A run held for its own retry or recheck time (waitAt, src/controller.mjs) waits for that time, not for a slot: its old mark goes, and its
+// clock starts again at the first pass that finds it due and without a slot. Without this a run held for hours showed as waited for hours the moment it fell due.
+export const clearHeldSlotWaits = (db, heldNow) => { for (const r of db.runsIn('waiting')) if (db.kv(`${SLOT_WAIT}${r.id}`) !== null && heldNow(r)) db.kvDelete(`${SLOT_WAIT}${r.id}`); };
 const waitedSince = (db, r) => { const v = db.kv(`${SLOT_WAIT}${r.id}`); return v === null ? Infinity : Number(v); };
 
 // The order in which waiting runs take a slot: a run started again to land its finished change first (src/landing.mjs), then Urgent, then a run that keeps its cell before one placed again,
