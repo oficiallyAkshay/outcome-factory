@@ -9,6 +9,7 @@ The earlier step output `count.red` lists the red proofs. Each one has:
 - `reason`: what the count found. `source` and `proof`: where the proof is read, and the whole typed proof.
 - `checkIns`: its last check-ins, oldest first.
 - `open`: the build tickets still open under this line, each with `id`, `title`, `stage` and `text` (cut). `fixesDone`: the ids of the fixes already done under it.
+- `merged`: when a build ticket under the line merged before this read, the last one: `ticket`, its pull request `number` and `repo`, and the time `at`. Look at that change first: the miss may come from it. A `work` pick's ticket names it, and the engine adds the same line to the ticket.
 - `outcomeOpen`: the open build tickets of the whole outcome, each with its `id`, `title` and `lines` (the Done-when lines it serves).
 
 Look at the source, the check-ins, the work under the line and its recent merges. Then pick one:

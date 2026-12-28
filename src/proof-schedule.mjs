@@ -10,6 +10,8 @@
 //     the later of the two: an event that came while it was locked makes it due at the unlock.
 //   - An event proof never checked is also read once, FIRST_AFTER its unlock: the event may have happened before anyone listened.
 //   - A proof whose why step filed a build ticket under its line (src/proof-why.mjs) is due at once when that ticket is done.
+//   - Any ticket under a line that goes done wakes the line's proof once (wakeDue), also while others under it are open: a read
+//     over and above its clock, whose red can file a fix and whose "not landed yet" is pending.
 //   - An unmet event proof checked before its lock opened is due once at the unlock, whoever filed the ticket that locked it: read
 //     from the stored unlock and last-check times, so a proof locked before this rule is checked too.
 //   - An unmet proof whose event cannot come again (a "proof met" the engine already wrote: one event per line) is due once a day
@@ -21,7 +23,7 @@
 //     in a row, then at their own trigger (checkFailed).
 //   - One pending check for each outcome: a proof that falls due while its outcome's check is pending adds nothing.
 import { ENDED_RUN } from './stage.mjs';
-import { EVENTS, DAYS } from './proof-typed.mjs';
+import { EVENTS, DAYS, notLanded } from './proof-typed.mjs';
 import { dayGate } from './proof-print.mjs';
 import { backoffAt, backoffWhy, ownReads, triggerEditAt } from './proof-unread.mjs';
 import { lockOn, recheckDue, rechecked, recheckOn, dropStaleMethod } from './proof-look.mjs';
@@ -93,7 +95,10 @@ export const clockDue = (s, unlock, last = null, full = last) => {
 };
 
 // When a Clock line is read next: its clock time (clockDue), and no sooner than the doubled wait of an unread run (src/proof-unread.mjs).
-const clockNext = (db, outcome, l, clock, unlock, last, full) => triggerEditAt(l) > (last ?? -Infinity) ? triggerEditAt(l) : Math.max(clockDue(clock, unlock, last, full), backoffAt(ownReads(l, db.checkIns(outcome, l.line)), clock.every * MS[clock.unit]) ?? -Infinity);
+// A wake read that found the data not landed yet (src/proof-typed.mjs notLanded) is left out, as if it were not made: the proof's own clock picks the
+// data up, and one pending read right after a merge must not double its wait.
+const clockReads = (db, outcome, l) => ownReads(l, db.checkIns(outcome, l.line)).filter(c => !notLanded(c));
+const clockNext = (db, outcome, l, clock, unlock, last, full) => triggerEditAt(l) > (last ?? -Infinity) ? triggerEditAt(l) : Math.max(clockDue(clock, unlock, last, full), backoffAt(clockReads(db, outcome, l), clock.every * MS[clock.unit]) ?? -Infinity);
 
 // A line is met when it closed, or its proof is met and no build ticket under it is open. A met proof with a ticket open waits at the
 // close gate (src/proof-watch.mjs closeMet): it is still read, so a miss sets its count to 0, and it fires no proof-met event. When
@@ -185,9 +190,18 @@ export function spent(db, outcome, l) {
   return !!t?.event && silent(db, outcome, l, t.event);
 }
 
-// A line whose last ticket was done after its last check, with no ticket holding it: it is read at once, so the one good reading the
-// close gate wants never waits for the proof's own clock. That reading counts but files nothing (an extra one).
-const afterMerge = (l, last, lock) => last != null && l.mark?.merged != null && l.mark.merged > last && !lock.holding;
+// The proof wake. A ticket under a line went done (its mark's `merged` moved past the merge the line last answered): the line's proof is
+// read once at once, also while other tickets under the line are still open. A line locked by lockOn stays locked. The read is over and
+// above the proof's own clock and never moves it (FULL), so the close gate's one good reading after the last merge never waits for the
+// clock, and a red read can reach the why step and file a fix (the pending check's `wake`). Its first read after the merge may find
+// the data not landed yet: that reads as pending, never as a miss (src/proof-code-read.mjs readByCode).
+// `WOKE` keeps the merge time the wake answered, so one merge wakes the line once; with none kept, the last check stands in for it.
+const WOKE = 'proofsched:woke:';
+const wakeDue = (db, outcome, l, last) => {
+  const merged = l.mark?.merged;
+  if (last == null || merged == null) return false;
+  return merged > (num(db.kv(WOKE + lid(outcome, l))) ?? last);
+};
 
 const firstDue = (t, unlock, last, now) => !!t.event && t.event !== 'proof-met' && last == null && unlock + FIRST_AFTER <= now;
 
@@ -227,11 +241,11 @@ export function nextCheckOf(db, outcome, l, { lock = lockOn(db, outcome, l), now
   const unlock = num(db.kv(UNLOCK + lid(outcome, l))) ?? now, last = num(db.kv(LAST + lid(outcome, l)));
   const ev = t.event ? { event: t.event, ...(t.line ? { line: t.line } : {}) } : {};
   if (!lock.open && recheckDue(db, outcome, l)) return { kind: 'due', at: now, ...ev };
-  if (afterMerge(l, last, lock)) return { kind: 'due', at: now, ...ev };
+  if (wakeDue(db, outcome, l, last)) return { kind: 'due', at: now, ...ev };
   if (t.clock) { let at = clockNext(db, outcome, l, t.clock, unlock, last, num(db.kv(FULL + lid(outcome, l))) ?? last);
     // A judged proof read once with no fingerprint is skipped until a day after that read: no run starts sooner (src/proof-print.mjs decideRead).
     if (l.proof?.source?.type === 'judged-text') at = Math.max(at, dayGate(db, outcome, l) ?? -Infinity);
-    const why = backoffWhy(ownReads(l, db.checkIns(outcome, l.line)), t.clock.every * MS[t.clock.unit]);
+    const why = backoffWhy(clockReads(db, outcome, l), t.clock.every * MS[t.clock.unit]);
     return { kind: at <= now ? 'due' : 'clock', at, ...(why && at > now ? { backoff: why } : {}) }; }
   if (heard(db, outcome, [outcome, ...db.children(outcome).map(c => c.id)], t, last ?? -Infinity, l) || db.kv(HELD + lid(outcome, l)) !== null || (last != null && last < unlock) || firstDue(t, unlock, last, now)) return { kind: 'due', at: now, ...ev };
   if (last != null && spent(db, outcome, l)) { const at = last + DAY; return { kind: at <= now ? 'due' : 'daily', at, ...ev }; }
@@ -312,12 +326,15 @@ export function scheduleProofs(db, now = db.now(), { paused = () => false } = {}
       if (db.kv(HELD + lid(outcome, l)) !== null) { if (!paused(db.ticket(outcome))) due.push(l); continue; }
       // A proof whose why step filed a build ticket under its line is checked again as soon as that ticket is done (src/proof-why.mjs).
       // Its "check again at once" waits for the unlock: a reading while locked never clears it.
-      if ((!lock.open && recheckDue(db, outcome, l)) || afterMerge(l, last, lock) || (t.clock ? clockNext(db, outcome, l, t.clock, unlock, last, num(db.kv(FULL + lid(outcome, l))) ?? last) <= now
+      if ((!lock.open && recheckDue(db, outcome, l)) || wakeDue(db, outcome, l, last) || (t.clock ? clockNext(db, outcome, l, t.clock, unlock, last, num(db.kv(FULL + lid(outcome, l))) ?? last) <= now
         : heard(db, outcome, ids, t, last ?? -Infinity, l) || firstDue(t, unlock, last, now) || (last != null && (last < unlock || (last + DAY <= now && spent(db, outcome, l)))))) due.push(l);
     }
     if (!due.length || db.kv(PENDING + outcome) !== null) continue;
     db.tx(() => {
-      // A clock proof read before its own clock time is an extra reading: it is counted, but never files a fix (src/proof-read.mjs).
+      // The lines this check reads first after a merge under them (wakeDue), read before LAST moves: each keeps the merge it answers.
+      const wake = due.filter(l => wakeDue(db, outcome, l, num(db.kv(LAST + lid(outcome, l))))).map(l => { db.kv(WOKE + lid(outcome, l), String(l.mark.merged)); return l.line; });
+      // A clock proof read before its own clock time is an extra reading: it is counted, but never files a fix (src/proof-read.mjs),
+      // unless it is a wake read: a red proof after a merge is worth a why.
       const extra = [];
       for (const l of due) {
         const t = triggerOf(l), k = lid(outcome, l), last = num(db.kv(LAST + k)), full = num(db.kv(FULL + k)) ?? last;
@@ -326,7 +343,7 @@ export function scheduleProofs(db, now = db.now(), { paused = () => false } = {}
         if (!(recheckDue(db, outcome, l) && !lockOn(db, outcome, l).open) && clockAt(t.clock, unlock, full) > now) { extra.push(l.line); db.kv(FULL + k, String(full ?? unlock)); } else db.kv(FULL + k, String(now));
       }
       for (const l of due) { db.kv(LAST + lid(outcome, l), String(now)); db.kvDelete(HELD + lid(outcome, l)); if (!lockOn(db, outcome, l).open) rechecked(db, outcome, l); }
-      db.kv(PENDING + outcome, JSON.stringify({ at: now, lines: due.map(l => l.line), ...(extra.length ? { extra } : {}) }));
+      db.kv(PENDING + outcome, JSON.stringify({ at: now, lines: due.map(l => l.line), ...(extra.length ? { extra } : {}), ...(wake.length ? { wake } : {}) }));
       // A line the owner asked to check that fell due here is read by this check and counts as usual.
       for (const prefix of [ASKED, COUNTED]) {
         const left = askedLines(db, outcome, prefix).filter(n => !due.some(l => l.line === n));
@@ -411,7 +428,11 @@ export function checkFailed(db, d) {
   db.tx(() => {
     if (tries < RETRIES) {
       db.kv(TRIES + d.outcome, String(tries + 1));
-      for (const l of db.lines(d.outcome)) if (d.lines.includes(l.line) && l.proof && !met(l)) recheckOn(db, d.outcome, l);
+      for (const l of db.lines(d.outcome)) if (d.lines.includes(l.line) && l.proof && !met(l)) {
+        recheckOn(db, d.outcome, l);
+        // A wake that read nothing is still owed: the try again is the first read after the merge, so it is a wake read too.
+        if (d.wake?.includes(l.line) && l.mark?.merged != null) db.kv(WOKE + lid(d.outcome, l), String(l.mark.merged - 1));
+      }
     }
     checkEnded(db, d.outcome);
   });

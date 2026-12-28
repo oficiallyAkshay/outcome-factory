@@ -19,11 +19,11 @@ import { sleep } from './time.mjs';
 import { previewLack } from './preview.mjs';
 import { isDocument, keepDocument, documentsOf, lostDocument, textOf } from './documents.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
-import { landingText, landsLater, landerOf, landingWait, holdLanding, endLandWait, landWait, onlyLands, MERGE_WAIT, LAND_MARK, SEEN_MERGED, AFTER_ROUNDS } from './landing.mjs';
+import { landingText, landsLater, landerOf, holdLanding, endLandWait, landWait, onlyLands, MERGE_WAIT, LAND_MARK, SEEN_MERGED, AFTER_ROUNDS } from './landing.mjs';
 import { deleteLeftovers } from './leftover-branches.mjs';
 import { stayHere, isAway, placeOf, movedHere } from '../adapters/agent/cells.mjs';
 import { REMOTE_GRACE, REWRITE_WHY } from '../adapters/agent/remote.mjs';
-import { billingHold, billingKey, inNoStream } from './router.mjs';
+import { billingHold, billingKey, inNoStream, settled } from './router.mjs';
 import { planWait, applyMove } from './wait-link.mjs';
 import { classify, isAgentTimeout, isLocalFault, isRateFault, isServerFault, isStopFault, isTrackerLimit } from './error-kind.mjs';
 import { askFailure, failureAnswer, holdFailure, heldFailure } from './failure.mjs';
@@ -43,11 +43,10 @@ import { diagnose, fileFix, retryTag, retryInstruction, shapeCause } from './dia
 import { releaseAsk, releaseCame } from './release-wait.mjs';
 import { time, question, event, backoff as capped } from './until.mjs';
 import { QUIET, farRuns, quietUntil, quietFault, quietCame } from './quiet-wait.mjs';
-import { lookThing, readersOf, NO_THING, PAST_TIME } from './moot.mjs';
-import { LOOK, lookMs, lookUntil, lookCame, LOOK_BACK, timeOnly, TIME_BACK, BACKGROUND_MAX_MS, namesOwner, OWNER_BACK, ownerQuestion } from './look-again.mjs';
+import { LOOK, namesOwner, OWNER_BACK, ownerQuestion } from './look-again.mjs';
 import { holdArchived, stillArchived, archivedUntil } from './archived-wait.mjs';
 import { dropForeignPr } from './pr-home.mjs';
-import { walkEndChecks, mergeTargets, branchMoved, noteProof, redosOf } from './end-checks.mjs';
+import { walkEndChecks, mergeTargets, noteProof, redosOf } from './end-checks.mjs';
 import { parkHere } from './status-write.mjs';
 import { heldAt } from './spread.mjs';
 import { errorText } from './error-text.mjs';
@@ -202,14 +201,38 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
       db.setStep(run, sid, 'redo');
       prior = db.step(run, sid);
     }
+    // A ticket no longer waits to look again (src/look-again.mjs): a step left in such a wait, or one whose wait the engine ended at
+    // start (src/until.mjs endOldHolds marks it `ended`), ends done with the reason it waited for, and the agent never runs again for it.
+    // The Done when line's proof reads what it waited for (live, 2026-12-23: a merged fix waited 720 minutes for what its proof read).
+    if (prior?.state === 'waiting' && (prior.output?.look || (step.kind === 'agent' && prior.output?.ended === true))) {
+      // A run that waited for time while a person or a setup step was what it lacked ends as a question to the owner, never in silence
+      // (live, 2026-12-27: three runs said "only time can change that" for a missing file and key, an owner's yes, and a count of tickets).
+      // A run that waited for a ticket waits for that ticket. The question holds the run's own words; its answer ends the step.
+      const was = prior.output;
+      if (was.look && !was.settled && !scope) {
+        const t = was.thing, why = String(was.look.reason ?? '').replace(/\s+/g, ' ').trim(), blocker = t?.type === 'ticket' ? db.ticket(t.id) : null;
+        if (blocker && !settled(blocker)) {
+          db.setStep(run, sid, 'waiting', { ended: true, settled: true, thing: t, reason: why, until: { kind: 'ticket', ticket: t.id } });
+          return { state: 'waiting', step: sid };
+        }
+        if (!t || t.type === 'time') {
+          const q = { text: `${ticket.id} waited for time to pass. Is a step of yours missing?`.slice(0, 120), body: `A ticket no longer waits for time. This run did, and said: ${why.slice(0, 700)}. If a person or a setup step is missing, answer with what it is: the answer goes on the ticket, and the run ends now; the line's proof reads the rest. Answer "Nothing missing" when time was all it needed.`,
+            choices: [{ label: 'Nothing missing', description: 'The run ends done. The line\'s proof reads what is left.' }, { label: 'A step is missing', description: 'The run ends done. Say in your answer what is missing; it goes on the ticket.' }], suggestion: 'Nothing missing', evidence: [why.slice(0, 500)], class: 'owner', needsOwner: true };
+          const round = await raise(db, ticket.id, { need: { kind: 'step', step: sid }, ...q }, adapters, rules);
+          db.setStep(run, sid, 'waiting', { ended: true, settled: true, asked: round, question: q.text, reason: why, until: question(ticket.id, round) });
+          return { state: 'waiting', step: sid, asked: round };
+        }
+      }
+      const o = { status: 'done', result: String(prior.output.look?.reason || 'its wait ended: a ticket no longer waits') };
+      db.setStep(run, sid, 'done', o); outputs[step.id] = o; continue;
+    }
     // The once-only send-backs of this try (src/diagnose.mjs retryTag): each "Try again" of the owner gives them once more.
     const at = `${run}:${sid}${retryTag(db, ticket.id, run, sid)}`;
     const ctx = { db, run, ticket, outputs, key: `${run}/${sid}`, step: { ...step.with, ...step } };
     // The agent before it landed the change as far as its checks: the run waits for them at the check of the landing, with no agent.
     if (!scope && step.kind === 'agent' && onlyLands(step) && landWait(db, run)) { db.setStep(run, sid, 'done', { skipped: true }); outputs[step.id] = { skipped: true }; continue; }
     // A step with `when` runs only when that code check says yes; else it is done with nothing to give.
-    // A step in its look again passed that check before it waited: its work may be on main by now, and the look still comes.
-    if (step.when && !inLook(db, ticket.id, run, sid, prior)) {
+    if (step.when) {
       const go = code[step.when];
       if (!go) throw new Error(`no code step: ${step.when}`);
       // A landing the check just sent back is not on main: that check read GitHub a moment ago, and it is not asked again.
@@ -274,37 +297,6 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
       if (farRuns(db, run).length) { db.setStep(run, sid, 'waiting', { ...prior.output, until: quietUntil(db) }); return { state: 'waiting', step: sid, quiet }; }
       db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `quiet:${run}:${sid}:${quiet.n}`, body: { text: quietCame() } });
     }
-    // A step that waited to look again at something that still ran (src/look-again.mjs) is told it is time for that look.
-    const look = prior?.state === 'waiting' && step.kind === 'agent' ? prior.output?.look : null;
-    if (look) db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `look:${run}:${sid}:${look.n}`, body: { text: lookCame(look) } });
-    // The run waits for its next look and holds no slot: a waiting run is no working run (src/router.mjs workingRuns).
-    // background: the run waits for a command it started on its own machine; that machine is kept for the look, up to 2 hours
-    // (adapters/agent/cells.mjs backgroundOn).
-    // alone: { id, n }, the open parts that no review reads and how many looks in a row found the same ones (src/end-checks.mjs stayOpen).
-    const lookLater = (minutes, reason, background = false, thing = null, alone = null) => {
-      const l = { n: (look?.n ?? 0) + 1, reason: String(reason ?? '').replace(/\s+/g, ' ').trim().slice(0, 300), ...(background && { background: true }), ...(alone && { alone }) }, ms = Math.min(lookMs(minutes, l.n), background ? BACKGROUND_MAX_MS : Infinity);
-      db.addEntry({ ticket: ticket.id, kind: 'note', key: `looks-again:${run}:${sid}:${l.n}`, body: { text: `Waits to look again in ${Math.round(ms / 60_000)} minutes${l.reason ? `: ${l.reason}` : ''}. It holds no slot while it waits, and nothing is filed.${background ? ' Its background work keeps its machine up until then.' : ''}` } });
-      db.setStep(run, sid, 'waiting', { look: l, ...(thing ? { thing } : {}), until: lookUntil(db, ms) });
-      if (!scope) db.meta(lookKey(run), ''); // this look takes the place of one kept for after the merge
-      return { state: 'waiting', step: sid, look: l };
-    };
-    // A look while the branch holds commits not on main comes after the merge (live, 2026-12-22: two finished builds stood still for
-    // about an hour, each waiting here for what only its own merge could bring, and the merge comes after this step). The step ends
-    // done with the look marked, the run goes on through the landing, and then waits (lookAfterMerge below).
-    const pushLater = landsLater(runbook, step);
-    // A wait that cannot come after a merge (nested run, no push step after this one, or a branch that cannot be read now) says so on the
-    // ticket when it can see work on the branch: no ticket waits on its own unmerged work without a plain reason (OSS-4364).
-    const mergesFirst = async o => {
-      const probe = pushLater ?? runbook.steps.find(x => x.run === 'github.push') ?? landingWait(runbook);
-      const moved = probe ? await branchMoved(adapters, db.ticket(ticket.id) ?? ticket, o ?? {}, probe) : null;
-      if (!scope && pushLater && moved === true) return true;
-      if (moved === true || (moved === null && probe)) {
-        const why = moved === true ? (scope ? 'this step runs inside another run, so no push step follows it' : 'no push step follows it') : 'the branch cannot be read now';
-        db.addEntry({ ticket: ticket.id, kind: 'note', key: `wait-unmerged:${run}:${sid}:${look?.n ?? 0}`, body: { text: `Waits with work on its branch that main does not hold and no pull request is opened first: ${why}.` } });
-      }
-      return false;
-    };
-    const lookAfter = (minutes, reason, thing = null) => ({ ...(thing ? { thing } : {}), lookIn: Number.isFinite(minutes) ? minutes : null, reason: String(reason ?? '').replace(/\s+/g, ' ').trim().slice(0, 300), n: (look?.n ?? 0) + 1 });
     let tries = 0, lands = false; // lands: the agent of this start was told to land its work
     const dirOf = async () => adapters.agent?.dir?.({ run, ticket });
     // Findings held while the agent was asked for their pictures: a second pass that fails or reports none never loses them.
@@ -422,12 +414,12 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           if (res.state !== 'done') return res;
           out = res.outputs;
         }
-        const c = { db, run, sid, at, step, runbook, ticket, adapters, rules, cap, out, outputs, landing, live, since, heldKey, refuse, dirOf, held, askPicks, look, lookLater, mergesFirst, lookAfter, capOutput };
+        const c = { db, run, sid, at, step, runbook, ticket, adapters, rules, cap, out, outputs, landing, live, since, heldKey, refuse, dirOf, held, askPicks, capOutput };
         const walked = await walkEndChecks(c);
         if (walked.again) continue;
         if (walked.fail) return failStep(db, run, sid, walked.fail, rules.classes);
         if (walked.end) return walked.end;
-        db.tx(() => { db.setStep(run, sid, 'done', c.out); keepLook(db, run, step.id, c.out); });
+        db.setStep(run, sid, 'done', c.out);
         outputs[step.id] = c.out;
         break;
       } catch (e) {
@@ -437,45 +429,19 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         // so the ticket reads ready, held by them, and its next run carries on from this branch. Nothing is asked.
         // The agent waits for a condition, not for tickets (src/quiet-wait.mjs): this run alone is held and looks again by itself.
         // The tickets it may also name get no link.
+        // A ticket never waits to look again (src/look-again.mjs): a build that asks for it ends done with its reason, the way the
+        // landing's wait for checks ends below, and the line's proof reads what still runs. A reason that says the owner must answer is
+        // no wait for time: it goes back once, then opens his question (namesOwner).
         if (e?.waiting?.condition === LOOK && step.kind === 'agent') {
-          // A look-again names what it watches as a typed thing (src/thing.mjs): one without it goes back once with the field to give, then
-          // fails as a wrong shape. A thing that has ended is refused with its state and where its result is (as a closed-ticket wait is).
-          let watch = await lookThing(db, e.waiting.watches, { readers: readersOf({ db, adapters, rules }), ticket: db.ticket(ticket.id) ?? ticket, reason: e.waiting.reason });
-          if (watch.fault) {
-            if (refuse(`wait-watch:${at}${redoTag()}`, `You ended with "waitsFor":"${LOOK}", but ${watch.fault}. Give "watches": what the look is for, as {"type":"ticket","id":"<id>"}, {"type":"pull-request","repo":"<owner/name>","number":<n>}, {"type":"release","tool":"<tool>"} or {"type":"process","pid":<pid>} (a job you started in the background is a process). A wait only for time to pass is {"type":"time","at":<the end time, within 24 hours>} with its reason in "result". Words are never the thing. Send the whole RESULT line again.`)) continue;
-            // A look that names a time already past is the same: nothing to wait for, so the engine sets the look. A look that names no thing at all, still bare after its send-back (the redo of a run gets the send-back again), is no reason to stop
-            // the run: the engine sets the time of the look itself, as it does for a part left undone, longer at each look.
-            if (watch.fault !== NO_THING && watch.fault !== PAST_TIME) return failStep(db, run, sid, Object.assign(new Error(`the agent waits to look again and names no typed thing it watches: ${watch.fault}`), { kind: 'fatal', shape: true }), rules.classes);
-            const ms = lookMs(Number(e.waiting.lookIn), (look?.n ?? 0) + 1);
-            watch = { thing: { type: 'time', at: db.now() + ms }, ms };
-          }
-          // A wait for time that says the owner must answer opens his question (src/look-again.mjs namesOwner): sent back once, then the engine asks.
-          if (watch.thing?.type === 'time' && namesOwner(e.waiting.reason)) {
+          if (namesOwner(e.waiting.reason)) {
             if (refuse(`wait-owner:${at}${redoTag()}`, OWNER_BACK)) continue;
             const q = ownerQuestion(e.waiting.reason, ticket.id);
             const round = await raise(db, ticket.id, { need: { kind: 'step', step: sid }, ...q }, adapters, rules);
             db.setStep(run, sid, 'waiting', { asked: round, question: q.text, until: question(ticket.id, round) });
             return { state: 'waiting', step: sid, asked: round };
           }
-          if (timeOnly(db, db.ticket(ticket.id) ?? ticket, watch)) {
-            // Merged already: nothing is left to do but read the proof's number, so a repeat of the wait ends the step done (a look after the
-            // merge, a look resumed after a redo). Before the merge the send-back is once, and a second answer stands.
-            const merged = look?.merged || db.eventsOf([ticket.id]).some(x => x.type === 'pr.merged');
-            if (merged) { const o = { status: 'done', result: String(e.waiting.reason ?? '') }; db.setStep(run, sid, 'done', o); outputs[step.id] = o; break; }
-            if (refuse(`wait-time-proof:${at}${redoTag()}`, TIME_BACK)) continue;
-          }
-          if (watch.gone) {
-            const prs = watch.thing.type === 'ticket' ? db.eventsOf([watch.thing.id]).filter(x => x.type === 'pr.merged').map(x => x.payload?.number).filter(Boolean) : [];
-            const where = prs.length ? `its result is in merged pull request ${prs.join(', ')}` : 'find its result on the main branch and in the repository';
-            if (refuse(`wait-gone:${at}${redoTag()}`, `You ended with "waitsFor":"${LOOK}", but what you watch has ended: ${watch.gone}. A look would find nothing new. ${where}. Read that result and go on with the work, or end with the real fault. Send the whole RESULT line again.`)) continue;
-            // The send-back is used (an earlier round, or this one) and the thing is still gone: the engine sets the time of the look itself, as for a
-            // bare or past look. What the agent waited for has ended, so the look finds its result. The run never stops on it.
-            const ms = lookMs(Number(e.waiting.lookIn), (look?.n ?? 0) + 1);
-            watch = { thing: { type: 'time', at: db.now() + ms }, ms };
-          }
-          if (!(await mergesFirst(e.waiting))) return lookLater(watch.ms ? watch.ms / 60_000 : Number(e.waiting.lookIn), e.waiting.reason, e.waiting.background === true, watch.thing);
-          const o = { status: 'done', result: String(e.waiting.reason ?? ''), lookAfter: lookAfter(watch.ms ? watch.ms / 60_000 : Number(e.waiting.lookIn), e.waiting.reason, watch.thing) };
-          db.tx(() => { db.setStep(run, sid, 'done', o); keepLook(db, run, step.id, o); }); outputs[step.id] = o;
+          const o = { status: 'done', result: String(e.waiting.reason ?? '') };
+          db.setStep(run, sid, 'done', o); outputs[step.id] = o;
           break;
         }
         // The agent waits for its checks: the run goes on to the check of the landing, which starts it again to finish when
@@ -656,8 +622,6 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
       return { state: 'waiting', step: sid };
     }
   }
-  const looks = !scope && lookAfterMerge(db, { run, runbook, ticket, outputs });
-  if (looks) return looks;
   // A live check the build handed over: the run waits here for it, on no machine (src/live-check.mjs).
   const live = runbook.id === PROOF_JOB ? null : await liveCheck(db, { run, runbook, ticket, outputs, scope, adapters, rules });
   if (live?.fail) return failStep(db, run, live.step, Object.assign(new Error(live.fail), { kind: 'fatal', faultCause: 'live-check-failed', notThrown: true }), rules.classes);
@@ -1081,42 +1045,6 @@ async function askBlocked(db, e, { run, sid, at, step, ticket, adapters, rules, 
   return { state: 'waiting', step: sid, asked: round };
 }
 
-// The look for after the merge is kept on the run too, not only on the step that asked: a send-back to land the work runs that step
-// again and writes over its output. The last look asked for counts. '' says it came, or that a look before the merge took its place;
-// no value is a run whose step asked under an engine that kept it on the output alone.
-const lookKey = run => `look-after:${run}`;
-const keepLook = (db, run, step, out) => { if (out?.lookAfter) db.meta(lookKey(run), JSON.stringify({ ...out.lookAfter, step })); };
-function keptLook(db, run, runbook, outputOf) {
-  const kept = db.meta(lookKey(run));
-  if (kept !== null) return kept ? JSON.parse(kept) : null;
-  const step = runbook.steps.find(s => s.kind === 'agent' && outputOf(s.id)?.lookAfter);
-  return step ? { ...outputOf(step.id).lookAfter, step: step.id } : null;
-}
-// Is this step in its look: it waits for one, or was cut off or held by a short fault after it was told to look?
-const inLook = (db, ticket, run, sid, prior) => ['waiting', 'running'].includes(prior?.state)
-  && !!(prior.output?.look || db.entries(ticket, 'instruction').some(x => x.key.startsWith(`look:${run}:${sid}:`)));
-
-// The look a build asked for while its branch held commits (lookAfter on its step's output) comes once the run has merged them: the
-// build step waits for it, and the steps after it run again from the look. A look that finds it right ends done with no commit, so
-// nothing is pushed; one that finds a fault commits a fix, and that goes out as a second change on the same ticket and run.
-function lookAfterMerge(db, { run, runbook, ticket, outputs }) {
-  const kept = keptLook(db, run, runbook, id => outputs[id]), step = kept && runbook.steps.find(s => s.id === kept.step);
-  if (!step) return null;
-  const { lookIn, reason, thing } = kept, sid = `${runbook.id}/${step.id}`;
-  // A look number is used once in a run: the note and the word to the agent are keyed by it.
-  const n = Math.max(kept.n, db.entries(ticket.id, 'note').filter(x => x.key.startsWith(`looks-again:${run}:${sid}:`)).length + 1);
-  // Only time must pass and the line's proof reads the number: the merge ends the ticket, no look is set.
-  if (timeOnly(db, db.ticket(ticket.id) ?? ticket, { thing })) return null;
-  const l = { n, reason, merged: true }, ms = lookMs(lookIn, n);
-  db.tx(() => {
-    for (const s of runbook.steps.slice(runbook.steps.indexOf(step))) db.setStep(run, `${runbook.id}/${s.id}`, 'redo'); // a done step moves only to redo
-    db.addEntry({ ticket: ticket.id, kind: 'note', key: `looks-again:${run}:${sid}:${n}`, body: { text: `The change is merged. Looks again in ${Math.round(ms / 60_000)} minutes${reason ? `: ${reason}` : ''}. It holds no slot while it waits.` } });
-    db.setStep(run, sid, 'waiting', { look: l, ...(thing ? { thing } : {}), until: lookUntil(db, ms) });
-    db.meta(lookKey(run), '');
-  });
-  return { state: 'waiting', step: sid, look: l };
-}
-
 // A send-back for the test of a merged fault fix that no agent has read yet: the merge does not settle it, so a step for unlanded work runs.
 const owesTest = (db, ticket, run) => {
   const all = db.entries(ticket, 'instruction'), given = new Set(all.map(x => x.body?.given).filter(Boolean));
@@ -1194,7 +1122,6 @@ function redo(db, { run, runbook, ticket, step, sid, scope = '', to, text, head,
   // leaves no redo at all, never a reset agent step with the push and pull request steps still done.
   db.tx(() => {
     db.addEntry({ ticket: ticket.id, kind: 'instruction', key: owner ?? `redo:${run}:${sid}:${redos + 1}`, body: { text, ...(head ? { head } : {}), ...(landing ? { landing } : {}), ...(after ? { after } : {}), ...(free ? { free } : {}), ...(rewrites ? { rewrites } : {}), ...(fault ? { fault } : {}), ...(fault || landing ? sessionTo(db, ticket.id, run, runbook, to) : {}) } });
-    if (!scope) { const l = keptLook(db, run, runbook, id => db.step(run, `${runbook.id}/${id}`)?.output); if (l) keepLook(db, run, l.step, { lookAfter: l }); }
     for (const s of runbook.steps.slice(target)) db.setStep(run, `${scope}${runbook.id}/${s.id}`, 'redo');
     if (rewrites) stayHere(db, run, REWRITE_WHY);
   });

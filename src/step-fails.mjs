@@ -74,7 +74,7 @@ export function parkIfStale(db, { ticket, sid, cause }, adapters = {}) {
 }
 
 // The alarm of a held step stays across runs until the step passes or the ticket ends.
-// A step no longer fails when it runs again or waits with no failure kept (a look-again, a question), whatever its state of passing.
+// A step no longer fails when it runs again or waits with no failure kept (a question, a quiet wait), whatever its state of passing.
 const failingNow = (db, ticket, sid, since) => {
   const mine = db.runsOf(ticket).flatMap(r => db.runSteps(r.id)).filter(s => s.id === sid && (s.at ?? 0) >= since);
   return !mine.some(s => s.state === 'running' || (s.state === 'waiting' && !s.output?.failure));
@@ -93,8 +93,8 @@ export function clearStuckAlarms(db) {
   }
 }
 
-// A step held for a look-again that named no thing, or a time already past, failed on a shape the engine now accepts (it sets the look
-// itself). Its hold ran up to a day and kept the alarm. The hold ends now, so the step runs again under the current code.
+// A step held for a look-again that named no thing, or a time already past, failed on a shape the engine now accepts (a look-again now
+// ends the step done, src/runner.mjs). Its hold ran up to a day and kept the alarm. The hold ends now, so the step runs again under the current code.
 const OLD_LOOK_SHAPE = /waits to look again and names no typed thing it watches: (?:it names no thing|the time to wait for has already passed)/;
 export function releaseOldLookHolds(db) {
   let n = 0;
