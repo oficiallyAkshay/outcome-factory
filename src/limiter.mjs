@@ -37,7 +37,7 @@ export const SERVICES = {
   },
 };
 
-import { MINUTE, HOUR } from './time.mjs';
+import { MINUTE, HOUR, clock } from './time.mjs';
 // A turn its run did not take in this time is given up (the run was stopped).
 const TURN_STALE = HOUR;
 // The limiter's tables keep rows this long (its readers look back days, never more).
@@ -153,8 +153,39 @@ const turn = (db, service, r, kind, run, rank = 'normal') => db.tx(() => {
 // The switch of the config, `limiter.enabled`, kept in the database so every process of the engine reads the same one: off takes no
 // paced turn. A wait the service itself asked for by refusing a write holds in both states.
 const SWITCH = 'limiter:enabled';
-export function isEnabled(db) { try { return db.kvJson(SWITCH) !== false; } catch { return true; } }
-export function setEnabled(db, on) { if (isEnabled(db) !== (on !== false)) db.kvJson(SWITCH, on !== false); }
+// A switch that is off names who, why and until when (`limiter.off` in the config), kept beside it. With no end named it ends after
+// OFF_DEFAULT, and never later than OFF_MAX after it was switched off. At the end the limiter is on again by itself, and the same
+// config line does not switch it off a second time: that takes a new line (a different by, why or until) or a switch on first.
+export const OFF = 'limiter:off', OFF_ALARM = 'limiter:off';
+export const OFF_DEFAULT = 3 * HOUR, OFF_MAX = 12 * HOUR;
+const offOf = db => { try { return db.kvJson(OFF) ?? null; } catch { return null; } };
+export function isEnabled(db) {
+  try {
+    if (db.kvJson(SWITCH) !== false) return true;
+    const o = offOf(db);
+    return !!o && o.until <= db.now();
+  } catch { return true; }
+}
+export function setEnabled(db, on, off = {}) {
+  if (on !== false) { if (db.kvJson(SWITCH) === false || offOf(db)) { db.kvJson(SWITCH, true); db.kvJson(OFF, null); } watchSwitch(db); return; }
+  const now = db.now(), by = String(off.by ?? '').trim() || 'not named', why = String(off.why ?? '').trim() || 'not given';
+  const asked = Date.parse(off.until ?? '');
+  const sig = [by, why, off.until ?? ''].join('|'), o = offOf(db);
+  if (!(o && o.sig === sig)) { // a new line of the config: a new off record
+    db.kvJson(OFF, { by, why, sig, since: now, until: Math.min(now + OFF_MAX, Number.isFinite(asked) ? asked : now + OFF_DEFAULT) });
+  }
+  if (db.kvJson(SWITCH) !== false) db.kvJson(SWITCH, false);
+  watchSwitch(db);
+}
+// One alarm while the limiter is off: who, why, since when and until when, and (from the hourly write audit) each write that took no
+// turn. Cleared when the limiter is on. Called when the switch moves and by each pass of the audit.
+export function watchSwitch(db, writes = []) {
+  if (isEnabled(db)) { db.clearAlarm?.(OFF_ALARM); return; }
+  const o = offOf(db); if (!o) return;
+  const at = t => clock(t, { now: db.now() });
+  const named = writes.length ? ` Writes with no turn: ${writes.slice(0, 8).map(w => `${w.repo} ${w.type} ${w.id}`).join('; ')}${writes.length > 8 ? `; and ${writes.length - 8} more` : ''}.` : '';
+  db.alarm?.({ key: OFF_ALARM, text: `The write limiter is off: switched off by ${o.by} since ${at(o.since)}, because ${o.why}. It comes on again at ${at(o.until)}.${named}` });
+}
 
 // Before the write: null when this run may go, else { kind: 'wait'|'pace', at, why? } (the caller words the hold).
 // paced: false is a write that takes no turn (an update of what is already there); a shared wait still holds it.

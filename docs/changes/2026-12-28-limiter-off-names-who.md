@@ -1,0 +1,1 @@
+A switched-off write limiter now stores who switched it, why and until when, comes on again by itself at the end (3 hours by default, 12 at most), and raises one alarm that names them; the hourly write audit lists each write that took no turn in that alarm and in its pass record.

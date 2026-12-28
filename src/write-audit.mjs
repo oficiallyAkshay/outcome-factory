@@ -5,7 +5,7 @@
 // A leaf: it imports only the alarm text rules through the database it is given. The read is `hub.recentWrites(since)`, a few
 // listings of the repository (adapters/github.mjs), on the existing read budget.
 import { MINUTE, HOUR, clock } from './time.mjs';
-import { isEnabled } from './limiter.mjs';
+import { isEnabled, watchSwitch } from './limiter.mjs';
 export const EVERY = HOUR;
 // A write is judged only after this long (its turn is recorded just after it goes out), and a turn may come this long after the write.
 export const GRACE = 5 * MINUTE;
@@ -73,7 +73,7 @@ export async function auditWrites({ db, hubs, prefix, now = db.now(), every = EV
   let last; try { last = db.kvJson(STATE); } catch { /* none yet */ }
   const upto = now - GRACE, since = last?.upto ?? now - every;
   if (last && now - last.at < every) return null;
-  const record = { at: now, upto, people: 0, factory: 0, held: 0, unturned: 0, bypass: [], failed: [], goneNow: [] };
+  const record = { at: now, upto, people: 0, factory: 0, held: 0, unturned: 0, unturnedWrites: [], bypass: [], failed: [], goneNow: [] };
   // With the limiter switched off (the setting limiter.enabled) a job's write is sent with no turn on purpose: that is no bypass.
   const off = !isEnabled(db);
   // Each repository reads from its own cursor: one that cannot be read must not hold every other repository's window open, or
@@ -104,7 +104,7 @@ export async function auditWrites({ db, hubs, prefix, now = db.now(), every = EV
     const out = compare(shown, passes);
     const held = out.bypass.filter(w => w.type === 'pr' && w.at > now - PR_GRACE);
     out.bypass = out.bypass.filter(w => !held.includes(w));
-    if (off) { record.unturned += out.bypass.length; out.bypass = []; }
+    if (off) { record.unturned += out.bypass.length; record.unturnedWrites.push(...out.bypass.map(w => ({ repo: hub.slug, type: w.type, id: w.id, at: w.at, mark: w.mark }))); out.bypass = []; }
     for (const w of held) reach = Math.min(reach, w.at - 1);
     cursors[hub.slug] = reach;
     record.held += held.length;
@@ -117,6 +117,7 @@ export async function auditWrites({ db, hubs, prefix, now = db.now(), every = EV
   db.kvJson(STATE, { ...record, upto: reached, cursors, gone: [...gone] });
   let log = []; try { log = (db.kvJson(LOG) ?? []); } catch { /* none yet */ }
   db.kvJson(LOG, [...log, { at: now, since, upto: reached, bypass: record.bypass.length }].slice(-LOG_KEEP));
+  watchSwitch(db, record.unturnedWrites); // off: the one alarm of the switch names each write that took no turn
   if (record.bypass.length) {
     const made = [...new Set(record.bypass.map(w => w.mark))];
     db.alarm({ key: KEY, text: `${record.bypass.length} GitHub write${record.bypass.length > 1 ? 's' : ''} in the last hour took no turn from the limiter, so its record is short: ${record.bypass.slice(0, 5).map(w => `${w.repo} ${words(w, now)}`).join('; ')}. Made by: ${made.join(', ')}.` });
