@@ -15,6 +15,7 @@ import { chromePath } from '../scripts/chrome.mjs';
 import { importCookies, keychainKey } from './cookie-import.mjs';
 import { QUIET_FLAGS } from './signed-in-browser.mjs';
 import { grayOf } from './pictures.mjs';
+import { sleep } from './time.mjs';
 
 const execFileP = promisify(execFileCb);
 export const CHECKS = ['signed-in', 'second-site', 'pictures', 'no-dock', 'no-window', 'chrome-untouched', 'no-values', 'link-apart', 'file-apart'];
@@ -164,7 +165,6 @@ export function cdpSession(wsUrl, { timeoutMs = 20_000, WebSocketImpl = globalTh
     });
   });
 }
-const sleep = ms => new Promise(r => setTimeout(r, ms));
 async function until(fn, ms, step = 100) { const end = Date.now() + ms; for (;;) { const v = await fn(); if (v) return v; if (Date.now() > end) return null; await sleep(step); } }
 const markExpr = mark => `(() => { const m = ${JSON.stringify(mark)}; if (document.documentElement.outerHTML.includes(m)) return true; try { return !!document.querySelector(m); } catch { return false; } })()`;
 
@@ -286,8 +286,7 @@ export async function runCheck(ctx) {
       const who = async (path, kind, launch) => {
         const asked = new Promise(r => hits.set(path, r));
         await launch(`${base}${path}`);
-        let timer; const port = await Promise.race([asked, new Promise(r => { timer = setTimeout(r, ctx.askMs ?? 20_000, null); })]);
-        clearTimeout(timer);
+        const port = await Promise.race([asked, sleep(ctx.askMs ?? 20_000, { unref: true }).then(() => null)]);
         if (!port) return apart(kind, { asked: false });
         const cmds = await system.clientCommands(port);
         return apart(kind, { asked: true, client: cmds.some(c => classifyClient(c, [work]) === 'hidden') ? 'hidden' : 'other' });
