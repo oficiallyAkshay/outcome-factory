@@ -6,8 +6,8 @@ import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
-import { trialGuard, CHANGES } from '../src/trial.mjs';
 import { createServer } from 'node:http';
+import { trialGuard, CHANGES } from '../src/trial.mjs';
 import { runLightWindowTrial, runSleepTrial, liveReading, windowTrialAtStart, sleepLook } from '../src/trial-window.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -109,6 +109,25 @@ test('a start with no record runs the light-window trial and switches it on on a
     assert.equal(await windowTrialAtStart({ guard: g, name: 'light-window', dbFile: db }), 'new');
     const s = JSON.parse(readFileSync(file, 'utf8'))['light-window'];
     assert.equal(s.on, true); assert.equal(s.record.result, 'passed'); assert.equal(s.readings.length, 1);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('with the board unchanged a live reading reads one row and writes no reading', async () => {
+  const { dir, db, g } = setup();
+  try {
+    await runLightWindowTrial({ guard: g, dbFile: db });
+    const urls = []; let change = '5';
+    const server = createServer((req, res) => { urls.push(req.url); res.setHeader('x-change', change); res.setHeader('x-total-count', '0'); res.end('[]'); });
+    await new Promise(r => server.listen(0, '127.0.0.1', r));
+    const base = `http://127.0.0.1:${server.address().port}`, count = () => JSON.parse(readFileSync(join(dir, 'trial.json'), 'utf8'))['light-window'].readings.length;
+    try {
+      await liveReading(g, 'light-window', base, 't'); // first look: the marker is new
+      const n = count(); urls.length = 0;
+      await liveReading(g, 'light-window', base, 't'); // unchanged: one row, no reading
+      assert.equal(count(), n); assert.equal(urls.length, 1); assert.match(urls[0], /limit=1(&|$)/);
+      change = '6'; await liveReading(g, 'light-window', base, 't');
+      assert.equal(count(), n + 1);
+    } finally { server.close(); }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
