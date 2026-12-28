@@ -225,7 +225,7 @@ test('a run started through the engine gets a relay address, a look writes owned
     assert.ok(t);
     await lookAt(cfg, 'hour', { id: null, deps: { home, stateDir: home, quiet: async () => ({ quiet: true, why: 'ok' }) } });
     assert.equal(JSON.parse(readFileSync(startsFile({ stateDir: home, browser: cfg, home }), 'utf8').trim().split('\n').at(-1)).owned, false, 'a tab of an ended run is owned by none until it is cleaned up');
-    assert.equal(reapBrowser(cfg, { home, force: true }), true);
+    assert.equal(await reapBrowser(cfg, { home, force: true }), true);
     await until(() => { try { process.kill(rec.keeper.pid, 0); return false; } catch { return true; } }, 'the keeper ends with the browser');
   } finally {
     try { if (rec?.keeper?.pid) process.kill(rec.keeper.pid, 'SIGKILL'); } catch {}
