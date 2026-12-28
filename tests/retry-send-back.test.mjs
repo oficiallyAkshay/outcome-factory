@@ -34,7 +34,7 @@ const again = (db, run) => assert.ok(db.moveRun(run, ['waiting'], 'running', { c
 test('a build that ends without screenshots after every send-back hands its screens over as a live check and asks no question', async () => {
   const { db, go, given } = board();
   const res = await go();
-  assert.deepEqual([res.state, res.step], ['waiting', 'build/live-check']);
+  assert.notEqual(res.step, 'build/live-check', 'a live check holds no run: the ticket closes when its work merges');
   assert.equal(given.length, 4, 'sent back three times, the last a fresh try');
   assert.equal(db.openQuestion('ABC-1'), null);
   assert.ok(!db.tickets().some(t => t.id !== 'FIXES' && t.id !== 'O-1' && t.id !== 'ABC-1'), 'no engine fix ticket is filed');

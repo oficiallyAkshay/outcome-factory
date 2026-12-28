@@ -7,7 +7,7 @@ import { judgeLive } from './live-compare.mjs';
 import { pairsOf, keptChanges } from './page-changes.mjs';
 
 export const PREFIX = 'livefollow:';
-const read = (db, key) => { try { return JSON.parse(db.kv(key) ?? 'null'); } catch { return null; } };
+const read = (db, key) => { try { return db.kvJson(key); } catch { return null; } };
 
 // The record of an answered question: its changes, each shipped or kept. Nothing is kept for a question with no changes.
 export function startFollow(db, ticket, round, changes, kept = []) {

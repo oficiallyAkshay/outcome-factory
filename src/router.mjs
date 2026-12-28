@@ -492,9 +492,9 @@ export function schedule(db, L, { paused = false, busy = false, held } = {}) {
 }
 // The same plan with the tickets it placed and the restart rule refused (src/restart-gate.mjs): { picks, refused }, refused by ticket id.
 export function scheduled(db, L, { paused = false, busy = false, held } = {}) {
-  if (paused || busy) return { picks: [], refused: new Map() };
-  const { picks, refused } = planState(db, inMode(L, 'live'), { held });
-  return { picks, refused };
+  if (paused || busy) return { picks: [], refused: new Map(), passed: [] };
+  const { picks, refused, passed } = planState(db, inMode(L, 'live'), { held });
+  return { picks, refused, passed: [...passed.keys()] }; // passed: ready tickets with no free place of their kind, which wait for a slot
 }
 
 // The builds that should run now if nothing ran: every working build competes again with every ready ticket. A build that is not
@@ -524,7 +524,7 @@ export function ideal(db, L) {
 // plan passes and each one asked for the same reads again.
 export function holdContext(db, all = db.tickets()) {
   const shared = db.viewMemo && db.board && all === db.tickets();
-  return shared ? { ...db.viewMemo('holdContext', ['tickets', 'lines', 'runs', ...PLACE_ENTRIES], () => buildHoldContext(db, all)), tracker: db.tracker?.() ?? null } : buildHoldContext(db, all);
+  return shared ? { ...db.viewMemo('holdContext', ['tickets', 'lines', 'runs~', ...PLACE_ENTRIES], () => buildHoldContext(db, all)), tracker: db.tracker?.() ?? null } : buildHoldContext(db, all);
 }
 function buildHoldContext(db, all) {
   const view = db.board && all === db.tickets() ? db.board() : null; // the board view of this change, when the list is the board's
@@ -549,7 +549,7 @@ function buildHoldContext(db, all) {
 // (tests/list-kept-over-notes.test.mjs writes every kind of entry and compares with a board read from scratch).
 export const PLACE_ENTRIES = ['entries:question', 'entries:answer', 'entries#settled', 'entries:stage', 'entries:stopped', 'entries:instruction', 'entries:watchfix',
   'entries#n', 'entries#stale', 'entries#look', 'entries#fixof', 'entries#billing', 'entries#norepo', 'entries#unknownrepo'];
-const PLAN_TABLES = ['tickets', 'outcomes', 'lines', 'runs', 'steps', ...PLACE_ENTRIES, 'question_views', 'reports'];
+const PLAN_TABLES = ['tickets', 'outcomes', 'lines', 'runs~', 'steps~', ...PLACE_ENTRIES, 'question_views', 'reports'];
 const HOLD_TABLES = [...PLAN_TABLES, 'intake']; // the marks of a run's place and wait (kv) are read by a hold, not by the shared parts
 const planMemos = new WeakMap();
 export const planBuilds = { n: 0, scanned: 0, ordered: 0 }; // n: shared bases built; scanned: tickets the ready lists of all asks went over; ordered: tickets the ready lists put in order
@@ -768,7 +768,7 @@ function waitWhy(db, t, need = () => null, full = () => 'waits until fewer side 
     // A time that has come: the wait is over and the run needs a slot to go on, so the card names that, not the old time.
     if (u?.kind === 'time' && u.at <= db.now() && o.kind !== 'transient' && resumesIntoWork(db, r, step)) return slotWhy(db, r, t, need(), full());
     const words = String(o.failure?.error ?? o.error ?? 'no words').slice(0, 120);
-    if (o.live) return said('waits', `waits for its live check on the engine machine${o.live.needs?.length ? `, which has what it needs (${o.live.needs.join(', ')})` : ''}: ${o.live.parts.join('; ').slice(0, 200)}`);
+    if (o.ended) return said('waits', 'its old wait has ended and the run goes on');
     if (u?.kind === 'question') return said('question', u.ticket !== t.id ? `waits on question ${u.round} of ${u.ticket}: the same ${o.browser ? 'missing browser' : 'fault'} stopped both` : 'Waits for your answer');
     if (u?.kind === 'ticket') return said('blocked', `waits for ${u.ticket} to finish`);
     if (u?.kind === 'event') {

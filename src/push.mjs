@@ -106,7 +106,7 @@ export async function send(db, alert, { fetch = globalThis.fetch, subject = 'mai
 }
 
 const openKeys = db => new Set(db.openQuestionIds().map(t => `${t}:${db.openQuestion(t)?.round}`));
-const toldSet = db => { try { return new Set(JSON.parse(db.kv(TOLD) ?? 'null')); } catch { return null; } };
+const toldSet = db => { try { return new Set(db.kvJson(TOLD)); } catch { return null; } };
 
 /**
  * The alerts of one engine: `look()` runs every few seconds and `stopping()` once, as the engine stops. `idle()` says whether the

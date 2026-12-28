@@ -48,7 +48,7 @@ export function noteRunnerChange(db, change, log = () => {}) {
 }
 
 export function runnerChanges(db) {
-  try { const l = JSON.parse(db.kv(RUNNER_CHANGES) ?? '[]'); return Array.isArray(l) ? l : []; } catch { return []; }
+  try { const l = (db.kvJson(RUNNER_CHANGES) ?? []); return Array.isArray(l) ? l : []; } catch { return []; }
 }
 
 // A config reload: a job runner setting (adapters.agent.remoteSlots) the API did not write is a change by the settings file.

@@ -89,7 +89,7 @@ test('no release, or a release with no commit, cannot be counted and throws', as
 });
 
 test('the number is kept 30 minutes: a later call prints it with no GitHub read, a failed read keeps nothing', async () => {
-  const store = new Map(), db = { kv: (k, v) => (v === undefined ? store.get(k) ?? null : store.set(k, v)) };
+  const store = new Map(), db = { kvJson: (k, ...v) => (v.length ? store.set(k, v[0]) : store.get(k) ?? null) };
   const w = world({ releases: [['v0.1.0', 6, 300]], runs: [[6, 290]] });
   assert.equal(await shipped({ db, ...w, now: NOW }), 0);
   const reads = w.asked.length;
@@ -99,9 +99,9 @@ test('the number is kept 30 minutes: a later call prints it with no GitHub read,
   assert.equal(w.asked.length, reads);
   w.text = async () => 'x';
   assert.equal(await shipped({ db, ...w, now: NOW + 31 * 60_000 }), 1, 'read again after 30 minutes');
-  const bad = { db: { kv: (k, v) => (v === undefined ? null : assert.fail('kept a failed read')) }, read: async () => { throw new Error('HTTP 502'); }, text: async () => '', now: NOW };
+  const bad = { db: { kvJson: (k, ...v) => (v.length ? assert.fail('kept a failed read') : null) }, read: async () => { throw new Error('HTTP 502'); }, text: async () => '', now: NOW };
   await assert.rejects(shipped(bad), /502/);
-  assert.ok(JSON.parse(store.get(KEY)).at > NOW);
+  assert.ok(store.get(KEY).at > NOW);
 });
 
 test('the command prints one number or the usage, and is listed in the usage text', () => {

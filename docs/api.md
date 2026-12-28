@@ -186,7 +186,9 @@ Code reads every typed proof; the proof check's session reads only judged-text p
 the configured model), is told each proof's source, where it is read and the method of its last good check-in, and changes nothing.
 An open owner question holds only the proofs of the lines it names (`watch`). An answer the engine cannot read goes back to the same
 session with the reason, twice; then each proof gets an unread check-in with that reason, and the owner is never asked. A met proof
-closes its line (state met, the tracker's tick) and emits "proof met".
+closes its line (state met, the tracker's tick) and emits "proof met". When a ticket under a line closes, the line's proof is read once
+more (the wake), on top of its own clock. A read where the data has not landed yet is pending: it files nothing and resets no count. A
+`work` fix for a red proof after a merge names the last merged ticket under the line and its pull request.
 
 The After rows of an outcome are checked as a set when its text is read: a row that closes a cycle (`a` after `b` after `a`, a line
 after itself) is stored as `after: { reason }` on each line it holds, such as
@@ -309,7 +311,7 @@ outcome with no pending check. No webhook or public address is needed; webhooks 
 **Edit a proof.** `GET /api/tickets/:id/lines/:line/proof` reads one line's typed proof (`:line` is its number or its key), and
 `PUT` with `{ "proof": <the whole typed proof>, "by": "owner" | "<agent name>" }` saves it through the one proof writer
 (src/proof-write.mjs). Both answer `{ line, key, proof, state, waitsOn, reason, lock, checkIns, edits, baseline, stalled, goalDate, next }` (`TypedProofView` in docs/openapi.json).
-A save runs the filing check and answers 400 with code `proof_refused` and each fault in `details`, or `no_by` with no `by`. A
+Both `PUT` and the trial refuse a ticket that is not an outcome with 409 and code `not_an_outcome`: the reply names the outcome ticket to use when the work ticket belongs to one, and nothing is stored. A save runs the filing check and answers 400 with code `proof_refused` and each fault in `details`, or `no_by` with no `by`. A
 loosening (a value meets the new target and not the old, a target of another kind or unit, a shorter window or no window) is taken
 only from the owner: from anyone else it answers 403 with code `owner_only`, and nothing is written; an agent may tighten. No check-in
 is ever deleted. A new target judges the stored check-ins again (those since the last source change); a new source or `readOn` keeps
