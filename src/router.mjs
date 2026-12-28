@@ -16,7 +16,7 @@ import { restartHold, THIS_MACHINE } from './restart-gate.mjs';
 import { mayLand } from './landing-step.mjs';
 import { CLOSED_STAGE, LIVE_STAGES } from './stage.mjs';
 import { missingOf } from './missing.mjs';
-import { SIDE_JOBS, NO_LIMIT, OWN_CLOCK, lineReviewKey } from './job-kinds.mjs';
+import { SIDE_JOBS, HERE_JOBS, OWN_CLOCK, lineReviewKey } from './job-kinds.mjs';
 
 export { signOf };
 
@@ -458,16 +458,17 @@ export function workingRuns(db) {
   return db.runsIn('running').filter(r => !checking.has(r.id));
 }
 
-// The side jobs at work on this machine (src/job-kinds.mjs). They hold no slot, so `usage` leaves them out. The setting `sideJobs`
-// limits them, except a kind with no limit (an outcome's review, a proof check): the plan picks every one of those that is ready. One
-// whose stop has not ended still runs here, and so does one that went on into work and has not marked its step yet (GOES). One on another
-// machine (a review started there by an earlier version) counts there.
+// The side jobs at work on this machine (src/job-kinds.mjs). They hold no slot, so `usage` leaves them out, and the setting
+// `sideJobs` limits them. One whose stop has not ended still runs here, and so does one that went on into work and has not marked its
+// step yet (GOES). One on another machine counts there.
 export const GOES = 'cell:goes:'; // cell:goes:<run id>: the run went on into work and its job has not marked its step yet (src/place.mjs goOn)
 export function sideRuns(db) {
   const runs = [...workingRuns(db), ...db.runsIn('cancelling'), ...db.runsIn('running').filter(r => db.kv(`${GOES}${r.id}`) !== null)];
   return [...new Map(runs.filter(r => SIDE_JOBS.has(r.job) && !isAway(db, r.id)).map(r => [r.id, r])).values()];
 }
-export const sideRoom = (db, limit) => Math.max(0, limit - sideRuns(db).filter(r => !NO_LIMIT.has(r.job)).length);
+export const sideRoom = (db, limit) => Math.max(0, limit - sideRuns(db).length);
+// The runs that run only here (HERE_JOBS) that went on into work and have not marked their step yet: they hold their slot already.
+const goingHere = db => db.runsIn('running').filter(r => HERE_JOBS.has(r.job) && db.kv(`${GOES}${r.id}`) !== null);
 const SIDE_NEXT = 'it needs no slot, and starts at the next pass';
 
 export function usage(db, L, B = board(db, L), runs = workingRuns(db)) {
@@ -603,8 +604,11 @@ function baseOf(db, L, fresh, inc) {
   const working = workingRuns(db);
   // A withdrawn run holds its slot in the start plan until its job has ended (cancelling): its slot given at once ran two jobs in a
   // one-slot lane (live, 2026-12-12).
-  const running = (fresh ? working.filter(r => db.ticket(r.ticket)?.stage === 'done' && db.pr(r.id) !== null) : [...working, ...db.runsIn('cancelling')]).filter(r => !SIDE_JOBS.has(r.job));
-  if (fresh) inc = new Set([...working.filter(r => !SIDE_JOBS.has(r.job)),...db.runsIn('interrupted')].map(r => r.ticket).filter(id => LIVE_STAGES.includes(db.ticket(id)?.stage)));
+  // A run that runs only here keeps its slot in the withdraw plan too: no change of order stops it, and it never competes again.
+  const here = [...working, ...goingHere(db)].filter(r => HERE_JOBS.has(r.job));
+  const held = fresh ? [...working.filter(r => db.ticket(r.ticket)?.stage === 'done' && db.pr(r.id) !== null), ...here] : [...working, ...here, ...db.runsIn('cancelling')];
+  const running = [...new Map(held.filter(r => !SIDE_JOBS.has(r.job)).map(r => [r.id, r])).values()];
+  if (fresh) inc = new Set([...working, ...db.runsIn('interrupted')].filter(r => !SIDE_JOBS.has(r.job) && !HERE_JOBS.has(r.job)).map(r => r.ticket).filter(id => LIVE_STAGES.includes(db.ticket(id)?.stage)));
   const busy = new Set(db.openRuns().map(r => r.ticket));
   const all = db.tickets();
   const ctx = holdContext(db, all);
@@ -723,11 +727,24 @@ function planState(db, L, { fresh = false, resuming = new Set(), alone = false, 
   // and room and extra only fall in the loops, so a ticket they would skip now they skip then too; the side jobs stay.
   const mayPick = !(lean || picksOnly) ? () => true : t => { const at = B.route(t); return SIDE_JOBS.has(t.job) || (used[at] < cap[at] && (room > 0 || extra > 0 || off.has(t.id))); };
   planBuilds.scanned += pool.length;
-  const ready = pool.filter(t => mayPick(t) && (!alone || inc.has(t.id)) && can(t) && B.route(t) && !(held.has(t.repo ?? '') && !inc.has(t.id) && !busy.has(t.id)) && (inc.has(t.id) || busy.has(t.id) || !B.unplaced(t)) && !(fresh && !inc.has(t.id) && ctx.kids.has(t.id))).sort((a, b) => landsNow.has(b.id) - landsNow.has(a.id) || urgent.has(b.id) - urgent.has(a.id) || keepsHere(b) - keepsHere(a) || rankOf(b) - rankOf(a) || (seat ? stays(b) - stays(a) : 0) || (waitRun.has(a.id) && waitRun.has(b.id) ? bySlot(waitRun.get(a.id), waitRun.get(b.id)) : 0) || turn(a, b));
+  // The withdraw plan picks no new review: one that waits stops no running work.
+  const ready = pool.filter(t => !(fresh && HERE_JOBS.has(t.job) && !inc.has(t.id)) && mayPick(t) && (!alone || inc.has(t.id)) && can(t) && B.route(t) && !(held.has(t.repo ?? '') && !inc.has(t.id) && !busy.has(t.id)) && (inc.has(t.id) || busy.has(t.id) || !B.unplaced(t)) && !(fresh && !inc.has(t.id) && ctx.kids.has(t.id))).sort((a, b) => landsNow.has(b.id) - landsNow.has(a.id) || urgent.has(b.id) - urgent.has(a.id) || keepsHere(b) - keepsHere(a) || rankOf(b) - rankOf(a) || (seat ? stays(b) - stays(a) : 0) || (waitRun.has(a.id) && waitRun.has(b.id) ? bySlot(waitRun.get(a.id), waitRun.get(b.id)) : 0) || turn(a, b));
   planBuilds.ordered += ready.length;
+  // A ticket that runs only here (an outcome's review) takes the next free slot of its work stream before a new build of that stream.
+  // It passes no ticket that goes on, none that is more urgent and none whose rank is higher.
+  const onlyHereJob = t => HERE_JOBS.has(t.job) && !inc.has(t.id);
+  for (const h of ready.filter(onlyHereJob)) {
+    const at = B.route(h), i = ready.findIndex(t => !inc.has(t.id) && !HERE_JOBS.has(t.job) && B.route(t) === at && urgent.has(t.id) <= urgent.has(h.id) && rankOf(t) <= rankOf(h));
+    const from = ready.indexOf(h);
+    if (i >= 0 && i < from) ready.splice(i, 0, ...ready.splice(from, 1));
+  }
+  // The work streams where something that runs only here waits for a slot (L.waitingHere: a proof check or a run that goes on,
+  // src/controller.mjs; and a review this plan gave no place): a new build leaves it one slot of the stream.
+  const waits = new Set(L.waitingHere ?? []);
+  const left = (t, at) => (waits.has(at) && !inc.has(t.id) && !HERE_JOBS.has(t.job) ? 1 : 0);
   const picks = [], taken = new Set(), passed = new Map(), refused = new Map();
-  // A ticket whose job is a side job (an outcome's review) takes no slot of its lane or of the total and no place of a machine: it is
-  // picked at once, in the same order. A lane or pool with no slot still starts nothing.
+  // A ticket whose job is a side job takes no slot of its lane or of the total and no place of a machine: it is picked at once, in the
+  // same order. A lane or pool with no slot still starts nothing.
   for (const t of ready) {
     const at = B.route(t);
     if (!SIDE_JOBS.has(t.job)) continue;
@@ -737,10 +754,12 @@ function planState(db, L, { fresh = false, resuming = new Set(), alone = false, 
     picks.push({ ticket: t, lane: at, side: true });
   }
   // An Urgent ticket takes a free slot of its lane in the first pass, before any lane's minimum.
-  for (const below of [(at, t) => used[at] < (urgent.has(t.id) || landsNow.has(t.id) ? cap[at] : Math.min(min[at], cap[at])), at => used[at] < cap[at]]) for (const t of ready) {
+  for (const below of [(at, t) => used[at] + left(t, at) < (urgent.has(t.id) || landsNow.has(t.id) ? cap[at] : Math.min(min[at], cap[at])), (at, t) => used[at] + left(t, at) < cap[at]]) for (const t of ready) {
     if (SIDE_JOBS.has(t.job)) continue;
     const at = B.route(t);
     const away = off.has(t.id), over = !away && room <= 0;
+    // A review never runs on a burst cell: with the machine total full it waits.
+    if (over && onlyHereJob(t) && used[at] < cap[at]) waits.add(at);
     if ((over && extra <= 0) || taken.has(t.id) || passed.has(t.id) || refused.has(t.id) || !below(at, t)) continue;
     // The plan places it: a ticket that has run before and has had no change since is refused here, takes no slot, and is reported once.
     if (!inc.has(t.id) && !busy.has(t.id) && ctx.judged.has(t.id)) { const hold = restartHold(db, t, { side: [...OWN_CLOCK], cap: cap[at], placed: true, holding: new Set(running.map(r => r.id)), elsewhere: on => (on.includes(THIS_MACHINE) ? (seat?.far(t) ? (seat.free?.remote ?? 0) > 0 : !!seat && !seat.only(t)) : (seat?.free?.local ?? 0) > 0) }); if (hold) { refused.set(t.id, { code: 'unchanged', ...hold }); continue; } }
@@ -748,7 +767,7 @@ function planState(db, L, { fresh = false, resuming = new Set(), alone = false, 
     // other machine needs a slot there, one that stays here needs one here.
     const held1 = inc.has(t.id) ? L.holds?.get(t.id) : undefined;
     const where = !seat || away || (fresh && seat.far(t)) ? 'any' : inc.has(t.id) ? (held1 ? seat.hold(held1, over) : 'any') : seat(t, over);
-    if (!where) { passed.set(t.id, !!seat.far(t)); continue; }
+    if (!where) { passed.set(t.id, !!seat.far(t)); if (onlyHereJob(t) && seat.hereLimit !== 0) waits.add(at); continue; }
     picks.push({ ticket: t, lane: at, ...(over && { over }) }); used[at]++; taken.add(t.id);
     if (over) extra--; else if (!away && where !== 'burst') room--; // a burst cell is on Railway: it takes no slot of the total
   }
@@ -808,6 +827,7 @@ function slotWhy(db, r, t, need) {
   if (db.kv(`${FAR_HELD}${r.id}`) === 'load' && db.kv(`${PLACE}${r.id}`) === 'remote') return said('slots-full', 'waits for the other machine: it is held for load, so no new run goes there, and no slot is free here or on Railway');
   // A run that failed on a place waits for the next one by the rule, with the reason of that failure (src/place.mjs placeWhy).
   const place = slotPlace(db, r);
+  if (HERE_JOBS.has(r.job) && !isAway(db, r.id)) return said('slots-full', `waits for a free slot on this machine and in its work stream to go on${place}`);
   if (!need || isAway(db, r.id)) return said('slots-full', `waits for a free slot to go on${place}`);
   return said('work-elsewhere', `${need}${place}`);
 }
@@ -925,6 +945,9 @@ export function explainer(db, L, { paused = false, all = null, seat = null, remo
       if (hold) return say(hold.code, hold.text);
     }
     if (t.stage === 'running') {
+      // A review or a proof check that a restart cut takes a slot again before it works.
+      const runs = db.runsOf(t.id), cut = runs.find(x => x.state === 'interrupted' && HERE_JOBS.has(x.job));
+      if (cut && !runs.some(x => x.state === 'running')) return slotWhy(db, cut, t, null);
       // A run that failed on a place runs at the next one: the card says why, not only that it runs.
       const last = db.runsOf(t.id).filter(x => x.state === 'running').map(x => failedAt(db, x.id).at(-1)).find(Boolean);
       return say('running', last ? `running now: ${PLACE_WORDS[last.at]} could not run it (${last.why})` : 'running now');

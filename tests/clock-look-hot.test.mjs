@@ -1,7 +1,6 @@
-// A due Clock look runs at its due time while the Mac is hot. Live, 2026-12-20: an outcome's every-6-hours Clock look was due at
-// 03:23 Eastern and no look ran for hours: the heat cap held the factory at 1 and a build held that one slot. A proof check of a
-// Clock proof is a short run: it starts in a live stream with a free slot as Settings set it (the heat cap does not hold it back),
-// and the heat withdraw keeps it, as it keeps a watcher's look in its apply step.
+// A due Clock look on a hot Mac takes a slot like any run: with the heat cap at 1 and a build in that slot it waits, and it starts
+// when the build ends. The heat withdraw never stops a look that runs.
+// Live, 2026-12-28: after a pause 134 proof checks started within a minute and the engine froze.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync } from 'node:fs';
@@ -21,7 +20,7 @@ const READS = typedProof({ target: { comparison: '>=', number: 3, unit: 'count' 
 const REVIEW = { id: 'review', steps: [{ id: 'wait', kind: 'wait', until: 'never' }] };
 const until = async (fn, ms = 4000) => { const end = Date.now() + ms; while (Date.now() < end) { if (fn()) return true; await new Promise(r => setTimeout(r, 5)); } return false; };
 
-test('a due Clock look starts within one tick of its due time and finishes while the heat cap is at 1 and a build holds it', async () => {
+test('a due Clock look waits while the heat cap is at 1 and a build holds it, and starts when the build ends', async () => {
   const clock = { now: T0 };
   const db = open(':memory:', { now: () => clock.now });
   db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'Goal G', body: LINES }); db.setTypedProof('G', 1, READS); filed(db, 'G');
@@ -42,12 +41,17 @@ test('a due Clock look starts within one tick of its due time and finishes while
   assert.deepEqual((({ total, reason }) => ({ total, reason }))(db.heat()), { total: 1, reason: 'hot' }, 'the heat cap is at 1');
   clock.now = T0 + 6 * HOUR; // the look is due
   await ctl.tick();
+  assert.equal(db.runsOf('G').filter(r => r.job === PROOF_JOB).length, 0, 'the look waits: the build has the slot');
+  assert.equal(db.kv('proofsched:heldon:G'), 'no free slot on this machine');
+  assert.equal(db.runsOf('b1').at(-1).state, 'running', 'the build keeps its slot');
+  free();
+  assert.ok(await until(() => db.runsOf('b1').at(-1).state === 'done'), 'the build ends');
+  await ctl.tick();
   const look = db.runsOf('G').find(r => r.job === PROOF_JOB);
-  assert.ok(look, 'the Clock look starts on the tick it falls due');
+  assert.ok(look, 'the look starts in the free slot');
   await ctl.tick(); // the withdraw plan runs again with the look at work
   assert.ok(await until(() => db.run(look.id).state === 'done'), `the look finishes (it is ${db.run(look.id).state}, ${db.run(look.id).end_reason ?? 'no reason'})`);
   assert.equal(db.checkIns('G', 1)[0]?.value, 1, 'the line gets its reading');
-  assert.equal(db.runsOf('b1').at(-1).state, 'running', 'the build keeps its slot');
   assert.deepEqual((({ total, reason }) => ({ total, reason }))(db.heat()), { total: 1, reason: 'hot' }, 'the heat cap is still at 1');
-  free(); await ctl.settle();
+  await ctl.settle();
 });

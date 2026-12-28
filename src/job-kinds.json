@@ -2,6 +2,6 @@
   "filing": { "side": true, "ownClock": true },
   "report": { "side": true, "ownClock": true },
   "posthog-watch": { "side": true, "ownClock": true },
-  "proof-check": { "side": true, "noLimit": true, "ownClock": true, "needs": ["board-data"] },
-  "review": { "side": true, "noLimit": true, "needs": ["board-data"] }
+  "proof-check": { "here": true, "ownClock": true, "needs": ["board-data"] },
+  "review": { "here": true, "needs": ["board-data"] }
 }

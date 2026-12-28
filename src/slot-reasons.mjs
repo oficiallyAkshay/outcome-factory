@@ -5,14 +5,14 @@
 import { ENGINE, OTHER, RAILWAY } from './sheets.mjs';
 import { REASON_CODES, READY_CODES } from './router.mjs';
 import { placesLeft } from '../adapters/agent/cells.mjs';
-import { SIDE_JOBS } from './job-kinds.mjs';
+import { SIDE_JOBS, HERE_JOBS } from './job-kinds.mjs';
 import { CLOSED_TICKET } from './stage.mjs';
 
 export const SLOT_CODES = ['starts-next', 'no-ready-ticket', 'none-may-run-here', 'machine-down', 'over-load', 'no-fresh-sheet', 'heat'];
 export const KINDS = { local: ENGINE, remote: OTHER, burst: RAILWAY };
 const PLACE_OF = { local: 'here', remote: 'other', burst: 'cells' };
 // May the ticket take a free slot of this kind by the rule: the kind is among the places left to it (its waiting run's failed places count).
-const mayOn = (db, t, kind, remote) => !!t && !SIDE_JOBS.has(t.job) && (remote ? placesLeft(db, db.runsOf(t.id).find(r => r.state === 'waiting')?.id ?? null, remote).includes(PLACE_OF[kind]) : kind === 'local');
+const mayOn = (db, t, kind, remote) => !!t && !SIDE_JOBS.has(t.job) && (remote && !HERE_JOBS.has(t.job) ? placesLeft(db, db.runsOf(t.id).find(r => r.state === 'waiting')?.id ?? null, remote).includes(PLACE_OF[kind]) : kind === 'local');
 const PHRASE = { blocked: 'wait on a blocker', kids: 'wait on open child tickets', question: 'wait for an answer', signed: 'are held by a stop sign', intent: 'are held by their intent', gate: 'are gates', billing: 'wait on a billing question',
   fixes: 'wait on a fix watch', watch: 'wait for their next look', unchanged: 'wait for something to change', 'no-machine': 'need a machine that has what they need', 'work-elsewhere': 'must run on one machine that has no free slot', 'no-stream': 'sit in no work stream',
   'stream-off': 'sit in a stream that is off', paused: 'wait while starts are paused', 'repo-fault': 'wait on a repository fault', waits: 'wait on an event or a time', 'slots-full': 'wait for a slot', 'launch-fault': 'wait after a failed launch', line: 'wait their turn', heat: 'wait while a machine is hot', cycle: 'sit in a blocker cycle' };

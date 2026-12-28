@@ -106,7 +106,7 @@ test('a job in a pool runs in the pool, whatever the lane; the review still wait
   const db = fresh();
   goal(db, 'ABC-1', { repo: 'web-app' }); kid(db, 'ABC-2', 'ABC-1', { job: 'triage' }); kid(db, 'ABC-3', 'ABC-1');
   goal(db, 'XYZ-1', { repo: 'api-svc' });
-  assert.deepEqual(ids(plan(db, L())), ['XYZ-1@checks', 'ABC-2@checks', 'ABC-3@web'], 'the review of XYZ-1 is a side job: it takes no slot of the pool');
+  assert.deepEqual(ids(plan(db, L())), ['XYZ-1@checks', 'ABC-3@web'], 'the review of XYZ-1 takes the one slot of the pool');
   assert.equal(explain(db, 'ABC-1', L()), 'waits for 2 open child tickets');
   assert.match(explain(db, 'XYZ-1', L()), /^starts next in checks/);
 });
@@ -381,7 +381,7 @@ test('a blocker borrows the rank of the higher lane it holds up', () => {
   goal(db, 'L-1', { labels: ['stream:low'] }); kid(db, 'L-2', 'L-1');
   assert.deepEqual(ids(plan(db, lanes)), ['L-2@low'], 'the blocker of a top-lane ticket goes before the mid lane');
   db.setIntent('L-2', 'closed');
-  assert.deepEqual(ids(plan(db, lanes)), ['L-1@low', 'A-2@top'], 'the review of L-1 takes no slot');
+  assert.deepEqual(ids(plan(db, lanes)), ['A-2@top'], 'one machine slot: the higher lane takes it, and the review of L-1 needs a slot too');
 });
 
 const WIDE = layoutOf([{ id: 'all', catchAll: true, slots: 5 }], 5, []);
