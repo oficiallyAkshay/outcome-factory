@@ -7,8 +7,7 @@ import { mkdirSync, writeFileSync, existsSync, readFileSync, cpSync, rmSync } fr
 import { join, dirname, resolve, basename } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { execFile, execFileSync, spawn, fork } from 'node:child_process';
-import { createServer as createHttpServer } from 'node:http';
-import { watchFront } from '../src/front-watch.mjs';
+import { watchFront, keepReading } from '../src/front-watch.mjs';
 import { homedir, setPriority } from 'node:os';
 import { planGoal } from '../src/outcomes.mjs';
 import { fileURLToPath } from 'node:url';
@@ -25,7 +24,7 @@ import { slotHolds, slotHoldsText, releaseHolds } from '../src/slot-holds.mjs';
 import { checkOldMarks } from '../src/old-marks.mjs';
 import { macStartsSinceWait } from '../src/mac-starts.mjs';
 import { whyText } from '../src/slot-reasons.mjs';
-import { applyCounts, checkCounts, setCounts, commandRefused, NAMES } from '../src/slot-counts.mjs';
+import { applyCounts, checkThreeCounts, setCounts, commandRefused, NAMES } from '../src/slot-counts.mjs';
 import { editConfig, loadConfig, pinConfig, prunePins, setLaneMode, watchConfig, bootView, restartKeys, saveStatus, dropStreamLists, droppedRepos } from '../src/config.mjs';
 import { moveStreamLists } from '../src/unstick.mjs';
 import { createController, verdictFiles, freeBytes } from '../src/controller.mjs';
@@ -108,7 +107,7 @@ import { reading, append as logMemory, mark as markMemory, readLog, logFile, win
 import { trialGuard, trialFile } from '../src/trial.mjs';
 import { runJobsTrial } from '../src/trial-jobs.mjs';
 import { runChangesTrial, cleanTrialCopies } from '../src/trial-changes.mjs';
-import { runReaderTrial, readerHoldBack } from '../src/trial-reader.mjs';
+import { runReaderTrial, readerHoldBack, readerTrialAtStart } from '../src/trial-reader.mjs';
 import { runLightWindowTrial, runSleepTrial, liveReading, windowTrialAtStart } from '../src/trial-window.mjs';
 import { startQueue } from '../src/start-queue.mjs';
 import { runWatcherTrial, watcherTrialAtStart, watcherReading } from '../src/trial-watcher.mjs';
@@ -149,7 +148,7 @@ const argv = process.argv.slice(2).filter((a, i, all) => !(VALUE_FLAGS.has(a) &&
 const parse = () => parseArgs({ args: argv, allowPositionals: true, options: {
   sites: { type: 'string' },
   config: { type: 'string', default: process.env.OF_CONFIG || 'outcome-factory.json' }, every: { type: 'string' }, json: { type: 'boolean' }, window: { type: 'boolean' }, release: { type: 'string' }, overhead: { type: 'boolean' }, mark: { type: 'string' }, param: { type: 'string', multiple: true }, schema: { type: 'string' },
-  untyped: { type: 'boolean' }, reports: { type: 'boolean' }, unknown: { type: 'boolean' }, unneeded: { type: 'boolean' }, dir: { type: 'string' }, repo: { type: 'string', multiple: true }, team: { type: 'string' }, since: { type: 'string' }, 'no-service': { type: 'boolean' }, check: { type: 'boolean' }, counts: { type: 'boolean' }, sheets: { type: 'boolean' }, unnamed: { type: 'boolean' }, 'old-marks': { type: 'boolean' }, 'mac-starts': { type: 'boolean' }, unexplained: { type: 'boolean' }, preview: { type: 'boolean' }, unproved: { type: 'boolean' }, console: { type: 'boolean' }, live: { type: 'boolean' }, stream: { type: 'string' }, use: { type: 'string' }, github: { type: 'string' }, public: { type: 'boolean' }, slots: { type: 'string' }, port: { type: 'string' }, https: { type: 'string' }, fix: { type: 'boolean' }, 'judged-numbers': { type: 'boolean' }, 'no-evidence': { type: 'boolean' }, apply: { type: 'boolean' }, list: { type: 'boolean' }, culprits: { type: 'boolean' }, hours: { type: 'string' }, days: { type: 'string' }, keep: { type: 'string' }, shipped: { type: 'boolean' }, 'github-limit': { type: 'string' }, least: { type: 'string' }, canceled: { type: 'boolean' }, cold: { type: 'boolean' }, unsaved: { type: 'boolean' }, repeats: { type: 'boolean' }, typed: { type: 'boolean' }, 'allow-off': { type: 'boolean' }, unchanged: { type: 'boolean' }, 'unread-repeats': { type: 'boolean' }, duplicates: { type: 'boolean' }, terms: { type: 'boolean' }, retry: { type: 'boolean' }, 'no-cause': { type: 'boolean' }, 'moot-waits': { type: 'boolean' }, 'old-waits': { type: 'boolean' }, 'closed-early': { type: 'boolean' }, 'audit-reads': { type: 'boolean' }, 'root-tickets': { type: 'boolean' }, 'stayed-gone': { type: 'boolean' }, why: { type: 'boolean' }, log: { type: 'string' }, help: { type: 'boolean', short: 'h' } } });
+  untyped: { type: 'boolean' }, reports: { type: 'boolean' }, unknown: { type: 'boolean' }, unneeded: { type: 'boolean' }, dir: { type: 'string' }, repo: { type: 'string', multiple: true }, team: { type: 'string' }, since: { type: 'string' }, 'no-service': { type: 'boolean' }, check: { type: 'boolean' }, 'three-counts': { type: 'boolean' }, sheets: { type: 'boolean' }, unnamed: { type: 'boolean' }, 'old-marks': { type: 'boolean' }, 'mac-starts': { type: 'boolean' }, unexplained: { type: 'boolean' }, preview: { type: 'boolean' }, unproved: { type: 'boolean' }, console: { type: 'boolean' }, live: { type: 'boolean' }, stream: { type: 'string' }, use: { type: 'string' }, github: { type: 'string' }, public: { type: 'boolean' }, slots: { type: 'string' }, port: { type: 'string' }, https: { type: 'string' }, fix: { type: 'boolean' }, 'judged-numbers': { type: 'boolean' }, 'no-evidence': { type: 'boolean' }, apply: { type: 'boolean' }, list: { type: 'boolean' }, culprits: { type: 'boolean' }, hours: { type: 'string' }, days: { type: 'string' }, keep: { type: 'string' }, shipped: { type: 'boolean' }, 'github-limit': { type: 'string' }, least: { type: 'string' }, canceled: { type: 'boolean' }, cold: { type: 'boolean' }, unsaved: { type: 'boolean' }, repeats: { type: 'boolean' }, typed: { type: 'boolean' }, 'allow-off': { type: 'boolean' }, unchanged: { type: 'boolean' }, 'unread-repeats': { type: 'boolean' }, duplicates: { type: 'boolean' }, terms: { type: 'boolean' }, retry: { type: 'boolean' }, 'no-cause': { type: 'boolean' }, 'moot-waits': { type: 'boolean' }, 'old-waits': { type: 'boolean' }, 'closed-early': { type: 'boolean' }, 'audit-reads': { type: 'boolean' }, 'root-tickets': { type: 'boolean' }, 'stayed-gone': { type: 'boolean' }, why: { type: 'boolean' }, log: { type: 'string' }, help: { type: 'boolean', short: 'h' } } });
 let parsed;
 try { parsed = parse(); } catch (e) {
   const flag = /'([^']+)'/.exec(String(e?.message))?.[1];
@@ -303,10 +302,9 @@ async function jobsTrial(cfg, g, switchOn = true) {
   return runJobsTrial({ guard: g, kinds: Object.keys(cfg.runbooks ?? {}), denyServers: cfg.adapters?.agent?.denyServers ?? [], run, switchOn, memory: () => { const m = readMemory({}); return { total: m.total * 1024, agents: m.jobs.reduce((a, j) => a + j.parts.filter(p => p.part.startsWith('agent')).reduce((b, p) => b + p.rss, 0), 0) * 1024 }; } });
 }
 
-// The front process of the `reader` change: forked with the engine's socket, token and database; it answers with the port it holds.
-// Null when the change is off or no front process can run (the engine then binds the port itself).
-async function startFront({ on, db, token, web, port, keepSocket = false, guard = null }) {
-  if (!on) return null;
+// The front process: forked with the engine's socket, token and database; it answers with the port it holds. It always holds the port;
+// null only when it cannot start (the keeper then tries again with a growing wait). `alarm` is raised once for a bad live reading.
+async function startFront({ db, token, web, port, keepSocket = false, guard = null, alarm = () => {} }) {
   const socket = join(dirname(resolve(db)), 'engine.sock');
   if (!keepSocket) try { rmSync(socket, { force: true }); } catch {}
   try {
@@ -317,11 +315,11 @@ async function startFront({ on, db, token, web, port, keepSocket = false, guard 
       child.once('exit', () => { clearTimeout(t); no(new Error('exited')); });
       child.send({ socket, token, db: resolve(db), web, port });
     }).catch(e => { try { child.kill(); } catch {} throw e; });
-    // A reading of the live sample is kept one by one; a bad one switches the change off, raises its one alarm and sends the front the
-    // word, so its next read goes to the engine (the old way, no restart).
-    child.on('message', m => { const r = m?.reading; if (!r || !guard) return; guard.reading('reader', { ok: r.ok, detail: r.detail, each: true }); if (!r.ok) { guard.fault('reader', new Error(r.detail)); try { child.send({ off: true }); } catch {} } });
+    // A reading of the live sample is kept one by one. A bad one restarts the front process with one alarm; the keeper starts it again,
+    // and the change stays on.
+    child.on('message', m => { if (m?.reading && guard) keepReading({ guard, alarm, kill: () => child.kill() }, m.reading); });
     return { child, socket, port: bound };
-  } catch (e) { console.error(`front process: ${e.message}; the engine holds the port itself`); return null; }
+  } catch (e) { console.error(`front process: ${e.message}`); return null; }
 }
 
 // The one list of commands: each name has its usage forms, one per line. The help, each command's --help and every usage error read it.
@@ -343,9 +341,9 @@ const FORMS = {
   chats: ['chats check opens|answers|cases|runs [--why]'],
   alarms: ['alarms check unacted|retries|messages'],
   releases: ['releases check --shipped|--culprits [--repo <owner/name>]'],
-  slots: ['slots set <total|other-mac|railway> <n>', 'slots check --counts|--sheets|--unnamed|--old-marks|--mac-starts|--unexplained', 'slots why', 'slots holds [--json] [--release <text>]'],
+  slots: ['slots set <production-mac|railway|this-mac> <n>', 'slots check --three-counts|--sheets|--unnamed|--old-marks|--mac-starts|--unexplained', 'slots why', 'slots holds [--json] [--release <text>]'],
   stops: ['stops --repeats|--no-cause|--moot-waits|--old-waits [--hours n]', 'stops --hours <n> --unsaved'],
-  faults: ['faults --hours <n> --untyped|--unknown', 'faults --reports', 'faults --closed-early', 'faults --audit-reads', 'faults --root-tickets', 'faults --stayed-gone'],
+  faults: ['faults --hours <n> --untyped|--unknown', 'faults --reports [--list]', 'faults --closed-early', 'faults --audit-reads', 'faults --root-tickets', 'faults --stayed-gone'],
   proof: ['proof audit [--judged-numbers [--list] | --no-evidence [--list]', '  | --standard [--count]]', 'proof convert [--apply]', 'proof shape [--fix]', 'proof scenarios', 'proof waits', 'proof agent-reads --hours <n> --typed|--unchanged|--unread-repeats'],
   service: ['service [install|start|stop|status|uninstall]'],
   schema: ['schema check <file...> [--schema id]'],
@@ -547,34 +545,32 @@ const commands = {
     b.gate = () => api.changed();
     b.adapters.door = api.door;
     api.once('error', fatal); // a failed bind (EADDRINUSE) must not leave a headless engine ticking
-    // The `reader` change (src/trial.mjs), off until its trial passes: a front process holds the port and passes on to the engine over a
-    // local socket. With none that can run, the engine binds the port itself, as it does with the change off.
+    // The front process holds the port and passes on to the engine over a local socket. The engine never binds the port itself: a front
+    // process that is down is started again (src/front-watch.mjs) and the engine listens on the socket alone.
     const readerGuard = trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) });
     cleanTrialCopies(b.cfg.db); // the copy of a trial that a crash left
-    const front = await startFront({ on: readerGuard.active('reader'), db: b.cfg.db, token, web: b.cfg.web && resolve(b.cfg.web), port, guard: readerGuard });
-    pages.front = front; pages.args = { on: true, db: b.cfg.db, token, web: b.cfg.web && resolve(b.cfg.web), port, guard: readerGuard };
+    pages.args = { db: b.cfg.db, token, web: b.cfg.web && resolve(b.cfg.web), port, guard: readerGuard, alarm: a => b.db.alarm(a) };
+    const socket = join(dirname(resolve(b.cfg.db)), 'engine.sock');
+    try { rmSync(socket, { force: true }); } catch {}
     let liveBase = null; // where the serving engine answers: the window trials take a reading there about every minute while they are on
     let ending = false;
-    if (front) {
-      const closeApi = api.close.bind(api);
-      api.close = cb => { ending = true; pages.front?.child.kill(); return closeApi(cb); };
-      // A front process that dies is started again within 2 seconds; one that dies 3 times in a minute is left, and the engine answers on the port itself.
-      const keeper = watchFront({
-        start: async () => { const f = await startFront({ ...pages.args, keepSocket: true }); if (f) pages.front = f; return f; },
-        ownPort: () => new Promise((ok, no) => { const own = createHttpServer(api.listeners('request')[0]); own.once('error', no); own.listen(port, '127.0.0.1', ok); }),
-        alarm: a => b.db.alarm(a), stopped: () => ending });
-      keeper.watch(front);
-    }
-    const listening = cb => (front ? api.listen(front.socket, cb) : api.listen(port, '127.0.0.1', cb));
-    listening(() => {
-      try {
-        const bound = front ? front.port : api.address().port;
-        claim({ port: bound, version: VERSION, token });
-        b.adapters.agent?.setLimiter?.({ url: `http://127.0.0.1:${bound}`, token: jobToken(token), farUrl: farLimiterUrl(b.cfg) }); // a job's gh write asks the limiter here (adapters/agent/gh-shim.mjs)
-        liveBase = `http://127.0.0.1:${bound}`;
-        console.log(`api on http://127.0.0.1:${bound}`);
-      } catch (e) { fatal(e); }
-    });
+    const closeApi = api.close.bind(api);
+    api.close = cb => { ending = true; pages.front?.child.kill(); return closeApi(cb); };
+    // A front process that dies is started again within 2 seconds; after 3 deaths in a minute, with a growing wait and one alarm.
+    const keeper = watchFront({
+      start: async () => {
+        const f = await startFront({ ...pages.args, keepSocket: true });
+        if (f) { pages.front = f; try { bound(f.port); } catch (e) { fatal(e); } }
+        return f;
+      },
+      alarm: a => b.db.alarm(a), stopped: () => ending, firstFails: () => fatal(new Error(`the front process cannot hold port ${port}`)) });
+    const bound = p => {
+      claim({ port: p, version: VERSION, token });
+      b.adapters.agent?.setLimiter?.({ url: `http://127.0.0.1:${p}`, token: jobToken(token), farUrl: farLimiterUrl(b.cfg) }); // a job's gh write asks the limiter here (adapters/agent/gh-shim.mjs)
+      if (liveBase !== `http://127.0.0.1:${p}`) console.log(`api on http://127.0.0.1:${p}`);
+      liveBase = `http://127.0.0.1:${p}`;
+    };
+    api.listen(socket, () => { keeper.launch(); });
     const crashAlarm = e => { try { b.db.alarm({ key: 'engine:uncaught', text: `uncaught error: ${String(e?.message ?? e).slice(0, 300)}` }); } catch {} }; // the board shows the cause, not only the log and the usage report
     process.on('uncaughtException', e => { console.error('uncaught:', e?.stack ?? e); faults.uncaught(e); crashAlarm(e); });
     process.on('unhandledRejection', e => { console.error('unhandled rejection:', e?.stack ?? e); faults.uncaught(e); crashAlarm(e); });
@@ -598,6 +594,9 @@ const commands = {
     // The light-window trial the same way: a start with no valid record for its files runs it on a copy and, on a pass, switches it on.
     trials.push(() => { const g = trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) });
       return work.track('light-window-trial', () => windowTrialAtStart({ guard: g, name: 'light-window', dbFile: b.cfg.db, lanes: b.cfg.lanes }).then(r => console.log(new Date().toISOString(), `light-window trial at start: ${r} way`), e => console.error(`light-window trial: ${e.message}`)))(); });
+    // The reader trial, last: it replays 5,000 changes on a copy, at low priority; on a pass the front process takes the port at the next start.
+    trials.push(() => { const g = trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) });
+      return work.track('reader-trial', () => readerTrialAtStart({ guard: g, dbFile: b.cfg.db, lanes: b.cfg.lanes, holdBack: readerHoldBack(b.cfg.db) }).then(r => console.log(new Date().toISOString(), `reader trial at start: ${r} way`), e => console.error(`reader trial: ${e.message}`)))(); });
     const trialQueue = startQueue(trials);
     const sched = scheduler(); // owns every timer, the config watch and the event listener; stop and restart close it first
     // Every deadline arms its own wake-up: after each tick one timer is set for the earliest due time the controller
@@ -891,7 +890,7 @@ const commands = {
       return;
     }
     const by = db.stageCounts(), total = Object.values(by).reduce((a, b) => a + b, 0);
-    const L = { ...layoutOf(cfg.lanes, cfg.slots, cfg.pools), side: cfg.sideJobs };
+    const L = layoutOf(cfg.lanes, cfg.slots, cfg.pools);
     const next = schedule(db, L).map(p => `${p.ticket.id}@${p.lane}`), noLine = noLineStatus(db, L);
     const tracker = trackerHealth(db);
     const failing = Object.entries(tracker ?? {}).filter(([, v]) => v.error).map(([c, v]) => `tracker ${c} failing x${v.failures}: ${v.error} (last ok ${v.ok ? new Date(v.ok).toISOString() : 'never'})`);
@@ -1284,7 +1283,7 @@ const commands = {
     if (o['closed-early']) { const cfg = loadConfig(o.config), db = open(cfg.db); try { { const list = closedEarlyList(db, { policy: cfg.policy }); for (const x of list) console.log(`${x.id} ${x.reason}${x.waiting ? ` (${x.waiting} waits)` : ''}`); return console.log(list.length); } } finally { db.close(); } }
     for (const [flag, count] of [['audit-reads', auditReads], ['root-tickets', rootTickets], ['stayed-gone', stayedGone]]) if (o[flag]) { const cfg = loadConfig(o.config), db = open(cfg.db); try { return console.log(count(db)); } finally { db.close(); } } // src/posthog-record.mjs
     const hours = o.hours === undefined ? 24 : Number(o.hours);
-    if (o.reports) { const cfg = loadConfig(o.config), db = open(cfg.db); try { console.log(reportsLines(db).join('\n')); } finally { db.close(); } return; }
+    if (o.reports) { const cfg = loadConfig(o.config), db = open(cfg.db); try { const out = reportsLines(db); console.log((o.list ? out : out.slice(0, 1)).join('\n')); } finally { db.close(); } return; }
     if (!(o.untyped || o.unknown) || !(hours > 0)) return usageError(usageOf(['faults']));
     const cfg = loadConfig(o.config), db = open(cfg.db);
     try { console.log(o.unknown ? unknownCount(db, hours, { tries: cfg.policy?.unknownTries }) : untypedCount(db, hours)); } finally { db.close(); }
@@ -1321,14 +1320,14 @@ const commands = {
       }
     } catch (e) { console.error(e.message); process.exitCode = 1; }
   },
-  // The slot counts (src/slot-counts.mjs): `slots set <name> <n>` is the one command that writes a count; `slots check --counts`
-  // prints one number, 0 when the engine's counts and the change record agree.
+  // The slot counts (src/slot-counts.mjs): `slots set <name> <n>` is the one command that writes a count; `slots check --three-counts`
+  // prints one number, 0 when the three counts and the change record agree.
   async slots([sub, name, n]) {
     if (sub === 'set') {
       const why = commandRefused();
       if (why || !NAMES.includes(name) || !/^\d+$/.test(n ?? '')) { console.error(why ?? `usage: slots set <${NAMES.join('|')}> <n>`); process.exit(1); }
       const db = open(loadConfig(o.config).db);
-      try { const r = setCounts(db, o.config, { [name]: Number(n) }, 'command', { log: m => console.log(m) }); console.log(`${name} is ${name === 'total' ? r.total : name === 'other-mac' ? r['other-mac'] : r.railway}`); }
+      try { const r = setCounts(db, o.config, { [name]: Number(n) }, 'command', { log: m => console.log(m) }); console.log(`${name} is ${r[name]}`); }
       catch (e) { console.error(e.message); process.exitCode = 1; } finally { db.close(); }
       return;
     }
@@ -1355,11 +1354,11 @@ const commands = {
     if (sub === 'check' && o['old-marks']) { const cfg = loadConfig(o.config), far = cfg.adapters?.agent?.remoteSlots, db = open(cfg.db); try { console.log(checkOldMarks(db, { settings: { railwayOnly: far?.railwayOnly ?? [], runbooks: cfg.runbooks, repoNeeds: Object.fromEntries(Object.entries(cfg.adapters?.repos ?? {}).filter(([, x]) => x?.needs?.length).map(([k, x]) => [k, x.needs])) } })); } finally { db.close(); } return; } // src/old-marks.mjs
     if (sub === 'check' && o['mac-starts']) { const db = open(loadConfig(o.config).db); try { console.log(macStartsSinceWait(db)); } finally { db.close(); } return; } // src/mac-starts.mjs
     if (sub === 'check' && o.unnamed) { const db = open(loadConfig(o.config).db); try { console.log(checkUnnamed(db, { cells: burstCells(db) })); } finally { db.close(); } return; } // src/tries.mjs
-    if (sub !== 'check' || !o.counts) return usageError(usageOf(['slots']));
+    if (sub !== 'check' || !o['three-counts']) return usageError(usageOf(['slots']));
     let used = null;
     try { const engine = await running(); if (engine) { const r = await engineCall(engine, '/api/config/slots'); if (r.ok) used = (await r.json()).used ?? null; } } catch { used = null; }
     const db = open(loadConfig(o.config).db);
-    try { console.log(checkCounts(db, used)); } finally { db.close(); }
+    try { console.log(checkThreeCounts(db, used)); } finally { db.close(); }
   },
   async lane([id, mode]) {
     if (!id || !mode) return usageError('usage: lane <id> <live|off>');

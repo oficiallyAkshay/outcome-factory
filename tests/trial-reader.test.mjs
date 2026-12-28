@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { trialGuard, READERS } from '../src/trial.mjs';
-import { runReaderTrial, lockTrial, checkDisk, REPLAY, MAX_RSS } from '../src/trial-reader.mjs';
+import { runReaderTrial, readerTrialAtStart, lockTrial, checkDisk, REPLAY, MAX_RSS } from '../src/trial-reader.mjs';
 import { cleanTrialCopies } from '../src/trial-changes.mjs';
 import { createSampler, judge } from '../src/front-sample.mjs';
 import { createFront } from '../src/front.mjs';
@@ -152,20 +152,17 @@ test('an answer 5 seconds old gives a bad reading, and a sample of an unchanged 
   assert.equal(r.ok, false); assert.ok(r.behindMs >= 5000);
 });
 
-test('with the change off the old way answers the next read', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'trial-reader-front-'));
-  const sock = join(dir, 'e.sock');
-  const engine = createServer((req, res) => { res.writeHead(200, { 'content-type': 'application/json', 'x-change': '3' }); res.end('[]'); });
-  await new Promise(r => engine.listen(sock, r));
-  let on = true;
-  const readings = [];
-  const front = createFront({ socket: sock, token: 't', on: () => on, sampleMs: 0, onReading: r => readings.push(r), log: () => {} });
-  await new Promise(r => front.listen(0, '127.0.0.1', r));
-  const get = () => fetch(`http://127.0.0.1:${front.address().port}/api/tickets`, { headers: { authorization: 'Bearer t' } });
+test('a start with no record runs the reader trial, switches it on and keeps a reading; a trial that throws leaves a failed record with its cause', async () => {
+  const { dir, db, g } = setup();
   try {
-    await get(); // the first read goes to the engine and is kept
-    assert.equal((await get()).headers.get('x-answered-by'), 'front');
-    on = false; // a bad reading switched it off
-    assert.equal((await get()).headers.get('x-answered-by'), null);
-  } finally { front.close(); await new Promise(r => engine.close(r)); rmSync(dir, { recursive: true, force: true }); }
+    assert.equal(await readerTrialAtStart({ guard: g, dbFile: db, replay: 12, ...quick }), 'new');
+    assert.equal(g.entry('reader').on, true); assert.equal(g.entry('reader').record.result, 'passed'); assert.ok(g.entry('reader').readings.length >= 1);
+    assert.equal(await readerTrialAtStart({ guard: g, dbFile: db, run: () => { throw new Error('no second trial'); } }), 'new'); // valid: not run again
+    const o = setup();
+    try {
+      assert.equal(await readerTrialAtStart({ guard: o.g, dbFile: o.db, run: () => { throw new Error('database is locked'); } }), 'old');
+      const e = o.g.entry('reader');
+      assert.equal(e.record.result, 'failed'); assert.match(e.record.error, /locked/); assert.equal(e.readings.at(-1).ok, false);
+    } finally { rmSync(o.dir, { recursive: true, force: true }); }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

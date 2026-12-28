@@ -27,6 +27,7 @@ import { familyOf, classOf, causeOf, WAIT_DEFAULT_MS, OLD_MERGE_ALARM } from './
 import { MIRROR_FAILED } from './engine-alarm.mjs';
 import { isShortFault } from './error-kind.mjs';
 import { blobStore, cover, mirrorSteps, copyWhole, copyWholeAsync, sweepCopies, restoreFiles, filesDir, MARK } from './blobs.mjs';
+import { alive as runs } from './proc-start.mjs';
 
 
 // The types of the events a proof can wait for, beside a closed ticket.
@@ -535,10 +536,11 @@ function snapshot(db, path, version) {
 }
 // The child ends itself when its parent is gone (a kill or a crash runs no exit handler) or its time is up. A thread of its own
 // watches, as VACUUM INTO and quick_check hold the thread they run on.
-const WATCH = `const { parent, limit } = require('node:worker_threads').workerData;
+const WATCH = `const alive = ${runs};
+const { parent, limit } = require('node:worker_threads').workerData;
 const end = () => process.kill(process.pid, 'SIGKILL');
 setTimeout(end, limit);
-setInterval(() => { try { process.kill(parent, 0); if (process.ppid === parent) return; } catch { /* no such process */ } end(); }, 500);`;
+setInterval(() => { if (alive(parent) && process.ppid === parent) return; end(); }, 500);`;
 // The work of one child process at the lowest priority, so it never holds the event loop of the caller. With a second path it first
 // copies the file there (VACUUM INTO reads one committed state, and writers go on meanwhile), checks the copy and links the stored
 // files that its emptied rows point to (cover in src/blobs.mjs). It then runs the damage check (quick_check) on the file itself: a
@@ -612,7 +614,6 @@ export const checkDamage = async (file, { timeout = 10 * 60_000, onChild = null 
 const COPY_LIMIT = 30 * 60_000;
 // Removes what earlier copies left: half files and a copy that failed its check. No copy that any list shows has such a name.
 const LEFT = /^\d+-v\d+\.db(\.gz|\.files)?(\.\d+)?\.(part(-journal|-wal|-shm)?|bad)$/;
-const runs = pid => { try { process.kill(pid, 0); return true; } catch (e) { return e.code !== 'ESRCH'; } };
 // The age counts both ways: a half file dated in the future (the clock was set back) is no newer than one that old.
 function beingMade(dir, f) {
   const maker = /\.(\d+)\.part/.exec(f)?.[1];
@@ -1946,6 +1947,9 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     triesOf: run => st('SELECT id, run, step, n, ticket, machine, sheet, needs, inputs, start, "end", ended, why, reach FROM tries WHERE run=? ORDER BY id').all(run).map(t => ({ ...t, needs: t.needs == null ? null : JSON.parse(t.needs) })),
     // The tries of a ticket and step that ended `lacked` (src/may-host.mjs).
     lackedTries: (ticket, step) => (step == null ? st("SELECT id, run, step, ticket, machine, sheet, inputs, why, reach FROM tries WHERE ticket=? AND ended='lacked'").all(ticket) : st("SELECT id, run, step, ticket, machine, sheet, inputs, why, reach FROM tries WHERE ticket=? AND step=? AND ended='lacked'").all(ticket, step)),
+    // Every lacked try, and the end of one's lack (src/old-marks.mjs): it stays in the table as a failed try and bars no place.
+    lackedAll: () => st("SELECT id, why FROM tries WHERE ended='lacked'").all(),
+    tryLackOver: id => st("UPDATE tries SET ended='failed', reach=NULL WHERE id=? AND ended='lacked'").run(id).changes === 1,
     // The rows `slots check --unnamed` counts (src/tries.mjs).
     firstTry: () => st('SELECT min(start) AS at FROM tries').get().at ?? null,
     triesSince: since => st('SELECT t.id, t.run, t.step, t.machine, t.sheet, t.ended, t.start, r.state AS runState FROM tries t LEFT JOIN runs r ON r.id=t.run WHERE t.start>=? OR t.ended IS NULL').all(since),
@@ -2161,7 +2165,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       // calls that carry their own epoch), so a writer added later is fenced without anyone remembering to list it.
       const free = new Set(['on', 'off', 'wake', 'now', 'ticket', 'board', 'outcome', 'outcomes', 'tickets', 'lines', 'checkIns', 'watched', 'proofLines', 'removedLines', 'findings', 'alarms', 'alarmRows', 'alarmed', 'keyed', 'entries', 'questionView', 'allLines', 'capacityUntil', 'guardReason', 'heat', 'pr', 'openQuestion', 'openQuestionIds', 'workQuestionIds',
         'blob', 'runInputs', 'runRecord', 'runTickets', 'lastEnds', 'firstDone', 'inTx', 'writes', 'pendingEvents', 'nextEventRetry', 'run', 'runbookOf', 'runs', 'activeSteps', 'openRuns', 'checkingRuns', 'step', 'runSteps', 'forRun', 'lessonId', 'lessonRefusal',
-        'lessons', 'lessonsFor', 'slotCount', 'slotRows', 'sheetRows', 'outboundLogs', 'outboundLast', 'kvKeys', 'kvPrefixed', 'triesOf', 'refusalNote', 'refusalRows', 'lackedTries', 'firstTry', 'triesSince', 'triesFrom', 'sentSteps', 'slotRuns', 'slotRowsLeft', 'allCheckIns', 'children', 'parentIds', 'page', 'changesAfter', 'topChange', 'countAfter', 'stageCounts', 'stoppedIds', 'runsIn', 'runsOf', 'runsEndedSince', 'endedRunMarks', 'doneRuns', 'runsEndedAfter',
+        'lessons', 'lessonsFor', 'slotCount', 'slotRows', 'sheetRows', 'outboundLogs', 'outboundLast', 'kvKeys', 'kvPrefixed', 'triesOf', 'refusalNote', 'refusalRows', 'lackedTries', 'lackedAll', 'firstTry', 'triesSince', 'triesFrom', 'sentSteps', 'slotRuns', 'slotRowsLeft', 'allCheckIns', 'children', 'parentIds', 'page', 'changesAfter', 'topChange', 'countAfter', 'stageCounts', 'stoppedIds', 'runsIn', 'runsOf', 'runsEndedSince', 'endedRunMarks', 'doneRuns', 'runsEndedAfter',
         'entrySeq', 'failCount', 'eventsKeyed', 'entriesAfter', 'filedOutcomes', 'stops', 'recordOf', 'recordedTickets', 'inputsNow', 'event', 'eventSeen', 'eventsOf', 'waitingStep', 'commitFiles', 'accountUsage', 'accountUntil', 'renewClaim', 'setLessonRules', 'close', 'viewMemo']);
       const h = { ...api };
       for (const m of Object.keys(api))

@@ -749,7 +749,7 @@ Claim-to-done is `ended - started` of runs that ended `done`, newest first: the 
 
 `tracker_limit` (Linear): `{ until, remaining, calls }`. `until` is the end of the tracker's rate limit, or `null` when none holds; `calls` lists the tracker calls of the last hour by kind (`issues`, `issueUpdate`, ...), most first. While a limit holds, the board shows one line with its end and the kind that used the most calls.
 
-`proof_wait`: `{ last, avg_ms, max_ms }` of the newest 10 proof checks, newest first. Each entry of `last` is `{ run, outcome, at, started, waited_ms, held?, manual? }`: `at` is when the check was taken, `started` when its run started, `waited_ms` the wait between them, and `held` what held it while it waited (a check that started at once has none). A check starts beside builds on a hot machine too, at most 2 at a time. `outcome-factory proof waits` prints the newest 20.
+`proof_wait`: `{ last, avg_ms, max_ms }` of the newest 10 proof checks, newest first. Each entry of `last` is `{ run, outcome, at, started, waited_ms, held?, manual? }`: `at` is when the check was taken, `started` when its run started, `waited_ms` the wait between them, and `held` what held it while it waited (a check that started at once has none). A check starts beside builds on a hot machine too, and every due check starts at once. `outcome-factory proof waits` prints the newest 20.
 
 ## Throughput
 
@@ -875,7 +875,7 @@ notification from stalling the stream.
 
 A page the engine serves may call the API from its own origin. A front end on another origin or port must be listed in the config.
 To allow other origins, set `"cors": ["https://ui.example"]` in the config (`"*"` allows any).
-`GET /api/alive` is answered by the engine alone: `{ alive, pass, passAgeMs }`, the age of the engine's last pass. When the engine is away, the front process answers a list from its last answer with the headers `x-engine-away: true` and `x-engine-away-since` (when it went away), and answers any other request at once with `503 { error: "engine away", engineAway: true, since }`, so the window can hold a save. A save that carries an `idempotency-key` header lands once: the engine stores the key and its answer, a copy sent again gets that answer again (`x-replayed: true`), and a copy whose answer was lost with a stopped engine gets `409 { applied: "unknown" }` and never runs again. The engine starts the front process again within 2 seconds when it dies; after 3 deaths in a minute it answers on the port itself and raises the alarm `engine:front-dies`.
+`GET /api/alive` is answered by the engine alone: `{ alive, pass, passAgeMs }`, the age of the engine's last pass. When the engine is away, the front process answers a list from its last answer with the headers `x-engine-away: true` and `x-engine-away-since` (when it went away), and answers any other request at once with `503 { error: "engine away", engineAway: true, since }`, so the window can hold a save. A save that carries an `idempotency-key` header lands once: the engine stores the key and its answer, a copy sent again gets that answer again (`x-replayed: true`), and a copy whose answer was lost with a stopped engine gets `409 { applied: "unknown" }` and never runs again. The engine starts the front process again within 2 seconds when it dies; after 3 deaths in a minute it raises the alarm `engine:front-dies` once and tries again with a growing wait (1 s, 2 s, 4 s, up to 1 minute). The engine never answers on the port itself, so an open window keeps its page while the front process is away.
 
 Preflight `OPTIONS` answers `204`. The `x-total-count` and `x-change` headers are exposed. Every `/api/` answer carries `x-change`, the change number of the board when the answer was written.
 
@@ -896,7 +896,7 @@ cool spell. A Railway cell has no heat rule. `heat.total` of `GET /api/stats` is
 
 `GET /api/cells` also gives `free` (one entry `{kind, code, why}` for each free slot, so its length is the slot count less the busy slots) and `waiting` (one entry `{ticket, title, code, why}` for each ready or waiting ticket). The `code` of a free slot is one of `starts-next`, `no-ready-ticket`, `none-may-run-here`, `machine-down`, `over-load`, `no-fresh-sheet`, `heat`; the `why` of a ticket is the text on its card. A ticket is never said to wait for a slot while a free slot may host it. `GET /api/cells/unexplained` gives `{ "unexplained": n }`: the number `slots check --unexplained` prints. The cells that runs take are two lists, `local` and `remote`. A cell is `null` when it is free; else it
 holds its `run`, `ticket`, `title`, `repo`, `lane` and the `step` that runs now. Without remote slots (`adapters.agent.remoteSlots`)
-`remote` is empty and `local` has one cell for each slot. `side` is apart from the slots: `{ limit, runs }`, the setting `sideJobs`
+`remote` is empty and `local` has one cell for each slot. `side` is apart from the slots: `{ limit, runs }`, the setting `sideJobs` (which counts no review and no proof check)
 and the side jobs that run on this machine now (an outcome's review, a proof check, a done report, a filing run), each with its `job`. `remoteDownUntil` is set while no run is placed on the other machine,
 because its last job was not taken or 3 jobs in a row failed there with the same words, with `remoteDownReason`, the reason line the job runner gave
 (or the words of those failures). A hold that comes once the other machine has taken no job for longer than `downSec` (no
@@ -924,23 +924,23 @@ stops now, a busy one too. It answers `{ closed, cells: [{ id, gone }] }`; `gone
 Without a burst block it answers 409. The burst then stays stopped: `POST /api/burst/start` starts it again on the next tick and answers
 `{ started }`, false when it was not stopped (409 without a burst block).
 
-`PUT /api/config/slots` with `{ "total": 10, "remote": 4 }` sets the machine total (the config key `slots`) and the remote cells
-(`adapters.agent.remoteSlots.slots`) in one write, and answers `{ "total", "local", "remote" }`. Both are whole numbers, `total`
-at least 1 and `remote` from 0 to `total`; a body that breaks a rule answers 400 with that rule and writes nothing. Remote cells
-with no `adapters.agent.remoteSlots` in the config, or a total the lanes' own slots do not add up to (only lanes by label share
-the machine total), answer 409 with the reason. The placing rule and `GET /api/cells` take the counts at once, with no restart. A
-lower remote count stops no run on the other machine: no new run goes there until fewer run than the count.
+`PUT /api/config/slots` with any of `{ "production-mac": 4, "railway": 3, "this-mac": 6 }` sets each count it names and changes no
+other, and answers all three. Each is a whole number of 0 or more (`production-mac` and `this-mac` up to 1000, `railway` up to
+`burst.maxCells`), or `null` to go back to the value in the settings file; a body that breaks a rule answers 400 with that rule and
+writes nothing. `production-mac` with no `adapters.agent.remoteSlots` in the config answers 409. No count limits another: no total is
+stored or read. The placing rule and `GET /api/cells` take the counts at once, with no restart. A lower count stops no run there: no
+new run goes there until fewer run than the count.
 
 Every slot count is written through one function and kept in one table on the board, `slot_counts`: one row for each change, with
-the time, the name (`total`, `other-mac`, `railway`), the old value, the new value and the source (`app or API`, `command` or
+the time, the name (`production-mac`, `railway`, `this-mac`), the old value, the new value and the source (`app or API`, `command` or
 `first start`). The old value of a row is the new value of the row before it, and the newest row of a name is the count in force. A
-write of the value already in force adds no row. `total` is 1 to 1000, `other-mac` is 0 to `total` and `railway` is 0 to
-`burst.maxCells`; a refused write changes nothing and names the fault. `PUT /api/config/slots`, `PUT /api/cells/limits` (its
-`remote` is `other-mac` and its `burst` is `railway`; `null` goes back to the value in the settings file and records that change) and
-`outcome-factory slots set <name> <n>` all call it, and it writes the settings file too, so the file shows the same numbers. The
-engine reads the counts from the table. A hand edit of a count in the file changes nothing and is never recorded: one alarm names
-both numbers and the command to run. The engine Mac count is `total` less `other-mac`. `GET /api/config/slots` answers
-`{ used, changes }`: the counts the engine uses and every row, oldest first.
+write of the value already in force adds no row. The rows of the old `total` and `other-mac` stay as the record: at the first start
+`this-mac` is the old total less the old `other-mac`, and `production-mac` is the old `other-mac`. `PUT /api/config/slots`,
+`PUT /api/cells/limits` (its `remote` is `production-mac` and its `burst` is `railway`; `null` goes back to the value in the settings
+file and records that change) and `outcome-factory slots set <name> <n>` all call it, and it writes the settings file too, so the
+file shows the same numbers. The engine reads the counts from the table. A hand edit of a count in the file changes nothing and is
+never recorded: one alarm names both numbers and the command to run. `GET /api/config/slots` answers `{ used, changes }`: the counts
+the engine uses and every row, oldest first.
 
 `GET /api/config/models` answers `{ "models" }`: the model of each kind of job. `PUT /api/config/models` with
 `{ "build": "sonnet", "review": "opus" }` changes the ones it names and answers the same shape. The jobs are `build` (every ticket

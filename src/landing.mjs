@@ -205,7 +205,10 @@ export async function landingState({ db, run, ticket, outputs, step, adapters, c
   // wait begun yet the pull request reads as checking, so no agent is told to merge while one may still appear. The wait then holds the
   // START_MS / QUIET_MS window itself (src/steps.mjs).
   const c = p.checks ?? {};
-  if (!failed && !landWait(db, run) && (c.none || c.missing?.length)) return { on: 'checks', ...found };
+  // With a wait begun, the head's checks get their window (START_MS / QUIET_MS) from the first look at THIS head: a newer head, or a window
+  // not yet spent, is still checking, so green means every check of the newest head ended or was never going to start.
+  const w = landWait(db, run), window = c.none ? START_MS : QUIET_MS;
+  if (!failed && (c.none || c.missing?.length) && (!w || (w.head && p.head && w.head !== p.head) || db.now() - w.began < window)) return { on: 'checks', ...found };
   return { on: failed ? 'red' : 'green', ...found };
 }
 
@@ -235,6 +238,8 @@ export const UNTESTED_HEAD = /no passed run tested this head/;
 export const UNTESTED_TEXT = 'The gate found no passed test run for this head: its tests were skipped on an edit of the pull request, and no earlier run tested this head. Do not edit the pull request body or rerun the gate: neither starts the tests. Push a new commit (merge origin/main, or add the next piece of work) so the tests run on the new head, then go on from step 3.';
 export const SCAN_SQUASH = 'The public scan refused a line that an earlier commit of this branch added. The scan reads every commit of the branch, so a new commit on top never clears it. Write the refused text another way in the files, then make the branch one commit of the same tree: merge origin/main, git reset --soft to the base, git commit, and push it with git push --force-with-lease: the branch on the remote still holds the refused commit, so a plain push is refused, and merging that old head back into the branch brings the refused commit back into the scan, so never do that. Check with git log -p main..HEAD, not only git diff main.';
 
+// The words of the send-back for a clean pull request that is behind main: the run reads its own earlier send-backs by them.
+export const BEHIND_TOLD = /is open and no check of it failed, but its branch is behind main/;
 const shown = (s, failure) => {
   const n = s.pr, checks = s.p?.checks ?? {};
   switch (s.on) {

@@ -5,14 +5,18 @@ import { setTimeout as sleep } from 'node:timers/promises';
 
 export const FIRST_MS = 20_000; // the pause before the first trial: the first pass and the page start in this time
 export const GAP_MS = 5_000; // the rest after each trial
+export const TASK_MS = 20 * 60_000; // the longest one trial holds the queue: a trial that hangs must not keep the ones after it from running
 
-export function startQueue(tasks, { firstMs = FIRST_MS, gapMs = GAP_MS, wait = sleep } = {}) {
+export function startQueue(tasks, { firstMs = FIRST_MS, gapMs = GAP_MS, taskMs = TASK_MS, wait = sleep } = {}) {
   let closed = false;
   const done = (async () => {
     await wait(firstMs);
     for (const task of tasks) {
       if (closed) return;
-      try { await task(); } catch (e) { console.error(`start queue: ${e?.message ?? e}`); }
+      let timer;
+      try { await Promise.race([task(), new Promise((_, no) => { timer = setTimeout(() => no(new Error(`a start task ran over ${taskMs} ms and the queue went on`)), taskMs); })]); }
+      catch (e) { console.error(`start queue: ${e?.message ?? e}`); }
+      finally { clearTimeout(timer); }
       if (closed) return;
       await wait(gapMs);
     }

@@ -513,13 +513,20 @@ for (const [name, checks, wait] of [
   assert.equal(s.on, 'checks');
 });
 
-test('landingState leaves the window of an unlisted check to the wait once it has begun', async () => {
-  const w = world({ prs: { 7: PR({ checks: { failing: [], pending: [], cancelled: [], missing: ['gate'] } }) } });
-  w.db.startRun({ id: 'r1', ticket: 'A-1', job: 'build', runbook: SHIPPED });
-  w.db.setPr('r1', 7);
-  holdLanding(w.db, 'r1');
-  const s = await landingState({ db: w.db, run: 'r1', ticket: w.db.ticket('A-1'), outputs: {}, step: {}, adapters: w.adapters });
-  assert.equal(s.on, 'green');
+test('landingState reads an unlisted check as checking while the wait is within its window or for an older head, green after it', async () => {
+  const read = async (checks, wait, head = 'h1') => {
+    const w = world({ prs: { 7: PR({ head, checks }) } });
+    w.db.startRun({ id: 'r1', ticket: 'A-1', job: 'build', runbook: SHIPPED });
+    w.db.setPr('r1', 7);
+    holdLanding(w.db, 'r1', wait);
+    return (await landingState({ db: w.db, run: 'r1', ticket: w.db.ticket('A-1'), outputs: {}, step: {}, adapters: w.adapters })).on;
+  };
+  const missing = { failing: [], pending: [], cancelled: [], missing: ['gate'] }, none = { failing: [], pending: [], cancelled: [], none: true };
+  assert.equal(await read(missing, {}), 'checks', 'the wait just began: the window is not spent');
+  assert.equal(await read(none, {}), 'checks');
+  assert.equal(await read(missing, { head: 'h0' }), 'checks', 'the wait was for an older head');
+  assert.equal(await read(missing, { head: 'h1', began: Date.now() - QUIET_MS - 1 }), 'green', 'the window of this head is spent');
+  assert.equal(await read({ failing: [], pending: ['gate'], cancelled: [] }, { head: 'h1', began: 0 }), 'checks', 'a queued or running check after the wait began is checking');
 });
 
 test('a clean pull request whose head GitHub did not give is waited for after one send-back, not sent back again and again', async () => {
@@ -529,4 +536,14 @@ test('a clean pull request whose head GitHub did not give is waited for after on
   for (let i = 0; i < 8 && r.state === 'waiting'; i++) { w.later(15 * 60_000); r = await w.job(SHIPPED); }
   assert.equal(r.state, 'waiting', JSON.stringify(r));
   assert.deepEqual(w.calls.map(c => c.step.id), ['make', 'land', 'land'], 'the agent is sent back as before, then the engine waits');
+});
+
+test('a clean pull request that is behind main again at each new head is waited for after one send-back, not sent back for every head', async () => {
+  let n = 0;
+  const w = world({ turns: [(_, x) => { x.prs[7] = PR({ behind: true, head: `h${++n}` }); }] });
+  w.hub.mergePr = async () => { throw new Error('must not merge'); };
+  let r = await w.job(SHIPPED);
+  for (let i = 0; i < 8; i++) { w.later(15 * 60_000); w.prs[7] = PR({ behind: true, head: `h${100 + i}` }); r = await w.job(SHIPPED); }
+  assert.equal(r.state, 'waiting', JSON.stringify(r));
+  assert.deepEqual(w.calls.map(c => c.step.id), ['make', 'land', 'land'], 'told once that the branch is behind, then the run waits whatever the head');
 });

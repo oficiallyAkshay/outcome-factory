@@ -217,7 +217,7 @@ test('an outcome review that becomes ready waits for a free slot and never withd
 // judges its line at wait and files a child outcome whose tickets come a moment later. The withdraw plan then read the review as held
 // and withdrew it although its agent work was done, and the start plan, which did not count the run while its job still ended, started
 // the next review beside it. Here an engine restart (a second controller on the same database) also lands in the middle of the apply.
-test('with one side job at a time, a running review that files a child outcome across an engine restart runs one run at a time and withdraws none', async () => {
+test('a running review that files a child outcome across an engine restart runs one run at a time for its outcome and withdraws none', async () => {
   const db = open(':memory:', { now: clock() });
   const heads = ['A', 'B', 'C'];
   for (const id of heads) db.upsertTicket({ id, source: 'test', job: 'review', repo: id.toLowerCase(), labels: ['stream:audits'], body: '## Done when\n- Rounds keep running\n' });
@@ -234,10 +234,10 @@ test('with one side job at a time, a running review that files a child outcome a
       return { verdict: 'files', keepOpen: true };
     },
   };
-  const cfg = { lanes: [{ id: 'audits', slots: 1 }], slots: 6, sideJobs: 1, runbooks: { review }, code,
+  const cfg = { lanes: [{ id: 'audits', slots: 1 }], slots: 6, runbooks: { review }, code,
     adapters: { agent: { run: async () => ({ status: 'done', result: 'judged' }), finish: async () => {} } } };
   const most = { n: 0 };
-  const count = () => { most.n = Math.max(most.n, db.runsIn('running', 'cancelling').filter(r => r.lane === 'audits').length); };
+  const count = () => { most.n = Math.max(most.n, ...heads.map(h => db.runsIn('running', 'cancelling').filter(r => r.ticket === h).length)); };
   const before = createController(db, cfg);
   await before.tick(); count();
   assert.ok(await until(() => gates.has('A')), 'the review of A is in its apply step');
@@ -246,10 +246,10 @@ test('with one side job at a time, a running review that files a child outcome a
   gates.get('A')(); gates.delete('A');
   assert.ok(await until(() => db.runsOf('A')[0].state !== 'running' && db.runsOf('A')[0].state !== 'cancelling'));
   for (let i = 0; i < 3; i++) { await after.tick(); count(); }
-  assert.ok(await until(() => gates.size > 0), 'the next review starts once the place is free');
+  assert.ok(await until(() => gates.size > 0), 'the other reviews run beside it');
   for (const ok of gates.values()) ok();
   await before.settle(); await after.settle(); count();
-  assert.equal(most.n, 1, 'one run at a time');
+  assert.equal(most.n, 1, 'one run at a time for each outcome');
   assert.deepEqual(db.runsOf('A').map(r => [r.state, r.end_reason]), [['done', 'keep_open']], 'the review that filed its child ends done, kept open');
   assert.deepEqual(heads.flatMap(h => db.runsOf(h)).filter(r => r.end_reason === 'withdrawn').map(r => r.id), [], 'no run is withdrawn');
 });

@@ -87,7 +87,7 @@ export async function applyCrossingFix({ conversions }, put) {
 // on one ticket. The tracker that owns the ticket writes the relation (a repeat changes nothing); a link that makes a loop, of tickets
 // or of outcomes, or that crosses two outcomes, or that is an outcome link with the fix outcome at an end, is refused before anything
 // is written.
-export async function setBlockers(db, tracker, id, { add = [], remove = [] }, home = null) {
+export async function setBlockers(db, tracker, id, { add = [], remove = [] }, home = null, { waitMs = null, log = () => {} } = {}) {
   const t = db.ticket(id);
   if (!t) throw httpError(404, 'no ticket');
   const reaches = (from, to, seen = new Set()) => from === to || (!seen.has(from) && (seen.add(from), (db.ticket(from)?.blockers ?? []).some(x => reaches(x, to, seen))));
@@ -108,10 +108,22 @@ export async function setBlockers(db, tracker, id, { add = [], remove = [] }, ho
     if (homed) throw httpError(400, `${t.id} cannot wait on ${x}: ${crossingAdvice(homed, home)}`, { code: 'crossing', details: { link: homed } });
     all = all.map(y => (y.id === t.id ? { ...y, blockers: [...y.blockers, x] } : y));
   }
-  try { for (const x of add) await tracker?.block?.(x, t.id); for (const x of remove) await tracker?.unblock?.(x, t.id); }
-  catch (e) { throw httpError(502, `the tracker did not take it: ${String(e.message ?? e).slice(0, 160)}`); }
-  const cur = db.ticket(t.id);
-  db.upsertTicket({ id: cur.id, source: cur.source, blockers: [...new Set([...(cur.blockers ?? []), ...add])].filter(x => !remove.includes(x)) }, { by: 'engine' });
+  const write = async () => { for (const x of add) await tracker?.block?.(x, t.id); for (const x of remove) await tracker?.unblock?.(x, t.id); };
+  const cur = db.ticket(t.id), before = cur.blockers ?? [];
+  const save = () => db.upsertTicket({ id: cur.id, source: cur.source, blockers: [...new Set([...before, ...add])].filter(x => !remove.includes(x)) }, { by: 'engine' });
+  if (waitMs === null) {
+    try { await write(); } catch (e) { throw httpError(502, `the tracker did not take it: ${String(e.message ?? e).slice(0, 160)}`); }
+    save();
+    return db.ticket(t.id);
+  }
+  // A window save: the links are saved here first and confirmed at once. The tracker write is board work and never holds the confirmation
+  // past waitMs; a tracker that refuses puts the old links back, whether it answers inside the wait or after it.
+  save();
+  const undo = () => db.upsertTicket({ id: cur.id, source: cur.source, blockers: before }, { by: 'engine' });
+  const pending = write();
+  const first = await Promise.race([pending.then(() => null, e => ({ e })), new Promise(r => setTimeout(() => r(false), waitMs).unref())]);
+  if (first === false) pending.catch(e => { undo(); db.wake(); log(`blockers of ${t.id} were refused by the tracker and put back: ${String(e.message ?? e).slice(0, 160)}`); });
+  else if (first) { undo(); throw httpError(502, `the tracker did not take it: ${String(first.e.message ?? first.e).slice(0, 160)}`); }
   return db.ticket(t.id);
 }
 
