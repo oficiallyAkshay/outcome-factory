@@ -4,7 +4,7 @@ import { checkRoots, ownRoot } from '../src/roots.mjs';
 import { run as outboundRun } from './outbound.mjs';
 // The commands of this adapter go through src/outbound.mjs: a refused answer of `gh` or `git` is logged with its target.
 const outRun = target => (cmd, args, opts) => outboundRun({ call: cmd === 'git' ? 'git' : 'gh', target }, cmd, args, opts);
-import { runsCounter } from '../src/clonometer-check.mjs';
+import { runsCounter, TOKEN_SECRET } from '../src/clonometer-check.mjs';
 import { keptFacts, FACT_DAY } from '../src/kept-facts.mjs';
 import { StringDecoder } from 'node:string_decoder';
 import { logArgs, diffSplitter } from '../src/screen.mjs';
@@ -666,6 +666,11 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
         // No run yet: when the workflow file was added decides whether the counter has had its first turn (src/clonometer-check.mjs).
         if (!row.conclusion) row.since = (await json('api', `${api}/commits?path=${encodeURIComponent(f.path)}&${ref.replace('ref=', 'sha=')}&per_page=1`).catch(() => null))?.[0]?.commit?.committer?.date ?? null;
         seen.workflows.push(row);
+      }
+      // The secret names the counter needs (a name list needs no secret value). A failed counter with no such secret is the owner's to fix; an unreadable list leaves it unknown.
+      if (seen.workflows.some(w => w.conclusion === 'failure')) {
+        const names = (await json('api', `${api}/actions/secrets?per_page=100`).catch(() => null))?.secrets;
+        if (Array.isArray(names) && !names.some(x => x?.name === TOKEN_SECRET)) seen.tokenMissing = true;
       }
       seen.readme = text(await json('api', `${api}/readme?${ref}`).catch(missing));
       return seen;
