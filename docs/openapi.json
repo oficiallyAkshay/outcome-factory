@@ -1072,7 +1072,21 @@
               "resources": { "type": ["string", "null"] }
             }
           },
-          "runnerChanges": {
+          "pauses": {
+            "type": "array",
+            "description": "Each pause now on: who set it, when and why. A pause with no author shows who as unknown.",
+            "items": {
+              "type": "object",
+              "required": ["way", "who", "at", "why"],
+              "properties": {
+                "way": { "type": "string", "enum": ["owner", "guard", "capacity"] },
+                "who": { "type": "string" },
+                "at": { "type": "integer" },
+                "why": { "type": "string" }
+              }
+            }
+          },
+"runnerChanges": {
             "type": "array",
             "description": "GET only: the last 20 changes of the cell limits and the job runner setting, newest first; a change a build session asked for is refused and has refused: true.",
             "items": {
@@ -4951,7 +4965,21 @@
                         }
                       }
                     },
-                    "capacity_until": {
+                    "pauses": {
+                      "type": "array",
+                      "description": "Each pause now on: who set it, when and why. A pause with no author shows who as unknown.",
+                      "items": {
+                        "type": "object",
+                        "required": ["way", "who", "at", "why"],
+                        "properties": {
+                          "way": { "type": "string", "enum": ["owner", "guard", "capacity"] },
+                          "who": { "type": "string" },
+                          "at": { "type": "integer" },
+                          "why": { "type": "string" }
+                        }
+                      }
+                    },
+"capacity_until": {
                       "type": [
                         "integer",
                         "null"
