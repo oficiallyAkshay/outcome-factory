@@ -957,7 +957,9 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
   let db;
   try { db = new DatabaseSync(path); } catch (e) { if (path !== ':memory:') refuse(path, `cannot be opened (${e.message})`, copyTo); throw e; }
   let lessonRules = { privateWords: [], min: 12, max: 300 };
-  db.exec('PRAGMA busy_timeout=5000'); // first: switching to WAL takes a lock, and two processes opening at once must wait for it
+  // First: switching to WAL takes a lock, and two processes opening at once must wait for it. A job waits longer than the engine: over a
+  // hundred start in one pass, and one whose turn to write takes more than 5 s ended there and ran again. Its wait stops only itself.
+  db.exec(`PRAGMA busy_timeout=${job ? 30_000 : 5000}`);
   try {
     if (path !== ':memory:') { checkWhole(db, path, existed, check, copyTo); db.exec('PRAGMA journal_mode=WAL'); }
     const done = job && metaOf(db, 'opened_by') === CODE;
