@@ -26,6 +26,7 @@ Run it again to pull the newest config. Add `--no-service` to skip the service f
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `paused` | `false` | When true, the engine reads and serves but starts no job and ends running sessions, so no agent merges. |
+| `cards` | `{}` | `npm`: show the npm setup card on a question. Off by default; a test copy of the board turns it on. Read live. |
 | `minFreeGb` | `5` | The free disk space in gigabytes under which the engine starts no new job. |
 | `classes` | the built-in list | The owner's classes a stop or a question may carry; a class outside the list becomes `other`. |
 | `port` | `7420` | The port of the API and the web view, on 127.0.0.1 only. |
@@ -46,11 +47,14 @@ Run it again to pull the newest config. Add `--no-service` to skip the service f
 | `code` | none | The folder of code steps that workflows can run, relative to this folder. |
 | `companions` | none | The helper program chosen for each role: `agent`, `logins`, `cleanup`, `resources`. The web page writes it. |
 | `spillproof` | on | Spillproof is a separate open-source tool from the same maker. Before a job makes a repository public, it audits the exact commit for leaked secrets and private words, and a find stops the switch. `enabled: false` turns it off, with no reminder; `privateList` names your private list; `command` names the program. |
+| `cards` | off | `reviews: true` turns on the check of page changes in a question: each change gives its own before and after picture, and the engine sends back a bad pair. Off, no question is refused for its pictures. |
 | `update` | `{}` | `auto` (default true) installs a newer release; `everyMinutes` (default 5, at least 5) is the check interval; `everyHours` still works and wins when set. |
 | `updaters` | `[]` | Tools that update themselves on a machine: each `{ "tool", "machine", "version" }`, where `version` is the `sh` command that prints the installed version. A blocked question of how a listed tool's version reaches its machine is not asked: the step waits, `serve` reads the version back every 5 minutes, and a match logs a `release-wait` entry and resumes the run. See `outcome-factory serve`. |
 | `learn` | `{}` | `everyHours`: the interval of the learning pass. Off when not set. |
 | `strays` | `{}` | `everyHours` (default 1): the interval of the stray pull request sweep. |
-| `chatPlant` | `{}` | The planted chat press each hour: `url` of the app (off without it), `chrome` and `selectors` (optional). See [questions](../docs/reference/questions.md). |
+| `cards` | `{}` | Cards of the app. `commands` (default `false`) draws a question's commands as cards; it ships off, the engine reads it live, and a card that cannot draw leaves the question in its usual form. |
+| `chatPlant` | `{}` | The planted chat press each hour: `url` of the app (default: the engine's own page server), `chrome` and `selectors` (optional). See [questions](../docs/reference/questions.md). |
+| `chat` | `{}` | `writingContract`: the path of a text file on this machine. Its whole text goes to the chat reply agent and is never logged or stored; with none, or an unreadable file, a short built-in contract is used. `answersOutcome`: the outcome whose line the answers check files a wrong reply under (with none, the check job does not run); `answersLine` (default 1), `answersRepo` and `judgeModel` tune it. |
 | `githubPollSeconds` | `30` | How often the engine reads GitHub for the pull requests, CI runs and releases a waiting proof names; 0 turns it off. |
 | `pullBackoffSeconds` | `30` | The base wait after a failed tracker pull; it doubles per failure in a row. |
 | `pullBackoffMaxMinutes` | `15` | The longest wait after failed pulls. |
@@ -122,7 +126,7 @@ model) and gives one check-in for each; the engine counts them, sets each line's
 `index/proof-check.md` (the engine's shipped file, then the config's own lines). A paused work stream, or one with 0 slots, starts no check
 and writes the check-in "skipped: stream paused"; a check past the limit waits until one ends.
 
-When the count leaves a proof red (a check-in that misses after the one before it met, a Clock proof that missed 3 check-ins in a row and never met, or unread), a second step, `why` (`index/proof-why.md`), runs in the same session on
+When the count leaves a proof red (a check-in that misses after the one before it met, a Clock proof that missed 3 check-ins in a row with no fix open, or unread), a second step, `why` (`index/proof-why.md`), runs in the same session on
 the work stream's build model. It finds out why and picks one of four for each red proof: not yet (nothing is filed), work (one build
 ticket under the line; the proof keeps counting while it is open, and the line closes once it is done and a good reading follows), cannot read (an unread check-in with the reason; a
 ticket only when the same reason repeats) or proof is wrong (the corrected proof is saved through the edit route; a looser target is

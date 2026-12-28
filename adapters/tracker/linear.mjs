@@ -4,6 +4,7 @@
 import { tickLine } from '../../src/stage.mjs';
 import { rolesOf, withAsked, roleLink } from '../../src/roles.mjs';
 import { FIELDS, issuesQuery, LINKS, closedAmong } from './linear-queries.mjs';
+import { registerWebhooks } from './linear-webhook.mjs';
 import { stableId as idOf, statusMap, statusKey, ticketRules, ticketParts, fileLabels, filed, keyedClient, writeOnce, writeOrUpdate, outcomeScope, pullChanged, wholeEvery,
   pushStages, recentStates, isBacklog, fitsOf, statusView, unpark, putFile } from './core.mjs';
 
@@ -142,25 +143,22 @@ export function linear({
         if (typeof body.webhookTimestamp !== 'number' || Math.abs(now() - body.webhookTimestamp) > 60_000) return { refuse: 'stale' };
         const d = body.data; if (!d) return null;
         if (body.type === 'Issue' && ['create', 'update', 'remove'].includes(body.action)) {
-          const removed = body.action === 'remove';
-          if (d.id && d.identifier) db.kv(`linear-id:${d.id}`, d.identifier);
+          const removed = body.action === 'remove'; if (d.id && d.identifier) db.kv(`linear-id:${d.id}`, d.identifier);
           const parent = d.parent?.identifier ?? (d.parentId ? db.kv(`linear-id:${d.parentId}`) : null);
           // A webhook carries no children: a parent the engine knows (it has a child) stays a parent, so it keeps its review job.
           const kids = d.identifier ? db.children(d.identifier).length : 0;
-          const issue = { ...d, ...(removed ? { removed } : {}), project: d.project ?? null, parent: parent ? { identifier: parent } : null,
+          const make = () => { const issue = { ...d, ...(removed ? { removed } : {}), project: d.project ?? null, parent: parent ? { identifier: parent } : null,
             inverseRelations: { nodes: [] }, labels: { nodes: d.labels ?? [] }, children: { nodes: kids ? [{ id: 'known' }] : [] } };
           const { blockers, closedBlockers, parent: _, ...t } = api.toTicket(issue);
           // A removal keeps its own key: the last update of the same issue shares its updatedAt.
           return { key: `linear:${d.identifier}:${d.updatedAt}${removed ? ':removed' : ''}`, source: 'linear', type: 'ticket.upsert', ticket: d.identifier,
-            payload: { ...t, ...(parent ? { parent } : {}) } };
+            payload: { ...t, ...(parent ? { parent } : {}) } }; };
+          return scope.on && d.priority !== 1 ? scope.has(d.identifier, parent, db).then(ok => (ok ? make() : null)) : make(); // the poll's outcomes scope applies here too (an Urgent issue still comes in)
         }
         return null; // a comment, or anything else: never read
       },
     },
-    async webhook(url, secret) {
-      for (const key of teams)
-        await gql(`mutation($input:WebhookCreateInput!){webhookCreate(input:$input){success}}`, { input: { url, secret, teamId: await teamIdOf(key), resourceTypes: ['Issue'] } });
-    },
+    webhook: (url, secret) => registerWebhooks({ gql, teams, teamIdOf, url, secret }),
     async create({ title, body, parent, teamFrom = null, blockers = [], job = null, kind = 'work', key, repo = null, stream = null, roles = [], priority = 0 }) {
       const team = teamOfId(parent ?? teamFrom), teamId = await teamIdOf(team);
       // repo: the repository the ticket belongs to, as the `repo:` label toTicket reads back (a gate has none); stream: its work stream.

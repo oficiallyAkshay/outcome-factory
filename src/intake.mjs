@@ -49,7 +49,7 @@ export function createHooks(db, { tracker, prefix, now = () => Date.now(), onTol
     let body;
     try { body = JSON.parse(raw); } catch { return reply(res, 400, { error: 'json', code: 'bad_request' }); }
     let ev;
-    try { ev = s.event(body, { db, headers: req.headers, now, names, keeps }); } catch { return reply(res, 400, { error: 'bad hook body', code: 'bad_request' }); }
+    try { ev = await s.event(body, { db, headers: req.headers, now, names, keeps }); } catch { return reply(res, 400, { error: 'bad hook body', code: 'bad_request' }); }
     if (ev?.refuse) return reply(res, 401, { error: ev.refuse, code: 'unauthorized' });
     const added = ev ? db.addEvent(ev) : false;
     if (onTold && s.told) try { onTold(s.told(body, { headers: req.headers })); } catch (e) { console.error(`${name} message: ${e.message}`); }
@@ -72,7 +72,7 @@ export function serial(onError = () => {}) {
 }
 
 // The engine alarm pair and its recovery count live in a leaf, so an adapter can raise one (src/engine-alarm.mjs).
-export { fault, faultChanged, faultSoon, healed, retired, snapshotPass, RECUR } from './engine-alarm.mjs';
+export { fault, faultChanged, faultSoon, healed, retired, snapshotPass, alarmed, RECUR } from './engine-alarm.mjs';
 import { fault, faultSoon, healed } from './engine-alarm.mjs';
 import { guarded, SKIPPED } from './refused-call.mjs';
 import { actOnAlarms } from './alarm-fix.mjs';
@@ -89,7 +89,7 @@ export function tellHomeless(db, lanes = []) {
   const found = !L.lanes.some(l => !l.catchAll) ? [] : all.filter(t => !settled(t) && (t.intent ?? 'open') === 'open'
     && (B.unplaced(t) || !B.route(t)) && !off.has(B.place.get(outcomeKey(t))?.lane));
   let seen = {};
-  try { seen = JSON.parse(db.kv('homeless') ?? '{}'); } catch {}
+  try { seen = (db.kvJson('homeless') ?? {}); } catch {}
   const next = Object.fromEntries(found.map(t => [t.id, seen[t.id] ?? db.now()]));
   if (JSON.stringify(next) !== JSON.stringify(seen)) db.kv('homeless', JSON.stringify(next));
   const late = Object.keys(next).filter(id => db.now() - next[id] >= HOMELESS_GRACE).sort();

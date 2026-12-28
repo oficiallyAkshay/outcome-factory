@@ -119,9 +119,21 @@ test('the pack steps are run again as the gate runs them', async () => {
   assert.deepEqual(io.calls, [['node', 'scripts/leak-scan.mjs'], ['npm', 'pack', '--dry-run']]);
 });
 
-test('no earlier pass in reach is a fault, and the result count must match', () => {
-  assert.throws(() => pickRange(['C', 'B', 'A'], []), /no commit that passed/);
-  assert.throws(() => pickRange(['C', 'B', 'P'], ['P'], 2), /no commit that passed/);
+test('no tested pass in the look-back widens the range to every commit it reaches', async () => {
+  assert.deepEqual(pickRange(['C', 'B', 'A'], []), ['A', 'B']);
+  assert.deepEqual(pickRange(['C', 'B', 'P'], ['P'], 2), ['B']);
+  // The look-back holds only passes that skipped their tests (not tested) and cancelled runs (not passed): no pass is left.
+  const commits = ['C', 'B', 'A', 'S1', 'S2'];
+  const passes = await testedPasses(commits.slice(1), ['S1', 'S2'], async () => false);
+  const order = pickRange(commits, passes);
+  assert.deepEqual(order, ['S2', 'S1', 'A', 'B']);
+  const at = atOf({ breaks: { A: ['parses a row'], B: ['parses a row'], C: ['parses a row'] } });
+  assert.equal((await investigate({ failed: 'C', checks: [check], order, again: (c) => at('C', c), at })).culprit, 'A');
+  const none = atOf({ breaks: {} });
+  assert.equal((await investigate({ failed: 'C', checks: [check], order, again: async () => true, at: none })).culprit, 'C');
+});
+
+test('the result count must match', () => {
   assert.throws(() => findCulprit({ failed: 'C', order: ['A', 'B'], checks: [check], results: [{ sha: 'A', reproduced: false }] }), /expected/);
   assert.equal(rangeEntries(['A', 'B'], [check, check]).length, 4);
 });
@@ -140,7 +152,7 @@ test('the workflow runs after the gate on main, names the failed commit and has 
   const jobs = [...workflow.slice(workflow.indexOf('\njobs:')).matchAll(/^  ([\w-]+):$/gm)].map((m) => m[1]);
   assert.deepEqual(jobs, ['plan', 'again', 'decide', 'range', 'range-macos', 'culprit']);
   for (const bad of ['gate', 'test', 'pack']) assert.ok(!jobs.includes(bad), bad);
-  assert.match(workflow, /max-parallel: 2/);
+  assert.match(workflow, /max-parallel: 5/); // a 15-commit macOS range at 2 legs took over 3 hours, never inside the 90 minutes the proof allows
   assert.match(workflow, /OF_LEAK_WORDS: \$\{\{ secrets\.OF_LEAK_WORDS \}\}/);
   assert.match(workflow, /contents: read\n  actions: read\n  checks: read\n  pull-requests: read/);
 });

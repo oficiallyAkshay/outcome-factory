@@ -28,12 +28,13 @@ test('a run held on its own failure question goes on only when that question has
   let t = Date.now();
   const db = open(':memory:', { now: () => t, log: () => {} });
   for (const id of ['A', 'B']) {
-    db.upsertTicket({ id, source: 'test', title: id, job: 'build', intent: id === 'A' ? 'closed' : 'open' });
+    db.upsertTicket({ id, source: 'test', title: id, job: 'build', intent: 'open' });
     db.startRun({ id: `${id}#1`, ticket: id, job: 'build', lane: 'm', ttl: DAY, owner: 'me' });
     db.addEntry({ ticket: id, kind: 'question', round: 1, key: `q:${id}:1`, body: { text: 'Try again, or drop it?', choices: [{ label: 'Try again' }, { label: 'Drop it' }] } });
     db.setStep(`${id}#1`, 'build/merged', 'waiting', { failure: { error: 'conflict', kind: 'fatal', class: 'other' }, asked: 1, until: { kind: 'question', ticket: id, round: 1, answer: true } });
     db.moveRun(`${id}#1`, ['running'], 'waiting');
   }
+  db.upsertTicket({ id: 'A', source: 'test', title: 'A', job: 'build', intent: 'closed' }); // the ticket closes after its run started
   db.addEntry({ ticket: 'A', kind: 'note', round: 1, key: 'settled:A:1', body: { text: 'Question 1 is closed with no answer needed: the ticket was closed in the tracker.' } });
   t += 3_600_000; // an hour later: each wait's recheck time has passed
   const slots = Number(process.env.OF_REPLAY_JOBS ?? 1); // a slot for each running job, so the engine stops none of them

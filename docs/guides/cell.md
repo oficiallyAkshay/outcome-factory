@@ -251,12 +251,13 @@ It needs the key server (`OP_CONNECT_HOST`, `OP_CONNECT_TOKEN`, `OP_VAULT`).
 
 A key that one repository needs goes in `repoKeys` (`{ "<owner>/<name>": ["KEY"] }`), never in `keys`, which every job gets. A key that has its own vault item is named in `keyItems` (`{ "KEY": "<item title>" }`).
 
-- `update` does not wait for the running jobs. The old receiver frees the port and finishes its own jobs, and the new version takes new jobs at once. A job the old receiver runs is still answered, cancelled and messaged through the new one. A version that is not healthy in 60 seconds goes back to the last good one.
+- `update` does not wait for the running jobs. The old receiver frees the port and finishes its own jobs, and the new version takes new jobs at once. A job the old receiver runs is still answered, cancelled and messaged through the new one. A version that is not healthy in 60 seconds goes back to the last good one. An older receiver that cannot step aside takes no new job and finishes its jobs first; then the new version starts.
 - `back` returns to the previous version. `back --off` stops the receiver and frees its port, so the job service it replaced can take it again.
 - `status` prints one JSON line. The settings file holds no secret: the service token comes from 1Password Connect at each start, and the Connect token from the login Keychain (`keychainService`) or a file only this user can read (`connectTokenFile`).
 - `callSlots` in the settings is `CELL_CALL_SLOTS`. `slots` may be 0 only when it is above 0.
 - `repos` in the settings is optional, as `CELL_REPOS` is. `toolRepos` only says where the install gets its own tools; no job gets anything from it.
 - `sheet` in the settings (`browser`, `board`, `vault`: true or false) says what this Mac has beside the shared tools, for the engine's placing. `hashList` names the file of the private word list as salted hashes, read at each start. `listCommand` is `CELL_SPILLPROOF_LIST_COMMAND`. Keep `hashList` while the pinned Spillproof reads hashes only. With neither, a push to a public repository is refused.
+- `startCheck` in the settings (`{ "command": "...", "machine": "..." }`) is `CELL_START_CHECK` and `CELL_MACHINE`: a command that must pass on this Mac before each job starts there ([start-checks](../reference/start-check.md)).
 
 ## Set up a Mac with the five things
 

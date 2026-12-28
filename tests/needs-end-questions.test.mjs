@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { question } from '../src/until.mjs';
-import { ask, settleUnneeded, needEnded, UNNEEDED_FIRST, UNNEEDED_LAST } from '../src/questions.mjs';
+import { ask, settleUnneeded, needEnded, needOfQuestion, UNNEEDED_FIRST, UNNEEDED_LAST } from '../src/questions.mjs';
 
 const Q = (need, o = {}) => ({ need, text: 'Which way?', choices: [{ label: 'Left', description: 'It goes left.' }, { label: 'Right', description: 'It goes right.' }], suggestion: 'Left', evidence: ['e'], class: 'owner', ...o });
 const world = () => { let t = 1000; return open(':memory:', { now: () => ++t }); };
@@ -159,8 +159,8 @@ test('the first start gives an old question a need from what holds it, and close
   assert.equal(db.kv(UNNEEDED_FIRST), null);
   assert.equal(settleUnneeded(db), 0, 'both needs still hold');
   assert.ok(db.kv(UNNEEDED_FIRST) !== null && db.kv(UNNEEDED_LAST) !== null);
-  assert.deepEqual(JSON.parse(db.kv('need:F-1:1')), { kind: 'ticket' });
-  assert.deepEqual(JSON.parse(db.kv('need:F-2:1')), { kind: 'repository' });
+  assert.deepEqual(needOfQuestion(db, 'F-1', { round: 1 }), { kind: 'ticket' });
+  assert.deepEqual(needOfQuestion(db, 'F-2', { round: 1 }), { kind: 'repository' });
   db.upsertTicket({ id: 'F-2', source: 'local', repo: 'web' });
   assert.equal(settleUnneeded(db), 1);
   assert.ok(db.openQuestion('F-1'));

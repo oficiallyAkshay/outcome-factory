@@ -112,10 +112,11 @@ test('the dashboard counts slots like the planner: a run that only re-checks its
 test('stats give stage counts, slots per lane, and claim-to-done times', async () => {
   let t = 0;
   const db = open(':memory:', { now: () => t });
-  db.upsertTicket({ id: 'A', source: 't', intent: 'closed' });
+  db.upsertTicket({ id: 'A', source: 't' });
   db.upsertTicket({ id: 'B', source: 't', intent: 'closed' });
   db.upsertTicket({ id: 'C', source: 't' });
   for (let i = 0; i < 10; i++) { t = i * 1000; db.startRun({ id: `d${i}`, ticket: 'A', job: 'build', lane: 'main' }); t += (i + 1) * 10; db.moveRun(`d${i}`, ['running','waiting'], 'done'); }
+  db.upsertTicket({ id: 'A', source: 't', intent: 'closed' });
   db.startRun({ id: 'live', ticket: 'C', job: 'build', lane: 'main' });
   const { srv, base } = await serve(db, { lanes: [{ id: 'main', catchAll: true, slots: 2 }], pools: [{ id: 'audits', jobs: ['audit'], slots: 1 }] });
   const s = await (await fetch(`${base}/api/stats`)).json();
@@ -1428,5 +1429,33 @@ test('POST /api/tickets/:id/restart takes a done ticket back to work only with a
   await apply(db);
   assert.equal(db.ticket('D-1').stage, 'ready');
   assert.match(db.entries('D-1', 'note').at(-1).body.text, /live load/);
+  srv.close();
+});
+
+test('GET / on the engine returns index.html as it is, with no token in the page', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-web-'));
+  const html = '<html><head></head><body>hi</body></html>';
+  writeFileSync(join(dir, 'index.html'), html);
+  const { srv, base } = await serve(open(), { web: dir, token: 'sekret-page-token' });
+  try {
+    const page = await (await fetch(`${base}/`)).text();
+    assert.equal(page, html);
+    assert.ok(!page.includes('of-token') && !page.includes('sekret-page-token'));
+  } finally { srv.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('an answer keeps card and by only when the owner pressed a page or file card on a real question', async () => {
+  const db = open();
+  const { srv, base } = await serve(db, { token: 's' });
+  const post = (id, body) => fetch(`${base}/api/tickets/${id}/answer`, { method: 'POST', headers: { authorization: 'Bearer s' }, body: JSON.stringify(body) });
+  const mk = id => { db.upsertTicket({ id, source: 't' }); ask(db, id, { need: { kind: 'ticket' }, suggestion: 'yes', evidence: 'a test', text: 'Fine?', choices: ['Yes', 'No'] }); };
+  const cases = { 'R-page': { by: 'owner', card: 'page' }, 'R-file': { by: 'owner', card: 'file' }, 'R-old': { by: 'owner' }, 'R-sup': { card: 'page' }, 'press-test': { by: 'owner', card: 'page' }, 'planted-pages': { by: 'owner', card: 'file' } };
+  for (const id of Object.keys(cases)) { mk(id); assert.equal((await post(id, { round: 1, choice: 'Yes', ...cases[id] })).status, 201); }
+  await apply(db);
+  const body = id => db.entries(id, 'answer')[0]?.body ?? assert.fail(`no answer for ${id}`);
+  assert.deepEqual([body('R-page').by, body('R-page').card], ['owner', 'page'], 'the page card');
+  assert.deepEqual([body('R-file').by, body('R-file').card], ['owner', 'file'], 'the file card');
+  assert.deepEqual([body('R-old').by, 'card' in body('R-old')], ['owner', false], 'the old card stores no card');
+  for (const id of ['R-sup', 'press-test', 'planted-pages']) assert.deepEqual([('by' in body(id)), ('card' in body(id))], [false, false], `${id} does not count`);
   srv.close();
 });

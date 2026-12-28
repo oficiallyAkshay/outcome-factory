@@ -12,7 +12,7 @@ import { choiceFaults, askAgain, reportFaults, settledFaults, askSettled } from 
 import { keep, isRef } from './pictures.mjs';
 import { isDocument, keepDocument, textOf, lostDocument } from './documents.mjs';
 import { budgetHold, budgetOver } from './actions-budget.mjs';
-import { landingState, landingFault, openBefore, landNow, mayLand, mergesOf, needsLook, branchOf, landWait, holdLanding, endLandWait, landNews, freeRound, failsAsMain, afterNext, LAND, LAND_NEWS, STILL_RUNS_MS, CANCEL_WAIT_MS, QUIET_MS, START_MS, LONG_MS } from './landing.mjs';
+import { landingState, landingFault, roundsSpent, openBefore, landNow, mayLand, mergesOf, needsLook, branchOf, landWait, holdLanding, endLandWait, landNews, freeRound, failsAsMain, afterNext, LAND, LAND_NEWS, STILL_RUNS_MS, CANCEL_WAIT_MS, QUIET_MS, START_MS, LONG_MS } from './landing.mjs';
 import { oneLook } from './one-look.mjs';
 import { NO_CHANGE } from '../adapters/github.mjs';
 import { redTests, waitMain, waitsMain, isRepair, MAIN_PASSED } from './main-red.mjs';
@@ -157,7 +157,8 @@ export function builtins(adapters, rules = {}) {
       const { run, ticket } = ctx;
       const cwd = await adapters.agent?.dir?.({ run, ticket });
       const git = args => exec('git', args, { cwd: cwd ?? undefined, timeout: 60000 }).catch(() => '');
-      const base = (await git(['merge-base', 'HEAD', 'origin/HEAD'])).trim() || (await git(['merge-base', 'HEAD', 'origin/main'])).trim();
+      const remote = adapters.agent?.remote ?? 'origin', want = adapters.agent?.base; // the remote and base branch the landing reads
+      const base = (want ? (await git(['merge-base', 'HEAD', `${remote}/${want}`])).trim() : '') || (await git(['merge-base', 'HEAD', `${remote}/HEAD`])).trim() || (await git(['merge-base', 'HEAD', `${remote}/main`])).trim();
       const files = (await git(['diff', '--name-only', base || 'HEAD'])).split('\n').map(f => f.trim()).filter(Boolean);
       return pageFiles(files, f => SCREEN.test(f)).length > 0 && (!ctx.db || await unlanded(ctx)); // a landed change has nothing left to review
     },
@@ -407,10 +408,31 @@ export function builtins(adapters, rules = {}) {
       }
       // A clean pull request its agent was already sent back for, at the same commit, and still not merged: the engine merges it, with the head it read, rather than send it back again and again.
       const sent = db.entries(ticket.id, 'instruction').filter(x => x.key.startsWith(`redo:${run}:`) && x.body?.landing === 'green' && (x.body.head ?? null) === (s.p?.head ?? null)).length;
-      if (s.on === 'green' && n !== null && s.p?.head && sent && !s.p.refused && !s.p.behind && !s.p.unknown && !s.p.checks?.missing?.length && !s.p.checks?.onMain?.length && own.mergePr) {
-        const done = await Promise.resolve(own.mergePr(n, s.p.head)).then(() => true, e => { if (e?.retryAt || e?.rateLimited) throw e; return false; });
+      // No round is left to send the agent back with (red checks of an unrelated cause spent them, then the checks of a new head passed): the engine merges the clean pull request, since a send-back would only fail the step.
+      const noRounds = s.on === 'green' && roundsSpent(db, { run, ticket, sid: ctx.key?.slice(run.length + 1) ?? '', max: ctx.step?.maxRedo ?? 2 });
+      // A required check that never started, after the agent was told at this commit, is one only an outside poster can set (a status posted from another machine): another send-back changes nothing, so the run waits for its message.
+      // A rule of the repository that blocks a clean pull request (a review, a ruleset) is no work of the agent either: it waits for GitHub's message.
+      // Checks that fail on main too (the agent was told to end its turn): another send-back at the same commit changes nothing, so the run waits for main to pass.
+      // GitHub has not yet said whether it merges (mergeability unsettled): the agent can do nothing and the engine cannot merge, so it looks again.
+      if (s.on === 'green' && n !== null && (sent || noRounds) && (s.p?.checks?.missing?.length || s.p?.checks?.onMain?.length || s.p?.refused === 'blocked' || s.p?.refused === 'draft' || s.p?.behind || s.p?.unknown)) return holdOn({ pr: n, head: s.p.head ?? null, next: looked + QUIET_MS });
+      if (s.on === 'green' && n !== null && s.p?.head && (sent || noRounds) && !s.p.refused && !s.p.behind && !s.p.unknown && !s.p.checks?.missing?.length && !s.p.checks?.onMain?.length && own.mergePr) {
+        let mergeError = null;
+        const done = await Promise.resolve(own.mergePr(n, s.p.head)).then(() => true, e => { if (e?.retryAt || e?.rateLimited) throw e; mergeError = String(e?.message ?? e).slice(0, 400); return false; });
         if (done) return holdOn({ pr: n, head: s.p.head, next: looked + START_MS });
+        // A first refusal at a commit is often GitHub's own lag (the base moved, a status not yet settled): the engine looks again once before it sends the agent back for it.
+        const seen = `merge-seen:${run}:${s.p.head}`;
+        if (!db.entrySeq(seen)) {
+          db.addEntry({ ticket: ticket.id, kind: 'finding', key: seen, body: { run, error: mergeError } });
+          return holdOn({ pr: n, head: s.p.head, next: looked + QUIET_MS });
+        }
+        // A refusal at the same commit, after the agent was told one (GitHub words it a little differently each time, so the text is not compared): no agent can clear it by being sent back again, so the run waits for GitHub's next message.
+        const refusal = `merge-refused:${run}:${s.p.head}`, told = db.entries(ticket.id, 'finding').find(x => x.key === refusal)?.body;
+        if (told) return holdOn({ pr: n, head: s.p.head, next: looked + QUIET_MS });
+        db.addEntry({ ticket: ticket.id, kind: 'finding', key: refusal, body: { error: mergeError, at: looked } });
+        throw back({ ...s, mergeError });
       }
+      // A clean pull request whose head was not read, after the agent was told: no new send-back says more, so the run waits for GitHub's next message.
+      if (s.on === 'green' && n !== null && (sent || noRounds) && !s.p?.head) return holdOn({ pr: n, head: s.p.head ?? null, next: looked + QUIET_MS });
       throw back(s);
     })),
     'github.deploy.done': async ({ db, run, ticket, outputs }) => {
@@ -461,6 +483,11 @@ const lastAudit = (db, id) => { const e = db.entries(id, 'note').filter(e => e.k
 // An error the review step is sent back for once: `reask` is the instruction its agent reads on the second try.
 const reask = (message, text) => Object.assign(new Error(message), { reask: text });
 // The fields a review's ticket may carry; the engine sets every other one (id, stage, parent) itself.
+// The only role a review plan may give a ticket it files; any other role (revert, engine, main-repair) is the engine's to set.
+const PLAN_ROLES = Object.freeze(['owner-review']);
+const planRoles = t => (Array.isArray(t.roles) ? t.roles : []).filter(r => PLAN_ROLES.includes(r));
+// A review's plan keeps only the roles planRoles allows, on every node and leaf, children included.
+const planClean = n => !n || typeof n !== 'object' ? n : { ...n, ...(n.roles ? { roles: planRoles(n) } : {}), ...(Array.isArray(n.children) ? { children: n.children.map(planClean) } : {}) };
 const TICKET_FIELDS = ['title', 'body', 'line', 'blockedBy', 'job', 'kind', 'repo', 'roles', 'outcome', 'covered', 'separate', 'again'];
 const reviewRedo = e => `The engine could not apply your review: ${String(e?.message ?? e).slice(0, 3000)}. You only judge and plan: do not change files, commit or file tickets yourself; the engine files the tickets of your plan. Send the whole RESULT line again with a corrected verdict and plan. A ticket carries only ${TICKET_FIELDS.join(', ')}.`;
 
@@ -654,7 +681,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     for (const [i, f] of items.entries()) {
       const errors = f?.children?.length ? planErrors(f, { machines: withEngine(rules.filing?.machines), repoInfo: rules.repoInfo }) : [];
       if (errors.length && !asked) throw reask(`the filing plan is invalid: ${errors.join('; ')}`, `The engine refused your filing plan: ${errors.join('; ')}. Send the whole RESULT line again with a valid plan (schemas/plan.json: title, goal, lines, line, repo, reuse, children; a leaf has title, body, done, repo, line, needs).`);
-      plans.push({ plan: f?.children?.length && !errors.length ? f : itemPlan(f), line: f?.line, answer: f?.answer ?? null, i, ok: !errors.length });
+      plans.push({ plan: planClean(f?.children?.length && !errors.length ? f : itemPlan(f)), line: f?.line, answer: f?.answer ?? null, i, ok: !errors.length });
     }
     // Every picked finding must be accounted for: covered by a ticket (`covers`), left out (`skipped`) or asked about (`ask`). A plan
     // that uses `covers` and leaves a pick out is sent back once; after that the fallback files the missing ones.
@@ -912,7 +939,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     const later = laterHead(db, ticket.id, t.outcome);
     // One cause, one ticket (src/fixes.mjs coveredBy): a fix that an open build ticket of the whole outcome already covers (the
     // review names it in `covered`, or its title is a near-copy) is not filed again under another line. That ticket takes the line.
-    const plain = !later && !t.kind && !t.roles?.length && t.line != null && ![t.line].flat().some(n => fresh.has(n)) && !db.entries(ticket.id, 'made').some(e => e.key === `made:${run}:${i}`);
+    const plain = !later && !t.kind && !planRoles(t).length && t.line != null && ![t.line].flat().some(n => fresh.has(n)) && !db.entries(ticket.id, 'made').some(e => e.key === `made:${run}:${i}`);
     const had = plain ? coveredBy(db, ticket.id, t) : null, on = had ? [t.line].flat().map(n => linkLine(db, ticket.id, had, n)) : [];
     if (on.length && on.every(Boolean)) {
       db.addEntry({ ticket: ticket.id, kind: 'note', key: `covered:${run}:${i}`, body: { text: `Not filed: "${String(t.title).slice(0, 120)}". ${had} is open in this outcome and already covers the cause, so line ${[t.line].flat().join(', ')} is linked to ${on[0]}.` } });
@@ -921,7 +948,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     }
     const moved = later ? await moveLine(db, adapters, ticket.id, later, t.line) : null;
     if (moved) gone.push(moved.from);
-    const id = await fileChild(db, adapters, ticket.id, { title: moved?.key ? withKey(t.title, moved.key) : t.title, body: withReasons(t), blockers, job: t.job ?? adapters.tracker?.defaultJob ?? 'build', ...(t.kind ? { kind: t.kind } : {}), ...(t.repo ? { repo: t.repo } : {}), ...(t.roles?.length ? { roles: t.roles } : {}), line: later ? moved?.line ?? null : t.line ?? null, key: `made:${run}:${i}`, ...([t.line].flat().some(n => fresh.has(n)) ? { session: true } : {}), ...(later ? { under: later } : {}) });
+    const id = await fileChild(db, adapters, ticket.id, { title: moved?.key ? withKey(t.title, moved.key) : t.title, body: withReasons(t), blockers, job: t.job ?? adapters.tracker?.defaultJob ?? 'build', ...(t.kind ? { kind: t.kind } : {}), ...(t.repo ? { repo: t.repo } : {}), ...(planRoles(t).length ? { roles: planRoles(t) } : {}), line: later ? moved?.line ?? null : t.line ?? null, key: `made:${run}:${i}`, ...([t.line].flat().some(n => fresh.has(n)) ? { session: true } : {}), ...(later ? { under: later } : {}) });
     if (later) db.addEntry({ ticket: ticket.id, kind: 'note', key: `later:${run}:${i}`, body: { text: `Filed ${id} under ${later}, which waits on this outcome${moved ? `, and moved the line "${moved.from.text}" there` : ''}.` } });
     if (t.covers?.length && !db.entries(id, 'covers').length) db.addEntry({ ticket: id, kind: 'covers', key: `covers:${id}`, body: { keys: t.covers.map(String), source: ticket.id } });
     at.set(i, id); ids.push(id);

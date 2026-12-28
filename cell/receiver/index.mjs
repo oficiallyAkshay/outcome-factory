@@ -19,6 +19,7 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
+import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { retiring, endLeft, exec as defaultExec, stateFolder, writeState, KILL_GRACE_MS, JOB_ID_PART, JOB_ID_RE, sameAddress, validAddress, PROTOCOL_VERSION, REMOTE_MAX_TIMEOUT_MINUTES, BUILT_IN_KINDS, MESSAGE_MAX_BYTES, STEP_MAX, STEPS_MAX } from './lib.mjs';
@@ -252,12 +253,20 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 	// The step lines the hook has written since the last read, masked and cut.
 	function readSteps(job) {
 		hideLent(job);
-		let lines;
-		try { lines = fs.readFileSync(job.stepFile, 'utf8').split('\n').slice(0, -1); } catch { return; }
-		const fresh = lines.slice(job.stepsRead);
-		if (!fresh.length) return;
-		job.stepsRead = lines.length;
-		for (const line of fresh) {
+		if (job.steps.length >= STEPS_MAX) return;
+		let text = '';
+		try {
+			const fd = fs.openSync(job.stepFile, 'r');
+			try {
+				const buf = Buffer.alloc(Math.max(0, fs.fstatSync(fd).size - job.stepsRead));
+				if (buf.length) text = buf.subarray(0, fs.readSync(fd, buf, 0, buf.length, job.stepsRead)).toString('latin1');
+			} finally { fs.closeSync(fd); }
+		} catch { return; }
+		const end = text.lastIndexOf('\n') + 1;
+		if (!end) return;
+		const raw = Buffer.from(text.slice(0, end), 'latin1');
+		job.stepsRead += raw.length;
+		for (const line of raw.toString('utf8').split('\n').slice(0, -1)) {
 			try { addStep(job, JSON.parse(line)); } catch { /* a torn line */ }
 		}
 		wake(job);
@@ -567,8 +576,13 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 		const socketPath = path.join(retiringDir, `${process.pid}.sock`);
 		fs.rmSync(socketPath, { force: true });
 		const side = http.createServer(server.listeners('request')[0]);
-		side.listen(socketPath, () => { server.close(); server.closeIdleConnections(); });
-		return ending.then(() => new Promise(resolve => { side.close(resolve); side.closeAllConnections(); fs.rmSync(socketPath, { force: true }); }));
+		const refuses = address => new Promise(resolve => {
+			const probe = () => { const c = net.connect(address.port, address.family === 'IPv6' ? '::1' : '127.0.0.1'); c.on('connect', () => { c.destroy(); setImmediate(probe); }); c.on('error', () => resolve()); };
+			probe();
+		});
+		const freed = new Promise(resolve => side.listen(socketPath, () => { const address = server.address(); server.close(); server.closeIdleConnections(); resolve(address ? refuses(address) : undefined); }));
+		// `freed` settles once a call to the port is refused, not once close was asked: a caller waits on it and never on a clock.
+		return Object.assign(ending.then(() => new Promise(resolve => { side.close(resolve); side.closeAllConnections(); fs.rmSync(socketPath, { force: true }); })), { freed });
 	};
 	// Takes no new job; resolves once every running one has ended.
 	const drain = () => {

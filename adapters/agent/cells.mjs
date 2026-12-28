@@ -68,7 +68,7 @@ export const limitOf = (db, kind, fallback) => {
 };
 
 // The burst cells (adapters/agent/railway.mjs) the engine knows, each { id, state, url, startedAt, upAt, idleSince, run }.
-export const burstCells = db => db.kvKeys(CELL).map(k => { try { return JSON.parse(db.kv(k)); } catch { return null; } }).filter(Boolean);
+export const burstCells = db => db.kvKeys(CELL).map(k => { try { return db.kvJson(k); } catch { return null; } }).filter(Boolean);
 
 // A job sent to a burst cell is open there until its call ends with the job over (an answer, or a fault the job runner gave back).
 // The job runner's cancel reaches only the production host, never a cell: a job stopped here (a cancelled run, a step past its
@@ -86,7 +86,7 @@ export function cellJob(db, runId, open) {
 // cellsave:<cell id> = { until }: the job of a stopped step may still hold edits no commit holds on that cell. The cell is not removed
 // until its cancel is answered (the job service saves the edits then) or the job's limit and REMOTE_GRACE have passed (railway.mjs sweep).
 export const CELLSAVE = 'cellsave:';
-export const cellSaving = (db, cellId) => { try { return Number(JSON.parse(db.kv(`${CELLSAVE}${cellId}`) ?? 'null')?.until) > db.now(); } catch { return false; } };
+export const cellSaving = (db, cellId) => { try { return Number(db.kvJson(`${CELLSAVE}${cellId}`)?.until) > db.now(); } catch { return false; } };
 // The step's job was stopped here while it ran on its cell: the cell is not used again, and the run is placed again.
 export function cellStopped(db, runId, why) {
   const id = cellAt(db, runId);
@@ -187,9 +187,10 @@ export function farLost(db, runId, e, downSec, { hereOk = true } = {}) {
 
 // Refusals before any job started, by their words (the branch, the numbers and the ids in them aside): REFUSALS_ALARM tickets refused
 // alike within REFUSALS_MS are one fault of the job sender, so they raise one alarm, never one for each ticket. It ends with the first
-// job taken once no such row of refusals is left (farWorked).
+// job taken once no row of refusals is left (farWorked): a row still in the window means the fault goes on, and ending the alarm then
+// made it recover and raise again when the next equal refusals came (recovered 3 times in a day).
 const REFUSALS = 'refusals', REFUSALS_ALARM = 3, REFUSALS_MS = 30 * 60_000;
-const refusalsOf = db => { let all = []; try { all = JSON.parse(db.kv(REFUSALS) ?? '[]'); } catch {} return all.filter(x => db.now() - x.at < REFUSALS_MS); };
+const refusalsOf = db => { let all = []; try { all = (db.kvJson(REFUSALS) ?? []); } catch {} return all.filter(x => db.now() - x.at < REFUSALS_MS); };
 const alike = (all, words) => new Set(all.filter(x => x.words === words).map(x => x.ticket)).size;
 function noteRefusal(db, runId, text) {
   const words = text.replace(/\S*[\d/]\S*/g, '#').slice(0, 300), all = [...refusalsOf(db), { ticket: db.run(runId)?.ticket ?? runId, words, at: db.now() }].slice(-200);
@@ -211,7 +212,7 @@ function farHold(db, downSec, why, full = false) {
   db.kv(DOWN, now + win);
   db.kv(DOWN_WHY, String(why).slice(0, 600));
   if (full) return;
-  const was = (() => { try { return JSON.parse(db.kv(OUT) ?? 'null'); } catch { return null; } })();
+  const was = db.kvJson(OUT);
   const since = was && now - was.last <= 2 * win ? was.since : now;
   db.kv(OUT, JSON.stringify({ since, last: now }));
   const min = Math.round((now - since) / 60_000);
@@ -236,7 +237,7 @@ export function farFailed(db, runId, e, downSec, branch = null) {
   // An answer the job runner gave again from its store (the same request, sent again) says nothing of the machine or the link.
   if (!e?.remote || e.pushRefused || e.limitHit || REPLAYED.test(String(e.message ?? '')) || String(placeOf(db, runId) ?? '').startsWith('burst:')) return;
   const words = (branch ? String(e.message ?? e).split(branch).join('') : String(e.message ?? e)).replace(/\b[0-9a-f]{7,64}\b|\d+/gi, '#').slice(0, 300);
-  const was = (() => { try { return JSON.parse(db.kv(FAILS) ?? 'null'); } catch { return null; } })();
+  const was = db.kvJson(FAILS);
   const n = was?.words === words ? was.n + 1 : 1;
   db.kv(FAILS, JSON.stringify({ words, n }));
   // The card shows the first 120 characters of the reason: what the job runner said comes first, without its "[name] " tag, and the
@@ -245,4 +246,4 @@ export function farFailed(db, runId, e, downSec, branch = null) {
 }
 
 // A job there that answered ends the row of failures.
-export const farWorked = (db, runId) => { if (db.kv(REFUSALS) !== null) { const all = refusalsOf(db); if (!all.some(x => alike(all, x.words) >= REFUSALS_ALARM)) { healed(db, 'job-refused'); if (!all.length) db.kvDelete(REFUSALS); } } if (String(placeOf(db, runId) ?? '').startsWith('burst:')) db.kvDelete(NOROOM); else db.kvDelete(FAILS); };
+export const farWorked = (db, runId) => { if (db.kv(REFUSALS) !== null) { const all = refusalsOf(db); if (!all.length) { healed(db, 'job-refused'); db.kvDelete(REFUSALS); } } if (String(placeOf(db, runId) ?? '').startsWith('burst:')) db.kvDelete(NOROOM); else db.kvDelete(FAILS); };

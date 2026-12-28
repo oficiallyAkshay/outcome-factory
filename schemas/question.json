@@ -1,6 +1,7 @@
 {"$id":"question","version":1,"type":"object","additionalProperties":false,"required":["text"],"properties":{
  "text":{"type":"string","minLength":1},
  "choices":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["label"],"properties":{"label":{"type":"string","minLength":1},"description":{"type":"string"},"undoable":{"type":"boolean"},"needsOwner":{"type":"boolean"},"image":{"type":"string","maxLength":1500000},"images":{"type":"array","maxItems":20,"items":{"type":"object","additionalProperties":false,"required":["label","image"],"properties":{"label":{"type":"string","maxLength":80},"image":{"type":"string","minLength":1,"maxLength":1500000}}}}}}},
+ "changes":{"type":"array","maxItems":20,"items":{"type":"object","additionalProperties":false,"required":["name","text","page","pairs"],"properties":{"name":{"type":"string","maxLength":80},"text":{"type":"string","maxLength":300},"page":{"type":"string","maxLength":300},"pairs":{"type":"array","maxItems":10,"items":{"type":"object","additionalProperties":false,"required":["size","before","after"],"properties":{"label":{"type":"string","maxLength":80},"size":{"type":"string","maxLength":40},"before":{"type":"string","maxLength":1500000},"after":{"type":"string","maxLength":1500000}}}}}}},
  "suggestion":{"type":["string","null"]},
  "undoable":{"type":"boolean"},"needsOwner":{"type":"boolean"},
  "commands":{"type":"array","maxItems":20,"items":{"type":"string","minLength":1,"maxLength":8000}},
@@ -12,6 +13,7 @@
  "cause":{"type":"object","additionalProperties":false,"required":["kind","key"],"properties":{"kind":{"enum":["break","hand step","browser","blocker","billing"]},"key":{"type":"string","minLength":1}}},
  "body":{"type":"string","maxLength":4000},
  "page":{"type":"object","additionalProperties":false,"required":["title","id","entry","files"],"properties":{"title":{"type":"string","maxLength":120},"id":{"type":"string"},"entry":{"type":"string"},"files":{"type":"object","additionalProperties":{"type":"string"}},"count":{"type":"integer"},"bytes":{"type":"integer"}}},
+ "npm":{"type":"object","additionalProperties":false,"required":["package","repo","workflow"],"properties":{"package":{"type":"string"},"repo":{"type":"string"},"workflow":{"type":"string"},"environment":{"type":"string"}}},
  "preview":{"type":"object","additionalProperties":false,"required":["commit"],"properties":{"commit":{"type":"string","pattern":"^[0-9a-fA-F]{7,40}$"}}},
  "reports":{"type":"array","maxItems":50,"items":{"type":"string","maxLength":4000}},
  "follows":{"type":"object","additionalProperties":false,"required":["round","said","pictures"],"properties":{"round":{"type":"integer","minimum":1},"asked":{"type":"string"},"said":{"type":"string","minLength":1,"maxLength":4000},"pictures":{"type":"array","maxItems":20,"items":{"type":"object","additionalProperties":false,"required":["caption","image"],"properties":{"caption":{"type":"string"},"description":{"type":"string"},"image":{"type":"string","minLength":1,"maxLength":1500000}}}}}},

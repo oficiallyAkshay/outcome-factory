@@ -1,0 +1,1 @@
+The homepage demo at 390 pixels keeps the story list above the board's floating title card, workstream menu and minimap, so the heading Pick something to build is no longer covered. The demo test now checks that no visible text in the story list, the panel or after Start sits under another element.
