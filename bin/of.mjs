@@ -4,12 +4,12 @@ import { cleanRepos } from '../src/git-cleanup.mjs';
 import { commandRunDeps } from '../src/command-machines.mjs';
 import { jobToken, farLimiterUrl } from '../adapters/agent/job-gh.mjs';
 import { parseArgs } from 'node:util';
-import { mkdirSync, writeFileSync, existsSync, readFileSync, cpSync, rmSync } from 'node:fs';
+import { mkdirSync, writeFileSync, existsSync, readFileSync, cpSync, rmSync, mkdtempSync } from 'node:fs';
 import { join, dirname, resolve, basename } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { execFile, execFileSync, spawn, fork } from 'node:child_process';
 import { watchFront, keepReading } from '../src/front-watch.mjs';
-import { homedir, setPriority } from 'node:os';
+import { homedir, tmpdir, setPriority } from 'node:os';
 import { planGoal } from '../src/outcomes.mjs';
 import { fileURLToPath } from 'node:url';
 import { shapeReport, fixShape } from '../src/audit-shape.mjs';
@@ -46,6 +46,7 @@ import { shipped as shippedCount, REPO as RELEASE_REPO } from '../src/releases-c
 import { watchClonometer } from '../src/clonometer-check.mjs';
 import { chatOpens } from '../src/chat-presses.mjs';
 import { chatsOpens, opensJob } from '../src/chats-opens.mjs';
+import { casesCount, CHAT_CODE } from '../src/chats-cases.mjs';
 import { fileFiling } from '../src/filing-door.mjs';
 import { CHAT_CHECKS, CHAT_CHECK_MISSING } from '../src/chat-checks.mjs';
 import { answersCount, fingerprint, runAnswers, answersJob } from '../src/chat-answers.mjs';
@@ -1202,6 +1203,30 @@ const commands = {
         const r = chatsOpens(db);
         console.log(o.why ? [r.count, ...r.why].join('\n') : r.count);
       } catch (e) { console.error(`chats check opens: cannot read the store: ${String(e?.message ?? e).split('\n')[0]}`); process.exitCode = 1; } finally { db?.close(); }
+      return;
+    }
+    // `chats check cases [--why]`: the listed cases with no passing test in a place they must run, read from the newest finished run on main of the app's repository.
+    if (what === 'cases') {
+      try {
+        const cfg = loadConfig(o.config), c = cfg.chat?.cases ?? {};
+        if (!c.repo) throw new Error('no app repository is set (chat.cases.repo)');
+        const repos = { app: c.repo, engine: c.engineRepo ?? RELEASE_REPO };
+        const hub = w => github({ repo: repos[w], readToken: cfg.adapters?.github?.readToken });
+        const { kernel } = await buildEngine(cfg);
+        const deps = {
+          run: async () => (await hub('app').read(`repos/${repos.app}/actions/workflows/${c.workflow ?? 'chat-cases.yml'}/runs?branch=main&status=completed&per_page=1`)).workflow_runs?.[0] ?? null,
+          result: async run => {
+            const dir = mkdtempSync(join(tmpdir(), 'chat-cases-'));
+            try {
+              await kernel.gh(['run', 'download', String(run.id), '-R', repos.app, '-n', 'chat-cases', '-D', dir], { timeout: 120_000, own: true });
+              return readFileSync(join(dir, 'chat-cases.json'), 'utf8');
+            } finally { rmSync(dir, { recursive: true, force: true }); }
+          },
+          changed: async (w, sha) => ((await hub(w).read(`repos/${repos[w]}/compare/${sha}...main`)).files ?? []).some(f => CHAT_CODE.test(f.filename)),
+        };
+        const r = await casesCount({ list: c.list, deps });
+        console.log(o.why ? [r.count, ...r.why].join('\n') : r.count);
+      } catch (e) { console.error(`chats check cases: ${String(e?.message ?? e).split('\n')[0]}`); process.exitCode = 1; }
       return;
     }
     console.error(`chats check ${what}: not built yet: ${CHAT_CHECK_MISSING[what]}`);
