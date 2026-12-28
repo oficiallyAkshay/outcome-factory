@@ -374,32 +374,32 @@ export const MIGRATIONS = [
 ];
 /** Why a step was started again: the fixed list a loop report names. */
 // Every key family of the intake table, declared once: the prefix (a name ending in ":" or "-" is a prefix; any other is one exact name),
-// the file that owns it and the shape of its value. A write under a name no family covers throws on an engine that starts with
-// `families: true` (bin/of.mjs serve); no two families may cover the same name (checkFamilies, run at every start).
+// the file that owns it and the shape of its value. A write that does not fit the list is refused on a database in memory
+// (the tests) and kept with one log line on a file; no two families may cover the same name (checkFamilies, run at every start).
 const F = (prefix, owner, shape) => ({ prefix, owner, shape });
 export const INTAKE_FAMILIES = [
   F('culprits:count', 'src/culprit-count.mjs', 'json'), F('pick-pairs-swept', 'src/picks.mjs', 'ms'), F('code-pictures-swept', 'src/pictures.mjs', 'ms'),
-  F('faultfree:', 'src/fault-watch.mjs', 'flag'), F('landlook:', 'src/fault-watch.mjs', 'ms'), F('faultnote:', 'src/fixes.mjs', 'ms'),
+  F('faultfree:', 'src/fault-watch.mjs', 'json'), F('landlook:', 'src/fault-watch.mjs', 'text'), F('faultnote:', 'src/fixes.mjs', 'ms'),
   F('retry-post:', 'src/retry-close.mjs', 'flag'), F('retry-closed:', 'src/retry-close.mjs', 'flag'), F('retry-rule-since', 'src/retry-close.mjs', 'ms'),
   F('answer-post:', 'src/questions.mjs', 'flag'), F('qneed:', 'src/questions.mjs', 'json'), F('owner-redo:', 'src/questions.mjs', 'flag'),
   F('unneeded:', 'src/questions.mjs', 'ms'), F('budget:', 'src/actions-budget.mjs', 'json'), F('push:', 'src/push.mjs', 'json'),
   F('capacity', 'src/owner-alerts.mjs', 'ms'), F('runner-changes', 'src/caller.mjs', 'json'), F('lineReasons:', 'src/proof-write.mjs', 'json'),
   F('stayswhy:', 'src/old-marks.mjs', 'text'), F('failedat:', 'adapters/agent/cells.mjs', 'json'), F('cell:moved:', 'src/place.mjs', 'text'), F('cell:goes:', 'src/place.mjs', 'ms'),
   F('place:', 'adapters/agent/remote.mjs', 'text'), F('direct:', 'adapters/agent/remote.mjs', 'text'), F('receiver:down', 'adapters/agent/remote.mjs', 'ms'),
-  F('remote:', 'adapters/agent/remote.mjs', 'json'), F('boundhere:', 'src/old-marks.mjs', 'flag'), F('need:', 'src/old-marks.mjs', 'json'),
+  F('remote:', 'adapters/agent/remote.mjs', 'text'), F('boundhere:', 'src/old-marks.mjs', 'flag'), F('need:', 'src/old-marks.mjs', 'json'),
   F('needlog:', 'src/old-marks.mjs', 'json'), F('releases:shipped', 'src/releases-check.mjs', 'json'), F('intent:owed:', 'src/fixes.mjs', 'text'),
-  F('proofsched:', 'src/proof-schedule.mjs', 'json'), F('proofwait:', 'src/proof-schedule.mjs', 'json'), F('proofwhy:', 'src/proof-why.mjs', 'json'),
-  F('proofunread:', 'src/proof-unread.mjs', 'json'), F('proofprint:', 'src/proof-print.mjs', 'json'), F('prooflook:', 'src/proof-look.mjs', 'json'),
+  F('proofsched:', 'src/proof-schedule.mjs', 'json'), F('proofwait:', 'src/proof-schedule.mjs', 'json'), F('proofwhy:', 'src/proof-why.mjs', 'text'),
+  F('proofunread:', 'src/proof-unread.mjs', 'text'), F('proofprint:', 'src/proof-print.mjs', 'json'), F('prooflook:', 'src/proof-look.mjs', 'text'),
   F('ghpoll:', 'src/github-poll.mjs', 'json'), F('ghfact:', 'src/kept-facts.mjs', 'json'), F('github:', 'src/github-kernel.mjs', 'json'),
   F('page-load:', 'src/page-loads.mjs', 'json'), F('page-planted:', 'src/page-loads.mjs', 'json'), F('page-before:', 'src/page-loads.mjs', 'flag'),
   F('page-name:', 'src/pages.mjs', 'text'), F('page-of:', 'src/pages.mjs', 'text'), F('press:', 'src/page-press.mjs', 'json'),
   F('chat-press:', 'src/chat-presses.mjs', 'json'), F('planted-chat-', 'src/chat-plant.mjs', 'json'),
-  F('chat-plant:runs', 'src/chat-plant.mjs', 'text'), F('chats-press:', 'src/chat-presses.mjs', 'json'), F('chatcase:', 'src/chat-answers.mjs', 'json'), F('ask-cause:', 'src/ask-cause.mjs', 'json'),
+  F('chat-plant:runs', 'src/chat-plant.mjs', 'text'), F('chats-press:', 'src/chat-presses.mjs', 'json'), F('chatcase:', 'src/chat-answers.mjs', 'json'), F('ask-cause:', 'src/ask-cause.mjs', 'text'),
   F('sheets:ask', 'src/sheets.mjs', 'ms'), F('runbook-hash:', 'src/controller.mjs', 'hash'), F('cleared:', 'src/restart-gate.mjs', 'json'),
   F('cleared-dropped:', 'src/restart-gate.mjs', 'json'), F('slotwait:', 'src/router.mjs', 'ms'), F('farheld:', 'src/router.mjs', 'text'),
-  F('heatwait:', 'src/router.mjs', 'ms'), F('noline:', 'src/router.mjs', 'ms'), F('moot:', 'src/moot.mjs', 'ms'), F('keyed:', 'src/outcomes.mjs', 'flag'),
+  F('heatwait:', 'src/router.mjs', 'ms'), F('noline:', 'src/router.mjs', 'ms'), F('moot:', 'src/moot.mjs', 'json'), F('keyed:', 'src/outcomes.mjs', 'flag'),
   F('send:', 'src/outcomes.mjs', 'json'), F('engine:version', 'src/engine.mjs', 'text'), F('engine:claude-login', 'src/controller.mjs', 'json'),
-  F('engine:claude-credit', 'src/controller.mjs', 'json'), F('oldwait:', 'src/old-waits.mjs', 'json'), F('hook:', 'src/hook-health.mjs', 'ms'),
+  F('engine:claude-credit', 'src/controller.mjs', 'json'), F('oldwait:', 'src/old-waits.mjs', 'text'), F('hook:', 'src/hook-health.mjs', 'ms'),
   F('noability-asked:', 'src/old-marks.mjs', 'json'), F('no-ability:', 'src/old-marks.mjs', 'json'), F('refusal:', 'src/refused-call.mjs', 'hash'),
   F('refusalparts:', 'src/refused-call.mjs', 'json'), F('engine-opened:', 'src/inputs.mjs', 'ms'), F('look-after:', 'src/runner.mjs', 'ms'),
   F('merges:', 'src/runner.mjs', 'json'), F('finished:', 'src/runner.mjs', 'json'), F('savedSig:', 'src/controller.mjs', 'hash'),
@@ -418,9 +418,13 @@ export const INTAKE_FAMILIES = [
   F('unfiled-named', 'src/unstick.mjs', 'json'), F('stream-set:', 'src/unstick.mjs', 'json'), F('cells:limit:', 'src/slot-counts.mjs', 'ms'),
   F('status:asked:', 'src/controller.mjs', 'ms'), F('pickwait:', 'src/controller.mjs', 'ms'), F('restart-spread:', 'src/controller.mjs', 'json'),
   F('mainred:', 'src/main-red.mjs', 'text'), F('mainwait:', 'src/main-red.mjs', 'ms'), F('parked-by-hand:', 'src/hand-park.mjs', 'ms'),
-  F('burst:', 'adapters/agent/railway.mjs', 'json'), F('cellsave:', 'adapters/agent/cells.mjs', 'json'), F('pushfaults:', 'adapters/agent/cells.mjs', 'json'),
-  F('report:', 'src/report.mjs', 'json'), F('livecheck:', 'src/live-check.mjs', 'json'), F('linear:', 'adapters/tracker/linear.mjs', 'json'),
+  F('burst:', 'adapters/agent/railway.mjs', 'text'), F('cellsave:', 'adapters/agent/cells.mjs', 'json'), F('pushfaults:', 'adapters/agent/cells.mjs', 'text'),
+  F('report:', 'src/report.mjs', 'text'), F('livecheck:', 'src/live-check.mjs', 'json'), F('linear:', 'adapters/tracker/linear.mjs', 'text'),
   F('github-issues:', 'adapters/tracker/github-issues.mjs', 'json'), F('limiter:', 'src/limiter.mjs', 'json'), F('tracker:', 'adapters/tracker/core.mjs', 'json'),
+  F('page-cursor', 'src/page-loads.mjs', 'text'), F('lastmsg:', 'adapters/agent/cli.mjs', 'text'), F('lastacts:', 'adapters/agent/cli.mjs', 'text'),
+  F('remote-answer:', 'adapters/agent/cli.mjs', 'json'), F('remote-noanswer:', 'adapters/agent/cli.mjs', 'json'), F('line-links:', 'src/line-links.mjs', 'json'),
+  F('build-filing:', 'src/end-checks.mjs', 'json'), F('unfinished:', 'src/fixes.mjs', 'text'), F('diagnose:', 'src/fixes.mjs', 'text'),
+  F('watchfix:', 'src/fixes.mjs', 'text'), F('unchanged:', 'src/controller.mjs', 'json'), F('left:', 'adapters/agent/remote.mjs', 'text'),
   F('alarm:', 'src/fixes.mjs', 'text'), F('update:last', 'bin/of.mjs', 'ms'), F('home-opens:n', 'bin/of.mjs', 'json'),
 ];
 // One check of an entry's body against the shape of its kind: addEntry, rewriteEntry and patchEntry all run it.
@@ -946,6 +950,7 @@ export function openReader(path, timeout = null) {
 
 export function open(path = ':memory:', { now = () => Date.now(), copyTo = null, pack: packCopies = false, log = m => console.error(m), check = false, job = false, families = false } = {}) {
   const overlaps = checkFamilies();
+  const toldFamilies = new Set(); // the families whose wrong value was already logged
   if (overlaps.length) throw new Error(`intake families overlap: ${overlaps.join('; ')}`);
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
   const existed = path !== ':memory:' && existsSync(path) && statSync(path).size > 0;
@@ -2349,10 +2354,12 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       }
       if (value === undefined) return st('SELECT value FROM intake WHERE name=?').one(name)?.value ?? null;
       if (families || job) {
-        const fam = ownerOfKey(name);
-        if (!fam) throw new Error(`intake name ${name} is under no declared family (INTAKE_FAMILIES in src/db.mjs)`);
-        const bad = SHAPE_CHECKS[fam.shape]?.(String(value));
-        if (bad) throw new Error(`intake name ${name} must be shape ${fam.shape}: ${bad}`);
+        const fam = ownerOfKey(name), bad = fam && SHAPE_CHECKS[fam.shape]?.(String(value));
+        const wrong = !fam ? `intake name ${name} is under no declared family (INTAKE_FAMILIES in src/db.mjs)` : bad ? `intake name ${name} must be shape ${fam.shape}: ${bad}` : null;
+        // A wrong row of the list is a fault of the list, never of the work: a database in memory (a test) refuses the write, and a
+        // file keeps the value and says so once for each family. Refusing stopped every proof check of a live board (2026-12-28).
+        if (wrong && path === ':memory:') throw new Error(wrong);
+        if (wrong && !toldFamilies.has(fam?.prefix ?? name.split(':')[0])) { toldFamilies.add(fam?.prefix ?? name.split(':')[0]); log(`${wrong}; kept`); }
       }
       st('INSERT INTO intake (name,value) VALUES (?,?) ON CONFLICT(name) DO UPDATE SET value=excluded.value').run(name, String(value));
       return value;
