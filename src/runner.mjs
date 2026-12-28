@@ -31,6 +31,7 @@ import { planWait, applyMove } from './wait-link.mjs';
 import { classify, isAgentTimeout, isLocalFault, isRateFault, isServerFault, isStopFault, isTrackerLimit } from './error-kind.mjs';
 import { askFailure, failureAnswer, holdFailure, heldFailure } from './failure.mjs';
 import { openCause, joinHold, labelsOf, blockedCause } from './cause.mjs';
+import { keyOf as notNowKey, isOff as notNowOff, endPutOff as endNotNow } from './not-now.mjs';
 import { npmGate, endPutOff, noteAsked, untypedNpmSetup, npmFaults, NPM_BACK } from './npm-setup.mjs';
 import { fault } from './engine-alarm.mjs';
 import { causeOf, causeKey, grantedRound, unperformed, askUnperformed } from './ask-cause.mjs';
@@ -973,6 +974,12 @@ async function askBlocked(db, e, { run, sid, at, step, ticket, adapters, rules, 
     const round = await raise(db, ticket.id, { need: { kind: 'step', step: sid }, ...g.card }, adapters, rules);
     db.setStep(run, sid, 'waiting', { asked: round, question: g.card.text, until: question(ticket.id, round) });
     return { state: 'waiting', step: sid, asked: round };
+  }
+  // A question about a thing the owner already put off with Not now raises nothing, however its words read: the build is told to take its way for "no" (src/not-now.mjs).
+  const offKey = step.kind === 'agent' ? notNowKey(e.question, ticket.repo) : null;
+  if (offKey && notNowOff(db, offKey)) {
+    const text = `${endNotNow(db, ticket.id, offKey)} Send the whole RESULT line again.`;
+    return refuse(`not-now:${at}`, text) ? AGAIN : failStep(db, run, sid, Object.assign(new Error(`asked about something the owner put off with Not now: ${offKey}`), { kind: 'fatal', shape: true }), rules.classes);
   }
   const { files = [], attachments: kept = [], lost = [], withdrawn, page: pageAsked = null, ...q } = e.question;
   delete q.npm;

@@ -2,6 +2,7 @@
 // an answer names a choice only when it is that choice exactly (its label); any other words are a free-text answer.
 // No timers: a question stays open until it is answered. A ticket has at most one open question.
 import { answered as npmAnswered } from './npm-setup.mjs';
+import { answered as notNowAnswered } from './not-now.mjs';
 import { startFollow } from './live-follow.mjs';
 import { approvalKey, protectedOnly, refusal, refusalLines, KEY_SHAPES, inCommit } from './screen.mjs';
 import { LAND_MARK } from './landing-step.mjs';
@@ -837,7 +838,7 @@ export function answer(db, ticket, { round, choice = null, text = '', note, by, 
     const named = choiceOf(q.body, { choice, text });
     db.addEntry({ ticket, kind: 'answer', round, body: { choice: named ?? choice, text, ...(note === undefined ? {} : { note }), ...whoOf(ticket, by, card) }, key: `a:${ticket}:${round}` });
     db.kv(`${ANSWER_OWED}${ticket}:${round}`, '1'); // the tracker copy is owed (repost)
-    npmAnswered(db, ticket, q, named ?? choice); // a card for npm setup: Not now puts the package off, Set up npm records the setup
+    if (!npmAnswered(db, ticket, q, named ?? choice)) notNowAnswered(db, ticket, q, named ?? choice); // a card for npm setup: Not now puts the package off, Set up npm records the setup; any other question with commands: Not now puts that thing off (src/not-now.mjs)
     startFollow(db, ticket, round, q.body.changes, kept); // each page change of the question is followed to its live page (src/live-follow.mjs)
     // The runner writes the same key for a step that waited on this round, so the two never both deliver.
     db.addEntry({ ticket, kind: 'instruction', key: `answer:${ticket}:${round}`, body: { text: answerInstruction(q.body.asked ?? [q.body.text, q.body.body].filter(Boolean).join('\n'), named ?? choice, text, db, ticket) } });

@@ -36,9 +36,10 @@ import { settings, saveSettings, saveLanes, saveLaneOrder, setLaneMode, setLaneS
 import { assertValid } from './schema.mjs';
 import { bodySpec, bodyFaults } from './request-bodies.mjs';
 import { reopenForPicks } from './picks.mjs';
+import { listOff, startNotNow } from './not-now.mjs';
 import { isOff, askedOf, startSetup, recordsOf as npmRecords, advanceSteps } from './npm-setup.mjs';
 import { runSetup, stopSetup, isActive, unfinished, sweepTemp } from './npm-run.mjs';
-import { rewriteQuestion, settleUnneeded } from './questions.mjs';
+import { rewriteQuestion, settleUnneeded, ask as askQuestion, post as postQuestion } from './questions.mjs';
 import { keepSpot } from './spot.mjs';
 import { tracked, doneWhenDetail, CANCEL_CAUSES, OPEN_RUN, CLOSED_STAGE } from './stage.mjs';
 import { coverFaults, writeProofs, writeReasons } from './proof-write.mjs';
@@ -932,6 +933,30 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       if (!pkg) throw httpError(400, 'package is the name on npm');
       if (!isOff(db, pkg) && !askedOf(db, pkg).some(x => x.state === 'ended')) throw httpError(404, 'that package is not put off');
       json(res, 200, { package: pkg, opened: startSetup(db, pkg, { tracker: tracker?.name, fields: b.fields ?? null }) });
+    } },
+    // What the owner put off with Not now: the thing, his choice, the date, the ticket and the button that starts it (src/not-now.mjs).
+    { method: 'GET', path: '/api/not-now', handler: ({ res }) => json(res, 200, listOff(db)) },
+    // Start an entry of the list: it is cleared, the question is asked again on its ticket, and a ticket that ended for it opens again.
+    // An npm setup entry starts its setup instead. 200 { key, opened, round? }; 400 without a key; 404 when it is not put off.
+    { method: 'POST', path: '/api/not-now/start', handler: async ({ req, res }) => {
+      await ownerOnly(req, 'starts a thing put off');
+      const b = await body(req), key = typeof b.key === 'string' ? b.key.trim() : '';
+      if (!key) throw httpError(400, 'key is the key of an entry of the list');
+      if (key.startsWith('npm:')) {
+        if (!listOff(db).some(x => x.key === key)) throw httpError(404, 'that is not put off');
+        json(res, 200, { key, opened: startSetup(db, key.slice(4), { tracker: tracker?.name }) });
+        return;
+      }
+      const r = startNotNow(db, key, { tracker: tracker?.name });
+      if (!r) throw httpError(404, 'that is not put off');
+      let round = null;
+      if (r.question?.text && r.ticket) {
+        const before = db.entries(r.ticket, 'question').length;
+        round = askQuestion(db, r.ticket, { classes: rules.classes, ...r.question });
+        if (round > before) await postQuestion(db, r.ticket, round, { tracker }, { classes: rules.classes });
+      }
+      db.wake();
+      json(res, 200, { key, opened: r.opened, ...(round ? { round } : {}) });
     } },
     // Run the setup steps of a package (src/npm-run.mjs): the owner's press on Set up npm, or on Try again after a step failed. It starts from the
     // first step not done. Only the owner presses it: a build session is refused. 202 { package, started }; 409 while one runs; 404 with no setup.
