@@ -281,9 +281,10 @@ function blockerRule(db, idx, adapters, rules, todo) {
   const view = db.board?.();
   const waiting = view?.byId === idx.byId ? (view.blockWaiters ??= idx.all.filter(t => t.blockers?.length && ['new', 'ready'].includes(t.stage) && open(t) && t.intent !== 'held')) : idx.all;
   for (const t of waiting) {
-    if (!t.blockers?.length || !['new', 'ready'].includes(t.stage) || !open(t) || t.intent === 'held' || db.openQuestion(t.id)) continue;
+    if (!t.blockers?.length || !['new', 'ready'].includes(t.stage) || !open(t) || t.intent === 'held') continue;
     const b = (t.blockers ?? []).find(id => stuckOn(idx.byId.get(id), id) && !db.keyed(`unstick:${t.id}:`).some(e => e.key.endsWith(':blocker') && setOf(e) === id));
-    if (!b) continue;
+    // The open question is read last: it is a read of the database for each waiter, and most waiters have no stopped blocker.
+    if (!b || db.openQuestion(t.id)) continue;
     const x = idx.byId.get(b);
     // A fix ticket the engine filed for a failed step that itself stopped holds nothing: the blocker comes off and the step runs again. No question.
     if (db.keyed('diagnose:').some(e => e.kind === 'made' && e.body?.id === b)) {

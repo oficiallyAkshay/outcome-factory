@@ -114,7 +114,7 @@ import { startQueue } from '../src/start-queue.mjs';
 import { runWatcherTrial, watcherTrialAtStart, watcherReading } from '../src/trial-watcher.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
 import { receiptText } from '../src/filing-door.mjs';
-import { linear } from '../adapters/tracker/linear.mjs';
+import { trackerOf } from '../adapters/tracker/index.mjs';
 import { openStream, openStreamText } from '../src/open-stream.mjs';
 import { convertOldProofs, scheduledConvert, CONVERT_EVERY_HOURS } from '../src/proof-convert.mjs';
 import { standardRows, standardLines } from '../src/proof-standard.mjs';
@@ -1292,7 +1292,7 @@ const commands = {
   },
   async 'open-stream'([name]) {
     if (!name) return usageError('usage: open-stream <repository name> [--stream <id>] [--github <owner[/name]>] [--dir <folder>] [--slots <n>] [--public]');
-    const cfg = loadConfig(o.config), t = cfg.adapters.tracker, tracker = t?.kind === 'linear' ? linear({ ...t }) : null; // only Linear has labels the engine can make
+    const cfg = loadConfig(o.config), t = cfg.adapters.tracker, tracker = trackerOf(t?.kind)?.labels ? trackerOf(t.kind).make(t, { scope: {} }) : null; // only a tracker with labels the engine can make
     const db = open(cfg.db);
     let r;
     try {

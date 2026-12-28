@@ -75,7 +75,9 @@ export async function runCheck(check, io) {
   let specs = [check.shard];
   if (check.files.length) {
     const all = io.tests();
-    specs = [...new Set(check.files.filter((f) => all.includes(f)).map((f) => shardHolding(all, f, count)))];
+    // A commit with the table of times splits by it, so the shard that holds a file is not told by count: run each shard.
+    const held = check.files.filter((f) => all.includes(f));
+    specs = held.length && io.exists('tests/shard-times.json') ? Array.from({ length: count }, (_, i) => `${i + 1}/${count}`) : [...new Set(held.map((f) => shardHolding(all, f, count)))];
   }
   for (const spec of specs) {
     const r = await io.run('node', ['scripts/test.mjs', `--shard=${spec}`], { OF_TEST_AGAIN: '1' });

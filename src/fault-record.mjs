@@ -46,6 +46,7 @@ export const RAISED = {
   'job-raw-database': 'A step reached for the raw database through the handle of its job, which holds only the fenced methods, so its write or read could not be made',
   'old-history': 'The branch of the run starts at a commit the remote main does not hold (old history), so nothing was pushed and the run starts again from the remote main',
   'push-screen-refused': 'The push hook refused the branch because its screen found text the owner marked private',
+  'step-cut-off': 'The step was cut off again and again before it ended, by the engine\'s own count of its tries, and no run record shows why',
 };
 const LOG_LINES = 50, TEXT = 2000, NONE = 'none';
 // Places that only report a fault: a record placed there says nothing of the cause, so a place is the first frame past them.

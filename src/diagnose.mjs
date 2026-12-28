@@ -76,7 +76,7 @@ const LANDING_TEXT = [[/^merge conflict on pull request \d+$/, 'landing-conflict
 export function diagnose(db, { ticket, run, sid, error, kind, class: cls, failed, shape, cause }) {
   if (failed) return null; // the agent said why itself: its own question carries that
   const text = String(error ?? '');
-  const raised = cause ?? (kind === 'conflict' || kind === 'fatal' ? LANDING_TEXT.find(([re]) => re.test(text))?.[1] : undefined);
+  const raised = cause ?? LANDING_TEXT.find(([re]) => re.test(text))?.[1];
   if (cls && cls !== 'other') return { where: 'owner', kind: cls, cause: `This is in the ${cls} class, which only you decide. ${text.slice(0, 300)}` };
   if (RAISED[raised]) return { where: 'engine', kind: raised, cause: `${RAISED[raised]}: ${text.slice(0, 300)}` };
   if (shape) {

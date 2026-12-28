@@ -31,7 +31,7 @@ function board(code, rb = { id: 'build', steps: [{ id: 'make', kind: 'code', run
 
 test('the four codes are listed and the list names each as an engine fault', () => {
   for (const c of Object.keys(RAISED)) assert.equal(CODES[c]?.engine, !['saved-commit-missing', 'landing-unfinished', 'landing-conflict', 'landing-checks-running', 'old-history'].includes(c), c); // main's alarm already carries the lost saved commit, so it files no fix
-  assert.deepEqual(Object.keys(RAISED), ['agent-killed', 'behind-base', 'branch-parted', 'base-moved', 'head-moved', 'diff-unreadable', 'audit-no-findings', 'no-filing-door', 'remote-main-unread', 'worktree-branch', 'note-refused', 'not-a-work-tree', 'branch-unread', 'unknown-repo', 'pr-closed', 'pr-empty', 'unknown-revision', 'engine-file-missing', 'push-key-refused', 'push-screen-unset', 'saved-commit-missing', 'filing-owed', 'gate-no-findings', 'stuck', 'landing-unfinished', 'landing-conflict', 'landing-checks-running', 'job-raw-database', 'old-history', 'push-screen-refused']);
+  assert.deepEqual(Object.keys(RAISED), ['agent-killed', 'behind-base', 'branch-parted', 'base-moved', 'head-moved', 'diff-unreadable', 'audit-no-findings', 'no-filing-door', 'remote-main-unread', 'worktree-branch', 'note-refused', 'not-a-work-tree', 'branch-unread', 'unknown-repo', 'pr-closed', 'pr-empty', 'unknown-revision', 'engine-file-missing', 'push-key-refused', 'push-screen-unset', 'saved-commit-missing', 'filing-owed', 'gate-no-findings', 'stuck', 'landing-unfinished', 'landing-conflict', 'landing-checks-running', 'job-raw-database', 'old-history', 'push-screen-refused', 'step-cut-off']);
 });
 
 test('a process killed by a signal ends as agent-killed, not unknown', async () => {
@@ -215,6 +215,7 @@ test('an old run record of a landing in conflict, with no cause written, is read
   const found = diagnose(db, { ticket: 'S-1', run: 'S-1#1', sid: 'build/landed', error: 'merge conflict on pull request 1767', kind: 'conflict', class: null, failed: null, shape: false, cause: null });
   assert.equal(found?.where, 'engine');
   assert.equal(found?.kind, 'landing-conflict');
+  for (const kind of [undefined, null, 'checks-failed']) assert.equal(diagnose(db, { ticket: 'S-1', run: 'S-1#1', sid: 'build/landed', error: 'merge conflict on pull request 1767', kind, class: null, failed: null, shape: false, cause: null })?.kind, 'landing-conflict', `kind ${kind}`);
   const ch = diagnose(db, { ticket: 'S-1', run: 'S-1#1', sid: 'build/landed', error: 'the checks of pull request 195 still run', kind: 'fatal', class: null, failed: null, shape: false, cause: null });
   assert.equal(ch?.kind, 'landing-checks-running', 'an old record of running checks reads back to its own cause');
   assert.equal(diagnose(db, { ticket: 'S-1', run: 'S-1#1', sid: 'build/landed', error: 'something else broke', kind: 'fatal', class: null, failed: null, shape: false, cause: null }), null, 'other text stays unknown');
