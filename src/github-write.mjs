@@ -72,10 +72,24 @@ export const refuseSkipped = run => (cmd, args, ...rest) => {
 // holds it. taken: the caller took the turn already (the pull request step holds a new one before its note work, src/steps.mjs).
 export async function write(limiter, kind, key, fn, { paced = true, taken = false } = {}) {
   const own = limiter && !taken;
-  if (own) { const held = limiter.hold(kind, key, { paced }); if (held) throw held; }
+  if (own) {
+    let held;
+    try { held = limiter.hold(kind, key, { paced }); }
+    catch (e) { throw unreachable(kind, e); } // the limiter or its database cannot be reached: no write is made, the step waits and says why
+    if (held) throw held;
+  }
   let out;
   try { out = await inWrite.run(kind, fn); }
-  catch (e) { if (own) throw limiter.settle(kind, key, e) ?? e; throw e; }
-  if (own) limiter.settle(kind, key, null);
+  catch (e) {
+    if (!own) throw e;
+    let held = null;
+    try { held = limiter.settle(kind, key, e); } catch { /* the turn stays open until it is given back */ }
+    throw held ?? e;
+  }
+  if (own) { try { limiter.settle(kind, key, null); } catch { /* the write went out: it is never made again for want of the answer */ } }
   return out;
 }
+
+// The error of a write whose limiter cannot be reached: it names the limiter and the cause, and is a passing fault (the runner waits
+// with a growing back-off and charges the step no try).
+export const unreachable = (kind, e) => Object.assign(new Error(`GitHub write ${kind} waits for the limiter: it cannot be reached (${String(e?.message ?? e).split('\n')[0].slice(0, 200)}); it goes out when the limiter is back`), { kind: 'transient', limiterDown: true, github: true });

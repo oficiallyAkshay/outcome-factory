@@ -96,3 +96,24 @@ test('with the stream live again the same ticket is named as next', () => {
   const explain = offRig(db, 'live'), got = whyView(db, { view: view(db), explain: explain.explain, remote: far });
   assert.ok(got.free.some(f => f.code === 'starts-next' && f.ticket === 'A-1'));
 });
+
+test('a ticket held by a failed launch reads launch-fault with the fault named, never slots-full, and the unexplained check reads 0', () => {
+  const db = mk();
+  for (const id of ['A-1', 'A-2']) {
+    db.upsertTicket(T(id));
+    db.startRun({ id: `${id}#1`, ticket: id, job: 'build' });
+    db.setStep(`${id}#1`, 'build/make', 'waiting', { kind: 'transient', error: 'the other machine took no job, so it runs here: [cell] unknown argument --flag-x', retryAt: clock.t - 1000, until: { kind: 'time', at: clock.t - 1000 } });
+    db.moveRun(`${id}#1`, ['running'], 'waiting');
+  }
+  const { explain, read } = rig(db);
+  for (const id of ['A-1', 'A-2']) {
+    const r = explain.explain(db.ticket(id));
+    assert.equal(r.code, 'launch-fault');
+    assert.match(r.text, /could not start on the other machine.*unknown argument --flag-x/);
+  }
+  assert.ok(REASON_CODES.includes('launch-fault'));
+  const got = whyView(db, { view: view(db), explain: explain.explain, remote: far });
+  assert.ok(got.waiting.every(w => w.code === 'launch-fault'));
+  assert.ok(got.free.length > 0);
+  assert.equal(checkUnexplained(db, { read, explain: explain.explain, remote: far }), 0);
+});

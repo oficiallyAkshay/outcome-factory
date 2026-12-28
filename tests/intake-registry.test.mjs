@@ -56,3 +56,8 @@ test('every name bin/of.mjs keeps in the intake table is declared', () => {
   strict.kv('update:last', '1');
   assert.equal(strict.kv('update:last'), '1');
 });
+
+test("the alarm fix writer owns the names it keeps its open tickets under", () => {
+  assert.equal(ownerOfKey("alarm:engine:job-refused")?.owner, "src/fixes.mjs");
+  assert.deepEqual(checkFamilies(), []);
+});
