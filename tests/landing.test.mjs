@@ -487,3 +487,12 @@ test('a clean pull request with checks that fail on main too, told once at its c
   assert.equal(r.state, 'waiting', JSON.stringify(r));
   assert.equal(w.calls.filter(c => c.step.id === 'land').length, 2, 'told once at this commit, then the run waits');
 });
+
+test('a clean pull request whose head GitHub did not give is waited for after one send-back, not sent back again and again', async () => {
+  const w = world({ turns: [(_, x) => { x.prs[7] = PR({ head: null }); }] });
+  w.hub.mergePr = async () => { throw new Error('must not merge'); };
+  let r = await w.job(SHIPPED);
+  for (let i = 0; i < 8 && r.state === 'waiting'; i++) { w.later(15 * 60_000); r = await w.job(SHIPPED); }
+  assert.equal(r.state, 'waiting', JSON.stringify(r));
+  assert.deepEqual(w.calls.map(c => c.step.id), ['make', 'land', 'land'], 'the agent is sent back as before, then the engine waits');
+});
