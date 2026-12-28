@@ -434,6 +434,8 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
       } catch (e) {
         if (isLocalFault(e)) throw e;
         noteProof(db, ticket, `${run}:${step.id}`, e?.proof);
+        // The sign-in check set this step waiting on the question of its app (src/sign-in-live.mjs): no failed try.
+        if (e?.signedOut && step.kind === 'agent') return { state: 'waiting', step: sid };
         // The agent ends behind other tickets: they become its blockers, in the tracker and on the board, and the run is withdrawn,
         // so the ticket reads ready, held by them, and its next run carries on from this branch. Nothing is asked.
         // The agent waits for a condition, not for tickets (src/quiet-wait.mjs): this run alone is held and looks again by itself.
