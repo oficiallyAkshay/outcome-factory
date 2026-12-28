@@ -98,7 +98,7 @@ const lessonView = ({ runs, scope, ...l }) => { const [kind, name] = scope.split
 
 const UI_TICKET_FIELDS = ['id', 'title', 'body', 'repo', 'job', 'parent', 'blockers', 'rank', 'kind', 'intent', 'line'];
 // Raise it, with info.version in docs/openapi.json, when a route is added or changes: a page names the lowest API it needs.
-const API_VERSION = '0.19.0';
+const API_VERSION = '0.20.0';
 
 // What changed in a versioned document since the version the owner read: `since` is { whole: 'first' | 'most' } for the whole file, or
 // { from, changes, removed } against the last read version older than this one (src/file-changes.mjs).
