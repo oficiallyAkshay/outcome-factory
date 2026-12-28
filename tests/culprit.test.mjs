@@ -158,7 +158,7 @@ test('range checks out each commit it asks, on a clean tree, and writes the firs
   const { spawnSync, execFileSync } = await import('node:child_process');
   const dir = mkdtempSync(join(tmpdir(), 'culprit-range-')), sub = join(dir, 'sub');
   mkdirSync(join(sub, 'scripts'), { recursive: true });
-  const git = (...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...a], { cwd: sub, encoding: 'utf8' }).trim();
+  const git = (...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t', ...a], { cwd: sub, encoding: 'utf8' }).trim();
   git('init', '-q');
   const order = [0, 1, 2, 3, 4].map((n) => {
     // Each run leaves a file behind; a run that meets one fails, unless the tree was cleaned. The break is commit 3.
