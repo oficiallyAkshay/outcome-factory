@@ -69,7 +69,10 @@ test('Mark met needs a reason, is refused for a build session and a met line, an
   t.after(() => w.srv.close());
   const bare = await w.press('met', { by: 'owner' });
   assert.equal(bare.status, 400);
-  assert.match(bare.body.error, /reason/);
+  assert.match(bare.body.error, /body is invalid: \$\.reason: missing/, 'the router refuses a missing reason first, as for every route');
+  const blank = await w.press('met', { by: 'owner', reason: '   ' });
+  assert.equal(blank.status, 400);
+  assert.match(blank.body.error, /reason is required/, 'the handler keeps its own check for a reason of only spaces');
   assert.equal((await w.press('met', { by: 'agent', reason: 'it is' })).status, 403);
   const ok = await w.press('met', { by: 'owner', reason: 'I saw it with my own eyes.' });
   assert.equal(ok.status, 200, JSON.stringify(ok.body));
