@@ -56,7 +56,7 @@ test('nine waiting runs that run only here keep no remote slot from a new build'
 });
 
 function burstRig(said = [], cellUp = true) {
-  const { db, burst } = world();
+  const { db, burst, tick: later } = world();
   const ends = [];
   const cellsFake = { tick: async d => { if (cellUp) d.kv(`${CELL}svc-1`, JSON.stringify({ id: 'svc-1', state: 'up', url: 'svc-1.example.invalid', startedAt: d.now(), upAt: d.now(), idleSince: d.now(), run: null })); } };
   const guard = () => { for (const r of ends.splice(0)) assert.ok(db.moveRun(r, ['running'], 'cancelled')); return null; };
@@ -69,7 +69,7 @@ function burstRig(said = [], cellUp = true) {
     if (where === 'remote') db.kv(`${PLACE}${id}#1`, 'remote'); else recordNeed(db, id, ['signed-in-browser'], { why: 'a step needs the Mac screen' });
     return `${id}#1`;
   };
-  return { db, ctl, ends, holder };
+  return { db, ctl, ends, holder, later };
 }
 
 test('a waiting run that may take the remote slot gets it, and the new build takes a free Railway cell', async () => {
@@ -139,6 +139,33 @@ test('a pick that waited longer than a resumed run starts before it', async () =
   ends.push(r2);
   await ctl.tick();
   assert.equal(db.runsOf('n1').length, 1, 'the older pick started within one free slot');
+});
+
+// Live, 2026-12-25 and 12-27: a pick was marked as waiting only when it first left a slot, so every run that lacked a slot by then
+// went before it, one free slot after another. Its wait begins when it is first picked with no slot to take.
+test('a pick that found no free slot goes before runs that came to wait after it', async () => {
+  const said = [];
+  const { db, ctl, ends, holder, later } = burstRig(said, false);
+  holder('h1');
+  const r1 = holder('r1', 'remote');
+  holder('r2', 'remote');
+  const tix = { parent: 'H', outcome: 'H', intent: 'open', blockers: [] };
+  db.upsertTicket(T('n1', tix));
+  await ctl.tick(); // every slot is full: n1 waits from now
+  later(5000);
+  const resumed = id => {
+    db.upsertTicket(T(id, tix));
+    assert.ok(db.startRun({ id: `${id}#1`, ticket: id, job: 'build', lane: 'side', ttl: 60_000, runbook: build }));
+    db.setStep(`${id}#1`, 'build/make', 'done', { status: 'done' });
+    db.setStep(`${id}#1`, 'build/push', 'waiting', { until: { kind: 'time', at: db.now() - 1 }, remote: true });
+    assert.ok(db.moveRun(`${id}#1`, ['running'], 'waiting'));
+  };
+  resumed('w1');
+  resumed('w2');
+  await ctl.tick();
+  ends.push(r1);
+  await ctl.tick();
+  assert.equal(db.runsOf('n1').length, 1, 'the older pick took the first free slot');
 });
 
 // Live, 2026-12-25: a waiting run kept for this Mac whose own stream is full cannot use a free local slot, yet it held the slot from

@@ -477,7 +477,7 @@ export function createController(db0, cfg) {
   function recordSaved(r, saved, cause) {
     if (saved === null && r.state !== 'done') {
       // The run's own end already saved and removed the folder: its result stands in for the sweep's empty one.
-      try { saved = JSON.parse(db.kv(`finished:${r.id}`) ?? 'null'); } catch { saved = null; }
+      try { saved = db.kvJson(`finished:${r.id}`); } catch { saved = null; }
       saved ??= NOTHING;
     }
     // A stop on another machine whose work is not known to be kept writes its entry too, marked `whole: false` (saved.record).
@@ -1311,7 +1311,9 @@ export function createController(db0, cfg) {
     } catch (e) { log(`restart rule not prepared: ${e.message ?? e}`); }
     await gap('plan');
     try { holdNoHost(db, far); } catch (e) { log(`tickets that no machine can host were not read: ${e.message ?? e}`); } // one alarm for each need no machine has (src/no-host.mjs)
-    const { picks, refused } = scheduled(db, { ...hot, seat, ...(B && { extra: burstExtra() }) }, { busy: load?.busy || !!room || outage, held: heldRepos });
+    const { picks, refused, passed } = scheduled(db, { ...hot, seat, ...(B && { extra: burstExtra() }) }, { busy: load?.busy || !!room || outage, held: heldRepos });
+    // A ticket the plan passed over for want of a place waits from now: a run that comes to wait after it goes behind it, whatever the pass.
+    for (const id of passed ?? []) if (db.kv(`${PICK_WAIT}${id}`) === null) db.kv(`${PICK_WAIT}${id}`, db.now());
     try { await reportRefused(refused); } catch (e) { log(`refused starts not reported: ${e.message ?? e}`); }
     const laneSlots = id => [...layoutOf(lanes, slots, pools).lanes, ...layoutOf(lanes, slots, pools).pools].find(x => x.id === id)?.slots ?? null;
     wanted += seat.wanted;
@@ -1322,6 +1324,9 @@ export function createController(db0, cfg) {
       // A slot that came free after the walk is left to a run that can now go on to land its finished change: it takes it on the next pass.
       const lander = !side && landers.find(x => mayGo(x.r, x.held) === true);
       if (lander) { saidLeft(ticket.id, `land:${lander.r.id}`, `${ticket.id} leaves a free slot to ${lander.r.ticket}, which lands its change`); db.wakeSoon?.(); continue; }
+      const markPick = () => { if (db.kv(`${PICK_WAIT}${ticket.id}`) === null) db.kv(`${PICK_WAIT}${ticket.id}`, db.now()); };
+      // A pick's wait begins when it is first picked, also when no cell is free: runs that come to wait after it go behind it.
+      if (!side) markPick();
       let where = placeRun(db, ticket, { remote: far, total: layoutOf(lanes, slots, pools).total, longestMs, held: farHeld, caps: caps(), full: !!over });
       if (!where) { if (burstOk(db, ticket, adapters.agent?.remoteSlots, longestMs)) wanted++; continue; }
       // A cell that frees up after the walk goes to a run that waits for one, unless this ticket is Urgent and that run is not.
@@ -1330,8 +1335,7 @@ export function createController(db0, cfg) {
       // before it, so a steady flow of resumed runs never keeps the front ticket of its stream waiting. A pick not yet found without
       // a slot has no mark, so it waits from now and every waiting run goes first, once.
       const pickSince = Number(db.kv(`${PICK_WAIT}${ticket.id}`) ?? Infinity);
-      const older = x => Number(db.kv(`${SLOT_WAIT}${x.r.id}`) ?? Infinity) < pickSince;
-      const markPick = () => { if (db.kv(`${PICK_WAIT}${ticket.id}`) === null) db.kv(`${PICK_WAIT}${ticket.id}`, db.now()); };
+      const older = x => Number(db.kv(`${SLOT_WAIT}${x.r.id}`) ?? Infinity) <= pickSince; // a tie goes to the run
       // A slot is left only to a run that would go on in it: one held back by its own stream, by heat or by another limit keeps no slot
       // from the front ticket of another stream (live, 2026-12-25: such a run held a free local slot for two hours).
       const goesNow = x => { const had = overRuns.has(x.r.id), m = mayGo(x.r, db.waitingStep(x.r.id)); if (!had) overRuns.delete(x.r.id); return m === true || (m === 'far' && where === 'remote'); };
@@ -1576,7 +1580,7 @@ export function createController(db0, cfg) {
     for (const k of db.kvKeys(RESTART)) if (!over.some(x => x.r.id === k.slice(RESTART.length))) db.kvDelete(k);
     if (over.length <= LOOKS_AT_ONCE) return;
     for (const { r, held } of over) {
-      let had = null; try { had = JSON.parse(db.kv(`${RESTART}${r.id}`) ?? 'null'); } catch { /* given anew */ }
+      let had = null; try { had = db.kvJson(`${RESTART}${r.id}`); } catch { /* given anew */ }
       const set = had?.at === held.at && had.from > db.now() - SPREAD_MS ? had : { at: held.at, from: spreadAt(db.now(), r.id) };
       restartAt.set(r.id, set);
       db.kv(`${RESTART}${r.id}`, JSON.stringify(set));
