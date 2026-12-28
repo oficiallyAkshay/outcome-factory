@@ -99,7 +99,7 @@ fi
 exec "$of_real" "$@"
 `;
 
-// The launcher file for the browser `real`, written into `folder` (the engine's own, beside the gh shim). One file for each text:
+// The launcher file for the browser `real`, written into `folder` (the engine's own folder of job tools). One file for each text:
 // two engines with other settings do not change each other's, and a run that uses the file never sees half of one.
 export function browserTurn(real, { folder, dir = join(tmpRoot(), 'browsers'), places = BROWSER_PLACES, wait = BROWSER_WAIT }) {
   const text = launcher({ real, dir, places, wait });

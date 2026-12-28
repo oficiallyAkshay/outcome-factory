@@ -8,7 +8,8 @@ import { fileURLToPath } from 'node:url';
 import { guard } from '../../cell/receiver/outgoing.mjs';
 import { privateWords, screenText, KEY_SHAPES } from '../../src/screen.mjs';
 import { mask, remember } from '../../src/secrets.mjs';
-import { agentLimit } from './gh-shim.mjs';
+import { agentLimit } from './write-turn.mjs';
+import { publicGate } from './public-gate.mjs';
 
 const PUSH = fileURLToPath(new URL('../../src/agent-push.mjs', import.meta.url));
 const [file, tool, ...args] = process.argv.slice(2);
@@ -33,7 +34,7 @@ try {
     const r = spawnSync(process.execPath, ['--no-warnings', PUSH, file, s.remote, s.url ?? '', 'merge'], { input: `HEAD ${commit} refs/heads/${branch} ${'0'.repeat(40)}\n`, encoding: 'utf8', maxBuffer: 1 << 26 });
     return r.status === 0 ? null : String(r.stderr).trim() || 'the screen gave no answer';
   };
-  process.exit(await guard(tool, args, { ...s, limit: agentLimit(), bin: join(dirname(file), 'bin'), hooks: dirname(file), slug: s.repo, screenTexts, screenCommit }));
+  process.exit(await guard(tool, args, { ...s, limit: agentLimit(process.env, { enabled: s.limiterOn !== false }), gate: publicGate(), bin: join(dirname(file), 'bin'), hooks: dirname(file), slug: s.repo, screenTexts, screenCommit }));
 } catch (e) {
   process.stderr.write(`Outcome Factory refused this ${tool} call: its guard could not start (${e.message})\n`);
   process.exit(1);

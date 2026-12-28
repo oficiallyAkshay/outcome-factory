@@ -128,17 +128,20 @@ export function realCommits(why, copies) {
  * limit: { kind(tool, args), take(kind, key) -> the reason to refuse or null, settle(kind, key, { code, err }) }: the turn from the
  * limiter that each GitHub write and push takes after the screen and before it goes out. With none (a cell, whose own guard holds the
  * turn), the write goes out as before.
+ * gate: { before(tool, args) -> the line that stops it or null, after(tool, args, { run, say }) }: a check of its own around a write,
+ * before its turn and after it passed (the engine's Spillproof check of a repository going public). With none, there is no such check.
  */
-export async function guard(tool, args, { limit, err = t => process.stderr.write(t), bin, hooks, common, url, slug, remote = 'origin', branches = [], screenTexts, screenCommit, env = process.env, run = spawnSync, say = t => process.stderr.write(`${t}\n`) }) {
+export async function guard(tool, args, { limit, gate, err = t => process.stderr.write(t), bin, hooks, common, url, slug, remote = 'origin', branches = [], screenTexts, screenCommit, env = process.env, run = spawnSync, say = t => process.stderr.write(`${t}\n`) }) {
 	const real = p => { try { return fs.realpathSync(p); } catch { return p; } }, own = real(bin);
-	// With a limit, the job shim's folder goes too: this guard takes the turn itself, and the shim would take a second one.
-	const shim = limit && env.OF_GH_SHIM_DIR ? real(env.OF_GH_SHIM_DIR) : null;
-	const clean = { ...env, PATH: String(env.PATH ?? '').split(path.delimiter).filter(d => d && real(d) !== own && real(d) !== shim).join(path.delimiter) };
+	const clean = { ...env, PATH: String(env.PATH ?? '').split(path.delimiter).filter(d => d && real(d) !== own).join(path.delimiter) };
 	const start = (list, input) => { const r = run(tool, list, { env: clean, ...(input !== undefined && { input }), stdio: [input === undefined ? 'inherit' : 'pipe', 'inherit', 'inherit'] }); if (r.error) say(`${tool}: ${r.error.message}`); return r.status ?? 1; };
 	// A write takes its turn from the limiter first and tells it how the write ended; its stderr is kept for that and passed on.
 	const sent = async (list, input) => {
+		const held = await gate?.before(tool, list);
+		if (held) { say(held); return 1; }
+		const passed = async code => { if (code === 0) await gate?.after(tool, list, { run: again => start(again), say }); };
 		const kind = limit?.kind(tool, list);
-		if (!kind) return start(list, input);
+		if (!kind) { const code = start(list, input); await passed(code); return code; }
 		const key = `job:${env.OF_RUN ?? 'run'}:${randomBytes(6).toString('hex')}`;
 		const why = await limit.take(kind, key);
 		if (why) return no(why);
@@ -146,6 +149,7 @@ export async function guard(tool, args, { limit, err = t => process.stderr.write
 		if (r.error) say(`${tool}: ${r.error.message}`);
 		if (r.stderr) err(r.stderr);
 		const code = r.status ?? 1;
+		await passed(code);
 		await limit.settle(kind, key, { code, err: r.stderr ?? r.error?.message ?? '' });
 		return code;
 	};

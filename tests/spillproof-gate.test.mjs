@@ -8,8 +8,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { fileURLToPath } from 'node:url';
-import { main } from '../adapters/agent/gh-shim.mjs';
-import { ghEnv, spillVars } from '../adapters/agent/job-gh.mjs';
+import { guard, ghOut } from '../cell/receiver/outgoing.mjs';
+import { publicGate, spillVars } from '../adapters/agent/public-gate.mjs';
+import { agentLimit } from '../adapters/agent/write-turn.mjs';
 import { publicSwitch, audit, spillproofOn } from '../src/spillproof.mjs';
 import { writeKind } from '../src/github-write.mjs';
 import { openStream } from '../src/open-stream.mjs';
@@ -36,18 +37,25 @@ const fakeRun = (dir, { absent = false } = {}) => async (cmd, args) => {
   if (/LEAK-MARK/.test(readFileSync(join(positionals[0], 'leak.txt'), 'utf8'))) throw Object.assign(new Error('found'), { code: 1 });
   return { stdout: 'CLEAN' };
 };
-const ENV = { OF_LIMITER_URL: 'http://engine.invalid', OF_LIMITER_TOKEN: 't', OF_REAL_GH: '/real/gh', OF_RUN: 'r1' };
+const ENV = { OF_LIMITER_URL: 'http://engine.invalid', OF_LIMITER_TOKEN: 't', OF_RUN: 'r1', PATH: '/usr/bin' };
+// The session guard with the check, its limiter answered at once. `ran`: what reached gh.
 const rig = (dir, env = {}, run2 = fakeRun(dir)) => {
   const ran = [], said = [], asked = [];
   const fetch = async (url, o) => { asked.push(url.replace(ENV.OF_LIMITER_URL, '')); return { ok: true, status: 200, json: async () => ({ go: true }) }; };
-  return { ran, said, asked, opts: { env: { ...ENV, ...env }, cwd: dir, fetch, sleep: async () => {}, say: t => said.push(t), run: async (bin, args) => { ran.push(args); return { code: 0, err: '' }; }, audit: o => audit({ ...o, run: run2 }) } };
+  const vars = { ...ENV, ...env };
+  return { dir, ran, said, asked, env: vars, fetch, audit: o => audit({ ...o, run: run2 }) };
 };
+const job = (args, r) => guard('gh', args, {
+  env: r.env, limit: agentLimit(r.env, { fetch: r.fetch, sleep: async () => {}, say: t => r.said.push(t) }), gate: publicGate(r.env, { audit: r.audit, cwd: r.dir, fetch: r.fetch }),
+  run: (cmd, list) => { if (cmd === 'gh') { r.ran.push(list); return { status: 0, stderr: '' }; } return { status: 1, stdout: '' }; },
+  say: t => r.said.push(t), err: () => {}, bin: '/nowhere', hooks: '/hooks', slug: SLUG, screenTexts: () => null, screenCommit: () => null,
+});
 const PUBLIC = ['repo', 'edit', SLUG, '--visibility', 'public', '--accept-visibility-change-consequences'];
 
 test('a repository with a made-up leak cannot be made public by a job, and nothing reaches GitHub', async () => {
   const c = checkout(); c.commit('leak.txt', 'LEAK-MARK');
   const r = rig(c.dir);
-  assert.equal(await main(PUBLIC, r.opts), 1);
+  assert.equal(await job(PUBLIC, r), 1);
   assert.match(r.said.join('\n'), /Spillproof found a leak in commit [0-9a-f]{12}: remove it/);
   assert.deepEqual(r.ran, []);
   assert.deepEqual(r.asked, []);
@@ -56,7 +64,7 @@ test('a repository with a made-up leak cannot be made public by a job, and nothi
 test('a clean repository can be made public: audited first, then the write, then read once more', async () => {
   const c = checkout(); c.commit('leak.txt', 'fine');
   const r = rig(c.dir);
-  assert.equal(await main(PUBLIC, r.opts), 0);
+  assert.equal(await job(PUBLIC, r), 0);
   assert.deepEqual(r.ran, [PUBLIC]);
   assert.equal(r.said.length, 0);
 });
@@ -64,7 +72,7 @@ test('a clean repository can be made public: audited first, then the write, then
 test('an audit that cannot run stops the switch with one line that says what to do', async () => {
   const c = checkout(); c.commit('leak.txt', 'fine');
   const r = rig(c.dir, {}, fakeRun(c.dir, { absent: true }));
-  assert.equal(await main(PUBLIC, r.opts), 1);
+  assert.equal(await job(PUBLIC, r), 1);
   assert.match(r.said[0], /Spillproof could not run .*install it.*"enabled": false/);
   assert.deepEqual(r.ran, []);
 });
@@ -81,9 +89,9 @@ test('every way a job can make a repository public is held; a read and a private
 test('a switch through the API is refused on a leak too, and a new public repository with no commit is refused', async () => {
   const c = checkout(); c.commit('leak.txt', 'LEAK-MARK');
   const r = rig(c.dir);
-  assert.equal(await main(['api', '-X', 'PATCH', `repos/${SLUG}`, '-f', 'visibility=public'], r.opts), 1);
+  assert.equal(await job(['api', '-X', 'PATCH', `repos/${SLUG}`, '-f', 'visibility=public'], r), 1);
   const r2 = rig(c.dir);
-  assert.equal(await main(['repo', 'create', SLUG, '--public'], r2.opts), 1);
+  assert.equal(await job(['repo', 'create', SLUG, '--public'], r2), 1);
   assert.match(r2.said[0], /no commit to audit/);
   assert.deepEqual([...r.ran, ...r2.ran], []);
 });
@@ -91,7 +99,7 @@ test('a switch through the API is refused on a leak too, and a new public reposi
 test('a checkout of another repository is refused: the audit reads the repository it names', async () => {
   const c = checkout(); c.commit('leak.txt', 'fine');
   const r = rig(c.dir);
-  assert.equal(await main(['repo', 'edit', 'acme/other', '--visibility', 'public'], r.opts), 1);
+  assert.equal(await job(['repo', 'edit', 'acme/other', '--visibility', 'public'], r), 1);
   assert.match(r.said[0], /run the command in a checkout of acme\/other/);
 });
 
@@ -99,8 +107,8 @@ test('a leak that shows up just after the switch makes the repository private ag
   const c = checkout(); c.commit('leak.txt', 'fine');
   let n = 0;
   const r = rig(c.dir);
-  r.opts.audit = async o => (o.again ? { ok: false, found: true, sha: 'a'.repeat(40), line: 'Spillproof found a leak in commit aaaaaaaaaaaa: remove it from the commit and its history, then try again.' } : (n++, { ok: true, sha: 'a'.repeat(40) }));
-  assert.equal(await main(PUBLIC, r.opts), 0);
+  r.audit = async o => (o.again ? { ok: false, found: true, sha: 'a'.repeat(40), line: 'Spillproof found a leak in commit aaaaaaaaaaaa: remove it from the commit and its history, then try again.' } : (n++, { ok: true, sha: 'a'.repeat(40) }));
+  assert.equal(await job(PUBLIC, r), 0);
   assert.deepEqual(r.ran.map(a => a.slice(0, 5).join(' ')), [PUBLIC.slice(0, 5).join(' '), `repo edit ${SLUG} --visibility private`]);
   assert.ok(r.asked.includes('/api/spillproof/found'));
   assert.match(r.said.join('\n'), /made private again, and the owner is asked/);
@@ -109,8 +117,8 @@ test('a leak that shows up just after the switch makes the repository private ag
 test('with the setting off nothing runs and nothing is shown', async () => {
   const c = checkout(); c.commit('leak.txt', 'LEAK-MARK');
   const r = rig(c.dir, { OF_SPILLPROOF: 'off' });
-  r.opts.audit = async () => { throw new Error('the audit ran'); };
-  assert.equal(await main(PUBLIC, r.opts), 0);
+  r.audit = async () => { throw new Error('the audit ran'); };
+  assert.equal(await job(PUBLIC, r), 0);
   assert.deepEqual(r.ran, [PUBLIC]);
   assert.deepEqual(r.said, []);
 });
@@ -122,9 +130,6 @@ test('the setting is on unless it says false, and a job gets only what it needs'
   assert.deepEqual(spillVars({ enabled: false }), { OF_SPILLPROOF: 'off' });
   assert.deepEqual(spillVars({}), {});
   assert.deepEqual(spillVars({ privateList: '/x/list', command: 'sp' }), { OF_SPILLPROOF_CMD: 'sp', OF_SPILLPROOF_LIST: '/x/list' });
-  const env = ghEnv({ folder: mkdtempSync(join(tmpdir(), 'shim-')), limiter: { url: 'http://e.invalid', token: 't' }, spillproof: { enabled: false } });
-  assert.equal(env.OF_SPILLPROOF, 'off');
-  assert.equal(ghEnv({ folder: mkdtempSync(join(tmpdir(), 'shim-')), limiter: { url: 'http://e.invalid', token: 't' } }).OF_SPILLPROOF, undefined);
 });
 
 test('the config schema takes the setting, and the shipped config has it on', () => {
@@ -208,11 +213,14 @@ test('a switch or a public create through the API is held in every spelling gh t
     ['api', 'graphql', '-f', 'query=mutation { createRepository(input: {name: "x", visibility: PUBLIC}) { clientMutationId } }'],
   ];
   for (const a of creates) assert.equal(publicSwitch('gh', a)?.create, true, a.join(' '));
-  // Each is seen as a write, or the job's `gh` never looks at it.
-  for (const a of [...held, ...creates, ['api', 'graphql', '-fquery=mutation { createRepository(input: {visibility: PUBLIC}) { clientMutationId } }']]) assert.ok(writeKind('gh', a), a.join(' '));
+  // Each is seen as a write by the limiter and by the guard, or the guard runs it with no look.
+  for (const a of [...held, ...creates, ['api', 'graphql', '-fquery=mutation { createRepository(input: {visibility: PUBLIC}) { clientMutationId } }']]) {
+    assert.ok(writeKind('gh', a), a.join(' '));
+    assert.ok(ghOut(a, { env: {}, stdin: () => '{}' }), a.join(' '));
+  }
   for (const a of [['api', 'user/repos'], ['api', 'user/repos', '-f', 'name=x', '-F', 'private=true'], ['api', 'orgs/acme/repos', '-f', 'name=x', '-f', 'visibility=private']]) assert.equal(publicSwitch('gh', a), null, a.join(' '));
   const c = checkout(); c.commit('leak.txt', 'fine');
   const r = rig(c.dir);
-  assert.equal(await main(creates[0], r.opts), 1);
+  assert.equal(await job(creates[0], r), 1);
   assert.deepEqual(r.ran, []);
 });
