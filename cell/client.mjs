@@ -204,7 +204,7 @@ export async function main(argv, { env = process.env, fetch = globalThis.fetch, 
   }
   let id = randomBytes(6).toString('hex');
   const body = { protocol: 1, jobId: id, kind: o.kind, prompt, detach: true, repo: o.repo, ...(o.address && { address: o.address }), branch: o.branch, timeoutMin: minutes,
-    ...(o.permissionMode && { permissionMode: o.permissionMode }), ...(o.model && { model: o.model }), ...(o.caller && { caller: o.caller }), ...(o.steps && { steps: true }), ...(list && { words: { sha256: list.sha256 } }), ...(env.OF_LIMITER_URL && env.OF_LIMITER_TOKEN && { limiter: { url: env.OF_LIMITER_URL, token: env.OF_LIMITER_TOKEN } }) };
+    ...(o.permissionMode && { permissionMode: o.permissionMode }), ...(o.model && { model: o.model }), ...(o.caller && { caller: o.caller }), ...(o.steps && { steps: true }), ...(list && { words: { sha256: list.sha256 } }), ...((env.OF_LIMITER_URL && env.OF_LIMITER_TOKEN) || env.OF_LIMITER_OFF === '1' ? { limiter: { ...(env.OF_LIMITER_URL && env.OF_LIMITER_TOKEN && { url: env.OF_LIMITER_URL, token: env.OF_LIMITER_TOKEN }), ...(env.OF_LIMITER_OFF === '1' && { off: true }) } } : {}) };
   if (receiver) remember(env, id, o.host); // the id is ours: a stop during the send still finds the job
 
   const refused = `the job service rejected the job`;

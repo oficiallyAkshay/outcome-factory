@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { write } from '../src/github-write.mjs';
-import { main } from '../adapters/agent/gh-shim.mjs';
+import { agentLimit } from '../adapters/agent/write-turn.mjs';
 import { holdTransient } from '../src/runner.mjs';
 import { open } from '../src/db.mjs';
 
@@ -64,19 +64,16 @@ test('a settle that cannot be reached after the write went out does not repeat t
   assert.equal(wrote, 1);
 });
 
-test('a job shim waits with a growing back-off while the limiter is unreachable, then goes out once', async () => {
-  let n = 0;
-  const waits = [], said = [], ran = [];
-  const fetch = async url => { if (/turn$/.test(url) && n++ < 4) throw new Error('ECONNREFUSED'); return { ok: true, status: 200, json: async () => ({ go: true }) }; };
-  const code = await main(['pr', 'merge', '4'], {
-    env: { OF_LIMITER_URL: 'http://engine.invalid', OF_LIMITER_TOKEN: 't', OF_REAL_GH: '/real/gh', OF_RUN: 'r1' },
-    fetch, sleep: async ms => { waits.push(ms); }, say: t => said.push(t), run: async (b, a) => { ran.push(a); return { code: 0, err: '' }; },
-  });
-  assert.equal(code, 0);
-  assert.equal(ran.length, 1);
+test('a job\'s write waits with a growing back-off while the limiter is unreachable, then takes its turn once', async () => {
+  let n = 0, given = 0;
+  const waits = [], said = [];
+  const fetch = async url => { if (/turn$/.test(url) && n++ < 4) throw new Error('ECONNREFUSED'); given++; return { ok: true, status: 200, json: async () => ({ go: true }) }; };
+  const limit = agentLimit({ OF_LIMITER_URL: 'http://engine.invalid', OF_LIMITER_TOKEN: 't' }, { fetch, sleep: async ms => { waits.push(ms); }, say: t => said.push(t) });
+  assert.equal(await limit.take('pr.merge', 'k6'), null);
+  assert.equal(given, 1);
   assert.equal(said.length, 1);
   assert.match(said[0], /waits for the limiter/);
   assert.match(said[0], /ECONNREFUSED/);
-  const turnWaits = waits.slice(0, 4);
-  for (let i = 1; i < turnWaits.length; i++) assert.ok(turnWaits[i] > turnWaits[i - 1], `wait ${i} grows: ${turnWaits}`);
+  assert.equal(waits.length, 4);
+  for (let i = 1; i < waits.length; i++) assert.ok(waits[i] > waits[i - 1], `wait ${i} grows: ${waits}`);
 });

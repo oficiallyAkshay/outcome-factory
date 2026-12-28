@@ -7,7 +7,7 @@
 // engine start, and clears it when the list is empty. Each raise is logged with its time; `outcome-factory slots check --idle-waits
 // [--hours n]` prints how many fall in the window.
 import { SLOT_WAIT, resumesIntoWork } from './router.mjs';
-import { SIDE_JOBS } from './job-kinds.mjs';
+import { SIDE_JOBS, HERE_JOBS } from './job-kinds.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { mayHere, failedOn } from '../adapters/agent/cells.mjs';
 
@@ -37,7 +37,7 @@ export function idleWaits(db, { free = {}, limitMs = IDLE_WAIT_MS, now = db.now(
     if (!Number.isFinite(since) || now - since <= limitMs) continue;
     const step = db.waitingStep(r.id);
     if (step && (!resumesIntoWork(db, r, step) || !due(step.output?.until, now))) continue;
-    const failed = failedOn(db, r.id), its = open.filter(p => p === 'local' ? mayHere(db, r.id, remote) : !failed.has(RULE_PLACE[p]));
+    const failed = failedOn(db, r.id), its = open.filter(p => (HERE_JOBS.has(r.job) ? p === 'local' : p === 'local' ? mayHere(db, r.id, remote) : !failed.has(RULE_PLACE[p])));
     if (!its.length) continue;
     its.forEach(p => used.add(p));
     runs.push({ run: r.id, ticket: r.ticket, since, places: its });

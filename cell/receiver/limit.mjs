@@ -21,16 +21,19 @@ async function ask(fetch, env, route, body) {
 }
 
 /** limit for guard(): { kind, take(kind, key) -> the reason to refuse or null, settle(kind, key, { code, err }) }. */
-export function cellLimit(env = process.env, { fetch = globalThis.fetch, sleep = sleepFor, say = t => process.stderr.write(`${t}\n`) } = {}) {
+// enabled: the guard's settings file (out-guard.mjs, limiterOn), never a variable of the session. false (the config's `limiter.enabled`):
+// a write with no address goes on, a write whose limiter cannot be reached or refuses the token goes on at once, and a wait the limiter asks for holds.
+export function cellLimit(env = process.env, { fetch = globalThis.fetch, sleep = sleepFor, say = t => process.stderr.write(`${t}\n`), enabled = true } = {}) {
 	return {
 		kind: kindOf,
 		take: async (kind, key) => {
-			if (!env[URL_VAR] || !env[TOKEN_VAR]) return `GitHub write ${kind} did not take a turn from the limiter (no ${URL_VAR} or ${TOKEN_VAR} in this session's environment), so it was not sent`;
+			if (!env[URL_VAR] || !env[TOKEN_VAR]) return !enabled ? null : `GitHub write ${kind} did not take a turn from the limiter (no ${URL_VAR} or ${TOKEN_VAR} in this session's environment), so it was not sent`;
 			let told = false, tries = 0;
 			for (;;) {
 				let go;
 				try { go = await ask(fetch, env, '/api/limiter/turn', { kind, key }); }
 				catch (e) {
+					if (!enabled) return null;
 					if (e.fatal) return `GitHub write ${kind} did not take a turn from the limiter: the engine refused the limiter token`;
 					if (!told) say(`GitHub write ${kind} waits for the limiter: it cannot be reached (${String(e.message).slice(0, 200)}); it goes out when the limiter is back`);
 					told = true; await sleep(Math.min(300_000, 10_000 * 2 ** Math.min(tries++, 5))); continue;
@@ -42,9 +45,10 @@ export function cellLimit(env = process.env, { fetch = globalThis.fetch, sleep =
 			}
 		},
 		settle: async (kind, key, out) => {
+			if (!enabled && (!env[URL_VAR] || !env[TOKEN_VAR])) return;
 			for (let i = 0; i < 6; i++) {
 				try { await ask(fetch, env, '/api/limiter/settle', { kind, key, error: out.code === 0 ? null : String(out.err ?? '').slice(-2000) || `exit ${out.code}` }); return; }
-				catch (e) { if (e.fatal) return; await sleep(10_000); }
+				catch (e) { if (e.fatal || !enabled) return; await sleep(10_000); }
 			}
 		},
 	};

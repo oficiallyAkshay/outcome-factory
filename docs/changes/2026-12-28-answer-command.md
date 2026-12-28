@@ -1,0 +1,1 @@
+`outcome-factory answer <ticket>` sends the owner's answer to an open question from a command, with `--choice` or `--text`; with neither it prints the question and sends nothing. Such an answer is marked as sent by the command, and a build session is refused. See [answer](../reference/answer.md).

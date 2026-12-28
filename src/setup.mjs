@@ -19,6 +19,7 @@ import { screenState } from './screen.mjs';
 import { spillproofOn, SPILLPROOF_LINE } from './spillproof.mjs';
 import { openReader } from './db.mjs';
 import { createKernel } from './github-kernel.mjs';
+import { clock } from './time.mjs';
 
 // The reason the last boot failed (a bad migration, a bad runbook, a port in use) sits in a file beside the database, where
 // the database itself may be what failed. A boot that works removes it. Doctor and status read it, with the engine's alarms.
@@ -36,7 +37,7 @@ export function engineFaults(dbPath) {
       out.push(...db.prepare(`SELECT text, count FROM alarms WHERE key NOT LIKE 'tracker:%' AND count>0 AND text<>'' ORDER BY last DESC, key`).all().map(a => `${a.text} (x${a.count})`));
       // The disk and load guard's reason is in the API only: nothing clears it when the engine stops.
       const meta = k => db.prepare('SELECT value FROM meta WHERE key=?').get(k)?.value;
-      if (Number(meta('capacity_until')) > Date.now()) out.push(`new runs wait until ${new Date(Number(meta('capacity_until'))).toISOString()}: every account is at its limit`);
+      if (Number(meta('capacity_until')) > Date.now()) out.push(`new runs wait until ${clock(Number(meta('capacity_until')))}: every account is at its limit`);
     } catch (e) { if (!/no such table/.test(e.message)) out.push(`the work database does not open: ${e.message}`); } // no such table: a v0.3.0 database the engine migrates at its next start
     finally { try { db?.close(); } catch {} }
   }

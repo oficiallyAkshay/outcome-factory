@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Outcome Factory API",
-    "version": "0.18.0",
+    "version": "0.20.0",
     "description": "Read the work database, follow changes live, and send events. See docs/api.md."
   },
   "servers": [
@@ -332,6 +332,20 @@
             "description": "In lists: one plain line on why the ticket is not starting, or that it starts next."
           },
           "wait": { "$ref": "#/components/schemas/WaitForTurn" },
+          "blockedBy": {
+            "type": "array",
+            "description": "On a ticket of the list or of its own read, only when the reason in explain waits for other tickets: the ids of those that are not done. Left out otherwise.",
+            "items": { "type": "string" }
+          },
+          "hereLine": {
+            "type": "object",
+            "required": ["job", "place"],
+            "description": "On a ticket of the list or of its own read, only while a proof check or a review of it waits for a slot of this machine or of its work stream: which one, and its place in the line of that work stream (1 starts first), counted in the order the engine starts them. A ticket that waits with both gives its review. Left out otherwise.",
+            "properties": {
+              "job": { "type": "string", "enum": ["proof-check", "review"] },
+              "place": { "type": "integer", "minimum": 1 }
+            }
+          },
           "heldBy": {
             "type": "array",
             "description": "In lists: the tickets that hold this one, each with the work stream it sits in, so a graph draws a holder from another stream: its open blockers (by blocker) and the ticket whose question a waiting run of it joined (by question).",
@@ -2791,7 +2805,8 @@
           "round": { "type": "integer", "minimum": 1 },
           "choice": { "type": ["string", "null"], "description": "The label of one of the question's choices." },
           "text": { "type": "string", "description": "Free text; needed when there is no choice." },
-          "by": { "type": "string", "enum": ["owner"], "description": "Sent by the app when the owner himself pressed the answer; kept on the answer entry, never for a planted test question." },
+          "by": { "type": "string", "enum": ["owner"], "description": "Sent by the app, and by outcome-factory answer, for the owner's own answer; kept on the answer entry, never for a planted test question." },
+          "via": { "type": "string", "enum": ["command"], "description": "Sent by outcome-factory answer beside by; kept on the answer entry. The app sends none." },
           "card": { "type": "string", "enum": ["page", "file"], "description": "With by: the new page card or file card that was pressed; kept on the answer entry. The old card sends none." } } } } } },
         "responses": {
           "201": { "description": "Answer recorded.", "content": { "application/json": { "schema": { "type": "object", "properties": { "round": { "type": "integer" }, "added": { "type": "boolean" } } } } } },
@@ -3627,7 +3642,7 @@
                     "heat": { "$ref": "#/components/schemas/Heat" },
                     "side": {
                       "type": "object",
-                      "description": "The side jobs that run on this machine now, which hold no slot, and their limit (the setting sideJobs), which counts no review and no proof check.",
+                      "description": "The side jobs that run on this machine now, which hold no slot, and their limit (the setting sideJobs). A review and a proof check are no side jobs: each holds a slot.",
                       "properties": {
                         "limit": { "type": "integer" },
                         "runs": { "type": "array", "items": { "type": "object", "properties": { "run": { "type": "string" }, "ticket": { "type": "string" }, "job": { "type": "string" }, "title": { "type": ["string", "null"] }, "repo": { "type": ["string", "null"] }, "lane": { "type": ["string", "null"] }, "step": { "type": ["string", "null"] }, "since": { "type": ["integer", "null"], "description": "Milliseconds since 1970." } } } }
@@ -3745,7 +3760,7 @@
                     "free": {
                       "type": "array",
                       "description": "One entry for each free slot, with the one reason it is empty. Its length is the slot count less the busy slots.",
-                      "items": { "type": "object", "properties": { "kind": { "type": "string", "description": "The kind of slot: local, remote or burst." }, "code": { "type": "string", "enum": ["starts-next", "no-ready-ticket", "none-may-run-here", "machine-down", "over-load", "no-fresh-sheet", "heat"] }, "why": { "type": "string" } } }
+                      "items": { "type": "object", "properties": { "kind": { "type": "string", "description": "The kind of slot: local, remote or burst." }, "code": { "type": "string", "enum": ["starts-next", "no-ready-ticket", "none-may-run-here", "machine-down", "over-load", "no-fresh-sheet", "heat"] }, "why": { "type": "string", "description": "One short line." }, "ticket": { "type": "string", "description": "With starts-next: the ticket that starts there." }, "counts": { "type": "object", "description": "With none-may-run-here: how many waiting tickets are held for each cause.", "additionalProperties": { "type": "integer" } } } }
                     },
                     "waiting": {
                       "type": "array",
@@ -3756,6 +3771,10 @@
                       "type": "object",
                       "description": "Always empty: no ticket is pinned to the engine machine. Kept for the readers that check the field is there.",
                       "additionalProperties": { "type": "array", "items": { "type": "object" } }
+                    },
+                    "remoteFull": {
+                      "type": "string",
+                      "description": "Set while the hold of the other machine is one of a full job service: what says it is full."
                     },
                     "remoteHeldFor": {
                       "type": "string",
@@ -4397,7 +4416,7 @@
     },
     "/api/lanes/order": {
       "put": {
-        "summary": "Save the order the app lists the work streams in (the config key laneOrder). Body: { ids }, every lane id once. Only laneOrder is written: every field of every lane stays, lanes by label too. GET /api/lanes, GET /api/filing and GET /api/stats then list the lanes in this order; a lane added later comes after the named ones, in config order. The order changes no routing, slots or scheduling order.",
+        "summary": "Save the order the app lists the work streams in and they start work in (the config key laneOrder). Body: { ids }, every lane id once. Only laneOrder is written: every field of every lane stays, lanes by label too. GET /api/lanes, GET /api/filing and GET /api/stats then list the lanes in this order; a lane added later comes after the named ones, in config order. The first stream listed starts work first: the saved order stands in place of the lanes' rank. It applies with no restart, stops no running build, and changes no routing or slots.",
         "security": [{ "bearer": [] }],
         "requestBody": {
           "required": true,

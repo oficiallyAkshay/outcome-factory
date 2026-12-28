@@ -21,6 +21,7 @@ import { local } from '../adapters/tracker/local.mjs';
 import { keepTicketFiles } from './ticket-files.mjs';
 import { github, visibilities, lender } from '../adapters/github.mjs';
 import { writeLimiter } from './pr-limit.mjs';
+import { setEnabled } from './limiter.mjs';
 import { createKernel } from './github-kernel.mjs';
 import { keptFacts } from './kept-facts.mjs';
 import { nameKernel } from './github-process.mjs'; // loading it also gives the adapter its kernel maker
@@ -60,6 +61,7 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts, kernel, job
   // Every lesson writer is held to the screen's word list, read at each check.
   db?.setLessonRules?.({ privateWords: () => privateWords(cfg.screen) });
   if (db?.raw) { const has = !!cfg.adapters?.agent?.remoteSlots?.has; if (has) db.alarm({ key: 'engine:config:has-not-read', text: 'adapters.agent.remoteSlots.has is in the settings file and is not read: the engine reads what each machine has from its sheet. Take it out of the file.' }); else db.clearAlarm?.('engine:config:has-not-read'); }
+  if (db?.raw && !job) setEnabled(db, cfg.limiter?.enabled); // the config's switch of the write limiter, for every process (src/limiter.mjs)
   if (db?.raw) dropOldMarks(db); // the stored marks that held a run on one place go: one rule places each run (adapters/agent/cells.mjs placesLeft)
   if (db?.raw) backfillPickLabels(db);
   if (db?.raw) mendCutPicks(db); // an open pick question's cut findings take their full text from the run's report
@@ -100,7 +102,7 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts, kernel, job
   // Whether a repository (by its repos name; none: the one repository) allows only rebase merges: its worktrees then take in fresh
   // main by a rebase (adapters/agent/worktree.mjs). Read when a worktree opens, after the adapters below exist.
   const linearFor = async name => !!(await (name && adapters.githubFor ? adapters.githubFor({ repo: name }) : adapters.github)?.rebaseOnly?.());
-  const agentCfg = { recordFault, ...(db && { limiter: writeLimiter(db) }), spillproof: cfg.spillproof, factsText, guard, policy: pol, linearFor, linear: () => linearFor(), ticketFiles: (d, t) => keepTicketFiles(d, adapters.tracker, t), words: agentWords(cfg.screen ?? {}, () => [adapters.github, ...(adapters.githubs ?? [])], openNames), completeTimeout: Math.max(1, (cfg.apiLimits?.model ?? MODEL_MS) / 1000 - 20), ...(cfg.db && { worktrees: join(dirname(cfg.db), 'worktrees.noindex') }), ...(a.agent ?? {}), ...(cfg.db && jobsSwitch(cfg.db, db)), abilities: Object.fromEntries((cfg.lanes ?? []).filter(l => l.abilities).map(l => [l.id, l.abilities])), env: async go => { const p = await poolOf(); return p ? p.env(go) : go({}); } };
+  const agentCfg = { recordFault, ...(db && { limiter: writeLimiter(db) }), spillproof: cfg.spillproof, factsText, guard, policy: pol, linearFor, linear: () => linearFor(), ticketFiles: (d, t) => keepTicketFiles(d, adapters.tracker, t), words: agentWords(cfg.screen ?? {}, () => [adapters.github, ...(adapters.githubs ?? [])], openNames), completeTimeout: Math.max(1, (cfg.apiLimits?.model ?? MODEL_MS) / 1000 - 20), ...(cfg.db && { worktrees: join(dirname(cfg.db), 'worktrees.noindex'), limiterFile: limiterFile(cfg.db) }), ...(a.agent ?? {}), ...(cfg.db && jobsSwitch(cfg.db, db)), abilities: Object.fromEntries((cfg.lanes ?? []).filter(l => l.abilities).map(l => [l.id, l.abilities])), env: async go => { const p = await poolOf(); return p ? p.env(go) : go({}); } };
   // adapters.github.readToken: a pool lends the token the REST reads go with (adapters/github.mjs lender); one for this process.
   const lend = a.github?.readToken ? lender(a.github.readToken) : null;
   const keepDir = cfg.db ? join(dirname(resolve(cfg.db)), 'github-reads') : null;
@@ -393,6 +395,7 @@ export function screened(adapters, { screen = {}, db, names, approved = [], word
 
 // A repository by name: only a name the config lists (a ticket's `constructor` is no repository).
 import { pullHome } from './pr-home.mjs';
+import { limiterFile } from '../adapters/agent/write-turn.mjs';
 const repoOf = (repos, name) => (Object.hasOwn(repos, name) ? repos[name] : undefined);
 export function routedAgent(repos, cfg) {
   const made = {};

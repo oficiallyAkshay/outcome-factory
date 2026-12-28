@@ -51,7 +51,8 @@ test('a free slot the rule gives a ready ticket never reads no-ready-ticket, the
   const local = got.free.filter(f => f.kind === 'local'), other = got.free.filter(f => f.kind === 'remote');
   assert.ok(other.some(f => f.code === 'starts-next' && f.ticket === 'A-1'), 'the other machine comes first');
   assert.ok(local.every(f => f.code === 'none-may-run-here'), 'this machine takes only a run that failed on the other places');
-  assert.match(local[0].why, /1 .*/);
+  assert.equal(local[0].why, 'Free: No this-mac-only tickets waiting');
+  assert.ok(local[0].counts);
 });
 
 test('with no ready ticket each free slot reads no-ready-ticket, and with no free slot free is empty', () => {

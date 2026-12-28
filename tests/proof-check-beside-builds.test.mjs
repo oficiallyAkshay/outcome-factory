@@ -1,5 +1,5 @@
-// Proof checks start while builds hold every slot and Railway cells are busy. A run on a Railway cell holds no slot of a machine for
-// a check; every due check starts at once, with no limit; a check due for more than 15 minutes says on its card what holds it.
+// Proof checks beside builds and busy Railway cells. A check takes one slot of this machine and one of its work stream. A run on a
+// Railway cell holds a slot of its stream and none of a machine. A check due for more than 15 minutes says on its card what holds it.
 // Live, 2026-12-23: the total was 4, 5 of 9 runs sat on Railway cells, and no proof check started for hours.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -47,8 +47,8 @@ function world({ cells, here, due, hot = false, disk = () => 1e12 }) {
   return { builds, db, clock, ctl, ids, release, checks: () => ids.flatMap(id => db.runsOf(id).filter(r => r.job === PROOF_JOB)) };
 }
 
-test('two due proof checks start with 5 runs on Railway cells and 4 on the machines, total 4', async () => {
-  const w = world({ cells: 5, here: 4, due: 2 });
+test('two due proof checks start with 5 runs on Railway cells and 2 on the machines, total 4: a cell takes no machine slot', async () => {
+  const w = world({ cells: 5, here: 2, due: 2 });
   await w.ctl.tick();
   w.builds();
   w.clock.now = T0 + HOUR + MIN;
@@ -56,21 +56,33 @@ test('two due proof checks start with 5 runs on Railway cells and 4 on the machi
   assert.equal(w.checks().length, 2, 'both proof checks start');
 });
 
-test('12 due checks start in one pass, and the limit of side jobs counts none of them', async () => {
-  const w = world({ cells: 5, here: 4, due: 12 });
+test('12 due checks take the free slots only, and none is a side job', async () => {
+  const w = world({ cells: 5, here: 2, due: 12 });
   await w.ctl.tick();
   w.builds();
   w.clock.now = T0 + HOUR + MIN;
   await w.ctl.tick();
-  assert.equal(w.checks().length, 12);
-  assert.equal(sideRuns(w.db).length, 12, 'they are shown as side jobs');
+  assert.equal(w.checks().length, 2);
+  assert.equal(sideRuns(w.db).length, 0);
   assert.equal(sideRoom(w.db, 3), 3);
+});
+
+test('a check whose work stream has every slot in use waits, and its card names the stream', async () => {
+  const w = world({ cells: 5, here: 4, due: 1 });
+  await w.ctl.tick();
+  w.builds();
+  w.clock.now = T0 + HOUR + MIN;
+  await w.ctl.tick();
+  w.clock.now += 16 * MIN;
+  await w.ctl.tick();
+  assert.equal(w.checks().length, 0);
+  assert.equal(nextCheckOf(w.db, 'G1', w.db.lines('G1')[0]).holds, 'waits: no free slot in the work stream main');
 });
 
 // A full disk stops every start: the only kind of thing that still holds a check.
 test('the card of a proof due for more than 15 minutes names what holds it, and its run records the wait', async () => {
   let free = 1e12;
-  const w = world({ cells: 0, here: 4, due: 2, disk: () => free });
+  const w = world({ cells: 0, here: 2, due: 2, disk: () => free });
   await w.ctl.tick();
   w.builds();
   const taken = T0 + HOUR + MIN, line = () => w.db.lines('G1')[0];
@@ -99,11 +111,12 @@ test('a check that started at once waited 0 and names nothing that held it', asy
   assert.deepEqual([x.waited_ms, x.held], [0, undefined]);
 });
 
-test('two due checks start on a hot machine while builds hold every slot', async () => {
+test('a hot machine that has no free slot holds a check, and its card names the machine', async () => {
   const w = world({ cells: 0, here: 4, due: 2, hot: true });
   await w.ctl.tick();
   w.builds();
   w.clock.now = T0 + HOUR + MIN;
   await w.ctl.tick();
-  assert.equal(w.checks().length, 2, 'a hot machine holds no proof check');
+  assert.equal(w.checks().length, 0);
+  assert.equal(w.db.kv('proofsched:heldon:G1'), 'no free slot on this machine');
 });

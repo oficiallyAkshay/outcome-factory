@@ -24,7 +24,7 @@ Each `stopped` stage entry records its cause in `cause`: `person` (a person's ca
 | `ready` | Open and buildable (it has a job and is not a gate), with no open run. |
 | `new` | Held, or open with nothing to build. |
 
-An Urgent ticket (`priority` 1) goes before every other ready ticket, whatever its lane, lane rank, outcome order or
+An Urgent ticket (`priority` 1) goes before every other ready ticket, whatever its lane, the lane's place in the order, outcome order or
 own rank, and takes a free slot of its lane before any lane's minimum; a build that is not Urgent gives its slot up to
 it. Its open blockers rank as Urgent too. It needs no outcome: a scoped install still reads it. A pause still stops it.
 
@@ -245,6 +245,20 @@ ticket whose question a waiting run of it joined). Its `explain` is built from t
 reason (`guard` in `GET /api/stats`, which also names a run that waits out a fault), a place in line counts the slots under the heat
 cap, a waiting ticket names what its run waits for, and a running ticket that the other machine could not run says why it runs
 on this machine (`running now on this machine: <reason>`).
+
+A ticket whose reason waits for other tickets also carries `blockedBy`: `[id]`, those of them that are not done, so a page says it
+is blocked, and by which, without reading the words of `explain`. It covers open blockers (its own, its outcomes', and a link read
+as an outcome link), a blocker cycle, a start held because what its last run waited for is still open, and a waiting run that waits
+for a ticket or for another ticket's question. A ticket that is done, cancelled or not on the board is never named, and the field
+is left out when none is left. It changes nothing about when a ticket starts. It is new in API 0.19.0.
+
+A ticket whose proof check or review waits for a slot of this machine or of its work stream carries `hereLine`: `{ job: 'proof-check' | 'review', place }`.
+`place` counts the waiting checks and reviews of the same work stream, from 1, in the order the engine starts them: runs that go on
+first, then the reviews in the order of the start plan, then the proof checks, oldest first. A ticket that waits with both gives its
+review. The field is left out when nothing of the ticket waits. The engine writes the line in each tick, so a wait shows within one
+tick, also after a restart. It changes nothing about when a check or review starts. It is new in API 0.20.0.
+
+A clock time inside a text the engine writes for a person (`explain`, `reason`, a question, an alarm, a note) is in the time zone of the engine's machine (`TZ` when set), in 12-hour style: `12:14 PM`, with the day when it is not today or the text stands for a date: `12:14 PM on 29 Dec`. Time fields are unchanged: they stay ms since the epoch or ISO 8601. A wait that ended because its thing is gone says so in `explain`, such as `pull request merged, waiting for the engine to finish it`.
 
 A ticket whose run waits for a turn to open a pull request also carries `wait`, beside the words of `explain` (`GET /api/tickets/:id/why` gives it too, only while the ticket waits for a turn): `{ turn: true, service: "github", kind: "pr.new", since, until, ms, problem, cause }`. `since` and `until` are times in ms (when the wait began and when the next try is), `ms` is their difference. A wait over 30 minutes has `problem: true` and a `cause`: `queue` (the engine's own pace of new pull requests) or `refusal` (GitHub's limit); under that, `problem` is `false` and `cause` is `null`. A wait for a turn is a wait: it is never a fault, a stop or blocked work. `wait` is left out when the ticket waits for no turn.
 
@@ -726,6 +740,8 @@ choice the question does not offer or for neither a choice nor text. A free note
 
 The app also sends `"by": "owner"` and, for a new page or file card, `"card": "page"` or `"file"`. The answer entry then keeps `by` and `card` beside `choice` and `text`; the proof of the real-reviews-used line counts them. The old card sends no `card`, and an answer by the supervisor or a build, or to a planted test question, never keeps either field.
 
+[`outcome-factory answer`](reference/answer.md) sends `"by": "owner"` and `"via": "command"`. The answer entry keeps `via`, so this answer can be told apart from one sent in the app, and its tracker post ends with `(sent with outcome-factory answer)`. It sends no `card`.
+
 ### What changed in a file since the version read
 
 A question that carries a plan or report gives each versioned file a `since` field. The engine keeps, for each ticket and file name, the versions the owner read: a version is read when he answers the question that held it, or when the app reports that he closed its card after he opened its text. An answer or a close from a build session or the chat marks nothing (`403`). The card compares with the last read version older than the one it shows, so a second look at the same question still shows the changes.
@@ -757,11 +773,11 @@ Claim-to-done is `ended - started` of runs that ended `done`, newest first: the 
 
 `tracker_limit` (Linear): `{ until, remaining, calls }`. `until` is the end of the tracker's rate limit, or `null` when none holds; `calls` lists the tracker calls of the last hour by kind (`issues`, `issueUpdate`, ...), most first. While a limit holds, the board shows one line with its end and the kind that used the most calls.
 
-`proof_wait`: `{ last, avg_ms, max_ms }` of the newest 10 proof checks, newest first. Each entry of `last` is `{ run, outcome, at, started, waited_ms, held?, manual? }`: `at` is when the check was taken, `started` when its run started, `waited_ms` the wait between them, and `held` what held it while it waited (a check that started at once has none). A check starts beside builds on a hot machine too, and every due check starts at once. `outcome-factory proof waits` prints the newest 20.
+`proof_wait`: `{ last, avg_ms, max_ms }` of the newest 10 proof checks, newest first. Each entry of `last` is `{ run, outcome, at, started, waited_ms, held?, manual? }`: `at` is when the check was taken, `started` when its run started, `waited_ms` the wait between them, and `held` what held it while it waited (a check that started at once has none). A check takes one slot of this Mac and one of its work stream, and waits while either has none. `outcome-factory proof waits` prints the newest 20.
 
 ## Throughput
 
-`GET /api/throughput` gives every figure the Home page needs in one read, so a phone on a mobile network reads the board's tickets and run history no more. It is under 50 KB on a board of 5,000 tickets and answers in under 200 ms. The queue is played forward in the scheduler's own order (Urgent first, then the lane's rank, the outcome's turn and the ticket's rank), with each place's slots, the machine total and the blockers. Each ticket takes the measured slot hours of its job, so every hour is an estimate that moves as work finishes. The answer is kept with the board and built again when the board changes.
+`GET /api/throughput` gives every figure the Home page needs in one read, so a phone on a mobile network reads the board's tickets and run history no more. It is under 50 KB on a board of 5,000 tickets and answers in under 200 ms. The queue is played forward in the scheduler's own order (Urgent first, then the [work stream order](reference/lanes.md#which-stream-starts-first), the outcome's turn and the ticket's rank), with each place's slots, the machine total and the blockers. Each ticket takes the measured slot hours of its job, so every hour is an estimate that moves as work finishes. The answer is kept with the board and built again when the board changes.
 
 ```json
 {
@@ -892,7 +908,7 @@ Preflight `OPTIONS` answers `204`. The `x-total-count` and `x-change` headers ar
 `GET /api/lanes` gives each lane and pool with its `slots`, `used` and `mode`, the slots the scheduler uses now (`total`) and
 the machine total (`cap`, the most one lane can use). `POST /api/lanes/:id` with `{ "slots": 6 }`, `{ "mode": "off" }` or both
 writes the lane's config key; the scheduler and the `slots` of `/api/stats` use it on the next tick, with no restart. Slots of
-the live lanes that add up to more than `cap` are not refused: higher-ranked work goes first. A lane with `0` slots starts
+the live lanes that add up to more than `cap` are not refused: the work of the stream that is [first in the order](reference/lanes.md#which-stream-starts-first) goes first. A lane with `0` slots starts
 nothing until it has a slot again.
 
 `GET /api/lanes` and `GET /api/cells` also give `heat`: `machines`, the machines that are hot now (`this machine`, or the other
@@ -902,14 +918,17 @@ engine machine's verdict file cuts the local slots, and the other machine's mete
 its load guard; with no reading of it only the load guard applies. Each cut is 1 at a time, down to 1, and each rise 1 after a
 cool spell. A Railway cell has no heat rule. `heat.total` of `GET /api/stats` is the Settings total less what heat cut from each machine.
 
-`GET /api/cells` also gives `free` (one entry `{kind, code, why}` for each free slot, so its length is the slot count less the busy slots) and `waiting` (one entry `{ticket, title, code, why}` for each ready or waiting ticket). The `code` of a free slot is one of `starts-next`, `no-ready-ticket`, `none-may-run-here`, `machine-down`, `over-load`, `no-fresh-sheet`, `heat`; the `why` of a ticket is the text on its card. A ticket is never said to wait for a slot while a free slot may host it. `GET /api/cells/unexplained` gives `{ "unexplained": n }`: the number `slots check --unexplained` prints. The cells that runs take are two lists, `local` and `remote`. A cell is `null` when it is free; else it
+`GET /api/cells` also gives `free` (one entry `{kind, code, why}` for each free slot, so its length is the slot count less the busy slots) and `waiting` (one entry `{ticket, title, code, why}` for each ready or waiting ticket). The `code` of a free slot is one of `starts-next`, `no-ready-ticket`, `none-may-run-here`, `machine-down`, `over-load`, `no-fresh-sheet`, `heat`; the `why` of a ticket is the text on its card. The `why` of a free slot is one short line; an entry with `none-may-run-here` also has `counts`, how many waiting tickets are held for each cause (`slots why` prints them under the line). A ticket is never said to wait for a slot while a free slot may host it. `GET /api/cells/unexplained` gives `{ "unexplained": n }`: the number `slots check --unexplained` prints. The cells that runs take are two lists, `local` and `remote`. A cell is `null` when it is free; else it
 holds its `run`, `ticket`, `title`, `repo`, `lane` and the `step` that runs now. Without remote slots (`adapters.agent.remoteSlots`)
-`remote` is empty and `local` has one cell for each slot. `side` is apart from the slots: `{ limit, runs }`, the setting `sideJobs` (which counts no review and no proof check)
-and the side jobs that run on this machine now (an outcome's review, a proof check, a done report, a filing run), each with its `job`. `remoteDownUntil` is set while no run is placed on the other machine,
+`remote` is empty and `local` has one cell for each slot. `side` is apart from the slots: `{ limit, runs }`, the setting `sideJobs`
+and the side jobs that run on this machine now (a done report, a filing run, a watcher's look), each with its `job`. A review and a proof check are no side jobs: each holds a `local` cell. `remoteDownUntil` is set while no run is placed on the other machine,
 because its last job was not taken or 3 jobs in a row failed there with the same words, with `remoteDownReason`, the reason line the job runner gave
 (or the words of those failures). A hold that comes once the other machine has taken no job for longer than `downSec` (no
 finished step there since the first hold) raises one engine alarm (`engine:remote-down`) with that reason; a shorter outage raises
-none, however many runs it held. A finished step there closes it, and the stream sends the cleared alarm (`recovered`).
+none, however many runs it held. A job service that is at capacity is a full machine, not an outage: `remoteDownUntil` is then 30 seconds
+ahead, `remoteFull` says that it is full, and no outage is counted and no alarm raised. `remoteFull` gives the slots in use there, the jobs
+that hold them (the ticket, or the caller's name for a job with no ticket) with how long each has run, and the tickets the engine does
+not count as running there; a job service of an earlier version gives only that it is at capacity. A finished step there closes it, and the stream sends the cleared alarm (`recovered`).
 `keptHere` and `pinned` are always empty objects: nothing keeps a ticket for this machine, and a run goes by the one rule ([where a run may go](reference/lanes.md#where-a-run-may-go)). They stay for the readers that check the fields are there.
 `remoteHeldFor` is `"load"` while no new run is placed there because its last meter is past
 `adapters.agent.remoteSlots.guard`; runs already there go on. With `adapters.agent.burst`, `burst` is the open burst (`id`, `openedAt`, `cells` asked, `running`,
@@ -966,12 +985,12 @@ names made from an id included) answers 400 with the reason and writes nothing. 
 `GET /api/stats` and `GET /api/throughput` (`streams`) give the `name` beside the `id`; `PUT /api/lanes` and `PUT /api/lanes/order` keep it.
 A rename applies with no restart and sends the `config` message.
 
-`PUT /api/lanes/order` with `{ "ids": ["web", "ops", "rest"] }` saves the order the app lists the work streams in, as the config
-key `laneOrder`. It names every lane id once: an unknown id, a missing one or one named twice answers 400 with the reason. It
+`PUT /api/lanes/order` with `{ "ids": ["web", "ops", "rest"] }` saves the order the app lists the work streams in and they start
+work in, as the config key `laneOrder`. It names every lane id once: an unknown id, a missing one or one named twice answers 400 with the reason. It
 writes `laneOrder` alone, so every field of every lane stays, lanes by label too. `GET /api/lanes`, `GET /api/filing` and
 `GET /api/stats` list the lanes in that order; a lane the order does not name (one added later) comes after the named ones, in
-config order. The order changes only how lanes are listed: never which lane a ticket goes to, the slots, or the order the
-scheduler gives slots.
+config order. The first one listed [starts work first](reference/lanes.md#which-stream-starts-first). The order applies with no
+restart and stops no running build. It never changes which lane a ticket goes to, or the slots.
 
 `GET /api/filing?team=<key>` answers what a draft outcome must find before it is filed: `{ team, labels, repos, key, streams, machines, open }`.
 `labels` is the tracker's labels for the team and the workspace, read now (`null` when the tracker keeps no team labels), `repos`
@@ -1063,6 +1082,6 @@ The keys match the Linear pull, which reads only what changed since its cursor, 
 A new event wakes the controller at once instead of at the next interval.
 The server listens on 127.0.0.1, so a webhook reaches it through a tunnel or a reverse proxy.
 
-`POST /api/limiter/turn` with `{ kind, key }` gives a job's GitHub write its turn from the one limiter: `{ go: true }`, or `{ go: false, at, error }` with the next try. `POST /api/limiter/settle` with `{ kind, key, error }` tells the limiter how the write ended (`error` null for a pass). A job's own token, which the engine derives from the API token, opens only these two routes and `POST /api/spillproof/found` with `{ slug, line }`, which a job sends after it made a repository private again because a second Spillproof audit found a leak: the engine raises one alarm for the owner. The `gh` a job finds first on its PATH (`adapters/agent/gh-shim.mjs`) calls them: a read goes straight to GitHub, a write waits for its turn, and with the engine out of reach it waits and says so. A job with no limiter address has its write refused, and the error names the limiter. The other machine's jobs get their address from `limiter.farUrl` in the config, never from `webhooks.publicUrl`: set it to the engine machine's own address on the private network, served (for example with `tailscale serve`) on a port that has no Funnel. A `farUrl` on port 443, 8443 or 10000 is ignored, since those ports can be public. The job token is still required.
+`POST /api/limiter/turn` with `{ kind, key }` gives a job's GitHub write its turn from the one limiter: `{ go: true }`, or `{ go: false, at, error }` with the next try. `POST /api/limiter/settle` with `{ kind, key, error }` tells the limiter how the write ended (`error` null for a pass). A job's own token, which the engine derives from the API token, opens only these two routes and `POST /api/spillproof/found` with `{ slug, line }`, which a job sends after it made a repository private again because a second Spillproof audit found a leak: the engine raises one alarm for the owner. The guard of an agent session calls them for each `gh` write and each push (`adapters/agent/write-turn.mjs`): a read goes straight to GitHub, a write waits for its turn, and with the engine out of reach it waits and says so. A session with no limiter address has its write refused, and the error names the limiter. The same guard runs the two Spillproof audits around a switch that makes a repository public (`adapters/agent/public-gate.mjs`). A session with no checkout has no guard: its `gh` is the machine's own. The serving engine keeps its address and the job token in `limiter.json` beside its database, readable by its owner only. A job runs in its own process: it gives its agent session `OF_LIMITER_URL` and `OF_LIMITER_TOKEN` from that file, and the guard reads the file at each write, so a restart of the engine is followed. With `limiter.enabled` set to `false` in the config, the turn route answers `{ go: true }` at once unless GitHub's own refusal set a wait, and a session with no limiter address sends its write; a job in a cell (the other Mac or Railway) is told with the job that the switch is off, and its guard does the same, with no wait for a limiter it cannot reach, though a wait the limiter asks for still holds. The other machine's jobs get their address from `limiter.farUrl` in the config, never from `webhooks.publicUrl`: set it to the engine machine's own address on the private network, served (for example with `tailscale serve`) on a port that has no Funnel. A `farUrl` on port 443, 8443 or 10000 is ignored, since those ports can be public. The job token is still required.
 
 `POST /api/window-times` keeps the times the window measures, because the engine cannot time a wait alone: while its one thread is busy, a request waits before the engine knows of it. The body is `{ rows }`, 1 to 1,000 rows of `{ at, kind, ms, jobs?, ok, what }`: `at` the time in milliseconds, `kind` one of `read`, `poll`, `save`, `held`, `draw` or `restart`, `ms` the time measured, `jobs` the jobs running then (the engine adds the number running now when the sender gives none), `ok` false for a failure or a given-up wait, and `what` a method, one space and the route pattern (such as `GET tickets/{id}`) or a page name, never an id, a title or a text. A row with another field, or a `what` that holds an id, a number of six digits or more or any other space, is left out and the good rows of its batch are saved. The answer is `{ saved, leftOut, why }`, where `why` counts the left-out rows by reason, so a sender never splits a batch. A body that is not a list of 1 to 1,000 rows is refused with 400. Each row is one JSON object a line in `state/window-times.jsonl` beside the work database. The newest 20,000 reads and the newest 5,000 rows of each other kind stay, in the order they came; a failed read or poll (`ok` false) has its own cap of 200, so failures never push real rows out. A line without a numeric `at` and a known `kind`, such as one that uses `ts`, is dropped at the next write. The file is written whole beside itself and renamed over the old one, so a restart in the middle of a write leaves every line valid JSON.

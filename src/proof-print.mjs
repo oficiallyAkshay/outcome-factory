@@ -10,7 +10,7 @@ export const PRINT = 'proofprint:';
 export const RETRY_BASE = 5 * 60_000, RETRY_MAX = 6 * 3_600_000;
 // A JSON key that holds a time, a run id or an identity that moves on each run, never the state the source shows.
 const MOVING = /(^|_)(at|time|date|timestamp|created|updated|pushed|started|completed|finished|run_id|run_number|run_attempt|node_id|etag)$|^(id|run|runs|url|html_url|check_suite_id)$|_(id|url)$/i;
-const TIME = /\d{4}-\d\d-\d\d[T ]\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:?\d\d)?|\b\d{1,2}:\d\d:\d\d\b|\b\d{10,13}\b|\brun[ _-]?(?:id|number|#)?[ :=#]*\d+/gi;
+const TIME = /\b\d{1,2}:\d\d [AP]M\b(?: on \d{1,2} [A-Z][a-z]{2}\b(?: \d{4})?)?|\d{4}-\d\d-\d\d[T ]\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:?\d\d)?|\b\d{1,2}:\d\d:\d\d\b|\b\d{10,13}\b|\brun[ _-]?(?:id|number|#)?[ :=#]*\d+/gi;
 
 function clean(v) {
   if (Array.isArray(v)) return v.map(clean);

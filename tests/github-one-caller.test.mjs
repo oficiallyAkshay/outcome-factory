@@ -18,8 +18,6 @@ const calls = line => !line.trim().startsWith('//') && CALLS.some(r => r.test(li
 const ALLOWED = [
   ['src/github-kernel.mjs', /./, 'the kernel: the one maker of GitHub calls'],
   ['adapters/github.mjs', /./, 'the adapter hands its commands to the kernel; it cannot import it, so the command name stays in it'],
-  ['adapters/agent/gh-shim.mjs', /./, 'the gh a job runs: it takes the limiter turn and then starts the real gh'],
-  ['adapters/agent/job-gh.mjs', /./, 'writes the job folder’s gh, which runs the shim'],
   ['adapters/tracker/github-issues.mjs', /api\.github\.com\/graphql|'gh', \['auth', 'token'\]/, 'the tracker has its own token (GITHUB_TOKEN, or the gh sign-in) and its own limit; its mutations are GraphQL request bodies the kernel cannot tell from reads'],
   ['src/github-kernel-socket.mjs', /op: 'gh'/, 'the name of the request a job sends to the kernel'],
   ['src/update.mjs', /api\.github\.com\/repos\/\$\{repo\}\/releases\/latest/, 'the release check with no sign-in at all'],

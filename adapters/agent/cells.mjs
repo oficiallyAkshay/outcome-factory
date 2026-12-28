@@ -1,6 +1,6 @@
 // The cell records the adapters read and write: all kv rows, so an adapter needs no part of the scheduler. src/place.mjs places
 // runs on top of these.
-import { NO_ROOM, resetOf, PLACE, DOWN, DOWN_WHY, FAILS, FAILS_IN_ROW } from './remote.mjs';
+import { NO_ROOM, resetOf, PLACE, DOWN, DOWN_WHY, DOWN_FULL, FULL_SEC, AT_CAPACITY, FAILS, FAILS_IN_ROW } from './remote.mjs';
 import { CELL, LIMIT, LOST, SLOT, JOB, NOROOM, NOROOM_RECHECK_MS, openBurst } from '../../src/burst.mjs';
 import { fault, healed } from '../../src/engine-alarm.mjs';
 import { REFUSED } from '../../src/start-check.mjs';
@@ -154,7 +154,7 @@ export function cellGone(db, runId) {
 
 // A step on the other machine or a burst cell that must go back to the queue, or null when the fault `e` is the step's own: the job
 // was not taken (remoteDown), or its burst cell went down while it held the run (LOST, adapters/agent/railway.mjs). The run loses its
-// place and is placed again on the next tick (src/controller.mjs). The production host takes no new run for `downSec`; a burst cell
+// place and is placed again on the next tick (src/controller.mjs). The production host takes no new run for `downSec` (at capacity: farFull); a burst cell
 // that did not take the job is not used again.
 // A refused call (exit 2, or a job the service rejected): that place cannot run this run, so the run fails there and goes to the next
 // place (moveOn), its card gives the refusal's own words, and the ticket's next run is placed as any other. remote: the remote slots.
@@ -191,7 +191,11 @@ export function farLost(db, runId, e, downSec, { remote } = {}) {
   else if (at.startsWith('burst:')) {
     const c = burstCells(db).find(x => x.id === at.slice('burst:'.length));
     if (c) db.kvJson(`${CELL}${c.id}`, { ...c, state: 'dead', run: null, why: 'it did not take the job' });
-  } else if (lost === null) farHold(db, downSec, e.reason ?? e.message, !!e?.noRoom && !e?.refused);
+  } else if (lost === null) {
+    const why = e.reason ?? e.message;
+    if (!e?.refused && AT_CAPACITY.test(String(why))) farFull(db, String(why));
+    else farHold(db, downSec, why, !!e?.noRoom && !e?.refused);
+  }
   return Object.assign(new Error(lost !== null ? `the burst cell ${lost} went down while it held the run: ${e?.message ?? 'no words'}` : e.message), { kind: 'transient', remote: true, retryAt: db.now() });
 }
 
@@ -227,6 +231,35 @@ function farHold(db, downSec, why, full = false) {
   db.kvJson(OUT, { since, last: now });
   const min = Math.round((now - since) / 60_000);
   if (now - since > win && !db.alarmed('engine:remote-down').count) fault(db, 'remote-down', `the other machine has taken no job for ${min} minute${min === 1 ? '' : 's'}: ${String(why).slice(0, 600)}`);
+}
+// What a full job service said of its slots (cell/receiver/index.mjs), in the words of the card. The engine sends a job only while it
+// counts a free slot, so a job that holds one there and is not a running run of its ticket here is said too. The caller of a job of
+// the engine is of:<ticket id>. An older service says only "at capacity".
+const FULL_SAID = /(\d+) of (\d+) slots busy(?: \[([^\]]*)\])?/, HOLDERS_SHOWN = 4;
+function fullWords(db, said) {
+  const m = FULL_SAID.exec(said);
+  if (!m) return 'the job service is at capacity';
+  const counted = new Map(), holders = [], uncounted = new Set();
+  for (const r of db.runsIn('running')) if (placeOf(db, r.id) === 'remote') counted.set(r.ticket, (counted.get(r.ticket) ?? 0) + 1);
+  for (const part of (m[3] ?? '').split(', ')) {
+    const [, caller, sec, stopping] = /^(\S+) (\d+)s( stopping)?$/.exec(part) ?? [];
+    if (!caller) continue;
+    const ticket = caller.startsWith('of:') ? caller.slice(3) : null, min = Math.floor(sec / 60);
+    holders.push(`${ticket ?? `a job of ${caller}`} for ${min ? `${min} min` : 'under 1 min'}${stopping ? ', stopping' : ''}`);
+    if (!ticket) continue;
+    if (counted.get(ticket) > 0) counted.set(ticket, counted.get(ticket) - 1); else uncounted.add(ticket);
+  }
+  const list = [...holders.slice(0, HOLDERS_SHOWN), ...(holders.length > HOLDERS_SHOWN ? [`${holders.length - HOLDERS_SHOWN} more`] : [])];
+  return `${m[1]} of ${m[2]} slots busy${list.length ? ` (${list.join(', ')})` : ''}${uncounted.size ? `; the engine does not count ${[...uncounted].join(', ')} as running there` : ''}`;
+}
+// Every slot of that machine is taken: it is up, and a slot frees as soon as a job ends. So the hold is short, starts no outage count
+// and raises no alarm. A longer hold that runs stays as it is.
+function farFull(db, said) {
+  const until = db.now() + FULL_SEC * 1000, words = fullWords(db, said);
+  if (Number(db.kv(DOWN) ?? 0) > until) return;
+  db.kv(DOWN, until);
+  db.kv(DOWN_WHY, `full: ${words}; tried again in ${FULL_SEC} s`);
+  db.kvJson(DOWN_FULL, { until, words });
 }
 export function farUp(db) {
   for (const a of db.alarms?.() ?? []) if (a.key.startsWith('engine:start-check:')) { try { db.clearAlarm(a.key); } catch {} }

@@ -4,6 +4,7 @@
 //   owner: only the owner can clear it; `todo` says what he does.
 //   wait:  it ends by itself at a stated time (`until`).
 //   fix:   everything else, and every family not listed.
+import { sameClock } from './time.mjs';
 
 const owner = todo => ({ class: 'owner', todo });
 const WAIT = { class: 'wait' }, FIX = { class: 'fix' };
@@ -84,7 +85,7 @@ export function classOf(key, { short = false, refused = null, explicit = null } 
 
 // A cause holds no ticket, pull request, run, count or time: a word with a digit in it goes, and so does a `#` number.
 export function cleanCause(text) {
-  return String(text ?? '').replace(/#\d+/g, ' ').split(':')
+  return sameClock(text).replace(/#\d+/g, ' ').split(':')
     .map(seg => seg.split(/\s+/).filter(w => w && !/\d/.test(w)).join('-').toLowerCase().replace(/[^a-z-]+/g, '').replace(/-+/g, '-').replace(/^-|-$/g, ''))
     .filter(Boolean).join(':');
 }
