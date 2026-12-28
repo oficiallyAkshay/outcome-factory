@@ -11,9 +11,10 @@ The start check is one optional command that must pass on a machine before a job
 | Place that takes jobs | Setting |
 | --- | --- |
 | The engine's own steps on this Mac | `adapters.agent.startCheck.command` in the config file |
-| The job receiver of a Mac, or of a Railway cell | the variable `CELL_START_CHECK` |
+| The job receiver of a Mac | `startCheck.command` in the receiver's settings file ([cell](../guides/cell.md)) |
+| The job receiver of a Railway cell | the variable `CELL_START_CHECK` |
 
-Optional: `adapters.agent.startCheck.machine` and the variable `CELL_MACHINE` name the machine in alarms and records (the host name by default), and `adapters.agent.startCheck.file` moves the records file. Set the same command in each place to cover this Mac, the other Mac and the cells. With no setting, jobs start as before.
+Optional: `adapters.agent.startCheck.machine`, `startCheck.machine` in the receiver's settings and the variable `CELL_MACHINE` name the machine in alarms and records (the host name by default), and `adapters.agent.startCheck.file` moves the records file. Set the same command in each place to cover this Mac, the other Mac and the cells. With no setting, jobs start as before.
 
 ## What happens
 
