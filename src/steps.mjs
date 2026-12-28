@@ -46,6 +46,7 @@ import { writeProofs } from './proof-write.mjs';
 import { mergeBody, MERGE_ASK_BACK } from './merge-ask.mjs';
 import { hubFor } from './pr-home.mjs';
 import { event } from './until.mjs';
+import { engineUploaded } from './ticket-files.mjs';
 import { shapeFaults, withoutEmpty, ownerAnswerFaults, ownerAnswers, judgedRows, recordFindings, applyWatchAnswer, nameFixOutcome, askFindings, fixMerged, releasedFixes, heldFixes, noteRan, readFixes, revertFixes, reportStillSeen, regroupOnce, putGroups, lookKey, WATCH_MORE, WATCH_STOP } from './watch.mjs';
 
 const pullOf = (db, run) => db.pr(run) ?? (() => { throw new Error('no pull request opened in this run'); })();
@@ -297,7 +298,7 @@ export function builtins(adapters, rules = {}) {
     if (tracked(ticket, adapters.tracker?.name) && !db.entrySeq(`landed:${run}:${n}`)) {
       // The link of the pull request on the tracker ticket, with the screenshots the build gave and its differences from the mock.
       const kept = db.runInputs(run).filter(i => i.role === 'screens').at(-1), { screens = [], mock } = kept ? JSON.parse(String(db.blob(kept.hash).data)) : {};
-      for (const s of screens) try { s.url = await adapters.tracker.attach?.(ticket.id, { name: s.name ?? `${s.label}.png`, type: s.type ?? 'image/png', data: db.blob(s.hash).data }) ?? null; } catch { s.url = null; }
+      for (const s of screens) try { s.url = await adapters.tracker.attach?.(ticket.id, { name: s.name ?? `${s.label}.png`, type: s.type ?? 'image/png', data: db.blob(s.hash).data }) ?? null; engineUploaded(db, s.url); } catch { s.url = null; }
       try { await adapters.tracker.comment?.(ticket.id, [`Pull request merged: https://github.com/${own.slug}/pull/${n}`, ...screenLines(screens), ...mockLines(mock)].join('\n'), `merged:${run}:${n}`); } catch { /* the link is a courtesy: the merge stands */ }
       db.addEntry({ ticket: ticket.id, kind: 'finding', key: `landed:${run}:${n}`, body: { run, merged: n, head: p.head ?? null } });
     }

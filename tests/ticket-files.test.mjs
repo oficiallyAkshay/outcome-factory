@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { open } from '../src/db.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
 import { linear } from '../adapters/tracker/linear.mjs';
-import { keepTicketFiles, FILE_TRIES } from '../src/ticket-files.mjs';
+import { keepTicketFiles, engineUploaded, FILE_TRIES } from '../src/ticket-files.mjs';
 import { MAX_BYTES, attachmentsOf } from '../src/attachments.mjs';
 import { PLACE, STAYWHY } from '../adapters/agent/remote.mjs';
 
@@ -93,4 +93,36 @@ test('a step placed on another machine sends no job when a file cannot go with i
   await go();
   assert.deepEqual(seen, PNG);
   assert.equal(existsSync(sent), false);
+});
+
+for (const [what, fault] of [
+  ['does not answer', () => new Error('network error')],
+  ['holds its calls for the budget', () => Object.assign(new Error('the call budget is low'), { retryAt: 1e12 + 3_000_000 })],
+]) test(`a tracker that ${what} when the files are listed stops no step of a ticket with no known file`, async () => {
+  const db = board();
+  const s = step(db, { name: 'linear', files: async () => { throw fault(); }, download: async () => assert.fail('no file is known') });
+  for (let i = 0; i <= FILE_TRIES; i++) await s.go();
+  assert.equal(s.prompts.length, FILE_TRIES + 1);
+});
+
+test('a file in the ticket text or in the last list still stops the step and is named when the list cannot be read', async () => {
+  for (const known of ['text', 'last list']) {
+    const db = board();
+    if (known === 'text') db.upsertTicket({ id: 'ENG-1', source: 'linear', job: 'build', repo: 'r', title: 'Use the files', body: `![big.png](${UP}a)` });
+    let listed = known === 'last list';
+    const s = step(db, { name: 'linear', files: async () => { if (listed) { listed = false; return [{ url: `${UP}a`, name: 'big.png' }]; } throw new Error('network error'); }, download: async () => { throw new Error('the upload host answered 503'); } });
+    for (let i = 1; i < FILE_TRIES; i++) await assert.rejects(s.go(), e => e.kind === 'transient' && /big\.png cannot be given/.test(e.message), known);
+    await assert.rejects(s.go(), e => e.kind === 'fatal' && /big\.png cannot be given/.test(e.message), known);
+    assert.deepEqual(s.prompts, [], known);
+  }
+});
+
+test('a picture the engine uploaded to the ticket is not given back as an attached file', async () => {
+  const db = board();
+  const fake = fakeLinear({ nodes: [{ title: 'home.png', url: `${UP}mine` }] });
+  engineUploaded(db, `${UP}mine`);
+  const s = step(db, fake.tracker);
+  await s.go();
+  assert.deepEqual(fake.gets, []);
+  assert.deepEqual(attachmentsOf(db, 'ENG-1'), []);
 });
