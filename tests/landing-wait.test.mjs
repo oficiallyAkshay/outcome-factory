@@ -47,7 +47,7 @@ function world({ turns, slots = 1 }) {
   w.go = async (ms = 0) => { t += ms; for (let i = 0; i < 6; i++) { await c.tick(); await c.settle(); } };
   w.tick = async () => { await c.tick(); await c.settle(); };
   w.push = (more = {}) => { w.prs[7] = { state: 'open', conflicting: false, behind: false, branch: branchFor('A-1'), head: `h${++n}`, checks: RUNNING, ...more }; };
-  w.event = (type, more = {}) => db.addEvent({ key: `e${++n}`, source: 'github', type, ticket: 'A-1', payload: { repo: 'o/r', prs: [7], sha: w.prs[7].head, ...more } });
+  w.event = (type, more = {}) => db.addEvent({ key: `e${++n}`, source: 'github', type, ticket: 'A-1', payload: { repo: 'o/r', prs: [7], number: 7, sha: w.prs[7].head, ...more } });
   w.run = () => db.runsOf('A-1')[0];
   w.told = i => w.calls[i].instructions.join('\n');
   w.later = ms => { t += ms; };
@@ -403,6 +403,17 @@ test('jobs that were only cancelled wait for the rest of their run', async () =>
   await w.go(MIN);
   assert.equal(w.calls.length, 1);
   assert.equal(w.run().state, 'waiting');
+});
+
+test('a clean pull request whose mergeability GitHub has not settled is read again later, and the agent is not sent back for it', async () => {
+  const w = world({ turns: [push({ checks: checks(), unknown: true }), merge] });
+  await w.go(); await w.go(MIN);
+  assert.equal(w.calls.length, 1, 'no send-back while GitHub still computes the merge');
+  assert.notEqual(w.run().state, 'failed');
+  w.prs[7].unknown = false;
+  await w.go(2 * MIN);
+  assert.equal(w.calls.length, 2, 'once settled, the usual landing goes on');
+  assert.equal(w.run().state, 'done');
 });
 
 // A ticket that reads Done while its pull request is open and its landing waits: red checks start the agent again on the branch;

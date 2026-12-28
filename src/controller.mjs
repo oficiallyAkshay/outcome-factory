@@ -37,7 +37,6 @@ import { passGate } from './pass-gate.mjs';
 import { blockUnbuiltLeftovers } from './undone-blockers.mjs';
 import { isOpenOutcome } from './board-facts.mjs';
 import { HELD_ON, proofWaited, scheduleProofs, proofClockDue, dueProofs, checkEnded, checkFailed, forgetMet } from './proof-schedule.mjs';
-import { fromOwner } from './inputs.mjs';
 import { PROOF_JOB, checkStarted, skipCheck, manualEnded } from './proof-read.mjs';
 import { settleLoosens } from './proof-why.mjs';
 import { answerBuildFindings } from './build-findings.mjs';
@@ -54,7 +53,7 @@ import { lineLinksStep, LINKS_KEY } from './line-links.mjs';
 import { faultOf, intentOfStage, OPEN_RUN, ENDED_RUN, churned, CLOSED_STAGE, ticketOver } from './stage.mjs';
 import { FILING_JOB, pendingByHolder } from './filing.mjs';
 import { REPORT_JOB, reportsDue, reportStarted, wantReport, askConstraints } from './report.mjs';
-import { JOB as WATCH_JOB } from './posthog-watch.mjs';
+import { JOB as WATCH_JOB, readReportCount } from './posthog-watch.mjs';
 import { CLAUDE_AUTH_TEXT, CLAUDE_CREDIT_TEXT, isGithubLimit, isMachineFault, isPrPace, prTurnCause, isRepoFault, isShortFault, isTrackerLimit, POOL_FAULT_TEXT } from './error-kind.mjs';
 import { withEngine } from './proof-typed.mjs';
 import { time, holdWait, mendWaits, endOldHolds } from './until.mjs';
@@ -551,7 +550,7 @@ export function createController(db0, cfg) {
         saveLater.delete(id);
       } catch (e) {
         const n = (saveLater.get(id)?.n ?? 0) + 1;
-        saveLater.set(id, { n, at: db.now() + Math.min(360, 10 * 2 ** (n - 1)) * 60_000 });
+        saveLater.set(id, { n, at: db.now() + backoff(n, 10, 360) * 60_000 });
         log(`${id} save after its stop failed: ${e.message ?? e}`);
       }
     }
@@ -996,6 +995,8 @@ export function createController(db0, cfg) {
     // Once an hour: the writes GitHub shows against the turns the limiter gave (src/write-audit.mjs). It reads every repository, so the
     // tick never waits for it: awaited here it held every start and resume for 2 minutes in each hour (live, 2026-12-25).
     slow('write-audit', () => auditWrites({ db: db0, hubs: adapters.githubs ?? [adapters.github], prefix: adapters.agent?.branchPrefix })).catch(e => log(`write audit: ${e.message ?? e}`));
+    // Once an hour: the fault report count from PostHog, apart from the watcher ticket (src/posthog-watch.mjs readReportCount).
+    slow('report-count', () => readReportCount({ db: db0, adapters, fetchFn: adapters.fetch })).catch(e => log(`report count: ${e.message ?? e}`));
     await gap('events');
     db.board(); // the tick's view of the board: its ticket, children and stop-sign lookups read it until a write changes the board
     readEvents();
@@ -1006,13 +1007,15 @@ export function createController(db0, cfg) {
     checkHeat(); // before the withdraw plan: a hot reading stops the runs over the cap on this same tick
     await gap('withdraw');
     await withdraw();
-    // A run left waiting on a ticket the tracker stopped is cancelled: no job holds it, so it ends now. A closed ticket is not:
-    // the engine's own pull request closes it on merge, and the run must still read the merge and finish its last steps. A report
-    // run is not: it writes the stopped outcome's short report, and waits only to write it again.
+    // A run left waiting on a ticket the tracker stopped is cancelled: no job holds it, so it ends now. A closed ticket is cancelled only
+    // when none of its steps waits: the engine's own pull request closes it on merge, and a waiting step must still read the merge and
+    // finish its last steps, but a run whose steps all wait to be redone waits for nothing. A report run is not: it writes the stopped
+    // outcome's short report, and waits only to write it again.
     await gap('cancels');
     for (const r of db.runsIn('waiting')) {
       const t = db.ticket(r.ticket);
-      if (t?.intent !== 'cancelled' || r.job === REPORT_JOB) continue;
+      if (!t || r.job === REPORT_JOB) continue;
+      if (t.intent !== 'cancelled' && !(t.intent === 'closed' && (st => st.length && st.every(s => s.state === 'redo'))(db.runSteps(r.id)))) continue;
       const said = trackerCause(db, r, t.intent);
       if (!db.moveRun(r.id, ['waiting'], 'cancelled', { by: said })) continue;
       movedNote(r, said);
@@ -1647,8 +1650,6 @@ export function createController(db0, cfg) {
     if (!held || db.now() >= waitAt(held, r.id)) return true;
     if (onTracker(held.output) && trackerUp > held.at) return true; // the tracker answered since the step began to wait
     const u = held.output?.until;
-    // An instruction of the owner ends a wait on a clock (a look, a live check hold): the step runs again at once and reads it.
-    if (u?.kind === 'time' && (held.output.look || held.output.live) && db.entries(r.ticket).some(e => fromOwner(e) && e.at >= held.at)) return true;
     // A look that nothing approved waits for the owner's next words (src/runner.mjs unapproved).
     if (held.output?.unapproved && wroteOn(db, r.ticket).length > held.output.said) return true;
     if (u?.kind === 'question') return db.entries(u.ticket, 'answer').some(a => a.round === u.round) || db.entrySeq(`decided:${u.ticket}:${u.round}`) > 0

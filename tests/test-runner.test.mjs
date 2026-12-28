@@ -304,6 +304,19 @@ test('a folder of another user in the temp folder is no leak', { skip: !process.
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('the shards hold every test file once, and the stored table keeps the five Linux shards within 30 percent', async () => {
+  const { shardOf, allTests, SHARD_TIMES } = await import('../scripts/test.mjs');
+  const all = allTests();
+  for (const count of [3, 5]) {
+    const parts = Array.from({ length: count }, (_, i) => shardOf(all, `${i + 1}/${count}`));
+    assert.equal(parts.flat().length, all.length, 'the same number of files run as before');
+    assert.deepEqual(parts.flat().sort(), all);
+  }
+  const times = JSON.parse(readFileSync(SHARD_TIMES, 'utf8'));
+  const sums = Array.from({ length: 5 }, (_, i) => shardOf(all, `${i + 1}/5`).reduce((n, f) => n + (times[f] > 0 ? times[f] : 1), 0));
+  assert.ok(Math.max(...sums) <= Math.min(...sums) * 1.3, `shard weights ${sums}`);
+});
+
 // --- one second try of a failed file (OF_TEST_RETRY=1, the gate) ---
 // A file that fails until its counter reaches `passes`; each run of the file adds one line to the counter.
 const failsUntil = (counter, passes) => `import test from 'node:test';\nimport { appendFileSync, readFileSync } from 'node:fs';\nappendFileSync(${JSON.stringify(counter)}, 'x');\n`

@@ -179,6 +179,15 @@ test('an audit set to Owner review: yes keeps the default job; a real look ticke
   assert.equal(lookJobOf(look, { runbooks }), 'design');
 });
 
+test('a ticket rule keeps an audit set to Owner review: yes on the default job; a real look ticket takes the design job', async () => {
+  const { ticketRules } = await import('../adapters/tracker/core.mjs');
+  const rules = ticketRules({ designJob: 'design' });
+  const audit = { title: 'Audit the board pages', body: 'Owner review: yes\nShow the pages and pictures and ask the owner to pick.' };
+  assert.equal(rules.jobOf([], audit), 'build');
+  const look = { title: 'New logo mock-ups', body: 'Owner review: yes\nDraw three logo designs.' };
+  assert.equal(rules.jobOf([], look), 'design');
+});
+
 test('the design runbook lands commits its run leaves off main, through the build landing steps', async () => {
   const { landingWait, landerOf } = await import('../src/landing.mjs');
   const ids = RUNBOOK.steps.map(s => s.id);

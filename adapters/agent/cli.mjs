@@ -20,7 +20,7 @@ import { keptNotes } from './notes.mjs';
 import { needsOf } from '../../src/needs.mjs';
 import { findingsOf, countOf, keyOf, brief as refusedBrief, stopReason } from '../../src/refused-push.mjs';
 import { nonFastForward, pushCheckFaults, PUSHFAULTS, CELLSAVE } from './cells.mjs';
-import { cellRunner, jobSheet, remoteOf, remoteCall, remoteNote, homeNote, commitNote, jobMinutes, jobThere, jobAsk, jobState, stopJob, REMOTE_GRACE, jobRepos, saveLead, dropUnfinished, picturesCommit, liftPictures, hiddenPictures, needsNote, PLACE, LEFT, RECEIVER, DIRECT, RECEIVER_DOWN, REWRITE_WHY, PACKTRY, PACK_TRIES } from './remote.mjs';
+import { cellRunner, jobSheet, remoteOf, remoteCall, isPoolShark, remoteNote, homeNote, commitNote, jobMinutes, jobThere, jobAsk, jobState, stopJob, REMOTE_GRACE, jobRepos, saveLead, dropUnfinished, picturesCommit, liftPictures, hiddenPictures, needsNote, PLACE, LEFT, RECEIVER, DIRECT, RECEIVER_DOWN, REWRITE_WHY, PACKTRY, PACK_TRIES } from './remote.mjs';
 import { pushGuard, guardBin, heldPush, addSecretNames } from './push-guard.mjs';
 import { landsLater, onlyLands, landTo, currentLanding, LAND_MARK, LAND_LIMIT_MS } from '../../src/landing-step.mjs';
 import { ghEnv, spillVars } from './job-gh.mjs';
@@ -139,7 +139,7 @@ export const FOLLOW_MODEL = 'default';
 // needs: what every run of the repository needs of a place (adapters.repos.<name>.needs, src/needs.mjs).
 // placeNeeds: { jobNeeds, repoNeeds } as placement reads them (src/engine.mjs), read at each step: the try of a step records them.
 export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretReader = opReader({ run: runTree, by: 'step-grants' }), packRun, keychainRun = runTree, address: cfgAddress, releaseNotes = true, needs: repoNeeds = [], placeNeeds = () => ({}) } = {}) {
-  const { preset = 'claude-code', cwd, run = runTree, repo, worktrees, base, remote, branchPrefix, git, env = go => go({}), home = process.cwd(), policy = DEFAULT_POLICY, completeTimeout = 180, guard: pushRules, denyOn, onDenyFault, onDenyOk, limiter } = cfg; // denyOn: the jobs switch (src/trial.mjs), read at each start; none: always on // pushRules: set by the engine, no config key
+  const { preset = 'claude-code', cwd, run = runTree, repo, worktrees, base, remote, branchPrefix, git, env = go => go({}), home = process.cwd(), policy = DEFAULT_POLICY, completeTimeout = 180, guard: pushRules, denyOn, onDenyFault, limiter } = cfg; // denyOn: the jobs switch (src/trial.mjs), read at each start; none: always on // pushRules: set by the engine, no config key
   useTicketBranches(cfg.branchNames === 'ticket'); // adapters.agent.branchNames: "ticket" brings the old branch names back
   // A run with no repository (an outcome review) gets a folder of its own, so the files it writes (a report) are its own.
   const keptOf = (ticket, runId) => (scratch && ticket && runId ? join(dirname(scratch), 'kept', String(ticket).replace(/[^\w.-]+/g, '-'), String(runId).replace(/[^\w.-]+/g, '-')) : null);
@@ -409,7 +409,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     return step.lands && own > 0 ? Math.max(own, Math.min(LAND_LIMIT_MS, far ? far.timeoutMin * 60_000 : Infinity)) : own;
   };
 
-  async function call(prompt, { dir, step = {}, vars, account, signal, purpose = 'build', images, onAct, onText, onInit, resume, away, db, ticketId, ticketBody } = {}) {
+  async function call(prompt, { dir, step = {}, vars, account, signal, purpose = 'build', images, onAct, onPool, onText, onInit, resume, away, db, ticketId, ticketBody } = {}) {
     const set = k => step[k] ?? cfg[k];
     const timeout = limitMs(step), silent = (set('silent') ?? 20 * 60) * 1000;
     prompt = landTo(prompt, { base, remote });
@@ -418,7 +418,9 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       const model = step.model ?? cfg.models?.[purpose] ?? cfg.model;
       const to = await runnerOf(away.via ?? away.host, db);
       const address = takesAddress(to.cmd) ? addressOf(cfgAddress) ?? undefined : undefined;
-      const text = await remoteCall({ cmd: to.cmd, env: to.env, guarded: !!to.env.CELL_TOKEN && !!away.host, cwd: away.cwd ?? dir, repo: away.repo, address, branch: away.branch, prompt, model: model && model !== FOLLOW_MODEL ? model : undefined, timeoutMs: timeout, timeoutMin: far.timeoutMin, stopWaitMs: far.stopWaitMs, permissionMode: set('permissionMode'), caller: away.caller, host: away.host, steps: to.own ? cfg.remoteSlots?.steps !== false : far.steps, signal, onNote: onAct, vars: away.vars }).catch(e => { throw address && e ? Object.assign(e, { addressed: true }) : e; });
+      const picking = !!onPool && isPoolShark(to.cmd);
+      if (picking) onPool(true);
+      const text = await remoteCall({ onSession: picking ? () => onPool(false) : undefined, cmd: to.cmd, env: to.env, guarded: !!to.env.CELL_TOKEN && !!away.host, cwd: away.cwd ?? dir, repo: away.repo, address, branch: away.branch, prompt, model: model && model !== FOLLOW_MODEL ? model : undefined, timeoutMs: timeout, timeoutMin: far.timeoutMin, stopWaitMs: far.stopWaitMs, permissionMode: set('permissionMode'), caller: away.caller, host: away.host, steps: to.own ? cfg.remoteSlots?.steps !== false : far.steps, signal, onNote: onAct, vars: away.vars }).catch(e => { throw address && e ? Object.assign(e, { addressed: true }) : e; }).finally(() => { if (picking) onPool(false); });
       return { text, raw: text };
     }
     const deny = !denyOn || denyOn();
@@ -470,8 +472,6 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     const s = parseStream(raw);
     // A job started without its denied servers that says a tool is missing puts the old start back (the trial guard raises one alarm).
     if (onDenyFault && deny && s.isError && denyArgs(spec, set('denyServers')).length && /\b(tool|server)\b.*\b(missing|not found|unavailable)\b/i.test(String(s.result ?? ''))) onDenyFault(new Error(String(s.result).slice(0, 200)));
-    // A job that started without its denied servers and did not lack a tool is one clean live reading (the trial check needs one each day).
-    if (onDenyOk && deny && denyArgs(spec, set('denyServers')).length && !(s.isError && /\b(tool|server)\b.*\b(missing|not found|unavailable)\b/i.test(String(s.result ?? '')))) onDenyOk();
     return { text: s.result, stream: s, raw };
   }
 
@@ -670,7 +670,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       const inTry = async (vars, account) => {
         const temp = runId && !away ? runTmpVars({ dir: makeRunTmp(runId), shims: shimFolder, env: { PATH: limiterVars().PATH ?? process.env.PATH } }) : null;
         if (db && runId) { try { db.noteRun(runId, { agent: preset }); } catch {} } // the run keeps which agent holds its steps (the ticket's now.holder)
-        const opts = { dir: dir ?? own ?? undefined, step, vars: { ...vaultEnv, ...vars, ...temp, ...guard, ...(guard && { PATH: [guardBin(guard), temp?.PATH ?? process.env.PATH].join(delimiter) }), ...secrets, ...(runId && { [RUN_VAR]: String(runId) }) }, account, signal, db, ticketId: ticket?.id, ticketBody: ticket?.body, ...(away && { away: { ...away, ...(Object.keys(farVars()).length && { vars: farVars() }) } }), onAct: db && runId ? t => { try { if (away?.via) t = String(t).replace('on the other machine', 'in the job receiver of this machine'); db.noteAct(runId, mask(t)); if (away) { const l = (acts.get(runId) ?? []).concat(mask(t)).slice(-6); acts.set(runId, l); db.kv(`lastacts:${runId}`, l.join('; ')); } } catch {} } : undefined, onText: db && runId ? t => { try { db.kv(`lastmsg:${runId}`, mask(t).slice(0, 1500)); } catch {} } : undefined,
+        const opts = { dir: dir ?? own ?? undefined, step, vars: { ...vaultEnv, ...vars, ...temp, ...guard, ...(guard && { PATH: [guardBin(guard), temp?.PATH ?? process.env.PATH].join(delimiter) }), ...secrets, ...(runId && { [RUN_VAR]: String(runId) }) }, account, signal, db, ticketId: ticket?.id, ticketBody: ticket?.body, ...(away && { away: { ...away, ...(Object.keys(farVars()).length && { vars: farVars() }) } }), onAct: db && runId ? t => { try { if (away?.via) t = String(t).replace('on the other machine', 'in the job receiver of this machine'); db.noteAct(runId, mask(t)); if (away) { const l = (acts.get(runId) ?? []).concat(mask(t)).slice(-6); acts.set(runId, l); db.kv(`lastacts:${runId}`, l.join('; ')); } } catch {} } : undefined, onPool: db && runId ? on => { try { db.notePool(runId, on); } catch {} } : undefined, onText: db && runId ? t => { try { db.kv(`lastmsg:${runId}`, mask(t).slice(0, 1500)); } catch {} } : undefined,
           // The session's id is on record from its first line, so a session killed later can be continued (./resume.mjs cutSession).
           onInit: db && runId && ticket?.id && !away ? ({ sessionId }) => { try { recordSession(db, { ticket: ticket.id, run: runId, step: step.id ?? '', sessionId, machine: hostname(), account: account?.name ?? null, folder: dir ?? own ?? null }); } catch {} } : undefined };
         // An answer the engine refused goes back to the session that gave it (resume): only the reasons, nothing redone. A session

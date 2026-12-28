@@ -104,7 +104,7 @@ export async function runSetup(db, pkg, deps) {
     if (!stepsOf(db, pkg).trust) {
       await signed();
       const list = await npm.trustList(pkg, { userconfig: temp.file, signal: ctl.signal });
-      if (list.some(t => matches(t, f) && !t.expired)) done('trust', { skipped: true });
+      if (list.some(t => matches(t, f) && !t.expired)) { done('trust', { skipped: true }); advanceSteps(db, pkg, { via: 'hand' }); } // a publisher that was there before: not this setup's work
       else {
         for (const t of list.filter(t => t.expired && matches({ ...t, publish: true }, f))) await npm.trustRevoke(pkg, t.id, { userconfig: temp.file, signal: ctl.signal });
         try { await npm.trustAdd(pkg, f, { userconfig: temp.file, signal: ctl.signal }); }

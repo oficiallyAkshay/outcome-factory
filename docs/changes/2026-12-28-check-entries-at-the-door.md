@@ -1,0 +1,1 @@
+A job process now refuses an intake value of the wrong shape and a name no family declares, `addEvent` refuses a `pr.merged` payload with no number, and `docs/openapi.json` declares the body of the ticket restart route.

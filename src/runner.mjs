@@ -36,7 +36,6 @@ import { npmGate, endPutOff, noteAsked, untypedNpmSetup, npmFaults, NPM_BACK } f
 import { fault } from './engine-alarm.mjs';
 import { causeOf, causeKey, grantedRound, unperformed, askUnperformed } from './ask-cause.mjs';
 import { PROOF_JOB } from './proof-read.mjs';
-import { liveCheck } from './live-check.mjs';
 import { keyless, CANCEL_CAUSES, ticketOver, FINISHED_RUN } from './stage.mjs';
 import { createHash } from 'node:crypto';
 import { seenAsk, seenFaults, hasMock, SEEN_BACK } from './seen-build.mjs';
@@ -286,7 +285,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
       const error = `step cut off ${prior.attempts} times`;
       db.setStep(run, sid, 'failed', { error });
       // The record of this failure too (src/fault-record.mjs): the step failed from the engine's own count, so no error was thrown.
-      recordFailedStep(db, { ticket: ticket.id, run, sid, e: error, found: null });
+      recordFailedStep(db, { ticket: ticket.id, run, sid, e: error, found: { where: 'engine', kind: 'step-cut-off' } });
       return { state: 'failed', step: sid, error };
     }
     // A ticket the tracker already closed stays done while the run finishes.
@@ -653,10 +652,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
       return { state: 'waiting', step: sid };
     }
   }
-  // A live check the build handed over: the run waits here for it, on no machine (src/live-check.mjs).
-  const live = runbook.id === PROOF_JOB ? null : await liveCheck(db, { run, runbook, ticket, outputs, scope, adapters, rules });
-  if (live?.fail) return failStep(db, run, live.step, Object.assign(new Error(live.fail), { kind: 'fatal', faultCause: 'live-check-failed', notThrown: true }), rules.classes);
-  return live ?? { state: 'done', outputs };
+  return { state: 'done', outputs };
 }
 
 // The design run's ask step ends done only with the owner's yes (src/design-gate.mjs). Null: go on. A change request is sent back
