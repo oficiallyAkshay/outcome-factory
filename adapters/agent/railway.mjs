@@ -31,7 +31,7 @@ import { join } from 'node:path';
 import { guardedReader, mask } from '../../src/secrets.mjs';
 import { runTree } from '../exec.mjs';
 import { openBurst, closeBurst, stopBurst, cellMajor, cellStarted, railwayHeld, CELL, WANT, LOST, JOB, COST, HELD } from '../../src/burst.mjs';
-import { burstCells, limitOf, jobLeft, backgroundOn, backgroundLost, cellSaving, CELLSAVE } from './cells.mjs';
+import { burstCells, limitOf, jobLeft, cellSaving, CELLSAVE } from './cells.mjs';
 import { PLACE } from './remote.mjs';
 import { sleep, HOUR, MINUTE } from '../../src/time.mjs';
 import { OPEN_RUN } from '../../src/stage.mjs';
@@ -346,7 +346,6 @@ export async function stopNow(db, { api, say = () => {} }, why = 'by hand') {
   for (const c of burstCells(db)) {
     const run = held.get(c.id);
     if (run) { db.kvDelete(`${PLACE}${run}`); db.kv(`${LOST}${run}`, c.id); }
-    for (const b of backgroundOn(db, c.id)) backgroundLost(db, b.run);
     mark(db, run ? { ...c, run: null } : c, why);
   }
   let gone = new Map();
@@ -432,7 +431,6 @@ async function cellPass(db, burst, { api, say, finish, upMs }) {
     } else if (h.state !== 'up') {
       const run = runOn.get(c.id);
       if (run) { db.kvDelete(`${PLACE}${run}`); db.kv(`${LOST}${run}`, c.id); runOn.delete(c.id); }
-      for (const b of backgroundOn(db, c.id)) backgroundLost(db, b.run);
       save(db, { ...c, state: 'dead', run: null, why: `it went down${run ? ` while it held ${run}` : ''}`, tries: 0, nextAt: now });
     } else save(db, { ...c, checkedAt: now });
   }
@@ -484,13 +482,9 @@ async function cellPass(db, burst, { api, say, finish, upMs }) {
   // waiting run's place keeps nothing: its work is on its branch and it is placed again (./cells.mjs cellGone). Kept, such cells stood
   // free but unusable for as long as their runs waited, and no new cell could start in their room (live, 2026-12-25: 7 of 20).
   const kept = c => db.kvKeys(PLACE).some(k => db.kv(k) === `burst:${c.id}` && OPEN_RUN.includes(db.run(k.slice(PLACE.length))?.state) && !(c.older && db.run(k.slice(PLACE.length)).state === 'waiting'));
-  // A cell that holds the background work of a waiting run is in use until that run's look (at most 2 hours): no idle stop, no stop for
-  // the limit, and it counts against the limit on cells.
-  const held = id => backgroundOn(db, id).length > 0;
   // Idle cells stop; a cell that holds a run is not idle.
   for (const c of all().filter(c => c.state === 'up')) {
-    if (!runOn.has(c.id) && !held(c.id) && !kept(c) && c.behind) { halt(c, 'main has a newer change to the files it runs'); continue; }
-    if (!runOn.has(c.id) && held(c.id)) { if (c.idleSince !== null || c.run) save(db, { ...c, idleSince: null, run: null }); continue; }
+    if (!runOn.has(c.id) && !kept(c) && c.behind) { halt(c, 'main has a newer change to the files it runs'); continue; }
     if (runOn.has(c.id)) { if (c.idleSince !== null || c.run !== runOn.get(c.id)) save(db, { ...c, idleSince: null, run: runOn.get(c.id) }); continue; }
     const since = c.idleSince ?? now;
     if (c.idleSince === null || c.run) save(db, { ...c, idleSince: since, run: null });
@@ -500,7 +494,7 @@ async function cellPass(db, burst, { api, say, finish, upMs }) {
   // cells alive stops free cells only: running work finishes.
   const limit = Math.min(burst.maxCells, limitOf(db, 'burst', burst.cells));
   const live = all().filter(c => c.state === 'up' || c.state === 'starting');
-  const free = live.filter(c => !runOn.has(c.id) && !held(c.id));
+  const free = live.filter(c => !runOn.has(c.id));
   for (const c of free.slice(0, Math.max(0, live.length - limit))) halt(c, 'the cell limit is lower');
   // The stops of this pass go before its starts.
   await sweep(db, api, say);
@@ -508,7 +502,7 @@ async function cellPass(db, burst, { api, say, finish, upMs }) {
   // The other cells follow only once a cell came up on the wanted version. With enough cells for the waiting work none was ever asked for,
   // so every cell stayed on the old version (live, 2026-12-26: 12 cells for 30 minutes). So the first one starts without a waiting run.
   const first = !!api.takes && !!target && target !== img.good && seen.some(x => x.behind) && !seen.some(x => x.c.ref === target);
-  const asked = Number(db.kv(WANT) ?? 0) - all().filter(c => (c.state === 'up' || c.state === 'starting') && !runOn.has(c.id) && !held(c.id) && !c.older).length; // an older cell serves no wait
+  const asked = Number(db.kv(WANT) ?? 0) - all().filter(c => (c.state === 'up' || c.state === 'starting') && !runOn.has(c.id) && !c.older).length; // an older cell serves no wait
   const want = Math.max(asked, first ? 1 : 0);
   const room = Math.min(limit - all().filter(c => c.state === 'up' || c.state === 'starting').length, burst.maxCells - alive);
   const wait = json(db, FAILS, { nextAt: 0 }).nextAt;

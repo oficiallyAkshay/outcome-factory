@@ -40,7 +40,6 @@ export const RAISED = {
   'filing-owed': 'A build ended done with tickets owed and none filed, again after its send-back',
   'gate-no-findings': 'A build said its gate failed and named no finding to ask or file',
   'stuck': 'The ticket looked again and again at the same open part of its own and made no progress',
-  'live-check-failed': 'The last live check of a merged change was made on the live system three times and did not pass, so the live system itself does not hold the result yet',
   'landing-unfinished': 'The work was sent back to its agent to finish the landing again and again, and its pull request is still not merged (open with no failed check, closed, or missing)',
   'landing-conflict': 'The pull request of the work conflicts with main again and again, because other pull requests merge while the agent resolves it, so it is still not merged',
   'landing-checks-running': 'The checks of the pull request of the work were still running each time the work was sent back to land it, so it is still not merged',

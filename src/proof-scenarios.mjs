@@ -186,8 +186,13 @@ export const CASES = [
       await w.later(HOUR);
       expect(w.db.checkIns('G', 1).at(-1)?.unread === true, 'no unread check-in');
       expect(w.filedWork().length === 0, 'the first unread filed a ticket');
-      await w.later(2 * HOUR); // an unread read waits twice its clock
+      const reads = () => w.db.checkIns('G', 1).filter(x => x.unread === true).length;
+      for (let i = 0; i < 40 && !w.filedWork().length; i++) {
+        expect(reads() < 7, 'no ticket came by the sixth unread read');
+        await w.later(2 * HOUR); // an unread read waits twice its clock
+      }
       expect(w.filedWork().length === 1, 'the repeated reason did not file one ticket');
+      expect(reads() >= 6, `the ticket came at ${reads()} unread reads, before the same count as other unread proofs`);
       return w;
     } },
   { name: 'red, proof is wrong: a corrected proof that loosens asks the owner, and his "Loosen it" saves it',
