@@ -9,6 +9,7 @@ import { exec } from '../exec.mjs';
 import { writeStatus, stopNote, PARKED, STOP_WHY, STOP_CAUSES } from '../../src/status-write.mjs';
 import { http } from '../outbound.mjs';
 import { asksLook } from '../../src/roles.mjs';
+import { auditTitle } from '../../src/audit-shape.mjs';
 import { knownRepo } from '../../src/repo-key.mjs';
 
 export const ADAPTER_STAGES = ['alpha', 'stable'];
@@ -80,7 +81,7 @@ export function ticketRules({ jobLabels = {}, defaultJob = 'build', designJob = 
     jobOf(labels, text = null) {
       for (const n of labels) if (Object.hasOwn(jobLabels, n)) return jobLabels[n];
       const tagged = labels.find(n => n.startsWith('job:'));
-      return tagged ? tagged.slice(4) : designJob && text && asksLook(text) ? designJob : defaultJob;
+      return tagged ? tagged.slice(4) : designJob && text && asksLook(text) && !auditTitle(text) ? designJob : defaultJob;
     },
   };
 }
