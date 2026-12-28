@@ -140,9 +140,17 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 // A value flag with no value before the next flag or at the end of the command (`stops --hours --repeats`, `stops --repeats --hours`, `releases check --repo --culprits`) takes its default, as without it: parseArgs refuses it as ambiguous.
 const VALUE_FLAGS = new Set(['--config', '--hours', '--repo', '--team', '--since', '--dir', '--github', '--stream', '--use', '--slots', '--port', '--https', '--schema', '--mark', '--every', '--param', '--github-limit', '--least', '--release']);
 const argv = process.argv.slice(2).filter((a, i, all) => !(VALUE_FLAGS.has(a) && (all[i + 1] === undefined || all[i + 1].startsWith('-'))));
-let { values: o, positionals: [cmd = 'help', ...rest] } = parseArgs({ args: argv, allowPositionals: true, options: {
+// A bad flag ends in one plain line, like a fault the engine raises on purpose, not in parseArgs' stack.
+const parse = () => parseArgs({ args: argv, allowPositionals: true, options: {
   config: { type: 'string', default: process.env.OF_CONFIG || 'outcome-factory.json' }, every: { type: 'string' }, json: { type: 'boolean' }, window: { type: 'boolean' }, release: { type: 'string' }, overhead: { type: 'boolean' }, mark: { type: 'string' }, param: { type: 'string', multiple: true }, schema: { type: 'string' },
   untyped: { type: 'boolean' }, reports: { type: 'boolean' }, unknown: { type: 'boolean' }, unneeded: { type: 'boolean' }, dir: { type: 'string' }, repo: { type: 'string', multiple: true }, team: { type: 'string' }, since: { type: 'string' }, 'no-service': { type: 'boolean' }, check: { type: 'boolean' }, counts: { type: 'boolean' }, sheets: { type: 'boolean' }, unnamed: { type: 'boolean' }, 'old-marks': { type: 'boolean' }, 'mac-starts': { type: 'boolean' }, unexplained: { type: 'boolean' }, preview: { type: 'boolean' }, unproved: { type: 'boolean' }, console: { type: 'boolean' }, live: { type: 'boolean' }, stream: { type: 'string' }, use: { type: 'string' }, github: { type: 'string' }, public: { type: 'boolean' }, slots: { type: 'string' }, port: { type: 'string' }, https: { type: 'string' }, fix: { type: 'boolean' }, 'judged-numbers': { type: 'boolean' }, 'no-evidence': { type: 'boolean' }, apply: { type: 'boolean' }, list: { type: 'boolean' }, culprits: { type: 'boolean' }, hours: { type: 'string' }, days: { type: 'string' }, keep: { type: 'string' }, shipped: { type: 'boolean' }, 'github-limit': { type: 'string' }, least: { type: 'string' }, canceled: { type: 'boolean' }, cold: { type: 'boolean' }, unsaved: { type: 'boolean' }, repeats: { type: 'boolean' }, typed: { type: 'boolean' }, 'allow-off': { type: 'boolean' }, unchanged: { type: 'boolean' }, 'unread-repeats': { type: 'boolean' }, duplicates: { type: 'boolean' }, terms: { type: 'boolean' }, retry: { type: 'boolean' }, 'no-cause': { type: 'boolean' }, 'moot-waits': { type: 'boolean' }, 'old-waits': { type: 'boolean' }, 'closed-early': { type: 'boolean' }, why: { type: 'boolean' }, log: { type: 'string' }, help: { type: 'boolean', short: 'h' } } });
+let parsed;
+try { parsed = parse(); } catch (e) {
+  const flag = /'([^']+)'/.exec(String(e?.message))?.[1];
+  console.error(e?.code === 'ERR_PARSE_ARGS_UNKNOWN_OPTION' && flag ? `unknown option ${flag}; see outcome-factory --help` : String(e?.message ?? e).split('\n')[0]);
+  process.exit(1);
+}
+let { values: o, positionals: [cmd = 'help', ...rest] } = parsed;
 if (o.help) rest.unshift(cmd), cmd = 'help';
 // Every command that finds a config exports it, so a proof command run from the home folder (src/proof-code-read.mjs) reads this engine's config whichever command started the read.
 if (existsSync(resolve(o.config))) process.env.OF_CONFIG ??= resolve(o.config);
