@@ -32,7 +32,9 @@ export function local({ db, gateTitles = [], parentJob = 'review', defaultJob = 
     async comment(id, text) { db.addEntry({ ticket: id, kind: 'finding', body: { text, by: 'engine' } }); },
     async create(t) {
       const kind = t.kind === 'gate' || gates.some(r => r.test(t.title ?? '')) ? 'gate' : 'work';
-      return db.upsertTicket(childTicket(db, { job: defaultJob, ...t, kind }), { by: 'engine' }); // fileChild keeps the key's 'made' record
+      // The id is counted and the ticket stored in one write (BEGIN IMMEDIATE), so two job processes never take one id: a second
+      // write of the same id would replace the first ticket without error. fileChild keeps the key's 'made' record.
+      return db.tx(() => db.upsertTicket(childTicket(db, { job: defaultJob, ...t, kind }), { by: 'engine' }));
     },
     // The roles of a ticket: the `role:` labels it carries (a tracker with role records reads them from the tracker).
     // A ticket whose text asks the owner has owner-review too (src/roles.mjs withAsked).
