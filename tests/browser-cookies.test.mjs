@@ -46,3 +46,17 @@ test('a start of the worker\'s browser after the run began is a restart; the sam
     assert.equal(restarted(null, workerStamp(cfg, home)), false, 'a run with no browser need never restarts');
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
+
+test('the sign-in check imports from the same Chrome folder as the start of a run, with and without the setting', async () => {
+  const { browserReimport } = await import('../src/sign-in-live.mjs');
+  const apps = { example: { address: 'https://app.example.com/', signedIn: 'Sign out' } };
+  for (const chromeDir of [undefined, '/made/up/chrome']) {
+    const browser = { apps, from: 'Default', profileDir: '/made/up/worker', ...(chromeDir && { chromeDir }) }, read = [], orders = [];
+    const importer = async o => { read.push(o.profileDir); await o.relay.send('Storage.setCookies', { name: 'sid', value: 'v' }); return { ok: true }; };
+    await cookieSource(browser, ['example'], { importer, stateDir: '/made/up/state' })();
+    await browserReimport(browser, 'example', { stateDir: '/made/up/state', importer, start: async () => ({ ok: true }), keeper: async () => 'keeper', order: async (_k, name, body) => { orders.push([name, body.cookies.length]); } });
+    assert.equal(read[1], read[0]);
+    assert.ok(chromeDir ? read[1] === chromeDir : read[1].endsWith('/Library/Application Support/Google/Chrome'));
+    assert.deepEqual(orders, [['cookies', 1]]);
+  }
+});

@@ -366,12 +366,14 @@ export async function takeRefusals(browser, id, deps = {}) {
   if (!r?.keeper || !id) return [];
   return (await keeperOrder(r.keeper, 'refusals', { runId: id }, deps).catch(() => ({}))).refused ?? [];
 }
+// The owner's Chrome folder every cookie import reads: the setting `chromeDir`, else the macOS Chrome folder in the user's Library.
+export const chromeFolder = (browser, home = homedir()) => (browser?.chromeDir ? expand(browser.chromeDir, home) : join(home, 'Library', 'Application Support', 'Google', 'Chrome'));
 // The function a run's start calls to get the cookies of its apps: it reads the owner's Chrome cookies (src/cookie-import.mjs, read only,
 // one line of counts) and returns the ones of those hosts for the keeper to load. null when the block names no app with a host.
 export function cookieSource(browser, names, { importer = importCookies, stateDir, home = homedir() } = {}) {
   const only = hostsOf(browser?.apps, names);
   if (!only.length) return null;
-  const profileDir = browser.chromeDir ? expand(browser.chromeDir, home) : join(home, 'Library', 'Application Support', 'Google', 'Chrome');
+  const profileDir = chromeFolder(browser, home);
   return async () => {
     const got = [];
     await importer({ profileDir, from: browser.from, refused: browser.refusedSites ?? [], relay: { send: async (_method, params) => { got.push(params); return { success: true }; } }, only, stateDir, workerDir: workerDir(browser, home), copyDir: browserTmp(browser, home) });
