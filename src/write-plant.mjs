@@ -5,7 +5,7 @@
 import { createServer } from 'node:http';
 
 export const ROUTES = ['click', 'form', 'popup', 'frame', 'worker', 'beacon', 'socket', 'site'];
-export const PLANT_APP = 'plant-app';
+const PLANT_APP = 'plant-app';
 
 // The route after the one the newest look used (`last`), or the first.
 export const nextRoute = last => ROUTES[(ROUTES.indexOf(last) + 1) % ROUTES.length];
