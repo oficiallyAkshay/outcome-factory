@@ -11,7 +11,7 @@ The number adds four parts.
 
 | Part | Adds |
 | --- | --- |
-| Records | 1 for each engine fault record of the window with no listed code, no step or last run, neither a place nor a reason for none, a place on a code that has none or on an error that was not thrown, a place in `src/faults.mjs`, `src/diagnose.mjs` or `src/posthog-watch.mjs`, or (a failed check) no check name or no log lines. |
+| Records | 1 for each engine fault record of the window with no listed code, no step or last run, neither a place nor a reason for none, a place on a code that has none or on an error that was not thrown, a place in `src/faults.mjs` or `src/diagnose.mjs`, or (a failed check) no check name or no log lines. |
 | Fix tickets | 1 for each fix ticket filed or joined in the window whose text lacks "Cause code:", "Step:", "Last run:" or "Place:" (and "Check:" and "Log:" for a failed check), or that has no record. |
 | Events | 1 for each `engine:step.failed` and `engine:fault.seen` event of the window with no record. |
 | No record | 1 when the window holds no record at all. |
