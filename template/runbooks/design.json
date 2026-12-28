@@ -6,5 +6,11 @@
     { "id": "seal", "label": "Sealing the reviewed pictures", "kind": "code", "run": "design.seal", "onFail": "draw", "maxRedo": 9,
       "description": "A review that did not pass, or did not cover each picture, goes back to the drawing; after three failed reviews of one direction it is dropped and a new idea is drawn." },
     { "id": "ask", "label": "Asking the owner", "kind": "agent", "index": "index/design-ask.md", "retries": 1 },
+    { "id": "look", "label": "Waiting for the owner's look", "kind": "code", "run": "github.look",
+      "description": "Commits this run left off main wait for his yes to the look they now hold; a run with none goes on at once." },
+    { "id": "land", "label": "Landing the change", "kind": "agent", "index": "index/build.md", "session": "ask", "when": "github.unlanded", "timeout": 7200, "retries": 1,
+      "description": "Runs when the run left commits that main does not hold: the agent pushes, opens the pull request, fixes red checks and conflicts, and merges, as the build job does." },
+    { "id": "landed", "label": "Checking the merge", "kind": "wait", "until": "github.pr.merged", "onConflict": "land", "maxRedo": 2,
+      "description": "Done only when the commits of the run are on main; else it goes back to the agent with what is missing." },
     { "id": "report", "label": "Writing the report", "kind": "code", "run": "tracker.comment" }
   ] }

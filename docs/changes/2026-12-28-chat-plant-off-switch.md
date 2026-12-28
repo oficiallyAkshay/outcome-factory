@@ -1,0 +1,1 @@
+The hourly planted chat press now accepts `chatPlant: false` in the config to turn it off; with no `chatPlant` key it still runs each hour on the engine's own page, and a test starts it with an empty config and checks its start and end records.
