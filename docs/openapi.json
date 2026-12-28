@@ -274,7 +274,7 @@
               "state": { "type": "string", "enum": ["running", "waiting"] },
               "at": { "type": "integer", "description": "When the step row was last written (ms since epoch)." },
               "act": { "type": "string", "description": "What the agent of a running step is doing now, in a few plain words (its newest tool call); absent when none." },
-              "holder": { "type": "string", "enum": ["engine", "agent", "github", "spillproof", "owner"], "description": "Who holds the step now: owner (it waits on an open question), github (a wait or code step on GitHub: checks, merge, deploy, release), spillproof (the agent's newest call is a push, which the leak screen reads), agent (an agent step), else engine." },
+              "holder": { "type": "string", "enum": ["engine", "agent", "github", "spillproof", "owner"], "description": "Who holds the step now: owner (it waits on an open question), github (a wait or code step on GitHub: checks, merge, deploy, release), spillproof (the agent's newest call is a push, which the leak screen reads), agent (an agent step of a ticket's build), else engine (every step of the engine's own jobs, also their agent steps)." },
               "agent": { "type": "string", "description": "With holder agent: the agent preset the run uses (such as claude-code, codex or gemini-cli), read from the run; absent until the run's agent first starts." }
             }
           },
