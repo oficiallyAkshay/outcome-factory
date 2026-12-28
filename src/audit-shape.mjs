@@ -37,9 +37,11 @@ export function reshape(text) {
   return kept.includes(AUDIT_SHAPE) ? `${kept}\n` : `${kept}\n\n${AUDIT_SHAPE}\n`;
 }
 
+// A tracker may escape the brackets (\[key\]) and an earlier pass may have stacked keys, so the findings key may be followed by more keys.
+const FINDINGS_KEY = /\\?\[[\w.-]+-findings\\?\](?:\s*\\?\[[\w.-]+\\?\])*\s*$/i;
 // Is the ticket an audit or a round by its title (never a fix ticket)? The one rule of scheduledAudits and lookJobOf. Pure.
 // A title that ends in a findings line key ("[name-findings]") is a ticket filed from findings: a fix, never an audit.
-export const auditTitle = t => /\b(?:audit|round)\b/i.test(t?.title ?? '') && !/\bfix(?:es|ed|ing)?\b/i.test(t?.title ?? '') && !/\[[\w.-]+-findings\]\s*$/i.test(t?.title ?? '');
+export const auditTitle = t => /\b(?:audit|round)\b/i.test(t?.title ?? '') && !/\bfix(?:es|ed|ing)?\b/i.test(t?.title ?? '') && !FINDINGS_KEY.test(t?.title ?? '');
 const open = t => (t.intent ?? 'open') === 'open' || t.intent === 'held';
 // The open round and audit tickets under a schedule parent, at any depth: a title with "audit" or "round", never a fix ticket. A ticket
 // set to `Owner review: yes`, by its own text or that of a ticket above it, has the owner's pick on purpose and is left out. Pure.
