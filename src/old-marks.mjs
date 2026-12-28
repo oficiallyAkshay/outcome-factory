@@ -10,6 +10,8 @@ import { needLog, knownNeed } from './needs.mjs';
 export const OLD_ROWS = ['here:', 'heremeta:', 'heretry:', 'versions:', 'nocell:'];
 const STAYS_VALUE = 'here';
 const DAY_MS = 86_400_000;
+// A job command's refusal of --secret-env, in the words it gave.
+const SECRET_FLAG = /unknown (?:argument|option|flag)s?:?\s*['"`]?--secret-env\b/i;
 
 // At start: deletes each old row, and gives a run whose slot holds the stays value no place and a stay reason (a run with a reason
 // stays here). Returns how many it removed; a second start finds none.
@@ -27,7 +29,10 @@ export function dropOldMarks(db) {
   for (const k of db.kvKeys(STAYWHY)) if (String(db.kv(k)).startsWith('the pack could not be built')) { db.kvDelete(k); db.kvDelete(`cell:moved:${k.slice(STAYWHY.length)}`); n++; }
   // A run kept and bound here because a job command refused --secret-env (the sign-ins its repository grants) is placed anew: that
   // command now gets the job without them (adapters/agent/remote.mjs remoteCall). Live, 2026-12-27: 46 such runs stood in line here.
-  for (const k of db.kvKeys(STAYWHY)) if (/unknown (?:argument|option|flag)s?:?\s*['"`]?--secret-env\b/i.test(String(db.kv(k)))) { const id = k.slice(STAYWHY.length); db.kvDelete(k); db.kvDelete(`${BOUND}${id}`); db.kvDelete(`cell:moved:${id}`); n++; }
+  for (const k of db.kvKeys(STAYWHY)) if (SECRET_FLAG.test(String(db.kv(k)))) { const id = k.slice(STAYWHY.length); db.kvDelete(k); db.kvDelete(`${BOUND}${id}`); db.kvDelete(`cell:moved:${id}`); n++; }
+  // The same refusal was also kept as a lacked try of the whole ticket, which bars every place with that sheet (src/may-host.mjs):
+  // the runs freed above stood in line for this machine alone beside free slots elsewhere (live, 2026-12-27: 34 tickets).
+  for (const t of db.lackedAll()) if (SECRET_FLAG.test(String(t.why ?? '')) && db.tryLackOver(t.id)) n++;
   return n;
 }
 

@@ -57,7 +57,14 @@ test('a look question with no brief is refused, and the refusal names the missin
   const { db, go, heard } = setup(full({ brief: [ok(none)] }));
   await go();
   assert.equal(db.openQuestion('D'), null);
-  assert.ok(heard.some(h => /did not show the owner your look question.*the brief lacks the design rules it read, the approved work it studied, the platform standard/.test(h)));
+  assert.ok(heard.some(h => /cannot show the owner a look: the brief lacks the design rules it read, the approved work it studied, the platform standard/.test(h)));
+});
+
+test('a look question whose brief step wrote no design goes back to the brief step, and is asked once the brief is written', async () => {
+  const { db, go, heard } = setup(full({ brief: [ok({ note: 'merged' }), ok(BRIEF)] }));
+  assert.equal((await go()).state, 'waiting');
+  assert.ok(heard.some(h => /Write the design brief again.*"design"/.test(h)), 'the brief agent is told what to write');
+  assert.equal(db.openQuestion('D').body.choices.length, 2);
 });
 
 test('a look question with no reference board is refused, and the refusal names it', async () => {
