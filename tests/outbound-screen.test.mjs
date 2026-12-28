@@ -31,8 +31,8 @@ test('outbound-screen-protected-path-stops-the-push', async () => {
   const hub = hubWith([diffOf('deploy/keys.conf', ['+a = 1']), diffOf('src/a.js', ['+x'])].join('\n'));
   const e = await stopOf(push(hub, { protected: ['deploy/**'] }));
   assert.equal(e.blocked, true);
-  assert.match(e.question.body, /protected/);
-  assert.match(e.question.body, /deploy\/keys\.conf \+a = 1/);
+  assert.match(e.question.body, /needs your yes\. Nothing private was found/);
+  assert.deepEqual(e.question.code, [{ path: 'deploy/keys.conf', lines: [{ sign: 'added', gone: false, text: 'a = 1' }] }]);
   assert.deepEqual(e.question.choices.map(c => c.label), ['Send them', 'Take them out', 'Stop']);
   assert.deepEqual(e.question.choices.map(c => c.description), ['These lines go out in the change as they are.', 'The agent deletes these lines from the change and sends it again.', 'Nothing goes out. This run ends.']);
   assert.deepEqual(hub.pushed, []);
@@ -67,8 +67,8 @@ const mainHolds = { 'deploy/main.conf': ['m = 1', 'm = 2', ''], 'deploy/own.conf
 test('outbound-screen-protected-lines-main-holds-are-not-asked', async () => {
   const hub = replayHub(replayed, mainHolds);
   const e = await stopOf(push(hub, { protected: ['deploy/**'] }));
-  assert.match(e.question.body, /deploy\/own\.conf \+own = 1/);
-  assert.doesNotMatch(e.question.body, /main\.conf/);
+  assert.deepEqual(e.question.code.map(f => f.path), ['deploy/own.conf']);
+  assert.equal(e.question.code[0].lines[0].text, 'own = 1');
   // Only main's lines: nothing is asked.
   const quiet = replayHub(diffOf('deploy/main.conf', ['+m = 1', '-gone = 0']), mainHolds);
   await push(quiet, { protected: ['deploy/**'] });
