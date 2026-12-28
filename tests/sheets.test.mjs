@@ -197,3 +197,14 @@ test('the other Mac keeps the no time limit it sent only when the settings set n
   assert.equal(fromRunner(body, OTHER, ctx({ far: { ...far, noLimit: true } })).minutes, null);
   assert.equal(fromRunner(good({ minutes: 200 }), OTHER, ctx({ far: { ...far, noLimit: true } })).minutes, 90, 'a number is still capped');
 });
+
+test('the sheet alarm of a cell that is no longer up is cleared on the next pass; the alarm of a cell that is up stays', async () => {
+  const db = mk();
+  const upCell = { id: 'c8', state: 'up', url: 'https://c8.example.test', checkedAt: clock.t };
+  const downCell = { id: 'c9', state: 'up', url: 'https://c9.example.test', checkedAt: clock.t };
+  await askSheets(db, ctx({ cells: [upCell, downCell] }), answer(good({ vault: 'yes' })));
+  const open = () => db.alarms().filter(x => x.key.startsWith('sheet:cell:')).map(x => x.key).sort();
+  assert.deepEqual(open(), ['sheet:cell:c8', 'sheet:cell:c9']);
+  await askSheets(db, ctx({ cells: [upCell, { ...downCell, state: 'stopped' }] }), async () => ({ code: 2, out: '' }));
+  assert.deepEqual(open(), ['sheet:cell:c8']);
+});
