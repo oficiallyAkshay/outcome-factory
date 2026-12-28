@@ -505,6 +505,7 @@ export function createController(db0, cfg) {
     db.kvDelete(`finished:${r.id}`);
   }
   // A run that goes on under its own id (a shutdown, a restart, a crash) keeps its worktree: the commit, the copies and the entry only.
+  const KEPT_WAIT = 3000, keptSaves = new Map(); // run -> its save in flight (a save asked for once, however many ticks wait for it)
   async function saveKept(r, cause) {
     if (!adapters.agent?.save) return;
     try { recordSaved(r, await bound(adapters.agent.save({ run: r.id, db: db0, ticket: db0.ticket(r.ticket) ?? { id: r.ticket } })), cause); db.clearAlarm(`saved:${r.id}`); }
@@ -535,7 +536,7 @@ export function createController(db0, cfg) {
     let n = 0;
     for (const [id, c] of latest) {
       const r = db.run(id);
-      if (!r || live.has(id) || n >= max || db.now() < (saveLater.get(id)?.at ?? 0)) continue;
+      if (!r || live.has(id) || keptSaves.has(id) || n >= max || db.now() < (saveLater.get(id)?.at ?? 0)) continue;
       const prior = db.entries(r.ticket, 'saved').filter(e => e.body?.run === id && e.body.whole === true).at(-1)?.body;
       // An ended run the sweep has yet to look at is the sweep's (its own save names the cause); one it passed with no whole save is saved here.
       if (!prior && ENDED_RUN.includes(r.state) && (unswept.has(id) || (r.ended ?? 0) >= Number(db.meta('swept_at') ?? db.now() - pol('sweepLookback')))) continue;
@@ -1086,10 +1087,25 @@ export function createController(db0, cfg) {
     // every such run as holding one. Each is first saved and made interrupted, which frees its count; the pass below then lets back only
     // as many as the machine has slots, and the others wait in the line with their reason (live, 2026-12-25: 7 runs of 1 local slot).
     const cutLapsed = new Set();
+    // The work of every such run is saved at once and side by side, and the tick waits for the saves only KEPT_WAIT in all: one folder
+    // that saves slowly (a hung disk, gigabytes) held every other run back, and after a crash with many runs the waits added up to
+    // minutes. A run whose save is not done waits for the next tick, which asks for no second save; the others go on now.
+    if (!resumeRoom) {
+      const wait = sleep(KEPT_WAIT), saves = [];
+      for (const r of db.runsIn('running', 'interrupted')) {
+        if (live.has(r.id) || (r.state === 'running' && (grace || r.claim_until >= db.now()))) continue;
+        const cause = r.state === 'interrupted' ? 'engine-shutdown' : 'engine-killed';
+        if (db.runSteps(r.id).length) db.cutRun(r.id, cause);
+        if (keptSaves.has(r.id)) continue; // asked for by an earlier tick: this tick does not wait for it again
+        const save = saveKept(r, cause).finally(() => keptSaves.delete(r.id));
+        keptSaves.set(r.id, save); saves.push(save);
+      }
+      if (saves.length) await Promise.race([Promise.all(saves), wait]);
+      wait.stop();
+    }
     if (!resumeRoom && !grace) {
       for (const r of db.runsIn('running').filter(r => r.claim_until < db.now() && !live.has(r.id))) {
-        if (db.runSteps(r.id).length) db.cutRun(r.id, 'engine-killed');
-        await saveKept(r, 'engine-killed'); // before anything else touches its folder
+        if (keptSaves.has(r.id)) continue; // its save is not done: the next tick goes on from here
         if (reapJob(r)) log(`${r.id} earlier job killed on takeover`);
         if (db.moveRun(r.id, ['running'], 'interrupted')) cutLapsed.add(r.id);
       }
@@ -1107,8 +1123,8 @@ export function createController(db0, cfg) {
         continue;
       }
       if (r.state === 'interrupted' && SIDE_JOBS.has(r.job) && !NO_LIMIT.has(r.job) && !isAway(db, r.id) && sideRoom(db, sideJobs) <= 0) continue; // past the limit of side jobs: it goes on when one ends
+      if (keptSaves.has(r.id)) continue; // its save is not done: the next tick goes on from here
       if (db.runSteps(r.id).length) db.cutRun(r.id, r.state === 'interrupted' ? 'engine-shutdown' : 'engine-killed'); // a job that died: the cut is written when the engine finds it
-      if (!cutLapsed.has(r.id)) await saveKept(r, r.state === 'interrupted' ? 'engine-shutdown' : 'engine-killed'); // before anything else touches its folder
       const cut = r.state === 'interrupted' ? db.runSteps(r.id).filter(s => s.state === 'running').at(-1) ?? null : null;
       let again = r.state === 'interrupted' ? placedAgain(r, cut) : 'kept';
       if (again === 'kept' && r.state === 'interrupted') again = await placedAway(r, cut);
