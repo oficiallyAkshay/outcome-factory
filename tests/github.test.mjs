@@ -170,7 +170,7 @@ test('a failed check goes back for a fix at once, also while another check still
 test('one github.pr.merged check reads the pull request once', async () => {
   const f = fake([plenty, ['compare/abc...main', { files: [] }], ['pr view', JSON.stringify({ state: 'OPEN', mergeable: 'MERGEABLE', statusCheckRollup: [], headRefOid: 'abc', baseRefName: 'main', files: [] })]]);
   const hub = github({ repo: 'o/r', run: viaPrView(f.run) });
-  await assert.rejects(builtins({ github: hub }).waits['github.pr.merged'](ctx()), e => e.landing === 'green');
+  await assert.rejects(builtins({ github: hub }).waits['github.pr.merged'](ctx()), e => e.landing === 'checks');
   assert.equal(f.calls.filter(c => c.includes('commits/abc/check-runs')).length, 1, 'the checks of the head are read once');
 });
 

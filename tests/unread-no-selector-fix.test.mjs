@@ -20,7 +20,7 @@ function world(clock = { now: T0 }) {
     db.upsertTicket({ id: o, source: 's', job: 'review', intent: 'open', title: o, body: `## Done when\n- Line of ${o} [l]` });
     db.setTypedProof(o, 1, proof);
   }
-  const unread = (o, code = 'no-selector') => { for (const m of [0, 10]) db.addCheckIns(o, 1, [{ unread: true, code, reason: 'no selector', made: T0 + m * MIN, began: T0 + m * MIN }]); };
+  const unread = (o, code = 'no-selector') => { for (const m of [0, 10, 20, 30, 40, 50]) db.addCheckIns(o, 1, [{ unread: true, code, reason: 'no selector', made: T0 + m * MIN, began: T0 + m * MIN }]); };
   return { db, adapters, unread, l: o => db.lines(o)[0] };
 }
 const file = (w, o, run, into = null) => fileUnreadFix(w.db, w.adapters, o, w.l(o), run, 'engine Mac', into);
@@ -39,7 +39,7 @@ test('no-selector files one ticket for the whole board; a line of another outcom
 test('the ticket gets the engine repository and no question, whatever repositories the lines of its outcome name', async () => {
   for (const repos of [[], ['app'], ['app', 'site']]) {
     const w = world(); w.unread('P1');
-    repos.forEach((r, i) => w.db.upsertTicket({ id: `W${i}`, source: 's', job: 'build', intent: 'open', title: `W${i}`, parent: 'P1', repo: r, line: 1 }));
+    repos.forEach((r, i) => w.db.upsertTicket({ id: `W${i}`, source: 's', job: 'build', intent: 'closed', title: `W${i}`, parent: 'P1', repo: r, line: 1 }));
     const id = await file(w, 'P1', 'r1');
     assert.equal(w.db.ticket(id).repo, 'engine', `lines naming ${repos.length} repositories`);
   }
@@ -49,7 +49,7 @@ test('the ticket gets the engine repository and no question, whatever repositori
 
 test('another cause also gets a repository: the one its lines name, else the engine', async () => {
   const w = world(); w.unread('P1', 'script-missing'); w.unread('P2', 'script-missing');
-  w.db.upsertTicket({ id: 'W', source: 's', job: 'build', intent: 'open', title: 'W', parent: 'P1', repo: 'app', line: 1 });
+  w.db.upsertTicket({ id: 'W', source: 's', job: 'build', intent: 'closed', title: 'W', parent: 'P1', repo: 'app', line: 1 });
   assert.equal(w.db.ticket(await file(w, 'P1', 'r1')).repo, 'app');
   assert.equal(w.db.ticket(await file(w, 'P2', 'r2')).repo, 'engine');
 });

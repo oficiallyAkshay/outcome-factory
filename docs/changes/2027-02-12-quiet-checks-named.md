@@ -1,0 +1,1 @@
+Each line of browser-starts.jsonl for the hidden Chrome now names the machine and lists all six quiet checks (no Dock icon, no window, no focus taken, no notification, no sound, the owner's Chrome untouched) with each result, so a failed check is named; lines are written at start, run end and hourly.

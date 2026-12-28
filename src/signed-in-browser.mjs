@@ -7,8 +7,8 @@ import { execFile as execFileCb, execFileSync, spawn } from 'node:child_process'
 import { connect } from 'node:net';
 import { readFileSync, writeFileSync, mkdirSync, rmSync, appendFileSync } from 'node:fs';
 import { promisify } from 'node:util';
-import { homedir } from 'node:os';
-import { resolve, dirname, join } from 'node:path';
+import { homedir, hostname } from 'node:os';
+import { resolve, dirname, join, basename } from 'node:path';
 import { chromePath } from '../scripts/chrome.mjs';
 import { sleep } from './time.mjs';
 
@@ -145,28 +145,34 @@ const ownerChromePid = async () => {
 export async function lookBefore({ lsappinfo = lsapp, owner = ownerChromePid } = {}) {
   return { front: (await lsappinfo(['front'])).trim(), owner: await owner() };
 }
-// { quiet, why }: why names the first failed check. `before` is from lookBefore (a start only); with none, only the checks that stand alone run.
-export async function quietChecks(pid, before = null, { lsappinfo = lsapp, owner = ownerChromePid } = {}) {
+// { quiet, why, checks }: every check runs, so a line names each one that failed; `why` is the first failed name ('ok' when none).
+// `before` is from lookBefore (a start only); with none, the checks of focus and of the owner's Chrome are not made and stand as passed.
+// The notification and sound checks read the browser's own command line: it must carry the flags that silence both (unreadable: passed).
+export async function quietChecks(pid, before = null, { lsappinfo = lsapp, owner = ownerChromePid, ps = psSync } = {}) {
   const asn = (await lsappinfo(['find', `pid=${pid}`])).trim().split(/\s+/)[0] ?? '';
+  let dock = true, win = true;
   if (asn) {
-    const info = await lsappinfo(['info', '-only', 'ApplicationType', asn]);
-    if (/"?ApplicationType"?\s*=\s*"?Foreground/i.test(info)) return { quiet: false, why: 'foreground-app' };
-    const win = await lsappinfo(['info', '-only', 'visible', asn]);
-    if (/"?visible"?\s*=\s*"?(true|yes|1)/i.test(win)) return { quiet: false, why: 'owns-a-window' };
+    dock = !/"?ApplicationType"?\s*=\s*"?Foreground/i.test(await lsappinfo(['info', '-only', 'ApplicationType', asn]));
+    win = !/"?visible"?\s*=\s*"?(true|yes|1)/i.test(await lsappinfo(['info', '-only', 'visible', asn]));
   }
-  if (before) {
-    const front = (await lsappinfo(['front'])).trim();
-    if (front !== before.front) return { quiet: false, why: 'front-app-changed' };
-    if (before.owner && (await owner()) !== before.owner) return { quiet: false, why: 'owner-chrome-pid-changed' };
-  }
-  return { quiet: true, why: 'ok' };
+  const cmd = String(ps(pid) ?? '');
+  const checks = [
+    { name: 'no-dock-icon', ok: dock, why: 'foreground-app' },
+    { name: 'no-window', ok: win, why: 'owns-a-window' },
+    { name: 'no-focus-taken', ok: !before || (await lsappinfo(['front'])).trim() === before.front, why: 'front-app-changed' },
+    { name: 'no-notification', ok: !cmd || cmd.includes('--disable-notifications'), why: 'notifications-on' },
+    { name: 'no-sound', ok: !cmd || cmd.includes('--mute-audio'), why: 'sound-on' },
+    { name: 'owner-chrome-untouched', ok: !before?.owner || (await owner()) === before.owner, why: 'owner-chrome-pid-changed' },
+  ];
+  const bad = checks.find(c => !c.ok);
+  return { quiet: !bad, why: bad?.why ?? 'ok', checks: checks.map(({ name, ok }) => ({ name, ok })) };
 }
 export const startsFile = ({ stateDir, home = homedir(), browser } = {}) => join(stateDir ?? process.env.OF_HOME ?? dirname(recordFile(browser, home)), 'browser-starts.jsonl');
 // One line for each look; never left out because a check failed. The newest 1,000 lines stay.
 export function logLook(file, line, { now = Date.now, keep = 1000 } = {}) {
   try {
     mkdirSync(dirname(file), { recursive: true });
-    appendFileSync(file, `${JSON.stringify({ at: now(), id: line.id ?? null, when: line.when, quiet: line.quiet, why: line.why, guard: null, route: null })}\n`);
+    appendFileSync(file, `${JSON.stringify({ at: now(), machine: line.machine ?? hostname(), id: line.id ?? null, when: line.when, quiet: line.quiet, why: line.why, checks: line.checks ?? [], guard: null, route: null })}\n`);
     const lines = readFileSync(file, 'utf8').split('\n').filter(Boolean);
     if (lines.length > keep) writeFileSync(file, `${lines.slice(-keep).join('\n')}\n`);
   } catch {}
@@ -258,19 +264,53 @@ export async function startedEnv(browser, deps, { need = true } = {}) {
   catch (e) { if (e?.browserDown) throw e; return { OF_BROWSER_ERROR: String(e?.message ?? e) }; }
 }
 
+// Every process whose command line names the worker's folder (the browser and its helpers), never this one.
+const psList = () => { try { return String(execFileSync('ps', ['-axo', 'pid=,command='], { encoding: 'utf8' })).split('\n').map(l => /^\s*(\d+)\s+(.*)$/.exec(l)).filter(Boolean).map(m => ({ pid: Number(m[1]), command: m[2] })); } catch { return []; } };
+export const endWaitMs = 5000;
+// Waits (by state, not by a fixed sleep) until none of `pids` is alive, up to `limit` ms. Returns the ones still alive.
+async function untilEnded(pids, limit, isAlive) {
+  const end = Date.now() + limit;
+  for (;;) {
+    const left = pids.filter(p => isAlive(p));
+    if (!left.length || Date.now() >= end) return left;
+    await sleep(25);
+  }
+}
+// SIGTERM, wait up to the limit, then SIGKILL what is left and wait again. Only the browser's pid and processes that name the folder.
+async function endProcesses(pid, dir, { kill, list, isAlive, limit }) {
+  const mine = () => [...new Set([...(pid ? [pid] : []), ...list().filter(p => p.pid !== process.pid && sameDir(parseUserDataDir(p.command), dir)).map(p => p.pid)])].filter(p => isAlive(p));
+  const first = mine();
+  if (pid && isAlive(pid)) { try { kill(pid, 'SIGTERM'); } catch {} }
+  if (!(await untilEnded(first, limit, isAlive)).length && !mine().length) return;
+  for (const p of mine()) { try { kill(p, 'SIGKILL'); } catch {} }
+  await untilEnded(mine(), limit, isAlive);
+}
+// Deletes the worker's folder; a folder that stays is recorded (the cause and the last part of its path) and answered with false.
+function removeWorkerDir(browser, deps, dir) {
+  try { rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); return true; }
+  catch (e) { logLook(startsFile({ ...deps, browser }), { when: 'reap', quiet: false, why: `folder not deleted: ${e?.code ?? 'error'} ${basename(dir)}` }); return false; }
+}
+
 // Ends the browser the engine started, once unused for `idle` ms (or at once with `force`, when the engine stops). A browser with no record is
-// not ours and is never ended. Returns true when one was ended.
-export function reapBrowser(browser, { force = false, idle = idleMs, home = homedir(), now = Date.now, kill = process.kill.bind(process), ps = psSync } = {}) {
+// not ours and is never ended. The folder goes only after the browser and every process that names it have ended. Returns true when one was ended
+// and its folder deleted; a folder that cannot be deleted keeps the record, is recorded, and is tried again at the next check.
+export async function reapBrowser(browser, { force = false, idle = idleMs, home = homedir(), now = Date.now, kill = process.kill.bind(process), ps = psSync, list = psList, isAlive = alive, ...rest } = {}) {
   if (!browser?.app || !browser.profileDir || !Number.isInteger(browser.port)) return false;
-  const file = recordFile(browser, home), r = readRecord(file);
+  const file = recordFile(browser, home), r = readRecord(file), dir = workerDir(browser, home);
   if (!r) return false;
-  if (!alive(r.pid)) { rmSync(file, { force: true }); rmSync(workerDir(browser, home), { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); return false; }
+  const limit = Number.isFinite(browser.endWaitMs) ? browser.endWaitMs : endWaitMs;
+  const deps = { home, ...rest }, how = { kill, list, isAlive, limit };
+  if (!isAlive(r.pid)) {
+    await endProcesses(null, dir, how); // its helpers may still run
+    if (removeWorkerDir(browser, deps, dir)) rmSync(file, { force: true });
+    return false;
+  }
   if (!force && now() - (r.used ?? r.at) < idle) return false;
   // A pid that no longer shows the worker's folder is not ours: the record goes, nothing is ended.
-  if (!isWorker(r.pid, workerDir(browser, home), ps)) { rmSync(file, { force: true }); return false; }
-  try { kill(r.pid, 'SIGTERM'); } catch {}
+  if (!isWorker(r.pid, dir, ps)) { rmSync(file, { force: true }); return false; }
+  await endProcesses(r.pid, dir, how);
+  if (!removeWorkerDir(browser, deps, dir)) return false;
   rmSync(file, { force: true });
-  rmSync(workerDir(browser, home), { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   return true;
 }
 
