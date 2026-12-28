@@ -184,7 +184,7 @@ export function refuseRepoKeys(raw, was = {}) {
 export const COMPANIONS = ['agent', 'logins', 'cleanup', 'resources'];
 export function settings(file) {
   const raw = JSON.parse(readFileSync(resolve(file), 'utf8'));
-  return { paused: raw.paused === true, cards: { npm: raw.cards?.npm === true, commands: raw.cards?.commands === true }, companions: Object.fromEntries(COMPANIONS.map(k => [k, raw.companions?.[k] ?? null])) };
+  return { paused: raw.paused === true, cards: { npm: raw.cards?.npm === true, commands: raw.cards?.commands === true, reviews: raw.cards?.reviews === true }, companions: Object.fromEntries(COMPANIONS.map(k => [k, raw.companions?.[k] ?? null])) };
 }
 
 // The npm setup card is on only when this engine's own config file says so; read from the file each time, so a change needs no restart.
