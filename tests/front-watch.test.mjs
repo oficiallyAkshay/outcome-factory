@@ -1,40 +1,66 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { watchFront } from '../src/front-watch.mjs';
+import { watchFront, keepReading } from '../src/front-watch.mjs';
 
 const fakeFront = () => ({ child: new EventEmitter() });
+const tick = () => new Promise(r => setImmediate(r));
 
 test('a front process that dies is started again within 2 seconds', async () => {
   const started = [], first = fakeFront();
-  let t = 0;
-  const w = watchFront({ start: async () => { const f = fakeFront(); started.push(f); return f; }, ownPort: async () => assert.fail('no fallback'), alarm: () => assert.fail('no alarm'), now: () => t, wait: async ms => { assert.ok(ms <= 2000); } });
+  const w = watchFront({ start: async () => { const f = fakeFront(); started.push(f); return f; }, alarm: () => assert.fail('no alarm'), now: () => 0, wait: async ms => { assert.ok(ms <= 2000); } });
   w.watch(first);
   first.child.emit('exit');
-  await new Promise(r => setImmediate(r));
+  await tick();
   assert.equal(started.length, 1);
   assert.equal(w.state.front, started[0]);
 });
 
-test('three deaths in a minute stop the restarts, the engine takes the port and one alarm says why', async () => {
-  const alarms = [], started = [];
-  let t = 0, own = 0, cur = fakeFront();
-  const w = watchFront({ start: async () => { cur = fakeFront(); started.push(cur); return cur; }, ownPort: async () => { own++; }, alarm: a => alarms.push(a), now: () => (t += 10_000), wait: async () => {} });
+test('three deaths in a minute raise one alarm, and the engine goes on trying with a growing wait', async () => {
+  const alarms = [], waits = [];
+  let t = 0, cur = fakeFront(), n = 0;
+  const w = watchFront({ start: async () => { n++; cur = fakeFront(); return cur; }, alarm: a => alarms.push(a), now: () => (t += 10_000), wait: async ms => { waits.push(ms); } });
   w.watch(cur);
-  for (let i = 0; i < 3; i++) { cur.child.emit('exit'); await new Promise(r => setImmediate(r)); }
-  assert.equal(started.length, 2);
-  assert.equal(own, 1);
+  for (let i = 0; i < 6; i++) { cur.child.emit('exit'); await tick(); }
+  assert.equal(n, 6); // it never gives up
   assert.equal(alarms.length, 1);
   assert.equal(alarms[0].key, 'engine:front-dies');
-  assert.ok(w.state.gaveUp());
+  assert.deepEqual(waits.slice(2), [1000, 2000, 4000, 8000]);
+});
+
+test('a front process that cannot start is tried again with a growing wait', async () => {
+  const waits = [];
+  let n = 0;
+  const w = watchFront({ start: async () => (++n < 4 ? null : fakeFront()), alarm: () => {}, wait: async ms => { waits.push(ms); } });
+  const f = await w.launch();
+  assert.ok(f); assert.equal(n, 4);
+  assert.deepEqual(waits, [1000, 2000, 4000]);
 });
 
 test('deaths a minute apart are not counted together, and an ending engine starts nothing', async () => {
-  let t = 0, own = 0, cur = fakeFront(), n = 0, ending = false;
-  const w = watchFront({ start: async () => { n++; cur = fakeFront(); return cur; }, ownPort: async () => { own++; }, alarm: () => {}, now: () => (t += 61_000), wait: async () => {}, stopped: () => ending });
+  let t = 0, cur = fakeFront(), n = 0, ending = false;
+  const w = watchFront({ start: async () => { n++; cur = fakeFront(); return cur; }, alarm: () => assert.fail('no alarm'), now: () => (t += 61_000), wait: async () => {}, stopped: () => ending });
   w.watch(cur);
-  for (let i = 0; i < 4; i++) { cur.child.emit('exit'); await new Promise(r => setImmediate(r)); }
-  assert.equal(n, 4); assert.equal(own, 0);
-  ending = true; cur.child.emit('exit'); await new Promise(r => setImmediate(r));
+  for (let i = 0; i < 4; i++) { cur.child.emit('exit'); await tick(); }
   assert.equal(n, 4);
+  ending = true; cur.child.emit('exit'); await tick();
+  assert.equal(n, 4);
+});
+
+test('a bad reading restarts the front process with one alarm and the next reading is clean', async () => {
+  const kept = [], alarms = [];
+  const guard = { reading: (c, r) => kept.push({ c, ...r }) };
+  let cur = fakeFront();
+  const w = watchFront({ start: async () => { cur = fakeFront(); return cur; }, alarm: () => assert.fail('a restart is no death alarm'), now: () => 0, wait: async () => {} });
+  w.watch(cur);
+  const old = cur;
+  let killed = 0;
+  assert.equal(keepReading({ guard, alarm: a => alarms.push(a), kill: () => { killed++; old.child.emit('exit'); } }, { ok: false, detail: '2 difference(s)' }), true);
+  await tick();
+  assert.equal(killed, 1);
+  assert.equal(alarms.length, 1);
+  assert.notEqual(cur, old); // started again
+  assert.equal(keepReading({ guard, alarm: () => assert.fail('clean'), kill: () => assert.fail('clean') }, { ok: true, detail: '0 difference(s)' }), false);
+  assert.deepEqual(kept.map(k => k.ok), [false, true]);
+  assert.ok(kept.every(k => k.c === 'reader' && k.each));
 });

@@ -151,21 +151,3 @@ test('an answer 5 seconds old gives a bad reading, and a sample of an unchanged 
   const r = await s.sample();
   assert.equal(r.ok, false); assert.ok(r.behindMs >= 5000);
 });
-
-test('with the change off the old way answers the next read', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'trial-reader-front-'));
-  const sock = join(dir, 'e.sock');
-  const engine = createServer((req, res) => { res.writeHead(200, { 'content-type': 'application/json', 'x-change': '3' }); res.end('[]'); });
-  await new Promise(r => engine.listen(sock, r));
-  let on = true;
-  const readings = [];
-  const front = createFront({ socket: sock, token: 't', on: () => on, sampleMs: 0, onReading: r => readings.push(r), log: () => {} });
-  await new Promise(r => front.listen(0, '127.0.0.1', r));
-  const get = () => fetch(`http://127.0.0.1:${front.address().port}/api/tickets`, { headers: { authorization: 'Bearer t' } });
-  try {
-    await get(); // the first read goes to the engine and is kept
-    assert.equal((await get()).headers.get('x-answered-by'), 'front');
-    on = false; // a bad reading switched it off
-    assert.equal((await get()).headers.get('x-answered-by'), null);
-  } finally { front.close(); await new Promise(r => engine.close(r)); rmSync(dir, { recursive: true, force: true }); }
-});

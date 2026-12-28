@@ -1,13 +1,23 @@
 // Keeps the front process up. When it dies, the engine starts it again within 2 seconds. When it dies 3 times in a minute, the engine
-// stops starting it, answers on the port itself (the old way) and raises one alarm that says why.
+// raises one alarm that says why and goes on trying with a growing wait (1 s, 2 s, 4 s, up to 1 minute). The engine never answers on
+// the port itself: a window that is open keeps its page while the front process is away.
 import { sleep } from './time.mjs';
 
-const LIMIT = 3, WINDOW_MS = 60_000, AGAIN_MS = 500;
+const LIMIT = 3, WINDOW_MS = 60_000, AGAIN_MS = 500, MAX_WAIT_MS = 60_000;
 
-export function watchFront({ start, ownPort, alarm, now = Date.now, wait = sleep, stopped = () => false }) {
+export function watchFront({ start, alarm, now = Date.now, wait = sleep, stopped = () => false }) {
   const deaths = [];
-  let given = false;
-  const state = { front: null, gaveUp: () => given };
+  let alarmed = false, tries = 0;
+  const state = { front: null };
+  // Starts the front process, again and again with a growing wait until one runs or the engine ends.
+  const launch = async () => {
+    for (;;) {
+      if (stopped()) return null;
+      try { const f = await start(); if (f) { watch(f); return f; } } catch { /* the next try */ }
+      state.front = null;
+      await wait(Math.min(MAX_WAIT_MS, 1000 * 2 ** tries++));
+    }
+  };
   const watch = front => {
     state.front = front;
     front.child.once('exit', async () => {
@@ -15,16 +25,23 @@ export function watchFront({ start, ownPort, alarm, now = Date.now, wait = sleep
       const t = now();
       deaths.push(t);
       while (deaths.length && t - deaths[0] > WINDOW_MS) deaths.shift();
-      if (deaths.length >= LIMIT) {
-        given = true; state.front = null;
-        alarm({ key: 'engine:front-dies', text: `the front process died ${deaths.length} times in a minute, so the engine answers on the port itself until it is restarted` });
-        try { await ownPort(); } catch (e) { alarm({ key: 'engine:front-dies', text: `the front process died ${deaths.length} times in a minute and the engine could not take the port: ${e.message}` }); }
-        return;
-      }
-      await wait(AGAIN_MS);
-      if (stopped()) return;
-      try { const next = await start(); if (next) watch(next); else { given = true; await ownPort(); } } catch { state.front = null; given = true; await ownPort().catch(() => {}); }
+      state.front = null;
+      const over = deaths.length >= LIMIT;
+      if (!over) { alarmed = false; tries = 0; }
+      else if (!alarmed) { alarmed = true; alarm({ key: 'engine:front-dies', text: `the front process died ${deaths.length} times in a minute, so the engine tries again with a growing wait until it stays up` }); }
+      await wait(over ? Math.min(MAX_WAIT_MS, 1000 * 2 ** tries++) : AGAIN_MS);
+      await launch();
     });
   };
-  return { watch, state };
+  return { watch, launch, state };
+}
+
+// One live reading from the front process. It is kept; a bad one raises one alarm and ends the front process, which the watcher then
+// starts again. The change stays on.
+export function keepReading({ guard, alarm, kill }, r) {
+  guard.reading('reader', { ok: r.ok, detail: r.detail, each: true });
+  if (r.ok) return false;
+  alarm({ key: 'trial:reader', text: `the front process restarted after a bad reading: ${r.detail}` });
+  try { kill(); } catch { /* it is gone already */ }
+  return true;
 }
