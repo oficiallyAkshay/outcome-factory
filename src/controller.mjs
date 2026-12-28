@@ -85,6 +85,7 @@ import { readMain, lookMain, replayCulprits, nextMainLook, offRepos, isRepair, L
 import { urgentTicket as urgentByTree } from './board-facts.mjs';
 import { spreadAt, SPREAD_MS } from './spread.mjs';
 import { auditWrites } from './write-audit.mjs';
+import { watchSwitch } from './limiter.mjs';
 import { sleep, clock, sameClock } from './time.mjs';
 import { watchIdleWaits } from './idle-wait.mjs';
 // A run that only looks at its wait again holds no slot, but each look is a job process of about 60 MB. After an engine start, or when main
@@ -1030,6 +1031,7 @@ export function createController(db0, cfg) {
     for (const h of adapters.githubs ?? []) if (h?.slug && !looked.has(h.slug)) { looked.add(h.slug); await slow(`look ${h.slug}`, () => look(h, true)); await replayCulprits(mainCtx(h)).catch(e => log(`main of ${h.slug}: ${e.message ?? e}`)); }
     // Once an hour: the writes GitHub shows against the turns the limiter gave (src/write-audit.mjs). It reads every repository, so the
     // tick never waits for it: awaited here it held every start and resume for 2 minutes in each hour (live, 2026-12-25).
+    try { watchSwitch(db0); } catch (e) { log(`limiter switch: ${e.message ?? e}`); } // an off switch that has reached its end clears its alarm
     slow('write-audit', () => auditWrites({ db: db0, hubs: adapters.githubs ?? [adapters.github], prefix: adapters.agent?.branchPrefix })).catch(e => log(`write audit: ${e.message ?? e}`));
     await gap('events');
     db.board(); // the tick's view of the board: its ticket, children and stop-sign lookups read it until a write changes the board
