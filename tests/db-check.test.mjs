@@ -137,10 +137,15 @@ test('the check runs off the thread of the caller, and a check that cannot run i
   try {
     const path = join(dir, 'work.db');
     open(path).close();
-    let turned = false;
-    setImmediate(() => { turned = true; });
-    assert.equal(await checkDamage(path), null);
-    assert.equal(turned, true);
+    // The call returns while the check still runs in a process of its own. A setImmediate that must fire first is no proof: on a
+    // stalled runner the child can end before the loop first turns, and its end is then read before the check phase.
+    let child = null;
+    const checking = checkDamage(path, { onChild: c => { child = c; } });
+    assert.ok(child?.pid > 0 && child.pid !== process.pid, 'the check runs in a child process');
+    assert.equal(child.exitCode, null, 'the call returned before the check ended');
+    assert.equal(child.signalCode, null);
+    assert.equal(await checking, null);
+    assert.equal(child.exitCode, 0);
     await assert.rejects(checkDamage(join(dir, 'not-there.db')), /did not end/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

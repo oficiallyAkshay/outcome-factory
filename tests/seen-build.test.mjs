@@ -108,6 +108,7 @@ test('a seen build with images and a mock comparison passes; both go on the tick
   assert.equal(res.state, 'done', res.error);
   assert.equal(calls(), 1, 'nothing sent back');
   assert.deepEqual(uploads, [['ABC-1', 'board.png', PNG.length]]);
+  assert.notEqual(db.kv('upload:https://uploads.example/board.png'), null, 'known as the engine\'s own, so no later step is given it');
   assert.match(said.join('\n'), /pull\/7[\s\S]*uploads\.example\/board\.png[\s\S]*The count sits left of the title, the mock has it right/);
 });
 

@@ -23,6 +23,7 @@ import { burstCells } from '../adapters/agent/cells.mjs';
 import { slotHolds, slotHoldsText, releaseHolds } from '../src/slot-holds.mjs';
 import { checkOldMarks } from '../src/old-marks.mjs';
 import { macStartsSinceWait } from '../src/mac-starts.mjs';
+import { idleRaises } from '../src/idle-wait.mjs';
 import { whyText } from '../src/slot-reasons.mjs';
 import { applyCounts, checkThreeCounts, setCounts, commandRefused, NAMES } from '../src/slot-counts.mjs';
 import { editConfig, loadConfig, pinConfig, prunePins, setLaneMode, watchConfig, bootView, restartKeys, saveStatus, dropStreamLists, droppedRepos } from '../src/config.mjs';
@@ -73,7 +74,7 @@ import { createHooks, serial, periodic, pullAndTick, trackerHealth, fault, fault
 import { checkFile, formatErrors, SCHEMAS } from '../src/schema.mjs';
 import { planWorkflow, formatPlan, checkConfig } from '../src/workflows.mjs';
 import { buildEngine, allSteps } from '../src/engine.mjs';
-import { serveKernel, socketPathFor, SOCKET_ENV } from '../src/github-kernel-socket.mjs';
+import { serveKernel, engineSocket, socketPathFor, SOCKET_ENV } from '../src/github-kernel-socket.mjs';
 import { nameKernel } from '../src/github-process.mjs';
 import { createPlatform } from '../adapters/platform/index.mjs';
 import { passingStreak, readRecords } from '../src/start-check.mjs';
@@ -81,7 +82,7 @@ import { install, doctor, format, bootFailed, bootWorked, engineFaults } from '.
 import { createPictureStore } from '../src/note-pictures.mjs';
 import { update, updateHours, pace, MIN_GAP_MS, notesFeed, notePicture, REPO as NOTE_REPO, linkCommand, commandDir, VERSION } from '../src/update.mjs';
 import { remoteDoor, engineCall } from '../src/remote-door.mjs';
-import { running, holder, lock, claim, release, newToken, isStopping, markStopping } from '../src/claim.mjs';
+import { running, holder, lock, claim, release, newToken, keepOwnerToken, ownerToken, isStopping, markStopping } from '../src/claim.mjs';
 import { learn } from '../src/lessons.mjs';
 import { reportsMissing } from '../src/report.mjs';
 import { raiseInstructionAlarms, checkInstructions } from '../src/instructions.mjs';
@@ -113,7 +114,7 @@ import { startQueue } from '../src/start-queue.mjs';
 import { runWatcherTrial, watcherTrialAtStart, watcherReading } from '../src/trial-watcher.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
 import { receiptText } from '../src/filing-door.mjs';
-import { linear } from '../adapters/tracker/linear.mjs';
+import { trackerOf } from '../adapters/tracker/index.mjs';
 import { openStream, openStreamText } from '../src/open-stream.mjs';
 import { convertOldProofs, scheduledConvert, CONVERT_EVERY_HOURS } from '../src/proof-convert.mjs';
 import { standardRows, standardLines } from '../src/proof-standard.mjs';
@@ -148,7 +149,7 @@ const argv = process.argv.slice(2).filter((a, i, all) => !(VALUE_FLAGS.has(a) &&
 const parse = () => parseArgs({ args: argv, allowPositionals: true, options: {
   sites: { type: 'string' },
   config: { type: 'string', default: process.env.OF_CONFIG || 'outcome-factory.json' }, every: { type: 'string' }, json: { type: 'boolean' }, window: { type: 'boolean' }, release: { type: 'string' }, overhead: { type: 'boolean' }, mark: { type: 'string' }, param: { type: 'string', multiple: true }, schema: { type: 'string' },
-  untyped: { type: 'boolean' }, reports: { type: 'boolean' }, unknown: { type: 'boolean' }, unneeded: { type: 'boolean' }, dir: { type: 'string' }, repo: { type: 'string', multiple: true }, team: { type: 'string' }, since: { type: 'string' }, 'no-service': { type: 'boolean' }, check: { type: 'boolean' }, 'three-counts': { type: 'boolean' }, sheets: { type: 'boolean' }, unnamed: { type: 'boolean' }, 'old-marks': { type: 'boolean' }, 'mac-starts': { type: 'boolean' }, unexplained: { type: 'boolean' }, preview: { type: 'boolean' }, unproved: { type: 'boolean' }, console: { type: 'boolean' }, live: { type: 'boolean' }, stream: { type: 'string' }, use: { type: 'string' }, github: { type: 'string' }, public: { type: 'boolean' }, slots: { type: 'string' }, port: { type: 'string' }, https: { type: 'string' }, fix: { type: 'boolean' }, 'judged-numbers': { type: 'boolean' }, 'no-evidence': { type: 'boolean' }, apply: { type: 'boolean' }, list: { type: 'boolean' }, culprits: { type: 'boolean' }, hours: { type: 'string' }, days: { type: 'string' }, keep: { type: 'string' }, shipped: { type: 'boolean' }, 'github-limit': { type: 'string' }, least: { type: 'string' }, canceled: { type: 'boolean' }, cold: { type: 'boolean' }, unsaved: { type: 'boolean' }, repeats: { type: 'boolean' }, typed: { type: 'boolean' }, 'allow-off': { type: 'boolean' }, unchanged: { type: 'boolean' }, 'unread-repeats': { type: 'boolean' }, duplicates: { type: 'boolean' }, terms: { type: 'boolean' }, retry: { type: 'boolean' }, 'no-cause': { type: 'boolean' }, 'moot-waits': { type: 'boolean' }, 'old-waits': { type: 'boolean' }, 'closed-early': { type: 'boolean' }, 'audit-reads': { type: 'boolean' }, 'root-tickets': { type: 'boolean' }, 'stayed-gone': { type: 'boolean' }, why: { type: 'boolean' }, log: { type: 'string' }, help: { type: 'boolean', short: 'h' } } });
+  untyped: { type: 'boolean' }, reports: { type: 'boolean' }, unknown: { type: 'boolean' }, unneeded: { type: 'boolean' }, dir: { type: 'string' }, repo: { type: 'string', multiple: true }, team: { type: 'string' }, since: { type: 'string' }, 'no-service': { type: 'boolean' }, check: { type: 'boolean' }, 'three-counts': { type: 'boolean' }, sheets: { type: 'boolean' }, unnamed: { type: 'boolean' }, 'old-marks': { type: 'boolean' }, 'mac-starts': { type: 'boolean' }, 'idle-waits': { type: 'boolean' }, unexplained: { type: 'boolean' }, preview: { type: 'boolean' }, unproved: { type: 'boolean' }, console: { type: 'boolean' }, live: { type: 'boolean' }, stream: { type: 'string' }, use: { type: 'string' }, github: { type: 'string' }, public: { type: 'boolean' }, slots: { type: 'string' }, port: { type: 'string' }, https: { type: 'string' }, fix: { type: 'boolean' }, 'judged-numbers': { type: 'boolean' }, 'no-evidence': { type: 'boolean' }, apply: { type: 'boolean' }, list: { type: 'boolean' }, culprits: { type: 'boolean' }, hours: { type: 'string' }, days: { type: 'string' }, keep: { type: 'string' }, shipped: { type: 'boolean' }, 'github-limit': { type: 'string' }, least: { type: 'string' }, canceled: { type: 'boolean' }, cold: { type: 'boolean' }, unsaved: { type: 'boolean' }, repeats: { type: 'boolean' }, typed: { type: 'boolean' }, 'allow-off': { type: 'boolean' }, unchanged: { type: 'boolean' }, 'unread-repeats': { type: 'boolean' }, duplicates: { type: 'boolean' }, terms: { type: 'boolean' }, retry: { type: 'boolean' }, 'no-cause': { type: 'boolean' }, 'moot-waits': { type: 'boolean' }, 'old-waits': { type: 'boolean' }, 'closed-early': { type: 'boolean' }, 'audit-reads': { type: 'boolean' }, 'root-tickets': { type: 'boolean' }, 'stayed-gone': { type: 'boolean' }, why: { type: 'boolean' }, log: { type: 'string' }, help: { type: 'boolean', short: 'h' } } });
 let parsed;
 try { parsed = parse(); } catch (e) {
   const flag = /'([^']+)'/.exec(String(e?.message))?.[1];
@@ -218,7 +219,7 @@ function moveLists(db, cfg) {
 async function toEngine(path, body) {
   const engine = await running();
   if (!engine) return null;
-  const r = await engineCall(engine, path, { method: 'POST', body: body ?? {} });
+  const r = await engineCall({ ...engine, ...(ownerToken() ? { token: ownerToken() } : {}) }, path, { method: 'POST', body: body ?? {} }); // the owner credential, not the file's token
   const answer = await r.json().catch(() => ({}));
   if (!r.ok) throw Object.assign(new Error(answer.error ?? `the engine answered ${r.status}`), { details: answer.details });
   return answer;
@@ -305,7 +306,7 @@ async function jobsTrial(cfg, g, switchOn = true) {
 // The front process: forked with the engine's socket, token and database; it answers with the port it holds. It always holds the port;
 // null only when it cannot start (the keeper then tries again with a growing wait). `alarm` is raised once for a bad live reading.
 async function startFront({ db, token, web, port, keepSocket = false, guard = null, alarm = () => {} }) {
-  const socket = join(dirname(resolve(db)), 'engine.sock');
+  const socket = engineSocket(db);
   if (!keepSocket) try { rmSync(socket, { force: true }); } catch {}
   try {
     const child = fork(fileURLToPath(new URL('../src/front-main.mjs', import.meta.url)), [], { stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
@@ -341,7 +342,7 @@ const FORMS = {
   chats: ['chats check opens|answers|cases|runs [--why]'],
   alarms: ['alarms check unacted|retries|messages'],
   releases: ['releases check --shipped|--culprits [--repo <owner/name>]'],
-  slots: ['slots set <production-mac|railway|this-mac> <n>', 'slots check --three-counts|--sheets|--unnamed|--old-marks|--mac-starts|--unexplained', 'slots why', 'slots holds [--json] [--release <text>]'],
+  slots: ['slots set <production-mac|railway|this-mac> <n>', 'slots check --three-counts|--sheets|--unnamed|--old-marks|--mac-starts|--unexplained', 'slots check --idle-waits [--hours n]', 'slots why', 'slots holds [--json] [--release <text>]'],
   stops: ['stops --repeats|--no-cause|--moot-waits|--old-waits [--hours n]', 'stops --hours <n> --unsaved'],
   faults: ['faults --hours <n> --untyped|--unknown', 'faults --reports [--list]', 'faults --closed-early', 'faults --audit-reads', 'faults --root-tickets', 'faults --stayed-gone'],
   proof: ['proof audit [--judged-numbers [--list] | --no-evidence [--list]', '  | --standard [--count]]', 'proof convert [--apply]', 'proof shape [--fix]', 'proof scenarios', 'proof waits', 'proof agent-reads --hours <n> --typed|--unchanged|--unread-repeats'],
@@ -536,7 +537,7 @@ const commands = {
     const hookOpts = { prefix: b.cfg.adapters.agent?.branchPrefix, tracker: b.adapters.tracker, ...(b.adapters.heard && { onTold: t => b.adapters.heard.heard(t) }), ...b.hooks,
       names: () => Object.values(b.cfg.adapters?.repos ?? {}).map(r => r.github).filter(Boolean), keeps: repo => watched(b.db).has(`${repo} ci-finished`) };
     const pages = { front: null, args: null }; // the page server is the front process when one holds the port (the press route starts it again when it is down)
-    const api = createApi(b.db, { token, pageServer: { start: async () => { if (!pages.front || (pages.front.child.exitCode === null && pages.front.child.signalCode === null)) return; const f = await startFront({ ...pages.args, keepSocket: true }); if (f) pages.front = f; } }, windowTimes: join(dirname(resolve(b.cfg.db)), 'state', 'window-times.jsonl'), meters: b.cfg.meters, guard: b.cfg.guard, machine: b.machine, lanes: b.cfg.lanes, laneOrder: b.cfg.laneOrder, slots: b.cfg.machineSlots ?? b.cfg.slots, sideJobs: b.cfg.sideJobs, pools: b.cfg.pools, configFile: resolve(o.config), web: b.cfg.web, cors: b.cfg.cors, proxy: b.cfg.proxy, repos: b.repos ?? b.cfg.adapters.repos, agent: b.adapters.agent, rules: b.rules, browserApps: Object.keys(b.cfg.adapters.agent?.browser?.apps ?? {}), githubFor: b.adapters.githubFor, npmSetup: { npm: npmCli(), machines: b.adapters.npmMachines, github: id => b.adapters.githubFor(b.db.ticket(id)) }, reportCommands: b.cfg.adapters.reportCommands, chatContract: () => b.cfg.chat?.writingContract ?? null, jobs: Object.keys(b.cfg.runbooks), outcomeJob: b.cfg.adapters.tracker?.parentJob, paused: () => b.ctl.isPaused(),
+    const api = createApi(b.db, { token, pageServer: { start: async () => { if (!pages.front || (pages.front.child.exitCode === null && pages.front.child.signalCode === null)) return; const f = await startFront({ ...pages.args, keepSocket: true }); if (f) pages.front = f; } }, windowTimes: join(dirname(resolve(b.cfg.db)), 'state', 'window-times.jsonl'), meters: b.cfg.meters, guard: b.cfg.guard, machine: b.machine, lanes: b.cfg.lanes, laneOrder: b.cfg.laneOrder, slots: b.cfg.machineSlots ?? b.cfg.slots, sideJobs: b.cfg.sideJobs, pools: b.cfg.pools, configFile: resolve(o.config), web: b.cfg.web, cors: b.cfg.cors, proxy: b.cfg.proxy, repos: b.repos ?? b.cfg.adapters.repos, agent: b.adapters.agent, rules: b.rules, browserApps: Object.keys(b.cfg.adapters.agent?.browser?.apps ?? {}), githubFor: b.adapters.githubFor, npmSetup: { npm: npmCli(), registry: pkg => b.adapters.npm.registry(pkg), machines: b.adapters.npmMachines, github: id => b.adapters.githubFor(b.db.ticket(id)) }, reportCommands: b.cfg.adapters.reportCommands, chatContract: () => b.cfg.chat?.writingContract ?? null, jobs: Object.keys(b.cfg.runbooks), outcomeJob: b.cfg.adapters.tracker?.parentJob, paused: () => b.ctl.isPaused(),
       light: (g => ({ on: () => g.active('light-window'), reading: r => g.reading('light-window', r) }))(trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) })), // off until its trial passes
       changes: (g => ({ on: () => g.active('changes'), fault: e => g.fault('changes', e), reading: r => g.reading('changes', r) }))(trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) })), // off until its trial passes
       onSettings: ({ paused }) => { b.cfg = { ...b.cfg, paused }; b.ctl.configure({ paused }); }, // the controller takes the pause even when a full reload then fails on an unrelated file
@@ -550,7 +551,7 @@ const commands = {
     const readerGuard = trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) });
     cleanTrialCopies(b.cfg.db); // the copy of a trial that a crash left
     pages.args = { db: b.cfg.db, token, web: b.cfg.web && resolve(b.cfg.web), port, guard: readerGuard, alarm: a => b.db.alarm(a) };
-    const socket = join(dirname(resolve(b.cfg.db)), 'engine.sock');
+    const socket = engineSocket(b.cfg.db);
     try { rmSync(socket, { force: true }); } catch {}
     let liveBase = null; // where the serving engine answers: the window trials take a reading there about every minute while they are on
     let ending = false;
@@ -565,7 +566,7 @@ const commands = {
       },
       alarm: a => b.db.alarm(a), stopped: () => ending, firstFails: () => fatal(new Error(`the front process cannot hold port ${port}`)) });
     const bound = p => {
-      claim({ port: p, version: VERSION, token });
+      keepOwnerToken({ token }); claim({ port: p, version: VERSION, token });
       b.adapters.agent?.setLimiter?.({ url: `http://127.0.0.1:${p}`, token: jobToken(token), farUrl: farLimiterUrl(b.cfg) }); // a job's gh write asks the limiter here (adapters/agent/gh-shim.mjs)
       if (liveBase !== `http://127.0.0.1:${p}`) console.log(`api on http://127.0.0.1:${p}`);
       liveBase = `http://127.0.0.1:${p}`;
@@ -1173,13 +1174,14 @@ const commands = {
         } catch (e) { console.error(`questions check presses: cannot read the store: ${String(e?.message ?? e).split('\n')[0]}`); process.exitCode = 1; }
         return;
       }
-      // `questions check chat-replies [--log <file>]`: also reads the engine log (default engine.log beside the database); a log it cannot read exits 1.
+      // `questions check chat-replies [--log <file>]`: also reads the engine log (default engine.log beside the database, else the service log serve.log in the home folder); a log it cannot read exits 1.
       if (what === 'chat-replies') {
         let db;
         try {
           const cfg = loadConfig(o.config);
           if (!existsSync(cfg.db)) throw new Error(`no database at ${cfg.db}`);
-          const logFile = o.log ?? join(dirname(cfg.db), 'engine.log');
+          // The service writes the engine's output to serve.log in the home folder; engine.log beside the database is the older place.
+          const logFile = o.log ?? [join(dirname(cfg.db), 'engine.log'), platform.logPath].find(f => existsSync(f)) ?? join(dirname(cfg.db), 'engine.log');
           let text;
           try { text = readFileSync(logFile, 'utf8'); } catch (e) { throw new Error(`cannot read the engine log ${logFile}: ${e.code ?? e.message}`); }
           db = open(cfg.db);
@@ -1290,7 +1292,7 @@ const commands = {
   },
   async 'open-stream'([name]) {
     if (!name) return usageError('usage: open-stream <repository name> [--stream <id>] [--github <owner[/name]>] [--dir <folder>] [--slots <n>] [--public]');
-    const cfg = loadConfig(o.config), t = cfg.adapters.tracker, tracker = t?.kind === 'linear' ? linear({ ...t }) : null; // only Linear has labels the engine can make
+    const cfg = loadConfig(o.config), t = cfg.adapters.tracker, tracker = trackerOf(t?.kind)?.labels ? trackerOf(t.kind).make(t, { scope: {} }) : null; // only a tracker with labels the engine can make
     const db = open(cfg.db);
     let r;
     try {
@@ -1352,6 +1354,7 @@ const commands = {
       return console.log(sub === 'why' ? (o.json ? JSON.stringify({ free: got.free, waiting: got.waiting }) : whyText(got)) : got.unexplained);
     }
     if (sub === 'check' && o['old-marks']) { const cfg = loadConfig(o.config), far = cfg.adapters?.agent?.remoteSlots, db = open(cfg.db); try { console.log(checkOldMarks(db, { settings: { railwayOnly: far?.railwayOnly ?? [], runbooks: cfg.runbooks, repoNeeds: Object.fromEntries(Object.entries(cfg.adapters?.repos ?? {}).filter(([, x]) => x?.needs?.length).map(([k, x]) => [k, x.needs])) } })); } finally { db.close(); } return; } // src/old-marks.mjs
+    if (sub === 'check' && o['idle-waits']) { const db = open(loadConfig(o.config).db); try { console.log(idleRaises(db, { hours: o.hours === undefined ? 24 : Number(o.hours) })); } finally { db.close(); } return; } // src/idle-wait.mjs
     if (sub === 'check' && o['mac-starts']) { const db = open(loadConfig(o.config).db); try { console.log(macStartsSinceWait(db)); } finally { db.close(); } return; } // src/mac-starts.mjs
     if (sub === 'check' && o.unnamed) { const db = open(loadConfig(o.config).db); try { console.log(checkUnnamed(db, { cells: burstCells(db) })); } finally { db.close(); } return; } // src/tries.mjs
     if (sub !== 'check' || !o['three-counts']) return usageError(usageOf(['slots']));

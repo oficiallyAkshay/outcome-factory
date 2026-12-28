@@ -147,7 +147,7 @@ test('a board whose runbooks folder lacks the design file still loads the design
   const dir = mkdtempSync(join(tmpdir(), 'of-design-'));
   writeFileSync(join(dir, 'outcome-factory.json'), JSON.stringify({ runbooks: 'runbooks' }));
   const cfg = loadConfig(join(dir, 'outcome-factory.json'));
-  assert.deepEqual(cfg.runbooks.design.steps.map(s => s.id), ['brief', 'draw', 'review', 'seal', 'ask', 'look', 'land', 'landed', 'report']);
+  assert.deepEqual(cfg.runbooks.design.steps.map(s => s.id), ['brief', 'draw', 'review', 'seal', 'ask', 'build', 'check', 'match', 'matched', 'look', 'land', 'landed', 'deployed', 'report']);
   const tpl = join(dirname(fileURLToPath(import.meta.url)), '..', 'template');
   assert.ok(cfg.runbooks.design.steps.find(s => s.id === 'brief').index.startsWith(tpl), 'the instruction file resolves under the engine template folder');
   assert.equal(designJobFor({ kind: 'linear' }, cfg.runbooks), 'design');
@@ -177,6 +177,15 @@ test('an audit set to Owner review: yes keeps the default job; a real look ticke
   assert.equal(lookJobOf(audit, { runbooks }), null);
   const look = { title: 'New logo mock-ups', job: 'build', body: 'Owner review: yes\nDraw three logo designs.' };
   assert.equal(lookJobOf(look, { runbooks }), 'design');
+});
+
+test('a ticket rule keeps an audit set to Owner review: yes on the default job; a real look ticket takes the design job', async () => {
+  const { ticketRules } = await import('../adapters/tracker/core.mjs');
+  const rules = ticketRules({ designJob: 'design' });
+  const audit = { title: 'Audit the board pages', body: 'Owner review: yes\nShow the pages and pictures and ask the owner to pick.' };
+  assert.equal(rules.jobOf([], audit), 'build');
+  const look = { title: 'New logo mock-ups', body: 'Owner review: yes\nDraw three logo designs.' };
+  assert.equal(rules.jobOf([], look), 'design');
 });
 
 test('the design runbook lands commits its run leaves off main, through the build landing steps', async () => {

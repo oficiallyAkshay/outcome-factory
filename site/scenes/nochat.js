@@ -205,8 +205,8 @@
       var lbs = [].map.call(n.el.querySelectorAll('.oc-row .lb'), function (e) { return rel(e.getBoundingClientRect(), nr); });
       var cls = [].map.call(n.el.querySelectorAll('.oc-row .oc-tk'), function (e) { return rel(e.getBoundingClientRect(), nr); });
       var targets = [];
-      lbs.forEach(function (L, li) { var lb = n.el.querySelectorAll('.oc-row .lb')[li], rg = document.createRange(); rg.selectNodeContents(lb); var tw = rg.getBoundingClientRect().width / scale; targets.push({ x: L.x, y: L.y + (L.h - 8) / 2, w: tw, h: 8, bg: '#4a4a50', line: true }); });
-      cls.forEach(function (C) { targets.push({ x: C.x, y: C.y, w: C.w, h: C.h, bg: '#191A1B' }); });
+      lbs.forEach(function (L, li) { var lb = n.el.querySelectorAll('.oc-row .lb')[li], rg = document.createRange(); rg.selectNodeContents(lb); var tw = rg.getBoundingClientRect().width / scale; targets.push({ x: L.x, y: L.y + (L.h - 8) / 2, w: tw, h: 8, bg: ofc('4a4a50'), line: true }); });
+      cls.forEach(function (C) { targets.push({ x: C.x, y: C.y, w: C.w, h: C.h, bg: ofc('191a1b') }); });
       c.track.style.visibility = 'hidden';
       var clones = [ti, idm], carriers = {};
       targets.forEach(function (t, k) { carriers[Math.min(bars.length - 1, Math.round((k + .5) * bars.length / targets.length - .5))] = t; });
@@ -214,7 +214,7 @@
         var cs = getComputedStyle(b.src), m = el('span', 'ncm');
         if (b.src.classList.contains('nctxt')) { m.textContent = b.src.textContent; m.style.cssText += 'overflow:hidden;white-space:nowrap;font-size:' + cs.fontSize + ';padding:0;'; }
         m.style.left = b.r.x + 'px'; m.style.top = b.r.y + 'px'; m.style.width = b.r.w + 'px'; m.style.height = b.r.h + 'px'; m.style.borderRadius = cs.borderTopLeftRadius;
-        var bg = cs.backgroundColor === 'rgba(0, 0, 0, 0)' ? '#3d3d41' : cs.backgroundColor; m.style.backgroundColor = bg;
+        var bg = cs.backgroundColor === 'rgba(0, 0, 0, 0)' ? ofc('3d3d41') : cs.backgroundColor; m.style.backgroundColor = bg;
         win.appendChild(m); clones.push(m);
         var tg = carriers[j];
         if (!tg) { F(m, [{ opacity: 1 }, { opacity: 0 }], { duration: DUR * .35, easing: 'ease-in' }); return; }

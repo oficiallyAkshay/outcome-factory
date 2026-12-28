@@ -22,8 +22,8 @@
     ['OF-23', 'Launch day', ['The build passes Apple’s checks', 'The launch note reaches your list'], [2, 2]]];
   function pickStory() { var v = document.documentElement.dataset.story; if (CARD && STORY[v]) FIRST = STORY[v]; else if (CARD) FIRST = STORY.game; }
   pickStory();
-  var COLORS = ['#8fd08e', '#9bb8e8', getComputedStyle(document.documentElement).getPropertyValue('--of-amber').trim(), '#f2efe9'];
-  var GREEN = '#8fd08e', GREEN2 = '#6fb06e';
+  var COLORS = [ofc('8fd08e'), ofc('9bb8e8'), getComputedStyle(document.documentElement).getPropertyValue('--of-amber').trim(), ofc('f2efe9')];
+  var GREEN = ofc('8fd08e'), GREEN2 = ofc('6fb06e');
 
   var stage, cap, cv, cvs, ctx, conf, cctx, S;
 
@@ -193,7 +193,7 @@
     var lw = 1.3 / k, i, w, n, wave = S.waveAt ? now - S.waveAt : -1;
     ctx.lineWidth = lw; ctx.lineCap = 'round';
     // wires: settled grey in one batch, then drawing and green ones
-    ctx.strokeStyle = '#34343a'; ctx.beginPath();
+    ctx.strokeStyle = ofc('34343a'); ctx.beginPath();
     var later = [];
     for (i = 0; i < S.wires.length; i++) {
       w = S.wires[i];
@@ -205,7 +205,7 @@
     for (i = 0; i < later.length; i++) {
       w = later[i][0];
       var green = wave >= 0 && wave - w.b.flip > 0;
-      ctx.strokeStyle = green ? GREEN : '#4a4a52'; ctx.beginPath(); cubic(ctx, w.a.x + w.a.w, w.a.y + 20, w.b.x, w.b.y + 20, easeOut(later[i][1])); ctx.stroke();
+      ctx.strokeStyle = green ? GREEN : ofc('4a4a52'); ctx.beginPath(); cubic(ctx, w.a.x + w.a.w, w.a.y + 20, w.b.x, w.b.y + 20, easeOut(later[i][1])); ctx.stroke();
     }
     // nodes
     for (i = 0; i < S.nodes.length; i++) {
@@ -217,17 +217,17 @@
       ctx.globalAlpha = a;
       var fresh = now - n.born < 700 && !g;
       if (n.kind === 'cluster') {
-        ctx.fillStyle = g ? 'rgba(143,208,142,' + (.12 + .1 * g) + ')' : 'rgba(255,255,255,.015)'; ctx.strokeStyle = g ? GREEN : '#3e3e44';
+        ctx.fillStyle = g ? 'rgba(143,208,142,' + (.12 + .1 * g) + ')' : 'rgba(255,255,255,.015)'; ctx.strokeStyle = g ? GREEN : ofc('3e3e44');
         ctx.setLineDash([10 / k * .6, 7 / k * .6]); rr(ctx, x, y, w2, h2, 18); ctx.fill(); ctx.stroke(); ctx.setLineDash([]);
         ctx.globalAlpha = 1; continue;
       }
-      ctx.fillStyle = g ? mix('#141516', GREEN, g) : '#141516';
-      ctx.strokeStyle = g ? mix('#2a2c31', GREEN, g) : fresh ? '#8fb4f0' : '#2a2c31';
+      ctx.fillStyle = g ? mix(ofc('141516'), GREEN, g) : ofc('141516');
+      ctx.strokeStyle = g ? mix(ofc('2a2c31'), GREEN, g) : fresh ? ofc('8fb4f0') : ofc('2a2c31');
       rr(ctx, x, y, w2, h2, n.kind === 'mini' ? 6 : 8); ctx.fill(); ctx.stroke();
-      var bar = g ? mix('#2b2d33', GREEN2, g) : '#2b2d33';
+      var bar = g ? mix(ofc('2b2d33'), GREEN2, g) : ofc('2b2d33');
       ctx.fillStyle = bar; ctx.fillRect(x + w2 * .08, y + h2 * (n.kind === 'mini' ? .2 : .2), w2 * (n.kind === 'mini' ? .5 : .46), Math.max(1.5, h2 * .075));
       var sz = h2 * (n.kind === 'mini' ? .2 : .15), gap = sz * .5;
-      for (var q = 0; q < n.sq; q++) { ctx.fillStyle = g ? mix('#2a2e35', GREEN2, g) : q < 2 ? '#2f333a' : '#23262b'; ctx.fillRect(x + w2 * .08 + q * (sz + gap), y + h2 - sz - h2 * .16, sz, sz); }
+      for (var q = 0; q < n.sq; q++) { ctx.fillStyle = g ? mix(ofc('2a2e35'), GREEN2, g) : q < 2 ? ofc('2f333a') : ofc('23262b'); ctx.fillRect(x + w2 * .08 + q * (sz + gap), y + h2 - sz - h2 * .16, sz, sz); }
       ctx.globalAlpha = 1;
     }
   }

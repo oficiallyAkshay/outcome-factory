@@ -10,6 +10,7 @@ import { writeFix } from './fixes.mjs';
 import { recheckOn, lockOn } from './proof-look.mjs';
 import { reasonsOf, reasonKey } from './proof-write.mjs';
 import { DAY } from './time.mjs';
+import { backoff } from './until.mjs';
 import { sourceText } from './proof-typed.mjs';
 
 // A read right after a merge may find the data not landed yet, so two unread reads were too few to call the source broken.
@@ -67,11 +68,12 @@ export function periodOf(l) {
 export const runDue = (u, period, now) => u.n >= UNREAD_FIX_AFTER || (period != null && period >= DAY && u.n >= 2 && now - u.first >= UNREAD_FIX_AGE);
 
 // The earliest time a Clock line with an unread run is read again: twice the wait of the read before it, never past a day (a clock
-// longer than a day is kept). Null when the line has no unread run or no clock.
+// longer than a day is kept). It starts one step above the shared backoff (the first unread read already waits twice the period) on
+// purpose: tests/proof-unread-backoff.test.mjs pins it. Null when the line has no unread run or no clock.
 export function backoffAt(ins, period) {
   const run = unreadRun(ins);
   if (!run || !period) return null;
-  return run.last + Math.max(period, Math.min(period * 2 ** run.n, DAY));
+  return run.last + Math.max(period, backoff(run.n + 1, period, DAY));
 }
 
 // Why a backed-off line's next read is later than its interval, in words for its card; null when the line is not backed off.

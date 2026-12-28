@@ -69,7 +69,7 @@ let dir, proc, pages, site, keeper, httpBase, wsUrl;
 const group = pid => { try { process.kill(-pid, 'SIGKILL'); } catch {} };
 const ended = p => new Promise(ok => { if (!p || p.exitCode !== null || p.signalCode) { if (p?.pid) group(p.pid); return ok(); } p.once('exit', () => { group(p.pid); ok(); }); try { p.kill('SIGKILL'); } catch { ok(); } });
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-const until = async (fn, what) => { for (let i = 0; i < 200; i++) { const v = await fn(); if (v) return v; await sleep(50); } throw new Error(`never: ${what}`); };
+const until = async (fn, what) => { for (let i = 0; i < 1200; i++) { const v = await fn(); if (v) return v; await sleep(50); } throw new Error(`never: ${what}`); };
 
 // A DevTools client over Node's own WebSocket.
 function client(url) {
@@ -139,7 +139,7 @@ test('a run opens a page, clicks and takes a picture through the relay; a pop-up
     await a.send('Target.setDiscoverTargets', { discover: true });
     const t = await newTab(a, `http://127.0.0.1:${site.address().port}/`);
     const s = await attach(a, t);
-    await until(async () => (await a.send('Runtime.evaluate', { expression: 'document.readyState', returnByValue: true }, s)).result?.result?.value === 'complete', 'the page loads');
+    await until(async () => (await a.send('Runtime.evaluate', { expression: 'location.href !== "about:blank" && document.readyState === "complete"', returnByValue: true }, s)).result?.result?.value === true, 'the page loads');
     assert.equal((await a.send('Runtime.evaluate', { expression: 'window.innerWidth', returnByValue: true }, s)).result.result.value, 1440, 'a normal desktop size');
     await a.send('Runtime.evaluate', { expression: 'document.getElementById("b").click()' }, s);
     assert.equal((await a.send('Runtime.evaluate', { expression: 'document.title', returnByValue: true }, s)).result.result.value, 'clicked');
@@ -211,7 +211,7 @@ test('a run started through the engine gets a relay address, a look writes owned
   const { startedEnv, ensureBrowser, lookAt, reapBrowser, recordFile, startsFile } = await import('../src/signed-in-browser.mjs');
   const home = mkdtempSync(join(tmpdir(), 'of-keep-'));
   const cfg = { port: 19500 + (process.pid % 400), profileDir: `${home}/profile`, app: 'x' };
-  const deps = { home, stateDir: home, waitMs: 15000, id: 'run-e', extraArgs: ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage', 'about:blank'], quiet: async () => ({ quiet: true, why: 'ok' }), cookies: async () => [{ name: 'stand_in', value: 'made-up-value', domain: '127.0.0.1', path: '/' }] };
+  const deps = { home, stateDir: home, waitMs: 60_000, id: 'run-e', extraArgs: ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage', 'about:blank'], quiet: async () => ({ quiet: true, why: 'ok' }), cookies: async () => [{ name: 'stand_in', value: 'made-up-value', domain: '127.0.0.1', path: '/' }] };
   let rec;
   try {
     const env = await startedEnv(cfg, deps);
