@@ -413,7 +413,7 @@ export const INTAKE_FAMILIES = [
   F('burst:', 'adapters/agent/railway.mjs', 'json'), F('cellsave:', 'adapters/agent/cells.mjs', 'json'), F('pushfaults:', 'adapters/agent/cells.mjs', 'json'),
   F('report:', 'src/report.mjs', 'json'), F('livecheck:', 'src/live-check.mjs', 'json'), F('linear:', 'adapters/tracker/linear.mjs', 'json'),
   F('github-issues:', 'adapters/tracker/github-issues.mjs', 'json'), F('limiter:', 'src/limiter.mjs', 'json'), F('tracker:', 'adapters/tracker/core.mjs', 'json'),
-  F('update:last', 'bin/of.mjs', 'ms'), F('home-opens:n', 'bin/of.mjs', 'json'),
+  F('alarm:', 'src/fixes.mjs', 'text'), F('update:last', 'bin/of.mjs', 'ms'), F('home-opens:n', 'bin/of.mjs', 'json'),
 ];
 // One check of an entry's body against the shape of its kind: addEntry, rewriteEntry and patchEntry all run it.
 function assertBody(kind, body) {
