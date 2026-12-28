@@ -5,8 +5,9 @@ import { homedir } from 'node:os';
 import { join, basename } from 'node:path';
 import { existsSync } from 'node:fs';
 import { run as outboundRun } from '../adapters/outbound.mjs';
+import { reEscape } from './text.mjs';
 
-const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const esc = reEscape;
 const SYNC_TIMEOUT = 60_000;
 
 // The names of the managed checkouts a command's text points into ($HOME, ${HOME}, ~ or the home folder itself).

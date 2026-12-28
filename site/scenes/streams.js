@@ -8,13 +8,13 @@
   if (!root) return;
   var reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
   var PERIOD = 15.2, FADE = 14.7;
-  var GREEN = '#8fd08e', GREEN2 = '#6fb06e', BASE = '#141516', BORDER = '#2c2e34', WHITE = '#e6e3dc';
+  var GREEN = ofc('8fd08e'), GREEN2 = ofc('6fb06e'), BASE = ofc('141516'), BORDER = ofc('2c2e34'), WHITE = ofc('e6e3dc');
   // cols: nodes per dependency depth; leaf: a side task nobody waits on (it later re-homes to the added stream)
   var ST = [
-    { col: '#7fb0ff', cols: [1, 3, 2, 3, 1, 1], leaf: 2, dur: 1.2 },
-    { col: '#c59bff', cols: [2, 1, 3, 3, 2, 1], leaf: 3, dur: 1.4 },
-    { col: '#6fd6c4', cols: [1, 2, 3, 2, 1, 1], leaf: 2, dur: 1.5 },
-    { col: '#f08fb0', cols: [1, 3, 2, 3, 2, 1], leaf: 4, dur: 1.5 }
+    { col: ofc('7fb0ff'), cols: [1, 3, 2, 3, 1, 1], leaf: 2, dur: 1.2 },
+    { col: ofc('c59bff'), cols: [2, 1, 3, 3, 2, 1], leaf: 3, dur: 1.4 },
+    { col: ofc('6fd6c4'), cols: [1, 2, 3, 2, 1, 1], leaf: 2, dur: 1.5 },
+    { col: ofc('f08fb0'), cols: [1, 3, 2, 3, 2, 1], leaf: 4, dur: 1.5 }
   ];
   var NC = 6, NEWNAME = 'The book', ARR = [.5, 3.2, 5.4, 7.4], RS = ARR.map(function (a) { return a + 1.9; });
   var PROJ = { game: 'The Climb', app: 'Tally', growth: 'Win customers' }, ORDER = ['game', 'app', 'growth'];
@@ -25,7 +25,7 @@
   function cl(x) { return x < 0 ? 0 : x > 1 ? 1 : x; }
   function eio(x) { x = cl(x); return x < .5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2; }
   function eo(x) { x = cl(x); return 1 - Math.pow(1 - x, 3); }
-  var cBase = rgb(BASE), cBorder = rgb(BORDER), cGreen = rgb(GREEN), cGreen2 = rgb(GREEN2), cWhite = rgb(WHITE), cBar = rgb('#2b2d33');
+  var cBase = rgb(BASE), cBorder = rgb(BORDER), cGreen = rgb(GREEN), cGreen2 = rgb(GREEN2), cWhite = rgb(WHITE), cBar = rgb(ofc('2b2d33'));
   ST.forEach(function (s) { s.rgb = rgb(s.col); });
 
   // ---- the data: nodes with dependencies, cross-stream wires, who re-homes. Rebuilt when the demo's story changes ----
@@ -149,14 +149,14 @@
       var tw = ctx.measureText(txt).width, w = tw + 36, h = 26, c = (tint[0] | 0) + ',' + (tint[1] | 0) + ',' + (tint[2] | 0);
       ctx.globalAlpha = fade * a; ctx.fillStyle = 'rgba(' + c + ',.16)'; ctx.strokeStyle = 'rgba(' + c + ',.65)'; ctx.lineWidth = 1.2; ctx.setLineDash(dashed ? [4, 3] : []); rr(x, y, w, h, 13); ctx.fill(); ctx.stroke(); ctx.setLineDash([]);
       ctx.fillStyle = 'rgb(' + c + ')'; ctx.beginPath(); ctx.arc(x + 14, y + h / 2, 3.5, 0, 6.3); ctx.fill();
-      ctx.fillStyle = '#f2efe9'; ctx.textAlign = 'left'; ctx.fillText(txt, x + 25, y + h / 2 + .5);
-      if (caret) { ctx.fillStyle = '#f2efe9'; ctx.fillRect(x + 25 + tw + 2, y + 6, 1.5, 14); }
+      ctx.fillStyle = ofc('f2efe9'); ctx.textAlign = 'left'; ctx.fillText(txt, x + 25, y + h / 2 + .5);
+      if (caret) { ctx.fillStyle = ofc('f2efe9'); ctx.fillRect(x + 25 + tw + 2, y + 6, 1.5, 14); }
       ctx.globalAlpha = fade;
     }
     function countLine(x, y, l, a, running) {
       ctx.globalAlpha = fade * a; ctx.textAlign = 'left';
-      if (running == null) { ctx.fillStyle = '#8a857c'; ctx.fillText(tot[l] + ' queued', x, y); }
-      else { var d = cnt[l] + ' done'; ctx.fillStyle = GREEN; ctx.fillText(d, x, y); var dw = ctx.measureText(d).width; ctx.fillStyle = '#8a857c'; ctx.fillText(compact ? '' : ' · ' + running + ' running', x + dw, y); }
+      if (running == null) { ctx.fillStyle = ofc('8a857c'); ctx.fillText(tot[l] + ' queued', x, y); }
+      else { var d = cnt[l] + ' done'; ctx.fillStyle = GREEN; ctx.fillText(d, x, y); var dw = ctx.measureText(d).width; ctx.fillStyle = ofc('8a857c'); ctx.fillText(compact ? '' : ' · ' + running + ' running', x + dw, y); }
       ctx.globalAlpha = fade;
     }
     for (var s = 0; s < 4; s++) {
