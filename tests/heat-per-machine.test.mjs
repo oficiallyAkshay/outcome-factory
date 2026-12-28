@@ -31,8 +31,14 @@ function factory() {
   const { code, waits } = builtins(adapters);
   const ctl = createController(db, { lanes, slots: total, runbooks: { build: { id: 'build', steps: [{ id: 'work', kind: 'agent', index: '/build.md' }] } }, code, waits, adapters, minFreeGb: 0, disk: () => 1e12, heatFile: () => file, heatRiseMs: 0, heatStopMs: 0, remoteMeter });
   db.upsertTicket({ id: 'H', source: 'local', title: 'Outcome H', job: 'review', intent: 'open', blockers: [], labels: ['stream:side'] });
-  // H1 to H4 run only here (a repository the other machine does not take); F1 and F2 may go there.
-  for (const id of ['H1', 'H2', 'H3', 'H4']) db.upsertTicket({ id, source: 'local', title: id, job: 'build', intent: 'open', parent: 'H', outcome: 'H', blockers: [], repo: 'near' });
+  // H1 to H4 run only here: each has a run that failed on the other machine (the rule leaves it this machine alone). F1 and F2 go there.
+  const BUILD = { id: 'build', steps: [{ id: 'work', kind: 'agent', index: '/build.md' }] };
+  for (const id of ['H1', 'H2', 'H3', 'H4']) {
+    db.upsertTicket({ id, source: 'local', title: id, job: 'build', intent: 'open', parent: 'H', outcome: 'H', blockers: [], repo: 'near', labels: ['stream:side'] });
+    db.startRun({ id: `${id}#1`, ticket: id, job: 'build', lane: 'side', ttl: 600_000, runbook: BUILD });
+    db.moveRun(`${id}#1`, ['running'], 'waiting');
+    db.kvJson(`failedat:${id}#1`, [{ at: 'other', why: 'its job was refused' }]);
+  }
   for (const id of ['F1', 'F2']) db.upsertTicket({ id, source: 'local', title: id, job: 'build', intent: 'open', parent: 'H', outcome: 'H', blockers: [], repo: 'far' });
   const places = () => db.runsIn('running').map(r => `${r.ticket} ${db.kv(`${PLACE}${r.id}`) ?? 'local'}`).sort();
   const withdrawn = () => db.runsIn('cancelling', 'cancelled').map(r => `${r.ticket} ${r.withdrawn_by}`).sort();
@@ -90,7 +96,7 @@ test('with no reading of the other machine, its slots stay at the setting and on
   busy.far.thermal = null;
   busy.far.load = 5; // over the default load guard: no new run goes there
   await busy.ctl.tick();
-  assert.deepEqual(busy.places(), ['F1 local', 'F2 local', 'H1 local'], 'the load limit holds the remote slots');
+  assert.deepEqual(busy.places(), ['H1 local', 'H2 local', 'H3 local'], 'the load limit holds the remote slots: F1 and F2 wait, as a held place is no failure');
   assert.equal(busy.db.heat(), null);
 });
 

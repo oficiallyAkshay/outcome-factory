@@ -11,7 +11,8 @@ import { cliAgent } from '../adapters/agent/cli.mjs';
 import { linear } from '../adapters/tracker/linear.mjs';
 import { keepTicketFiles, engineUploaded, FILE_TRIES } from '../src/ticket-files.mjs';
 import { MAX_BYTES, attachmentsOf } from '../src/attachments.mjs';
-import { PLACE, STAYWHY } from '../adapters/agent/remote.mjs';
+import { PLACE } from '../adapters/agent/remote.mjs';
+import { failedAt } from '../adapters/agent/cells.mjs';
 
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const GZ = Buffer.from([0x1f, 0x8b, 0x08, 0x00, 0x01, 0x02]);
@@ -89,7 +90,7 @@ test('a step placed on another machine sends no job when a file cannot go with i
   const go = () => agent.run({ db, run: 'ENG-1#1', step: { id: 's1' }, ticket: db.ticket('ENG-1'), outputs: {} });
   await assert.rejects(go(), e => e.lacks === true && /shot\.png.*never reach the other machine/.test(e.message));
   assert.equal(existsSync(sent), false);
-  assert.notEqual(db.kv(`${STAYWHY}ENG-1#1`), null);
+  assert.deepEqual(failedAt(db, 'ENG-1#1').map(f => f.at), ['other'], 'the run failed on the other machine and moves on by the rule');
   await go();
   assert.deepEqual(seen, PNG);
   assert.equal(existsSync(sent), false);

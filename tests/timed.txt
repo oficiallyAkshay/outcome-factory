@@ -10,4 +10,4 @@ tests/trial-watcher.test.mjs # 20 real jobs with process groups must all end wit
 tests/page-loads.test.mjs # a real Chrome loads planted pages and plays a video on a clock
 tests/cell-receiver.test.mjs # a real receiver frees its port and keeps its job on a clock
 tests/browser-tabs.test.mjs # a real browser starts; beside other files it took 7 s at the median and passed its 10 s limit in 10 of 47 runs (2026-12-28)
-tests/browser-cleanup.test.mjs # a real browser starts and opens a pop-up; beside other files the pop-up passed its 15 s limit on macOS
+tests/browser-cleanup.test.mjs # a real browser starts, with a keeper, and opens and closes tabs and a pop-up

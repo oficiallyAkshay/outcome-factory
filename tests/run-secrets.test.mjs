@@ -5,7 +5,8 @@ import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
 import { screened } from '../src/engine.mjs';
-import { opReader, guardedReader, secretEnv, secretFaults, mask, forget, MASK, TOKEN_VAR, grantOf, grantedEnv, forgetLimit, onLimit, limitHeld, readCounts } from '../src/secrets.mjs';
+import * as secretsModule from '../src/secrets.mjs';
+import { opReader, guardedReader, secretEnv, secretFaults, mask, forget, MASK, TOKEN_VAR, forgetLimit, onLimit, limitHeld, readCounts } from '../src/secrets.mjs';
 import { remoteCall } from '../adapters/agent/remote.mjs';
 import { EventEmitter } from 'node:events';
 
@@ -87,15 +88,12 @@ const GRANT = [{ env: 'SERVICE_KEY', vault: 'Shared', item: 'Test sign-in', fiel
 const fakeVault = { 'Test sign-in/key': 'made-up-grant-value-9999' };
 const grantReader = async ({ item, field }) => { const v = fakeVault[`${item}/${field}`]; if (v === undefined) throw new Error(`"${item}" isn't an item in any vault`); return v; };
 
-test('a step gets the item its repository is allowed, is refused any other, and a step on a cell gets the value in the job environment only', async () => {
-  assert.deepEqual(grantOf({ site: GRANT }, 'site'), GRANT);
-  assert.deepEqual(grantOf({ site: GRANT }, 'other'), [], 'a repository with no entry is allowed nothing');
-  assert.deepEqual(grantOf({ site: GRANT }, 'constructor'), []);
-  const got = await grantedEnv(GRANT, { vaults: ['Shared'], reader: grantReader, repo: 'site' });
-  assert.deepEqual(got, { SERVICE_KEY: 'made-up-grant-value-9999' });
+test('the grant helpers are gone, and a step on a cell is sent no key at all', async () => {
+  for (const name of ['grantOf', 'grantedEnv', 'missingQuestion', 'itemMissing']) assert.equal(secretsModule[name], undefined, `${name} is removed`);
+  const got = { SERVICE_KEY: 'made-up-grant-value-9999' };
   const get = guardedReader(GRANT, ['Shared'], grantReader);
   await assert.rejects(get({ vault: 'Shared', item: 'Other item', field: 'key' }), /is not named/);
-  // A step on a Railway cell: the job command gets the value in its environment and the variable name in its arguments.
+  // A step on a cell: the engine sends no key. The cell gives the job every key of its own vault (cell/receiver/keys.mjs).
   const spawned = [];
   const spawner = (cmd, args, opts) => {
     spawned.push({ args, env: opts.env });
@@ -105,29 +103,29 @@ test('a step gets the item its repository is allowed, is refused any other, and 
   };
   const out = await remoteCall({ cmd: ['jobs'], repo: 'site', branch: 'b', prompt: 'do the work', timeoutMs: 60_000, host: 'https://cell.example', secrets: got, spawner });
   assert.equal(out, 'ok');
-  assert.equal(spawned[0].env.SERVICE_KEY, 'made-up-grant-value-9999');
-  assert.ok(spawned[0].args.includes('--secret-env') && spawned[0].args.includes('SERVICE_KEY'));
-  assert.ok(!spawned[0].args.some(a => a.includes('made-up-grant-value')), 'the value is in no argument');
+  assert.equal(spawned[0].env.SERVICE_KEY, undefined, 'no value goes along');
+  assert.ok(!spawned[0].args.includes('--secret-env') && !spawned[0].args.includes('SERVICE_KEY'), 'and no name');
 });
 
-test('the value is in no prompt, log, board row or commit, and the missing item asks once by name without a value', async () => {
+test('a repository grant (adapters.agent.repoSecrets) is read no more: nothing is read for it and no question asks for its item', async () => {
   const prompts = [];
   const run = async (cmd, args) => { prompts.push(args.join(' ')); return result('RESULT: {"status":"done","result":"read"}'); };
   const db = open();
   db.upsertTicket({ id: 'T-1', source: 't', job: 'build' });
-  const agent = cliAgent({ run, secretVaults: ['Shared'] }, { secretReader: grantReader, grant: GRANT, repoName: 'site' });
+  let reads = 0;
+  const counting = async ref => { reads++; return grantReader(ref); };
+  const agent = cliAgent({ run, secretVaults: ['Shared'] }, { secretReader: counting });
   await agent.run({ db, run: 'r2', step: { id: 'a' }, index: 'i.md', ticket, outputs: {} });
+  assert.equal(reads, 0);
   const stored = db.runInputs('r2').map(i => String(db.blob(i.hash).data)).join('\n');
-  assert.ok(!prompts.join('\n').includes('made-up-grant-value'), 'no prompt or argument holds the value');
+  assert.ok(!prompts.join('\n').includes('made-up-grant-value'));
   assert.ok(!stored.includes('made-up-grant-value'));
-  assert.equal(mask('log made-up-grant-value-9999'), `log ${MASK}`, 'the value is masked in a log line, a comment and a commit message');
-  const gone = cliAgent({ run: async () => assert.fail('the agent never starts'), secretVaults: ['Shared'] }, { secretReader: grantReader, grant: [{ ...GRANT[0], item: 'Absent' }], repoName: 'site' });
-  const e = await gone.run({ db, run: 'r3', step: { id: 'a' }, index: 'i.md', ticket, outputs: {} }).catch(x => x);
-  assert.equal(e.blocked, true);
-  assert.equal(e.noMove, true);
-  assert.match(e.question.text, /"Absent"/);
-  assert.equal(e.question.class, 'accounts');
-  assert.ok(e.question.text.length <= 120);
+  // An item the grant names that the vault lacks asks nothing: the agent starts.
+  let started = false;
+  const gone = cliAgent({ run: async (...a) => { started = true; return run(...a); }, secretVaults: ['Shared'] }, { secretReader: counting });
+  await gone.run({ db, run: 'r3', step: { id: 'a' }, index: 'i.md', ticket, outputs: {} });
+  assert.equal(started, true);
+  assert.equal(reads, 0);
 });
 
 test('after a refusal for the read limit, ten more reads make no call to 1Password and one alarm shows it', async () => {
@@ -162,37 +160,18 @@ test('the count of reads names the reader and the item, never a value', async ()
   forgetLimit();
 });
 
-// A job command that takes no --secret-env (the cell client) and a repository whose grant gives every step a sign-in: live, 2026-12-27,
-// each such step was refused on a cell and then kept on the engine machine, 46 runs in line for one slot while 4 slots stood free.
-const refusing = spawned => (cmd, args, opts) => {
-  spawned.push({ args, env: opts.env });
-  const c = new EventEmitter(); c.pid = 0; c.stdout = new EventEmitter(); c.stderr = new EventEmitter();
-  const no = args.includes('--secret-env');
-  c.stdin = Object.assign(new EventEmitter(), { end: () => setImmediate(() => { if (no) c.stderr.emit('data', '[cell] unknown argument --secret-env\n'); else c.stdout.emit('data', 'ok'); c.emit('close', no ? 2 : 0); }) });
-  return c;
-};
-
-test('a command that refuses --secret-env gets the same job again without the granted sign-ins, and the step runs there', async () => {
+// A job command that refuses unknown flags (the cell client): the engine never sends --secret-env, so a step is sent once and runs there.
+test('a job command is sent no --secret-env: one call, no key name and no key value', async () => {
   const spawned = [];
-  const out = await remoteCall({ cmd: ['jobs-no-secrets-a'], repo: 'site', branch: 'b', prompt: 'do the work', timeoutMs: 60_000, host: 'https://cell.example', secrets: { SERVICE_KEY: 'made-up-grant-value-9999' }, spawner: refusing(spawned) });
+  const refusing = (cmd, args, opts) => {
+    spawned.push({ args, env: opts.env });
+    const c = new EventEmitter(); c.pid = 0; c.stdout = new EventEmitter(); c.stderr = new EventEmitter();
+    const no = args.includes('--secret-env');
+    c.stdin = Object.assign(new EventEmitter(), { end: () => setImmediate(() => { if (no) c.stderr.emit('data', '[cell] unknown argument --secret-env\n'); else c.stdout.emit('data', 'ok'); c.emit('close', no ? 2 : 0); }) });
+    return c;
+  };
+  const out = await remoteCall({ cmd: ['jobs-no-secrets-a'], repo: 'site', branch: 'b', prompt: 'do the work', timeoutMs: 60_000, host: 'https://cell.example', secrets: { SERVICE_KEY: 'made-up-grant-value-9999' }, secretsNeeded: true, spawner: refusing });
   assert.equal(out, 'ok');
-  assert.equal(spawned.length, 2, 'the job goes again once');
-  assert.ok(!spawned[1].args.includes('--secret-env') && !spawned[1].args.includes('SERVICE_KEY'), 'the second call names no sign-in');
-  assert.equal(spawned[1].env.SERVICE_KEY, undefined, 'and carries no value');
-  // The next job to that command goes without the flag at once: no refusal for each step.
-  await remoteCall({ cmd: ['jobs-no-secrets-a'], repo: 'site', branch: 'b', prompt: 'more work', timeoutMs: 60_000, host: 'https://cell.example', secrets: { SERVICE_KEY: 'made-up-grant-value-9999' }, spawner: refusing(spawned) });
-  assert.equal(spawned.length, 3);
-  assert.equal(spawned[2].env.SERVICE_KEY, undefined);
-});
-
-test('a step that names its own sign-ins is not sent without them: the refusal stands and the step runs on the engine machine', async () => {
-  const spawned = [];
-  await assert.rejects(remoteCall({ cmd: ['jobs-no-secrets-b'], repo: 'site', branch: 'b', prompt: 'do the work', timeoutMs: 60_000, host: 'https://cell.example', secrets: { SERVICE_KEY: 'made-up-grant-value-9999' }, secretsNeeded: true, spawner: refusing(spawned) }),
-    e => /unknown argument --secret-env/.test(String(e.refused)));
-  assert.equal(spawned.length, 1, 'no second call');
-  // A refusal the command gave a job with granted sign-ins only does not drop the flag for a step that needs them.
-  const more = [];
-  await remoteCall({ cmd: ['jobs-no-secrets-c'], repo: 'site', branch: 'b', prompt: 'p', timeoutMs: 60_000, host: 'https://cell.example', secrets: { SERVICE_KEY: 'v-9999-made-up' }, spawner: refusing(more) });
-  await assert.rejects(remoteCall({ cmd: ['jobs-no-secrets-c'], repo: 'site', branch: 'b', prompt: 'p', timeoutMs: 60_000, host: 'https://cell.example', secrets: { SERVICE_KEY: 'v-9999-made-up' }, secretsNeeded: true, spawner: refusing(more) }));
-  assert.ok(more.at(-1).args.includes('--secret-env'), 'the step that needs them is sent with them and refused');
+  assert.equal(spawned.length, 1);
+  assert.equal(spawned[0].env.SERVICE_KEY, undefined);
 });

@@ -3597,7 +3597,7 @@
                     },
                     "keptHere": {
                       "type": "object",
-                      "description": "The open tickets with a need a step gave, counted by its name, and the holds an earlier version wrote, as old:<kind>.",
+                      "description": "Always empty: no ticket is kept for the engine machine. A run goes by the one placement rule. Kept for the readers that check the field is there.",
                       "additionalProperties": { "type": "integer" }
                     },
                     "free": {
@@ -3612,8 +3612,8 @@
                     },
                     "pinned": {
                       "type": "object",
-                      "description": "Tickets only the engine Mac may host, by what they lack. Worked out at each call from the sheets and the tries; nothing is stored.",
-                      "additionalProperties": { "type": "array", "items": { "type": "object", "properties": { "ticket": { "type": "string" }, "repo": { "type": ["string", "null"], "description": "The ticket's repository, never the thing it lacks." }, "lacks": { "type": ["string", "null"], "description": "The name it needs, or the whole reason of an old hold." }, "step": { "type": ["string", "null"] }, "since": { "type": ["integer", "null"], "description": "When it was written. Milliseconds since 1970." } } } }
+                      "description": "Always empty: no ticket is pinned to the engine machine. Kept for the readers that check the field is there.",
+                      "additionalProperties": { "type": "array", "items": { "type": "object" } }
                     },
                     "remoteHeldFor": {
                       "type": "string",
