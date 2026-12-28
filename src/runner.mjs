@@ -6,7 +6,7 @@ import { assertValid } from './schema.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { readFileSync } from 'node:fs';
 import { basename, dirname } from 'node:path';
-import { isDesign, designFaults, hashesOf, stepsLine, ASK_DESIGN } from './design-gate.mjs';
+import { isDesign, designFaults, briefFaults, boardFaults, hashesOf, stepsLine, ASK_DESIGN } from './design-gate.mjs';
 import { changeFaults, ASK_CHANGES, keptChanges, pairsOf } from './page-changes.mjs';
 import { pictured, unpictured, unpaired, stitched, doubtful, dropCode, lookFaults, ASK_AGAIN, ASK_PAIR, ASK_SHOWS, ASK_SPLIT, ASK_ALIKE, ASK_ALIKE_ONE } from './pictures.mjs';
 import { findingsOf, pickQuestion, filePicks, picksOf, pickGated, pickRequired, declaresNoFindings, cutFindings, mendFindings, CUT_BACK, backList, heldWord, withdrawnOf, keepHeld, CHOICES } from './picks.mjs';
@@ -216,14 +216,24 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           return { state: 'waiting', step: sid };
         }
         if (!t || t.type === 'time') {
-          const q = { text: `${ticket.id} waited for time to pass. Is a step of yours missing?`.slice(0, 120), body: `A ticket no longer waits for time. This run did, and said: ${why.slice(0, 700)}. If a person or a setup step is missing, answer with what it is: the answer goes on the ticket, and the run ends now; the line's proof reads the rest. Answer "Nothing missing" when time was all it needed.`,
-            choices: [{ label: 'Nothing missing', description: 'The run ends done. The line\'s proof reads what is left.' }, { label: 'A step is missing', description: 'The run ends done. Say in your answer what is missing; it goes on the ticket.' }], suggestion: 'Nothing missing', evidence: [why.slice(0, 500)], class: 'owner', needsOwner: true };
+          const q = { text: `${ticket.id} waited for time to pass. Is a step of yours missing?`.slice(0, 120), body: `A ticket no longer waits for time. This run did, and said: ${why.slice(0, 700)}. If a person or a setup step is missing, answer with what it is: any answer but "Nothing missing" sends the agent back to do the work, with your words. Answer "Nothing missing" when time was all it needed: the run then ends done and the line's proof reads the rest.`,
+            choices: [{ label: 'Nothing missing', description: 'The run ends done. The line\'s proof reads what is left.' }, { label: 'A step is missing', description: 'The run goes on: the agent runs this step again with your words, and does not wait for time again.' }], suggestion: 'Nothing missing', evidence: [why.slice(0, 500)], class: 'owner', needsOwner: true };
           const round = await raise(db, ticket.id, { need: { kind: 'step', step: sid }, ...q }, adapters, rules);
           db.setStep(run, sid, 'waiting', { ended: true, settled: true, asked: round, question: q.text, reason: why, until: question(ticket.id, round) });
           return { state: 'waiting', step: sid, asked: round };
         }
       }
-      const o = { status: 'done', result: String(prior.output.look?.reason || 'its wait ended: a ticket no longer waits') };
+      // Only "Nothing missing" ends the step done. Any other answer (the other choice or free words) means work was missing: the agent runs
+      // the step again with his words, and never waits for time again (live, 2026-12-28: "try again" ended a run done in 2 seconds).
+      if (was.settled && was.asked != null && step.kind === 'agent') {
+        const said = failureAnswer(db, ticket.id, was);
+        if (said && !said.drop && String(said.choice ?? '').trim().toLowerCase() !== 'nothing missing') {
+          const r = redo(db, { run, runbook, ticket, step, sid, scope, to: step.id, owner: `redo:${run}:${sid}:look:${said.where.round}`,
+            text: `You ended this step waiting for time to pass (${String(was.reason ?? '').slice(0, 500)}), and the owner answered that work is missing${said.words ? `: ${said.words}` : ' and told you to try again'}. Do the work now. Do not wait for time again: end done, or with the real fault.` });
+          if (r) return r;
+        }
+      }
+      const o = { status: 'done', result: String(prior.output.look?.reason || prior.output.reason || 'its wait ended: a ticket no longer waits') };
       db.setStep(run, sid, 'done', o); outputs[step.id] = o; continue;
     }
     // The once-only send-backs of this try (src/diagnose.mjs retryTag): each "Try again" of the owner gives them once more.
@@ -1016,6 +1026,13 @@ async function askBlocked(db, e, { run, sid, at, step, ticket, adapters, rules, 
     const names = new Map(attachments.map(a => [a.hash, a.name]));
     const missing = designFaults(outputs, hashesOf(byHash), names);
     if (missing.length) {
+      // The brief and the board are the brief step's output; the ask step cannot write them. A lack there sends the run back to the
+      // brief step (bounded by its redos), never only to the ask agent, which could not mend it (a look question stopped five tries).
+      const back = runbook.steps.some(s => s.id === 'brief') && [...briefFaults(outputs), ...boardFaults(outputs)].length > 0 && step.id !== 'brief'
+        ? redo(db, { run, runbook, ticket, step, sid, scope: sid.slice(0, sid.length - `${runbook.id}/${step.id}`.length), to: 'brief', fault: 'design-brief',
+          text: `The engine cannot show the owner a look: ${missing.join('; ')}. Write the design brief again: end with "design":{"brief":{"rules":[...],"approved":[...],"platform":"..."},"board":[{"source":"<web address or file>","note":"<what it teaches>"}]} in the RESULT line.` })
+        : null;
+      if (back) return back;
       const sent = db.entries(ticket.id, 'instruction').filter(x => x.key?.startsWith(`ask-design:${at}:`)).length;
       if (sent < 2 && refuse(`ask-design:${at}:${sent}`, ASK_DESIGN(missing, q.text))) return AGAIN;
       return failStep(db, run, sid, Object.assign(new Error(`the design question was refused: ${missing.join('; ')}`), { kind: 'fatal', shape: true }), rules.classes);
