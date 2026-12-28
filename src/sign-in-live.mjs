@@ -110,8 +110,12 @@ export async function plantedSignOut({ dir, now = Date.now, n = 0, alarm = () =>
   } finally { await app.close(); }
 }
 
-// Every sign-in alarm key is engine:sign-in:<app>; the key is written out here so the alarm table check can read it.
-function signInAlarm(db, key, text) { return db.alarm({ key: `engine:sign-in:${String(key).split(':').pop()}`, ticket: null, text }); }
+// A sign-in alarm key is engine:sign-in:<app>, or engine:sign-in-access:<app> when only the owner can clear it (Full Disk Access): the
+// access key is kept as raised, so it stays in the owner class (src/alarm-classes.mjs) and never becomes a fix alarm.
+export function signInAlarm(db, key, text) {
+  const k = String(key);
+  return db.alarm({ key: k.startsWith('engine:sign-in-access:') ? `engine:sign-in-access:${k.split(':').pop()}` : `engine:sign-in:${k.split(':').pop()}`, ticket: null, text });
+}
 
 // One sign-in check for an engine database. browser: the setting (or a function that gives it); load, reimport: given in tests.
 export function liveSignIn({ db, browser = {}, stateDir, now = Date.now, load, reimport } = {}) {
