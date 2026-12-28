@@ -10,7 +10,8 @@ import { npmFaults, npmCard, startSetup, advance, finished, TWO_DAYS } from '../
 import { npmRead } from '../adapters/npm.mjs';
 
 const build = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'build.md' }] };
-const rules = { classes: ['accounts', 'other'] };
+const rules = { classes: ['accounts', 'other'], cards: { npm: true } };
+const off = { classes: ['accounts', 'other'] };
 const FIELDS = { package: 'acme-widgets', repo: 'acme/widgets', workflow: 'release.yml', environment: '' };
 const FILES = { '.github/workflows/release.yml': 'name: release', 'package.json': JSON.stringify({ name: 'acme-widgets' }) };
 const asked = (npm = FIELDS) => Object.assign(new Error('agent blocked'), { kind: 'fatal', blocked: true, question: { text: 'Can the release publish to npm?', choices: [], suggestion: 'Ask', evidence: ['the release checks passed'], files: [], lost: [], ...(npm === undefined ? {} : { npm }) } });
@@ -27,7 +28,7 @@ const world = ({ files = FILES, slug = 'acme/widgets', registry = async () => ({
   githubFor: () => ({ slug, fileText: async p => files[p] ?? null }),
   npm: { registry: (...a) => registry(...a) },
 });
-const go = (db, id, error, extra = world()) => executeRun(db, `${id}#1`, { runbooks: { build }, rules, adapters: { tracker: local({ db }), agent: { run: async () => { throw error; } }, ...extra } });
+const go = (db, id, error, extra = world(), r = rules) => executeRun(db, `${id}#1`, { runbooks: { build }, rules: r, adapters: { tracker: local({ db }), agent: { run: async () => { throw error; } }, ...extra } });
 const told = (db, id, re) => db.entries(id, 'instruction').some(x => re.test(x.body.text));
 
 test('a question with the typed npm fields becomes the one card text', async () => {
@@ -135,4 +136,13 @@ test('a repository that is not the ticket\'s own, a missing workflow file and a 
     assert.equal(db.openQuestion('T-1'), null, 'no card');
     assert.ok(told(db, 'T-1', why), `${why}: ${JSON.stringify(db.entries('T-1', 'instruction').map(x => x.body.text))}`);
   }
+});
+
+test('with cards.npm off a question about npm is raised, stored and shown as before, with no check', async () => {
+  const db = board(['T-1']);
+  await go(db, 'T-1', asked({ ...FIELDS, repo: 'other/place' }), world(), off);
+  const q = db.openQuestion('T-1');
+  assert.ok(q, 'the card is raised');
+  assert.equal(q.body.text, 'Can the release publish to npm?', 'the build\'s own words');
+  assert.equal(q.body.npm, undefined, 'no typed fields are kept');
 });

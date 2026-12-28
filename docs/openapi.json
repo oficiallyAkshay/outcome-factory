@@ -1057,8 +1057,8 @@
           "paused": { "type": "boolean" },
           "cards": {
             "type": "object",
-            "description": "Cards the app may show. npm is false until the npm setup card passes; it is read live.",
-            "properties": { "npm": { "type": "boolean" } }
+            "description": "Cards the app may show. npm and commands are false until their cards pass; both are read live.",
+            "properties": { "npm": { "type": "boolean" }, "commands": { "type": "boolean" } }
           },
           "companions": {
             "type": "object",
