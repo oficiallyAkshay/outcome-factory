@@ -6,7 +6,6 @@ import assert from 'node:assert/strict';
 import { createController } from '../src/controller.mjs';
 import { takeCell } from '../src/place.mjs';
 import { remoteOf, PLACE } from '../adapters/agent/remote.mjs';
-import { recordNeed } from '../src/needs.mjs';
 import { CELL } from '../src/burst.mjs';
 import { world } from './fixtures/railway-stand-in.mjs';
 
@@ -52,11 +51,11 @@ test('the machine total is full and a Railway cell is free: a waiting run whose 
   await w.ctl.settle();
 });
 
-test('a run kept off Railway keeps waiting and takes no slot over the total, though a cell is free', async () => {
+test('a run that failed on Railway keeps waiting and takes no slot over the total, though a cell is free', async () => {
   const w = rig();
   w.hold('a1'); w.hold('b1', 'remote');
   const r = w.waiting('c1');
-  recordNeed(w.db, 'c1', ['signed-in-browser'], { why: 'the step checks a page signed in' }); // a thing only this machine has
+  w.db.kvJson(`failedat:${r}`, [{ at: 'cells', why: 'the step checks a page signed in' }]); // the rule gives it no cell again
   w.cell();
   w.tick(60_000);
   await w.ctl.tick();

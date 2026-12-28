@@ -91,7 +91,8 @@ test('no code path reads a total or a share of one as a machine count', () => {
 
 test('the command writes the count through the one function and refuses a build session', () => {
   const s = setup(), bin = fileURLToPath(new URL('../bin/of.mjs', import.meta.url));
-  const run = (args, env = {}) => { try { return { out: execFileSync('node', [bin, '--config', s.file, ...args], { env: { ...process.env, ...env }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }), code: 0 }; } catch (e) { return { out: `${e.stdout}${e.stderr}`, code: e.status }; } };
+  // OF_HOME: an engine that runs on the machine of the test is not this board's engine, so the command must not find it.
+  const run = (args, env = {}) => { try { return { out: execFileSync('node', [bin, '--config', s.file, ...args], { env: { ...process.env, OF_HOME: s.dir, ...env }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }), code: 0 }; } catch (e) { return { out: `${e.stdout}${e.stderr}`, code: e.status }; } };
   const refused = run(['slots', 'set', 'this-mac', '9'], { OF_RUN: 'run-1' });
   assert.equal(refused.code, 1);
   assert.match(refused.out, /build session may not change slot counts/);

@@ -1,0 +1,1 @@
+A Not now answer is kept for the thing a question asks, such as the repository and the commands, so a later ticket that asks the same thing raises no question and its build takes its way for no. `GET /api/not-now` lists these with the choice, the date, the ticket and a start button, and `POST /api/not-now/start` asks the question again and opens its ticket.
