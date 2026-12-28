@@ -262,13 +262,9 @@ test('a start whose process shows as a foreground app is ended and gives no tab'
     assert.deepEqual(killed, [[process.pid, 'SIGKILL']]);
     assert.equal(existsSync(recordFile(withApp(home), home)), false); assert.equal(existsSync(workerDir(withApp(home), home)), false);
     const line = JSON.parse(rd(join(home, 'browser-starts.jsonl'), 'utf8').trim());
-<<<<<<< HEAD
-    assert.deepEqual({ ...line, at: 0 }, { at: 0, id: 's1', when: 'start', quiet: false, why: 'foreground-app', guard: null, route: null, owned: null });
-=======
-    assert.deepEqual({ ...line, at: 0 }, { at: 0, machine: hostname(), id: 's1', when: 'start', quiet: false, why: 'foreground-app', checks: line.checks, guard: null, route: null });
+    assert.deepEqual({ ...line, at: 0 }, { at: 0, machine: hostname(), id: 's1', when: 'start', quiet: false, why: 'foreground-app', checks: line.checks, guard: null, route: null, owned: null });
     assert.ok(line.checks.some(c => c.name === 'no-dock-icon' && !c.ok));
     assert.equal(line.checks.length, 6);
->>>>>>> origin/main
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
 test('the quiet checks read the front app, a window and the owner Chrome pid', async () => {

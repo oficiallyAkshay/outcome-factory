@@ -174,11 +174,7 @@ export const startsFile = ({ stateDir, home = homedir(), browser } = {}) => join
 export function logLook(file, line, { now = Date.now, keep = 1000 } = {}) {
   try {
     mkdirSync(dirname(file), { recursive: true });
-<<<<<<< HEAD
-    appendFileSync(file, `${JSON.stringify({ at: now(), id: line.id ?? null, when: line.when, quiet: line.quiet, why: line.why, guard: null, route: null, owned: line.owned ?? null })}\n`);
-=======
-    appendFileSync(file, `${JSON.stringify({ at: now(), machine: line.machine ?? hostname(), id: line.id ?? null, when: line.when, quiet: line.quiet, why: line.why, checks: line.checks ?? [], guard: null, route: null })}\n`);
->>>>>>> origin/main
+    appendFileSync(file, `${JSON.stringify({ at: now(), machine: line.machine ?? hostname(), id: line.id ?? null, when: line.when, quiet: line.quiet, why: line.why, checks: line.checks ?? [], guard: null, route: null, owned: line.owned ?? null })}\n`);
     const lines = readFileSync(file, 'utf8').split('\n').filter(Boolean);
     if (lines.length > keep) writeFileSync(file, `${lines.slice(-keep).join('\n')}\n`);
   } catch {}
