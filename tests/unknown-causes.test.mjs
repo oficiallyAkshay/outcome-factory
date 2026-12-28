@@ -215,6 +215,7 @@ test('an old run record of a landing in conflict, with no cause written, is read
   const found = diagnose(db, { ticket: 'S-1', run: 'S-1#1', sid: 'build/landed', error: 'merge conflict on pull request 1767', kind: 'conflict', class: null, failed: null, shape: false, cause: null });
   assert.equal(found?.where, 'engine');
   assert.equal(found?.kind, 'landing-conflict');
+  for (const kind of [undefined, null, 'checks-failed']) assert.equal(diagnose(db, { ticket: 'S-1', run: 'S-1#1', sid: 'build/landed', error: 'merge conflict on pull request 1767', kind, class: null, failed: null, shape: false, cause: null })?.kind, 'landing-conflict', `kind ${kind}`);
   const ch = diagnose(db, { ticket: 'S-1', run: 'S-1#1', sid: 'build/landed', error: 'the checks of pull request 195 still run', kind: 'fatal', class: null, failed: null, shape: false, cause: null });
   assert.equal(ch?.kind, 'landing-checks-running', 'an old record of running checks reads back to its own cause');
   assert.equal(diagnose(db, { ticket: 'S-1', run: 'S-1#1', sid: 'build/landed', error: 'something else broke', kind: 'fatal', class: null, failed: null, shape: false, cause: null }), null, 'other text stays unknown');
