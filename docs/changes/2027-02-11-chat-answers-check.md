@@ -1,0 +1,1 @@
+The chat's replies on live proofs and questions are now checked: `outcome-factory chats check answers` prints the newest passes in a row, at most 10 for each kind, and `--why` gives the reply and the reason of each miss. A wrong reply is filed once as a ticket with its record, and the check stops at 20 passes or after 60 replies.
