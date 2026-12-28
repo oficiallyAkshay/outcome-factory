@@ -5,13 +5,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { createService, keyNames, redact } from '../cell/receiver/index.mjs';
+import { createService, jobKeys, redact } from '../cell/receiver/index.mjs';
 import { poolConfig, slotLimits } from '../cell/receiver/main.mjs';
 import { exec, repoList, validAddress } from '../cell/receiver/lib.mjs';
 import { sheet } from '../cell/receiver/sheet.mjs';
 
 const TOKEN = 'service-token-for-tests';
-const SECRETS = { CELL_TOKEN: TOKEN, OP_CONNECT_TOKEN: 'op-connect-value', CELL_CLAUDE_TOKENS: 'login-value', CELL_SPILLPROOF_HASHES: 'hash-list-value', CELL_SPILLPROOF_LIST_COMMAND: 'list-command-value', CELL_KEYS: 'x' };
+const SECRETS = { CELL_TOKEN: TOKEN, OP_CONNECT_TOKEN: 'op-connect-value', CELL_CLAUDE_TOKENS: 'login-value', CELL_SPILLPROOF_HASHES: 'hash-list-value', CELL_SPILLPROOF_LIST_COMMAND: 'list-command-value' };
 // Plays `poolshark run`: what the prompt says it does; the hook runs as Claude Code would run it.
 const FAKE = `
 const fs = require('fs'), { spawnSync, spawn } = require('child_process');
@@ -49,9 +49,10 @@ async function start(t, over = {}) {
 		prepare: async ({ address }) => over.refuse ?? ({ dir: work, env: { FROM_CHECKOUT: address }, brief: 'brief\n', finish: async o => { finished.push(o); return over.finish?.(o) ?? {}; } }),
 	};
 	let loads = 0;
-	const keys = { load: async names => { loads++; return Object.fromEntries(names.map(n => [n, `value-of-${n}`])); } };
+	// Every key of the vault, as ./keys.mjs all() gives it; CELL_TOKEN stands for a name that is never a key.
+	const keys = { all: async () => { loads++; return Object.fromEntries(['BUILD_KEY', 'APP_KEY', 'CELL_TOKEN'].map(n => [n, `value-of-${n}`])); } };
 	const env = { PATH: process.env.PATH, CARGO_TARGET_DIR: path.join(dir, 'builds'), HOME: dir, TMPDIR: dir, GH_TOKEN: 'gh-value', ...(over.retiring && { CELL_RETIRING_DIR: over.retiring }), ...SECRETS };
-	const config = { stateDir: over.stateDir ?? path.join(dir, 'state'), scratch: path.join(dir, 'scratch'), slots: over.slots ?? 2, callSlots: over.callSlots, keys: ['BUILD_KEY', 'CELL_TOKEN'], repoKeys: over.repoKeys ?? { app: ['APP_KEY'] }, service: { repos: over.repos ?? { app: 'acme/app' } } };
+	const config = { stateDir: over.stateDir ?? path.join(dir, 'state'), scratch: path.join(dir, 'scratch'), slots: over.slots ?? 2, callSlots: over.callSlots, service: { repos: over.repos ?? { app: 'acme/app' } } };
 	const service = createService({ config, token: TOKEN, checkouts, keys, env, command: [process.execPath, fake], cellVersion: '7.2.1', poolshark: '0.10.6', spillproof: '0.3.0', holdMs: over.holdMs ?? 3000, killGraceMs: 200 });
 	await new Promise(r => service.server.listen(0, '127.0.0.1', r));
 	const url = `http://127.0.0.1:${service.server.address().port}`;
@@ -96,18 +97,19 @@ test('a job runs detached or held, and its answer is kept', async t => {
 	assert.match((await s.run('x', { repo: 'other', branch: 'b' })).json.error, /repo must be one of app/);
 });
 
-test('a job gets only the allowed environment, the checkout additions and its keys, read at each start', async t => {
+test('a job gets only the allowed environment, the checkout additions and every key of the vault, read at each start', async t => {
 	const s = await start(t);
 	const env = async more => JSON.parse((await s.end((await s.run('env', more)).json.jobId)).json.result);
 	const plain = await env();
 	// The result is masked: a key value or the GitHub token never comes back.
 	assert.equal(plain.GH_TOKEN, '[redacted]');
 	assert.equal(plain.BUILD_KEY, '[redacted]');
-	assert.equal(plain.APP_KEY, undefined);
+	assert.equal(plain.APP_KEY, '[redacted]', 'a call gets every key too');
 	for (const name of Object.keys(SECRETS)) assert.equal(plain[name], undefined, name);
 	const repo = await env({ repo: 'app', branch: 'work' });
 	assert.equal(repo.FROM_CHECKOUT, 'acme/app');
-	assert.ok(repo.APP_KEY);
+	assert.ok(repo.APP_KEY && repo.BUILD_KEY);
+	assert.equal(repo.CELL_TOKEN, undefined);
 	assert.equal(s.loads(), 2);
 	assert.equal(s.finished.at(-1).stopped, false);
 });
@@ -135,26 +137,12 @@ test('the address of a job is cloned, listed or not; a bad one is a 400; with no
 	assert.match((await wrong.run('x', { repo: 'app', branch: 'work' })).json.error, /does not give app as owner\/name/);
 });
 
-test("one repository's keys go by the address that is cloned, never by the short name a job sends", async t => {
-	const repos = { app: 'acme/app', tool: 'acme/tool' };
-	const names = (repoKeys, address, list = repos) => keyNames({ keys: ['ALL'], repoKeys, service: { repos: list } }, address).slice(1);
-	const both = { app: ['SHORT'], 'Acme/App': ['FULL'] };
-	assert.deepEqual(names(both, 'acme/app'), ['SHORT', 'FULL']);
-	assert.deepEqual(names(both, 'ACME/aPP'), ['SHORT', 'FULL']);
-	for (const address of ['rival/app', 'acme/tool', 'acme/app2', 'acme/ap', 'app', 'app/app', 'acme/app/', undefined, null, '', '__proto__', 'constructor']) assert.deepEqual(names(both, address), [], String(address));
-	// A short name the list does not map, maps elsewhere or maps to no address gives nothing.
-	for (const list of [{}, null, { app: 'rival/app' }, { app: 'app' }, { app: undefined }]) assert.deepEqual(names({ app: ['SHORT'] }, 'acme/app', list), []);
-	assert.deepEqual(names({ constructor: ['A'], toString: ['B'] }, 'acme/app'), []);
-	// An entry with a slash is an address, also when the list has the same text as a short name.
-	assert.deepEqual(names({ 'rival/app': ['R'] }, 'acme/app', { 'rival/app': 'acme/app' }), []);
-	assert.deepEqual(names({ 'acme/app': ['CELL_TOKEN', 'OP_CONNECT_TOKEN'] }, 'acme/app'), []);
-
-	const s = await start(t, { repoKeys: { app: ['SHORT_KEY'], 'acme/app': ['FULL_KEY'] } });
-	const got = async more => { const e = JSON.parse((await s.end((await s.run('env', { branch: 'work', ...more })).json.jobId)).json.result); return ['SHORT_KEY', 'FULL_KEY'].filter(k => k in e); };
-	assert.deepEqual(await got({ repo: 'app' }), ['SHORT_KEY', 'FULL_KEY']);
-	assert.deepEqual(await got({ repo: 'other-name', address: 'Acme/App' }), ['SHORT_KEY', 'FULL_KEY']);
-	assert.deepEqual(await got({ repo: 'app', address: 'rival/app' }), []);
-	assert.deepEqual(await got({ repo: 'acme/app', address: 'rival/app' }), []);
+test('every job gets the same keys whatever its address; a name that is never a key is left out', async t => {
+	assert.deepEqual(jobKeys({ A: '1', CELL_TOKEN: '2', OP_CONNECT_TOKEN: '3', ANTHROPIC_API_KEY: '4', CLAUDE_CODE_OAUTH_TOKEN: '5' }), { A: '1' });
+	assert.deepEqual(jobKeys(null), {});
+	const s = await start(t);
+	const got = async more => { const e = JSON.parse((await s.end((await s.run('env', { branch: 'work', ...more })).json.jobId)).json.result); return ['BUILD_KEY', 'APP_KEY'].filter(k => k in e); };
+	for (const more of [{ repo: 'app' }, { repo: 'other-name', address: 'Acme/App' }, { repo: 'app', address: 'rival/app' }]) assert.deepEqual(await got(more), ['BUILD_KEY', 'APP_KEY'], JSON.stringify(more));
 });
 
 test('a job keeps the address it began with: sent again, waited on, cancelled and after a restart', async t => {
@@ -375,7 +363,7 @@ test('the limits are read from the variables', () => {
 	for (const bad of ['-1', '1.5', 'many']) assert.throws(() => of('1', bad), /CELL_CALL_SLOTS must be a whole number/);
 });
 
-test('a call works in an empty folder of its own, gone after it, with no repository key and no shared build folder', async t => {
+test('a call works in an empty folder of its own, gone after it, with every key and no shared build folder', async t => {
 	const s = await start(t, { callSlots: 2 });
 	const place = async (more = {}) => { const { jobId } = (await s.run('place', more)).json; return { jobId, ...JSON.parse((await s.end(jobId)).json.result) }; };
 	const [a, b] = await Promise.all([place(), place()]);
@@ -386,7 +374,7 @@ test('a call works in an empty folder of its own, gone after it, with no reposit
 		// Pool Shark is told the folder: without --cwd it uses one shared by every job.
 		assert.equal(fs.existsSync(got.args[got.args.indexOf('--cwd') + 1]), false);
 		assert.equal(path.basename(got.args[got.args.indexOf('--cwd') + 1]), got.jobId);
-		assert.deepEqual([got.env.APP_KEY, got.env.CARGO_TARGET_DIR, got.env.CLAUDE_CODE_DISABLE_CLAUDE_MDS], [undefined, undefined, '1']);
+		assert.deepEqual([got.env.APP_KEY, got.env.CARGO_TARGET_DIR, got.env.CLAUDE_CODE_DISABLE_CLAUDE_MDS], ['[redacted]', undefined, '1']); // a call gets every key too, masked in the answer
 	}
 	const { jobId } = (await s.run('sleep')).json;
 	const folder = path.join(s.config.scratch, 'jobs', jobId);

@@ -2,7 +2,8 @@
 // a run on the base branch of a repository with a required check asks the host for the newest finished result of the required checks
 // (the newest commit with a finished, not cancelled run, at most 20 back), though newer commits are still waiting (nothing polls).
 //  - Failed: the failed jobs run again once. Passed on that rerun: the test is recorded as flaky with the link to the run; a test flaky
-//    FLAKY.count times in FLAKY.days days files the repair ticket, as does a rerun that fails again.
+//    FLAKY.count times in FLAKY.days days files the repair ticket, as does a rerun that fails again. A test file that passed on the second
+//    try inside its own job (a warning on the check, hub.unstableTests) counts the same.
 //  - One open repair ticket (Urgent, the role main-repair) for a repository at a time: a new failure is added to it. It holds the failed
 //    tests, the last lines of the log, the last commit that passed and each merge since, with its ticket. When a newer commit passes before
 //    its build starts, the ticket closes itself; when a rerun of the failed commit passes it closes too, unless its build has an open pull request.
@@ -27,6 +28,7 @@ import { ended } from './board-facts.mjs';
 import { ticketOf, isCulpritRun, PASSED } from '../adapters/github.mjs';
 import { ticketOfPull } from './pull-record.mjs';
 import { writeStatus, STOP_WHY } from './status-write.mjs';
+import { reEscape } from './text.mjs';
 
 export const REPAIR_ROLE = 'main-repair';
 export const FLAKY = Object.freeze({ count: 3, days: 7 });
@@ -96,7 +98,7 @@ function mainPassed({ db, hub, now = Date.now }) {
 const faulted = (ctx, what) => e => { (ctx.log ?? (() => {}))(`main of ${ctx.hub?.slug}: could not ${what}: ${e?.message ?? e}`); return false; };
 
 // ctx: { db, hub, tracker, repoKey, into: cfg.filing.alarms, prefix, now }
-export async function readMain(ctx, ev) {
+async function readMainOnce(ctx, ev) {
   const { db, hub } = ctx, p = ev?.payload ?? {};
   // A run of a pull request, or of a repository with no required check, is not a read of main.
   if (ev?.type !== 'check.finished' || p.prs?.length || String(p.repo).toLowerCase() !== String(hub.slug).toLowerCase() || !(await checksOf(hub)).length) return;
@@ -119,6 +121,11 @@ export async function readMain(ctx, ev) {
     const reran = s.rerun?.sha === res.sha;
     if (reran) {
       for (const test of s.rerun.tests.length ? s.rerun.tests : ['(no test named)']) s.flaky.push({ test, at: now, url: s.rerun.url });
+    }
+    // A test file that passed on the second try of its job leaves main green, so it is counted here, once for each commit.
+    if (s.unstableAt !== res.sha && hub.unstableTests) {
+      const found = await hub.unstableTests(res.sha).catch(faulted(ctx, 'read the unstable tests'));
+      if (found) { s.unstableAt = res.sha; for (const f of found) s.flaky.push({ ...f, at: now }); }
     }
     s.rerun = null;
     s.last = null;
@@ -187,7 +194,7 @@ export const nextMainLook = (db, slug) => lastLook(db, slug).next;
 // the one of the last look and its own checks had finished, a look within SAME_TIP_MS of it is no look; with no tip known, an unfinished
 // tip, or while main is red (no event may say it passed), within LOOK_GAP_MS (ctx.first, at start: SAME_TIP_MS, and always while red). Red with no open repair
 // ticket: the repair is filed at once.
-export async function lookMain(ctx) {
+async function lookMainOnce(ctx) {
   const { db, hub } = ctx, now = (ctx.now ?? Date.now)(), key = lookKey(hub.slug);
   if (!(await checksOf(hub)).length) return null;
   const { tip, moved, next } = lastLook(db, hub.slug), s = load(db, hub.slug);
@@ -221,6 +228,39 @@ export async function lookMain(ctx) {
   return s.ticket;
 }
 
+// ---- culprit answers stored before the late-answer fix (OSS-9133) ----
+// The record's repair ticket and the failed commits it holds: what a replay of the stored answers must be run again for when it changes.
+const shape = (db, slug) => { const s = load(db, slug); return `${s.ticket ?? ''}:${(s.held ?? []).length}`; };
+// A read of one finished run or one look, then the stored answers again when the repair ticket was opened or a commit was added to it.
+export async function readMain(ctx, ev) {
+  const before = shape(ctx.db, ctx.hub?.slug);
+  try { return await readMainOnce(ctx, ev); } finally { if (shape(ctx.db, ctx.hub?.slug) !== before) await replayCulprits(ctx).catch(faulted(ctx, 'replay the stored answers')); }
+}
+export async function lookMain(ctx) {
+  const before = shape(ctx.db, ctx.hub?.slug);
+  try { return await lookMainOnce(ctx); } finally { if (shape(ctx.db, ctx.hub?.slug) !== before) await replayCulprits(ctx).catch(faulted(ctx, 'replay the stored answers')); }
+}
+// Reads the stored culprit runs of this repository, those marked handled too, and applies the answer of each to the open repair ticket that
+// holds its failed commit, through the path of a live run (answerNamed). An answer already written is written no more (its key). Run at
+// start, and whenever the ticket opens or a commit is added to it. True when the record changed.
+export async function replayCulprits(ctx) {
+  const { db, hub } = ctx;
+  if (!hub?.culpritAnswer || !db.eventsOfType) return false;
+  const s = load(db, hub.slug), t = s.ticket && db.ticket(s.ticket);
+  if (!t || ended(t)) return false;
+  const seen = new Set(), stored = db.eventsOfType('check.finished', '%culprit%').filter(e => String(e.payload?.repo).toLowerCase() === String(hub.slug).toLowerCase() && !e.payload?.prs?.length && isCulpritRun(e.payload));
+  let changed = false;
+  for (const e of stored.reverse()) { // the newest run of each failed commit first
+    const sha = culpritSha(e.payload), h = sha && heldOf(s).find(x => same(x.sha, sha));
+    if (!h || seen.has(h.sha) || h.done || h.key) continue;
+    seen.add(h.sha);
+    if (await answerNamed(ctx, s, sha, e.payload).catch(faulted(ctx, 'write the answer'))) changed = true;
+    if (ended(db.ticket(s.ticket))) break;
+  }
+  if (changed) save(db, hub.slug, s);
+  return changed;
+}
+
 // The mark ends when a newer commit passes or when a rerun of the commit it stands on passes; the caller saves the record.
 async function clearRed(ctx, s, res) {
   const { db, hub } = ctx;
@@ -248,7 +288,7 @@ async function fileRepair(ctx, s, info) {
 // The owner's answers of the last days that bear on the failure, newest first: those on the tickets of the merges, and those that name
 // another repository of this owner that the log names (live, 2026-12-27: a repair asked again for what he had answered on another ticket).
 export function ruledOn(db, { slug, log = '', tickets = [], now = Date.now() }) {
-  const [owner, own] = String(slug).toLowerCase().split('/'), plain = x => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const [owner, own] = String(slug).toLowerCase().split('/'), plain = reEscape;
   const names = new Set([...String(log).toLowerCase().matchAll(new RegExp(`(?<![\\w.-])${plain(owner)}/([\\w-]+(?:\\.[\\w-]+)*)`, 'g'))].map(m => m[1]).filter(n => n !== own));
   if (!names.size && !tickets.length) return [];
   const named = [...names].map(n => new RegExp(`(?<![\\w-])${plain(n)}(?![\\w-])`, 'i'));
@@ -308,7 +348,11 @@ async function answerNamed(ctx, s, sha, p) {
   const t = s.ticket && db.ticket(s.ticket);
   const h = t && !ended(t) ? heldOf(s).find(x => same(x.sha, sha)) : null;
   if (!h) { log(`main of ${hub.slug}: culprit answer for failed commit ${sha} (run ${p.run ?? '?'}) matches no open repair ticket`); return false; }
-  if (same(h.sha, s.sha ?? s.repairSha)) return (await clearIfNoRepeat(ctx, s)) || (await writeAnswer(ctx, s));
+  if (same(h.sha, s.sha ?? s.repairSha)) {
+    // The commit the mark stands on: a did-not-repeat answer clears it; the ticket then stays open only for a held commit with no answer yet, and the answer is written on it as for any held commit.
+    if (!(await clearIfNoRepeat(ctx, s))) return writeAnswer(ctx, s);
+    if (ended(db.ticket(t.id))) return true;
+  }
   const a = await hub.culpritAnswer(h.sha);
   if (!a) { log(`main of ${hub.slug}: culprit run ${p.run ?? '?'} for failed commit ${sha} gave no readable answer`); return false; }
   const { key, text } = answerText(a, ctx.prefix ?? 'of/', db, hub.slug);

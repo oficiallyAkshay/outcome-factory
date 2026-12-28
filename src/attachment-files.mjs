@@ -29,6 +29,9 @@ export function attachmentsOf(db, id) {
   });
 }
 
+// The files whose whole content the prompt does not hold: only a machine that has the folder can use them.
+export const beyondPrompt = (db, id) => attachmentsOf(db, id).filter(f => kindOf(f) !== 'text' || Buffer.from(db.blob(f.hash)?.data ?? []).toString('utf8').length > TEXT_CHARS).map(f => f.name);
+
 // Write a ticket's files into the run's folder and say in the prompt what they are and how to open them. '' when it has none.
 export function agentFiles(db, id, folder) {
   const files = attachmentsOf(db, id);
@@ -39,9 +42,10 @@ export function agentFiles(db, id, folder) {
   const word = { image: 'a picture', voice: 'a voice note', pdf: 'a PDF', text: 'a text file', file: 'a file' };
   const lines = files.map(f => {
     const data = db.blob(f.hash)?.data;
-    if (data) writeFileSync(join(dir, f.name), data);
+    if (!data) throw Object.assign(new Error(`the attached file ${f.name} cannot be given: the engine no longer holds its bytes`), { kind: 'fatal' });
+    writeFileSync(join(dir, f.name), data);
     const path = `${FOLDER}/${f.name}`, k = kindOf(f);
-    if (k !== 'text' || !data) return `- ${path} (${word[k]})`;
+    if (k !== 'text') return `- ${path} (${word[k]})`;
     const text = Buffer.from(data).toString('utf8');
     return `- ${path} (${word[k]}), its text:\n${text.slice(0, TEXT_CHARS)}${text.length > TEXT_CHARS ? `\n[cut: ${text.length - TEXT_CHARS} more characters in the file]` : ''}`;
   });

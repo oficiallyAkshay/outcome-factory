@@ -508,7 +508,10 @@
   "# Design question",
   "The pictures passed review and are sealed. Ask the owner which look to take or whether to approve it. Use the same pictures, unchanged: a picture changed after the review needs a new review, and the engine refuses the question.",
   "End with RESULT: {\"status\":\"blocked\", ...} as the build runbook's asking part says: one whole short question, a choice for each direction with its picture in \"image\" and its impact in \"description\", a suggestion and its evidence. Draw each option as its own design; the engine puts one line under the question on which steps ran.",
-  "When the owner has answered, end done and say what he picked."
+  "When the owner has answered, end done and say what he picked.",
+  "When the owner's words already pick this look and the pictures show it unchanged, do not ask again: end done and name the pick.",
+  "When the owner's words already pick this look and the pictures show it unchanged, do not ask again: end done, name the pick, and copy the owner's words that pick it, exactly, into design.pick.",
+  "Else: the pictures passed review and are sealed. Ask the owner which look to take or whether to approve it. Use the same pictures, unchanged: a picture changed after the review needs a new review, and the engine refuses the question."
  ],
  "design-brief\u002emd": [
   "# Design brief",
@@ -520,20 +523,23 @@
   "5. Name the platform standard the look must meet (web, or a native Mac window with Apple's current guidelines).",
   "6. Change no file of the repository. End with one line:",
   "   RESULT: {\"status\":\"done\",\"result\":\"<the brief in one line>\",\"design\":{\"brief\":{\"rules\":[\"<file read>\"],\"approved\":[\"<approved work studied>\"],\"platform\":\"<the standard>\"},\"board\":[{\"source\":\"<web address or file>\",\"note\":\"<what it teaches>\"}]}}",
-  "The engine refuses a look question to the owner while the brief or the board is empty."
+  "The engine refuses a look question to the owner while the brief or the board is empty.",
+  "1. Read the ticket. Restate the goal in one line. Read the repository's AGENTS\u002emd or CLAUDE\u002emd first. Read the owner's words about this page, every earlier answer included, and quote them in the brief."
  ],
  "design-draw\u002emd": [
   "# Design drawing",
   "Read the brief the step before wrote. Draw each option as its own, clearly different direction. Save each picture in your worktree and do not commit it. Take each picture from the real thing (a headless browser, or the view itself), cropped to the part that changes.",
   "When the review step sent the drawing back, fix every fault it named. After three failed reviews of one direction, drop it and draw a new idea under a new direction name.",
   "End with one line:",
-  "RESULT: {\"status\":\"done\",\"result\":\"<what you drew>\",\"design\":{\"direction\":\"<a short name of this direction>\",\"pictures\":[\"<path of each picture>\"]}}"
+  "RESULT: {\"status\":\"done\",\"result\":\"<what you drew>\",\"design\":{\"direction\":\"<a short name of this direction>\",\"pictures\":[\"<path of each picture>\"]}}",
+  "Read the brief the step before wrote. Draw each option as its own, clearly different direction. Design each option inside the real full page of the product, never as a cropped or separate picture. Save each picture in your worktree and do not commit it. Take each picture from the real thing (a headless browser, or the view itself): the whole page at desktop and at phone width, in real states, the state with no data included."
  ],
  "design-review\u002emd": [
   "# Design review",
   "You are a fresh reviewer: you did not draw these pictures. Read the brief and the reference board, then open each picture the drawing step named. Judge each against the brief, the design rules it names and the platform standard. Look for generic, flat, cheap, confusing or off-brand work, and for text that is cut or too small. Change nothing.",
   "End with one line. `pass` is true only when no fault is left; `reviewed` names every picture you opened, exactly as the drawing step named it.",
-  "RESULT: {\"status\":\"done\",\"result\":\"<verdict in one line>\",\"design\":{\"pass\":true,\"reviewed\":[\"<path>\"],\"faults\":[\"<each fault, when pass is false>\"]}}"
+  "RESULT: {\"status\":\"done\",\"result\":\"<verdict in one line>\",\"design\":{\"pass\":true,\"reviewed\":[\"<path>\"],\"faults\":[\"<each fault, when pass is false>\"]}}",
+  "You are a fresh reviewer: you did not draw these pictures. Read the brief and the reference board, then open each picture the drawing step named. Open the real page too, not only the pictures. Judge the whole page against the owner's words, the brief, the design rules it names and the platform standard. Look for generic, flat, cheap, confusing or off-brand work, and for text that is cut or too small. Change nothing."
  ],
  "design-page-review\u002emd": [
   "# Page review",
@@ -580,5 +586,17 @@
  ],
  "signed-in-browser\u002emd": [
   "Your tabs are signed in. The engine put the owner's logins for the apps this ticket names into the worker browser, and your run has tabs of its own. Attach to `OF_BROWSER_CDP` over the Chrome debugging protocol (for example Playwright `chromium\u002econnectOverCDP`), open your own tab, and open pages and click as a person does. Take pictures as in any Chrome: a screen check and a design review run on these pages. A change to a live app works only when the ticket names it; otherwise write nothing there. When `OF_BROWSER_ERROR` is set, no such browser exists: end blocked at once with that reason, word for word, in your question's evidence, and do not call the line met. When a page asks for a sign-in, end blocked with `\"needs\": { \"app\": \"<name>\" }` and the app's name. Never type a password, never press \"sign out\", and never read or print a cookie. Leave the tabs open: the engine closes them."
+ ],
+ "design-build\u002emd": [
+  "# Design build",
+  "You are the designer who drew the looks. Build the picked look in the real page of the product. Remove the looks that were not picked and all sample data. Run only the test files of the files you change. Commit on this branch and do not push.",
+  "When the ticket asks only for a pick, change nothing and say so.",
+  "End with your RESULT line, as the build runbook says."
+ ],
+ "design-match\u002emd": [
+  "# Design match",
+  "You are a fresh reviewer: you did not build this page. Open the full real page at desktop and at phone width, with a headless browser, and take a picture of each. Compare the page with the look the owner picked and with the owner's own words. Name each difference, also a small one. Change nothing.",
+  "End with one line. `pass` is true only when no difference is left; `reviewed` names every picture you took.",
+  "RESULT: {\"status\":\"done\",\"result\":\"<verdict in one line>\",\"design\":{\"pass\":true,\"reviewed\":[\"<picture path>\"],\"faults\":[\"<each difference, when pass is false>\"]}}"
  ]
 }

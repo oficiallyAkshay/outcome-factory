@@ -102,6 +102,8 @@ export async function openStream({ name, stream, github, dir, config, tracker = 
     const checks = [...(have?.checks ?? []), { context: GATE, app_id: GITHUB_ACTIONS_APP }];
     if (have) await gh(['api', '-X', 'PATCH', `${api}/required_status_checks`, '--input', '-'], { input: JSON.stringify({ strict: have.strict ?? false, checks }) });
     else await gh(['api', '-X', 'PUT', api, '--input', '-'], { input: JSON.stringify({ required_status_checks: { strict: false, checks }, enforce_admins: false, required_pull_request_reviews: null, restrictions: null }) });
+    // The gate now holds a merge, so a pull request may merge by itself once it passes (src/auto-merge.mjs).
+    await gh(['repo', 'edit', slug, '--enable-auto-merge']);
     row('protection', 'done', `${branch} requires ${GATE}`);
   });
 

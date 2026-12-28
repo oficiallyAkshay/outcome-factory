@@ -1,6 +1,6 @@
 // A run placed on the other machine that goes back into work while that machine is held for load (its meter is past the guard) has no
-// free place there, though its slots are free: it is placed again by the rule a new pick has, and while it waits the board names the
-// machine and why. Seen live, 2026-12-24: it waited more than 11 minutes with a local slot free.
+// free place there, though its slots are free: it is placed again by the one rule. A held place is no failure, so it never takes this
+// machine for it: it takes a free Railway cell, else it waits, and while it waits the board names the machine and why.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
@@ -40,15 +40,14 @@ function rig(db, { total = 7, burst = null, localBusy = 0 } = {}) {
 }
 const until = async (fn, ms = 4000) => { const end = Date.now() + ms; while (Date.now() < end) { if (fn()) return true; await new Promise(r => setTimeout(r, 10)); } return false; };
 
-test('the other machine is held for load with free slots and this one has a free slot: the run goes on here in the same pass', async () => {
+test('the other machine is held for load with free slots and this one has a free slot: the run waits and does not take this machine', async () => {
   const db = open(':memory:');
   const w = rig(db);
   const r = w.sentBack('a1');
   await w.ctl.tick();
-  assert.deepEqual(w.backs, [r], 'what the other machine pushed was brought in first');
-  assert.notEqual(db.kv(`${PLACE}${r}`), 'remote', 'it left the other machine');
-  assert.ok(await until(() => w.pushes.includes('a1')), 'the run went on here');
-  await w.ctl.settle();
+  assert.equal(db.run(r).state, 'waiting');
+  assert.ok(!(await until(() => w.pushes.includes('a1'), 300)), 'it did not go on here');
+  assert.match(w.card('a1'), /^waits for the other machine: it is held for load/);
 });
 
 test('with no local slot free it takes a Railway cell', async () => {
