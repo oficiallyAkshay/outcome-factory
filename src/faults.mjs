@@ -13,6 +13,7 @@ import { recordWatched, openStep } from './fault-record.mjs';
 import { schedule, workingRuns } from './router.mjs';
 import { layoutOf } from './lanes.mjs';
 import { isTrackerLimit } from './error-kind.mjs';
+import { HOUR } from './time.mjs';
 
 export const THRESHOLDS = JSON.parse(readFileSync(new URL('./fault-thresholds.json', import.meta.url), 'utf8'));
 export { codePlace, errorKind, ROOT };
@@ -25,7 +26,6 @@ const STEP_KINDS = ['code', 'agent', 'wait', 'workflow'];
 const LOOP_WHY = ['send-back', 'retry', 'redo'];
 const FIELDS = ALLOWLIST.events.engine_fault.fields;
 const CAUSES = FIELDS.cause.values, ORIGINS = FIELDS.origin.values;
-const HOUR = 3_600_000;
 const listed = (v, list) => (list.includes(v) ? v : undefined);
 
 /** The engine_fault fields of one fault: kind, code place, connector, the stuck step and the Mac app's version. Nothing else. */
