@@ -316,7 +316,7 @@ export function builtins(adapters, rules = {}) {
       if (n !== null && n !== had && s.on !== 'nothing') db.setPr(run, n);
       if (n !== null && s.on !== 'nothing') recordPull(db, { ticket: ticket.id, repo: own.slug, branch: s.p.branch ?? s.branch, number: n, away: db.triesOf(run).some(t => t.machine !== 'engine Mac') });
       // One text for whoever lands it: what the agent of this run was told, whatever its runbook.
-      const back = (state, failure, after = false) => { console.error('BACK', state.on, new Error().stack.split('\n')[2]);
+      const back = (state, failure, after = false) => {
         const free = !after && freeRound(db, { run, ticket, state, waited: !!w || waitsMain(db, run) });
         waitMain(db, run, null);
         landNow(db, run);
@@ -408,9 +408,6 @@ export function builtins(adapters, rules = {}) {
       }
       // A clean pull request its agent was already sent back for, at the same commit, and still not merged: the engine merges it, with the head it read, rather than send it back again and again.
       const sent = db.entries(ticket.id, 'instruction').filter(x => x.key.startsWith(`redo:${run}:`) && x.body?.landing === 'green' && (x.body.head ?? null) === (s.p?.head ?? null)).length;
-      // A head with no check yet and no wait open (the agent ended done, or was just sent back): its checks have not begun, so the run waits the same START_MS as for a wait, never sends the agent back as if the pull request were clean.
-      console.error('DBG', s.on, n, !!w, sent, JSON.stringify(s.p?.checks));
-      if (s.on === 'green' && n !== null && !w && !sent && s.p?.checks?.none) return holdOn({ pr: n, head: s.p.head ?? null, next: looked + START_MS });
       // A required check that never started, after the agent was told at this commit, is one only an outside poster can set (a status posted from another machine): another send-back changes nothing, so the run waits for its message.
       // A rule of the repository that blocks a clean pull request (a review, a ruleset) is no work of the agent either: it waits for GitHub's message.
       // Checks that fail on main too (the agent was told to end its turn): another send-back at the same commit changes nothing, so the run waits for main to pass.
