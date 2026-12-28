@@ -29,8 +29,10 @@ test('a no-room refusal holds every cell: no new cell, no job to Railway, the wa
   assert.match(noRoomHold(db).why, /no headroom/);
   assert.equal(burstCells(db).find(c => c.id === 'svc-1').state, 'up', 'the cell is sound: it is not marked dead');
   assert.equal(freeCell(db), null, 'no job goes to a cell');
-  db.upsertTicket({ id: 'T2', source: 'test', job: 'build', repo: 'priv' });
-  assert.equal(placeRun(db, db.ticket('T2'), { remote, total }), 'local', 'the waiting job takes a Mac slot');
+  db.upsertTicket({ id: 'T2', source: 'test', job: 'build', repo: 'here' });
+  db.upsertTicket({ id: 'T3', source: 'test', job: 'build', repo: 'priv' });
+  assert.equal(placeRun(db, db.ticket('T3'), { remote, total }), null, 'a job the Production Mac can host waits for it, full or not: this Mac does not take it');
+  assert.equal(placeRun(db, db.ticket('T2'), { remote, total }), 'local', 'the waiting job that only this Mac can host takes a Mac slot');
   // With the Mac full, it waits and asks for no cell.
   fill(db, 'L1#1', 'L1'); db.kvDelete(`${PLACE}L1#1`); fill(db, 'L2#1', 'L2'); db.kvDelete(`${PLACE}L2#1`);
   assert.equal(placeRun(db, db.ticket('T2'), { remote, total }), null);

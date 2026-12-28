@@ -43,15 +43,15 @@ test('the hold: load past the limit or too little free memory holds; under it, n
   assert.equal(remoteHold(meter(2.5), { freeRatio: 0.1 }, 1000), null, 'a limit not set is no limit');
 });
 
-test('placement: over the guard a listed repository\'s run takes a local cell, or waits when local is full; under it, a remote cell', () => {
+test('placement: over the guard a listed repository\'s run waits for the other machine, never taking this Mac; under it, a remote cell', () => {
   const db = open(':memory:', { now: () => 1000 });
   const add = id => { db.upsertTicket(T(id)); return db.ticket(id); };
-  assert.equal(placeRun(db, add('A'), { remote, total, held: remoteHold(meter(2.5), guard, 1000) }), 'local');
-  assert.equal(placeRun(db, add('A'), { remote, total, held: remoteHold(meter(1.0, 0.05), guard, 1000) }), 'local', 'low memory: no remote placement');
+  assert.equal(placeRun(db, add('A'), { remote, total, held: remoteHold(meter(2.5), guard, 1000) }), null, 'held: waits, this Mac takes only work no other place can host');
+  assert.equal(placeRun(db, add('A'), { remote, total, held: remoteHold(meter(1.0, 0.05), guard, 1000) }), null, 'low memory: no remote placement, and no local one');
   assert.equal(placeRun(db, add('A'), { remote, total, held: remoteHold(meter(1.0), guard, 1000) }), 'remote');
   add('L');
   assert.ok(db.startRun({ id: 'L#1', ticket: 'L', job: 'build', lane: 'x', owner: 'me' }));
-  assert.equal(placeRun(db, add('B'), { remote, total, held: 'load' }), null, 'the local cell is full: the run waits');
+  assert.equal(placeRun(db, add('B'), { remote, total, held: 'load' }), null, 'the run waits');
   assert.deepEqual(cellView(db, { remote, total, held: 'load' }).remoteHeldFor, 'load');
   assert.equal('remoteHeldFor' in cellView(db, { remote, total }), false);
 });
@@ -77,14 +77,14 @@ test('the controller: no new remote run while the meter is past the guard, a run
   await w.ctl.tick();
   assert.deepEqual(remoteRuns(db), ['a1'], 'the running remote run keeps its place');
   assert.equal(db.run(db.runsOf('a1')[0].id).state, 'running');
-  assert.equal(db.kv(`${PLACE}${db.runsOf('b1')[0].id}`), null, 'the new run took the local cell');
+  assert.equal(db.runsOf('b1').length, 0, 'the new run waits: this Mac takes only work no other place can host');
   db.upsertTicket(T('c1'));
   await w.ctl.tick();
-  assert.equal(db.runsOf('c1').length, 0, 'local is full: the new run waits, and no remote cell is taken');
+  assert.equal(db.runsOf('c1').length, 0, 'the new run waits, and no remote cell is taken');
   assert.ok(w.logs.includes('the other machine is over its guard: no new run goes there'), w.logs.join('\n'));
   now = meter(1.0);
   await w.ctl.tick();
-  assert.deepEqual(remoteRuns(db), ['a1', 'c1'], 'under the limit again: the waiting ticket goes there');
+  assert.equal(remoteRuns(db).length, 2, 'under the limit again: a waiting ticket goes there');
   for (const id of ['a1', 'b1', 'c1']) { await new Promise(r => setTimeout(r, 20)); w.blocks.get(id)?.(); }
   await w.ctl.settle();
 });
@@ -139,10 +139,8 @@ test('with no guard set, a meter of 2.0 load for each core holds the other machi
   const w = rig(db, async () => ({ ...meter(2.0), asOf: t }), unset);
   db.upsertTicket(T('a1'));
   await w.ctl.tick();
-  assert.equal(db.runsOf('a1').length, 1);
-  assert.equal(db.kv(`${PLACE}${db.runsOf('a1')[0].id}`), null, 'the new run took the local cell, not a remote one');
+  assert.equal(db.runsOf('a1').length, 0, 'held: the run waits, it takes neither a remote cell nor this Mac');
   assert.deepEqual(remoteRuns(db), []);
-  await new Promise(r => setTimeout(r, 20)); w.blocks.get('a1')?.();
   await w.ctl.settle();
 });
 

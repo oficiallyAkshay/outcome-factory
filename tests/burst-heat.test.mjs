@@ -31,7 +31,8 @@ function factory() {
   const { code, waits } = builtins(adapters);
   const ctl = createController(db, { lanes, slots: total, runbooks: { build: { id: 'build', steps: [{ id: 'work', kind: 'agent', index: '/build.md' }] } }, code, waits, adapters, minFreeGb: 0, disk: () => 1e12, heatFile: () => file, heatRiseMs: 0, heatStopMs: 0 });
   db.upsertTicket({ id: 'H', source: 'local', title: 'Outcome H', job: 'review', intent: 'open', blockers: [], labels: ['stream:side'] });
-  for (let i = 1; i <= 6; i++) db.upsertTicket({ id: `T${i}`, source: 'local', title: `T${i}`, job: 'build', intent: 'open', parent: 'H', outcome: 'H', blockers: [], repo: 'priv' });
+  // T1, T3 and T5 may go to the other machine or a cell; T2, T4 and T6 name a repository only this Mac can host.
+  for (let i = 1; i <= 6; i++) db.upsertTicket({ id: `T${i}`, source: 'local', title: `T${i}`, job: 'build', intent: 'open', parent: 'H', outcome: 'H', blockers: [], repo: i % 2 ? 'priv' : 'here' });
   const places = () => db.runsIn('running').map(r => String(db.kv(`${PLACE}${r.id}`) ?? 'local')).sort();
   return { db, ctl, say, places };
 }
@@ -49,7 +50,7 @@ test('with the burst open and the heat cap below the Settings total, 10 passes s
   }
   assert.deepEqual(capOf(db), { total: 2, reason: 'hot' });
   assert.equal(started.size, 2, 'the two runs of the first pass are the only starts');
-  assert.equal(db.kv(WANT), '4', 'the tickets over the cap wait for a burst cell, so a cell starts for each');
+  assert.equal(db.kv(WANT), '2', 'the two tickets the other machine may host wait for a burst cell, so a cell starts for each; the others wait for this Mac');
 });
 
 test('over the heat-capped total a pick starts on a burst cell that is up, never here', async () => {

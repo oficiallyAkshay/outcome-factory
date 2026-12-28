@@ -40,15 +40,14 @@ function rig(db, { total = 7, burst = null, localBusy = 0 } = {}) {
 }
 const until = async (fn, ms = 4000) => { const end = Date.now() + ms; while (Date.now() < end) { if (fn()) return true; await new Promise(r => setTimeout(r, 10)); } return false; };
 
-test('the other machine is held for load with free slots and this one has a free slot: the run goes on here in the same pass', async () => {
+test('the other machine is held for load with free slots and this one has a free slot: the run waits there, this Mac takes only work no other place can host', async () => {
   const db = open(':memory:');
   const w = rig(db);
   const r = w.sentBack('a1');
   await w.ctl.tick();
-  assert.deepEqual(w.backs, [r], 'what the other machine pushed was brought in first');
-  assert.notEqual(db.kv(`${PLACE}${r}`), 'remote', 'it left the other machine');
-  assert.ok(await until(() => w.pushes.includes('a1')), 'the run went on here');
-  await w.ctl.settle();
+  assert.deepEqual(w.backs, [], 'nothing is brought back: the run does not move');
+  assert.equal(db.kv(`${PLACE}${r}`), 'remote');
+  assert.deepEqual(w.pushes, []);
 });
 
 test('with no local slot free it takes a Railway cell', async () => {

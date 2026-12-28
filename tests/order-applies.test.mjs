@@ -312,7 +312,7 @@ test('a started build whose tracker rank drops below its waiting siblings keeps 
 // that may go to the other machine counted a seat each in the withdraw plan and pushed running builds out of it, one build stopped three
 // times in two minutes. The start plan could not start those tickets either (no remote cell free, one local cell). Only an Urgent
 // ticket that the start plan cannot start takes the cell of a running build.
-function crowded(db, urgent = false, locals = ['l1', 'l2']) {
+function crowded(db, urgent = false, locals = ['l1', 'l2'], urgentRepo = 'x') {
   const remote = remoteOf({ cmd: ['runner'], slots: 2, repos: ['x'] });
   const ctl = createController(db, { lanes: [lane({ slots: 5 })], slots: 5, runbooks, code: { ok: () => new Promise(() => {}) }, adapters: { agent: { remoteSlots: remote, finish: async () => {} } } });
   for (const [id, where] of [['r1', 'remote'], ['r2', 'remote'], ...locals.map(l => [l, 'local'])]) {
@@ -320,7 +320,7 @@ function crowded(db, urgent = false, locals = ['l1', 'l2']) {
     assert.ok(db.startRun({ id: `${id}#1`, ticket: id, job: 'build', lane: 'x', ttl: 600_000, runbook: runbooks.build, owner: 'me' }));
     if (where === 'remote') db.kv(`${PLACE}${id}#1`, 'remote');
   }
-  for (const id of ['h1', 'h2', 'h3']) db.upsertTicket(T(id, 'a', urgent && id === 'h1' ? { priority: 1 } : {}));
+  for (const id of ['h1', 'h2', 'h3']) db.upsertTicket(T(id, 'a', urgent && id === 'h1' ? { priority: 1, repo: urgentRepo } : {}));
   db.placeOutcome('a', { order: 0 }); db.placeOutcome('b', { order: 1 });
   return ctl;
 }
@@ -333,9 +333,9 @@ test('2 of 3 local cells in use, the other machine full and tickets placed highe
   for (const id of ['r1', 'r2', 'l1', 'l2']) assert.ok(['running', 'done'].includes(db.run(`${id}#1`).state), `${id} goes on`);
 });
 
-test('an Urgent ticket that the start plan can start in a free local cell stops nothing', async () => {
+test('an Urgent ticket that only this Mac can host and the start plan can start in a free local cell stops nothing', async () => {
   const db = open(':memory:', { now: clock() });
-  const ctl = crowded(db, true);
+  const ctl = crowded(db, true, ['l1', 'l2'], 'here');
   for (let i = 0; i < 3; i++) await ctl.tick();
   assert.deepEqual(db.runs().filter(r => r.withdrawn_by === 'order').map(r => r.ticket), []);
 });

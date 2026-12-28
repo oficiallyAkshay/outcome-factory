@@ -90,7 +90,7 @@ test('with no reading of the other machine, its slots stay at the setting and on
   busy.far.thermal = null;
   busy.far.load = 5; // over the default load guard: no new run goes there
   await busy.ctl.tick();
-  assert.deepEqual(busy.places(), ['F1 local', 'F2 local', 'H1 local'], 'the load limit holds the remote slots');
+  assert.deepEqual(busy.places(), ['H1 local', 'H2 local', 'H3 local'], 'the load limit holds the remote slots; the far tickets wait, this Mac takes only work no other place can host');
   assert.equal(busy.db.heat(), null);
 });
 
