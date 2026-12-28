@@ -926,23 +926,23 @@ stops now, a busy one too. It answers `{ closed, cells: [{ id, gone }] }`; `gone
 Without a burst block it answers 409. The burst then stays stopped: `POST /api/burst/start` starts it again on the next tick and answers
 `{ started }`, false when it was not stopped (409 without a burst block).
 
-`PUT /api/config/slots` with `{ "total": 10, "remote": 4 }` sets the machine total (the config key `slots`) and the remote cells
-(`adapters.agent.remoteSlots.slots`) in one write, and answers `{ "total", "local", "remote" }`. Both are whole numbers, `total`
-at least 1 and `remote` from 0 to `total`; a body that breaks a rule answers 400 with that rule and writes nothing. Remote cells
-with no `adapters.agent.remoteSlots` in the config, or a total the lanes' own slots do not add up to (only lanes by label share
-the machine total), answer 409 with the reason. The placing rule and `GET /api/cells` take the counts at once, with no restart. A
-lower remote count stops no run on the other machine: no new run goes there until fewer run than the count.
+`PUT /api/config/slots` with any of `{ "production-mac": 4, "railway": 3, "this-mac": 6 }` sets each count it names and changes no
+other, and answers all three. Each is a whole number of 0 or more (`production-mac` and `this-mac` up to 1000, `railway` up to
+`burst.maxCells`), or `null` to go back to the value in the settings file; a body that breaks a rule answers 400 with that rule and
+writes nothing. `production-mac` with no `adapters.agent.remoteSlots` in the config answers 409. No count limits another: no total is
+stored or read. The placing rule and `GET /api/cells` take the counts at once, with no restart. A lower count stops no run there: no
+new run goes there until fewer run than the count.
 
 Every slot count is written through one function and kept in one table on the board, `slot_counts`: one row for each change, with
-the time, the name (`total`, `other-mac`, `railway`), the old value, the new value and the source (`app or API`, `command` or
+the time, the name (`production-mac`, `railway`, `this-mac`), the old value, the new value and the source (`app or API`, `command` or
 `first start`). The old value of a row is the new value of the row before it, and the newest row of a name is the count in force. A
-write of the value already in force adds no row. `total` is 1 to 1000, `other-mac` is 0 to `total` and `railway` is 0 to
-`burst.maxCells`; a refused write changes nothing and names the fault. `PUT /api/config/slots`, `PUT /api/cells/limits` (its
-`remote` is `other-mac` and its `burst` is `railway`; `null` goes back to the value in the settings file and records that change) and
-`outcome-factory slots set <name> <n>` all call it, and it writes the settings file too, so the file shows the same numbers. The
-engine reads the counts from the table. A hand edit of a count in the file changes nothing and is never recorded: one alarm names
-both numbers and the command to run. The engine Mac count is `total` less `other-mac`. `GET /api/config/slots` answers
-`{ used, changes }`: the counts the engine uses and every row, oldest first.
+write of the value already in force adds no row. The rows of the old `total` and `other-mac` stay as the record: at the first start
+`this-mac` is the old total less the old `other-mac`, and `production-mac` is the old `other-mac`. `PUT /api/config/slots`,
+`PUT /api/cells/limits` (its `remote` is `production-mac` and its `burst` is `railway`; `null` goes back to the value in the settings
+file and records that change) and `outcome-factory slots set <name> <n>` all call it, and it writes the settings file too, so the
+file shows the same numbers. The engine reads the counts from the table. A hand edit of a count in the file changes nothing and is
+never recorded: one alarm names both numbers and the command to run. `GET /api/config/slots` answers `{ used, changes }`: the counts
+the engine uses and every row, oldest first.
 
 `GET /api/config/models` answers `{ "models" }`: the model of each kind of job. `PUT /api/config/models` with
 `{ "build": "sonnet", "review": "opus" }` changes the ones it names and answers the same shape. The jobs are `build` (every ticket
