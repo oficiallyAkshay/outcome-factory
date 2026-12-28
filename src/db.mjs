@@ -2311,8 +2311,8 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     limitAsks: (service, kind, since = 0) => st('SELECT run, kind, asked, opened FROM limiter_asks WHERE service=? AND kind=? AND asked>=? ORDER BY asked').all(service, kind, since),
     limitFault: (service, kind, run, cause) => { st('INSERT INTO limiter_faults (service,kind,run,cause,at) VALUES (?,?,?,?,?)').run(service, kind, run, String(cause).slice(0, 300), now()); },
     // The failed writes, oldest first: { service, kind, run, cause, at }.
-    limitFaults: ({ service, kind, since = 0 } = {}) => st('SELECT service, kind, run, cause, at FROM limiter_faults WHERE at>=? ORDER BY id').all(since)
-      .filter(x => (!service || x.service === service) && (!kind || x.kind === kind)),
+    limitFaults: ({ service, kind, since = 0 } = {}) => st('SELECT service, kind, run, cause, at FROM limiter_faults WHERE at>=? AND (? IS NULL OR service=?) AND (? IS NULL OR kind=?) ORDER BY id')
+      .all(since, service || null, service || null, kind || null, kind || null),
     // The limiter's record, oldest first: { service, kind, event, at }; narrowed by service, kind, event and a time to start from.
     limitLogs: ({ service, kind, event, since = 0 } = {}) => st(`SELECT service, kind, event, at FROM limiter_log WHERE at>=? ${service ? 'AND service=?' : ''} ${kind ? 'AND kind=?' : ''} ${event ? 'AND event=?' : ''} ORDER BY id`)
       .all(since, ...[service, kind, event].filter(Boolean)),
