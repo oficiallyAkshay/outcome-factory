@@ -92,7 +92,7 @@ export async function watcherTrialAtStart({ guard, root, run }) {
 
 // A job the watcher still lists although its leader is gone, while a process of its group lives: the pass ends these each second, so one
 // still there after a short wait is a process of an ended job left alive.
-const groupAlive = g => { try { process.kill(-g, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+const groupAlive = g => alive(-g);
 function leftOver(dir) {
   let list; try { list = JSON.parse(readFileSync(listFile(dir), 'utf8')); } catch { return 0; }
   return Object.entries(list.jobs ?? {}).filter(([k, e]) => !alive(Number(k)) && Object.keys(e.groups ?? {}).some(g => groupAlive(Number(g)))).length;

@@ -4,17 +4,20 @@
 // of the engine, so the keeper does too: it carries no job tag. When it ends, the worker's browser is ended with it.
 import { createServer } from 'node:http';
 import { randomBytes } from 'node:crypto';
-import { readFileSync, writeFileSync, chmodSync } from 'node:fs';
+import { readFileSync, writeFileSync, chmodSync, mkdirSync, renameSync } from 'node:fs';
+import { join } from 'node:path';
+import { removeInside, filesIn, seenOf } from './browser-cleanup.mjs';
 import { execFileSync } from 'node:child_process';
 import { openLink } from './cdp-link.mjs';
 import { Registry, ENGINE } from './tab-owners.mjs';
+import { sleep } from './time.mjs';
 import { startRelay, DESKTOP } from './tab-relay.mjs';
 import { alive } from './proc-start.mjs';
 
 const psOf = pid => { try { return String(execFileSync('ps', ['-p', String(pid), '-o', 'command='], { encoding: 'utf8' })); } catch { return ''; } };
 
 // opts: { ws, http, record, chromePid, dir, token }. Resolves { control, relay, stop, registry } once both servers listen.
-export async function startKeeper({ ws, http, record = null, chromePid = null, dir = null, token = randomBytes(16).toString('hex'), exit = () => {}, WebSocketImpl, fetchImpl = fetch } = {}) {
+export async function startKeeper({ ws, http, record = null, chromePid = null, dir = null, downloads = null, token = randomBytes(16).toString('hex'), exit = () => {}, WebSocketImpl, fetchImpl = fetch } = {}) {
   const link = await openLink(ws, { WebSocketImpl });
   const registry = new Registry(), keys = new Map(); // key -> runId
   const sized = async targetId => {
@@ -22,6 +25,19 @@ export async function startKeeper({ ws, http, record = null, chromePid = null, d
   };
   link.on('Target.targetCreated', ({ targetInfo: i }) => { if (i?.type === 'page' && registry.learn(i)) sized(i.targetId); });
   link.on('Target.targetDestroyed', ({ targetId }) => registry.forget(targetId));
+  const seen = new Map(); // runId -> Map(host -> { url }) the pages its tabs loaded
+  link.on('Target.targetInfoChanged', ({ targetInfo: i }) => { const r = i?.type === 'page' ? registry.ownerOf(i.targetId) : null; if (r) seenOf(seen, r, i.url); });
+  // Downloads of a tab go to its run's folder: the browser saves each file under a staging name, and the event that names its frame
+  // (the tab's id) says whose it is.
+  const going = new Map(); // guid -> { runId, name }
+  link.on('Browser.downloadWillBegin', ({ guid, frameId, suggestedFilename }) => { const runId = registry.ownerOf(frameId); if (runId && downloads) going.set(guid, { runId, name: String(suggestedFilename || guid).replace(/[^\w. -]/g, '_').slice(0, 100) || 'file' }); });
+  link.on('Browser.downloadProgress', ({ guid, state }) => {
+    const d = going.get(guid); if (!d || state === 'inProgress') return;
+    going.delete(guid);
+    if (state !== 'completed') return;
+    try { const to = join(downloads, d.runId); mkdirSync(to, { recursive: true }); renameSync(join(downloads, '.incoming', guid), join(to, d.name)); } catch {}
+  });
+  if (downloads) { try { mkdirSync(join(downloads, '.incoming'), { recursive: true }); await link.send('Browser.setDownloadBehavior', { behavior: 'allowAndName', downloadPath: join(downloads, '.incoming'), eventsEnabled: true }); } catch {} }
   await link.follow();
   const pages = async () => (await (await fetchImpl(`${http}/json/list`)).json()).filter(t => t.type === 'page');
   for (const t of await pages()) registry.claim(t.id, ENGINE); // a tab the browser opened itself belongs to the engine's own look
@@ -37,6 +53,22 @@ export async function startKeeper({ ws, http, record = null, chromePid = null, d
     onClaim: sized,
   });
   const cdpOf = key => `http://127.0.0.1:${relay.port}/${key}`;
+  // Closes tabs without the page's "leave this page?" question; returns how many are still open.
+  const shut = async ids => {
+    let left = 0;
+    for (const t of ids) {
+      try { await link.send('Target.closeTarget', { targetId: t }); } catch { left++; continue; }
+      registry.forget(t);
+    }
+    // The browser lists a closed tab for a moment more: wait for the state, up to 3 seconds.
+    let open = ids;
+    for (let i = 0; i < 60 && open.length; i++) {
+      const now = new Set((await pages().catch(() => [])).map(t => t.id));
+      open = ids.filter(t => now.has(t));
+      if (open.length) await sleep(50);
+    }
+    return Math.max(open.length, left);
+  };
   const owned = async () => registry.owned((await pages()).map(t => ({ targetId: t.id })), relay.reach());
   const orders = {
     async register({ runId }) {
@@ -45,7 +77,24 @@ export async function startKeeper({ ws, http, record = null, chromePid = null, d
       registry.start(runId);
       return { key, cdp: cdpOf(key) };
     },
-    async end({ runId }) { registry.end(runId); for (const [k, r] of keys) if (r === runId) keys.delete(k); return { ok: true }; },
+    // A run's end: its key stops, every tab it owns (pop-ups too) is closed without the "leave this page?" question, its downloads go.
+    async end({ runId }) {
+      const hosts = [...(seen.get(runId)?.keys() ?? [])], urls = [...(seen.get(runId)?.values() ?? [])];
+      const mine = registry.mineOf(runId);
+      registry.end(runId); for (const [k, r] of keys) if (r === runId) keys.delete(k);
+      const left = await shut(mine);
+      seen.delete(runId);
+      let files = 0;
+      if (downloads) { removeInside(downloads, join(downloads, runId)); files = filesIn(downloads, join(downloads, runId)); }
+      return { ok: true, tabsLeft: left, filesLeft: files, hosts, urls };
+    },
+    // Every tab whose run is not running (a run that crashed): closed at the next look.
+    async sweep() {
+      const orphans = [...registry.tabs].filter(([, r]) => !registry.running(r)).map(([t]) => t);
+      const left = await shut(orphans);
+      for (const r of new Set([...registry.tabs.values()])) if (!registry.running(r) && !registry.mineOf(r).length) seen.delete(r);
+      return { closed: orphans.length - left, tabsLeft: left };
+    },
     // The engine alone sets cookies: the cookies come in this order and go to the browser; no relay carries the command.
     async cookies({ cookies }) { await link.send('Storage.setCookies', { cookies }); return { count: cookies.length }; },
     async owned() { return { owned: await owned() }; },
