@@ -225,6 +225,23 @@ test('a failing check counts when main is green, still running or holds no run o
   assert.deepEqual((await view([{ id: 2, name: 'lint', status: 'completed', conclusion: 'failure' }, { id: 1, name: 'lint', status: 'completed', conclusion: 'success' }]).checks(3)).failing, [], 'newest run on main red');
 });
 
+// Replay of the stuck landing of a pull request whose `gate` failed only because its jobs were cancelled, while the newest `gate` run on
+// main was cancelled too (each push to main cancels the run before it). A cancelled run on main says nothing of main: the failure stays
+// the branch's, so the agent is told of a failed check and not "open and not merged" again and again.
+test('a check cancelled on main is no proof that main is red', async () => {
+  const gh = async (cmd, args) => {
+    const line = [cmd, ...args].join(' ');
+    if (line.includes('api rate_limit')) return JSON.stringify({ resources: { core: { remaining: 5000, reset: 9e9 }, graphql: { remaining: 5000, reset: 9e9 } } });
+    if (line.includes('commits/main/check-runs')) return JSON.stringify({ check_runs: [{ id: 1, name: 'gate', status: 'completed', conclusion: 'cancelled' }] });
+    if (line.startsWith('gh pr view')) return JSON.stringify({ state: 'OPEN', baseRefName: 'main', statusCheckRollup: [{ __typename: 'CheckRun', name: 'gate', status: 'COMPLETED', conclusion: 'FAILURE' }] });
+    return '';
+  };
+  const hub = github({ repo: 'o/r', run: gh });
+  const checks = (await hub.pr(3)).checks;
+  assert.deepEqual(checks.failing, ['gate']);
+  assert.equal(checks.onMain, undefined);
+});
+
 // The failing log of a run that holds several failed jobs keeps every job's own last lines: a long job never crowds the others out
 // (a pull request whose `gate` failed for its `note` job, behind a long test job, was sent its fix rounds without that job's line).
 test('the failing log gives each failed job its share, so a long job never crowds out the others', () => {
