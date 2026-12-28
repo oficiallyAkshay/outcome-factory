@@ -7,16 +7,37 @@ outcome-factory chats check cases [--why] [--config <file>]
 outcome-factory chats check runs [--why] [--config <file>]
 ```
 
-The checks of the one chat that every object with a contract has (a question, a proof). Each check is filled in by its own ticket. Until then it prints no number, says on the error line what is missing, and exits with code 1. `answers` is filled in. A number that nothing measures would read as a pass. `--why` gives the reply and the reason of each miss of `answers`; the other checks take it and change nothing.
+The checks of the one chat that every object with a contract has (a question, a proof). Each check is filled in by its own ticket. Until then it prints no number, says on the error line what is missing, and exits with code 1. `opens` and `answers` are filled in. A number that nothing measures would read as a pass. `--why` gives the reply and the reason of each miss of `answers`; the other checks take it and change nothing.
 
 | Check | Will count |
 | --- | --- |
-| `opens` | The presses of every kind that kept their start and their end. |
+| `opens` | The presses of every kind that kept their start and their end. Filled in. |
 | `answers` | The replies of every kind that came whole. |
 | `cases` | The cases each kind must show. |
 | `runs` | The runs of the chat check on every kind. |
 
 The question checks are unchanged: `outcome-factory questions check chat-opens` and `questions check chat-replies` give the same numbers on the same records ([questions](questions.md)).
+
+## opens
+
+`outcome-factory chats check opens [--why]` prints twice the smaller of two runs: the newest good presses in a row on proofs, and on questions. It is 0 until both kinds have a run, so presses on questions only give 0. Read only. It reads the records of every kind (`chats-press:`, written by `POST /api/chat-presses` and its end); `questions check chat-opens` reads its own records and is unchanged.
+
+| A press | Effect on its kind's run |
+| --- | --- |
+| A working field within 2 seconds | Adds 1. |
+| A working field after 2 seconds | Adds nothing. |
+| Failed, no field, or no end after 10 seconds | Sets the run to 0. |
+| The closed note on an open object | Sets the run to 0. |
+| The closed note on a closed object | Adds nothing and sets nothing back. |
+| Left early: the owner closed or left before 10 seconds with no working field yet (end `left`) | Adds nothing and sets nothing back. |
+| A test press: on `press-test` or `planted-pages`, or sent with `test: true` or a `session` of `run` or `review` | Stored. Adds nothing, sets nothing back and files no ticket. |
+
+- **The panel.** A press carries the version of the panel (`version`). Only presses of the newest version count: a change of the panel's code sets both runs back to 0.
+- **A real press** ends with `field: { enabled, focused }`: the field must be enabled and have the focus, and no typed text is needed. A planted press always types.
+- **The planted press** runs every 15 minutes, by turns on a planted open proof and a planted open question. Of each four on one kind, one holds the earlier messages back 5 seconds and a different one comes from the closed planted object to the open one with no reload. The planted objects show in no list and never reach a model. A failed one keeps a picture of the page (`state/chat-press` beside the database).
+- **`--why`** names each press that set a run back and its cause, and each kind that has no planted press yet.
+- **A miss** is filed once under the line named by `chat.opensOutcome` (with `chat.opensLine`; with none, nothing is filed), in the repository `chat.opensRepo` names, else the one of the answers check, with its record and the order to write the failing test first. A miss that an open ticket covers (same kind, place and cause) joins that ticket.
+- **No number.** A store it cannot read prints nothing and exits with code 1.
 
 ## answers
 

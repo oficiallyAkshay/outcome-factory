@@ -5,6 +5,7 @@
 // the engine runs none, and the owner presses it through that action's own route. A reply that is stopped keeps the part that came;
 // one that sends nothing for IDLE_MS, or that a dropped connection or a restart cuts, ends as failed, keeps its part and can be sent again.
 import { kindOf } from './chat-kinds.mjs';
+import { isPlanted } from './chat-planted.mjs';
 import { writingContract } from './chat-contract.mjs';
 import { pickFiles, readFiles } from './chat-files.mjs';
 import { chatErrorLine, isErrorText, CHAT_CHARS, REPLY_MS } from './question-chat.mjs';
@@ -96,6 +97,7 @@ export function prepareChat(db, agent, { kind, id, text, files: refs, retry = nu
   const state = c.closed(db, id);
   if (!state) return { status: 404, error: `no such ${c.noun}` };
   if (state.closed) return { status: 409, error: state.words };
+  if (isPlanted(id)) return { status: 409, error: `a planted ${c.noun} takes no message` }; // no model is ever called for a planted object
   let mid = retry;
   if (retry) {
     const m = readMessages(db, kind, id).find(x => x.id === retry && x.from === 'owner');
