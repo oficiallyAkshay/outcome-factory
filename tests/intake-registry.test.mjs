@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { open, INTAKE_FAMILIES, checkFamilies, ownerOfKey } from '../src/db.mjs';
 import { hold, settle, release } from '../src/limiter.mjs';
@@ -43,4 +44,15 @@ test('the limiter writes its state on a strict database: a turn, its settling an
   settle(strict, 'github', 'pr.new', 'run-1', 'pass');
   assert.doesNotThrow(() => release(strict, 'github', 'run-1'));
   assert.ok(JSON.parse(strict.kv('limiter:github')));
+});
+
+// The serve process writes on a strict database; a name it forgot to declare answered 500 after an update was installed (2026-12-27).
+test('every name bin/of.mjs keeps in the intake table is declared', () => {
+  const src = readFileSync(new URL('../bin/of.mjs', import.meta.url), 'utf8');
+  const names = [...src.matchAll(/\bkv\('([^']+)'/g)].map(m => m[1]);
+  assert.ok(names.includes('update:last'));
+  for (const name of names) assert.ok(ownerOfKey(name), name);
+  const strict = open(':memory:', { families: true });
+  strict.kv('update:last', '1');
+  assert.equal(strict.kv('update:last'), '1');
 });
