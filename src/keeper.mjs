@@ -145,6 +145,8 @@ export async function startKeeper({ ws, http, record = null, chromePid = null, d
       } finally { plant = null; await server.close(); }
     },
     async guard() { return { guard: lastPlant?.guard ?? null, route: lastPlant?.route ?? null, fault: guardFault }; },
+    // Every tab whose run is not running, for the routine check.
+    async orphans() { return { tabs: [...registry.tabs].map(([id, run]) => ({ id, run })).filter(t => !registry.running(t.run)) }; },
     async tabs({ runId }) { return { tabs: registry.mineOf(runId) }; },
   };
   const control = createServer((req, res) => {
