@@ -156,7 +156,7 @@ Every message in a question's chat ends in a reply or a named failure. A message
 | No reply and no failure mark after 90 seconds | Resets to 0. A younger message waits. |
 | A reply stored on another question than its message | Resets to 0. |
 
-The engine writes one log line for each fault of the reply agent or of a chat route: `<time> question-chat error <ticket> <message id, or - for a route> <text>`. The command reads the log (`--log <file>`, default `engine.log` beside the database). A line newer than the oldest counted message that no message shows as a named failure resets the count to 0. `--why` prints the number, then one line for each reset cause and each such log line. A store or a log it cannot read prints no number and exits 1, never 0.
+The engine writes one log line for each fault of the reply agent or of a chat route: `<time> question-chat error <ticket> <message id, or - for a route> <text>`. The command reads the log (`--log <file>`, default `engine.log` beside the database, else `serve.log` of the service in the home folder). A line newer than the oldest counted message that no message shows as a named failure resets the count to 0. `--why` prints the number, then one line for each reset cause and each such log line. A store or a log it cannot read prints no number and exits 1, never 0.
 
 ## Kept pages open
 

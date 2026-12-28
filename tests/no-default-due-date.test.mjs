@@ -88,7 +88,7 @@ test('waiting on a wake event: the event brings the review back', () => {
   wait(db, { wake: JSON.stringify({ events: ['pr.merged'] }) });
   assert.ok(hold(db, T0 + HOUR), 'held until it comes');
   clock.now = T0 + HOUR;
-  db.addEvent({ key: 'e1', source: 's', type: 'pr.merged', ticket: 'G', payload: {} });
+  db.addEvent({ key: 'e1', source: 's', type: 'pr.merged', ticket: 'G', payload: { number: 1 } });
   assert.equal(hold(db, T0 + 2 * HOUR), null);
 });
 

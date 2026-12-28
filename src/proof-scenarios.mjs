@@ -68,7 +68,7 @@ const close = (db, id) => db.upsertTicket({ id, source: 's', intent: 'closed' })
 // Each event trigger, with how the engine stores it when it arrives.
 const ARRIVE = {
   'ticket-done': db => db.addEvent({ key: 'e', source: 's', type: 'ticket.upsert', ticket: 'G-s1', payload: { intent: 'closed' } }),
-  'pr-merged': db => db.addEvent({ key: 'e', source: 'github', type: 'pr.merged', ticket: 'G-s1' }),
+  'pr-merged': db => db.addEvent({ key: 'e', source: 'github', type: 'pr.merged', ticket: 'G-s1', payload: { number: 1 } }),
   'ci-finished': db => db.addEvent({ key: 'e', source: 'github', type: 'check.finished', ticket: 'G' }),
   'release-published': db => db.addEvent({ key: 'e', source: 'github', type: 'release.published', ticket: null, payload: { repo: 'scratch/r', tag: 'v1.0.0' } }),
   'run-ended': db => { db.setIntent('G-s1', 'open'); db.startRun({ id: 'G-s1#1', ticket: 'G-s1', job: 'build' }); db.moveRun('G-s1#1', ['running'], 'done'); db.setIntent('G-s1', 'closed'); },
