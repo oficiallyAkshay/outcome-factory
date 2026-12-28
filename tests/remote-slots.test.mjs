@@ -218,7 +218,7 @@ test('placement: a listed repository takes a remote cell first, every other run 
   const start = (id, where) => { assert.ok(db.startRun({ id: `${id}#1`, ticket: id, job: 'build', lane: 'x', owner: 'me' })); if (where === 'remote') db.kv(`${PLACE}${id}#1`, 'remote'); };
   assert.equal(placeRun(db, add('P1', 'priv'), { remote: null, total }), 'local', 'off: every run is local and nothing limits it');
   for (const id of ['P1', 'P2']) { assert.equal(placeRun(db, add(id, 'priv'), { remote, total }), 'remote'); start(id, 'remote'); }
-  assert.equal(placeRun(db, add('P3', 'priv'), { remote, total }), 'local', 'the remote cells are full: a listed repository may take the local cell');
+  assert.equal(placeRun(db, add('P3', 'priv'), { remote, total }), null, 'the remote cells are full: a listed repository waits for them, never takes this Mac');
   assert.equal(placeRun(db, add('O1', 'open'), { remote, total }), 'local', 'a repository that is not listed never goes there');
   start('O1', 'local');
   assert.equal(placeRun(db, add('O2', 'open'), { remote, total }), null, 'the one local cell is taken: the run waits');
@@ -1249,7 +1249,7 @@ test('jobs that fail there in a row with the same words: new runs stop going the
     const e = await rig.go().catch(x => x);
     assert.equal(e.remote, true);
     assert.equal(Number(rig.db.kv(DOWN)), rig.now() + 300_000);
-    assert.equal(placeRun(rig.db, other, at), 'local', 'a new run starts here, not there');
+    assert.equal(placeRun(rig.db, other, at), null, 'a new run waits for the other machine, and does not start here');
     assert.equal(rig.db.kv(`${PLACE}T-1#1`), 'remote', 'the failed run keeps its place for its next try');
   } finally { rig.done(); }
 });

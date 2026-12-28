@@ -87,14 +87,14 @@ test('a build that started past a ticket with no place is not stopped for it, an
   await w.end();
 });
 
-test('a ticket that may go to the other machine and finds both sides full says so', async () => {
+test('a ticket that may go to the other machine and finds it full waits for it and says so', async () => {
   const db = open(':memory:', { now: clock() });
   const w = rig(db);
   for (const id of ['l1', 'l2', 'l3']) w.run(id, 'near');
   for (const id of ['r1', 'r2', 'r3', 'r4', 'r5']) w.run(id, 'far');
   db.kv(`${LIMIT}remote`, '5'); // the owner's limit: 5 remote cells, all in use; the machine total still has 3 slots
   w.ready('s1', 'far');
-  assert.equal(w.why('s1'), 'waits for a free slot on this machine or the other one');
+  assert.equal(w.why('s1'), 'waits for a free slot on the Production Mac or on Railway: this Mac takes only work no other place can host');
   assert.equal(await w.ctl.tick(), 0);
   assert.equal(db.runsOf('s1').length, 0);
   await w.end();

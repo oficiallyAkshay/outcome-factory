@@ -7,7 +7,7 @@
 import { OPEN_RUN } from './stage.mjs';
 import { workingRuns, sideRuns, cancelled, GOES } from './router.mjs';
 import { PLACE, DOWN, DOWN_WHY, BOUND, DIRECT } from '../adapters/agent/remote.mjs';
-import { MOVED, burstCells, limitOf, placeOf, isAway, farLost, jobLeft, backgroundOn, PUSHFAULTS } from '../adapters/agent/cells.mjs';
+import { MOVED, burstCells, limitOf, placeOf, isAway, farLost, jobLeft, backgroundOn, PUSHFAULTS, staysHere } from '../adapters/agent/cells.mjs';
 import { freeSlots } from '../adapters/hosts.mjs';
 import { openBurst, railwayHeld, noRoomHold, noRoomRecheck, CELL, SLOT } from './burst.mjs';
 import { SIDE_JOBS, SIDE_LIMIT } from './job-kinds.mjs';
@@ -88,12 +88,12 @@ const otherOk = (db, ticket, remote, longestMs) => (ticket?.repo ? remote.repos.
 // A ticket that may take a burst cell: a cell may take its repository (cellRepos; a run with no repository never does).
 const cellsOk = (db, ticket, remote, longestMs) => !!ticket?.repo && (remote.cellRepos ?? remote.repos).includes(ticket.repo) && mayTake(db, RAILWAY, ticket, remote) && remoteFits(db, ticket, remote, longestMs);
 export const railwayFits = (db, ticket, remote, longestMs = 0) => !!remote && !noRoomHold(db) && cellsOk(db, ticket, remote, longestMs);
-// May a new pick, or a run placed again, take a slot of this machine? Always, unless the setting remoteSlots.thisMachine is `needed`:
-// then only a ticket that no other place can host. A place that is full, down or held still can, so the ticket waits for it. A place
-// with 0 slots cannot, nor can Railway with no burst open. A run already here goes on here (roomHere).
-export const needsHere = (db, ticket, remote, longestMs = 0) => remote?.thisMachine !== 'needed' || SIDE_JOBS.has(ticket?.job)
-  || !((limitOf(db, 'remote', remote.slots) > 0 && otherOk(db, ticket, remote, longestMs))
-    || ((openBurst(db) || burstCells(db).length) && limitOf(db, 'burst', 1) > 0 && cellsOk(db, ticket, remote, longestMs)));
+// May another place host this ticket, full or free? The Production Mac when it has slots and may take the ticket; a Railway cell when a
+// burst is open or a cell is up and may take it. A place that is full, down or held still can: the ticket waits for it.
+export const hostableElsewhere = (db, ticket, remote, longestMs = 0) => !!remote && ((limitOf(db, 'remote', remote.slots) > 0 && otherOk(db, ticket, remote, longestMs))
+  || ((openBurst(db) || burstCells(db).length) && limitOf(db, 'burst', 1) > 0 && cellsOk(db, ticket, remote, longestMs)));
+// May a new pick, or a run placed again, take a slot of this machine? Only a ticket that no other place can host, and side jobs.
+export const needsHere = (db, ticket, remote, longestMs = 0) => SIDE_JOBS.has(ticket?.job) || !hostableElsewhere(db, ticket, remote, longestMs);
 
 // Why a ticket with a need waits, in words for its card, or null: it has none, or a place that has it is free. free: the free slots of
 // each place { here, other, cells }.
@@ -209,6 +209,9 @@ export function roomHere(db, run, { remote, total, localCap = Infinity, reserved
   const kind = placeKind(placeOf(db, run.id));
   if (!SIDE_JOBS.has(run.job) && kind !== 'cells' && !mayRun(db, run.ticket ? db.ticket(run.ticket) : null, remote, kind)) return false; // this place lacks what it needs
   if (!remote || SIDE_JOBS.has(run.job) || isAway(db, run.id)) return true;
+  // A run that can move leaves this Mac; one that holds work that cannot move (a stay-here or bound mark, or a need only this Mac meets) goes on here.
+  const ticket = run.ticket ? db.ticket(run.ticket) : null;
+  if (ticket && !needsHere(db, ticket, remote) && !staysHere(db, run.id) && db.kv(`${BOUND}${run.id}`) === null) return false;
   return cells(db).local.length + reserved < Math.min(Math.max(0, total - remote.slots), localCap);
 }
 

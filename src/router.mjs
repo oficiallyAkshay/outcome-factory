@@ -927,7 +927,7 @@ export function explainer(db, L, { paused = false, all = null, seat = null, remo
       if (cut) return say('heat', `waits: the heat cap holds ${cut.machine} at ${cut.total} of ${cut.settings} slots, and this run may run only there${own.length ? `: ${own.join(', ')} ${own.length === 1 ? 'has' : 'have'} it` : ''}${noCell(t)}${note}`);
       return say('work-elsewhere', `waits: it may run only on this machine, and this machine has no slot${own.length ? `: ${own.join(', ')} ${own.length === 1 ? 'has' : 'have'} it` : ''}${noCell(t)}${note}`);
     }
-    if (st.passed.has(t.id) && sp?.needed?.(t) === false) return slotsFull(t, `waits for a free slot on the other machine or on Railway: this machine is kept for tickets that only it can run${noCell(t)}`, note);
+    if (st.passed.has(t.id) && sp?.needed?.(t) === false) return slotsFull(t, `waits for a free slot on the Production Mac or on Railway: this Mac takes only work no other place can host${noCell(t)}`, note);
     // Passed over for a place (planState, L.seat): its turn came and no cell of a kind it may take was free.
     if (st.passed.has(t.id)) return slotsFull(t, `${st.passed.get(t.id) ? 'waits for a free slot on this machine or the other one' : 'waits for a free local slot: it cannot go to the other machine now'}${noCell(t)}`, note);
     // Each ready ticket's place in its lane's line, counted once for every ticket this explainer explains.

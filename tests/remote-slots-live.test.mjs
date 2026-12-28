@@ -32,11 +32,11 @@ test('a lower remote count stops no run there, and no new run goes there until 4
   assert.equal(agent.remoteSlots.slots, 4);
   assert.equal(agent.setRemote(far(4)), false, 'the same settings again change nothing');
   for (let i = 1; i <= 6; i++) assert.equal(db.run(`R${i}#1`).state, 'running', 'a lower count stops no run');
-  assert.equal(placeRun(db, add('N1'), { remote: agent.remoteSlots, total }), 'local', '6 run there: no new remote placement');
+  assert.equal(placeRun(db, add('N1'), { remote: agent.remoteSlots, total }), null, '6 run there: no new remote placement, and a new run waits rather than take this Mac');
   db.moveRun('R1#1', ['running'], 'done');
-  assert.equal(placeRun(db, db.ticket('N1'), { remote: agent.remoteSlots, total }), 'local', '5 run there: still none');
+  assert.equal(placeRun(db, db.ticket('N1'), { remote: agent.remoteSlots, total }), null, '5 run there: still none, and it waits for the other machine');
   db.moveRun('R2#1', ['running'], 'done');
-  assert.equal(placeRun(db, db.ticket('N1'), { remote: agent.remoteSlots, total }), 'local', '4 run there: the cells are full');
+  assert.equal(placeRun(db, db.ticket('N1'), { remote: agent.remoteSlots, total }), null, '4 run there: the cells are full, so it waits');
   db.moveRun('R3#1', ['running'], 'done');
   assert.equal(placeRun(db, db.ticket('N1'), { remote: agent.remoteSlots, total }), 'remote', '3 run there: a cell is free');
 });
@@ -45,7 +45,7 @@ test('a higher remote count: the next listed run takes a remote cell', () => {
   const { db, add, start } = board();
   const agent = cliAgent({ run: async () => '', remoteSlots: far(4) });
   for (let i = 1; i <= 4; i++) { assert.equal(placeRun(db, add(`R${i}`), { remote: agent.remoteSlots, total }), 'remote'); start(`R${i}`); }
-  assert.equal(placeRun(db, add('N1'), { remote: agent.remoteSlots, total }), 'local', 'the 4 cells are full');
+  assert.equal(placeRun(db, add('N1'), { remote: agent.remoteSlots, total }), null, 'the 4 cells are full: it waits for them');
   agent.setRemote(far(6));
   assert.equal(placeRun(db, db.ticket('N1'), { remote: agent.remoteSlots, total }), 'remote');
 });

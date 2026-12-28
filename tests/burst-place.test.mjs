@@ -70,7 +70,7 @@ test('each source has its own limit, changed with no restart; a lower limit lets
     db.upsertTicket({ id: 'T1', source: 'test', job: 'build', repo: 'priv' });
     // Production: the limit set in the app wins over remoteSlots.slots at the next placement.
     db.kv(`${LIMIT}remote`, 0);
-    assert.equal(placeRun(db, db.ticket('T1'), { remote, total }), 'local');
+    assert.equal(placeRun(db, db.ticket('T1'), { remote, total }), null) // Railway is open and may take it: it waits for Railway, never takes this Mac;
     assert.equal(cellView(db, { remote, total, burst }).limits.remote, 0);
     db.kvDelete(`${LIMIT}remote`);
     assert.equal(placeRun(db, db.ticket('T1'), { remote, total }), 'remote');
@@ -128,12 +128,12 @@ test('the controller counts the tickets that wait for a cell, ticks the cells, a
   for (const id of ['T1', 'T2', 'T3']) db.upsertTicket({ id, source: 'local', title: id, job: 'build', intent: 'open', parent: 'H', outcome: 'H', blockers: [], repo: 'priv' });
   await c.tick();
   const placed = () => db.openRuns().map(r => db.kv(`${PLACE}${r.id}`) ?? 'local').sort();
-  assert.deepEqual(placed(), ['local', 'remote'], 'one remote, one local; the third waits');
-  assert.equal(db.kv(WANT), '1', 'and is counted as waiting for a cell');
+  assert.deepEqual(placed(), ['remote'], 'one remote; the others wait for a place and never take this Mac');
+  assert.equal(db.kv(WANT), '2', 'and are counted as waiting for a cell');
   await c.tick();
-  assert.deepEqual(placed(), ['burst:svc-9', 'local', 'remote'], 'the cell came up on this tick: the third ticket takes it');
-  assert.deepEqual(ticks, [0, 1]);
-  assert.equal(db.kv(WANT), '0');
+  assert.deepEqual(placed(), ['burst:svc-9', 'remote'], 'the cell came up on this tick: the next ticket takes it');
+  assert.deepEqual(ticks, [0, 2]);
+  assert.equal(db.kv(WANT), '1');
 });
 
 // Live, 2026-12-22: a burst opened on a full machine, two runs took its two cells, and both were withdrawn within 2 minutes ("the
@@ -151,9 +151,9 @@ test('a run on a burst cell is not withdrawn while the machine is full: its cell
   await c.tick();
   await c.tick();
   const placed = () => db.runsIn('running').map(r => db.kv(`${PLACE}${r.id}`) ?? 'local').sort();
-  assert.deepEqual(placed(), ['burst:svc-9', 'local', 'remote']);
+  assert.deepEqual(placed(), ['burst:svc-9', 'remote']);
   for (let i = 0; i < 3; i++) await c.tick();
-  assert.deepEqual(placed(), ['burst:svc-9', 'local', 'remote'], 'the run on the cell keeps running');
+  assert.deepEqual(placed(), ['burst:svc-9', 'remote'], 'the run on the cell keeps running');
   assert.deepEqual(db.runsIn('cancelling', 'cancelled').map(r => r.end_reason), [], 'and no run is withdrawn');
 });
 
@@ -180,9 +180,9 @@ test('on a hot Mac a pick the burst lets in waits for a cell: nothing starts her
   const { db, c } = hotWorld();
   for (let i = 0; i < 4; i++) await c.tick();
   assert.equal(db.heat()?.total, 2);
-  assert.equal(db.runsIn('running').length, 2, 'two runs: the heat cap');
+  assert.equal(db.runsIn('running').length, 1, 'one run on the other machine: the heat cap holds this Mac and nothing starts here');
   assert.deepEqual(db.runsIn('cancelling', 'cancelled').map(r => `${r.ticket} ${r.withdrawn_by}`), [], 'and none withdrawn');
-  assert.equal(db.kv(WANT), '2', 'the other two wait for a cell');
+  assert.equal(db.kv(WANT), '3', 'the other three wait for a cell');
 });
 
 test('a run on a burst cell keeps its cell on a hot Mac, and the runs here stay at the cap', async () => {
