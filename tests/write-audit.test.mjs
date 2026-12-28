@@ -82,23 +82,21 @@ test('a ready ticket starts while the hourly read of every repository still runs
   answer.pop()(); await until(asked);
 });
 
-test('a pull request an agent opened on another machine is counted as made away and raises no alarm; one the engine never recorded still does', async () => {
+test('a pull request an agent made on another machine, recorded as made away, is still named when it took no turn', async () => {
   const f = mk();
   await auditWrites({ db: f.db, hubs: [hub([])], now: f.now() });
   f.at(EVERY);
   recordPull(f.db, { ticket: 'T-1', repo: 'acme/app', branch: 'of/b-away', number: 21, away: true });
-  recordPull(f.db, { ticket: 'T-2', repo: 'acme/app', branch: 'of/b-here', number: 22 });
   const shown = [
     { type: 'pr', id: 21, at: f.now() - 40 * MIN, mark: 'branch of/b-away' },
-    { type: 'pr', id: 22, at: f.now() - 40 * MIN, mark: 'branch of/b-here' },
     { type: 'pr', id: 23, at: f.now() - 40 * MIN, mark: 'branch of/b-unknown' },
   ];
   const r = await auditWrites({ db: f.db, hubs: [hub(shown)], now: f.now() });
-  assert.deepEqual(r.bypass.map(w => w.id), [22, 23], 'only a pull request recorded as made away is excused');
-  assert.equal(r.away, 1);
+  assert.deepEqual(r.bypass.map(w => w.id), [21, 23], 'no record excuses a pull request with no turn');
+  assert.ok(alarm(f), 'and the alarm names them');
 });
 
-test('a pull request with no turn and no record is held while it is young, then excused once its record came', async () => {
+test('a pull request with no turn is held while it is young, then named; a later record does not excuse it', async () => {
   const f = mk();
   await auditWrites({ db: f.db, hubs: [hub([])], now: f.now() });
   f.at(EVERY);
@@ -109,8 +107,7 @@ test('a pull request with no turn and no record is held while it is young, then 
   recordPull(f.db, { ticket: 'T-3', repo: 'acme/app', branch: 'of/b-late', number: 31, away: true });
   f.at(EVERY);
   const r2 = await auditWrites({ db: f.db, hubs: [hub([young])], now: f.now() });
-  assert.deepEqual(r2.bypass, [], 'the record that came later excuses it');
-  assert.equal(r2.away, 1);
+  assert.deepEqual(r2.bypass.map(w => w.id), [31]);
 });
 
 test('a repository that cannot be read does not hold the window of the others, so an old write is named once, not every pass', async () => {
@@ -126,20 +123,15 @@ test('a repository that cannot be read does not hold the window of the others, s
   assert.ok(seen[2] > seen[1], 'the readable repository reads from where its last pass ended');
 });
 
-test('a pull request with no record is excused when its branch names a ticket whose run had an agent on another machine', async () => {
+test('a pull request whose branch names a ticket run on another machine is named when it took no turn', async () => {
   const f = mk();
   await auditWrites({ db: f.db, hubs: [hub([])], now: f.now() });
   f.at(EVERY);
-  for (const id of ['T-8', 'T-9']) { f.db.upsertTicket({ id, source: 'test', title: id }, { by: 'engine' }); f.db.startRun({ id: `${id}#1`, ticket: id, job: 'build' }); }
+  f.db.upsertTicket({ id: 'T-8', source: 'test', title: 'T-8' }, { by: 'engine' }); f.db.startRun({ id: 'T-8#1', ticket: 'T-8', job: 'build' });
   f.db.tryOpen({ run: 'T-8#1', step: 'build/make', ticket: 'T-8', machine: 'cell:abc123' });
-  f.db.tryOpen({ run: 'T-9#1', step: 'build/make', ticket: 'T-9', machine: 'engine Mac' });
-  const shown = [
-    { type: 'pr', id: 41, at: f.now() - 40 * MIN, mark: `branch ${branchFor('T-8')}` },
-    { type: 'pr', id: 42, at: f.now() - 40 * MIN, mark: `branch ${branchFor('T-9')}` },
-  ];
+  const shown = [{ type: 'pr', id: 41, at: f.now() - 40 * MIN, mark: `branch ${branchFor('T-8')}` }];
   const r = await auditWrites({ db: f.db, hubs: [hub(shown)], now: f.now() });
-  assert.deepEqual(r.bypass.map(w => w.id), [42], 'only the ticket whose agent ran on the engine machine is named');
-  assert.equal(r.away, 1);
+  assert.deepEqual(r.bypass.map(w => w.id), [41]);
 });
 
 test('a hub that always fails does not freeze the audit upto, and is named in an alarm', async () => {
