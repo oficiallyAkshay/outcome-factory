@@ -4,7 +4,7 @@ import { resolve as resolvePath, join } from 'node:path';
 import { existsSync } from 'node:fs';
 // The built-in code steps and wait checks that runbooks name. A config may add its own module of steps.
 import { exec } from '../adapters/exec.mjs';
-import { takenOutBack, raise, titled as split, titleFaults, readingFaults, ASK_TITLE, titleBody, ruling, sendBack, answeredAsks, pickedYes, reviewYes, approvedLook, pickedBefore, asksWhichFixes } from './questions.mjs';
+import { takenOutBack, raise, titled as split, titleFaults, readingFaults, ASK_TITLE, titleBody, ruling, sendBack, answeredAsks, pickedYes, reviewYes, approvedLook, pickedBefore, asksWhichFixes, askedWords, readWords, readLookWords, ownerRedoKey } from './questions.mjs';
 import { askChildFindings, unaskedFindings, leftOutParts, OPEN_BACK, missingOf } from './build-findings.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { refuseCut } from './runner.mjs';
@@ -21,7 +21,7 @@ import { fileTree, fixLineOf, filePicksUnder, addLines } from './outcome-file.mj
 import { withKey, withAfterRow, withoutLine, stampKeys, doneWhenDetail, tracked, CLOSED_STAGE } from './stage.mjs';
 import { coveredBy, linkLine, engineRepo } from './fixes.mjs';
 import { ENGINE_LINE_TICKET, unservedLines } from './filing-check.mjs';
-import { sealReview, pageTicket, pageFiles, pageFaults, PAGE_METHOD_BACK } from './design-gate.mjs';
+import { sealReview, pageTicket, pageFiles, pageFaults, PAGE_METHOD_BACK, matchFaults, MATCH_BACK, designYes, saidAfter, readSaid } from './design-gate.mjs';
 import { SCREEN } from './seen-build.mjs';
 import { screenLines, mockLines, hasMock } from './seen-build.mjs';
 import { seenLineFaults, settleSeen, SEEN_LINE_BACK } from './seen-review.mjs';
@@ -46,6 +46,7 @@ import { writeProofs } from './proof-write.mjs';
 import { mergeBody, MERGE_ASK_BACK } from './merge-ask.mjs';
 import { hubFor } from './pr-home.mjs';
 import { event } from './until.mjs';
+import { engineUploaded } from './ticket-files.mjs';
 import { shapeFaults, withoutEmpty, ownerAnswerFaults, ownerAnswers, judgedRows, recordFindings, applyWatchAnswer, nameFixOutcome, askFindings, fixMerged, releasedFixes, heldFixes, noteRan, readFixes, revertFixes, reportStillSeen, regroupOnce, putGroups, lookKey, WATCH_MORE, WATCH_STOP } from './watch.mjs';
 
 const pullOf = (db, run) => db.pr(run) ?? (() => { throw new Error('no pull request opened in this run'); })();
@@ -66,15 +67,28 @@ const PICTURE = /\.(?:png|jpe?g|gif|webp|svg)$/i; // a file that shows a look
 // i ask specifically for another look").
 // Asked before the branch is pushed, so no pull request has a number yet: the question is then of the change that comes after the
 // ticket's last merge. A run that has a pull request (one opened by an older engine) keeps the question of that number.
-async function ownerYes(db, run, ticket, outputs, adapters) {
-  if (!needsLook(db, ticket)) return;
+// `design`: a design run, where nothing merges without the owner's yes, whatever the ticket's roles and pictures say.
+async function ownerYes(db, run, ticket, outputs, adapters, design) {
   const n = db.pr(run), next = `look${mergesOf(db, ticket.id).length + 1}`;
   const approvals = [n !== null && `merge:${ticket.id}:${n}`, `merge:${ticket.id}:${next}`].filter(Boolean), approval = approvals[0], id = n ?? next;
   const what = n === null ? 'The change' : `Pull request ${n}`;
   const q = db.entries(ticket.id, 'question').findLast(e => approvals.includes(e.body?.approval));
   // A no with words is work to do, not a stop (ruling): the run goes back with them, and the next change is asked about again.
-  const r = ruling(db, ticket.id, q, ['Merge it']);
-  if (r?.go) return;
+  let r = ruling(db, ticket.id, q, ['Merge it']);
+  const complete = adapters.agent?.complete && ((...x) => adapters.agent.complete(...x));
+  // A "Merge it" whose words already sent the change back is spent: the redone change is asked about, whatever was said before.
+  const again = !!r?.go && !!db.entrySeq(ownerRedoKey(ticket.id, q.round));
+  if (again) r = null;
+  if (r?.go) {
+    // "Merge it" with words that ask for a change is a no with those words; in a design run, so is a change written after it.
+    const a = db.entries(ticket.id, 'answer').find(x => x.round === q.round);
+    let words = askedWords(db, ticket.id, q.round, q.body, a.body);
+    if (words && await readWords(db, ticket.id, `look-read:${ticket.id}:${q.round}`, { question: q.body.text, picked: [r.choice], words }, complete) === 'go') words = '';
+    const later = !words && design ? saidAfter(db, ticket.id, a) : [];
+    if (later.length && await readSaid(db, ticket.id, later, { question: q.body.text, picked: [r.choice] }, complete) !== 'go') words = later.map(s => s.typed).join('\n');
+    if (!words) return;
+    r = { ...r, go: false, words, stop: false, sent: false };
+  }
   // A no he has answered past is spent: sending its words back after a later answer asked him the same pick again.
   const spent = r && !r.go && !r.sent && db.entries(ticket.id, 'answer').some(x => x.round > q.round);
   if (r?.stop && !spent) throw Object.assign(new Error('the owner did not approve the merge'), { kind: 'fatal' });
@@ -83,23 +97,36 @@ async function ownerYes(db, run, ticket, outputs, adapters) {
   const mine = Object.values(outputs).flatMap(o => (Array.isArray(o?.attachments) ? o.attachments : [])).filter(f => PICTURE.test(String(f)));
   const note = async (key, text) => { if (db.addEntry({ ticket: ticket.id, kind: 'note', key, body: { text } })) try { await adapters.tracker?.comment?.(ticket.id, text, key); } catch {} };
   // With no picture of a new look the question is never asked, for any ticket (OSS-5837): the change merges on green and the ticket says why.
-  if (!mine.length && !db.runsOf(ticket.id).some(r => db.runInputs(r.id).some(i => i.role === 'pictures'))) {
+  if (!design && !mine.length && !db.runsOf(ticket.id).some(r => db.runInputs(r.id).some(i => i.role === 'pictures'))) {
     await note(`no-look:${ticket.id}:${id}`, `No merge question: the change names no picture of a new look, so there is nothing for the owner to judge. ${what} merges when its checks pass.`);
     return;
   }
-  const yes = pickedYes(db, run, ticket.id) ?? reviewYes(db, ticket.id);
-  if (yes) {
-    // The tracker post is a courtesy: a failed or screened one never holds the merge he asked for.
-    await note(`pick-yes:${ticket.id}:${id}`, `No merge question: your pick on ${yes.ticket ? `${yes.ticket} ` : ''}question ${yes.round} (${yes.picked.join(', ')}) is your yes. ${what} merges.`);
-    return;
+  if (design) {
+    // Only a yes to a look this run shows, for a page a fresh reviewer passed (src/design-gate.mjs designYes).
+    const yes = !again && (outputs.match.skipped || !matchFaults(outputs).length)
+      && await designYes(db, run, ticket.id, { sealed: outputs.seal.sealed, out: outputs.ask, complete });
+    if (yes) {
+      await note(`look-yes:${ticket.id}:${id}`, `No merge question: you approved this look${yes.round ? ` on question ${yes.round}` : ''} (${yes.picked}), and nothing you wrote since asks for a change. ${what} merges.`);
+      return;
+    }
+  } else if (!again) {
+    await readLookWords(db, ticket.id, complete);
+    const yes = pickedYes(db, run, ticket.id) ?? reviewYes(db, ticket.id);
+    if (yes) {
+      // The tracker post is a courtesy: a failed or screened one never holds the merge he asked for.
+      await note(`pick-yes:${ticket.id}:${id}`, `No merge question: your pick on ${yes.ticket ? `${yes.ticket} ` : ''}question ${yes.round} (${yes.picked.join(', ')}) is your yes. ${what} merges.`);
+      return;
+    }
+    // He approved what the ticket showed him: a go-ahead on a question for his look with pictures, and no new picture since.
+    const seen = approvedLook(db, ticket.id);
+    if (seen && !mine.some(f => !seen.pictures.includes(String(f).split('/').pop()))) {
+      await note(`look-approved:${ticket.id}:${id}`, `No merge question: you approved the look on question ${seen.round} (${seen.picked}), and the change shows nothing new. ${what} merges.`);
+      return;
+    }
   }
-  // He approved what the ticket showed him: a go-ahead on a question for his look with pictures, and no new picture since.
-  const seen = approvedLook(db, ticket.id);
-  if (seen && !mine.some(f => !seen.pictures.includes(String(f).split('/').pop()))) {
-    await note(`look-approved:${ticket.id}:${id}`, `No merge question: you approved the look on question ${seen.round} (${seen.picked}), and the change shows nothing new. ${what} merges.`);
-    return;
-  }
-  const make = Object.values(outputs).find(o => o?.attachments?.length);
+  // A design run whose steps name no file still shows what was drawn.
+  const drawn = design ? outputs.draw?.design?.pictures?.filter(f => typeof f === 'string') : null;
+  const make = Object.values(outputs).find(o => o?.attachments?.length) ?? (drawn?.length ? { attachments: drawn } : undefined);
   const dir = make && (await adapters.agent?.dir?.({ run, ticket }));
   // A redo (a merge of main) may name no picture: the newest pictures any run of this ticket kept go with the question.
   const kept = make ? [] : db.runsOf(ticket.id).flatMap(r => db.runInputs(r.id)).filter(i => i.role === 'pictures').slice(-1).flatMap(i => JSON.parse(String(db.blob(i.hash).data)));
@@ -142,7 +169,8 @@ export function builtins(adapters, rules = {}) {
   // A build that changed nothing skips the look only when nothing of the ticket is off main: an earlier pull request may still be open.
   const look = async ctx => {
     const { db, run, ticket, outputs } = ctx;
-    if (needsLook(db, ticket) && !mayLand(db, run) && (!noPr(outputs) || await unlanded(ctx))) await ownerYes(db, run, ticket, outputs, adapters);
+    const design = !!(outputs.seal && outputs.match);
+    if ((design || needsLook(db, ticket)) && !mayLand(db, run) && (!noPr(outputs) || await unlanded(ctx))) await ownerYes(db, run, ticket, outputs, adapters, design);
     return null;
   };
   const code = {
@@ -167,6 +195,11 @@ export function builtins(adapters, rules = {}) {
       const faults = pageFaults(outputs);
       if (faults.length) { const msg = PAGE_METHOD_BACK(faults); throw Object.assign(new Error(msg), { reask: msg }); }
       return 'the brief, the reference board and a passed review are held';
+    },
+    'design.matched': ({ outputs }) => {
+      const faults = matchFaults(outputs);
+      if (faults.length) { const msg = MATCH_BACK(faults); throw Object.assign(new Error(msg), { reask: msg }); }
+      return 'a fresh reviewer passed the finished page';
     },
     'design.seal': async ({ db, run, ticket, outputs }) => sealReview(db, { dir: await adapters.agent?.dir?.({ run, ticket }), outputs, ticket, run }),
     'tracker.comment': async ({ db, run, ticket, outputs, step }) => {
@@ -283,7 +316,7 @@ export function builtins(adapters, rules = {}) {
     if (tracked(ticket, adapters.tracker?.name) && !db.entrySeq(`landed:${run}:${n}`)) {
       // The link of the pull request on the tracker ticket, with the screenshots the build gave and its differences from the mock.
       const kept = db.runInputs(run).filter(i => i.role === 'screens').at(-1), { screens = [], mock } = kept ? JSON.parse(String(db.blob(kept.hash).data)) : {};
-      for (const s of screens) try { s.url = await adapters.tracker.attach?.(ticket.id, { name: s.name ?? `${s.label}.png`, type: s.type ?? 'image/png', data: db.blob(s.hash).data }) ?? null; } catch { s.url = null; }
+      for (const s of screens) try { s.url = await adapters.tracker.attach?.(ticket.id, { name: s.name ?? `${s.label}.png`, type: s.type ?? 'image/png', data: db.blob(s.hash).data }) ?? null; engineUploaded(db, s.url); } catch { s.url = null; }
       try { await adapters.tracker.comment?.(ticket.id, [`Pull request merged: https://github.com/${own.slug}/pull/${n}`, ...screenLines(screens), ...mockLines(mock)].join('\n'), `merged:${run}:${n}`); } catch { /* the link is a courtesy: the merge stands */ }
       db.addEntry({ ticket: ticket.id, kind: 'finding', key: `landed:${run}:${n}`, body: { run, merged: n, head: p.head ?? null } });
     }

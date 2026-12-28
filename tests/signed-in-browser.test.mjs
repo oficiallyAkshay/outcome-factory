@@ -143,6 +143,39 @@ test('a port held by another profile is refused and nothing is started', async (
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
 
+// A stand-in old browser: holds the port on a folder of the given path until it is ended.
+function oldChrome(st, deps, dir) {
+  const s = { alive: true, killed: [], folder: dir };
+  st.up = true; deps.execFile = async () => ({ stdout: `Chrome --user-data-dir=${dir}` });
+  deps.command = async () => ({ processInfo: [{ type: 'browser', id: 4242 }] });
+  deps.isAlive = p => (p === 4242 ? s.alive : false);
+  deps.kill = (p, sig) => { s.killed.push([p, sig]); if (p === 4242) { s.alive = false; st.up = false; deps.execFile = async () => ({ stdout: `Chrome --user-data-dir=${deps.home}/worker` }); } };
+  return s;
+}
+test('an old hidden Chrome on another folder inside the browser folder is ended and the worker browser starts; its folder stays', async () => {
+  const home = mk(join(tmpdir(), 'of-b-')); const { st, deps } = fake(home);
+  try {
+    const old = join(home, 'signed-in'); mkdirSync(old, { recursive: true });
+    const s = oldChrome(st, deps, old);
+    const r = await ensureBrowser(withApp(home), deps);
+    assert.equal(r.ok, true); assert.equal(st.starts, 1);
+    assert.deepEqual(s.killed.map(k => k[0]), [4242]); assert.equal(s.alive, false);
+    assert.equal(existsSync(old), true);
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+test('a Chrome on a folder outside the browser folder, or on none, is never ended and the port is refused', async () => {
+  const home = mk(join(tmpdir(), 'of-b-'));
+  try {
+    for (const dir of [`${home}/../elsewhere-of-b`, '/Users/x/Library/Chrome', `${home}`]) {
+      const { st, deps } = fake(home); const s = oldChrome(st, deps, dir);
+      const r = await ensureBrowser(withApp(home), deps);
+      assert.equal(r.ok, false); assert.equal(st.starts, 0); assert.deepEqual(s.killed, []); assert.equal(s.alive, true);
+    }
+    const { st, deps } = fake(home); const s = oldChrome(st, deps, '/x'); deps.execFile = async () => ({ stdout: 'Chrome --headless' });
+    assert.equal((await ensureBrowser(withApp(home), deps)).ok, false); assert.deepEqual(s.killed, []); assert.equal(st.starts, 0);
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
 test('the config schema accepts app in adapters.agent.browser', async () => {
   const { check, SCHEMAS } = await import('../src/schema.mjs');
   const browser = { port: 9333, profileDir: '~/p', app: '~/b/Chrome' };
