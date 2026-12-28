@@ -207,7 +207,7 @@ export function systemProbes({ run = async (c, a) => (await execFileP(c, a, { ma
       const procs = parseLsof(await run('lsof', ['-nP', `-iTCP@${LOOPBACK}:${port}`, '-Fpc']).catch(() => '')).filter(p => p.pid !== process.pid);
       return Promise.all(procs.map(p => run('ps', ['-p', String(p.pid), '-o', 'command=']).catch(() => '')));
     },
-    open: target => run('open', [target]),
+    open: target => run('open', ['-g', target]), // -g: his Chrome opens the page without coming to the front
   };
   return sys;
 }
