@@ -228,7 +228,7 @@ These faults come from filing one real plan with 13 tickets. The filing check do
 | Order | An After row names each line that this line waits for, and no other. It only orders the card: `blockers` hold the tickets. | The card shows a wait that is not real, or hides one that is. |
 | Speed | Fetch the latest main of each repository before you read a rule, run a check or cut a branch. | The plan follows a rule that has changed. |
 | Speed | Give the reviewer the tickets with the outcome. Ask for at most 12 faults, then 6, then 3, each with its exact new text. | Deadlocks between tickets show only when the tickets are there. |
-| Files | Attach a design to each ticket that uses it, because a file on the outcome does not reach its tickets. Send a page as a zip: an agent gets only the first 20,000 characters of a text file in its prompt. | The builder never sees the design. |
+| Files | Attach a design to each ticket that uses it (on Linear, as an attachment or a file in the description, never in a comment), because a file on the outcome does not reach its tickets. Send a page as a zip: an agent gets only the first 20,000 characters of a text file in its prompt. | The builder never sees the design. |
 | After | Read each filed ticket again and compare its text, line, blockers and files with the plan. | The receipt shows that a ticket exists, not that it says the right thing. |
 
 ## 2. Run the command
