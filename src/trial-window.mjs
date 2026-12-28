@@ -77,3 +77,15 @@ export async function liveReading(guard, name, base, token) {
   } catch (e) { guard.reading(name, { ok: false, detail: `the reading failed: ${String(e?.message ?? e).slice(0, 120)}`, each: true }); }
   return true;
 }
+
+// At each engine start: a window change with no valid record for its files (a first start, or an update that touched them) runs its
+// trial on a copy of the board, which writes the change's section of the trial file with its record and first reading and, on a pass,
+// switches it on, so the live readings that follow have a section to join. An owner's off is kept. Never throws.
+export async function windowTrialAtStart({ guard, name = 'sleep', dbFile, lanes, serve, now }) {
+  try {
+    guard.register();
+    if (guard.valid(name) || guard.entry(name).override === 'off') return guard.active(name) ? 'new' : 'old';
+    await (name === 'sleep' ? runSleepTrial : runLightWindowTrial)({ guard, dbFile, lanes, serve, now });
+  } catch { /* the section stays as it was; the next start tries again */ }
+  return guard.active(name) ? 'new' : 'old';
+}
