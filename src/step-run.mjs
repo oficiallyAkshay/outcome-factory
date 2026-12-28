@@ -22,7 +22,6 @@ export function begin(key) {
 export const end = key => { active.delete(key); };
 // Stop: the signal reaches the step now running. false when none runs for the key.
 export function stop(key) { const a = active.get(key); if (!a) return false; a.abort(); return true; }
-export const activeKeys = () => [...active.keys()];
 
 // ---- no secret in any text. The engine's own check: every value it read from the vault (mask), then the shapes of a credential, then a
 // word such as token or password with its value. `extra`: values this run knows (a path of its sign-in file). `max`: cut to that many characters.
