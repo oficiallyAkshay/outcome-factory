@@ -8,11 +8,10 @@
 // The trial stays out of the way: one at a time (a lock file), at low priority for the processor and the disk, waiting between changes
 // while the engine holds back new jobs for heat or load, at most MAX_RSS of memory (then it stops, and a stopped trial is no pass), and
 // it checks the free disk before it copies the board. The copy is removed at its end; a copy a crash left is removed at the engine's start.
-import { open } from './db.mjs';
+import { open, openReader } from './db.mjs';
 import { createApi } from './api.mjs';
 import { createFront } from './front.mjs';
 import { withCopy } from './trial-changes.mjs';
-import { DatabaseSync } from 'node:sqlite';
 import { request } from 'node:http';
 import { spawnSync } from 'node:child_process';
 import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, rmSync, statfsSync, statSync, writeSync } from 'node:fs';
@@ -46,8 +45,7 @@ export function readerHoldBack(dbFile) {
   return () => {
     let db;
     try {
-      db = new DatabaseSync(resolve(dbFile), { readOnly: true });
-      db.exec('PRAGMA busy_timeout=1000');
+      db = openReader(resolve(dbFile), 1000);
       const m = k => db.prepare('SELECT value FROM meta WHERE key=?').get(k)?.value ?? null;
       return !!(JSON.parse(m('heat') ?? 'null')?.machines?.length || m('guard_reason') || Number(m('capacity_until') ?? 0) > Date.now());
     } catch { return false; } finally { try { db?.close(); } catch { /* closed */ } }
