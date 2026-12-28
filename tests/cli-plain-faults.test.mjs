@@ -162,3 +162,14 @@ test('a TypeError inside a command prints its stack, while a usage fault still p
     assert.equal(raised.stderr.trim().split('\n').length, 1, raised.stderr);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('an unknown flag ends in one plain line with no stack, at the top level and on a subcommand', () => {
+  for (const args of [['--bogus'], ['doctor', '--bogus']]) {
+    const r = cli(...args);
+    assert.equal(r.status, 1, args.join(' '));
+    const lines = r.stderr.trim().split('\n');
+    assert.equal(lines.length, 1, r.stderr);
+    assert.equal(lines[0], 'unknown option --bogus; see outcome-factory --help');
+    assert.doesNotMatch(r.stderr, /\n\s+at |parse_args|TypeError/);
+  }
+});

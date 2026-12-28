@@ -28,6 +28,7 @@ import { planWait, applyMove } from './wait-link.mjs';
 import { classify, isAgentTimeout, isLocalFault, isRateFault, isServerFault, isStopFault, isTrackerLimit } from './error-kind.mjs';
 import { askFailure, failureAnswer, holdFailure, heldFailure } from './failure.mjs';
 import { openCause, joinHold, labelsOf, blockedCause } from './cause.mjs';
+import { npmGate, endPutOff, noteAsked } from './npm-setup.mjs';
 import { fault } from './engine-alarm.mjs';
 import { causeOf, causeKey, grantedRound, unperformed, askUnperformed } from './ask-cause.mjs';
 import { PROOF_JOB } from './proof-read.mjs';
@@ -873,6 +874,34 @@ async function askBlocked(db, e, { run, sid, at, step, ticket, adapters, rules, 
     const at = db.now() + (rules.policy?.recheck ?? DEFAULT_POLICY.recheck);
     db.setStep(run, sid, 'waiting', { held: cause, error: why, until: time(at) });
     return { state: 'waiting', step: sid, held: cause, retryAt: at };
+  }
+  // A question with the typed npm fields is read before anything is raised (src/npm-setup.mjs): fields or repository wrong, the setup finished
+  // or put off, the registry unread, or another ticket's open card for the same package. Only a card that none of these settles goes on.
+  // The whole of it ships off behind `cards.npm`: while off, the typed fields are dropped and the question is raised and shown as before.
+  if (e.question.npm !== undefined && !(step.kind === 'agent' && rules.cards?.npm === true)) delete e.question.npm;
+  if (step.kind === 'agent' && e.question.npm !== undefined) {
+    const g = await npmGate(db, ticket, e.question.npm, adapters), pkg = g.fields?.package ?? g.off?.package ?? String(e.question.npm?.package ?? '');
+    const sendBack = (key, text, why) => (refuse(`${key}:${at}`, text) ? AGAIN : failStep(db, run, sid, Object.assign(new Error(why), { kind: 'fatal', shape: true }), rules.classes));
+    if (g.back) return sendBack('ask-npm', g.back, `the npm setup question was refused: ${g.back.slice(0, 300)}`);
+    if (g.go) return sendBack('npm-go', `${g.go}, so no card is raised. Go on with the release. Send the whole RESULT line again.`, `asked for npm setup that is finished: ${g.go}`);
+    if (g.off) return sendBack('npm-off', endPutOff(db, ticket.id, pkg), `asked for npm setup that is put off: ${pkg}`);
+    if (g.wait) {
+      const at2 = db.now() + g.ms;
+      db.addEntry({ ticket: ticket.id, kind: 'note', key: `npm-wait:${run}:${sid}:${at2}`, body: { text: `No card is raised yet: ${g.wait}.` } });
+      db.setStep(run, sid, 'waiting', { held: 'npm setup', error: g.wait, until: time(at2) });
+      return { state: 'waiting', step: sid, held: 'npm setup', retryAt: at2 };
+    }
+    noteAsked(db, ticket.id, pkg);
+    if (g.join) {
+      const j = g.join, why = `Another ticket asked for the npm setup of ${pkg}. This ticket waits on question ${j.round} of ${j.ticket} and takes its answer.`;
+      db.setStep(run, sid, 'waiting', { joins: j, question: e.question.text, error: String(e.message ?? e), until: question(j.ticket, j.round) });
+      db.addEntry({ ticket: ticket.id, kind: 'note', key: `joins:${run}:${sid}:${j.ticket}:${j.round}`, body: { text: why } });
+      joinHold(db, ticket.id, j, why);
+      return { state: 'waiting', step: sid, joins: j };
+    }
+    const round = await raise(db, ticket.id, { need: { kind: 'step', step: sid }, ...g.card }, adapters, rules);
+    db.setStep(run, sid, 'waiting', { asked: round, question: g.card.text, until: question(ticket.id, round) });
+    return { state: 'waiting', step: sid, asked: round };
   }
   const { files = [], attachments: kept = [], lost = [], withdrawn, page: pageAsked = null, ...q } = e.question;
   const first = step.kind === 'agent' ? choicesHeld() : null;
