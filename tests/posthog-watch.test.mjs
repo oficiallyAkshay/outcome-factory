@@ -328,3 +328,21 @@ test('faults --reports lists each bad group by fingerprint and what is missing, 
   assert.ok(empty.length > 1 && empty.some(l => /^groups not listed:/.test(l)));
   db.close();
 });
+
+test('faults --reports prints one number a proof can read; --list adds the groups', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const { mkdtempSync, writeFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = mkdtempSync(join(tmpdir(), 'reports-'));
+  const cfg = join(dir, 'of.json');
+  writeFileSync(cfg, JSON.stringify({ db: 'r.db' }));
+  const db = open(join(dir, 'r.db'));
+  db.kv(REPORTS_KEY, JSON.stringify({ count: 3, senders: {}, at: db.now() }));
+  db.close();
+  const run = (...a) => spawnSync(process.execPath, ['--no-warnings', 'bin/of.mjs', 'faults', '--reports', '--config', cfg, ...a], { encoding: 'utf8' });
+  assert.equal(run().stdout, '3\n');
+  const listed = run('--list').stdout.trim().split('\n');
+  assert.equal(listed[0], '3');
+  assert.ok(listed.length > 1 && /^groups not listed:/.test(listed[1]));
+});
