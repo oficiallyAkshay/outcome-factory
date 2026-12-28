@@ -13,7 +13,7 @@ import { settleStrays } from '../src/strays.mjs';
 import { NO_CHANGE } from '../adapters/github.mjs';
 import { sendBackPrompt } from '../adapters/agent/cli.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
-import { LAND_MARK, HOLD_MARK, LAND, mergesOf, onlyLands, landingState } from '../src/landing.mjs';
+import { LAND_MARK, HOLD_MARK, LAND, mergesOf, onlyLands, landingState, holdLanding, QUIET_MS } from '../src/landing.mjs';
 import { landTo } from '../src/landing-step.mjs';
 
 const SHIPPED = JSON.parse(readFileSync(new URL('../template/runbooks/build.json', import.meta.url), 'utf8'));
@@ -486,4 +486,29 @@ test('a clean pull request with checks that fail on main too, told once at its c
   for (let i = 0; i < 6 && r.state === 'waiting'; i++) { w.later(15 * 60_000); r = await w.job(SHIPPED); }
   assert.equal(r.state, 'waiting', JSON.stringify(r));
   assert.equal(w.calls.filter(c => c.step.id === 'land').length, 2, 'told once at this commit, then the run waits');
+});
+
+// A check of the newest head that is not listed yet is no ended check: no build is told to merge on it.
+for (const [name, checks, wait] of [
+  ['none listed yet (a push seconds ago)', { failing: [], pending: [], cancelled: [], none: true }, false],
+  ['none listed yet, in the first look of a wait', { failing: [], pending: [], cancelled: [], none: true }, true],
+  ['a required check that has not started, in the first look of a wait', { failing: [], pending: [], cancelled: [], missing: ['gate'] }, true],
+  ['a check queued or running', { failing: [], pending: ['gate'], cancelled: [] }, false],
+]) test(`landingState reads a head with ${name} as checking`, async () => {
+  const w = world({ prs: { 7: PR({ checks }) } });
+  w.db.startRun({ id: 'r1', ticket: 'A-1', job: 'build', runbook: SHIPPED });
+  w.db.setPr('r1', 7);
+  if (wait) holdLanding(w.db, 'r1');
+  const s = await landingState({ db: w.db, run: 'r1', ticket: w.db.ticket('A-1'), outputs: {}, step: {}, adapters: w.adapters });
+  assert.equal(s.on, 'checks');
+});
+
+test('landingState reads an unlisted required check as green once the wait outlasts its window', async () => {
+  const w = world({ prs: { 7: PR({ checks: { failing: [], pending: [], cancelled: [], missing: ['gate'] } }) } });
+  w.db.startRun({ id: 'r1', ticket: 'A-1', job: 'build', runbook: SHIPPED });
+  w.db.setPr('r1', 7);
+  holdLanding(w.db, 'r1');
+  w.later(QUIET_MS + 1);
+  const s = await landingState({ db: w.db, run: 'r1', ticket: w.db.ticket('A-1'), outputs: {}, step: {}, adapters: w.adapters });
+  assert.equal(s.on, 'green');
 });
