@@ -1633,6 +1633,8 @@ export function createController(db0, cfg) {
     const u = held.output?.until;
     // An instruction of the owner ends a wait on a clock (a look, a live check hold): the step runs again at once and reads it.
     if (u?.kind === 'time' && (held.output.look || held.output.live) && db.entries(r.ticket).some(e => fromOwner(e) && e.at >= held.at)) return true;
+    // A look that nothing approved waits for the owner's next words (src/runner.mjs unapproved).
+    if (held.output?.unapproved && db.entries(r.ticket).filter(fromOwner).length > held.output.said) return true;
     if (u?.kind === 'question') return db.entries(u.ticket, 'answer').some(a => a.round === u.round) || db.entrySeq(`decided:${u.ticket}:${u.round}`) > 0
       || (!u.answer && db.openQuestion(u.ticket)?.round !== u.round);
     if (u?.kind === 'ticket') { const t = db.ticket(u.ticket); return !t || CLOSED_STAGE.includes(t.stage); }

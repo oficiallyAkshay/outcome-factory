@@ -4,7 +4,7 @@ import { resolve as resolvePath, join } from 'node:path';
 import { existsSync } from 'node:fs';
 // The built-in code steps and wait checks that runbooks name. A config may add its own module of steps.
 import { exec } from '../adapters/exec.mjs';
-import { takenOutBack, raise, titled as split, titleFaults, readingFaults, ASK_TITLE, titleBody, ruling, sendBack, answeredAsks, pickedYes, reviewYes, approvedLook, pickedBefore, asksWhichFixes } from './questions.mjs';
+import { takenOutBack, raise, titled as split, titleFaults, readingFaults, ASK_TITLE, titleBody, ruling, sendBack, answeredAsks, pickedYes, reviewYes, approvedLook, pickedBefore, asksWhichFixes, askedWords, readWords, readLook, ownerRedoKey } from './questions.mjs';
 import { askChildFindings, unaskedFindings, leftOutParts, OPEN_BACK, missingOf } from './build-findings.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { refuseCut } from './runner.mjs';
@@ -73,8 +73,14 @@ async function ownerYes(db, run, ticket, outputs, adapters) {
   const what = n === null ? 'The change' : `Pull request ${n}`;
   const q = db.entries(ticket.id, 'question').findLast(e => approvals.includes(e.body?.approval));
   // A no with words is work to do, not a stop (ruling): the run goes back with them, and the next change is asked about again.
-  const r = ruling(db, ticket.id, q, ['Merge it']);
-  if (r?.go) return;
+  let r = ruling(db, ticket.id, q, ['Merge it']);
+  const complete = adapters.agent?.complete && ((...x) => adapters.agent.complete(...x));
+  if (r?.go) {
+    // "Merge it" with words that ask for a change is a no with those words.
+    const a = db.entries(ticket.id, 'answer').find(x => x.round === q.round), words = askedWords(db, ticket.id, q.round, q.body, a.body);
+    if (!words || await readWords(db, ticket.id, `look-read:${ticket.id}:${q.round}`, { question: q.body.text, picked: [r.choice], words }, complete) === 'go') return;
+    r = { ...r, go: false, words, stop: false, sent: !!db.entrySeq(ownerRedoKey(ticket.id, q.round)) };
+  }
   // A no he has answered past is spent: sending its words back after a later answer asked him the same pick again.
   const spent = r && !r.go && !r.sent && db.entries(ticket.id, 'answer').some(x => x.round > q.round);
   if (r?.stop && !spent) throw Object.assign(new Error('the owner did not approve the merge'), { kind: 'fatal' });
@@ -87,6 +93,7 @@ async function ownerYes(db, run, ticket, outputs, adapters) {
     await note(`no-look:${ticket.id}:${id}`, `No merge question: the change names no picture of a new look, so there is nothing for the owner to judge. ${what} merges when its checks pass.`);
     return;
   }
+  await readLook(db, ticket.id, complete);
   const yes = pickedYes(db, run, ticket.id) ?? reviewYes(db, ticket.id);
   if (yes) {
     // The tracker post is a courtesy: a failed or screened one never holds the merge he asked for.
