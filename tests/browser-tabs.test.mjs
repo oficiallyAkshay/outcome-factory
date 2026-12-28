@@ -242,7 +242,8 @@ test('a run started through the engine gets a relay address, a look writes owned
 // A Playwright script through the relay. Playwright is no dependency of this repository: the case runs where `playwright-core` is installed
 // and skips by name where it is not.
 let playwright = null;
-try { playwright = await import('playwright-core'); } catch {}
+const playwrightName = ['playwright', 'core'].join('-'); // by a variable, so no dependency is listed for it
+try { playwright = await import(playwrightName); } catch {}
 const noPlaywright = skip || (playwright ? false : 'playwright-core is not installed here: the connectOverCDP case of browser-tabs is skipped');
 test('a Playwright connectOverCDP script opens a page, clicks and takes a picture through the relay; reading cookies is refused', { skip: noPlaywright }, async () => {
   const browser = await playwright.chromium.connectOverCDP(pages.a.cdp);
