@@ -12,3 +12,4 @@ tests/moved-run-waits-for-cell.test.mjs # the admitted run's agent never ends, s
 tests/signed-in-browser.test.mjs # starts one real hidden Chrome for Testing on a throwaway folder and waits for its port
 tests/browser-tabs.test.mjs # starts one throwaway browser, a keeper process and a relay; the browser and its folder must end before the process shares
 tests/browser-live-check.test.mjs # starts one Chrome for Testing on a throwaway folder and stand-in sites on 127.0.0.1
+tests/browser-write-block.test.mjs # starts one throwaway browser, a keeper and stand-in sites on 127.0.0.1; the browser and its folder must end before the process shares

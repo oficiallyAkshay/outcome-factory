@@ -226,10 +226,11 @@ test('a run started through the engine gets a relay address, a look writes owned
     await lookAt(cfg, 'hour', { id: 'run-e', deps: { home, stateDir: home, quiet: async () => ({ quiet: true, why: 'ok' }) } });
     await lookAt(cfg, 'run-end', { id: 'run-e', deps: { home, stateDir: home, quiet: async () => ({ quiet: true, why: 'ok' }) } });
     const lines = readFileSync(startsFile({ stateDir: home, browser: cfg, home }), 'utf8').trim().split('\n').map(l => JSON.parse(l));
-    assert.deepEqual(lines.map(l => l.owned), [null, true, true], 'the start look comes before the keeper and says null; the others say every tab has one running owner');
+    assert.deepEqual(lines.filter(l => !l.route).map(l => l.owned), [null, true, true], 'the start look comes before the keeper and says null; the others say every tab has one running owner');
+    assert.deepEqual(lines.filter(l => l.route).map(l => [l.when, l.guard]), [['start', 'ok'], ['hour-plant', 'ok']], 'the start and the hourly look each planted one change, and the guard stopped it');
     assert.ok(t);
     await lookAt(cfg, 'hour', { id: null, deps: { home, stateDir: home, quiet: async () => ({ quiet: true, why: 'ok' }) } });
-    assert.equal(JSON.parse(readFileSync(startsFile({ stateDir: home, browser: cfg, home }), 'utf8').trim().split('\n').at(-1)).owned, false, 'a tab of an ended run is owned by none until it is cleaned up');
+    assert.equal(readFileSync(startsFile({ stateDir: home, browser: cfg, home }), 'utf8').trim().split('\n').map(l => JSON.parse(l)).filter(l => !l.route).at(-1).owned, false, 'a tab of an ended run is owned by none until it is cleaned up');
     assert.equal(await reapBrowser(cfg, { home, force: true }), true);
     await until(() => { try { process.kill(rec.keeper.pid, 0); return false; } catch { return true; } }, 'the keeper ends with the browser');
   } finally {

@@ -8,6 +8,7 @@ import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { promisify } from 'node:util';
+import { keepCookie } from './write-block.mjs';
 
 const execFileP = promisify(execFileCb);
 export const IMPORT_FILE = 'browser-imports.jsonl';
@@ -74,11 +75,12 @@ export async function readCookies({ profileDir, from = 'Default', keyProvider = 
 
 const inSite = (domain, site) => { const d = String(domain).replace(/^\./, '').toLowerCase(), s = String(site).replace(/^\./, '').toLowerCase(); return !!s && (d === s || d.endsWith(`.${s}`)); };
 
-// Loads the cookies of the named sites only. relay.send(method, params) is the DevTools connection. Returns the count loaded.
-export async function setCookies(relay, cookies, { only = [] } = {}) {
+// Loads the cookies of the named sites only. A cookie of a refused kind of site (bank, broker, crypto, payment, tax) is never loaded, however the
+// sites are named: the worker's browser never holds a login for one. relay.send(method, params) is the DevTools connection. Returns the count loaded.
+export async function setCookies(relay, cookies, { only = [], refused = [] } = {}) {
   let n = 0;
   for (const c of cookies) {
-    if (!only.some(s => inSite(c.domain, s))) continue;
+    if (!only.some(s => inSite(c.domain, s)) || !keepCookie(c, refused)) continue;
     const params = { name: c.name, value: c.value, domain: c.domain, path: c.path, secure: c.secure, httpOnly: c.httpOnly };
     if (c.sameSite) params.sameSite = c.sameSite;
     if (c.expires > 0) params.expires = c.expires;
@@ -113,7 +115,7 @@ function writeLine(stateDir, line) {
 }
 
 // One import: read, decrypt, load the named sites, write one line. Never throws. No second keychain prompt within the hour of a refusal.
-export async function importCookies({ profileDir, from = 'Default', keyProvider = keychainKey, relay, only = [], stateDir, browsersDir = join(homedir(), '.outcome-factory', 'browser'), workerDir, now = Date.now } = {}) {
+export async function importCookies({ profileDir, from = 'Default', keyProvider = keychainKey, relay, only = [], refused = [], stateDir, browsersDir = join(homedir(), '.outcome-factory', 'browser'), workerDir, now = Date.now } = {}) {
   const at = now();
   const line = { at, ok: false, sites: only.length, cookies: 0, skipped: 0, prompt: false, same: true, kept: keptProfiles(browsersDir, workerDir) };
   const last = stateDir ? importState(stateDir) : null;
@@ -124,7 +126,7 @@ export async function importCookies({ profileDir, from = 'Default', keyProvider 
     else {
       const cookies = await readCookies({ profileDir, from, keyProvider });
       line.ok = true; line.skipped = cookies.skipped;
-      line.cookies = await setCookies(relay, cookies, { only });
+      line.cookies = await setCookies(relay, cookies, { only, refused });
     }
   } catch (e) {
     line.ok = false;
