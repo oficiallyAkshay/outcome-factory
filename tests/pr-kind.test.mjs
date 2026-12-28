@@ -42,8 +42,8 @@ test('gate.yml runs the kind check on each pull request, again on an edited desc
   const gate = read('.github/workflows/gate.yml');
   assert.match(gate, /types: \[opened, synchronize, reopened, edited\]/);
   assert.match(gate, /ref: '\$\{\{ github\.event\.pull_request\.base\.sha \}\}'/, 'the check comes from the base, never from the pull request it judges');
-  assert.match(gate, /then node scripts\/pr-kind\.mjs;[^\n]*\n\s+env:\n\s+PR_BODY: \$\{\{ github\.event\.pull_request\.body \}\}/);
-  assert.match(gate, /needs: \[scope, test, test-mac, pack, kind, note, cell-version\]/);
+  assert.match(gate, /then node scripts\/pr-kind\.mjs;[^\n]*\n\s+working-directory: base\n\s+env:\n\s+PR_BODY: \$\{\{ github\.event\.pull_request\.body \}\}/);
+  assert.match(gate, /needs: \[scope, test, test-mac, pack\]/);
 });
 
 test('the release sets the version from merged kinds, the app repository too, and asks no one to raise package.json', () => {

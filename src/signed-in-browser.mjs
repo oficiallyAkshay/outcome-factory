@@ -16,6 +16,7 @@ import { debugPortFlag } from './cdp-link.mjs';
 import { keeperOrder } from './keeper.mjs';
 import { importCookies } from './cookie-import.mjs';
 import { readBrowser } from './browser-field.mjs';
+import { alive } from './proc-start.mjs';
 import { cleanRun, startSweep, writeMarker, watchAnswer, removeInside } from './browser-cleanup.mjs';
 
 const execFileP = promisify(execFileCb);
@@ -111,7 +112,6 @@ function signInCause(all) {
 // { pid, at, used }. A browser the engine started has a record; one already running has none and is never ended.
 export const idleMs = 30 * 60_000;
 export const recordFile = ({ port, profileDir } = {}, home = homedir()) => resolve(expand(profileDir, home), '..', `.of-browser-${port}.json`);
-const alive = pid => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
 const readRecord = file => { try { const r = JSON.parse(readFileSync(file, 'utf8')); return Number.isInteger(r?.pid) ? r : null; } catch { return null; } };
 
 // The worker's browser: Chrome for Testing on a data folder of its own, `<browser folder>/worker`, never the owner's profile or Chrome.

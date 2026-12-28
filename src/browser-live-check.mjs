@@ -17,6 +17,7 @@ import { QUIET_FLAGS } from './signed-in-browser.mjs';
 import { grayOf } from './pictures.mjs';
 import { sleep } from './time.mjs';
 import { launchChrome } from './cdp-link.mjs';
+import { alive } from './proc-start.mjs';
 
 const LOOPBACK = '127.0.0.1';
 
@@ -222,7 +223,6 @@ export async function startWorker(program, dir, { env = cleanEnv(), extraArgs = 
   };
   return { pid: child.pid, base: `http://127.0.0.1:${port}`, stop };
 }
-const alive = pid => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
 
 // His Chrome's cookie file (name and size) and the names in his profile folder; read only.
 export function ownerFolder(root, from) {
