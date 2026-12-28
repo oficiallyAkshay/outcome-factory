@@ -243,7 +243,7 @@ It needs the key server (`OP_CONNECT_HOST`, `OP_CONNECT_TOKEN`, `OP_VAULT`).
 - The receiver holds a cancel for at most 25 seconds. After that the client asks for the status until the job has ended, inside the engine's own wait (60 seconds by default). A job that still runs then is reported as running. An older receiver says nothing of the edits, and the client makes nothing up.
 - The cell holds the private hash list from its start. `CELL_SPILLPROOF_LIST` names a list file to send with each job instead.
 - `--at <address> [--keychain <service>:<account>]` before the verb names a fixed machine, such as a Mac on the tailnet. Only there may the address be plain http, on Tailscale's own range or a tailnet machine name. `repos` prints the machine's list, which is empty when it has none.
-- It takes no `--secret-env`: a step that carries repository secrets is not sent to a cell and runs on the engine machine.
+- It takes no `--secret-env`. A step whose repository grants sign-ins (`adapters.agent.repoSecrets`) is sent again without them and runs on the cell with none. A step that names its own sign-ins (`secrets` of the step) runs on the engine machine.
 
 ## On a Mac
 

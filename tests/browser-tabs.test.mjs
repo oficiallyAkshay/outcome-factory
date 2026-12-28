@@ -14,7 +14,7 @@ import { startKeeper, keeperOrder } from '../src/keeper.mjs';
 
 // --- pure cases -------------------------------------------------------------------------------------------------------------
 test('the relay refuses the commands that act on the whole browser', () => {
-  for (const m of ['Browser.close', 'Browser.setDownloadBehavior', 'Storage.getCookies', 'Storage.setCookies', 'Storage.clearCookies', 'Network.getCookies', 'Network.getAllCookies', 'Network.setCookie', 'Network.setCookies', 'Network.deleteCookies', 'Network.clearBrowserCookies', 'Page.setDownloadBehavior', 'SystemInfo.getProcessInfo'])
+  for (const m of ['Browser.close', 'Storage.getCookies', 'Storage.setCookies', 'Storage.clearCookies', 'Network.getCookies', 'Network.getAllCookies', 'Network.setCookie', 'Network.setCookies', 'Network.deleteCookies', 'Network.clearBrowserCookies', 'Page.setDownloadBehavior', 'SystemInfo.getProcessInfo'])
     assert.match(refusal(m), /whole browser/, m);
   for (const m of ['Browser.getVersion', 'Page.navigate', 'Runtime.evaluate', 'Target.createTarget', 'Emulation.setDeviceMetricsOverride', 'Page.captureScreenshot', 'Input.dispatchMouseEvent'])
     assert.equal(refusal(m), null, m);
@@ -149,13 +149,15 @@ test('a run opens a page, clicks and takes a picture through the relay; a pop-up
     await a.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: false }, s);
     assert.equal((await a.send('Runtime.evaluate', { expression: 'window.innerWidth', returnByValue: true }, s)).result.result.value, 390);
     // refused: reading and setting cookies, in a session and at the browser
-    for (const [m, sid] of [['Network.getCookies', s], ['Network.getAllCookies', s], ['Network.setCookie', s], ['Storage.getCookies', undefined], ['Storage.setCookies', undefined], ['Browser.close', undefined], ['Browser.setDownloadBehavior', undefined]])
+    for (const [m, sid] of [['Network.getCookies', s], ['Network.getAllCookies', s], ['Network.setCookie', s], ['Storage.getCookies', undefined], ['Storage.setCookies', undefined], ['Browser.close', undefined]])
       assert.match((await a.send(m, m === 'Network.setCookie' ? { name: 'x', value: 'y' } : {}, sid)).error?.message ?? '', /refused/, m);
     // a pop-up of this run's tab is this run's
     await a.send('Runtime.evaluate', { expression: 'void window.open("/pop")', userGesture: true }, s);
     const pop = await until(async () => (await a.send('Target.getTargets')).result.targetInfos.find(i => i.openerId === t), 'the pop-up shows to its run');
     assert.equal((await b.send('Target.getTargets')).result.targetInfos.some(i => i.targetId === pop.targetId), false);
     assert.equal(keeper.registry.ownerOf(pop.targetId), 'run-a');
+    // Playwright's connect step: answered as done, and no download setting of the browser changes
+    assert.equal((await a.send('Browser.setDownloadBehavior', { behavior: 'allow' })).error, undefined);
     // a run opens more tabs through the plain address too
     const made = await fetch(`${pages.a.cdp}/json/new?about:blank`, { method: 'PUT' }).then(r => r.json());
     assert.ok((await getJson(`${pages.a.cdp}/json/list`)).some(x => x.id === made.id));
@@ -254,7 +256,6 @@ test('a Playwright connectOverCDP script opens a page, clicks and takes a pictur
     await page.click('#b');
     assert.equal(await page.title(), 'clicked');
     assert.ok((await page.screenshot()).length > 100);
-    const session = await context.newCDPSession(page);
-    await assert.rejects(session.send('Network.getCookies'), /refused/);
+    await assert.rejects(context.cookies(), /refused/, 'a request to read cookies through the relay is refused');
   } finally { await browser.close().catch(() => {}); }
 });
