@@ -374,10 +374,10 @@ export function wordsOf(question, a) {
 // once by a one-turn model call and the reading is kept; no reading means not approved.
 const REFUSAL = /^(?:no\b|not\b|do not|don't|never|skip|none|reject|leave|keep the (?:current|old|present)\b)/i;
 // A refusal that decides: the work is not wanted. "Skip", "Not now" and the like decide nothing and leave the ticket open.
-const DECLINES = /^(?!.*\b(?:now|yet|later|skip|sure)\b)(?:no\b(?!\s+(?:idea|opinion|preference|answer|rush))|do not\b|don't\b|never\b|reject|keep the (?:current|old|present)\b|leave (?:it|the)\b)/i;
+export const DECLINES = /^(?!.*\b(?:now|yet|later|skip|sure)\b)(?:no\b(?!\s+(?:idea|opinion|preference|answer|rush))|do not\b|don't\b|never\b|reject|keep the (?:current|old|present)\b|leave (?:it|the)\b)/i;
 // A choice with a picture of its own names a look ("No border"), so it is never a refusal.
-const refuses = (q, label, words = REFUSAL) => words.test(label) && !pictured({ choices: (q?.choices ?? []).filter(c => c?.label === label) });
-const readKey = (ticket, round) => `look-read:${ticket}:${round}`;
+export const refuses = (q, label, words = REFUSAL) => words.test(label) && !pictured({ choices: (q?.choices ?? []).filter(c => c?.label === label) });
+export const readKey = (ticket, round) => `look-read:${ticket}:${round}`;
 const readingOf = (db, ticket, key) => db.entries(ticket, 'note').find(e => e.key === key)?.body?.read?.verdict ?? null;
 // The words of an answer that still ask for something: none once they were read as agreement.
 export const askedWords = (db, ticket, round, question, a) => readingOf(db, ticket, readKey(ticket, round)) === 'go' ? '' : wordsOf(question, a);
@@ -402,7 +402,7 @@ export async function readWords(db, ticket, key, { question, picked = [], words 
 
 // A question about a look: it shows one. A brand call with nothing to see (a name) is not one. The merge question has its own reader (src/steps.mjs ownerYes).
 const isLook = q => !q.picks && !q.screen && !q.cap && !!(pictured(q) || q.page || q.changes || (q.class === 'brand' && picturesOf(q).length));
-const lastLook = (db, id) => {
+export const lastLook = (db, id) => {
   const questions = db.entries(id, 'question');
   return db.entries(id, 'answer').map(a => {
     const asked = questions.findLast(x => x.round === a.round)?.body;
@@ -418,28 +418,6 @@ export async function readLookWords(db, id, complete) {
 }
 // What the owner wrote to the engine on this ticket. A tracker comment instructs nothing (it is stored unread), so it is not one.
 export const wroteOn = (db, id) => db.entries(id).filter(e => e.key?.startsWith(`n:${id}:`) && (e.kind === 'instruction' || (e.kind === 'note' && e.body?.read)));
-// The look answer step `sid` asked, when it does not approve: { round, verdict: 'change' | 'none' | 'declined', words, picked, question },
-// or null when the look is approved. 'declined' (a plain refusal) lets the step end done, with nothing built or merged after it.
-// What the owner wrote on the ticket after an answer that approved nothing outranks it.
-export async function lookOwed(db, id, sid, complete) {
-  const last = lastLook(db, id);
-  if (!last || last.q.approval || last.q.need?.step !== sid) return null;
-  const { a, q } = last, picked = takeLabels(q, [a.body?.choice, a.body?.text].filter(Boolean).join(' ')).found;
-  let words = wordsOf(q, a.body);
-  const refused = picked.some(l => refuses(q, l));
-  let verdict = words ? await readWords(db, id, readKey(id, a.round), { question: q.text, picked, words }, complete) : picked.length ? 'go' : 'none';
-  if (verdict === 'go' && !refused) return null;
-  if (verdict === 'go') verdict = 'none';
-  const later = wroteOn(db, id).filter(e => e.at >= a.at);
-  if (later.length) {
-    words = later.map(e => e.body?.note ?? e.body?.text).join('\n');
-    verdict = await readWords(db, id, `${readKey(id, a.round)}:${later.length}`, { question: q.text, picked, words }, complete);
-    if (verdict === 'go') return null;
-  }
-  if (!later.length && !words && picked.length && picked.every(l => refuses(q, l, DECLINES))) verdict = 'declined';
-  return { round: a.round, verdict, words, picked: picked.join(', '), question: q.text };
-}
-
 // ---- A review's pick is asked once ----------------------------------------------------------------
 // One review for his look is several tickets: its highest ticket with the role owner-review, and everything under it.
 function reviewOf(db, ticket) {
@@ -744,29 +722,20 @@ export function pickedYes(db, run, ticket) {
 }
 
 // A go-ahead he gave on this ticket to a question for his look that showed pictures (OSS-5837: "Learn from all of them" was his yes).
-// { round, picked, step: the step that asked, pictures: the names of the pictures he saw }, or null. It must be the last thing he decided on the ticket, take a
+// { round, picked, pictures: the names of the pictures he saw }, or null. It must be the last thing he decided on the ticket, take a
 // choice that is no refusal, carry no words that ask for other work, and have no note or instruction of his after it.
 export function approvedLook(db, id) {
   const questions = db.entries(id, 'question');
   const last = db.entries(id, 'answer').map(a => ({ a, q: questions.findLast(x => x.round === a.round) })).filter(({ q }) => q && aboutLook(q.body)).at(-1);
   if (!last) return null;
   const { a, q } = last, body = { ...q.body, ...(db.questionView?.(id, a.round) ?? {}) };
-  if (q.body.approval || q.body.picks || q.body.screen) return null;
-  // At the design job's `ask` step, words read as a go (lookOwed) are the approval too: free words that name no choice, or what the
-  // owner wrote after an answer that approved nothing.
-  const asks = !!q.body.need?.step?.endsWith('/ask');
-  const later = asks ? wroteOn(db, id).filter(e => e.at >= a.at) : [];
-  const laterGo = later.length > 0 && readingOf(db, id, `${readKey(id, a.round)}:${later.length}`) === 'go';
-  if (!laterGo && askedWords(db, id, a.round, body, a.body)) return null;
+  if (q.body.approval || q.body.picks || q.body.screen || askedWords(db, id, a.round, body, a.body)) return null;
   const shown = picturesOf(body);
   if (!shown.length && !body.page) return null;
   const { found } = takeLabels(body, [a.body?.choice, a.body?.text].filter(Boolean).join(' '));
-  const freeGo = asks && !found.length && readingOf(db, id, readKey(id, a.round)) === 'go';
-  if (!laterGo && !freeGo && (!found.length || found.some(l => refuses(body, l)))) return null;
-  const read = new Set(laterGo ? later.map(e => e.key) : []);
-  if (['note', 'instruction'].some(k => db.entries(id, k).some(e => e.key.startsWith(`n:${id}:`) && e.at >= a.at && !read.has(e.key)))) return null;
-  const said = laterGo ? later.map(e => e.body?.note ?? e.body?.text).join(' ') : wordsOf(body, a.body);
-  return { round: q.round, picked: found.length && !laterGo ? found.join(', ') : said.slice(0, 200), step: q.body.need?.step ?? null, pictures: (body.attachments ?? []).map(f => f?.name).filter(Boolean) };
+  if (!found.length || found.some(l => refuses(body, l))) return null;
+  if (['note', 'instruction'].some(k => db.entries(id, k).some(e => e.key.startsWith(`n:${id}:`) && e.at >= a.at))) return null;
+  return { round: q.round, picked: found.join(', '), pictures: (body.attachments ?? []).map(f => f?.name).filter(Boolean) };
 }
 
 // His pick of pictured fixes on any ticket of one review is his yes to merging them: a later ticket of that review, or a later run,

@@ -9,6 +9,7 @@ import { filesOf } from '../adapters/tracker/linear-queries.mjs';
 
 export const FILE_TRIES = 3;
 const WAIT_MS = 60_000;
+const FINAL = /answered 4(?!08|29)\d\d|too large|address is not on/; // src: adapters/tracker/core.mjs getFile
 const ENDINGS = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp', 'application/pdf': 'pdf' }; // the Read tool knows a picture by its ending
 const bare = url => String(url).split('?')[0];
 // A picture the engine itself put on a ticket (the screenshots at a merge, src/steps.mjs) is not a file a person attached.
@@ -17,6 +18,8 @@ export const engineUploaded = (db, url) => { if (url) db.kv(`upload:${bare(url)}
 export async function keepTicketFiles(db, tracker, ticket, tries = `filetry:${ticket?.id}`) {
   if (!db || !tracker?.files || !tracked(ticket, tracker.name)) return;
   const fail = why => {
+    // An outage is read again for as long as it lasts: only a refusal that will not change counts as a try.
+    if (!FINAL.test(why)) return Object.assign(new Error(`${why}; it is read again in a minute`), { kind: 'transient', retryAt: db.now() + WAIT_MS });
     const n = Number(db.kv(tries) ?? 0) + 1;
     if (n < FILE_TRIES) { db.kv(tries, String(n)); return Object.assign(new Error(`${why}; it is read again in a minute`), { kind: 'transient', retryAt: db.now() + WAIT_MS }); }
     db.kvDelete(tries);

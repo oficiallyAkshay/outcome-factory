@@ -21,7 +21,7 @@ import { fileTree, fixLineOf, filePicksUnder, addLines } from './outcome-file.mj
 import { withKey, withAfterRow, withoutLine, stampKeys, doneWhenDetail, tracked, CLOSED_STAGE } from './stage.mjs';
 import { coveredBy, linkLine, engineRepo } from './fixes.mjs';
 import { ENGINE_LINE_TICKET, unservedLines } from './filing-check.mjs';
-import { sealReview, pageTicket, pageFiles, pageFaults, PAGE_METHOD_BACK, matchFaults, MATCH_BACK, saidMark } from './design-gate.mjs';
+import { sealReview, pageTicket, pageFiles, pageFaults, PAGE_METHOD_BACK, matchFaults, MATCH_BACK, designYes, saidAfter, readSaid } from './design-gate.mjs';
 import { SCREEN } from './seen-build.mjs';
 import { screenLines, mockLines, hasMock } from './seen-build.mjs';
 import { seenLineFaults, settleSeen, SEEN_LINE_BACK } from './seen-review.mjs';
@@ -76,11 +76,18 @@ async function ownerYes(db, run, ticket, outputs, adapters, design) {
   // A no with words is work to do, not a stop (ruling): the run goes back with them, and the next change is asked about again.
   let r = ruling(db, ticket.id, q, ['Merge it']);
   const complete = adapters.agent?.complete && ((...x) => adapters.agent.complete(...x));
+  // A "Merge it" whose words already sent the change back is spent: the redone change is asked about, whatever was said before.
+  const again = !!r?.go && !!db.entrySeq(ownerRedoKey(ticket.id, q.round));
+  if (again) r = null;
   if (r?.go) {
-    // "Merge it" with words that ask for a change is a no with those words.
-    const a = db.entries(ticket.id, 'answer').find(x => x.round === q.round), words = askedWords(db, ticket.id, q.round, q.body, a.body);
-    if (!words || await readWords(db, ticket.id, `look-read:${ticket.id}:${q.round}`, { question: q.body.text, picked: [r.choice], words }, complete) === 'go') return;
-    r = { ...r, go: false, words, stop: false, sent: !!db.entrySeq(ownerRedoKey(ticket.id, q.round)) };
+    // "Merge it" with words that ask for a change is a no with those words; in a design run, so is a change written after it.
+    const a = db.entries(ticket.id, 'answer').find(x => x.round === q.round);
+    let words = askedWords(db, ticket.id, q.round, q.body, a.body);
+    if (words && await readWords(db, ticket.id, `look-read:${ticket.id}:${q.round}`, { question: q.body.text, picked: [r.choice], words }, complete) === 'go') words = '';
+    const later = !words && design ? saidAfter(db, ticket.id, a) : [];
+    if (later.length && await readSaid(db, ticket.id, later, { question: q.body.text, picked: [r.choice] }, complete) !== 'go') words = later.map(s => s.typed).join('\n');
+    if (!words) return;
+    r = { ...r, go: false, words, stop: false, sent: false };
   }
   // A no he has answered past is spent: sending its words back after a later answer asked him the same pick again.
   const spent = r && !r.go && !r.sent && db.entries(ticket.id, 'answer').some(x => x.round > q.round);
@@ -94,25 +101,28 @@ async function ownerYes(db, run, ticket, outputs, adapters, design) {
     await note(`no-look:${ticket.id}:${id}`, `No merge question: the change names no picture of a new look, so there is nothing for the owner to judge. ${what} merges when its checks pass.`);
     return;
   }
-  await readLookWords(db, ticket.id, complete);
-  const yes = pickedYes(db, run, ticket.id) ?? reviewYes(db, ticket.id);
-  if (yes) {
-    // The tracker post is a courtesy: a failed or screened one never holds the merge he asked for.
-    await note(`pick-yes:${ticket.id}:${id}`, `No merge question: your pick on ${yes.ticket ? `${yes.ticket} ` : ''}question ${yes.round} (${yes.picked.join(', ')}) is your yes. ${what} merges.`);
-    return;
-  }
-  // He approved what the ticket showed him: a go-ahead on a question for his look with pictures, and no new picture since. A pick
-  // at the design job's `ask` step also covers the pictures of the built page, once a fresh reviewer passed it against that pick.
-  const seen = approvedLook(db, ticket.id);
-  const matched = !!seen?.step?.endsWith('/ask') && !matchFaults(outputs).length;
-  if (seen && (matched || !mine.some(f => !seen.pictures.includes(String(f).split('/').pop())))) {
-    await note(`look-approved:${ticket.id}:${id}`, `No merge question: you approved the look on question ${seen.round} (${seen.picked}), and ${matched ? 'a fresh reviewer passed the built page against it' : 'the change shows nothing new'}. ${what} merges.`);
-    return;
-  }
-  // The ask step's yes (a pick, or the owner's own words) holds while the owner has said nothing since.
-  if (design && (outputs.match.skipped || !matchFaults(outputs).length) && outputs.ask?.lookYes === saidMark(db, ticket.id)) {
-    await note(`look-yes:${ticket.id}:${id}`, `No merge question: you approved this look, and a fresh reviewer passed the built page. ${what} merges.`);
-    return;
+  if (design) {
+    // Only a yes to a look this run shows, for a page a fresh reviewer passed (src/design-gate.mjs designYes).
+    const yes = !again && (outputs.match.skipped || !matchFaults(outputs).length)
+      && await designYes(db, run, ticket.id, { sealed: outputs.seal.sealed, out: outputs.ask, complete });
+    if (yes) {
+      await note(`look-yes:${ticket.id}:${id}`, `No merge question: you approved this look${yes.round ? ` on question ${yes.round}` : ''} (${yes.picked}), and nothing you wrote since asks for a change. ${what} merges.`);
+      return;
+    }
+  } else if (!again) {
+    await readLookWords(db, ticket.id, complete);
+    const yes = pickedYes(db, run, ticket.id) ?? reviewYes(db, ticket.id);
+    if (yes) {
+      // The tracker post is a courtesy: a failed or screened one never holds the merge he asked for.
+      await note(`pick-yes:${ticket.id}:${id}`, `No merge question: your pick on ${yes.ticket ? `${yes.ticket} ` : ''}question ${yes.round} (${yes.picked.join(', ')}) is your yes. ${what} merges.`);
+      return;
+    }
+    // He approved what the ticket showed him: a go-ahead on a question for his look with pictures, and no new picture since.
+    const seen = approvedLook(db, ticket.id);
+    if (seen && !mine.some(f => !seen.pictures.includes(String(f).split('/').pop()))) {
+      await note(`look-approved:${ticket.id}:${id}`, `No merge question: you approved the look on question ${seen.round} (${seen.picked}), and the change shows nothing new. ${what} merges.`);
+      return;
+    }
   }
   // A design run whose steps name no file still shows what was drawn.
   const drawn = design ? outputs.draw?.design?.pictures?.filter(f => typeof f === 'string') : null;

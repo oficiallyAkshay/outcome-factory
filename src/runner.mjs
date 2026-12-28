@@ -6,14 +6,14 @@ import { assertValid } from './schema.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { readFileSync } from 'node:fs';
 import { basename, dirname } from 'node:path';
-import { isDesign, designFaults, briefFaults, boardFaults, hashesOf, stepsLine, ASK_DESIGN, designJobFor, landsChecked, quotedYes, saidMark } from './design-gate.mjs';
+import { isDesign, designFaults, briefFaults, boardFaults, hashesOf, stepsLine, ASK_DESIGN, designJobFor, landsChecked, lookOwed, designYes } from './design-gate.mjs';
 import { jobUntaken, UNTAKEN } from './router.mjs';
 import { layoutOf } from './lanes.mjs';
 import { readLook, routable } from './look-route.mjs';
 import { changeFaults, ASK_CHANGES, keptChanges, pairsOf } from './page-changes.mjs';
 import { pictured, unpictured, unpaired, stitched, doubtful, dropCode, lookFaults, ASK_AGAIN, ASK_PAIR, ASK_SHOWS, ASK_SPLIT, ASK_ALIKE, ASK_ALIKE_ONE } from './pictures.mjs';
 import { findingsOf, pickQuestion, filePicks, picksOf, pickGated, pickRequired, declaresNoFindings, cutFindings, mendFindings, CUT_BACK, backList, heldWord, withdrawnOf, keepHeld, CHOICES } from './picks.mjs';
-import { aboutLook, pushAnswer, takeInstructions, giveInstructions, raise, classOf, answerInstruction, titled, titleFaults, readingFaults, ASK_TITLE, sendBack, answeredAsks, pickedBefore, asksWhichFixes, pickClosed, lookOwed, wroteOn, approvedLook, picturesOf } from './questions.mjs';
+import { aboutLook, pushAnswer, takeInstructions, giveInstructions, raise, classOf, answerInstruction, titled, titleFaults, readingFaults, ASK_TITLE, sendBack, answeredAsks, pickedBefore, asksWhichFixes, pickClosed, wroteOn } from './questions.mjs';
 import { httpError } from './http-error.mjs';
 import { choiceFaults, pairFaults, askAgain, isThing, reportFaults, settledFaults, askSettled, engineActs, askEngineAct, skipsCheck, SKIP_BACK } from './choice-rules.mjs';
 import { typeOfPage, keepPage, PAGE_BACK, PAGE_BYTES, pageLack, PAGE_ASK, changedHtml } from './pages.mjs';
@@ -22,7 +22,7 @@ import { sleep } from './time.mjs';
 import { previewLack } from './preview.mjs';
 import { isDocument, keepDocument, documentsOf, lostDocument, textOf } from './documents.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
-import { needsLook, landingText, landsLater, landerOf, holdLanding, endLandWait, landWait, onlyLands, MERGE_WAIT, LAND_MARK, SEEN_MERGED, AFTER_ROUNDS } from './landing.mjs';
+import { landingText, landsLater, landerOf, holdLanding, endLandWait, landWait, onlyLands, MERGE_WAIT, LAND_MARK, SEEN_MERGED, AFTER_ROUNDS } from './landing.mjs';
 import { deleteLeftovers } from './leftover-branches.mjs';
 import { keepHere, isAway, placeOf, movedHere } from '../adapters/agent/cells.mjs';
 import { REMOTE_GRACE, REWRITE_WHY } from '../adapters/agent/remote.mjs';
@@ -160,7 +160,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
     if (prior?.state === 'done' && isCut(prior.output) && step.kind === 'code' && code[step.run]?.reads) { db.setStep(run, sid, 'redo'); prior = db.step(run, sid); }
     if (prior?.state === 'done') { outputs[step.id] = prior.output; continue; }
     // The owner refused the look (unapproved, below): only the report is left.
-    if (step.run !== 'tracker.comment' && Object.values(outputs).some(o => o?.declined)) { db.setStep(run, sid, 'done', { skipped: true }); outputs[step.id] = { skipped: true }; continue; }
+    if (isDesign(runbook) && step.run !== 'tracker.comment' && Object.values(outputs).some(o => o?.declined)) { db.setStep(run, sid, 'done', { skipped: true }); outputs[step.id] = { skipped: true }; continue; }
     // A move held back for an open pull request is applied once that pull request has merged (the wait before this step is done).
     const mergeWaits = runbook.steps.filter(s => s.until === 'github.pr.merged');
     if (!scope && db.meta(`moveto:${run}`) && mergeWaits.length && mergeWaits.every(s => db.step(run, `${runbook.id}/${s.id}`)?.state === 'done')) {
@@ -368,7 +368,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         } else if (step.kind === 'agent') {
           if (!adapters.agent) throw new Error('no agent adapter');
           // The owner's words on a look are read before the agent starts: an outage of that read is retried with no agent run.
-          await lookOwed(db, ticket.id, sid, adapters.agent.complete && ((...x) => adapters.agent.complete(...x)));
+          if (isDesign(runbook) && step.id === 'ask') await lookOwed(db, ticket.id, sid, adapters.agent.complete && ((...x) => adapters.agent.complete(...x)));
           // Ticket text that changed since the run's last agent step is read again: this step gets the new text and a
           // note says so. Nothing started is cancelled.
           live = db.ticket(ticket.id) ?? ticket;
@@ -441,7 +441,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         if (walked.again) continue;
         if (walked.fail) return failStep(db, run, sid, walked.fail, rules.classes);
         if (walked.end) return walked.end;
-        const owed = step.kind === 'agent' ? await unapproved(db, { run, runbook, ticket, step, sid, scope, adapters, out: c.out, refuse }) : null;
+        const owed = isDesign(runbook) && step.id === 'ask' ? await unapproved(db, { run, runbook, ticket, step, sid, scope, adapters, out: c.out, sealed: outputs.seal?.sealed, refuse }) : null;
         if (owed?.again) continue;
         if (owed?.fail) return failStep(db, run, sid, owed.fail, rules.classes);
         if (owed) return owed;
@@ -654,20 +654,18 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
   return live ?? { state: 'done', outputs };
 }
 
-// A step whose look question was answered ends done only when that answer approved it (src/questions.mjs lookOwed). Null: go on.
-// A change request is sent back once, to be shown again; an answer that decides nothing holds the step, and nothing is asked again.
-async function unapproved(db, { run, runbook, ticket, step, sid, scope, adapters, out, refuse }) {
-  const owed = await lookOwed(db, ticket.id, sid, adapters.agent.complete && ((...x) => adapters.agent.complete(...x)));
-  const asksLookHere = isDesign(runbook) && step.id === 'ask';
-  if (asksLookHere && out) delete out.lookYes; // the engine's own word, never the agent's
+// The design run's ask step ends done only with the owner's yes (src/design-gate.mjs). Null: go on. A change request is sent back
+// once, to be shown again; an answer that decides nothing holds the step, and nothing is asked again.
+async function unapproved(db, { run, runbook, ticket, step, sid, scope, adapters, out, sealed, refuse }) {
+  const complete = adapters.agent.complete && ((...x) => adapters.agent.complete(...x));
+  const owed = await lookOwed(db, ticket.id, sid, complete);
+  if (out) delete out.declined; // the engine's own word, never the agent's
   if (!owed) {
-    // A design run whose ask step ends with no yes of the owner asks once more. Still none, the merge is asked at the look.
-    if (!asksLookHere) return null;
-    if (!await lookGiven(db, ticket.id, sid, out, adapters)) return refuse(`look-unasked:${run}`, NO_YES) ? { again: true } : null;
-    out.lookYes = saidMark(db, ticket.id);
-    return null;
+    // With no yes of the owner it asks once more. Still none, the merge is asked at the look.
+    if (await designYes(db, run, ticket.id, { sealed, out, complete })) return null;
+    return refuse(`look-unasked:${run}`, NO_YES) ? { again: true } : null;
   }
-  const { round, verdict, words, picked, question: asked } = owed;
+  const { round, verdict, words, picked, q } = owed, asked = q.text;
   if (verdict === 'declined') {
     db.addEntry({ ticket: ticket.id, kind: 'note', key: `look-declined:${ticket.id}:${round}`, body: { text: `The answer to question ${round} is "${picked}", so nothing is built or merged after it.` } });
     out.declined = round;
@@ -680,28 +678,12 @@ async function unapproved(db, { run, runbook, ticket, step, sid, scope, adapters
     db.setStep(run, sid, 'waiting', { unapproved: round, said: wroteOn(db, ticket.id).length, error: text, until: event('look-approval', { recheck: false }) });
     return { state: 'waiting', step: sid };
   }
-  // New pictures from a build whose look step comes later are shown there, by the merge question (src/steps.mjs ownerYes).
-  const design = isDesign(runbook), later = runbook.steps.slice(runbook.steps.findIndex(s => s.id === step.id) + 1);
-  if (!design && needsLook(db, ticket) && later.some(s => s.run === 'github.look' || s.run === 'github.pr.arm') && out?.attachments?.length) return null;
   const text = `The owner asked for a change. This is your main instruction: ${words}\nContext only, not approval: ${picked ? `the owner picked "${picked}" on` : 'this answers'} "${asked}". Make the change, then show the new look again (end blocked with new pictures) before anything merges or closes.`;
-  const key = `look-change:${ticket.id}:${round}`;
-  const draw = design && runbook.steps.some(s => s.id === 'draw');
-  const back = draw && redo(db, { run, runbook, ticket, step, sid, scope, to: 'draw', text, owner: key });
-  if (back) return back;
-  if (!draw && refuse(key, text)) return { again: true };
-  return { fail: Object.assign(new Error(`the owner asked for a change on question ${round} and the step ended done without showing it again`), { kind: 'fatal', shape: true }) };
+  const back = redo(db, { run, runbook, ticket, step, sid, scope, to: 'draw', text, owner: `look-change:${ticket.id}:${round}` });
+  return back ?? { fail: Object.assign(new Error(`the owner asked for a change on question ${round} and the step ended done without showing it again`), { kind: 'fatal', shape: true }) };
 }
 
 const NO_YES = 'Nothing is approved: no answer of the owner approves a look of this ticket. Ask which look to take (end blocked with the pictures). Only when the owner\'s own words already pick it, end done and copy those words exactly into design.pick.';
-// Is the look approved: by an answer to a look question, or by words of the owner that the agent quotes?
-async function lookGiven(db, id, sid, out, adapters) {
-  if (approvedLook(db, id)) return true;
-  // lookOwed found nothing owed, so a look question of this step that was answered was approved.
-  const questions = db.entries(id, 'question');
-  const last = db.entries(id, 'answer').map(a => questions.findLast(x => x.round === a.round)?.body).filter(q => q && aboutLook(q)).at(-1);
-  if (last && !last.approval && last.need?.step === sid && (picturesOf(last).length || last.page)) return true;
-  return quotedYes(db, id, out, adapters.agent.complete && ((...x) => adapters.agent.complete(...x)));
-}
 
 // The question of a push that waits on the owner for a protected path (src/engine.mjs askProtected), as the waiting result of the step.
 // Null: nothing waits on him. The lines he refused and the branch still holds end the step; lines he had taken out go back once more.

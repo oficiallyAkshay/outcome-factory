@@ -57,7 +57,7 @@ test('a picture linked in the text and an archive attached to the issue are in t
 
 for (const [what, make, why] of [
   ['over the limit', { files: { [`${UP}a`]: { data: Buffer.alloc(MAX_BYTES + 1), type: 'image/png' } } }, /big\.png cannot be given: too large \(at most 20 MB\)/],
-  ['that the upload host refuses', { down: 503 }, /big\.png cannot be given: the upload host answered 503/],
+  ['that the upload host refuses', { down: 403 }, /big\.png cannot be given: the upload host answered 403/],
 ]) test(`a file ${what} stops the step before the agent: a short fault, then the ticket says which file and why`, async () => {
   const db = board();
   const s = step(db, fakeLinear({ description: `![big.png](${UP}a)`, ...make }).tracker);
@@ -110,11 +110,18 @@ test('a file in the ticket text or in the last list still stops the step and is 
     const db = board();
     if (known === 'text') db.upsertTicket({ id: 'ENG-1', source: 'linear', job: 'build', repo: 'r', title: 'Use the files', body: `![big.png](${UP}a)` });
     let listed = known === 'last list';
-    const s = step(db, { name: 'linear', files: async () => { if (listed) { listed = false; return [{ url: `${UP}a`, name: 'big.png' }]; } throw new Error('network error'); }, download: async () => { throw new Error('the upload host answered 503'); } });
+    const s = step(db, { name: 'linear', files: async () => { if (listed) { listed = false; return [{ url: `${UP}a`, name: 'big.png' }]; } throw new Error('network error'); }, download: async () => { throw new Error('the upload host answered 404'); } });
     for (let i = 1; i < FILE_TRIES; i++) await assert.rejects(s.go(), e => e.kind === 'transient' && /big\.png cannot be given/.test(e.message), known);
     await assert.rejects(s.go(), e => e.kind === 'fatal' && /big\.png cannot be given/.test(e.message), known);
     assert.deepEqual(s.prompts, [], known);
   }
+});
+
+test('an outage of the file download never fails the step', async () => {
+  const db = board();
+  const s = step(db, fakeLinear({ description: `![big.png](${UP}a)`, down: 503 }).tracker);
+  for (let i = 0; i <= FILE_TRIES; i++) await assert.rejects(s.go(), e => e.kind === 'transient' && /answered 503/.test(e.message));
+  assert.deepEqual(s.prompts, []);
 });
 
 test('a picture the engine uploaded to the ticket is not given back as an attached file', async () => {

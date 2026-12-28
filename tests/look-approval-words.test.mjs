@@ -141,7 +141,7 @@ test('with no pick at the ask step, the look before the landing still asks', asy
 });
 
 test('what the owner asks for after the pick, never shown again, is asked at the look', async () => {
-  const w = whole({ during: db => takeNote(db, 'D', { id: 'w1', text: 'make the header blue' }) });
+  const w = whole({ during: db => { w.reading('CHANGE'); return takeNote(db, 'D', { id: 'w1', text: 'make the header blue' }); } });
   await picked(w);
   assert.match(w.db.openQuestion('D').body.text, /Merge it\?/);
   assert.ok(!w.ran.includes('land'));

@@ -9,7 +9,7 @@
 // question. A picture changed after the review has another hash, so it needs a new review. Pure, except sealReview (it keeps files).
 import { createHash } from 'node:crypto';
 import { keep } from './pictures.mjs';
-import { readWords } from './questions.mjs';
+import { readWords, readKey, lastLook, refuses, DECLINES, takeLabels, wordsOf, picturesOf } from './questions.mjs';
 import { asksLook } from './roles.mjs';
 import { auditTitle } from './audit-shape.mjs';
 
@@ -92,41 +92,90 @@ export function matchFaults(outputs) {
 }
 export const MATCH_BACK = faults => `The finished page does not match what the owner picked:\n${faults.map(f => `- ${f}`).join('\n')}\nFix every fault and commit. A fresh reviewer checks it again.`;
 
-// Everything the owner wrote on a ticket, oldest first: { at, text (with its question), typed (the owner's words alone) }.
+// Everything the owner wrote on a ticket, oldest first: { at, text (with its question), typed (the owner's words alone), round (an
+// answer's), comment (a tracker comment, which instructs nothing) }.
 function ownerSaid(db, ticket) {
   const questions = db.entries(ticket, 'question'), said = [];
   for (const a of db.entries(ticket, 'answer')) {
     if (a.body?.note === 'decided by the engine') continue;
     const q = questions.findLast(x => x.round === a.round);
     const words = [a.body?.choice, a.body?.text].filter(Boolean).join(': ');
-    if (words) said.push({ at: a.at, typed: a.body?.text, text: `Question: ${[q?.body?.text, q?.body?.body].filter(Boolean).join('\n')}\nAnswer: ${words}` });
+    if (words) said.push({ at: a.at, round: a.round, typed: a.body?.text, text: `Question: ${[q?.body?.text, q?.body?.body].filter(Boolean).join('\n')}\nAnswer: ${words}` });
   }
   // A person's note or instruction is keyed `n:<ticket>:`; the engine's own entries are not.
-  for (const kind of ['note', 'instruction']) for (const e of db.entries(ticket, kind)) {
-    const words = e.key?.startsWith(`n:${ticket}:`) && (kind === 'instruction' ? e.body?.note ?? e.body?.text : e.body?.text);
-    if (words) said.push({ at: e.at, typed: words, text: words });
+  for (const e of db.entries(ticket)) {
+    if (!['note', 'instruction'].includes(e.kind) || !e.key?.startsWith(`n:${ticket}:`)) continue;
+    const words = e.kind === 'instruction' ? e.body?.note ?? e.body?.text : e.body?.text;
+    if (words) said.push({ at: e.at, typed: words, text: words, comment: e.kind === 'note' && !e.body.read });
   }
   return said.sort((a, b) => a.at - b.at);
+}
+
+// What he wrote after his answer `a`: notes, instructions, comments and the words of later answers.
+export const saidAfter = (db, ticket, a) => ownerSaid(db, ticket).filter(s => s.typed && (s.round ? s.round > a.round : s.at >= a.at));
+
+// Several messages read as one: 'go', 'change' or 'none' (src/questions.mjs readWords).
+export function readSaid(db, ticket, said, { question, picked = [] }, complete) {
+  const words = said.map(s => s.typed).join('\n');
+  const key = `look-read:${ticket}:said:${createHash('sha256').update(words).digest('hex').slice(0, 16)}`;
+  return readWords(db, ticket, key, { question, picked, words }, complete);
+}
+
+// His verdict on his last look answer, with all he wrote since: { round, at, verdict: 'go' | 'change' | 'none' | 'declined', words,
+// picked, q }, or null when the last look he answered was none or the merge question. What he wrote after a yes can end it; what he
+// wrote to the engine after an answer that approved nothing can decide it. A change he asked for is never lifted by later words.
+export async function lookVerdict(db, id, complete) {
+  const last = lastLook(db, id);
+  if (!last || last.q.approval) return null;
+  const { a, q } = last, picked = takeLabels(q, [a.body?.choice, a.body?.text].filter(Boolean).join(' ')).found;
+  let words = wordsOf(q, a.body);
+  const refused = picked.some(l => refuses(q, l));
+  let verdict = words ? await readWords(db, id, readKey(id, a.round), { question: q.text, picked, words }, complete) : picked.length ? 'go' : 'none';
+  if (refused && verdict === 'go') verdict = 'none';
+  const later = saidAfter(db, id, a).filter(s => verdict === 'go' || !s.comment);
+  if (later.length && verdict === 'change') words = [words, ...later.map(s => s.typed)].join('\n');
+  else if (later.length) {
+    words = later.map(s => s.typed).join('\n');
+    verdict = await readSaid(db, id, later, { question: q.text, picked }, complete);
+  } else if (!words && picked.length && picked.every(l => refuses(q, l, DECLINES))) verdict = 'declined';
+  return { round: a.round, at: a.at, verdict, words, picked: picked.join(', '), q };
+}
+
+// The look answer step `sid` of a design run asked, when it does not approve; null when it does.
+export async function lookOwed(db, id, sid, complete) {
+  const v = await lookVerdict(db, id, complete);
+  return v && v.q.need?.step === sid && v.verdict !== 'go' ? v : null;
 }
 
 // The owner's own message that holds the words an agent quotes as the pick (`design.pick`), or null. Words the owner did not write
 // are no quote, and one word is too little to be one.
 const flat = v => String(v ?? '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
-export function quotedPick(db, ticket, out) {
+function quotedPick(said, out) {
   const quote = flat(out?.design?.pick);
-  return quote.includes(' ') ? ownerSaid(db, ticket).findLast(s => ` ${flat(s.typed)} `.includes(` ${quote} `))?.typed ?? null : null;
+  return quote.includes(' ') ? said.findLast(s => ` ${flat(s.typed)} `.includes(` ${quote} `)) ?? null : null;
 }
 
-// Does that message approve? The whole of it is read, never the cut quote alone.
-export async function quotedYes(db, ticket, out, complete) {
-  const words = quotedPick(db, ticket, out);
-  if (!words) return false;
-  const key = `look-read:${ticket}:quote:${createHash('sha256').update(words).digest('hex').slice(0, 16)}`;
-  return await readWords(db, ticket, key, { question: 'Which look to build', words }, complete) === 'go';
+// Did the owner say yes to a look this run shows? { round, picked }, or null. The one answer for a design run. His yes is an answer to
+// a look question whose pictures this run's review sealed (`sealed`), or his own words that the ask step quotes (`out`). Either way
+// all he wrote after it is read, and only GO keeps it.
+export async function designYes(db, run, ticket, { sealed, out, complete }) {
+  const v = await lookVerdict(db, ticket, complete);
+  if (v?.verdict === 'go') {
+    const shown = picturesOf(v.q).slice(0, hashesOf(v.q.choices).length).map(p => p.image);
+    if (shown.length && shown.every(h => sealed?.includes(h))) return { round: v.round, picked: v.picked || v.words.slice(0, 200) };
+  }
+  const said = ownerSaid(db, ticket), quoted = quotedPick(said, out);
+  if (!quoted || (v && quoted.at < v.at)) return null;
+  // A later run of the ticket needs words written in it: older ones were about what an earlier run drew.
+  const runs = db.runsOf(ticket);
+  if (runs.length > 1 && quoted.at < runs.find(r => r.id === run)?.started) return null;
+  const question = 'Which look to build';
+  const key = `look-read:${ticket}:quote:${createHash('sha256').update(quoted.typed).digest('hex').slice(0, 16)}`;
+  if (await readWords(db, ticket, key, { question, words: quoted.typed }, complete) !== 'go') return null;
+  const later = said.slice(said.indexOf(quoted) + 1).filter(s => s.typed);
+  if (later.length && await readSaid(db, ticket, later, { question }, complete) !== 'go') return null;
+  return { round: quoted.round ?? null, picked: quoted.typed.slice(0, 200) };
 }
-
-// How much the owner has said on a ticket. The ask step keeps it with its yes, so anything said after it ends that yes.
-export const saidMark = (db, ticket) => ownerSaid(db, ticket).length;
 
 // What the owner wrote on a ticket, word for word and oldest first, for every design step. An answer the engine decided is not his.
 export const OWNER_CAP = 20_000;
