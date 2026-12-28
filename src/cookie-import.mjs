@@ -46,6 +46,14 @@ export function decryptValue(buf, key, hostKey) {
 const cookieFiles = (profileDir, from) => [join(profileDir, from, 'Network', 'Cookies'), join(profileDir, from, 'Cookies')].filter(existsSync);
 const signature = files => files.map(f => { try { const s = statSync(f); return `${f}:${s.size}:${s.mtimeMs}`; } catch { return `${f}:gone`; } }).join('|');
 
+// One file copy. macOS answers a clone-style copy of a protected file with EPERM; a plain read and write of the bytes can succeed where it does not.
+// When that fails too, the error names the cause: the engine has no permission to read the owner's Chrome folder (Full Disk Access).
+export function copyCookieFile(src, dst, copier = copyFileSync) {
+  try { copier(src, dst); return; } catch (e) { if (e?.code !== 'EPERM' && e?.code !== 'EACCES') throw e; }
+  try { writeFileSync(dst, readFileSync(src)); }
+  catch (e) { throw Object.assign(new Error(`macOS refuses the read of the Chrome cookie file (${e?.code ?? 'EPERM'}): give the engine's program Full Disk Access`), { code: e?.code }); }
+}
+
 // [{ name, value, domain, path, secure, httpOnly, sameSite, expires }]; the array's `skipped` is the count left out (it did not decrypt).
 export async function readCookies({ profileDir, from = 'Default', keyProvider = keychainKey, copyDir = tmpdir() } = {}) {
   const dir = resolve(String(profileDir).replace(/^~(?=\/|$)/, homedir()));
@@ -57,8 +65,8 @@ export async function readCookies({ profileDir, from = 'Default', keyProvider = 
     const out = []; let skipped = 0;
     for (const [i, src] of files.entries()) {
       const copy = join(tmp, `c${i}`);
-      copyFileSync(src, copy);
-      for (const ext of ['-wal', '-journal']) if (existsSync(src + ext)) copyFileSync(src + ext, copy + ext);
+      copyCookieFile(src, copy);
+      for (const ext of ['-wal', '-journal']) if (existsSync(src + ext)) copyCookieFile(src + ext, copy + ext);
       const db = new DatabaseSync(copy, { readOnly: true });
       try {
         // The expiry is past the largest whole number JavaScript holds, and a plain read of it throws: it is read as a REAL.
