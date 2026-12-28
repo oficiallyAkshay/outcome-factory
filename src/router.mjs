@@ -749,7 +749,7 @@ function slotWhy(db, r, t, need, full) {
   if (SIDE_JOBS.has(r.job)) return said('slots-full', full);
   if (need) return said('no-machine', `waits: it ${need}`);
   if (db.kv(`${FAR_HELD}${r.id}`) === 'load' && db.kv(`${PLACE}${r.id}`) === 'remote') return said('slots-full', 'waits for the other machine: it is held for load, so no new run goes there, and no slot is free here or on Railway');
-  // A run that stays here keeps its true reason (stayHere); the rewritten-branch words show only for a rewritten branch. A lack of the
+  // A run that stays here keeps its true reason (keepHere); the rewritten-branch words show only for a rewritten branch. A lack of the
   // other machine that an earlier try found (src/may-host.mjs lackWhy) says why the ticket is kept here too.
   const lack = lackWhy(db, t, OTHER);
   const why = rewriteDue(db, t.id) ? REWRITE_WHY : staysHere(db, r.id) ? db.kv(`${STAYWHY}${r.id}`) : lack ? `the other machine could not run its step: ${lack}` : null;

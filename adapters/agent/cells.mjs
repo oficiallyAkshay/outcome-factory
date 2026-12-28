@@ -8,7 +8,7 @@ import { REFUSED } from '../../src/start-check.mjs';
 export const placeOf = (db, id) => db.kv(`${PLACE}${id}`);
 // Is the run placed on the other machine or a burst cell now? A run that stays here is not: it has no place (staysHere).
 export const isAway = (db, id) => placeOf(db, id) !== null;
-// Does the run stay on this machine for the rest of its steps? Its reason is kept (stayHere).
+// Does the run stay on this machine for the rest of its steps? Its reason is kept (keepHere).
 export const staysHere = (db, id) => (db.kv?.(`${STAYWHY}${id}`) ?? null) !== null;
 
 // The run leaves the other machine or its burst cell: it holds no place there, and its end is no end on a burst cell (src/burst.mjs).
@@ -28,7 +28,7 @@ export const MOVED = 'cell:moved:'; // cell:moved:<run id> = when the run moved 
 export const movedHere = (db, runId) => db.kv(`${MOVED}${runId}`) !== null;
 // why: the true reason, kept for the card (src/router.mjs slotWhy); none given keeps the one an earlier mark of the run holds.
 // bound: no other machine can go on with the run either, so it is not placed away again while no local slot is free: it waits for one.
-export function stayHere(db, runId, why = null, { bound = false } = {}) {
+export function keepHere(db, runId, why = null, { bound = false } = {}) {
   if (!isAway(db, runId)) return false;
   if (bound) db.kv(`${BOUND}${runId}`, '1');
   leaveFar(db, runId);
@@ -43,7 +43,7 @@ export function stayHere(db, runId, why = null, { bound = false } = {}) {
 // waits in this machine's line with the reason on its card while none is. The error charges no try and no fault (lacks, retryAt).
 // null: the run held no place away, so it is local as it is and the step goes on.
 export function stayLocal(db, runId, why) {
-  if (!stayHere(db, runId, why)) return null;
+  if (!keepHere(db, runId, why)) return null;
   return Object.assign(new Error(`this step must run on this machine (${String(why).slice(0, 300)}), so it waits for a free local slot`), { kind: 'transient', remote: true, lacks: true, retryAt: db.now() });
 }
 
@@ -165,7 +165,7 @@ export function farLost(db, runId, e, downSec, { hereOk = true } = {}) {
   const refused = lost === null && e?.refused, listed = refused && at.startsWith('burst:') && !e.addressed && /repo must be one of/i.test(String(e.refused));
   if (refused && !listed) {
     noteRefusal(db, runId, String(e.refused));
-    if (hereOk) stayHere(db, runId, `its job was refused: ${e.refused}`, { bound: true }); else leaveFar(db, runId);
+    if (hereOk) keepHere(db, runId, `its job was refused: ${e.refused}`, { bound: true }); else leaveFar(db, runId);
     return Object.assign(new Error(hereOk ? e.message : `the job was refused, and this machine lacks what the ticket needs: ${e.reason ?? e.message}`), { kind: 'transient', remote: true, lacked: { reach: 'ticket', why: String(e.refused).slice(0, 300) }, ...(hereOk && { retryAt: db.now() }) }); // a refusal of the job runner is a lack of the machine, for the ticket (src/tries.mjs)
   }
   leaveFar(db, runId);

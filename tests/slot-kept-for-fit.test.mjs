@@ -7,7 +7,7 @@ import { open } from '../src/db.mjs';
 import { createController } from '../src/controller.mjs';
 import { remoteOf, PLACE } from '../adapters/agent/remote.mjs';
 import { CELL } from '../src/burst.mjs';
-import { stayHere } from '../adapters/agent/cells.mjs';
+import { keepHere } from '../adapters/agent/cells.mjs';
 import { world } from './fixtures/railway-stand-in.mjs';
 
 const clock = () => { let t = 1000; return () => ++t; };
@@ -158,7 +158,7 @@ test('a free local slot is not left to a waiting run whose own stream is full', 
   db.setStep('w1#1', 'build/push', 'waiting', { until: { kind: 'time', at: db.now() - 1 }, remote: true });
   assert.ok(db.moveRun('w1#1', ['running'], 'waiting'));
   db.kv(`${PLACE}w1#1`, 'remote');
-  stayHere(db, 'w1#1', 'its step rewrites its branch');
+  keepHere(db, 'w1#1', 'its step rewrites its branch');
   db.upsertTicket(T('n1', { repo: 'b', outcome: 'o2' }));
   age(db);
   ends.push(h2); // the slot frees after the walk
