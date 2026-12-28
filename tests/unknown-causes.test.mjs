@@ -201,6 +201,14 @@ test('a landing in conflict with main repeated again and again ends with its own
   assert.deepEqual(db.keyed('question:').filter(x => x.ticket === 'S-1'), [], 'no question to the owner');
 });
 
+test('an old run record of a landing in conflict, with no cause written, is read back to its own cause code', () => {
+  const { db } = board(() => {});
+  const found = diagnose(db, { ticket: 'S-1', run: 'S-1#1', sid: 'build/landed', error: 'merge conflict on pull request 1767', kind: 'conflict', class: null, failed: null, shape: false, cause: null });
+  assert.equal(found?.where, 'engine');
+  assert.equal(found?.kind, 'landing-conflict');
+  assert.equal(diagnose(db, { ticket: 'S-1', run: 'S-1#1', sid: 'build/landed', error: 'something else broke', kind: 'fatal', class: null, failed: null, shape: false, cause: null }), null, 'other text stays unknown');
+});
+
 test('a green pull request whose branch is behind main is sent back to merge main, not to merge again', () => {
   const state = { on: 'green', pr: 112, branch: 'of/S-1', p: { behind: true, checks: { failing: [], pending: [], missing: [] } } };
   const told = landingFault(state, { text: 'land it' }).sendBack;
