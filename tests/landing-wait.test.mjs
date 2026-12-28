@@ -158,8 +158,8 @@ test('checks that never end: the agent looks after 90 minutes, and the run stops
   assert.equal(w.calls.length, 2);
   assert.match(w.told(1), /checks still run: gate/);
   let failed = null;
-  for (let i = 0; i < 80 && !failed; i++) { await w.go(15 * MIN); failed = w.db.entries('A-1', 'finding').find(e => /still run/.test(e.body?.error ?? '')) ?? null; }
-  assert.ok(failed, 'the wait ends as a failure of the step, which has its own way on');
+  for (let i = 0; i < 80 && !failed; i++) { await w.go(15 * MIN); failed = w.db.entries('A-1', 'fault').find(e => e.body?.code === 'landing-checks-running') ?? null; }
+  assert.ok(failed, 'the wait ends as a failure of the step with its own cause code, which has its own way on');
   assert.ok(w.calls.length <= 9, String(w.calls.length));
 });
 
