@@ -1,0 +1,130 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, statSync, readdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createCipheriv, createHash, pbkdf2Sync } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
+import { readCookies, setCookies, importCookies, importState, decryptValue } from '../src/cookie-import.mjs';
+
+const KEY_PASSWORD = ['made', 'up', 'password'].join('-');
+const aesKey = pbkdf2Sync(KEY_PASSWORD, 'saltysalt', 1003, 16, 'sha1');
+const keyProvider = async () => KEY_PASSWORD;
+const encrypt = (host, value, { hash = true } = {}) => {
+  const c = createCipheriv('aes-128-cbc', aesKey, Buffer.alloc(16, 0x20));
+  const prefix = hash ? createHash('sha256').update(host).digest() : Buffer.alloc(32);
+  return Buffer.concat([Buffer.from('v10'), c.update(Buffer.concat([prefix, Buffer.from(value)])), c.final()]);
+};
+
+function makeProfile(root, rows) {
+  const dir = join(root, 'Default', 'Network');
+  mkdirSync(dir, { recursive: true });
+  const db = new DatabaseSync(join(dir, 'Cookies'));
+  db.exec('CREATE TABLE cookies (host_key TEXT, name TEXT, value TEXT, encrypted_value BLOB, path TEXT, expires_utc INTEGER, is_secure INTEGER, is_httponly INTEGER, samesite INTEGER)');
+  const ins = db.prepare('INSERT INTO cookies VALUES (?,?,?,?,?,?,?,?,?)');
+  for (const r of rows) ins.run(r.host, r.name, '', r.enc, '/', r.expires ?? 0, 1, 1, 1);
+  db.close();
+  return join(dir, 'Cookies');
+}
+const setup = () => {
+  const root = mkdtempSync(join(tmpdir(), 'cookie-import-'));
+  return { root, done: () => rmSync(root, { recursive: true, force: true }) };
+};
+const fakeRelay = () => { const sent = []; return { sent, send: async (method, params) => { sent.push({ method, params }); return { success: true }; } }; };
+
+test('a value encrypted with a known key is loaded into the relay with its value intact', async () => {
+  const t = setup();
+  try {
+    makeProfile(t.root, [{ host: '.example.com', name: 'sid', enc: encrypt('.example.com', 'plain-test-value') }]);
+    const cookies = await readCookies({ profileDir: t.root, from: 'Default', keyProvider });
+    assert.equal(cookies.length, 1);
+    assert.equal(cookies[0].value, 'plain-test-value');
+    const relay = fakeRelay();
+    await setCookies(relay, cookies, { only: ['example.com'] });
+    assert.equal(relay.sent[0].method, 'Network.setCookie');
+    assert.equal(relay.sent[0].params.value, 'plain-test-value');
+    assert.equal(relay.sent[0].params.domain, '.example.com');
+  } finally { t.done(); }
+});
+
+test('a value whose host hash differs is left out; a non-v10 value is skipped', async () => {
+  const t = setup();
+  try {
+    const odd = Buffer.from('xxx-not-encrypted');
+    makeProfile(t.root, [
+      { host: '.example.com', name: 'a', enc: encrypt('.other.test', 'v') },
+      { host: '.example.com', name: 'b', enc: odd },
+      { host: '.example.com', name: 'c', enc: encrypt('.example.com', 'ok') },
+    ]);
+    const cookies = await readCookies({ profileDir: t.root, keyProvider });
+    assert.deepEqual(cookies.map(c => c.name), ['c']);
+    assert.equal(cookies.skipped, 2);
+  } finally { t.done(); }
+});
+
+test('setCookies loads only the named sites, never the rest', async () => {
+  const relay = fakeRelay();
+  const mk = (domain, name) => ({ name, value: 'v', domain, path: '/', secure: true, httpOnly: false, sameSite: 'Lax', expires: 0 });
+  const n = await setCookies(relay, [mk('.example.com', 'a'), mk('www.example.com', 'b'), mk('.notexample.com', 'c'), mk('.other.test', 'd')], { only: ['example.com'] });
+  assert.equal(n, 2);
+  assert.deepEqual(relay.sent.map(s => s.params.name), ['a', 'b']);
+  assert.equal((await setCookies(relay, [mk('.example.com', 'z')], { only: [] })), 0);
+});
+
+test('decryptValue returns null on garbage', () => {
+  assert.equal(decryptValue(Buffer.from('v10short'), aesKey, '.example.com'), null);
+});
+
+test('source file is the same before and after; the line holds counts only', async () => {
+  const t = setup();
+  try {
+    const file = makeProfile(t.root, [{ host: '.example.com', name: 'sid', enc: encrypt('.example.com', 'secret-test-value') }]);
+    const stateDir = join(t.root, 'state'); mkdirSync(stateDir);
+    const before = statSync(file), listing = readdirSync(join(t.root, 'Default', 'Network')).sort();
+    const relay = fakeRelay();
+    const r = await importCookies({ profileDir: t.root, keyProvider, relay, only: ['example.com'], stateDir, now: () => 1000 });
+    const after = statSync(file);
+    assert.equal(after.size, before.size); assert.equal(after.mtimeMs, before.mtimeMs); assert.equal(after.ctimeMs, before.ctimeMs);
+    assert.deepEqual(readdirSync(join(t.root, 'Default', 'Network')).sort(), listing);
+    assert.equal(r.ok, true);
+    const text = readFileSync(join(stateDir, 'browser-imports.jsonl'), 'utf8');
+    assert.ok(!text.includes('secret-test-value'));
+    const line = JSON.parse(text.trim());
+    assert.deepEqual(Object.keys(line), ['at', 'ok', 'sites', 'cookies', 'skipped', 'prompt', 'same', 'kept']);
+    assert.equal(line.ok, true); assert.equal(line.cookies, 1); assert.equal(line.sites, 1); assert.equal(line.same, true); assert.equal(line.prompt, false);
+    assert.deepEqual(importState(stateDir), line);
+  } finally { t.done(); }
+});
+
+test('a refused key writes ok:false prompt:true, loads nothing, and does not throw', async () => {
+  const t = setup();
+  try {
+    makeProfile(t.root, [{ host: '.example.com', name: 'sid', enc: encrypt('.example.com', 'v') }]);
+    const stateDir = join(t.root, 'state'); mkdirSync(stateDir);
+    const relay = fakeRelay();
+    const refuse = async () => { throw Object.assign(new Error('denied'), { refused: true }); };
+    const r = await importCookies({ profileDir: t.root, keyProvider: refuse, relay, only: ['example.com'], stateDir, now: () => 5 });
+    assert.equal(r.ok, false); assert.equal(r.prompt, true);
+    assert.equal(relay.sent.length, 0);
+    const line = importState(stateDir);
+    assert.equal(line.ok, false); assert.equal(line.prompt, true); assert.equal(line.cookies, 0);
+    // no second prompt within the hour
+    let calls = 0;
+    const again = await importCookies({ profileDir: t.root, keyProvider: async () => { calls++; return KEY_PASSWORD; }, relay, only: ['example.com'], stateDir, now: () => 5 + 60_000 });
+    assert.equal(calls, 0); assert.equal(again.ok, false);
+  } finally { t.done(); }
+});
+
+test('keeps only the newest 1000 lines and counts kept profile folders', async () => {
+  const t = setup();
+  try {
+    const stateDir = join(t.root, 'state'); mkdirSync(stateDir);
+    writeFileSync(join(stateDir, 'browser-imports.jsonl'), Array.from({ length: 1005 }, (_, i) => JSON.stringify({ at: i, ok: true })).join('\n') + '\n');
+    const browsers = join(t.root, 'browsers'); mkdirSync(join(browsers, 'a', 'Default'), { recursive: true }); mkdirSync(join(browsers, 'b'), { recursive: true });
+    makeProfile(t.root, []);
+    await importCookies({ profileDir: t.root, keyProvider, relay: fakeRelay(), only: ['example.com'], stateDir, browsersDir: browsers, now: () => 9999 });
+    const lines = readFileSync(join(stateDir, 'browser-imports.jsonl'), 'utf8').trim().split('\n');
+    assert.equal(lines.length, 1000);
+    assert.equal(JSON.parse(lines.at(-1)).kept, 1);
+  } finally { t.done(); }
+});
