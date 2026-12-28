@@ -13,7 +13,7 @@ function board() {
   db.setStep('K#1', 'build/w', 'waiting', { until: { kind: 'time', at: 9e12 } });
   db.addCheckIns('G', 1, [{ line: 'A', value: 1, source: 'x', made: 500 }]);
   db.alarm({ key: 'a:K', ticket: 'K', text: 'up' });
-  db.addEvent({ key: 'e1', source: 'github', type: 'pr.merged', ticket: 'K', payload: {} }, { handled: true });
+  db.addEvent({ key: 'e1', source: 'github', type: 'pr.merged', ticket: 'K', payload: { number: 1 } }, { handled: true });
   db.addEvent({ key: 'e2', source: 'github', type: 'release.published', ticket: 'G', payload: {} }, { handled: true });
   db.addEvent({ key: 'e3', source: 'github', type: 'check.finished', ticket: 'K', payload: {} }, { handled: true });
   return db;

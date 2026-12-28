@@ -14,7 +14,10 @@ export function npmRead({ fetchFn = globalThis.fetch, timeout = 15_000 } = {}) {
       if (res.status === 404) return { found: false };
       if (!res.ok) throw new Error(`the npm registry answered ${res.status}`);
       const doc = await res.json(), version = doc?.['dist-tags']?.latest, v = version ? doc.versions?.[version] : null;
-      return { found: true, latest: v ? { version, publishedBy: v._npmUser?.trustedPublisher ? 'trusted-publisher' : 'user', repository: slugOf(v.repository) } : null };
+      const by = x => (x?._npmUser?.trustedPublisher ? 'trusted-publisher' : 'user');
+      // versions: each version with the time npm says it was published (ms), who published it and from which repository.
+      const versions = Object.entries(doc?.versions ?? {}).map(([n, x]) => ({ version: n, at: Date.parse(doc?.time?.[n]), publishedBy: by(x), repository: slugOf(x.repository) }));
+      return { found: true, latest: v ? { version, publishedBy: by(v), repository: slugOf(v.repository) } : null, versions };
     },
   };
 }

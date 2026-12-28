@@ -780,7 +780,7 @@ const waitedSince = (db, r) => { const v = db.kv(`${SLOT_WAIT}${r.id}`); return 
 // then a run whose change is already built (agent work done) before one that must still build, then the run that waited longest for
 // a slot (a run not yet found without one counts as waiting from now), then the older run.
 // Each answer about a run is read once for the order, at the first comparison that asks it: a sort asks each run many times. It stays
-// read at first ask only, because cellGone writes the step of a lost cell (adapters/agent/cells.mjs backgroundLost).
+// read at first ask only, because cellGone reads the cells it asks about.
 export const slotOrder = db => {
   const once = read => { const seen = new Map(); return r => { let v = seen.get(r.id); if (v === undefined) seen.set(r.id, v = read(r)); return v; }; };
   const lands = once(r => mayLand(db, r.id)), urgent = once(r => db.ticket(r.ticket)?.priority === 1), gone = once(r => cellGone(db, r.id)), built = once(r => agentDone(db, r)), since = once(r => waitedSince(db, r));

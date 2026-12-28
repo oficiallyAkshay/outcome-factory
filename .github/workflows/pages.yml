@@ -86,6 +86,7 @@ jobs:
             scenes/asking.js scenes/ff3.js scenes/kinds3.js scenes/nochat.js scenes/streams.js scenes/tools3.js \
             scenes/verdict.js scenes/workgraph.js \
             footfall/core/*.js footfall/widget/*.js \
+            numbers/numbers.css numbers/numbers.js \
             assets/og.jpg assets/pixel.png assets/game-s.jpg assets/sketch-s.jpg assets/world/hero-*.jpg \
             assets/logos/*.svg assets/inter/* \
             ../_site/

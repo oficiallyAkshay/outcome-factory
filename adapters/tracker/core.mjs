@@ -9,6 +9,7 @@ import { exec } from '../exec.mjs';
 import { writeStatus, stopNote, PARKED, STOP_WHY, STOP_CAUSES } from '../../src/status-write.mjs';
 import { http } from '../outbound.mjs';
 import { asksLook } from '../../src/roles.mjs';
+import { auditTitle } from '../../src/audit-shape.mjs';
 import { knownRepo } from '../../src/repo-key.mjs';
 
 export const ADAPTER_STAGES = ['alpha', 'stable'];
@@ -23,6 +24,10 @@ export const stableId = key => { const h = createHash('sha256').update(key).dige
 // "Todo" and "To Do" are one status. A status nothing maps is held and named by `unmapped`, so the engine asks about it once.
 // `out` maps an engine stage to a tracker status name; null writes nothing.
 export const statusKey = name => String(name ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
+// A write by a name the team lacks fits each state of the same Linear type whose name holds no ticket (never Triage, blocked,
+// review, waiting, hold: a ticket filed there would sit for ever). One fit is taken; two or more are an ask: nothing is written.
+const TYPE_OF = { todo: 'unstarted', inprogress: 'started', done: 'completed', canceled: 'canceled', cancelled: 'canceled', backlog: 'backlog' };
+export const alike = (status, s) => s.type === TYPE_OF[statusKey(status)] && !/triage|block|review|wait|hold|pause/i.test(s.name);
 // `set(overrides)` swaps the overrides in place (PUT /api/statuses): every reader of the map sees them at once, with no restart.
 export function statusMap(defaults, overrides = {}) {
   // Backlog is parked, not stopped: nobody started the ticket, so no config may map it to a stop (a stopped ticket reads as
@@ -80,7 +85,7 @@ export function ticketRules({ jobLabels = {}, defaultJob = 'build', designJob = 
     jobOf(labels, text = null) {
       for (const n of labels) if (Object.hasOwn(jobLabels, n)) return jobLabels[n];
       const tagged = labels.find(n => n.startsWith('job:'));
-      return tagged ? tagged.slice(4) : designJob && text && asksLook(text) ? designJob : defaultJob;
+      return tagged ? tagged.slice(4) : designJob && text && asksLook(text) && !auditTitle(text) ? designJob : defaultJob;
     },
   };
 }

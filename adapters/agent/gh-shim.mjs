@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { unreachable, writeKind } from '../../src/github-write.mjs';
 import { publicSwitch, audit as spillAudit } from '../../src/spillproof.mjs';
 import { sleep as realSleep } from '../../src/time.mjs';
+import { backoff } from '../../src/until.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const NAMES = { url: 'OF_LIMITER_URL', token: 'OF_LIMITER_TOKEN' };
@@ -51,7 +52,7 @@ export async function takeTurn(kind, key, { env = process.env, fetch = globalThi
     catch (e) {
       if (e.fatal) { say(`GitHub write ${kind} refused: ${e.message} (limiter)`); return false; }
       if (!told) say(unreachable(kind, e).message);
-      told = true; await sleep(Math.min(EVERY * 2 ** outOfReach++, FAR)); continue;
+      told = true; await sleep(backoff(++outOfReach, EVERY, FAR)); continue;
     }
     outOfReach = 0;
     if (go.go) return true;

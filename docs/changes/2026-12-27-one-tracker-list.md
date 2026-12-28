@@ -1,0 +1,1 @@
+A tracker is now listed once in `adapters/tracker/index.mjs`, each adapter exporting its own descriptor, so the engine, setup, the fault counts and the label commands read that one list instead of naming Linear, Jira and GitHub Issues in five places; a new tracker is one file and one line.

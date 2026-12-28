@@ -531,7 +531,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     return null;
   };
   // The checks that count for a pull request: the required ones, less each failing check whose newest run on the base branch's
-  // head failed too. A check red on main is not the branch's fault: it never sends the build to a fix round, which cannot make it
+  // head failed too (a cancelled run is no failure: the next push to main cancels it). A check red on main is not the branch's fault: it never sends the build to a fix round, which cannot make it
   // green. The base is read only when a check fails.
   const gated = async (rollup, base) => {
     const names = await pullChecks(base);
@@ -539,7 +539,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     if (!failing.length || !base) return checks;
     const last = new Map();
     for (const r of await checkRunsAt(base, '', SHARED)) if (r?.name && !(last.get(r.name)?.id > r.id)) last.set(r.name, r);
-    const red = new Set(failing.filter(n => { const r = last.get(n); return r && String(r.status).toLowerCase() === 'completed' && !PASSED.has(String(r.conclusion).toLowerCase()); }));
+    const red = new Set(failing.filter(n => { const r = last.get(n); return r && String(r.status).toLowerCase() === 'completed' && !PASSED.has(String(r.conclusion).toLowerCase()) && String(r.conclusion).toLowerCase() !== 'cancelled'; }));
     return red.size ? Object.assign(checks.filter(c => !red.has(c.name ?? c.context)), { onMain: [...red] }) : checks;
   };
   let merges = null; // the last list of merged pull requests: { since, at, list }

@@ -32,8 +32,3 @@ export function liveRead(db, ticketId, live, got) {
     db.addEntry({ ticket: ticketId, kind: 'note', key: `live-check:${live.run}:${live.round}`, body: { text: `The live check on the engine machine: ${rows.map(r => `${r.seen ? 'seen' : 'not seen'}: ${r.part}${r.saw ? ` (${r.saw})` : ''}`).join('; ')}` } });
   });
 }
-
-// The end of a run whose build named live checks: always null, the step is done. A build's live parts no longer park its run: a hold
-// of 6 hours for "not yet", a look every 30 minutes for an unread check and a send-back after a failed one kept tickets open for days
-// after their work merged. The line's proof reads the live parts after the close, over and above its own clock.
-export const liveCheck = async () => null;
