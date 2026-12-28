@@ -97,7 +97,7 @@ import { reportsMissing } from '../src/report.mjs';
 import { raiseInstructionAlarms, checkInstructions } from '../src/instructions.mjs';
 import { privateWords, screenHistory, screenState } from '../src/screen.mjs';
 import { exec, runTree } from '../adapters/exec.mjs';
-import { checkBrowser, reapBrowser, tabCloser, lookAt, startupCleanup, watchBrowser, healthTools, startedEnv, cookieSource, cleanupRun, noteRun, startsFile, logLook } from '../src/signed-in-browser.mjs';
+import { checkBrowser, reapBrowser, tabCloser, lookAt, startupCleanup, watchBrowser, healthTools, checkSite, startedEnv, cookieSource, cleanupRun, noteRun, startsFile, logLook } from '../src/signed-in-browser.mjs';
 import { chromePath } from '../scripts/chrome.mjs';
 import { readSite } from '../src/browser-live-check.mjs';
 import { runHealth, healthLine, plantedLooks, PLANT_EVERY_MS } from '../src/browser-health.mjs';
@@ -843,7 +843,7 @@ const commands = {
         const t = tools(), file = startsFile({ stateDir, browser: br });
         await plantedLooks({ ...base(), apps,
           start: (run, app) => { noteRun(br, { run, ticket: null, apps: [app] }); return startedEnv(br, { id: run, stateDir, ignoreClosed: true, cookies: cookieSource(br, [app], { stateDir }) }); },
-          readPage: async (env, app) => { const a = br.apps[app]; if (!a?.signedInMark || !(a.checkPage ?? a.address)) return { ok: false, why: 'no check page or mark is set for this app' }; return readSite(env.OF_BROWSER_CDP, { address: a.checkPage ?? a.address, signedInMark: a.signedInMark }); },
+          readPage: async (env, app) => { const site = checkSite(br.apps[app]); return site ? readSite(env.OF_BROWSER_CDP, site, { whileOpen: t.owned }) : { ok: false, why: 'no address or signed-in mark is set for this app' }; },
           plant: () => t.plant(),
           lookLine: l => logLook(file, l),
           cleanup: (run, app) => cleanupRun(br, { run, apps: [app], ticket: null }, { stateDir }) });
