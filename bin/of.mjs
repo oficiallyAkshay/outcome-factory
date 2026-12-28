@@ -45,6 +45,7 @@ import { chatReplies } from '../src/chat-replies.mjs';
 import { plantedPress, browserDrive, plantUrl, plantHours } from '../src/chat-plant.mjs';
 import { pageOpens, loadKept, plantPages } from '../src/page-loads.mjs';
 import { chromeLoad, chromeShot, findChrome } from '../src/page-chrome.mjs';
+import { liveShooter } from '../src/live-shot.mjs';
 import { followLive } from '../src/live-follow.mjs';
 import { fileChild } from '../src/child.mjs';
 import { hubFor } from '../src/pr-home.mjs';
@@ -85,7 +86,7 @@ import { reportsMissing } from '../src/report.mjs';
 import { raiseInstructionAlarms, checkInstructions } from '../src/instructions.mjs';
 import { privateWords, screenHistory, screenState } from '../src/screen.mjs';
 import { exec, runTree } from '../adapters/exec.mjs';
-import { checkBrowser, reapBrowser, tabCloser } from '../src/signed-in-browser.mjs';
+import { checkBrowser, reapBrowser, tabCloser, lookAt } from '../src/signed-in-browser.mjs';
 import { settleStrays } from '../src/strays.mjs';
 import { landStale } from '../src/stale-prs.mjs';
 import { tidyPulls } from '../src/pull-words.mjs';
@@ -103,7 +104,7 @@ import { reading, append as logMemory, mark as markMemory, readLog, logFile, win
 import { trialGuard, trialFile } from '../src/trial.mjs';
 import { runJobsTrial } from '../src/trial-jobs.mjs';
 import { runChangesTrial } from '../src/trial-changes.mjs';
-import { runLightWindowTrial, runSleepTrial, liveReading } from '../src/trial-window.mjs';
+import { runLightWindowTrial, runSleepTrial, liveReading, windowTrialAtStart } from '../src/trial-window.mjs';
 import { runWatcherTrial, watcherTrialAtStart } from '../src/trial-watcher.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
 import { receiptText } from '../src/filing-door.mjs';
@@ -569,6 +570,9 @@ const commands = {
       work.track('watcher-trial', () => watcherTrialAtStart({ guard: g, root }).then(r => console.log(new Date().toISOString(), `watcher trial at start: ${r} way`), e => console.error(`watcher trial: ${e.message}`)))(); }
     { const g = trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) });
       work.track('changes-trial', () => g.decide('changes', () => changesTrialApart(resolve(o.config))).then(r => console.log(new Date().toISOString(), `changes trial after update: ${r} way`), e => console.error(`changes trial: ${e.message}`)))(); }
+    // The hidden-window trial: a start with no valid record for its files runs it on a copy and writes the sleep section of the trial file.
+    { const g = trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) });
+      work.track('sleep-trial', () => windowTrialAtStart({ guard: g, name: 'sleep', dbFile: b.cfg.db, lanes: b.cfg.lanes }).then(r => console.log(new Date().toISOString(), `sleep trial at start: ${r} way`), e => console.error(`sleep trial: ${e.message}`)))(); }
     const sched = scheduler(); // owns every timer, the config watch and the event listener; stop and restart close it first
     // Every deadline arms its own wake-up: after each tick one timer is set for the earliest due time the controller
     // reports, never sooner than 1 s so no condition can spin the loop; the --every beat is only the safety net (and the intake pull).
@@ -667,11 +671,12 @@ const commands = {
     // The live page of each answered page change is pictured once its pull request is merged and its release is live (src/live-follow.mjs).
     const liveOne = serial(e => console.error(`live page check: ${e.message}`))(async () => {
       const chrome = findChrome(); if (!chrome) throw new Error('no Chrome found: set CHROME');
-      const shoot = chromeShot(chrome), pageOf = (c, p) => (/^https?:\/\//.test(c.page) ? c.page : null);
+      const plain = chromeShot(chrome), load = chromeLoad(chrome);
+      const shoot = liveShooter({ plain, landing: async a => (await load(a, {})).title, browser: () => b.cfg.adapters?.agent?.browser, check: checkBrowser });
       await followLive(b.db, { on: () => b.rules.cards?.reviews === true,
         merged: async rec => { const t = b.db.ticket(rec.ticket); for (const r of b.db.runsOf(rec.ticket)) { const n = b.db.pr(r.id); if (n !== null && n !== undefined && await hubFor(b.adapters, t, r.id)?.prState?.(n) === 'merged') return true; } return false; },
         released: async (rec, c) => { if (!c.release) return true; const row = (b.cfg.updaters ?? []).find(u => u.tool === c.release.tool && u.machine === c.release.machine); const got = row && await readVersion(row.version).catch(() => null); return !!got && compareVersions(got, c.release.version) >= 0; },
-        bytesOf: ref => b.db.blob(ref)?.data ?? null, shoot: (c, p) => shoot(pageOf(c, p), p.size),
+        bytesOf: ref => b.db.blob(ref)?.data ?? null, shoot,
         file: async (rec, c, why) => fileChild(b.db, b.adapters, b.db.ticket(rec.ticket)?.parent ?? rec.ticket, { key: `livefix:${rec.ticket}:${rec.round}:${c.name}`, title: `Fix the live look of "${c.name}"`, body: `The live page does not look like the approved picture of this change: ${why}.`, job: b.adapters.tracker?.defaultJob ?? 'build', repo: b.db.ticket(rec.ticket)?.repo ?? undefined }) });
       return true;
     });
@@ -752,6 +757,8 @@ const commands = {
     sched.interval(memoryLog, MEMORY_EVERY_MS).unref();
     const closeTabs = tabCloser(() => b.cfg.adapters?.agent?.browser);
     sched.interval(() => { try { reapBrowser(b.cfg.adapters?.agent?.browser); } catch (e) { console.error(`browser: ${e.message}`); } closeTabs(); }, 60_000).unref(); // the browser the engine started: ended once no run has used it for a while, and the tabs jobs left open closed
+    // Each hour while the worker's browser runs: the quiet checks, one line in browser-starts.jsonl, and an end plus the alarm when one fails.
+    sched.interval(async () => { try { await lookAt(b.cfg.adapters?.agent?.browser ?? {}, 'hour', { deps: { stateDir: dirname(b.cfg.db) } }); } catch (e) { if (e?.browserDown) fault(b.db, 'browser', e); else console.error(`browser: ${e.message}`); } }, 60 * 60_000).unref();
     trialGuard({ file: trialFile(b.cfg.db), root }).register();
     for (const name of ['light-window', 'sleep']) { const g = trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) }); sched.interval(serial(e => console.error(`${name} reading: ${e.message}`))(() => liveBase && liveReading(g, name, liveBase, token)), 60_000).unref(); }
     const watch = {};

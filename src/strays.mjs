@@ -16,7 +16,7 @@ export async function settleStrays(db, hubs, { strays = 'close', prefix = 'of/',
     const prs = await guarded(db, { name: 'strays', target: hub.slug ?? 'repository', settings: { strays, prefix }, named: true }, () => hub.openPrs(prefix));
     if (prs === SKIPPED) continue; // a repository whose list is refused is read once (src/refused-call.mjs)
     for (const pr of prs) {
-      const id = recordedTicket(db, { repo: hub.slug, number: pr.number, branch: pr.head }), t = (id && db.ticket(id)) || byBranch.get(pr.head) || (pr.head.startsWith(prefix) ? db.ticket(pr.head.slice(prefix.length)) : null); // an old branch is named by its ticket id
+      const id = recordedTicket(db, { repo: hub.slug, number: pr.number, branch: pr.head }), t = (id && db.ticket(id)) || byBranch.get(pr.head) || (pr.head.startsWith(prefix) ? db.ticket(pr.head.slice(prefix.length)) ?? db.ticket(/^([A-Za-z][A-Za-z0-9]*-\d+)-/.exec(pr.head.slice(prefix.length))?.[1] ?? '') : null); // an old branch is named by its ticket id, with or without a word after it
       if (!t) alarmUnmatched(db, { repo: hub.slug ?? 'repository', number: pr.number, branch: pr.head });
       if (t && open.has(t.id)) continue;
       const runs = t ? db.runsOf(t.id) : [], last = runs.at(-1);
