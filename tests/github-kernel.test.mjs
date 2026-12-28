@@ -2,9 +2,9 @@
 import { forget } from '../src/refused-call.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, statSync, writeFileSync, rmdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { createServer } from 'node:net';
 import { createKernel, RateLimited } from '../src/github-kernel.mjs';
 import { createKernelClient, serveKernel, engineSocket, socketPathFor, SOCKET_ENV } from '../src/github-kernel-socket.mjs';
@@ -184,6 +184,7 @@ test('the engine listens beside its database, and on a short path when that one 
   assert.notEqual(path, socketPathFor(join(long, 'work.db')));
   await new Promise((ok, no) => { server.once('error', no); server.listen(path, ok); });
   await new Promise(ok => server.close(ok));
+  try { rmdirSync(dirname(path)); } catch {} // an engine of this user may have a socket there: then it stays
 });
 
 test('an engine that restarts in the middle of a read: the read is asked of the next one; a write is not sent again', async t => {
