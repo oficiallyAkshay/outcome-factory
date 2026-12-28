@@ -155,6 +155,8 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
     // A read step whose saved output an older engine cut runs again: the run goes on with the whole list (steps.mjs, reads).
     if (prior?.state === 'done' && isCut(prior.output) && step.kind === 'code' && code[step.run]?.reads) { db.setStep(run, sid, 'redo'); prior = db.step(run, sid); }
     if (prior?.state === 'done') { outputs[step.id] = prior.output; continue; }
+    // The owner refused the look (unapproved, below): only the report is left.
+    if (step.run !== 'tracker.comment' && Object.values(outputs).some(o => o?.declined)) { db.setStep(run, sid, 'done', { skipped: true }); outputs[step.id] = { skipped: true }; continue; }
     // A move held back for an open pull request is applied once that pull request has merged (the wait before this step is done).
     const mergeWaits = runbook.steps.filter(s => s.until === 'github.pr.merged');
     if (!scope && db.meta(`moveto:${run}`) && mergeWaits.length && mergeWaits.every(s => db.step(run, `${runbook.id}/${s.id}`)?.state === 'done')) {
@@ -652,6 +654,11 @@ async function unapproved(db, { run, runbook, ticket, step, sid, scope, adapters
   const owed = await lookOwed(db, ticket.id, sid, adapters.agent.complete && ((...x) => adapters.agent.complete(...x)));
   if (!owed) return null;
   const { round, verdict, words, picked, question: asked } = owed;
+  if (verdict === 'declined') {
+    db.addEntry({ ticket: ticket.id, kind: 'note', key: `look-declined:${ticket.id}:${round}`, body: { text: `The answer to question ${round} is "${picked}", so nothing is built or merged after it.` } });
+    out.declined = round;
+    return null;
+  }
   if (verdict === 'none') {
     const text = `Nothing is approved: the answer to question ${round} ("${asked}") decides nothing, so ${ticket.id} stays open and is not asked again. It waits for the owner to write on the ticket: approve the look, or say what to change.`;
     const key = `look-owed:${ticket.id}:${round}`;
@@ -661,7 +668,7 @@ async function unapproved(db, { run, runbook, ticket, step, sid, scope, adapters
   }
   // New pictures from a build whose look step comes later are shown there, by the merge question (src/steps.mjs ownerYes).
   const design = isDesign(runbook), later = runbook.steps.slice(runbook.steps.findIndex(s => s.id === step.id) + 1);
-  if (!design && needsLook(db, ticket) && later.some(s => s.run === 'github.look') && out?.attachments?.length) return null;
+  if (!design && needsLook(db, ticket) && later.some(s => s.run === 'github.look' || s.run === 'github.pr.arm') && out?.attachments?.length) return null;
   const text = `The owner asked for a change. This is your main instruction: ${words}\nContext only, not approval: ${picked ? `the owner picked "${picked}" on` : 'this answers'} "${asked}". Make the change, then show the new look again (end blocked with new pictures) before anything merges or closes.`;
   const key = `look-change:${ticket.id}:${round}`;
   const draw = design && runbook.steps.some(s => s.id === 'draw');

@@ -18,27 +18,28 @@ const look = () => Object.assign(new Error('blocked'), { blocked: true, question
   { label: 'Build look A', description: 'A calm board with few lines.', image: 'a.png' }, { label: 'Build look B', description: 'A dense board with bold bands.', image: 'b.png' }] } });
 
 // reading: what the one-turn model call replies (null: it fails). ask: the turns of the asking agent after the first question.
-function setup({ reading = 'CHANGE', then = [] } = {}) {
+function setup({ reading = 'CHANGE', then = [], first = look() } = {}) {
   const db = open(':memory:');
   db.upsertTicket({ id: 'D', source: 's', title: 'Pick a look for the board', job: 'design', intent: 'open' });
   db.startRun({ id: 'D#1', ticket: 'D', job: 'design' });
   const dir = mkdtempSync(join(tmpdir(), 'look-'));
   let drawn = 0;
   const draw = () => { drawn++; writeFileSync(join(dir, 'a.png'), `first ${drawn}`); writeFileSync(join(dir, 'b.png'), `second ${drawn}`); return ok({ design: { direction: 'quiet', pictures: ['a.png', 'b.png'] } }); };
-  const asks = [look(), ...then], heard = {}, read = [];
+  const asks = [first, ...then], heard = {}, read = [];
   let asked = 0;
   const agent = { dir: async () => dir, run: async ({ step, instructions }) => {
     (heard[step.id] ??= []).push(instructions.join('\n'));
     if (step.id === 'brief') return ok(BRIEF);
     if (step.id === 'draw') return draw();
     if (step.id === 'review') return ok({ design: { pass: true, reviewed: ['a.png', 'b.png'] } });
+    if (step.id === 'build') return ok(); // nothing left off main, so no check and no landing follows
     const t = asks[Math.min(asked++, asks.length - 1)];
     if (t instanceof Error) throw t;
     return t;
   }, complete: async prompt => { read.push(prompt); if (reading === null) throw new Error('down'); return reading; } };
   const setReading = v => { reading = v; };
   const adapters = { agent, tracker: local({ db }) };
-  const once = () => runJob(db, { run: 'D#1', runbook: RUNBOOK, ticket: db.ticket('D'), adapters, code: builtins(adapters).code, waits: { 'github.pr.merged': async () => true } });
+  const once = () => runJob(db, { run: 'D#1', runbook: RUNBOOK, ticket: db.ticket('D'), adapters, code: { ...builtins(adapters).code, 'github.unlanded': () => false, 'tracker.comment': () => null }, waits: { 'github.pr.merged': async () => true } });
   const go = async () => { let r; for (let i = 0; i < 12; i++) { r = await once(); if (db.openQuestion('D') || r.state !== 'waiting' || db.waitingStep('D#1')?.output?.unapproved) break; } return r; };
   return { db, go, heard, read, reading: setReading };
 }
@@ -93,6 +94,77 @@ test('after a skip, the owner\'s own words on the ticket move it on; a tracker c
   await takeNote(w.db, 'D', { id: 'w1', text: 'build look A as shown' });
   w.reading('GO');
   assert.equal((await w.go()).state, 'done');
+});
+
+// The whole shipped design job with its real gates: pick, build, match, land. The build adds a screenshot the owner has not seen.
+function whole({ ask: turn = 'ask', during = null } = {}) {
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'D', source: 's', title: 'The board shows its numbers in a look you approve', body: 'Show me 2 looks to pick from, then build the pick.', job: 'design', intent: 'open', roles: ['owner-review'] });
+  db.startRun({ id: 'D#1', ticket: 'D', job: 'design' });
+  const dir = mkdtempSync(join(tmpdir(), 'look-'));
+  for (const f of ['a.png', 'b.png', 'built.png']) writeFileSync(join(dir, f), f);
+  const ran = [];
+  const agent = { dir: async () => dir, complete: async () => 'GO', run: async ({ step }) => {
+    ran.push(step.id);
+    if (step.id === 'brief') return ok(BRIEF);
+    if (step.id === 'draw') return ok({ design: { direction: 'quiet', pictures: ['a.png', 'b.png'] } });
+    if (step.id === 'review' || step.id === 'match') return ok({ design: { pass: true, reviewed: ['a.png', 'b.png'] } });
+    if (step.id === 'ask' && turn === 'ask' && ran.filter(s => s === 'ask').length === 1) {
+      // The picked choice carries no picture of its own, so only the look at this step covers it, not the pick of a pictured choice.
+      const e = look(); delete e.question.choices[0].image; throw e;
+    }
+    if (step.id === 'build') { await during?.(db); return ok({ attachments: ['built.png'] }); }
+    return ok();
+  } };
+  const adapters = { agent, tracker: local({ db }) };
+  const code = { ...builtins(adapters).code, 'github.unlanded': () => true, 'tracker.comment': () => null };
+  const go = async () => { let r; for (let i = 0; i < 12; i++) { r = await runJob(db, { run: 'D#1', runbook: RUNBOOK, ticket: db.ticket('D'), adapters, code, waits: { 'github.pr.merged': async () => true } }); if (db.openQuestion('D') || r.state !== 'waiting') break; } return r; };
+  return { db, go, ran };
+}
+const picked = async w => { await w.go(); answer(w.db, 'D', { round: 1, choice: 'Build look A' }); return w.go(); };
+
+test('one approval is enough: pick, build, a passed match, then land with no second question', async () => {
+  const w = whole();
+  assert.equal((await picked(w)).state, 'done');
+  assert.equal(w.db.entries('D', 'question').length, 1);
+  assert.deepEqual(w.ran, ['brief', 'draw', 'review', 'ask', 'ask', 'build', 'match', 'land']);
+});
+
+test('with no pick at the ask step, the look before the landing still asks', async () => {
+  const w = whole({ ask: 'skip' });
+  await w.go();
+  assert.match(w.db.openQuestion('D').body.text, /Merge it\?/);
+  assert.ok(!w.ran.includes('land'));
+});
+
+test('what the owner asks for after the pick, never shown again, is asked at the look', async () => {
+  const w = whole({ during: db => takeNote(db, 'D', { id: 'w1', text: 'make the header blue' }) });
+  await picked(w);
+  assert.match(w.db.openQuestion('D').body.text, /Merge it\?/);
+  assert.ok(!w.ran.includes('land'));
+});
+
+test('a change asked at the ask step is drawn, reviewed, sealed and asked again before build starts', async () => {
+  const w = setup({ then: [ok(), look(), ok()] });
+  await reply(w, { choice: 'Build look A', text: 'use the real header' });
+  assert.equal(w.db.openQuestion('D').round, 2);
+  assert.equal(w.heard.draw.length, 2);
+  assert.equal(w.heard.review.length, 2);
+  assert.equal(w.heard.build, undefined);
+  w.reading('GO');
+  answer(w.db, 'D', { round: 2, choice: 'Build look A' });
+  await w.go();
+  assert.equal(w.heard.build.length, 1);
+});
+
+for (const choice of ['No, keep the current look', 'Keep the current look']) test(`"${choice}" is a decision: the ticket ends with that result and builds and merges nothing`, async () => {
+  const q = look().question;
+  const first = Object.assign(look(), { question: { ...q, choices: [...q.choices, { label: choice, description: 'Nothing changes on the page.' }] } });
+  const w = setup({ first, then: [ok()] });
+  const r = await reply(w, { choice });
+  assert.equal(w.heard.build, undefined);
+  assert.equal(w.heard.land, undefined);
+  assert.equal(w.db.entries('D', 'question').length, 1);
 });
 
 test('"Merge it" with words that ask for a change merges nothing', async () => {

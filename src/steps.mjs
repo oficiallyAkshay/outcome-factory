@@ -4,7 +4,7 @@ import { resolve as resolvePath, join } from 'node:path';
 import { existsSync } from 'node:fs';
 // The built-in code steps and wait checks that runbooks name. A config may add its own module of steps.
 import { exec } from '../adapters/exec.mjs';
-import { takenOutBack, raise, titled as split, titleFaults, readingFaults, ASK_TITLE, titleBody, ruling, sendBack, answeredAsks, pickedYes, reviewYes, approvedLook, pickedBefore, asksWhichFixes, askedWords, readWords, readLook, ownerRedoKey } from './questions.mjs';
+import { takenOutBack, raise, titled as split, titleFaults, readingFaults, ASK_TITLE, titleBody, ruling, sendBack, answeredAsks, pickedYes, reviewYes, approvedLook, pickedBefore, asksWhichFixes, askedWords, readWords, readLookWords, ownerRedoKey } from './questions.mjs';
 import { askChildFindings, unaskedFindings, leftOutParts, OPEN_BACK, missingOf } from './build-findings.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { refuseCut } from './runner.mjs';
@@ -93,17 +93,19 @@ async function ownerYes(db, run, ticket, outputs, adapters) {
     await note(`no-look:${ticket.id}:${id}`, `No merge question: the change names no picture of a new look, so there is nothing for the owner to judge. ${what} merges when its checks pass.`);
     return;
   }
-  await readLook(db, ticket.id, complete);
+  await readLookWords(db, ticket.id, complete);
   const yes = pickedYes(db, run, ticket.id) ?? reviewYes(db, ticket.id);
   if (yes) {
     // The tracker post is a courtesy: a failed or screened one never holds the merge he asked for.
     await note(`pick-yes:${ticket.id}:${id}`, `No merge question: your pick on ${yes.ticket ? `${yes.ticket} ` : ''}question ${yes.round} (${yes.picked.join(', ')}) is your yes. ${what} merges.`);
     return;
   }
-  // He approved what the ticket showed him: a go-ahead on a question for his look with pictures, and no new picture since.
+  // He approved what the ticket showed him: a go-ahead on a question for his look with pictures, and no new picture since. A pick
+  // at the design job's `ask` step also covers the pictures of the built page, once a fresh reviewer passed it against that pick.
   const seen = approvedLook(db, ticket.id);
-  if (seen && !mine.some(f => !seen.pictures.includes(String(f).split('/').pop()))) {
-    await note(`look-approved:${ticket.id}:${id}`, `No merge question: you approved the look on question ${seen.round} (${seen.picked}), and the change shows nothing new. ${what} merges.`);
+  const matched = !!seen?.step?.endsWith('/ask') && !matchFaults(outputs).length;
+  if (seen && (matched || !mine.some(f => !seen.pictures.includes(String(f).split('/').pop())))) {
+    await note(`look-approved:${ticket.id}:${id}`, `No merge question: you approved the look on question ${seen.round} (${seen.picked}), and ${matched ? 'a fresh reviewer passed the built page against it' : 'the change shows nothing new'}. ${what} merges.`);
     return;
   }
   const make = Object.values(outputs).find(o => o?.attachments?.length);

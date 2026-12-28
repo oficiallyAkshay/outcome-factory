@@ -92,6 +92,13 @@ test('a false answer stays a build and is not asked twice', async () => {
   assert.equal(calls.length, 1);
 });
 
+test('the routing prompt says that publishing an already built page is no design work, and building a picked look is', async () => {
+  const { go, calls } = setup();
+  await go();
+  assert.match(calls[0], /Answer false when the work only publishes, deploys or releases a page that is already built, also when the ticket names the approved look or a comparison with it/);
+  assert.match(calls[0], /also when the look was already picked and is now to be built/);
+});
+
 test('a reply that is not JSON is asked once more, then the ticket takes the design job', async () => {
   const { go, calls } = setup({ replies: ['maybe'] });
   assert.equal((await go()).moved, 'design');

@@ -372,7 +372,9 @@ export function wordsOf(question, a) {
 // ---- Words beside a pick are read before the pick counts -----------------------------------------------------------------------
 // A pick with "show it on the real page" is a change request, not the pick's go (two tickets ended done on one). The words are read
 // once by a one-turn model call and the reading is kept; no reading means not approved.
-const REFUSAL = /^(?:no\b|not\b|do not|don't|never|skip|none|reject|leave)/i;
+const REFUSAL = /^(?:no\b|not\b|do not|don't|never|skip|none|reject|leave|keep the (?:current|old|present)\b)/i;
+// A refusal that decides: the work is not wanted. "Skip", "Not now" and the like decide nothing and leave the ticket open.
+const DECLINES = /^(?!.*\b(?:now|yet|later|skip|sure)\b)(?:no\b(?!\s+(?:idea|opinion|preference|answer|rush))|do not\b|don't\b|never\b|reject|keep the (?:current|old|present)\b|leave (?:it|the)\b)/i;
 const readKey = (ticket, round) => `look-read:${ticket}:${round}`;
 const readingOf = (db, ticket, key) => db.entries(ticket, 'note').find(e => e.key === key)?.body?.read?.verdict ?? null;
 // The words of an answer that still ask for something: none once they were read as agreement.
@@ -405,7 +407,7 @@ const lastLook = (db, id) => {
   }).filter(({ q }) => q && (q.approval || isLook(q))).at(-1) ?? null;
 };
 // The words of the last look answer are read now, so the sync readers below know whether they agree.
-export async function readLook(db, id, complete) {
+export async function readLookWords(db, id, complete) {
   const last = lastLook(db, id);
   if (!last || last.q.approval) return;
   const { a, q } = last, words = wordsOf(q, a.body);
@@ -413,8 +415,9 @@ export async function readLook(db, id, complete) {
 }
 // What the owner wrote to the engine on this ticket. A tracker comment instructs nothing (it is stored unread), so it is not one.
 export const wroteOn = (db, id) => db.entries(id).filter(e => e.key?.startsWith(`n:${id}:`) && (e.kind === 'instruction' || (e.kind === 'note' && e.body?.read)));
-// The look answer that keeps step `sid`, which asked it, from ending done: { round, verdict: 'change' | 'none', words, picked, question },
-// or null when the look is approved. What the owner wrote on the ticket after an answer that approved nothing outranks it.
+// The look answer step `sid` asked, when it does not approve: { round, verdict: 'change' | 'none' | 'declined', words, picked, question },
+// or null when the look is approved. 'declined' (a plain refusal) lets the step end done, with nothing built or merged after it.
+// What the owner wrote on the ticket after an answer that approved nothing outranks it.
 export async function lookOwed(db, id, sid, complete) {
   const last = lastLook(db, id);
   if (!last || last.q.approval || last.q.need?.step !== sid) return null;
@@ -430,6 +433,7 @@ export async function lookOwed(db, id, sid, complete) {
     verdict = await readWords(db, id, `${readKey(id, a.round)}:${later.length}`, { question: q.text, picked, words }, complete);
     if (verdict === 'go') return null;
   }
+  if (!later.length && !words && picked.length && picked.every(l => DECLINES.test(l))) verdict = 'declined';
   return { round: a.round, verdict, words, picked: picked.join(', '), question: q.text };
 }
 
@@ -737,7 +741,7 @@ export function pickedYes(db, run, ticket) {
 }
 
 // A go-ahead he gave on this ticket to a question for his look that showed pictures (OSS-5837: "Learn from all of them" was his yes).
-// { round, picked, pictures: the names of the pictures he saw }, or null. It must be the last thing he decided on the ticket, take a
+// { round, picked, step: the step that asked, pictures: the names of the pictures he saw }, or null. It must be the last thing he decided on the ticket, take a
 // choice that is no refusal, carry no words that ask for other work, and have no note or instruction of his after it.
 export function approvedLook(db, id) {
   const questions = db.entries(id, 'question');
@@ -750,7 +754,7 @@ export function approvedLook(db, id) {
   const { found } = takeLabels(body, [a.body?.choice, a.body?.text].filter(Boolean).join(' '));
   if (!found.length || found.some(l => REFUSAL.test(l))) return null;
   if (['note', 'instruction'].some(k => db.entries(id, k).some(e => e.key.startsWith(`n:${id}:`) && e.at >= a.at))) return null;
-  return { round: q.round, picked: found.join(', '), pictures: (body.attachments ?? []).map(f => f?.name).filter(Boolean) };
+  return { round: q.round, picked: found.join(', '), step: q.body.need?.step ?? null, pictures: (body.attachments ?? []).map(f => f?.name).filter(Boolean) };
 }
 
 // His pick of pictured fixes on any ticket of one review is his yes to merging them: a later ticket of that review, or a later run,
