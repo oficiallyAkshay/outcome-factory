@@ -27,7 +27,10 @@ export async function startGuard(link, { policyFor, runOf = () => null, onRefuse
     try {
       // Fetch.enable answers while the target waits; Network commands answer only once it runs, so they are sent without waiting, in
       // order, ahead of the order to run. The first request of the target is held by Fetch.enable already.
-      await link.send('Fetch.enable', { patterns: PAUSE_ALL }, sid);
+      // A dedicated worker has no Fetch domain in some Chrome versions: its requests are held by the page that owns it, and the guard's
+      // script goes into the worker itself (below) before its first line runs. Any other target without Fetch is a fault.
+      let fetchOn = true;
+      try { await link.send('Fetch.enable', { patterns: PAUSE_ALL }, sid); } catch (e) { if (info?.type !== 'worker' || !/wasn't found/.test(String(e?.message ?? e))) throw e; fetchOn = false; }
       // Commands past Fetch.enable answer only once the target runs, so they are sent in order ahead of the order to run.
       const rest = [link.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }, sid).catch(() => {})];
       // The script also goes in with the document itself, so a page whose response was not held (a pop-up or a first page that started
@@ -35,6 +38,8 @@ export async function startGuard(link, { policyFor, runOf = () => null, onRefuse
       if (!/worker/.test(String(info?.type))) rest.push(link.send('Page.addScriptToEvaluateOnNewDocument', { source: socketGuardScript(policyFor(owner.get(sid)?.runId ?? null)), runImmediately: true }, sid).catch(() => {}));
       // A second wall for web sockets, in the browser's own network layer, for any Chrome where the page script is not in time.
       rest.push(link.send('Network.enable', {}, sid).catch(() => {}), link.send('Network.setBlockedURLs', { urlPatterns: socketPatterns(policyFor(owner.get(sid)?.runId ?? null)) }, sid).catch(() => {}));
+      // A worker that waits for the debugger runs the script first, before its own: it holds its web sockets to the same rules.
+      if (info?.type === 'worker' && waiting !== false) await link.send('Runtime.evaluate', { expression: socketGuardScript(policyFor(owner.get(sid)?.runId ?? null)), silent: true }, sid).catch(e => { if (!fetchOn) throw e; });
       const resumed = waiting !== false ? settle(sid) : null;
       await resumed;
       await Promise.all(rest);

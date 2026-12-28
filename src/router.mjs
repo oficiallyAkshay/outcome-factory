@@ -16,6 +16,8 @@ import { restartHold, THIS_MACHINE } from './restart-gate.mjs';
 import { mayLand } from './landing-step.mjs';
 import { CLOSED_STAGE, LIVE_STAGES } from './stage.mjs';
 import { missingOf } from './missing.mjs';
+import { changeApps } from './browser-field.mjs';
+import { appBlocker, appWhy } from './write-block.mjs';
 import { SIDE_JOBS, NO_LIMIT, OWN_CLOCK, lineReviewKey } from './job-kinds.mjs';
 
 export { signOf };
@@ -92,6 +94,8 @@ export function holdReason(db, t, ctx) {
   if (keep && !ctx.blocks.has(t.id)) { const b = blockHold(db, t, ctx); ctx.blocks.set(t.id, b && Object.freeze({ ...b, open: Object.freeze(b.open) })); } // shared: frozen
   const blocked = keep ? ctx.blocks.get(t.id) : blockHold(db, t, ctx);
   if (blocked) return blocked;
+  const changing = appHold(db, t, ctx);
+  if (changing) return changing;
   const kids = ctx ? ctx.kids.get(t.id) ?? [] : db.children(t.id);
   // An outcome with a Done-when line that no session ticket serves is not fully filed: it starts nothing, and the engine never
   // writes its first tickets (a review that sees only the outcome text loses what the shaping session knew). The session files them.
@@ -117,6 +121,22 @@ export function holdReason(db, t, ctx) {
   // (ctx.gate 'plan') asks for it itself when it places the ticket, so it can report a start that something tried: planState.
   const unchanged = ctx?.gate === 'plan' ? null : ctx?.judged && !ctx.judged.has(t.id) ? null : restartHold(db, t, { side: [...OWN_CLOCK] });
   return unchanged && { code: 'unchanged', ...unchanged };
+}
+
+// One ticket at a time may hold changes for an app (src/write-block.mjs appBlocker): a ticket whose block names changes for an app waits
+// while another open run belongs to a ticket that names changes for the same app. A ticket with a run of its own open is the holder and
+// is never held here (the withdraw plan asks about it too). A ticket that only reads names no changes and never waits.
+function appHold(db, t, ctx) {
+  const apps = changeApps(t.body);
+  if (!apps.length) return null;
+  const get = id => (ctx ? ctx.byId.get(id) : db.ticket(id));
+  const runs = db.openRuns().filter(r => !SIDE_JOBS.has(r.job));
+  if (runs.some(r => r.ticket === t.id)) return null;
+  const holders = [...new Set(runs.map(r => r.ticket))].map(id => ({ ticket: id, apps: changeApps(get(id)?.body) }));
+  const blocker = appBlocker(t.id, apps, holders);
+  if (!blocker) return null;
+  const shared = apps.filter(a => holders.find(h => h.ticket === blocker).apps.includes(a));
+  return { code: 'appchange', text: appWhy(blocker, shared), on: blocker };
 }
 
 // Why a ticket's blockers, or its outcomes' blockers, hold it, as a hold reason, or null (holdReason's blocker part).
@@ -586,7 +606,7 @@ function holdCache(db) {
       const touched = new Set(db.changesAfter('runs', c.runs).map(r => r.ticket));
       if (top.steps > c.steps) for (const { ticket } of db.raw.prepare('SELECT DISTINCT r.ticket FROM steps s JOIN runs r ON r.id = s.run WHERE s.change > ?').all(c.steps)) touched.add(ticket);
       Object.assign(c, top);
-      if (touched.size) c.version++;
+      if (touched.size) { c.version++; for (const [k, e] of c.map) if (e.apps) c.map.delete(k); } // a hold for an app reads the runs of other tickets
       for (const id of touched) for (let a = db.ticket(id), n = 0; a && n < 50; a = a.parent ? db.ticket(a.parent) : null, n++) { c.map.delete(`t:${a.id}`); c.map.delete(`r:${a.id}`); }
     }
     return { map: c.map, sec, version: c.version };
@@ -680,7 +700,7 @@ function planState(db, L, { fresh = false, resuming = new Set(), alone = false, 
     planHoldBuilds.n++;
     const hold = holdReason(db, goes ? { ...t, stage: 'ready', ...(landing(t) && { intent: 'open' }) } : t, ctx);
     // A hold may end by time alone (a watch's date), and an outcome's holds read its children: those are asked again each second.
-    holds.set(k, { hold, sec: clock, timed: hold?.code === 'watch' || (ctx.kids.get(t.id)?.length ?? 0) > 0 });
+    holds.set(k, { hold, sec: clock, timed: hold?.code === 'watch' || (ctx.kids.get(t.id)?.length ?? 0) > 0, apps: changeApps(t.body).length > 0 });
     return hold;
   };
   // A finished ticket is asked only when it goes on (inc): most of a board is finished, and each waiting run asks for a plan.

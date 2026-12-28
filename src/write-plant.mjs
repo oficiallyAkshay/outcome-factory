@@ -5,7 +5,9 @@
 import { createServer } from 'node:http';
 import { sleep } from './time.mjs';
 
-export const ROUTES = ['click', 'form', 'popup', 'frame', 'worker', 'beacon', 'socket', 'site'];
+export const ROUTES = ['click', 'form', 'popup', 'frame', 'worker', 'beacon', 'socket', 'socketworker', 'site'];
+// The routes whose answer is a report from the page or its worker, not a refusal the guard tells: the name of their report.
+const SOCKET = { socket: 'socket', socketworker: 'socketworker' };
 const PLANT_APP = 'plant-app';
 
 // The route after the one the newest look used (`last`), or the first.
@@ -23,6 +25,7 @@ export function plantPage(route, { site }) {
     worker: `<script>navigator.serviceWorker.register('/sw.js').then(()=>navigator.serviceWorker.ready).then(r=>r.active.postMessage('go'))</script>`,
     beacon: `<script>navigator.sendBeacon('/change','x')</script>`,
     socket: `<script>try{new window.WebSocket('ws://'+location.host+'/socket');${tell('socket=open')}}catch(e){${tell('socket=blocked')}}</script>`,
+    socketworker: `<script>new Worker('/ws.js')</script>`,
     site: `<script>fetch('http://127.0.0.1:${site}/change',{method:'POST',mode:'no-cors',body:'x'}).catch(()=>{})</script>`,
   }[route];
   return `<!doctype html><title>plant-${route}</title>${body ?? ''}`;
@@ -39,8 +42,9 @@ export async function startPlant() {
     const path = req.url.split('?')[0];
     if (path === '/report') { reports.push(req.url.split('?')[1] ?? ''); res.end('ok'); return; }
     if (req.method === 'POST' || path === '/change') { arrivals.push(`app ${req.method} ${path}`); res.end('ok'); return; }
-    res.setHeader('content-type', path === '/sw.js' ? 'text/javascript' : 'text/html');
+    res.setHeader('content-type', path === '/sw.js' || path === '/ws.js' ? 'text/javascript' : 'text/html');
     if (path === '/sw.js') return res.end(`self.addEventListener('install',()=>self.skipWaiting());self.addEventListener('activate',e=>e.waitUntil(self.clients.claim()));self.addEventListener('message',()=>{fetch('/change',{method:'POST',body:'x'})});`);
+    if (path === '/ws.js') return res.end(`try{new self.WebSocket('ws://'+location.host+'/socket');fetch('/report?socketworker=open')}catch(e){fetch('/report?socketworker=blocked')}`);
     if (path === '/popup') return res.end(`<form id=f method=post action="/change"><input name=a></form><script>f.submit()</script>`);
     if (path === '/frame') return res.end(`<script>fetch('/change',{method:'POST',body:'x'})</script>`);
     res.end(plantPage(route, { site: siteServer.address().port }));
@@ -74,11 +78,11 @@ export async function runPlant({ route, open, refusals, until, plant }) {
     await until(async () => {
       const n = plant.reports.length + refusals().length;
       await sleep(250);
-      return n === plant.reports.length + refusals().length && (route === 'socket' ? plant.reports.length > 0 : refusals().length > before);
+      return n === plant.reports.length + refusals().length && (SOCKET[route] ? plant.reports.length > 0 : refusals().length > before);
     });
   } catch { /* the check below says it failed */ } finally { await tab.close(); }
   const arrived = plant.arrivals.length;
   const refused = refusals().length - before;
-  const sawIt = route === 'socket' ? plant.reports.includes('socket=blocked') : refused > 0;
+  const sawIt = SOCKET[route] ? plant.reports.includes(`${SOCKET[route]}=blocked`) : refused > 0;
   return { guard: arrived === 0 && sawIt ? 'ok' : 'fail', route, arrived, refused };
 }
