@@ -247,7 +247,7 @@ test('the routes list the contracts, read a chat and stream a reply', async () =
 });
 
 test('chats check prints no number, says what is missing and exits 1', () => {
-  for (const what of ['opens', 'cases', 'runs']) {
+  for (const what of ['cases', 'runs']) {
     const r = spawnSync(process.execPath, ['bin/of.mjs', 'chats', 'check', what, '--why'], { encoding: 'utf8' });
     assert.equal(r.status, 1);
     assert.equal(r.stdout, '');

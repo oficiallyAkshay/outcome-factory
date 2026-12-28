@@ -97,7 +97,7 @@ export function unaskedFindings(db, id) {
 }
 
 // The owner's answers on build findings: Fix it files one build ticket on the build's line, Keep it as it is files nothing; the gate
-// closes. Returns null when no answer waits (the tick goes on without a wait, like src/watch.mjs answerFindings), else the filing.
+// closes. Returns null when no answer waits (the tick goes on without a wait, like the engine's other answer readers), else the filing.
 export function answerBuildFindings(db, adapters) {
   const owed = [];
   for (const e of db.keyed(ASKED)) {

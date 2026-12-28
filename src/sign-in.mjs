@@ -191,5 +191,17 @@ export function createGate({ apps = {}, load, reimport, raise = () => ({ joined:
     return out;
   }
 
-  return { before, poll, plantOnce, state: app => st(app), cycle };
+  // An engine that started again with a question open: the app is asked again at once, so the wait and the hourly look go on.
+  function resume(app, { tickets = [], keychain = false } = {}) {
+    const s = st(app);
+    if (s.mode === 'asked') return false;
+    s.mode = 'asked'; s.keychain = keychain; s.lastLook = 0; s.asked = new Set(tickets);
+    for (const t of tickets) { s.waiting.add(t); open(s).tickets.add(t); }
+    open(s).questions = Math.max(open(s).questions, 1);
+    return true;
+  }
+  // The owner answered and the login still does not work: the next run looks again from the start and asks again.
+  const reset = app => state.delete(app);
+
+  return { before, poll, plantOnce, resume, reset, state: app => st(app), cycle };
 }

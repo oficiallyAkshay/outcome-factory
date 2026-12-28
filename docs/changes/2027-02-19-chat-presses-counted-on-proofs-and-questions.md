@@ -1,0 +1,1 @@
+`outcome-factory chats check opens` now prints twice the smaller of the newest good chat presses in a row on proofs and on questions, and `--why` names each press that set a run back. The planted press runs every 15 minutes by turns on a planted proof and a planted question, keeps a picture of the page when it fails, and a miss is filed once under `chat.opensOutcome`.
