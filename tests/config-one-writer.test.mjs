@@ -28,7 +28,7 @@ test('editConfig re-reads the file, so a pause saved after a stale read survives
 test('a pause saved while a slot-count write runs survives it', () => {
   const file = make(), db = open();
   db.slotAdd = () => { saveSettings(file, { paused: true }); }; // lands between the read and the write
-  setCounts(db, file, { total: 3 }, 'command');
+  setCounts(db, file, { 'this-mac': 3 }, 'command');
   assert.equal(read(file).paused, true);
   assert.equal(read(file).slots, 3);
 });

@@ -1,0 +1,1 @@
+A step that names its own sign-ins is refused by a job command that takes no `--secret-env`, such as the cell client, and then runs on the engine machine by design. That refusal no longer counts toward the `engine:job-refused` alarm, which kept returning because 3 such tickets looked like a fault of the job sender.

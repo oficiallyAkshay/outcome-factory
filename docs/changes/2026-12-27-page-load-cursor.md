@@ -1,0 +1,1 @@
+The task that loads each kept page no longer rereads every question each minute. It keeps the position of the last question it scanned and reads only the questions after it, so its cost no longer grows with every question ever asked.

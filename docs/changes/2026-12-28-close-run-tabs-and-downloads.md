@@ -1,0 +1,1 @@
+A run's tabs in the worker browser are closed, and its download folder is deleted, when the run ends, stops, fails or is cancelled. The next engine start finishes the clean-up of a run that was killed, a worker browser that does not answer for 60 seconds is ended and started again, and each run writes one line for each app of its block to `browser-runs.jsonl` with what was left.

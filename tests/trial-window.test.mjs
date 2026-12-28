@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { createServer } from 'node:http';
 import { trialGuard, CHANGES } from '../src/trial.mjs';
-import { runLightWindowTrial, runSleepTrial, liveReading, windowTrialAtStart } from '../src/trial-window.mjs';
+import { runLightWindowTrial, runSleepTrial, liveReading, windowTrialAtStart, sleepLook } from '../src/trial-window.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 function setup() {
@@ -80,6 +80,29 @@ test('a hidden window that reads, or wakes to another board, gives a reading wit
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+// A stub board: answers each list read with the next entry of `answers` ([change, body]); the stream stays open until the client leaves.
+async function stub(answers) {
+  let i = 0;
+  const srv = createServer((req, res) => {
+    if (req.url.startsWith('/api/stream')) { res.writeHead(200, { 'content-type': 'text/event-stream' }); res.write(': hi\n\n'); return; }
+    const [change, body] = answers[Math.min(i++, answers.length - 1)];
+    res.writeHead(200, { 'x-change': String(change) }); res.end(body);
+  });
+  await new Promise(r => srv.listen(0, '127.0.0.1', r));
+  return { base: `http://127.0.0.1:${srv.address().port}`, close: () => { srv.closeAllConnections(); srv.close(); } };
+}
+
+test('a hide and a wake in the middle of a board change gives no difference', async () => {
+  // the first read is answered while a change lands: the list is the old one and the change number is the new one
+  const s = await stub([[5, 'old'], [5, 'new'], [5, 'new'], [5, 'new'], [5, 'new']]);
+  try { assert.equal((await sleepLook(s.base)).mismatches, 0); } finally { s.close(); }
+});
+
+test('a list that stays different after waking, with the same change number, is a difference', async () => {
+  const s = await stub([[5, 'one'], [5, 'one'], [5, 'two']]);
+  try { assert.equal((await sleepLook(s.base)).mismatches, 1); } finally { s.close(); }
+});
+
 test('a start with no record runs the light-window trial and switches it on on a pass', async () => {
   const { dir, file, db, g } = setup();
   try {
@@ -105,5 +128,17 @@ test('with the board unchanged a live reading reads one row and writes no readin
       change = '6'; await liveReading(g, 'light-window', base, 't');
       assert.equal(count(), n + 1);
     } finally { server.close(); }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a light-window trial that throws at the start leaves a failed record with its cause and a false reading, and the next start tries again', async () => {
+  const { dir, db, g } = setup();
+  try {
+    const serve = () => { throw new Error('database is locked'); };
+    assert.equal(await windowTrialAtStart({ guard: g, name: 'light-window', dbFile: db, serve }), 'old');
+    const e = g.entry('light-window');
+    assert.equal(e.record.result, 'failed'); assert.match(e.record.error, /locked/); assert.equal(e.readings.at(-1).ok, false);
+    assert.equal(await windowTrialAtStart({ guard: g, name: 'light-window', dbFile: db }), 'new'); // the next start passes and switches on
+    assert.equal(g.entry('light-window').on, true);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

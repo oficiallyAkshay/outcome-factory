@@ -45,6 +45,20 @@ test('a kept page is loaded once and gets one record: page, address, time, loade
   assert.equal(records(db).length, 1);
 });
 
+test('a run with no new question reads no question rows; a page kept after the cursor is still loaded', async () => {
+  const db = open(':memory:');
+  keep(db, 'A-1', 'First');
+  await run(db);
+  let rows = 0;
+  const count = new Proxy(db, { get: (t, k) => k === 'entriesAfter' ? (...a) => { const r = t.entriesAfter(...a); rows += r.length; return r; } : t[k] });
+  assert.equal((await run(count)).length, 0);
+  assert.equal(rows, 0);
+  const id = keep(db, 'A-2', 'Second');
+  const made = await run(count);
+  assert.deepEqual(made.map(r => r.page), [id]);
+  assert.equal(rows, 1);
+});
+
 test('10 good records print 10', async () => {
   const db = open(':memory:');
   await allCases(db);
