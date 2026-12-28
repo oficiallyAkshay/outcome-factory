@@ -17,9 +17,11 @@ export function judge({ differences, heldChange, boardChange, behindSince, now }
 }
 
 // How many rows differ between the held map and the rows of a full read (a row missing on either side counts).
-export function countDifferences(held, rows) {
+// `newer(id)` says the held row came after the read: a row the stream moved past the read's change number differs because the read is
+// old (a full read of a big board takes seconds, and an agent step moves rows meanwhile), which is no fault of the stream.
+export function countDifferences(held, rows, newer = () => false) {
   const ids = new Set(rows.map(r => r.id));
-  return rows.filter(r => JSON.stringify(r) !== JSON.stringify(held.get(r.id))).length + [...held.keys()].filter(id => !ids.has(id)).length;
+  return rows.filter(r => !newer(r.id) && JSON.stringify(r) !== JSON.stringify(held.get(r.id))).length + [...held.keys()].filter(id => !ids.has(id) && !newer(id)).length;
 }
 
 // A list read in pages, every page at one change number: a board that moves between two pages would shift rows from one page to the
@@ -43,8 +45,8 @@ export async function readConsistent(page, size = 1000, tries = 5) {
 
 // `read()` gives { rows, change } from a fresh connection; `peek()` gives the board's change number alone.
 export function createSampler({ read, peek, now = Date.now, sleep = timeSleep, pollMs = 100, settleMs = SETTLE_MS, settleStepMs = 1000 }) {
-  const s = { held: new Map(), heldChange: 0, behindSince: null, last: null };
-  s.fill = async () => { const { rows, change } = await read(); s.held = new Map(rows.map(r => [r.id, r])); s.heldChange = change; };
+  const s = { held: new Map(), heldChange: 0, behindSince: null, last: null, movedAt: new Map(), filledAt: 0 };
+  s.fill = async () => { const { rows, change } = await read(); s.held = new Map(rows.map(r => [r.id, r])); s.heldChange = change; s.filledAt = change; s.movedAt.clear(); };
   // One stream message, as a window applies it: `ticket` sets a row; `board` and `reset` read the list again.
   // Messages are applied in the order they came. While the list is read (or a read is wanted), later messages wait in `buffer`, and
   // the read that ends applies the ones newer than itself: a read that began before a message must not overwrite it. Any number of
@@ -52,7 +54,7 @@ export function createSampler({ read, peek, now = Date.now, sleep = timeSleep, p
   // a queue of full reads nor their memory, and the held board does not fall behind by the length of that queue.
   let buffer = [], wanted = false, running = null;
   const put = (id, event, data) => {
-    if (event === 'ticket') { s.held.set(data.id, data); s.heldChange = Math.max(s.heldChange, Number(id) || 0); }
+    if (event === 'ticket') { s.held.set(data.id, data); s.movedAt.set(data.id, Number(id) || 0); s.heldChange = Math.max(s.heldChange, Number(id) || 0); }
     else if (Number(id) > s.heldChange) s.heldChange = Number(id);
   };
   const settle = async () => {
@@ -77,6 +79,7 @@ export function createSampler({ read, peek, now = Date.now, sleep = timeSleep, p
   s.reconnected = () => s.apply('0', 'reset', {});
   // A sample, or null when the board did not change since the last one. While the held board is behind it waits up to BEHIND_MS for the
   // stream to arrive; a row that still differs, or a board behind for longer, is a bad reading.
+  const diff = full => countDifferences(s.held, full.rows, id => s.filledAt > full.change || (s.movedAt.get(id) ?? 0) > full.change);
   s.sample = async () => {
     const board = await peek();
     await (running ?? Promise.resolve()).catch(() => {});
@@ -89,10 +92,10 @@ export function createSampler({ read, peek, now = Date.now, sleep = timeSleep, p
       for (let t = 0; t < 5; t++) {
         full = await read();
         since = now();
-        while (s.heldChange < full.change && now() - since <= BEHIND_MS && countDifferences(s.held, full.rows) > 0) { await sleep(pollMs); await (running ?? Promise.resolve()).catch(() => {}); }
-        if (s.heldChange <= full.change || countDifferences(s.held, full.rows) === 0) break;
+        while (s.heldChange < full.change && now() - since <= BEHIND_MS && diff(full) > 0) { await sleep(pollMs); await (running ?? Promise.resolve()).catch(() => {}); }
+        if (s.heldChange <= full.change || diff(full) === 0) break;
       }
-      return { full, since, d: countDifferences(s.held, full.rows) };
+      return { full, since, d: diff(full) };
     };
     let { full, since, d } = await once();
     // A row that differs while the held board stands at the read's change moved by a clock: the stream sends it at its next catch-up, so
