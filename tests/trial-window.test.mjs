@@ -87,3 +87,15 @@ test('a start with no record runs the light-window trial and switches it on on a
     assert.equal(s.on, true); assert.equal(s.record.result, 'passed'); assert.equal(s.readings.length, 1);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('a light-window trial that throws at the start leaves a failed record with its cause and a false reading, and the next start tries again', async () => {
+  const { dir, db, g } = setup();
+  try {
+    const serve = () => { throw new Error('database is locked'); };
+    assert.equal(await windowTrialAtStart({ guard: g, name: 'light-window', dbFile: db, serve }), 'old');
+    const e = g.entry('light-window');
+    assert.equal(e.record.result, 'failed'); assert.match(e.record.error, /locked/); assert.equal(e.readings.at(-1).ok, false);
+    assert.equal(await windowTrialAtStart({ guard: g, name: 'light-window', dbFile: db }), 'new'); // the next start passes and switches on
+    assert.equal(g.entry('light-window').on, true);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
