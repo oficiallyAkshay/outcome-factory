@@ -382,6 +382,13 @@ export function inNoStream(db, lanes, ticket) {
   return B.unplaced(ticket) || !B.route(ticket);
 }
 
+// A stream that lists its jobs, and no pool, takes `job`: a ticket the engine moved to it would never start.
+export function jobUntaken(db, L, ticket, job) {
+  const B = board(db, L, [...db.tickets().filter(t => t.id !== ticket.id), ticket]);
+  return !!B.route(ticket) && !B.route({ ...ticket, job });
+}
+export const UNTAKEN = (from, job) => `This ticket is page work, but it stays on the ${from} job: no work stream or pool that holds it takes the ${job} job. Add ${job} to the stream's jobs to run it there.`;
+
 // Inside one outcome, work that already runs (keep) goes before the tickets that wait, and only then the tracker's rank: the tracker
 // gives a ticket a new rank when its build starts (Linear moves it to In Progress), often below its waiting siblings. Ranked first,
 // the withdraw plan pulled each build the start plan had just picked and the next sibling started (live, 2026-12-17: six of one
@@ -479,7 +486,7 @@ export function usage(db, L, B = board(db, L), runs = workingRuns(db)) {
 }
 
 export function plan(db, L, held) {
-  return planState(db, L, { held }).picks;
+  return planState(db, L, { held, picksOnly: true }).picks;
 }
 
 export function inMode(L, m) {
@@ -494,7 +501,7 @@ export function schedule(db, L, { paused = false, busy = false, held } = {}) {
 // The same plan with the tickets it placed and the restart rule refused (src/restart-gate.mjs): { picks, refused }, refused by ticket id.
 export function scheduled(db, L, { paused = false, busy = false, held } = {}) {
   if (paused || busy) return { picks: [], refused: new Map(), passed: [] };
-  const { picks, refused, passed } = planState(db, inMode(L, 'live'), { held });
+  const { picks, refused, passed } = planState(db, inMode(L, 'live'), { held, picksOnly: true });
   return { picks, refused, passed: [...passed.keys()] }; // passed: ready tickets with no free place of their kind, which wait for a slot
 }
 
@@ -507,12 +514,12 @@ export function scheduled(db, L, { paused = false, busy = false, held } = {}) {
 // The local slots a free local slot goes to first: the picks of the start plan that are urgent and run only here. A run that goes on
 // and is not urgent leaves them to these tickets; at equal priority the run that goes on keeps its turn. Returns { urgent, count }.
 export function hereFirst(db, L, { held } = {}) {
-  const { picks, urgent } = planState(db, inMode(L, 'live'), { held });
+  const { picks, urgent } = planState(db, inMode(L, 'live'), { held, picksOnly: true });
   return { urgent, count: L.seat ? picks.filter(p => !p.over && !p.side && urgent.has(p.ticket.id) && L.seat.only(p.ticket)).length : 0 };
 }
 
 export function idealPlan(db, L) {
-  return planState(db, L, { fresh: true });
+  return planState(db, L, { fresh: true, picksOnly: true });
 }
 export function ideal(db, L) {
   return idealPlan(db, L).picks;
@@ -551,9 +558,11 @@ function buildHoldContext(db, all) {
 export const PLACE_ENTRIES = ['entries:question', 'entries:answer', 'entries#settled', 'entries:stage', 'entries:stopped', 'entries:instruction', 'entries:watchfix',
   'entries#n', 'entries#stale', 'entries#look', 'entries#fixof', 'entries#billing', 'entries#norepo', 'entries#unknownrepo'];
 const PLAN_TABLES = ['tickets', 'outcomes', 'lines', 'runs~', 'steps~', ...PLACE_ENTRIES, 'question_views', 'reports'];
+const BASE_TABLES = PLAN_TABLES.filter(x => x !== 'steps~'); // the shared base reads a step only through the runs that check (baseSig)
 const HOLD_TABLES = [...PLAN_TABLES, 'intake']; // the marks of a run's place and wait (kv) are read by a hold, not by the shared parts
 const planMemos = new WeakMap();
 export const planBuilds = { n: 0, scanned: 0, ordered: 0 }; // n: shared bases built; scanned: tickets the ready lists of all asks went over; ordered: tickets the ready lists put in order
+export const planHoldBuilds = { n: 0 }; // holds worked out for the plan (a test reads it)
 const planMemo = (db, key, build, tables = PLAN_TABLES) => {
   if (!db.viewMemo) return build();
   const stamp = db.viewMemo(`planStamp:${tables.length}`, tables, () => ({}));
@@ -567,6 +576,29 @@ const timed = (db, key) => `${key}:${Math.floor((db.now?.() ?? Date.now()) / 100
 // The hold of a ticket as the plan reads it, kept for the change: a plan asks it for every ticket, and each ask reads the entries again.
 // A run that goes on is asked as a ready ticket (stage 'ready'), any other as it stands.
 export const readyHold = (db, t) => planMemo(db, timed(db, `ready:${t.id}`), () => holdReason(db, { ...t, stage: 'ready' }, holdContext(db)), HOLD_TABLES);
+
+// The holds the plan asked, kept for the board. Dropped whole when a table the shared parts read changes (tickets, lines, entries, marks);
+// a write to a run or a step drops the holds of its ticket and of the outcomes above it, found by the change columns of those tables.
+const GLOBAL_TABLES = [...PLAN_TABLES.filter(x => x !== 'runs~' && x !== 'steps~')];
+const holdCaches = new WeakMap();
+function holdCache(db) {
+  const sec = Math.floor((db.now?.() ?? Date.now()) / 1000);
+  if (!db.viewMemo || !db.changesAfter) return { map: new Map(), sec, version: NaN };
+  return planMemo(db, `holdSync:${sec}`, () => {
+    const g = db.viewMemo('holdGlobal', GLOBAL_TABLES, () => ({}));
+    let c = holdCaches.get(db);
+    const top = { runs: db.topChange('runs'), steps: db.topChange('steps') };
+    if (!c || c.g !== g) holdCaches.set(db, c = { g, map: new Map(), version: (c?.version ?? 0) + 1, ...top });
+    else {
+      const touched = new Set(db.changesAfter('runs', c.runs).map(r => r.ticket));
+      if (top.steps > c.steps) for (const { ticket } of db.raw.prepare('SELECT DISTINCT r.ticket FROM steps s JOIN runs r ON r.id = s.run WHERE s.change > ?').all(c.steps)) touched.add(ticket);
+      Object.assign(c, top);
+      if (touched.size) c.version++;
+      for (const id of touched) for (let a = db.ticket(id), n = 0; a && n < 50; a = a.parent ? db.ticket(a.parent) : null, n++) { c.map.delete(`t:${a.id}`); c.map.delete(`r:${a.id}`); }
+    }
+    return { map: c.map, sec, version: c.version };
+  }, HOLD_TABLES);
+}
 
 // The parts of a plan that are the same for every run that asks it: the tickets, their holds, the urgent set, the order of the lanes
 // and the slots in use. inc: the tickets that count as going on (they lift Urgent as a run that goes on does).
@@ -631,20 +663,33 @@ export function startOrder(db, L) {
 // The shared base is built once for each change of the board (planMemo), so the plans of ten waiting runs read the tickets and their
 // holds once. A run that goes on counts as Urgent through its open run (busy) in every plan; a ticket with no open run that would lift
 // Urgent only as a run that goes on gets a base of its own.
-function planState(db, L, { fresh = false, resuming = new Set(), alone = false, held = new Set(), lean = false } = {}) {
+// The runs that check are the one thing the shared base reads of the steps: a step write that leaves them as they are keeps the base.
+const baseSig = db => [...checkingRuns(db)].sort().join(',');
+function planState(db, L, { fresh = false, resuming = new Set(), alone = false, held = new Set(), lean = false, picksOnly = false } = {}) {
   let base;
-  if (fresh) base = planMemo(db, `fresh:${JSON.stringify([L.lanes, L.pools])}`, () => baseOf(db, L, true, new Set()));
+  const sig = baseSig(db);
+  if (fresh) base = planMemo(db, `fresh:${sig}:${JSON.stringify([L.lanes, L.pools])}`, () => baseOf(db, L, true, new Set()), BASE_TABLES);
   else {
-    base = planMemo(db, `base:${JSON.stringify([L.lanes, L.pools])}`, () => baseOf(db, L, false, new Set()));
+    base = planMemo(db, `base:${sig}:${JSON.stringify([L.lanes, L.pools])}`, () => baseOf(db, L, false, new Set()), BASE_TABLES);
     if ([...resuming].some(id => { const t = base.ctx.byId.get(id); return t && !base.busy.has(id) && urgentCounts(base.B, L, t, true) !== urgentCounts(base.B, L, t, false); })) base = baseOf(db, L, false, resuming);
   }
   const inc = fresh ? base.inc : resuming, { busy, all, B, cap, rank, min, lent, running } = base, urgent = base.urgent;
   const ctx = base.ctx, used = { ...base.used };
   // The hold of each ticket is read once for the change of the board; a run that goes on is asked as a ready ticket.
-  const holds = planMemo(db, timed(db, 'planHolds'), () => new Map(), HOLD_TABLES);
+  // The hold of each ticket is kept across changes of the board and dropped by the change columns of the tables (holdCache): a step
+  // write recomputes the ticket it touches, not every ticket. A run that goes on is asked as a ready ticket.
+  const { map: holds, sec: clock, version } = holdCache(db);
   // A done ticket whose run goes on with an open pull request (its landing was sent back) is asked as an open one: the tracker's Done holds nothing of it.
   const landing = t => { const r = t.stage === 'done' && db.runsIn('waiting').find(x => x.ticket === t.id); return !!r && db.pr(r.id) !== null; };
-  const holdOf = (t, goes) => { const k = `${goes ? 'r' : 't'}:${t.id}`; if (!holds.has(k)) holds.set(k, holdReason(db, goes ? { ...t, stage: 'ready', ...(landing(t) && { intent: 'open' }) } : t, ctx)); return holds.get(k); };
+  const holdOf = (t, goes) => {
+    const k = `${goes ? 'r' : 't'}:${t.id}`, e = holds.get(k);
+    if (e && (!e.timed || e.sec === clock)) return e.hold;
+    planHoldBuilds.n++;
+    const hold = holdReason(db, goes ? { ...t, stage: 'ready', ...(landing(t) && { intent: 'open' }) } : t, ctx);
+    // A hold may end by time alone (a watch's date), and an outcome's holds read its children: those are asked again each second.
+    holds.set(k, { hold, sec: clock, timed: hold?.code === 'watch' || (ctx.kids.get(t.id)?.length ?? 0) > 0 });
+    return hold;
+  };
   // A finished ticket is asked only when it goes on (inc): most of a board is finished, and each waiting run asks for a plan.
   const live = base.live ??= all.filter(t => !settled(t));
   const asked = [...inc].some(id => { const t = base.ctx.byId.get(id); return t && settled(t); }) ? all : live;
@@ -652,8 +697,12 @@ function planState(db, L, { fresh = false, resuming = new Set(), alone = false, 
   // The tickets with no open run that nothing holds, read once for the change and the second (a hold may end by time): a plan that asks for
   // one run's slot reads these and the tickets that go on, not every open ticket again (live, 2026-12-26: 142 waiting runs, one core half used).
   const sec = Math.floor((db.now?.() ?? Date.now()) / 1000);
-  const open = () => { if (base.open?.sec !== sec) base.open = { sec, list: live.filter(t => !busy.has(t.id) && holdOf(t, false) === null && B.route(t) && !B.unplaced(t)) }; return base.open.list; };
-  const pool = fresh ? asked : [...new Map([...[...inc].map(id => ctx.byId.get(id)).filter(t => t && asked.includes(t)), ...(alone ? [] : open())].map(t => [t.id, t])).values()];
+  const open = () => { if (base.open?.sec !== sec || base.open.version !== version) base.open = { sec, version, list: live.filter(t => !busy.has(t.id) && holdOf(t, false) === null && B.route(t) && !B.unplaced(t)) }; return base.open.list; };
+  // A start plan that reads picks only (lean, picksOnly) with no lane that has a free slot can pick only a side job, and one with no lane
+  // slot at all can pick none: it goes over those and not over every ticket of the board.
+  const quick = lean || picksOnly, anyFree = Object.keys(cap).some(k => used[k] < cap[k]), anyCap = Object.keys(cap).some(k => cap[k] > 0);
+  const sideOnly = quick && !anyFree && !resuming.size;
+  const pool = sideOnly ? (anyCap ? live.filter(t => SIDE_JOBS.has(t.job) && !busy.has(t.id) && holdOf(t, false) === null && B.route(t) && !B.unplaced(t)) : []) : fresh ? asked : [...new Map([...[...inc].map(id => ctx.byId.get(id)).filter(t => t && asked.includes(t)), ...(alone ? [] : open())].map(t => [t.id, t])).values()];
   const turn = byTurn(B, inc);
   const rankOf = t => Math.max(rank[B.route(t)], lent.get(t.id) ?? -Infinity);
   const seat = L.seat;
@@ -673,10 +722,10 @@ function planState(db, L, { fresh = false, resuming = new Set(), alone = false, 
   const off = L.off ?? new Set();
   let room = shared ? L.total + (L.spare ?? 0) - Object.values(off.size ? usage(db, L, B, running.filter(r => !off.has(r.ticket))) : used).reduce((n, x) => n + x, 0) : Infinity;
   let extra = shared ? L.extra ?? 0 : 0;
-  // lean (an ask for one run's slot reads picks only): a ticket that no pick can take is left out before the sort. A non-side ticket picks only
+  // lean (an ask for one run's slot reads picks only; picksOnly: the start plans read picks, refused and passed, never the ready list): a ticket that no pick can take is left out before the sort. A non-side ticket picks only
   // in a lane with a free slot (used < cap) and, with the total full and no burst cell left, only on a burst cell (off). Slots in use only grow
   // and room and extra only fall in the loops, so a ticket they would skip now they skip then too; the side jobs stay.
-  const mayPick = !lean ? () => true : t => { const at = B.route(t); return SIDE_JOBS.has(t.job) || (used[at] < cap[at] && (room > 0 || extra > 0 || off.has(t.id))); };
+  const mayPick = !(lean || picksOnly) ? () => true : t => { const at = B.route(t); return SIDE_JOBS.has(t.job) || (used[at] < cap[at] && (room > 0 || extra > 0 || off.has(t.id))); };
   planBuilds.scanned += pool.length;
   const ready = pool.filter(t => mayPick(t) && (!alone || inc.has(t.id)) && can(t) && B.route(t) && !(held.has(t.repo ?? '') && !inc.has(t.id) && !busy.has(t.id)) && (inc.has(t.id) || busy.has(t.id) || !B.unplaced(t)) && !(fresh && !inc.has(t.id) && ctx.kids.has(t.id))).sort((a, b) => landsNow.has(b.id) - landsNow.has(a.id) || urgent.has(b.id) - urgent.has(a.id) || keepsHere(b) - keepsHere(a) || rankOf(b) - rankOf(a) || (seat ? stays(b) - stays(a) : 0) || (waitRun.has(a.id) && waitRun.has(b.id) ? bySlot(waitRun.get(a.id), waitRun.get(b.id)) : 0) || turn(a, b));
   planBuilds.ordered += ready.length;
@@ -781,6 +830,7 @@ function waitWhy(db, t, need = () => null) {
     if (u?.kind === 'time' && u.at <= db.now() && o.kind !== 'transient' && resumesIntoWork(db, r, step)) return slotWhy(db, r, t, need());
     const words = String(o.failure?.error ?? o.error ?? 'no words').slice(0, 120);
     if (o.ended) return said('waits', 'its old wait has ended and the run goes on');
+    if (o.unapproved) return said('waits', 'Waits for your words: write on this ticket in the app');
     if (u?.kind === 'question') return said('question', u.ticket !== t.id ? `waits on question ${u.round} of ${u.ticket}: the same ${o.browser ? 'missing browser' : 'fault'} stopped both` : 'Waits for your answer');
     if (u?.kind === 'ticket') return said('blocked', `waits for ${u.ticket} to finish`);
     if (u?.kind === 'event') {
@@ -967,6 +1017,10 @@ export function markHeatWait(db, L, { seat = null, remote = null, log = () => {}
 // it ends (the ticket placed, started, held or closed), so the status can tell how long a ticket has waited with no line to run it.
 export const NOLINE_KEY = 'noline:';
 export function markNoLine(db, L, all = db.tickets()) {
+  // Read from the tickets and outcomes alone, so the marks are settled once for each change of those tables.
+  const m = all === db.tickets() && db.viewMemo ? db.viewMemo(`noline:${JSON.stringify(L)}`, ['tickets', 'outcomes'], () => ({ applied: false })) : { applied: false };
+  if (m.applied) return;
+  m.applied = true;
   const B = board(db, L, all);
   const now = new Set(all.filter(t => untiedNow(B, t)).map(t => t.id));
   for (const id of now) if (db.kv(NOLINE_KEY + id) === null) db.kv(NOLINE_KEY + id, db.now());
