@@ -207,7 +207,10 @@ export async function landingState({ db, run, ticket, outputs, step, adapters, c
   // wait begun yet the pull request reads as checking, so no agent is told to merge while one may still appear. The wait then holds the
   // START_MS / QUIET_MS window itself (src/steps.mjs).
   const c = p.checks ?? {};
-  if (!failed && !landWait(db, run) && (c.none || c.missing?.length)) return { on: 'checks', ...found };
+  // With a wait begun, the head's checks get their window (START_MS / QUIET_MS) from the first look at THIS head: a newer head, or a window
+  // not yet spent, is still checking, so green means every check of the newest head ended or was never going to start.
+  const w = landWait(db, run), window = c.none ? START_MS : QUIET_MS;
+  if (!failed && (c.none || c.missing?.length) && (!w || (w.head && p.head && w.head !== p.head) || db.now() - w.began < window)) return { on: 'checks', ...found };
   return { on: failed ? 'red' : 'green', ...found };
 }
 
