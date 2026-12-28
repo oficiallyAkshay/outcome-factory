@@ -49,10 +49,13 @@ export const idleText = ({ runs, places, oldestMs }, free) => `${plural(runs.len
 
 // One tick's check. state: { bootAt, seen } kept by the caller across ticks (seen: the ticks in a row the list held). Returns the list.
 export function watchIdleWaits(db, { free, limitMs = IDLE_WAIT_MS, state, now = db.now(), remote = null }) {
-  const got = now - (state.bootAt ?? now) < IDLE_START_MS ? { runs: [] } : idleWaits(db, { free, limitMs, now, remote });
+  const starting = now - (state.bootAt ?? now) < IDLE_START_MS;
+  const got = starting ? { runs: [] } : idleWaits(db, { free, limitMs, now, remote });
   if (!got.runs.length) {
     state.seen = 0;
-    if (db.alarmed(IDLE_ALARM).count) db.clearAlarm(IDLE_ALARM);
+    // An alarm left from before the engine's start is cleared by the restart, not by the cause going away: no recovery (each deploy
+    // used to count one, so the alarm pass saw a cause that "keeps coming back").
+    if (db.alarmed(IDLE_ALARM).count) db.clearAlarm(IDLE_ALARM, { counted: !starting });
     return got;
   }
   state.seen = (state.seen ?? 0) + 1;

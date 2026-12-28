@@ -40,10 +40,14 @@ export function waitingOf(db, explain, all = db.tickets()) {
 
 // The free slots of a cell view (src/place.mjs cellView) with one reason each. heat: the slots each machine may fill (GET /api/cells
 // heat.slots): a slot that heat cuts is no free slot. Returns { free, waiting }.
-export function whyView(db, { view, explain, remote, heat = null, all = db.tickets(), now = db.now() }) {
+// seat: a new seats() of the pass (src/place.mjs): when given, a slot is promised to the tickets that placement gives it, asked in the
+// order the start pass asks, so the card and the start read one decision.
+export function whyView(db, { view, explain, remote, heat = null, all = db.tickets(), now = db.now(), seat = null }) {
   const waiting = waitingOf(db, explain, all), ready = waiting.filter(w => READY_CODES.includes(w.code));
   const byId = new Map(all.map(t => [t.id, t]));
   const taken = new Set(), free = [];
+  const placed = new Map();
+  if (seat) for (const w of ready) { const t = byId.get(w.ticket); if (t) placed.set(w.ticket, seat(t)); }
   const counts = () => { const by = {}; for (const w of waiting) by[w.code] = (by[w.code] ?? 0) + 1; return by; };
   const slots = { local: view["local"] ?? [], remote: view.remote ?? [], burst: (view.burstCells ?? []).filter(c => c.state === 'up').map(c => c.run) };
   for (const [kind, rows] of Object.entries(slots)) {
@@ -58,7 +62,7 @@ export function whyView(db, { view, explain, remote, heat = null, all = db.ticke
       else if (!waiting.length) ({ code, why } = { code: 'no-ready-ticket', why: freeLine(kept, 0) });
       else {
         const may = w => mayOn(db, byId.get(w.ticket), kind, remote);
-        const pick = ready.find(w => !taken.has(w.ticket) && may(w));
+        const pick = ready.find(w => !taken.has(w.ticket) && may(w) && (!seat || placed.get(w.ticket) === kind));
         if (pick) { taken.add(pick.ticket); ({ code, why, ticket } = { code: 'starts-next', why: `${pick.ticket} starts here next`, ticket: pick.ticket }); }
         else if (ready.some(may)) ({ code, why } = { code: 'no-ready-ticket', why: kept ? freeLine(kept) : 'Free: Every ready ticket that can run here already has a slot' });
         else { by = counts(); ({ code, why } = { code: 'none-may-run-here', why: freeLine(kept, ready.length) }); }

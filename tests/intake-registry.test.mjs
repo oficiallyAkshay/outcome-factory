@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
 import { open, INTAKE_FAMILIES, checkFamilies, ownerOfKey } from '../src/db.mjs';
+import { FIXES } from '../src/fixes.mjs';
 import { hold, settle, release } from '../src/limiter.mjs';
 
 test('every declared family has an owner and a shape, and no two overlap', () => {
@@ -88,4 +89,16 @@ test('a database file keeps a write that does not fit the list and logs it once 
       db.close();
     }
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('every name the fix index keeps its open tickets under is declared, and a strict database takes each', () => {
+  const facts = { cause: 'fault-record', ticket: 'T-1', sid: 'build', outcome: 'O-1', l: { line: 1 }, machine: 'm', gap: 'g', board: false, run: 'r' };
+  const strict = open(':memory:', { families: true });
+  for (const [kind, e] of Object.entries(FIXES)) {
+    for (const cause of e.causes(facts)) {
+      assert.ok(ownerOfKey(cause), `${kind}: ${cause}`);
+      assert.doesNotThrow(() => strict.kv(cause, 'T-9'));
+    }
+  }
+  assert.ok(ownerOfKey('alarm:fault-record'));
 });

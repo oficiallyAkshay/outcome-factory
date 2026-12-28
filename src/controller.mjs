@@ -19,8 +19,9 @@ import { recordStop as stopped, noteClears, restartCheck, RUNBOOK, THIS_MACHINE 
 import { SIDE_JOBS, HERE_JOBS, OWN_CLOCK, SIDE_LIMIT } from './job-kinds.mjs';
 import { mayLand } from './landing.mjs';
 import { slotOrder, markSlotWait, SLOT_WAIT, FAR_HELD, schedule, scheduled, hereFirst, workingRuns, inMode as modeLayout, sideRoom, sideStart, idealPlan, board, usage, mayMove, holdReason, signOf, checkingRuns, fits, readyHold, resumesIntoWork, agentDone, markNoLine, markHeatWait, jobUntaken, UNTAKEN } from './router.mjs';
-import { placeRun, seats, roomHere, hereUse, hereWait, goOn, cells, onCells, takeCell, freeCell, railwayFits, limitOf, longestAgentMs, remoteHold } from './place.mjs';
+import { placeRun, placeDecision, seats, roomHere, hereUse, hereWait, goOn, cells, onCells, takeCell, freeCell, railwayFits, limitOf, longestAgentMs, remoteHold } from './place.mjs';
 import { markMacWait, recordMacStart } from './mac-starts.mjs';
+import { recordRoute } from './route-order.mjs';
 import { burstTick, openBurst, noRoomRecheck, WANT } from './burst.mjs';
 import { PLACE, DOWN } from '../adapters/agent/remote.mjs';
 import { cellGone, leaveFar, isAway, burstCells, mayHere, failedAt, movedHere } from '../adapters/agent/cells.mjs';
@@ -1357,7 +1358,8 @@ export function createController(db0, cfg) {
       const markPick = () => { slotHeld.add(ticket.id); if (db.kv(`${PICK_WAIT}${ticket.id}`) === null) db.kv(`${PICK_WAIT}${ticket.id}`, db.now()); };
       // A pick's wait begins when it is first picked, also when no cell is free: runs that come to wait after it go behind it.
       if (!side) markPick();
-      let where = placeRun(db, ticket, { remote: far, total: layoutOf(lanes, slots, pools).total, longestMs, held: farHeld, caps: caps(), full: !!over });
+      const decided = placeDecision(db, ticket, { remote: far, total: layoutOf(lanes, slots, pools).total, longestMs, held: farHeld, caps: caps(), full: !!over });
+      let where = decided.where;
       if (!where) { if (railwayFits(db, ticket, adapters.agent?.remoteSlots, longestMs)) wanted++; continue; }
       // A cell that frees up after the walk goes to a run that waits for one, unless this ticket is Urgent and that run is not.
       // A remote slot is kept only for a waiting run that may take one now: a run kept for this machine holds none of them.
@@ -1391,6 +1393,7 @@ export function createController(db0, cfg) {
         if (where === 'remote') db.kv(`${PLACE}${runId}`, 'remote');
         if (where === 'burst') takeCell(db, runId); // placeRun saw the cell free, in this same pass
         db.upsertTicket({ id: ticket.id, source: ticket.source, lane });
+        try { if (!side) recordRoute(db, { run: runId, ticket: ticket.id, kind: 'start', took: where, could: decided.could }); } catch (e) { log(`route not recorded: ${e.message ?? e}`); }
         try { recordMacStart(db, { run: runId, ticket, where }, far); } catch (e) { log(`mac start not recorded: ${e.message ?? e}`); }
         return true;
       });
