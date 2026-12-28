@@ -37,6 +37,14 @@ test('the isolated list, the shard and the split', async () => {
   assert.throws(() => shardOf(files, '4/3'), /bad shard/);
 });
 
+test('the speed tests are left out only when the run asks for it, and every other file stays', async () => {
+  const { SPEED, withoutSpeed } = await import('../scripts/test.mjs');
+  const all = ['tests/a.test.mjs', ...SPEED, 'tests/z.test.mjs'];
+  assert.deepEqual(withoutSpeed(all, {}), all);
+  assert.deepEqual(withoutSpeed(all, { OF_SKIP_SPEED: '' }), all, 'main sets it empty');
+  assert.deepEqual(withoutSpeed(all, { OF_SKIP_SPEED: '1' }), ['tests/a.test.mjs', 'tests/z.test.mjs']);
+});
+
 test('the files not on the isolated list share one process; a listed file runs in its own', () => {
   const dir = mkdtempSync(join(tmpdir(), 'of-runner-'));
   try {
