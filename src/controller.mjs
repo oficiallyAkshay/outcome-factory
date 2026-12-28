@@ -974,6 +974,7 @@ export function createController(db0, cfg) {
   // lock is held here: each part writes in its own transaction and reads the board again after the gap, so a save that lands in a gap is
   // seen by the parts not yet run or by the next pass, never by half a part. `between` is true (the engine, bin/of.mjs), a function that is given
   // the name of the gap (the tests save in each one), or unset (none: a test that reads the board right after a tick sees no job go on).
+  const START_TURN = 10; // starts with no limit (reviews, proof checks) in one pass: other work gets a turn after each 10
   const gap = async name => { if (typeof between === 'function') await between(name); else if (between === true) await new Promise(ok => setImmediate(ok)); };
   async function tick() {
     passes++;
@@ -1288,7 +1289,7 @@ export function createController(db0, cfg) {
     if (!room) started += startLooks();
     // Each outcome with due proofs gets one proof check run in its work stream, ahead of the builds that wait for the same slot
     // (src/proof-read.mjs). A paused stream skips them; a busy machine, a full disk or an outage keeps them pending.
-    try { started += startProofChecks(load?.busy ? `busy: ${load.reason}` : room || outage || null); } catch (e) { log(`proof checks not started: ${e.message ?? e}`); }
+    try { started += await startProofChecks(load?.busy ? `busy: ${load.reason}` : room || outage || null); } catch (e) { log(`proof checks not started: ${e.message ?? e}`); }
     // With a burst block the burst is open until endsAt, unless the owner or the cost cap stopped it (src/burst.mjs).
     try { burstTick(db, adapters.agent?.burst); } catch (e) { log(`burst not counted: ${e.message ?? e}`); }
     // The burst's Railway cells start, stop and go down on demand (adapters/agent/railway.mjs).
@@ -1319,6 +1320,7 @@ export function createController(db0, cfg) {
     try { await reportRefused(refused); } catch (e) { log(`refused starts not reported: ${e.message ?? e}`); }
     const laneSlots = id => [...layoutOf(lanes, slots, pools).lanes, ...layoutOf(lanes, slots, pools).pools].find(x => x.id === id)?.slots ?? null;
     wanted += seat.wanted;
+    let sideStarts = 0;
     for (const { ticket, lane, over, side } of picks) {
       // With remote slots on, the run takes a cell: on the other machine, or here. The plan saw a free cell of its kind; when that
       // cell is gone by now, the run waits (src/place.mjs).
@@ -1368,6 +1370,7 @@ export function createController(db0, cfg) {
       });
       if (!began) continue;
       launch(runId); started++;
+      if (side && ++sideStarts % START_TURN === 0) await gap('side-starts');
     }
     if (adapters.agent?.burst) db.kv(WANT, noRoomRecheck(db) ? Math.min(wanted, 1) : wanted);
     if (!(load?.busy || room || outage)) started += startFiling() + startReports();
@@ -1455,12 +1458,11 @@ export function createController(db0, cfg) {
   }
 
   // The proof check (src/proof-read.mjs): one run for each outcome the scheduler named, beside the slots like any side job. No
-  // limit bounds them (src/job-kinds.json noLimit): every due check starts in the same pass. Only what stops every start (`stopped`: a busy machine, a full disk or an outage) keeps one pending. A stream that has 0 slots
-  // reads nothing, and
-  // each due proof gets the check-in "skipped: stream paused". A check whose run ended without counting (it failed or was cancelled)
+  // limit bounds them (src/job-kinds.json noLimit): every due check starts in the same pass. Only what stops every start (`stopped`: a busy machine, a
+  // full disk or an outage) keeps one pending. A stream that has 0 slots reads nothing, and each due proof gets the check-in "skipped: stream paused". A check whose run ended without counting (it failed or was cancelled)
   // ends, and its proofs are due again at once, twice in a row at most (src/proof-schedule.mjs checkFailed). No build and no heat cap
   // holds a check back (live, 2026-12-20: an every-6-hours look waited hours while the cap held the factory at 1 and a build held it).
-  function startProofChecks(stopped) {
+  async function startProofChecks(stopped) {
     if (!runbooks[PROOF_JOB]) return 0;
     let n = 0, paused, B, full;
     for (const d of dueProofs(db)) {
@@ -1490,6 +1492,7 @@ export function createController(db0, cfg) {
       if (!began) continue;
       log(`${d.outcome} ${d.manual ? 'manual ' : d.asked ? 'counted ' : ''}proof check ${runId}: line${d.lines.length > 1 ? 's' : ''} ${d.lines.join(', ')}`);
       launch(runId); n++;
+      if (n % START_TURN === 0) await gap('proof-starts');
     }
     return n;
   }
