@@ -224,3 +224,12 @@ test('appendKept keeps the newest 1,000 lines', () => {
   assert.equal(lines.length, KEEP_LINES);
   assert.equal(JSON.parse(lines[0]).i, 5);
 });
+
+test('a refused cookie read keeps its owner-class alarm key through the live alarm wrapper', async () => {
+  const { signInAlarm } = await import('../src/sign-in-live.mjs');
+  const keys = [];
+  const db = { alarm: o => keys.push(o.key) };
+  signInAlarm(db, 'engine:sign-in-access:demo-app', 'x');
+  signInAlarm(db, 'engine:sign-in:demo-app', 'y');
+  assert.deepEqual(keys, ['engine:sign-in-access:demo-app', 'engine:sign-in:demo-app']);
+});
