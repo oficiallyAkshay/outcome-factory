@@ -1,0 +1,1 @@
+The engine's 5 minute memory log now reads the process list beside its one thread and ends each read after 10 seconds. Before, a slow process list on a busy machine held the whole engine, so its API, tick and front process stopped answering until a watchdog ended it, about every 5 minutes under 8 jobs.
