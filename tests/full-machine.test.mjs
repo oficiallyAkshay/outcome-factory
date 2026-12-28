@@ -65,6 +65,7 @@ test('beside a free slot of a full machine: full, and when it is tried again', (
 test('the full words go with their hold: a longer hold that follows reads as down', () => {
   const db = mk();
   refuse(db);
+  assert.equal(view(db).remoteFull, 'the job service is at capacity');
   refuse(db, 'the job service is restarting');
   assert.equal(view(db).remoteFull, undefined);
   assert.match(why(db).free.find(f => f.kind === 'remote').why, /^the other machine takes no new run until .*restarting$/);
@@ -102,4 +103,31 @@ test('ready tickets that cannot run there are counted, and the counts of all wai
   assert.equal(f.code, 'none-may-run-here');
   assert.equal(f.counts.blocked, 1);
   assert.match(whyText(got), /free remote: none-may-run-here: Free: None of the 3 ready tickets can run here\n  waiting: .*1 wait on a blocker/);
+});
+
+// The job service's own words (cell/receiver/index.mjs), as the job command relays them.
+const full = list => `${AT_CAPACITY}: 4 of 4 slots busy [${list}]`;
+const running = (db, ticket) => { db.upsertTicket(T(ticket)); db.startRun({ id: `${ticket}#1`, ticket, job: 'build' }); db.kv(`${PLACE}${ticket}#1`, 'remote'); };
+
+test('the slot and the card say how many slots are busy, which jobs hold them and for how long', () => {
+  const db = mk();
+  running(db, 'T-8'); running(db, 'T-9');
+  refuse(db, full('of:T-8 740s, of:T-9 30s stopping'));
+  const words = '4 of 4 slots busy (T-8 for 12 min, T-9 for under 1 min, stopping)';
+  assert.equal(why(db).free.find(f => f.kind === 'remote').why, `Full: ${words}. Tries again in 30 seconds.`);
+  assert.equal(db.kv(DOWN_WHY), `full: ${words}; tried again in 30 s`);
+});
+
+test('a job the engine does not count as running there is said: a waiting run, the refused run itself, and a job with no ticket', () => {
+  const db = mk();
+  running(db, 'T-8'); running(db, 'T-9');
+  db.moveRun('T-9#1', ['running'], 'waiting'); // it keeps its place there and holds no slot here
+  refuse(db, full('of:T-8 60s, of:T-9 60s, of:H1 60s, sweeper 60s, of:T-7 60s'));
+  assert.equal(view(db).remoteFull, '4 of 4 slots busy (T-8 for 1 min, T-9 for 1 min, H1 for 1 min, a job of sweeper for 1 min, 1 more); the engine does not count T-9, H1, T-7 as running there');
+});
+
+test('a list cut off on the way still gives the counts', () => {
+  const db = mk();
+  refuse(db, `${AT_CAPACITY}: 4 of 4 slots busy [of:T-8 74`);
+  assert.equal(view(db).remoteFull, '4 of 4 slots busy');
 });

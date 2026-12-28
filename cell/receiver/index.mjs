@@ -8,6 +8,7 @@
 //                  maxTokens (1 or more) and textOnly (true): for a call only, given to `poolshark run` as --max-tokens and --text-only
 //                  detach: 202 { jobId, status: "queued" }; else 200 { jobId, lane, account, exitCode, result, ... }
 //                  409 { seen } the caller's own jobId is known: the job was taken before; 409 { wordsWanted } asks for the private hash list; 429 at capacity (after a wait for a slot); 503 { draining }
+//                  429's error: at capacity: <used> of <slots> slots busy [<caller> <seconds>s[ stopping], ...]: who holds the slots and for how long, never a word of a brief
 //   GET  /jobs/<id>[?hold=<s>&steps=<n>]   202 while it runs (held until it ends or a step past n), then the stored answer
 //        [?waitMs=<ms>&steps=<n>]        the same, held until the job ends or the time is over; a new step does not end it
 //   POST /jobs/<id>/cancel[?hold=<s>]      stop it; held until it has ended: { state, saved: <commit> | null, nothing?: true, unsaved?: <why> }.
@@ -44,6 +45,7 @@ const RENEW_MS = 5 * 60_000;
 const HOOK = fileURLToPath(new URL('./message-hook.mjs', import.meta.url));
 const MODES = ['default', 'plan', 'acceptEdits', 'bypassPermissions'];
 const NAME_RE = /^[A-Za-z0-9._:/-]{1,80}$/;
+const HOLDERS_MAX = 16; // jobs a refusal at capacity names
 const REPO_RE = /^[A-Za-z0-9._:/-]{1,140}$/;
 const BRANCH_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$/;
 
@@ -389,6 +391,14 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 		return null;
 	}
 
+	// What a refusal for no free slot says: the slots in use and, for each job that holds one, the caller's name and how long it has run.
+	// It is one line of text, so it reaches the engine through every client, and it holds no word of a brief.
+	const fullWords = slots => {
+		const held = [...live.values()].filter(j => j.slots === slots).slice(0, HOLDERS_MAX);
+		const list = held.map(j => `${j.caller} ${Math.round((now() - j.since) / 1000)}s${j.cancelled ? ' stopping' : ''}`);
+		return `at capacity: ${slots.inUse} of ${slots.limit} slots busy [${list.join(', ')}]`;
+	};
+
 	const drainingAnswer = () => {
 		const left = Math.max(0, ...[...live.values()].map(j => j.deadline - now()));
 		return refuse(503, 'restarting: running jobs are finishing first', { draining: true }, { 'retry-after': String(left ? Math.ceil(left / 1000) : RETRY_AFTER_S) });
@@ -417,13 +427,13 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 		if (unfit.length) return send(refuse(503, `this cell cannot take a job: ${unfit.join('; ')}`, { code: 'cell-unfit', failed: unfit }));
 		// At capacity the request is held until a job ends, then refused with no wait named: the caller asks again on its own event.
 		const got = !draining && await takeSlot(slots, res);
-		const not = res.destroyed ? () => {} : draining ? () => send(drainingAnswer()) : !got ? () => send(refuse(429, 'at capacity')) : seen() ? () => send(seen()) : null;
+		const not = res.destroyed ? () => {} : draining ? () => send(drainingAnswer()) : !got ? () => send(refuse(429, fullWords(slots))) : seen() ? () => send(seen()) : null;
 		if (not) { if (got) freeSlot(slots); return not(); }
 		let id = body.jobId ?? randomBytes(6).toString('hex');
 		while (live.has(id) || read(id)) id = randomBytes(6).toString('hex');
 		const dir = path.join(runDir, id);
 		// The address is settled once, here, and kept in the job's record.
-		const job = { id, slots, address: body.repo === undefined ? undefined : body.address ?? repos[body.repo], dir, inbox: path.join(dir, 'inbox'), stepFile: path.join(dir, 'steps'), stepsRead: 0, steps: [], secrets: [token, env.GH_TOKEN, ...secrets], waiters: new Set(), endWaiters: new Set(), ac: new AbortController(), state: 'queued', cancelled: false, finish: null, deadline: now() + (body.timeoutMin ?? DEFAULT_TIMEOUT_MIN) * 60_000 };
+		const job = { id, slots, caller: String(body.caller ?? 'service'), since: now(), address: body.repo === undefined ? undefined : body.address ?? repos[body.repo], dir, inbox: path.join(dir, 'inbox'), stepFile: path.join(dir, 'steps'), stepsRead: 0, steps: [], secrets: [token, env.GH_TOKEN, ...secrets], waiters: new Set(), endWaiters: new Set(), ac: new AbortController(), state: 'queued', cancelled: false, finish: null, deadline: now() + (body.timeoutMin ?? DEFAULT_TIMEOUT_MIN) * 60_000 };
 		try {
 			stateFolder(dir);
 			write(id, { state: 'queued', address: job.address });

@@ -908,7 +908,9 @@ because its last job was not taken or 3 jobs in a row failed there with the same
 (or the words of those failures). A hold that comes once the other machine has taken no job for longer than `downSec` (no
 finished step there since the first hold) raises one engine alarm (`engine:remote-down`) with that reason; a shorter outage raises
 none, however many runs it held. A job service that is at capacity is a full machine, not an outage: `remoteDownUntil` is then 30 seconds
-ahead, `remoteFull` says that it is full, and no outage is counted and no alarm raised. A finished step there closes it, and the stream sends the cleared alarm (`recovered`).
+ahead, `remoteFull` says that it is full, and no outage is counted and no alarm raised. `remoteFull` gives the slots in use there, the jobs
+that hold them (the ticket, or the caller's name for a job with no ticket) with how long each has run, and the tickets the engine does
+not count as running there; a job service of an earlier version gives only that it is at capacity. A finished step there closes it, and the stream sends the cleared alarm (`recovered`).
 `keptHere` and `pinned` are always empty objects: nothing keeps a ticket for this machine, and a run goes by the one rule ([where a run may go](reference/lanes.md#where-a-run-may-go)). They stay for the readers that check the fields are there.
 `remoteHeldFor` is `"load"` while no new run is placed there because its last meter is past
 `adapters.agent.remoteSlots.guard`; runs already there go on. With `adapters.agent.burst`, `burst` is the open burst (`id`, `openedAt`, `cells` asked, `running`,
