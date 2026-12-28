@@ -22,7 +22,7 @@ import { sleep } from './time.mjs';
 import { previewLack } from './preview.mjs';
 import { isDocument, keepDocument, documentsOf, lostDocument, textOf } from './documents.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
-import { landingText, landsLater, landerOf, holdLanding, endLandWait, landWait, onlyLands, MERGE_WAIT, LAND_MARK, SEEN_MERGED, AFTER_ROUNDS } from './landing.mjs';
+import { KEEP_ON_PR, landingText, landsLater, landerOf, holdLanding, endLandWait, landWait, onlyLands, MERGE_WAIT, LAND_MARK, SEEN_MERGED, AFTER_ROUNDS } from './landing.mjs';
 import { deleteLeftovers } from './leftover-branches.mjs';
 import { leavePlace, isAway, placeOf, movedHere } from '../adapters/agent/cells.mjs';
 import { REMOTE_GRACE, REWRITE_WHY } from '../adapters/agent/remote.mjs';
@@ -476,6 +476,8 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         // The agent waits for its checks: the run goes on to the check of the landing, which starts it again to finish when
         // GitHub says that something ended (src/landing.mjs). One whose text said nothing of landing gets it at the first look.
         if (e?.waiting?.condition === MERGE_WAIT && step.kind === 'agent' && !scope && landsLater(runbook, step)) {
+          // The agent takes its pull request through to the merge and keeps its slot: one that ends its turn for the checks is sent back once, in the same session.
+          if (lands && refuse(`wait-merge:${at}${redoTag()}`, KEEP_ON_PR)) continue;
           const o = { status: 'done', result: String(e.waiting.reason ?? ''), landing: true };
           if (lands) holdLanding(db, run);
           // The agent did what it was told as far as its checks. Left as not given, a send-back for checks that failed at an older commit led
