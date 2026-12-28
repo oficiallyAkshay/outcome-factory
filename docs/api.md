@@ -252,6 +252,12 @@ as an outcome link), a blocker cycle, a start held because what its last run wai
 for a ticket or for another ticket's question. A ticket that is done, cancelled or not on the board is never named, and the field
 is left out when none is left. It changes nothing about when a ticket starts. It is new in API 0.19.0.
 
+A ticket whose proof check or review waits for a slot of this machine or of its work stream carries `hereLine`: `{ job: 'proof-check' | 'review', place }`.
+`place` counts the waiting checks and reviews of the same work stream, from 1, in the order the engine starts them: runs that go on
+first, then the proof checks, oldest first, then the reviews in the order of the start plan. A ticket that waits with both gives its
+review. The field is left out when nothing of the ticket waits. The engine writes the line in each tick, so a wait shows within one
+tick, also after a restart. It changes nothing about when a check or review starts. It is new in API 0.20.0.
+
 A clock time inside a text the engine writes for a person (`explain`, `reason`, a question, an alarm, a note) is in the time zone of the engine's machine (`TZ` when set), in 12-hour style: `12:14 PM`, with the day when it is not today or the text stands for a date: `12:14 PM on 29 Dec`. Time fields are unchanged: they stay ms since the epoch or ISO 8601. A wait that ended because its thing is gone says so in `explain`, such as `pull request merged, waiting for the engine to finish it`.
 
 A ticket whose run waits for a turn to open a pull request also carries `wait`, beside the words of `explain` (`GET /api/tickets/:id/why` gives it too, only while the ticket waits for a turn): `{ turn: true, service: "github", kind: "pr.new", since, until, ms, problem, cause }`. `since` and `until` are times in ms (when the wait began and when the next try is), `ms` is their difference. A wait over 30 minutes has `problem: true` and a `cause`: `queue` (the engine's own pace of new pull requests) or `refusal` (GitHub's limit); under that, `problem` is `false` and `cause` is `null`. A wait for a turn is a wait: it is never a fault, a stop or blocked work. `wait` is left out when the ticket waits for no turn.

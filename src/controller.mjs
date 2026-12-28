@@ -17,7 +17,7 @@ import { budgetPass } from './actions-budget.mjs';
 import { createHash } from 'node:crypto';
 import { recordStop as stopped, noteClears, restartCheck, RUNBOOK, THIS_MACHINE } from './restart-gate.mjs';
 import { SIDE_JOBS, HERE_JOBS, OWN_CLOCK, SIDE_LIMIT } from './job-kinds.mjs';
-import { markHereWait, clearHereWait, HERE_LAST } from './here-wait.mjs';
+import { markHereWait, clearHereWait, saveHereQueue, startOrder, HERE_LAST } from './here-wait.mjs';
 import { mayLand } from './landing.mjs';
 import { explainer, slotOrder, markSlotWait, SLOT_WAIT, FAR_HELD, schedule, scheduled, hereFirst, workingRuns, inMode as modeLayout, sideRoom, sideStart, idealPlan, board, usage, mayMove, holdReason, signOf, checkingRuns, fits, readyHold, resumesIntoWork, agentDone, markNoLine, markHeatWait, jobUntaken, UNTAKEN } from './router.mjs';
 import { placeRun, placeDecision, seats, roomHere, hereUse, hereWait, HERE_FULL, localFull, goOn, cells, onCells, takeCell, freeCell, railwayFits, limitOf, longestAgentMs, remoteHold } from './place.mjs';
@@ -697,7 +697,7 @@ export function createController(db0, cfg) {
   // The work streams where such a run or proof check waits now, read again in each tick: a new build leaves each one slot.
   const waitingHere = new Set();
   // The waits of this tick that the machine keeps a slot for (src/place.mjs localKeep). A mark is made at once, so a start later in the same tick sees it; a kind with no wait in a whole tick ends its mark.
-  const noted = { here: false, builds: false };
+  const noted = { here: false, builds: false }, goOnQueue = [], checkQueue = [];
   const noteKind = kind => { noted[kind] = true; markHereWait(db, kind); };
   // A run that runs only here waits for a slot of this machine alone (not for its work stream, and not only for a slot a build keeps).
   const hereFull = (r, at, lane) => { try { return hereWait(hereUse(db, at, r.id), lane, { ignoreKeep: true }) === HERE_FULL; } catch { return false; } };
@@ -712,7 +712,9 @@ export function createController(db0, cfg) {
     if (!(Math.min(at.total - (at.remote?.slots ?? 0), at.localCap) > 0)) return;
     const t = db.ticket(r.ticket), lane = (t && board(db, at.L).route(t)) ?? r.lane;
     if (lane != null) waitingHere.add(lane);
-    if (!isAway(db, r.id) && hereFull(r, at, lane)) noteKind('here');
+    if (isAway(db, r.id)) return;
+    goOnQueue.push({ id: r.ticket, job: r.job, lane });
+    if (hereFull(r, at, lane)) noteKind('here');
   };
   // The ticket as a place reads it: a proof check runs only here whatever the job of its outcome is.
   const whoOf = r => { const t = db.ticket(r.ticket) ?? { id: r.ticket }; return HERE_JOBS.has(r.job) ? { ...t, job: r.job } : t; };
@@ -1125,7 +1127,7 @@ export function createController(db0, cfg) {
         if (db.moveRun(r.id, ['running'], 'interrupted')) cutLapsed.add(r.id);
       }
     }
-    waitingHere.clear(); noted.here = noted.builds = false;
+    waitingHere.clear(); noted.here = noted.builds = false; goOnQueue.length = 0; checkQueue.length = 0;
     // The run that was already on this machine goes first; a run placed on the other machine keeps its place and asks no local cell.
     const lapsedFirst = db.runsIn('interrupted', 'running').filter(r => r.state === 'interrupted' || r.claim_until < db.now()).sort((a, b) => Number(isAway(db, a.id)) - Number(isAway(db, b.id)));
     for (const r of lapsedFirst) {
@@ -1357,7 +1359,7 @@ export function createController(db0, cfg) {
       await fullCheck.run('clears', ['tickets', 'runs', 'entries', 'lines'], () => noteClears(db, [...OWN_CLOCK]), changed);
     } catch (e) { log(`restart rule not prepared: ${e.message ?? e}`); }
     await gap('plan');
-    const { picks, refused, passed } = scheduled(db, { ...hot, seat, waitingHere, ...(B && { extra: burstExtra() }) }, { busy: load?.busy || !!room || outage, held: heldRepos });
+    const { picks, refused, passed, waitingReviews } = scheduled(db, { ...hot, seat, waitingHere, ...(B && { extra: burstExtra() }) }, { busy: load?.busy || !!room || outage, held: heldRepos });
     // A ticket the plan passed over for want of a place waits from now: a run that comes to wait after it goes behind it, whatever the pass.
     slotHeld.clear();
     for (const id of passed ?? []) { slotHeld.add(id); if (db.kv(`${PICK_WAIT}${id}`) === null) db.kv(`${PICK_WAIT}${id}`, db.now()); }
@@ -1372,6 +1374,7 @@ export function createController(db0, cfg) {
           if (hereWait(hereUse(db, at), lane, { ignoreKeep: true }) === HERE_FULL) noteKind('here');
         } else if (seat.only(t) && localFull(db, at)) noteKind('builds');
       }
+      saveHereQueue(db, startOrder({ goOn: goOnQueue, checks: checkQueue, reviews: (waitingReviews ?? []).map(t => ({ id: t.id, job: t.job, lane: board(db, at.L).route(t) ?? t.lane ?? null })) }));
       if (!(load?.busy || room || outage)) for (const kind of ['here', 'builds']) if (!noted[kind]) clearHereWait(db, kind);
     } catch (e) { log(`waits for this machine not kept: ${e.message ?? e}`); }
     try { await reportRefused(refused); } catch (e) { log(`refused starts not reported: ${e.message ?? e}`); }
@@ -1544,6 +1547,7 @@ export function createController(db0, cfg) {
       if (wait) {
         heldOnSlot(d, wait);
         if (lane != null && cap > 0 && use.limit > 0) waitingHere.add(lane);
+        if (use.limit > 0) checkQueue.push({ id: d.outcome, job: PROOF_JOB, lane });
         // Only a wait for a full machine keeps a slot: one held by its stream, or by a slot kept for a build, does not.
         if (hereWait(use, lane, { anyStream: cap === 0, ignoreKeep: true }) === HERE_FULL) noteKind('here');
         continue;
