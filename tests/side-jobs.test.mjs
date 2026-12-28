@@ -1,5 +1,5 @@
 // Side jobs (src/job-kinds.json): an outcome review and a proof check run on this machine beside the slots. They hold no slot, one
-// limit of their own (the setting sideJobs) says how many run at once, and a full limit is the reason on the card.
+// limit of their own (the setting sideJobs) says how many run at once (a proof check has none), and a full limit is the reason on the card.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';

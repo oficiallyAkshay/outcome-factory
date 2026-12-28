@@ -125,21 +125,16 @@ export const CASES = [
       expect(w.db.checkIns('G', 1).map(x => x.skipped).join() === 'stream paused', 'no "skipped: stream paused" check-in');
       return w;
     } },
-  { name: 'past the limit of side jobs a check is queued, and it starts when one ends',
+  { name: 'every due check starts at once, past the limit of side jobs',
     async run(make) {
-      const w = make({ ids: ['G', 'H'], sideJobs: 2, hold: true, read: () => ({ value: 5 }) });
+      const w = make({ ids: ['G', 'H'], sideJobs: 1, hold: true, read: () => ({ value: 5 }) });
       const checks = id => w.db.runsOf(id).filter(r => r.job === PROOF_JOB).length;
       await w.pass();
       w.clock.now += HOUR;
       await w.pass(2);
-      expect(checks('G') + checks('H') === 1, 'the limit did not hold one check');
-      const queued = checks('G') ? 'H' : 'G';
-      expect(w.db.checkIns(queued, 1).length === 0, 'the queued check was skipped, not queued');
+      expect(checks('G') === 1 && checks('H') === 1, 'a due check waited for another one');
       await w.release();
-      await w.c.tick();
-      expect(checks(queued) === 1, 'the queued check did not start when one ended');
-      await w.release();
-      expect(w.db.checkIns(queued, 1)[0]?.value === 5, 'the queued check was not counted');
+      expect(w.db.checkIns('G', 1)[0]?.value === 5 && w.db.checkIns('H', 1)[0]?.value === 5, 'a check was not counted');
       return w;
     } },
   { name: 'a question on another line stops nothing; one on the proof\'s own line holds it',

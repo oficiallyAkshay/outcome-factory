@@ -20,7 +20,7 @@ import { mayLand } from './landing-step.mjs';
 import { CLOSED_STAGE, LIVE_STAGES } from './stage.mjs';
 import { needRow, needsOf } from './needs.mjs';
 import { missingOf } from './missing.mjs';
-import { SIDE_JOBS, OWN_CLOCK, SIDE_LIMIT, lineReviewKey } from './job-kinds.mjs';
+import { SIDE_JOBS, NO_LIMIT, OWN_CLOCK, SIDE_LIMIT, lineReviewKey } from './job-kinds.mjs';
 
 export { signOf };
 
@@ -456,15 +456,16 @@ export function workingRuns(db) {
 }
 
 // The side jobs at work on this machine (src/job-kinds.mjs). They hold no slot, so `usage` leaves them out, and the limit L.side (the
-// setting `sideJobs`) counts them. One whose stop has not ended still runs here, and so does one that went on into work and has not
+// setting `sideJobs`) counts them, except a kind with no limit (a proof check). One whose stop has not ended still runs here, and so does one that went on into work and has not
 // marked its step yet (GOES). One on another machine (a review started there by an earlier version) counts there.
 export const GOES = 'cell:goes:'; // cell:goes:<run id>: the run went on into work and its job has not marked its step yet (src/place.mjs goOn)
 export function sideRuns(db) {
   const runs = [...workingRuns(db), ...db.runsIn('cancelling'), ...db.runsIn('running').filter(r => db.kv(`${GOES}${r.id}`) !== null)];
   return [...new Map(runs.filter(r => SIDE_JOBS.has(r.job) && !isAway(db, r.id)).map(r => [r.id, r])).values()];
 }
-export const sideRoom = (db, L) => Math.max(0, (L.side ?? SIDE_LIMIT) - planMemo(db, 'sideRuns', () => sideRuns(db).length, HOLD_TABLES));
-const sideFull = (db, L) => `waits: ${sideRuns(db).length} of ${L.side ?? SIDE_LIMIT} side jobs run on this machine now (the setting sideJobs). It needs no slot, and starts when one of them ends`;
+const limitedRuns = db => sideRuns(db).filter(r => !NO_LIMIT.has(r.job));
+export const sideRoom = (db, L) => Math.max(0, (L.side ?? SIDE_LIMIT) - planMemo(db, 'sideRuns', () => limitedRuns(db).length, HOLD_TABLES));
+const sideFull = (db, L) => `waits: ${limitedRuns(db).length} of ${L.side ?? SIDE_LIMIT} side jobs run on this machine now (the setting sideJobs). It needs no slot, and starts when one of them ends`;
 
 export function usage(db, L, B = board(db, L), runs = workingRuns(db)) {
   const used = Object.fromEntries([...L.lanes, ...L.pools].map(x => [x.id, 0]));
