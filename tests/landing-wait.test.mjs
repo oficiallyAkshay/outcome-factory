@@ -11,6 +11,7 @@ import { builtins } from '../src/steps.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
 import { LAND, landWait } from '../src/landing.mjs';
+import { takeInstructions, giveInstructions } from '../src/questions.mjs';
 import { recordHandled } from '../src/step-fails.mjs';
 
 const SHIPPED = JSON.parse(readFileSync(new URL('../template/runbooks/build.json', import.meta.url), 'utf8'));
@@ -46,7 +47,7 @@ function world({ turns, slots = 1 }) {
   w.go = async (ms = 0) => { t += ms; for (let i = 0; i < 6; i++) { await c.tick(); await c.settle(); } };
   w.tick = async () => { await c.tick(); await c.settle(); };
   w.push = (more = {}) => { w.prs[7] = { state: 'open', conflicting: false, behind: false, branch: branchFor('A-1'), head: `h${++n}`, checks: RUNNING, ...more }; };
-  w.event = (type, more = {}) => db.addEvent({ key: `e${++n}`, source: 'github', type, ticket: 'A-1', payload: { repo: 'o/r', prs: [7], sha: w.prs[7].head, ...more } });
+  w.event = (type, more = {}) => db.addEvent({ key: `e${++n}`, source: 'github', type, ticket: 'A-1', payload: { repo: 'o/r', prs: [7], number: 7, sha: w.prs[7].head, ...more } });
   w.run = () => db.runsOf('A-1')[0];
   w.told = i => w.calls[i].instructions.join('\n');
   w.later = ms => { t += ms; };
@@ -140,6 +141,26 @@ test('red checks that the agent fixes again and again with new commits are not c
   await w.go(); await w.go(MIN);
   assert.equal(w.run().state, 'done');
   assert.equal(w.calls.length, 7);
+});
+
+test('a round of the landing is told only what the pull request shows now, never the failure of an older commit', async () => {
+  const w = world({ turns: [push({ checks: RED }), push({ checks: checks() }), merge] });
+  await w.go(); await w.go(MIN);
+  assert.match(w.told(1), /The checks of pull request 7 failed: gate/);
+  assert.match(w.told(2), /no check of it failed, and it is not merged. Go on from step 6/);
+  assert.doesNotMatch(w.told(2), /failed: gate|merge origin\/main first/);
+  assert.equal(w.run().state, 'done');
+});
+
+test('send-backs an older version left as not given are taken, and only the newest is told, beside every other instruction', () => {
+  const db = open(':memory:'); db.upsertTicket({ id: 'T-1', source: 't', job: 'build' }); db.startRun({ id: 'r1', ticket: 'T-1', job: 'build' });
+  const add = (key, text, landing) => db.addEntry({ ticket: 'T-1', kind: 'instruction', key, body: { text, ...(landing && { landing }) } });
+  add('redo:r1:build/landed:1', 'red', 'red'); add('n:T-1:1', 'Keep the blue button.'); add('redo:r1:build/landed:2', 'add the test', 'test'); add('redo:r1:build/landed:3', 'green', 'green');
+  const taken = [];
+  assert.deepEqual(takeInstructions(db, 'T-1', 'r1', 'build/land', taken), ['Keep the blue button.', 'add the test', 'green']);
+  assert.equal(taken.length, 4);
+  giveInstructions(db, 'T-1', 'r1', 'build/land', taken);
+  assert.deepEqual(takeInstructions(db, 'T-1', 'r1', 'build/land'), []);
 });
 
 for (const [name, first] of [['a green pull request', push({ checks: checks() })], ['no pull request', stay]]) test(`an agent that ends its turn at once with ${name} cannot loop`, async () => {

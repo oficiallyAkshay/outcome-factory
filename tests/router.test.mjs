@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { plan, ideal, billingHold, holdContext, board, outcomeKey, workingRuns, UNPLACED_WHY, NO_LANE_WHY } from '../src/router.mjs';
-import { SIDE_JOBS, SIDE_LIMIT } from '../src/job-kinds.mjs';
+import { SIDE_JOBS } from '../src/job-kinds.mjs';
 import { layoutOf, checkLanes } from '../src/lanes.mjs';
 import { isReady, explain } from './fixtures/router-view.mjs';
 import { ask } from '../src/questions.mjs';
@@ -134,15 +134,17 @@ test('a running ticket takes a slot of the lane it routes to', () => {
   assert.equal(explain(db, 'ABC-2', L()), 'running now');
 });
 
-test('a running ticket the other machine could not run says why it runs here', () => {
+test('a running ticket whose run failed on a place says why it runs at the next one; a lacked try of an earlier version says nothing', () => {
   const db = fresh();
   goal(db, 'ABC-1', { repo: 'web-app' }); kid(db, 'ABC-2', 'ABC-1');
   db.startRun({ id: 'ABC-2#1', ticket: 'ABC-2', job: 'build', lane: 'web' }); db.setIntent('ABC-2', 'open');
   const body = { os: 'linux', repos: ['web-app'], minutes: 90, browser: false, board: false, rewrite: false, vault: false, build: 'r1' };
   db.sheetPut({ machine: OTHER, hash: hashOf(body), body: JSON.stringify(body), sent: true });
   db.tryOpen({ run: 'ABC-2#1', step: 'make', ticket: 'ABC-2', machine: OTHER, sheet: hashOf(body), needs: [], inputs: inputsHash(db, db.ticket('ABC-2')) });
-  db.tryEnd(1, 'lacked', 'its job runner refused the step (web-app: the job service rejected the job: repo must be one of alpha, beta)', 'ticket');
-  assert.equal(explain(db, 'ABC-2', L()), 'running now on this machine: its job runner refused the step (web-app: the job service rejected the job: repo must be one of alpha, beta)');
+  db.tryEnd(1, 'lacked', 'its job runner refused the step', 'ticket');
+  assert.equal(explain(db, 'ABC-2', L()), 'running now');
+  db.kvJson('failedat:ABC-2#1', [{ at: 'other', why: 'its job was refused: repo must be one of alpha, beta' }]);
+  assert.equal(explain(db, 'ABC-2', L()), 'running now: the other machine could not run it (its job was refused: repo must be one of alpha, beta)');
 });
 
 test('outcomeKey: the outcome, else the parent, else the ticket', () => {
@@ -278,8 +280,6 @@ test('random boards keep the router invariants', () => {
       assert.equal(B.route(p.ticket), p.lane, ctx);
       if (!p.side) used[p.lane] = (used[p.lane] ?? 0) + 1;
     }
-    const side = picks.filter(p => p.side).length;
-    assert.ok(side <= SIDE_LIMIT, ctx);
     for (const x of [...lay.lanes, ...lay.pools]) if (used[x.id] > (runningBefore[x.id] ?? 0)) assert.ok(used[x.id] <= x.slots, `${ctx}: ${x.id} over its slots`);
     // Work conserving: a ready ticket that is not picked sits in a full lane or pool.
     const picked = new Set(picks.map(p => p.ticket.id));
@@ -291,8 +291,8 @@ test('random boards keep the router invariants', () => {
       else if (picked.has(id)) assert.match(why, /^starts next in /, ctx);
       else if (isReady(db, t) && B.route(t) && SIDE_JOBS.has(t.job)) {
         const off = [...lay.lanes, ...lay.pools].find(x => x.id === B.route(t)).slots === 0;
-        assert.ok(off || side === SIDE_LIMIT, `${ctx}: ${id} left out of a free side place`);
-        assert.match(why, off ? /has 0 slots: it starts nothing/ : /^waits: \d+ of 3 side jobs run/, ctx);
+        assert.ok(off, `${ctx}: ${id} is ready and was not picked`);
+        assert.match(why, /has 0 slots: it starts nothing/, ctx);
       } else if (isReady(db, t) && B.route(t)) {
         assert.ok((used[B.route(t)] ?? 0) >= lay[lay.lanes.some(l => l.id === B.route(t)) ? 'lanes' : 'pools'].find(x => x.id === B.route(t)).slots, `${ctx}: ${id} left out of a free slot`);
         assert.match(why, /^\d+(st|nd|rd|th) in \w+, \d+ slots?(; it no longer waits on [\w, -]+: cancelled)?$/, `${ctx}: ${id} ${why}`);

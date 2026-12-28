@@ -15,13 +15,13 @@
 // The page follows the guide's Page part: cards two across above 900 px and one across below, the picture area 16 by 9.6.
 // No owner looks at it: the gate check fails the pull request on any fault, and a note that passes merges.
 // Usage (the gate check): PR_BODY="<body>" HEAD_DIR=<the pull request's files> [CHROME=<path>] node scripts/note-check.mjs
-import { spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { delimiter, join, resolve, sep } from 'node:path';
 import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
 import { kindOf, noteOf, PICTURE } from './pr-kind.mjs';
 import { chromePath } from './chrome.mjs';
+import { launchChrome, openLink } from '../src/cdp-link.mjs';
 
 export const WIDTHS = [1440, 1000, 700];
 export const MIN_TEXT_PX = 10;
@@ -220,13 +220,13 @@ export async function render(html, { chrome = chromePath(), widths = WIDTHS, sta
   const file = join(dir, 'page.html');
   writeFileSync(file, html);
   // Ubuntu 24.04 runners refuse Chrome's own sandbox; the page is a local file with the picture's scripts taken out.
-  const flags = ['--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check', '--hide-scrollbars', '--remote-debugging-port=0',
+  const flags = ['--disable-gpu', '--no-first-run', '--no-default-browser-check', '--hide-scrollbars',
     `--user-data-dir=${join(dir, 'profile')}`, ...(process.platform === 'linux' ? ['--no-sandbox'] : []), 'about:blank'];
   // A browser that gives no debugging address in time is stopped and started once more; a second failure is the error.
   let proc;
   const start = () => new Promise((ok, fail) => {
     let err = '';
-    const p = proc = spawn(chrome, flags, { stdio: ['ignore', 'ignore', 'pipe'] });
+    const p = proc = launchChrome(chrome, flags, 0, { stdio: ['ignore', 'ignore', 'pipe'] });
     const t = setTimeout(() => fail(new Error(`Chrome did not start: ${err.slice(-300)}`)), startTimeout);
     p.stderr.on('data', d => { err += d; const m = /DevTools listening on (ws:\/\/\S+)/.exec(err); if (m) { clearTimeout(t); ok(m[1]); } });
     p.on('exit', c => { clearTimeout(t); fail(new Error(`Chrome exited ${c}: ${err.slice(-300)}`)); });
@@ -245,16 +245,9 @@ export async function render(html, { chrome = chromePath(), widths = WIDTHS, sta
       tab = (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).find(t => t.type === 'page');
       if (!tab) await new Promise(r => setTimeout(r, 100));
     }
-    const ws = new WebSocket(tab.webSocketDebuggerUrl);
-    await new Promise((ok, fail) => { ws.onopen = ok; ws.onerror = () => fail(new Error('could not reach Chrome')); });
-    let id = 0; const wait = new Map(), events = new Map();
-    ws.onmessage = e => {
-      const m = JSON.parse(e.data);
-      if (m.id && wait.has(m.id)) { const [ok, fail] = wait.get(m.id); wait.delete(m.id); m.error ? fail(new Error(m.error.message)) : ok(m.result); }
-      else if (m.method && events.has(m.method)) events.get(m.method)();
-    };
-    const send = (method, params = {}) => new Promise((ok, fail) => { const i = ++id; wait.set(i, [ok, fail]); ws.send(JSON.stringify({ id: i, method, params })); });
-    const once = name => new Promise(r => events.set(name, r));
+    const ws = await openLink(tab.webSocketDebuggerUrl);
+    const send = (method, params) => ws.send(method, params);
+    const once = name => new Promise(r => ws.on(name, r));
     await send('Page.enable');
     const result = {};
     for (const width of widths) {

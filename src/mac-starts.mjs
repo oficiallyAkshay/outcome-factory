@@ -3,7 +3,7 @@
 // one that waited. A ticket is marked as waiting when a pass finds no place for it while a slot of the other Mac is free (so the
 // other Mac could not take it: its repository or another need keeps it here); the mark goes with its next start.
 import { needsOf } from './needs.mjs';
-import { ENGINE, OTHER } from './may-host.mjs';
+import { ENGINE, OTHER } from './sheets.mjs';
 
 export const MAC = 'mac', WAIT = 'macwait:';
 const needsMac = (db, ticket, remote) => !!ticket && !!remote && needsOf(db, ticket, remote).includes(MAC);

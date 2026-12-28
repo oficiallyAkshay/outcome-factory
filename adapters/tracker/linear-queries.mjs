@@ -11,6 +11,15 @@ export const issuesQuery = (n, withLinks) => `query($filter:IssueFilter,$after:S
 export const LINKS = `query($filter:AttachmentFilter,$after:String){attachments(first:100,after:$after,filter:$filter){pageInfo{hasNextPage endCursor}
   nodes{updatedAt issue{id}}}}`;
 
+// The files an issue holds on Linear's upload host: links in its text, then its attachments. Each is { url, name }, one per address.
+export const UPLOADS = 'uploads.linear.app';
+export function filesOf({ description, attachments }) {
+  const found = new Map(), add = (url, name) => { if (!found.has(url)) found.set(url, { url, name: name || url.split('?')[0].split('/').at(-1) }); };
+  for (const m of String(description ?? '').matchAll(/(?:\[([^\]\n]*)\]\(<?)?(https:\/\/uploads\.linear\.app\/[^\s()<>"'\]]+)/g)) add(m[2], m[1]);
+  for (const a of attachments?.nodes ?? []) if (String(a.url).startsWith(`https://${UPLOADS}/`)) add(a.url, a.title);
+  return [...found.values()];
+}
+
 // Once at start (src/intake.mjs): each open ticket of the board that the tracker holds closed, found by number in pages of 100 per team and read as a pull
 // reads it, so a ticket closed while the engine was down closes here. A normal tick never calls it.
 export async function closedAmong({ db, teams, gql, toTicket }) {
