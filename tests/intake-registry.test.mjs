@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { open, INTAKE_FAMILIES, checkFamilies, ownerOfKey } from '../src/db.mjs';
+import { FIXES } from '../src/fixes.mjs';
 import { hold, settle, release } from '../src/limiter.mjs';
 
 test('every declared family has an owner and a shape, and no two overlap', () => {
@@ -60,4 +61,16 @@ test('every name bin/of.mjs keeps in the intake table is declared', () => {
 test("the alarm fix writer owns the names it keeps its open tickets under", () => {
   assert.equal(ownerOfKey("alarm:engine:job-refused")?.owner, "src/fixes.mjs");
   assert.deepEqual(checkFamilies(), []);
+});
+
+test('every name the fix index keeps its open tickets under is declared, and a strict database takes each', () => {
+  const facts = { cause: 'fault-record', ticket: 'T-1', sid: 'build', outcome: 'O-1', l: { line: 1 }, machine: 'm', gap: 'g', board: false, run: 'r' };
+  const strict = open(':memory:', { families: true });
+  for (const [kind, e] of Object.entries(FIXES)) {
+    for (const cause of e.causes(facts)) {
+      assert.ok(ownerOfKey(cause), `${kind}: ${cause}`);
+      assert.doesNotThrow(() => strict.kv(cause, 'T-9'));
+    }
+  }
+  assert.ok(ownerOfKey('alarm:fault-record'));
 });
