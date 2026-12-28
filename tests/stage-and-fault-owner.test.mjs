@@ -12,7 +12,7 @@ test('the stage lists are defined once, in stage.mjs', () => {
   assert.equal(WRITES, WRITE_STAGES);
   assert.ok(WRITE_STAGES.every(s => STAGES.includes(s)));
   assert.doesNotMatch(read('src/config.mjs'), /const WRITE_STAGES/);
-  assert.doesNotMatch(read('src/may-host.mjs'), /\['new', 'ready'/);
+  assert.doesNotMatch(read('src/place.mjs'), /\['new', 'ready'/);
 });
 
 test('the outage hold reads faults through faultOf, as the alarm does', () => {

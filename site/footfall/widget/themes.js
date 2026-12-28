@@ -3,8 +3,10 @@
 // --footfall-accent, --footfall-line) and falls back to its own colour, so the owner's value wins in any theme and needs no script.
 // Delete this file and render.js falls back to no style at all.
 
-const LIGHT = { surface: '#ffffff', ink: '#1a1a1a', accent: '#b45309', line: '#e2e2e2' };
-const DARK = { surface: '#141414', ink: '#f2f2f2', accent: '#fbbf24', line: '#2e2e2e' };
+import { colour as c } from '../../tokens.mjs';
+
+const LIGHT = { surface: c('ffffff'), ink: c('1a1a1a'), accent: c('b45309'), line: c('e2e2e2') };
+const DARK = { surface: c('141414'), ink: c('f2f2f2'), accent: c('fbbf24'), line: c('2e2e2e') };
 // Custom: until the owner sets a property, the bar takes the page's own text colour and a faint line.
 const CUSTOM = { surface: 'transparent', ink: 'inherit', accent: 'inherit', line: '#8885' };
 

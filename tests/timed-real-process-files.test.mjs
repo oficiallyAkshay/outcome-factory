@@ -9,6 +9,8 @@ const REAL = [
   'tests/trial-watcher.test.mjs', // 20 real jobs, each with a process group, ended inside 20 seconds
   'tests/page-loads.test.mjs', // a real Chrome loads planted pages
   'tests/cell-receiver.test.mjs', // a real receiver frees its port while its job runs
+  'tests/browser-tabs.test.mjs', // a real browser starts, with a keeper and a relay
+  'tests/browser-cleanup.test.mjs', // a real browser opens and closes tabs and pop-ups
 ];
 
 test('the files that start real processes and wait on a clock run alone, after the others', () => {

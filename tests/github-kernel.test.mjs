@@ -2,11 +2,12 @@
 import { forget } from '../src/refused-call.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, statSync, writeFileSync, rmdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { createServer } from 'node:net';
 import { createKernel, RateLimited } from '../src/github-kernel.mjs';
-import { createKernelClient, serveKernel, socketPathFor, SOCKET_ENV } from '../src/github-kernel-socket.mjs';
+import { createKernelClient, serveKernel, engineSocket, socketPathFor, SOCKET_ENV } from '../src/github-kernel-socket.mjs';
 import { lender } from '../adapters/github.mjs';
 import { write } from '../src/github-write.mjs';
 import engine from '../src/engine.mjs';
@@ -174,6 +175,16 @@ test('a socket left by a dead engine is removed; a file in its place is left', a
   assert.equal(socketPathFor(join(dir, 'work.db')), path);
   const long = socketPathFor(join(dir, 'x'.repeat(120), 'work.db'));
   assert.ok(Buffer.byteLength(long) <= 100 && long === socketPathFor(join(dir, 'x'.repeat(120), 'work.db')));
+});
+
+test('the engine listens beside its database, and on a short path when that one is too long for a socket', async t => {
+  const dir = temp(t), long = join(dir, 'x'.repeat(120));
+  assert.equal(engineSocket(join(dir, 'work.db')), join(dir, 'engine.sock'));
+  const path = engineSocket(join(long, 'work.db')), server = createServer();
+  assert.notEqual(path, socketPathFor(join(long, 'work.db')));
+  await new Promise((ok, no) => { server.once('error', no); server.listen(path, ok); });
+  await new Promise(ok => server.close(ok));
+  try { rmdirSync(dirname(path)); } catch {} // an engine of this user may have a socket there: then it stays
 });
 
 test('an engine that restarts in the middle of a read: the read is asked of the next one; a write is not sent again', async t => {

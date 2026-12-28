@@ -1,0 +1,1 @@
+The published site writes no colour by hand: every colour is a token in `site/tokens.css`, and scripts read them through `site/ofc.js` or `site/tokens.mjs`; `tests/site-no-stray-hex.test.mjs` fails a six-digit hex colour anywhere else under `site/`, and `favicon.svg` keeps its own copy.
