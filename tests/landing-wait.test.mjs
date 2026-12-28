@@ -174,6 +174,22 @@ test('checks that have not started yet are waited for, and a repository with non
   assert.equal(none.run().state, 'done');
 });
 
+test('a new head whose checks are not listed yet is waited for from the new head, never told to merge after an old wait', async () => {
+  const w = world({ turns: [push(), stay, merge] });
+  await w.go();
+  assert.equal(w.calls.length, 1);
+  // The wait is long over when the agent pushes a newer commit (main merged in): GitHub lists no check of it yet.
+  w.later(30 * MIN);
+  w.prs[7] = { ...w.prs[7], head: 'h-new', checks: checks({ none: true }) };
+  w.event('check.finished', { conclusion: 'cancelled' });
+  await w.go();
+  assert.equal(w.calls.length, 1, 'no agent is told to merge while a check of the newest head may still appear');
+  assert.equal(w.run().state, 'waiting');
+  await w.go(2 * MIN);
+  assert.equal(w.calls.length, 2, 'a head that still lists none goes on after two minutes counted from the new head');
+  assert.match(w.told(1), /Go on from step 6/);
+});
+
 test('a run that goes on to land its change takes the free slot before new work, also Urgent work', async () => {
   const w = world({ turns: [push(), merge] });
   await w.go();

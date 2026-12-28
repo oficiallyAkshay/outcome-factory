@@ -398,8 +398,10 @@ export function builtins(adapters, rules = {}) {
         if (made === false) note({ same: true });
       }
       if (w) {
-        const age = looked - w.began, c = s.p?.checks ?? {}, unbegun = s.on === 'green' && (c.none ? START_MS : c.missing?.length ? QUIET_MS : 0);
-        if ((s.on === 'checks' && age < LONG_MS) || age < unbegun) return holdOn({ pr: n, head: s.p.head ?? null, next: looked + (age < unbegun ? unbegun - age : QUIET_MS) });
+        const c = s.p?.checks ?? {}, unbegun = s.on === 'green' && (c.none ? START_MS : c.missing?.length ? QUIET_MS : 0);
+        // The wait of an earlier head says nothing of a newer one: its checks get their own START_MS / QUIET_MS from the first look at it.
+        const fresh = unbegun > 0 && !!s.p?.head && !!w.head && w.head !== s.p.head, age = looked - (fresh ? looked : w.began);
+        if ((s.on === 'checks' && age < LONG_MS) || age < unbegun) return holdOn({ pr: n, head: s.p.head ?? null, ...(fresh && { began: looked }), next: looked + (age < unbegun ? unbegun - age : QUIET_MS) });
       }
       if (forMain()) return false;
       if (s.on === 'checks' && !w) {
