@@ -12,15 +12,16 @@ export function short(n) {
   return v < 1e6 ? '1m' : unit(v / 1e6, 1) + 'm';
 }
 
-// The figures the block shows, from the product file. A field that is not a count is null.
+// The figures the block shows, from the product file. A field that is not a whole count is null.
 export function figures(file) {
-  const u = (file && file.usage) || {}, a = (file && file.adoption) || {}, im = (file && file.impact) || {};
-  const c = (x) => (typeof x === 'number' && Number.isFinite(x) && x >= 0 ? x : null);
+  const src = file && file.status === 'ok' ? file : {};
+  const u = src.usage || {}, a = src.adoption || {}, im = src.impact || {};
+  const c = (x) => (Number.isInteger(x) && x >= 0 ? x : null);
   const total = c(u.runs_total), failed = c(u.runs_failed);
   return {
     tickets_done: c(im.tickets_done), tickets_open: c(u.tickets_open), outcomes_open: c(u.outcomes_open),
     outcomes_done: c(im.outcomes_done), pull_requests: c(u.pull_requests),
-    installs: c(file && file.installs_sending), users: c(file && file.active_installs),
+    installs: c(src.installs_sending), users: c(a.unique_users),
     fail_rate: total && failed !== null ? Math.min(failed / total, 1) : null,
   };
 }
