@@ -414,6 +414,21 @@ test('a waiting run whose ticket the tracker stopped is cancelled', async () => 
   assert.equal(db.runsOf('D-2')[0].state, 'cancelled');
 });
 
+test('a closed ticket whose waiting run has every step redo has the run cancelled on the next tick', async () => {
+  const { createController } = await import('../src/controller.mjs');
+  const db = open(':memory:');
+  const runbooks = { build: { id: 'build', steps: [{ id: 'merged', kind: 'wait', until: 'merged' }] } };
+  const c = createController(db, { lanes: [{ id: 'l', catchAll: true, slots: 1 }], slots: 1, runbooks, waits: { merged: () => false } });
+  db.upsertTicket({ id: 'D-3', source: 's', job: 'build', intent: 'open' });
+  await c.tick(); await c.settle();
+  const run = db.runsOf('D-3')[0];
+  assert.equal(run.state, 'waiting');
+  db.raw.prepare(`UPDATE steps SET state='redo' WHERE run=?`).run(run.id);
+  db.setIntent('D-3', 'closed');
+  await c.tick(); await c.settle();
+  assert.equal(db.runsOf('D-3')[0].state, 'cancelled');
+});
+
 test('each step has its own redo limit: refused pushes do not use up the fix tries for failed checks', async () => {
   const { runJob } = await import('../src/runner.mjs');
   const db = open();

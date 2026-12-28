@@ -147,6 +147,11 @@ function addExtras(db) {
   // Starts of a step with no progress between them, and why it was last started (startedStep): what a loop report reads.
   if (!has('steps', 'fresh')) db.exec('ALTER TABLE steps ADD COLUMN fresh INTEGER NOT NULL DEFAULT 0');
   if (!has('steps', 'why')) db.exec('ALTER TABLE steps ADD COLUMN why TEXT');
+  // When a run last left its slot to wait (left_slot). `ended` means only that the run is over: a run still open never has one. A run an
+  // older build left waiting with an end time takes it as its left-slot time first, before the trigger that refuses the pair is made.
+  if (!has('runs', 'left_slot')) db.exec(`ALTER TABLE runs ADD COLUMN left_slot INTEGER; UPDATE runs SET left_slot=ended, ended=NULL WHERE state IN (${OPEN}) AND ended IS NOT NULL`);
+  db.exec(`CREATE TRIGGER IF NOT EXISTS runs_open_not_ended BEFORE INSERT ON runs WHEN NEW.state IN (${OPEN}) AND NEW.ended IS NOT NULL BEGIN SELECT RAISE(ABORT, 'a run that is open has no end time'); END;
+    CREATE TRIGGER IF NOT EXISTS runs_open_not_ended_update BEFORE UPDATE ON runs WHEN NEW.state IN (${OPEN}) AND NEW.ended IS NOT NULL BEGIN SELECT RAISE(ABORT, 'a run that is open has no end time'); END;`);
   if (!has('runs', 'act')) db.exec('ALTER TABLE runs ADD COLUMN act TEXT');
   if (!has('runs', 'act_at')) db.exec('ALTER TABLE runs ADD COLUMN act_at INTEGER');
   // The agent preset the run's agent steps use (noteRun), read from the run so a change of the default setting never relabels it.
@@ -2130,8 +2135,8 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       const was = to === 'cancelling' || to === 'cancelled' ? api.run(id)?.state : null; // a move out of cancelling only settles a cut already written
       const take = to === 'running' && !from.every(f => f === 'running');
       const set = to === 'running' ? ['claim_until=?', 'owner=COALESCE(?,owner)', ...(take ? ['epoch=epoch+1'] : [])] : to === 'cancelling' ? [] : to === 'interrupted' ? ['claim_until=NULL']
-        : ['ended=?', 'claim_until=NULL'];
-      const args = to === 'running' ? [claimUntil ?? null, owner ?? null] : set.includes('ended=?') ? [now()] : [];
+        : [to === 'waiting' ? 'left_slot=?' : 'ended=?', 'claim_until=NULL']; // a wait leaves the slot and ends nothing
+      const args = to === 'running' ? [claimUntil ?? null, owner ?? null] : set.some(x => x.endsWith('=?') && /^(ended|left_slot)/.test(x)) ? [now()] : [];
       if (by != null && !CAUSES.includes(by)) throw new Error(`a run is cancelled for a cause on the list, not "${by}"`);
       if (reason) { set.push('end_reason=?'); args.push(reason); } else if (reason === null) set.push('end_reason=NULL');
       // The cause is stored on every cancel, with or without an end reason; the move from cancelling to cancelled, with none given, keeps it.
