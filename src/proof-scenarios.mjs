@@ -53,7 +53,7 @@ export function scratch({ ids = ['G'], lines = ['Posts have 3 reads [reads]'], p
   const c = createController(db, { lanes: [{ id: 'main', catchAll: true, slots }], slots: Math.max(slots, 1), sideJobs, runbooks: { [PROOF_JOB]: structuredClone(PROOF_RUNBOOK), review: REVIEW }, code, waits: { ...waits, never: async () => false }, adapters, log: t => said.push(t) });
   const pass = async (n = 3) => { for (let i = 0; i < n; i++) { await c.tick(); if (!hold) await c.settle(); } };
   const later = async ms => { clock.now += ms; await pass(); };
-  const release = async () => { while (!waiting.length) await sleep(1); waiting.splice(0).forEach(ok => ok()); await c.settle(); };
+  const release = async (n = 1) => { while (waiting.length < n) await sleep(1); waiting.splice(0).forEach(ok => ok()); await c.settle(); };
   const reads = () => calls.filter(a => a.step.id === 'read');
   const whys = () => calls.filter(a => a.step.id === 'why');
   const filedWork = (id = 'G') => db.children(id).filter(t => t.job === 'build' && !/-s\d+$/.test(t.id));
@@ -133,7 +133,7 @@ export const CASES = [
       w.clock.now += HOUR;
       await w.pass(2);
       expect(checks('G') === 1 && checks('H') === 1, 'a due check waited for another one');
-      await w.release();
+      await w.release(2);
       expect(w.db.checkIns('G', 1)[0]?.value === 5 && w.db.checkIns('H', 1)[0]?.value === 5, 'a check was not counted');
       return w;
     } },

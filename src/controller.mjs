@@ -658,7 +658,7 @@ export function createController(db0, cfg) {
   // The total the plans fill: the Settings total less what heat cut from each machine. A run on a burst cell is on Railway: it counts
   // against no total, capped or not, so every plan gets those tickets as `off` (src/router.mjs planState). The start plan and the
   // withdraw plan then count the same slots.
-  const cooled = L => ({ ...L, side: sideJobs, ...(adapters.agent?.burst && { off: onCells(db) }) });
+  const cooled = L => ({ ...L, ...(adapters.agent?.burst && { off: onCells(db) }) });
   // Each machine is counted against its own cap: a run over the cap of its machine (heat cut the slots under it) is `spare` and uses no
 // slot of the other machine's share of the total, so one hot machine never stops the other (live, 2026-12-23).
   const heated = L => {
@@ -1095,7 +1095,7 @@ export function createController(db0, cfg) {
         if (h.child && r.state === 'running' && r.claim_until < db.now() - ttl) { log(`${r.id} job wedged: killed`); signal(h.child, 'SIGKILL', true); }
         continue;
       }
-      if (r.state === 'interrupted' && SIDE_JOBS.has(r.job) && !NO_LIMIT.has(r.job) && !isAway(db, r.id) && sideRoom(db, { side: sideJobs }) <= 0) continue; // past the limit of side jobs: it goes on when one ends
+      if (r.state === 'interrupted' && SIDE_JOBS.has(r.job) && !NO_LIMIT.has(r.job) && !isAway(db, r.id) && sideRoom(db, sideJobs) <= 0) continue; // past the limit of side jobs: it goes on when one ends
       if (db.runSteps(r.id).length) db.cutRun(r.id, r.state === 'interrupted' ? 'engine-shutdown' : 'engine-killed'); // a job that died: the cut is written when the engine finds it
       if (!cutLapsed.has(r.id)) await saveKept(r, r.state === 'interrupted' ? 'engine-shutdown' : 'engine-killed'); // before anything else touches its folder
       const cut = r.state === 'interrupted' ? db.runSteps(r.id).filter(s => s.state === 'running').at(-1) ?? null : null;
@@ -1415,7 +1415,7 @@ export function createController(db0, cfg) {
     const busy = new Set(open.map(r => r.ticket));
     let working = open.filter(r => r.job === FILING_JOB).length, route, paused;
     for (const holder of pendingByHolder(db).keys()) {
-      if (working >= MAX_FILING || sideRoom(db, { side: sideJobs }) <= 0) break;
+      if (working >= MAX_FILING || sideRoom(db, sideJobs) <= 0) break;
       const t = db.ticket(holder);
       if (!t || busy.has(holder) || t.intent === 'cancelled' || behindSign(holder)) continue;
       if ((paused ??= pausedLanes())(t)) continue;
@@ -1455,8 +1455,7 @@ export function createController(db0, cfg) {
   }
 
   // The proof check (src/proof-read.mjs): one run for each outcome the scheduler named, beside the slots like any side job. No
-  // limit bounds them and the limit of side jobs (sideJobs) does not count them: every due check starts in the same
-  // pass. Only what stops every start (`stopped`: a busy machine, a full disk or an outage) keeps one pending. A stream that has 0 slots
+  // limit bounds them (src/job-kinds.json noLimit): every due check starts in the same pass. Only what stops every start (`stopped`: a busy machine, a full disk or an outage) keeps one pending. A stream that has 0 slots
   // reads nothing, and
   // each due proof gets the check-in "skipped: stream paused". A check whose run ended without counting (it failed or was cancelled)
   // ends, and its proofs are due again at once, twice in a row at most (src/proof-schedule.mjs checkFailed). No build and no heat cap
@@ -1505,7 +1504,7 @@ export function createController(db0, cfg) {
     const asked = askConstraints(db, { parentJob: adapters.tracker?.parentJob ?? 'review' }); // once: past reports get their Constraints
     if (asked) log(`${asked} saved report${asked === 1 ? '' : 's'} asked for again: each leaves out a constraint of its outcome`);
     for (const id of reportsDue(db, { parentJob: adapters.tracker?.parentJob ?? 'review' })) {
-      if (working >= MAX_REPORTS || sideRoom(db, { side: sideJobs }) <= 0) break;
+      if (working >= MAX_REPORTS || sideRoom(db, sideJobs) <= 0) break;
       if (busy.has(id)) continue;
       const t = db.ticket(id);
       if (t && (paused ??= pausedLanes())(t)) continue;

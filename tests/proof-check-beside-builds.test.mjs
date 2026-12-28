@@ -56,7 +56,7 @@ test('two due proof checks start with 5 runs on Railway cells and 4 on the machi
   assert.equal(w.checks().length, 2, 'both proof checks start');
 });
 
-test('12 due checks start in one pass, and they leave every place of the side jobs to a review', async () => {
+test('12 due checks start in one pass, and the limit of side jobs counts none of them', async () => {
   const w = world({ cells: 5, here: 4, due: 12 });
   await w.ctl.tick();
   w.builds();
@@ -64,7 +64,7 @@ test('12 due checks start in one pass, and they leave every place of the side jo
   await w.ctl.tick();
   assert.equal(w.checks().length, 12);
   assert.equal(sideRuns(w.db).length, 12, 'they are shown as side jobs');
-  assert.equal(sideRoom(w.db, { side: 3 }), 3, 'and the limit counts none of them');
+  assert.equal(sideRoom(w.db, 3), 3);
 });
 
 // A full disk stops every start: the only kind of thing that still holds a check.
