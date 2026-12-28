@@ -25,6 +25,7 @@ import { landsLater, onlyLands } from './landing.mjs';
 import { isFaultFix, testAnswer } from './fault-watch.mjs';
 import { faultTestFault } from '../adapters/agent/result.mjs';
 import { isAudit, auditFaults } from './audit-shape.mjs';
+import { posthogFaults, keepPosthog, repoOfTicket } from './posthog-record.mjs';
 import { planKey, roundOf, receiptText } from './filing-door.mjs';
 import { owesFiling, unservedLines } from './filing-check.mjs';
 
@@ -525,6 +526,19 @@ async function auditWhole(c) {
   return GO;
 }
 
+// A done audit's `posthog` object is kept whole as one entry of its ticket (src/posthog-record.mjs). One with a missing or wrong field goes
+// back once with the fault, as a bad `parts` list does; a second one fails the step. An audit of a repository that has a record and
+// gives none keeps a record that says so.
+const POSTHOG_BACK = faults => `Your "posthog" object has a fault: ${faults.join('; ')}. Send the whole RESULT line again with the object corrected (docs/reference/faults.md).`;
+export async function auditPosthog(c) {
+  if (!doneAgent(c) || c.runbook.id === 'review' || onlyLands(c.step, c.outputs) || !isAudit(nowTicket(c), c.db.tickets?.(), c.runbook.id)) return GO;
+  const given = c.out.posthog, faults = given === undefined ? [] : posthogFaults(given);
+  if (faults.length) return back(`audit-posthog:${c.at}`, POSTHOG_BACK(faults), { otherwise: fatal(`the audit posthog object lacks: ${faults.join('; ')}`, { shape: true }) });
+  const repo = given?.repo ?? repoOfTicket(nowTicket(c), c.adapters?.repoInfo);
+  keepPosthog(c.db, { ticket: c.ticket.id, run: c.run, repo, posthog: given, now: new Date().toISOString() });
+  return GO;
+}
+
 // An audit result carries ranked findings and each dropped finding with its reason (src/build-findings.mjs, rankFaults). One that
 // lacks them goes back once, a second one fails the step; the ranks and the dropped list are stored on the ticket.
 async function auditRanked(c) {
@@ -599,7 +613,7 @@ async function buildFindings(c) {
 
 export const END_CHECKS = [news, proof, notMerged, noChangeCommits, noPictureFiles, noRunFolderFiles, faultTest, liveDoing, seenRead, seenBuild, readFindings, cutFinding, noChange, heldList,
   gateFailBack, gateAgree, gateOwner, requiredAsk, requiredEnd, gateNoFindings, noFindingsNote, undoneBack, undoneKeep,
-  filePlan, filingOwed, capOut, noPickFindings, pickedOnce, auditWhole, auditRanked, questionShape, pickPictures, askPick, findingsBack, buildFindings];
+  filePlan, filingOwed, capOut, noPickFindings, pickedOnce, auditWhole, auditPosthog, auditRanked, questionShape, pickPictures, askPick, findingsBack, buildFindings];
 
 // Walk the list in order. The answer: { again } (a send-back was made: the agent runs again), { fail: error }, { end: result },
 // or { done } with the step's output in c.out.
