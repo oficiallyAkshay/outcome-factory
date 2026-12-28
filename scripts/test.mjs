@@ -47,6 +47,14 @@ export function shardOf(files, spec) {
   return [...files].sort().filter((_, i) => i % count === part - 1);
 }
 
+// The shard of a run, each kind of file dealt on its own: the timed files run one at a time at the end and the isolated ones each
+// take a process, so a shard that got four of one kind ended after the others.
+export function shardByKind(files, spec, isolated, timed) {
+  if (!spec) return files;
+  const kinds = [f => timed.has(f), f => !timed.has(f) && isolated.has(f), f => !timed.has(f) && !isolated.has(f)];
+  return kinds.flatMap(is => shardOf(files.filter(is), spec)).sort();
+}
+
 // The files that share one process, and the files that run alone.
 export function splitTests(files, isolated) {
   return { shared: files.filter(f => !isolated.has(f)), alone: files.filter(f => isolated.has(f)) };
@@ -140,15 +148,17 @@ export async function runTests(files) {
   // that a few processes take in turn; a process loads its chunk's files one after another, as the one process did.
   // Each process has its own temp folder, with its own root for run folders: some names in it are fixed (a run's folder is named by its run id,
   // the stop self-test's by nothing), so with one folder a test removed the files of a test in the process beside it (2026-12-27).
-  const sharedRun = async (list, procs) => {
-    if (procs <= 1 || list.length < 2) return node(['--test', '--experimental-test-isolation=none', SHARED_ENTRY], { OF_TEST_FILES: JSON.stringify(list) });
-    const chunks = chunksOf(list, procs * CHUNKS_PER_PROCESS);
+  // The files that run alone go to the same workers, first: run as a second phase they added their own time to the end of every run.
+  const pool = async (list, alone, procs) => {
+    const chunk = files => ({ args: ['--test', '--experimental-test-isolation=none', SHARED_ENTRY], env: { OF_TEST_FILES: JSON.stringify(files) } });
+    const jobs = [...alone.map(f => ({ args: ['--test', f], env: {} })), ...(list.length ? chunksOf(list, procs * CHUNKS_PER_PROCESS).map(chunk) : [])];
     let next = 0, code = 0;
-    await Promise.all(Array.from({ length: Math.min(procs, chunks.length) }, async () => {
-      while (next < chunks.length) {
-        const own = join(temp, String(next)), mine = chunks[next++]; // a short name: a socket path holds at most 104 characters on macOS
+    await Promise.all(Array.from({ length: Math.min(procs, jobs.length) }, async () => {
+      while (next < jobs.length) {
+        const own = join(temp, String(next)), { args, env } = jobs[next++]; // a short name: a socket path holds at most 104 characters on macOS
         mkdirSync(own);
-        code = (await node(['--test', '--experimental-test-isolation=none', SHARED_ENTRY], { OF_TEST_FILES: JSON.stringify(mine), TMPDIR: own, TMP: own, TEMP: own, OF_RUN_TMP_ROOT: join(own, 'runs') }, true)) || code;
+        const ended = await node(args, { ...env, TMPDIR: own, TMP: own, TEMP: own, OF_RUN_TMP_ROOT: join(own, 'runs') }, true);
+        code = ended || code;
       }
     }));
     return code;
@@ -158,8 +168,13 @@ export async function runTests(files) {
     const timedSet = readList(TIMED), timed = files.filter(f => timedSet.has(f));
     const { shared, alone } = splitTests(files.filter(f => !timedSet.has(f)), readList(ISOLATED));
     // One entry loads the shared files in turn and checks that no test and no file leaves the process changed (scripts/test-guard.mjs).
-    let code = shared.length ? await sharedRun(shared, sharedProcs()) : 0;
-    if (alone.length) code = (await node(['--test', `--test-concurrency=${slots}`, ...alone])) || code;
+    const procs = sharedProcs();
+    let code = 0;
+    if (procs > 1) code = await pool(shared, alone, procs);
+    else {
+      if (shared.length) code = await node(['--test', '--experimental-test-isolation=none', SHARED_ENTRY], { OF_TEST_FILES: JSON.stringify(shared) });
+      if (alone.length) code = (await node(['--test', `--test-concurrency=${slots}`, ...alone])) || code;
+    }
     if (timed.length) code = (await node(['--test', '--test-concurrency=1', ...timed])) || code;
     rmSync(temp, { recursive: true, force: true });
     // In CI (or with OF_TEST_LEAK_CHECK=1) an entry the run added to the real temp folder fails it: a test that ignores the run's temp root.
@@ -184,5 +199,5 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const args = process.argv.slice(2);
   const shard = args.find(a => a.startsWith('--shard='))?.slice(8);
   const named = args.filter(a => !a.startsWith('--'));
-  process.exit(await runTests(shardOf(named.length ? named : allTests(), shard)));
+  process.exit(await runTests(shardByKind(named.length ? named : allTests(), shard, readList(ISOLATED), readList(TIMED))));
 }
