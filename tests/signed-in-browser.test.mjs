@@ -340,7 +340,7 @@ test('a question that says the browser shows a sign-in page names one cause keye
   const a = { text: 'The engine browser still shows the GitHub sign-in page. Can you sign it in?', evidence: ['OF_BROWSER_ERROR is empty'] };
   const b = { text: 'Chrome opened a login page at https://github.com/login for this run', body: 'signed out' };
   const other = { text: 'The browser shows the Example sign-in page' };
-  assert.deepEqual(blockedCause(a), { kind: 'browser', key: 'sign-in page: github' });
+  assert.deepEqual(blockedCause(a), { kind: 'sign-in', key: 'github' });
   assert.deepEqual(blockedCause(b), blockedCause(a));
   assert.notEqual(blockedCause(other).key, blockedCause(a).key);
   assert.equal(blockedCause({ text: 'Which colour for the sign-in button?' }), null);

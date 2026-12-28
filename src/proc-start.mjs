@@ -12,3 +12,9 @@ export function reapJob(run, self = process.pid) {
   if (!pid || pid === self || !run.job_started || startOf(pid) !== run.job_started) return false;
   try { process.kill(-pid, 'SIGKILL'); return true; } catch { return false; }
 }
+
+// Whether a process with this number runs. Permission denied means it runs and is not ours; a bad number reads dead.
+export function alive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
+}
