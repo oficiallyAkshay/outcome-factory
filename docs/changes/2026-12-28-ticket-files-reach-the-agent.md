@@ -1,0 +1,1 @@
+An agent step now gets the files attached to its ticket in Linear and the files its text links on Linear's upload host, so nobody attaches them again; a step with a file the engine cannot read does not start and names it, and a step with a picture, a PDF or an archive runs on the engine machine.

@@ -34,7 +34,7 @@ import { join, resolve, sep, basename, delimiter, dirname } from 'node:path';
 import { homedir, hostname } from 'node:os';
 import { startCheck, REFUSED } from '../../src/start-check.mjs';
 import { isDocument } from '../../src/documents.mjs';
-import { agentFiles } from '../../src/attachment-files.mjs';
+import { agentFiles, attachmentsOf, beyondPrompt } from '../../src/attachment-files.mjs';
 import { secretEnv, grantedEnv, opReader, mask } from '../../src/secrets.mjs';
 import { fault, faultSoon, healed } from '../../src/engine-alarm.mjs';
 import { addressOf, takesAddress } from '../../src/burst.mjs';
@@ -503,6 +503,8 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       const held = ticket?.id && db?.kv ? await stopHold(db, ticket.id) : null; // throws while a stopped job may still run
       // The newest saved entry of the ticket: the branch, the kept files and a handover come back with it (./resume.mjs).
       const note = async moved => { const text = oldHistoryLine(moved), key = `old-history:${runId}`; db?.addEntry?.({ ticket: ticket.id, kind: 'note', key, body: { text } }); };
+      // The ticket's files in its tracker are kept first (src/ticket-files.mjs): a file that cannot be read stops the step here.
+      if (cfg.ticketFiles && db?.entries && ticket?.id) await cfg.ticketFiles(db, ticket);
       const was = db?.entries && ticket?.id ? newestSaved(db, ticket.id) : null;
       const last = was ? (db.kv?.(`lastmsg:${was.run}`) ?? db.kv?.(`lastacts:${was.run}`) ?? null) : null;
       let handover = null;
@@ -583,7 +585,9 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       const allNeeds = [...repoNeeds, ...needsOf(db ?? { kv: () => null }, ticket, far), ...[runbook, ...Object.values(runbook?.children ?? {})].flatMap(b => b?.steps ?? [step]).flatMap(x => x.needs ?? [])];
       // Pictures of the run that only this machine holds (.report/, hidden from git): the step reads them here, never on another machine.
       const hidden = far && dir ? await hiddenPictures(farRun, dir) : [];
-      const via = at === '' && !hidden.length && far?.receiver && db && runId && ticket?.id && dir && !resume && !follows && !allNeeds.length && !SIDE_JOBS.has(db.run(runId)?.job)
+      // Files the person attached: the job command takes a prompt alone, so a file the prompt cannot hold whole stays here.
+      const unsent = !far || !db || !ticket?.id ? [] : cut.attached ? attachmentsOf(db, ticket.id).map(f => f.name) : beyondPrompt(db, ticket.id);
+      const via = at === '' && !hidden.length && !unsent.length && far?.receiver && db && runId && ticket?.id && dir && !resume && !follows && !allNeeds.length && !SIDE_JOBS.has(db.run(runId)?.job)
         && (!takesAddress(far.receiver) || addressOf(cfgAddress)) && ![`${DIRECT}${runId}`, `${BOUND}${runId}`, `${STAYWHY}${runId}`].some(k => db.kv(k) !== null) && !lackWhy(db, ticket, OTHER)
         && !(Number(db.kv(RECEIVER_DOWN) ?? 0) > db.now()) && !rewriteDue(db, ticket.id)
         && !cutSession(db, { ticket: ticket.id, step: step.id ?? '', run: runId, machine: hostname(), saved: was }) ? RECEIVER : null;
@@ -609,7 +613,9 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       // The kept text notes of the saved work go in the prompt, never through git; a kept file that cannot (not text, too large) keeps the step here.
       const notes = canSend && !pack?.reason && was ? keptNotes({ saved: was, dir, room: PACK_MAX - (pack?.files ?? []).reduce((n, f) => n + Buffer.byteLength(f.text), 0) }) : null;
       if (notes?.reason) { lackedSend('run', notes.reason); const wait = local(notes.reason); why(db, runId, ticket, notes.reason); if (wait) throw wait; }
-      const shots = canSend && !pack?.reason && !notes?.reason && hidden.length ? `its pictures (${hidden.slice(0, 3).join(', ')}${hidden.length > 3 ? ', ...' : ''}) are in this run's folder only and never reach the other machine` : null;
+      const some = list => `${list.slice(0, 3).join(', ')}${list.length > 3 ? ', ...' : ''}`;
+      const shots = !canSend || pack?.reason || notes?.reason ? null : hidden.length ? `its pictures (${some(hidden)}) are in this run's folder only and never reach the other machine`
+        : unsent.length ? `its attached files (${some(unsent)}) are on this machine only and never reach the other machine` : null;
       if (shots) { lackedSend('run', shots); const wait = local(shots); why(db, runId, ticket, shots); if (wait) throw wait; }
       const placed = canSend && !pack?.reason && !notes?.reason && !shots;
       // A burst cell (adapters/agent/railway.mjs): the same job runner sends the job to that cell's address (--host).

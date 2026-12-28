@@ -3,10 +3,10 @@
 // README.md next to this file; what every tracker does the same way (rate limits, read position, statuses, write-once, push, ticket rules) is in core.mjs.
 import { tickLine } from '../../src/stage.mjs';
 import { rolesOf, withAsked, roleLink } from '../../src/roles.mjs';
-import { FIELDS, issuesQuery, LINKS, closedAmong } from './linear-queries.mjs';
+import { FIELDS, issuesQuery, LINKS, closedAmong, filesOf, UPLOADS } from './linear-queries.mjs';
 import { registerWebhooks } from './linear-webhook.mjs';
 import { stableId as idOf, statusMap, statusKey, ticketRules, ticketParts, fileLabels, filed, keyedClient, writeOnce, writeOrUpdate, outcomeScope, pullChanged, wholeEvery,
-  pushStages, recentStates, isBacklog, fitsOf, statusView, unpark, putFile } from './core.mjs';
+  pushStages, recentStates, isBacklog, fitsOf, statusView, unpark, putFile, getFile } from './core.mjs';
 
 const API = 'https://api.linear.app/graphql';
 export const MARKER = '[outcome-factory]';
@@ -207,6 +207,8 @@ export function linear({
       await gql(`mutation($i:String!,$t:String!,$u:String!){attachmentCreate(input:{issueId:$i,title:$t,url:$u}){success}}`, { i: issueId, t: name, u: u.assetUrl });
       return u.assetUrl;
     },
+    async files(issueId) { return filesOf(await mustIssue(issueId, 'description attachments(first:50){nodes{title url}}')); }, // what a step is given (src/ticket-files.mjs)
+    download: (url, max) => getFile(fetchImpl, url, { host: UPLOADS, key: apiKey, max }),
     async comment(issueId, body, key) {
       const text = body.startsWith(MARKER) ? body : `${MARKER} ${body}`, id = idOf(key);
       return writeOrUpdate(() => gql(`mutation($id:String!,$i:String!,$b:String!){commentCreate(input:{id:$id,issueId:$i,body:$b}){success}}`, { id, i: issueId, b: text }),
