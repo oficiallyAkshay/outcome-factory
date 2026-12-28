@@ -18,6 +18,7 @@
  "multi":{"type":"boolean"},
  "change":{"type":"string","maxLength":500},
  "changes":{"type":"array","maxItems":20,"items":{"type":"object","additionalProperties":false,"required":["name","text","page","pairs"],"properties":{"name":{"type":"string","maxLength":80},"text":{"type":"string","maxLength":300},"page":{"type":"string","maxLength":300},"pairs":{"type":"array","maxItems":10,"items":{"type":"object","additionalProperties":false,"required":["size","before","after"],"properties":{"label":{"type":"string","maxLength":80},"size":{"type":"string","maxLength":40},"before":{"type":"string","maxLength":1500000},"after":{"type":"string","maxLength":1500000}}}}}}},
+ "npm":{"type":"object","description":"blocked, a release that needs npm setup: package, repo, workflow, environment (src/npm-setup.mjs).","properties":{"package":{"type":"string"},"repo":{"type":"string"},"workflow":{"type":"string"},"environment":{"type":["string","null"]}}},
  "suggestion":{"type":["string","null"]},
  "undoable":{"type":"boolean","description":"blocked, class other, no choices: the suggestion can be undone (src/questions.mjs settleChoice)."},"needsOwner":{"type":"boolean","description":"blocked, class other, no choices: the suggestion needs the owner."},
  "body":{"type":"string"},

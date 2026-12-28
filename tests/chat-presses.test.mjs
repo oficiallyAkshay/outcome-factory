@@ -146,6 +146,8 @@ test('the planted press opens the engine page server when chatPlant.url is not s
 test('the hourly planted press is on with the default config, and a missing browser is a failed press that says why', async () => {
   const { plantHours } = await import('../src/chat-plant.mjs');
   assert.equal(plantHours({}), 1);
+  assert.equal(plantHours({ chatPlant: {} }), 1);
+  assert.equal(plantHours({ chatPlant: false }), 0);
   const db = board(); cases(db);
   const out = await plantedPress(db, browserDrive({ url: 'http://127.0.0.1:1', chrome: '/bin/chrome', load: async () => { throw new Error("Cannot find package 'puppeteer-core'"); } }), () => NOW);
   assert.match(out.error, /puppeteer-core/);
@@ -186,7 +188,20 @@ test('the engine queues the chatPlant job with no chatPlant.url: its hours do no
   const { readFileSync } = await import('node:fs');
   const line = readFileSync(new URL('../bin/of.mjs', import.meta.url), 'utf8').split('\n').find(l => /^\s*chatPlant: \{ hours:/.test(l));
   assert.ok(line, 'the periodic table holds a chatPlant job');
-  assert.match(line, /hours: plantHours,/);
+  assert.match(line, /hours: \(\) => plantHours\(b\.cfg\),/);
   assert.doesNotMatch(line.split('run:')[0], /chatPlant\??\.url/);
   assert.match(line, /url: plantUrl\(b\.cfg\)/);
+});
+
+test('with an empty config the planted press leaves one start record and one end record', async () => {
+  const db = board(); cases(db);
+  const url = plantUrl({ port: 7420 });
+  let opened = null;
+  const out = await plantedPress(db, async d => { opened = url; d.start(); d.end('ready'); }, () => NOW);
+  assert.equal(opened, 'http://127.0.0.1:7420');
+  assert.ok(out.id);
+  const { readAnyPresses } = await import('../src/chat-presses.mjs');
+  const rows = readAnyPresses(db);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].end?.outcome, 'ready');
 });

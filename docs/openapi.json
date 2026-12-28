@@ -1177,6 +1177,19 @@
   },
   "security": [{ "bearer": [] }],
   "paths": {
+    "/api/npm-setup/start": {
+      "post": {
+        "summary": "Set up npm on the quiet row: clears the put-off of a package, records its setup as running and opens again each ticket that ended because the package was put off, so its release runs after the setup.",
+        "security": [{ "bearer": [] }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["package"], "additionalProperties": false, "properties": { "package": { "type": "string", "description": "The package name on npm." } } } } } },
+        "responses": {
+          "200": { "description": "The setup is started: { package, opened }, the tickets that opened again.", "content": { "application/json": { "schema": { "type": "object", "required": ["package", "opened"], "properties": { "package": { "type": "string" }, "opened": { "type": "array", "items": { "type": "string" } } } } } } },
+          "400": { "description": "No package name.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "401": { "description": "Missing or wrong token.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "404": { "description": "The package is not put off and no ticket ended for it.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
     "/api/alarms/{key}/retry": {
       "post": {
         "summary": "Try again on a refused call: forgets the refusal, so the next timed pass calls once. The key is the whole alarm key (engine:refused:<name>:<target>), URL-encoded.",
