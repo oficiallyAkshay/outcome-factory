@@ -2205,11 +2205,13 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       const free = new Set(['on', 'off', 'wake', 'now', 'ticket', 'board', 'outcome', 'outcomes', 'tickets', 'lines', 'checkIns', 'watched', 'proofLines', 'removedLines', 'findings', 'alarms', 'alarmRows', 'alarmed', 'keyed', 'entries', 'questionView', 'allLines', 'capacityUntil', 'guardReason', 'heat', 'pr', 'openQuestion', 'openQuestionIds', 'workQuestionIds',
         'blob', 'runInputs', 'runRecord', 'runTickets', 'lastEnds', 'firstDone', 'inTx', 'writes', 'pendingEvents', 'nextEventRetry', 'run', 'runbookOf', 'runs', 'activeSteps', 'openRuns', 'checkingRuns', 'step', 'runSteps', 'forRun', 'lessonId', 'lessonRefusal',
         'lessons', 'lessonsFor', 'slotCount', 'slotRows', 'sheetRows', 'outboundLogs', 'outboundLast', 'kvKeys', 'kvPrefixed', 'triesOf', 'refusalNote', 'refusalRows', 'lackedTries', 'lackedAll', 'firstTry', 'triesSince', 'triesFrom', 'sentSteps', 'slotRuns', 'slotRowsLeft', 'allCheckIns', 'children', 'parentIds', 'page', 'changesAfter', 'topChange', 'countAfter', 'stageCounts', 'stoppedIds', 'runsIn', 'runsOf', 'runsEndedSince', 'endedRunMarks', 'doneRuns', 'runsEndedAfter',
-        'entrySeq', 'failCount', 'eventsKeyed', 'entriesAfter', 'filedOutcomes', 'stops', 'recordOf', 'recordedTickets', 'inputsNow', 'event', 'eventSeen', 'eventsOf', 'eventsOfType', 'waitingStep', 'commitFiles', 'accountUsage', 'accountUntil', 'renewClaim', 'setLessonRules', 'close', 'viewMemo']);
+        'entrySeq', 'failCount', 'tracker', 'offTracker', 'openRepos', 'stopCause', 'macStartRows', 'instructionSteps', 'joins', 'report', 'reports', 'layout', 'limitAsks', 'limitFaults', 'limitLogs', 'prOpened', 'eventsKeyed', 'entriesAfter', 'filedOutcomes', 'stops', 'recordOf', 'recordedTickets', 'inputsNow', 'event', 'eventSeen', 'eventsOf', 'eventsOfType', 'waitingStep', 'commitFiles', 'accountUsage', 'accountUntil', 'renewClaim', 'setLessonRules', 'close', 'viewMemo']);
       const h = { ...api };
+      // These read or write by their arguments. A read takes no transaction: every one of them took the database's one write lock.
+      const reads = { kv: a => a[1] === undefined, meta: a => a[1] === undefined, kvJson: a => a.length < 2 };
       for (const m of Object.keys(api))
-        if (typeof api[m] === 'function' && !free.has(m)) h[m] = (...a) => api.tx(() => {
-          if (!((m === 'kv' || m === 'meta') && a[1] === undefined) && !(m === 'kvJson' && a.length < 2)) held();
+        if (typeof api[m] === 'function' && !free.has(m)) h[m] = (...a) => reads[m]?.(a) ? api[m](...a) : api.tx(() => {
+          held();
           return api[m](...a);
         });
       // Their files are written before the fence opens its transaction.
