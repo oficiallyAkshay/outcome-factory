@@ -1225,7 +1225,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     { method: 'POST', path: '/api/tickets/:id/page/press/end', handler: async ({ params, req, res }) => {
       const b = await body(req), n = Number(b.press), cur = pressesOf(db).find(x => x.n === n && x.ticket === params.id);
       if (!cur) throw httpError(404, 'no such press');
-      const p = endPress(db, n, b.loaded === true ? { result: 'loaded', title: cur.title, url: cur.sent ?? cur.url } : { result: 'failed' });
+      const p = endPress(db, n, b.loaded === true ? { result: 'loaded', title: b.title ?? cur.title, url: b.tabUrl ?? b.url ?? cur.sent ?? cur.url } : { result: 'failed' });
       json(res, 200, { press: p.n, result: p.result });
     } },
     // The end of a press: loaded (the new tab showed the page's own title at the recorded address), reason (the app showed the reason) or failed.
