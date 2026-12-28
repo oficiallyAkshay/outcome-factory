@@ -13,7 +13,9 @@ import { homedir, setPriority } from 'node:os';
 import { planGoal } from '../src/outcomes.mjs';
 import { fileURLToPath } from 'node:url';
 import { shapeReport, fixShape } from '../src/audit-shape.mjs';
-import { open } from '../src/db.mjs';
+import { open, openReader } from '../src/db.mjs';
+import { beginPause, endPause, pauses } from '../src/pause-record.mjs';
+import { userInfo } from 'node:os';
 import { writeLimiter } from '../src/pr-limit.mjs';
 import { githubWait } from '../src/limit-wait.mjs';
 import { githubRefused } from '../src/limit-refused.mjs';
@@ -25,10 +27,10 @@ import { slotHolds, slotHoldsText, releaseHolds } from '../src/slot-holds.mjs';
 import { checkOldMarks } from '../src/old-marks.mjs';
 import { macStartsSinceWait } from '../src/mac-starts.mjs';
 import { routeSkips } from '../src/route-order.mjs';
-import { idleRaises } from '../src/idle-wait.mjs';
+import { idleWaitLog, idleWaitLines } from '../src/idle-wait.mjs';
 import { whyText } from '../src/slot-reasons.mjs';
 import { applyCounts, checkThreeCounts, setCounts, commandRefused, NAMES } from '../src/slot-counts.mjs';
-import { editConfig, loadConfig, pinConfig, prunePins, setLaneMode, watchConfig, bootView, restartKeys, saveStatus, dropStreamLists, droppedRepos } from '../src/config.mjs';
+import { saveSettings, editConfig, loadConfig, pinConfig, prunePins, setLaneMode, watchConfig, bootView, restartKeys, saveStatus, dropStreamLists, droppedRepos } from '../src/config.mjs';
 import { moveStreamLists } from '../src/unstick.mjs';
 import { createController, verdictFiles, freeBytes } from '../src/controller.mjs';
 import { tableGrowth, growthText } from '../src/db-growth.mjs';
@@ -149,11 +151,14 @@ const platform = createPlatform();
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 // A value flag with no value before the next flag or at the end of the command (`stops --hours --repeats`, `stops --repeats --hours`, `releases check --repo --culprits`) takes its default, as without it: parseArgs refuses it as ambiguous.
 const VALUE_FLAGS = new Set(['--config', '--sites', '--hours', '--repo', '--team', '--since', '--dir', '--github', '--stream', '--use', '--slots', '--port', '--https', '--schema', '--mark', '--every', '--param', '--github-limit', '--least', '--release']);
-const argv = process.argv.slice(2).filter((a, i, all) => !(VALUE_FLAGS.has(a) && (all[i + 1] === undefined || all[i + 1].startsWith('-'))));
+// `pause --why <text>` takes a text; every other command keeps `--why` as the flag that prints the reasons.
+let pauseWhy; const raw = process.argv.slice(2);
+if (raw[0] === 'pause') { const i = raw.findIndex(a => a === '--why' || a.startsWith('--why=')); if (i >= 0) { pauseWhy = raw[i].includes('=') ? raw[i].slice(6) : raw[i + 1]; raw.splice(i, raw[i].includes('=') ? 1 : 2); } }
+const argv = raw.filter((a, i, all) => !(VALUE_FLAGS.has(a) && (all[i + 1] === undefined || all[i + 1].startsWith('-'))));
 // A bad flag ends in one plain line, like a fault the engine raises on purpose, not in parseArgs' stack.
 const parse = () => parseArgs({ args: argv, allowPositionals: true, options: {
   sites: { type: 'string' },
-  config: { type: 'string', default: process.env.OF_CONFIG || 'outcome-factory.json' }, every: { type: 'string' }, json: { type: 'boolean' }, window: { type: 'boolean' }, release: { type: 'string' }, overhead: { type: 'boolean' }, mark: { type: 'string' }, param: { type: 'string', multiple: true }, schema: { type: 'string' },
+  config: { type: 'string', default: process.env.OF_CONFIG || 'outcome-factory.json' }, by: { type: 'string' }, every: { type: 'string' }, json: { type: 'boolean' }, window: { type: 'boolean' }, release: { type: 'string' }, overhead: { type: 'boolean' }, mark: { type: 'string' }, param: { type: 'string', multiple: true }, schema: { type: 'string' },
   untyped: { type: 'boolean' }, reports: { type: 'boolean' }, unknown: { type: 'boolean' }, unneeded: { type: 'boolean' }, dir: { type: 'string' }, repo: { type: 'string', multiple: true }, team: { type: 'string' }, since: { type: 'string' }, 'no-service': { type: 'boolean' }, check: { type: 'boolean' }, 'three-counts': { type: 'boolean' }, counts: { type: 'boolean' }, sheets: { type: 'boolean' }, unnamed: { type: 'boolean' }, 'old-marks': { type: 'boolean' }, 'mac-starts': { type: 'boolean' }, 'idle-waits': { type: 'boolean' }, 'route-order': { type: 'boolean' }, unexplained: { type: 'boolean' }, preview: { type: 'boolean' }, unproved: { type: 'boolean' }, console: { type: 'boolean' }, live: { type: 'boolean' }, stream: { type: 'string' }, use: { type: 'string' }, github: { type: 'string' }, public: { type: 'boolean' }, slots: { type: 'string' }, port: { type: 'string' }, https: { type: 'string' }, fix: { type: 'boolean' }, 'judged-numbers': { type: 'boolean' }, 'no-evidence': { type: 'boolean' }, apply: { type: 'boolean' }, list: { type: 'boolean' }, culprits: { type: 'boolean' }, hours: { type: 'string' }, days: { type: 'string' }, keep: { type: 'string' }, shipped: { type: 'boolean' }, 'github-limit': { type: 'string' }, least: { type: 'string' }, canceled: { type: 'boolean' }, cold: { type: 'boolean' }, unsaved: { type: 'boolean' }, repeats: { type: 'boolean' }, typed: { type: 'boolean' }, 'allow-off': { type: 'boolean' }, unchanged: { type: 'boolean' }, 'unread-repeats': { type: 'boolean' }, duplicates: { type: 'boolean' }, terms: { type: 'boolean' }, retry: { type: 'boolean' }, 'no-cause': { type: 'boolean' }, 'moot-waits': { type: 'boolean' }, 'old-waits': { type: 'boolean' }, 'closed-early': { type: 'boolean' }, 'audit-reads': { type: 'boolean' }, 'root-tickets': { type: 'boolean' }, 'stayed-gone': { type: 'boolean' }, why: { type: 'boolean' }, log: { type: 'string' }, help: { type: 'boolean', short: 'h' } } });
 let parsed;
 try { parsed = parse(); } catch (e) {
@@ -338,6 +343,8 @@ const FORMS = {
   doctor: ['doctor'],
   serve: ['serve [--port n]'],
   tick: ['tick'],
+  pause: ['pause --why "<text>" [--by <name>]'],
+  resume: ['resume'],
   status: ['status [--github-limit wait|refused [--hours n] [--least n]]'],
   burst: ['burst stop|start'],
   phone: ['phone on|off|status [--https n] [--json]'],
@@ -886,6 +893,16 @@ const commands = {
       }
     } finally { db.close(); }
   },
+  // docs/reference/pause.md: the settings route's pause, from the command line. The record and the one notice come first, then the setting.
+  async pause() {
+    if (!pauseWhy?.trim()) return usageError(usageOf([cmd]));
+    const who = o.by?.trim() || userInfo().username, db = open(loadConfig(o.config).db);
+    try { beginPause(db, 'owner', { who, why: pauseWhy }); saveSettings(o.config, { paused: true }); const p = pauses(db).find(x => x.way === 'owner'); console.log(`paused by ${p.who}: ${p.why}`); } finally { db.close(); }
+  },
+  async resume() {
+    const db = open(loadConfig(o.config).db);
+    try { saveSettings(o.config, { paused: false }); endPause(db, 'owner'); console.log('resumed: starts are allowed again'); } finally { db.close(); }
+  },
   async status() {
     const engine = await running();
     // The config and the database, never a controller: its constructor writes.
@@ -911,7 +928,7 @@ const commands = {
     const burstOn = !!cfg.adapters?.agent?.burst, shown = burstOn ? openBurst(db) : null, burst = burstOn ? { open: shown, stopped: burstStopped(db), cellDone: burstDone(db) } : null;
     const burstLine = !burstOn ? [] : [shown ? `burst ${shown.state}: ${shown.cells} cells asked, ${shown.running} running, opened ${new Date(shown.openedAt).toISOString()}`
       : burst.stopped ? `burst: stopped (${burst.stopped}); outcome-factory burst start starts it again` : 'burst: none open', `burst cells: ${burst.cellDone.count} runs ended done on a burst cell${burst.cellDone.last.length ? ` (last ${burst.cellDone.last.at(-1)})` : ''}`];
-    console.log(o.json ? JSON.stringify({ engine, paused: cfg.paused, stages: by, next, screen: screenState(cfg.screen), tickAgeMs: age, faults, noLine, holdOff: off, ...(tracker && { tracker }), ...(burstOn && { burst }) }) : [line, `last tick finished ${age == null ? 'never' : `${Math.round(age / 1000)} s ago`}`, `tickets ${total} ${JSON.stringify(by)}`, `next ${next.join(' ') || '-'}`, `outbound screen: ${screenState(cfg.screen).detail}`, ...(cfg.paused ? ['paused: no job starts until the pause is lifted'] : []), ...failing, ...faults.map(f => `fault: ${f}`), ...burstLine, ...[offLine(off)].filter(Boolean), ...noLine].join('\n'));
+    console.log(o.json ? JSON.stringify({ engine, paused: cfg.paused, pauses: pauses(db), stages: by, next, screen: screenState(cfg.screen), tickAgeMs: age, faults, noLine, holdOff: off, ...(tracker && { tracker }), ...(burstOn && { burst }) }) : [line, `last tick finished ${age == null ? 'never' : `${Math.round(age / 1000)} s ago`}`, `tickets ${total} ${JSON.stringify(by)}`, `next ${next.join(' ') || '-'}`, `outbound screen: ${screenState(cfg.screen).detail}`, ...(cfg.paused ? ['paused: no job starts until the pause is lifted'] : []), ...pauses(db).map(p => `pause (${p.way}): by ${p.who} at ${new Date(p.at).toISOString()}: ${p.why}`), ...failing, ...faults.map(f => `fault: ${f}`), ...burstLine, ...[offLine(off)].filter(Boolean), ...noLine].join('\n'));
   },
   // The owner's off switch for a burst (docs/reference/burst.md): the open burst closes and every Railway cell stops now, a busy one
   // too, each stop confirmed with Railway. The serving engine does it; with none serving it is done here, and the token is read
@@ -1190,9 +1207,14 @@ const commands = {
         try {
           // Run from a folder with no config (a board worktree), it reads the board's own config folder.
           const file = !existsSync(resolve(o.config)) && o.config === 'outcome-factory.json' && existsSync(join(homedir(), '.outcome-factory', 'config', o.config)) ? join(homedir(), '.outcome-factory', 'config', o.config) : o.config;
-          const cfg = loadConfig(file);
+          let cfg = loadConfig(file);
+          const home = join(homedir(), '.outcome-factory', 'config', o.config);
+          // A worktree's own config names a store that is not there: the live store is the one the board's config names.
+          if (!existsSync(cfg.db) && o.config === 'outcome-factory.json' && existsSync(home)) cfg = loadConfig(home);
           if (!existsSync(cfg.db)) throw new Error(`no database at ${cfg.db}`);
-          const db = open(cfg.db);
+          // Read only, with a busy wait, so a write the engine holds never fails the check; a lock that outlasts it is tried again.
+          let db;
+          for (let i = 0; !db; i++) { try { db = openReader(cfg.db, 5000); pressReport(db); } catch (e) { db?.close(); db = undefined; if (i >= 3 || !/locked|busy/i.test(String(e?.message))) throw e; await sleep(500); } }
           try { const r = pressReport(db); console.log(o.why ? [r.count, ...r.missing.map(m => `missing: ${m}`), ...r.rows.slice(0, 30)].join('\n') : r.count); } finally { db.close(); }
         } catch (e) { console.error(`questions check presses: cannot read the store: ${String(e?.message ?? e).split('\n')[0]}`); process.exitCode = 1; }
         return;
@@ -1377,7 +1399,7 @@ const commands = {
       return console.log(sub === 'why' ? (o.json ? JSON.stringify({ free: got.free, waiting: got.waiting }) : whyText(got)) : got.unexplained);
     }
     if (sub === 'check' && o['old-marks']) { const cfg = loadConfig(o.config), far = cfg.adapters?.agent?.remoteSlots, db = open(cfg.db); try { console.log(checkOldMarks(db, { settings: { railwayOnly: far?.railwayOnly ?? [], runbooks: cfg.runbooks, repoNeeds: Object.fromEntries(Object.entries(cfg.adapters?.repos ?? {}).filter(([, x]) => x?.needs?.length).map(([k, x]) => [k, x.needs])) } })); } finally { db.close(); } return; } // src/old-marks.mjs
-    if (sub === 'check' && o['idle-waits']) { const db = open(loadConfig(o.config).db); try { console.log(idleRaises(db, { hours: o.hours === undefined ? 24 : Number(o.hours) })); } finally { db.close(); } return; } // src/idle-wait.mjs
+    if (sub === 'check' && o['idle-waits']) { const db = open(loadConfig(o.config).db); try { const got = idleWaitLog(db, { hours: o.hours === undefined ? 24 : Number(o.hours) }); console.log(o.why ? [...idleWaitLines(got), got.length].join('\n') : got.length); } finally { db.close(); } return; } // src/idle-wait.mjs
     if (sub === 'check' && o['mac-starts']) { const db = open(loadConfig(o.config).db); try { console.log(macStartsSinceWait(db)); } finally { db.close(); } return; } // src/mac-starts.mjs
     if (sub === 'check' && o['route-order']) { const hours = Number(o.hours ?? 24); if (!(hours > 0)) return usageError(usageOf(['slots'])); const db = open(loadConfig(o.config).db); try { console.log(routeSkips(db, hours)); } finally { db.close(); } return; } // src/route-order.mjs
     if (sub === 'check' && o.unnamed) { const db = open(loadConfig(o.config).db); try { console.log(checkUnnamed(db, { cells: burstCells(db) })); } finally { db.close(); } return; } // src/tries.mjs

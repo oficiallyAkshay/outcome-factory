@@ -164,7 +164,7 @@ test('the tick raises no alarm for a free slot of this machine while the run has
   await ctl.settle();
 });
 
-test('slots check --idle-waits prints the raises in the window', () => {
+test('slots check --idle-waits prints the waits over 2 minutes in the window, and --why lists each', () => {
   const dir = mkdtempSync(join(tmpdir(), 'of-idle-')), file = join(dir, 'outcome-factory.json'), path = join(dir, 'of.db');
   writeFileSync(file, JSON.stringify({ db: 'of.db', slots: 1, lanes: [{ id: 'x', slots: 1 }] }));
   const c = { t: Date.now() - 30 * 3600_000 }, db = open(path, { now: () => c.t });
@@ -178,8 +178,14 @@ test('slots check --idle-waits prints the raises in the window', () => {
   db.close();
   const bin = fileURLToPath(new URL('../bin/of.mjs', import.meta.url));
   const run = (...a) => execFileSync('node', [bin, '--config', file, 'slots', 'check', '--idle-waits', ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-  assert.equal(run(), '2');
-  assert.equal(run('--hours', '48'), '3');
+  assert.equal(run(), '0', 'it counts the waits over 2 minutes, not the alarm raises');
+  assert.equal(run('--hours', '48'), '0');
+  const d2 = open(path, { now: () => Date.now() });
+  recordIdleWaits(d2, { free: { local: 1 }, ready: [{ ticket: 'zz', places: ['local'], rule: 'line' }], now: Date.now() - 600_000 });
+  recordIdleWaits(d2, { free: { local: 1 }, ready: [{ ticket: 'zz', places: ['local'], rule: 'line' }], now: Date.now() });
+  d2.close();
+  assert.equal(run(), '2', 'the ticket zz and the run a, both beside the free slot for 10 minutes');
+  assert.match(run('--why'), /zz: free this machine: line[\s\S]*\n2$/);
 });
 
 test('an engine start clears a standing alarm without counting a recovery', () => {
@@ -189,4 +195,40 @@ test('an engine start clears a standing alarm without counting a recovery', () =
   assert.equal(db.alarmed(IDLE_ALARM).count, 0, 'the old alarm is cleared at the start');
   const row = db.alarmRows().find(x => x.key === IDLE_ALARM);
   assert.deepEqual(JSON.parse(row.recovered_at ?? '[]'), [], 'a restart is no recovery of the cause');
+});
+
+import { recordIdleWaits, idleWaitLog, idleWaitLines } from '../src/idle-wait.mjs';
+
+test('a ready ticket beside a free slot that can host it is counted after 2 minutes and not before; one with no such slot is not', () => {
+  const c = at(), db = open(':memory:', { now: c.now });
+  const ready = [{ ticket: 'r1', places: ['remote'], rule: 'its turn has not come' }, { ticket: 'r2', places: ['burst'], rule: 'x' }];
+  recordIdleWaits(db, { free: { remote: 1, burst: 0 }, ready });
+  c.t += IDLE_WAIT_MS - 1;
+  recordIdleWaits(db, { free: { remote: 1, burst: 0 }, ready });
+  assert.equal(idleWaitLog(db).length, 0, 'not before 2 minutes');
+  c.t += 2;
+  recordIdleWaits(db, { free: { remote: 1, burst: 0 }, ready });
+  c.t += MIN;
+  recordIdleWaits(db, { free: { remote: 1, burst: 0 }, ready });
+  const got = idleWaitLog(db);
+  assert.deepEqual(got.map(w => w.ticket), ['r1'], 'counted once; the slot of r2 that cannot host it (none free) is no free slot for it');
+  assert.match(idleWaitLines(got)[0], /r1: free the other machine: its turn has not come/);
+});
+
+test('a wait that ends before the limit is forgotten and never counted; a run beside a free slot is counted with its cause', () => {
+  const c = at(), db = open(':memory:', { now: c.now });
+  recordIdleWaits(db, { free: { local: 1 }, ready: [{ ticket: 'g', places: ['local'] }] });
+  c.t += MIN;
+  recordIdleWaits(db, { free: { local: 1 }, ready: [] });
+  c.t += 5 * MIN;
+  recordIdleWaits(db, { free: { local: 1 }, ready: [{ ticket: 'g', places: ['local'] }] });
+  assert.equal(idleWaitLog(db).length, 0, 'the clock of g started again');
+  const run = waiting(db, 'w');
+  c.t += 10 * MIN;
+  recordIdleWaits(db, { free: { burst: 1 } });
+  c.t += 3 * MIN;
+  recordIdleWaits(db, { free: { burst: 1 } });
+  const got = idleWaitLog(db);
+  assert.deepEqual(got.map(w => w.run), [run]);
+  assert.match(got[0].rule, /Railway could host it/);
 });

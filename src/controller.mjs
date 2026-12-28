@@ -18,7 +18,7 @@ import { createHash } from 'node:crypto';
 import { recordStop as stopped, noteClears, restartCheck, RUNBOOK, THIS_MACHINE } from './restart-gate.mjs';
 import { SIDE_JOBS, NO_LIMIT, OWN_CLOCK, SIDE_LIMIT } from './job-kinds.mjs';
 import { mayLand } from './landing.mjs';
-import { slotOrder, markSlotWait, SLOT_WAIT, FAR_HELD, schedule, scheduled, hereFirst, workingRuns, inMode as modeLayout, sideRoom, sideStart, idealPlan, board, usage, mayMove, holdReason, signOf, checkingRuns, fits, readyHold, resumesIntoWork, agentDone, markNoLine, markHeatWait, jobUntaken, UNTAKEN } from './router.mjs';
+import { explainer, slotOrder, markSlotWait, SLOT_WAIT, FAR_HELD, schedule, scheduled, hereFirst, workingRuns, inMode as modeLayout, sideRoom, sideStart, idealPlan, board, usage, mayMove, holdReason, signOf, checkingRuns, fits, readyHold, resumesIntoWork, agentDone, markNoLine, markHeatWait, jobUntaken, UNTAKEN } from './router.mjs';
 import { placeRun, placeDecision, seats, roomHere, goOn, cells, onCells, takeCell, freeCell, railwayFits, limitOf, longestAgentMs, remoteHold } from './place.mjs';
 import { markMacWait, recordMacStart } from './mac-starts.mjs';
 import { recordRoute } from './route-order.mjs';
@@ -169,6 +169,7 @@ export function createController(db0, cfg) {
   const mayAnswers = new Map(); // run id -> what mayGo answered it in the last pass (nextDue reads it, and plans nothing of its own)
   const PICK_WAIT = 'pickwait:'; // ticket -> when a pick first left a slot to waiting runs: its own wait, so older waits go first
   const slotHeld = new Set(); // tickets the last plan pass found without a free slot: only a mark of that pass says a look waits for a slot
+  let heatSeen; // the heat verdict the restart marks last read (a value in meta: no table token shows it)
   const leftSaid = new Map(); // ticket -> the last 'leaves a free slot' state said for it, so the line comes once for each ticket and state
   let engineAt = 0, sheetAt = 0, sheetBusy = false, sheetSig = null, runnerVer = null; // the last ask of the sheets (src/sheets.mjs), whether one runs now, the remote settings it saw, the job runner's version
   let runnerAt = 0; // when the job runner's version was last read: every 10 minutes (src/sheets.mjs runnerVersion)
@@ -1317,6 +1318,9 @@ export function createController(db0, cfg) {
       const was = db.recordedTickets(true), judged = new Set([...was].map(id => db.ticket(id)).filter(t => t && ['new', 'ready'].includes(t.stage) && t.job).map(t => t.job));
       let changed = false;
       for (const job of Object.keys(runbooks).filter(j => judged.has(j))) { const h = hashOf(job); if (db.kv(`${RUNBOOK}${job}`) !== h) { db.kv(`${RUNBOOK}${job}`, h); changed = true; } }
+      // A run stopped for heat clears when the verdict cools, and a verdict is a meta value no table token shows.
+      const heatNow = db.meta('heat') ?? null;
+      if (heatNow !== heatSeen) { heatSeen = heatNow; changed = true; }
       await fullCheck.run('clears', ['tickets', 'runs', 'entries', 'lines'], () => noteClears(db, [...OWN_CLOCK]), changed);
     } catch (e) { log(`restart rule not prepared: ${e.message ?? e}`); }
     await gap('plan');
@@ -1391,7 +1395,14 @@ export function createController(db0, cfg) {
       if (load?.busy) free["local"] = 0;
       if (farHeld || Number(db.kv(DOWN) ?? 0) > db.now()) free.remote = 0;
       // A free slot here counts only for a run the placement rule gives this machine; a free slot elsewhere, for a run not failed there.
-      watchIdleWaits(db, { free, limitMs: pol('idleWait'), state: idleState, remote: adapters.agent?.remoteSlots ?? null });
+      // The tickets in the line that a free place could host: the explainer says `line` for a ready ticket whose next step some place hosts.
+      let ready = [];
+      if (Object.values(free).some(n => Number(n) > 0)) try {
+        const explain = explainer(db, layoutOf(lanes, slots, pools), { paused: false, seat: () => s, remote: far }).explain;
+        ready = db.tickets().filter(t => t.stage === 'ready' && !db.runsOf(t.id).some(r => r.state === 'running')).map(t => ({ t, w: explain(t) })).filter(x => x.w.code === 'line')
+          .map(x => ({ ticket: x.t.id, places: s.could(x.t, false, 0, null), rule: x.w.text }));
+      } catch (e) { log(`ready waits not read: ${e.message ?? e}`); }
+      watchIdleWaits(db, { free, limitMs: pol('idleWait'), state: idleState, remote: adapters.agent?.remoteSlots ?? null, ready });
     } catch (e) { log(`idle waits not checked: ${e.message ?? e}`); }
     // The daily test stop (src/stops-unsaved.mjs): a throwaway repository, no agent and no run slot. Off unless the config of the engine asks (cfg.selfTest).
     if (cfg.selfTest && !chores.has('stops:selftest') && selfTestDue(db))

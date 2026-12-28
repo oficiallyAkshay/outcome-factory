@@ -14,7 +14,7 @@ import { settleStrays } from '../src/strays.mjs';
 import { NO_CHANGE } from '../adapters/github.mjs';
 import { sendBackPrompt } from '../adapters/agent/cli.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
-import { LAND_MARK, HOLD_MARK, LAND, mergesOf, onlyLands, landingState, holdLanding, QUIET_MS } from '../src/landing.mjs';
+import { LAND_MARK, HOLD_MARK, LAND, mergesOf, onlyLands, landingState, holdLanding, QUIET_MS, KEEP_ON_PR } from '../src/landing.mjs';
 import { landTo } from '../src/landing-step.mjs';
 
 const SHIPPED = JSON.parse(readFileSync(new URL('../template/runbooks/build.json', import.meta.url), 'utf8'));
@@ -42,6 +42,7 @@ function world({ turns = [() => {}], prs = {}, differs = true, ticket = {} } = {
     closePr: async (n, text) => { w.closed.push([n, text]); prs[n].state = 'closed'; }, openPrs: async () => Object.entries(prs).filter(([, p]) => p.state === 'open').map(([n, p]) => ({ number: Number(n), head: p.branch })),
     push: never('push'), openPr: never('openPr'), merge: never('merge'), armMerge: never('armMerge'), updateBranch: never('updateBranch'), rerunFailed: never('rerunFailed') };
   const agent = { limitMs: s => (s.lands ? 7_200_000 : 1_800_000), run: async call => {
+    if ([].concat(call.instructions ?? []).join('\n').includes(KEEP_ON_PR)) throw waiting(); // an agent sent back to stay on its pull request that still ends its turn: the engine's own wait
     w.calls.push(call);
     const out = await turns[Math.min(w.calls.length, turns.length) - 1](call, w);
     if (out instanceof Error) throw out;

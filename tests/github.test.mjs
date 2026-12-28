@@ -885,3 +885,12 @@ test('a pull request whose failed checks are all cancelled jobs carries the time
   assert.equal((await pr([cancelled, ...tests, job('gate', 'FAILURE')])).checks.cancelledAt, undefined);
   assert.equal((await pr([cancelled, job('lint', 'FAILURE', { detailsUrl: 'https://x/runs/6/job/1' })])).checks.cancelledAt, undefined);
 });
+
+// A Mac job that was abandoned (its runner was lost) ends cancelled with no end time. The required check that sums the runs then fails
+// with "mac: abandoned". That is no verdict on the branch: the run goes again, and no fix round hunts a test that never ran.
+test('a cancelled job with no end time still marks the failed required check as a cancel to run again (abandoned Mac job)', async () => {
+  const job = (name, conclusion, extra = {}) => ({ __typename: 'CheckRun', name, status: 'COMPLETED', conclusion, detailsUrl: 'https://x/runs/9/job/1', ...extra });
+  const rollup = [job('linux', 'SUCCESS', { completedAt: '2026-12-27T10:10:00Z' }), job('mac', 'CANCELLED', { startedAt: '2026-12-27T10:00:00Z' }), job('ci', 'FAILURE', { completedAt: '2026-12-27T10:20:00Z' })];
+  const checks = (await gh([['pr view', { state: 'OPEN', statusCheckRollup: rollup }]], { requiredCheck: 'ci' }).g.pr(3)).checks;
+  assert.equal(checks.cancelledAt, Date.parse('2026-12-27T10:20:00Z'));
+});

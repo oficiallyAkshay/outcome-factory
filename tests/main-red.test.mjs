@@ -832,6 +832,22 @@ test('a newer passing gate of a repository with no test rows ends its red state 
   assert.equal(db.ticket(t.id).intent, 'cancelled', 'the repair ticket closes');
 });
 
+// A web gate: legs scope and tests (1..4) with a skipped macOS leg; the stored record is red on an old commit with held commits.
+test('a newer passing gate with tests (N) legs ends the red state and closes the repair ticket', async () => {
+  const db = open(':memory:'), tracker = local({ db });
+  const row = (id, name, conclusion) => ({ id, name, status: 'completed', conclusion });
+  const web = [{ ...good, id: 20 }, row(21, 'scope', 'success'), ...[1, 2, 3, 4].map(n => row(30 + n, `tests (${n})`, 'success')), row(40, 'macos', 'skipped')];
+  const g = github({ repo: 'o/web', run: history(['new1', 'old1'], { new1: web, old1: [bad] }).run, requiredCheck: 'gate', base: 'main' });
+  const t = await tracker.create({ title: 'Repair the red main of web', body: 'b', roles: [REPAIR_ROLE], job: 'build' });
+  db.kv('mainred:o/web', JSON.stringify({ red: true, ticket: t.id, sha: 'old1', repairSha: 'old1', since: 1, rerun: null, flaky: [], tests: [], held: ['h1', 'h2'] }));
+  db.kv('mainred:tip:o/web', 'new1');
+  db.kv('mainred:look:o/web', '0 new1');
+  const ctx = { db, hub: { ...g, slug: 'o/web', rerunMain: async () => {} }, tracker, repoKey: 'web', now: () => 5_000_000 };
+  await lookMain(ctx);
+  assert.equal(JSON.parse(db.kv('mainred:o/web')).red, false);
+  assert.equal(db.ticket(t.id).intent, 'cancelled');
+});
+
 // ---- a held commit with no culprit answer does not keep a repair open once main passes on a newer commit ----
 const HELD_A = SHA('a'), HELD_B = SHA('b'), FIRST = SHA('c');
 // The stored shape of a live repair: red=false, the first failed commit done, two held commits with no done mark.
