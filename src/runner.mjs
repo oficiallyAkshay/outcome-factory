@@ -672,7 +672,7 @@ async function unapproved(db, { run, runbook, ticket, step, sid, scope, adapters
     return null;
   }
   if (verdict === 'none') {
-    const text = `Nothing is approved: the answer to question ${round} ("${asked}") decides nothing, so ${ticket.id} stays open and is not asked again. It waits for the owner to write on this ticket in the app (a tracker comment does not wake it): approve the look, or say what to change.`;
+    const text = `Nothing is approved: the answer to question ${round} ("${asked}") decides nothing, so ${ticket.id} stays open and is not asked again. It waits for the owner to write on this ticket in the app (a tracker comment does not wake it): name the look to build, or say what to change.`;
     const key = `look-owed:${ticket.id}:${round}`;
     if (db.addEntry({ ticket: ticket.id, kind: 'note', key, body: { text } })) try { await adapters.tracker?.comment?.(ticket.id, text, key); } catch {}
     db.setStep(run, sid, 'waiting', { unapproved: round, said: wroteOn(db, ticket.id).length, error: text, until: event('look-approval', { recheck: false }) });

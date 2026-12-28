@@ -112,10 +112,7 @@ function whole({ ask: turn = 'ask', during = null } = {}) {
     if (step.id === 'brief') return ok(BRIEF);
     if (step.id === 'draw') return ok({ design: { direction: 'quiet', pictures: ['a.png', 'b.png'] } });
     if (step.id === 'review' || step.id === 'match') return ok({ design: { pass: true, reviewed: ['a.png', 'b.png'] } });
-    if (step.id === 'ask' && turn === 'ask' && ran.filter(s => s === 'ask').length === 1) {
-      // The picked choice carries no picture of its own, so only the look at this step covers it, not the pick of a pictured choice.
-      const e = look(); delete e.question.choices[0].image; throw e;
-    }
+    if (step.id === 'ask' && turn === 'ask' && ran.filter(s => s === 'ask').length === 1) throw look();
     if (step.id === 'build') { await during?.(db); return ok({ attachments: ['built.png'] }); }
     return ok();
   } };

@@ -208,7 +208,7 @@ export function settleChoice(q = {}, classes) {
 
 // The engine's decision closes the question it just stored, unposted, the way his answer would: the run that waits on it goes on.
 // The call and its reason go on the tracker ticket as a record, owed like an answer (repost sends it again until it lands).
-const DECIDED = 'decided by the engine';
+export const DECIDED = 'decided by the engine';
 function decide(db, ticket, round, { choice, why }) {
   const done = db.tx(() => {
     const q = db.openQuestion(ticket);
@@ -377,6 +377,13 @@ const REFUSAL = /^(?:no\b|not\b|do not|don't|never|skip|none|reject|leave|keep t
 export const DECLINES = /^(?!.*\b(?:now|yet|later|skip|sure)\b)(?:no\b(?!\s+(?:idea|opinion|preference|answer|rush))|do not\b|don't\b|never\b|reject|keep the (?:current|old|present)\b|leave (?:it|the)\b)/i;
 // A choice with a picture of its own names a look ("No border"), so it is never a refusal.
 export const refuses = (q, label, words = REFUSAL) => words.test(label) && !pictured({ choices: (q?.choices ?? []).filter(c => c?.label === label) });
+// The picked choices that name a look: those with a picture of their own. "Neither" or "Show me more" names none.
+export const looksOf = (q, labels) => labels.filter(l => pictured({ choices: (q?.choices ?? []).filter(c => c?.label === l) }));
+// The looks that free words name, with or without the verb of the label: "approve look A" names "Build look A".
+export const looksNamed = (q, words) => looksOf(q, (q?.choices ?? []).map(c => c?.label).filter(Boolean)).filter(l => {
+  const bare = l.replace(/^(?:build|take|use|pick|choose|approve)\s+/i, '');
+  return labelled(bare.length > 2 ? bare : l).test(words);
+});
 export const readKey = (ticket, round) => `look-read:${ticket}:${round}`;
 const readingOf = (db, ticket, key) => db.entries(ticket, 'note').find(e => e.key === key)?.body?.read?.verdict ?? null;
 // The words of an answer that still ask for something: none once they were read as agreement.

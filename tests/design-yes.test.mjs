@@ -15,12 +15,12 @@ const shipped = f => JSON.parse(readFileSync(join(dirname(fileURLToPath(import.m
 const DESIGN = shipped('design.json'), BUILD = shipped('build.json');
 const ok = x => ({ status: 'done', result: 'ok', ...x });
 const BRIEF = { design: { brief: { rules: ['rules.md'], approved: ['the last look'], platform: 'web' }, board: [{ source: 'https://example.com/ref', note: 'quiet' }] } };
-const look = () => Object.assign(new Error('blocked'), { blocked: true, question: { text: 'Which look do you pick?', suggestion: 'Build look A', evidence: ['review passed'], choices: [
-  { label: 'Build look A', description: 'A calm board with few lines.', image: 'a.png' }, { label: 'Build look B', description: 'A dense board with bold bands.', image: 'b.png' }] } });
-// The stub reader: a change when the words ask for blue, else agreement.
-const read = async p => (/blue/i.test(p.split('Written by the owner:')[1].split('\n')[0]) ? 'CHANGE' : 'GO');
+const look = (more = [], undoable = false) => Object.assign(new Error('blocked'), { blocked: true, question: { text: 'Which look do you pick?', suggestion: 'Build look A', evidence: ['review passed'], choices: [
+  { label: 'Build look A', description: 'A calm board with few lines.', image: 'a.png', ...(undoable && { undoable }) }, { label: 'Build look B', description: 'A dense board with bold bands.', image: 'b.png' }, ...more] } });
+// The stub reader: a change when the words ask for blue, nothing for a skip, else agreement.
+const read = async p => { const w = p.split('Written by the owner:')[1].split('\n')[0]; return /blue/i.test(w) ? 'CHANGE' : /\bskip\b/i.test(w) ? 'NONE' : 'GO'; };
 
-function world({ roles = [], pick = true, during = null, note = null, quote = null, reader = read } = {}) {
+function world({ roles = [], pick = true, during = null, note = null, quote = null, reader = read, more = [], undoable = false } = {}) {
   const db = open(':memory:');
   db.upsertTicket({ id: 'D', source: 's', title: 'The board shows its numbers in a look you approve', body: 'Show me 2 looks to pick from, then build the pick.', job: 'design', intent: 'open', roles });
   db.startRun({ id: 'D#1', ticket: 'D', job: 'design' });
@@ -34,7 +34,7 @@ function world({ roles = [], pick = true, during = null, note = null, quote = nu
     if (step.id === 'draw') { drawn++; for (const f of ['a.png', 'b.png']) writeFileSync(join(dir, f), `${f} ${run} ${drawn}`); return ok({ design: { direction: 'quiet', pictures: ['a.png', 'b.png'] } }); }
     if (step.id === 'review' || step.id === 'match') return ok({ design: { pass: true, reviewed: ['a.png', 'b.png'] } });
     if (step.id === 'ask') {
-      if (pick && !asked) { asked = true; throw look(); }
+      if (pick && !asked) { asked = true; throw look(more, undoable); }
       return ok(quote ? { design: { pick: quote } } : {});
     }
     if (step.id === 'build') { await during?.(db); return ok({ attachments: ['built.png'] }); }
@@ -73,6 +73,31 @@ for (const roles of [[], ['owner-review']]) {
     assert.ok(w.ran.includes('land'));
   });
 }
+
+for (const label of ['Neither', 'Draw new ones', 'Decide later', 'Show me more options']) test(`the choice "${label}" names no look, so nothing is built`, async () => {
+  const w = world({ more: [{ label, description: 'None of these two looks.' }] });
+  await w.go(); answer(w.db, 'D', { round: 1, choice: label });
+  await w.go();
+  assert.ok(!w.ran.includes('build') && !w.ran.includes('land'), w.ran.join());
+});
+
+for (const [text, more] of [['Skip', []], [null, [{ label: 'No, keep the current page', description: 'Nothing changes on the page.' }]]]) test(`thanks after "${text ?? more[0].label}" is no yes, and naming a look is`, async () => {
+  const w = world({ more });
+  await w.go(); answer(w.db, 'D', { round: 1, ...(text ? { text } : { choice: more[0].label }) });
+  await say(w.db, 'thanks, what is the status?');
+  await w.go();
+  assert.ok(!w.ran.includes('build') && !w.ran.includes('land'), w.ran.join());
+  await say(w.db, 'approve look A, build it', 'w2');
+  await w.go();
+  assert.ok(w.ran.includes('land'), w.ran.join());
+});
+
+test('a look the engine picked for the owner is no yes: the merge is asked', async () => {
+  const w = world({ undoable: true });
+  await w.go();
+  assert.equal(merges(w.db), 1);
+  assert.ok(!w.ran.includes('land'));
+});
 
 test('words the agent quotes are no yes once the owner asked for a change after them', async () => {
   const w = world({ pick: false, note: 'approved, build it', quote: 'approved, build it' });

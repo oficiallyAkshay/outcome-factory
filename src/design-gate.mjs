@@ -9,7 +9,7 @@
 // question. A picture changed after the review has another hash, so it needs a new review. Pure, except sealReview (it keeps files).
 import { createHash } from 'node:crypto';
 import { keep } from './pictures.mjs';
-import { readWords, readKey, lastLook, refuses, DECLINES, takeLabels, wordsOf, picturesOf } from './questions.mjs';
+import { readWords, readKey, lastLook, refuses, looksOf, looksNamed, DECIDED, DECLINES, takeLabels, wordsOf, picturesOf } from './questions.mjs';
 import { asksLook } from './roles.mjs';
 import { auditTitle } from './audit-shape.mjs';
 
@@ -97,7 +97,7 @@ export const MATCH_BACK = faults => `The finished page does not match what the o
 function ownerSaid(db, ticket) {
   const questions = db.entries(ticket, 'question'), said = [];
   for (const a of db.entries(ticket, 'answer')) {
-    if (a.body?.note === 'decided by the engine') continue;
+    if (a.body?.note === DECIDED) continue;
     const q = questions.findLast(x => x.round === a.round);
     const words = [a.body?.choice, a.body?.text].filter(Boolean).join(': ');
     if (words) said.push({ at: a.at, round: a.round, typed: a.body?.text, text: `Question: ${[q?.body?.text, q?.body?.body].filter(Boolean).join('\n')}\nAnswer: ${words}` });
@@ -123,20 +123,23 @@ export function readSaid(db, ticket, said, { question, picked = [] }, complete) 
 
 // His verdict on his last look answer, with all he wrote since: { round, at, verdict: 'go' | 'change' | 'none' | 'declined', words,
 // picked, q }, or null when the last look he answered was none or the merge question. What he wrote after a yes can end it; what he
-// wrote to the engine after an answer that approved nothing can decide it. A change he asked for is never lifted by later words.
+// wrote to the engine after an answer that approved nothing can decide it, as a yes only when it names a look: "thanks" is none. A
+// change he asked for is never lifted by later words. A choice the engine took for him is no answer of his.
 export async function lookVerdict(db, id, complete) {
   const last = lastLook(db, id);
-  if (!last || last.q.approval) return null;
+  if (!last || last.q.approval || last.a.body?.note === DECIDED) return null;
   const { a, q } = last, picked = takeLabels(q, [a.body?.choice, a.body?.text].filter(Boolean).join(' ')).found;
   let words = wordsOf(q, a.body);
-  const refused = picked.some(l => refuses(q, l));
+  const noLook = picked.length && (picked.some(l => refuses(q, l)) || !looksOf(q, picked).length);
   let verdict = words ? await readWords(db, id, readKey(id, a.round), { question: q.text, picked, words }, complete) : picked.length ? 'go' : 'none';
-  if (refused && verdict === 'go') verdict = 'none';
+  if (noLook && verdict === 'go') verdict = 'none';
   const later = saidAfter(db, id, a).filter(s => verdict === 'go' || !s.comment);
   if (later.length && verdict === 'change') words = [words, ...later.map(s => s.typed)].join('\n');
   else if (later.length) {
     words = later.map(s => s.typed).join('\n');
+    const before = verdict;
     verdict = await readSaid(db, id, later, { question: q.text, picked }, complete);
+    if (before === 'none' && verdict === 'go' && !looksNamed(q, words).length) verdict = 'none';
   } else if (!words && picked.length && picked.every(l => refuses(q, l, DECLINES))) verdict = 'declined';
   return { round: a.round, at: a.at, verdict, words, picked: picked.join(', '), q };
 }
