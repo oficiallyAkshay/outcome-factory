@@ -139,6 +139,7 @@ async function readMainOnce(ctx, ev) {
       s.flaky = s.flaky.filter(f => !often.includes(f.test));
     }
     if (s.red) await clearRed(ctx, s, res);
+    else await settleHeld(ctx, s, res).catch(faulted(ctx, 'close on a pass'));
     return save(db, hub.slug, s);
   }
   // Failed. The first failure runs its failed jobs again; the next failed result is the second: a rerun of it, or a newer commit's.
@@ -212,6 +213,7 @@ async function lookMainOnce(ctx) {
   if (PASSED.has(res.conclusion)) {
     // The newest result passed and the mark is still red: the event that ends it was missed, so the look ends it as the event does.
     if (s.red) { await clearRed(ctx, s, res); save(db, hub.slug, s); }
+    else { await settleHeld(ctx, s, res).catch(faulted(ctx, 'close on a pass')); save(db, hub.slug, s); }
     return null;
   }
   if (s.cleared && res.sha === s.cleared.sha) { s.cleared = null; hub.setCleared?.(null); }
@@ -338,6 +340,21 @@ const heldOf = s => { if (!s.held) s.held = [s.repairSha ?? s.sha].filter(Boolea
 function hold(s, sha) { if (sha && !heldOf(s).some(h => h.sha === sha)) s.held.push({ sha }); }
 const markDone = (s, sha, how) => { const h = heldOf(s).find(x => same(x.sha, sha)); if (h) h.done = h.done ?? how; else s.held.push({ sha, done: how }); };
 const pending = s => heldOf(s).filter(h => !h.done);
+// Main passed on a newer commit: a held commit whose culprit run gave no answer (none, unreadable or skipped) is settled, and the ticket closes
+// naming each such commit. A held commit with a real answer, or whose read faults, stays pending. The caller saves the record.
+async function settleHeld(ctx, s, res) {
+  const { db, hub } = ctx, t = s.ticket && db.ticket(s.ticket);
+  if (!t || ended(t) || s.red || !hub.culpritAnswer || !pending(s).length || heldOf(s).some(h => same(h.sha, res.sha))) return;
+  const none = [];
+  for (const h of pending(s)) {
+    let a;
+    try { a = await hub.culpritAnswer(h.sha); } catch (e) { faulted(ctx, 'read the culprit answer')(e); return; }
+    if (a && !a.none) return;
+    none.push(h);
+  }
+  for (const h of none) h.done = 'no answer';
+  await closeRepair(ctx, s, res, `Main passes again, so this ticket closes itself. The culprit run gave no answer for failed commit ${none.map(h => h.sha.slice(0, 8)).join(', ')}.`, { builtStays: false });
+}
 // The failed commit a culprit run names: the live run-name is `culprit of <sha>`; its own head is the tip of main, never the failed commit.
 const culpritSha = p => /^culprit of ([0-9a-f]{7,40})\s*$/i.exec(String(p?.name ?? ''))?.[1]?.toLowerCase() ?? null;
 
