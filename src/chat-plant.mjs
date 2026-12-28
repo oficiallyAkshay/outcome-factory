@@ -11,8 +11,8 @@ export const HOLD_MS = 5000;
 // The app the browser opens: chatPlant.url when set, else the engine's own page server (the same address the planted page press uses).
 // Without the default the hourly job was never queued, since no engine config named a url.
 export const plantUrl = cfg => cfg.chatPlant?.url || `http://127.0.0.1:${cfg.port}`;
-// The job runs every hour with no config key; it is never off.
-export const plantHours = () => 1;
+// The job runs every hour with no config key; only `chatPlant: false` turns it off.
+export const plantHours = cfg => (cfg?.chatPlant === false ? 0 : 1);
 const COUNT = 'chat-plant:runs';
 
 // Run number n -> where it runs and whether it holds the messages back: places alternate, and the held run alternates between them.
