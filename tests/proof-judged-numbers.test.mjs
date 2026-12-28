@@ -23,7 +23,7 @@ const line = (db, n) => db.lines('G').find(l => l.line === n);
 
 test('still: judged text with a number target, or a typed source with no selector code can run, unless its reason names the missing ability', () => {
   const db = board([judged(num), judged(num), typed({ type: 'web-page', url: 'https://example.test/' }), typed({ type: 'board-query', query: 'x', select: 'nonsense' }), judged('yes', { measure: 'one yes' })]);
-  assert.deepEqual(judgedNumbers(db), { still: 4, converted: 0, judged: 0, total: 4, rows: judgedNumbers(db).rows });
+  assert.deepEqual(judgedNumbers(db), { still: 4, converted: 0, judged: 0, reworded: 0, total: 4, rows: judgedNumbers(db).rows });
   writeReasons(db, 'G', [{ line: 1, reason: 'Code has no selector for this page.' }, { line: 2, reason: 'Merged code shows it.' }], ['Line 1', 'Line 2']);
   assert.equal(judgedNumbers(db).still, 3, 'a reason that names the source type excepts the line; one that names nothing does not');
 });
@@ -40,7 +40,7 @@ test('converted: code reads the line, but no code reading equals the last agent 
 test('judged: a judged proof that stays with no named evidence; a closed line counts for none', () => {
   const db = board([judged('yes'), judged('yes', { measure: 'pages that load' }), judged('yes')]);
   db.judgeLines('G', null, [{ line: 3, state: 'not met', value: null, evidence: 'x' }]);
-  assert.deepEqual(judgedNumbers(db), { still: 0, converted: 0, judged: 1, total: 1, rows: [{ outcome: 'G', line: 1, part: 'judged', type: 'judged-text' }] });
+  assert.deepEqual(judgedNumbers(db), { still: 0, converted: 0, judged: 1, reworded: 0, total: 1, rows: [{ outcome: 'G', line: 1, part: 'judged', type: 'judged-text' }] });
 });
 
 test('converted: a code reading of any typed source counts by its source, never by the words of a stored method', () => {

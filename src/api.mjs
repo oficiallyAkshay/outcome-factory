@@ -11,6 +11,7 @@ import { createServer } from 'node:http';
 import { readFile, realpath, stat } from 'node:fs/promises';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { writeLimiter } from './pr-limit.mjs';
+import { fileToken } from './claim.mjs';
 import { jobToken } from '../adapters/agent/job-gh.mjs';
 import { join, relative, isAbsolute, sep, dirname, resolve } from 'node:path';
 import { PLACE_ENTRIES, explainer, board, usage, workingRuns, checkingRuns, outcomeKey, holdersOf, startOrder } from './router.mjs';
@@ -36,9 +37,10 @@ import { settings, saveSettings, saveLanes, saveLaneOrder, setLaneMode, setLaneS
 import { assertValid } from './schema.mjs';
 import { bodySpec, bodyFaults } from './request-bodies.mjs';
 import { reopenForPicks } from './picks.mjs';
+import { listOff, startNotNow } from './not-now.mjs';
 import { isOff, askedOf, startSetup, recordsOf as npmRecords, advanceSteps } from './npm-setup.mjs';
 import { runSetup, stopSetup, isActive, unfinished, sweepTemp } from './npm-run.mjs';
-import { rewriteQuestion, settleUnneeded } from './questions.mjs';
+import { rewriteQuestion, settleUnneeded, ask as askQuestion, post as postQuestion } from './questions.mjs';
 import { keepSpot } from './spot.mjs';
 import { tracked, doneWhenDetail, CANCEL_CAUSES, OPEN_RUN, CLOSED_STAGE } from './stage.mjs';
 import { coverFaults, writeProofs, writeReasons } from './proof-write.mjs';
@@ -142,7 +144,7 @@ function labeler(db) {
 const PUSHING = /\bgit push\b|\bpush(?:ing|es)?\b/i;
 function holderOf(db, label, r) {
   const d = label.def?.(r.run, r.step), kind = d?.kind, key = String(d?.until ?? d?.run ?? '');
-  if (r.state === 'waiting' && db.openQuestion(r.ticket)) return { holder: 'owner' };
+  if (r.state === 'waiting' && (db.openQuestion(r.ticket) || db.waitingStep(r.run)?.output?.unapproved)) return { holder: 'owner' };
   if ((kind === 'wait' || kind === 'code') && key.startsWith('github.')) return { holder: 'github' };
   if (kind !== 'agent') return { holder: 'engine' };
   if (r.state === 'running' && r.act && r.act_at >= r.at && PUSHING.test(r.act)) return { holder: 'spillproof' };
@@ -361,7 +363,9 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     if (why) throw httpError(403, why);
   };
   // The owner's own writes (an answer, a note) are stored as source ui: a build session may not make them (run id from caller()).
+  const owners = new WeakSet(); // requests that carried the owner credential, not the file token
   const ownerOnly = async (req, what) => {
+    if (token && !owners.has(req)) throw httpError(401, `only the owner ${what}: this token opens no owner route`, { code: 'owner_only' });
     const c = await caller(req);
     if (c) throw httpError(403, `only the owner ${what}: a build session may not (run ${c.run})`, { code: 'owner_only' });
   };
@@ -911,7 +915,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       if (![add, remove].every(l => Array.isArray(l) && l.every(x => typeof x === 'string'))) throw httpError(400, 'add and remove are lists of ticket ids');
       if (!db.ticket(params.id)) throw httpError(404, 'no ticket');
       if (!tracker) throw httpError(501, 'this engine has no tracker to write blocks to');
-      const t = await setBlockers(db, tracker, params.id, { add, remove }, rules.filing?.alarms?.under ?? null);
+      const t = await setBlockers(db, tracker, params.id, { add, remove }, rules.filing?.alarms?.under ?? null, { waitMs: SAVE_WAIT_MS, log });
       db.wake();
       json(res, 200, placed([t])[0]);
     } },
@@ -932,6 +936,30 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       if (!pkg) throw httpError(400, 'package is the name on npm');
       if (!isOff(db, pkg) && !askedOf(db, pkg).some(x => x.state === 'ended')) throw httpError(404, 'that package is not put off');
       json(res, 200, { package: pkg, opened: startSetup(db, pkg, { tracker: tracker?.name, fields: b.fields ?? null }) });
+    } },
+    // What the owner put off with Not now: the thing, his choice, the date, the ticket and the button that starts it (src/not-now.mjs).
+    { method: 'GET', path: '/api/not-now', handler: ({ res }) => json(res, 200, listOff(db)) },
+    // Start an entry of the list: it is cleared, the question is asked again on its ticket, and a ticket that ended for it opens again.
+    // An npm setup entry starts its setup instead. 200 { key, opened, round? }; 400 without a key; 404 when it is not put off.
+    { method: 'POST', path: '/api/not-now/start', handler: async ({ req, res }) => {
+      await ownerOnly(req, 'starts a thing put off');
+      const b = await body(req), key = typeof b.key === 'string' ? b.key.trim() : '';
+      if (!key) throw httpError(400, 'key is the key of an entry of the list');
+      if (key.startsWith('npm:')) {
+        if (!listOff(db).some(x => x.key === key)) throw httpError(404, 'that is not put off');
+        json(res, 200, { key, opened: startSetup(db, key.slice(4), { tracker: tracker?.name }) });
+        return;
+      }
+      const r = startNotNow(db, key, { tracker: tracker?.name });
+      if (!r) throw httpError(404, 'that is not put off');
+      let round = null;
+      if (r.question?.text && r.ticket) {
+        const before = db.entries(r.ticket, 'question').length;
+        round = askQuestion(db, r.ticket, { classes: rules.classes, ...r.question });
+        if (round > before) await postQuestion(db, r.ticket, round, { tracker }, { classes: rules.classes });
+      }
+      db.wake();
+      json(res, 200, { key, opened: r.opened, ...(round ? { round } : {}) });
     } },
     // Run the setup steps of a package (src/npm-run.mjs): the owner's press on Set up npm, or on Try again after a step failed. It starts from the
     // first step not done. Only the owner presses it: a build session is refused. 202 { package, started }; 409 while one runs; 404 with no setup.
@@ -1766,7 +1794,11 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
         const want = Buffer.from(`Bearer ${token}`);
         // A job's own token (src/api.mjs, jobToken) opens only the two limiter routes: a job's gh write asks for a turn there.
         const job = token && req.method === 'POST' && /^\/api\/(limiter\/(turn|settle)|spillproof\/found)$/.test(p) && (jobWant => sent.length === jobWant.length && timingSafeEqual(sent, jobWant))(Buffer.from(`Bearer ${jobToken(token)}`));
-        if (token && !job && !(blob || picture || (req.method === 'GET' && p === '/api/version')) && !(sent.length === want.length && timingSafeEqual(sent, want))) return fail(res, httpError(401, 'token missing or wrong'));
+        const isOwner = token && sent.length === want.length && timingSafeEqual(sent, want);
+        if (isOwner) owners.add(req);
+        const fileWant = Buffer.from(`Bearer ${fileToken(token)}`); // the token in engine.json: every route but the owner-only ones
+        const isFile = token && sent.length === fileWant.length && timingSafeEqual(sent, fileWant);
+        if (token && !job && !(blob || picture || (req.method === 'GET' && p === '/api/version')) && !isOwner && !isFile) return fail(res, httpError(401, 'token missing or wrong'));
         const params = Object.fromEntries(Object.entries(hit.m.groups ?? {}).map(([k, v]) => [k, decodeURIComponent(v)]));
         syncEngine(); loadFacts();
         const guard = guards.get(`${hit.r.method} ${hit.r.path}`);

@@ -1,5 +1,6 @@
 // An open burst while the Mac is hot (src/controller.mjs): the start plan and the withdraw plan count the same slots. Over the
 // heat-capped total a pick starts only on a burst cell, and a run on a burst cell counts against no total and is not withdrawn for it.
+// A new pick never starts here while the other places are in the settings: the local slots hold runs that failed there.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, utimesSync } from 'node:fs';
@@ -45,28 +46,30 @@ test('with the burst open and the heat cap below the Settings total, 10 passes s
     await ctl.tick();
     for (const r of db.runsIn('running')) started.add(r.id);
     assert.deepEqual(stopped(db), [], `pass ${pass} withdrew a run`);
-    assert.deepEqual(places(), ['local', 'remote'], `pass ${pass}: two runs, the heat-capped total`);
+    assert.deepEqual(places(), ['remote'], `pass ${pass}: one run, on the other machine`);
   }
   assert.deepEqual(capOf(db), { total: 2, reason: 'hot' });
-  assert.equal(started.size, 2, 'the two runs of the first pass are the only starts');
-  assert.equal(db.kv(WANT), '4', 'the tickets over the cap wait for a burst cell, so a cell starts for each');
+  assert.equal(started.size, 1, 'the run of the first pass is the only start');
+  assert.equal(db.kv(WANT), '5', 'the other tickets wait for a burst cell, so a cell starts for each');
 });
 
 test('over the heat-capped total a pick starts on a burst cell that is up, never here', async () => {
   const { db, ctl, say, places } = factory();
   say('hot');
   await ctl.tick();
-  assert.deepEqual(places(), ['local', 'remote']);
+  assert.deepEqual(places(), ['remote']);
   up(db, 'svc-1');
   for (let pass = 1; pass <= 10; pass++) {
     await ctl.tick();
     assert.deepEqual(stopped(db), [], `pass ${pass} withdrew a run`);
-    assert.deepEqual(places(), ['burst:svc-1', 'local', 'remote'], `pass ${pass}`);
+    assert.deepEqual(places(), ['burst:svc-1', 'remote'], `pass ${pass}`);
   }
 });
 
 test('with the burst open and the heat cap below the Settings total, a run on a Railway cell keeps running', async () => {
   const { db, ctl, say, places } = factory();
+  // T5 and T6 failed on the other places, so this machine is theirs: they hold the two local slots.
+  for (const id of ['T5', 'T6']) { assert.ok(db.startRun({ id: `${id}#1`, ticket: id, job: 'build', lane: 'side', owner: 'me' })); db.kvJson(`failedat:${id}#1`, [{ at: 'other', why: 'x' }, { at: 'cells', why: 'y' }]); }
   up(db, 'svc-1');
   await ctl.tick(); // cool: the remote slot, the cell and the two local slots fill
   assert.deepEqual(places(), ['burst:svc-1', 'local', 'local', 'remote']);

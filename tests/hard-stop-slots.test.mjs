@@ -20,12 +20,14 @@ function rig() {
   const started = [], logs = [], open_ = [], saves = [];
   const code = { make: ctx => { started.push(ctx.ticket.id); return new Promise(ok => open_.push(() => ok({ ok: true }))); } };
   const ctl = createController(db, { lanes: [{ id: 'x', key: 'repo', values: ['x'], slots: total }], slots: total, runbooks: { build }, code, adapters: { agent: { remoteSlots: remote, save: async ({ run }) => { saves.push(run); return { head: null, files: [], leftOut: [], kept: null, commits: [], whole: true }; } } }, log: l => logs.push(l) });
-  // A run cut by a hard stop: still running, its make step running, its claim lapsed.
+  // A run cut by a hard stop: still running, its make step running, its claim lapsed. It failed on the other machine, so this
+  // machine is the place the rule leaves it.
   const cut = id => {
     db.upsertTicket(T(id));
     const r = `${id}#1`;
     assert.ok(db.startRun({ id: r, ticket: id, job: 'build', lane: 'x', ttl: 5, runbook: build }));
     db.setStep(r, 'build/make', 'running');
+    db.kvJson(`failedat:${r}`, [{ at: 'other', why: 'its job was refused' }]);
     return r;
   };
   const finish = async () => { for (let i = 0; i < 3; i++) { open_.splice(0).forEach(f => f()); await ctl.settle(); } };
@@ -49,7 +51,7 @@ test('7 runs left running after a hard stop with 1 local slot: 1 goes on here, t
 test('a cut run placed on the other machine goes on there, with no local cell', async () => {
   const { db, ctl, started, cut, finish } = rig();
   const here = cut('a'), far = cut('f');
-  db.kv(`${PLACE}${far}`, 'remote');
+  db.kv(`${PLACE}${far}`, 'remote'); db.kvDelete(`failedat:${far}`);
   const more = cut('b');
   for (let i = 0; i < 20; i++) db.now();
   await ctl.tick();

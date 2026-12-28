@@ -5,7 +5,7 @@
 // The sites are "site 1" and "site 2" in the file and in every output: no name, no address and no cookie value.
 // Logic is pure or takes its helpers as arguments (`system`); `systemProbes` is the one part that reads the real machine
 // (ps, lsappinfo, lsof, open, a window count), and `startWorker` the one that starts a browser.
-import { spawn, execFile as execFileCb } from 'node:child_process';
+import { execFile as execFileCb } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createServer } from 'node:http';
 import { readFileSync, writeFileSync, readdirSync, existsSync, mkdirSync, mkdtempSync, rmSync, statSync } from 'node:fs';
@@ -16,6 +16,7 @@ import { importCookies, keychainKey } from './cookie-import.mjs';
 import { QUIET_FLAGS } from './signed-in-browser.mjs';
 import { grayOf } from './pictures.mjs';
 import { sleep } from './time.mjs';
+import { launchChrome } from './cdp-link.mjs';
 import { alive } from './proc-start.mjs';
 
 const LOOPBACK = '127.0.0.1';
@@ -211,7 +212,7 @@ export function systemProbes({ run = async (c, a) => (await execFileP(c, a, { ma
 
 // Starts the worker's browser hidden on `dir`, on a debugging port the browser picks. Returns { pid, base, stop }.
 export async function startWorker(program, dir, { env = cleanEnv(), extraArgs = [] } = {}) {
-  const child = spawn(program, ['--headless=new', `--user-data-dir=${dir}`, '--remote-debugging-port=0', '--remote-debugging-address=127.0.0.1', ...QUIET_FLAGS, ...extraArgs], { stdio: 'ignore', env });
+  const child = launchChrome(program, [`--user-data-dir=${dir}`, '--remote-debugging-address=127.0.0.1', ...QUIET_FLAGS, ...extraArgs], 0, { stdio: 'ignore', env });
   let exited = false; child.on('exit', () => { exited = true; }); child.on('error', () => { exited = true; });
   const port = await until(() => { if (exited) return -1; try { return Number(readFileSync(join(dir, 'DevToolsActivePort'), 'utf8').split('\n')[0]) || 0; } catch { return 0; } }, 30_000, 100);
   if (!port || port < 0) { try { child.kill('SIGKILL'); } catch {} throw new Error('the worker\'s browser did not open a debugging port'); }

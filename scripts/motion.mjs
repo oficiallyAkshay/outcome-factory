@@ -7,13 +7,14 @@
 // with the release.
 //   node scripts/motion.mjs --ticket <id> (--url <page> [--do <script>]... | --command "<cmd>") [--seconds n] [--db <engine db>]
 // Needs Chrome (or CHROME=<path>) and ffmpeg; without them the fallbacks run and raise their alarms.
-import { spawn, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { parseArgs } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { chromePath } from './chrome.mjs';
+import { launchChrome, pageLink } from '../src/cdp-link.mjs';
 
 export const MAX_SECONDS = 6;
 export const MOTION_DIR = '.motion';
@@ -91,25 +92,15 @@ async function browser(url) {
   const port = 9300 + Math.floor(Math.random() * 600);
   const bin = chromePath();
   if (!bin) throw new Error('no Chrome found: set CHROME to its path');
-  const proc = spawn(bin, ['--headless=new', `--remote-debugging-port=${port}`, '--window-size=1280,800', '--hide-scrollbars', '--mute-audio', `--user-data-dir=${profile}`, 'about:blank'], { stdio: 'ignore' });
+  const proc = launchChrome(bin, ['--window-size=1280,800', '--hide-scrollbars', '--mute-audio', `--user-data-dir=${profile}`, 'about:blank'], port);
   let tabs;
   for (let i = 0; !tabs; i++) {
     await sleep(250);
     try { tabs = await (await fetch(`http://127.0.0.1:${port}/json`)).json(); } catch (e) { if (i > 40) { proc.kill(); throw new Error(`Chrome did not answer: ${why(e)}`); } }
   }
   let ws;
-  try {
-    ws = new WebSocket(tabs.find(t => t.type === 'page').webSocketDebuggerUrl);
-    await new Promise((ok, no) => { ws.onopen = ok; ws.onerror = () => no(new Error('could not reach the Chrome page')); });
-  } catch (e) { proc.kill(); throw e; }
-  let id = 0;
-  const pending = new Map(), listeners = [];
-  ws.onmessage = e => {
-    const m = JSON.parse(e.data);
-    if (pending.has(m.id)) { const [ok, no] = pending.get(m.id); pending.delete(m.id); m.error ? no(new Error(m.error.message)) : ok(m.result); }
-    else listeners.forEach(l => l(m));
-  };
-  const send = (method, params = {}) => new Promise((ok, no) => { pending.set(++id, [ok, no]); ws.send(JSON.stringify({ id, method, params })); });
+  try { ws = await pageLink(port); } catch (e) { proc.kill(); throw e; }
+  const send = (method, params) => ws.send(method, params);
   await send('Page.enable');
   await send('Page.navigate', { url });
   await sleep(2000);
@@ -121,7 +112,7 @@ async function browser(url) {
     await Promise.race([gone, sleep(5000)]);
     try { rmSync(profile, { recursive: true, force: true, maxRetries: 3 }); } catch {}
   };
-  return { send, on: l => listeners.push(l), close };
+  return { send, on: (method, fn) => ws.on(method, fn), close };
 }
 
 // Record the page for `seconds` while the steps run (each a script for the page, spread over the time), then encode the
@@ -131,12 +122,11 @@ export async function recordPage({ url, steps = [], file, seconds }) {
   const frames = mkdtempSync(join(tmpdir(), 'of-motion-frames-'));
   try {
     const shots = [];
-    b.on(m => {
-      if (m.method !== 'Page.screencastFrame') return;
+    b.on('Page.screencastFrame', params => {
       const f = join(frames, `${String(shots.length).padStart(4, '0')}.jpg`);
-      writeFileSync(f, Buffer.from(m.params.data, 'base64'));
-      shots.push({ f, t: m.params.metadata.timestamp });
-      b.send('Page.screencastFrameAck', { sessionId: m.params.sessionId }).catch(() => {});
+      writeFileSync(f, Buffer.from(params.data, 'base64'));
+      shots.push({ f, t: params.metadata.timestamp });
+      b.send('Page.screencastFrameAck', { sessionId: params.sessionId }).catch(() => {});
     });
     await b.send('Page.startScreencast', { format: 'jpeg', quality: 85, everyNthFrame: 1 });
     const gap = (seconds * 1000) / (steps.length + 1);

@@ -174,7 +174,7 @@ says `kind: "gate"`.
 | `agent.branchPrefix` | The prefix of each ticket's branch. Default `of/`: ticket `ABC-12` builds on `of/ABC-12`. |
 | `agent.base` | The branch each run starts from, fetched fresh. Default: the remote's default branch. `HEAD` keeps the local checkout. |
 | `agent.remote` | The remote to fetch from. Default `origin`. |
-| `agent.secretVaults` | The 1Password vaults a step's `secrets` may read from. Not set: none. |
+| `agent.secretVaults` | The 1Password vaults the engine reads. A step the engine machine starts itself gets every key of these vaults: each item whose title is a variable name (capitals, digits and `_`, not first a digit), its `credential` field, else its password field, as that variable. A name that starts `CELL_`, `OP_`, `ANTHROPIC_` or `CLAUDE_CODE_OAUTH` is never a key. A step's `secrets` may read only from these vaults. A step on a cell gets the keys of the cell's own vault instead. Not set: none. |
 | `chat.webhook` | A webhook that gets one line per event. Or set `OF_CHAT_WEBHOOK`. |
 | `chat.token` | A Slack bot token. With `chat.channel` it posts through the Slack Web API and replies in a thread; it wins over `chat.webhook`. Or set `OF_CHAT_TOKEN`. |
 | `chat.channel` | The Slack channel id the token posts to. Or set `OF_CHAT_CHANNEL`. |
