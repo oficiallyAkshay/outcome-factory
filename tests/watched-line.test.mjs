@@ -13,8 +13,7 @@ import { createApi } from '../src/api.mjs';
 import { builtins } from '../src/steps.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 import { typedProof } from './fixtures/proof.mjs';
-
-process.env.TZ = 'UTC'; // clock texts are in the machine's zone (src/time.mjs)
+import { clock as said } from '../src/time.mjs';
 
 const T0 = Date.UTC(2026, 11, 20, 15);
 const BODY = '## Done when\n- Ship the editor\n  The editor ships.\n- Merges are read\n  Another person merges the pull requests.';
@@ -40,7 +39,7 @@ test('an outcome whose last open line has a scheduled proof and no ticket reads 
   assert.equal(c.lines[1].reason.code, 'watching');
   const l = db.lines('G')[1], next = nextCheckOf(db, 'G', l);
   assert.equal(next.kind, 'clock');
-  assert.match(watchingText(l, next), /^Watching: pull requests merged by another person, next look \d{1,2}:\d{2} [AP]M on \d{1,2} [A-Z][a-z]{2}(?: \d{4})?$/);
+  assert.equal(watchingText(l, next), `Watching: pull requests merged by another person, next look ${said(next.at, { day: true })}`);
   const read = await countProofs(db, 'G#proof-1', db.ticket('G'), { due: { proofs: [{ line: 2 }] }, read: { checkIns: [{ line: 2, value: 3 }] } }, adapters);
   assert.deepEqual(read.met, [2]);
   assert.equal(watchedLine(db.lines('G')[1], db.lines('G')), false, 'a met line is no longer watched');
