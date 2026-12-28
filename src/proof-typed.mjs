@@ -14,6 +14,7 @@
 //             selectItems); for the reader too
 //   readOn:   'anywhere', or a machine from the engine's settings; a file or command source needs a machine
 //   check-in: { value: true | false | <number>, made, items?, itemsCut? } | { skipped: <reason>, made } | { unread: <reason>, made }
+//             | { unread: true, code: 'source-pending', notLanded: true, reason, made }: a wake read that found the data not landed yet
 //   state:    locked, waiting or met                                   (STATES)
 //   lock:     { locked, waitsFor, open }: waitsFor and open count the open build tickets under the line (lockOf), which hold its close;
 //             locked is true only while they stop the proof from being read (locksReads); a proof holds no tickets
@@ -307,8 +308,16 @@ export function restartOf(l) {
 // old the fact it shows: a repository made private last week is still private. Such a pass must be of the proof's own source as it
 // is now, and no miss may be newer than it, by what it shows or by when it was read: a yes from before a no never counts. Its run must
 // have begun after the count did (`began`), and none counts on the pass where the lock opens, whose mark still holds the old count.
-export function countedOf(l, checkIns) {
-  const from = restartOf(l), since = l.mark?.since ?? null;
+// A wake read that found the data not landed yet (src/proof-code-read.mjs readByCode): an unread check-in with the pending cause, its
+// reason written by the engine with NOT_LANDED first. The store keeps a check-in's code and reason, not other fields, so the reason
+// marks it; a `notLanded` field (a check-in not yet stored) marks it too.
+export const NOT_LANDED = 'not landed yet: ';
+export const notLanded = c => c?.notLanded === true || (c?.unread === true && c.code === 'source-pending' && String(c.reason ?? '').startsWith(NOT_LANDED));
+
+// A not-landed check-in is skipped as if it were not made: a pull request had merged and its field was not in the source yet, so that
+// read neither breaks nor starts an "N in a row" run.
+export function countedOf(l, all) {
+  const checkIns = all.filter(x => !notLanded(x)), from = restartOf(l), since = l.mark?.since ?? null;
   if (from == null) return checkIns;
   const isNow = !l.proof.window && since != null, source = isNow ? sourceText(l.proof) : null;
   const read = isNow ? checkIns.filter(x => !x.manual && x.source === source && checkInOf(x)?.kind === 'value') : [];
