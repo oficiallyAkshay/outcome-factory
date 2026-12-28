@@ -180,3 +180,13 @@ test('counterFacts gives the commit time of a workflow file that has no finished
   const f = await github({ repo: 'o/r', kernel: { gh: args => run('gh', args) } }).counterFacts();
   assert.deepEqual(f.workflows, [{ path: '.github/workflows/c.yml', conclusion: null, before: null, since: '2026-12-27T21:00:00Z' }]);
 });
+
+test('a failed counter in a repository with no token secret is the owner\'s alarm, naming the secret', async () => {
+  const db = open(':memory:');
+  const failed = { workflows: [{ path: 'c.yml', conclusion: 'failure', before: null }] };
+  assert.match(judge(pub({ ...failed, tokenMissing: true })), /no TRAFFIC_TOKEN secret/);
+  const run = async (cmd, args) => (args[0] === 'api' ? 'o\n' : JSON.stringify([{ nameWithOwner: 'o/New' }]));
+  const make = slug => ({ slug, counterFacts: async () => pub({ ...failed, tokenMissing: true }) });
+  await watchClonometer(db, [], { kernel: kernelOf(run), make });
+  assert.equal(db.alarms().find(a => a.key === alarmKey('o/New')).class, 'owner');
+});
