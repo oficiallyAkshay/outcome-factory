@@ -1,5 +1,5 @@
-// The third place, `burst` (src/place.mjs): a ticket of a listed repository takes a free burst cell before a production remote
-// slot, never a side job; with no free burst cell it waits as before. The owner's limit for each source applies at once.
+// The third place, `burst` (src/place.mjs): a ticket of a listed repository takes a free burst cell after a production remote
+// slot and before a local one, never a side job; with no free burst cell it waits as before. The owner's limit for each source applies at once.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { placeRun, cellView, takeCell, burstCells } from '../src/place.mjs';
@@ -24,11 +24,11 @@ function hold(db, id, ticket, where, job = 'build') {
   if (where === 'burst') assert.ok(takeCell(db, id));
 }
 
-test('placeRun gives a free burst cell before a production remote slot, never to a side job', () => {
+test('placeRun gives a free production remote slot before a burst cell, and a burst cell before a local slot, never to a side job', () => {
   const { db, burst } = world();
   up(db, 'svc-1');
   db.upsertTicket({ id: 'T1', source: 'test', job: 'build', repo: 'priv' });
-  assert.equal(placeRun(db, db.ticket('T1'), { remote, total }), 'burst', 'the free burst cell comes first');
+  assert.equal(placeRun(db, db.ticket('T1'), { remote, total }), 'remote', 'the free production slot comes first');
   db.upsertTicket({ id: 'M1', source: 'test', job: 'build', repo: 'priv', labels: ['needs:mac'] });
   assert.equal(placeRun(db, db.ticket('M1'), { remote, total }), 'remote', 'a ticket that needs a Mac takes the production slot');
   hold(db, 'R1#1', 'R1', 'remote');

@@ -10,6 +10,7 @@ outcome-factory slots why [--json]
 outcome-factory slots check --old-marks
 outcome-factory slots check --mac-starts
 outcome-factory slots check --unexplained
+outcome-factory slots check --route-order --hours <n>
 ```
 
 The slot counts are three numbers, one for each place that runs work: `production-mac` (the slots on the production Mac, `adapters.agent.remoteSlots.slots`), `railway` (the Railway cells, `adapters.agent.burst.cells`) and `this-mac`. No total and no share of one is stored or read, and no count limits another. One table on the board keeps every change: the time, the name, the old value, the new value and the source (`app or API`, `command` or `first start`). The newest row of a name is the count in force. A write of the value already in force adds no row. The old rows named `total` and `other-mac` stay as the record; at the first start `this-mac` is the old total less the old `other-mac`, and `production-mac` is the old `other-mac`.
@@ -35,3 +36,7 @@ Back to the [README](../../README.md) · [all commands](./)
 A repository in `adapters.agent.remoteSlots.railwayOnly` (also in `repos` while the command reads that list) runs only on a Railway cell: it waits for one and never takes a slot on the other Mac or this one.
 
 `slots check --unnamed` prints one number, 0 when every try names its machine and sheet. It adds up the agent steps sent in the last 24 hours (a stored prompt) with no try that names the machine and a sheet hash, the tries whose machine is not the engine Mac, the other Mac or a cell the engine knows, or whose sheet hash the engine did not keep for that machine, the tries of an ended or dead run with no `ended` value, the runs that hold a slot their row does not name, and 1 when no agent step was sent in that time. See [the API](../api.md#runs).
+
+A new start and a run that goes on try the places in one order: the Production Mac when it has a free slot that can host the step, else a Railway cell, else this Mac. The slot view reads the same decision, so a free slot says a ticket starts there only when the start gives it that slot. Each start and go-on leaves one record with the place it took and the places that had a free slot that could host it.
+
+`slots check --route-order --hours <n>` prints one number, 0 when every start and go-on of the last `n` hours (24 when left out) took the first place in that order that could host it. It adds 1 for each record that took a later place while an earlier one could have hosted it.

@@ -1203,7 +1203,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       const remote = agent?.remoteSlots ?? null;
       const held = remote?.guard ? remoteHold(await machine.remote?.().catch(() => null), remote.guard, db.now()) : null;
       const view = cellView(db, { remote, total: L.total, side: L.side, burst: agent?.burst, held });
-      json(res, 200, { ...view, ...whyView(db, { view, explain: explainer(db, L, { paused: isPaused(), seat, remote }).explain, remote, heat: heatView().slots }), heat: heatView() });
+      json(res, 200, { ...view, ...whyView(db, { view, explain: explainer(db, L, { paused: isPaused(), seat, remote }).explain, remote, heat: heatView().slots, seat: seat() }), heat: heatView() });
     } },
     // The number `outcome-factory slots check --unexplained` prints: what has no reason or two (src/slot-reasons.mjs). Worked out at the call.
     { method: 'GET', path: '/api/cells/unexplained', handler: async ({ res }) => {

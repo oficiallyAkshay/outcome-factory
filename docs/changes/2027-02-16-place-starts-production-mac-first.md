@@ -1,0 +1,1 @@
+A new start and a run that goes on now take a free Production Mac slot before a Railway cell and before this Mac, the slot view reads the same decision, and `slots check --route-order --hours <n>` prints how many starts skipped that order.
