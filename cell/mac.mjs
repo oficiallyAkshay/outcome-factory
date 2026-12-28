@@ -4,7 +4,8 @@
 // <root>/versions/<VERSION>-<hash> holds copies of cell/, <root>/current names the one in use, and a launchd job runs
 // `current/mac.mjs serve`, which reads the secrets and starts receiver/main.mjs. A change of version happens only with the
 // old service stepped aside: it frees the port and finishes its own jobs, and a hold file keeps the new one down until the version is in place. No secret is written to disk.
-//   settings: repos keys repoKeys keyItems slots callSlots port host label connectHost vault item keychainService connectTokenFile tokenItem ghTokenItem toolRepos sheet hashList listCommand ghReadApps startCheck
+//   settings: repos slots callSlots port host label connectHost vault item keychainService connectTokenFile tokenItem ghTokenItem toolRepos sheet hashList listCommand ghReadApps startCheck
+//   keys, repoKeys and keyItems of an older settings file are ignored: every job gets every key of the vault (receiver/keys.mjs).
 //   callSlots: how many jobs with no repository run at once, apart from slots (then slots may be 0); without it they share slots.
 //   repos is optional: with none, a job gives the address of its repository. toolRepos is for the install of the tools only.
 import { spawn as nodeSpawn } from 'node:child_process';
@@ -28,7 +29,7 @@ export function checkSettings(config) {
 	const unknown = Object.keys(config).filter(k => !SETTINGS.includes(k));
 	if (unknown.length) throw new Error(`unknown setting ${unknown.join(', ')}: the file holds no secret, only ${SETTINGS.join(', ')}`);
 	if (looksLikeCredential(JSON.stringify(config))) throw new Error('the settings hold what looks like a secret: keep it in the key store');
-	const out = { slots: 1, port: 8790, host: '127.0.0.1', label: LABEL, tokenItem: 'CELL_TOKEN', repos: {}, keys: [], ...config };
+	const out = { slots: 1, port: 8790, host: '127.0.0.1', label: LABEL, tokenItem: 'CELL_TOKEN', repos: {}, ...config };
 	out.repos ??= {};
 	if (out.callSlots === null) delete out.callSlots;
 	if (out.callSlots !== undefined && !(Number.isInteger(out.callSlots) && out.callSlots >= 0 && out.callSlots <= 9999)) throw new Error('callSlots must be a whole number from 0 to 9999');
@@ -310,9 +311,9 @@ export async function serviceEnv({ root, version, env = process.env, run = exec,
 	return {
 		...out,
 		PATH: [p.bin, tools.rustBin, env.PATH ?? ''].filter(Boolean).join(':'),
-		CELL_TOKEN: got[c.tokenItem], CELL_REPOS: JSON.stringify(c.repos ?? {}), CELL_KEYS: c.keys.join(' '), CELL_REPO_KEYS: JSON.stringify(c.repoKeys ?? {}),
+		CELL_TOKEN: got[c.tokenItem], CELL_REPOS: JSON.stringify(c.repos ?? {}),
 		CELL_SHEET: JSON.stringify(c.sheet ?? {}), ...(env.OF_BROWSER_CDP && { OF_BROWSER_CDP: env.OF_BROWSER_CDP }), ...(env.OF_BROWSER_ERROR && { OF_BROWSER_ERROR: env.OF_BROWSER_ERROR }), ...(c.engine?.address && { CELL_ENGINE_ADDRESS: c.engine.address }), ...(c.engine?.token && { CELL_ENGINE_TOKEN: c.engine.token }), ...(c.boardDir && { CELL_BOARD_DIR: homePath(c.boardDir, env) }), CELL_SLOTS: String(c.slots), ...(c.callSlots !== undefined && { CELL_CALL_SLOTS: String(c.callSlots) }), CELL_HOST: c.host, PORT: String(c.port), CELL_SCRATCH: p.scratch, CELL_RETIRING_DIR: path.join(p.state, 'retiring'), POOLSHARK_STATE_DIR: p.state,
-		OP_CONNECT_HOST: c.connectHost, OP_CONNECT_TOKEN: connect, OP_VAULT: c.vault, ...(c.item && { OP_ITEM: c.item }), ...(c.keyItems && { CELL_KEY_ITEMS: JSON.stringify(c.keyItems) }), DISABLE_AUTOUPDATER: '1',
+		OP_CONNECT_HOST: c.connectHost, OP_CONNECT_TOKEN: connect, OP_VAULT: c.vault, ...(c.item && { OP_ITEM: c.item }), DISABLE_AUTOUPDATER: '1',
 		CARGO_HOME: path.join(p.scratch, 'cargo'), CARGO_TARGET_DIR: path.join(p.scratch, 'cargo-target'),
 		RUSTUP_HOME: tools.rustup ?? env.RUSTUP_HOME ?? path.join(env.HOME ?? os.homedir(), '.rustup'),
 		...(tools.browsers ? { PLAYWRIGHT_BROWSERS_PATH: tools.browsers } : {}),

@@ -25,12 +25,12 @@ permissions:
   pages: write
   id-token: write
 
-concurrency:
-  group: pages
-  cancel-in-progress: false
-
 jobs:
   deploy:
+    # A release run whose job was skipped made no release, so there is nothing new to publish.
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion != 'skipped'
+    # On the job, after its if: a skipped run never takes the place of a waiting deploy.
+    concurrency: { group: pages, cancel-in-progress: false }
     runs-on: ubuntu-latest
     environment:
       name: github-pages
@@ -61,15 +61,15 @@ jobs:
             || echo "No notes feed yet: What's new says it could not load the notes"
           # GitHub serves a release file as application/octet-stream with no CORS headers, so no browser draws it in an <img>.
           # Copy each release picture the feed links to site/notes/<tag>/<file>; site/whats-new.js links that copy.
+          # shellcheck disable=SC2016 # the single quotes hold $tag and $file for the sh that xargs starts
           if [ -f site/notes.json ]; then
             node -e '
               const re = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/releases\/download\/([\w.-]+)\/([\w.-]+)$/;
               const feed = JSON.parse(require("fs").readFileSync("site/notes.json", "utf8"));
               for (const e of feed.entries ?? []) { const m = re.exec(e.picture ?? ""); if (m) console.log(m[1] + " " + m[2]); }
-            ' | sort -u | while read -r tag file; do
+            ' | sort -u | xargs -r -n 2 -P 8 sh -c 'tag="$1"; file="$2"
               gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern "$file" --dir "site/notes/$tag" --clobber \
-                || echo "Could not copy $tag/$file: its note shows no picture"
-            done
+                || echo "Could not copy $tag/$file: its note shows no picture"' _
           fi
       - name: Publish the homepage and what it loads
         if: hashFiles('site/index.html') != ''
@@ -79,7 +79,7 @@ jobs:
           mkdir _site
           cd site
           cp --parents \
-            index.html favicon.svg tokens.css whats-new.html whats-new.css whats-new.js style.css app3.css appui.css appui.js scenes.js story3.js \
+            index.html favicon.svg tokens.css tokens.mjs ofc.js whats-new.html whats-new.css whats-new.js style.css app3.css appui.css appui.js scenes.js story3.js \
             scenes/asking.css scenes/closer.css scenes/feat.css scenes/foot3.css scenes/kinds3.css scenes/nochat.css \
             scenes/polish3.css scenes/story3.css scenes/streams.css scenes/tools3.css scenes/v3.css scenes/verdict.css \
             scenes/workgraph.css \
