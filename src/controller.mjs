@@ -997,13 +997,15 @@ export function createController(db0, cfg) {
     checkHeat(); // before the withdraw plan: a hot reading stops the runs over the cap on this same tick
     await gap('withdraw');
     await withdraw();
-    // A run left waiting on a ticket the tracker stopped is cancelled: no job holds it, so it ends now. A closed ticket is not:
-    // the engine's own pull request closes it on merge, and the run must still read the merge and finish its last steps. A report
-    // run is not: it writes the stopped outcome's short report, and waits only to write it again.
+    // A run left waiting on a ticket the tracker stopped is cancelled: no job holds it, so it ends now. A closed ticket is cancelled only
+    // when none of its steps waits: the engine's own pull request closes it on merge, and a waiting step must still read the merge and
+    // finish its last steps, but a run whose steps all wait to be redone waits for nothing. A report run is not: it writes the stopped
+    // outcome's short report, and waits only to write it again.
     await gap('cancels');
     for (const r of db.runsIn('waiting')) {
       const t = db.ticket(r.ticket);
-      if (t?.intent !== 'cancelled' || r.job === REPORT_JOB) continue;
+      if (!t || r.job === REPORT_JOB) continue;
+      if (t.intent !== 'cancelled' && !(t.intent === 'closed' && !db.runSteps(r.id).some(s => s.state === 'waiting'))) continue;
       const said = trackerCause(db, r, t.intent);
       if (!db.moveRun(r.id, ['waiting'], 'cancelled', { by: said })) continue;
       movedNote(r, said);
