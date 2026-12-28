@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { guard, realCommits } from './outgoing.mjs';
+import { cellLimit } from './limit.mjs';
 import { repoOf, visibility } from './screen.mjs';
 
 const [file, tool, ...args] = process.argv.slice(2);
@@ -26,7 +27,7 @@ try {
 	};
 	const main = () => git(['rev-parse', '--verify', 'refs/remotes/origin/HEAD^{commit}']).trim();
 	process.exit(await guard(tool, args, {
-		...s, bin: path.dirname(file), slug, branches: [s.branch],
+		...s, limit: cellLimit(), bin: path.dirname(file), slug, branches: [s.branch],
 		screenTexts: async ({ texts, own, repos }) => {
 			// The keys this job was given, by name: a value in a text is refused whatever the repository.
 			const kept = String(process.env.CELL_SECRET_NAMES ?? '').split(' ').map(n => process.env[n]).filter(v => v?.length >= 8);

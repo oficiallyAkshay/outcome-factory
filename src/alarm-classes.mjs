@@ -25,6 +25,7 @@ export const ALARM_CLASSES = {
   'capacity': owner('Add an account or credit, or wait: new runs start again at the time the alarm names.'),
   'billing': owner('Fix the billing of the code host account, then answer its question.'),
   'burst:cost': owner('Start the burst again after you check what it cost.'),
+  'sheet-update': owner('Run the commands the alarm names on the other Mac, then wait one ask cycle for its new sheet.'),
   'homeless': owner('Give each named ticket a parent outcome in a work stream, or move it to Backlog.'),
   'unknownrepo': owner('Add the repository to adapters.repos, or give the ticket another repo label.'),
   'alarm-unfiled': owner('Give the engine a tracker and an open outcome under filing.alarms, or fix the named cause yourself.'),

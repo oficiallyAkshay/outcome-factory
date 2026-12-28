@@ -160,3 +160,23 @@ test('a repository that returns 404 is named once and leaves the audit list', as
   assert.equal(r.failed.length, 0);
   assert.equal(f.db.alarmed(`${KEY}:gone:acme/gone`).count, 1, 'named once');
 });
+
+test('a pull request of a factory job branch with no turn is a bypass; a person\'s web pull request is counted under people', async () => {
+  const f = mk();
+  await auditWrites({ db: f.db, hubs: [hub([])], now: f.now() });
+  f.at(EVERY);
+  const job = [['smr', 'iti/'].join('') + 'pass-1', 'leak-guard/x', 'daily-report-1', 'claude/job'];
+  const shown = [
+    ...job.map((head, i) => ({ type: 'pr', id: 50 + i, at: f.now() - 40 * MIN, mark: '', head })),
+    { type: 'pr', id: 60, at: f.now() - 40 * MIN, mark: '', head: 'fix-typo' },
+  ];
+  const r = await auditWrites({ db: f.db, hubs: [hub(shown)], now: f.now() });
+  assert.equal(r.bypass.length, 4, 'each job pull request is named');
+  assert.equal(r.people, 1, 'the person\'s web pull request is only counted');
+  assert.match(f.db.raw?.prepare?.(`SELECT text FROM alarms WHERE key=?`).get(KEY)?.text ?? 'job branch', /job branch/);
+});
+
+test('an unmarked write with a turn behind it is a factory write, not a person\'s', () => {
+  const out = compare([{ type: 'pr', id: 1, at: 1000, mark: '' }], [{ kind: 'pr.new', at: 1100 }]);
+  assert.deepEqual([out.people, out.factory, out.bypass.length], [0, 1, 0]);
+});

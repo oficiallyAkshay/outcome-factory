@@ -85,8 +85,8 @@ if (sampleMs > 0) {
   const listen = () => {
     const req = request({ socketPath: socket, path: '/api/stream', method: 'GET', headers: { host: '127.0.0.1', authorization: `Bearer ${token}` } }, res => {
       let buf = '';
+      sampler.reconnected().catch(() => {});
       res.setEncoding('utf8');
-      sampler.resync().catch(() => {});
       res.on('data', async c => {
         buf += c;
         const parts = buf.split('\n\n'); buf = parts.pop();
@@ -101,7 +101,7 @@ if (sampleMs > 0) {
     req.on('error', () => setTimeout(listen, 1000).unref());
     req.end();
   };
-  listen();
+  (async () => { try { await sampler.fill(); } catch {} listen(); })();
   setInterval(async () => {
     try { const r = await sampler.sample(); if (r) parentPort.postMessage({ type: 'reading', ...r }); } catch { /* a busy engine is no fault of the front */ }
   }, sampleMs).unref();

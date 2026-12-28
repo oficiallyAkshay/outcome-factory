@@ -923,7 +923,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       for (const p of pulls) {
         if (at(p.created_at) < since) break;
         const head = p.head?.ref ?? '';
-        out.push({ type: 'pr', id: p.number, at: at(p.created_at), mark: head.startsWith(prefix) || head.startsWith('review/') ? `branch ${head}` : '' });
+        out.push({ type: 'pr', id: p.number, at: at(p.created_at), head, mark: head.startsWith(prefix) || head.startsWith('review/') ? `branch ${head}` : '' });
       }
       for (const i of active ? await list('issues?state=all&sort=created&direction=desc') : []) {
         if (at(i.created_at) < since) break;
@@ -1092,10 +1092,13 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       if (!run) return null;
       const url = run.html_url;
       if (run.conclusion !== 'success') return { none: true, url };
-      const job = ((await json('api', `${api}/actions/runs/${run.id}/jobs?per_page=100&filter=latest`))?.jobs ?? []).find(j => j.name === 'culprit');
+      const jobs = (await json('api', `${api}/actions/runs/${run.id}/jobs?per_page=100&filter=latest`))?.jobs ?? [];
+      const job = jobs.find(j => j.name === 'culprit');
       if (!job) return { none: true, url };
       let a = null;
       try { a = JSON.parse(((await json('api', `${api}/check-runs/${job.id}/annotations`)) ?? []).find(n => n.title === 'broken-by')?.message ?? 'null'); } catch { a = null; }
+      // The plan decided there is nothing to rerun: again, decide and range are skipped and the culprit job leaves no annotation. That is an answer of its own: none.
+      if (!a && ['again', 'decide', 'range'].every(n => jobs.some(j => j.name === n && j.conclusion === 'skipped'))) return { none: true, skipped: true, url };
       if (!a || a.failed !== sha) return null;
       let pr = null;
       if (/^[0-9a-f]{40}$/.test(String(a.culprit))) {
