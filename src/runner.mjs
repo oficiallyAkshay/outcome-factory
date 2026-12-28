@@ -877,6 +877,8 @@ async function askBlocked(db, e, { run, sid, at, step, ticket, adapters, rules, 
   }
   // A question with the typed npm fields is read before anything is raised (src/npm-setup.mjs): fields or repository wrong, the setup finished
   // or put off, the registry unread, or another ticket's open card for the same package. Only a card that none of these settles goes on.
+  // The whole of it ships off behind `cards.npm`: while off, the typed fields are dropped and the question is raised and shown as before.
+  if (e.question.npm !== undefined && !(step.kind === 'agent' && rules.cards?.npm === true)) delete e.question.npm;
   if (step.kind === 'agent' && e.question.npm !== undefined) {
     const g = await npmGate(db, ticket, e.question.npm, adapters), pkg = g.fields?.package ?? g.off?.package ?? String(e.question.npm?.package ?? '');
     const sendBack = (key, text, why) => (refuse(`${key}:${at}`, text) ? AGAIN : failStep(db, run, sid, Object.assign(new Error(why), { kind: 'fatal', shape: true }), rules.classes));
