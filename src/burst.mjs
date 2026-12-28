@@ -33,11 +33,11 @@ export const HELD = 'burst:railway:held'; // { until, n, why }: Railway answered
 export const NOROOM = 'burst:noroom'; // { until, why }: every Claude login of the Railway cells is near its limit, so no cell starts and no job goes to Railway (adapters/agent/cells.mjs farLost)
 export const NOROOM_RECHECK_MS = 15 * 60_000; // a hold with no known reset time ends after this wait; the next job there is a recheck with one cell
 // The hold while it lasts ({ until, why }), else null.
-export const noRoomHold = db => { try { const h = JSON.parse(db.kv(NOROOM) ?? 'null'); return h && h.until > db.now() ? h : null; } catch { return null; } };
+export const noRoomHold = db => { try { const h = db.kvJson(NOROOM); return h && h.until > db.now() ? h : null; } catch { return null; } };
 // The hold is over but no job has worked on a cell since: the recheck, with one cell and one job, until a job there answers.
 export const noRoomRecheck = db => db.kv(NOROOM) !== null && !noRoomHold(db);
 // The hold of every Railway call while it lasts (GET /api/cells burstHeldUntil, burstHeldReason), else null.
-export const railwayHeld = db => { try { const h = JSON.parse(db.kv(HELD) ?? 'null'); return h && h.until > db.now() ? h : null; } catch { return null; } };
+export const railwayHeld = db => { try { const h = db.kvJson(HELD); return h && h.until > db.now() ? h : null; } catch { return null; } };
 const NO_CELL = 'burst:no-cell'; // the alarm an earlier version raised when a burst closed with no cell; the next cell start clears it
 const OLD = ['burst:streak', 'burst:far:']; // the rows of the run count an earlier version kept; burstTick drops them
 const DONE = 'burst:done', AT = 'burst:at', OPEN = 'burst:open', ROW = 'burst:row:', STOPPED = 'burst:stopped';
@@ -98,7 +98,7 @@ function railwayOf(r, at) {
 // The open burst ({ id, openedAt, cells, running, state }), or null.
 export function openBurst(db) {
   const id = db.kv(OPEN);
-  return id ? JSON.parse(db.kv(`${ROW}${id}`)) : null;
+  return id ? db.kvJson(`${ROW}${id}`) : null;
 }
 
 // The burst ends: its row is closed. Unless it is also stopped (stopBurst), the next tick before `endsAt` opens a new one.
@@ -147,7 +147,7 @@ export function burstTick(db, burst) {
     db.kv(OPEN, id);
     db.addEvent({ key: `engine:burst-opened:${id}`, source: 'engine', type: 'burst-opened', payload: { ...row, maxCells: burst.maxCells, endsAt: burst.endsAt, idleMinutes: burst.idleMinutes, maxDollarsPerHour: burst.maxDollarsPerHour } }, { handled: true });
   }
-  const done = JSON.parse(db.kv(DONE) ?? '{"count":0,"last":[]}');
+  const done = (db.kvJson(DONE) ?? {"count":0,"last":[]});
   const [since, seen] = String(db.kv(AT) ?? `${db.now()}:0`).split(':').map(Number);
   let last = [since, seen];
   for (const r of db.runsEndedAfter(since, seen, 1000)) {
@@ -161,4 +161,4 @@ export function burstTick(db, burst) {
 
 // The runs that ended done on a burst cell, all bursts together: { count, last } with the last 10 run ids (`burst.cellDone` in
 // `outcome-factory status --json`).
-export const burstDone = db => JSON.parse(db.kv(DONE) ?? '{"count":0,"last":[]}');
+export const burstDone = db => (db.kvJson(DONE) ?? {"count":0,"last":[]});

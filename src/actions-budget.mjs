@@ -14,7 +14,7 @@ export const BUDGET_OVER = 'budget.over';
 export const BUDGET_LOOK_MS = 15 * 60_000, BUDGET_SETTLE_MS = 60_000;
 const ANSWER = 'Budget fixed';
 
-const read = db => { try { return { waiting: [], probe: null, last: null, round: null, asked: null, ...JSON.parse(db.kv(BUDGET_KEY) ?? 'null') }; } catch { return { waiting: [], probe: null, last: null, round: null }; } };
+const read = db => { try { return { waiting: [], probe: null, last: null, round: null, asked: null, ...db.kvJson(BUDGET_KEY) }; } catch { return { waiting: [], probe: null, last: null, round: null }; } };
 const write = (db, s) => db.kv(BUDGET_KEY, JSON.stringify(s));
 const text = n => `${BUDGET_WORDS} ${n} pull request${n === 1 ? '' : 's'} wait${n === 1 ? 's' : ''} for their checks.`;
 

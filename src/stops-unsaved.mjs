@@ -27,7 +27,7 @@ export const unsavedStops = (db, hours = 24) => unsavedCuts(db, hours).length;
 
 // The last self-test: { at, whole, files, error? }, or null.
 export function selfTestRecord(db) {
-  try { return JSON.parse(db.kv(KEY)); } catch { return null; }
+  try { return db.kvJson(KEY); } catch { return null; }
 }
 // Did the last test stop also start again from its saved work whole (the number of `stops --cold` adds 1 when not)?
 export const selfTestResumed = (db, ms = DAY) => { const r = selfTestRecord(db); return r?.resumed === true && r.at >= db.now() - ms; };

@@ -50,7 +50,7 @@ export function readFacts(names, { db, settings = {} } = {}) {
       out.push(`alarms: ${JSON.stringify(db.alarms().map(a => ({ key: a.key, ticket: a.ticket ?? null, text: String(a.text).slice(0, 500) })))}`);
     } else if (kind === 'cells' && !arg) {
       const c = cells(db), ids = l => l.map(r => r.id);
-      const burst = db.kvKeys(CELL).map(k => { try { const { id, state, run } = JSON.parse(db.kv(k)); return { id, state, run: run ?? null }; } catch { return null; } }).filter(Boolean);
+      const burst = db.kvKeys(CELL).map(k => { try { const { id, state, run } = db.kvJson(k); return { id, state, run: run ?? null }; } catch { return null; } }).filter(Boolean);
       out.push(`cells: ${JSON.stringify({ local: ids(c["local"]), remote: ids(c.remote), burst: ids(c.burst), railway: burst })}`);
     } else if ((kind === 'ticket' || kind === 'outcome') && NAME.test(arg)) {
       const t = db.ticket(arg);

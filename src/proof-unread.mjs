@@ -108,7 +108,7 @@ export function stayReason(db, outcome, l, p = l.proof) {
   return reason && p?.source && names(reason, p) ? reason : null;
 }
 // The lines one board-wide fix covers: [{ outcome, line, text }], kept with the ticket.
-export const coversOf = (db, id) => JSON.parse(db.kv(COVERS(id)) ?? '[]');
+export const coversOf = (db, id) => (db.kvJson(COVERS(id)) ?? []);
 const coverLine = (o, l) => `- ${o} line ${l.line}: ${String(l.text ?? '').split('\n')[0].slice(0, 120)}`;
 
 // A pending run files on the same count or day as any other (runDue). A measurement that says its share ("only N of M yet") rose over
