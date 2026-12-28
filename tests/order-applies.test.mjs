@@ -155,7 +155,7 @@ test('paused, a new order starts and stops nothing; an off lane still stops its 
 // The live case of 2026-12-12 00:03 ET: every slot full, an outcome's review sent back to its apply step (a redo), its own run of
 // another outcome waking, and a build of a higher outcome whose retry falls due. None of them is a change of order or slots, so none
 // withdraws a running build: each goes on only into a free slot, and the first free slot goes to the highest of them.
-test('a review in redo, own runs and a retry waking with every slot full withdraw no build; the review goes on beside the slots', async () => {
+test('a review in redo, own runs and a retry waking with every slot full withdraw no build; a waiting review takes the first free slot', async () => {
   const db = open(':memory:', { now: clock() });
   const review = { id: 'review', steps: [{ id: 's', kind: 'code', run: 'ok' }] };
   const goal = (id, o = {}) => db.upsertTicket({ id, source: 'test', job: 'review', repo: 'x', ...o });
@@ -182,15 +182,16 @@ test('a review in redo, own runs and a retry waking with every slot full withdra
   for (let i = 0; i < 3; i++) await ctl.tick();
   assert.deepEqual(db.runsOf('b1').concat(db.runsOf('b2')).filter(r => r.end_reason === 'withdrawn').map(r => r.id), [], 'no build is withdrawn');
   assert.deepEqual(running().filter(t => t.startsWith('b')), ['b1', 'b2'], 'both builds keep their slots');
-  assert.equal(db.run('A#1').state, 'running', 'the review is a side job: it needs no free slot');
+  assert.equal(db.run('A#1').state, 'waiting', 'the review waits for a free slot');
+  assert.equal(db.run('C#1').state, 'waiting', 'the other review waits too');
   assert.equal(db.run('d1#1').state, 'waiting', 'the retry waits for a free slot');
-  assert.ok(await until(() => held.has('C')), 'the own run held by its open child goes on at once');
-  for (const t of ['b1', 'C']) { held.get(t)(); held.delete(t); }
-  assert.ok(await until(() => db.runsOf('b1')[0].state === 'done' && db.run('C#1').state === 'done'));
+  held.get('b1')(); held.delete('b1');
+  assert.ok(await until(() => db.runsOf('b1')[0].state === 'done'));
   await ctl.tick();
-  assert.equal(db.run('d1#1').state, 'running', 'the free slot goes to the waiting build');
+  assert.ok(await until(() => held.has('A')), 'the first free slot goes to the highest of them');
+  assert.equal(db.run('d1#1').state, 'waiting');
+  assert.equal(db.run('C#1').state, 'waiting');
   assert.equal(db.runsOf('b2')[0].state, 'running');
-  assert.ok(await until(() => held.has('A')));
   await free();
 });
 

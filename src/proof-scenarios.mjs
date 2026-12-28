@@ -125,7 +125,7 @@ export const CASES = [
       expect(w.db.checkIns('G', 1).map(x => x.skipped).join() === 'stream paused', 'no "skipped: stream paused" check-in');
       return w;
     } },
-  { name: 'every due check starts at once, past the limit of side jobs',
+  { name: 'every due check with a free slot starts at once, past the limit of side jobs',
     async run(make) {
       const w = make({ ids: ['G', 'H'], sideJobs: 1, hold: true, read: () => ({ value: 5 }) });
       const checks = id => w.db.runsOf(id).filter(r => r.job === PROOF_JOB).length;
