@@ -16,3 +16,4 @@ tests/ask-classes.test.mjs # starts a stand-in limiter process (tests/fixtures/l
 tests/outgoing-guard.test.mjs # starts a stand-in limiter process (tests/fixtures/limiter-stub.mjs) that ends with the process
 tests/protected-push.test.mjs # starts a stand-in limiter process (tests/fixtures/limiter-stub.mjs) that ends with the process
 tests/screen-take-out-history.test.mjs # starts a stand-in limiter process (tests/fixtures/limiter-stub.mjs) that ends with the process
+tests/browser-cleanup.test.mjs # starts one throwaway browser and a keeper; the browser and its folder must end before the process shares
