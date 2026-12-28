@@ -1,0 +1,1 @@
+An answer to the question "waited for time to pass" other than "Nothing missing" now runs the step again with the owner's words and tells the agent not to wait for time; before, any answer ended the run done at once, with the work undone.

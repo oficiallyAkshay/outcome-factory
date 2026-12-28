@@ -174,6 +174,22 @@ test('checks that have not started yet are waited for, and a repository with non
   assert.equal(none.run().state, 'done');
 });
 
+test('a new head whose checks are not listed yet is waited for from the new head, never told to merge after an old wait', async () => {
+  const w = world({ turns: [push(), stay, merge] });
+  await w.go();
+  assert.equal(w.calls.length, 1);
+  // The wait is long over when the agent pushes a newer commit (main merged in): GitHub lists no check of it yet.
+  w.later(30 * MIN);
+  w.prs[7] = { ...w.prs[7], head: 'h-new', checks: checks({ none: true }) };
+  w.event('check.finished', { conclusion: 'cancelled' });
+  await w.go();
+  assert.equal(w.calls.length, 1, 'no agent is told to merge while a check of the newest head may still appear');
+  assert.equal(w.run().state, 'waiting');
+  await w.go(2 * MIN);
+  assert.equal(w.calls.length, 2, 'a head that still lists none goes on after two minutes counted from the new head');
+  assert.match(w.told(1), /Go on from step 6/);
+});
+
 test('a run that goes on to land its change takes the free slot before new work, also Urgent work', async () => {
   const w = world({ turns: [push(), merge] });
   await w.go();
@@ -366,4 +382,27 @@ test('jobs that were only cancelled wait for the rest of their run', async () =>
   await w.go(MIN);
   assert.equal(w.calls.length, 1);
   assert.equal(w.run().state, 'waiting');
+});
+
+// A ticket that reads Done while its pull request is open and its landing waits: red checks start the agent again on the branch;
+// a pull request that closed without a merge starts nothing.
+test('a done ticket whose open pull request fails its checks gets its agent again, and one whose pull request closed gets none', async () => {
+  const w = world({ turns: [push(), merge] });
+  await w.go();
+  assert.equal(w.run().state, 'waiting');
+  w.db.setIntent('A-1', 'closed');
+  assert.equal(w.db.ticket('A-1').stage, 'done');
+  w.prs[7].checks = RED;
+  w.event('check.finished', { conclusion: 'failure' });
+  await w.go(MIN);
+  assert.equal(w.calls.length, 2, 'the agent runs again on the branch');
+  assert.match(w.told(1), /The checks of pull request 7 failed: gate/);
+
+  const c = world({ turns: [push(), stay] });
+  await c.go();
+  c.db.setIntent('A-1', 'closed');
+  c.prs[7].state = 'closed';
+  c.event('pr.closed');
+  await c.go(MIN);
+  assert.equal(c.calls.length, 1, 'no run starts for a pull request that closed');
 });
