@@ -7,7 +7,7 @@
 // one slot of it and one of its work stream (hereUse, hereWait).
 import { OPEN_RUN } from './stage.mjs';
 import { workingRuns, sideRuns, cancelled, usage, board, GOES } from './router.mjs';
-import { PLACE, DOWN, DOWN_WHY, DIRECT } from '../adapters/agent/remote.mjs';
+import { PLACE, DOWN, DOWN_WHY, DOWN_FULL, DIRECT } from '../adapters/agent/remote.mjs';
 import { MOVED, FAILED_AT, PLACE_WORDS, burstCells, limitOf, placeOf, isAway, farLost, jobLeft, failedAt, placesLeft, mayHere, PUSHFAULTS } from '../adapters/agent/cells.mjs';
 import { freeSlots } from '../adapters/hosts.mjs';
 import { openBurst, railwayHeld, noRoomHold, noRoomRecheck, CELL, SLOT } from './burst.mjs';
@@ -254,12 +254,12 @@ export function cellView(db, { remote, total, side = SIDE_LIMIT, burst = null, h
   const used = cells(db), hold = burst && railwayHeld(db), noRoom = burst && noRoomHold(db);
   const one = r => { const t = db.ticket(r.ticket); return { run: r.id, ticket: r.ticket, title: t?.title ?? null, repo: t?.repo ?? null, lane: r.lane ?? null, step: db.runSteps(r.id).filter(s => s.state === 'running').at(-1)?.id ?? null, since: r.started ?? null }; };
   const row = (runs, n) => [...runs.map(one), ...Array.from({ length: Math.max(0, n - runs.length) }, () => null)];
-  const downUntil = Number(db.kv(DOWN) ?? 0);
+  const downUntil = Number(db.kv(DOWN) ?? 0), full = db.kvJson(DOWN_FULL);
   const slots = remote ? limitOf(db, 'remote', remote.slots) : 0;
   const byId = new Map(used.burst.map(r => [String(placeOf(db, r.id)).slice('burst:'.length), r]));
   const third = () => burstCells(db).filter(c => c.state === 'up' || c.state === 'starting').map(c => ({ cell: c.id, state: c.state, commit: c.ref ?? null, latest: c.ref ? !c.older && !c.behind : null, run: byId.has(c.id) ? one(byId.get(c.id)) : null }));
   // keptHere and pinned stay, always empty: nothing pins a ticket to this machine, and a Mac cell's start check reads that the field is there.
-  return { keptHere: {}, pinned: {}, side: { limit: side, runs: sideRuns(db).map(r => ({ ...one(r), job: r.job })) }, local: row(used["local"], remote ? Math.max(0, total - remote.slots) : total), remote: remote ? row(used.remote, Math.max(slots, used.remote.length)) : [], ...(remote && downUntil > db.now() ? { remoteDownUntil: downUntil, remoteDownReason: db.kv(DOWN_WHY) } : {}), ...(remote && held && { remoteHeldFor: held }),
+  return { keptHere: {}, pinned: {}, side: { limit: side, runs: sideRuns(db).map(r => ({ ...one(r), job: r.job })) }, local: row(used["local"], remote ? Math.max(0, total - remote.slots) : total), remote: remote ? row(used.remote, Math.max(slots, used.remote.length)) : [], ...(remote && downUntil > db.now() ? { remoteDownUntil: downUntil, remoteDownReason: db.kv(DOWN_WHY), ...(full?.until === downUntil && { remoteFull: full.words }) } : {}), ...(remote && held && { remoteHeldFor: held }),
     ...(burst && { burst: openBurst(db), burstCells: third(), limits: { remote: slots, burst: Math.min(burst.maxCells, limitOf(db, 'burst', burst.cells)), maxCells: burst.maxCells } }),
     ...(noRoom && { burstNoRoomUntil: noRoom.until, burstNoRoomReason: `every Claude login of the Railway cells is near its limit, so no cell starts and no job goes there until ${noRoom.reset ? 'a login limit resets' : 'the next recheck with one cell'} (${clock(noRoom.until, { now: db.now() })}): ${noRoom.why}` }),
     ...(hold && { burstHeldUntil: hold.until, burstHeldReason: hold.why }) };

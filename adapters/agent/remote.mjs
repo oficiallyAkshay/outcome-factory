@@ -39,6 +39,9 @@ export const PACKTRY = 'packtry:', PACK_TRIES = 3; // packtry:<run id> = how man
 export const REWRITE_WHY = 'its branch is rewritten, and the other machine cannot push that';
 export const LEFT = 'left:'; // left:<run id> = why work of the run is only on the other machine (a commit or edit its step did not push): the run keeps its place there (./cli.mjs handBack)
 export const DOWN = 'remote:down'; // until this time (ms) no new run is placed there: its last job was not taken, or its jobs keep failing alike
+export const DOWN_FULL = 'remote:down:full'; // { until, words }: the hold that ends at `until` is for a full machine, not one that is down
+export const FULL_SEC = 30; // how long a machine whose job service is at capacity gets no new run
+export const AT_CAPACITY = /the job service is at capacity/i; // the job command's words for that refusal (cell/client.mjs)
 export const DOWN_WHY = 'remote:down:why'; // the reason line of that hold: what the command gave for that job, or the words of the failures (GET /api/cells remoteDownReason)
 // The job receiver of this machine (remoteSlots.receiver, cell/mac.mjs): a step of a run in a local slot goes to it instead of being
 // started by the engine. The slot stays a local one: nothing here places a run.

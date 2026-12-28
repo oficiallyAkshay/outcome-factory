@@ -3642,7 +3642,7 @@
                     "free": {
                       "type": "array",
                       "description": "One entry for each free slot, with the one reason it is empty. Its length is the slot count less the busy slots.",
-                      "items": { "type": "object", "properties": { "kind": { "type": "string", "description": "The kind of slot: local, remote or burst." }, "code": { "type": "string", "enum": ["starts-next", "no-ready-ticket", "none-may-run-here", "machine-down", "over-load", "no-fresh-sheet", "heat"] }, "why": { "type": "string" } } }
+                      "items": { "type": "object", "properties": { "kind": { "type": "string", "description": "The kind of slot: local, remote or burst." }, "code": { "type": "string", "enum": ["starts-next", "no-ready-ticket", "none-may-run-here", "machine-down", "over-load", "no-fresh-sheet", "heat"] }, "why": { "type": "string", "description": "One short line." }, "ticket": { "type": "string", "description": "With starts-next: the ticket that starts there." }, "counts": { "type": "object", "description": "With none-may-run-here: how many waiting tickets are held for each cause.", "additionalProperties": { "type": "integer" } } } }
                     },
                     "waiting": {
                       "type": "array",
@@ -3653,6 +3653,10 @@
                       "type": "object",
                       "description": "Always empty: no ticket is pinned to the engine machine. Kept for the readers that check the field is there.",
                       "additionalProperties": { "type": "array", "items": { "type": "object" } }
+                    },
+                    "remoteFull": {
+                      "type": "string",
+                      "description": "Set while the hold of the other machine is one of a full job service: what says it is full."
                     },
                     "remoteHeldFor": {
                       "type": "string",
