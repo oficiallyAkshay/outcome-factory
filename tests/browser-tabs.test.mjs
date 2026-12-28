@@ -66,7 +66,8 @@ const chrome = chromePath();
 const have = chrome && existsSync(chrome);
 const skip = have ? false : 'no Chrome for Testing or Chromium on this machine: the browser cases of browser-tabs are skipped';
 let dir, proc, pages, site, keeper, httpBase, wsUrl;
-const ended = p => new Promise(ok => { if (!p || p.exitCode !== null || p.signalCode) return ok(); p.once('exit', ok); try { p.kill('SIGKILL'); } catch { ok(); } });
+const group = pid => { try { process.kill(-pid, 'SIGKILL'); } catch {} };
+const ended = p => new Promise(ok => { if (!p || p.exitCode !== null || p.signalCode) { if (p?.pid) group(p.pid); return ok(); } p.once('exit', () => { group(p.pid); ok(); }); try { p.kill('SIGKILL'); } catch { ok(); } });
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const until = async (fn, what) => { for (let i = 0; i < 200; i++) { const v = await fn(); if (v) return v; await sleep(50); } throw new Error(`never: ${what}`); };
 
@@ -89,7 +90,7 @@ before(async () => {
     res.end('<title>home</title><button id="b" onclick="document.title=\'clicked\'">go</button><a id="p" target="_blank" href="/pop">pop</a><script>onclick=e=>{if(e.target.id==="p")return};</script>');
   });
   await new Promise(ok => site.listen(0, '127.0.0.1', ok));
-  proc = spawn(chrome, ['--headless=new', '--no-sandbox', '--no-first-run', `--user-data-dir=${join(dir, 'p')}`, '--remote-debugging-port=0', '--remote-debugging-address=127.0.0.1', 'about:blank'], { stdio: 'ignore' });
+  proc = spawn(chrome, ['--headless=new', '--no-sandbox', '--no-first-run', `--user-data-dir=${join(dir, 'p')}`, '--remote-debugging-port=0', '--remote-debugging-address=127.0.0.1', 'about:blank'], { stdio: 'ignore', detached: true });
   const file = join(dir, 'p', 'DevToolsActivePort');
   await until(() => existsSync(file), 'the browser wrote its port');
   const [port, path] = readFileSync(file, 'utf8').trim().split('\n');
@@ -173,7 +174,7 @@ test('only the engine sets cookies, through the keeper; the browser then holds t
 
 test('the keeper and its relay outlast the process that started them, and a new process finds them through the record', { skip }, async () => {
   const d2 = mkdtempSync(join(tmpdir(), 'keeper-'));
-  const p2 = spawn(chrome, ['--headless=new', '--no-sandbox', '--no-first-run', `--user-data-dir=${join(d2, 'p')}`, '--remote-debugging-port=0', '--remote-debugging-address=127.0.0.1', 'about:blank'], { stdio: 'ignore' });
+  const p2 = spawn(chrome, ['--headless=new', '--no-sandbox', '--no-first-run', `--user-data-dir=${join(d2, 'p')}`, '--remote-debugging-port=0', '--remote-debugging-address=127.0.0.1', 'about:blank'], { stdio: 'ignore', detached: true });
   let pid = null;
   try {
     const file = join(d2, 'p', 'DevToolsActivePort');
@@ -229,6 +230,7 @@ test('a run started through the engine gets a relay address, a look writes owned
   } finally {
     try { if (rec?.keeper?.pid) process.kill(rec.keeper.pid, 'SIGKILL'); } catch {}
     try { if (rec?.pid) process.kill(rec.pid, 'SIGKILL'); } catch {}
+    if (rec?.pid) group(rec.pid);
     await sleep(200);
     rmSync(home, { recursive: true, force: true, maxRetries: 40, retryDelay: 100 });
   }

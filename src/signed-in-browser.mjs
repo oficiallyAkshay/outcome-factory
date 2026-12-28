@@ -316,9 +316,20 @@ export function reapBrowser(browser, { force = false, idle = idleMs, home = home
   if (!isWorker(r.pid, workerDir(browser, home), ps)) { rmSync(file, { force: true }); return false; }
   try { kill(r.pid, 'SIGTERM'); } catch {}
   endKeeper(r, ps, kill);
+  settleBrowser(r.pid);
   rmSync(file, { force: true });
   rmSync(workerDir(browser, home), { recursive: true, force: true, maxRetries: 40, retryDelay: 100 });
   return true;
+}
+
+// The browser leads its own process group (it is started detached). Wait for it to exit, then end what is left of the group, so no helper
+// process still writes into the data folder while it is removed.
+function settleBrowser(pid) {
+  if (!Number.isInteger(pid) || pid <= 1 || pid === process.pid) return;
+  const pause = new Int32Array(new SharedArrayBuffer(4));
+  for (let i = 0; i < 60 && alive(pid); i++) Atomics.wait(pause, 0, 0, 50);
+  try { process.kill(-pid, 'SIGKILL'); } catch {}
+  for (let i = 0; i < 20; i++) { try { process.kill(-pid, 0); } catch { return; } Atomics.wait(pause, 0, 0, 50); }
 }
 
 // --- Tabs that jobs leave open -----------------------------------------------------------------------------------------
