@@ -7,7 +7,7 @@ import { clock, sameClock } from '../src/time.mjs';
 import { faultOf } from '../src/stage.mjs';
 import { cleanCause } from '../src/alarm-classes.mjs';
 import { normalize } from '../src/proof-print.mjs';
-import { time } from '../src/until.mjs';
+import { time, question } from '../src/until.mjs';
 import { mootCheck, HOUR } from '../src/moot.mjs';
 import { explainer } from '../src/router.mjs';
 import { layoutOf } from '../src/lanes.mjs';
@@ -46,14 +46,14 @@ test('the same fault reads the same whatever time its words carry', () => {
 });
 
 // A run that waits at a code step on one typed thing, which the check then finds gone.
-async function card(thing, readers = {}) {
+async function card(thing, readers = {}, until = null) {
   let now = NOW;
   const db = open(':memory:', { now: () => now });
   db.upsertTicket({ id: 'W-1', source: 'local', title: 'Land the change', job: 'build', intent: 'open', repo: 'app' });
   db.upsertTicket({ id: 'B-1', source: 'local', title: 'Another ticket', job: 'build', intent: 'closed', repo: 'app' });
   db.startRun({ id: 'W-1#1', ticket: 'W-1', job: 'build', lane: 'x', ttl: 60_000, runbook: { id: 'build', steps: [{ id: 'landed', kind: 'code', run: 'landed' }] } });
   db.setPr('W-1#1', 7); // the run is past its build: its change is pushed and waits to land
-  db.setStep('W-1#1', 'build/landed', 'waiting', { thing, until: time(now + 9 * HOUR) });
+  db.setStep('W-1#1', 'build/landed', 'waiting', { thing, until: until ?? time(now + 9 * HOUR) });
   db.moveRun('W-1#1', ['running'], 'waiting');
   assert.equal((await mootCheck(db, { readers })).ended.length, 1);
   now += 60_000;
@@ -75,7 +75,7 @@ test('a wait whose pull request is gone says what happened, and never names it b
 
 test('each other thing a wait can lose is said in the words of why it is gone', async () => {
   assert.equal(await card({ type: 'ticket', id: 'B-1' }), 'B-1 is done, waiting for the engine to go on');
-  assert.equal(await card({ type: 'question', ticket: 'B-1', round: 1, repo: 'app' }), 'B-1 is done, so its card shows no question, waiting for the engine to go on');
+  assert.equal(await card({ type: 'question', ticket: 'B-1', round: 1, repo: 'app' }, {}, question('B-1', 1)), 'B-1 is done, so its card shows no question, waiting for the engine to go on');
   assert.equal(await card({ type: 'process', machine: 'm', job: 'J-1' }, { machine: 'm' }), 'job J-1 is not in the database, waiting for the engine to go on');
   assert.equal(await card({ type: 'release', tool: 'tidy-tool', repo: 'app' }, { release: async () => false }), 'the release of tidy-tool cannot come: its tool is off the updater list, waiting for the engine to go on');
 });
