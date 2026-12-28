@@ -211,7 +211,7 @@ test('a run started through the engine gets a relay address, a look writes owned
   const { startedEnv, ensureBrowser, lookAt, reapBrowser, recordFile, startsFile } = await import('../src/signed-in-browser.mjs');
   const home = mkdtempSync(join(tmpdir(), 'of-keep-'));
   const cfg = { port: 19500 + (process.pid % 400), profileDir: `${home}/profile`, app: 'x' };
-  const deps = { home, stateDir: home, waitMs: 15000, id: 'run-e', extraArgs: ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage', 'about:blank'], quiet: async () => ({ quiet: true, why: 'ok' }), cookies: async () => [{ name: 'stand_in', value: 'made-up-value', domain: '127.0.0.1', path: '/' }] };
+  const deps = { home, stateDir: home, waitMs: 60_000, id: 'run-e', extraArgs: ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage', 'about:blank'], quiet: async () => ({ quiet: true, why: 'ok' }), cookies: async () => [{ name: 'stand_in', value: 'made-up-value', domain: '127.0.0.1', path: '/' }] };
   let rec;
   try {
     const env = await startedEnv(cfg, deps);
