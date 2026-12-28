@@ -429,8 +429,8 @@ export function builtins(adapters, rules = {}) {
         db.addEntry({ ticket: ticket.id, kind: 'finding', key: refusal, body: { error: mergeError, at: looked } });
         throw back({ ...s, mergeError });
       }
-      // A clean pull request the agent was told about at this commit and the engine cannot merge itself (a draft, behind main, no head read, no merge door): no new send-back says more, so the run waits for GitHub's next message.
-      if (s.on === 'green' && n !== null && sent) return holdOn({ pr: n, head: s.p.head ?? null, next: looked + QUIET_MS });
+      // A clean pull request whose head was not read, after the agent was told: no new send-back says more, so the run waits for GitHub's next message.
+      if (s.on === 'green' && n !== null && sent && !s.p?.head) return holdOn({ pr: n, head: s.p.head ?? null, next: looked + QUIET_MS });
       throw back(s);
     })),
     'github.deploy.done': async ({ db, run, ticket, outputs }) => {
