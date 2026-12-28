@@ -1,1 +1,0 @@
-The held board of the separate reader now reads the whole list again each time its stream comes back after a drop, so rows that changed while the stream was down no longer show as differences from a full read.
