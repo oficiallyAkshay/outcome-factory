@@ -436,3 +436,16 @@ test('a clean pull request still a draft at the commit its agent was told about 
   assert.equal(r.state, 'waiting', JSON.stringify(r));
   assert.equal(w.calls.filter(c => c.step.id === 'land').length, 2, 'told once at this commit, then the run waits');
 });
+
+test('a gate that found no passed test run for the head sends the agent back to push a new commit, never to edit the body or rerun', async () => {
+  const w = world({ prs: { 7: PR({ checks: { failing: ['gate'], pending: [], ran: ['52192094422'] } }) } });
+  w.db.startRun({ id: 'r1', ticket: 'A-1', job: 'build', runbook: SHIPPED });
+  w.db.setPr('r1', 7);
+  const s = await landingState({ db: w.db, run: 'r1', ticket: w.db.ticket('A-1'), outputs: {}, step: {}, adapters: w.adapters });
+  assert.equal(s.on, 'red');
+  const { landingFault } = await import('../src/landing.mjs');
+  const e = landingFault(s, { text: 'T', failure: { log: 'EDITED: true\nno passed run tested this head\nProcess completed with exit code 1.' } });
+  assert.match(e.sendBack, /Push a new commit/);
+  assert.match(e.sendBack, /Do not edit the pull request body or rerun the gate/);
+  assert.equal(landingFault(s, { text: 'T', failure: { log: 'other' } }).sendBack.includes('Push a new commit'), false);
+});
