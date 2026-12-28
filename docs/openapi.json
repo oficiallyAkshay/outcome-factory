@@ -415,6 +415,7 @@
           },
           "act": { "type": ["string", "null"], "description": "What the agent of the run's running step does now, in a few plain words; null when none." },
           "act_at": { "type": ["integer", "null"], "description": "When act was last written (ms since epoch)." },
+          "pool": { "type": ["integer", "null"], "description": "1 while a step the run's job runner started through Pool Shark has no agent session yet; null otherwise." },
           "end_reason": {
             "type": [
               "string",
