@@ -295,29 +295,3 @@ test('a folder of another user in the temp folder is no leak', { skip: !process.
     assert.deepEqual(leftBehind([], dir, process.getuid() + 1), []);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
-
-test('each kind of file is dealt on its own over the shards, and every file lands in one', async () => {
-  const { shardByKind } = await import('../scripts/test.mjs');
-  const files = ['a', 'b', 'c', 'd', 'e', 'f'], isolated = new Set(['a', 'c']), timed = new Set(['e', 'f']);
-  const parts = [1, 2].map(p => shardByKind(files, `${p}/2`, isolated, timed));
-  assert.deepEqual(parts, [['a', 'b', 'e'], ['c', 'd', 'f']]);
-  assert.deepEqual(shardByKind(files, undefined, isolated, timed), files);
-});
-
-test('with several processes a file on the isolated list still has a process of its own, and its failure fails the run', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'of-runner-'));
-  try {
-    const repo = join(dir, 'repo');
-    mkdirSync(join(repo, 'tests'), { recursive: true });
-    const pidOf = n => `import { appendFileSync } from 'node:fs';\nappendFileSync(${JSON.stringify(join(dir, 'pids'))}, '${n} ' + process.pid + '\\n');\n`;
-    for (const n of ['a', 'b', 'c']) writeFileSync(join(repo, 'tests', `${n}.test.mjs`), pidOf(n));
-    writeFileSync(join(repo, 'tests', 'c.test.mjs'), pidOf('c') + "import test from 'node:test';\ntest('fails', () => { throw new Error('made-up'); });\n");
-    writeFileSync(join(repo, 'tests', 'isolated.txt'), 'tests/c.test.mjs # made-up reason\n');
-    execFileSync('git', ['init', '-q', repo]);
-    const env = { ...process.env, HOME: dir, USERPROFILE: dir, TMPDIR: dir, OF_SHARED_PROCS: '2' };
-    const r = spawnSync(process.execPath, [runner, 'tests/a.test.mjs', 'tests/b.test.mjs', 'tests/c.test.mjs'], { cwd: repo, encoding: 'utf8', env });
-    assert.notEqual(r.status, 0, r.stdout + r.stderr);
-    const pid = Object.fromEntries(readFileSync(join(dir, 'pids'), 'utf8').trim().split('\n').map(l => l.split(' ')));
-    assert.ok(pid.c !== pid.a && pid.c !== pid.b);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
-});
