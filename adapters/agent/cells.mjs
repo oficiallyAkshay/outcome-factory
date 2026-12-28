@@ -63,7 +63,7 @@ export const PUSHFAULTS = 'pushfaults:'; // pushfaults:<ticket id> = the faults 
 // The counts in the slot count table (src/slot-counts.mjs), else the settings: remoteSlots.slots and burst.cells. Read on
 // every placement, so a change applies with no restart; a lower limit starts nothing new and lets running work finish.
 export const limitOf = (db, kind, fallback) => {
-  const v = db.slotCount?.(kind === 'remote' ? 'other-mac' : 'railway') ?? db.kv(`${LIMIT}${kind}`); // the slot count table; a row of an earlier version until the first start folds it in
+  const v = db.slotCount?.(kind === 'remote' ? 'production-mac' : 'railway') ?? db.kv(`${LIMIT}${kind}`); // the slot count table; a row of an earlier version until the first start folds it in
   return v === null ? fallback : Number(v);
 };
 

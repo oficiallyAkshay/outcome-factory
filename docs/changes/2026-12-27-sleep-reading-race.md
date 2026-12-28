@@ -1,0 +1,1 @@
+The hidden-window sleep reading no longer reports a difference when a board change lands while it reads: each side of the comparison is now a read that two reads in a row agree on, so only a list that stays different after waking counts.
