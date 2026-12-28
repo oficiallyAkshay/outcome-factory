@@ -11,9 +11,9 @@ import { tmpdir } from 'node:os';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { READERS, versionOf } from './trial.mjs';
 import { ensureWatcher, running, listFile } from './job-watcher.mjs';
+import { alive } from './proc-start.mjs';
 
 export const TRIAL_JOBS = 20;
-const alive = p => { try { process.kill(p, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
 const until = async (f, ms) => { const end = Date.now() + ms; while (!f()) { if (Date.now() > end) return false; await sleep(50); } return true; };
 const hit = (p, sig = 'SIGKILL') => { try { process.kill(p, sig); } catch {} };
 // What the watcher holds beyond a node that does nothing: on Linux its anonymous memory (the node program file is shared), elsewhere its

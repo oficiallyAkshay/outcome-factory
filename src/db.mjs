@@ -27,6 +27,7 @@ import { familyOf, classOf, causeOf, WAIT_DEFAULT_MS, OLD_MERGE_ALARM } from './
 import { MIRROR_FAILED } from './engine-alarm.mjs';
 import { isShortFault } from './error-kind.mjs';
 import { blobStore, cover, mirrorSteps, copyWhole, copyWholeAsync, sweepCopies, restoreFiles, filesDir, MARK } from './blobs.mjs';
+import { alive as runs } from './proc-start.mjs';
 
 
 // The types of the events a proof can wait for, beside a closed ticket.
@@ -607,7 +608,6 @@ export const checkDamage = async (file, { timeout = 10 * 60_000, onChild = null 
 const COPY_LIMIT = 30 * 60_000;
 // Removes what earlier copies left: half files and a copy that failed its check. No copy that any list shows has such a name.
 const LEFT = /^\d+-v\d+\.db(\.gz|\.files)?(\.\d+)?\.(part(-journal|-wal|-shm)?|bad)$/;
-const runs = pid => { try { process.kill(pid, 0); return true; } catch (e) { return e.code !== 'ESRCH'; } };
 // The age counts both ways: a half file dated in the future (the clock was set back) is no newer than one that old.
 function beingMade(dir, f) {
   const maker = /\.(\d+)\.part/.exec(f)?.[1];
