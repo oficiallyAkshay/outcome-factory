@@ -50,7 +50,7 @@ export const RAISED = {
 };
 const LOG_LINES = 50, TEXT = 2000, NONE = 'none';
 // Places that only report a fault: a record placed there says nothing of the cause, so a place is the first frame past them.
-export const REPORTERS = new Set(['src/faults.mjs', 'src/diagnose.mjs', 'src/posthog-watch.mjs']);
+export const REPORTERS = new Set(['src/faults.mjs', 'src/diagnose.mjs']);
 const SKIP = [...REPORTERS].map(f => ROOT + f);
 // The names of the failed checks in the words of a checks-failed error, for an error that carries no `failing` list.
 const checkNames = m => (/^checks failed on pull request \d+: (.+)$/i.exec(String(m ?? ''))?.[1] ?? '').split(',').map(x => x.trim()).filter(Boolean);

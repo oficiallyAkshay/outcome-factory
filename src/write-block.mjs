@@ -119,6 +119,7 @@ export function socketPatterns(policy = {}) {
   return out;
 }
 
+// A beacon is sent as an ordinary request the guard can hold, because the browser's own keep-alive path may not pass through Fetch.
 // A web socket is neither seen by Fetch nor stopped by every Chrome's blocked-URL list, so each document and worker also gets this script before
 // any page script runs: it replaces `WebSocket` with a version that throws for an address the patterns above block. The property cannot be
 // changed or deleted by the page.
@@ -132,9 +133,9 @@ const blocked = url => { let u; try { u = new URL(String(url), globalThis.locati
 const G = function WebSocket(url, protocols) { if (!new.target) return N(url, protocols); if (blocked(url)) throw new DOMException('refused: a web socket to a live app', 'SecurityError'); return Reflect.construct(N, protocols === undefined ? [url] : [url, protocols], new.target); };
 G.prototype = N.prototype; for (const k of ['CONNECTING', 'OPEN', 'CLOSING', 'CLOSED']) G[k] = N[k]; Object.defineProperty(G, '__guarded', { value: true });
 Object.defineProperty(globalThis, 'WebSocket', { value: G, writable: false, configurable: false });
-// A keep-alive request or a beacon may leave by a path the hold does not see in every Chrome: both are sent as plain requests instead.
-try { const F = globalThis.fetch; if (typeof F === 'function') globalThis.fetch = function fetch(input, init) { return F.call(this, input, init && init.keepalive ? { ...init, keepalive: false } : init); };
-  if (globalThis.navigator && typeof navigator.sendBeacon === 'function') Object.defineProperty(Navigator.prototype, 'sendBeacon', { configurable: true, writable: true, value: function sendBeacon(url, data) { try { globalThis.fetch(url, { method: 'POST', body: data === undefined ? null : data, credentials: 'include', mode: 'no-cors' }).catch(() => {}); return true; } catch { return false; } } }); } catch {} })();`;
+const nav = globalThis.navigator; const B = nav && nav.sendBeacon;
+if (B && !B.__guarded) { const sendBeacon = function sendBeacon(url, data) { try { fetch(url, { method: 'POST', body: data, mode: 'no-cors', credentials: 'include' }).catch(() => {}); return true; } catch { return false; } };
+  Object.defineProperty(sendBeacon, '__guarded', { value: true }); try { Object.defineProperty(Object.getPrototypeOf(nav), 'sendBeacon', { value: sendBeacon, writable: false, configurable: false }); } catch {} } })();`;
 }
 
 // The script goes into the page itself, at its response, before the document is made: a Page command of a target that has not run answers

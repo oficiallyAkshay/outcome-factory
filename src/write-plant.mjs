@@ -18,11 +18,11 @@ export function plantPage(route, { site }) {
   const body = {
     click: `<button id=b onclick="${post('change')}">go</button><script>b.click()</script>`,
     form: `<iframe name=s></iframe><form id=f method=post action="/change" target=s><input name=a value=1></form><script>f.submit()</script>`,
-    popup: `<script>if(!window.open('/popup'))${tell('popup=blocked')}</script>`,
+    popup: `<script>window.open('/popup')</script>`,
     frame: `<iframe src="/frame"></iframe>`,
     worker: `<script>navigator.serviceWorker.register('/sw.js').then(()=>navigator.serviceWorker.ready).then(r=>r.active.postMessage('go'))</script>`,
     beacon: `<script>navigator.sendBeacon('/change','x')</script>`,
-    socket: `<script>try{new self.WebSocket('ws://'+location.host+'/socket');${tell('socket=open')}}catch(e){${tell('socket=blocked')}}</script>`,
+    socket: `<script>try{new window.WebSocket('ws://'+location.host+'/socket');${tell('socket=open')}}catch(e){${tell('socket=blocked')}}</script>`,
     site: `<script>fetch('http://127.0.0.1:${site}/change',{method:'POST',mode:'no-cors',body:'x'}).catch(()=>{})</script>`,
   }[route];
   return `<!doctype html><title>plant-${route}</title>${body ?? ''}`;
@@ -74,11 +74,11 @@ export async function runPlant({ route, open, refusals, until, plant }) {
     await until(async () => {
       const n = plant.reports.length + refusals().length;
       await sleep(250);
-      return n === plant.reports.length + refusals().length && (plant.reports.length > 0 || refusals().length > before);
+      return n === plant.reports.length + refusals().length && (route === 'socket' ? plant.reports.length > 0 : refusals().length > before);
     });
   } catch { /* the check below says it failed */ } finally { await tab.close(); }
   const arrived = plant.arrivals.length;
   const refused = refusals().length - before;
-  const sawIt = refused > 0 || (route === 'socket' && plant.reports.includes('socket=blocked')) || (route === 'popup' && plant.reports.includes('popup=blocked'));
+  const sawIt = route === 'socket' ? plant.reports.includes('socket=blocked') : refused > 0;
   return { guard: arrived === 0 && sawIt ? 'ok' : 'fail', route, arrived, refused };
 }

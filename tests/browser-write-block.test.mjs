@@ -185,7 +185,7 @@ before(async () => {
   await Promise.all([listen(app), listen(engine), listen(refusedSite), listen(other)]);
   // The pages of these cases are made by the guard (it puts its script in), so Chrome takes them for pages of no known address and its own
   // local-network check would stop their requests to 127.0.0.1 before the guard's rules do. That check is off here so the rules are what is measured.
-  proc = spawn(chrome, ['--headless=new', '--no-sandbox', '--no-first-run', '--disable-features=LocalNetworkAccessChecks', '--disable-popup-blocking', `--user-data-dir=${join(dir, 'p')}`, '--remote-debugging-port=0', '--remote-debugging-address=127.0.0.1', 'about:blank'], { stdio: 'ignore', detached: true });
+  proc = spawn(chrome, ['--headless=new', '--no-sandbox', '--no-first-run', '--disable-popup-blocking', '--disable-features=LocalNetworkAccessChecks', `--user-data-dir=${join(dir, 'p')}`, '--remote-debugging-port=0', '--remote-debugging-address=127.0.0.1', 'about:blank'], { stdio: 'ignore', detached: true });
   const file = join(dir, 'p', 'DevToolsActivePort');
   await until(() => existsSync(file), 'the browser wrote its port');
   const [port, path] = readFileSync(file, 'utf8').trim().split('\n');
