@@ -2,7 +2,7 @@
 // web view, and for each job its wrapper (job-process.mjs), the wrapper's helpers (the group watcher), its agent (claude), each tool
 // server under the agent and the agent's commands. Resident memory (RSS) counts a shared page in each process that maps it, so the
 // total is an upper bound.
-import { execFileSync } from 'node:child_process';
+import { execFileSync, execFile } from 'node:child_process';
 import { basename } from 'node:path';
 
 const MB = 1024;
@@ -134,12 +134,28 @@ export function formatMemory(g) {
 }
 
 // Read the live tree. `serve` is the claimed engine's pid; with none, the first `of.mjs serve` process.
-export function readMemory({ serve, run = (cmd, args) => execFileSync(cmd, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024 }) } = {}) {
-  const procs = parsePs(run('ps', ['-axo', 'pid=,ppid=,rss=,command=']));
+const MAX_BUFFER = 64 * 1024 * 1024;
+const treeOf = (ps, serve) => {
+  const procs = parsePs(ps);
   serve ??= procs.find(p => /of\.mjs\s+serve(\s|$)/.test(p.command))?.pid;
   const s = procs.find(p => p.pid === serve);
-  const app = s && s.ppid > 1 ? s.ppid : null;
+  return { procs, serve, app: s && s.ppid > 1 ? s.ppid : null };
+};
+export function readMemory({ serve, run = (cmd, args) => execFileSync(cmd, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: MAX_BUFFER }) } = {}) {
+  const t = treeOf(run('ps', ['-axo', 'pid=,ppid=,rss=,command=']), serve);
   let web = [];
-  if (app && process.platform === 'darwin') { try { web = parseXpc(run('launchctl', ['print', `pid/${app}`])); } catch {} }
-  return groupMemory(procs, { serve, app, web });
+  if (t.app && process.platform === 'darwin') { try { web = parseXpc(run('launchctl', ['print', `pid/${t.app}`])); } catch {} }
+  return groupMemory(t.procs, { serve: t.serve, app: t.app, web });
+}
+
+// The same read for the engine's own timer: `ps` and `launchctl` run beside the engine's one thread and each ends at `timeout`, so a hot
+// machine with many jobs never holds the API, the tick or the front process's socket while they run (the 5 minute memory log called
+// them with execFileSync and no limit, and a slow `ps` held the engine until its watchdog ended it).
+export const READ_MS = 10_000;
+export const runBeside = (cmd, args, timeout = READ_MS) => new Promise((ok, no) => execFile(cmd, args, { encoding: 'utf8', timeout, killSignal: 'SIGKILL', maxBuffer: MAX_BUFFER }, (e, out) => (e ? no(e) : ok(out))));
+export async function readMemoryBeside({ serve, run = runBeside } = {}) {
+  const t = treeOf(await run('ps', ['-axo', 'pid=,ppid=,rss=,command=']), serve);
+  let web = [];
+  if (t.app && process.platform === 'darwin') { try { web = parseXpc(await run('launchctl', ['print', `pid/${t.app}`])); } catch {} }
+  return groupMemory(t.procs, { serve: t.serve, app: t.app, web });
 }

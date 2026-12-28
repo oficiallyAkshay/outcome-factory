@@ -401,11 +401,15 @@ export function healthTools(browser, { home = homedir(), stateDir, running = () 
     isTesting: c => /Chrome for Testing/.test(c) || (!!program && String(c).startsWith(program)),
     tabs: async () => (rec()?.keeper ? (await order('orphans', {})).tabs : []),
     sweep: () => order('sweep', {}),
+    owned: () => order('owned', {}).then(x => x.owned),
     running,
     quiet: pid => quietChecks(pid, null, deps),
+    quietNow: async () => { const r = rec(); return r ? quietChecks(r.pid, null, deps) : null; },
     plant: async () => { const k = rec()?.keeper; return k ? plantLook(browser, k, 'check', null, { ...deps, stateDir, home }) : null; },
   };
 }
+// What a planted look opens for an app of the settings: its address and its signed-in mark. null when one is not set.
+export const checkSite = a => (a?.address && a.signedIn ? { address: a.address, signedInMark: a.signedIn } : null);
 // The agent environment, starting the browser when it is set to be started.
 // A run with no browser need starts none: it only learns of one already running (or why there is none).
 export async function startedEnv(browser, deps, { need = true } = {}) {

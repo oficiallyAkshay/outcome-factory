@@ -170,3 +170,14 @@ t2('a copy refused with EPERM falls back to a plain read and write, and a second
     assert2.throws(() => copyCookieFile(jn(d, 'a'), jn(d, 'c'), () => { throw Object.assign(new Error('x'), { code: 'ENOENT' }); }), /x/);
   } finally { rm(d, { recursive: true, force: true }); }
 });
+
+t2('a cookie import refused for want of Full Disk Access is raised as an owner alarm, any other failure as a fix alarm', async () => {
+  const { importAlarm } = await import('../src/sign-in.mjs');
+  const { classOf } = await import('../src/alarm-classes.mjs');
+  const keys = [];
+  importAlarm((k) => keys.push(k), 'demo-app', new Error("the import did not finish: macOS refuses the read of the Chrome cookie file (EPERM): give the engine's program Full Disk Access"));
+  importAlarm((k) => keys.push(k), 'demo-app', new Error('the import did not finish: no cookie file in the profile folder'));
+  assert2.deepEqual(keys, ['engine:sign-in-access:demo-app', 'engine:sign-in:demo-app']);
+  assert2.equal(classOf(keys[0]), 'owner');
+  assert2.equal(classOf(keys[1]), 'fix');
+});

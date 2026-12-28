@@ -6,6 +6,9 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync, existsSync, readFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runHealth, checkHealth, plantedLooks, readClosed, healthLine } from '../src/browser-health.mjs';
+import { checkSite } from '../src/signed-in-browser.mjs';
+import { readSite } from '../src/browser-live-check.mjs';
+import { browserLoad, browserReimport } from '../src/sign-in-live.mjs';
 
 const NOW = 1_800_000_000_000;
 function setup() {
@@ -229,4 +232,41 @@ test('a run that needs the browser waits while the check keeps it closed, and a 
     rmSync(join(s.stateDir, 'browser-closed.json'));
     await assert.rejects(startedEnv({ ...s.ctx.browser, app: '/nonexistent/chrome' }, { home: s.root, stateDir: s.stateDir, id: 'r', chrome: () => null }), e => !/closed it/.test(e.message));
   } finally { s.done(); }
+});
+
+test('a planted look records the quiet checks and the tab owners it saw, and a failed quiet check shows', async () => {
+  const s = setup();
+  try {
+    const looks = [], checks = [{ name: 'no-window', ok: true }];
+    const base = { ...s.ctx, apps: ['example'], start: async () => ({}), readPage: async () => ({ ok: true, owned: true }), plant: async () => ({ guard: 'ok', route: 'form' }), quietNow: async () => ({ quiet: true, why: 'ok', checks }), cleanup: async () => {}, lookLine: l => looks.push(l) };
+    await plantedLooks(base);
+    await plantedLooks({ ...base, readPage: async () => ({ ok: true, owned: false }), quietNow: async () => ({ quiet: false, why: 'window-on-screen', checks: [{ name: 'no-window', ok: false }] }) });
+    assert.equal(looks[0].owned, true); assert.equal(looks[0].quiet, true); assert.deepEqual(looks[0].checks, checks);
+    assert.equal(looks[1].owned, false); assert.equal(looks[1].quiet, false); assert.equal(looks[1].why, 'window-on-screen');
+  } finally { s.done(); }
+});
+
+test('a planted look reads the mark the settings name, signedIn', () => {
+  assert.deepEqual(checkSite({ address: 'https://example.com/', signedIn: 'Sign out' }), { address: 'https://example.com/', signedInMark: 'Sign out' });
+  assert.equal(checkSite({ address: 'https://example.com/' }), null);
+  assert.equal(checkSite(undefined), null);
+});
+
+test('the tab owners are asked while the page is still open', async () => {
+  const calls = [];
+  class WS { constructor() { setTimeout(() => this.onopen?.({}), 0); } send(t) { const { id, method } = JSON.parse(t); setTimeout(() => this.onmessage?.({ data: JSON.stringify({ id, result: method === 'Runtime.evaluate' ? { result: { value: true } } : { data: '' } }) }), 0); } close() {} }
+  const was = globalThis.WebSocket; globalThis.WebSocket = WS;
+  try {
+    const fetchImpl = async u => { calls.push(u.includes('/json/new') ? 'open' : 'close'); return { json: async () => ({ id: 't', webSocketDebuggerUrl: 'ws://127.0.0.1:1/t' }) }; };
+    const r = await readSite('http://127.0.0.1:1', { address: 'https://example.com/', signedInMark: 'x' }, { fetchImpl, whileOpen: async () => { calls.push('owned'); return true; } });
+    assert.equal(r.ok, true); assert.equal(r.owned, true); assert.deepEqual(calls, ['open', 'owned', 'close']);
+  } finally { globalThis.WebSocket = was; }
+});
+
+test('the sign-in check starts the browser with the engine\'s state folder, so its quiet checks are kept there', async () => {
+  const seen = [], stop = async (_b, d) => { seen.push(d?.stateDir); return { ok: false, reason: 'off' }; };
+  const b = { apps: { example: { address: 'https://example.com/' } } };
+  assert.deepEqual(await browserLoad(b, 'example', { stateDir: '/s', start: stop }), { error: 'off' });
+  await assert.rejects(browserReimport(b, 'example', { stateDir: '/s', start: stop }), /off/);
+  assert.deepEqual(seen, ['/s', '/s']);
 });
