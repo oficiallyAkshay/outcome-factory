@@ -345,7 +345,7 @@ const FORMS = {
   releases: ['releases check --shipped|--culprits [--repo <owner/name>]'],
   slots: ['slots set <production-mac|railway|this-mac> <n>', 'slots check --three-counts|--sheets|--unnamed|--old-marks|--mac-starts|--unexplained', 'slots why', 'slots holds [--json] [--release <text>]'],
   stops: ['stops --repeats|--no-cause|--moot-waits|--old-waits [--hours n]', 'stops --hours <n> --unsaved'],
-  faults: ['faults --hours <n> --untyped|--unknown', 'faults --reports', 'faults --closed-early', 'faults --audit-reads', 'faults --root-tickets', 'faults --stayed-gone'],
+  faults: ['faults --hours <n> --untyped|--unknown', 'faults --reports [--list]', 'faults --closed-early', 'faults --audit-reads', 'faults --root-tickets', 'faults --stayed-gone'],
   proof: ['proof audit [--judged-numbers [--list] | --no-evidence [--list]', '  | --standard [--count]]', 'proof convert [--apply]', 'proof shape [--fix]', 'proof scenarios', 'proof waits', 'proof agent-reads --hours <n> --typed|--unchanged|--unread-repeats'],
   service: ['service [install|start|stop|status|uninstall]'],
   schema: ['schema check <file...> [--schema id]'],
@@ -1287,7 +1287,7 @@ const commands = {
     if (o['closed-early']) { const cfg = loadConfig(o.config), db = open(cfg.db); try { { const list = closedEarlyList(db, { policy: cfg.policy }); for (const x of list) console.log(`${x.id} ${x.reason}${x.waiting ? ` (${x.waiting} waits)` : ''}`); return console.log(list.length); } } finally { db.close(); } }
     for (const [flag, count] of [['audit-reads', auditReads], ['root-tickets', rootTickets], ['stayed-gone', stayedGone]]) if (o[flag]) { const cfg = loadConfig(o.config), db = open(cfg.db); try { return console.log(count(db)); } finally { db.close(); } } // src/posthog-record.mjs
     const hours = o.hours === undefined ? 24 : Number(o.hours);
-    if (o.reports) { const cfg = loadConfig(o.config), db = open(cfg.db); try { console.log(reportsLines(db).join('\n')); } finally { db.close(); } return; }
+    if (o.reports) { const cfg = loadConfig(o.config), db = open(cfg.db); try { const out = reportsLines(db); console.log((o.list ? out : out.slice(0, 1)).join('\n')); } finally { db.close(); } return; }
     if (!(o.untyped || o.unknown) || !(hours > 0)) return usageError(usageOf(['faults']));
     const cfg = loadConfig(o.config), db = open(cfg.db);
     try { console.log(o.unknown ? unknownCount(db, hours, { tries: cfg.policy?.unknownTries }) : untypedCount(db, hours)); } finally { db.close(); }
