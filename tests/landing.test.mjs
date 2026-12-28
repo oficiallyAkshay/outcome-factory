@@ -448,3 +448,11 @@ for (const [name, extra] of [['behind main', { behind: true }], ['a draft', { re
     assert.deepEqual(w.calls.map(c => c.step.id), ['make', 'land', 'land'], 'the agent is sent back as before, then the engine waits');
   });
 }
+
+test('a clean pull request still a draft at the commit its agent was told about waits for GitHub, and is not sent back again and again', async () => {
+  const w = world({ turns: [(_, x) => { x.prs[7] = PR({ refused: 'draft' }); }] });
+  let r = await w.job(SHIPPED);
+  for (let i = 0; i < 6 && r.state === 'waiting'; i++) { w.later(15 * 60_000); r = await w.job(SHIPPED); }
+  assert.equal(r.state, 'waiting', JSON.stringify(r));
+  assert.equal(w.calls.filter(c => c.step.id === 'land').length, 2, 'told once at this commit, then the run waits');
+});

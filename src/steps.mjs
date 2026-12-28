@@ -429,6 +429,8 @@ export function builtins(adapters, rules = {}) {
         db.addEntry({ ticket: ticket.id, kind: 'finding', key: refusal, body: { error: mergeError, at: looked } });
         throw back({ ...s, mergeError });
       }
+      // A draft or a branch behind main, that the agent was told at this commit and that is unchanged: no new send-back says more, so the run waits for GitHub's next message.
+      if (s.on === 'green' && n !== null && sent && (s.p?.refused === 'draft' || s.p?.behind)) return holdOn({ pr: n, head: s.p.head ?? null, next: looked + QUIET_MS });
       throw back(s);
     })),
     'github.deploy.done': async ({ db, run, ticket, outputs }) => {
