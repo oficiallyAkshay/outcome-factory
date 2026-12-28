@@ -38,11 +38,15 @@ export async function lightLook(base, token = 'trial') {
 // A hidden window: opens the stream, ends it (it sleeps), then wakes and reads the list. Nothing is read while it sleeps, and the list
 // it reads then is the one it read before when the board did not change.
 export async function sleepLook(base, token = 'trial') {
-  const h = { authorization: `Bearer ${token}` }, text = async () => { const r = await fetch(`${base}/api/tickets?limit=1000`, { headers: h }); return { change: r.headers.get('x-change'), body: await r.text() }; };
-  const before = await text(), ac = new AbortController();
+  const h = { authorization: `Bearer ${token}` }, one = async () => { const r = await fetch(`${base}/api/tickets?limit=1000`, { headers: h }); return { change: r.headers.get('x-change'), body: await r.text() }; };
+  // A read made while the board changes can hold an older list under a newer change number (the number is written after the list is built).
+  // A reading counts only when two reads in a row agree on both, so a change that lands in the middle of one read is no fault; a list that
+  // stays different after waking still shows as a difference.
+  const settled = async () => { let last = await one(); for (let i = 0; i < 5; i++) { const next = await one(); if (next.change === last.change && next.body === last.body) return next; last = next; } return last; };
+  const before = await settled(), ac = new AbortController();
   const stream = await fetch(`${base}/api/stream`, { signal: ac.signal, headers: h });
   ac.abort(); try { await stream.body?.cancel(); } catch { /* ended */ }
-  const after = await text();
+  const after = await settled();
   const moved = before.change !== after.change; // the board changed while it slept: the readings differ for a reason, no fault
   return { checks: 2, mismatches: moved || before.body === after.body ? 0 : 1, reads: 0, moved };
 }
