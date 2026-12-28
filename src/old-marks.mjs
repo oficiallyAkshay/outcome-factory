@@ -86,4 +86,3 @@ export function checkOldMarks(db, { settings = {}, now = db.now() } = {}) {
   if (!tries.length) n++;
   return n;
 }
-export { ENGINE };

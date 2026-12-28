@@ -14,20 +14,6 @@ export const PLACES = { here: 'this machine', other: 'the other machine', cells:
 const HAS = JSON.parse(readFileSync(new URL('./places.json', import.meta.url), 'utf8')); // what each place has by name: data, never a name in code
 const only = repos => (repos ?? []).map(r => `repo:${r}`);
 
-// What a machine's own sheet says it has: each flag the sheet holds as true gives its name, a Mac sheet gives a Mac, and no time limit gives a
-// long run. A flag a sheet leaves out or sets false gives nothing, and `lacks` of the sheet gives the reason of each thing the machine lacks.
-export const hasFromSheet = sheet => {
-  const n = HAS.sheet, out = [];
-  for (const k of ['browser', 'board', 'engine', 'app']) if (sheet?.[k] === true) out.push(n[k]);
-  if (sheet?.os === 'mac') out.push(n.mac);
-  if (sheet && sheet.minutes === null) out.push(n.long);
-  return out;
-};
-// The things a sheet's checks say its machine lacks, each with its reason: [{ name, why }].
-export const lackedBySheet = sheet => {
-  const has = hasFromSheet(sheet);
-  return Object.values(HAS.sheet).filter(x => !has.includes(x)).map(name => ({ name, why: String(sheet?.lacks?.[name] ?? 'its check does not report it').slice(0, 200) }));
-};
 export const hasOf = (r = {}) => Object.fromEntries(Object.keys(PLACES).map(p => [p, [...HAS[p], ...(p === 'cells' ? only(r.railwayOnly) : [])]]));
 // The needs of each repository, by its key: its own setting and railwayOnly.
 export const repoNeedsOf = (r = {}, repos = {}) => {
