@@ -1941,6 +1941,9 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     triesOf: run => st('SELECT id, run, step, n, ticket, machine, sheet, needs, inputs, start, "end", ended, why, reach FROM tries WHERE run=? ORDER BY id').all(run).map(t => ({ ...t, needs: t.needs == null ? null : JSON.parse(t.needs) })),
     // The tries of a ticket and step that ended `lacked` (src/may-host.mjs).
     lackedTries: (ticket, step) => (step == null ? st("SELECT id, run, step, ticket, machine, sheet, inputs, why, reach FROM tries WHERE ticket=? AND ended='lacked'").all(ticket) : st("SELECT id, run, step, ticket, machine, sheet, inputs, why, reach FROM tries WHERE ticket=? AND step=? AND ended='lacked'").all(ticket, step)),
+    // Every lacked try, and the end of one's lack (src/old-marks.mjs): it stays in the table as a failed try and bars no place.
+    lackedAll: () => st("SELECT id, why FROM tries WHERE ended='lacked'").all(),
+    tryLackOver: id => st("UPDATE tries SET ended='failed', reach=NULL WHERE id=? AND ended='lacked'").run(id).changes === 1,
     // The rows `slots check --unnamed` counts (src/tries.mjs).
     firstTry: () => st('SELECT min(start) AS at FROM tries').get().at ?? null,
     triesSince: since => st('SELECT t.id, t.run, t.step, t.machine, t.sheet, t.ended, t.start, r.state AS runState FROM tries t LEFT JOIN runs r ON r.id=t.run WHERE t.start>=? OR t.ended IS NULL').all(since),
@@ -2156,7 +2159,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       // calls that carry their own epoch), so a writer added later is fenced without anyone remembering to list it.
       const free = new Set(['on', 'off', 'wake', 'now', 'ticket', 'board', 'outcome', 'outcomes', 'tickets', 'lines', 'checkIns', 'watched', 'proofLines', 'removedLines', 'findings', 'alarms', 'alarmRows', 'alarmed', 'keyed', 'entries', 'questionView', 'allLines', 'capacityUntil', 'guardReason', 'heat', 'pr', 'openQuestion', 'openQuestionIds', 'workQuestionIds',
         'blob', 'runInputs', 'runRecord', 'runTickets', 'lastEnds', 'firstDone', 'inTx', 'writes', 'pendingEvents', 'nextEventRetry', 'run', 'runbookOf', 'runs', 'activeSteps', 'openRuns', 'checkingRuns', 'step', 'runSteps', 'forRun', 'lessonId', 'lessonRefusal',
-        'lessons', 'lessonsFor', 'slotCount', 'slotRows', 'sheetRows', 'outboundLogs', 'outboundLast', 'kvKeys', 'kvPrefixed', 'triesOf', 'refusalNote', 'refusalRows', 'lackedTries', 'firstTry', 'triesSince', 'triesFrom', 'sentSteps', 'slotRuns', 'slotRowsLeft', 'allCheckIns', 'children', 'parentIds', 'page', 'changesAfter', 'topChange', 'countAfter', 'stageCounts', 'stoppedIds', 'runsIn', 'runsOf', 'runsEndedSince', 'endedRunMarks', 'doneRuns', 'runsEndedAfter',
+        'lessons', 'lessonsFor', 'slotCount', 'slotRows', 'sheetRows', 'outboundLogs', 'outboundLast', 'kvKeys', 'kvPrefixed', 'triesOf', 'refusalNote', 'refusalRows', 'lackedTries', 'lackedAll', 'firstTry', 'triesSince', 'triesFrom', 'sentSteps', 'slotRuns', 'slotRowsLeft', 'allCheckIns', 'children', 'parentIds', 'page', 'changesAfter', 'topChange', 'countAfter', 'stageCounts', 'stoppedIds', 'runsIn', 'runsOf', 'runsEndedSince', 'endedRunMarks', 'doneRuns', 'runsEndedAfter',
         'entrySeq', 'failCount', 'eventsKeyed', 'entriesAfter', 'filedOutcomes', 'stops', 'recordOf', 'recordedTickets', 'inputsNow', 'event', 'eventSeen', 'eventsOf', 'waitingStep', 'commitFiles', 'accountUsage', 'accountUntil', 'renewClaim', 'setLessonRules', 'close', 'viewMemo']);
       const h = { ...api };
       for (const m of Object.keys(api))

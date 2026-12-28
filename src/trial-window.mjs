@@ -90,6 +90,10 @@ export async function windowTrialAtStart({ guard, name = 'sleep', dbFile, lanes,
     guard.register();
     if (guard.valid(name) || guard.entry(name).override === 'off') return guard.active(name) ? 'new' : 'old';
     await (name === 'sleep' ? runSleepTrial : runLightWindowTrial)({ guard, dbFile, lanes, serve, now });
-  } catch { /* the section stays as it was; the next start tries again */ }
+  } catch (e) {
+    // A trial that throws leaves no record by itself, so the file would show nothing and the cause would be lost: keep a failed record
+    // (no check ran) and one false reading that name the cause. The next start tries again, since a failed record is no valid one.
+    try { guard.record(name, { checks: 0, mismatches: 0, error: String(e?.message ?? e).slice(0, 200) }); guard.reading(name, { ok: false, detail: `the trial did not run: ${String(e?.message ?? e).slice(0, 120)}` }); } catch { /* the file cannot be written */ }
+  }
   return guard.active(name) ? 'new' : 'old';
 }
