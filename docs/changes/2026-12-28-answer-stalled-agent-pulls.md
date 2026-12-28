@@ -1,0 +1,1 @@
+The stale pull request pass now acts after 30 minutes instead of an hour: a pull request with only cancelled checks has its checks run again, and one that fails or conflicts with main sends its ticket back to an agent.

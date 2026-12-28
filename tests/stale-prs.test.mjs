@@ -7,7 +7,7 @@ const H = 3600_000, NOW = 100 * H;
 const CLEAN = { state: 'open', head: 'aaa', checks: { failing: [], pending: [] } };
 const RED = { state: 'open', head: 'bbb', checks: { failing: ['gate'], pending: [] } };
 const DIRTY = { state: 'open', head: 'ccc', conflicting: true, checks: { failing: [], pending: [] } };
-const hub = (prs, reads) => ({ merged: [], async openPrsAged() { return prs; }, async pr(n) { return reads[n]; }, async mergePr(n, head) { this.merged.push([n, head]); } });
+const hub = (prs, reads) => ({ merged: [], reran: [], async rerunFailed(n) { this.reran.push(n); }, async openPrsAged() { return prs; }, async pr(n) { return reads[n]; }, async mergePr(n, head) { this.merged.push([n, head]); } });
 const board = () => {
   const db = open(':memory:');
   for (const id of ['T-1', 'T-2', 'T-3', 'T-4']) db.upsertTicket({ id, source: 'tracker', job: 'build', intent: 'open' });
@@ -49,4 +49,26 @@ test('readiness: unsettled, pending and missing checks are no answer', () => {
   assert.equal(readiness({ state: 'open', checks: { pending: ['gate'] } }), null);
   assert.equal(readiness({ state: 'open', behind: true, checks: {} }), 'dirty');
   assert.equal(readiness({ state: 'merged' }), null);
+});
+
+test('a pull request with only cancelled checks, open over 30 minutes with no run, gets its checks run again and no agent', async () => {
+  const db = board(), CUT = { state: 'open', head: 'ddd', checks: { failing: ['scope', 'gate'], pending: [], cancelledAt: 1 } };
+  const g = hub([pr(2, { created: NOW - 31 * 60_000 })], { 2: CUT });
+  await pass(db, g);
+  await pass(db, g);
+  assert.deepEqual(g.reran, [2]);
+  assert.deepEqual(db.pendingEvents(), []);
+});
+
+test('a cancelled pull request that also conflicts goes back to an agent', async () => {
+  const db = board(), g = hub([pr(3)], { 3: { ...DIRTY, checks: { failing: ['gate'], pending: [], cancelledAt: 1 } } });
+  await pass(db, g);
+  assert.deepEqual(g.reran, []);
+  assert.deepEqual(db.pendingEvents().map(e => e.ticket), ['T-3']);
+});
+
+test('a failed pull request is answered after 30 minutes, not an hour', async () => {
+  const db = board(), g = hub([pr(2, { created: NOW - 35 * 60_000 })], { 2: RED });
+  await pass(db, g);
+  assert.deepEqual(db.pendingEvents().map(e => e.ticket), ['T-2']);
 });
