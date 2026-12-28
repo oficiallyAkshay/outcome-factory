@@ -90,13 +90,14 @@ export function watchIdleWaits(db, { free, limitMs = IDLE_WAIT_MS, state, now = 
     state.seen = 0;
     // An alarm left from before the engine's start is cleared by the restart, not by the cause going away: no recovery (each deploy
     // used to count one, so the alarm pass saw a cause that "keeps coming back").
-    if (db.alarmed(IDLE_ALARM).count) db.clearAlarm(IDLE_ALARM, { counted: !starting });
+    if (db.alarmed(IDLE_ALARM).count) { db.clearAlarm(IDLE_ALARM, { counted: !starting && !!state.raised }); state.raised = false; }
     return got;
   }
   state.seen = (state.seen ?? 0) + 1;
   if (state.seen < 2) return got;
   if (db.alarmed(IDLE_ALARM).count) return got; // raised once: it stays as it was said until it clears
   db.alarm({ key: IDLE_ALARM, text: idleText(got, free) });
+  state.raised = true; // only an alarm this process raised can recover here; one left by an earlier process clears with no recovery
   const log = (db.kvJson(IDLE_LOG) ?? []).filter(t => now - t < KEEP_MS);
   db.kvJson(IDLE_LOG, [...log, now].slice(-KEEP_ROWS));
   return got;
