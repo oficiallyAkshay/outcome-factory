@@ -186,7 +186,9 @@ Code reads every typed proof; the proof check's session reads only judged-text p
 the configured model), is told each proof's source, where it is read and the method of its last good check-in, and changes nothing.
 An open owner question holds only the proofs of the lines it names (`watch`). An answer the engine cannot read goes back to the same
 session with the reason, twice; then each proof gets an unread check-in with that reason, and the owner is never asked. A met proof
-closes its line (state met, the tracker's tick) and emits "proof met".
+closes its line (state met, the tracker's tick) and emits "proof met". When a ticket under a line closes, the line's proof is read once
+more (the wake), on top of its own clock. A read where the data has not landed yet is pending: it files nothing and resets no count. A
+`work` fix for a red proof after a merge names the last merged ticket under the line and its pull request.
 
 The After rows of an outcome are checked as a set when its text is read: a row that closes a cycle (`a` after `b` after `a`, a line
 after itself) is stored as `after: { reason }` on each line it holds, such as

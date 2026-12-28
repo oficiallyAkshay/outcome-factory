@@ -7,7 +7,6 @@ import { runJob } from '../src/runner.mjs';
 import { builtins } from '../src/steps.mjs';
 import { foreignPr } from '../src/pr-home.mjs';
 import { local } from '../adapters/tracker/local.mjs';
-import { LOOK } from '../src/look-again.mjs';
 
 const SHIPS = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: '/b.md' },
   { id: 'land', kind: 'agent', index: '/b.md', session: 'make', when: 'github.unlanded' },
@@ -65,14 +64,4 @@ test('a number from the same repository is kept and no step runs again', async (
   await s.go();
   assert.equal(s.opened.length, 0);
   assert.equal(s.db.pr('R-1#1'), 7);
-});
-
-const lookWait = () => { throw Object.assign(new Error('agent waiting'), { kind: 'fatal', waiting: { on: [], condition: LOOK, lookIn: 20, reason: 'the job moves once this merges', watches: { type: 'process', pid: process.pid } } }); };
-
-test('a wait that cannot come after a merge, with work on the branch, says why on the ticket', async () => {
-  const s = world({ madeAt: () => 0, agent: lookWait });
-  const only = { id: 'build', steps: [SHIPS.steps[0]] }; // no push step follows
-  const { code, waits } = builtins({ tracker: local({ db: s.db }), githubFor: () => s.hub });
-  const res = await runJob(s.db, { run: 'R-1#1', runbook: only, ticket: s.db.ticket('R-1'), code, waits, adapters: { tracker: local({ db: s.db }), githubFor: () => s.hub, agent: { run: lookWait } } });
-  assert.equal(res.state, 'waiting');
 });

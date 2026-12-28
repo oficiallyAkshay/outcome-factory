@@ -67,6 +67,10 @@ A start that waits 10 minutes starts without a place and says so on stderr. The 
 
 Back to the [README](../../README.md) · [all commands](./)
 
+## Cookie import
+
+`src/cookie-import.mjs` reads the owner's own Chrome cookies, read only, and loads the cookies of the sites a run names into the worker's browser over DevTools. `adapters.agent.browser.from` names the profile folder inside the Chrome folder (default `Default`). The cookie file is copied with its `-wal` and `-journal` to a temporary folder, read there and deleted, so the owner's Chrome is never locked or changed. The key comes from the keychain item `Chrome Safe Storage`; the first read shows the owner the macOS approval window. A value that does not decrypt is left out and counted. Each import writes one line of counts, never a name or a value, to `browser-imports.jsonl` beside `work.db` (newest 1,000 kept): `at`, `ok`, `sites`, `cookies`, `skipped`, `prompt`, `same`, `kept`. After a refused key read there is no second prompt within the hour.
+
 ## Apps and the browser block
 
 `adapters.agent.browser.apps` names the apps a ticket may need: `{ "<name>": { "address": "https://app.example.com", "signedIn": "<text or selector only a signed-in page has>", "repo": "<repository key>", "reads": ["<addresses that read with POST>"], "keepAlive": ["<addresses that keep a login alive>"], "signOut": ["<sign-out addresses>"] } }`. Only `address` is required. It also names the site whose cookies the engine imports for a run. The name `repo` is kept: it means the app of the ticket's repository.
@@ -82,3 +86,5 @@ A ticket's text may hold one fenced block, in JSON:
 `changes` is optional, and each app in it is in `apps`. A ticket with a block needs the signed-in browser, so it runs only on a machine whose sheet has the browser flag. A ticket with the `needs:` label for it and no block keeps the need. The words of a ticket never give or take the need. A block that is not valid JSON gives no need, and the ticket gets one note that names the line.
 
 A run that finds it needs an app its block lacks ends blocked with `"needs": { "app": "<name>" }`. When the settings hold the app, the engine adds it to the block and starts the step again, with no question. This happens once for each app. An app the settings lack becomes one question that names it. The engine does not yet enforce `changes`.
+
+When the engine ends the worker browser, it sends SIGTERM and waits until the browser and every process whose command line names the worker folder have ended, up to `adapters.agent.browser.endWaitMs` milliseconds (default 5000). It then sends SIGKILL to what is left and waits again, and only then deletes the folder. A folder that still cannot be deleted is recorded as a `reap` line in `browser-starts.jsonl` (the cause and the last part of the path) and tried again at the next check. A process that does not name the worker folder is never signalled.

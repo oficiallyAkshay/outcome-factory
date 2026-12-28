@@ -400,6 +400,15 @@ test('a clean pull request whose mergeability GitHub has not settled is waited f
   assert.deepEqual(merged, [[7, 'h1']]);
 });
 
+test('a clean pull request held by checks that also fail on main is waited for after one send-back, not sent back again and again', async () => {
+  const w = world({ turns: [(_, x) => { x.prs[7] = PR({ checks: { failing: [], pending: [], cancelled: [], onMain: ['gate'] } }); }] });
+  w.hub.mergePr = async () => { throw new Error('must not merge'); };
+  let r = await w.job(SHIPPED);
+  for (let i = 0; i < 6; i++) { w.later(15 * 60_000); r = await w.job(SHIPPED); }
+  assert.equal(r.state, 'waiting', JSON.stringify(r));
+  assert.deepEqual(w.calls.map(c => c.step.id), ['make', 'land', 'land'], 'the agent is sent back as before, then the engine waits');
+});
+
 test('a clean pull request the engine could not merge sends its agent back with the reason GitHub gave', async () => {
   const w = world({ turns: [(_, x) => { x.prs[7] = PR(); }] });
   w.hub.mergePr = async () => { throw new Error('Pull request is not mergeable: a review thread is unresolved'); };
@@ -429,6 +438,17 @@ test('a merge GitHub refuses the same way at the same commit waits for GitHub, a
   assert.ok(w.calls.filter(c => c.step.id === 'land').length === 3, 'the agent is told with the reason once, then the run waits, not on every look');
 });
 
+for (const [name, extra] of [['behind main', { behind: true }], ['a draft', { refused: 'draft' }]]) {
+  test(`a clean pull request that is ${name} is waited for after one send-back, not sent back again and again`, async () => {
+    const w = world({ turns: [(_, x) => { x.prs[7] = PR(extra); }] });
+    w.hub.mergePr = async () => { throw new Error('must not merge'); };
+    let r = await w.job(SHIPPED);
+    for (let i = 0; i < 6; i++) { w.later(15 * 60_000); r = await w.job(SHIPPED); }
+    assert.equal(r.state, 'waiting', JSON.stringify(r));
+    assert.deepEqual(w.calls.map(c => c.step.id), ['make', 'land', 'land'], 'the agent is sent back as before, then the engine waits');
+  });
+}
+
 test('a merge GitHub refuses with new words each time at the same commit does not send the agent back again and again', async () => {
   const w = world({ turns: [(_, x) => { x.prs[7] = PR(); }] });
   let n = 0;
@@ -445,6 +465,19 @@ test('a clean pull request still a draft at the commit its agent was told about 
   for (let i = 0; i < 6 && r.state === 'waiting'; i++) { w.later(15 * 60_000); r = await w.job(SHIPPED); }
   assert.equal(r.state, 'waiting', JSON.stringify(r));
   assert.equal(w.calls.filter(c => c.step.id === 'land').length, 2, 'told once at this commit, then the run waits');
+});
+
+test('a gate that found no passed test run for the head sends the agent back to push a new commit, never to edit the body or rerun', async () => {
+  const w = world({ prs: { 7: PR({ checks: { failing: ['gate'], pending: [], ran: ['52192094422'] } }) } });
+  w.db.startRun({ id: 'r1', ticket: 'A-1', job: 'build', runbook: SHIPPED });
+  w.db.setPr('r1', 7);
+  const s = await landingState({ db: w.db, run: 'r1', ticket: w.db.ticket('A-1'), outputs: {}, step: {}, adapters: w.adapters });
+  assert.equal(s.on, 'red');
+  const { landingFault } = await import('../src/landing.mjs');
+  const e = landingFault(s, { text: 'T', failure: { log: 'EDITED: true\nno passed run tested this head\nProcess completed with exit code 1.' } });
+  assert.match(e.sendBack, /Push a new commit/);
+  assert.match(e.sendBack, /Do not edit the pull request body or rerun the gate/);
+  assert.equal(landingFault(s, { text: 'T', failure: { log: 'other' } }).sendBack.includes('Push a new commit'), false);
 });
 
 test('a clean pull request with checks that fail on main too, told once at its commit, waits for GitHub and is not sent back again and again', async () => {
