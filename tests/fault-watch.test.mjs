@@ -226,3 +226,10 @@ test('a landing fix whose pull request is merged or closed stays closed, and is 
   await landingFixReturns(b.db, b.adapters);
   assert.equal(b.reads, 1);
 });
+
+test('--closed-early counts done fault fixes with no end record also when no fix was ever confirmed', () => {
+  const b = board();
+  b.db.setIntent('F', 'closed');
+  assert.equal(b.db.ticket('F').stage, 'done');
+  assert.deepEqual(closedEarlyList(b.db, { now: b.at() }), [{ id: 'F', reason: 'step-never-ran' }]);
+});

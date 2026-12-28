@@ -1,0 +1,1 @@
+A fault fix is held open from its merge on every board, also on a board whose build runbook has no deploy step: the hold now starts at the landed step instead of the optional deployed step, so a merged fix no longer closes about one second after it lands. `faults --closed-early` now counts every done fix that was not confirmed, also when no fix was ever confirmed.

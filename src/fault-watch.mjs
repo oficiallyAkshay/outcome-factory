@@ -222,12 +222,10 @@ export function earlyReason(db, fix, { now = db.now(), policy = DEFAULT_POLICY }
 export function closedEarlyList(db, { policy = DEFAULT_POLICY, now = db.now() } = {}) {
   const fixes = faultFixes(db), done = id => db.ticket(id)?.stage === 'done';
   const confirmed = fixes.filter(f => done(f) && (endOf(db, f)?.body?.read?.reason === 'confirmed' || confirmation(db, f, { now, policy }).ok));
-  const doneAt = f => endOf(db, f)?.body?.read?.at ?? db.keyed('diagnose:').find(e => e.kind === 'made' && e.body?.id === f)?.at ?? 0;
-  const since = confirmed.length ? Math.min(...confirmed.map(doneAt)) : null;
   const out = [];
   for (const f of fixes) {
     const e = endOf(db, f), reason = e?.body?.read?.reason;
-    if (done(f) && since != null && doneAt(f) >= since && !confirmed.includes(f) && !['reverted', 'duplicate', 'cancelled-by-owner'].includes(reason)) out.push({ id: f, reason: earlyReason(db, f, { now, policy }) ?? 'not-confirmed' });
+    if (done(f) && !confirmed.includes(f) && !['reverted', 'duplicate', 'cancelled-by-owner'].includes(reason)) out.push({ id: f, reason: earlyReason(db, f, { now, policy }) ?? 'not-confirmed' });
     else if (confirmed.includes(f) && reason === 'confirmed' && againOf(db, f).some(r => r.at > e.at) && ended(db.ticket(f))) out.push({ id: f, reason: 'fault-returned' });
     else if (reason === 'unconfirmed' && db.keyed(`${K.pass}${rk(db, f)}:`).length) out.push({ id: f, reason: 'ended-unconfirmed-with-pass' });
     // A ticket the running engine's hold still keeps waiting on a fix it holds: the planner and the router would have freed it.
