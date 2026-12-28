@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Outcome Factory API",
-    "version": "0.20.0",
+    "version": "0.21.0",
     "description": "Read the work database, follow changes live, and send events. See docs/api.md."
   },
   "servers": [
@@ -2081,7 +2081,7 @@
     },
     "/api/tickets/{id}/ci": {
       "get": {
-        "summary": "The pull request a ticket made and its checks, read from GitHub now: pr, url, state, checks (name, status, conclusion, url) and ci (pass, fail, pending or none). A ticket with no pull request answers pr null.",
+        "summary": "The pull request a ticket made and its checks, read from GitHub now: pr, url, state, checks (name, status, conclusion, url, started, completed) and ci (pass, fail, pending or none). A ticket with no pull request answers pr null.",
         "parameters": [
           {
             "name": "id",
@@ -2143,6 +2143,16 @@
                           },
                           "url": {
                             "type": "string"
+                          },
+                          "started": {
+                            "type": ["string", "null"],
+                            "format": "date-time",
+                            "description": "GitHub's start of the check as ISO 8601; null when GitHub gives none."
+                          },
+                          "completed": {
+                            "type": ["string", "null"],
+                            "format": "date-time",
+                            "description": "GitHub's end of the check as ISO 8601; null when GitHub gives none."
                           }
                         }
                       }
