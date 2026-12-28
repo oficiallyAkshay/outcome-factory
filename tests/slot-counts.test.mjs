@@ -182,3 +182,22 @@ test('slots check --three-counts prints 0 on a clean board and 1 for each plante
   s.db.slotAdd({ name: 'spare', old: null, value: 1, source: 'command' });
   assert.equal(checkThreeCounts(s.db, { ...used, 'this-mac': 6 }), 4, 'a name that is none of the three');
 });
+
+test('slots check reads 0 when a railway seed came before the old total rows and the switch', () => {
+  const s = setup();
+  s.db.slotAdd({ name: 'railway', old: null, value: 2, source: 'first start' });
+  s.db.slotAdd({ name: 'total', old: null, value: 6, source: 'first start' });
+  s.db.slotAdd({ name: 'other-mac', old: null, value: 2, source: 'first start' });
+  s.db.slotAdd({ name: 'total', old: 6, value: 7, source: 'command' });
+  s.db.slotAdd({ name: 'production-mac', old: null, value: 3, source: 'first start' });
+  s.db.slotAdd({ name: 'this-mac', old: null, value: 4, source: 'first start' });
+  assert.equal(checkThreeCounts(s.db, { 'production-mac': 3, railway: 2, 'this-mac': 4 }), 0);
+  s.db.slotAdd({ name: 'other-mac', old: 2, value: 3, source: 'command' });
+  assert.equal(checkThreeCounts(s.db, { 'production-mac': 3, railway: 2, 'this-mac': 4 }), 1, 'an old row after the switch');
+});
+
+test('slots check --counts is a second name for --three-counts', () => {
+  const s = setup(), bin = fileURLToPath(new URL('../bin/of.mjs', import.meta.url));
+  const out = execFileSync('node', [bin, '--config', s.file, 'slots', 'check', '--counts'], { env: { ...process.env, OF_HOME: s.dir }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  assert.equal(out.trim(), '1');
+});

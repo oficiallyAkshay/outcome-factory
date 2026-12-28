@@ -1,7 +1,8 @@
 // The API: reads the work database, takes events, and serves the app's page, so the app needs no server of its own.
 import { pressStart, pressEnd, PressError, isPlanted, PLANTED_OPEN } from './chat-presses.mjs';
 import { watchingLabel } from './fault-watch.mjs';
-import { startPress, endPress } from './page-press.mjs';
+import { startPress, endPress, pressesOf, PLACE_HINT } from './page-press.mjs';
+import { PLANTED_TICKET } from './page-planted.mjs';
 import { pageOf, pageUrl, pageName, pageIdOf, namePages, rangeOf, typeOfPage } from './pages.mjs';
 import * as phone from './phone.mjs';
 import * as push from './push.mjs';
@@ -20,7 +21,7 @@ import { cellView, remoteHold, seats, limitOf, cells, burstCells } from './place
 import { LIMIT, stopBurst, startBurst, openBurst } from './burst.mjs';
 import { crossingOf } from './ring.mjs';
 import { setBlockers } from './old-links.mjs';
-import { layoutOf, listed, modeOf, nameOf, MODES } from './lanes.mjs';
+import { layoutOf, listed, ranked, modeOf, nameOf, MODES } from './lanes.mjs';
 import { readLayout, writeItem } from './layout.mjs';
 import { retryRefused } from './refused-call.mjs';
 import { createHooks, trackerHealth, readRaw, readBytes } from './intake.mjs';
@@ -350,8 +351,8 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
   // `changes`: { on, fault, reading } of the `changes` memory change (bin/of.mjs passes its trial guard); off by default, as it ships.
   const watcher = createWatcher(db, { ...stream, log, label: labelOf, view: rows => placed(rows.map(t => db.ticket(t.id) ?? t)), changes: changes && { ...changes, rows: () => placedAll() } });
   let root = null; // the real page folder, chosen on each page load: a new version installed meanwhile never mixes into one load
-  const layout = (lanes, slots, pools, side) => ({ ...layoutOf(lanes, slots, pools), ...(side && { side }) });
-  let L = layout(lanes, slots, pools, sideJobs);
+  const layout = (lanes, slots, pools, side, order) => ({ ...layoutOf(lanes, slots, pools, order), ...(side && { side }) });
+  let L = layout(lanes, slots, pools, sideJobs, laneOrder);
   // The free places a reason line counts with (src/place.mjs seats): a ticket passed over for a place says so, not "starts next".
   const seat = () => seats(db, { remote: facts().remote ?? null, total: L.total });
   // A write to the live limits from a build session is refused, and the refusal is kept beside the changes (src/caller.mjs).
@@ -378,7 +379,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     try { return await fn({ run: tailscaleRun ?? phone.tailscale(), file: configFile, enginePort: server.address()?.port }); }
     catch (e) { throw e.status ? e : httpError(409, e.message); }
   };
-  let order = laneOrder ?? []; // the saved list order of the work streams (PUT /api/lanes/order): reads only, never the scheduler
+  let order = laneOrder ?? []; // the saved list order of the work streams (PUT /api/lanes/order): the lists use it, and L ranks the streams by it
   const capacityUntil = () => { const t = db.capacityUntil(); return t > db.now() ? t : null; };
   // The one pause is the controller's: the engine passes `paused`, a function that asks it. A file the watcher has not accepted is no pause.
   const isPaused = () => facts().paused || (capacityUntil() ? `starts wait until ${clock(capacityUntil(), { now: db.now() })}, capacity` : db.guardReason() || false);
@@ -1099,13 +1100,13 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     { method: 'POST', path: '/api/tickets/:id/answer', handler: async ({ params, req, res }) => {
       await ownerOnly(req, 'answers a question');
       if (!db.ticket(params.id)) throw httpError(404, 'no ticket');
-      const { round, choice = null, text = '', by, card, kept } = await body(req);
+      const { round, choice = null, text = '', by, via, card, kept } = await body(req);
       const q = db.entries(params.id, 'question').find(e => e.round === round);
       if (!q) throw httpError(409, 'no question in that round');
       if (choice !== null && !q.body.choices?.some(c => (c.label ?? c) === choice)) throw httpError(400, 'choice is not one the question offers');
       if (typeof text !== 'string' || (choice === null && !text.trim())) throw httpError(400, 'a choice or text is required');
       // One event per round, whose answer the controller writes when it reads it: the same answer again is a replay, another is a 409, never dropped.
-      const ev = { key: `ui:answer:${params.id}:${round}`, source: 'ui', type: 'answer', ticket: params.id, payload: { round, choice, text, ...(by === 'owner' ? { by } : {}), ...(typeof card === 'string' ? { card } : {}), ...(Array.isArray(kept) ? { kept: kept.filter(n => typeof n === 'string').slice(0, 50) } : {}) } };
+      const ev = { key: `ui:answer:${params.id}:${round}`, source: 'ui', type: 'answer', ticket: params.id, payload: { round, choice, text, ...(by === 'owner' ? { by } : {}), ...(via === 'command' ? { via } : {}), ...(typeof card === 'string' ? { card } : {}), ...(Array.isArray(kept) ? { kept: kept.filter(n => typeof n === 'string').slice(0, 50) } : {}) } };
       const a = db.entries(params.id, 'answer').find(e => e.round === round);
       const stored = a?.body ?? (db.addEvent(ev) ? null : db.event(ev.key).payload);
       const read = () => { for (const d of documentsOf(q.body)) markRead(db, params.id, d); }; // his answer is a read of what the question held (owner only: ownerOnly above)
@@ -1151,6 +1152,21 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       const b = await body(req);
       const port = Number(/:(\d+)$/.exec(req.headers.host ?? '')?.[1] ?? server.address()?.port) || undefined;
       json(res, 200, await startPress(db, { ticket: params.ticket, round: params.round, place: b.place, planted: b.planted === true, port, startServer: pageServer?.start, stopping: () => closing }));
+    } },
+    // The routes the app calls (web/ctl/pagepress.js): the start with { round, url } and the end with { press, loaded }. The app does not say where it
+    // was pressed, so the planted press leaves its place in the store; a press that gets a reason has no end call, so it is ended here.
+    { method: 'POST', path: '/api/tickets/:id/page/press', handler: async ({ params, req, res }) => {
+      const b = await body(req), planted = params.id === PLANTED_TICKET;
+      const port = Number(/:(\d+)$/.exec(req.headers.host ?? '')?.[1] ?? server.address()?.port) || undefined;
+      const r = await startPress(db, { ticket: params.id, round: b.round, place: b.place ?? (planted ? db.kv(PLACE_HINT) : null), planted, sent: b.url, port, startServer: pageServer?.start, stopping: () => closing });
+      if (!r.ok) endPress(db, r.press, { result: 'reason' });
+      json(res, 200, r);
+    } },
+    { method: 'POST', path: '/api/tickets/:id/page/press/end', handler: async ({ params, req, res }) => {
+      const b = await body(req), n = Number(b.press), cur = pressesOf(db).find(x => x.n === n && x.ticket === params.id);
+      if (!cur) throw httpError(404, 'no such press');
+      const p = endPress(db, n, b.loaded === true ? { result: 'loaded', title: cur.title, url: cur.sent ?? cur.url } : { result: 'failed' });
+      json(res, 200, { press: p.n, result: p.result });
     } },
     // The end of a press: loaded (the new tab showed the page's own title at the recorded address), reason (the app showed the reason) or failed.
     { method: 'POST', path: '/api/presses/:id/end', handler: async ({ params, req, res }) => {
@@ -1341,10 +1357,12 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       watcher.config();
       json(res, 200, laneView());
     } },
-    // The order the app lists the work streams in: every lane id once. It writes laneOrder alone, so every lane field stays.
+    // The order the app lists the work streams in and they start work in: every lane id once. It writes laneOrder alone, so every
+    // lane field stays.
     { method: 'PUT', path: '/api/lanes/order', handler: async ({ req, res }) => {
       if (!configFile) throw httpError(409, 'no config file');
       order = saveLaneOrder(configFile, await body(req));
+      L = { ...L, lanes: ranked(L.lanes, order) }; // the forecast reads it now; the config reload brings it to the scheduler
       watcher.config();
       json(res, 200, laneView());
     } },
@@ -1834,7 +1852,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
   server.door = door; // the one ticket door for the engine's own runs: a build that gives a filing plan in its result (src/end-checks.mjs)
   server.publish = () => { passAt = Date.now(); return syncEngine(); }; // the engine calls it after each tick
   server.changed = () => { syncEngine(); watcher.config(); }; // the controller's pause or guard reason changed (it is a meta write: no row sends a frame)
-  server.configure = next => { L = layout(next.lanes ?? [], next.machineSlots ?? next.slots, next.pools ?? [], next.sideJobs); order = next.laneOrder ?? []; machine.configure(next.meters, next.guard); syncEngine(); watcher.config(); };
+  server.configure = next => { order = next.laneOrder ?? []; L = layout(next.lanes ?? [], next.machineSlots ?? next.slots, next.pools ?? [], next.sideJobs, order); machine.configure(next.meters, next.guard); syncEngine(); watcher.config(); };
   server.routes = [...routes.map(({ method, path }) => ({ method, path })), ...hooks.names.map(n => ({ method: 'POST', path: `/hooks/${n}` }))];
   const close = server.close.bind(server);
   server.close = cb => { closing = true; clearInterval(npmWatch); watcher.close(); previews.stopAll(); return close(cb); };

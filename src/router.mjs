@@ -631,21 +631,24 @@ function baseOf(db, L, fresh, inc) {
   for (const id of [...urgent]) up(ctx.byId.get(ctx.byId.get(id)?.parent)); // parents of tickets the first pass lifted
   const cap = Object.fromEntries([...L.lanes, ...L.pools].map(x => [x.id, x.slots]));
   const used = usage(db, L, B, running);
-  // Lanes by outcomes keep their rank (a higher lane goes first) and their minimum (a lane below it goes first).
+  // Lanes by outcomes keep their rank (a higher lane goes first: src/lanes.mjs ranked) and their minimum (a lane below it goes first).
   const rank = Object.fromEntries([...L.lanes, ...L.pools].map(x => [x.id, x.rank ?? 0]));
+  const byOrder = L.lanes.some(l => l.byOrder), pooled = new Set(L.pools.map(p => p.id));
+  const streamRank = t => { const at = B.route(t); return rank[byOrder && pooled.has(at) ? B.place.get(outcomeKey(t))?.lane : at] ?? 0; };
   const min = Object.fromEntries([...L.lanes, ...L.pools].map(x => [x.id, x.min ?? 0]));
   // A ticket that holds up work in a higher lane borrows that lane's rank, so a blocker never starves in a slow lane.
   const lent = new Map();
   const lend = (t, r) => { for (const b of t.blockers ?? []) { const bt = ctx.byId.get(b); if (bt && !settled(bt) && !(lent.get(b) >= r)) { lent.set(b, r); lend(bt, r); } } };
-  for (const t of all) if (!settled(t) && B.route(t)) lend(t, rank[B.route(t)]);
-  return { running, inc, busy, all, ctx, urgent, B, cap, used, rank, min, lent };
+  for (const t of all) if (!settled(t) && B.route(t)) lend(t, streamRank(t));
+  const rankOf = t => Math.max(streamRank(t), lent.get(t.id) ?? -Infinity); // the one rank the start plan and the forecast sort by
+  return { running, inc, busy, all, ctx, urgent, B, cap, used, rankOf, min, lent };
 }
 
 // The start order the Home forecast reads: Urgent (with its lifted blockers and parents), then the lane's rank (a blocker borrows the
 // rank of the work it holds up), then the outcome's turn. The same rule the start plan sorts by, so the forecast cannot drift from it.
 export function startOrder(db, L) {
-  const { urgent, B, rank, lent, inc } = planMemo(db, `base:${JSON.stringify([L.lanes, L.pools])}`, () => baseOf(db, L, false, new Set()));
-  const turn = byTurn(B, inc), rankOf = t => Math.max(rank[B.route(t)] ?? 0, lent.get(t.id) ?? -Infinity);
+  const { urgent, B, rankOf, inc } = planMemo(db, `base:${JSON.stringify([L.lanes, L.pools])}`, () => baseOf(db, L, false, new Set()));
+  const turn = byTurn(B, inc);
   return (a, b) => urgent.has(b.id) - urgent.has(a.id) || rankOf(b) - rankOf(a) || turn(a, b);
 }
 
@@ -671,7 +674,7 @@ function planState(db, L, { fresh = false, resuming = new Set(), alone = false, 
     base = planMemo(db, `base:${sig}:${JSON.stringify([L.lanes, L.pools])}`, () => baseOf(db, L, false, new Set()), BASE_TABLES);
     if ([...resuming].some(id => { const t = base.ctx.byId.get(id); return t && !base.busy.has(id) && urgentCounts(base.B, L, t, true) !== urgentCounts(base.B, L, t, false); })) base = baseOf(db, L, false, resuming);
   }
-  const inc = fresh ? base.inc : resuming, { busy, all, B, cap, rank, min, lent, running } = base, urgent = base.urgent;
+  const inc = fresh ? base.inc : resuming, { busy, all, B, cap, rankOf, min, running } = base, urgent = base.urgent;
   const ctx = base.ctx, used = { ...base.used };
   // The hold of each ticket is read once for the change of the board; a run that goes on is asked as a ready ticket.
   // The hold of each ticket is kept across changes of the board and dropped by the change columns of the tables (holdCache): a step
@@ -702,7 +705,6 @@ function planState(db, L, { fresh = false, resuming = new Set(), alone = false, 
   const sideOnly = quick && !anyFree && !resuming.size;
   const pool = sideOnly ? (anyCap ? live.filter(t => SIDE_JOBS.has(t.job) && !busy.has(t.id) && holdOf(t, false) === null && B.route(t) && !B.unplaced(t)) : []) : fresh ? asked : [...new Map([...[...inc].map(id => ctx.byId.get(id)).filter(t => t && asked.includes(t)), ...(alone ? [] : open())].map(t => [t.id, t])).values()];
   const turn = byTurn(B, inc);
-  const rankOf = t => Math.max(rank[B.route(t)], lent.get(t.id) ?? -Infinity);
   const seat = L.seat;
   // Two tickets that each hold a waiting run take their slot in the order of the walk over waiting runs (slotOrder), so the plan that
   // asks for the slot (fits) and the walk agree: finished work does not stand behind a younger build.

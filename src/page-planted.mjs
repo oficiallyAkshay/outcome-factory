@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { DAY } from './time.mjs';
 import { keepPage } from './pages.mjs';
 import { ask } from './questions.mjs';
-import { PLACES, pressesOf } from './page-press.mjs';
+import { PLACES, PLACE_HINT, pressesOf } from './page-press.mjs';
 
 export const PLANTED_TICKET = 'press-test';
 const HTML = '<!doctype html><title>Press test page</title><p>The page the engine presses Open page on, to check that it opens.</p>';
@@ -47,6 +47,7 @@ export async function plantedPress(db, { drive, stopServer = null, now = Date.no
     const place = nextPlace(db), stopped = !!stopServer && stopFirst(db, now());
     if (stopped) await stopServer();
     const before = pressesOf(db).length;
+    db.kv(PLACE_HINT, place);
     try { await drive({ place, ticket, round }); } catch (e) {
       const n = (Number(db.kvKeys('press:').at(-1)?.slice(6)) || 0) + 1, t = now();
       db.kvJson(`press:${String(n).padStart(9, '0')}`, { n, ticket, round, place, planted: true, started: t, ended: t, ms: 0, stoppedServer: stopped, result: 'failed', answer: null, drive: String(e?.message ?? e).slice(0, 200) });

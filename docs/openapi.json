@@ -2709,7 +2709,8 @@
           "round": { "type": "integer", "minimum": 1 },
           "choice": { "type": ["string", "null"], "description": "The label of one of the question's choices." },
           "text": { "type": "string", "description": "Free text; needed when there is no choice." },
-          "by": { "type": "string", "enum": ["owner"], "description": "Sent by the app when the owner himself pressed the answer; kept on the answer entry, never for a planted test question." },
+          "by": { "type": "string", "enum": ["owner"], "description": "Sent by the app, and by outcome-factory answer, for the owner's own answer; kept on the answer entry, never for a planted test question." },
+          "via": { "type": "string", "enum": ["command"], "description": "Sent by outcome-factory answer beside by; kept on the answer entry. The app sends none." },
           "card": { "type": "string", "enum": ["page", "file"], "description": "With by: the new page card or file card that was pressed; kept on the answer entry. The old card sends none." } } } } } },
         "responses": {
           "201": { "description": "Answer recorded.", "content": { "application/json": { "schema": { "type": "object", "properties": { "round": { "type": "integer" }, "added": { "type": "boolean" } } } } } },
@@ -2777,6 +2778,27 @@
           "200": { "description": "The end record.", "content": { "application/json": { "schema": { "type": "object", "properties": { "press": { "type": "integer" }, "result": { "type": "string" } } } } } },
           "400": { "description": "result is not one of the three.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "404": { "description": "No such press.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
+    "/api/tickets/{id}/page/press": {
+      "post": {
+        "summary": "A press of Open page as the app makes it: { round, url }. The same check and start record as the question press. The ticket of the engine's own test question is recorded as a planted press, at the place the planted press is driving. A press that gets a reason is ended at once as a reason.",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "requestBody": { "content": { "application/json": { "schema": { "type": "object", "properties": { "round": { "type": "integer" }, "url": { "type": "string", "description": "The address the app will open; the end counts as failed when it differs from the recorded one." } } } } } },
+        "responses": {
+          "200": { "description": "The check. press is the number the end call names.", "content": { "application/json": { "schema": { "type": "object", "required": ["ok", "press"], "properties": { "ok": { "type": "boolean" }, "url": { "type": "string" }, "reason": { "type": "string" }, "press": { "type": "integer" } } } } } }
+        }
+      }
+    },
+    "/api/tickets/{id}/page/press/end": {
+      "post": {
+        "summary": "The end of a press as the app reports it: { press, loaded }. loaded true means the new tab opened the recorded address; anything else is a failed press.",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["press"], "properties": { "press": { "type": "integer" }, "loaded": { "type": "boolean" } } } } } },
+        "responses": {
+          "200": { "description": "The end record.", "content": { "application/json": { "schema": { "type": "object", "properties": { "press": { "type": "integer" }, "result": { "type": "string" } } } } } },
+          "404": { "description": "No such press on this ticket.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
         }
       }
     },
@@ -4298,7 +4320,7 @@
     },
     "/api/lanes/order": {
       "put": {
-        "summary": "Save the order the app lists the work streams in (the config key laneOrder). Body: { ids }, every lane id once. Only laneOrder is written: every field of every lane stays, lanes by label too. GET /api/lanes, GET /api/filing and GET /api/stats then list the lanes in this order; a lane added later comes after the named ones, in config order. The order changes no routing, slots or scheduling order.",
+        "summary": "Save the order the app lists the work streams in and they start work in (the config key laneOrder). Body: { ids }, every lane id once. Only laneOrder is written: every field of every lane stays, lanes by label too. GET /api/lanes, GET /api/filing and GET /api/stats then list the lanes in this order; a lane added later comes after the named ones, in config order. The first stream listed starts work first: the saved order stands in place of the lanes' rank. It applies with no restart, stops no running build, and changes no routing or slots.",
         "security": [{ "bearer": [] }],
         "requestBody": {
           "required": true,

@@ -14,6 +14,18 @@ Every command reads `--config <file>` (default `outcome-factory.json` in the cur
 
 Back to the [README](../../README.md) · [all commands](./)
 
+## Which stream starts first
+
+When slots come free, the work stream that is first in the saved list order starts work first. The app saves that order with `PUT /api/lanes/order`, as the config key `laneOrder`. With no saved order, each lane's `rank` decides (the higher first; missing is 0). With a saved order, `rank` is not read, and a stream the order does not name comes after every named one. The start plan and the Home forecast use the same rule.
+
+- An Urgent ticket goes before every stream.
+- A ticket that holds up work of a stream higher in the order takes that stream's place.
+- A proof check or a review takes a free slot of its stream before a new build of that stream.
+- A stream high in the order may fill its own slots. A stream lower down that has a `min` still gets that minimum first.
+- A pool has no place in the order: with a saved order, a pool's ticket takes the place of the work stream of its outcome.
+
+A new order applies at the next pass, with no restart. It stops no running build and moves none: it decides only what takes the next free slot.
+
 ## Remote slots
 
 `adapters.agent.remoteSlots` lets some runs do their agent steps on another machine. It names one job-runner command and how many runs may be there at once:

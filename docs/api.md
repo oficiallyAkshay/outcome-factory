@@ -24,7 +24,7 @@ Each `stopped` stage entry records its cause in `cause`: `person` (a person's ca
 | `ready` | Open and buildable (it has a job and is not a gate), with no open run. |
 | `new` | Held, or open with nothing to build. |
 
-An Urgent ticket (`priority` 1) goes before every other ready ticket, whatever its lane, lane rank, outcome order or
+An Urgent ticket (`priority` 1) goes before every other ready ticket, whatever its lane, the lane's place in the order, outcome order or
 own rank, and takes a free slot of its lane before any lane's minimum; a build that is not Urgent gives its slot up to
 it. Its open blockers rank as Urgent too. It needs no outcome: a scoped install still reads it. A pause still stops it.
 
@@ -662,7 +662,7 @@ another origin than the engine's, which is another origin than the engine's, so 
 only its own files). Only a request from the engine machine with no proxy header opens it; it is never public and its address holds no secret. Videos answer
 range requests with 206. `GET /api/blobs/:hash` is as before: HTML downloads and never shows.
 
-**A press of Open page** is checked and recorded. Before it opens a tab, the app calls `POST /api/questions/:ticket/:round/press` with `{ "place": "needs"|"graph"|"sheet" }`. The engine writes the start record, asks for the page at its own host name (a real request) and answers `{ ok: true, url, press }`, or `{ ok: false, reason, press }` with one plain sentence: the page was removed, the page server did not start, or the engine is stopping. When nothing answers at the page's address, the engine starts the page server and waits up to 10 seconds. The app then calls `POST /api/presses/:id/end` with `{ "result": "loaded"|"reason"|"failed", "title", "url" }` (`id` is `press`): `loaded` means the new tab showed the page's own title at the recorded address, `reason` that the app showed the sentence. `outcome-factory questions check presses` counts them ([questions](reference/questions.md)). The API version is 0.18.0.
+**A press of Open page** is checked and recorded. Before it opens a tab, the app calls `POST /api/questions/:ticket/:round/press` with `{ "place": "needs"|"graph"|"sheet" }`. The engine writes the start record, asks for the page at its own host name (a real request) and answers `{ ok: true, url, press }`, or `{ ok: false, reason, press }` with one plain sentence: the page was removed, the page server did not start, or the engine is stopping. When nothing answers at the page's address, the engine starts the page server and waits up to 10 seconds. The app then calls `POST /api/presses/:id/end` with `{ "result": "loaded"|"reason"|"failed", "title", "url" }` (`id` is `press`): `loaded` means the new tab showed the page's own title at the recorded address, `reason` that the app showed the sentence. The app calls the same two steps as `POST /api/tickets/:id/page/press` with `{ round, url }` and `POST /api/tickets/:id/page/press/end` with `{ press, loaded }`; a press that gets a reason is ended by the engine at once. `outcome-factory questions check presses` counts them ([questions](reference/questions.md)). The API version is 0.18.0.
 
 A question can ask for a preview of its commit: `preview: { commit }` (a commit sha of 7 to 40 hexadecimal characters; an agent gives it in its RESULT line beside `page`).
 `POST /api/chat-presses` with `{ ticket, place }` records the start of a press on Chat about this question and answers `201` with `{ id, at }`. `place` is `needs` (the Needs page), `graph` or `mac` (the Mac app). `POST /api/chat-presses/:id/end` with `{ outcome, reason? }` records its end (`reason` is optional text, kept to 200 characters, shown in `--why` for a failed press): `ready` (the field takes text and Send can be pressed), `closed` (the closed note showed) or `failed`; a second end answers `409`. Each press keeps one start record and one end record, and `outcome-factory questions check chat-opens` counts them. The engine's own planted press uses the same two calls on the planted questions (`planted-chat-open`, `planted-chat-closed`): they are no tickets, `GET /api/questions/:ticket/chat` answers for them with no messages, and `POST` refuses them with `409`, so no model is called. API version 0.17.0.
@@ -724,6 +724,8 @@ choice the question does not offer or for neither a choice nor text. A free note
 
 The app also sends `"by": "owner"` and, for a new page or file card, `"card": "page"` or `"file"`. The answer entry then keeps `by` and `card` beside `choice` and `text`; the proof of the real-reviews-used line counts them. The old card sends no `card`, and an answer by the supervisor or a build, or to a planted test question, never keeps either field.
 
+[`outcome-factory answer`](reference/answer.md) sends `"by": "owner"` and `"via": "command"`. The answer entry keeps `via`, so this answer can be told apart from one sent in the app, and its tracker post ends with `(sent with outcome-factory answer)`. It sends no `card`.
+
 ### What changed in a file since the version read
 
 A question that carries a plan or report gives each versioned file a `since` field. The engine keeps, for each ticket and file name, the versions the owner read: a version is read when he answers the question that held it, or when the app reports that he closed its card after he opened its text. An answer or a close from a build session or the chat marks nothing (`403`). The card compares with the last read version older than the one it shows, so a second look at the same question still shows the changes.
@@ -759,7 +761,7 @@ Claim-to-done is `ended - started` of runs that ended `done`, newest first: the 
 
 ## Throughput
 
-`GET /api/throughput` gives every figure the Home page needs in one read, so a phone on a mobile network reads the board's tickets and run history no more. It is under 50 KB on a board of 5,000 tickets and answers in under 200 ms. The queue is played forward in the scheduler's own order (Urgent first, then the lane's rank, the outcome's turn and the ticket's rank), with each place's slots, the machine total and the blockers. Each ticket takes the measured slot hours of its job, so every hour is an estimate that moves as work finishes. The answer is kept with the board and built again when the board changes.
+`GET /api/throughput` gives every figure the Home page needs in one read, so a phone on a mobile network reads the board's tickets and run history no more. It is under 50 KB on a board of 5,000 tickets and answers in under 200 ms. The queue is played forward in the scheduler's own order (Urgent first, then the [work stream order](reference/lanes.md#which-stream-starts-first), the outcome's turn and the ticket's rank), with each place's slots, the machine total and the blockers. Each ticket takes the measured slot hours of its job, so every hour is an estimate that moves as work finishes. The answer is kept with the board and built again when the board changes.
 
 ```json
 {
@@ -890,7 +892,7 @@ Preflight `OPTIONS` answers `204`. The `x-total-count` and `x-change` headers ar
 `GET /api/lanes` gives each lane and pool with its `slots`, `used` and `mode`, the slots the scheduler uses now (`total`) and
 the machine total (`cap`, the most one lane can use). `POST /api/lanes/:id` with `{ "slots": 6 }`, `{ "mode": "off" }` or both
 writes the lane's config key; the scheduler and the `slots` of `/api/stats` use it on the next tick, with no restart. Slots of
-the live lanes that add up to more than `cap` are not refused: higher-ranked work goes first. A lane with `0` slots starts
+the live lanes that add up to more than `cap` are not refused: the work of the stream that is [first in the order](reference/lanes.md#which-stream-starts-first) goes first. A lane with `0` slots starts
 nothing until it has a slot again.
 
 `GET /api/lanes` and `GET /api/cells` also give `heat`: `machines`, the machines that are hot now (`this machine`, or the other
@@ -967,12 +969,12 @@ names made from an id included) answers 400 with the reason and writes nothing. 
 `GET /api/stats` and `GET /api/throughput` (`streams`) give the `name` beside the `id`; `PUT /api/lanes` and `PUT /api/lanes/order` keep it.
 A rename applies with no restart and sends the `config` message.
 
-`PUT /api/lanes/order` with `{ "ids": ["web", "ops", "rest"] }` saves the order the app lists the work streams in, as the config
-key `laneOrder`. It names every lane id once: an unknown id, a missing one or one named twice answers 400 with the reason. It
+`PUT /api/lanes/order` with `{ "ids": ["web", "ops", "rest"] }` saves the order the app lists the work streams in and they start
+work in, as the config key `laneOrder`. It names every lane id once: an unknown id, a missing one or one named twice answers 400 with the reason. It
 writes `laneOrder` alone, so every field of every lane stays, lanes by label too. `GET /api/lanes`, `GET /api/filing` and
 `GET /api/stats` list the lanes in that order; a lane the order does not name (one added later) comes after the named ones, in
-config order. The order changes only how lanes are listed: never which lane a ticket goes to, the slots, or the order the
-scheduler gives slots.
+config order. The first one listed [starts work first](reference/lanes.md#which-stream-starts-first). The order applies with no
+restart and stops no running build. It never changes which lane a ticket goes to, or the slots.
 
 `GET /api/filing?team=<key>` answers what a draft outcome must find before it is filed: `{ team, labels, repos, key, streams, machines, open }`.
 `labels` is the tracker's labels for the team and the workspace, read now (`null` when the tracker keeps no team labels), `repos`

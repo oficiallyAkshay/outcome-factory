@@ -146,7 +146,8 @@ export async function runTests(files) {
   const before = entriesOf(tmpdir());
   const temp = mkdtempSync(join(tmpdir(), `${ROOT_PREFIX}${process.pid}-`));
   const env = { ...process.env, TMPDIR: temp, TMP: temp, TEMP: temp,
-     NODE_COMPILE_CACHE: process.env.NODE_COMPILE_CACHE || join(cache, 'compiled') };
+     NODE_COMPILE_CACHE: process.env.NODE_COMPILE_CACHE || join(cache, 'compiled'),
+     TZ: 'UTC' }; // one zone for every test: a text a person reads holds the machine's own time (src/time.mjs)
   delete env.OF_TEST_RETRY; // this run's setting, not one of a runner that a test starts
   delete env.NODE_TEST_CONTEXT; // the run reports to itself, also when a test starts it
   const children = new Set();
