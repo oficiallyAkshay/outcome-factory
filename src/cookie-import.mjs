@@ -113,7 +113,7 @@ function writeLine(stateDir, line) {
 }
 
 // One import: read, decrypt, load the named sites, write one line. Never throws. No second keychain prompt within the hour of a refusal.
-export async function importCookies({ profileDir, from = 'Default', keyProvider = keychainKey, relay, only = [], stateDir, browsersDir = join(homedir(), '.outcome-factory', 'browser'), workerDir, now = Date.now } = {}) {
+export async function importCookies({ profileDir, from = 'Default', keyProvider = keychainKey, relay, only = [], stateDir, browsersDir = join(homedir(), '.outcome-factory', 'browser'), workerDir, now = Date.now, copyDir } = {}) {
   const at = now();
   const line = { at, ok: false, sites: only.length, cookies: 0, skipped: 0, prompt: false, same: true, kept: keptProfiles(browsersDir, workerDir) };
   const last = stateDir ? importState(stateDir) : null;
@@ -122,7 +122,7 @@ export async function importCookies({ profileDir, from = 'Default', keyProvider 
   try {
     if (last?.prompt && at - last.at < PROMPT_HOLD_MS) { line.prompt = true; }
     else {
-      const cookies = await readCookies({ profileDir, from, keyProvider });
+      const cookies = await readCookies({ profileDir, from, keyProvider, ...(copyDir && { copyDir }) });
       line.ok = true; line.skipped = cookies.skipped;
       line.cookies = await setCookies(relay, cookies, { only });
     }
