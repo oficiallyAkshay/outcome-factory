@@ -54,16 +54,18 @@ test('a retired alarm key is cleared at start without counting as a recovery', a
   retired({ clearAlarm: () => { throw new Error('db'); } }, 'instructions'); // a broken database never stops the start
 });
 
-test('the runner watch raises its alarm only after a streak of failed passes', async () => {
-  const { readFileSync } = await import('node:fs');
-  const src = readFileSync(new URL('../bin/of.mjs', import.meta.url), 'utf8');
-  assert.match(src, /faultSoon\(b\.db, 'ci-runner'/);
-  assert.doesNotMatch(src, /[^t]fault\(b\.db, 'ci-runner'/);
-});
-
 test('a failed update check alarms only after a streak, like the other reads over the network', async () => {
   const { readFile } = await import('node:fs/promises');
   const src = await readFile(new URL('../bin/of.mjs', import.meta.url), 'utf8');
   assert.match(src, /faultSoon\(b\.db, 'update', r\.error\)/);
   assert.doesNotMatch(src, /[^t]fault\(b\.db, 'update'/);
+});
+
+test('one failed tick raises no engine:tick alarm, a run of them does', async () => {
+  const { tickFailed } = await import('../src/intake.mjs');
+  const db = fakeDb();
+  tickFailed(db, new Error('database is locked'));
+  assert.equal(db.a.has('engine:tick'), false);
+  for (let i = 1; i < FAIL_STREAK; i++) tickFailed(db, new Error('database is locked'), Date.now() + FAIL_MS);
+  assert.equal(db.a.has('engine:tick'), true);
 });

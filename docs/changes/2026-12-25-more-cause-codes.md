@@ -1,0 +1,1 @@
+Four more engine fault kinds have their own cause codes instead of unknown: a build that ends done with tickets owed, a failed gate that names no finding, a push hook with no settings file, and a saved commit that is on no branch; a git range of branches the checkout lacks also reads as an unknown revision.

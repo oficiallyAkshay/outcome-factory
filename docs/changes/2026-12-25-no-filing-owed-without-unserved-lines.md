@@ -1,0 +1,1 @@
+A build that ends done owes no tickets when its goal has no line left without a ticket, and a Done-when line that names a test is no promise to file. A step that fails three times in a row with the same wrong-shape error now files an engine fix instead of running again every ten minutes.

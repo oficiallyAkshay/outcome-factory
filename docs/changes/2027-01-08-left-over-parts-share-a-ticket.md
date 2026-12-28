@@ -1,0 +1,1 @@
+When a build ends with several parts left undone in one repository, they now go into one follow-up ticket with a Done-when line for each, up to three parts, so fewer pull requests follow. The config field `filing.leftoverParts` (1 to 5) sets the limit, and 1 files one ticket for each part as before. A part also no longer goes into a ticket of another repository.

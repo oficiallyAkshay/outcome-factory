@@ -9,11 +9,24 @@
 // question. A picture changed after the review has another hash, so it needs a new review. Pure, except sealReview (it keeps files).
 import { keep } from './pictures.mjs';
 import { asksLook } from './roles.mjs';
+import { auditTitle } from './audit-shape.mjs';
 
 export { asksLook };
 
 export const DESIGN = 'design';
 export const isDesign = runbook => runbook?.id === DESIGN;
+// The job a look ticket takes: the config's `designJob`, else the design job whenever the install holds its runbook, so a board
+// that never set the key still runs the method (the live board ran none of it while the key stayed unset). Pure.
+export const designJobFor = (tracker, runbooks) => tracker?.designJob ?? (runbooks?.[DESIGN] ? DESIGN : null);
+// The design job for a ticket that still holds the default job though its text asks the owner for a look: the incoming ticket data
+// merged over the stored one, with the runs it has had. Null when it already has another job, a `job:` label, a run, or the board has
+// no design runbook. Pure.
+export function lookJobOf(t, { tracker, runbooks, runs = [] } = {}) {
+  const design = designJobFor(tracker, runbooks), dflt = tracker?.defaultJob ?? 'build';
+  if (!design || t?.job !== dflt || runs.length || (t.labels ?? []).some(l => String(l).startsWith('job:'))) return null;
+  // An audit keeps the default job whatever its `Owner review:` line says: its findings are the work, not a drawing.
+  return asksLook(t) && !auditTitle(t) ? design : null;
+}
 export const DROP_AFTER = 3; // failed reviews of one direction: it is dropped and a new idea is drawn
 
 const text = v => typeof v === 'string' && v.trim().length > 0;
@@ -57,7 +70,7 @@ export const ASK_DESIGN = (faults, q = '') => `The engine did not show the owner
 
 // The one line the owner reads under a look question: which steps ran and which did not, with the reason.
 export function stepsLine(outputs = {}, runbook = null) {
-  const ids = (runbook?.steps ?? []).map(s => s.id).filter(id => id !== 'ask' && id !== 'report');
+  const ids = (runbook?.steps ?? []).map(s => s.id).filter(id => !['ask', 'report', 'look', 'land', 'landed'].includes(id));
   const ran = ids.filter(id => outputs[id] && !outputs[id].skipped);
   const miss = ids.filter(id => !ran.includes(id));
   const reviews = outputs.seal?.rounds ?? 1;

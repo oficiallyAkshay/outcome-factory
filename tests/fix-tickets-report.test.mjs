@@ -22,7 +22,7 @@ async function install() {
   const db = open(':memory:');
   const tracker = local({ db });
   const merged = [];
-  const github = { mergedIn: async n => (merged.push(n), { commit: SHA, version: null }), armMerge: async n => `armed ${n}` };
+  const github = { mergedIn: async n => (merged.push(n), { commit: SHA, version: null }) };
   const adapters = { tracker, github };
   const { code } = builtins(adapters);
   db.upsertTicket({ id: 'W', source: 's', job: 'review', intent: 'open', title: 'Watch the errors', body: BODY('No crash is seen for 30 days') });
@@ -74,10 +74,10 @@ test('a finding seen on a state that holds the merged fix files a revert that me
   assert.deepEqual(db.ticket(revert.id).roles, [REVERT, 'engine'], 'a revert is the engine\'s own ticket');
   assert.match(revert.body, /Revert pull request 41 \(merge commit abc1234def\)/);
   assert.equal(revert.job, 'build');
-  // Its pull request is armed with no merge question.
+  // It passes the look with no merge question.
   db.startRun({ id: `${revert.id}#1`, ticket: revert.id, job: 'build' });
   db.setPr(`${revert.id}#1`, 42);
-  assert.equal(await code['github.pr.arm']({ db, run: `${revert.id}#1`, ticket: db.ticket(revert.id), outputs: {} }), 'armed 42');
+  assert.equal(await code['github.look']({ db, run: `${revert.id}#1`, ticket: db.ticket(revert.id), outputs: {} }), null);
   assert.equal(db.openQuestion(revert.id), null);
   const open = openAsks(db, asks);
   assert.equal(open.length, 1, 'the finding is asked again');
@@ -89,7 +89,7 @@ test('a revert takes the repository of the fix pull request it reverts, and asks
   const { db, apply, fix } = await install();
   // The fix outcome F has no repository and its children are in two; the fix and its merged pull request are in outcome-factory-engine.
   db.upsertTicket({ id: fix, source: 's', repo: 'outcome-factory-engine' });
-  db.upsertTicket({ id: 'F-web', parent: 'F', source: 's', job: 'build', intent: 'open', title: 'Fix the site crash', repo: 'outcome-factory-web' });
+  db.upsertTicket({ id: 'F-web', parent: 'F', source: 's', job: 'build', intent: 'open', title: 'Fix the site crash', repo: 'a-web-repo' });
   db.startRun({ id: `${fix}#1`, ticket: fix, job: 'build' });
   db.setPr(`${fix}#1`, 41);
   db.moveRun(`${fix}#1`, ['running'], 'done');

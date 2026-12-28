@@ -10,11 +10,16 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, write
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { failedTestsIn } from '../adapters/github.mjs';
+import { gateOf } from './release-scope.mjs';
 
 export const LOOK_BACK = 100; // commits looked at for the last pass
 export const MATRIX_MAX = 256; // entries of one matrix job
 
 const LEG = /^test \(([^,()]+), (\d+), (\d+\/\d+)\)$/;
+// The macOS job: test-mac (os, node, shard[, files][, limit]), the matrix keys of the gate in order; files is the one leg of a pull
+// request's changed tests, limit the minutes of a leg that sets one.
+const MAC_LEG = /^test-mac \((macos[^,()]*), (\d+), (\d+\/\d+)(?:, [^,()]+){0,2}\)$/;
+const legOf = (name) => (MAC_LEG.exec(name) ?? LEG.exec(name))?.slice(1);
 const STEPS = [[/leak-scan/, 'leak'], [/npm pack/, 'npm-pack']];
 
 // The checks a failed gate run holds, from its jobs (the API's job list) and the log of a failed test leg.
@@ -23,12 +28,12 @@ export async function parseFailed(jobs, logOf) {
   const checks = [], unrunnable = [];
   const bad = (j) => ['failure', 'timed_out'].includes(String(j.conclusion));
   for (const job of jobs.filter((j) => bad(j) && j.name !== 'gate')) { // the gate job only repeats what the others say
-    const leg = LEG.exec(job.name);
+    const leg = legOf(job.name);
     if (leg) {
       const found = failedTestsIn(await logOf(job.id));
       const tests = [...new Set(found.map((t) => t.name).filter(Boolean))];
       const files = [...new Set(found.map((t) => t.file).filter(Boolean))];
-      checks.push({ job: 'test', os: leg[1], node: Number(leg[2]), shard: leg[3], tests, files });
+      checks.push({ job: 'test', os: leg[0], node: Number(leg[1]), shard: leg[2], tests, files });
     } else if (job.name === 'pack') {
       const step = (job.steps ?? []).find((s) => bad(s));
       const known = STEPS.find(([re]) => re.test(step?.name ?? ''));
@@ -38,6 +43,14 @@ export async function parseFailed(jobs, logOf) {
   }
   if (!checks.length && !unrunnable.length) unrunnable.push('no failed job found');
   return { checks, unrunnable };
+}
+
+// Splits the failed jobs of one attempt by what a later attempt of the same run did: a job that passed there ran again and passed, so its
+// failure did not repeat. `later` is the job lists of the attempts after this one.
+export function splitRerun(jobs, later) {
+  const bad = (j) => ['failure', 'timed_out'].includes(String(j.conclusion));
+  const passedLater = new Set(later.flat().filter((j) => j.conclusion === 'success').map((j) => j.name));
+  return { open: jobs.filter((j) => !(bad(j) && passedLater.has(j.name))), rerun: jobs.filter((j) => bad(j) && passedLater.has(j.name)) };
 }
 
 // The shard "part/count" of a sorted file list that holds `file` (the rule of scripts/test.mjs shardOf).
@@ -87,6 +100,20 @@ export function newerGreen(main, failed, passed) {
   return main.slice(0, at).find((sha) => set.has(sha)) ?? null;
 }
 
+// The commit of `passed` that really ran the tests, newest first in `commits`: a gate run that skipped them (an older main commit,
+// .github/workflows/gate.yml) is success too, but it says nothing about the commit. `tested(sha)` is asked for passed commits only,
+// until one answers yes; an unreadable answer counts as not tested. Returns the list to give pickRange or newerGreen.
+export async function testedPasses(commits, passed, tested) {
+  const set = new Set(passed), out = [];
+  for (const sha of commits) {
+    if (!set.has(sha)) continue;
+    let ok = false;
+    try { ok = await tested(sha); } catch { /* not known */ }
+    if (ok) { out.push(sha); break; }
+  }
+  return out;
+}
+
 export const label = (c) => [c.job, c.os, `node ${c.node}`, c.job === 'pack' ? (c.step === 'leak' ? 'leak scan' : 'npm pack') : c.tests.join('; ') || `shard ${c.shard}`].join(', ');
 
 // Every entry of the range matrix: each commit with each check that failed again.
@@ -130,25 +157,44 @@ const readResults = (dir) => (existsSync(dir) ? readdirSync(dir).filter((f) => f
 const split = (entries) => [entries.filter((e) => !e.os.startsWith('macos')), entries.filter((e) => e.os.startsWith('macos'))];
 const tooMany = (n, what) => { if (n > MATRIX_MAX) throw new Error(`${n} ${what} do not fit a matrix of ${MATRIX_MAX}`); };
 
+// Whether a commit's gate run ran its Linux tests and passed them (scripts/release-scope.mjs gateOf).
+const tested = async (sha) => gateOf(JSON.parse(await gh('api', `repos/${process.env.GITHUB_REPOSITORY}/commits/${sha}/check-runs?per_page=100`, '--jq', '[.check_runs[] | {id, name, status, conclusion}]'))) === 'success';
+
 const commands = {
-  // plan: the failed checks and the commits between the last pass and the failed commit. Env: FAILED_SHA, RUN_ID.
+  // plan: the failed checks and the commits between the last pass and the failed commit. Env: FAILED_SHA, RUN_ID, RUN_ATTEMPT.
   async plan() {
     const repo = process.env.GITHUB_REPOSITORY, failed = process.env.FAILED_SHA;
     const passedNow = JSON.parse(await gh('api', `repos/${repo}/actions/workflows/gate.yml/runs?branch=main&event=push&status=success&per_page=100`, '--jq', '[.workflow_runs[].head_sha]'));
     const mainNow = JSON.parse(await gh('api', `repos/${repo}/commits?sha=main&per_page=${LOOK_BACK}`, '--jq', '[.[].sha]'));
-    const green = newerGreen(mainNow, failed, passedNow);
+    const at = mainNow.indexOf(failed);
+    const green = newerGreen(mainNow, failed, at < 0 ? [] : await testedPasses(mainNow.slice(0, at + 1), passedNow, tested));
     if (green) { // stale: no job after plan runs, as each waits for a result of `again`
       console.log(`the red of ${failed} is repaired on main: ${green} passed the gate after it`);
       out('checks', []); out('order', []); out('again', []); out('green', green);
       return;
     }
-    const jobs = JSON.parse(await gh('api', `repos/${repo}/actions/runs/${process.env.RUN_ID}/jobs?per_page=100`, '--jq', '.jobs'));
-    const { checks, unrunnable } = await parseFailed(jobs, (id) => gh('api', `repos/${repo}/actions/jobs/${id}/logs`).catch(() => ''));
-    if (unrunnable.length) throw new Error(`a failure that cannot be run again: ${unrunnable.join(', ')}`);
+    // The attempt whose end started this workflow, not the latest one: the engine's rerun has replaced its failed jobs by then.
+    const run = `repos/${repo}/actions/runs/${process.env.RUN_ID}`, attempt = Number(process.env.RUN_ATTEMPT || 1);
+    const jobsOf = async (n) => JSON.parse(await gh('api', `${run}/attempts/${n}/jobs?per_page=100`, '--jq', '.jobs'));
+    const latest = Number(await gh('api', run, '--jq', '.run_attempt')) || attempt;
+    const later = [];
+    for (let n = attempt + 1; n <= latest; n++) later.push(await jobsOf(n));
+    const { open, rerun } = splitRerun(await jobsOf(attempt), later);
+    const logOf = (id) => gh('api', `repos/${repo}/actions/jobs/${id}/logs`).catch(() => '');
+    const { checks, unrunnable } = await parseFailed(open, logOf);
+    if (rerun.length && unrunnable.length === 1 && unrunnable[0] === 'no failed job found') { // every failed leg passed on a later attempt
+      console.log(`the failure of ${failed} did not repeat: a later attempt of the run passed ${rerun.map((j) => j.name).join(', ')}`);
+      out('checks', (await parseFailed(rerun, logOf)).checks); out('order', []); out('again', []); out('green', '');
+      return;
+    }
+    if (unrunnable.length) { // no answer to find, but the run still ends well: the answer says so
+      console.log(`a failure that cannot be run again: ${unrunnable.join(', ')}`);
+      out('checks', []); out('order', []); out('again', []); out('green', ''); out('unrunnable', unrunnable.join(', '));
+      return;
+    }
     const commits = JSON.parse(await gh('api', `repos/${repo}/commits?sha=${failed}&per_page=${LOOK_BACK}`, '--jq', '[.[].sha]'));
     if (commits[0] !== failed) throw new Error('the commit list does not start at the failed commit');
-    const passed = JSON.parse(await gh('api', `repos/${repo}/actions/workflows/gate.yml/runs?branch=main&event=push&status=success&per_page=100`, '--jq', '[.workflow_runs[].head_sha]'));
-    const order = pickRange(commits, passed);
+    const order = pickRange(commits, await testedPasses(commits.slice(1), passedNow, tested));
     tooMany(checks.length, 'checks');
     out('checks', checks);
     out('order', order);
@@ -187,13 +233,18 @@ const commands = {
   },
   // answer <again folder> <range folder>: writes the annotation and the summary. Env: FAILED_SHA, CHECKS, ORDER, REPEATED; REPAIRED_BY alone for a stale plan.
   async answer(againDir, rangeDir) {
+    if (process.env.UNRUNNABLE) { // a failure no check can run again: no culprit to look for
+      const answer = { failed: process.env.FAILED_SHA, culprit: 'cannot run again', pull: null, check: process.env.UNRUNNABLE };
+      console.log(annotation(answer));
+      return;
+    }
     if (process.env.REPAIRED_BY) { // a stale plan: no check ran, and the answer says the red is repaired
       const answer = repairedAnswer(process.env.FAILED_SHA, process.env.REPAIRED_BY);
       console.log(annotation(answer));
       if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `### broken-by\n\n\`${JSON.stringify(answer)}\`\n`);
       return;
     }
-    const failed = process.env.FAILED_SHA, checks = JSON.parse(process.env.CHECKS), order = JSON.parse(process.env.ORDER), repeated = JSON.parse(process.env.REPEATED);
+    const failed = process.env.FAILED_SHA, checks = JSON.parse(process.env.CHECKS), order = JSON.parse(process.env.ORDER || '[]'), repeated = JSON.parse(process.env.REPEATED || '[]');
     const culprit = repeated.length ? findCulprit({ failed, order, checks: repeated, results: readResults(rangeDir) }) : 'did not repeat';
     const sha = /^[0-9a-f]{40}$/.test(culprit) ? culprit : failed;
     let pull = null;

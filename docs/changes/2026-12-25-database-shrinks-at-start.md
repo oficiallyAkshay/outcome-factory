@@ -1,0 +1,1 @@
+At a start with no job open, the engine takes a snapshot and then shrinks the database file when more than half of it is empty; it skips the shrink, and logs why, when a job is open or the disk has too little free room.

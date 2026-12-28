@@ -3,8 +3,8 @@
 import { CODES, RAISED, untypedRecord } from './fault-record.mjs';
 export { untypedRecord };
 import { DEFAULT_POLICY } from './policy.mjs';
+import { HOUR } from './time.mjs';
 
-const HOUR = 3_600_000;
 const MARKS = ['Cause code:', 'Step:', 'Last run:', 'Place:'];
 
 export function untypedCount(db, hours) {

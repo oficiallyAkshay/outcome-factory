@@ -7,9 +7,9 @@
 import { CAUSES } from './stage.mjs';
 import { latestEnded } from './unstick.mjs';
 import { CLOSES, STOP_CAUSES, isCancelStatus } from './status-write.mjs';
+import { HOUR } from './time.mjs';
 
 export const SINCE = 'stop-causes-since';
-const HOUR = 3_600_000;
 
 // Stored once, when the engine first starts with this rule.
 export const markSince = db => { if (db.kv(SINCE) === null) db.kv(SINCE, String(db.now())); };

@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { createController } from '../src/controller.mjs';
 import { builtins } from '../src/steps.mjs';
-import { findingsOf, watcherOf, POSTHOG_RUNBOOK, JOB } from '../src/posthog-watch.mjs';
+import { findingsOf, watcherOf, posthogLook, POSTHOG_RUNBOOK, JOB } from '../src/posthog-watch.mjs';
 
 const HOUR = 3_600_000, MIN = 60_000, T0 = Date.UTC(2026, 11, 12, 12);
 const at = ms => new Date(ms).toISOString().replace('T', ' ').replace('Z', '000');
@@ -146,7 +146,7 @@ function install() {
     calls.push({ url, auth: opts.headers.authorization, query: JSON.parse(opts.body).query.query });
     if (clock.down) throw new Error('offline');
     const q = JSON.parse(opts.body).query.query;
-    return { ok: true, status: 200, json: async () => (q.includes("'engine_fault'") ? answer(FAULT_COLS, FAULTS) : answer(USAGE_COLS, USAGE)) };
+    return { ok: true, status: 200, json: async () => (q.includes("'engine_fault'") ? answer(FAULT_COLS, clock.faultRows ?? FAULTS) : answer(USAGE_COLS, USAGE)) };
   };
   let n = 0;
   const tracker = { name: 'fake', create: async t => ({ id: `N-${++n}`, title: t.title, body: t.body, parent: t.parent, blockers: [], job: t.job ?? 'build', ...(t.kind ? { kind: t.kind } : {}) }) };
@@ -167,12 +167,24 @@ test('the watcher looks on the engine, keeps one finding per kind, names its fix
   assert.deepEqual(reads[0].map(s => [s.vault, s.item, s.field]), [['Vault', 'Analytics item', 'read key'], ['Vault', 'Analytics item', 'project id']], 'it reads only the item it names');
   assert.equal(calls.length, 2, 'two queries a look');
   assert.equal(calls[0].url, 'https://us.posthog.com/api/projects/424242/query/');
-  assert.equal(calls[0].auth, 'Bearer made-up-read-key');
+  assert.equal(calls[0].auth, ['Bearer', 'made-up-read-key'].join(' '));
   assert.equal(db.runsOf('W').at(-1).state, 'done');
   assert.deepEqual(db.findings('W').map(f => f.fingerprint).sort(), Object.keys(EXPECTED).sort());
   assert.equal(db.lines('W')[0].state, 'wait');
   assert.equal(db.lines('W')[0].next, T0 + 240 * MIN, 'the next look is 4 hours out');
   assert.equal(db.children('F').filter(t => t.kind === 'gate').length, Object.keys(EXPECTED).length, 'each new finding is asked under the fix outcome');
+});
+
+test('both queries read newest first, and a read that fills the cap says so in the look', async () => {
+  for (const q of Object.values(queries())) assert.match(q, /ORDER BY timestamp DESC LIMIT 50000$/, 'the cap cuts the oldest rows, not the newest');
+  const { db } = install();
+  const rows = Array.from({ length: 50000 }, (_, i) => fault('engine_fault', 3 + (i % 5) / 10, 'i1', 'crash', 'src/engine.mjs', 'tick'));
+  const fetchFn = async (url, opts) => ({ ok: true, status: 200, json: async () => (JSON.parse(opts.body).query.query.includes("'engine_fault'") ? answer(FAULT_COLS, rows) : answer(USAGE_COLS, USAGE)) });
+  const adapters = { agent: { secrets: async () => ({ POSTHOG_READ_KEY: 'made-up-read-key', POSTHOG_PROJECT_ID: '424242' }) } };
+  const out = await posthogLook({ db, ticket: db.ticket('W'), adapters, fetchFn, now: T0 });
+  assert.match(out.lines[0].value, /capped read: a query returned 50000 rows/, 'the look names a capped read');
+  const small = await posthogLook({ db, ticket: db.ticket('W'), adapters, fetchFn: async (u, o) => fetchFn(u, o).then(r => ({ ...r, json: async () => answer(FAULT_COLS, FAULTS) })), now: T0 });
+  assert.doesNotMatch(small.lines[0].value, /capped/, 'a read under the cap says nothing');
 });
 
 test('a look missed while the engine was down raises one board question naming the watcher, 4 hours past the missed look', async () => {
@@ -200,4 +212,119 @@ test('the routed agent of a factory with repositories reads the watcher\'s vault
   delete process.env.OP_SERVICE_ACCOUNT_TOKEN;
   try { await assert.rejects(agent.secrets(item('Allowed')), /no 1Password service account token is set/); }
   finally { if (was !== undefined) process.env.OP_SERVICE_ACCOUNT_TOKEN = was; }
+});
+
+// ---- Fault reports by class and place, and the count of bad ones (faults --reports) -----------------------------------------------
+import { reportsLines, reportCount, reportsNow, badReport, REPORTS_KEY, queries } from '../src/posthog-watch.mjs';
+import { recordFindings } from '../src/watch.mjs';
+
+const classed = (h, install, kind, file, fn, more = {}) => fault('engine_fault', h, install, kind, file, fn, { origin: 'ours', cause: 'unknown', app_version: '0.30.0', ...more });
+const OLD = (h, install, kind, file, fn) => fault('engine_fault', h, install, kind, file, fn, { app_version: '0.29.0' });
+
+test('the faults query reads the cause, the origin and the whole properties', () => {
+  assert.match(queries().faults, /properties\.cause AS cause/);
+  assert.match(queries().faults, /properties\.origin AS origin/);
+  assert.match(queries().faults, /toString\(properties\) AS props/);
+});
+
+test('old and classed reports of one place are one finding that keeps its state, fix and skip', () => {
+  const rows = [OLD(60, 'i1', 'crash', 'src/engine.mjs', 'tick'), classed(5, 'i1', 'crash', 'src/engine.mjs', 'tick')];
+  const [one, ...rest] = findingsOf(rows, [], { now: T0 });
+  assert.equal(rest.length, 0);
+  assert.equal(one.fingerprint, 'engine_fault:crash:src/engine.mjs#tick~unknown');
+  assert.equal(one.was, 'engine_fault:crash:src/engine.mjs#tick');
+  assert.equal(one.measure, 2);
+  // Before any classed row, the fingerprint is the old one.
+  assert.equal(findingsOf([rows[0]], [], { now: T0 })[0].fingerprint, 'engine_fault:crash:src/engine.mjs#tick');
+  // Two classes at one place are two findings.
+  const two = findingsOf([...rows, classed(4, 'i1', 'crash', 'src/engine.mjs', 'tick', { cause: 'loop' })], [], { now: T0 });
+  assert.equal(two.length, 2);
+
+  const db = open(':memory:');
+  const put = (fingerprint, extra) => db.putFinding('W', { fingerprint, title: 't', detail: 'd', measure: 1, seen: '0.29.0', state: 'fixing', looks: 1, ...extra });
+  put(one.was, { fix: 'OSS-1', fixedIn: 'abc', skipMeasure: 4 });
+  recordFindings(db, 'W', [one]);
+  const kept = db.findings('W');
+  assert.equal(kept.length, 1);
+  assert.equal(kept[0].fingerprint, one.fingerprint);
+  assert.equal(kept[0].state, 'fixing');
+  assert.equal(kept[0].fix, 'OSS-1');
+  assert.equal(kept[0].skipMeasure, 4);
+  db.close();
+});
+
+const good = (h = 3, more = {}) => classed(h, 'i1', 'crash', 'src/engine.mjs', 'tick', { error_name: 'typeerror', ...more });
+const count = rows => reportCount(rows, { now: T0 }).count;
+
+test('a good report reads 0 and each kind of bad report reads 1', () => {
+  assert.equal(count([good()]), 0);
+  const bad = {
+    'a property no list holds': good(3, { props: JSON.stringify({ kind: 'crash', message: 'x' }) }),
+    'a value its type refuses': good(3, { props: JSON.stringify({ kind: 'crash', file: '/home/x/y.mjs' }) }),
+    'a crash with no cause and no class': good(3, { cause: null, error_name: null }),
+    'a crash with the class other': good(3, { cause: null, error_name: 'other' }),
+    'a loop with origin ours and no class': classed(3, 'i1', 'loop', 'src/router.mjs', 'schedule', { cause: null }),
+    'a loop with origin none and no cause': classed(3, 'i1', 'loop', null, null, { origin: 'none', cause: null }),
+    'no origin': good(3, { origin: null }),
+    'origin unplaced': good(3, { origin: 'unplaced' }),
+    'origin ours with no file': good(3, { file: null, function: null }),
+    'origin none on a crash': good(3, { origin: 'none' }),
+    'a detect-only place': good(3, { file: 'src/faults.mjs', function: 'x' }),
+    'a diagnose place': good(3, { file: 'src/diagnose.mjs', function: 'diagnose' }),
+  };
+  for (const [name, row] of Object.entries(bad)) assert.equal(count([good(40), row]), 1, name);
+  // PostHog's own keys and an idle report with no class pass.
+  assert.equal(count([good(3, { props: JSON.stringify({ kind: 'crash', file: 'src/engine.mjs', $lib: 'x', $ip: null, origin: 'ours' }) })]), 0);
+  assert.equal(count([good(40), classed(3, 'i1', 'idle', null, null, { origin: 'none', cause: 'idle' })]), 0);
+  assert.equal(badReport(good()), null);
+});
+
+test('one finding with two class and place pairs adds 1; rows older than a day or before the first classed version add nothing', () => {
+  assert.equal(count([good(3), good(4, { cause: 'loop', error_name: null })]), 1);
+  assert.equal(count([OLD(3, 'i1', 'crash', null, null), good(30)]), 0); // an older version
+  assert.equal(count([good(40), good(30, { origin: null })]), 0); // a day old
+  assert.equal(count([good(40), good(3, { origin: null, app_version: '0.31.0' })]), 1); // a newer version that stops sending still counts
+});
+
+test('the reports number adds a sender with no classed report and a look older than 8 hours', () => {
+  const db = open(':memory:');
+  assert.ok(reportsNow(db) >= 1); // no look at all
+  const store = (rows, ago) => db.kv(REPORTS_KEY, JSON.stringify({ ...reportCount(rows, { now: T0 }), at: db.now() - ago * HOUR }));
+  const both = [good(40), fault('app_fault', 40, 'i2', 'crash', 'mac/main.swift', 'x', { origin: 'ours', cause: 'unknown', app_version: '0.31.0' })];
+  store(both, 1);
+  assert.equal(reportsNow(db), 0); // no rows after the first classed one, fresh look
+  store([good(40)], 1);
+  assert.equal(reportsNow(db), 1); // the Mac app has sent no classed report
+  store(both, 9);
+  assert.equal(reportsNow(db), 1); // a look 9 hours old
+  db.close();
+});
+
+test('faults --reports lists each bad group by fingerprint and what is missing, after the bare count', () => {
+  const db = open(':memory:');
+  const app = fault('app_fault', 40, 'i2', 'crash', 'mac/main.swift', 'x', { origin: 'ours', cause: 'unknown', app_version: '0.31.0' });
+  const noPlace = good(3, { origin: 'unplaced', file: null, function: null });
+  const noClass = good(3, { cause: null, error_name: null });
+  const fine = good(4, { file: 'src/other.mjs', function: 'run' });
+  const rows = [good(40), app, noPlace, noClass, fine];
+  db.kv(REPORTS_KEY, JSON.stringify({ ...reportCount(rows, { now: T0 }), at: db.now() }));
+  const out = reportsLines(db);
+  assert.equal(out[0], '2'); // the first line is the bare count
+  assert.equal(out.length, 3);
+  assert.ok(out.some(l => /no place and no stated reason for none/.test(l)));
+  assert.ok(out.some(l => /^engine_fault:crash:src\/engine\.mjs#tick no cause class$/.test(l)));
+  assert.ok(!out.some(l => l.includes('src/other.mjs'))); // a report with a class and a place is neither counted nor listed
+  db.kv(REPORTS_KEY, JSON.stringify({ ...reportCount([good(40), app, fine], { now: T0 }), at: db.now() }));
+  assert.deepEqual(reportsLines(db), ['0']);
+  // A look stored by an engine that kept no list: the count stands and a line says why no group is named.
+  db.kv(REPORTS_KEY, JSON.stringify({ count: 3, senders: {}, at: db.now() }));
+  const old = reportsLines(db);
+  assert.equal(old[0], '3');
+  assert.ok(old.some(l => /^groups not listed:/.test(l)));
+  // Replay of the stopped run: a stored count of 3 with an empty list must never print the bare count alone.
+  db.kv(REPORTS_KEY, JSON.stringify({ count: 3, senders: {}, groups: [], at: db.now() }));
+  const empty = reportsLines(db);
+  assert.equal(empty[0], '3');
+  assert.ok(empty.length > 1 && empty.some(l => /^groups not listed:/.test(l)));
+  db.close();
 });

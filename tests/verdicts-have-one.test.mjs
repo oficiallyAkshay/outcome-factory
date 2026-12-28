@@ -1,4 +1,5 @@
 // A Done-when verdict has one spelling: "result" (met, wait or not met). The old boolean "met" is named by no prompt or schema,
+// (the list "met" of a build's result, its account of the items it met, is another field)
 // a review that gives only it is asked again, and the result schema refuses any other line result. No stored record holds the
 // boolean any more, so the open-time rewrite of it is gone.
 import { test } from 'node:test';
@@ -16,7 +17,7 @@ const BODY = 'Ship it.\n\n## Done when\n- [ ] The page loads\n- [ ] The log is c
 test('no prompt or schema the engine gives an agent names a boolean met', () => {
   assert.equal(SCHEMAS.result.properties.lines.items.properties.met, undefined);
   const texts = ['schemas/result.json', ...readdirSync(join(root, 'template/index')).map(f => `template/index/${f}`)];
-  for (const f of texts) assert.doesNotMatch(readFileSync(join(root, f), 'utf8'), /"met"\s*:\s*(true|false|\{)/, f);
+  for (const f of texts) assert.doesNotMatch(readFileSync(join(root, f), 'utf8'), /"met"\s*:\s*(true|false|\{(?!"type":"array"))/, f);
 });
 
 test('a review that gives "met" and no "result" is asked again, and writes no line', async () => {
@@ -44,4 +45,10 @@ test('opening a database no longer scans stored steps for the old met boolean', 
   assert.deepEqual(db.runSteps('G#1')[0].output.lines, [{ line: 1, met: true }], 'a write keeps what it was given; no rewrite runs');
   db.close();
   assert.doesNotMatch(readFileSync(join(root, 'src/db.mjs'), 'utf8'), /verdictResults/);
+});
+
+test('a result with a null conflict is valid: the agent gives null when its step had none', () => {
+  assert.deepEqual(validate('result', { status: 'done', result: 'ok', commit: null, conflict: null }), []);
+  assert.deepEqual(validate('result', { status: 'failed', result: 'x', conflict: 'a.txt, branch b' }), []);
+  assert.deepEqual(validate('result', { status: 'done', result: 'ok', conflict: 3 }).map(e => e.path), ['$.conflict']);
 });

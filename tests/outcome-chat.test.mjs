@@ -11,7 +11,7 @@ function world() {
   const db = open(':memory:');
   db.upsertTicket({ id: 'O-1', source: 'local', title: 'Invoices in local currency', body: 'Customers read invoices in their own money.\n\n## Done when\n- Every invoice shows the customer currency\n', job: 'review', intent: 'open', repo: 'web' });
   db.upsertTicket({ id: 'O-2', source: 'local', title: 'Show the currency', parent: 'O-1', job: 'build', intent: 'open', repo: 'web', line: 1 });
-  db.alarm({ key: 'merge-stuck:O-2', ticket: 'O-2', text: 'the merge of O-2 waits for a check' });
+  db.alarm({ key: 'stuck:O-2', ticket: 'O-2', text: 'the merge of O-2 waits for a check' });
   return db;
 }
 async function serve(db, opts) {

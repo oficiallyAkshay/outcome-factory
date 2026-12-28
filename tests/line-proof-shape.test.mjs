@@ -47,6 +47,9 @@ test('GET /api/tickets/:id gives each line its typed proof, state, check-ins, ne
     assert.deepEqual(upLine.proof, up);
     assert.deepEqual(upLine.typedProof.checkIns.map(c => [c.kind, c.value, c.counts]), [['value', 100, true], ['value', 98, true]]);
     assert.equal(upLine.typedProof.state, 'waiting');
+    assert.deepEqual([upLine.typedProof.waitsOn, upLine.typedProof.baseline, upLine.typedProof.stalled, upLine.typedProof.goalDate],
+      ['target', { value: 100, made: at9(17), beforeWork: true }, null, null]);
+    assert.deepEqual([signup.typedProof.waitsOn, feed.typedProof.waitsOn, ...t.lines.map(l => l.pick)], ['first-check', null, null, null, null, null]);
     assert.equal(upLine.nextCheck, NOW + FIRST_CLOCK, 'a daily proof not yet scheduled is read soon after its unlock');
     assert.deepEqual(upLine.parents, [1]);
 
@@ -63,5 +66,6 @@ test('GET /api/tickets/:id gives each line its typed proof, state, check-ins, ne
     for (const l of t.lines) assert.deepEqual(fits('LineProof', l), [], `line ${l.line} fits LineProof in openapi.json`);
     for (const l of t.lines.filter(x => x.typedProof)) assert.deepEqual(fits('TypedProofView', l.typedProof), [], `line ${l.line}'s typed proof fits TypedProofView`);
     assert.notDeepEqual(fits('TypedProofView', { ...upLine.typedProof, state: 'late' }), [], 'the schema refuses a state it does not name');
+    assert.notDeepEqual(fits('TypedProofView', { ...upLine.typedProof, state: 'not met' }), [], 'not met is no proof state');
   } finally { srv.close(); }
 });

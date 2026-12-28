@@ -36,7 +36,7 @@ Rules:
 
 ### Worked examples
 
-The five pictures of the benchmark, one file each in [illustrations/](illustrations/). The app draws them in `web/views/whatsnew-art.js` (outcome-factory-web); these files are the same drawings on the card's picture area (16 by 9.6).
+The five pictures of the benchmark, one file each in [illustrations/](illustrations/). The app draws them in `web/views/whatsnew-art.js` (the web app repository); these files are the same drawings on the card's picture area (16 by 9.6).
 
 | Picture | Kind | What it shows |
 | -- | -- | -- |
@@ -54,7 +54,7 @@ The five pictures of the benchmark, one file each in [illustrations/](illustrati
 
 ### The kept notes of 0.9, 0.21 to 0.31 and the app
 
-Each kept note after the benchmark has its own picture, drawn to the same rules. Its rewrite in `scripts/note-rewrites.json` names the picture and the walkthrough steps.
+Each kept note after the benchmark has its own picture, drawn to the same rules. Its rewrite in `scripts/note-rewrites.json` names the picture and the walkthrough steps. A control outside the app window (the menu bar) cannot be marked by a step: its note says `Steps: none, <where the control is>`, the sentence says the place, and the note has no walkthrough.
 
 | Note | Picture | Kind | What it shows |
 | -- | -- | -- | -- |
@@ -69,6 +69,7 @@ Each kept note after the benchmark has its own picture, drawn to the same rules.
 | 0.31 Add a note to a card | [Card note](illustrations/card-note.svg) | Pane skeleton | An outcome card with its short note under it in amber |
 | App: Frame cards on the graph | [Frames](illustrations/frames.svg) | Pane skeleton | A named frame round three cards, its name in amber |
 | App: Undo changes on the graph | [Undo](illustrations/undo.svg) | Pane skeleton | A frame back on the graph with its cards, and the Cmd and Z keys |
+| App: See a proof's next check | `.github/notes/proof-next-check.svg` | Pane skeleton | The proof card of a Done when line: its check-ins, and Next check with its time in amber |
 
 Cut instead of drawn: the 0.17 live impact note repeats the done report note (merged into it), and the 0.23 1Password note and the 0.24 work stream slots note are felt only by a developer (the app has no control for them).
 
@@ -94,6 +95,9 @@ The gate's `note` job (`scripts/note-check.mjs`) draws the pull request's note o
 * no outline or ring round a focus in a picture; one accent colour;
 * the drawing leaves room on the dot grid (bleed on one edge only);
 * text in a drawing is at least 10 px at the smallest card;
+* no text runs past the edge of the shape it sits in, or past the edge of the picture on a side that does not bleed; the fault names the text;
+* one amber mark: amber shapes and words that sit close together (within 60 units of the 640 wide picture) are one mark, and a second mark further off fails, counted as separate shapes or words and not as colours;
+* at most 16 words drawn as text (the most any benchmark or kept picture draws): the real section headings and the few words the note is about, every other word a grey bar;
 * every card in a row is the same height;
 * each walkthrough step's control exists: its target marks a control in [app-controls.html](app-controls.html), the app's controls as the app draws them. A step that marks a new control adds that control there;
 * each step that asks the user to do something (an action verb anywhere in its text: open, click, pick, press, select, tap, hover, hold, drag, write, choose or turn on, or a key combination such as Cmd+Z) has an `until` that names an action the app reports: `"click"` on a control the app reports a click on, or a part that shows once the action is done. An action with no part of its own (a text size, Cmd+Z, a Cmd+drag box, a dragged card, a kept note, a hovered line, Check now, Send report) marks the page, so its `until` is `[data-did~="<name>"]`. The list of actions is kept in [app-actions.json](app-actions.json), from the app's walkthrough; a step for a new action adds it there. A step that only tells says no ask ("A change takes effect at once", not "Your pick takes effect").

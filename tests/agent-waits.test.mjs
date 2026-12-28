@@ -91,7 +91,7 @@ test('a wait that would make two outcomes wait on each other is refused, and no 
   assert.deepEqual(db.ticket('T-1').blockers ?? [], []);
 });
 
-// A ticket it needs under another outcome links the two outcomes, not the two tickets (owner, 2026-12-20).
+// A ticket it needs under another outcome links the two outcomes, not the two tickets.
 function outcomes() {
   const { db, told } = world(() => waits(['B-1']));
   for (const [id, parent] of [['A', null], ['B', null], ['A-2', 'A'], ['B-1', 'B']]) db.upsertTicket({ id, parent, source: 'local', title: id, job: parent ? 'build' : 'review', intent: 'open' });
@@ -133,7 +133,7 @@ test('a build is told before it waits that a ticket under another outcome makes 
   assert.match(CONTRACT, /never takes that link: it moves into the other outcome/);
 });
 
-// The fix outcome (config filing.alarms.under) never takes an outcome link (owner, 2026-12-21): the nit under it moves to the outcome
+// The fix outcome (config filing.alarms.under) never takes an outcome link: the nit under it moves to the outcome
 // at the other end, and the wait there is a ticket link.
 const HOME = { filing: { alarms: { under: 'NITS' } } };
 function withNits() {

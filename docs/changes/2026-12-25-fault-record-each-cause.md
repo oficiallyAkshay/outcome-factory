@@ -1,0 +1,1 @@
+A step that fails again from a merge wait now keeps its own fault record for each cause. Before, every failure after the first took the first record's key and was dropped, so a checks failure after a conflict was filed as an update conflict, and its fix ticket named the wrong cause.

@@ -9,22 +9,29 @@ import { foreignPr } from '../src/pr-home.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 import { LOOK } from '../src/look-again.mjs';
 
-const SHIPS = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: '/b.md' }, { id: 'push', kind: 'code', run: 'github.push' },
-  { id: 'pr', kind: 'code', run: 'github.pr.open' }, { id: 'merged', kind: 'wait', until: 'github.pr.merged' }] };
+const SHIPS = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: '/b.md' },
+  { id: 'land', kind: 'agent', index: '/b.md', session: 'make', when: 'github.unlanded' },
+  { id: 'landed', kind: 'wait', until: 'github.pr.merged', onConflict: 'land' }] };
 const DAY = 86_400_000;
 
-function world({ madeAt, agent = async () => ({ status: 'done', result: 'fixed. Tests: 1/1.' }), changed = async () => true }) {
+function world({ madeAt, agent = async () => ({ status: 'done', result: 'fixed. Tests: 1/1.' }), changed = null }) {
   let t = 1_000_000_000_000;
   const db = open(':memory:', { now: () => t });
   db.upsertTicket({ id: 'R-1', source: 'local', title: 'Fix the janitor', body: '## Done when\n- It is fixed', job: 'build', intent: 'open', repo: 'app' });
-  const s = { db, opened: [], pushes: 0, add: ms => (t += ms) };
-  const hub = { created: async () => madeAt(), changed, push: async () => { s.pushes++; return 'pushed'; },
-    openPr: async () => { s.opened.push(1); return 'https://github.com/o/r/pull/3'; },
+  const s = { db, opened: [], add: ms => (t += ms) };
+  // The new repository holds no pull request until the agent opens one and merges it.
+  const hub = { created: async () => madeAt(), changed: changed ?? (async () => !s.opened.length), findPr: async () => null,
+    branchFacts: async () => ({ tip: null, prs: s.opened.map(number => ({ number, state: 'MERGED', head: 'h' })) }),
     pr: async () => ({ state: 'merged', checks: { pending: [], failing: [], cancelled: [] }, branch: null, head: 'h' }) };
-  const adapters = { tracker: local({ db }), githubFor: () => hub, agent: { run: agent } };
+  const run = async call => { if (call.step.id === 'land') s.opened.push(3); return agent(call); };
+  const adapters = { tracker: local({ db }), githubFor: () => hub, agent: { run } };
   const { code, waits } = builtins(adapters);
   db.startRun({ id: 'R-1#1', ticket: 'R-1', job: 'build' });
-  s.go = () => runJob(db, { run: 'R-1#1', runbook: SHIPS, ticket: db.ticket('R-1'), code, waits, adapters });
+  s.go = async () => {
+    let r;
+    do r = await runJob(db, { run: 'R-1#1', runbook: SHIPS, ticket: db.ticket('R-1'), code, waits, adapters }); while (r.redo);
+    return r;
+  };
   s.hub = hub;
   return s;
 }
@@ -42,7 +49,7 @@ test('a number stored before GitHub made the repository is foreign; one stored a
 test('a finished fix with the number of a replaced repository gets a pull request in the new one', async () => {
   const s = world({ madeAt: () => 1_000_000_000_000 + DAY });
   s.db.setPr('R-1#1', 7);
-  for (const id of ['make', 'push', 'pr']) s.db.setStep('R-1#1', `build/${id}`, 'done', { status: 'done', result: 'old' });
+  for (const id of ['make', 'land']) s.db.setStep('R-1#1', `build/${id}`, 'done', { status: 'done', result: 'old' });
   const res = await s.go();
   assert.equal(res.state, 'done');
   assert.equal(s.opened.length, 1, 'the pull request opened');
@@ -54,7 +61,7 @@ test('a finished fix with the number of a replaced repository gets a pull reques
 test('a number from the same repository is kept and no step runs again', async () => {
   const s = world({ madeAt: () => 1_000_000_000_000 - DAY });
   s.db.setPr('R-1#1', 7);
-  for (const id of ['make', 'push', 'pr']) s.db.setStep('R-1#1', `build/${id}`, 'done', { status: 'done', result: 'old' });
+  for (const id of ['make', 'land']) s.db.setStep('R-1#1', `build/${id}`, 'done', { status: 'done', result: 'old' });
   await s.go();
   assert.equal(s.opened.length, 0);
   assert.equal(s.db.pr('R-1#1'), 7);

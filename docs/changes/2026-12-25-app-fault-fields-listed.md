@@ -1,0 +1,1 @@
+The telemetry allowlist now lists the fault fields the Mac app sends: the exit code and the problem, and wider kind and step lists on the app fault. The gate and the app now agree on what an app fault may carry.

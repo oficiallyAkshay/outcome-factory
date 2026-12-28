@@ -5,7 +5,7 @@
 export const ROLE_HOST = 'https://board-role.invalid/';
 const ROLE_LINK = /^https:\/\/[a-z0-9-]+-role\.invalid\//;
 
-// The roles that make an audit ticket's findings go to the owner as a pick before anything is filed (owner, 2026-12-09).
+// The roles that make an audit ticket's findings go to the owner as a pick before anything is filed.
 export const PICK_ROLES = Object.freeze(['audit-pick', 'owner-review']);
 
 const written = url => Number(/[?&]at=(\d+)/.exec(url)?.[1] ?? 0);
@@ -37,10 +37,10 @@ const ASKS = [
   /\band ask (?:which|what to build|whether to build)\b/i,
   /\bbring (?:the owner|him) (?:the |a |an |two |three |four |five |\d+ )?(?:options|directions|ways|designs)\b/i,
   /\bbring (?:it|them) to (?:the owner|him)\b/i,
-  /^[^\n]*\bfor (?:his|the owner's|your) pick\b/i, // the title only: in the body it often tells of another ticket's pick
+  /^[^\n]*(?<!\bwait(?:s|ed|ing)? )\bfor (?:his|the owner's|your) pick\b/i, // the title only: in the body it often tells of another ticket's pick
   /^\s*[-*]\s*\[[ xX]\]\s*(?:The owner|He) (?:picks?|picked|chooses|chose)\b/im,
   // His ruling from a written finding is the goal ("The owner rules keep or drop on X from one written finding"); "until he rules",
-  // "the owner ruled", "per his ruling" and "a goal that says the owner rules" only tell of a ruling.
+  // the owner ruled, per his ruling and "a goal that says the owner rules" only tell of a ruling.
   /(?<!\b(?:says|said|that) )\b(?:the owner|he) (?:rules|decides)\b[^.\n]*?\bfrom (?:a|one|the|this) (?:short |written )*(?:finding|report)\b/i,
   /\bgoes to (?:the owner|him) as a ruling\b/i,
   /^[^\n]*\b(?:send|put) (?:the owner|him) (?:one |a )?(?:review )?question\b/i, // the title only, as "for his pick"
@@ -64,7 +64,9 @@ const NO_PICK = [
   /\bno owner pick\b/i,
   /\b(?:the owner|he) (?:does not|is not asked to|never) picks?\b/i,
 ];
-export const rulesNoPick = t => { const s = unquoted(`${t?.title ?? ''}\n${t?.body ?? ''}`); return /\baudit/i.test(s) && NO_PICK.some(re => re.test(s)); };
+// The line `Owner review: yes` outranks every sentence beside it: it is the one setting of who picks.
+export const reviewYes = t => /^\s*Owner review:\s*yes\b/im.test(unquoted(t?.body));
+export const rulesNoPick = t => { const s = unquoted(`${t?.title ?? ''}\n${t?.body ?? ''}`); return !reviewYes(t) && /\baudit/i.test(s) && NO_PICK.some(re => re.test(s)); };
 // Is this ticket kept from the owner-review role? Its own text rules no pick, or its parent's does (a schedule files the next round
 // of an audit from its parent) and its own text does not ask the owner.
 export const noPick = (t, parent = null) => rulesNoPick(t) || (rulesNoPick(parent) && !asksOwner(t));

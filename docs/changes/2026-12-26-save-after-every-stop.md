@@ -1,0 +1,1 @@
+Every stop of a run that saved before now gets a whole save record after it, whatever the stop reason: the engine finds a stop with no later save once a minute and writes one with the same head, files and leftOut.

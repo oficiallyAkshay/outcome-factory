@@ -13,6 +13,7 @@ import { ended as done } from './board-facts.mjs';
 import { lockOf } from './proof-typed.mjs';
 import { sameFault, evidenceLines, untypedRecord } from './fault-record.mjs';
 import { scrub } from './secrets.mjs';
+import { DAY } from './time.mjs';
 
 const lineId = l => l.key ?? `#${l.line}`;
 // A fix ticket that ended, unless the engine opened it again and the tracker has not taken that yet.
@@ -34,7 +35,6 @@ export function faultRecord(f) {
   if (untypedRecord(f.record)) throw Object.assign(new Error(`the fault record for ${f.ticket} step ${f.sid} lacks a cause code, step, last run, place or reason for none, or check name and log lines: a fix ticket is never filed from it`), { noRecord: true });
   return f.record;
 }
-const DAY = 24 * 3_600_000;
 // The engine's own repository: the config's `filing.alarms.repo`, else the one repository whose GitHub name is `outcome-factory`.
 export const engineRepo = (adapters, into) => into?.repo ?? repoKeyOf('outcome-factory', adapters?.repoInfo) ?? null;
 // The repository of the tickets of the outcome that serve a line (the work that made a proof's source), when they all name one.
@@ -62,6 +62,10 @@ async function joinFault(db, adapters, f) {
   return id;
 }
 
+// An alarm fix ticket's title, either form: a plain fix, or the redesign filed after two finished fixes. Group 1 is the cause.
+const ALARM_FIX = 'Fix the recurring alarm', ALARM_REDESIGN = 'Redesign at the cause of the recurring alarm';
+export const FIX_TITLE = new RegExp(`^(?:${ALARM_FIX}|${ALARM_REDESIGN}) (\\S+)(?: \\[[^\\]]+\\])?$`);
+
 export const FIXES = {
   // A breaking step diagnosed as an engine cause (src/diagnose.mjs). Filed under the outcome of the ticket that broke, on that ticket's
   // own line, so the ticket waits on it inside its own outcome. The config's `filing.alarms` outcome is only the fallback, for a ticket
@@ -79,7 +83,7 @@ export const FIXES = {
     body: f => scrub([`The engine diagnosed a breaking step of ${f.ticket} (run ${f.run}, step ${f.sid}) from its run record.`,
       `Cause: ${f.found.cause}`, evidenceLines(faultRecord(f)).join('\n'), `Error: ${String(f.error ?? '').slice(0, 1000)}`,
       `${f.ticket} waits on this ticket and runs again once it is done.`,
-      `Done when:\n- A test replays this run record, and the run ends without this fault and without a question to the owner.${f.found.kind === 'unknown' ? `\n- ${UNKNOWN_DONE}` : ''}`].join('\n\n')),
+      `Done when:\n- A test replays this run record, and the run ends without this fault and without a question to the owner.\n- The result names "faultTest" {file, name}: the test of this change that reproduces the cause and passes.${f.found.kind === 'unknown' ? `\n- ${UNKNOWN_DONE}` : ''}`].join('\n\n')),
   },
   // An agent that ended failed on every try (src/runner.mjs unknownFault): one fix ticket for the ticket and its step, under the outcome and
   // line of the ticket. The cause is the ticket and the step, so a stop between filing and linking reuses the same ticket on the next pass.
@@ -89,7 +93,8 @@ export const FIXES = {
     line: f => f.line ?? null,
     causes: f => [`unfinished:${f.ticket}:${f.sid}`.slice(0, 400)],
     key: f => `diagnose:${f.ticket}:${f.run}:${f.sid}:unfinished`,
-    repo: f => f.into?.repo ?? null,
+    // The repository of the ticket that stopped, so its next run finds the files; the engine's own only when that ticket names none.
+    repo: f => f.repo ?? f.into?.repo ?? null,
     title: f => `Unblock ${f.ticket}: its step could not finish`,
     body: f => [`The agent could not finish a step of ${f.ticket} (run ${f.run}, step ${f.sid}) on any of its tries.`,
       evidenceLines(faultRecord(f)).join('\n'),
@@ -138,10 +143,11 @@ export const FIXES = {
     causes: f => [`alarm:${f.cause}`.slice(0, 400)],
     key: f => `alarm:${f.cause}:${f.prior ?? 'new'}`.slice(0, 400),
     repo: (f, a) => engineRepo(a, f.into),
-    title: f => `Fix the recurring alarm ${f.cause}`,
+    title: f => `${(f.priors?.length ?? 0) >= 2 ? ALARM_REDESIGN : ALARM_FIX} ${f.cause}`,
     body: f => [`The engine alarm cause ${f.cause} keeps coming back: ${f.why}.`,
       `Keys: ${f.keys.join(', ')}`, ...f.texts.map(x => `Text: ${x}`),
       `Raised ${f.raises} times, recovered ${f.recoveries} times in 24 hours; first at ${new Date(f.first).toISOString()}, last at ${new Date(f.last).toISOString()}.`,
+      (f.priors?.length ?? 0) >= 2 ? `Two fixes are done (${f.priors.join(', ')}) and the cause still returns, so a third patch of the symptom is not filed. Redesign at the cause.` : null,
       f.prior ? `The earlier fix ${f.prior} is done and the engine has restarted since, yet the cause is raised again. Find what that fix missed.` : null,
       'Find why this alarm keeps firing and fix that cause.',
       `The engine files no other ticket for ${f.cause} while this one is open; an alarm raised on this ticket joins it.`].filter(Boolean).join('\n\n'),
@@ -183,7 +189,6 @@ export async function writeFix(db, adapters, kind, facts, index = FIXES) {
 // under another line (seen 2026-12-22: two such pairs were filed and all four built).
 // The words of a title that say what it is about: no line key, no small word; a number always counts.
 export const titleWords = title => wordsOf(withKey(title, null));
-export { NEAR, MIN_WORDS } from './instructions.mjs';
 // At least NEAR of the words of two titles together is in both, and each has at least MIN_WORDS: one is a near-copy of the other (src/instructions.mjs).
 export const nearCopy = (a, b) => nearWords(titleWords(a), titleWords(b));
 

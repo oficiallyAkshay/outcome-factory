@@ -1,0 +1,1 @@
+`outcome-factory proof convert --apply` now writes evidence for judged yes proofs that name none, when the line names a pull request or web page code can read. For the rest it records a reason that the proof lacks evidence, so `proof audit --no-evidence` lists them as exceptions.

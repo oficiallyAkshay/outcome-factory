@@ -1,7 +1,7 @@
 // The typed proof (src/proof-typed.mjs): the record, its validator, check-ins and the four states, all pure.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { proofFaults, proofState, checkInOf, meets, SOURCES, UNITS, EVENTS, STATES, typedView } from '../src/proof-typed.mjs';
+import { proofFaults, proofState, proofChanges, checkInOf, meets, SOURCES, UNITS, EVENTS, STATES, typedView } from '../src/proof-typed.mjs';
 
 const MIN = 60_000, HOUR = 3_600_000, DAY = 86_400_000, T0 = Date.UTC(2026, 11, 20, 9);
 const FIELDS = {
@@ -92,7 +92,7 @@ test('a window needs a whole count, a unit and its reason; a trigger is a clock 
   assert.deepEqual(fields(proof({ trigger: { type: 'cron' } })), ['trigger.type']);
 });
 
-test('the four states are the only states', () => assert.deepEqual(STATES, ['locked', 'waiting', 'met', 'not met']));
+test('the three states are the only states', () => assert.deepEqual(STATES, ['locked', 'waiting', 'met']));
 
 test('no window: one check-in that meets the target meets the proof', () => {
   const p = proof({ target: 'yes' });
@@ -114,7 +114,7 @@ test('a window holds when the target is met from the first check-in to one a win
 test('a miss breaks the window, and the next check-in that meets starts it again', () => {
   const p = proof({ target: { comparison: '=', number: 0, unit: 'count' }, window: { count: 2, unit: 'hours', reason: 'two runs' } });
   const broken = [v(0, 0), v(60, 3), v(120, 0)];
-  assert.deepEqual(proofState(p, broken, T0 + DAY), { state: 'waiting', at: T0 + 120 * MIN, reason: 'held since 2026-12-20 11:00, until 2026-12-20 13:00' });
+  assert.deepEqual(proofState(p, broken, T0 + DAY), { state: 'waiting', at: T0 + 120 * MIN, reason: 'held since 2026-12-20 11:00, until 2026-12-20 13:00', waitsOn: 'window' });
   assert.equal(proofState(p, [...broken, v(240, 0)], T0 + DAY).state, 'met');
 });
 
@@ -135,13 +135,43 @@ test('a sample row stored before the rename reads as a check-in', () => {
   assert.equal(checkInOf({ value: 1 }), null);
 });
 
-test('locked wins; not met only once the due date passed', () => {
+test('locked wins; no date turns a proof red: it waits, and says on what', () => {
   const p = proof();
   assert.equal(proofState(p, [v(0, 5)], T0 + HOUR, { locked: true }).state, 'locked');
-  assert.equal(proofState(p, [v(0, 0)], T0 + HOUR, { due: T0 + DAY }).state, 'waiting', 'before the due date');
-  assert.deepEqual(proofState(p, [v(0, 0)], T0 + 2 * DAY, { due: T0 + DAY }), { state: 'not met', reason: 'the due date 2026-12-21 09:00 passed' });
-  assert.equal(proofState(p, [v(0, 1)], T0 + 2 * DAY, { due: T0 + DAY }).state, 'met', 'a met proof stays met');
-  for (const old of ['late', 'failed', 'checking', 'needs proof']) assert.ok(!STATES.includes(old), old);
+  assert.equal(proofState(p, [v(0, 0)], T0 + HOUR).waitsOn, 'target');
+  assert.equal(proofState(p, [], T0).waitsOn, 'first-check');
+  assert.deepEqual(proofState(p, [v(0, 0)], T0 + 100 * DAY, { due: T0 + DAY }), { state: 'waiting', reason: 'no check-in has met the target yet', waitsOn: 'target' });
+  assert.equal(proofState(p, [v(0, 1)], T0 + 2 * DAY).state, 'met', 'a met proof stays met');
+  for (const old of ['not met', 'late', 'failed', 'checking', 'needs proof']) assert.ok(!STATES.includes(old), old);
+});
+
+test('a line past its date reads waiting in the view, never not met', () => {
+  const view = typedView({ proof: proof(), state: 'open', due: T0, samples: [v(0, 0)] }, T0 + 100 * DAY);
+  assert.equal(view.state, 'waiting');
+});
+
+test('kind and items are optional reader fields: no edit, and a fault names what is wrong', () => {
+  const metric = select => ({ type: 'metric', ...FIELDS.metric, select });
+  const items = { path: 'rows', name: 'title', ok: 'done' };
+  for (const kind of ['count', 'streak', 'list', 'before-after']) assert.deepEqual(fields(proof({ kind })), [], kind);
+  assert.deepEqual(fields(proof({ kind: 'pie' })), ['kind']);
+  assert.deepEqual(fields(proof({ source: metric('count:rows'), items })), []);
+  assert.deepEqual(fields(proof({ source: metric('field:n'), items: { ...items, path: '', is: 'closed', url: 'link' } })), []);
+  assert.deepEqual(fields(proof({ items: 'rows' })), ['items']);
+  assert.deepEqual(fields(proof({ items: { name: 1, extra: 'x', is: '' } })), ['items.extra', 'items.path', 'items.name', 'items.ok', 'items.is']);
+  const command = select => proof({ source: { type: 'command', command: 'x', read: 'y', ...(select ? { select } : {}) }, readOn: 'dev Mac', items });
+  for (const p of [command('number'), command('match:^ok'), command(null), proof({ source: { type: 'judged-text', ...FIELDS['judged-text'] }, target: 'yes', items })]) {
+    const [fault] = proofFaults(p, { machines: ['dev Mac'] });
+    assert.equal(fault.field, 'items');
+    assert.match(fault.reason, /print JSON and use field:<path> or count:<path>/);
+  }
+  assert.deepEqual(proofChanges(proof(), proof({ kind: 'list', items })), [], 'no edit');
+});
+
+test('a check-in carries its items through checkInOf and the view', () => {
+  const items = [{ name: 'a', ok: false }];
+  assert.deepEqual(checkInOf({ value: 1, made: T0, items, itemsCut: 2 }), { kind: 'value', value: 1, made: T0, items, itemsCut: 2 });
+  assert.deepEqual(typedView({ proof: proof(), samples: [{ value: 1, made: T0, items }] }, T0 + DAY).checkIns[0].items, items);
 });
 
 test('a github-query names a repository or an owner scope, never both, and with the engine\'s repositories given a bare unknown name is refused', () => {

@@ -1,0 +1,1 @@
+An agent can no longer send out a private word or a key by skipping the push check or by writing it in a pull request. Its `git` refuses a push that skips the check, its `gh` reads each title, body and comment before GitHub gets it, and a merge reads the pushed commits first. Jobs on cells get the same two programs, with cell version 5.2.0.

@@ -8,7 +8,7 @@ import { open } from '../src/db.mjs';
 import { runJob } from '../src/runner.mjs';
 import { builtins } from '../src/steps.mjs';
 import { local } from '../adapters/tracker/local.mjs';
-import { designFaults, stepsLine } from '../src/design-gate.mjs';
+import { designFaults, stepsLine, lookJobOf } from '../src/design-gate.mjs';
 
 const RUNBOOK = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'template', 'runbooks', 'design.json'), 'utf8'));
 const BRIEF = { design: { brief: { rules: ['docs/design/rules.md'], approved: ['the v2 board look'], platform: 'web, 1440 and 390 px' }, board: [{ source: 'https://example.com/ref', note: 'quiet density' }] } };
@@ -115,10 +115,73 @@ test('a page changed inside a build is refused without the brief, the board or a
 test('the build runbook holds the page brief and review as steps that run only for a page', () => {
   const build = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'template', 'runbooks', 'build.json'), 'utf8'));
   const ids = build.steps.map(s => s.id);
-  assert.ok(ids.indexOf('pagebrief') < ids.indexOf('make') && ids.indexOf('make') < ids.indexOf('pagereview') && ids.indexOf('pagereview') < ids.indexOf('pagecheck') && ids.indexOf('pagecheck') < ids.indexOf('push'));
+  assert.ok(ids.indexOf('pagebrief') < ids.indexOf('make') && ids.indexOf('make') < ids.indexOf('pagereview') && ids.indexOf('pagereview') < ids.indexOf('pagecheck') && ids.indexOf('pagecheck') < ids.indexOf('look') && ids.indexOf('look') < ids.indexOf('land'));
   assert.equal(build.steps.find(s => s.id === 'pagecheck').onFail, 'make');
   const code = builtins({}).code;
   for (const s of build.steps.filter(s => s.when || s.run)) assert.ok(code[s.when ?? s.run], s.when ?? s.run);
   assert.equal(code['design.pageCheck']({ outputs: { pagereview: { skipped: true } } }), 'no page changed');
   assert.throws(() => code['design.pageCheck']({ outputs: { pagereview: ok(PASS) } }), e => /brief lacks/.test(e.reask));
+});
+
+test('a board that never set designJob still gives a look ticket the design job when it holds the design runbook', async () => {
+  const { designJobFor } = await import('../src/design-gate.mjs');
+  const { ticketRules } = await import('../adapters/tracker/core.mjs');
+  const look = { title: 'Mock up the board look', body: 'Show three designs and ask which to build.' };
+  const job = designJobFor({ kind: 'linear' }, { build: {}, design: {} });
+  assert.equal(job, 'design');
+  assert.equal(ticketRules({ designJob: job }).jobOf([], look), 'design');
+  assert.equal(designJobFor({ kind: 'linear' }, { build: {} }), null, 'no design runbook, no design job');
+  assert.equal(designJobFor({ designJob: 'looks' }, { design: {} }), 'looks', 'the config wins');
+});
+
+test('a board whose runbooks folder lacks the design file still loads the design runbook, so its look tickets take the design job', async () => {
+  const { loadConfig } = await import('../src/config.mjs');
+  const { designJobFor } = await import('../src/design-gate.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'of-design-'));
+  writeFileSync(join(dir, 'outcome-factory.json'), JSON.stringify({ runbooks: 'runbooks' }));
+  const cfg = loadConfig(join(dir, 'outcome-factory.json'));
+  assert.deepEqual(cfg.runbooks.design.steps.map(s => s.id), ['brief', 'draw', 'review', 'seal', 'ask', 'look', 'land', 'landed', 'report']);
+  const tpl = join(dirname(fileURLToPath(import.meta.url)), '..', 'template');
+  assert.ok(cfg.runbooks.design.steps.find(s => s.id === 'brief').index.startsWith(tpl), 'the instruction file resolves under the engine template folder');
+  assert.equal(designJobFor({ kind: 'linear' }, cfg.runbooks), 'design');
+});
+
+test('a look ticket that reaches a local board as a plain build takes the design job, once, and only before a run', async () => {
+  const { createController } = await import('../src/controller.mjs');
+  const db = open(':memory:');
+  const adapters = { tracker: local({ db }), agent: { run: async () => ({ status: 'done', result: 'x' }) } };
+  const { code, waits } = builtins(adapters);
+  const runbooks = { build: { id: 'build', steps: [{ id: 'make', kind: 'agent', index: '/b.md' }] }, design: { id: 'design', steps: [{ id: 'brief', kind: 'agent', index: '/d.md' }] } };
+  const c = createController(db, { lanes: [{ id: 'l', catchAll: true, slots: 1 }], slots: 1, runbooks, code, waits, adapters });
+  let n = 0;
+  const send = (id, extra) => db.addEvent({ key: `e${++n}`, source: 's', type: 'ticket.upsert', ticket: id, payload: { id, source: 's', job: 'build', intent: 'open', repo: 'r', ...extra } });
+  send('L-1', { title: 'Mock up the board look', body: 'Show three designs and ask which to build.' });
+  send('L-2', { title: 'Fix the retry', body: 'The retry loops.' });
+  send('L-3', { title: 'Mock up the board look', body: 'Show three designs and ask which to build.', labels: ['job:build'] });
+  await c.tick();
+  assert.equal(db.ticket('L-1').job, 'design');
+  assert.equal(db.ticket('L-2').job, 'build');
+  assert.equal(db.ticket('L-3').job, 'build', 'a job label wins');
+});
+
+test('an audit set to Owner review: yes keeps the default job; a real look ticket takes the design job', () => {
+  const runbooks = { design: {} };
+  const audit = { title: 'Audit the board pages', job: 'build', body: 'Owner review: yes\nShow the pages and pictures and ask the owner to pick.' };
+  assert.equal(lookJobOf(audit, { runbooks }), null);
+  const look = { title: 'New logo mock-ups', job: 'build', body: 'Owner review: yes\nDraw three logo designs.' };
+  assert.equal(lookJobOf(look, { runbooks }), 'design');
+});
+
+test('the design runbook lands commits its run leaves off main, through the build landing steps', async () => {
+  const { landingWait, landerOf } = await import('../src/landing.mjs');
+  const ids = RUNBOOK.steps.map(s => s.id);
+  const build = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'template', 'runbooks', 'build.json'), 'utf8'));
+  const same = id => ({ ...build.steps.find(s => s.id === id) });
+  const mine = id => RUNBOOK.steps.find(s => s.id === id);
+  assert.ok(ids.indexOf('ask') < ids.indexOf('look') && ids.indexOf('look') < ids.indexOf('land') && ids.indexOf('land') < ids.indexOf('landed') && ids.indexOf('landed') < ids.indexOf('report'));
+  assert.equal(mine('look').run, same('look').run);
+  assert.equal(mine('land').when, 'github.unlanded');
+  assert.equal(mine('landed').until, same('landed').until);
+  assert.equal(landingWait(RUNBOOK)?.id, 'landed');
+  assert.equal(landerOf(RUNBOOK)?.id, 'land');
 });

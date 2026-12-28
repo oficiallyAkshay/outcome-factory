@@ -1,0 +1,1 @@
+A conflict with main in a repository that merges only by rebase is now settled like any other: the build merges origin/main and pushes plainly, so it can run on any machine, and the engine makes the one commit of the merged branch before the merge. Only a branch rewritten to take a private word out of an earlier commit still stays on the engine's machine.

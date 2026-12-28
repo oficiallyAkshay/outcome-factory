@@ -1,0 +1,1 @@
+Git's own cleanup no longer piles up: the engine's git calls and its agents' sessions start none, and the engine runs it once an hour, one repository at a time. Before, about 30 could run at once on a busy repository.

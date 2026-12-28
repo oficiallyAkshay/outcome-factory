@@ -1,6 +1,6 @@
 // Audit findings go to the owner as a pick. When an agent step ends with findings, the step does not finish: it opens one
 // multi-pick question (one option per finding, "None of these", "Something else") and waits. The owner's answer files the
-// picked findings as Backlog tickets under the ticket's conductor, and only then does the step end (owner, 2026-12-09).
+// picked findings as Backlog tickets under the ticket's conductor, and only then does the step end.
 // Findings come from the result's `findings` list ({ key, title, problem, evidence, done, line, repo, needsOwner }) and from nothing in
 // its prose.
 import { fileTree } from './outcome-file.mjs';
@@ -13,7 +13,7 @@ import { NO_CHANGE } from '../adapters/github.mjs';
 import { documentsOf, textOf } from './documents.mjs';
 import { question } from './until.mjs';
 import { brokeTitle, brokeBody } from './failure.mjs';
-import { SIDE_JOBS } from './burst.mjs';
+import { OWN_CLOCK } from './job-kinds.mjs';
 
 export const NONE = 'None of these';
 export const ELSE = 'Something else';
@@ -73,7 +73,7 @@ export function labelOf(f) {
 }
 // A sentence cut short with "…" or "..." (owner, 2026-12-18: "why is text getting ellipsified ... mid stence"). A finding is handed
 // over whole: a cut one is mended from the run's report, which holds the full text, and else sent back to the run (src/runner.mjs).
-const CUT = /(?:…|\.{3})(?=["')\]*]*(?:\s|$))/;
+const CUT = /(?:…|\.{3})(?=\s|$)/;
 const FIELDS = ['title', 'text', 'plain', 'detail'];
 export const cutFindings = list => (list ?? []).filter(f => FIELDS.some(k => CUT.test(String(f?.[k] ?? ''))));
 const flat = s => String(s ?? '').replace(/\*\*|__|`/g, '').replace(/[ \t]+/g, ' ');
@@ -81,7 +81,7 @@ const flat = s => String(s ?? '').replace(/\*\*|__|`/g, '').replace(/[ \t]+/g, '
 export function mendCut(s, reports = []) {
   const lines = reports.flatMap(r => flat(r).split('\n')).map(l => l.trim()).filter(Boolean);
   if (!lines.length) return s;
-  return String(s).replace(/([^\n]*?)(?:…|\.{3})(?=["')\]*]*(?:\s|$))/g, (all, head) => {
+  return String(s).replace(/([^\n]*?)(?:…|\.{3})(?=\s|$)/g, (all, head) => {
     const frag = head.split(/(?<=[.!?:|])\s+/).at(-1).trim();
     if (frag.length < 12) return all;
     for (const l of lines) {
@@ -168,7 +168,7 @@ export function pickQuestion(findings, { again = false, repo = null, shots = [] 
 
 // Which findings an answer picked. Words other than a label name nothing; "None of these" wins over any label. An answer may name a
 // finding by its label or by its old slug; keys are returned. A label with a comma in it is read whole.
-// none: the owner said "None of these". unread: the answer named no finding and no words to file, so nothing is decided yet.
+// none: the owner picked the none choice. unread: the answer named no finding and no words to file, so nothing is decided yet.
 export function picksOf(question, a) {
   const labels = (question?.choices ?? []).map(c => (typeof c === 'string' ? c : c?.label)).filter(Boolean);
   const picks = question?.picks ?? [];
@@ -182,7 +182,7 @@ export function picksOf(question, a) {
     return t.split(/[;\n,]+/);
   });
   const tokens = pieces.map(v => names.get(String(v ?? '').toLowerCase().trim())).filter(Boolean).concat(found);
-  // words: what he wrote besides the labels. A pick with words is a change he asks for, not a pick (owner, 2026-12-16).
+  // words: what he wrote besides the labels. A pick with words is a change he asks for, not a pick.
   const words = pieces.filter(v => !names.has(String(v ?? '').toLowerCase().trim()) && /[\p{L}\p{N}]/u.test(v)).map(v => v.trim()).join('\n');
   if (tokens.includes(NONE)) return { keys: [], other: '', none: true, unread: false, words };
   const keyOf = l => picks.find(p => (p.label ?? p.key) === l)?.key ?? l;
@@ -242,7 +242,7 @@ export async function pickRequired(adapters, ticket, runbook) {
   if (runbook?.asks === true) return 'must';
   // The role is about the ticket's own work. A side job on the ticket (its done report, the filing of its picks, a proof check)
   // writes about that work and has nothing to pick: the done report of an audit ticket failed 4 times with "no question for the owner".
-  if (SIDE_JOBS.has(runbook?.id)) return false;
+  if (OWN_CLOCK.has(runbook?.id)) return false;
   try {
     const roles = (await adapters?.tracker?.roles?.(ticket.id)) ?? [];
     return roles.includes('audit-pick') ? 'must' : isPickGated(roles) ? 'should' : false;

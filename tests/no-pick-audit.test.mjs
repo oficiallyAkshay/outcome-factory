@@ -12,12 +12,12 @@ import { rulesNoPick, noPick, withAsked } from '../src/roles.mjs';
 
 const RULED = 'Run the weekly audit of the sample repository.\n\nThe owner gets no pick for this audit (ruled 2026-12-22): fix every finding.';
 const parentOf = db => db.upsertTicket({ id: 'P', source: 's', title: 'Parent: run the weekly audit again', body: RULED, job: 'review', intent: 'open', roles: ['owner-review'] });
-const arm = (db, adapters, id, outputs, n = 7) => {
-  let armed = 0;
-  const { code } = builtins({ ...adapters, github: { armMerge: async () => { armed++; return 'armed'; } } });
+// The look before the merge: it answers null when the agent may merge, and throws the question when he looks first.
+const look = (db, adapters, id, outputs, n = 7) => {
+  const { code } = builtins({ ...adapters, github: {} });
   db.startRun({ id: `r${n}`, ticket: id, job: 'build' });
   db.setPr(`r${n}`, n);
-  return code['github.pr.arm']({ db, run: `r${n}`, ticket: db.ticket(id), outputs }).then(() => armed);
+  return code['github.look']({ db, run: `r${n}`, ticket: db.ticket(id), outputs });
 };
 
 test('the text of an audit rules no pick; a quoted line, and a ticket that is no audit, do not', () => {
@@ -54,11 +54,11 @@ test('a pull request of such a round with no picture merges with no question, an
   parentOf(db);
   const adapters = { tracker: local({ db }) };
   const id = await fileChild(db, adapters, 'P', { title: 'Sample Audit (2026-12-29)', body: RULED, job: 'build', roles: ['owner-review'], key: 'round' });
-  assert.equal(await arm(db, adapters, id, { build: { result: 'code, docs and tests', attachments: ['.report/audit.md'] } }), 1);
+  assert.equal(await look(db, adapters, id, { build: { result: 'code, docs and tests', attachments: ['.report/audit.md'] } }), null);
   assert.equal(db.openQuestion(id), null);
   const notes = db.entries(id, 'note').filter(e => e.key === `no-look:${id}:7`);
   assert.equal(notes.length, 1);
-  assert.match(notes[0].body.text, /No merge question: this audit's text rules that the owner gets no pick, and the change names no picture/);
+  assert.match(notes[0].body.text, /No merge question: the change names no picture of a new look/);
 });
 
 test('a pull request of such a round that changes a look still asks, with its pictures', async () => {
@@ -68,15 +68,15 @@ test('a pull request of such a round that changes a look still asks, with its pi
   writeFileSync(join(dir, 'before-after.png'), 'x');
   const adapters = { tracker: local({ db }), agent: { dir: async () => dir } };
   const id = await fileChild(db, adapters, 'P', { title: 'Sample Audit (2026-12-29)', body: RULED, job: 'build', key: 'round' });
-  await assert.rejects(() => arm(db, adapters, id, { build: { result: 'a new header', attachments: ['before-after.png'] } }),
+  await assert.rejects(() => look(db, adapters, id, { build: { result: 'a new header', attachments: ['before-after.png'] } }),
     e => e.blocked && e.question.approval === `merge:${id}:7` && e.question.files.length === 1 && e.question.files[0] === join(dir, 'before-after.png'));
   assert.equal(db.entries(id, 'note').some(e => e.key?.startsWith('no-look:')), false);
   // A round whose own text does not rule (only its parent's does) still asks for a look, and merges with no question without one.
   const plain = await fileChild(db, adapters, 'P', { title: 'Sample Audit (2027-01-05)', body: 'Run the weekly audit of the sample repository.', job: 'build', key: 'plain' });
-  await assert.rejects(() => arm(db, adapters, plain, { build: { result: 'a new header', attachments: ['before-after.png'] } }, 8),
+  await assert.rejects(() => look(db, adapters, plain, { build: { result: 'a new header', attachments: ['before-after.png'] } }, 8),
     e => e.blocked && e.question.approval === `merge:${plain}:8` && e.question.files[0] === join(dir, 'before-after.png'));
   const bare = await fileChild(db, adapters, 'P', { title: 'Sample Audit (2027-01-12)', body: 'Run the weekly audit of the sample repository.', job: 'build', key: 'bare' });
-  assert.equal(await arm(db, adapters, bare, { build: { result: 'code and tests' } }, 9), 1);
+  assert.equal(await look(db, adapters, bare, { build: { result: 'code and tests' } }, 9), null);
   assert.equal(db.entries(bare, 'note').filter(e => e.key === `no-look:${bare}:9`).length, 1);
 });
 

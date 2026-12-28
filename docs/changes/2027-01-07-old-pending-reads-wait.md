@@ -1,0 +1,1 @@
+A proof read that was stored before pending sources got their own cause, and whose reason says only some of its things are measured yet, is now counted as a wait too. It backs off and files no fix ticket.

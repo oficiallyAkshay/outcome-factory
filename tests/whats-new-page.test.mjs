@@ -75,3 +75,25 @@ test('a release picture shows from the copy the deploy puts beside the page, sin
   assert.match(deploy, /--dir "site\/notes\/\$tag"/);
   assert.match(deploy, /if \[ -d notes \]; then cp -R notes \.\.\/_site\/; fi/);
 });
+
+test('every picture has alt text made of its note title and sentence', () => {
+  const r = rows(render(feed));
+  for (const [i, e] of ordered(feed).entries()) {
+    const alt = /<img[^>]* alt="([^"]*)"/.exec(r[i])?.[1];
+    assert.ok(alt, `alt of ${e.picture}`);
+    const plain = s => s.replace(/`/g, '').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    if (e.title) assert.ok(alt.includes(plain(e.title)), 'title in alt');
+    assert.ok(alt.includes(plain(e.sentence)), 'sentence in alt');
+  }
+  assert.match(render({ entries: [{ version: '1.0.0', date: '2026-12-12', sentence: 'Say "hi"', picture: 'https://example.com/a.svg' }] }), /alt="Say &quot;hi&quot;"/);
+});
+
+test('at 1440 px each picture column is at least 420 px wide', () => {
+  const css = readFileSync(new URL('../site/whats-new.css', import.meta.url), 'utf8');
+  const col = /\.wn-row\s*\{[^}]*grid-template-columns:\s*(\d+)px/.exec(css);
+  assert.ok(col && Number(col[1]) >= 420, `picture column is ${col?.[1]} px`);
+  const wide = css.split('@media')[0];
+  assert.ok(wide.includes('.wn-row'), 'the width rule applies outside the narrow query');
+  // The text column keeps room: page 1240 wide less padding, the 188 px rail and the 28 px gap leave over 300 px.
+  assert.ok(1240 - 188 - 28 - Number(col[1]) - 2 * 32 >= 300);
+});

@@ -1,0 +1,1 @@
+A board that never set `designJob` now gives a ticket whose result is a look that a person picks the design job, and a board whose runbooks folder holds no `design.json` loads the engine's own copy, so the whole design method runs as steps without a config edit; `designJob` in the tracker config still wins.

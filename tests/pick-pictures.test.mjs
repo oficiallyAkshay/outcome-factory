@@ -26,7 +26,7 @@ function setup(...turns) {
   const go = () => runJob(db, { run: 'A#1', runbook: RUNBOOK, ticket: db.ticket('A'), adapters: { agent, tracker: local({ db }) }, code: {} });
   return { db, go, heard, dir };
 }
-const done = (...findings) => ({ status: 'done', result: 'found', findings });
+const done = (...findings) => ({ status: 'done', skill: 'skills/audit@pinned', parts: [{ part: 'all', ran: 'ran' }], result: 'found', findings });
 
 test('a finding carries its picture into the pick question', async () => {
   const { db, go, heard } = setup(done(finding({ image: 'gap.png' })));
@@ -89,12 +89,12 @@ test('a blocked pick keeps its several choices and draws the picture each names 
 });
 
 test('the merge question keeps the pictures of an earlier run when the redo names none', async () => {
-  const { db, go } = setup({ status: 'done', result: 'built', findings: [], attachments: ['gap.png'] });
+  const { db, go } = setup({ status: 'done', skill: 'skills/audit@pinned', parts: [{ part: 'all', ran: 'ran' }], result: 'built', findings: [], attachments: ['gap.png'] });
   await go();
   db.startRun({ id: 'A#2', ticket: 'A', job: 'build' });
   db.setPr('A#2', 7);
   const { code } = builtins({ github: { armMerge: async () => 'armed' } });
-  await assert.rejects(() => code['github.pr.arm']({ db, run: 'A#2', ticket: { ...db.ticket('A'), roles: ['owner-review'] }, outputs: {} }), e => e.question.attachments?.[0].name === 'gap.png');
+  await assert.rejects(() => code['github.pr.arm']({ db, run: 'A#2', ticket: { ...db.ticket('A'), roles: ['owner-review'] }, outputs: { make: { result: 'The gap pictures show on the page.' } } }), e => e.question.attachments?.[0].name === 'gap.png');
 });
 
 // A choice with several screens carries each as its own labeled picture, in order; a stitched strip goes back once to be split.

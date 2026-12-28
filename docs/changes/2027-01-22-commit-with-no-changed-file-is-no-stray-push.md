@@ -1,0 +1,1 @@
+A commit that a timed job pushes to the main branch and that changes no file no longer stops a build with the base-moved fault when the repository setting `directPaths` is set. It holds nothing outside the allowed paths. A commit that holds a file outside them, or the step's own commit, still stops the run.

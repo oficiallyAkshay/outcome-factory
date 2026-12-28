@@ -10,7 +10,9 @@
 // instead of starting its own. A job that cannot reach it, or loses it, starts its own watcher as before, with every group it holds.
 import { spawn, execFileSync } from 'node:child_process';
 import { createConnection } from 'node:net';
-import { readdirSync, readFileSync } from 'node:fs';
+import { readdirSync, readFileSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 
 export const groups = (globalThis[Symbol.for('outcome-factory.agent-groups')] ??= new Set());
@@ -46,22 +48,16 @@ export function sweepTag(tag) {
   try { for (const pid of tagged(tag)) { try { process.kill(pid, 'SIGKILL'); } catch {} } } catch {}
 }
 
-const WATCHER = `const job = Number(process.argv[1]);
-let sweep = () => {};
-import(process.argv[2]).then(m => { sweep = m.sweepTag; }, () => {});
-const groups = new Set();
-const alive = p => { try { process.kill(p, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
-let buf = '';
-process.stdin.on('data', d => {
-  buf += d; const lines = buf.split('\\n'); buf = lines.pop();
-  for (const l of lines) { const n = Number(l.slice(1)); if (l[0] === '+') groups.add(n); else groups.delete(n); }
-});
-process.stdin.on('error', () => {});
-const killAll = () => { for (const g of groups) { try { process.kill(-g, 'SIGKILL'); } catch {} } };
-setInterval(() => {
-  for (const g of groups) { try { process.kill(-g, 0); } catch (e) { if (e.code === 'ESRCH') groups.delete(g); } }
-  if (!alive(job)) { killAll(); sweep(process.argv[3]); process.exit(); }
-}, 300);`;
+// The job's own watcher is a shell, never a second node process: a node process holds about 50 MB before it does anything, a shell
+// about 1 MB. Each tracked group is one file (its number) in the watcher's folder; the watcher drops a group that is empty and, once
+// the job's pid is gone, ends every group left, then hands the tag sweep to one short node process that takes the watcher's place.
+// The text is one line, so `ps` lists it whole; its `$0` (WATCHER_MARK) names it for `outcome-factory memory`.
+export const WATCHER_MARK = 'of-group-watcher';
+const WATCHER = [
+  'job=$1; mod=$2; d=$3; tag=$4; node=$5',
+  'while kill -0 "$job" 2>/dev/null; do for p in "$d"/*; do [ -e "$p" ] || continue; kill -0 "-${p##*/}" 2>/dev/null || rm -f "$p"; done; sleep 0.3; done',
+  'for p in "$d"/*; do [ -e "$p" ] && kill -9 "-${p##*/}" 2>/dev/null; done; rm -rf "$d"',
+  '[ -n "$tag" ] && exec "$node" -e "import(process.argv[1]).then(m => m.sweepTag(process.argv[2]), () => {})" "$mod" "$tag"; exit 0'].join('; ');
 
 // The shared watcher's link: null before the first message, false once it could not be reached or was lost.
 let link = null;
@@ -86,17 +82,18 @@ function shared() {
 }
 const send = msg => { const l = shared(); if (!l) return false; try { l.write(`${JSON.stringify({ job: process.pid, ...msg })}\n`); return true; } catch { return false; } };
 
-let watcher;
+let watcher, watchDir;
 const tell = line => {
   if (line !== null && send({ op: line[0] === '+' ? 'group' : 'ungroup', pid: Number(line.slice(1)) })) return;
   if (line === null && !groups.size) return; // the link was lost with nothing to hand over
-  if (!watcher || watcher.exitCode !== null || !watcher.stdin.writable) {
-    watcher = spawn(process.execPath, ['-e', WATCHER, String(process.pid), import.meta.url, ...(made ? [made] : [])], { detached: true, stdio: ['pipe', 'ignore', 'ignore'] });
-    watcher.on('error', () => {}); watcher.stdin.on('error', () => {});
-    watcher.unref(); watcher.stdin.unref?.();
-    for (const g of groups) watcher.stdin.write(`+${g}\n`);
+  if (!watcher || watcher.exitCode !== null) {
+    watchDir = mkdtempSync(join(tmpdir(), 'of-groups-'));
+    watcher = spawn('/bin/sh', ['-c', WATCHER, WATCHER_MARK, String(process.pid), import.meta.url, watchDir, made ?? '', process.execPath], { detached: true, stdio: 'ignore' });
+    watcher.on('error', () => {});
+    watcher.unref();
+    for (const g of groups) { try { writeFileSync(join(watchDir, String(g)), ''); } catch {} }
   }
-  if (line !== null) { try { watcher.stdin.write(line); } catch {} }
+  if (line !== null && line[0] === '+') { try { writeFileSync(join(watchDir, String(Number(line.slice(1)))), ''); } catch {} }
 };
 
 // A remote step's command: the shared watcher cancels the job on the other machine first, then ends the command, once this job is

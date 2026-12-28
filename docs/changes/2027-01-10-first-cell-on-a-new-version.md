@@ -1,0 +1,1 @@
+A new cell version now reaches the cells also when every cell is busy and work is waiting. One old cell takes no new job and is replaced when its job ends. Before, each cell got its next job before it could be replaced, so no cell on the new version started.

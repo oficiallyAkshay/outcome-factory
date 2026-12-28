@@ -11,6 +11,9 @@ export const escape = (text) => String(text).replace(/[&<>"']/g, (c) => ENTITY[c
 
 // options.theme: 'light', 'dark', 'custom' or none (follow the page's colour scheme); the markup is the same for all.
 // options.showDate: print each metric's date; off unless asked for.
+// A display of digits only gets thousands separators; a floor such as "< 50" or a label is left as it is.
+const group = (display) => (/^\d{4,}$/.test(display) ? display.replace(/\B(?=(\d{3})+$)/g, ',') : display);
+
 export function render(numbers, today, { theme, showDate = false } = {}) {
   if (!checkVersion(numbers?.version) || !numbers.metrics || typeof numbers.metrics !== 'object') return '';
   const items = Object.entries(numbers.metrics)
@@ -18,7 +21,7 @@ export function render(numbers, today, { theme, showDate = false } = {}) {
     .map(([name, m]) => {
       const floor = m.kind !== 'label' && m.display.startsWith('< ');
       const date = showDate ? `<time datetime="${escape(m.as_of)}">${escape(m.as_of)}</time>` : '';
-      return `<li${floor ? ' class="floor"' : ''}><strong>${escape(m.display)}</strong><span>${escape(m.label ?? name)}</span>${date}</li>`;
+      return `<li${floor ? ' class="floor"' : ''}><strong>${escape(group(m.display))}</strong><span>${escape(m.label ?? name)}</span>${date}</li>`;
     });
   return items.length ? `<style>${css(theme)}</style><ul class="footfall">${items.join('')}</ul>` : '';
 }

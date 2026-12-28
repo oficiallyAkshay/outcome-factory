@@ -1,0 +1,1 @@
+The engine starts faster on a large board: its search for outcomes that wait on each other now reads the board once, not once for each link. On a copy of a board with 6,900 tickets that search went from about 6 seconds, in which the engine answered nothing, to under a tenth of a second.

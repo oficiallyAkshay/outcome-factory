@@ -20,15 +20,15 @@ function fakeLinear({ issues = [], states = [], limits = [] } = {}) {
     let data;
     if (/workflowStates/.test(body.query)) data = { workflowStates: { nodes: states } };
     else if (/issues\(/.test(body.query)) {
-      const since = body.variables.filter?.updatedAt?.gte;
-      const nodes = issues.filter(i => !since || i.updatedAt >= since);
+      const f = body.variables.filter, since = (f?.or?.[0] ?? f)?.updatedAt?.gte, trashedSince = f?.or?.[1]?.archivedAt?.gte;
+      const nodes = issues.filter(i => !since || i.updatedAt >= since || (trashedSince && i.archivedAt && i.archivedAt >= trashedSince));
       data = { issues: { pageInfo: { hasNextPage: false, endCursor: null }, nodes } };
     } else if (/issue\(id:\$id\)\{parent/.test(body.query)) data = { issue: issues.find(i => i.identifier === body.variables.id) };
     else if (/commentCreate/.test(body.query)) data = { commentCreate: { success: true } };
     else if (/issueUpdate/.test(body.query)) data = { issueUpdate: { success: true } };
     return new Response(JSON.stringify({ data }), { status: 200, headers });
   };
-  return { fetchImpl, calls };
+  return { fetchImpl, calls, issues };
 }
 
 const issue = (id, over = {}) => ({ id: `uuid-${id}`, identifier: id, title: `Title ${id}`, sortOrder: -1, updatedAt: '2026-12-01T00:00:00.000Z',
@@ -41,12 +41,12 @@ test('the Linear pull is incremental: it asks only for issues updated since the 
   const t = linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl });
   const first = await t.pull(db);
   assert.equal(first.length, 2);
-  assert.equal(f.calls[0].variables.filter.updatedAt, undefined);
+  assert.equal(f.calls[0].variables.filter.or?.[0]?.updatedAt, undefined);
   first.commit(); // the caller stored the events
   assert.equal(db.kv('linear:since'), '2026-12-03T00:00:00.000Z');
   // The next pull reads the position from the database and passes it on; T-2, at the position, is read again but has not changed.
   const evs = await t.pull(db);
-  assert.equal(f.calls.find(c => /issues\(/.test(c.query) && c.variables.filter.updatedAt)?.variables.filter.updatedAt.gte, '2026-12-03T00:00:00.000Z');
+  assert.equal(f.calls.find(c => /issues\(/.test(c.query) && c.variables.filter.or?.[0]?.updatedAt)?.variables.filter.or?.[0]?.updatedAt.gte, '2026-12-03T00:00:00.000Z');
   assert.deepEqual(evs.map(e => e.ticket), []);
 });
 
@@ -225,7 +225,7 @@ test('the Linear read position moves only after the caller stores the events, so
   await linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl }).pull(db); // read, then the process dies
   const again = await linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl }).pull(db);
   assert.deepEqual(again.map(e => e.ticket), ['T-1'], 'the events not stored are read again');
-  assert.equal(f.calls.at(-1).variables.filter.updatedAt, undefined, 'the second read starts from the old position');
+  assert.equal(f.calls.at(-1).variables.filter.or?.[0]?.updatedAt, undefined, 'the second read starts from the old position');
 });
 
 test('a Linear ticket carries the tracker update time it was read at', () => {
@@ -414,7 +414,7 @@ test('an install that still has a linear-cursor.json beside its database keeps w
   const db = open();
   const { adapters } = await buildEngine({ db: join(dir, 'work.db'), runbooks: {}, adapters: { tracker: { kind: 'linear', apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl } } }, { db });
   const evs = await adapters.tracker.pull(db);
-  assert.equal(f.calls.at(-1).variables.filter.updatedAt, undefined, 'the file is never read: the pull is full');
+  assert.equal(f.calls.at(-1).variables.filter.or?.[0]?.updatedAt, undefined, 'the file is never read: the pull is full');
   assert.deepEqual(evs.map(e => e.ticket), ['T-1']);
   evs.commit();
   assert.equal(db.kv('linear:since'), '2026-12-01T00:00:00.000Z');
@@ -429,6 +429,24 @@ test('an archived Linear issue is pulled and becomes a cancelled ticket', async 
   const by = Object.fromEntries((await t.pull(db)).map(e => [e.ticket, e.payload.intent]));
   assert.deepEqual(by, { 'T-1': 'open', 'T-2': 'cancelled' });
   assert.ok(f.calls.some(c => /includeArchived:true/.test(c.query)));
+});
+
+test('an issue moved to the trash with an old update time leaves the board, and a restored one comes back, in one call a tick', async () => {
+  const f = fakeLinear({ issues: [issue('T-1'), issue('T-2')] }), db = open();
+  const t = linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl });
+  const pull = async () => { const evs = await t.pull(db); db.tx(() => { for (const e of evs) db.addEvent(e); evs.commit(); }); return evs; };
+  const reads = () => f.calls.filter(c => /issues\(/.test(c.query)).length;
+  await pull();
+  let n = reads(); await pull();
+  const perTick = reads() - n;
+  // Trashing sets archivedAt and trashed and leaves updatedAt as it was.
+  Object.assign(f.issues.find(i => i.identifier === 'T-2'), { archivedAt: '2026-12-05T00:00:00.000Z', trashed: true });
+  n = reads();
+  assert.deepEqual((await pull()).map(e => [e.ticket, e.payload.intent]), [['T-2', 'cancelled']]);
+  assert.equal(reads() - n, perTick, 'no more calls a tick');
+  assert.ok(f.calls.findLast(c => /issues\(/.test(c.query)).variables.filter.or.some(x => x.archivedAt?.gte), 'the same call asks for the trashed');
+  Object.assign(f.issues.find(i => i.identifier === 'T-2'), { archivedAt: null, trashed: false, updatedAt: '2026-12-06T00:00:00.000Z' });
+  assert.deepEqual((await pull()).map(e => [e.ticket, e.payload.intent]), [['T-2', 'open']]);
 });
 
 test('a Linear ticket carries the names of its labels', () => {

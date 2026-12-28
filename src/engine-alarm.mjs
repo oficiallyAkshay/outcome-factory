@@ -17,7 +17,7 @@ export function retired(db, what) { try { db.clearAlarm(`engine:${what}`, { coun
 // A fault of a thing read over the network (GitHub): one failed read is not an alarm, since the next read mostly works and the
 // alarm would recover by itself (engine:github-poll recovered 3 times in a day). The alarm is raised at the FAIL_STREAK-th
 // failure in a row, and only when the failures have lasted FAIL_MS: a read every 30 seconds fails three times in 90 seconds on
-// one short network blip, and engine:ci-runner still recovered 3 times in a day after the count alone was added. A success
+// one short network blip, and an alarm still recovered 3 times in a day after the count alone was added. A success
 // (healed) starts the count again.
 export const FAIL_STREAK = 3, FAIL_MS = 5 * 60_000;
 const streaks = new Map();
@@ -25,12 +25,15 @@ export function faultSoon(db, what, e, now = Date.now()) {
   const s = streaks.get(what) ?? { n: 0, since: now };
   s.n += 1; streaks.set(what, s);
   if (s.n < FAIL_STREAK || now - s.since < FAIL_MS) return;
-  // Each further failed pass of the same fault would raise the standing alarm again and add one to its count: engine:ci-runner showed
+  // Each further failed pass of the same fault would raise the standing alarm again and add one to its count: one alarm showed
   // "raised 3 times" for one fault, three passes 30 seconds apart. The alarm is raised once, and again when its text changes.
   try { if (db.alarms().some(a => a.key === `engine:${what}` && a.text === `${what}: ${e?.message ?? e}` && a.count > 0)) return; } catch {}
   fault(db, what, e);
 }
 export function healed(db, what) { streaks.delete(what); try { db.clearAlarm(`engine:${what}`); } catch {} }
+// A periodic job that throws leaves a log line through serial(); this makes it an alarm too, once it keeps failing, and a
+// good pass clears it. The throw goes on to the caller's log.
+export const alarmed = (db, what, fn) => async (...a) => { try { const r = await fn(...a); healed(db, what); return r; } catch (e) { faultSoon(db, what, e); throw e; } };
 export const MIRROR_FAILED = 'engine:snapshot:mirror'; // the cause of a snapshot alarm whose second copy failed (src/db.mjs)
 // The hourly copy of the work database (bin/of.mjs). One that cannot be taken or fails its damage check is the alarm engine:snapshot.
 // False for such a one, so it is tried again (periodic's retry). An alarm of the second copy stands: that copy is made after this

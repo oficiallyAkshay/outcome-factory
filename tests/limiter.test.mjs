@@ -47,13 +47,13 @@ test('an unknown service has no row, so it is refused, never let through unpaced
   assert.throws(() => hold(mk().db, 'nowhere', 'x', 'r'), /No limiter row/);
 });
 
-test('the limiter imports no engine file', () => {
+test('the limiter imports no engine file but the time leaf', () => {
   const text = readFileSync(new URL('../src/limiter.mjs', import.meta.url), 'utf8');
   const from = [...text.matchAll(/(?:^|\n)\s*(?:import|export)\b[^;\n]*?\bfrom\s+['"]([^'"]+)['"]/g)].map(m => m[1]);
   const dyn = [...text.matchAll(/\bimport\(\s*['"]([^'"]+)['"]/g)].map(m => m[1]);
   const bare = [...text.matchAll(/(?:^|\n)\s*import\s+['"]([^'"]+)['"]/g)].map(m => m[1]);
   const all = [...from, ...dyn, ...bare, ...[...text.matchAll(/require\(\s*['"]([^'"]+)['"]/g)].map(m => m[1])];
-  assert.deepEqual(all.filter(s => !s.startsWith('node:')), [], 'only node: modules');
+  assert.deepEqual(all.filter(s => !s.startsWith('node:') && s !== './time.mjs'), [], 'only node: modules and the time leaf');
 });
 
 test('a job that makes many writes goes behind the others, later each time, and is never refused', () => {

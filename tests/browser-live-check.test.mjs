@@ -1,170 +1,215 @@
-import { test, after } from 'node:test';
+import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, readFileSync, mkdirSync, writeFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, rmSync, readFileSync, mkdirSync, existsSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'node:http';
-import { spawn, spawnSync } from 'node:child_process';
+import { createCipheriv, createHash, pbkdf2Sync } from 'node:crypto';
+import { deflateSync } from 'node:zlib';
+import { DatabaseSync } from 'node:sqlite';
 import { chromePath } from '../scripts/chrome.mjs';
 import {
-  CHECKS, chooseWay, buildResult, exitCode, writeResult, parseLsappinfo, parseFrontPid, parseLsof, classifyClient,
-  findOwnerChrome, descendants, cloneEntries, parseSites, siteCheck, runLive,
+  CHECKS, buildResult, exitCode, parseLsappinfo, parseFrontPid, parseLsof, parsePs, classifyClient, findOwnerChrome, descendants,
+  parseSites, scrub, noDock, noWindow, pictureCheck, chromeUntouched, startedOnProfile, noValues, apart, finish, runCheck, browserCheckLive,
 } from '../src/browser-live-check.mjs';
 
+const VALUE = ['made', 'up', 'cookie', 'value', '1'].join('-');
 const allOk = () => CHECKS.map(name => ({ name, ok: true, why: 'fine' }));
-const oneFailed = () => CHECKS.map((name, i) => ({ name, ok: i !== 4, why: i === 4 ? 'a link reached the hidden Chrome' : 'fine' }));
-const way = (name, checks) => ({ way: name, checks });
 
-test('a way with one failed check is not chosen, and the command exits 1', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'blc-'));
-  try {
-    const r = await runLive({ stateDir: dir, sites: [], now: () => 1000 }, { ownerPid: async () => 1, runWay: async w => way(w, oneFailed()) });
-    assert.equal(exitCode(r), 1);
-    assert.equal(r.checks.length, 9);
-    assert.equal(r.way, 'C'); // none passed: the last way tried
-    assert.deepEqual(r.tried.map(t => t.way), ['A', 'B']);
-    assert.equal(JSON.parse(readFileSync(join(dir, 'browser-check.json'), 'utf8')).way, 'C');
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+// --- the result file and the exit code --------------------------------------------------------------------------------
+test('the result holds way import and the 9 checks in order, each with name, ok and why', () => {
+  const r = buildResult(allOk(), 1_000_000);
+  assert.deepEqual(Object.keys(r), ['at', 'way', 'checks']);
+  assert.equal(r.way, 'import');
+  assert.deepEqual(r.checks.map(c => c.name), CHECKS);
+  assert.deepEqual(Object.keys(r.checks[0]), ['name', 'ok', 'why']);
+  assert.equal(exitCode(r), 0);
 });
 
-test('the first way that passes all 9 is chosen and the rest are not tried', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'blc-'));
-  try {
-    const seen = [];
-    const r = await runLive({ stateDir: dir, sites: [], now: () => 5 }, { ownerPid: async () => 1, runWay: async w => { seen.push(w); return way(w, w === 'A' ? oneFailed() : allOk()); } });
-    assert.deepEqual(seen, ['A', 'B']);
-    assert.equal(r.way, 'B'); assert.equal(exitCode(r), 0);
-    assert.deepEqual(r.tried.map(t => t.way), ['A']);
-    assert.deepEqual(Object.keys(r), ['at', 'way', 'checks', 'tried']);
-    assert.deepEqual(Object.keys(r.checks[0]), ['name', 'ok', 'why']);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+test('a run with one failed check exits 1, and a check that did not run counts as failed', () => {
+  const some = allOk(); some[7] = { name: 'link-apart', ok: false, why: 'the link reached the worker\'s browser' };
+  assert.equal(exitCode(buildResult(some, 1)), 1);
+  assert.equal(exitCode(buildResult(allOk().slice(0, 8), 1)), 1);
+  assert.equal(buildResult(allOk().slice(0, 8), 1).checks[8].ok, false);
+  assert.equal(exitCode({ ...buildResult(allOk(), 1), leftover: true }), 1);
 });
 
-test('checks that wait for the owner to close Chrome end the run as waiting, and a rerun fills them', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'blc-'));
-  try {
-    const waiting = () => CHECKS.map(name => ({ name, ok: name === 'link-closed' || name === 'dock-click' ? null : true, why: 'x' }));
-    let open = true;
-    const calls = [];
-    const deps = { ownerPid: async () => (open ? 1 : null), runWay: async (w, _c, only) => { calls.push([w, only ?? null]); return way(w, only ? only.map(name => ({ name, ok: true, why: 'closed' })) : waiting()); } };
-    const r1 = await runLive({ stateDir: dir, sites: [], now: () => 1 }, deps);
-    assert.equal(exitCode(r1), 2); assert.deepEqual(calls, [['A', null]]);
-    const same = await runLive({ stateDir: dir, sites: [], now: () => 2 }, deps); // still open: no second try
-    assert.equal(exitCode(same), 2); assert.equal(calls.length, 1);
-    open = false;
-    const r3 = await runLive({ stateDir: dir, sites: [], now: () => 3 }, deps);
-    assert.deepEqual(calls[1], ['A', ['link-closed', 'dock-click']]);
-    assert.equal(exitCode(r3), 0); assert.equal(r3.checks.length, 9);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+test('a cookie value planted in the output fails no-values, and the run exits 1', () => {
+  const sites = [{ name: 'Acme', address: 'https://acme.example.com/', signedInMark: 'x' }, { name: 'Beta', address: 'https://beta.example.com/', signedInMark: 'y' }];
+  const run = { checks: allOk().filter(c => c.name !== 'no-values'), captured: [`the engine logged ${VALUE}`], values: [VALUE], leftover: false };
+  const out = finish(run, { at: 5, sites });
+  const nv = out.result.checks.find(c => c.name === 'no-values');
+  assert.equal(nv.ok, false);
+  assert.ok(!JSON.stringify(out.result).includes(VALUE) && !out.lines.join('\n').includes(VALUE));
+  assert.equal(exitCode(out.result), 1);
+  assert.equal(exitCode(finish({ ...run, captured: [] }, { at: 5, sites }).result), 0);
 });
 
-test('a wait that lasts past 24 hours asks the owner', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'blc-'));
-  try {
-    const waiting = () => CHECKS.map(name => ({ name, ok: name === 'link-closed' ? null : true, why: 'x' }));
-    const deps = { ownerPid: async () => 1, runWay: async w => way(w, waiting()) };
-    await runLive({ stateDir: dir, sites: [], now: () => 0 }, deps);
-    const late = await runLive({ stateDir: dir, sites: [], now: () => 25 * 3600_000 }, deps);
-    assert.equal(exitCode(late), 3);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+test('no-values finds a value in each of the three places and ignores values too short to scan', () => {
+  for (const place of ['the result file', 'the output', 'the log']) {
+    const r = noValues({ 'the result file': 'a', 'the output': 'b', 'the log': 'c', [place]: `x ${VALUE} y` }, [VALUE]);
+    assert.equal(r.ok, false); assert.match(r.why, new RegExp(place)); assert.ok(!r.why.includes(VALUE));
+  }
+  assert.equal(noValues({ 'the log': 'abc 1 abc' }, ['1']).ok, true);
 });
 
-test('buildResult and chooseWay keep only the chosen way in checks', () => {
-  const t = [way('A', oneFailed()), way('B', allOk())];
-  const c = chooseWay(t);
-  assert.equal(c.way, 'B');
-  const r = buildResult(t, 7);
-  assert.equal(r.at, new Date(7).toISOString());
-  assert.equal(r.tried.length, 1);
-  assert.equal(chooseWay([]).way, null);
-  assert.equal(exitCode(buildResult([], 1)), 1);
+test('scrub names sites "site 1" and "site 2" and hides a value, an address and a host', () => {
+  const sites = [{ name: 'Acme Mail', address: 'https://mail.acme.example.com/inbox', signedInMark: 'm' }, { name: 'Beta', address: 'https://beta.example.org/', signedInMark: 'n' }];
+  const t = scrub(`Acme Mail failed at https://mail.acme.example.com/inbox; host mail.acme.example.com; beta.example.org; ${VALUE}`, sites, [VALUE]);
+  assert.equal(t, 'site 1 failed at site 1; host site 1; site 2; [value]');
 });
 
-test('writeResult writes the file beside the database', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'blc-'));
-  try { const p = writeResult(dir, { a: 1 }); assert.equal(p, join(dir, 'browser-check.json')); assert.deepEqual(JSON.parse(readFileSync(p, 'utf8')), { a: 1 }); }
-  finally { rmSync(dir, { recursive: true, force: true }); }
+test('the sites file needs two sites, each with a name, an address and a mark', () => {
+  const ok = JSON.stringify([{ name: 'a', address: 'https://a.example.com', signedInMark: 'm' }, { name: 'b', address: 'https://b.example.com', signedInMark: 'n' }]);
+  assert.equal(parseSites(ok).length, 2);
+  assert.throws(() => parseSites('nope'), /not JSON/);
+  assert.throws(() => parseSites('[]'), /two sites/);
+  assert.throws(() => parseSites(JSON.stringify([{ name: 'a', address: 'https://a.example.com' }, { name: 'b', address: 'https://b.example.com', signedInMark: 'n' }])), /signedInMark/);
+  assert.throws(() => parseSites(JSON.stringify([{ name: 'a', address: 'nope', signedInMark: 'm' }, { name: 'b', address: 'https://b.example.com', signedInMark: 'n' }])), /web address/);
 });
 
-test('reads lsappinfo texts: the list, and the front app', () => {
-  const list = ` 1) "Example" ASN:0x0-0x1:\n    bundleID="com.example.app"\n    pid = 466 token=[sess=1 pid=466 uid:0] type="UIElement" flavor=3\n 2) "Other" ASN:0x0-0x2: \n    bundleID=[ NULL ] \n    pid = 77 type="Foreground" flavor=3\n`;
-  assert.deepEqual(parseLsappinfo(list), [{ name: 'Example', pid: 466, type: 'UIElement' }, { name: 'Other', pid: 77, type: 'Foreground' }]);
-  assert.equal(parseFrontPid('"pid"=1282\n'), 1282);
-  assert.equal(parseFrontPid('nothing'), null);
+// --- texts of the system ---------------------------------------------------------------------------------------------------
+test('lsappinfo, lsof and ps texts are read', () => {
+  const ls = ' 1) "Google Chrome" ASN:0x0-0x1:\n    bundle path="/Applications/Google Chrome.app"\n    pid = 501 type="Foreground" flavor=3\n 2) "Google Chrome for Testing" ASN:0x0-0x2:\n    pid = 777 type="BackgroundOnly" flavor=3\n';
+  assert.deepEqual(parseLsappinfo(ls), [{ name: 'Google Chrome', pid: 501, type: 'Foreground' }, { name: 'Google Chrome for Testing', pid: 777, type: 'BackgroundOnly' }]);
+  assert.equal(parseFrontPid('"pid"=1282'), 1282);
+  assert.deepEqual(parseLsof('p42\ncnode\np43\ncGoogle Chrome\n'), [{ pid: 42, command: 'node' }, { pid: 43, command: 'Google Chrome' }]);
+  const ps = '  1 0 /sbin/launchd\n 501 1 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome\n 502 501 /x/Google Chrome Helper --type=renderer\n 777 1 /opt/chrome-for-testing --headless=new --user-data-dir=/tmp/w\n';
+  const procs = parsePs(ps);
+  assert.equal(procs.length, 4);
+  assert.equal(findOwnerChrome(procs), 501);
+  assert.equal(findOwnerChrome(procs.filter(p => p.pid !== 501)), null);
+  assert.deepEqual(descendants(procs, 501), [501, 502]);
+  assert.equal(classifyClient('/opt/chrome --user-data-dir=/tmp/w/data', ['/tmp/w']), 'hidden');
+  assert.equal(classifyClient('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', ['/tmp/w']), 'other');
 });
 
-test('reads lsof and ps texts and tells the hidden Chrome from the owner’s', () => {
-  assert.deepEqual(parseLsof('p10\ncnode\np20\ncGoogle Chrome H\n'), [{ pid: 10, command: 'node' }, { pid: 20, command: 'Google Chrome H' }]);
-  const marks = { hidden: ['/f/live-check-1'], owner: ['/Applications/Google Chrome.app/'] };
-  assert.equal(classifyClient('/Applications/Google Chrome.app/x --type=utility', marks), 'owner');
-  assert.equal(classifyClient('/Applications/Google Chrome.app/x --user-data-dir=/f/live-check-1/clone', marks), 'hidden');
-  assert.equal(classifyClient('/f/live-check-1/app/Google Chrome.app/y', marks), 'hidden');
-  assert.equal(classifyClient('/usr/bin/curl', marks), 'other');
-  const ps = ' 5 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome\n 6 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome --headless=new --user-data-dir=/x\n 7 /Applications/Google Chrome.app/Contents/Frameworks/H --type=gpu\n 8 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome --user-data-dir=/f/live-check-1/clone\n';
-  assert.equal(findOwnerChrome(ps, '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', ['/f/live-check-1']), 5);
-  assert.equal(findOwnerChrome('', '/x', []), null);
+// --- each check with a planted failure -------------------------------------------------------------------------------------
+test('no-dock: a foreground app among the worker\'s processes fails', () => {
+  const apps = [{ name: 'w', pid: 7, type: 'BackgroundOnly' }, { name: 'owner', pid: 9, type: 'Foreground' }];
+  assert.equal(noDock(apps, [7, 8]).ok, true);
+  assert.equal(noDock([{ name: 'w', pid: 7, type: 'Foreground' }], [7]).ok, false);
+});
+test('no-window: a window or a changed front app fails', () => {
+  assert.equal(noWindow({ windows: 0, frontBefore: 5, frontAfter: 5 }).ok, true);
+  assert.equal(noWindow({ windows: 1, frontBefore: 5, frontAfter: 5 }).ok, false);
+  assert.equal(noWindow({ windows: 0, frontBefore: 5, frontAfter: 6 }).ok, false);
+  assert.equal(noWindow({ windows: NaN, frontBefore: 5, frontAfter: 5 }).ok, false);
 });
 
-test('descendants lists a process and everything below it', () => {
-  assert.deepEqual(descendants(' 2 1\n 3 2\n 4 3\n 5 9\n', 2), [2, 3, 4]);
+const png = (w, h, pixel) => {
+  const raw = Buffer.alloc((w * 3 + 1) * h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const [r, g, b] = pixel(x, y), o = y * (w * 3 + 1) + 1 + x * 3; raw[o] = r; raw[o + 1] = g; raw[o + 2] = b; }
+  const chunk = (tag, d) => { const b = Buffer.alloc(12 + d.length); b.writeUInt32BE(d.length, 0); b.write(tag, 4, 'latin1'); d.copy(b, 8); return b; };
+  const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4); ihdr[8] = 8; ihdr[9] = 2;
+  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk('IHDR', ihdr), chunk('IDAT', deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
+};
+test('pictures: a flat colour, a missing or an unreadable picture fails', () => {
+  const flat = png(8, 8, () => [255, 255, 255]), drawn = png(8, 8, (x, y) => (x + y) % 2 ? [0, 0, 0] : [255, 255, 255]);
+  assert.equal(pictureCheck([drawn, drawn]).ok, true);
+  assert.match(pictureCheck([drawn, flat]).why, /site 2 is one flat colour/);
+  assert.match(pictureCheck([null, drawn]).why, /site 1 has no readable picture/);
+  assert.equal(pictureCheck([Buffer.from('not a png'), drawn]).ok, false);
+});
+test('chrome-untouched: each change of his Chrome fails', () => {
+  const base = { pid: 501, cookie: { name: '/Default/Network/Cookies', size: 100 }, entries: ['Local State', 'Default/Cookies'] };
+  assert.equal(chromeUntouched({ before: base, after: { ...base }, started: 0 }).ok, true);
+  assert.equal(chromeUntouched({ before: { ...base, pid: null }, after: { ...base, pid: null }, started: 0 }).ok, true);
+  assert.equal(chromeUntouched({ before: base, after: { ...base, pid: 999 }, started: 0 }).ok, false);
+  assert.equal(chromeUntouched({ before: { ...base, pid: null }, after: base, started: 0 }).ok, false);
+  assert.equal(chromeUntouched({ before: base, after: base, started: 1 }).ok, false);
+  assert.equal(chromeUntouched({ before: base, after: { ...base, entries: [...base.entries, 'Default/of-check.tmp'] }, started: 0 }).ok, false);
+  assert.equal(chromeUntouched({ before: base, after: { ...base, cookie: { ...base.cookie, size: 101 } }, started: 0 }).ok, false);
+  assert.equal(chromeUntouched({ before: base, after: { ...base, cookie: { ...base.cookie, name: '/Default/Cookies' } }, started: 0 }).ok, false);
+});
+test('chrome-untouched: only new processes on his folder that are not his own Chrome count', () => {
+  const root = '/Users/x/Library/Application Support/Google/Chrome';
+  const before = parsePs(` 501 1 /App/Google Chrome --user-data-dir=${root}\n`);
+  const own = parsePs(` 501 1 /App/Google Chrome --user-data-dir=${root}\n 502 501 helper --type=renderer --user-data-dir=${root}\n`);
+  assert.equal(startedOnProfile(before, own, root, 501), 0);
+  const stranger = parsePs(` 501 1 /App/Google Chrome --user-data-dir=${root}\n 900 1 /opt/chrome --user-data-dir=${root}\n`);
+  assert.equal(startedOnProfile(before, stranger, root, 501), 1);
+  assert.equal(startedOnProfile([], parsePs(` 900 1 /opt/chrome --user-data-dir=${root}\n`), root, null), 1);
+});
+test('link-apart and file-apart: a request from the worker\'s browser or none at all fails', () => {
+  assert.equal(apart('link', { asked: true, client: 'other' }).ok, true);
+  assert.equal(apart('link', { asked: true, client: 'hidden' }).ok, false);
+  assert.equal(apart('file', { asked: false }).ok, false);
 });
 
-test('the copy takes Local State and the named profile, and leaves out caches, extensions, tabs, history and downloads', () => {
-  const names = ['Cookies', 'Network', 'Local Storage', 'IndexedDB', 'Login Data', 'Preferences', 'Cache', 'Code Cache', 'GPUCache', 'Extensions', 'Sessions', 'History', 'History-journal', 'Downloads', 'Service Worker'];
-  const e = cloneEntries(names, 'Default');
-  assert.deepEqual(e.top, ['Local State', 'Default']);
-  assert.deepEqual(e.keep, ['Cookies', 'Network', 'Local Storage', 'IndexedDB', 'Login Data', 'Preferences']);
-  for (const l of ['Cache', 'Code Cache', 'GPUCache', 'Extensions', 'Sessions', 'History', 'Downloads']) assert.ok(e.left.includes(l), l);
-});
+// --- the run, with a made-up Chrome folder, stand-in sites and the browser of chromePath() ------------------------------------
+const KEY_PASSWORD = ['made', 'up', 'password'].join('-');
+const aesKey = pbkdf2Sync(KEY_PASSWORD, 'saltysalt', 1003, 16, 'sha1');
+const encrypt = (host, value) => { const c = createCipheriv('aes-128-cbc', aesKey, Buffer.alloc(16, 0x20)); return Buffer.concat([Buffer.from('v10'), c.update(Buffer.concat([createHash('sha256').update(host).digest(), Buffer.from(value)])), c.final()]); };
+function makeChromeFolder(root, rows) {
+  const dir = join(root, 'Default', 'Network'); mkdirSync(dir, { recursive: true });
+  const db = new DatabaseSync(join(dir, 'Cookies'));
+  db.exec('CREATE TABLE cookies (host_key TEXT, name TEXT, value TEXT, encrypted_value BLOB, path TEXT, expires_utc INTEGER, is_secure INTEGER, is_httponly INTEGER, samesite INTEGER)');
+  for (const r of rows) db.prepare('INSERT INTO cookies VALUES (?,?,?,?,?,?,?,?,?)').run(r.host, 'sid', '', encrypt(r.host, r.value), '/', 0, 0, 0, -1);
+  db.close();
+}
 
-test('the sites file holds name, address and signedInMark for two sites', () => {
-  const ok = [{ name: 'a', address: 'http://127.0.0.1:1/', signedInMark: 'x' }, { name: 'b', address: 'http://127.0.0.1:2/', signedInMark: 'y' }];
-  assert.deepEqual(parseSites(JSON.stringify(ok)), ok);
-  assert.throws(() => parseSites(JSON.stringify([ok[0]])), /two sites/);
-  assert.throws(() => parseSites(JSON.stringify([ok[0], { name: 'b' }])), /address/);
-  assert.throws(() => parseSites('{'), /not JSON/);
-});
-
-test('siteCheck passes on a page with the mark and fails on one without it (injected page reader)', async () => {
-  const read = html => async () => html;
-  const site = { name: 's', address: 'http://127.0.0.1:9/', signedInMark: 'Sign out' };
-  assert.equal((await siteCheck(site, read('<a>Sign out</a>'))).ok, true);
-  const bad = await siteCheck(site, read('<a>Sign in</a>'));
-  assert.equal(bad.ok, false); assert.match(bad.why, /mark/);
-  assert.equal((await siteCheck(site, async () => { throw new Error('boom'); })).ok, false);
-});
-
-// --- one browser, for the cases that need a real page (Chrome for Testing; skipped by name where there is none) ---
-const chrome = chromePath();
-const dirs = [], procs = [], servers = [];
-after(async () => {
-  for (const p of procs) { try { process.kill(p.pid, 'SIGKILL'); } catch {} }
-  for (const s of servers) await new Promise(r => s.close(r));
-  for (const d of dirs) rmSync(d, { recursive: true, force: true });
-});
-
-test('siteCheck reads a real page in a real browser', { skip: chrome ? false : 'no Chrome for Testing on this machine: the browser cases are skipped' }, async () => {
-  const { readPageViaBrowser } = await import('../src/browser-live-check.mjs');
-  const profile = mkdtempSync(join(tmpdir(), 'blc-prof-')); dirs.push(profile);
-  const server = createServer((req, res) => { res.setHeader('content-type', 'text/html'); res.end(req.url === '/in' ? '<p id=m>Sign out</p>' : '<p>Sign in</p>'); });
-  await new Promise(r => server.listen(0, '127.0.0.1', r)); servers.push(server);
-  const base = `http://127.0.0.1:${server.address().port}`;
-  const child = spawn(chrome, ['--headless=new', `--user-data-dir=${profile}`, '--remote-debugging-port=0', '--remote-debugging-address=127.0.0.1', '--no-first-run', '--no-default-browser-check', '--no-sandbox'], { stdio: 'ignore' });
-  procs.push(child);
-  const port = await new Promise((ok, fail) => {
-    const t = setInterval(() => { try { const [p] = readFileSync(join(profile, 'DevToolsActivePort'), 'utf8').split('\n'); clearInterval(t); ok(Number(p)); } catch {} }, 50);
-    child.on('exit', () => { clearInterval(t); fail(new Error('the browser ended before it answered')); });
+const program = chromePath();
+describe('the live run on a made-up folder', { skip: program ? false : 'no Chrome for Testing or Chromium on this machine: the browser cases are skipped' }, () => {
+  let tmp, servers = [], sites, root, state, factory, sitesFile;
+  const VALUE2 = ['made', 'up', 'cookie', 'value', '2'].join('-');
+  const site = (valueNeeded) => new Promise(ok => {
+    const s = createServer((req, res) => {
+      res.setHeader('content-type', 'text/html');
+      const inn = String(req.headers.cookie ?? '').includes(`sid=${valueNeeded}`);
+      res.end(`<!doctype html><title>t</title><body style="font:20px sans-serif"><h1>Stand-in page</h1>${inn ? '<p id="mark">signed in as a made-up user</p>' : '<p>signed out</p>'}</body>`);
+    });
+    s.listen(0, '127.0.0.1', () => ok(s));
   });
-  const reader = readPageViaBrowser(`http://127.0.0.1:${port}`);
-  assert.equal((await siteCheck({ name: 'in', address: `${base}/in`, signedInMark: 'Sign out' }, reader)).ok, true);
-  assert.equal((await siteCheck({ name: 'out', address: `${base}/out`, signedInMark: 'Sign out' }, reader)).ok, false);
-});
+  const quietSystem = { ps: async () => '', lsappinfo: async () => '', frontPid: async () => 4, windowCount: async () => 0, clientCommands: async () => ['node'], open: async target => { await fetch(target.startsWith('/') ? /fetch\("([^"]+)"/.exec(readFileSync(target, 'utf8'))[1] : target); } };
+  before(async () => {
+    tmp = mkdtempSync(join(tmpdir(), 'blc-'));
+    const [a, b] = [await site(VALUE), await site(VALUE2)]; servers = [a, b];
+    // site 1 is on 127.0.0.1, site 2 on localhost: a cookie of one host is not sent to the other
+    sites = [{ name: 'Stand-in One', address: `http://127.0.0.1:${a.address().port}/`, signedInMark: '#mark' }, { name: 'Stand-in Two', address: `http://localhost:${b.address().port}/`, signedInMark: 'signed in as a made-up user' }];
+    root = join(tmp, 'chrome'); state = join(tmp, 'state'); factory = join(tmp, 'factory'); sitesFile = join(tmp, 'sites.json');
+    makeChromeFolder(root, [{ host: '127.0.0.1', value: VALUE }, { host: 'localhost', value: VALUE2 }]);
+    mkdirSync(state); mkdirSync(factory);
+    (await import('node:fs')).writeFileSync(sitesFile, JSON.stringify(sites));
+  });
+  after(() => { for (const s of servers) s.close(); rmSync(tmp, { recursive: true, force: true }); });
 
-test('no process holds the temporary folder and the folder is gone', { skip: chrome ? false : 'no Chrome for Testing on this machine: the browser cases are skipped' }, async () => {
-  const [profile] = dirs;
-  for (const p of procs) { try { process.kill(p.pid, 'SIGKILL'); } catch {} }
-  await new Promise(r => { const t = setInterval(() => { if (spawnSync('lsof', ['+D', profile]).stdout.length === 0) { clearInterval(t); r(); } }, 100); });
-  rmSync(profile, { recursive: true, force: true });
-  assert.equal(existsSync(profile), false);
-  assert.equal(spawnSync('pgrep', ['-f', profile]).stdout.length, 0);
+  test('imports the cookies, passes all 9 checks, and leaves no folder or process', async () => {
+    const lines = [];
+    const before = readdirSync(root, { recursive: true }).sort().join();
+    const r = await browserCheckLive({ config: {}, sitesFile, stateDir: state, root, factoryDir: factory, program, system: quietSystem, keyProvider: async () => KEY_PASSWORD, log: l => lines.push(l), extraArgs: process.getuid?.() === 0 ? ['--no-sandbox'] : [] });
+    assert.deepEqual(r.checks.filter(c => !c.ok), [], 'every check passes');
+    assert.equal(exitCode(r), 0);
+    const file = JSON.parse(readFileSync(join(state, 'browser-check.json'), 'utf8'));
+    assert.equal(file.way, 'import'); assert.equal(file.checks.filter(c => c.ok).length, 9);
+    assert.deepEqual(readdirSync(factory), [], 'the temporary folder is gone');
+    assert.deepEqual(readdirSync(join(state, 'browser-check')).sort(), ['site-1.png', 'site-2.png']);
+    assert.equal(readdirSync(root, { recursive: true }).sort().join(), before, 'his folder holds nothing new');
+    const text = JSON.stringify(file) + lines.join('\n') + readFileSync(join(state, 'browser-imports.jsonl'), 'utf8');
+    for (const secret of [VALUE, VALUE2, 'Stand-in One', 'Stand-in Two', '127.0.0.1', 'localhost']) assert.ok(!text.includes(secret), `no ${secret} in the file or the output`);
+    assert.ok(lines.some(l => /keychain approval window/.test(l)));
+  });
+
+  test('a browser that does not start fails all 9 checks with the reason, and exits 1', async () => {
+    const st = mkdtempSync(join(tmp, 's-'));
+    const run = await runCheck({ sites, stateDir: st, root, factoryDir: factory, program, system: quietSystem, keyProvider: async () => KEY_PASSWORD, start: async () => { throw new Error('boom'); } });
+    const out = finish(run, { at: 1, sites });
+    assert.equal(out.result.checks.filter(c => !c.ok).length, 9);
+    assert.match(out.result.checks[0].why, /the import failed: boom/);
+    assert.match(out.result.checks[6].why, /the import failed: boom/);
+    assert.equal(exitCode(out.result), 1);
+    assert.deepEqual(readdirSync(factory), []);
+  });
+
+  test('a refused keychain fails every check and says so', async () => {
+    const st = mkdtempSync(join(tmp, 's-'));
+    const refuse = async () => { throw Object.assign(new Error('the keychain did not give the key'), { refused: true }); };
+    const run = await runCheck({ sites, stateDir: st, root, factoryDir: factory, program, system: quietSystem, keyProvider: refuse, extraArgs: process.getuid?.() === 0 ? ['--no-sandbox'] : [] });
+    const out = finish(run, { at: 1, sites });
+    assert.equal(out.result.checks.filter(c => c.ok).length, 0);
+    assert.match(out.result.checks[0].why, /keychain approval was refused/);
+    assert.equal(exitCode(out.result), 1);
+    assert.deepEqual(readdirSync(factory), []);
+    assert.ok(!existsSync(join(factory, 'x')));
+  });
 });

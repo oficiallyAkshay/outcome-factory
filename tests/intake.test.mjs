@@ -76,7 +76,10 @@ test('a merged pull request and a finished check become events on the ticket in 
   const m = fromGithub('pull_request', prClosed);
   assert.deepEqual(m, { key: 'github:acme/app#7:merged', source: 'github', type: 'pr.merged', ticket: 'ENG-12',
     payload: { repo: 'acme/app', number: 7, sha: 'abc123', branch: 'eng-12-fix-login', url: 'https://github.com/acme/app/pull/7', at: Date.parse(prClosed.pull_request.merged_at) } });
-  assert.equal(fromGithub('pull_request', { ...prClosed, pull_request: { ...prClosed.pull_request, merged: false } }), null);
+  const shut = { ...prClosed.pull_request, merged: false, merged_at: null, closed_at: '2026-12-07T11:59:00Z' };
+  const x = fromGithub('pull_request', { ...prClosed, pull_request: shut });
+  assert.deepEqual([x.key, x.type, x.ticket, x.payload.number], ['github:acme/app#7:closed:2026-12-07T11:59:00Z', 'pr.closed', 'ENG-12', 7], 'closed with no merge: its run hears of it');
+  assert.equal(fromGithub('pull_request', { ...prClosed, pull_request: { ...shut, title: 'Fix it', head: { ref: 'patch' } } }), null, 'and one of no ticket is no event');
   const c = fromGithub('workflow_run', checkDone);
   assert.equal(c.key, 'github:acme/app:run:555:1');
   assert.equal(c.type, 'check.finished');

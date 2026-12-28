@@ -157,7 +157,7 @@ test('every ticket carries now: the current step of its open run with its runboo
   try {
     const list = await (await fetch(`${base}/api/tickets`)).json();
     const a = list.find(t => t.id === 'A');
-    assert.deepEqual({ ...a.now, at: typeof a.now.at }, { run: 'A#1', step: 'build/merged', label: 'Waiting for the merge', state: 'waiting', at: 'number' });
+    assert.deepEqual({ ...a.now, at: typeof a.now.at }, { run: 'A#1', step: 'build/merged', label: 'Waiting for the merge', state: 'waiting', at: 'number', holder: 'engine' });
     assert.equal(list.find(t => t.id === 'B').now, null, 'a ticket with no open run has no now');
     assert.equal((await (await fetch(`${base}/api/tickets/A`)).json()).now.label, 'Waiting for the merge');
     const rec = await (await fetch(`${base}/api/runs/A%231`)).json();

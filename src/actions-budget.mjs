@@ -7,6 +7,7 @@
 import { raise } from './questions.mjs';
 import { BUDGET_WORDS } from './error-kind.mjs';
 import { event } from './until.mjs';
+import { CLOSED_STAGE } from './stage.mjs';
 
 export const BUDGET_KEY = 'budget:actions';
 export const BUDGET_OVER = 'budget.over';
@@ -58,7 +59,7 @@ export async function budgetPass(db, { rerun, view }) {
     if (!s.waiting.some(w => w.ticket === id)) s.waiting.push({ ticket: id, pr: db.pr(run.id), since: now });
     changed = true;
   }
-  const open = s.waiting.filter(w => !['done', 'stopped'].includes(db.ticket(w.ticket)?.stage ?? 'done'));
+  const open = s.waiting.filter(w => !CLOSED_STAGE.includes(db.ticket(w.ticket)?.stage ?? 'done'));
   if (open.length !== s.waiting.length) { s.waiting = open; changed = true; }
   if (!s.waiting.length) { if (changed) write(db, s); return; }
   s.last ??= now;

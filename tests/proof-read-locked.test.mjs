@@ -1,4 +1,4 @@
-// A live limit keeps being read while a fix under its line is open, and the readings count (owner, 2026-12-24): a met proof waits at
+// A live limit keeps being read while a fix under its line is open, and the readings count: a met proof waits at
 // the close gate for its tickets. Only a judged-text proof on a clock faster than a day is not read meanwhile. A command's miss after
 // a fix under the line merged is red once for each merged fix (src/proof-typed.mjs redWhileOpen), so the next fix is filed without
 // waiting for every other ticket under the line, and never one that repeats an open ticket.

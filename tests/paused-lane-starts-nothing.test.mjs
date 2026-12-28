@@ -1,4 +1,4 @@
-// A work stream that is off or has 0 slots starts nothing, a due look beside the slots included (owner, 2026-12-20). Live: a stream
+// A work stream that is off or has 0 slots starts nothing, a due look beside the slots included. Live: a stream
 // set to 0 slots and off kept starting one outcome's due look; the withdraw plan stopped it a second later and the next tick started
 // it again, 3,700 times in three hours, each a new agent session.
 import { test } from 'node:test';

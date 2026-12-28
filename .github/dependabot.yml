@@ -1,0 +1,13 @@
+# Raises every pinned version of the repository: the actions of the workflows by their commit, and the tools of the repo-checks
+# workflow (.github/tools). The engine itself has no dependency.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: weekly }
+  - package-ecosystem: npm
+    directory: /.github/tools
+    schedule: { interval: weekly }
+  - package-ecosystem: pip
+    directory: /.github/tools
+    schedule: { interval: weekly }

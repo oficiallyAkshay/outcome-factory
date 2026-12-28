@@ -59,7 +59,7 @@ function board(path, outcomes = 30, jobs = 1, live = false) {
       db.upsertTicket({ id: `G-${g}`, source: 'test', title: `outcome ${g}`, job: 'review', intent: g < 2 ? 'cancelled' : 'open', blockers: g % 3 ? [`G-${g - 1}`] : [] });
       for (let k = 0; k < 19; k++) {
         const id = `K-${g}-${k}`;
-        db.upsertTicket({ id, source: 'test', title: `ticket ${g}.${k}`, body: BODY, job: 'build', parent: `G-${g}`, outcome: `G-${g}`, intent: id === 'K-29-0' ? 'closed' : 'open', rank: g * 100 + k });
+        db.upsertTicket({ id, source: 'test', title: `ticket ${g}.${k}`, body: BODY, job: 'build', parent: `G-${g}`, outcome: `G-${g}`, intent: 'open', rank: g * 100 + k });
         db.readLines(id, LINES.map(l => ({ text: `${l} ${id}`, detail: DETAIL })));
         tickets.push(id);
       }
@@ -82,6 +82,8 @@ function board(path, outcomes = 30, jobs = 1, live = false) {
       db.moveRun(id, ['running'], 'waiting');
       db.addEntry({ ticket, kind: 'note', round: 1, key: `settled:${ticket}:1`, body: { text: 'Question 1 is closed with no answer needed: the ticket was cancelled in the tracker.' } });
     }
+    // A run starts on an open ticket; the ticket closes after.
+    db.upsertTicket({ id: 'K-29-0', source: 'test', title: 'ticket 29.0', body: BODY, job: 'build', parent: 'G-29', outcome: 'G-29', intent: 'closed', rank: 2900 });
     for (let i = 0; i < 120; i++) db.addEntry({ ticket: tickets[i * 4 + 3], kind: 'question', round: 1, key: `q:${i}`, body: { text: 'Which one?' } });
     if (live) liveBoard(db, tickets);
   });
@@ -137,7 +139,9 @@ async function engine(path) {
   const db = open(path, { log: () => {} });
   const slots = Number(process.env.OF_REPLAY_JOBS ?? 1); // a slot for each running job, so the engine stops none of them
   const adapters = process.env.OF_REPLAY_LIVE ? { tracker: liveTracker(() => wake()) } : {};
-  const ctl = createController(db, { lanes: [{ id: 'm', catchAll: true, slots }], slots, ttl: DAY, log: () => {}, runbooks, waits, code: {}, adapters, process: { db: path, engine: JOB_ENGINE } });
+  // No side job starts (sideJobs 0): a review takes no slot, so on this board each open outcome's review would run and leave a report, and
+  // the window would measure those starts, not an engine at rest.
+  const ctl = createController(db, { between: true, lanes: [{ id: 'm', catchAll: true, slots }], slots, sideJobs: 0, ttl: DAY, log: () => {}, runbooks, waits, code: {}, adapters, process: { db: path, engine: JOB_ENGINE } });
   const api = createApi(db, { token: 't', lanes: [{ id: 'm', catchAll: true, slots }], slots, log: () => {} });
   await new Promise(r => api.listen(0, '127.0.0.1', r));
   const one = serial(() => {});
@@ -243,7 +247,7 @@ const report = ({ units, cpuMs, calibMs, ticks }, what) => console.log(`${what}:
 const headers = { authorization: 'Bearer t' };
 
 // The live client load of 2026-12-20: 18 connections to the engine, 12 from the Mac app (two windows) and 6 from a third page of
-// the app open in another program. Each page is the app's page (outcome-factory-web, web/core/live.js and web/ctl/load.js): one
+// the app open in another program. Each page is the app's page (the web app repository, web/core/live.js and web/ctl/load.js): one
 // change stream, and five more connections for its reads; on each stream event it waits 1.5 s for the burst to end, then reads the
 // board whole: every ticket (pages of 500), the work streams, the next list, 500 runs, the stats and the open questions.
 // The live board: about 3,200 tickets (the live engine read its ticket list in 7 pages of 500).

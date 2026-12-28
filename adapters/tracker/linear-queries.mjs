@@ -1,6 +1,7 @@
+import { CLOSED_TICKET } from '../../src/stage.mjs';
 // The Linear queries a pull and a status write send. A pull asks for the issues and, with `withLinks`, the links changed since their own position in
 // the same request: one call a pull, not two. With a cursor the pull asks only for issues updated at or after it; canceled ones come too, to map their stage.
-export const FIELDS = `id identifier previousIdentifiers title description sortOrder priority createdAt updatedAt archivedAt state{name type} parent{identifier} project{name}
+export const FIELDS = `id identifier previousIdentifiers title description sortOrder priority createdAt updatedAt archivedAt trashed state{name type} parent{identifier} project{name}
   labels{nodes{name}} children(first:1){nodes{id}} inverseRelations{nodes{type issue{identifier state{type}}}}`;
 export const issuesQuery = (n, withLinks) => `query($filter:IssueFilter,$after:String${withLinks ? ',$lf:DateTimeOrDuration' : ''}){${withLinks
     ? 'links:attachments(first:100,filter:{updatedAt:{gte:$lf}}){pageInfo{hasNextPage endCursor} nodes{updatedAt issue{id}}} ' : ''}issues(first:${n},after:$after,orderBy:updatedAt,filter:$filter,includeArchived:true){
@@ -13,7 +14,7 @@ export const LINKS = `query($filter:AttachmentFilter,$after:String){attachments(
 // Once at start (src/intake.mjs): each open ticket of the board that the tracker holds closed, found by number in pages of 100 per team and read as a pull
 // reads it, so a ticket closed while the engine was down closes here. A normal tick never calls it.
 export async function closedAmong({ db, teams, gql, toTicket }) {
-  const open = db.tickets().filter(t => t.source === 'linear' && !['closed', 'cancelled'].includes(t.intent)), events = [];
+  const open = db.tickets().filter(t => t.source === 'linear' && !CLOSED_TICKET.includes(t.intent)), events = [];
   for (const team of teams) {
     const nums = open.map(t => String(t.id).match(/^(.+)-(\d+)$/)).filter(m => m && m[1] === team).map(m => Number(m[2]));
     for (let k = 0; k < nums.length; k += 100) {

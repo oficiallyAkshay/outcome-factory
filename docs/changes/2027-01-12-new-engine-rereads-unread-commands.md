@@ -1,0 +1,1 @@
+A new engine version reads again at once every command proof whose source could not be read, whatever the cause. Before, only a refused option was read again, so a line stuck on an old fault stayed in its back-off for up to a day.

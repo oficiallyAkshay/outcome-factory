@@ -1,0 +1,1 @@
+Engine fault reports now carry the cause code, a listed error class and code, and the failing place in our own code, with an origin word saying where the error came from: a loop or stuck report takes them from the step's last fault record, idle and slow reports send no place, and the allowlist gains the `cause` and `origin` fields and an `app_fault` event.

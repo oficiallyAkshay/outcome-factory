@@ -1,0 +1,1 @@
+The engine reads its database with less work: rows are built as plain objects, so a copy of one no longer takes 10 to 80 times as long as it should, and serve reads the file as mapped memory, which another process's write does not empty.

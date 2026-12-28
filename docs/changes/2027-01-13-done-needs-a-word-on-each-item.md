@@ -1,0 +1,1 @@
+A build that ends done now accounts for each Done-when item of its ticket by number: met with evidence in `met`, or open as a `leftOut` entry with its `line`. A result that leaves an item out goes back once with the missing numbers named.

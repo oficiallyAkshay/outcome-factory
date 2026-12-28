@@ -1,6 +1,7 @@
 // The start of a run from saved work (the ticket's newest `saved:` entry, written by src/controller.mjs recordSaved). The branch comes
 // from ./worktree.mjs open (local and remote copies, main taken in); this file puts the kept files back, builds the handover the prompt
 // holds with no model call, and writes the `resumed:<run>:<n>` entry. The daily test stop (src/stops-unsaved.mjs) runs the same path.
+import { fenced } from './fence.mjs';
 import { copyFileSync, existsSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { RUN_FOLDERS } from '../../src/documents.mjs';
@@ -34,9 +35,8 @@ export const notesHow = saved => ((saved?.files ?? []).some(f => f.where === 'ke
 // The run's newest `resumed` entry says how the notes went once the step is placed (adapters/agent/cli.mjs).
 export function setNotesHow(db, ticket, run, how) {
   const e = db?.entries?.(ticket, 'resumed')?.filter(x => x.body.run === run).at(-1);
-  if (!e || e.body.notes === how || !db.raw) return false;
-  db.raw.prepare('UPDATE entries SET body=? WHERE key=?').run(JSON.stringify({ ...e.body, notes: how }), e.key);
-  return true;
+  if (!e || e.body.notes === how) return false;
+  return db.rewriteEntry(e.key, { ...e.body, notes: how });
 }
 
 // One instruction in the handover, whole up to INSTRUCTION_CHARS. An answer (src/questions.mjs answerInstruction) puts the choice and the
@@ -70,6 +70,7 @@ export function handoverText({ saved, info = {}, restored = { put: [], missing: 
     info.brought?.length ? `main brought in ${info.brought.length} commit${info.brought.length > 1 ? 's' : ''}: ${list(info.brought, 8)}` : null,
     info.conflicts?.length ? `taking in main conflicted and was undone, so the branch stays at the saved work; the conflicting files are ${list(info.conflicts)}. Settle them first` : null,
     info.reachedMain ? 'the work of the branch already reached main, so this run starts from main' : null,
+    info.dropped?.length ? `${info.dropped.length} commit${info.dropped.length > 1 ? 's' : ''} of an earlier save were dropped from the branch: ${info.dropped.map(d => d.why).join('; ')}` : null,
     info.parted?.length ? `a second copy of the branch was kept under ${list(info.parted)}` : null,
   ].filter(Boolean);
   const files = (saved.files ?? []).map(f => `${f.path} (${f.where})`);
@@ -80,7 +81,7 @@ export function handoverText({ saved, info = {}, restored = { put: [], missing: 
     since.length ? since.join('; ') : 'none',
     `commits ${commits.length ? list(commits) : saved.head ? String(saved.head).slice(0, 12) : 'none'}; files ${list(files)}${start ? `; this run starts at ${String(start).slice(0, 12)}` : ''}${restored.put.length ? `; put back uncommitted: ${list(restored.put)}` : ''}${restored.missing.length ? `; could not be put back: ${list(restored.missing)}` : ''}`,
     list(notes),
-    last ? String(last).slice(0, 1500) : 'none',
+    last ? `\n${fenced(String(last).slice(0, 1500))}` : 'none',
   ];
   return `Handover from the run that stopped before this one: go on from here, do not redo what these commits hold.\n${HANDOVER_PARTS.map((n, i) => `${i + 1}. ${n}: ${parts[i]}`).join('\n')}\n`;
 }
@@ -91,7 +92,7 @@ export const handoverWhole = text => typeof text === 'string' && HANDOVER_PARTS.
 // A session of the stopped run is cut off on the machine of its stop: the start that writes its record before the agent call says so until the
 // call goes on in that session (adapters/agent/cli.mjs), so a start stopped on the way (a shutdown, a kill) still gives its reason.
 export const UNBEGUN = 'the start was stopped before the session began';
-export const unbegunWhy = (db, ticket, saved) => (saved?.run && cutSessionOf(db.entries(ticket, 'session'), db.entries(ticket, 'proof'), { machine: saved.machine, runs: [saved.run] }).length ? UNBEGUN : undefined);
+export const unbegunWhy = (db, ticket, saved) => (saved?.run && cutSessionOf(db.entries(ticket, 'session'), db.entries(ticket, 'proof'), { machine: saved.machine, runs: [saved.run], before: saved.at }).length ? UNBEGUN : undefined);
 
 // Opens the worktree through the real resume path. db: when given, the entry is written and the alarm is raised. Returns
 // { path, handover, entry } (handover and entry are null when the ticket has no saved entry, or this start was already written).
@@ -129,15 +130,15 @@ export async function resumeStart({ db, wt, run, ticket, note, saved = db ? newe
   if (!saved) return { path, handover: null, entry: null };
   const info = wt.resumed?.(run) ?? {};
   // A rebase wrote the saved commits again: the new ids go on the saved entry, so a later start still finds them.
-  if (info.rewritten && db?.raw) {
+  if (info.rewritten && db?.rewriteEntry) {
     const map = new Map(info.rewritten.from.length === info.rewritten.to.length ? info.rewritten.from.map((c, i) => [c, info.rewritten.to[i]]) : []);
     const tip = info.rewritten.from.at(-1);
-    const row = db.raw.prepare('SELECT body FROM entries WHERE key=?').get(saved.key);
+    const row = db.entries(ticket.id, 'saved').find(e => e.key === saved.key);
     if (row) {
-      const body = JSON.parse(row.body);
+      const body = { ...row.body };
       body.commits = (body.commits ?? []).map(c => map.get(c) ?? c);
       if (body.head && (map.has(body.head) || body.head === tip)) body.head = map.get(body.head) ?? info.rewritten.to.at(-1);
-      db.raw.prepare('UPDATE entries SET body=? WHERE key=?').run(JSON.stringify(body), saved.key);
+      db.rewriteEntry(saved.key, body);
       saved = { ...saved, commits: body.commits, head: body.head };
     }
   }
@@ -145,15 +146,23 @@ export async function resumeStart({ db, wt, run, ticket, note, saved = db ? newe
   const before = db?.entries?.(ticket.id, 'resumed').filter(e => e.body.run === run) ?? [];
   const again = before.some(e => e.body.saved === saved.key);
   const handover = handoverText({ saved, info, restored, changed: { instructions, ticket, ticketChanged: !!(saved.at && ticket.updated && ticket.updated > saved.at) }, last, start: info.head });
-  const holds = restored.missing.length === 0 && (!saved.head || info.reachedMain === true || (!!info.head && await wt.ancestor(run, saved.head, info.head)) || !!info.rewritten?.from.includes(saved.head));
-  const body = { run, saved: saved.key, start: info.head, handover, how: 'handover', holds, notes: notesHow(saved), ...(db && { why: unbegunWhy(db, ticket.id, saved) }) };
+  // A save with no commit of its own has only the branch base as its head: nothing of the run rides on that head, so it need not be an ancestor.
+  const bare = Array.isArray(saved.commits) && saved.commits.length === 0;
+  const holds = restored.missing.length === 0 && (!saved.head || bare || info.reachedMain === true || (!!info.head && await wt.ancestor(run, saved.head, info.head)) || !!info.rewritten?.from.includes(saved.head));
+  const body = { run, saved: saved.key, start: info.head, handover, how: 'handover', holds, notes: notesHow(saved), ...(db && { why: unbegunWhy(db, ticket.id, saved) }), ...(!holds && { heldNot: restored.missing.length ? `kept files could not be put back: ${list(restored.missing, 5)}` : 'the saved head is not part of the start' }) };
   let entry = null;
   if (db && !again) {
-    entry = { ticket: ticket.id, kind: 'resumed', key: `resumed:${run}:${before.length + 1}`, body };
-    db.addEntry(entry);
+    entry = writeResumed(db, ticket.id, run, body);
     nameOlder(db, ticket, run, saved, handover);
   }
   return { path, handover: again ? null : handover, entry: entry ?? { body }, restored };
+}
+
+// The one writer of a `resumed` entry: the key counts the run's entries, and the body takes its defaults (no start, the handover way, holds).
+export function writeResumed(db, ticket, run, body) {
+  const entry = { ticket, kind: 'resumed', key: `resumed:${run}:${db.entries(ticket, 'resumed').filter(e => e.body.run === run).length + 1}`, body: { run, saved: null, start: null, how: 'handover', holds: true, ...body } };
+  db.addEntry(entry);
+  return entry;
 }
 
 // Every earlier saved stop of the ticket that no start names is named by this start too, so a stop saved after a newer one (or while a
@@ -162,7 +171,7 @@ function nameOlder(db, ticket, run, saved, handover) {
   const all = db.entries(ticket.id, 'resumed');
   for (const e of db.entries(ticket.id, 'saved')) {
     if (e.key === saved.key || e.body.run === run || all.some(r => r.body.saved === e.key)) continue;
-    db.addEntry({ ticket: ticket.id, kind: 'resumed', key: `resumed:${run}:${db.entries(ticket.id, 'resumed').filter(x => x.body.run === run).length + 1}`, body: { run, saved: e.key, start: null, handover, how: 'handover', holds: true, why: 'a later saved stop of the ticket carries this work on', notes: notesHow(saved) } });
+    writeResumed(db, ticket.id, run, { saved: e.key, handover, why: 'a later saved stop of the ticket carries this work on', notes: notesHow(saved) });
   }
 }
 
@@ -172,10 +181,9 @@ export async function resumeFolder({ db, run, ticket, folder, saved = newestSave
   const restored = restoreKept(folder, saved, copy ? { copy } : {});
   const before = db.entries(ticket.id, 'resumed').filter(e => e.body.run === run);
   const handover = handoverText({ saved, info: {}, restored, changed: { instructions, ticket, ticketChanged: !!(saved.at && ticket.updated && ticket.updated > saved.at) }, last });
-  const body = { run, saved: saved.key, start: null, handover, how: 'handover', holds: restored.missing.length === 0, notes: notesHow(saved), why: unbegunWhy(db, ticket.id, saved) };
+  const body = { run, saved: saved.key, start: null, handover, how: 'handover', holds: restored.missing.length === 0, notes: notesHow(saved), why: unbegunWhy(db, ticket.id, saved), ...(restored.missing.length && { heldNot: `kept files could not be put back: ${list(restored.missing, 5)}` }) };
   if (before.some(e => e.body.saved === saved.key)) return { handover: null, entry: null, restored };
-  const entry = { ticket: ticket.id, kind: 'resumed', key: `resumed:${run}:${before.length + 1}`, body };
-  db.addEntry(entry);
+  const entry = writeResumed(db, ticket.id, run, body);
   nameOlder(db, ticket, run, saved, handover);
   return { handover, entry, restored };
 }
@@ -203,10 +211,11 @@ export function cutSession(db, { ticket, step, run, machine, saved = null }) {
 
 // The one test for a cut-off session, used by the start (cutSession, with its step) and by `stops --cold` (src/stops-cold.mjs, any step of
 // the stopped run on the machine of its stop): the session entries on that machine, of one of `runs`, of `step` when given, that no answer
-// or fatal stop of the session ended. sessions, proofs: entries of one ticket ({ body }).
-export function cutSessionOf(sessions, proofs, { step, machine, runs }) {
+// or fatal stop of the session ended. before: only sessions begun by then (a session a start of the same run began after the stop is not the
+// stopped one). sessions, proofs: entries of one ticket ({ body, at }).
+export function cutSessionOf(sessions, proofs, { step, machine, runs, before = null }) {
   const answered = new Map(proofs.filter(e => e.body?.sessionId).map(e => [e.body.sessionId, e.body]));
-  return sessions.filter(e => (step === undefined || e.body.step === step) && e.body.machine === machine && runs.some(r => r && e.body.run === r)
+  return sessions.filter(e => (step === undefined || e.body.step === step) && e.body.machine === machine && runs.some(r => r && e.body.run === r) && (before == null || e.at <= before)
     && !(answered.has(e.body.sessionId) && ended(answered.get(e.body.sessionId))));
 }
 
@@ -215,16 +224,13 @@ export function cutSessionOf(sessions, proofs, { step, machine, runs }) {
 export function ensureResumed({ db, run, ticket, saved, instructions = [], last = null }) {
   if (!saved || db.entries(ticket.id, 'resumed').some(e => e.body.saved === saved.key)) return null;
   const handover = handoverText({ saved, changed: { instructions, ticket, ticketChanged: !!(saved.at && ticket.updated && ticket.updated > saved.at) }, last });
-  const entry = { ticket: ticket.id, kind: 'resumed', key: `resumed:${run}:${db.entries(ticket.id, 'resumed').filter(e => e.body.run === run).length + 1}`, body: { run, saved: saved.key, start: null, handover, how: 'handover', holds: true, notes: notesHow(saved), why: unbegunWhy(db, ticket.id, saved) } };
-  db.addEntry(entry);
-  return entry;
+  return writeResumed(db, ticket.id, run, { saved: saved.key, handover, notes: notesHow(saved), why: unbegunWhy(db, ticket.id, saved) });
 }
 
 // The `resumed` entry of this run that holds the start: its body is changed in place (`how: session`, or why the session was not continued).
-export function patchResumed(db, key, patch) {
-  const row = db.raw.prepare('SELECT body FROM entries WHERE key=?').get(key);
-  if (!row) return;
-  db.raw.prepare('UPDATE entries SET body=? WHERE key=?').run(JSON.stringify({ ...JSON.parse(row.body), ...patch }), key);
+export function patchResumed(db, entry, patch) {
+  const now = db.entries(entry.ticket, 'resumed').find(e => e.key === entry.key); // read again: another writer may have patched it since
+  if (now) db.rewriteEntry(now.key, { ...now.body, ...patch });
 }
 
 // The newest `resumed` entry of a run: { key, body } or null.

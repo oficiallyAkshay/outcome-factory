@@ -11,7 +11,7 @@ Serve is the engine that `status` names; with none, the first `of.mjs serve` pro
 | Flag | What it does |
 | --- | --- |
 | `--window` | Print the highest memory of the app web view in the last 24 hours, in bytes, as one number. |
-| `--overhead` | Print the highest memory of everything except the agents and their commands, in bytes, as one number. It reads only the readings with 8 or more running jobs, looks back to the last switch (`--mark`) and at most 7 days. |
+| `--overhead` | Print the highest memory of everything except the agents, their tool servers and their commands, in bytes, as one number. It reads only the readings with 8 or more running jobs, looks back to the last switch (`--mark`) and at most 7 days. |
 | `--mark <label>` | Record that a memory change went live. `--overhead` counts from then. |
 | `--json` | Print JSON: `{ parts, jobs, total }`, each part `{ part, pids, rss }` with `rss` in KiB, each job `{ run, pid, parts, rss }`. |
 

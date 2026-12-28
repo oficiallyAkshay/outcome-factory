@@ -1,0 +1,1 @@
+Between the parts of a pass the engine now lets waiting requests run, so a save from the app no longer waits for the whole pass; a pause, answer, cancel or move that lands in such a gap is seen by the parts not yet run or by the next pass, and no write lock is held across a gap (`tests/pass-gaps.test.mjs`).

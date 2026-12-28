@@ -179,7 +179,7 @@ test('when the review says met, the outcome is done and its gate children are cl
   assert.equal(db.ticket('W').stage, 'done');
 });
 
-test('when the review says met, the blocks the outcome holds on other outcomes stay on the tracker (owner, 2026-12-09)', async () => {
+test('when the review says met, the blocks the outcome holds on other outcomes stay on the tracker', async () => {
   const db = open(':memory:');
   const tracker = fakeTracker();
   const c = engine(db, { tracker, agent: { run: async () => ({ status: 'done', result: 'met', verdict: 'met' }) } });

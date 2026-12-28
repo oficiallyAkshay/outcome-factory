@@ -5,6 +5,7 @@
 // sign-in), a rate limit, a 5xx and a timeout are no refusal and write nothing. `src/refused-call.mjs` writes the 'allowed' rows.
 // A row that cannot be written never stops the call: one line goes to the engine log.
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { statusOf } from './error-kind.mjs';
 
 export const KEEP_MS = 7 * 24 * 3600_000;
 let sink = null; // the board database of this engine process; none in a command line process, which writes no rows
@@ -39,7 +40,7 @@ export function record(meta, row, log = m => console.error(m)) {
   catch (e) { try { log(`outbound log not written (${row.call ?? meta.call}): ${e?.message ?? e}`); } catch {} return false; }
 }
 const lastState = (db, call, target) => {
-  try { return db.outboundLogs({ call }).filter(r => r.target === String(target) && ['refused', 'good'].includes(r.event)).at(-1)?.event ?? null; } catch { return null; }
+  try { return db.outboundLast(call, target); } catch { return null; }
 };
 
 // An answer read: `status` is the HTTP status; `limited` marks a rate or write limit; `named` says the caller reads a thing the settings name.
@@ -83,8 +84,6 @@ export async function http(meta, url, init = {}) {
   return res;
 }
 
-// The HTTP status a command's words name ("HTTP 403", "returned error: 403"), or undefined.
-export const statusIn = text => Number(/\bHTTP[ /]*(?:\d\.\d )?([1-5]\d\d)\b|returned error: ([1-5]\d\d)\b/i.exec(String(text ?? ''))?.slice(1).find(Boolean)) || undefined;
 
 // A command, through the process-group runner (adapters/exec.mjs), its answer read. Resolves with its output as the runner does.
 export async function run(meta, cmd, args, opts) {
@@ -96,7 +95,7 @@ export async function run(meta, cmd, args, opts) {
     answered(m, { status: 200 });
     return out;
   } catch (e) {
-    const status = Number(e?.status) || statusIn(`${e?.err ?? ''}\n${e?.out ?? ''}\n${e?.message ?? ''}`);
+    const status = Number(e?.status) || statusOf(`${e?.err ?? ''}\n${e?.out ?? ''}\n${e?.message ?? ''}`);
     if (status) answered(m, { status, limited: !!e?.limited || /rate limit|retry-after/i.test(String(e?.message ?? '')), error: e });
     throw e;
   }

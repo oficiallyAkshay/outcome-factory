@@ -1,0 +1,1 @@
+A proof command that runs git from the home folder now also reads its source from each repository folder the engine is configured with, so it no longer ends "not a git repository" on a Mac whose repositories sit outside the managed folder.

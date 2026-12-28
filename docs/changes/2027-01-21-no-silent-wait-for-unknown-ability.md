@@ -1,0 +1,1 @@
+**A ticket with an open pull request no longer waits in silence for an ability no machine has.** Its agent gets one more start with the names that exist and its own reason; if it asks again, one alarm names the ability and every ticket that waits for it, and a failed check goes to its agent like any other. An ability a machine does have keeps its placement.

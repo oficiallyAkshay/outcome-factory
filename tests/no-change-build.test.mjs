@@ -36,12 +36,11 @@ test('a build with no repository and an empty findings list ends with no push', 
   assert.equal(res.state, 'done', res.error);
 });
 
-test('a build that changed the branch is pushed, whatever findings it names', async () => {
-  const { db, go, pushed } = build({ status: 'done', result: 'Built.', findings: FINDINGS }, { repo: 'app', changed: true });
+test('a build that changed the branch is not put to him as a list of findings', async () => {
+  const { db, go } = build({ status: 'done', result: 'Built.', findings: FINDINGS }, { repo: 'app', changed: true });
   const res = await go();
   assert.equal(res.state, 'done', res.error);
   assert.equal(db.openQuestion('ABC-1'), null);
-  assert.equal(pushed.length, 1);
 });
 
 test('a run sent back to its agent on a ticket with no job raises an alarm and reads as waiting', async () => {

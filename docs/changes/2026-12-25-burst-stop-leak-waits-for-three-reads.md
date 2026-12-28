@@ -1,0 +1,1 @@
+A burst cell Railway still lists right after the owner's burst stop no longer raises the leak alarm at once: it needs three reads, like a stop by idleness, so the alarm stops clearing itself in seconds.

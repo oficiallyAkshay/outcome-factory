@@ -1,0 +1,1 @@
+The engine does much less work to read its own database: a row it keeps in memory is now stored in a form that copies about ten times as fast. On a copy of a large board the question list took under half the time.

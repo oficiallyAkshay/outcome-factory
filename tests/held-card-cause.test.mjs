@@ -48,7 +48,7 @@ async function agrees(get, ids) {
 test('held-card: a held fault that stops every start is the pause reason, and the ready card names it, not "starts next"', async () => {
   const db = open(':memory:');
   const lanes = [{ id: 'm', catchAll: true, slots: 2 }];
-  hold(db, 'X-1', FAULT);
+  hold(db, 'X-1', { ...FAULT, error: 'git fetch: could not resolve host: example.test' }); // a lost network hits every run
   ticket(db, 'T-1');
   const ctl = createController(db, { lanes, slots: 2, runbooks: RUNBOOKS, code: { push: () => 'x' } });
   await ctl.tick();
@@ -59,7 +59,7 @@ test('held-card: a held fault that stops every start is the pause reason, and th
     assert.ok(s.guard, 'the pause reason is not empty');
     const { why } = await get('/api/tickets/T-1/why');
     assert.doesNotMatch(why, /^starts next/);
-    assert.match(why, /push 403: no access/, 'the card names the fault that holds it');
+    assert.match(why, /could not resolve host/, 'the card names the fault that holds it');
   } finally { srv.close(); }
 });
 

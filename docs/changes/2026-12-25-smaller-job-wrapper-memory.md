@@ -1,0 +1,1 @@
+A job's wrapper starts with a one MB young generation and one collector thread, and its database page cache is 2 MB (serve 16 MB, down from 64 MB), so each job holds less memory with the same counts and waits.

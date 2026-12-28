@@ -1,0 +1,1 @@
+A picked audit finding is filed once, with its repository and its full text: a ticket or outcome filed from a pick takes the pick's repository when the review plan names none, keeps the finding's impact, evidence and done lines in its body, and is never filed a second time when a plan or the fallback already covers the pick.

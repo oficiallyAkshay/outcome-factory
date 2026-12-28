@@ -14,8 +14,8 @@ import { draftProblems, draftRepos, draftTeam } from '../scripts/check-filing.mj
 
 const script = fileURLToPath(new URL('../scripts/check-filing.mjs', import.meta.url));
 
-const proof = (reason = 'readers come back over a weekend') => ({ target: { comparison: '>=', number: 10, unit: 'count' }, window: { count: 3, unit: 'days', reason },
-  trigger: { type: 'clock', every: 6, unit: 'hours' }, source: { type: 'metric', provider: 'posthog', name: 'daily readers', select: 'field:count' }, readOn: 'anywhere', measure: 'people read the page' });
+const proof = (reason = 'readers come back over a weekend') => ({ measure: 'readers of the page each day', target: { comparison: '>=', number: 10, unit: 'count' }, window: { count: 3, unit: 'days', reason },
+  trigger: { type: 'clock', every: 6, unit: 'hours' }, source: { type: 'metric', provider: 'posthog', name: 'daily readers', select: 'field:count' }, readOn: 'anywhere' });
 const draft = ({ repo = 'web', reason, p = proof(reason) } = {}) => `Readers find the page.
 
 Team: WEB
@@ -36,7 +36,7 @@ ${JSON.stringify([{ line: 2, proof: p }])}
 [{"line":1,"reason":"A test of the page shows it answers."}]
 \`\`\`
 `;
-const live = { team: 'WEB', labels: ['repo:web', 'bug'], repos: ['web', 'api'], key: 'repo', streams: [{ id: 'site', values: ['web'] }] };
+const live = { team: 'WEB', labels: ['repo:web', 'bug'], repos: ['web', 'api'], key: 'repo', streams: [{ id: 'site', name: 'Site', values: ['web'] }] };
 
 test('a draft with a missing label, a missing repository key and a window with no reason names all three', () => {
   const found = draftProblems(draft({ repo: 'ghost', reason: '' }), live).join('\n');
@@ -114,7 +114,7 @@ test('GET /api/filing answers the team labels, the repository keys and the work 
   await new Promise(r => srv.once('listening', r));
   const base = `http://127.0.0.1:${srv.address().port}`;
   assert.deepEqual(await (await fetch(`${base}/api/filing?team=OPS`)).json(),
-    { team: 'OPS', labels: ['repo:web'], repos: ['web', 'api'], key: 'repo', streams: [{ id: 'site', values: ['web'] }], machines: ['engine Mac', 'dev Mac'], open: [] });
+    { team: 'OPS', labels: ['repo:web'], repos: ['web', 'api'], key: 'repo', streams: [{ id: 'site', name: 'Site', values: ['web'] }], machines: ['engine Mac', 'dev Mac'], open: [] });
   srv.close();
   const plain = createApi(open(), {}).listen(0, '127.0.0.1');
   await new Promise(r => plain.once('listening', r));

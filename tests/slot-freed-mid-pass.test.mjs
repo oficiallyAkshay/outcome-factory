@@ -1,10 +1,11 @@
 // A slot that frees up after the walk over the waiting runs goes to a run that waits for one, not to a new build (src/controller.mjs
 // `lacking`), and an Urgent waiting run is walked first. Live, 2026-12-23: a new build took the slot while three waiting runs stood in line.
+import { recordNeed } from '../src/needs.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { createController } from '../src/controller.mjs';
-import { remoteOf, HERE } from '../adapters/agent/remote.mjs';
+import { remoteOf } from '../adapters/agent/remote.mjs';
 
 const clock = () => { let t = 1000; return () => ++t; };
 const T = (id, more = {}) => ({ id, source: 'test', job: 'build', repo: 'x', outcome: 'o1', ...more });
@@ -22,14 +23,14 @@ function rig(db, guard) {
     db.setStep(`${id}#1`, 'build/make', 'done', { status: 'done' });
     db.setStep(`${id}#1`, 'build/push', 'waiting', { until: { kind: 'time', at: db.now() + 5 } });
     assert.ok(db.moveRun(`${id}#1`, ['running'], 'waiting'));
-    db.kv(`${HERE}${id}`, 'its step needs the Mac screen');
+    recordNeed(db, id, ['signed-in-browser'], { why: 'its step needs the Mac screen' });
     return `${id}#1`;
   };
-  const hereOnly = (id, more = {}) => { db.upsertTicket(T(id, more)); db.kv(`${HERE}${id}`, 'a step needs the Mac screen'); };
+  const hereOnly = (id, more = {}) => { db.upsertTicket(T(id, more)); recordNeed(db, id, ['signed-in-browser'], { why: 'a step needs the Mac screen' }); };
   // A run that holds the one local cell: the test ends it in the middle of the tick, after the walk.
   const holder = id => {
     db.upsertTicket(T(id));
-    db.kv(`${HERE}${id}`, 'a step needs the Mac screen');
+    recordNeed(db, id, ['signed-in-browser'], { why: 'a step needs the Mac screen' });
     assert.ok(db.startRun({ id: `${id}#1`, ticket: id, job: 'build', lane: 'x', ttl: 60_000, runbook: build }));
     return `${id}#1`;
   };

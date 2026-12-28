@@ -4,18 +4,30 @@
 // mark). After the second unread read for one cause, exactly one open fix ticket names the cause and the machine, also when the cause
 // is the machine and not the repository. A cause that clears (clearUnread) makes each line it held due at once.
 import { faultOf } from './stage.mjs';
-import { OPTION_REFUSED } from './option-refused.mjs';
+import { OPTION_REFUSED, SOURCE_PENDING } from './option-refused.mjs';
 import { writeFix } from './fixes.mjs';
 import { recheckOn } from './proof-look.mjs';
 import { reasonsOf, reasonKey } from './proof-write.mjs';
+import { DAY } from './time.mjs';
+import { sourceText } from './proof-typed.mjs';
 
-const DAY = 86_400_000;
 export const UNREAD_FIX_AFTER = 2;
 // The reason codes of the causes in the machine and its checkouts, not in a repository.
 export const MACHINE_CODES = new Set(['other-machine', 'checkout-dirty', 'checkout-behind', 'script-missing', 'option-unreleased']);
 const unreadOf = c => c.unread === true || typeof c.unread === 'string';
-export const causeOf = c => c.code ?? (OPTION_REFUSED.test(String(c.reason ?? c.unread)) ? 'option-unreleased' : faultOf(c.reason ?? c.unread));
+export const causeOf = c => c.code ?? (OPTION_REFUSED.test(String(c.reason ?? c.unread)) ? 'option-unreleased' : SOURCE_PENDING.test(String(c.reason ?? c.unread)) ? 'source-pending' : faultOf(c.reason ?? c.unread));
 const readOf = ins => ins.filter(c => typeof c.skipped !== 'string' && !c.manual);
+
+// The check-ins of the proof the line has now. A read of a source the proof no longer has says nothing about the new one, so an
+// edited proof starts on its own clock and with no unread run. A check-in with no source on it is kept.
+// When the interval of the line's proof was last changed, or -Infinity.
+export const triggerEditAt = l => Math.max(-Infinity, ...(l.edits ?? []).filter(e => e.changes?.some(c => c.field === 'trigger')).map(e => e.at));
+export const ownReads = (l, ins) => {
+  const now = l.proof?.source ? sourceText(l.proof) : null, kept = now ? ins.filter(c => !c.source || c.source === now) : ins;
+  // A changed interval starts the wait again: a read made before the newest edit of the trigger says nothing about the new one.
+  const since = triggerEditAt(l);
+  return Number.isFinite(since) ? kept.filter(c => !((Number.isFinite(c.began) ? c.began : c.made) < since)) : kept;
+};
 
 // The newest run of unread check-ins that share one cause: { cause, n, last } (last: when the newest was read), or null.
 export function unreadRun(ins) {
@@ -38,10 +50,26 @@ export function backoffAt(ins, period) {
   return run.last + Math.max(period, Math.min(period * 2 ** run.n, DAY));
 }
 
+// Why a backed-off line's next read is later than its interval, in words for its card; null when the line is not backed off.
+export function backoffWhy(ins, period) {
+  const run = unreadRun(ins);
+  return run && period && backoffAt(ins, period) > run.last + period ? `Backed off: unread ${run.n} times in a row (${run.cause}), so each read waits twice as long as the one before, up to a day.` : null;
+}
+
 // The cause is gone (a checkout moved, a script landed): each line whose newest unread cause it is is read again at once.
+// No cause: every unread line is due at once (a new engine copy may read what an older one could not).
 export function clearUnread(db, cause) {
   for (const [outcome, lines] of db.proofLines()) for (const l of lines) {
-    if (l.proof && unreadRun(db.checkIns(outcome, l.line))?.cause === cause) recheckOn(db, outcome, l);
+    const run = l.proof && unreadRun(db.checkIns(outcome, l.line));
+    if (run && (cause === undefined || run.cause === cause)) recheckOn(db, outcome, l);
+  }
+}
+
+// A new engine copy may read what the older one could not (a command it mangled, an option it refused): every command line in an unread run
+// is read again at once, whatever its cause. A cause of another source type is the repository's or the machine's, not the engine's copy.
+export function clearUnreadCommands(db) {
+  for (const [outcome, lines] of db.proofLines()) for (const l of lines) {
+    if (l.proof?.source?.type === 'command' && unreadRun(db.checkIns(outcome, l.line))) recheckOn(db, outcome, l);
   }
 }
 
@@ -59,12 +87,22 @@ export function stayReason(db, outcome, l, p = l.proof) {
 export const coversOf = (db, id) => JSON.parse(db.kv(COVERS(id)) ?? '[]');
 const coverLine = (o, l) => `- ${o} line ${l.line}: ${String(l.text ?? '').split('\n')[0].slice(0, 120)}`;
 
+// A pending measurement ("only N of M yet") is stalled when its N did not rise over the last PENDING_STALL_READS reads in a row.
+export const PENDING_STALL_READS = 4;
+export function pendingStalled(ins, u = unreadRun(ins)) {
+  if (!u || u.cause !== 'source-pending' || u.n < PENDING_STALL_READS) return false;
+  const shares = readOf(ins).slice(-PENDING_STALL_READS).map(c => Number(/\bonly (\d+) of \d+/i.exec(String(c.reason ?? c.unread))?.[1]));
+  return shares.every(Number.isFinite) && shares.at(-1) <= shares[0];
+}
+
 // After the second unread read of one cause: one open fix ticket for the cause and the machine, filed under the outcome. Returns its id
 // or null (the run is shorter, or the line is not under an open check).
 export async function fileUnreadFix(db, adapters, outcome, l, run, machine, into = null) {
-  const u = unreadRun(db.checkIns(outcome, l.line));
+  const ins = ownReads(l, db.checkIns(outcome, l.line)), u = unreadRun(ins);
   if (!u || u.n < UNREAD_FIX_AFTER) return null;
-  const last = readOf(db.checkIns(outcome, l.line)).at(-1), machineCause = MACHINE_CODES.has(u.cause);
+  // A source that is still being measured is a wait while its share rises; when it has not risen over the last reads, it is a fault.
+  if (u.cause === 'source-pending' && !pendingStalled(ins, u)) return null;
+  const last = readOf(ins).at(-1), machineCause = MACHINE_CODES.has(u.cause);
   // A line whose record says why it stays without a selector waits for its conversion: no fix ticket (its check says so on the line).
   if (u.cause === BOARD_CAUSE && stayReason(db, outcome, l)) return null;
   const board = u.cause === BOARD_CAUSE, covers = board ? [{ outcome, line: l.line, text: String(l.text ?? '').split('\n')[0].slice(0, 120) }] : [];

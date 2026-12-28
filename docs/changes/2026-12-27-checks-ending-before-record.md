@@ -1,0 +1,1 @@
+A finished check on an engine branch now reaches its ticket by the branch name when no pull request record exists yet, so a check that passes after a pull request is closed and opened again wakes its landing, and a landing sent back for jobs cancelled at their time limit names those jobs and the minutes they ran.

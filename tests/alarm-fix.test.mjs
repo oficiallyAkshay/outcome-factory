@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 import { actOnAlarms, unactedCount, survey, GRACE, STAND } from '../src/alarm-fix.mjs';
-import { FIXES } from '../src/fixes.mjs';
+import { FIXES, FIX_TITLE } from '../src/fixes.mjs';
 import { fault, healed } from '../src/engine-alarm.mjs';
 
 const HOUR = 3600_000;
@@ -258,4 +258,84 @@ test('survey reads and writes nothing', async () => {
   assert.equal(JSON.stringify([b.db.kvKeys(''), b.db.alarmRows()]), before);
   assert.equal(b.fixes().length, 0);
   fault(b.db, 'tick', new Error('boom')); healed(b.db, 'tick');
+});
+
+test('after a finished fix, recoveries of alarms raised before the restart file nothing; those raised after it do', async () => {
+  const b = board();
+  for (let i = 0; i < 3; i++) raise(b, 'leak:a'), raise(b, 'leak:b'), raise(b, 'leak:c');
+  const [first] = await b.run();
+  b.db.setIntent(first, 'closed');
+  await b.run();
+  b.boot = b.at() + 10; b.tick(100);
+  for (const k of ['leak:a', 'leak:b', 'leak:c']) b.db.clearAlarm(k); // the old code's alarms, cleared by the new code
+  b.tick(100);
+  assert.deepEqual(await b.run(), [], 'three clears of alarms raised before the restart are no recovery');
+  for (const k of ['leak:a', 'leak:b', 'leak:c']) { raise(b, k); b.tick(10); b.db.clearAlarm(k); b.tick(10); }
+  assert.equal((await b.run()).length, 1, 'three episodes raised and recovered after the restart count');
+});
+
+test('a cause that returns after two finished fixes files one redesign ticket naming both, never a third fix', async () => {
+  const b = board();
+  const cycle = async () => {
+    b.db.clearAlarm('stuck:a'); b.tick(1000);
+    for (let i = 0; i < 3; i++) raise(b);
+    await b.run();
+    b.boot = b.at() + 10; b.tick(100);
+    b.db.clearAlarm('stuck:a'); for (let i = 0; i < 3; i++) raise(b);
+    return b.run();
+  };
+  for (let i = 0; i < 3; i++) raise(b);
+  const [first] = await b.run();
+  b.db.setIntent(first, 'closed');
+  const [second] = await cycle();
+  assert.match(b.db.ticket(second).title, /^Fix the recurring alarm/);
+  b.db.setIntent(second, 'closed');
+  const [third] = await cycle();
+  const t = b.db.ticket(third);
+  assert.doesNotMatch(t.title, /^Fix the recurring alarm/);
+  assert.match(t.title, /^Redesign at the cause/);
+  assert.match(t.body, new RegExp(first)); assert.match(t.body, new RegExp(second));
+  assert.equal(b.fixes().filter(x => !['closed', 'cancelled'].includes(x.intent)).length, 0);
+});
+
+test('a cause record with only a prior, and two closed fix tickets on the board, files one redesign naming both', async () => {
+  const b = board();
+  const old = (id, title) => b.db.upsertTicket({ id, source: 'local', title, parent: 'P', job: 'build', intent: 'closed', repo: 'engine' });
+  old('F1', 'Fix the recurring alarm stuck:merge'); old('F2', 'Fix the recurring alarm stuck:merge');
+  b.db.kv('alarmcause:stuck:merge', JSON.stringify({ ticket: 'F2', at: 1, done: 1, prior: 'F1' })); // the shape a live record has: no priors list
+  b.boot = b.at() + 10; b.tick(100);
+  for (let i = 0; i < 3; i++) raise(b);
+  const [id] = await b.run();
+  const t = b.db.ticket(id);
+  assert.match(t.title, /^Redesign at the cause of the recurring alarm stuck:merge$/);
+  assert.match(t.body, /F1/); assert.match(t.body, /F2/);
+});
+
+test('an open redesign ticket counts as an open fix ticket for unactedCount and the owner alerts', async () => {
+  const { messagesCount } = await import('../src/owner-alerts.mjs');
+  const b = board();
+  const mk = (id, title) => b.db.upsertTicket({ id, source: 'local', title, parent: 'P', job: 'build', intent: 'open', repo: 'engine' });
+  mk('R1', 'Redesign at the cause of the recurring alarm stuck:merge');
+  const base = unactedCount(b.db, { bootAt: 0 });
+  mk('D1', 'Fix the recurring alarm stuck:merge');
+  assert.equal(unactedCount(b.db, { bootAt: 0 }), base + 1, 'a redesign and a fix for one cause are two open tickets for it');
+  b.db.alarm({ key: 'x:1', ticket: 'W', text: 'x', cause: 'stuck:merge' });
+  assert.ok(messagesCount(b.db) >= 2, 'both forms count in the owner-alert count');
+});
+
+test('titles shaped as the engine files them, with a bracketed line key, still match and give the cause', () => {
+  assert.equal(FIX_TITLE.exec('Fix the recurring alarm engine:stuck [agents-get-current]')?.[1], 'engine:stuck');
+  assert.equal(FIX_TITLE.exec('Redesign at the cause of the recurring alarm saved [a-line]')?.[1], 'saved');
+  assert.equal(FIX_TITLE.exec('Fix the recurring alarm stuck:merge')?.[1], 'stuck:merge');
+});
+
+test('two closed fix tickets that carry a line key give the redesign title', async () => {
+  const b = board();
+  const old = (id, title) => b.db.upsertTicket({ id, source: 'local', title, parent: 'P', job: 'build', intent: 'closed', repo: 'engine' });
+  old('K1', 'Fix the recurring alarm stuck:merge [a-line]'); old('K2', 'Fix the recurring alarm stuck:merge [a-line]');
+  b.db.kv('alarmcause:stuck:merge', JSON.stringify({ ticket: 'K2', at: 1, done: 1, prior: 'K1' }));
+  b.boot = b.at() + 10; b.tick(100);
+  for (let i = 0; i < 3; i++) raise(b);
+  const [id] = await b.run();
+  assert.match(b.db.ticket(id).title, /^Redesign at the cause of the recurring alarm stuck:merge$/);
 });

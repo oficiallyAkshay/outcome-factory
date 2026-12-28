@@ -8,20 +8,10 @@
 // read, a word list that is missing, empty or stale) it refuses. A word list that is not set at all is the owner's choice of none, and the other rules run.
 import { readFileSync, statSync } from 'node:fs';
 import { createHash } from 'node:crypto';
+import { KEY_SHAPES } from './credential-shapes.mjs';
 
 // The screen (an added line stops the push, a question never quotes one) and the leak scan (a tracked file fails the check) read this one list.
-export const KEY_SHAPES = [
-  /\b(sk|ghp|gho|lin_api|xox[bp])[_-][A-Za-z0-9]{16,}/,
-  /\bsk-(?:ant|proj)-[A-Za-z0-9_-]{20,}/, // Anthropic, OpenAI project keys
-  /\b[sr]k_(?:live|test)_[A-Za-z0-9]{16,}/, // Stripe secret and restricted keys
-  /\bgithub_pat_[A-Za-z0-9_]{22,}/, /\bgh[pousr]_[A-Za-z0-9]{30,}/, // GitHub fine-grained and classic tokens
-  /\bnpm_[A-Za-z0-9]{30,}/,
-  /\bxox[abpr]-[A-Za-z0-9-]{10,}/, // Slack
-  /\bAKIA[0-9A-Z]{16}\b/, // AWS access key id
-  /\bAIza[0-9A-Za-z_-]{35}/, // Google API key
-  /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
-];
-
+export { KEY_SHAPES };
 // Both screens read this one git log. The agent writes this repository's refs and config, so nothing it can set may change the read: no replace refs or grafts, fixed prefixes and encoding.
 // Each commit opens with its id, then its author and committer lines, then its message, so a stop names the commit and field it hit.
 export const logArgs = () => ['--no-replace-objects', '-c', 'core.quotePath=false', 'log', '-p', '--root', '--cc', '--text', '--no-color', '--no-ext-diff', '--no-textconv', '-U0', '--src-prefix=a/', '--dst-prefix=b/', '--encoding=UTF-8', '--format=%x00%H%n%an <%ae>%n%cn <%ce>%n%B%n%x00%x00'];
@@ -182,16 +172,6 @@ export function refusalLines(stops = [], { tip, upstream } = {}) {
   return out;
 }
 
-// The commits of a stop whose only hits are a private word in a commit's author or committer: { <commit id>: Set of 'author' and
-// 'committer' }. Null when anything else stops too (a message, a file, the branch name, another rule): then the change itself must
-// change, which is the build's work. The engine clears these alone, with every file as it is (src/engine.mjs screened, push).
-export function identityHits(stops = []) {
-  const lines = stops.flatMap(s => s.lines.map(l => ({ ...l, rule: s.rule })));
-  if (!lines.length || !lines.every(l => l.rule === 'private-words' && l.commit && ['(commit author)', '(commit committer)'].includes(l.path))) return null;
-  const out = {};
-  for (const l of lines) (out[l.commit] ??= new Set()).add(FIELD[l.path]);
-  return out;
-}
 // Is a hit in a commit the branch already holds? A push sends every commit, so only a rewrite of the branch (an amend, a squash)
 // clears it, and that needs a force push: the build that does it runs on the engine machine (src/runner.mjs redo, rewrites).
 export const inCommit = (stops = []) => stops.some(s => s.lines.some(l => l.commit));
@@ -203,7 +183,10 @@ export const found = (words, s) => [...new Set(words.flatMap(w => { const g = ne
 export const GENERIC = 'a private repository';
 export const generalize = (text, words = []) => words.reduce((t, w) => t.replace(new RegExp(w.source, w.flags.includes('g') ? w.flags : `${w.flags}g`), GENERIC), String(text ?? ''));
 
-export const approvalKey = stops => createHash('sha256').update(JSON.stringify(stops.map(s => [s.rule, s.lines.map(l => [l.path, l.sign, l.text])]))).digest('hex');
+export const approvalKey = stops => createHash('sha256').update(JSON.stringify(stops.map(s => [s.rule, s.lines.map(l => (l.pushed ? [l.path, l.sign, l.text, 'pushed'] : [l.path, l.sign, l.text]))]))).digest('hex');
+
+// A stop that only the protected-path rule raised: the one stop of an agent's push that the owner may let through (src/questions.mjs).
+export const protectedOnly = stops => stops?.length > 0 && stops.every(s => s.rule === 'protected');
 
 export function screenState(screen = {}) {
   let words;

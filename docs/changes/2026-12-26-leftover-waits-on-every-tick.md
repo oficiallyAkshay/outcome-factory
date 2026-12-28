@@ -1,0 +1,1 @@
+An open ticket for work left undone ("Build what X left undone") that has no build yet now waits for its source X on every engine tick, so one filed before the rule, or by a review, no longer starts from a main that lacks the work of X. A link the owner took off is not put back.

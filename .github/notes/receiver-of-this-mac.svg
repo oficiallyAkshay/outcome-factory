@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 384" width="640" height="384" role="img" aria-label="Jobs in the local slots of a Mac run in the job receiver on the same Mac">
+<title>Jobs in the local slots of a Mac run in the job receiver on the same Mac</title>
+<defs><pattern id="dots" width="16" height="16" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r="1" fill="rgba(255,255,255,.08)"/></pattern></defs>
+<rect width="640" height="384" fill="#0D1117"/><rect width="640" height="384" fill="url(#dots)"/>
+<g font-family="Inter, -apple-system, Segoe UI, sans-serif">
+<rect x="64.5" y="56.5" width="511" height="272" rx="12" fill="#141516" stroke="#34343A"/>
+<text x="96" y="92" font-size="16" font-weight="600" fill="#A4A9B2">This Mac</text>
+<text x="96" y="126" font-size="14" font-weight="600" fill="#A4A9B2">Local slots</text>
+<rect x="96" y="142" width="150" height="34" rx="8" fill="#1C1E22" stroke="#34343A"/><circle cx="114" cy="159" r="5" fill="#78B778"/><rect x="130" y="155" width="92" height="8" rx="4" fill="#454850"/>
+<path d="M246 159 C 310 159, 320 211, 378 211" fill="none" stroke="#E0A458" stroke-width="2"/>
+<rect x="96" y="194" width="150" height="34" rx="8" fill="#1C1E22" stroke="#34343A"/><circle cx="114" cy="211" r="5" fill="#78B778"/><rect x="130" y="207" width="78" height="8" rx="4" fill="#454850"/>
+<path d="M246 211 C 310 211, 320 211, 378 211" fill="none" stroke="#E0A458" stroke-width="2"/>
+<rect x="96" y="246" width="150" height="34" rx="8" fill="#1C1E22" stroke="#34343A"/><circle cx="114" cy="263" r="5" fill="#78B778"/><rect x="130" y="259" width="64" height="8" rx="4" fill="#454850"/>
+<path d="M246 263 C 310 263, 320 211, 378 211" fill="none" stroke="#E0A458" stroke-width="2"/>
+<rect x="378" y="150" width="166" height="122" rx="10" fill="#1C1E22" stroke="#34343A"/>
+<text x="398" y="182" font-size="16" font-weight="600" fill="#E0A458">Job receiver</text>
+<rect x="398" y="202" width="124" height="8" rx="4" fill="#454850"/><rect x="398" y="224" width="104" height="8" rx="4" fill="#2a2c31"/><rect x="398" y="246" width="116" height="8" rx="4" fill="#2a2c31"/>
+</g>
+</svg>

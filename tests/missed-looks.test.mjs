@@ -223,7 +223,7 @@ test('the Linear deadline is the issue SLA: set to the missed-look time from now
     { i: 'OSS-1', b: null, s: null }]);
 });
 
-// A work stream that is off, or has 0 slots, starts no look (owner, 2026-12-20), so its watcher's look is never late while it is off.
+// A work stream that is off, or has 0 slots, starts no look, so its watcher's look is never late while it is off.
 const OFF = [{ id: 'l', catchAll: true, slots: 2, mode: 'off' }], NONE = [{ id: 'l', catchAll: true, slots: 0 }];
 
 for (const [name, lanes] of [['is off', OFF], ['has 0 slots', NONE]]) {

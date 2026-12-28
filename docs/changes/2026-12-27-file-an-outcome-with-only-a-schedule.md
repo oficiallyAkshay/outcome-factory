@@ -1,0 +1,1 @@
+The filing door takes an outcome with a schedule and no ticket: every line holds a watch-only clock proof, and the plan's fates set what it waits for in the write that makes it. docs/filing.md shows the example. A plan with no ticket and no schedule is refused as before.

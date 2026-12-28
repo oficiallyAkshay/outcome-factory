@@ -1,0 +1,1 @@
+The engine now closes tabs that jobs leave open in the signed-in browser it started. A page on this machine closes when nothing listens on its port at two looks a minute apart, or when its address and title have not changed for an hour. Pages of other sites and the last page stay, and a browser the engine did not start is left alone. See [browser](../reference/browser.md).

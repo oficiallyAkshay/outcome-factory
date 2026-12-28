@@ -40,7 +40,7 @@ test('it prints 999 for each gap: too few pull requests, no hourly record, a sta
   assert.equal(githubRefused(f.db, { hours: 6, least: 5, now: f.now() }).count, 999, 'fewer pull requests than --least');
   f.db.kv(LOG, '[]'); assert.equal(count(f), 999, 'no hourly comparison on record');
   const stale = await fixture(); inside(stale); stale.at(5 * HOUR); assert.equal(count(stale), 999, 'the last comparison is older than 2 hours');
-  const bypass = await fixture({ shown: ff => [{ type: 'pr', id: 1, at: ff.now() - 10 * MIN, mark: 'branch of/x' }] }); inside(bypass);
+  const bypass = await fixture({ shown: ff => [{ type: 'pr', id: 1, at: ff.now() - 40 * MIN, mark: 'branch of/x' }] }); inside(bypass);
   assert.equal(count(bypass), 999, 'a write took no turn, so the limiter record is short');
   const early = await fixture(); inside(early); early.db.raw.prepare('INSERT INTO limiter_log (service,kind,event,at) VALUES (?,?,?,?)').run('github', 'pr.new', 'turn', early.now() - 3 * HOUR - 1);
   early.db.raw.prepare('UPDATE limiter_asks SET asked=?').run(early.now() - 2 * HOUR); assert.equal(count(early), 999, 'a turn from before the first ask');

@@ -1,0 +1,1 @@
+A question read from a ticket now carries the page address, like the question list, so the app shows its Open page button. Both reads share one function that dresses a question body; the address is still never stored.

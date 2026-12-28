@@ -1,0 +1,1 @@
+A push that the pre-push screen refuses with no settings file now has a test that replays the exact git text of a stopped run: it ends as the cause `push-screen-refused`, with no timed retry and no question to the owner.

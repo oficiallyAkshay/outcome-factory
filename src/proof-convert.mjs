@@ -7,10 +7,12 @@
 //   - code cannot read the source, or a command's number differs: the line's reason is recorded on its outcome, naming the source
 //     type or the selector it lacks, so the audit lists the line as an exception.
 // A judged-text proof that stays and has no `measure` gets one, in the words of its line.
+// A judged yes proof that names no evidence (src/proof-check.mjs noEvidence) gets the evidence its words name, when code can read and
+// fingerprint it (a pull request of a named repository, a web page); else its reason on the outcome says what the proof lacks.
 // Without `apply` nothing is written: the pass only reports what it would do.
-import { judgedNumbers } from './proof-check.mjs';
+import { judgedNumbers, noEvidence } from './proof-check.mjs';
 import { codeRead } from './proof-read.mjs';
-import { sourceText, ENGINE_MACHINE } from './proof-typed.mjs';
+import { sourceText, ENGINE_MACHINE, proofFaults } from './proof-typed.mjs';
 import { selectValue } from './proof-select.mjs';
 import { reasonsOf, reasonKey } from './proof-write.mjs';
 import { syncCheckouts } from './repo-sync.mjs';
@@ -55,6 +57,16 @@ export function judgedMeasure(title) {
 const agentRead = (db, o, n) => db.checkIns(o, n).filter(c => c.unread !== true && typeof c.skipped !== 'string' && c.value != null && c.saw).at(-1);
 const codeReading = (db, o, n, p) => db.checkIns(o, n).filter(c => c.unread !== true && typeof c.skipped !== 'string' && c.value != null && !c.saw && c.source === sourceText(p)).at(-1);
 
+// The typed sources a judged proof's words name that code can fingerprint, at most EVIDENCE_MAX: a pull request written as
+// `owner/name#12` or `owner/name pull request 12`, and each web address. Pure.
+export function evidenceNamed(...words) {
+  const t = words.map(w => String(w ?? '')).join('\n'), out = [], seen = new Set();
+  const add = (key, e) => { if (!seen.has(key)) { seen.add(key); out.push(e); } };
+  for (const m of t.matchAll(/\b([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)(?:#|\s+(?:pull request|PR)\s+#?)(\d+)\b/gi)) add(`pr:${m[1]}#${m[2]}`, { type: 'pull-request', repo: m[1], number: Number(m[2]), select: 'field:merged' });
+  for (const m of t.matchAll(/https?:\/\/[^\s)>\]"'`]+/g)) { const url = m[0].replace(/[.,;:]+$/, ''); add(`url:${url}`, { type: 'web-page', url, read: 'the page text', select: 'match:.' }); }
+  return out.slice(0, 5);
+}
+
 // Records the line's reason on its outcome, keyed by the line's title: it replaces an older reason of the same line.
 function reasonFor(db, outcome, title, reason) {
   const have = reasonsOf(db, outcome);
@@ -62,8 +74,22 @@ function reasonFor(db, outcome, title, reason) {
   db.kv(`lineReasons:${outcome}`, JSON.stringify(Object.fromEntries(have)));
 }
 
-// The pass. opts: apply (write), ctx and run/sync (passed to codeRead), parentJob, log (one line each). Returns the counts and the lines.
-export async function convertOldProofs(db, { apply = false, run, sync = syncCheckouts, ctx, parentJob, log = () => {} } = {}) {
+const LACKS = 'No evidence code can read: the line names no pull request or web page to fingerprint, so an agent reads the question once a day.';
+export const REPORT_TICKET = 'OSS-4660';
+
+// The open lines whose recorded reason is the no-evidence one, in board order. A line an earlier pass reasoned is listed too.
+export function lackingLines(db) {
+  const out = [];
+  for (const t of db.tickets()) {
+    const why = reasonsOf(db, t.id);
+    for (const l of db.lines(t.id)) if (l.state !== 'met' && why.get(reasonKey(l.text)) === LACKS) out.push({ outcome: t.id, line: l.line, title: String(l.text ?? '').split('\n')[0] });
+  }
+  return out;
+}
+
+// The pass. opts: comment (async (ticket, text, key): the tracker's comment, called once on `reportTo` with every line that stays an
+// exception, whether this pass or an earlier one reasoned it), apply (write), ctx and run/sync (passed to codeRead), parentJob, log (one line each). Returns the counts and the lines.
+export async function convertOldProofs(db, { apply = false, comment, reportTo = REPORT_TICKET, run, sync = syncCheckouts, ctx, parentJob, log = () => {} } = {}) {
   const before = judgedNumbers(db, { parentJob }), out = { stored: 0, rewritten: 0, reasoned: 0, measured: 0, locked: 0, before: before.total, lines: [] };
   const note = (r, what) => { out.lines.push({ outcome: r.outcome, line: r.line, what }); log(`${r.outcome}\tline ${r.line}\t${what}`); };
   for (const r of before.rows) {
@@ -104,6 +130,29 @@ export async function convertOldProofs(db, { apply = false, run, sync = syncChec
     out.stored++;
     if (!out.lines.some(x => x.outcome === r.outcome && x.line === r.line)) note(r, `code reads ${c.value}`);
   }
+  // Judged yes proofs with no evidence: write what code can read, else record what the proof lacks.
+  out.noEvidenceBefore = noEvidence(db, { parentJob }).total; out.evidenced = 0; out.lacking = 0;
+  for (const r of noEvidence(db, { parentJob }).rows) {
+    const l = db.lines(r.outcome).find(x => x.line === r.line), p = l.proof, title = String(l.text ?? '').split('\n')[0];
+    const items = evidenceNamed(title, p.source.text, p.source.question);
+    const proof = { ...p, source: { ...p.source, evidence: items } };
+    const fine = items.length && !proofFaults(proof, { select: true }).length;
+    const readable = fine && (await Promise.all(items.map(async e => { try { selectValue(e.select, await READERS[e.type](e, ctxOf({ run, ctx }))); return true; } catch { return false; } }))).every(Boolean);
+    if (readable) { if (apply) db.setTypedProof(r.outcome, r.line, proof, 'engine'); out.evidenced++; note(r, `evidence ${items.map(e => e.type).join(', ')}`); continue; }
+    const why = LACKS;
+    if (apply) reasonFor(db, r.outcome, title, why);
+    out.lacking++; note(r, `reason: ${why}`);
+  }
+  // The exceptions are named on the report ticket: each line, and what code lacks to read it.
+  out.commented = 0;
+  if (apply && comment) {
+    const rows = lackingLines(db);
+    if (rows.length) {
+      await comment(reportTo, `Judged proofs that stay with an agent, because code lacks evidence to read (${rows.length}):\n${rows.map(x => `- ${x.outcome} line ${x.line}: ${x.title.slice(0, 120)}. Code lacks: a pull request, file, page or ticket query named in the line to fingerprint.`).join('\n')}`, `convert-lacking:${reportTo}`);
+      out.commented = rows.length;
+    }
+  }
+  out.noEvidenceAfter = apply ? noEvidence(db, { parentJob }).total : null;
   out.after = apply ? judgedNumbers(db, { parentJob }).total : null;
   return out;
 }

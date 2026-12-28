@@ -1,0 +1,1 @@
+The filing guide names four traps that make a proof pass wrongly or never: a part of the claim left unchecked, a rare event, a command that prints 0 when it cannot read its source, and a source that keeps only the latest case; it also adds a row for a rare event.

@@ -7,7 +7,8 @@ import { createController } from '../src/controller.mjs';
 import { builtins } from '../src/steps.mjs';
 import { holdReason, plan, workingRuns } from '../src/router.mjs';
 import { layoutOf } from '../src/lanes.mjs';
-import { dueOf, watchHold, lookKey, WATCH_MORE, WATCH_STOP } from '../src/watch.mjs';
+import { watchHold, lookKey, WATCH_MORE, WATCH_STOP } from '../src/watch.mjs';
+import { dueOf } from '../src/due.mjs';
 import { parseResult } from '../adapters/agent/result.mjs';
 import { answer } from '../src/questions.mjs';
 import { filed, isSession } from './fixtures/filed.mjs';
@@ -136,18 +137,18 @@ test('the result contract keeps the new line fields and the verdict wait', () =>
   assert.deepEqual(r.lines[0], { line: 1, result: 'wait', next: 30, value: '4.4 min', method: 'm', wakeOn: { events: ['ticket.upsert'] } });
 });
 
-test('a line stores its date from its text, else 30 days after it was stored, and keeps it when it moves', () => {
+test('a line stores the date in its own words, else none, and keeps it when it moves', () => {
   assert.equal(dueOf('Ship it by 2027-01-15', T0), Date.UTC(2027, 0, 15, 23, 59, 59, 999));
   assert.equal(dueOf('Ten users within 10 days', T0), T0 + 10 * DAY);
   assert.equal(dueOf('Ten users within 3 weeks', T0), T0 + 21 * DAY);
-  assert.equal(dueOf('Ten users', T0), T0 + 30 * DAY);
+  assert.equal(dueOf('Ten users', T0), null);
   const clock = { now: T0 };
   const db = open(':memory:', { now: () => clock.now });
-  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', body: BODY(['A by 2027-01-15', 'B within 2 weeks', 'C']) });
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', body: BODY(['A by 2027-01-15', 'B within 2 weeks', 'C within 30 days']) });
   assert.deepEqual(db.lines('G').map(l => l.due), [Date.UTC(2027, 0, 15, 23, 59, 59, 999), T0 + 14 * DAY, T0 + 30 * DAY]);
   db.judgeLines('G', 'G#1', [{ line: 3, state: 'wait', next: T0 + MIN, value: 'v', method: 'm', wake: null }]);
   clock.now = T0 + DAY;
-  db.upsertTicket({ id: 'G', source: 's', body: BODY(['New first', 'A by 2027-01-15', 'B within 2 weeks', 'C']) });
+  db.upsertTicket({ id: 'G', source: 's', body: BODY(['New first within 30 days', 'A by 2027-01-15', 'B within 2 weeks', 'C within 30 days']) });
   const [fresh, , , c] = db.lines('G');
   assert.equal(fresh.due, T0 + DAY + 30 * DAY, 'a new line is dated from the day it was stored');
   assert.deepEqual([c.state, c.method, c.next, c.due], ['wait', 'm', T0 + MIN, T0 + 30 * DAY], 'a moved line keeps its watch');
@@ -183,7 +184,7 @@ test('the look at the date asks the owner once for the outcome; Watch 30 more da
   assert.equal(db.entries('G', 'question').length, 2);
   answer(db, 'G', { round: 2, choice: WATCH_STOP });
   await pass(1);
-  assert.deepEqual(db.lines('G').map(l => [l.state, l.due]), [['not met', null], ['not met', null]]);
+  assert.deepEqual(db.lines('G').map(l => [l.state, l.due, l.stopped]), [['not met', null, 1], ['not met', null, 1]]);
 });
 
 // The owner's three cases, with the values measured live on 2026-12-10 (re-measured in this build's proof).

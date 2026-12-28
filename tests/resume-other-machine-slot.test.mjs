@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { createController } from '../src/controller.mjs';
-import { remoteOf, PLACE, STAYS } from '../adapters/agent/remote.mjs';
+import { remoteOf, PLACE } from '../adapters/agent/remote.mjs';
 
 const clock = () => { let t = 1000; return () => ++t; };
 const make = { id: 'make', kind: 'code', run: 'make' };
@@ -22,7 +22,7 @@ function rig(db, remoteSlots, total) {
   const run = (id, repo) => { db.upsertTicket({ id, source: 'test', job: 'build', repo, labels: [`stream:${repo}`] }); assert.ok(db.startRun({ id: `${id}#1`, ticket: id, job: 'build', lane: repo, ttl: 60_000, runbook: build })); return `${id}#1`; };
   const waiting = (id, repo, place) => {
     const r = run(id, repo);
-    if (place) db.kv(`${PLACE}${r}`, place);
+    if (place === 'stays') db.kv(`stayswhy:${r}`, 'it stays on this machine'); else if (place) db.kv(`${PLACE}${r}`, place);
     db.setStep(r, 'build/make', 'done', { status: 'done' });
     db.setStep(r, 'build/push', 'waiting', { until: { kind: 'time', at: db.now() + 5 } });
     assert.ok(db.moveRun(r, ['running'], 'waiting'));
@@ -51,7 +51,7 @@ test('a waiting run that must run on this full machine keeps waiting', async () 
   const db = open(':memory:', { now: clock() });
   const w = rig(db, 2, 3);
   w.run('l1', 'near');
-  const r = w.waiting('f1', 'far', STAYS);
+  const r = w.waiting('f1', 'far', 'stays');
   for (let i = 1; i <= 11; i++) w.ready(`n${i}`, 'near');
   await w.ctl.tick();
   assert.equal(db.run(r).state, 'waiting');

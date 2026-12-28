@@ -2,16 +2,25 @@
 // (src/end-checks.mjs filePlan). This door sends the plan to the serving engine's POST /api/filing, the same call the
 // `outcome-factory file` command makes, and gives back the same answer: { status, faults, notes, receipt }.
 import { running } from './claim.mjs';
+import { sleep } from './time.mjs';
+
+// One call to a serving engine's API, with its token: the one place a local client builds an engine request.
+export const engineCall = (engine, path, { method = 'GET', body, fetchImpl = fetch } = {}) => fetchImpl(`${engine.url ?? `http://127.0.0.1:${engine.port}`}${path}`, {
+  method,
+  headers: { ...(body !== undefined && { 'content-type': 'application/json' }), ...(engine.token && { authorization: `Bearer ${engine.token}` }) },
+  ...(body !== undefined && { body: JSON.stringify(body) }),
+});
 
 // An engine that restarts for an update is not serving for a moment: wait and send again. The plan's key makes a second send
 // safe: it files nothing twice.
-export const remoteDoor = ({ home, fetchImpl = fetch, wait = Number(process.env.OF_FILE_WAIT_MS ?? 300_000), poll = Number(process.env.OF_FILE_POLL_MS ?? 2000) } = {}) => async plan => {
+export const remoteDoor = ({ home, fetchImpl = fetch, wait = Number(process.env.OF_FILE_WAIT_MS ?? 300_000), poll = Number(process.env.OF_FILE_POLL_MS ?? 2000), onWait } = {}) => async plan => {
   const until = Date.now() + wait;
+  let said = false;
   for (;;) {
     const engine = await running({ home, fetchImpl });
     if (engine) {
       let r;
-      try { r = await fetchImpl(`${engine.url ?? `http://127.0.0.1:${engine.port}`}/api/filing`, { method: 'POST', headers: { 'content-type': 'application/json', ...(engine.token && { authorization: `Bearer ${engine.token}` }) }, body: JSON.stringify(plan) }); }
+      try { r = await engineCall(engine, '/api/filing', { method: 'POST', body: plan, fetchImpl }); }
       catch { r = null; } // the engine went away as it was sent to: wait for it
       if (r) {
         const answer = await r.json().catch(() => ({}));
@@ -19,7 +28,8 @@ export const remoteDoor = ({ home, fetchImpl = fetch, wait = Number(process.env.
         return answer;
       }
     }
-    if (Date.now() >= until) throw new Error('no engine serves here to file the plan');
-    await new Promise(ok => setTimeout(ok, poll));
+    if (Date.now() >= until) throw new Error('no engine serves here: start it with outcome-factory serve, then file the plan again');
+    if (!said) { said = true; onWait?.(wait); }
+    await sleep(poll);
   }
 };

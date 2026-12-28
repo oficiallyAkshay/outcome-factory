@@ -1,4 +1,4 @@
-// A proof is counted beside its build tickets (owner, 2026-12-24): an open ticket never stops, hides or restarts the count. Only a
+// A proof is counted beside its build tickets: an open ticket never stops, hides or restarts the count. Only a
 // judged-text proof on a clock faster than a day is not read while one is open, because each of its reads pays for an agent. A met
 // proof waits at the close gate until no build ticket under the line is open and one good reading came after the last merge; a bad
 // reading sets the count to 0, also while it waits.

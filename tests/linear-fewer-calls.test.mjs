@@ -61,6 +61,30 @@ test('a whole read after the first covers open tickets only, in big pages, and a
   assert.equal(f.calls.at(-1).variables.filter.state, undefined, 'not a whole read');
 });
 
+// Live, 2026-12-27: 16 tickets cancelled at once stayed open on the board. The next read was a whole one: it left the closed tickets out and moved the
+// read position to an open ticket changed after them, so no later pull asked for them.
+test('a ticket closed just before a whole read of the open tickets closes on the board at the next pull', async () => {
+  let clock = 0;
+  const issues = [node('T-1'), node('T-2')], db = open();
+  const fetchImpl = async (_u, init) => {
+    const b = JSON.parse(init.body), { state, or } = b.variables.filter ?? {}, from = or?.[0].updatedAt.gte;
+    const nodes = issues.filter(i => (!state || !state.type.nin.includes(i.state.type)) && (!from || i.updatedAt >= from));
+    return new Response(JSON.stringify({ data: { issues: { pageInfo: { hasNextPage: false, endCursor: null }, nodes }, links: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } } }), { status: 200 });
+  };
+  const t = linear({ apiKey: 'k', team: 'T', fetchImpl, now: () => clock });
+  const pull = async () => { const evs = await t.pull(db); store(db, evs); return evs; };
+  await pull();
+  issues[0] = node('T-1', { updatedAt: '2026-12-01T00:10:00.000Z', state: { name: 'Canceled', type: 'canceled' } });
+  issues[1] = node('T-2', { updatedAt: '2026-12-01T00:10:05.000Z', title: 'changed after the close' });
+  clock += 15 * 60_000;
+  const whole = await pull();
+  assert.deepEqual(whole.map(e => e.ticket), ['T-2'], 'the whole read leaves the closed ticket out');
+  const next = await pull();
+  assert.deepEqual(next.map(e => [e.ticket, e.payload.intent]), [['T-1', 'cancelled']]);
+  assert.equal(db.kv('linear:since'), '2026-12-01T00:10:05.000Z', 'the pull that asks for every state moves the position');
+  assert.deepEqual((await pull()).map(e => e.ticket), []);
+});
+
 test('a status write answers with the issue, so the push makes no read after it; a ticket already there is not written', async () => {
   let clock = 0;
   const f = fake([]), t = linear({ apiKey: 'k', team: 'T', fetchImpl: f.fetchImpl, now: () => clock });

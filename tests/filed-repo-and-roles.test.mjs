@@ -63,7 +63,7 @@ test('Linear create writes the role record link for a ticket filed with roles', 
   assert.equal(a.title, 'Role: owner-review');
 });
 
-// No filed ticket lacks a repository (owner, 2026-12-10): under an outcome with no label of its own, a ticket takes its "Repository:"
+// No filed ticket lacks a repository: under an outcome with no label of its own, a ticket takes its "Repository:"
 // line, else the one the tickets serving its Done-when line share, else the one the tickets beside it share.
 test('a ticket filed under an outcome with no repo takes its Repository line, its Done-when line\'s tickets, else the tickets beside it', async () => {
   const { db, tracker, seen } = world(null);
@@ -102,4 +102,36 @@ test('Linear setRepo makes a missing repo: label and puts it in place of another
   await linear({ apiKey: 'k', team: 'OSS', fetchImpl }).setRepo('OSS-5', 'web');
   assert.deepEqual(calls.find(c => /issueLabelCreate/.test(c.query)).variables.input, { teamId: 'team-1', name: 'repo:web' });
   assert.deepEqual(calls.find(c => /issueUpdate/.test(c.query)).variables, { i: 'uuid-5', l: ['l-bug', 'l-web'] });
+});
+
+test('a ticket filed for a repository named by its GitHub name carries the known key on its label', async () => {
+  const { db, tracker, seen } = world('engine-key');
+  const adapters = { tracker, repos: ['engine-key', 'web-key'], repoInfo: { 'engine-key': { github: 'acme/widgets' }, 'web-key': { github: 'acme/site' } } };
+  for (const name of ['widgets', 'acme/widgets']) {
+    await fileChild(db, adapters, 'G', { key: `k-${name}`, title: `Fix ${name}`, body: 'x', repo: name });
+  }
+  assert.deepEqual(seen.map(t => t.repo), ['engine-key', 'engine-key']);
+});
+
+test('a review plan cannot give a ticket the revert role, and a child under an owner-review parent keeps owner-review', async () => {
+  const { db, seen, code } = world();
+  await code['outcome.apply']({ db, run: 'G#1', ticket: db.ticket('G'), step: {}, outputs: { review: { verdict: 'more', tickets: [{ title: 'Undo it', roles: ['revert'] }] } } });
+  assert.equal(seen[0].roles.includes('revert'), false);
+  const w = world();
+  w.db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', repo: 'unpoll', roles: ['owner-review'] });
+  await w.code['outcome.apply']({ db: w.db, run: 'G#2', ticket: w.db.ticket('G'), step: {}, outputs: { review: { verdict: 'more', tickets: [{ title: 'Child', roles: ['revert'] }] } } });
+  assert.ok(w.seen[0].roles.includes('owner-review'));
+  assert.equal(w.seen[0].roles.includes('revert'), false);
+});
+
+test('a files plan from a review keeps only owner-review on its leaves', async () => {
+  const { db, seen, code } = world();
+  const plan = { title: 'Fix the thing', goal: 'It works', lines: ['It works'], repo: 'unpoll', roles: ['revert'], children: [
+    { title: 'Undo it', body: 'Do it', done: ['It works'], roles: ['revert', 'engine'] },
+    { title: 'Look at it', body: 'Do it', done: ['It works'], roles: ['owner-review', 'revert'] }] };
+  await code['outcome.apply']({ db, run: 'G#1', ticket: db.ticket('G'), step: {}, outputs: { review: { verdict: 'files', files: [plan] } } });
+  const by = t => seen.find(x => x.title.replace(/ \[[^\]]+\]$/, '') === t);
+  assert.equal(by('Undo it').roles?.includes('revert') ?? false, false);
+  assert.ok(by('Look at it').roles.includes('owner-review'));
+  assert.equal(seen.some(t => t.roles?.includes('revert')), false);
 });

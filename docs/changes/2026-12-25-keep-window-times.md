@@ -1,0 +1,1 @@
+A new route, `POST /api/window-times`, keeps the times the window measures in `state/window-times.jsonl` beside the work database: the newest 20,000 reads and 5,000 rows of each other kind, each row only the fields `at`, `kind`, `ms`, `jobs`, `ok` and `what`. A row with an id, a title or any other field is refused.

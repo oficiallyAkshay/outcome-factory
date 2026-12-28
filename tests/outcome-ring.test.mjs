@@ -1,4 +1,4 @@
-// A link that would make two outcomes wait on each other is refused (owner, 2026-12-18): links are between tickets, and the wait
+// A link that would make two outcomes wait on each other is refused: links are between tickets, and the wait
 // holds whole outcomes. The shape: outcome O-1 is blocked by outcome O-2, and a ticket under O-2 is linked to wait on a ticket
 // under O-1. No ticket link rings, yet nothing on either side can finish.
 import { test } from 'node:test';
@@ -87,4 +87,17 @@ test('at start a ring already on the board is one question that names the link t
   assert.equal(asked[0][0], r.outcomes[0]);
   assert.equal(asked[0][1], `Remove the link: ${r.waiter} waits on ${r.blocker}?`);
   assert.equal(firstRing(board().tickets()), null, 'no ring, no question');
+});
+
+test('the search of a whole board leaves out only the link it asks about, and reads a large board once', () => {
+  const t = (id, parent = null, blockers = [], stage = 'waiting') => ({ id, parent, blockers, stage });
+  const two = [t('O-1'), t('O-2'), t('A-1', 'O-1', ['B-1']), t('B-1', 'O-2'), t('B-2', 'O-2', ['A-1'])];
+  const r = firstRing(two);
+  assert.deepEqual([r.waiter, r.blocker, r.outcomes], ['A-1', 'B-1', ['O-1', 'O-2']], 'a link of another ticket still counts');
+  assert.equal(firstRing(two.map(x => (x.id === 'B-2' ? { ...x, stage: 'done' } : x))), null, 'a finished ticket holds nothing');
+  assert.equal(firstRing([t('O-1'), t('O-2'), t('A-1', 'O-1', ['B-1']), t('B-1', 'O-2')]), null, 'the link itself is no way back');
+  let reads = 0;
+  const many = Array.from({ length: 300 }, (_, i) => new Proxy(t(`T-${i}`, null, i ? [`T-${i - 1}`] : []), { get: (o, k) => { if (k === 'id') reads++; return o[k]; } }));
+  assert.equal(firstRing(many), null);
+  assert.ok(reads < 300 * 60, `the board is read once, not once for each link: ${reads} reads`);
 });

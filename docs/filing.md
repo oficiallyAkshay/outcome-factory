@@ -4,6 +4,26 @@ There is one way to file work the engine runs: write a filing plan, run `outcome
 receipt. The engine checks the whole plan before any write, files the outcome and every ticket on its line, and prints one row
 for each part ([file](reference/file.md)).
 
+## Before you write: measure what the ticket will say
+
+A ticket's numbers become its target, and its causes steer the build. These rules come from one ticket about a slow page: its first
+text gave one timing, taken in a hidden browser, and put most of the wait in the wrong part.
+
+| Area | Rule | The fault it stops |
+|---|---|---|
+| Speed | Time at least five starts, on one machine and the same data. Give each number, the median and the worst. | One run said 6.0 s. Five gave 2.3 to 9.1 s, median 4.6 s. |
+| Speed | Split the time into its parts before you say where it goes, and note which part changes with the machine's load. | The ticket blamed the page. The part that swung was the read. |
+| Speed | Compare two ways in turn (A, B, B, A) with the same number of runs, and compare each part. | One run said a setting did not help. It cut one part by about a quarter. |
+| Speed | A speed line in Done when names the data, the starting state, the number of runs and the statistic. Before and after use the same method. | A before from live data and an after from a small sample pass with no real gain. |
+| Tests | Time a page in a browser that draws frames. Headless Chrome does. A hidden pane or a background tab may not. | The page looked empty for 3 s. The true gap was 1.4 s. |
+| Tests | Start each run with a fresh profile. What an earlier test saved is a case of its own, never the baseline. | The second test opened on a workstream that only the first test had. |
+| Tests | Read live data through a door that refuses writes. Never print a file that holds a key. Stop what you started. | A test changes the live board, or a key lands in a log. |
+| Rigor | Mark each cause as seen in a run, read in the code, or a guess. | A builder takes a guess for a fact. |
+| Rigor | Try the fault a second way before you file it. | A fault of the test is filed as a fault of the product. |
+| Proofs | Look first for real use that is already recorded. When nothing records what the ticket promises, the ticket adds the record. | The target is met in a test, and nobody can tell from real use. |
+| Proofs | One ticket's number does not prove a broad line, such as one that holds small fixes. Put the check in the ticket's Done when. | The line reads met while its other parts are false. |
+| After | When a filed fact is wrong, correct the ticket at once and say at its top what changed. The new text reaches a running build. | The build aims at the wrong part. |
+
 ## 1. Write the filing plan
 
 <!-- example:plan -->
@@ -35,8 +55,22 @@ for each part ([file](reference/file.md)).
 ```
 
 - **The outcome.** Title it `Parent: <what is true when it is done>`. The goal is one or two sentences.
-- **Its lines.** Each line is a short title (2 to 5 words) with the full sentence as its detail. A line only a later
-  outcome's ticket could meet belongs on that later outcome.
+- **Its lines.** Each line is a step on the card. Its title is the proof in words, and its detail is the full sentence. A line only a
+  later outcome's ticket could meet belongs on that later outcome. Seven rules:
+  1. **The title is the proof.** It names the claim and its target, in 2 to 16 words: "Blocks nothing wrong on 100 real pushes". The card adds only the count.
+  2. **One finish.** The lines of an outcome lead to one finish and stand in the order they happen, each with an After row for the lines it
+     waits for. Outcomes that wait on each other for the same finish are one outcome. Work that does not hold that finish is another outcome.
+  3. **The smallest count that shows the fault.** The detail names the cases it must include: 100 pushes, with merges among them.
+  4. **What a miss does.** The detail says it. A real fault, such as a wrong block, sets the count back to 0. A weaker result, such as a
+     slow push, adds nothing and resets nothing.
+  5. **Every ticket moves the count.** A ticket that cannot move the count of its line gets its own line.
+  7. **What the line does not check.** The detail names what the line covers and, for a neighbour that covers the rest, the line that does. "Old jobs start from the new folder" does not say the old code is gone; another line says that. Put a line where the thing it needs exists: a check on a copy of a system comes after the copy is made.
+  6. **A new reader understands it.** No insider word, command, path or ticket id. Write "a fresh Mac", not "a clean machine". Your pick or approval
+     says so: "You approved the site".
+- **Its sections.** `outcome.sections` is a list of `{ "title", "text" }`, such as `Rulings` (what the owner decided, in their words)
+  and `Looked up` (facts found). The door writes each one whole after the Done when list and before `Other outcomes`. A title of
+  `Done when` or `Other outcomes` is a fault. A plan with `into` takes none. A field the plan does not know (at the plan, `outcome`,
+  a ticket or a fate) is a fault that names it: nothing is filed, so no ruling is dropped in silence.
 - **Its tickets.** Every line has at least one ticket, and every ticket serves exactly one line (`line`, 1 is the first). One
   ticket, one repository (`repo`, a key of `adapters.repos` in the config, or the GitHub name of one repository, which the engine turns into its key), one line: split anything else. A name that is no key and matches no single GitHub name is refused with the known keys. Order is a
   `blockers` entry (the key of a ticket in the plan, or the id of an open ticket), never a sentence in the text. Two tickets
@@ -45,6 +79,23 @@ for each part ([file](reference/file.md)).
   takes an outcome link, and the fault says to put the ticket in the outcome that needs it. Before filing, look for an open ticket
   that already does the work. An outcome with a line no ticket serves starts nothing: the engine never writes an outcome's
   first tickets, and a ticket the engine files itself never counts toward a line.
+- **An outcome that only runs a schedule.** An audit outcome has no ticket of its own: its schedule makes them. File it with
+  `"tickets": []`, and give every line a proof with `"watchOnly": true` and a clock trigger. The plan's `fates` name each
+  outcome it waits for as `blocks`: the wait is written in the same step that makes the outcome, so nothing starts before it.
+  A plan with no ticket and a line without such a proof is refused as before.
+
+<!-- example:schedule -->
+```json
+{ "key": "weekly-audit",
+  "outcome": { "title": "Parent: the weekly audit runs", "goal": "The audit runs each week and files its own rounds.",
+    "lines": ["A round is filed\nOne round is filed each week."],
+    "proofs": [{ "line": 1, "proof": { "measure": "a round is filed each week", "target": { "comparison": ">=", "number": 1, "unit": "count" },
+      "window": { "count": 7, "unit": "days", "reason": "one round each week" }, "trigger": { "type": "clock", "every": 7, "unit": "days" },
+      "source": { "type": "metric", "provider": "posthog", "name": "weekly rounds", "select": "field:count" }, "readOn": "anywhere", "watchOnly": true } }] },
+  "tickets": [],
+  "fates": [{ "outcome": "O-41", "fate": "blocks" }] }
+```
+
 - **Its work stream.** The tickets' repositories pick the work stream: the one whose repositories hold them all. `stream`
   in the outcome picks one by its id instead. A work stream that is off is refused before anything is written, and the fault names the
   live work streams; `"allowOff": true` in the plan (`outcome-factory file --allow-off`) files there on purpose.
@@ -71,6 +122,12 @@ for each part ([file](reference/file.md)).
   refuse a line with neither, and the fault names the line and both ways to fix it. The engine does not guess from a line's words
   which one it needs, and it adds no proof to an outcome filed before this rule. The receipt lists each line filed with a reason
   in place of a proof. `outcome-factory proof audit` lists each open line of an open outcome that has neither.
+  A new proof also gives `measure` and a target a value can miss: a proof with no `measure`, or one such as "at least 0 count", is refused at the filing door, as is one a review adds. A stored proof is not refused for it until it changes. `outcome-factory proof audit --standard` lists the stored ones that break a rule.
+- **A review's plan.** A plan a review files (verdict `files`, `schemas/plan.json`) takes `reasons` on an outcome head, one
+  `{ "line": <its number in the head's `lines`>, "reason": "<one sentence, at most 200 characters>" }` each, the same form as the filing door,
+  and `proofs` as before. The engine stores each reason with the proofs. A bad reason (an unknown line, an empty or too long reason, a
+  second reason for one line) sends the plan back once with the fault. A line with neither is still filed, so no weekly round stops;
+  the note on the filed outcome names each such line.
 - **Proof or reason: three questions, in this order.**
   1. **Does the line need a proof?** Ask if the claim could still be false after its tickets merged and passed their tests and
      review. If not, give a reason that names what settles it. A screen that matches its design, a feature its tests cover, a
@@ -88,7 +145,7 @@ for each part ([file](reference/file.md)).
   | One real pilot round worked | A yes or no question, once a day |
 - **Proofs.** A line that merged code alone cannot prove gets a typed proof in `outcome.proofs`: one `{ "line": <its number>,
   "proof": {...} }` each; nothing in the line's text is read as a proof. The engine writes it on the line
-  through its one proof writer, the same one the planner and a review use. A proof is `{ target, window, trigger, source, readOn }`:
+  through its one proof writer, the same one the planner and a review use. Store it on the outcome, never on a work ticket: a proof sent to a work ticket stores nothing. A proof is `{ target, window, trigger, source, readOn }`:
   `target` is `"yes"` or `{ comparison, number, unit }`; `window` is `null` (one check-in meets it, the default) or
   `{ count, unit, reason }`, and a window always gives its reason; `trigger` is a clock (every 15 minutes or faster for a source
   code reads, every hour when it calls GitHub) or, for a judged-text source, an event the engine hears (`{ "type": "event", "event": "pr-merged" }`); `source` is a type with
@@ -103,15 +160,28 @@ for each part ([file](reference/file.md)).
   - The number each check reads is the very thing `measure` names. A new outcome's proof with no `measure` is refused.
   - Count one kind of thing. Never add different faults into one number, and never print 0 or 1 for a yes or no.
   - Prefer a count that moves (files left, machines ready) to `"yes"`. A target that is always true, such as 0 or more, is refused.
-  - "Never goes wrong" is met by 50 real cases in a row with no fault. Replay recorded cases when live ones are few.
+  - Use the smallest count that would show the fault, sized by how often the case happens. Work out how long it takes at the real rate and say so when the proof is proposed. For a job that runs weekly or less often, use a small count: 4 in a row by default, never 50. Replay recorded cases when live ones are few.
+  - A real fault resets: count the newest good cases in a row, and say "in a row" in `measure`. A weaker result does not: count the total of good cases.
+  - Time stays only where time is the claim, such as "under 5 seconds" or "on time".
+  - A new proof reads not met on the day it is filed. A proof that counts faults or misses passes when nothing has happened, so count good cases instead.
+  - The whole claim: a proof never reads met while any part of its line is still false. Before you file it, try it with each part false in turn; it must read not met each time.
+  - A rare event: when the case is an emergency or needs a stranger, count a harmless planted case that runs on a clock, together with the real ones. Leave out a real case the system could not have acted on. When no case can be planted, count the state that makes the fault possible.
+  - Unread is never 0: a command exits with an error when it cannot read its source, when a search hits its result limit (1,000 on GitHub), or when most of the things it adds up are not measured yet.
+  - The source keeps each case: before you ask for a number of cases in a row, check that the source keeps every case and not only the latest one.
   - Count cases, not time. Give a window only when no case can be counted, and never beside a command that already looks back over hours.
   - A proof measures from the day it is filed. It never waits for a merge, a ticket or a release.
+  - A span the count already implies is not a second condition. N checks that run every H hours take N times H hours, so do not also ask for that many days. Work out the arithmetic before you write both.
+  - A total that grows counts from a named start ("N items since the fix"). A window such as "this week" resets and hides the progress.
+  - Replay before you wait. When past cases exist, replay them instead of waiting for new ones, for example the last four weekly picks run through the new code and compared with the old answers. Say how many past cases exist and which are skipped, with the reason for each. If fewer than the target can be replayed, the proof stops and says so; it never pads the count.
+  - Never ask for a part whose own proof needs a second proof layer, such as a release that must itself be tested before the part that uses it. Merge the two, or drop the part.
 
   | Poor | Good |
   |---|---|
   | "yes", the tool has its new name everywhere | No files still use the old name |
   | 0 faults, held for 3 days | 50 pushes in a row leak nothing private |
   | 0, where the command prints failed parts plus stale machines | 4 machines refuse every planted leak |
+  | 0 missed weeks, where no round has run yet | 4 weekly rounds in a row finished on time |
+| 0 unanswered emergencies, where none has happened | 4 planted harmless emergencies in a row answered within 10 minutes |
 
 Before a reviewer reads the outcome, its text can be checked alone: `node scripts/check-filing.mjs --draft <file>` (`-` reads
 stdin). It names a line title that is too long or too short, a line with no sentence under it, each
@@ -134,6 +204,32 @@ You see why a ticket is not running without opening it.
  { "line": 2, "reason": "A test of the card shows the open question." }]
 ```
 ````
+
+## Check the plan for these faults
+
+These faults come from filing one real plan with 13 tickets. The filing check does not find them, so look for them before a reviewer does. They add to the proof rules above. Where a row and a proof rule differ, the proof rule wins.
+
+| Area | Rule | The fault it stops |
+|---|---|---|
+| Proofs | The first ticket of the chain stores what a proof counts. | A ticket could not close until a later ticket, which waited on it, stored the record. |
+| Proofs | A count of runs on "the code people use" names the list of files that make that code. A change to one of them sets the count to 0, so keep the list and the count small. | Each ticket picks its own list, and an old pass stands for new code. |
+| Proofs | Say what adds nothing and resets nothing: a test session, a closed object, a person who left early. | Test traffic fills the count, or normal use sets it to 0. |
+| Proofs | When two kinds must both work, name both in `measure`, and count one kind only as far as the other. | 40 good cases of one kind hide a broken second kind. |
+| Proofs | Code checks numbers, times, names and states. A second session checks every other statement against the record. | A reply with right numbers and a false cause passes. |
+| Proofs | A command that a ticket still has to build may be a source. Its line reads not met until the command works, and an unread check files no fix while a build ticket of the line is open. | A line gets a weak reason because its command is not there yet. |
+| Proofs | Keep each present command that another outcome's proof reads. | A rename breaks the proof of another outcome. |
+| Rigor | Each miss has a way to its fix. A build files no ticket, so a job files the miss through the ticket door, or the result lists it as an open part with its repository. | The proof finds a fault that nobody repairs. |
+| Rigor | A limit on paid replies or runs says what happens at the limit and after a later change. | The job stops for good and its line can never be met. |
+| Rigor | A last review and the runs before it pass on the same version. | A fix from the review makes the runs old, or a fix from a run makes the review old. |
+| Rigor | A reason that names a review has a ticket that runs it, with a reviewer who did not build the work. | The builder's own pictures close the line. |
+| Tests | Code builds the list of cases from the contract where it can. A missing test, a skipped test and a pass on the second try each count as not passed. | A new action ships with no test and the check stays green. |
+| Tests | A result names the commit of each repository it tested. | A change in the engine breaks the app and the old result still reads 0. |
+| Tests | A case that stops or breaks the engine runs against a second engine with its own empty board. | A test run stops the live engine. |
+| Order | An After row names each line that this line waits for, and no other. It only orders the card: `blockers` hold the tickets. | The card shows a wait that is not real, or hides one that is. |
+| Speed | Fetch the latest main of each repository before you read a rule, run a check or cut a branch. | The plan follows a rule that has changed. |
+| Speed | Give the reviewer the tickets with the outcome. Ask for at most 12 faults, then 6, then 3, each with its exact new text. | Deadlocks between tickets show only when the tickets are there. |
+| Files | Attach a design to each ticket that uses it, because a file on the outcome does not reach its tickets. Send a page as a zip: an agent gets only the first 20,000 characters of a text file in its prompt. | The builder never sees the design. |
+| After | Read each filed ticket again and compare its text, line, blockers and files with the plan. | The receipt shows that a ticket exists, not that it says the right thing. |
 
 ## 2. Run the command
 
@@ -167,7 +263,9 @@ Say the work is filed only from a receipt with every row `done`. A row `not done
 A build that runs on a remote or Railway cell has no `outcome-factory` command. When its ticket asks for filing, the build gives
 the plan in its RESULT line as `"filing"`, in the same shape as the plan file above, and ends done. Before the build ends, the
 engine checks the plan with the same rules and files it on the engine machine, then puts the receipt (each ticket, its line, what
-was refused and why) in the build's result. A plan with a fault files nothing and goes back to the same build with the reason,
+was refused and why) in the build's result. It takes a plan only from a ticket whose own job is to file: its Done when says it
+files tickets, or it is an audit that files its own findings. Any other build's plan goes back once with the reason that the reviews
+file, and is dropped when it comes again. A plan with a fault files nothing and goes back to the same build with the reason,
 once for each reason, as a review's plan does. A plan with no `outcome.parent` and no `into`, from a build that sits under an
 outcome, is filed under that outcome. The plan is filed once for each run: the same run giving its plan twice files nothing
 twice and gets the same receipt. A build that has the command runs it, as above.
@@ -185,11 +283,11 @@ The command reads the GitHub owner, the clone folder, the tracker team and the r
 1. **Repository.** It makes `<owner>/<name>` private when it does not exist ([open-stream](reference/open-stream.md) takes `--public`).
 2. **Clone.** It clones the repository next to the others in `adapters.repos`.
 3. **Seed.** It adds each file of `seed/` the repository lacks (a rules file, an ignore list and a `gate` check) and pushes them to the default branch. A file already there is never replaced.
-4. **Auto-merge and protection.** It turns on auto-merge and makes the default branch require the `gate` check. A branch with its own rules keeps them and gains `gate`.
+4. **Protection.** It makes the default branch require the `gate` check. A branch with its own rules keeps them and gains `gate`.
 5. **Labels.** It makes `repo:<name>` and `stream:<id>` in the tracker's first team.
-6. **Config.** It adds the repository to `adapters.repos`, a lane for the stream and the repository to `adapters.agent.remoteSlots.repos`. It keeps the old file beside the new one as `<config>.before-<name>`. The running engine takes the change at its next config read.
+6. **Config.** It adds the repository to `adapters.repos`, a lane for the stream and, while the remote command reads a list, the repository to `adapters.agent.remoteSlots.repos`. It keeps the old file beside the new one as `<config>.before-<name>`. The running engine takes the change at its next config read.
 
-It prints one row for each step, then one `todo` line for each thing a person or another repository must still do. The job service's repository list is always one: it is in the job service's own repository, and until the name is there, every remote job of the stream is refused. A second run prints `already` for every step and changes nothing.
+It prints one row for each step, then one `todo` line for each thing a person or another repository must still do. The job service's repository list is one while the remote command reads a list (any command but this package's `cell/client.mjs`): it is in the job service's own repository, and until the name is there, every remote job of the stream is refused. A second run prints `already` for every step and changes nothing.
 
 Then file the stream's first outcome with a plan as above; its tickets name the repository in `repo`.
 
@@ -213,13 +311,19 @@ under the same parent and Done-when line, its text naming its branch, pull reque
 the board copy with a note that names the new ticket. Closed ones stay as history. Until then the ticket starts no run;
 one the tracker refuses raises one alarm that names it and the reason, and is tried again after 15 minutes.
 
+## A ticket's priority
+
+A plan ticket may carry `"priority"`: `urgent`, `high`, `medium` or `low`. The door sets it in the write that makes the ticket, so an
+urgent fix is ordered as urgent from its first moment on the board, with no second write. Leave it out for no priority. Any other
+value is refused with the four allowed ones, and nothing is filed. A tracker with no priority of its own files the ticket, and the
+receipt says the priority was not set. Sending the same plan again never resets a priority changed since.
+
 ## A repair of a red main you file by hand
 
-The engine files the repair of a red main by itself, but it files nothing for a main that was already red before it looked. At start
-and when a merge is refused because main is red, it reads the newest run of the required check on main once. With no open repair ticket
+The engine files the repair of a red main by itself, but it files nothing for a main that was already red before it looked. It also
+reads the newest run of the required check on main by itself, while the repository has a live run. With no open repair ticket
 it then files one. When you file the repair yourself, give its plan ticket `"role": "main-repair"`: the red main record then names your
-ticket and files no second one, and its pull request merges while main is red. A ticket without the role is held like any other.
-`why` of a held merge says that main is red, since when, and the repair ticket.
+ticket and files no second one. A red main holds no merge in the engine.
 
 The first paragraph of a repair ticket is the answer of the workflow `culprit.yml`, when the repository has one: "Broken by: pull request
 <n>, commit <sha>, ticket <id>. Fix or revert that merge first.", or "The failure did not repeat: <run link>.", or "The failure is repaired: a newer commit of main passed the gate. <run link>.", or "The culprit run gave
@@ -269,22 +373,34 @@ sits under it, the ticket under it moves to the other end's outcome: its parent,
 change, the open tickets beside it that it is linked to move with it, a note on each says so, and the wait is a ticket link there. The blockers route and the filing door's `blocks` and
 `waits` fates refuse an outcome link with that outcome at either end.
 
+A build that ends done also accounts for each Done-when item of its ticket by number from 1: `met` holds `{"line", "evidence"}` for each item it met, and a `leftOut` entry carries `"line"` for each item still open. A done result that leaves an item out goes back once with the missing numbers named. A ticket with no Done-when list owes none.
+
 A build that ends done always gives a `leftOut` list; an empty list says nothing is left. Each entry is `{"part", "state", "repo"}`.
-`state` is `running` (something still runs), `own` (the build's own Done when) or `new` (separate work: `repo` is required). The engine
+`state` is `running` (something still runs), `own` (the build's own Done when) or `new` (work the build could not finish: `repo` is required). The engine
 reads these fields and nothing in the words of `result` (`gate`, `findings`, `leftOut`, with `needsOwner` on each finding): a
 sentence such as "Not built:" or "is not done", "still runs" or a ticket id inside a part files nothing, waits for nothing and picks no
 repository. A missing or wrong-typed field goes back to the agent with the shape named, and after two returns the step fails with the
 fault code `result-field`. A run already in flight with an older shape (an entry that is a plain text) is sent back like any wrong shape.
+An entry may add `"skipped":{"ticket","round"}`, the question and round of an answer in which the owner told the ticket to skip that part.
+The engine checks that this answer exists on the ticket, its outcome or a ticket under it, and that the owner gave it: an answer the engine decided
+for him is none. A checked mark files no ticket; the engine writes one note on the ticket and one on its outcome with the part and his words, and the
+line the ticket serves reads "skipped" by the owner, never met. An entry whose mark names no such answer is an open part like any other. No word of the part is read.
 A result whose `gate` is `fail` with no `findings` list, an empty one or a finding with no `needsOwner` is sent back once with the field
 to give; a result with no `gate` field (a run that started before the field) ends as it is. `finished` lists finished work for people.
-A `new` part is sent back once to carry on, and a part it still lists is then filed in its `repo` under the build's parent, on the
-build's line, with "Left undone by" and the build's id; the build's done comment names each filed ticket before it closes. An entry
-that an open ticket already holds is `{"part", "ticket"}` and is not filed. A `new` part whose text equals the build's title or one
-of its Done-when lines exactly is never filed: a ticket never files itself. For a `running` or `own` part the build is asked once to
+A build files no ticket. A `new` part is sent back once to finish it now. A part the build still lists after that is stored on its
+ticket as one record, `{ missing: [{ part, state, repo }], findings }`, and the build ends; its done comment names each part. The
+findings of a result whose `gate` is `fail` that are not the owner's call go into the same record. The review of the outcome reads
+the record and files the fewest tickets that cover it. A ticket has no review when it has no parent, or its parent is closed or is no
+outcome with a review of its own. Its `new` parts and those findings are then its own work, so the ticket stays open and looks again, as for
+an `own` part. After 5 looks with the same parts open and nothing committed, the step ends with the fault code `stuck`: the engine files one
+fix for it or raises one alarm, and asks nothing. A `filing` plan from a build whose ticket does not file tickets goes back once; when it
+comes again, nothing is filed and its titles are stored as missing parts. The same build is refused at `outcome-factory file` and the API. The setting `filing.leftoverParts` does nothing now; a config that has it still loads. An entry
+that an open ticket already holds is `{"part", "ticket"}` and is not recorded. A `new` part whose text equals the build's title or one
+of its Done-when lines exactly is the ticket itself: the ticket stays open. For a `running` or `own` part the build is asked once to
 end with `"status":"waiting"`, `"waitsFor":"look-again"`, `"lookIn"` (the minutes to its next look) and `"watches"` (the ticket, pull request, release or process it watches, typed; one with no typed thing goes back once). A build that lists the
 part again waits too: its first look is in 30 minutes, and each next one is twice as far, up to a day. The ticket stays open, its run
 holds no slot while it waits, and the same run looks again at that time. A build whose branch holds commits not on main does not wait
-in its build step: the look may need its own merge. Its run goes on through push, checks and merge first, then waits, and the look
+in its build step: the look may need its own merge. Its run lands the work first, then waits, and the look
 comes after the merge. A look that finds it right ends the ticket; one that finds a fault commits a fix, which goes out as a second
 change on the same ticket.
 
@@ -292,6 +408,13 @@ A review's findings are filed once, by its plan: the engine files nothing from a
 its `leftOut` field with no ticket for it is sent back once to add the ticket, with its line and its repository. An entry is held by
 the ticket of its plan it numbers (`{"part", "plan"}`, from 1) or the open ticket it names (`{"part", "ticket"}`); shared words hold
 nothing. A part still left out after that is noted on the outcome. A review that asks or waits is not sent back.
+
+A review files the fewest tickets that cover the whole gap, one for each root cause. When two tickets of its plan serve one line in one
+repository, the second gives `separate`: the reason it cannot be one ticket with the first. A ticket whose title or Done when equals
+one already closed under the outcome gives `again`: what is different this time. A plan without them is sent back once; the reasons
+stand at the top of the filed ticket. A line with a proof is never judged by the review, but the review files for it: when the tickets of
+such a line are finished and one of them reported a missing part, or the proof is not met, the review runs with that line in `gaps`.
+Each finish starts one such look. The why step of the proof check files nothing for a line that got a ticket after it read the line's open tickets.
 
 An edit of a ticket's text or an owner comment on it while its build runs reaches the build before it ends. When a build step ends
 done, the engine reads the ticket from the tracker again. A changed text (line keys aside) or a comment written during the step sends
@@ -306,9 +429,15 @@ Every audit round and audit ticket carries one shape, from `src/audit-shape.mjs`
 
 > Audit shape: find faults, rank them, and file the fixes grouped by root cause, with a typed proof on every Done-when line. The owner gets no pick of findings. Ask the owner only about money, client data or secrets, a new name or look, a release, or a step only he can do.
 
-`outcome-factory proof shape` lists the open round and audit tickets under a parent "<name> is audited on a schedule" whose text holds an old word (owner picks, his pick, one pick each, findings come to him) or lacks "root cause" or "typed proof", and ends with the count alone. `--fix` rewrites their text to the shape.
+`outcome-factory proof shape` lists the open round and audit tickets under a parent "<name> is audited on a schedule" whose text holds an old word (owner picks, his pick, one pick each, findings come to him) or lacks "root cause" or "typed proof", and ends with the count alone. `--fix` rewrites their text to the shape. Both leave out a ticket set to `Owner review: yes`.
+
+The line `Owner review: yes` or `Owner review: no` on a schedule is the one setting of who picks. The review copies it into each round and each audit ticket. With `yes`, the audit files nothing: it gives the owner the ranked findings, each with its gain, and he picks. `yes` outranks any other sentence of the same ticket. With `no`, or no line, the audit files its fixes itself.
 
 An audit whose text rules that the owner gets no pick ("The owner gets no pick for this audit", or a line `Owner review: no`) does
 not carry the `owner-review` role, whatever its role record says. A round filed under it, by a schedule or by the engine, does not
 take the role either, unless its own text asks the owner. Its pull request merges with no question when it names no picture, and
 the ticket gets a note that says why. A change that names a picture of a new look still asks him, with the pictures.
+
+## A ticket's browser object
+
+A plan ticket may carry `browser`: `{ "apps": ["repo"], "changes": [{ "app": "repo", "method": "POST", "path": "/api/x", "times": 3 }] }`. The filing door writes it into the ticket's text as one fenced `browser` block, which the engine reads to place the ticket on the machine that has the signed-in browser. A name that `adapters.agent.browser.apps` lacks (`repo` is always known), or a change with no method or path, is refused, and the fault lists the known names. See [reference/browser.md](reference/browser.md).

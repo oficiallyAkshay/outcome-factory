@@ -1,0 +1,1 @@
+A pull request on an engine branch named by its ticket and a word after it, such as the audit branch of a ticket, now reaches its ticket in the stray sweep and no longer raises the pull-unmatched alarm.

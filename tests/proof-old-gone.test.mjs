@@ -1,4 +1,4 @@
-// The old proof system is gone (owner, 2026-12-20): the typed proof (src/proof-typed.mjs) is the only proof. No source file holds the
+// The old proof system is gone: the typed proof (src/proof-typed.mjs) is the only proof. No source file holds the
 // old text row, its reader, the word lists that guessed a producer, the window and cadence checks, the old states or the passes and
 // repair loops built on them, and a line's text never becomes a proof again.
 import { test } from 'node:test';

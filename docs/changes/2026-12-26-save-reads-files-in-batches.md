@@ -1,0 +1,1 @@
+A save of a stopped run reads its changed files back against the commit with a few git calls instead of two for each file; a profile of the live engine showed these saves using about a tenth of its time.

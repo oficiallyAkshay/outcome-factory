@@ -1,0 +1,1 @@
+A last live check that could not be made, such as one that asks about a release the engine machine has not installed yet, no longer sends the build back or counts toward the three failed checks; the run looks again every 30 minutes for a day.

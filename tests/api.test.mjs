@@ -104,7 +104,7 @@ test('the dashboard counts slots like the planner: a run that only re-checks its
   try {
     const s = await (await fetch(`${base}/api/stats`)).json();
     assert.deepEqual(s.slots, { used: 1, total: 2, burst: { used: 0, total: 0 } });
-    assert.deepEqual(s.lanes, [{ id: 'main', used: 1, slots: 2 }]);
+    assert.deepEqual(s.lanes, [{ id: 'main', name: 'Main', used: 1, slots: 2 }]);
     assert.equal((await (await fetch(`${base}/api/lanes`)).json()).lanes[0].used, 1);
   } finally { srv.close(); }
 });
@@ -112,15 +112,16 @@ test('the dashboard counts slots like the planner: a run that only re-checks its
 test('stats give stage counts, slots per lane, and claim-to-done times', async () => {
   let t = 0;
   const db = open(':memory:', { now: () => t });
-  db.upsertTicket({ id: 'A', source: 't', intent: 'closed' });
+  db.upsertTicket({ id: 'A', source: 't' });
   db.upsertTicket({ id: 'B', source: 't', intent: 'closed' });
   db.upsertTicket({ id: 'C', source: 't' });
   for (let i = 0; i < 10; i++) { t = i * 1000; db.startRun({ id: `d${i}`, ticket: 'A', job: 'build', lane: 'main' }); t += (i + 1) * 10; db.moveRun(`d${i}`, ['running','waiting'], 'done'); }
+  db.upsertTicket({ id: 'A', source: 't', intent: 'closed' });
   db.startRun({ id: 'live', ticket: 'C', job: 'build', lane: 'main' });
   const { srv, base } = await serve(db, { lanes: [{ id: 'main', catchAll: true, slots: 2 }], pools: [{ id: 'audits', jobs: ['audit'], slots: 1 }] });
   const s = await (await fetch(`${base}/api/stats`)).json();
   assert.deepEqual(s.stages, { done: 2, running: 1 }); // C has a live run, so it is running
-  assert.deepEqual(s.lanes, [{ id: 'main', used: 1, slots: 2 }, { id: 'audits', used: 0, slots: 1 }]);
+  assert.deepEqual(s.lanes, [{ id: 'main', name: 'Main', used: 1, slots: 2 }, { id: 'audits', used: 0, slots: 1 }]);
   assert.deepEqual(s.slots, { used: 1, total: 3, burst: { used: 0, total: 0 } }); // no burst block: Railway has no slots
   assert.deepEqual(s.claim_to_done.last5.ms, [100, 90, 80, 70, 60]);
   assert.equal(s.claim_to_done.last5.avg_ms, 80);
@@ -273,7 +274,7 @@ test('GET /api/lanes gives the key, each lane and pool, its slots and how many r
   const { srv, base } = await serve(db, LANES);
   try {
     assert.deepEqual(await (await fetch(`${base}/api/lanes`)).json(), { key: 'repo', total: 4, cap: 4, heat: { machines: [], slots: { local: { settings: 4, total: 4 } } },
-      lanes: [{ id: 'web', values: ['web-app'], slots: 2, used: 1, mode: 'live' }, { id: 'rest', values: [], slots: 1, used: 0, mode: 'live', catchAll: true }],
+      lanes: [{ id: 'web', name: 'Web', values: ['web-app'], slots: 2, used: 1, mode: 'live' }, { id: 'rest', name: 'Rest', values: [], slots: 1, used: 0, mode: 'live', catchAll: true }],
       pools: [{ id: 'checks', jobs: ['review'], slots: 1, used: 0, mode: 'live' }] });
   } finally { srv.close(); }
 });
@@ -1247,7 +1248,7 @@ test('GET /api/notes serves the feed entries newer than since, newest first, eac
   bare.srv.close();
 });
 
-test('GET /api/notes/pictures/:tag/:name serves a release picture as an svg with no token, reads it once, and refuses a name that is no svg or bytes that are no svg', async () => {
+test('GET /api/notes/pictures/:tag/:name serves a release picture as an svg with no token, and refuses a name that is no svg or bytes that are no svg', async () => {
   const files = { 'a.svg': '<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"/>', 'b.svg': '<html><script>1</script></html>' };
   const reads = [];
   const picture = async (tag, name) => {
@@ -1266,7 +1267,7 @@ test('GET /api/notes/pictures/:tag/:name serves a release picture as an svg with
     assert.match(r.headers.get('content-security-policy'), /sandbox/);
     assert.equal(await r.text(), files['a.svg']);
     assert.equal((await fetch(`${base}/api/notes/pictures/v0.32.4/a.svg`)).status, 200);
-    assert.deepEqual(reads, ['v0.32.4/a.svg'], 'the second call is served from memory');
+    assert.deepEqual(reads, ['v0.32.4/a.svg', 'v0.32.4/a.svg'], 'each call goes to the picture store, which answers from disk (tests/note-pictures.test.mjs)');
     assert.equal((await fetch(`${base}/api/notes/pictures/v0.32.4/a.png`)).status, 400);
     assert.equal((await fetch(`${base}/api/notes/pictures/..%2F..%2Fx/a.svg`)).status, 400);
     assert.equal((await fetch(`${base}/api/notes/pictures/v0.32.4/b.svg`)).status, 502);
@@ -1428,5 +1429,33 @@ test('POST /api/tickets/:id/restart takes a done ticket back to work only with a
   await apply(db);
   assert.equal(db.ticket('D-1').stage, 'ready');
   assert.match(db.entries('D-1', 'note').at(-1).body.text, /live load/);
+  srv.close();
+});
+
+test('GET / on the engine returns index.html as it is, with no token in the page', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-web-'));
+  const html = '<html><head></head><body>hi</body></html>';
+  writeFileSync(join(dir, 'index.html'), html);
+  const { srv, base } = await serve(open(), { web: dir, token: 'sekret-page-token' });
+  try {
+    const page = await (await fetch(`${base}/`)).text();
+    assert.equal(page, html);
+    assert.ok(!page.includes('of-token') && !page.includes('sekret-page-token'));
+  } finally { srv.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('an answer keeps card and by only when the owner pressed a page or file card on a real question', async () => {
+  const db = open();
+  const { srv, base } = await serve(db, { token: 's' });
+  const post = (id, body) => fetch(`${base}/api/tickets/${id}/answer`, { method: 'POST', headers: { authorization: 'Bearer s' }, body: JSON.stringify(body) });
+  const mk = id => { db.upsertTicket({ id, source: 't' }); ask(db, id, { need: { kind: 'ticket' }, suggestion: 'yes', evidence: 'a test', text: 'Fine?', choices: ['Yes', 'No'] }); };
+  const cases = { 'R-page': { by: 'owner', card: 'page' }, 'R-file': { by: 'owner', card: 'file' }, 'R-old': { by: 'owner' }, 'R-sup': { card: 'page' }, 'press-test': { by: 'owner', card: 'page' }, 'planted-pages': { by: 'owner', card: 'file' } };
+  for (const id of Object.keys(cases)) { mk(id); assert.equal((await post(id, { round: 1, choice: 'Yes', ...cases[id] })).status, 201); }
+  await apply(db);
+  const body = id => db.entries(id, 'answer')[0]?.body ?? assert.fail(`no answer for ${id}`);
+  assert.deepEqual([body('R-page').by, body('R-page').card], ['owner', 'page'], 'the page card');
+  assert.deepEqual([body('R-file').by, body('R-file').card], ['owner', 'file'], 'the file card');
+  assert.deepEqual([body('R-old').by, 'card' in body('R-old')], ['owner', false], 'the old card stores no card');
+  for (const id of ['R-sup', 'press-test', 'planted-pages']) assert.deepEqual([('by' in body(id)), ('card' in body(id))], [false, false], `${id} does not count`);
   srv.close();
 });

@@ -1,5 +1,5 @@
 // Proof checks start while builds hold every slot and Railway cells are busy. A run on a Railway cell holds no slot of a machine for
-// a check; at most two checks run beside builds; a check due for more than 15 minutes says on its card what holds it.
+// a check; at most two checks run at once (one less than sideJobs); a check due for more than 15 minutes says on its card what holds it.
 // Live, 2026-12-23: the total was 4, 5 of 9 runs sat on Railway cells, and no proof check started for hours.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -82,7 +82,7 @@ test('the card of a proof due for more than 15 minutes names what holds it', asy
   assert.equal(nextCheckOf(w.db, held, line()).holds, undefined, 'not 15 minutes yet');
   w.clock.now += 16 * MIN;
   await w.ctl.tick();
-  assert.match(nextCheckOf(w.db, held, line()).holds, /^waits: every slot is held by builds, and 2 proof checks already run/);
+  assert.match(nextCheckOf(w.db, held, line()).holds, /^waits: 2 proof checks run now, the most at once \(the setting sideJobs is 3\)/);
 });
 
 test('each proof check run records how long its check waited and what held it', async () => {
@@ -100,7 +100,7 @@ test('each proof check run records how long its check waited and what held it', 
   const waits = proofWaits(w.db), mine = waits.find(x => x.outcome === held);
   assert.equal(waits.length, 3);
   assert.equal(mine.waited_ms, 5 * MIN, 'the wait counts from the time the check was taken');
-  assert.equal(mine.held, 'every slot is held by builds, and 2 proof checks already run');
+  assert.equal(mine.held, '2 proof checks run now, the most at once (the setting sideJobs is 3)');
   assert.equal(waits.find(x => x.outcome !== held).waited_ms, 0, 'a check that started at once waited 0');
   assert.equal(waits.find(x => x.outcome !== held).held, undefined);
 });

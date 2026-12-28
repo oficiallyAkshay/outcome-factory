@@ -1,7 +1,7 @@
 // The wakes of other processes join a pass (src/pace.mjs): each has a pass that starts after it, within the bound, on a fake clock.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { pace, GAP_MS } from '../src/pace.mjs';
+import { pace, GAP_MS, REST_MS } from '../src/pace.mjs';
 import { open } from '../src/db.mjs';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -33,7 +33,7 @@ function engine(length) {
   return { p, step, starts, joined, now: () => t, busyUntil: () => busy, soon: () => { joined.push(t); p.soon(); } };
 }
 
-test('every wake has a pass that starts after it, at the latest at the gap or the end of the pass in hand', () => {
+test('every wake has a pass that starts after it: an urgent one at the end of the pass in hand, a joined one at the gap or after the rest', () => {
   for (let seed = 1; seed <= 1000; seed++) {
     const next = random(seed), scale = [2, 20, 200, 700][seed % 4];
     const e = engine(() => 1 + Math.floor(next() * scale)), wakes = [];
@@ -42,7 +42,7 @@ test('every wake has a pass that starts after it, at the latest at the gap or th
       t += Math.floor(next() * scale * (next() < 0.2 ? 5 : 1));
       e.step(t);
       const urgent = next() < 0.2, end = e.busyUntil();
-      wakes.push({ at: t, urgent, by: Math.max(urgent ? t : t + GAP_MS, end ?? t) });
+      wakes.push({ at: t, urgent, by: urgent ? end ?? t : Math.max(t + GAP_MS, (end ?? t) + Math.min(REST_MS, scale)) });
       if (urgent) e.p.go(); else e.soon();
     }
     e.step(t + 100_000);
@@ -63,6 +63,21 @@ test('a quiet engine starts at once, and joined wakes start a pass at most once 
   const small = engine(() => 5);
   small.soon(); small.step(6); small.soon(); small.step(100);
   assert.deepEqual(small.starts, [0, 15]);
+});
+
+test('a long pass is followed by a rest as long as itself, at most REST_MS, and an urgent wake ends the rest', () => {
+  for (const [length, rest] of [[900, 900], [5000, REST_MS]]) {
+    const e = engine(() => length);
+    e.soon();
+    for (let t = 50; t <= 40_000; t += 50) { e.step(t); e.soon(); }
+    const gaps = e.starts.slice(1).map((s, i) => s - e.starts[i]);
+    assert.ok(gaps.length > 3 && gaps.every(g => g === length + rest), `gaps ${gaps}`);
+  }
+  const e = engine(() => 900);
+  e.soon(); e.step(100); e.soon(); e.step(1000);
+  assert.deepEqual(e.starts, [0], 'the joined wake waits in the rest');
+  e.p.go();
+  assert.deepEqual(e.starts, [0, 1000]);
 });
 
 test('a joined wake waits no longer than the gap when the clock steps back', () => {

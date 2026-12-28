@@ -58,7 +58,7 @@ export const envNames = name => {
 // The load guard's one rule, also read by the machine meters: load is per core, freeRatio is free memory of the total.
 export function busyReason({ load, freeRatio }, { maxLoad = 1.75, minFree = 0.05 } = {}) {
   return load > maxLoad ? `cpu load ${load.toFixed(2)} per core > ${maxLoad}`
-    : freeRatio < minFree ? `free memory ${(freeRatio * 100).toFixed(1)}% < ${minFree * 100}%` : null;
+    : freeRatio !== null && freeRatio < minFree ? `free memory ${(freeRatio * 100).toFixed(1)}% < ${minFree * 100}%` : null;
 }
 
 export function createPlatform({
@@ -159,13 +159,13 @@ export function createPlatform({
       const page = Number(out.match(/page size of (\d+)/)?.[1] ?? 4096);
       const n = k => Number(out.match(new RegExp(`Pages ${k}:\\s+(\\d+)`))?.[1] ?? 0);
       return (n('free') + n('inactive') + n('speculative')) * page;
-    } catch { return sys.freemem(); }
+    } catch { return null; } // sys.freemem() counts only untouched pages, 1 or 2% of a healthy Mac: it held every start
   }
 
   // maxLoad 1.75 per CPU: a Mac in normal use stays under it. minFree is a share of the total memory.
   async function busy(limits) {
     const load = sys.loadavg()[0] / Math.max(1, sys.cpus().length);
-    const freeRatio = (await freeBytes()) / sys.totalmem();
+    const free = await freeBytes(), freeRatio = free === null ? null : free / sys.totalmem(); // null: not read, so not low
     const reason = busyReason({ load, freeRatio }, limits);
     return { busy: !!reason, reason, load, freeRatio };
   }

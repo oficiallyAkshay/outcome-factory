@@ -5,7 +5,7 @@ import { EventEmitter } from 'node:events';
 import { open } from '../src/db.mjs';
 import { jobSheet } from '../adapters/agent/remote.mjs';
 import { CELL } from '../src/burst.mjs';
-import { askSheets, sheetFor, checkSheets, repoKeysAlarm, ENGINE, OTHER, RAILWAY, NO_FRESH, FRESH_MS, cellName } from '../src/sheets.mjs';
+import { askSheets, sheetFor, checkSheets, repoKeysAlarm, ENGINE, OTHER, RAILWAY, NO_FRESH, FRESH_MS, cellName, fromRunner } from '../src/sheets.mjs';
 
 const HOUR = FRESH_MS;
 const clock = { t: 1_800_000_000_000 };
@@ -140,13 +140,60 @@ test('a refused cell sheet raises one alarm that names the field', async () => {
   assert.match(a[0].text, /"vault"/);
 });
 
-test('a sheet name that maps to no remoteSlots.repos key raises one alarm that names it; a clean sheet clears it', async () => {
+test('a machine that is up and whose sheet has not changed has a sent sheet under 30 minutes old: the engine Mac, the other Mac and a cell', async () => {
+  const db = mk(), c = ctx({ cells: [{ id: 'c9', state: 'up', url: 'https://c9.example.test' }] });
+  cell(db, 'c9'); db.slotCount && db.slotCount('other-mac');
+  const ask = answer(good({ os: 'mac' })), ages = () => Object.fromEntries(db.sheetRows().filter(r => r.sent).map(r => [r.machine, clock.t - r.at]));
+  await askSheets(db, c, ask);
+  for (let i = 0; i < 6; i++) { clock.t += 600_000; await askSheets(db, c, ask); } // every 10 minutes for an hour, the sheet never changes
+  const a = ages();
+  for (const m of [ENGINE, OTHER, cellName('c9')]) assert.ok(a[m] !== undefined && a[m] <= 1_800_000, `${m} sent within 30 minutes`);
+});
+
+test('an ask that hangs is let go: the engine sheet and the next ask are not held', async () => {
+  const db = mk(), c = ctx({ limitMs: 20, runnerRepos: () => new Promise(() => {}) });
+  const before = clock.t; clock.t += 5000;
+  await askSheets(db, c, async () => ({ code: 2, out: '' })); // composed path waits on runnerRepos forever
+  assert.equal(db.sheetRows().find(r => r.machine === ENGINE).at, before + 5000);
+});
+
+test('a sheet the machine did not send, an empty sheet and an unknown word are not recorded as sent', async () => {
   const db = mk(), c = ctx();
-  for (let i = 0; i < 2; i++) await askSheets(db, c, answer(good({ os: 'mac' })));
-  const alarm = db.alarms().filter(a => a.key === 'sheet-names:other Mac');
-  assert.equal(alarm.length, 1);
-  assert.match(alarm[0].text, /unmapped/);
-  assert.doesNotMatch(alarm[0].text, /alpha-repo|beta/);
-  await askSheets(db, c, answer(good({ os: 'mac', repos: ['alpha-repo', 'beta'] })));
+  await askSheets(db, c, async () => ({ code: 2, out: '' }));
+  await askSheets(db, c, answer(good({ build: '' })));
+  await askSheets(db, c, answer(good({ os: 'beos' })));
+  await askSheets(db, c, answer({}));
+  assert.equal(db.sheetRows().filter(r => r.machine === OTHER && r.sent).length, 0);
+  assert.equal(checkSheets(db) >= 0, true);
+});
+
+test('a sheet name that remoteSlots.repos leaves out raises no alarm and clears an old one', async () => {
+  const db = mk(), c = ctx();
+  db.alarm({ key: 'sheet-names:other Mac', text: 'old' });
+  for (let i = 0; i < 2; i++) await askSheets(db, c, answer(good({ os: 'mac', repos: ['alpha-repo', 'gamma'] })));
   assert.equal(db.alarms().filter(a => a.key === 'sheet-names:other Mac').length, 0);
+  assert.deepEqual(JSON.parse(db.sheetRows().find(r => r.machine === 'other Mac' && r.sent).body).repos.includes('gamma'), false);
+});
+
+test('an old sheet-names alarm of a machine that is gone is cleared at the next ask', async () => {
+  const db = mk(), c = ctx();
+  db.alarm({ key: 'sheet-names:cell:gone-for-good', text: 'old' });
+  await askSheets(db, c, answer(good({ os: 'mac', repos: ['alpha-repo'] })));
+  assert.equal(db.alarms().filter(a => a.key.startsWith('sheet-names:') && a.count > 0).length, 0);
+});
+
+test('sweeping old sheet-names alarms records no recovery, so the alarm pass files no fix ticket for them', async () => {
+  const db = mk(), c = ctx();
+  for (let i = 0; i < 5; i++) db.alarm({ key: `sheet-names:cell:old-${i}`, text: 'old' });
+  await askSheets(db, c, answer(good({ os: 'mac', repos: ['alpha-repo'] })));
+  const rows = db.alarmRows().filter(r => r.key.startsWith('sheet-names:'));
+  const recovered = rows.reduce((n, r) => n + JSON.parse(r.recovered_at ?? '[]').length, 0);
+  assert.equal(recovered, 0);
+});
+
+test('the other Mac keeps the no time limit it sent only when the settings set none', () => {
+  const body = good({ os: 'mac', repos: ['alpha'], minutes: null });
+  assert.equal(fromRunner(body, OTHER, ctx()).minutes, 90, 'a limit in the settings still caps it');
+  assert.equal(fromRunner(body, OTHER, ctx({ far: { ...far, noLimit: true } })).minutes, null);
+  assert.equal(fromRunner(good({ minutes: 200 }), OTHER, ctx({ far: { ...far, noLimit: true } })).minutes, 90, 'a number is still capped');
 });

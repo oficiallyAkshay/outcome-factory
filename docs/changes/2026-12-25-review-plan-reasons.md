@@ -1,0 +1,1 @@
+A plan that a review files can give a short reason for a Done-when line in place of a proof. The reason is stored with the outcome's proofs, a bad reason is sent back once with its fault, and a line with neither is still filed with a note on the outcome that names it, so no weekly round stops.

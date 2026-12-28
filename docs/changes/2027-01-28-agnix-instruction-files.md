@@ -1,0 +1,1 @@
+Every pull request now runs agnix in the repo-checks workflow. It checks the instruction files for agents (AGENTS.md, CLAUDE.md, skills) and lists its findings in the run summary. It only warns and never holds a merge.

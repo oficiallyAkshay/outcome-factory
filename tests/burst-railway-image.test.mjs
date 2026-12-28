@@ -237,6 +237,42 @@ test('a cell on an older commit takes no new run while a newer build is good, an
   } finally { await s.close(); r.cleanup(); }
 });
 
+test('with every cell busy and work waiting, one old cell takes no new run, so the first cell on a newer version can start', async () => {
+  const s = await standIn(), r = remoteRepo();
+  try {
+    const w = world({ idleMinutes: 600, cells: 2, maxCells: 2 }), { db, burst, tick } = w;
+    const { p } = remoteHarness(r.clone, s, { now: w.now });
+    db.kv(WANT, 2);
+    await p.tick(db, burst);
+    tick(30_000);
+    await p.tick(db, burst);
+    const old = burstCells(db);
+    assert.equal(old.length, 2);
+    for (const [i, c] of old.entries()) db.kv(`place:run-${i}`, `burst:${c.id}`);
+    const was = db.runsIn.bind(db);
+    db.runsIn = state => state === 'running' ? old.map((_, i) => ({ id: `run-${i}` })) : was(state);
+    const closed = () => burstCells(db).filter(c => c.older).map(c => c.id);
+    assert.deepEqual(closed(), [], 'no newer version: both take runs');
+    r.origin.commit({ 'svc/new.txt': 'n' });
+    tick(120_000);
+    await p.tick(db, burst);
+    const first = closed();
+    assert.equal(first.length, 1, 'one cell only');
+    tick(30_000);
+    await p.tick(db, burst);
+    assert.deepEqual(closed(), first, 'the same one on the next tick');
+    assert.equal(burstCells(db).filter(c => c.state === 'up').length, 2, 'no running job is stopped');
+    // its job ends while work waits: nothing takes it, and the new cell comes
+    db.kvDelete(`place:run-${old.findIndex(c => c.id === first[0])}`);
+    db.kv(WANT, 1);
+    assert.equal(freeCell(db), null, 'the free old cell is not given out');
+    for (let i = 0; i < 4; i++) { tick(30_000); await p.tick(db, burst); }
+    const fresh = burstCells(db).find(c => !old.some(o => o.id === c.id));
+    assert.ok(fresh && fresh.ref !== old[0].ref, 'a cell on the newer version started');
+    assert.equal(burstCells(db).find(c => c.id === first[0]), undefined);
+  } finally { await s.close(); r.cleanup(); }
+});
+
 test('a failed build on the newer commit stops no cell of the last good one', async () => {
   const s = await standIn(), r = remoteRepo();
   try {

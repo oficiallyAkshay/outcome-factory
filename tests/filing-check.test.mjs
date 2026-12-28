@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { open } from '../src/db.mjs';
 import { createApi } from '../src/api.mjs';
-import { checkFiling, looseFaults, fatesOf, FATES } from '../src/filing-check.mjs';
+import { checkFiling, filesTickets, looseFaults, fatesOf, FATES } from '../src/filing-check.mjs';
 
 const script = fileURLToPath(new URL('../scripts/check-filing.mjs', import.meta.url));
 const body = '## Done when\n\n- Waits are visible\n      A held ticket shows what it waits on.\n- Questions are named\n      A ticket waiting on you shows its question.\n';
@@ -244,4 +244,12 @@ test('a wait on an outcome in a work stream that is off is a note, not a fault',
   assert.deepEqual(r.notes, [{ ticket: 'O-1', rule: 'wait-off', stream: 'side', waitsOn: 'O-3', text: 'waits on O-3, in work stream side, which is off: the wait ends only when that work stream is live again' }]);
   // A finished outcome holds nothing: no note.
   assert.deepEqual(checkFiling(outcome, [kid('A', 1), kid('B', 2)], ctx({ board: [outcome, { ...other, stage: 'done' }], streamOf: t => (t.id === 'O-3' ? OFF : LIVE) })).notes, []);
+});
+
+test('filesTickets reads whether filing is the job of the ticket, not whether the words file and ticket stand in one line', () => {
+  const done = l => ({ body: `Goal\n\n## Done when\n- ${l}` });
+  for (const l of ['Each confirmed fault has its own ticket on the board', 'Open one ticket per broken page', 'The fixes are filed as tickets', 'Fixes filed as tickets', 'Every fix is filed with a proof on its line', 'File one ticket for each gap', 'This ticket files one outcome', 'A ticket exists for each gap found']) assert.equal(filesTickets(done(l)), true, l);
+  for (const l of ['The config file lists each ticket', 'The export writes a file for every ticket', 'A test files a ticket for a known repository', 'A broken step files its fix ticket in the right repository', 'File names show on each ticket', 'The old file finds of the outcome are gone', 'This ticket files no ticket']) assert.equal(filesTickets(done(l)), false, l);
+  assert.equal(filesTickets({ body: 'File one ticket for each gap you find.' }), true, 'a body with no Done when');
+  assert.equal(filesTickets({ body: 'The engine files no other ticket for this alarm.\nFix it, or open that ticket again.' }), false);
 });

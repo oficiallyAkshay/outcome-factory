@@ -6,6 +6,7 @@
 // report or a saved one that no longer fits schemas/report.json, and `report backfill` asks for each one not already asked for.
 import { settled, isGate } from './router.mjs';
 import { validate } from './schema.mjs';
+import { CLOSED_STAGE } from './stage.mjs';
 
 export const REPORT_JOB = 'report';
 export const REPORT_INDEX = 'index/report.md';
@@ -25,7 +26,7 @@ const cut = (s, n) => (s == null ? null : String(s).slice(0, n));
 export const kindOf = t => (t?.stage === 'done' || (t && !settled(t)) ? 'full' : 'short');
 
 // The last close of an outcome: its newest stage entry to done or stopped.
-const lastClose = (db, id) => db.entries(id, 'stage').filter(e => ['done', 'stopped'].includes(e.body?.stage)).at(-1) ?? null;
+const lastClose = (db, id) => db.entries(id, 'stage').filter(e => CLOSED_STAGE.includes(e.body?.stage)).at(-1) ?? null;
 
 // An outcome: a ticket of the parent job, or a ticket with no parent (its own outcome: built by its own run, or cancelled before
 // any job), never a gate. A child ticket is part of its outcome's report.

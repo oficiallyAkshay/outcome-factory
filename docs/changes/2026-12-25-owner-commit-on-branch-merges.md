@@ -1,0 +1,1 @@
+The engine merges a pull request whose branch holds commits that the repository owner's own login added on top of its push, once the checks of that head pass. A commit by any other login keeps the pull request refused as a moved head.

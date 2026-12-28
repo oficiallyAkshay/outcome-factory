@@ -239,3 +239,16 @@ test('a lesson edit is held to the one rule: private word, too long, duplicate t
     assert.equal(db.lessons().length, 3);
   } finally { await close(); }
 });
+
+test('the learning pass reads the chat of the ticket, with whose words they are', async () => {
+  const db = open();
+  db.upsertTicket({ id: 'P-1', source: 'test', job: 'build', title: 'Add a page' });
+  db.addEntry({ ticket: 'P-1', kind: 'chat', round: 1, key: 'chat:P-1:1', body: { from: 'owner', text: 'Why is the page blue?' } });
+  db.addEntry({ ticket: 'P-1', kind: 'chat', round: 1, key: 'chat:P-1:1:reply', body: { from: 'agent', to: 'chat:P-1:1', text: 'The mock says blue.' } });
+  db.startRun({ id: 'P-1#1', ticket: 'P-1', job: 'build' });
+  db.moveRun('P-1#1', ['running'], 'failed');
+  const prompts = [];
+  await learn(db, { complete: async p => { prompts.push(p); return '{"lessons":[]}'; } });
+  assert.match(prompts[0], /"from":"owner","text":"Why is the page blue\?"/);
+  assert.match(prompts[0], /"from":"reply agent","text":"The mock says blue\."/);
+});

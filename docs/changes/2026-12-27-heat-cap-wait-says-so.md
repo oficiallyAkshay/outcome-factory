@@ -1,0 +1,1 @@
+A run that only the engine's Mac can host, held by the heat cap, now says so on its card: the cap, the machine and its slot count. The card no longer counts free slots of machines that cannot host the run, and the log writes one line when such a wait starts.

@@ -1,9 +1,10 @@
 // The Linear tracker adapter: Linear holds what a ticket is, the engine holds what it does. It writes back only comments (each one marked) and, if
-// configured, state moves. It never reads a comment (owner, 2026-12-10): answers live in the engine. The interface every tracker adapter follows is in
+// configured, state moves. It never reads a comment: answers live in the engine. The interface every tracker adapter follows is in
 // README.md next to this file; what every tracker does the same way (rate limits, read position, statuses, write-once, push, ticket rules) is in core.mjs.
 import { tickLine } from '../../src/stage.mjs';
 import { rolesOf, withAsked, roleLink } from '../../src/roles.mjs';
 import { FIELDS, issuesQuery, LINKS, closedAmong } from './linear-queries.mjs';
+import { registerWebhooks } from './linear-webhook.mjs';
 import { stableId as idOf, statusMap, statusKey, ticketRules, ticketParts, fileLabels, filed, keyedClient, writeOnce, writeOrUpdate, outcomeScope, pullChanged, wholeEvery,
   pushStages, recentStates, isBacklog, fitsOf, statusView, unpark, putFile } from './core.mjs';
 
@@ -26,7 +27,7 @@ export function linear({
   apiKey = process.env.LINEAR_API_KEY, team, fetchImpl = fetch, jobLabels = {}, defaultJob = 'build', designJob = null, gateTitles = [], gateLabels = [], minRemaining = 5, now = () => Date.now(),
   parentJob = 'review', // the job a parent ticket runs (the outcome review), so every outcome is reviewable
   outcomeFrom = 'project', // 'project' | 'parent' | 'team': where a ticket's outcome comes from; a conductor (parent) is one goal
-  states = {}, pushFrom = 'now', repos = null, skipTitles = [], // repos: the known repo names, a ticket outside them is not work here; skipTitles: never built
+  states = {}, pushFrom = 'now', repos = null, repoInfo = null, skipTitles = [], // repos: the known repo names, a ticket outside them is not work here; skipTitles: never built
   teamRepos = {}, readKey = null, run, // teamRepos by team key: the repository of a ticket with no repo: label; readKey { column }: the Pool Shark keys for reads
   outcomes = null, // the outcome ids this install works; set, only those, new top-level outcomes and their child tickets are read
 } = {}) {
@@ -85,15 +86,15 @@ export function linear({
       return { team: key, labels: names };
     },
     makeLabel: async (name, key = teams[0]) => labelId(await teamIdOf(key), name), // the label made when the team lacks it (opening a work stream)
-    limit: () => call.state(), probe: () => call.probe(), setStates: s => map.set(s), name: 'linear', stage: 'stable', maintainer: 'Outcome Factory maintainers', pollSeconds: 10, parentJob, defaultJob,
+    limit: () => call.state(), probe: () => call.probe(), setStates: s => map.set(s), name: 'linear', setsPriority: true, stage: 'stable', maintainer: 'Outcome Factory maintainers', pollSeconds: 10, parentJob, defaultJob,
     repoFallback: id => teamRepos[teamOfId(id)] ?? null, closedAmong: db => closedAmong({ db, teams, gql, toTicket: api.toTicket }), // once at start (src/intake.mjs)
     toTicket(i) {
       // closed (done or cancelled) in the tracker: one the board never read holds nothing (src/router.mjs)
       const blocks = i.inverseRelations.nodes.filter(r => r.type === 'blocks'), blockers = blocks.map(r => r.issue.identifier);
       const closedBlockers = blocks.filter(r => ['completed', 'canceled'].includes(r.issue.state?.type)).map(r => r.issue.identifier);
-      const gone = !!(i.archivedAt || i.removed), labels = labelsOf(i);
+      const gone = !!(i.archivedAt || i.trashed || i.removed), labels = labelsOf(i);
       const { repo, job, head, tail } = ticketParts({ title: i.title, body: i.description, labels, kids: i.children?.nodes?.length, parent: i.parent,
-        teamRepo: teamRepos[teamOfId(i.identifier)], state: i.state, gone, rules, map, repos, parentJob });
+        teamRepo: teamRepos[teamOfId(i.identifier)], state: i.state, gone, rules, map, repos, repoInfo, parentJob });
       return { id: i.identifier, title: i.title, ...(i.updatedAt ? { seen: i.updatedAt } : {}), ...(Number.isFinite(Date.parse(i.createdAt)) ? { created: Date.parse(i.createdAt) } : {}), team: String(i.identifier).split('-')[0], ...(repo ? { repo } : {}),
         ...(i.description != null ? { body: String(i.description).slice(0, 100_000) } : {}) /* the schema's cap; real descriptions run past it */,
         parent: i.parent?.identifier ?? null, blockers, closedBlockers, labels,
@@ -104,11 +105,11 @@ export function linear({
     async pull(db) {
       const at = new Date(now()).toISOString(); scope.start(db, 'linear', at); if (db && db.kv('linear:unpark-from') === null) db.kv('linear:unpark-from', at);
       const missing = scope.missing(db), full = whole.due(db) || scope.whole(missing);
-      let early = null, thin = full && db?.kv('linear:since') != null; // after the first, a whole read covers open tickets only: a closed one moved its updatedAt
-      return pullChanged({ db, name: 'linear', full,
+      let early = null, thin = full && db?.kv('linear:since') != null; // after the first, a whole read covers open tickets only: a closed one moved its updatedAt, and the next pull reads it from the position this read leaves alone
+      return pullChanged({ db, name: 'linear', full, partial: thin,
         async page(since, after, ids) { // ids: the issues whose links changed
           const first = !!since && !after && !ids, from = first ? db?.kv('linear:links-since') ?? since : null, data = await gql(issuesQuery(thin ? 250 : 100, first), { after, ...(first ? { lf: from } : {}), filter: { team: { key: teams.length > 1 ? { in: teams } : { eq: teams[0] } },
-            ...(ids ? { id: { in: ids } } : since ? { updatedAt: { gte: since } } : thin ? { state: { type: { nin: ['completed', 'canceled'] } } } : {}) } });
+            ...(ids ? { id: { in: ids } } : since ? { or: [{ updatedAt: { gte: since } }, { archivedAt: { gte: since } }] } /* trashing moves archivedAt, not updatedAt */ : thin ? { state: { type: { nin: ['completed', 'canceled'] } } } : {}) } });
           if (first && data.links && !data.links.pageInfo?.hasNextPage) early = { from, links: data.links.nodes ?? [] };
           return { items: data.issues.nodes, next: data.issues.pageInfo.hasNextPage ? data.issues.pageInfo.endCursor : null };
         },
@@ -122,7 +123,7 @@ export function linear({
         async visit(i, since) {
           for (const was of i.previousIdentifiers ?? []) if (db?.renumber(was, i.identifier)) db.kvDelete(`linear:hash:${was}`); // a team move's new number takes the old ticket (db renumber)
           // A full read leaves out a cancelled or archived issue the engine never held; one it holds is read, so it closes here too.
-          if (!since && (i.archivedAt || ['canceled', 'duplicate'].includes(i.state?.type)) && !scope.known(db, i.identifier)) return null;
+          if (!since && (i.archivedAt || i.trashed || ['canceled', 'duplicate'].includes(i.state?.type)) && !scope.known(db, i.identifier)) return null;
           // A scoped install keeps only its own outcomes (listed, held or new) and their tickets: older goals on the team are not its
           // work. An Urgent issue (priority 1) needs no outcome: it always comes in.
           if (i.createdAt) made.set(i.identifier, i.createdAt);
@@ -142,25 +143,22 @@ export function linear({
         if (typeof body.webhookTimestamp !== 'number' || Math.abs(now() - body.webhookTimestamp) > 60_000) return { refuse: 'stale' };
         const d = body.data; if (!d) return null;
         if (body.type === 'Issue' && ['create', 'update', 'remove'].includes(body.action)) {
-          const removed = body.action === 'remove';
-          if (d.id && d.identifier) db.kv(`linear-id:${d.id}`, d.identifier);
+          const removed = body.action === 'remove'; if (d.id && d.identifier) db.kv(`linear-id:${d.id}`, d.identifier);
           const parent = d.parent?.identifier ?? (d.parentId ? db.kv(`linear-id:${d.parentId}`) : null);
           // A webhook carries no children: a parent the engine knows (it has a child) stays a parent, so it keeps its review job.
           const kids = d.identifier ? db.children(d.identifier).length : 0;
-          const issue = { ...d, ...(removed ? { removed } : {}), project: d.project ?? null, parent: parent ? { identifier: parent } : null,
+          const make = () => { const issue = { ...d, ...(removed ? { removed } : {}), project: d.project ?? null, parent: parent ? { identifier: parent } : null,
             inverseRelations: { nodes: [] }, labels: { nodes: d.labels ?? [] }, children: { nodes: kids ? [{ id: 'known' }] : [] } };
           const { blockers, closedBlockers, parent: _, ...t } = api.toTicket(issue);
           // A removal keeps its own key: the last update of the same issue shares its updatedAt.
           return { key: `linear:${d.identifier}:${d.updatedAt}${removed ? ':removed' : ''}`, source: 'linear', type: 'ticket.upsert', ticket: d.identifier,
-            payload: { ...t, ...(parent ? { parent } : {}) } };
+            payload: { ...t, ...(parent ? { parent } : {}) } }; };
+          return scope.on && d.priority !== 1 ? scope.has(d.identifier, parent, db).then(ok => (ok ? make() : null)) : make(); // the poll's outcomes scope applies here too (an Urgent issue still comes in)
         }
         return null; // a comment, or anything else: never read
       },
     },
-    async webhook(url, secret) {
-      for (const key of teams)
-        await gql(`mutation($input:WebhookCreateInput!){webhookCreate(input:$input){success}}`, { input: { url, secret, teamId: await teamIdOf(key), resourceTypes: ['Issue'] } });
-    },
+    webhook: (url, secret) => registerWebhooks({ gql, teams, teamIdOf, url, secret }),
     async create({ title, body, parent, teamFrom = null, blockers = [], job = null, kind = 'work', key, repo = null, stream = null, roles = [], priority = 0 }) {
       const team = teamOfId(parent ?? teamFrom), teamId = await teamIdOf(team);
       // repo: the repository the ticket belongs to, as the `repo:` label toTicket reads back (a gate has none); stream: its work stream.

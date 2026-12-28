@@ -1,66 +1,49 @@
-// `outcome-factory browser check --live`: does a clone of the owner's Chrome profile open signed in, hidden, and leave the owner's
-// Chrome alone? It tries up to three ways in order, stops at the first that passes all 9 checks, and writes
-// `<state folder>/browser-check.json`. Logic here is pure or takes its helpers as arguments; `liveWay` is the one part that
-// starts real processes (the stand-in server, `open`, `lsof`, `lsappinfo`, `ps` and a hidden browser on a folder of its own).
+// `outcome-factory browser check --live`: do the owner's cookies, imported into the worker's own hidden Chrome for Testing, open
+// signed-in pages, and does the owner's own Chrome stay untouched? It starts the worker's browser on a new temporary folder,
+// imports the cookies of two sites (src/cookie-import.mjs), runs 9 checks, ends the browser, deletes the folder and writes
+// `<state folder>/browser-check.json`: { at, way: 'import', checks: [{ name, ok, why }] }.
+// The sites are "site 1" and "site 2" in the file and in every output: no name, no address and no cookie value.
+// Logic is pure or takes its helpers as arguments (`system`); `systemProbes` is the one part that reads the real machine
+// (ps, lsappinfo, lsof, open, a window count), and `startWorker` the one that starts a browser.
 import { spawn, execFile as execFileCb } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createServer } from 'node:http';
-import { readFileSync, writeFileSync, readdirSync, existsSync, mkdirSync, rmSync } from 'node:fs';
+import { readFileSync, writeFileSync, readdirSync, existsSync, mkdirSync, mkdtempSync, rmSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { homedir } from 'node:os';
+import { chromePath } from '../scripts/chrome.mjs';
+import { importCookies, keychainKey } from './cookie-import.mjs';
+import { QUIET_FLAGS } from './signed-in-browser.mjs';
+import { grayOf } from './pictures.mjs';
 
 const execFileP = promisify(execFileCb);
-export const CHECKS = ['signed-in', 'second-site', 'no-dock', 'no-window', 'link-open', 'link-closed', 'dock-click', 'file-open', 'quit-apart'];
-export const WAYS = ['A', 'B', 'C'];
-const CLOSED_PHASE = ['link-closed', 'dock-click']; // these wait until the owner has closed Chrome by himself
-export const APP = '/Applications/Google Chrome.app';
-export const BIN = `${APP}/Contents/MacOS/Google Chrome`;
-export const BUNDLE = 'com.google.Chrome';
-const DAY = 24 * 3600_000;
+export const CHECKS = ['signed-in', 'second-site', 'pictures', 'no-dock', 'no-window', 'chrome-untouched', 'no-values', 'link-apart', 'file-apart'];
+export const KEYCHAIN_WAIT_MS = 5 * 60_000;
+export const KEYCHAIN_LINE = 'The first run shows a macOS keychain approval window; this command waits up to 5 minutes for it.';
+const MIN_VALUE = 8; // a shorter value would match any text by chance: it is not scanned for
+
+// --- names that never leave the command -----------------------------------------------------------------------------------
+export const siteName = i => `site ${i + 1}`;
+// One text with every site name, address, host and cookie value replaced.
+export function scrub(text, sites = [], values = []) {
+  let t = String(text ?? '');
+  const swap = (needle, word) => { if (needle && String(needle).length >= 3) t = t.split(String(needle)).join(word); };
+  for (const v of [...new Set(values)].filter(v => String(v).length >= MIN_VALUE).sort((a, b) => b.length - a.length)) swap(v, '[value]');
+  sites.forEach((s, i) => { let host = ''; try { host = new URL(s.address).host; } catch {} for (const n of [s.address, host, s.name]) swap(n, siteName(i)); });
+  return t;
+}
 
 // --- result ------------------------------------------------------------------------------------------------------------
-const failed = w => w.checks.some(c => c.ok === false);
-const passed = w => w.checks.length === CHECKS.length && w.checks.every(c => c.ok === true);
-// The first way with no failed check (a check still waiting counts), else the last way tried.
-export const chooseWay = tried => tried.find(w => !failed(w)) ?? tried.at(-1) ?? { way: null, checks: [] };
-export function buildResult(tried, at) {
-  const chosen = chooseWay(tried);
-  return { at: new Date(at).toISOString(), way: chosen.way, checks: chosen.checks.map(({ name, ok, why }) => ({ name, ok, why })), tried: tried.filter(w => w !== chosen) };
+export function buildResult(checks, at) {
+  return { at: new Date(at).toISOString(), way: 'import', checks: CHECKS.map(name => { const c = checks.find(x => x.name === name); return { name, ok: c ? c.ok === true : false, why: c ? c.why : 'the check did not run' }; }) };
 }
-// 0 all 9 pass; 1 a check failed or no way ran; 2 a check waits for the owner to close Chrome; 3 it waited over 24 hours: ask him once.
+// 0 only when all 9 pass.
 export function exitCode(r) {
-  if (r.ask) return 3;
-  if (r.checks.some(c => c.ok === null)) return 2;
-  return r.way && passed(r) ? 0 : 1;
+  if (r?.leftover) return 1;
+  return r?.way === 'import' && r.checks?.length === CHECKS.length && r.checks.every(c => c.ok === true) ? 0 : 1;
 }
 export const resultFile = stateDir => join(stateDir, 'browser-check.json');
-export function writeResult(stateDir, result) { const p = resultFile(stateDir); writeFileSync(p, JSON.stringify(result, null, 2) + '\n'); return p; }
-const readResult = stateDir => { try { const r = JSON.parse(readFileSync(resultFile(stateDir), 'utf8')); return r?.way && Array.isArray(r.checks) ? r : null; } catch { return null; } };
-
-// The three ways in order. `deps.runWay(way, ctx, only?)` returns { way, checks }; `deps.ownerPid()` the owner's Chrome process id or null.
-// A rerun after a wait fills in only the checks that waited, never opens a second link in a loop.
-export async function runLive(ctx, deps) {
-  const now = (ctx.now ?? Date.now)();
-  const prev = readResult(ctx.stateDir);
-  const waiting = prev?.checks.filter(c => c.ok === null).map(c => c.name) ?? [];
-  let tried = [], from = 0;
-  if (waiting.length) {
-    if ((await deps.ownerPid()) !== null) return { ...prev, ...(now - Date.parse(prev.at) > DAY ? { ask: true } : {}) };
-    const more = await deps.runWay(prev.way, ctx, waiting);
-    const merged = { way: prev.way, checks: prev.checks.map(c => more.checks.find(m => m.name === c.name) ?? c) };
-    from = WAYS.indexOf(prev.way) + 1;
-    if (!failed(merged)) { const r = buildResult([merged, ...prev.tried], now); writeResult(ctx.stateDir, r); return r; }
-    tried = [...prev.tried, merged];
-  }
-  for (const way of WAYS.slice(from)) {
-    const w = await deps.runWay(way, ctx);
-    tried.push(w);
-    if (!failed(w)) break;
-  }
-  const r = buildResult(tried, now);
-  writeResult(ctx.stateDir, r);
-  return r;
-}
+export function writeResult(stateDir, result) { mkdirSync(stateDir, { recursive: true }); const p = resultFile(stateDir); writeFileSync(p, JSON.stringify({ at: result.at, way: result.way, checks: result.checks }, null, 2) + '\n'); return p; }
 
 // --- texts read from the system -----------------------------------------------------------------------------------------
 // `lsappinfo list`: one block for each app: ` 1) "Name" ASN:...:` then lines holding `pid = N ... type="Foreground"`.
@@ -83,54 +66,86 @@ export function parseLsof(text) {
   }
   return out;
 }
-// Which Chrome a process command belongs to. `hidden` marks are the check's own folders (clone, app copy); `owner` marks the installed app.
-export function classifyClient(command, { hidden = [], owner = [] } = {}) {
-  const c = String(command ?? '');
-  if (hidden.some(m => c.includes(m))) return 'hidden';
-  return owner.some(m => c.includes(m)) ? 'owner' : 'other';
-}
-// The owner's Chrome: the main process of `bin` that is not headless and runs none of the check's folders. `ps -axo pid=,command=` text.
-export function findOwnerChrome(psText, bin, hiddenMarks = []) {
-  for (const line of String(psText ?? '').split('\n')) {
-    const m = /^\s*(\d+)\s+(.*)$/.exec(line);
-    if (!m || !m[2].startsWith(bin) || / --type=/.test(m[2]) || /--headless/.test(m[2]) || hiddenMarks.some(h => m[2].includes(h))) continue;
-    if (/--user-data-dir=/.test(m[2]) && /\.outcome-factory/.test(m[2])) continue; // the engine's own browser
-    return Number(m[1]);
-  }
-  return null;
-}
-// `ps -axo pid=,ppid=` text: a process and everything below it.
-export function descendants(psText, root) {
-  const kids = new Map();
-  for (const line of String(psText ?? '').split('\n')) { const m = /^\s*(\d+)\s+(\d+)/.exec(line); if (m) kids.set(Number(m[2]), [...(kids.get(Number(m[2])) ?? []), Number(m[1])]); }
-  const out = [root], seen = new Set([root]);
-  for (const p of out) for (const k of kids.get(p) ?? []) if (!seen.has(k)) { seen.add(k); out.push(k); }
+// `ps -axo pid=,ppid=,command=` text.
+export function parsePs(text) {
+  const out = [];
+  for (const line of String(text ?? '').split('\n')) { const m = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line); if (m) out.push({ pid: Number(m[1]), ppid: Number(m[2]), command: m[3] }); }
   return out;
 }
-
-// --- the copy ----------------------------------------------------------------------------------------------------------
-const LEFT_OUT = /^(Cache|Code Cache|GPUCache|DawnCache|GrShaderCache|ShaderCache|Media Cache|Extensions|Extension .*|Local Extension Settings|Sync Extension Settings|Sessions|Current (Session|Tabs)|Last (Session|Tabs)|History.*|Visited Links|Top Sites.*|Favicons.*|Shortcuts.*|Downloads?|Download Service|Service Worker|blob_storage|crashpad|Crashpad|BrowserMetrics.*|Safe Browsing.*|optimization_guide.*|Singleton.*)$/;
-// What to copy: `Local State` and the profile folder as top entries; inside the profile, the names kept and the names left out.
-export function cloneEntries(profileNames, from = 'Default') {
-  return { top: ['Local State', from], keep: profileNames.filter(n => !LEFT_OUT.test(n)), left: profileNames.filter(n => LEFT_OUT.test(n)) };
+// A process and everything below it.
+export function descendants(procs, root) {
+  const out = [root], seen = new Set([root]);
+  for (const p of out) for (const k of procs) if (k.ppid === p && !seen.has(k.pid)) { seen.add(k.pid); out.push(k.pid); }
+  return out;
 }
+// The owner's Chrome: the main process of the installed app (not a helper, not headless, not the check's own folder).
+export function findOwnerChrome(procs, { skip = [] } = {}) {
+  const p = procs.find(x => /Google Chrome\.app\/Contents\/MacOS\/Google Chrome(?: |$)/.test(x.command) && !/ --type=/.test(x.command) && !/--headless/.test(x.command) && !skip.some(s => x.command.includes(s)));
+  return p ? p.pid : null;
+}
+// Which browser a process command belongs to: the worker's (its folder is in the command) or another.
+export const classifyClient = (command, hiddenMarks = []) => hiddenMarks.some(m => m && String(command ?? '').includes(m)) ? 'hidden' : 'other';
+
+// --- the 9 checks, each a pure function ---------------------------------------------------------------------------------
+export function noDock(apps, pids) {
+  const bad = apps.filter(a => pids.includes(a.pid) && a.type !== 'BackgroundOnly' && a.type !== 'UIElement');
+  return bad.length ? { ok: false, why: `${bad.length} process(es) of the worker's browser are listed as apps (${[...new Set(bad.map(a => a.type))].join(', ')})` } : { ok: true, why: 'no process of the worker\'s browser is listed as a foreground app' };
+}
+export function noWindow({ windows, frontBefore, frontAfter }) {
+  if (!Number.isInteger(windows)) return { ok: false, why: 'the windows of the worker\'s browser could not be counted' };
+  const same = frontBefore === frontAfter;
+  return { ok: windows === 0 && same, why: `${windows} window(s) on screen; front app ${same ? 'unchanged' : 'changed'}` };
+}
+// A PNG with one flat colour (or one that cannot be read) is no picture of a page.
+export function pictureCheck(pngs) {
+  const bad = [];
+  pngs.forEach((png, i) => {
+    const g = png ? grayOf(png) : null;
+    if (!g) return bad.push(`${siteName(i)} has no readable picture`);
+    let lo = 255, hi = 0; for (const v of g.gray) { if (v < lo) lo = v; if (v > hi) hi = v; if (hi - lo > 8) break; }
+    if (hi - lo <= 8) bad.push(`${siteName(i)} is one flat colour`);
+  });
+  return bad.length ? { ok: false, why: bad.join('; ') } : { ok: true, why: `${pngs.length} pictures saved, none flat` };
+}
+// Before: { pid, cookie: { name, size }, entries, procs }. After: the same, read again. `startedOnProfile`: processes new since `before`
+// whose command names his profile folder and that are no part of his own Chrome.
+export function startedOnProfile(procsBefore, procsAfter, root, ownerPid) {
+  const had = new Set(procsBefore.map(p => p.pid)), mine = ownerPid ? new Set(descendants(procsAfter, ownerPid)) : new Set();
+  return procsAfter.filter(p => !had.has(p.pid) && p.command.includes(root) && !mine.has(p.pid)).length;
+}
+export function chromeUntouched({ before, after, started }) {
+  const why = [];
+  if (before.pid !== null && after.pid !== before.pid) why.push('his Chrome changed its process id');
+  if (before.pid === null && after.pid !== null) why.push('his Chrome was started');
+  if (started > 0) why.push(`${started} process(es) started on his profile folder`);
+  const wrote = after.entries.filter(n => !before.entries.includes(n));
+  if (wrote.length) why.push(`${wrote.length} file(s) new in his profile folder`);
+  if (before.cookie.name !== after.cookie.name || before.cookie.size !== after.cookie.size) why.push('his cookie file changed its name or size');
+  return why.length ? { ok: false, why: why.join('; ') } : { ok: true, why: 'his Chrome kept its state and his profile folder holds nothing new' };
+}
+export function noValues(texts, values) {
+  const long = [...new Set(values)].filter(v => String(v).length >= MIN_VALUE);
+  const hit = new Set();
+  for (const [place, text] of Object.entries(texts)) for (const v of long) if (String(text).includes(v)) hit.add(place);
+  return hit.size ? { ok: false, why: `a cookie value is in: ${[...hit].join(', ')}` } : { ok: true, why: `none of ${long.length} imported values is in the result file, the output or the log` };
+}
+export function apart(kind, { asked, client }) {
+  if (!asked) return { ok: false, why: 'no browser asked the stand-in server within 20 seconds' };
+  return client === 'hidden' ? { ok: false, why: `the ${kind} reached the worker's browser` } : { ok: true, why: `the ${kind} did not reach the worker's browser` };
+}
+
 export function parseSites(text) {
   let list;
   try { list = JSON.parse(text); } catch { throw new Error('the sites file is not JSON'); }
   if (!Array.isArray(list) || list.length < 2) throw new Error('the sites file needs two sites');
-  for (const s of list) for (const k of ['name', 'address', 'signedInMark']) if (typeof s?.[k] !== 'string' || !s[k]) throw new Error(`a site has no ${k}`);
+  for (const s of list.slice(0, 2)) {
+    for (const k of ['name', 'address', 'signedInMark']) if (typeof s?.[k] !== 'string' || !s[k]) throw new Error(`a site has no ${k}`);
+    try { new URL(s.address); } catch { throw new Error('a site address is not a web address'); }
+  }
   return list.slice(0, 2).map(({ name, address, signedInMark }) => ({ name, address, signedInMark }));
 }
 
-// --- sites: one page read through a browser's debugging address -----------------------------------------------------------
-export async function siteCheck(site, read) {
-  try {
-    const html = await read(site.address);
-    return String(html).includes(site.signedInMark)
-      ? { ok: true, why: `the signed-in mark of ${site.name} shows` }
-      : { ok: false, why: `the signed-in mark of ${site.name} is not on the page` };
-  } catch (e) { return { ok: false, why: `${site.name} did not load: ${e.message}` }; }
-}
+// --- DevTools -------------------------------------------------------------------------------------------------------------
 // One DevTools connection: send(method, params) -> result.
 export function cdpSession(wsUrl, { timeoutMs = 20_000, WebSocketImpl = globalThis.WebSocket } = {}) {
   return new Promise((ok, fail) => {
@@ -149,56 +164,54 @@ export function cdpSession(wsUrl, { timeoutMs = 20_000, WebSocketImpl = globalTh
     });
   });
 }
-// A reader for siteCheck: opens a new tab of the browser at `base`, waits for the page to finish loading, returns its HTML, closes only that tab.
-export function readPageViaBrowser(base, { fetchImpl = fetch, settleMs = 1500 } = {}) {
-  return async address => {
-    const t = await (await fetchImpl(`${base}/json/new?${encodeURIComponent(address)}`, { method: 'PUT' })).json();
-    const s = await cdpSession(t.webSocketDebuggerUrl);
-    try {
-      for (let i = 0; i < 120; i++) { // the page's own state, polled
-        if ((await s.send('Runtime.evaluate', { expression: 'document.readyState' })).result?.value === 'complete') break;
-        await new Promise(r => setTimeout(r, 250));
-      }
-      await new Promise(r => setTimeout(r, settleMs)); // a page that draws its signed-in mark after load
-      return (await s.send('Runtime.evaluate', { expression: 'document.documentElement.outerHTML' })).result?.value ?? '';
-    } finally { s.close(); try { await fetchImpl(`${base}/json/close/${t.id}`); } catch {} }
-  };
-}
-
-// --- the live ways ---------------------------------------------------------------------------------------------------------
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 async function until(fn, ms, step = 100) { const end = Date.now() + ms; for (;;) { const v = await fn(); if (v) return v; if (Date.now() > end) return null; await sleep(step); } }
-const cleanEnv = () => Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('OF_')));
+const markExpr = mark => `(() => { const m = ${JSON.stringify(mark)}; if (document.documentElement.outerHTML.includes(m)) return true; try { return !!document.querySelector(m); } catch { return false; } })()`;
+
+// Opens `address` in a new tab of the browser at `base`, waits (by the page's own state) for the signed-in mark, then takes a picture.
+// Returns { ok, why, png }. Closes only the tab it opened.
+export async function readSite(base, site, { fetchImpl = fetch, waitMs = 30_000 } = {}) {
+  let tab, s;
+  try {
+    tab = await (await fetchImpl(`${base}/json/new?${encodeURIComponent(site.address)}`, { method: 'PUT' })).json();
+    s = await cdpSession(tab.webSocketDebuggerUrl);
+    await s.send('Page.enable');
+    const seen = await until(async () => (await s.send('Runtime.evaluate', { expression: markExpr(site.signedInMark) }).catch(() => ({}))).result?.value === true, waitMs, 250);
+    if (!seen) return { ok: false, why: 'the signed-in mark is not on the page', png: null };
+    const shot = await s.send('Page.captureScreenshot', { format: 'png' });
+    return { ok: true, why: 'the signed-in mark shows', png: Buffer.from(shot.data, 'base64') };
+  } catch (e) { return { ok: false, why: `the page did not load: ${e.message}`, png: null }; }
+  finally { s?.close(); if (tab?.id) try { await fetchImpl(`${base}/json/close/${tab.id}`); } catch {} }
+}
+
+// --- the machine ----------------------------------------------------------------------------------------------------------
 const SWIFT = 'import CoreGraphics\nlet pids = Set(CommandLine.arguments.dropFirst().compactMap { Int32($0) })\nlet list = (CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]]) ?? []\nprint(list.filter { pids.contains(($0[kCGWindowOwnerPID as String] as? Int32) ?? -1) }.count)\n';
+const cleanEnv = () => Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('OF_')));
 
-export function liveContext({ home = homedir(), env = process.env, from = 'Default', sites, stateDir, run = async (c, a) => (await execFileP(c, a, { maxBuffer: 16e6 })).stdout, now = Date.now } = {}) {
-  const root = join(home, 'Library', 'Application Support', 'Google', 'Chrome');
-  const ps = () => run('ps', ['-axo', 'pid=,command=']).catch(() => '');
-  return {
-    home, from, sites, stateDir, now, run, root, env, factoryDir: join(home, '.outcome-factory', 'browser'),
-    ownerPid: async () => findOwnerChrome(await ps(), BIN, []),
+// What the check reads of the machine; a test replaces any of these.
+export function systemProbes({ run = async (c, a) => (await execFileP(c, a, { maxBuffer: 16e6 })).stdout } = {}) {
+  const ps = () => run('ps', ['-axo', 'pid=,ppid=,command=']).catch(() => '');
+  const sys = {
+    ps,
+    lsappinfo: () => run('lsappinfo', ['list']).catch(() => ''),
+    async frontPid() { try { const asn = (await run('lsappinfo', ['front'])).trim(); return parseFrontPid(await run('lsappinfo', ['info', '-only', 'pid', asn])); } catch { return null; } },
+    async windowCount(pids, dir) { try { const f = join(dir, 'win.swift'); writeFileSync(f, SWIFT); return Number((await run('swift', [f, ...pids.map(String)])).trim()); } catch { return NaN; } },
+    // the command line of each process that holds a connection from this client port
+    async clientCommands(port) {
+      const procs = parseLsof(await run('lsof', ['-nP', `-iTCP@127.0.0.1:${port}`, '-Fpc']).catch(() => '')).filter(p => p.pid !== process.pid);
+      return Promise.all(procs.map(p => run('ps', ['-p', String(p.pid), '-o', 'command=']).catch(() => '')));
+    },
+    open: target => run('open', [target]),
   };
+  return sys;
 }
 
-async function frontPid(run) {
-  try { const asn = (await run('lsappinfo', ['front'])).trim(); return parseFrontPid(await run('lsappinfo', ['info', '-only', 'pid', asn])); } catch { return null; }
-}
-
-// Copies the profile with APFS clones (`cp -c`): Local State and the profile folder, without caches, extensions, open tabs, history and downloads.
-async function cloneProfile(ctx, dest) {
-  const e = cloneEntries(readdirSync(join(ctx.root, ctx.from)), ctx.from);
-  mkdirSync(join(dest, ctx.from), { recursive: true });
-  await ctx.run('cp', ['-c', join(ctx.root, 'Local State'), join(dest, 'Local State')]);
-  for (const n of e.keep) await ctx.run('cp', ['-cR', join(ctx.root, ctx.from, n), join(dest, ctx.from, n)]).catch(() => {});
-  return e;
-}
-
-async function startHidden(bin, dir, ctx) {
-  rmSync(join(dir, 'DevToolsActivePort'), { force: true });
-  const child = spawn(bin, ['--headless=new', `--user-data-dir=${dir}`, `--profile-directory=${ctx.from}`, '--remote-debugging-port=0', '--remote-debugging-address=127.0.0.1', '--no-first-run', '--no-default-browser-check'], { stdio: 'ignore', env: cleanEnv() });
+// Starts the worker's browser hidden on `dir`, on a debugging port the browser picks. Returns { pid, base, stop }.
+export async function startWorker(program, dir, { env = cleanEnv(), extraArgs = [] } = {}) {
+  const child = spawn(program, ['--headless=new', `--user-data-dir=${dir}`, '--remote-debugging-port=0', '--remote-debugging-address=127.0.0.1', ...QUIET_FLAGS, ...extraArgs], { stdio: 'ignore', env });
   let exited = false; child.on('exit', () => { exited = true; }); child.on('error', () => { exited = true; });
   const port = await until(() => { if (exited) return -1; try { return Number(readFileSync(join(dir, 'DevToolsActivePort'), 'utf8').split('\n')[0]) || 0; } catch { return 0; } }, 30_000, 100);
-  if (!port || port < 0) { try { child.kill('SIGKILL'); } catch {} throw new Error('the hidden browser did not open a debugging port'); }
+  if (!port || port < 0) { try { child.kill('SIGKILL'); } catch {} throw new Error('the worker\'s browser did not open a debugging port'); }
   const stop = async () => {
     if (exited) return;
     child.kill('SIGTERM');
@@ -206,103 +219,121 @@ async function startHidden(bin, dir, ctx) {
   };
   return { pid: child.pid, base: `http://127.0.0.1:${port}`, stop };
 }
+const alive = pid => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
 
-// Runs one way on one clone. `only` limits it to the named checks (the ones that waited). Everything it starts it ends and deletes.
-export async function liveWay(way, ctx, only) {
-  const want = n => !only || only.includes(n);
-  const id = `live-check-${ctx.now()}-${way}`, work = join(ctx.factoryDir, id), clone = join(work, 'clone');
-  const out = [], add = (name, r) => { if (want(name)) out.push({ name, ok: r.ok, why: r.why }); };
-  const marks = { hidden: [work], owner: [`${APP}/`] };
-  let hidden, server;
-  const ownerBefore = await ctx.ownerPid();
-  const wroteBefore = new Set(existsSync(ctx.root) ? readdirSync(ctx.root) : []);
+// His Chrome's cookie file (name and size) and the names in his profile folder; read only.
+export function ownerFolder(root, from) {
+  const file = [join(root, from, 'Network', 'Cookies'), join(root, from, 'Cookies')].find(existsSync);
+  const names = d => { try { return readdirSync(d).map(n => `${d === root ? '' : `${from}/`}${n}`); } catch { return []; } };
+  return { cookie: file ? { name: file.slice(root.length), size: statSync(file).size } : { name: '', size: 0 }, entries: [...names(root), ...names(join(root, from))] };
+}
+
+// --- the run --------------------------------------------------------------------------------------------------------------
+// ctx: { sites, stateDir, root (his Chrome folder), from, factoryDir, program, keyProvider, system, start, now }. Never touches his Chrome.
+// Returns { checks (8, without no-values), captured (what was said and logged), values, leftover }.
+export async function runCheck(ctx) {
+  const { sites, stateDir, root, from = 'Default', factoryDir, system, now = Date.now } = ctx;
+  const captured = [], values = [], checks = [];
+  const say = line => captured.push(scrub(line, sites, values));
+  const add = (name, r) => checks.push({ name, ok: r.ok === true, why: scrub(r.why, sites, values) });
+  const real = { error: console.error, log: console.log };
+  console.error = (...a) => { captured.push(a.join(' ')); };
+  console.log = (...a) => { captured.push(a.join(' ')); };
+  let work, browser, server, leftover = false, before = null, procs0 = [], started = 0, stopped = null;
   try {
-    mkdirSync(work, { recursive: true });
-    await cloneProfile(ctx, clone);
-    let bin = BIN;
-    if (way === 'B') { await ctx.run('cp', ['-cR', APP, join(work, 'Google Chrome.app')]); bin = join(work, 'Google Chrome.app', 'Contents', 'MacOS', 'Google Chrome'); }
-    const frontBefore = await frontPid(ctx.run);
-    hidden = await startHidden(bin, clone, ctx);
-    if (way === 'C') hidden = await carryToTesting(hidden, clone, work, ctx);
-    const tree = descendants(await ctx.run('ps', ['-axo', 'pid=,ppid=']), hidden.pid);
-    const read = readPageViaBrowser(hidden.base);
-    for (const [i, name] of ['signed-in', 'second-site'].entries()) if (want(name)) add(name, ctx.sites?.[i] ? await siteCheck(ctx.sites[i], read) : { ok: false, why: 'no sites file was given' });
-    if (want('no-dock')) { const bad = parseLsappinfo(await ctx.run('lsappinfo', ['list'])).filter(a => tree.includes(a.pid) && a.type === 'Foreground'); add('no-dock', { ok: !bad.length, why: bad.length ? `${bad.length} hidden process(es) are foreground apps` : 'no hidden process is a foreground app' }); }
-    if (want('no-window')) {
-      let n; try { writeFileSync(join(work, 'win.swift'), SWIFT); n = Number((await ctx.run('swift', [join(work, 'win.swift'), ...tree.map(String)])).trim()); } catch { n = NaN; }
-      const frontAfter = await frontPid(ctx.run);
-      add('no-window', Number.isNaN(n) ? { ok: false, why: 'the windows of the hidden process could not be listed' } : { ok: n === 0 && frontAfter === frontBefore, why: `${n} window(s) on screen; front app ${frontAfter === frontBefore ? 'unchanged' : 'changed'}` });
-    }
-    // A stand-in server: it sees which process asked.
-    const hits = new Map();
-    server = createServer((req, res) => { hits.get(req.url)?.(req.socket.remotePort); res.setHeader('content-type', 'text/html'); res.end(`<!doctype html><title>factory check</title><p>This page is a factory check. It is safe to close.</p>${req.url.startsWith('/file') ? '<img src="/pixel">' : ''}`); });
-    await new Promise(r => server.listen(0, '127.0.0.1', r));
-    const port = server.address().port;
-    const who = async (path, launch) => {
-      const asked = new Promise(r => hits.set(path, r));
-      await launch(`http://127.0.0.1:${port}${path}`);
-      const clientPort = await Promise.race([asked, sleep(20_000).then(() => null)]);
-      if (!clientPort) return { ok: false, why: 'no browser asked the stand-in server within 20 seconds' };
-      const procs = parseLsof(await ctx.run('lsof', ['-nP', `-iTCP@127.0.0.1:${clientPort}`, '-Fpc']).catch(() => '')).filter(p => p.pid !== process.pid);
-      const kinds = [];
-      for (const p of procs) kinds.push(classifyClient(await ctx.run('ps', ['-p', String(p.pid), '-o', 'command=']).catch(() => ''), marks));
-      const k = kinds.find(x => x !== 'other') ?? 'other';
-      return { ok: k === 'owner', why: k === 'owner' ? 'the request came from the owner’s Chrome' : k === 'hidden' ? 'the request came from the hidden Chrome' : 'the request came from a process that is not Chrome' };
-    };
-    const open = url => ctx.run('open', [url]);
-    if (ownerBefore !== null) {
-      if (want('link-open')) add('link-open', await who('/link-open', open));
-      if (want('file-open')) { const f = join(work, 'check.html'); writeFileSync(f, `<!doctype html><title>factory check</title><p>Factory check.</p><img src="http://127.0.0.1:${port}/file-open">`); add('file-open', await who('/file-open', () => ctx.run('open', [f]))); }
-      for (const n of CLOSED_PHASE) if (want(n)) add(n, { ok: null, why: 'waits until the owner has closed Chrome by himself' });
+    procs0 = parsePs(await system.ps());
+    before = { pid: findOwnerChrome(procs0), ...ownerFolder(root, from) };
+    const frontBefore = await system.frontPid();
+    say(KEYCHAIN_LINE);
+    mkdirSync(factoryDir, { recursive: true });
+    work = mkdtempSync(join(factoryDir, 'live-check-'));
+    const dataDir = join(work, 'data'); mkdirSync(dataDir);
+    const picDir = join(stateDir, 'browser-check'); mkdirSync(picDir, { recursive: true });
+    let imp;
+    try {
+      const key = await ctx.keyProvider(); // read first: a refused or unanswered approval window starts no browser
+      browser = await (ctx.start ?? startWorker)(ctx.program, dataDir, { extraArgs: ctx.extraArgs });
+      const list = await (await fetch(`${browser.base}/json/list`)).json();
+      const page = list.find(t => t.type === 'page') ?? await (await fetch(`${browser.base}/json/new`, { method: 'PUT' })).json();
+      const relay = await cdpSession(page.webSocketDebuggerUrl);
+      try {
+        const wrapped = { send: (m, p) => { if (p?.value) values.push(String(p.value)); return relay.send(m, p); } };
+        imp = await importCookies({ profileDir: root, from, keyProvider: async () => key, relay: wrapped, only: sites.map(s => new URL(s.address).hostname), stateDir, browsersDir: factoryDir, workerDir: work, now });
+      } finally { relay.close(); }
+    } catch (e) { imp = { ok: false, prompt: !!e?.refused, error: scrub(e.message, sites, values) }; }
+    if (!imp.ok || !imp.cookies) {
+      const why = imp.prompt ? 'the keychain approval was refused or not answered within 5 minutes' : imp.ok ? 'no cookie of the two sites was found in his Chrome' : `the import failed${imp.error ? `: ${imp.error}` : ''}`;
+      stopped = scrub(why, sites, values);
+      for (const name of CHECKS) if (name !== 'no-values') add(name, { ok: false, why });
     } else {
-      if (want('link-closed')) add('link-closed', await who('/link-closed', open));
-      if (want('dock-click')) {
-        await ctx.run('open', ['-b', BUNDLE]);
-        const owner = await until(() => ctx.ownerPid(), 20_000, 500), front = await frontPid(ctx.run);
-        add('dock-click', { ok: owner !== null && owner !== hidden.pid && front !== hidden.pid, why: owner !== null ? 'the owner’s Chrome answered, not the hidden one' : 'no owner Chrome answered' });
+      const pngs = [];
+      for (const [i, site] of sites.entries()) {
+        const r = await readSite(browser.base, site);
+        add(i === 0 ? 'signed-in' : 'second-site', r);
+        if (r.png) writeFileSync(join(picDir, `${siteName(i).replace(' ', '-')}.png`), r.png);
+        pngs.push(r.png);
       }
-      for (const n of ['link-open', 'file-open']) if (want(n)) add(n, { ok: null, why: 'needs the owner’s Chrome open' });
-    }
-    if (want('quit-apart')) {
-      await hidden.stop(); const gone = hidden.pid; hidden = null;
-      const after = await ctx.ownerPid(), left = readdirSync(ctx.root).filter(n => !wroteBefore.has(n) && n.includes(id));
-      add('quit-apart', ownerBefore === null ? { ok: null, why: 'needs the owner’s Chrome open' }
-        : { ok: after === ownerBefore && !left.length && (await ctx.run('ps', ['-p', String(gone)]).then(() => false, () => true)), why: after === ownerBefore ? `the owner’s Chrome kept its process id; ${left.length} file(s) of the check in his folder` : 'the owner’s Chrome process id changed' });
+      add('pictures', pictureCheck(pngs));
+      const procs = parsePs(await system.ps()), tree = descendants(procs, browser.pid);
+      add('no-dock', noDock(parseLsappinfo(await system.lsappinfo()), tree));
+      add('no-window', noWindow({ windows: await system.windowCount(tree, work), frontBefore, frontAfter: await system.frontPid() }));
+      started = startedOnProfile(procs0, procs, root, before.pid); // read before the two opens below could start his Chrome
+      // a stand-in server that sees which process asked
+      const hits = new Map();
+      server = createServer((req, res) => { hits.get(req.url.split('?')[0])?.(req.socket.remotePort); res.setHeader('content-type', 'text/html'); res.end('<!doctype html><title>factory check</title><p>This page is a factory check. It is safe to close.</p>'); });
+      await new Promise(r => server.listen(0, '127.0.0.1', r));
+      const base = `http://127.0.0.1:${server.address().port}`;
+      const who = async (path, kind, launch) => {
+        const asked = new Promise(r => hits.set(path, r));
+        await launch(`${base}${path}`);
+        let timer; const port = await Promise.race([asked, new Promise(r => { timer = setTimeout(r, ctx.askMs ?? 20_000, null); })]);
+        clearTimeout(timer);
+        if (!port) return apart(kind, { asked: false });
+        const cmds = await system.clientCommands(port);
+        return apart(kind, { asked: true, client: cmds.some(c => classifyClient(c, [work]) === 'hidden') ? 'hidden' : 'other' });
+      };
+      add('link-apart', await who('/link', 'link', url => system.open(url)));
+      const html = join(work, 'check.html');
+      writeFileSync(html, `<!doctype html><title>factory check</title><p>This page is a factory check.</p><script>fetch(${JSON.stringify(`${base}/file`)}, { mode: 'no-cors' })</script>`);
+      add('file-apart', await who('/file', 'file', () => system.open(html)));
     }
   } catch (e) {
-    for (const name of CHECKS) if (want(name) && !out.some(c => c.name === name)) out.push({ name, ok: false, why: `the way stopped: ${e.message}` });
+    for (const name of CHECKS) if (name !== 'chrome-untouched' && name !== 'no-values' && !checks.some(c => c.name === name)) add(name, { ok: false, why: `the check stopped: ${scrub(e.message, sites, values)}` });
   } finally {
-    try { await hidden?.stop(); } catch {}
+    try { await browser?.stop(); } catch {}
     await new Promise(r => (server ? server.close(r) : r()));
-    rmSync(work, { recursive: true, force: true });
+    if (work) rmSync(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    leftover = !!(work && existsSync(work)) || !!(browser?.pid && alive(browser.pid));
+    console.error = real.error; console.log = real.log;
   }
-  return { way, checks: CHECKS.filter(want).map(n => out.find(c => c.name === n)) };
+  // His Chrome, read once everything of the check has ended. The check never reads his state with a write.
+  if (!checks.some(c => c.name === 'chrome-untouched')) {
+    const after = { pid: findOwnerChrome(parsePs(await system.ps())), ...ownerFolder(root, from) };
+    add('chrome-untouched', before ? chromeUntouched({ before, after, started }) : { ok: false, why: 'his Chrome could not be read before the start' });
+  }
+  return { checks, captured, values, leftover, stopped };
 }
 
-// Way C: the installed Chrome (hidden, on the clone) gives its cookies over DevTools; Chrome for Testing starts on a folder of its own with them.
-async function carryToTesting(first, clone, work, ctx) {
-  const session = await cdpSession((await (await fetch(`${first.base}/json/version`)).json()).webSocketDebuggerUrl);
-  let cookies;
-  try { cookies = (await session.send('Storage.getCookies')).cookies ?? []; } finally { session.close(); }
-  await first.stop();
-  const testing = join(work, 'testing');
-  mkdirSync(join(testing, ctx.from), { recursive: true });
-  for (const n of ['Local Storage', 'IndexedDB']) if (existsSync(join(clone, ctx.from, n))) await ctx.run('cp', ['-cR', join(clone, ctx.from, n), join(testing, ctx.from, n)]);
-  const bin = ctx.env.CHROME || join(ctx.factoryDir, 'Google Chrome for Testing.app', 'Contents', 'MacOS', 'Google Chrome for Testing');
-  const second = await startHidden(bin, testing, ctx);
-  const s2 = await cdpSession((await (await fetch(`${second.base}/json/version`)).json()).webSocketDebuggerUrl);
-  try { await s2.send('Storage.setCookies', { cookies: cookies.map(({ name, value, domain, path, secure, httpOnly, sameSite, expires }) => ({ name, value, domain, path, secure, httpOnly, sameSite, ...(expires > 0 ? { expires } : {}) })) }); } finally { s2.close(); }
-  return second;
+// Joins the 8 checks with `no-values`: none of the values may be in the result file text, the output lines or the log lines.
+export function finish(run, { at, sites, extraLog = [] }) {
+  const partial = buildResult(run.checks, at);
+  const lines = run.checks.map(c => `${c.ok ? 'pass' : 'FAIL'}  ${c.name}: ${c.why}`);
+  const nv = noValues({ 'the result file': JSON.stringify(partial), 'the output': lines.join('\n'), 'the log': [...run.captured, ...extraLog].join('\n') }, run.values);
+  const result = buildResult([...run.checks, { name: 'no-values', ...(run.stopped ? { ok: false, why: run.stopped } : nv) }], at);
+  return { result, lines: result.checks.map(c => scrub(`${c.ok ? 'pass' : 'FAIL'}  ${c.name}: ${c.why}`, sites, run.values)), leftover: run.leftover };
 }
 
-// The command: reads the settings and the sites file, runs the ways, prints the table.
-export async function browserCheckLive({ config, sitesFile, stateDir, log = console.log, ...rest } = {}) {
+// The command: reads the settings and the sites file, runs the check, writes the file, prints the table.
+export async function browserCheckLive({ config, sitesFile, stateDir, log = console.log, home = homedir(), now = Date.now, system = systemProbes(), program = chromePath(), keyProvider = () => keychainKey({ timeoutMs: KEYCHAIN_WAIT_MS }), root, factoryDir, start, askMs, extraArgs } = {}) {
   const setting = config?.adapters?.agent?.browser ?? {};
-  const sites = sitesFile ? parseSites(readFileSync(resolve(sitesFile), 'utf8')) : null;
-  if (!sites) throw new Error('give the two sites with --sites <file>');
-  const ctx = liveContext({ from: setting.from ?? 'Default', sites, stateDir, ...rest });
-  const r = await runLive(ctx, { ownerPid: ctx.ownerPid, runWay: liveWay });
-  log(`way ${r.way}`); for (const c of r.checks) log(`${c.ok === true ? 'pass' : c.ok === null ? 'wait' : 'FAIL'}  ${c.name}: ${c.why}`);
-  for (const t of r.tried) log(`tried way ${t.way}: ${t.checks.filter(c => c.ok === false).map(c => c.name).join(', ') || 'waiting'} not passed`);
-  return r;
+  if (!sitesFile) throw new Error('give the two sites with --sites <file>');
+  const sites = parseSites(readFileSync(resolve(sitesFile), 'utf8'));
+  if (!program) throw new Error('Chrome for Testing is not installed on this machine');
+  const run = await runCheck({ sites, stateDir, root: root ?? join(home, 'Library', 'Application Support', 'Google', 'Chrome'), from: setting.from ?? 'Default', factoryDir: factoryDir ?? join(home, '.outcome-factory', 'browser'), program, keyProvider, system, start, now, askMs, extraArgs });
+  log(KEYCHAIN_LINE);
+  const out = finish(run, { at: now(), sites });
+  writeResult(stateDir, out.result);
+  for (const l of out.lines) log(l);
+  if (out.leftover) log('FAIL  the temporary folder or the worker\'s browser is still there');
+  return { ...out.result, leftover: out.leftover };
 }

@@ -1,0 +1,1 @@
+An engine update whose download stops half way now ends after five minutes and is tried again at the next check. Before, that one download never ended, and every later update waited for it until the engine restarted.

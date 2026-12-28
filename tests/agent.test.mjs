@@ -136,7 +136,7 @@ test('a timeout kills the whole process tree', async () => {
   await assert.rejects(runTree('sh', ['-c', 'sleep 30 & echo $!; wait'], { timeout: 300, grace: 200, onStdout: d => (pid ??= Number(String(d).trim())) }), e => e.timedOut === true);
   assert.ok(Date.now() - t0 < 5000);
   assert.ok(pid > 0);
-  await new Promise(r => setTimeout(r, 100));
+  for (const end = Date.now() + 5000; Date.now() < end; await new Promise(r => setTimeout(r, 25))) { try { process.kill(pid, 0); } catch { break; } } // a killed process stays listed until it is reaped, later on a busy machine
   assert.throws(() => process.kill(pid, 0), /ESRCH/);
 });
 
@@ -332,14 +332,14 @@ test('a worktree the agent re-made under an engine-named branch without the comm
   const wt = join(dir, 'T-9-1-1');
   execFileSync('git', ['-C', repo, 'worktree', 'add', '-q', wt, 'of/b-f5d132d4bb1d']);
   writeFileSync(join(wt, 'saved.txt'), 'saved\n');
-  execFileSync('git', ['-C', wt, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'add', '.']);
-  execFileSync('git', ['-C', wt, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '-m', 'saved']);
+  execFileSync('git', ['-C', wt, '-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', 'add', '.']);
+  execFileSync('git', ['-C', wt, '-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', 'commit', '-q', '-m', 'saved']);
   const agent = cliAgent({ repo, worktrees: dir, run: async (c, a, o) => {
     execFileSync('git', ['-C', o.cwd, 'checkout', '-q', '--detach', 'main']);
     execFileSync('git', ['-C', o.cwd, 'checkout', '-q', '-b', 'of/T-9']);
     writeFileSync(join(o.cwd, 'new.txt'), 'new\n');
-    execFileSync('git', ['-C', o.cwd, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'add', '.']);
-    execFileSync('git', ['-C', o.cwd, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '-m', 'new']);
+    execFileSync('git', ['-C', o.cwd, '-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', 'add', '.']);
+    execFileSync('git', ['-C', o.cwd, '-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', 'commit', '-q', '-m', 'new']);
     return sample;
   } });
   const out = await agent.run({ run: 'T-9#1-1', index: 'i.md', ticket: { id: 'T-9', title: 'Do it' }, outputs: {} });
@@ -353,7 +353,7 @@ test('a worktree left on the ticket branch whose commits conflict with the run b
   const dir = mkdtempSync(join(tmpdir(), 'of-agent-wt-'));
   g('branch', 'of/b-f5d132d4bb1d');
   const wt = join(dir, 'T-9-1-1');
-  const id = ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid'];
+  const id = ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid'];
   execFileSync('git', ['-C', repo, 'worktree', 'add', '-q', wt, 'of/b-f5d132d4bb1d']);
   writeFileSync(join(wt, 'same.txt'), 'saved\n');
   execFileSync('git', ['-C', wt, ...id, 'add', '.']);
@@ -673,4 +673,51 @@ test('a proof check reads on the cheap model, and a judged-text source asks for 
   await cliAgent({ run, model: 'big' }).run({ step, index: 'i.md', ticket, outputs: { due: { stronger: true } } });
   await cliAgent({ run, models: { judge: 'judge' } }).run({ step, index: 'i.md', ticket, outputs: { due: { stronger: true } } });
   assert.deepEqual(seen.map(a => arg(a, '--model')), ['haiku', 'my-check', 'big', 'judge']);
+});
+
+test('a worktree the agent left on the branch named for its ticket (of/T-9) goes back to the run branch with its commits, and the run goes on', async () => {
+  const { repo } = gitRepo();
+  const dir = mkdtempSync(join(tmpdir(), 'of-agent-wt-'));
+  let head;
+  const named = cliAgent({ repo, worktrees: dir, run: async (c, a, o) => { if (c === 'git') return execFileSync(c, a).toString(); execFileSync('git', ['-C', o.cwd, 'checkout', '-q', '-b', 'of/T-9']); execFileSync('git', ['-C', o.cwd, '-c', 'user.name=t', '-c', 'user.email=t', 'commit', '-q', '--allow-empty', '-m', 'work']); head = execFileSync('git', ['-C', o.cwd, 'rev-parse', 'HEAD']).toString().trim(); return sample; } });
+  const out = await named.run({ run: 'T-9#1-2', index: 'i.md', ticket: { id: 'T-9', title: 'Do it' }, outputs: {} });
+  assert.equal(out.branch, 'of/b-f5d132d4bb1d');
+  assert.equal(execFileSync('git', ['-C', join(dir, 'T-9-1-2'), 'rev-parse', 'HEAD']).toString().trim(), head);
+});
+
+test('replay of run OSS-5112#1798163642917-19: an agent on of/OSS-5112 whose work conflicts with the run branch ends the run without the worktree-branch fault', async () => {
+  const { repo, g } = gitRepo();
+  const dir = mkdtempSync(join(tmpdir(), 'of-agent-wt-'));
+  const id = 'OSS-5112#1798163642917-19', own = `of/b-${createHash('sha256').update('OSS-5112').digest('hex').slice(0, 12)}`;
+  writeFileSync(join(repo, 'f.txt'), '1\n'); g('add', '.'); g('commit', '-q', '-m', 'file');
+  const wt = join(dir, 'OSS-5112-1798163642917-19');
+  g('branch', own);
+  execFileSync('git', ['-C', repo, 'worktree', 'add', '-q', wt, own]);
+  writeFileSync(join(wt, 'f.txt'), '2\n');
+  const inWt = (d, ...x) => execFileSync('git', ['-C', d, '-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', ...x]);
+  inWt(wt, 'commit', '-qam', 'saved');
+  const agent = cliAgent({ repo, worktrees: dir, run: async (c, a, o) => {
+    inWt(o.cwd, 'checkout', '-q', '--detach', 'main'); inWt(o.cwd, 'checkout', '-q', '-b', 'of/OSS-5112');
+    inWt(o.cwd, 'rm', '-q', 'f.txt'); inWt(o.cwd, 'commit', '-qm', 'removed');
+    return sample;
+  } });
+  const out = await agent.run({ run: id, index: 'i.md', ticket: { id: 'OSS-5112', title: 'Do it' }, outputs: {} });
+  assert.equal(out.branch, own);
+  assert.equal(execFileSync('git', ['-C', wt, 'branch', '--show-current']).toString().trim(), own);
+});
+
+test('complete with images sends one stream-json user message with image blocks on the claude preset, and text alone on a preset that cannot read them', async () => {
+  const seen = [];
+  const run = (cmd, args, opts) => { seen.push({ args, input: opts.input }); return '{"type":"result","result":"ok","is_error":false}\n'; };
+  const images = [{ caption: 'a', type: 'image/png', data: 'AAAA' }];
+  await cliAgent({ run }).complete('look', { images });
+  assert.ok(seen[0].args.join(' ').includes('--input-format stream-json'));
+  const msg = JSON.parse(seen[0].input);
+  assert.equal(msg.type, 'user');
+  assert.deepEqual(msg.message.content, [{ type: 'text', text: 'look' }, { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AAAA' } }]);
+  await cliAgent({ run }).complete('plain');
+  assert.equal(seen[1].input, 'plain');
+  assert.ok(!seen[1].args.includes('--input-format'));
+  await cliAgent({ preset: 'codex', run }).complete('look', { images });
+  assert.equal(seen[2].input, 'look');
 });

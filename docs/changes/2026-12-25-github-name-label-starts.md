@@ -1,0 +1,1 @@
+A ticket whose `repo:` label is the GitHub name of a repository the engine knows now reads as that repository, with its job, on every read of the tracker; a name that matches no known repository, or two, still holds the ticket with its reason.

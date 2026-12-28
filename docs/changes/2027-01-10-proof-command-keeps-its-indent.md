@@ -1,0 +1,1 @@
+A command source of a proof keeps the indent of a script it pipes into an interpreter on a Mac. Before, the engine squeezed every run of spaces there, so a Python script failed with an indentation error and the proof could not be read.

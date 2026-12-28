@@ -1,0 +1,19 @@
+// The load test of the live board's size (tests/fixtures/load-board.mjs): 6,400 tickets, 8 jobs writing, and a client in its own
+// process reading and saving as the app window does. It prints one table of how long the window waits.
+// Until the switch-on ticket lands it reports; from then on a slow route fails the gate. Set OF_LOAD_ENFORCE=1 to see it fail.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { run, table, OUTCOMES, PER_OUTCOME, JOBS, WINDOW_MS } from './fixtures/load-board.mjs';
+
+const ENFORCED = false;
+const enforce = ENFORCED || process.env.OF_LOAD_ENFORCE === '1';
+
+test(`the window of a ${OUTCOMES * (PER_OUTCOME + 1)}-ticket board with ${JOBS} jobs writing is answered, and its waits are printed`, { timeout: 60_000 }, async () => {
+  const r = await run();
+  const t = table(r.samples, r.calibMs);
+  console.log(`load of the live board: ${r.tickets} tickets, ${r.jobs} jobs, ${WINDOW_MS / 1000} s window, board built in ${(r.built / 1000).toFixed(1)} s, ${enforce ? 'enforced' : 'reports only'}\n${t.text}`);
+  assert.equal(r.jobs, JOBS);
+  for (const route of ['GET /api/version', 'GET /api/tickets (500)', 'GET /api/tickets/:id', 'POST /api/tickets/:id/notes', 'GET /api/questions (open)'])
+    assert.ok(t.rows.some(x => x.route === route && x.n >= 1), `the client got answers on ${route}`);
+  if (enforce) assert.deepEqual(t.rows.filter(x => x.slow).map(x => x.route), [], 'routes whose slowest 1 in 100 waited over the limit');
+});

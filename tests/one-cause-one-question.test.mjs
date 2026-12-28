@@ -170,3 +170,17 @@ test('a single old open browser question has its cause stored at start, so the d
   assert.equal(mergeCauses(db), 0);
   assert.equal(duplicatesCount(db, 24), 0);
 });
+
+test('a waiting run that joined a question by its step is held by that question and round alone', () => {
+  const db = open(':memory:');
+  start(db, 'Q-1');
+  const run = start(db, 'J-1'), other = start(db, 'J-2');
+  assert.deepEqual(holdsOf(db, 'Q-1', 1), ['Q-1']);
+  for (const [r, round] of [[run, 1], [other, 2]]) {
+    db.setStep(r, 'build/work', 'waiting', { joins: { ticket: 'Q-1', round }, until: { kind: 'question', ticket: 'Q-1', round } });
+    assert.ok(db.moveRun(r, ['running'], 'waiting'));
+  }
+  assert.deepEqual([holdsOf(db, 'Q-1', 1), holdsOf(db, 'Q-1', 2), holdsOf(db, 'J-1', 1)], [['Q-1', 'J-1'], ['Q-1', 'J-2'], ['J-1']]);
+  again(db, run);
+  assert.deepEqual(holdsOf(db, 'Q-1', 1), ['Q-1'], 'a run that goes on is held no more');
+});

@@ -34,3 +34,11 @@ export function errorKind(e) {
   const name = word(e.name, ERROR_NAMES);
   return { error_name: name, ...(typeof e.code === 'string' ? { error_code: word(e.code, ERROR_CODES) } : {}) };
 }
+
+/** Where a thrown error came from: ours (a place of our code was found), none (nothing was thrown), outside (frames, none of ours)
+ *  or unplaced (thrown, but no frame could be read). */
+export function originOf(e, place = {}) {
+  if (place.file) return 'ours';
+  if (e == null || e === false) return 'none';
+  return typeof e === 'object' && /^\s*at /m.test(String(e.stack ?? '')) ? 'outside' : 'unplaced';
+}

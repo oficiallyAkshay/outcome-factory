@@ -6,7 +6,7 @@
 // seen the answer before: another reader of the same list may have seen a change first.
 import { createHash } from 'node:crypto';
 import { ticketOfPull } from './pull-record.mjs';
-import { prEvent, runEvent, releaseEvent } from '../adapters/github.mjs';
+import { prEvent, runEvent, releaseEvent, isCulpritRun } from '../adapters/github.mjs';
 import { wantsCulprit } from './main-red.mjs';
 import { guarded, pruneRefused, SKIPPED } from './refused-call.mjs';
 import { processKernel } from './github-process.mjs';
@@ -16,6 +16,8 @@ import { triggerOf, proofRepos, SKEW, countingFrom, repoNames, keepRepoNames, GI
 export const MAX_PAGES = 5, PER_PAGE = 100, REQUEST_MS = 30_000, SILENT_MS = 5 * 60_000;
 // A quiet repository's lists are asked this often; one with a run of ours that has not ended, a red main or a list that changed in the last
 // RECENT_MS is busy and asked at every pass.
+// health (src/hook-health.mjs): a repository whose webhooks reach the engine is asked only every backupMs, busy or not. An event such a
+// read adds that no message brought tells that messages are lost.
 export const QUIET_MS = 5 * 60_000, RECENT_MS = 10 * 60_000;
 const ASKED = 'ghpoll:asked'; // when each quiet list last answered: { '<owner/name> <event>': ms }
 
@@ -33,12 +35,16 @@ const PATHS = {
 };
 
 // Each list's items as events. A list also says what can emit one (`seen`): no release at all, or the workflows that ran lately.
+// Whether a message would have brought this event: the hook stores a finished run only for a ticket, the default branch or the culprit
+// workflow (adapters/github.mjs githubHook), so the poll finding any other run is no lost message.
+const hookSends = e => e.type !== 'check.finished' || !!e.ticket || isCulpritRun(e.payload) || /^(main|master)$/.test(e.payload.branch ?? '');
+
 const READ = {
   'pr-merged': (body, repo, ticket) => body.filter(p => p.merged_at).map(p => prEvent(repo, p, ticket)),
   'ci-finished': (body, repo, ticket) => (body.workflow_runs ?? []).map(r => runEvent(repo, r, ticket)),
   'release-published': (body, repo) => body.filter(r => !r.draft && r.published_at).map(r => releaseEvent(repo, r)),
   'main-checked': (body, repo, ticket) => (body.workflow_runs ?? []).map(r => runEvent(repo, r, ticket)),
-  'culprit-runs': (body, repo, ticket) => (body.workflow_runs ?? []).filter(r => r.name === 'culprit').map(r => runEvent(repo, r, ticket)),
+  'culprit-runs': (body, repo, ticket) => (body.workflow_runs ?? []).filter(isCulpritRun).map(r => runEvent(repo, r, ticket)),
 };
 const ONE_PAGE = new Set(['main-checked', 'culprit-runs']);
 const SEEN = {
@@ -78,7 +84,7 @@ export function watched(db) {
 }
 
 export function githubPoll(db, { repos = () => ({}), prefix, kernel = processKernel(), now = () => Date.now(), log = () => {},
-  requestMs = REQUEST_MS, silentMs = SILENT_MS, quietMs = QUIET_MS, perPage = PER_PAGE } = {}) {
+  health = null, backupMs = 10 * 60_000, requestMs = REQUEST_MS, silentMs = SILENT_MS, quietMs = QUIET_MS, perPage = PER_PAGE } = {}) {
   const ticket = ticketOfPull(db, prefix);
   let answered = now(), lastCause = null, spentUntil = 0, held = new Set(); // held: the lists the last pass skipped, refused before
 
@@ -141,7 +147,7 @@ export function githubPoll(db, { repos = () => ({}), prefix, kernel = processKer
       if (resume != null && short == null) short = (reached ?? kept.since) - kept.since;
       if (short != null) { if (!db.alarmed(alarm).count) db.alarm({ key: alarm, text: `github poll for ${repo} (${event}) stopped at ${MAX_PAGES} pages, ${Math.ceil(short / 60_000)} minutes of events not reached` }); }
       else db.clearAlarm(alarm);
-      for (const e of found) if (db.addEvent(e)) { added++; log(`${e.type} ${repo}${e.ticket ? ` ${e.ticket}` : ''}`); }
+      for (const e of found) if (db.addEvent(e)) { added++; hookSends(e) && health?.missed(repo, `${e.type}${e.payload.number ? ` of #${e.payload.number}` : ''}`, e.payload.at); log(`${e.type} ${repo}${e.ticket ? ` ${e.ticket}` : ''}`); }
       db.kv(key, JSON.stringify({ since: kept.since, ...(Number.isFinite(newest) && { newest }), ...(resume && { resume, reached, head: newHead }), hash, changed: now(), ...(SEEN[event] && { seen: SEEN[event](body) }) }));
     });
     return added;
@@ -184,6 +190,7 @@ export function githubPoll(db, { repos = () => ({}), prefix, kernel = processKer
     const all = lists(), busy = busyRepos();
     return all.filter(([id, since]) => {
       const [repo, event] = id.split(' '), kept = JSON.parse(db.kv(`ghpoll:${id}`) ?? 'null');
+      if (health?.live(repo) && kept && !kept.resume && since >= kept.since && !(SEEN[event] && !kept.seen)) return now() - (asked[id] ?? 0) >= backupMs;
       if (!busy || busy.has(repo.toLowerCase()) || !kept || kept.resume || since < kept.since || (SEEN[event] && !kept.seen)) return true;
       if (now() - (kept.changed ?? 0) < RECENT_MS || wantsCulprit(db, repo)) return true;
       return now() - (asked[id] ?? 0) >= quietMs;

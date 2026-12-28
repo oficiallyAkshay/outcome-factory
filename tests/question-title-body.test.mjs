@@ -1,4 +1,4 @@
-// A question is a short whole title and a body (owner, 2026-12-11): the title is one whole question of at most 120 characters,
+// A question is a short whole title and a body: the title is one whole question of at most 120 characters,
 // never cut and never ending in "...", and the detail is in `body`, where the app shows it as part of the question.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

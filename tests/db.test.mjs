@@ -77,6 +77,7 @@ test('every hot query uses an index', () => {
 test('a claim is a compare-and-set: a live claim of another owner wins', () => {
   let t = 1000;
   const db = open(':memory:', { now: () => t });
+  db.upsertTicket({ id: 'a', source: 'test', job: 'build', outcome: 'x' });
   db.startRun({ id: 'r', ticket: 'a', job: 'build', ttl: 100 });
   assert.equal(db.claim('r', { owner: 'p2', ttl: 100 }), false, 'live claim holds');
   t = 1200;
@@ -95,7 +96,7 @@ test('two processes never both win the claim on one run', async () => {
     // 100 runs is enough overlap for the race; 300 made the loser wait past the 5 s busy timeout on a loaded CI runner.
     const N = 100;
     const db = open(path);
-    db.tx(() => { for (let i = 0; i < N; i++) db.startRun({ id: `r${i}`, ticket: `t${i}`, job: 'build', ttl: -1 }); });
+    db.tx(() => { for (let i = 0; i < N; i++) db.upsertTicket({ id: `t${i}`, source: 'test', job: 'build', outcome: 'x' }); for (let i = 0; i < N; i++) db.startRun({ id: `r${i}`, ticket: `t${i}`, job: 'build', ttl: -1 }); });
     db.close();
     const go = Date.now() + 400;
     const child = owner => new Promise((res, rej) => {
@@ -170,6 +171,7 @@ test('opening a database waits on a lock another process holds, instead of faili
 test('moveRun moves a run only from the states it names, and sets the claim or the end the new state needs', () => {
   let t = 1000;
   const db = open(':memory:', { now: () => t });
+  db.upsertTicket({ id: 'a', source: 'test', job: 'build', outcome: 'x' });
   db.startRun({ id: 'r', ticket: 'a', job: 'build', ttl: 100, owner: 'p1' });
   assert.equal(db.moveRun('r', ['waiting'], 'cancelled'), false, 'a run not in the named state does not move');
   assert.equal(db.run('r').state, 'running');
@@ -313,11 +315,8 @@ test('with a copy folder set, a snapshot also lands there and the same prune rul
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('the tick reads only the cancelled runs that opened a pull request and are not yet disarmed, and a waiting run reads its ticket events through an index', () => {
+test('a waiting run reads its ticket events through an index', () => {
   const db = open(':memory:');
-  for (const id of ['a', 'b', 'c']) { db.upsertTicket({ id: `T-${id}`, source: 'test', job: 'build', intent: 'open' }); db.startRun({ id, ticket: `T-${id}`, job: 'build' }); db.moveRun(id, ['running'], 'cancelled'); }
-  db.meta('pr:a', 5); db.meta('pr:b', 6); db.meta('disarmed:b', 1);
-  assert.deepEqual(db.armedRuns('cancelled').map(r => r.id), ['a']);
   const plan = db.raw.prepare(`EXPLAIN QUERY PLAN SELECT 1 FROM events WHERE ticket=? AND at>=? AND type IN (SELECT value FROM json_each(?))`).all('T-a', 0, '[]').map(r => r.detail).join(' ');
   assert.match(plan, /events_ticket_at/);
 });
@@ -526,4 +525,21 @@ test('the cached ticket list drops a ticket renumbered onto a stored number, wit
   assert.deepEqual(db.tickets().map(t => t.id).sort(), ['R-1', 'R-2']);
   assert.equal(db.renumber('R-1', 'R-2'), true);
   assert.deepEqual(db.tickets().map(t => t.id), ['R-2']);
+});
+
+test('keyed parses the bodies of a stored list once, and a write to that list parses it again', () => {
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'K', source: 's', job: 'build', intent: 'open', title: 'K' });
+  for (let i = 0; i < 5; i++) db.addEntry({ ticket: 'K', kind: 'note', key: `kp:${i}`, body: { text: 't', read: { n: i } } });
+  const real = JSON.parse; let parses = 0;
+  JSON.parse = (...a) => { parses++; return real(...a); };
+  try {
+    for (let i = 0; i < 4; i++) assert.deepEqual(db.keyed('kp:').map(e => e.body.read.n), [0, 1, 2, 3, 4]);
+    assert.equal(parses, 5, 'five bodies parsed for four reads');
+    const a = db.keyed('kp:'); a.pop(); a[0].key = 'changed';
+    assert.equal(db.keyed('kp:').length, 5, 'a caller that edits its list leaves the next read alone');
+    assert.equal(db.keyed('kp:')[0].key, 'kp:0');
+    db.addEntry({ ticket: 'K', kind: 'note', key: 'kp:5', body: { text: 't', read: { n: 5 } } });
+    assert.deepEqual(db.keyed('kp:').map(e => e.body.read.n), [0, 1, 2, 3, 4, 5]);
+  } finally { JSON.parse = real; }
 });

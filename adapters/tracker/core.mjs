@@ -2,13 +2,14 @@
 // what is its tracker's own (sign-in, status defaults, poll timings, API calls, toTicket) and calls these parts.
 // How to write an adapter: README.md next to this file. The contract every adapter passes: tests/tracker-contract.test.mjs.
 import { createHash } from 'node:crypto';
-import { intentOf as intentOfStage, OWED_INTENT, STAGE_OF_INTENT } from '../../src/stage.mjs';
+import { intentOf as intentOfStage, OWED_INTENT, STAGE_OF_INTENT, WRITE_STAGES } from '../../src/stage.mjs';
 import { PUSH_TRIES } from '../../src/policy.mjs';
 import { signOf } from '../../src/sign.mjs';
 import { exec } from '../exec.mjs';
 import { writeStatus, stopNote, PARKED, STOP_WHY, STOP_CAUSES } from '../../src/status-write.mjs';
 import { http } from '../outbound.mjs';
 import { asksLook } from '../../src/roles.mjs';
+import { knownRepo } from '../../src/repo-key.mjs';
 
 export const ADAPTER_STAGES = ['alpha', 'stable'];
 export const MAX_ADAPTER_LINES = 250; // an adapter longer than this has tracker-neutral code that belongs here
@@ -52,7 +53,7 @@ export const fitsOf = (all, status, alike = () => false) => {
 // GET /api/statuses: each tracker status (`all`: { name, type, team }) with its meaning (open, held, closed, cancelled, or null
 // when nothing maps it) now and by default, and each write with its status now and by default, the statuses it fits in each
 // team, and an ask for each write that fits two or more statuses in a team, with none picked.
-export const WRITES = ['ready', 'running', 'waiting', 'done', 'stopped'];
+export const WRITES = WRITE_STAGES;
 export function statusView(map, all, alike) {
   const means = (s, v) => (s.type === 'canceled' ? 'cancelled' : v === undefined ? null : map.intentOf(v)); // a cancelled type is closed for good
   const has = (m, k) => Object.keys(m ?? {}).some(x => statusKey(x) === statusKey(k));
@@ -90,8 +91,9 @@ export function ticketRules({ jobLabels = {}, defaultJob = 'build', designJob = 
 // may name several (src/router.mjs places it by them). A ticket to build with two repo: labels is refused. A missing repository is
 // not an unknown one (src/unstick.mjs finds it or asks). `tail` goes last in the ticket, so its content hash keeps its key order.
 const REPO_NAME = /^[A-Za-z0-9_.-]+$/;
-export function ticketParts({ title, body, labels, kids, parent, teamRepo, state, gone = false, rules, map, repos, parentJob }) {
-  const repoLabels = labels.filter(n => n.startsWith('repo:')).map(n => n.slice(5));
+export function ticketParts({ title, body, labels, kids, parent, teamRepo, state, gone = false, rules, map, repos, repoInfo, parentJob }) {
+  // A label that is the GitHub name of a known repository stands for its key; any other name is kept, so it is held with its reason.
+  const repoLabels = labels.filter(n => n.startsWith('repo:')).map(n => n.slice(5)).map(r => knownRepo(r, repos, repoInfo) ?? r);
   const gate = !kids && !!parent && rules.isGate(title, labels);
   const head = !!kids || (!gate && /^\s*parent:/i.test(title ?? '') && /^\s*(#+\s*)?done when\b/im.test(body ?? ''));
   // A repo: name the ticket schema cannot hold (a slash, a space) is no repository: it would fail every upsert of the ticket.
@@ -189,7 +191,7 @@ export function callCounter(now = Date.now, hourMs = 3600_000) {
   };
 }
 
-// Reads with a key a pool lends, writes with the install's own key (owner, 2026-12-22). `readKey.column` names the pool's
+// Reads with a key a pool lends, writes with the install's own key. `readKey.column` names the pool's
 // column: `poolshark lend <column>` prints one JSON line { secret, lease, lease_ends_at }, and `poolshark report <lease>
 // --remaining <n> --reset-at <time>` tells the pool each lent key's budget, so it lends the one with the most room. A lent key
 // the tracker limits is reported with 0 left and the read goes on at once with the next lease; the engine keeps no list of keys.
@@ -308,11 +310,12 @@ export function recentStates(now = Date.now) {
 // returns { items, next }; `visit(item, since, mark)` returns the item's events, or null to leave it out (`since` is null on
 // a whole read; `mark` is the stored position either way). `linked(from)` returns { ids, newest }: more items to read
 // with `page(since, after, ids)`, ones changed in a way the position cannot see, found from their own position (`<name>:links-since`, the read position
-// until it has one, and again after each whole read, which covers them). A ticket's change is judged by its content, not its time: an upsert whose payload (less
+// until it has one, and again after each whole read). `partial`: a whole read that leaves some items out (closed ones) never moves the
+// position, or an item left out that changed before the newest one read would never be asked for again. A ticket's change is judged by its content, not its time: an upsert whose payload (less
 // `seen`) hashes the same as the last one stored writes nothing, and its event key is that hash. The position and the
 // hashes live in the work database (`<name>:since`, `<name>:hash:<ticket>`) and move only on `events.commit()`, once the
 // caller stored the events.
-export async function pullChanged({ db, name, full = false, page, visit, linked = null, changedAt = i => i.updatedAt, onCommit = () => {} }) {
+export async function pullChanged({ db, name, full = false, partial = false, page, visit, linked = null, changedAt = i => i.updatedAt, onCommit = () => {} }) {
   const key = `${name}:since`;
   const mark = db?.kv(key) ?? null, since = full ? null : mark;
   const events = [], hashes = new Map(), read = new Set();
@@ -336,7 +339,7 @@ export async function pullChanged({ db, name, full = false, page, visit, linked 
   };
   do {
     const { items, next } = await page(since, after);
-    for (const i of items) if (await take(i) && (!newest || changedAt(i) > newest)) newest = changedAt(i);
+    for (const i of items) { await take(i); if (!newest || changedAt(i) > newest) newest = changedAt(i); } // a dropped item moves the mark too: it is not asked for again
     after = next;
   } while (after);
   let links = null;
@@ -346,7 +349,7 @@ export async function pullChanged({ db, name, full = false, page, visit, linked 
     if (ids.length) { after = null; do { const { items, next } = await page(since, after, ids); for (const i of items) await take(i); after = next; } while (after); }
   }
   events.commit = () => {
-    if (db && newest && newest !== db.kv(key)) db.kv(key, newest);
+    if (db && newest && !partial && newest !== db.kv(key)) db.kv(key, newest);
     if (db && !since) db.kvDelete(`${name}:links-since`); else if (db && links?.newest) db.kv(`${name}:links-since`, links.newest);
     if (db) for (const [t, h] of hashes) db.kv(`${name}:hash:${t}`, h);
     onCommit();
@@ -357,7 +360,7 @@ export async function pullChanged({ db, name, full = false, page, visit, linked 
 // A stop sign is the Backlog state (by type or name). Triage, whatever its type, and every unmapped state hold a ticket but are no sign.
 export const isBacklog = s => !/triage/i.test(s?.name ?? '') && (s?.type === 'backlog' || /^backlog$/i.test(s?.name ?? ''));
 
-// Only the owner parks (owner, 2026-12-13): a ticket filed under another straight into Backlog, by an agent's call that named no
+// Only the owner parks: a ticket filed under another straight into Backlog, by an agent's call that named no
 // status, was never moved there, so it goes to the ready status. One he moved there stays, and so does one made before
 // `<name>:unpark-from` (the first pull that knew this rule). `moved()` asks the tracker whether its status ever changed.
 export async function unpark({ db, name, issue, map, moveTo, moved }) {

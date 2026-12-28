@@ -25,6 +25,7 @@ An engine for outcomes. You put goals in as tickets; it runs agentic workflows o
 - **Readiness check** is plain code: a ticket is ready when its blockers are done and no question waits.
 - **Lanes** are rows with a filter (repositories or teams) and a fixed slot count; one catch-all lane takes the rest. Inside a lane, free slots go by outcome order, and a pool runs only the jobs it lists. See `src/lanes.mjs` and `src/router.mjs`.
 - **Jobs** are typed runbooks of `code`, `agent`, `wait` and `workflow` steps. A finished step never runs again. The merge is part of the build job.
+- **Landing** is the agent's own work. The agent that writes a change pushes it, opens its pull request, fixes red checks and conflicts, and merges. While its checks run, it ends its turn and gives up its slot, so the slot is free for other work. The engine starts the agent again when GitHub reports that the checks ended (in the same session where that can go on, else in a new one), also when the pull request is in conflict, merged or closed. It waits in no line. Work for the owner's look lands only after his yes. The engine then only reads GitHub: work that is not on main goes back to the agent (`src/landing.mjs`).
 - **Workflows** are the formulas. They compose runbooks, call other workflows, take parameters with defaults (`{{name}}` in text), and file tickets in the tracker with blockers between them (`files`). Cycles are refused. The engine ships no runbooks; your config repository fills the runbook slots, and `"code": "./steps.mjs"` in the config adds your own code steps and wait checks.
 - **Questions** run over many rounds, with no timers. A note is read for what it asks.
 - **Adapters**: tracker (local board, Linear), GitHub (`gh`), coding agent (any CLI; Claude Code by default), chat (webhook), platform (macOS launchd, Linux systemd).
@@ -34,7 +35,7 @@ The HTTP API is in [docs/api.md](../docs/api.md), with the full contract in [doc
 ## Order of work
 
 1. Branch from main.
-2. Run only the tests your change reaches, not the whole suite: CI runs everything. `PR_BODY="<the pull request body>" npm run prepush` must pass: it runs the leak scan, the kind check of the body and the tests the change reaches, with the gate's own messages (`git config core.hooksPath scripts/hooks` runs it on each push). It and `npm test -- <files>` run tests through `scripts/test.mjs`, which keeps the load light: at most 4 processes, low priority, one temp folder deleted at the end, and no repeat of a run that already passed on the same code (`OF_TEST_AGAIN=1` repeats it).
+2. Run no test suite on your machine. You may run the one test file you are writing. CI runs everything. `PR_BODY="<the pull request body>" npm run prepush` must pass: it runs a leak scan (the repo-checks workflow runs it in CI, not the gate) and the kind check of the body, with the gate's messages for the kind, and checks that each changed code file parses, in seconds (`git config core.hooksPath scripts/hooks` runs it on each push). `npm test -- <file>` runs a test file through `scripts/test.mjs`, which keeps the load light: at most 4 processes, low priority, one temp folder deleted at the end, and no repeat of a run that already passed on the same code (`OF_TEST_AGAIN=1` repeats it).
 3. Open a pull request with one line `Kind: feature` (it gives an app user or a developer using the public API more power) or `Kind: fix` (fixes and internal work). The `gate` check must be green before it merges; it fails a pull request with no kind. A feature also needs its note: `Title: <2 to 6 words>`, `Note: <one sentence>`, `Picture: <a drawn .svg>` and `Steps: <its walkthrough>` (see [the release guide](../docs/guides/release.md)). The gate draws the note on the What's new page at 1440, 1000 and 700 px and holds it to the checks of [the release note guide](../docs/design/illustrations.md). Its changelog entry is its own file in [docs/changes](../docs/changes/README.md), never a line in `docs/changelog.md`: two open pull requests then never conflict on it.
 
 ## Repository workflows
@@ -43,7 +44,9 @@ Each one has a guide under [docs/guides](../docs/guides/).
 
 | Workflow | What it does |
 | --- | --- |
-| gate | Tests on Linux and macOS, Node 22 and 24, the leak scan, a pack dry run and, on a pull request, its kind and a feature's note (`scripts/pr-kind.mjs`, the note against [docs/plain-writing.md](../docs/plain-writing.md)). One check name for branch rules: the `gate` job needs every other job, always reports, and only the GitHub Actions app can satisfy it. A run on main is never cancelled. `tests/ci-gate.test.mjs` locks these rules. |
+| gate | Tests on Linux and macOS, Node 22 and 24, a pack dry run and, on a pull request, its kind and a feature's note (`scripts/pr-kind.mjs`, the note against [docs/plain-writing.md](../docs/plain-writing.md)). One check name for branch rules: the `gate` job needs every other job, always reports, and only the GitHub Actions app can satisfy it. A run on main is never cancelled. `tests/ci-gate.test.mjs` locks these rules. |
+| repo-checks | One job, one step for each tool, named as the tool: zizmor, actionlint, spillproof, osv-scanner (blocks only a hole the pull request adds), lychee (links between our own files), knip, shellcheck and publint block; lychee-outside and jscpd only warn. Every step runs even after a failure. The tools are pinned in `.github/tools` and by commit, and Dependabot raises them. `tests/repo-checks.test.mjs` locks the shape. |
+| codeql | A CodeQL scan of the JavaScript. It warns and never holds a merge. |
 | release | On every merge to main that changes the engine, tags the next version and makes a GitHub release that installed engines pick up. Any feature merged since the newest tag raises the minor, else the patch (`scripts/next-version.mjs`). The release opens with the notes of those features and carries the notes feed, `notes.json`, with them on top (`scripts/release-notes.mjs`). Publishing to npm is a hand step. |
 | pages | Deploys the website in `site/` to GitHub Pages, with the repository numbers beside the page. |
 | clonometer | Counts clones every hour into the `badges` branch. Needs the `TRAFFIC_TOKEN` secret. |
@@ -51,7 +54,7 @@ Each one has a guide under [docs/guides](../docs/guides/).
 
 ## The website
 
-`site/` is the public website: static files, no build step. Serve the folder with any static server to preview it. `node site/facts.mjs` recounts the engine's lines into `site/facts.json`. No page reads that file.
+`site/` is the public website: static files, no build step. Serve the folder with any static server to preview it.
 
 ## The README picture
 

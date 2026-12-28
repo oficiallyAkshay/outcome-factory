@@ -1,1 +1,1 @@
-Added `outcome-factory browser check --live --sites <file>`, which tests on the engine's machine whether a clone of the owner's Chrome profile opens signed in, hidden, and leaves his own Chrome alone, and writes `browser-check.json` with the 9 checks of the first way that passes.
+Added `outcome-factory browser check --live --sites <file>`, which imports the owner's cookies into the worker's hidden Chrome for Testing, runs 9 checks that signed-in pages open and that his own Chrome stays untouched, and writes `browser-check.json` with way `import`.

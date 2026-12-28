@@ -7,7 +7,6 @@ import { github } from '../adapters/github.mjs';
 import { createKernel } from '../src/github-kernel.mjs';
 import { keptFacts, FACT_DAY } from '../src/kept-facts.mjs';
 import { githubPoll, QUIET_MS, RECENT_MS } from '../src/github-poll.mjs';
-import { runnerFallback } from '../src/runner-fallback.mjs';
 import { lookMain, noteMain } from '../src/main-red.mjs';
 import { readersOf } from '../src/moot.mjs';
 
@@ -20,7 +19,7 @@ function answers(routes) {
   const find = path => { const k = Object.keys(routes).sort((a, b) => b.length - a.length).find(x => path.startsWith(x)); if (!k) throw missing(); const v = typeof routes[k] === 'function' ? routes[k](path) : routes[k]; if (v instanceof Error) throw v; return v; };
   return { asked, routes, gh: async args => { const path = args.find(a => a.startsWith('repos/')); asked.push(path); return JSON.stringify(find(path)); }, get: async path => { asked.push(path); return { status: 200, body: find(path) }; } };
 }
-const check = (id, conclusion, status = 'completed') => ({ check_runs: [{ id, name: 'gate', status, conclusion, details_url: `https://example.invalid/runs/${id}` }] });
+const check = (id, conclusion, status = 'completed') => ({ check_runs: [{ id, name: 'gate', status, conclusion, details_url: `https://example.invalid/runs/${id}` }, ...(conclusion === 'success' ? [{ id: -id, name: 'test (ubuntu-latest)', status: 'completed', conclusion }] : [])] });
 const commit = (n, ageMs) => ({ sha: sha(n), commit: { message: 'x', committer: { date: iso(Date.now() - ageMs) } } });
 
 // A kernel on a pool that lends another token at each call; `tagOf(path, token)` is GitHub's ETag.
@@ -54,7 +53,7 @@ test('a file keeps its free answer when the sign-in changes; a list is asked in 
   }
 });
 
-test('a repository the pool sign-in may not read is remembered over a restart, for its hour', async () => {
+test('a repository the pool sign-in may not read is remembered over a restart, not tried again on a timer', async () => {
   const db = open(':memory:'), sent = [];
   let t = 1_000_000_000;
   const run = async (_cmd, _args, opts) => { const who = opts.env.GH_TOKEN ?? 'login'; sent.push(who); if (who !== 'login') throw Object.assign(new Error('gh exited 1: gh: Resource not accessible by integration (HTTP 403)'), { status: 403 }); return 'HTTP/2.0 200 X\n\n{}'; };
@@ -65,7 +64,7 @@ test('a repository the pool sign-in may not read is remembered over a restart, f
   assert.deepEqual(sent, ['t', 'login', 'login']);
   t += HOUR + 1;
   const c = start(); await c.get(path); c.close();
-  assert.deepEqual(sent.slice(3), ['t', 'login'], 'after the hour the pool is tried again');
+  assert.deepEqual(sent.slice(3), ['login'], 'a refused sign-in is not tried again on a timer');
 });
 
 test('a passed check of an older commit is kept over a restart; the newest commit, a failed check and the reads of a merge are not', async () => {
@@ -78,10 +77,10 @@ test('a passed check of an older commit is kept over a restart; the newest commi
     [`repos/o/r/commits/${sha(3)}/check-runs`]: check(3, 'success'),
   });
   const hub = () => github({ repo: 'o/r', base: 'main', kernel: k, facts: keptFacts(db) }); // each one a new adapter: nothing in memory
-  const read = async (h, o) => { k.asked.length = 0; const res = await h.mainRun(o); return { res, asked: k.asked.filter(p => p.includes('/check-runs')).map(p => p.split('/')[4][0]).join('') }; };
+  const read = async (h, o) => { k.asked.length = 0; const res = await h.mainRun(o); return { res, asked: k.asked.filter(p => p.includes('/check-runs')).map(p => p.split('/')[4][0]).filter((c, i, a) => a.indexOf(c) === i).join('') }; }; // which commits, not how many reads
   assert.equal((await read(hub())).asked, '123');
   const second = await read(hub());
-  assert.equal(second.asked, '1', 'only the newest commit is asked again');
+  assert.equal(second.asked, '13', 'the newest commit is asked again, and the passed one once more for its tests');
   assert.equal(second.res.sha, sha(3));
   assert.equal(second.res.conclusion, 'success');
   assert.equal(second.res.id, 3);
@@ -107,29 +106,6 @@ test('a rerun on the newest commit takes away what was kept of it', async () => 
   k.routes[`repos/o/r/commits/${sha(2)}/check-runs`] = check(3, null, 'in_progress');
   k.routes[`repos/o/r/commits/${sha(1)}/check-runs`] = check(2, 'failure');
   assert.equal((await hub().mainRun()).conclusion, 'failure', 'the old pass does not hide the failed rerun');
-});
-
-test('a merge is held by a main that turned red after a pass was kept, and it reads the rules itself', async () => {
-  const db = open(':memory:'), head = sha(7);
-  const k = answers({
-    'repos/o/r': { default_branch: 'main', allow_squash_merge: true, allow_merge_commit: false, allow_rebase_merge: false },
-    'repos/o/r/rules/branches/main': [{ type: 'required_status_checks', parameters: { required_status_checks: [{ context: 'gate' }] } }],
-    'repos/o/r/commits?sha=main': [commit(1, 0), commit(3, 3 * HOUR)],
-    [`repos/o/r/commits/${sha(1)}/check-runs`]: check(9, null, 'in_progress'),
-    [`repos/o/r/commits/${sha(3)}/check-runs`]: check(3, 'success'),
-    'repos/o/r/pulls/5': { number: 5, state: 'open', title: 't', changed_files: 1, head: { sha: head, ref: 'of/x', repo: { full_name: 'o/r' } }, base: { ref: 'main', repo: { full_name: 'o/r' } } },
-    [`repos/o/r/commits/${head}/check-runs`]: check(20, 'success'),
-    [`repos/o/r/commits/${head}/status`]: { statuses: [] },
-  });
-  const git = async (_cmd, args) => (args[0] === 'rev-parse' ? `${head}\n` : '');
-  const hub = () => github({ repo: 'o/r', base: 'main', kernel: k, run: git, facts: keptFacts(db) });
-  assert.equal((await hub().mainRun()).conclusion, 'success');
-  k.routes[`repos/o/r/commits/${sha(3)}/check-runs`] = check(4, 'failure');
-  k.asked.length = 0;
-  await assert.rejects(hub().merge(5), e => e.mainRed === true);
-  assert.ok(k.asked.some(p => p.includes('/rules/branches/main')), 'the rules are read right before the merge');
-  k.routes['repos/o/r/rules/branches/main'] = [{ type: 'required_status_checks', parameters: { required_status_checks: [{ context: 'new-check' }] } }];
-  await assert.rejects(hub().merge(5), e => e.notGreen === true && /new-check/.test(e.message), 'a rule added since the kept one holds the merge');
 });
 
 test('a kept fact has an age, and with no database it lives as long as its reader', () => {
@@ -201,25 +177,6 @@ test('a refused list beside a quiet repository that answers is no silence of Git
   assert.equal(db.alarms().length, 1, 'only the refusal has its alarm');
 });
 
-test('the runner watch reads the list of variables, and keeps the rights and the label over a restart until main moves', async () => {
-  let t = 1_800_000_000_000;
-  const db = open(':memory:', { now: () => t });
-  const k = answers({ 'repos/o/a': { permissions: { push: true } }, 'repos/o/a/actions/variables?per_page=30': { total_count: 0, variables: [] },
-    'repos/o/a/contents/.github/workflows': [{ name: 'ci.yml', path: '.github/workflows/ci.yml' }], 'repos/o/a/contents/.github/workflows/ci.yml': { content: '' } });
-  const pass = async () => { k.asked.length = 0; await runnerFallback(db, { repos: () => ({ a: { github: 'o/a' } }), kernel: k, now: () => t }).pass(); return k.asked.map(p => p.replace('repos/o/a', '')); };
-  assert.equal((await pass()).length, 4);
-  assert.deepEqual(await pass(), ['/actions/variables?per_page=30'], 'a new start asks the variables only');
-  noteMain(db, 'o/a', sha(1));
-  assert.deepEqual(await pass(), ['/actions/variables?per_page=30', '/contents/.github/workflows', '/contents/.github/workflows/ci.yml'], 'main moved');
-  t += FACT_DAY;
-  assert.equal((await pass()).length, 4, 'and all of it after a day');
-  // The variable set, and one that may be on a later page.
-  k.routes['repos/o/a/actions/variables?per_page=30'] = { total_count: 31, variables: [{ name: 'OTHER' }] };
-  k.routes['repos/o/a/actions/variables/CI_RUNNER'] = { name: 'CI_RUNNER' };
-  k.routes['repos/o/a/actions/runs?status=queued'] = { workflow_runs: [] };
-  assert.ok((await pass()).includes('/actions/runs?status=queued&per_page=50'));
-});
-
 test('a start looks at a main it has not seen for an hour, a red one, and one whose last look failed', async () => {
   let t = 1_800_000_000_000, reads = 0, fail = true;
   const db = open(':memory:', { now: () => t });
@@ -257,4 +214,19 @@ test('the hourly look at whether a pull request is still open reads the pull req
   const readers = readersOf({ db: { tickets: () => [] }, adapters: { github: github({ repo: 'o/r', kernel: k }) } });
   assert.equal(await readers.pr('o/r', 5), 'merged');
   assert.deepEqual(k.asked, ['repos/o/r/pulls/5']);
+});
+
+test('a read charged again after a token change is counted, and how many were about finished work', async () => {
+  const done = JSON.stringify({ check_runs: [{ status: 'completed' }] }), open = JSON.stringify({ check_runs: [{ status: 'in_progress' }] }), list = JSON.stringify([1]);
+  for (const [path, body, again, finished] of [['repos/o/r/commits/abc/check-runs', done, 1, 1], ['repos/o/r/commits/abd/check-runs', open, 1, 0], ['repos/o/r/labels', list, 1, 0]]) {
+    const w = twoSigns((_, token) => `"${token}"`, body);
+    await w.kernel.get(path); await w.kernel.get(path);
+    const c = w.kernel.counts();
+    assert.deepEqual([c.counted, c.again, c.againDone], [2, again, finished], path);
+    w.kernel.close();
+  }
+  const changed = twoSigns((_, token) => `"${token}"`, list); // one read is no read charged again
+  await changed.kernel.get('repos/o/r/labels');
+  changed.kernel.close();
+  assert.equal(changed.kernel.counts().again, 0);
 });

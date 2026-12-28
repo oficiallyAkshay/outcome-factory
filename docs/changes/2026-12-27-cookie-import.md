@@ -1,0 +1,1 @@
+The engine can read the owner's Chrome cookies without changing them, decrypt them in memory and load only the cookies of the sites a run names into the worker's browser. Each import writes one line of counts to browser-imports.jsonl. The config accepts `from` in `adapters.agent.browser`, the profile folder to read.

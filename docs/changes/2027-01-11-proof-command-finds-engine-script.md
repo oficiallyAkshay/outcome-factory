@@ -1,0 +1,1 @@
+A proof command that runs a node script by a relative path now finds the script in the engine's folders. Before, it ran from the home folder, node could not find the script and the proof could not be read.

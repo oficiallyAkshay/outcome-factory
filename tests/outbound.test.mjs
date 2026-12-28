@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { open } from '../src/db.mjs';
-import { http, run, attach, answered, allowed, statusIn, within } from '../adapters/outbound.mjs';
+import { http, run, attach, answered, allowed, within } from '../adapters/outbound.mjs';
 import { guarded, forget, retryRefused, pruneRefused, SKIPPED } from '../src/refused-call.mjs';
 import { plantedRefusal, retriesCount, settleRefused } from '../src/outbound-check.mjs';
 
@@ -51,8 +51,6 @@ test('a command that fails with an HTTP status is read the same way', async () =
   await run({ db, call: 'gh', target: 'o/a', runner: async () => 'ok' }, 'gh', ['api', 'x'], { env: { GH_TOKEN: SECRET } });
   assert.deepEqual(rows(db).map(r => [r.event, r.signIn]), [['refused', 'login'], ['good', 'lent']]);
   assert.ok(!JSON.stringify(rows(db)).includes(SECRET));
-  assert.equal(statusIn('The requested URL returned error: 403'), 403);
-  assert.equal(statusIn('plain failure'), undefined);
 });
 
 test('a log that cannot be written never stops the call and leaves one line', async () => {
@@ -172,7 +170,7 @@ test('a refusal with no alarm raises one when the call is still held, and is clo
   db.outboundLog({ call: 'planted-refusal', target: 'self-check', event: 'planted', answer: 'stopped' });
   db.outboundLog({ call: 'required-checks', target: 'o/held', event: 'refused', answer: '403' });
   db.kv('refusal:required-checks:o/held', 'x');
-  db.outboundLog({ call: 'runner-watch', target: 'o/gone', event: 'refused', answer: '403' });
+  db.outboundLog({ call: 'clonometer', target: 'o/gone', event: 'refused', answer: '403' });
   db.outboundLog({ call: 'github-poll', target: 'o/ok', event: 'refused', answer: '404' });
   db.outboundLog({ call: 'github-poll', target: 'o/ok', event: 'good', answer: '200' });
   assert.equal(retriesCount(db), 2, 'two refusals with no alarm');
@@ -187,13 +185,25 @@ test('a refusal with no alarm raises one when the call is still held, and is clo
 test('a target left out of the settings gets a closing row and an alarm that stands is left alone', () => {
   const db = open(':memory:');
   db.outboundLog({ call: 'planted-refusal', target: 'self-check', event: 'planted', answer: 'stopped' });
-  db.outboundLog({ call: 'runner-watch', target: 'o/a', event: 'refused', answer: '403' });
-  db.kv('refusal:runner-watch:o/a', 'x');
-  pruneRefused(db, 'runner-watch', []);
+  db.outboundLog({ call: 'clonometer', target: 'o/a', event: 'refused', answer: '403' });
+  db.kv('refusal:clonometer:o/a', 'x');
+  pruneRefused(db, 'clonometer', []);
   assert.deepEqual(db.outboundLogs().at(-1).event, 'good');
   assert.equal(retriesCount(db), 0);
   db.outboundLog({ call: 'strays', target: 'o/b', event: 'refused', answer: '403' });
   db.alarm({ key: 'engine:refused:strays:o/b', text: 'strays of o/b was refused: answered 403.' });
   assert.equal(settleRefused(db), 0);
   assert.equal(retriesCount(db), 0);
+});
+
+test('a good answer reads one row of the log, never the whole log of its call', async () => {
+  const db = open(':memory:');
+  for (let i = 0; i < 50; i++) db.outboundLog({ call: 'poll', target: `o/${i}`, signIn: 'login', event: 'good' });
+  let reads = 0;
+  const watched = new Proxy(db, { get: (t, k) => (k === 'outboundLogs' ? (...a) => (reads++, t.outboundLogs(...a)) : t[k]) });
+  await http(meta(watched, { fetch: answer(403) }), 'https://x.test/a');
+  await http(meta(watched, { fetch: answer(200) }), 'https://x.test/a');
+  assert.equal(reads, 0, 'the log is not read whole');
+  assert.equal(rows(db).at(-1).event, 'good', 'the refusal still ends with a good row');
+  assert.equal(db.outboundLast('poll', 'o/a'), 'good');
 });

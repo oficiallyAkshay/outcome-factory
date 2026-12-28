@@ -308,7 +308,8 @@ test('a copy that is removed while it is made is never called good', async () =>
     const path = join(dir, 'work.db'), folder = `${path}.snapshots`;
     const db = open(path); db.raw.exec('BEGIN'); fill(db, 40_000); db.raw.exec('COMMIT');
     const copy = db.snapshot();
-    // Removed once the copy is whole (its size has stopped growing), so that only the check is left to find it gone.
+    // Removed once the copy is whole (its size has stopped growing). On Linux SQLite may notice the missing file while it still
+    // writes and say the database is read-only: any of the three faults shows the copy was found gone.
     let removed = false, size = 0;
     const timer = setInterval(() => {
       for (const f of readdirSync(folder)) if (f.endsWith('.part') && !removed) {
@@ -317,7 +318,7 @@ test('a copy that is removed while it is made is never called good', async () =>
         size = now;
       }
     }, 5);
-    try { await assert.rejects(copy, /ENOENT|disk I\/O error/); } finally { clearInterval(timer); }
+    try { await assert.rejects(copy, /ENOENT|disk I\/O error|readonly database/); } finally { clearInterval(timer); }
     assert.ok(removed);
     assert.deepEqual(snapshots(path), []);
     db.close();
@@ -577,6 +578,20 @@ test('a check with no free file handle says that it could not start, and leaves 
     const said = JSON.parse(r.stdout || '{}');
     assert.match(said.message ?? r.stderr, /the damage check of \/none could not start: .*EMFILE/);
     assert.deepEqual([said.code, said.uncaught, said.left], ['EMFILE', [], 0]);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a script that awaits a check that could not start ends by itself', () => {
+  if (process.platform === 'win32') return;
+  const dir = tmp();
+  try {
+    const script = `import { openSync } from 'node:fs';
+      import { checkDamage } from ${JSON.stringify(pathToFileURL(join(root, 'src/db.mjs')).href)};
+      try { for (;;) openSync('/dev/null', 'r'); } catch {}
+      await checkDamage('/none').catch(() => {});`;
+    const r = spawnSync('/bin/sh', ['-c', 'ulimit -n 100; exec "$0" --no-warnings --input-type=module -e "$1"', process.execPath, script], { cwd: dir, encoding: 'utf8', timeout: 5000 });
+    assert.equal(r.error, undefined, 'the script ended within 5 seconds');
+    assert.equal(r.status, 0);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

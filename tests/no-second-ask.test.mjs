@@ -28,35 +28,37 @@ const LANES = [{ id: 'l', catchAll: true, slots: 2 }];
 const MIN = 60_000, DAY = 86_400_000, T0 = Date.UTC(2026, 11, 10, 12);
 const filer = () => { let n = 0; const made = []; return { made, name: 'fake', create: async ({ title, parent }) => { const t = { id: `N-${++n}`, title, parent, job: 'build', outcome: parent }; made.push(t); return t; } }; };
 
-// The merge question of a change for his look. Each yes he can give makes the merge step arm with no question.
-async function mergeArms(yes) {
+// The merge question of a change for his look. After each yes he can give, the look step asks nothing and the work goes on.
+async function mergeGoes(yes) {
   const db = open(':memory:');
   const roles = ['owner-review'];
   db.upsertTicket({ id: 'R', source: 's', title: 'Review', intent: 'open', roles });
   for (const id of ['P', 'M']) db.upsertTicket({ id, source: 's', title: id, parent: 'R', intent: 'open', roles });
   yes(db);
-  let armed = 0;
-  const { code } = builtins({ tracker: local({ db }), github: { armMerge: async () => { armed++; return 'armed'; } } });
+  const { code } = builtins({ tracker: local({ db }), github: {} });
   db.startRun({ id: 'r', ticket: 'M', job: 'build' });
   db.setPr('r', 7);
   const before = questions(db, ['P', 'M']);
   let asked = null;
-  try { await code['github.pr.arm']({ db, run: 'r', ticket: db.ticket('M'), outputs: {} }); } catch (e) { asked = e.question?.text ?? String(e.message); }
-  return { asked, armed, raised: questions(db, ['P', 'M']) - before };
+  // github.pr.arm is the name a run of an older runbook holds for the same look.
+  for (const name of ['github.look', 'github.pr.arm']) {
+    try { await code[name]({ db, run: 'r', ticket: db.ticket('M'), outputs: {} }); } catch (e) { asked = e.question?.text ?? String(e.message); }
+  }
+  return { asked, raised: questions(db, ['P', 'M']) - before };
 }
 
 const CASES = {
   // The merge question: his "Merge it", his pick between pictured looks (pull request 263), and his pick of pictured fixes.
   approval: async () => {
-    const merged = await mergeArms(db => {
+    const merged = await mergeGoes(db => {
       ask(db, 'M', { need: { kind: 'ticket' }, text: 'This change is for your look. Merge it?', choices: ['Merge it', 'Do not merge'], suggestion: 'Do not merge', evidence: ['e'], approval: 'merge:M:7' });
       answer(db, 'M', { round: 1, choice: 'Merge it' });
     });
-    const look = await mergeArms(db => {
+    const look = await mergeGoes(db => {
       ask(db, 'P', { need: { kind: 'ticket' }, text: 'Which look should frames use?', choices: ['A', 'B', 'C'].map(label => ({ label, image: pic, description: `Frames drawn as look ${label}.` })), suggestion: 'A', evidence: ['e'] });
       answer(db, 'P', { round: 1, choice: 'B' });
     });
-    const fixes = await mergeArms(db => {
+    const fixes = await mergeGoes(db => {
       ask(db, 'P', { need: { kind: 'ticket' }, text: 'Which of these fixes do I merge?', multi: true, quoted: true, choices: ['One', 'Two', 'Three'].map(label => ({ label, image: pic })), suggestion: 'One', evidence: ['e'] });
       answer(db, 'P', { round: 1, text: 'One, Two' });
     });
@@ -185,7 +187,6 @@ test('a merge he already approved is not asked again, whichever way he said yes'
   for (const [how, r] of Object.entries({ merged, look, fixes })) {
     assert.equal(r.asked, null, `${how}: asked again: ${r.asked}`);
     assert.equal(r.raised, 0, how);
-    assert.equal(r.armed, 1, `${how}: the merge arms`);
   }
 });
 

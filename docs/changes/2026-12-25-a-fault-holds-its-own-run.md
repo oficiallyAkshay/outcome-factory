@@ -1,0 +1,1 @@
+A short fault of one run holds that run only: every start is held only for an outage, the same fault on two tickets in five minutes or a fault of the whole machine (no network, a full disk, no sign-in for the agent), and the hold names the runs that met it; a cut-off answer from GitHub counts as a short GitHub fault.

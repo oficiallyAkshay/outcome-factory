@@ -1,15 +1,16 @@
 // A run that has waited more than 48 hours is let go (the ticket "End a run that has waited 48 hours"). The age counts from the ticket's
 // first wait since a person or an outside event last changed it: a new wait, a new look or a new run does not reset it. Let go means: the
 // work is saved (a `saved:` entry), the run ends withdrawn with the cause `age`, and the ticket keeps its open question. A wait with no
-// question gets one question that names what it waited for, since when, and what the engine reads now. The answer starts a new run from the
-// saved work (src/runner.mjs orphanAsk). When the named thing changes so the question is moot, the engine closes it with a note and the
+// question gets one question that names what it waited for, since when, and what the engine reads now; one that only waited for a time to
+// pass starts again with no question. The answer starts a new run from the saved work (src/runner.mjs orphanAsk). When the named thing changes so the question is moot, the engine closes it with a note and the
 // ticket starts again. A run that only waits for its own open pull request, with no failing check and no conflict, is kept.
 // Each step is written so that the next tick completes it once: the save first, then the end and its marker in one write, then the question.
 import { fromOwner } from './inputs.mjs';
 import { describe, thingFault } from './thing.mjs';
 import { readThing, SLOW } from './moot.mjs';
+import { HOUR } from './time.mjs';
 
-export const HOUR = 3_600_000;
+export { HOUR };
 export const LIMIT_MS = 48 * HOUR;
 export const CHECK_KEY = 'oldwait:check', CHECK_EVERY_MS = 60_000;
 export const firstKey = ticket => `oldwait:first:${ticket}`;    // kv: { change, at } the first wait since the last change
@@ -57,7 +58,6 @@ const since = at => new Date(at).toISOString().slice(0, 16).replace('T', ' ') + 
 
 // What the engine reads now about the thing a wait named, in one sentence.
 async function readNow(db, t, readers) {
-  if (!t || thingFault(t) || t.type === 'time') return 'It waited for a time, and nothing else names what would change.';
   const res = await readThing(db, t, readers);
   return res.state === 'open' ? `The engine reads ${describe(t)} as still open.` : res.state === 'gone' ? `The engine reads ${describe(t)} as gone: ${res.why}.` : `The engine cannot read ${describe(t)} now (${res.why}).`;
 }
@@ -100,7 +100,17 @@ export async function oldWaitCheck(db, { readers = {}, save = async () => true, 
       const open = db.openQuestion(m.ticket);
       if (open) { db.kv(askKey(b.run), 'kept'); continue; } // the question stays: nothing is asked twice
       if (db.entries(m.ticket, 'answer').some(a => a.at > (db.run(b.run)?.ended ?? 0)) || db.entries(m.ticket, 'note').some(e => e.key === CLOSED(b.run))) { db.kv(askKey(b.run), 'none'); continue; }
-      const named = b.thing && !thingFault(b.thing) && b.thing.type !== 'time' ? describe(b.thing) : 'a time to pass';
+      // A wait for a time names nothing a person could change, and its only answer was to start again: the engine does that itself.
+      if (!b.thing || thingFault(b.thing) || b.thing.type === 'time') {
+        db.tx(() => {
+          db.addEntry({ ticket: m.ticket, kind: 'note', key: CLOSED(b.run), body: { text: `${m.ticket} waited for a time to pass since ${since(b.since)}, over 48 hours, so it starts again from its saved work.` } });
+          db.refreshStage(m.ticket);
+        });
+        db.kv(askKey(b.run), 'closed');
+        out.closed.push({ ticket: m.ticket, round: null });
+        continue;
+      }
+      const named = describe(b.thing);
       const now_ = await readNow(db, b.thing, readers);
       const round = askOwner(m.ticket, {
         text: `Should ${m.ticket} start again after its long wait?`,

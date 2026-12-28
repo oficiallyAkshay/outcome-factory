@@ -153,3 +153,21 @@ test('a run from a failed or cancelled gate does not enter the release concurren
   // Nothing below the job runs for a red gate: the job is skipped as a whole, so the group is never asked for.
   assert.doesNotMatch(job, /continue-on-error/);
 });
+
+test('a gate that passed with its tests skipped is not released; a tested one is', async () => {
+  const { gateOf } = await import('../scripts/release-scope.mjs');
+  const gate = { id: 9, name: 'gate', status: 'completed', conclusion: 'success' };
+  const skipped = [gate, { id: 5, name: 'test', status: 'completed', conclusion: 'skipped' }];
+  const ran = [gate, { id: 6, name: 'test (ubuntu-latest, 22, 1/5)', status: 'completed', conclusion: 'success' }];
+  assert.equal(gateOf(skipped), 'skipped');
+  assert.equal(gateOf(ran), 'success');
+  const mac = conclusion => ({ id: 7, name: 'test-mac (macos-latest, 22, 1/1, 25)', status: 'completed', conclusion });
+  assert.equal(gateOf([...ran, mac('success')]), 'success');
+  assert.equal(gateOf([...ran, mac('cancelled')]), 'skipped', 'a macOS test that a newer commit replaced leaves the commit untested');
+  assert.equal(gateOf([{ ...gate, conclusion: 'failure' }]), 'failure');
+  assert.equal(gateOf([{ ...gate, status: 'in_progress', conclusion: null }]), null);
+  assert.equal(gateOf([]), null);
+  const r = scope({ event: 'workflow_run', sha: 'a'.repeat(40), paths: ['src'], git: () => '', gate: () => gateOf(skipped) });
+  assert.equal(r.sha, null);
+  assert.match(r.reason, /gate did not pass/);
+});

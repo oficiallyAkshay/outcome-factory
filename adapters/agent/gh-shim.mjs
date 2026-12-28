@@ -10,6 +10,7 @@ import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { writeKind } from '../../src/github-write.mjs';
 import { publicSwitch, audit as spillAudit } from '../../src/spillproof.mjs';
+import { sleep as realSleep } from '../../src/time.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const NAMES = { url: 'OF_LIMITER_URL', token: 'OF_LIMITER_TOKEN' };
@@ -41,7 +42,7 @@ const ask = async (fetch, env, path, body) => {
 };
 
 // args: what the job typed after `gh`. Returns the exit code. Everything outside is a parameter, so a test runs it with fakes.
-export async function main(args, { audit = spillAudit, cwd = process.cwd(), env = process.env, fetch = globalThis.fetch, sleep = ms => new Promise(r => setTimeout(r, ms)), run = runReal, say = t => process.stderr.write(`${t}\n`), id = randomBytes(6).toString('hex') } = {}) {
+export async function main(args, { audit = spillAudit, cwd = process.cwd(), env = process.env, fetch = globalThis.fetch, sleep = realSleep, run = runReal, say = t => process.stderr.write(`${t}\n`), id = randomBytes(6).toString('hex') } = {}) {
   const real = realGh(env), kind = writeKind('gh', args);
   if (!kind) return (await run(real, args, env)).code;
   if (!env[NAMES.url] || !env[NAMES.token]) {

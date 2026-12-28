@@ -184,31 +184,6 @@ test('the times come from the database, never the machine: a moved database cloc
   c.at(GAP); assert.equal(hold(db, 'github', 'pr.new', 'b'), null);
 });
 
-test('a write whose answer was lost looks on GitHub first: no second pull request, no second comment', async () => {
-  const c = clock(), db = mem(c), limiter = writeLimiter(db), calls = [];
-  const prs = [];
-  let lose = true;
-  const run = async (cmd, args) => {
-    calls.push(args.slice(0, 2).join(' '));
-    const head = /pulls\?state=open&head=[^:]*:([^&]+)/.exec(args[1] ?? '')?.[1];
-    if (head) return JSON.stringify(prs.filter(p => p.head === decodeURIComponent(head) && p.state === 'open').map(p => ({ number: p.number, html_url: p.url, body: p.body, head: { ref: p.head } })));
-    if (args[0] === 'pr' && args[1] === 'create') {
-      prs.push({ number: 7, head: args[args.indexOf('--head') + 1], state: 'open', url: 'https://github.com/o/r/pull/7', body: 'b' });
-      if (lose) { lose = false; throw new Error('read tcp: connection reset by peer'); } // created, but the answer was lost
-      return 'https://github.com/o/r/pull/7\n';
-    }
-    if (args[0] === 'pr' && args[1] === 'comment') { prs.comments = (prs.comments ?? 0) + 1; return ''; }
-    return '[]';
-  };
-  const hub = github({ repo: 'o/r', run, limiter });
-  await assert.rejects(() => hub.openPr({ branch: 'of/x', title: 't', body: 'b' }), /connection reset/);
-  c.at(GAP * 2); // a retry takes a new turn, and looks first
-  const url = await hub.openPr({ branch: 'of/x', title: 't', body: 'b' });
-  assert.equal(url, 'https://github.com/o/r/pull/7');
-  assert.equal(calls.filter(x => x === 'pr create').length, 1, 'one pull request was made');
-  assert.equal(prs.length, 1);
-});
-
 test('a comment whose answer was lost is found by its mark and not posted again', async () => {
   const { githubIssues } = await import('../adapters/tracker/github-issues.mjs');
   const { fakeGithubIssues } = await import('./fixtures/fake-github-issues.mjs');
@@ -223,18 +198,26 @@ test('a comment whose answer was lost is found by its mark and not posted again'
   assert.ok(n <= 1, 'one comment holds the text');
 });
 
-test('a push our own check refuses gives its turn back to the hour; one GitHub refuses, or any other write that fails, keeps it spent', () => {
-  const c = clock(), db = mem(c), l = writeLimiter(db), stamps = () => stateOf(db).stamps.length;
+test('a push takes no room in the hour, whatever comes of it, and never gives back the room of another write', () => {
+  const c = clock(), db = mem(c), l = writeLimiter(db), stamps = () => stateOf(db).stamps?.length ?? 0;
   const here = new Error('git exited 1: spillproof pre-push: no settings file: private patterns not checked\nspillproof pre-push: refused: owner-remark x3\nerror: failed to push some refs');
   const go = (kind, e) => { assert.equal(l.hold(kind, 'push:a', {}), null); l.settle(kind, 'push:a', e); c.at(1000); };
-  go('git.push', null);
+  go('comment', null);
   assert.equal(stamps(), 1);
-  for (let i = 0; i < 500; i++) go('git.push', here); // more than the hour allows: none is spent
+  for (let i = 0; i < 500; i++) go('git.push', i % 2 ? here : null); // more than the hour allows, and none waits
   assert.equal(stamps(), 1);
-  go('git.push', new Error('git exited 1: push guard: refused: 1 key found in the new commits of a private repository'));
-  assert.equal(stamps(), 1);
-  go('git.push', new Error('git exited 1:  ! [rejected]          HEAD -> b (non-fast-forward)'));
-  go('git.push', new Error('git exited 1: spillproof pre-push: 1 new commit scanned, clean\nremote: error: GH013: Repository rule violations\n ! [remote rejected] HEAD -> b'));
   go('comment', here);
-  assert.equal(stamps(), 4);
+  assert.equal(stamps(), 2);
+});
+
+test('a turn nobody took is given up after five minutes and its room goes to the next write', () => {
+  const c = clock(), db = mem(c), rows = { toyhub: { perMinute: 100, perHour: 3, wait: { first: 60_000, max: 240_000 } } };
+  const go = (kind, run) => hold(db, 'toyhub', kind, run, { rows });
+  for (const x of ['a', 'b', 'c']) assert.equal(go('merge', x), null);
+  const left = go('merge', 'gone'); // its turn comes when the hour of the first ends, and it never comes back for it
+  c.at(left.at - c.now() + 1000);
+  assert.equal(go('merge', 'd'), null); assert.equal(go('merge', 'e'), null);
+  assert.equal(go('status', 'f')?.kind, 'pace', 'the hour is full: the left turn still counts');
+  c.at(6 * 60_000);
+  assert.equal(go('merge', 'g'), null, 'its room is free again');
 });

@@ -8,10 +8,12 @@
 //   { kind: 'event', events, recheck? }       ends when one of `events` comes on the run's ticket, or at the controller's recheck
 //                                             (`recheck: false`: only an event, or the pass that rewrites the step, ends it)
 //                                             (`at`: also at that time, sooner than the recheck: a merge the host makes in seconds)
+//                                             (`since`: an event from this time on counts, not only one after the step was stored: a check
+//                                             that ended while the step read GitHub is not missed)
 
 export const time = at => ({ kind: 'time', at });
 export const question = (ticket, round, { answer = false } = {}) => ({ kind: 'question', ticket, round, ...(answer ? { answer: true } : {}) });
-export const event = (events = [], { recheck = true, at = null } = {}) => ({ kind: 'event', events: [].concat(events ?? []), ...(recheck ? {} : { recheck: false }), ...(Number.isFinite(at) ? { at } : {}) });
+export const event = (events = [], { recheck = true, at = null, since = null } = {}) => ({ kind: 'event', events: [].concat(events ?? []), ...(recheck ? {} : { recheck: false }), ...(Number.isFinite(at) ? { at } : {}), ...(Number.isFinite(since) ? { since } : {}) });
 
 const id = v => typeof v === 'string' && v.length > 0;
 const KINDS = {

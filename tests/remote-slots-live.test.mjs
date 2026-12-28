@@ -54,7 +54,7 @@ test('the repository list and the home repository apply live too, and none of th
   const { db, add } = board();
   const agent = routedAgent({ priv: { path: '/nowhere', github: 'o/priv' }, other: { path: '/nowhere2', github: 'o/other' } }, { remoteSlots: far(2) });
   db.upsertTicket({ id: 'O1', source: 'test', job: 'build', repo: 'other' });
-  db.upsertTicket({ id: 'H1', source: 'test', job: 'review' });
+  db.upsertTicket({ id: 'H1', source: 'test', job: 'audit' });
   assert.equal(placeRun(db, db.ticket('O1'), { remote: agent.remoteSlots, total }), 'local');
   assert.equal(placeRun(db, db.ticket('H1'), { remote: agent.remoteSlots, total }), 'local', 'no home repository: a run with no repository is local');
   agent.setRemote(far(2, { repos: ['priv', 'other'], home: 'priv' }));
@@ -86,13 +86,13 @@ test('PUT /api/config/slots refuses a bad body with the rule that failed, and th
   try {
     for (const [b, rule] of [
       [{ total: 4, remote: 5 }, 'remote must be at most total'],
-      [{ total: 6, remote: -1 }, 'remote must be 0 or more'],
-      [{ total: 'ten', remote: 2 }, 'total and remote must be whole numbers'],
-      [{ total: 0, remote: 0 }, 'total must be 1 to 1000'],
+      [{ total: 6, remote: -1 }, '$.remote: below 0'],
+      [{ total: 'ten', remote: 2 }, '$.total: expected integer'],
+      [{ total: 0, remote: 0 }, '$.total: below 1'],
     ]) {
       const r = await s.put(b);
       assert.equal(r.status, 400, JSON.stringify(b));
-      assert.match((await r.json()).error, new RegExp(rule), JSON.stringify(b));
+      assert.match((await r.json()).error, new RegExp(rule.replace(/[$.]/g, "\\$&")), JSON.stringify(b));
       assert.equal(readFileSync(s.file, 'utf8'), before, 'the file is unchanged');
     }
   } finally { s.srv.close(); }

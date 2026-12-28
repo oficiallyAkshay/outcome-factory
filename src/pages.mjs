@@ -14,30 +14,75 @@ export const TYPES = {
   '.mp4': 'video/mp4', '.m4v': 'video/mp4', '.mov': 'video/quicktime', '.webm': 'video/webm', '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.woff': 'font/woff', '.woff2': 'font/woff2', '.ttf': 'font/ttf', '.txt': 'text/plain; charset=utf-8', '.vtt': 'text/vtt',
 };
 // The no-token address a question's page opens at: its own host name, which reaches only that page and plays its videos. Never stored:
-// the engine's port can change. `port` is the engine's port, or empty.
-export const pageUrl = (page, port = '') => `http://${page.id}.page.localhost${port ? `:${port}` : ''}/${page.entry.split('/').map(encodeURIComponent).join('/')}`;
+// the engine's port can change. `port` is the engine's port, or empty; `name` is the page's readable name (pageName).
+export const pageUrl = (page, port = '', name = page.id) => `http://${name}.page.localhost${port ? `:${port}` : ''}/${page.entry.split('/').map(encodeURIComponent).join('/')}`;
+
+// A readable host name for a kept page: `<ticket id>-<title>` in lower case, letters, digits and hyphens, one host part of at most 63
+// characters (a browser refuses a longer one). The map name -> page id and (ticket, page id) -> name is kept in the intake table, so a
+// page has the same name for ever and two pages never share one (a second one gets a number at the end).
+const LABEL = 63;
+const slug = t => String(t ?? '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+// `base` cut at a hyphen (a word) to fit `room` characters; a single long word is cut hard.
+function fit(base, room) {
+  if (base.length <= room) return base;
+  const cut = base.slice(0, room), at = cut.lastIndexOf('-');
+  return (at > 0 ? cut.slice(0, at) : cut).replace(/-+$/, '');
+}
+export function pageNameBase(ticket, page) {
+  const id = fit(slug(ticket), 40) || 'page';
+  const title = slug(page.title) || slug(basename(String(page.entry ?? '')).replace(/\.[^.]*$/, ''));
+  return title ? `${id}-${title}` : `${id}-page`;
+}
+// The name of the page `page` asked on `ticket`: the one kept, else a new one written now.
+export function pageName(db, ticket, page) {
+  const had = db.kv(`page-of:${ticket}:${page.id}`);
+  if (had) return had;
+  const base = pageNameBase(ticket, page);
+  for (let n = 1; ; n++) {
+    const tail = n === 1 ? '' : `-${n}`;
+    const name = `${fit(base, LABEL - tail.length)}${tail}`;
+    if (db.kv(`page-name:${name}`) != null) continue;
+    db.kv(`page-name:${name}`, page.id);
+    db.kv(`page-of:${ticket}:${page.id}`, name);
+    return name;
+  }
+}
+// The page id a host name stands for, or null.
+export const pageIdOf = (db, name) => db.kv(`page-name:${name}`);
+// Names the pages of every question, oldest first: a page kept before names existed gets its own at engine start.
+export function namePages(db) {
+  for (const e of db.entriesAfter(0, { kind: 'question' })) if (e.body?.page?.id) pageName(db, e.ticket, e.body.page);
+}
 export const typeOfPage = f => TYPES[extname(f).toLowerCase()] ?? 'application/octet-stream';
 
 const REMOTE = /^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i;
-// The local files a page or a style names.
-export function refsOf(text, name) {
+// Markup with the text of every script, comment and template blanked (newlines kept, so a line number still holds): code and strings
+// that only look like a link are no link. The tag of a script, and its `src`, stay.
+const blank = t => t.replace(/[^\n]/g, ' ');
+const tagsOnly = text => text
+  .replace(/<!--[\s\S]*?(?:-->|$)/g, blank)
+  .replace(/(<script\b[^>]*>)([\s\S]*?)(<\/script\s*>|$)/gi, (_, o, body, c) => o + blank(body) + c)
+  .replace(/(<template\b[^>]*>)([\s\S]*?)(<\/template\s*>|$)/gi, (_, o, body, c) => o + blank(body) + c);
+// The local files a page or a style names, each with its line: [{ ref, line }].
+export function refLines(text, name) {
   const out = [];
-  const add = r => { const v = String(r ?? '').trim(); if (v && !REMOTE.test(v)) out.push(v.split(/[?#]/)[0]); };
+  const src = MARKUP.test(name) ? tagsOnly(text) : text;
+  const add = (r, at) => { const v = String(r ?? '').trim(); if (v && !REMOTE.test(v)) out.push({ ref: v.split(/[?#]/)[0], line: src.slice(0, at).split('\n').length }); };
   if (MARKUP.test(name)) {
-    for (const m of text.matchAll(/\b(?:src|href|poster|data-src)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/gi)) add(m[1] ?? m[2] ?? m[3]);
-    for (const m of text.matchAll(/\bsrcset\s*=\s*(?:"([^"]*)"|'([^']*)')/gi)) for (const part of (m[1] ?? m[2]).split(',')) add(part.trim().split(/\s+/)[0]);
+    for (const m of src.matchAll(/\b(?:src|href|poster|data-src)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/gi)) add(m[1] ?? m[2] ?? m[3], m.index);
+    for (const m of src.matchAll(/\bsrcset\s*=\s*(?:"([^"]*)"|'([^']*)')/gi)) for (const part of (m[1] ?? m[2]).split(',')) add(part.trim().split(/\s+/)[0], m.index);
   }
   if (MARKUP.test(name) || STYLE.test(name)) {
-    for (const m of text.matchAll(/url\(\s*(['"]?)(.*?)\1\s*\)/gi)) add(m[2]);
-    for (const m of text.matchAll(/@import\s+(['"])(.*?)\1/gi)) add(m[2]);
+    for (const m of src.matchAll(/url\(\s*(['"]?)(.*?)\1\s*\)/gi)) add(m[2], m.index);
+    for (const m of src.matchAll(/@import\s+(['"])(.*?)\1/gi)) add(m[2], m.index);
   }
-  return out.filter(Boolean);
+  return out.filter(o => o.ref);
 }
 
 // The page `path` of the folder `dir`, with `title`, kept. Returns { page } (the record for the question, files already in the blob
 // store) or { faults: { missing, outside, big, entry } } naming each file that stops it. `limit` is the size limit in bytes.
 export function keepPage(db, dir, { path, title } = {}, { limit = PAGE_BYTES } = {}) {
-  const faults = { missing: [], outside: [], big: null, entry: null };
+  const faults = { missing: [], outside: [], big: null, entry: null, where: {} };
   const fail = () => ({ faults });
   let top;
   try { top = realpathSync(dir); } catch { faults.entry = String(path ?? ''); return fail(); }
@@ -48,13 +93,13 @@ export function keepPage(db, dir, { path, title } = {}, { limit = PAGE_BYTES } =
   const seen = new Set();
   let bytes = 0;
   while (queue.length) {
-    const { abs, ref } = queue.shift();
+    const { abs, ref, at } = queue.shift();
     if (abs !== top && !abs.startsWith(top + sep)) { faults.outside.push(ref); continue; }
     let real;
-    try { real = realpathSync(abs); } catch { faults.missing.push(ref); continue; }
+    try { real = realpathSync(abs); } catch { faults.missing.push(ref); if (at) faults.where[ref] ??= at; continue; }
     if (real !== top && !real.startsWith(top + sep)) { faults.outside.push(ref); continue; }
     let st;
-    try { st = statSync(real); } catch { faults.missing.push(ref); continue; }
+    try { st = statSync(real); } catch { faults.missing.push(ref); if (at) faults.where[ref] ??= at; continue; }
     if (!st.isFile()) { if (ref === entry) faults.missing.push(ref); continue; }
     if (seen.has(real)) continue;
     seen.add(real);
@@ -64,10 +109,10 @@ export function keepPage(db, dir, { path, title } = {}, { limit = PAGE_BYTES } =
     files.set(rel, real);
     if (MARKUP.test(real) || STYLE.test(real)) {
       const text = readFileSync(real, 'utf8');
-      for (const r of refsOf(text, real)) {
+      for (const { ref: r, line } of refLines(text, real)) {
         let decoded = r;
         try { decoded = decodeURIComponent(r); } catch { /* keep as written */ }
-        queue.push({ abs: decoded.startsWith('/') ? resolve(top, `.${decoded}`) : resolve(dirname(real), decoded), ref: posix.normalize(`${posix.dirname(rel)}/${decoded}`).replace(/^\.\//, '') || decoded });
+        queue.push({ abs: decoded.startsWith('/') ? resolve(top, `.${decoded}`) : resolve(dirname(real), decoded), ref: posix.normalize(`${posix.dirname(rel)}/${decoded}`).replace(/^\.\//, '') || decoded, at: `line ${line} of ${rel}` });
       }
     }
   }
@@ -80,9 +125,9 @@ export function keepPage(db, dir, { path, title } = {}, { limit = PAGE_BYTES } =
 }
 
 // What an agent reads when its page cannot be kept.
-export const pageFaults = ({ missing = [], outside = [], big = null, entry = null }, limit = PAGE_BYTES) => [
+export const pageFaults = ({ missing = [], outside = [], big = null, entry = null, where = {} }, limit = PAGE_BYTES) => [
   entry != null && `the page "${entry}" is not an HTML file of your folder`,
-  missing.length && `the page uses files that are not there: ${[...new Set(missing)].join(', ')}`,
+  missing.length && `the page uses files that are not there: ${[...new Set(missing)].map(m => (where[m] ? `${m} (${where[m]})` : m)).join(', ')}`,
   outside.length && `the page uses files outside your folder: ${[...new Set(outside)].join(', ')}`,
   big && `the page and its files are over ${limit / 1e6} MB (${Math.round(big.bytes / 1e6)} MB, ${big.files} files)`,
 ].filter(Boolean);

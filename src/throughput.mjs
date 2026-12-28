@@ -1,3 +1,4 @@
+import { ticketOver } from './stage.mjs';
 // The throughput of the factory in one read (GET /api/throughput): how long each work stream runs with no answer from the owner, what
 // each wait waits for, what his answers add, the pace of added against finished work, and the usage units and API credit ahead.
 // Pure: data in, data out. The queue is played forward in the scheduler's own order (src/router.mjs planState: Urgent first, then the
@@ -9,7 +10,8 @@ export const FIXED = { build: 0.34, review: 0.23 };
 export const UNITS_PER_HOUR = 0.57; // usage units one agent-hour takes, measured once by hand
 export const MIN_SAMPLE = 5;        // finished tickets of a job (or agent-hours) the window needs before it replaces a fixed rate
 export const STEP_CAP_H = 2;        // a run counts at most this long: a run that only waited is not work
-const HOUR = 36e5, DAY = 24;
+import { HOUR } from './time.mjs';
+const HOURS_PER_DAY = 24;
 const RING = Symbol('ring');
 const r2 = n => Math.round(n * 100) / 100;
 
@@ -43,7 +45,7 @@ export function plan(tickets, { asking = new Set(), lanes = [], pools = [], tota
   for (const t of tickets) if (t.parent) (kids.get(t.parent) ?? kids.set(t.parent, []).get(t.parent)).push(t);
   const cap = new Map([...lanes, ...pools].map(x => [x.id, x.slots]));
   const H = t => hours[t.job], WORK = t => hours[t.job] !== undefined;
-  const shut = t => !t || t.stage === 'done' || t.stage === 'cancelled' || t.intent === 'cancelled' || t.intent === 'closed';
+  const shut = ticketOver;
   const work = tickets.filter(t => !shut(t) && t.intent === 'open' && WORK(t) && route(t) && stream.has(streamOf(t)));
   const waits = t => (t.blockers ?? []).filter(b => !(t.closedBlockers ?? []).includes(b) && !shut(byId.get(b)));
   // Why a ticket holds for good, or null.
@@ -90,7 +92,7 @@ export function plan(tickets, { asking = new Set(), lanes = [], pools = [], tota
 
   const streams = lanes.map(l => {
     const here = t => streamOf(t) === l.id, mine = alone.filter(here), more = freed.filter(here);
-    const base = { id: l.id, slots: l.slots, used: used[l.id] ?? 0 };
+    const base = { id: l.id, ...(l.name && { name: l.name }), slots: l.slots, used: used[l.id] ?? 0 };
     // A paused workstream shows what it would run on its own slots.
     if (l.off) {
       const list = work.filter(t => here(t) && !asking.has(t.id) && !stuck(t, true)), h = l.slots ? sum(list) / l.slots : 0;
@@ -140,7 +142,7 @@ export function pace(tickets, finished, now, hoursOf = FIXED, hours = 24) {
 
 // What is left of the usage units over the next days: the use ahead, each refill, and when nothing is left. A run draws on the account
 // that refills soonest. spans: [[start, end], …] in hours from now. Points are kept every `every` hours so the answer stays small.
-export function unitsAhead(units, spans = [], perHour = UNITS_PER_HOUR, now = Date.now(), hours = 7 * DAY, every = 6) {
+export function unitsAhead(units, spans = [], perHour = UNITS_PER_HOUR, now = Date.now(), hours = 7 * HOURS_PER_DAY, every = 6) {
   const acc = (units?.accounts ?? []).filter(a => Number.isFinite(a.left)).map(a => ({ left: a.left, at: Number.isFinite(a.resetsAt) ? (a.resetsAt - now) / HOUR : Infinity }));
   if (!acc.length) return null;
   const sum = () => acc.reduce((n, a) => n + a.left, 0), points = [[0, r2(sum())]], refills = [], step = 1 / 6;
@@ -152,7 +154,7 @@ export function unitsAhead(units, spans = [], perHour = UNITS_PER_HOUR, now = Da
     let need = load[i] * perHour;
     for (const a of [...acc].sort((x, y) => x.at - y.at)) { const take = Math.min(a.left, need); a.left -= take; need -= take; uses += take; }
     if (need > 1e-6 && out == null) out = r2(t);
-    for (const a of acc) while (a.at <= t + step) { const add = 100 - a.left; a.left = 100; a.at += 7 * DAY; if (add >= .5) refills.push({ at: r2(t + step), add: r2(add) }); }
+    for (const a of acc) while (a.at <= t + step) { const add = 100 - a.left; a.left = 100; a.at += 7 * HOURS_PER_DAY; if (add >= .5) refills.push({ at: r2(t + step), add: r2(add) }); }
     if (t + step >= next - 1e-9) { points.push([r2(t + step), r2(sum())]); next += every; }
   }
   return { points, refills, uses: r2(uses), out, hours, perHour };
@@ -162,22 +164,22 @@ export function unitsAhead(units, spans = [], perHour = UNITS_PER_HOUR, now = Da
 // lands. A key whose source says when its grant expires (`expiresAt`) uses that day. Spend goes on at the pace since each key's last grant,
 // on the grant that expires first. Answers { points, refills: [{ at, add }], expires: [{ at, lost }], day, hours }.
 export const GRANT_USD = 200, GRANT_LEAD_DAYS = 3, GRANT_DAYS = 33;
-export function creditAhead(credit, now = Date.now(), hours = 30 * DAY, every = 24) {
+export function creditAhead(credit, now = Date.now(), hours = 30 * HOURS_PER_DAY, every = 24) {
   const keys = (credit?.keys ?? []).filter(k => Number.isFinite(k.usd) && Number.isFinite(k.nextAt));
   if (!keys.length) return null;
   const lots = [], due = []; let day = 0;
   for (const k of keys) {
-    const next = (k.nextAt - now) / HOUR + 12, since = GRANT_DAYS - GRANT_LEAD_DAYS - next / DAY;
+    const next = (k.nextAt - now) / HOUR + 12, since = GRANT_DAYS - GRANT_LEAD_DAYS - next / HOURS_PER_DAY;
     day += Math.max(0, GRANT_USD - k.usd) / Math.max(1, since);
     const told = Number.isFinite(k.expiresAt) && k.expiresAt > now ? (k.expiresAt - now) / HOUR : null;
-    lots.push({ left: k.usd, end: told ?? next + GRANT_LEAD_DAYS * DAY, told: told !== null }); due.push(next);
+    lots.push({ left: k.usd, end: told ?? next + GRANT_LEAD_DAYS * HOURS_PER_DAY, told: told !== null }); due.push(next);
   }
   const sum = () => lots.reduce((n, l) => n + l.left, 0), points = [[0, r2(sum())]], refills = [], expires = [];
   for (let t = 1; t <= hours; t++) {
-    let need = day / DAY;
+    let need = day / HOURS_PER_DAY;
     for (const l of lots.sort((a, b) => a.end - b.end)) { const take = Math.min(l.left, need); l.left -= take; need -= take; }
     for (const l of lots) if (l.end <= t && l.end > t - 1) { if (l.left >= .5) expires.push({ at: t, lost: r2(l.left), told: l.told }); l.left = 0; }
-    for (const d of due) if (d <= t && d > t - 1) { lots.push({ left: GRANT_USD, end: d + GRANT_DAYS * DAY, told: false }); refills.push({ at: t, add: GRANT_USD }); }
+    for (const d of due) if (d <= t && d > t - 1) { lots.push({ left: GRANT_USD, end: d + GRANT_DAYS * HOURS_PER_DAY, told: false }); refills.push({ at: t, add: GRANT_USD }); }
     if (t % every === 0) points.push([t, r2(sum())]);
   }
   return { points, refills, expires, day: r2(day), hours };

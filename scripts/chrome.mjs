@@ -1,5 +1,6 @@
 // The Chrome the factory's scripts drive: CHROME, else Chrome for Testing, else a Chrome or Chromium on the PATH.
-// Never the Google Chrome app in /Applications: macOS takes a running copy of it for the owner's own, so opening Chrome lands in it.
+// Never the Google Chrome app in /Applications: it is the owner's own Chrome, and a copy of his profile opened as a second Chrome is always
+// signed out (measured 2026-12-27: the cookie key is tied to the exact path of the profile folder). Cookies are imported instead (src/cookie-import.mjs).
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { delimiter, join } from 'node:path';

@@ -1,0 +1,1 @@
+"Merge it?" is asked only for a new look he has not approved. A go-ahead he gave to a question that showed pictures counts as his yes, a change with no picture of a new look merges on green with a note that says why, and the question, when it is asked, names the page, what changes and what he sees different; a body that is only the ticket's title is refused (OSS-5837).

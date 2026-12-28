@@ -8,11 +8,11 @@ import { local } from '../adapters/tracker/local.mjs';
 import { holdReason } from '../src/router.mjs';
 import { restartCheck, recordStop, noteClears, CLEARED, DROPPED } from '../src/restart-gate.mjs';
 
-function factory({ slots = 1 } = {}) {
+function factory({ slots = 1, rules } = {}) {
   const db = open(':memory:');
   const adapters = { tracker: local({ db }), agent: { run: () => new Promise(() => {}) } };
   const { code, waits } = builtins(adapters);
-  const ctl = createController(db, { lanes: [{ id: 'rest', catchAll: true, slots }], slots, runbooks: { build: { id: 'build', steps: [{ id: 'work', kind: 'agent', index: '/build.md' }] } }, code, waits, adapters, minFreeGb: 0, disk: () => 1e12 });
+  const ctl = createController(db, { lanes: [{ id: 'rest', catchAll: true, slots }], slots, runbooks: { build: { id: 'build', steps: [{ id: 'work', kind: 'agent', index: '/build.md' }] } }, code, waits, adapters, minFreeGb: 0, disk: () => 1e12, ...(rules ? { rules } : {}) });
   return { db, ctl };
 }
 const put = (db, id, more = {}, by) => db.upsertTicket({ id, source: 'local', title: id, job: 'build', intent: 'open', blockers: [], ...more }, by && { by });
@@ -42,6 +42,20 @@ test('a run that waits on a closed ticket starts at most once more, then the tic
   assert.match(hold.text, /^held: nothing changed since its last run ended \(/);
   assert.equal(alarms(db).length, 1, 'one report to the failure route');
   assert.equal(alarms(db)[0].count, 1);
+});
+
+test('a ticket held while the ticket it waits for is still open raises no fault report', async () => {
+  const { db, ctl } = factory({ slots: 2 });
+  put(db, 'D');
+  put(db, 'W');
+  await ctl.tick();
+  const first = db.runsIn('running').find(r => r.ticket === 'W');
+  assert.ok(first);
+  withdraw(db, first, 'waits', ['D']);
+  for (let i = 0; i < 3; i++) await ctl.tick();
+  assert.equal(db.runsOf('W').length, 1, 'no new start');
+  assert.equal(holdReason(db, db.ticket('W')).code, 'unchanged');
+  assert.equal(alarms(db).length, 0, 'it names the open ticket it waits for: no fault report');
 });
 
 test('a changed text, then an answer, each start the ticket once', async () => {
@@ -324,4 +338,49 @@ test('a review the engine takes back (reopenDone by the engine) or opens by setI
   await new Promise(r => setTimeout(r, 5));
   put(db, 'R', { intent: 'open' }); // a person opened it
   assert.equal(restartCheck(db, db.ticket('R'), {}).rule, 'f');
+});
+
+test('a ticket heat stopped starts again on a machine that is not hot, and waits when only the hot machine fits (OSS-5911)', async () => {
+  const h = factory();
+  put(h.db, 'W');
+  await h.ctl.tick();
+  const hr = open1(h.db);
+  h.db.setHeat({ total: 1, reason: 'hot', machines: ['this machine'] });
+  withdraw(h.db, hr, 'heat', ['this machine'], { cap: 1 });
+  const t = h.db.ticket('W');
+  const held = restartCheck(h.db, t, { elsewhere: () => false });
+  assert.equal(held.ok, false, 'tied to the hot machine: it waits');
+  assert.match(held.cause, /this machine/, 'the card names the hot machine');
+  assert.equal(restartCheck(h.db, t, { elsewhere: on => on.includes('this machine') }).rule, 'c', 'a free slot elsewhere: it starts');
+  h.db.setHeat({ total: 1, reason: 'hot', machines: ['the other machine'] });
+  assert.equal(restartCheck(h.db, t, { elsewhere: () => false }).rule, 'c', 'the machine that stopped it is cool now');
+});
+
+test('the start of a heat-stopped ticket is refused on the hot machine and allowed elsewhere (OSS-5911)', async () => {
+  const h = factory();
+  put(h.db, 'W');
+  await h.ctl.tick();
+  withdraw(h.db, open1(h.db), 'heat', ['this machine'], { cap: 1 });
+  h.db.setHeat({ total: 1, reason: 'hot', machines: ['this machine'] });
+  const t = h.db.ticket('W');
+  const at = where => restartCheck(h.db, t, { placed: true, elsewhere: on => (on.includes('this machine') ? where !== 'local' : where === 'local') }).ok;
+  assert.equal(at('local'), false, 'not placed on the hot machine again');
+  assert.equal(at('remote'), true);
+  assert.equal(at('burst'), true);
+});
+
+test('a refused start with a place to file writes its fault record first, so the fix is filed and no fault-record alarm is raised', async () => {
+  const rules = { filing: { alarms: { under: 'FIXES', repo: 'engine' } } };
+  const { db, ctl } = factory({ rules });
+  put(db, 'FIXES', { job: 'review' });
+  put(db, 'C', { intent: 'closed' });
+  put(db, 'W');
+  await ctl.tick();
+  const first = open1(db);
+  withdraw(db, first, 'waits', ['C']);
+  for (let i = 0; i < 4; i++) await ctl.tick();
+  assert.equal(db.alarms().filter(a => a.key === 'fault-record').length, 0, 'no fault-record alarm');
+  const rec = db.keyed(`fault:${first.id}:start:`).filter(e => e.kind === 'fault');
+  assert.equal(rec.length, 1, 'one record for the refused start');
+  assert.equal(rec[0].body.code, 'restart-unchanged');
 });

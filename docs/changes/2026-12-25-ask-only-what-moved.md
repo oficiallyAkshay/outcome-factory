@@ -1,0 +1,1 @@
+**The engine asks GitHub less about old pull requests.** A look at the waiting pull requests asked for the runs of each one that the repository's newest 100 runs no longer held, every time, also when all of them had ended. One busy repository made 30 of 100 calls that way. Such a pull request is now asked about when a message names it, or after 5 minutes.

@@ -1,0 +1,7 @@
+{
+  "filing": { "side": true, "ownClock": true },
+  "report": { "side": true, "ownClock": true },
+  "posthog-watch": { "side": true, "ownClock": true },
+  "proof-check": { "side": true, "ownClock": true, "needs": ["board-data"] },
+  "review": { "side": true, "needs": ["board-data"] }
+}

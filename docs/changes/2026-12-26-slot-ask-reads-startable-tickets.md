@@ -1,0 +1,1 @@
+A slot plan for one waiting run now goes over the tickets that can start, not every open ticket, and the count of side jobs is read once for each change of the board: with 142 waiting runs on a board of 8,000 tickets, a pass of asks takes about 10 ms instead of 175 ms.

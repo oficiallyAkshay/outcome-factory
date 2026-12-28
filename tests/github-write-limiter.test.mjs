@@ -94,11 +94,9 @@ test('each write of the GitHub adapter takes its turn, and is on the limiter rec
   await hub.startRelease();
   await hub.deleteBranch('b');
   await hub.release({ tag: 'v1' });
-  await hub.rerun('https://github.com/o/r/actions/runs/9/job/1');
-  await hub.disarmMerge(4);
-  await hub.updateBranch(4);
+  await hub.rerunMain(9);
   const turns = f.db.limitLogs({ service: 'github', event: 'turn' }).map(x => x.kind);
-  assert.deepEqual(turns, ['status', 'pr.close', 'workflow.run', 'branch.delete', 'release.create', 'run.rerun', 'pr.merge', 'pr.update']);
+  assert.deepEqual(turns, ['status', 'pr.close', 'workflow.run', 'branch.delete', 'release.create', 'run.rerun']);
   assert.equal(r.calls.filter(c => c[1] === 'pr' || c[1] === 'api' || c[1] === 'workflow' || c[1] === 'release' || c[1] === 'run').length > 0, true);
 });
 

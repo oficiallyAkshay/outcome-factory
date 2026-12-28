@@ -61,3 +61,20 @@ test('the shared handle is not part of a job handle', () => {
   job.ticket('K').title = 'mine';
   db.close();
 });
+
+test('the waiting step of a run follows each write, and the step of another run keeps its parsed form', () => {
+  const db = board();
+  db.upsertTicket({ id: 'L', source: 'test', title: 'more work' });
+  db.startRun({ id: 'L#1', ticket: 'L', job: 'build', lane: 'm', ttl: 60_000, owner: 'me', runbook: { id: 'build', steps: [{ id: 'w', kind: 'wait' }] } });
+  assert.equal(db.shared.waitingStep('L#1'), undefined);
+  const k = db.shared.waitingStep('K#1');
+  db.setStep('L#1', 'build/w', 'waiting', { until: { kind: 'time', at: 8e12 } });
+  assert.deepEqual(db.shared.waitingStep('L#1'), db.waitingStep('L#1'));
+  assert.equal(db.shared.waitingStep('L#1').output.until.at, 8e12);
+  assert.equal(db.shared.waitingStep('K#1'), k, 'not parsed again');
+  db.setStep('K#1', 'build/w', 'waiting', { until: { kind: 'time', at: 7e12 } });
+  assert.equal(db.shared.waitingStep('K#1').output.until.at, 7e12);
+  db.setStep('K#1', 'build/w', 'done');
+  assert.equal(db.shared.waitingStep('K#1'), undefined);
+  assert.equal(db.waitingStep('K#1'), undefined);
+});

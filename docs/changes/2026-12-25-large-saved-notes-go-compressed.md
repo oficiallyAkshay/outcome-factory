@@ -1,0 +1,1 @@
+Saved notes over the size a job on another machine takes now go along whole, compressed, with the one command that writes them back, so a run no longer stays on the engine's Mac for their size alone; notes still too large compressed keep the step on that Mac with the reason.

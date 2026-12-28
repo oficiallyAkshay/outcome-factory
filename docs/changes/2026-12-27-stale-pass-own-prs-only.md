@@ -1,0 +1,1 @@
+The stale pass no longer lists or merges a pull request opened from a fork. It treats a pull request as the engine's own only when its head repository is the base repository and its branch starts with the engine prefix.

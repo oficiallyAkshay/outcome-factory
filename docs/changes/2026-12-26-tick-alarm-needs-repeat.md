@@ -1,0 +1,1 @@
+A single failed engine tick no longer raises the engine:tick alarm. The alarm now stands only after failed ticks repeat for five minutes, so a locked database that clears by the next tick leaves no raise and no recovery.

@@ -1,0 +1,1 @@
+Add `outcome-factory trial run reader`, which replays at least 5,000 changes on a copy of the board and compares every answer of the front process with a full read. Live samples now count one by one, and a bad one puts the old way back. An update no longer drops the pass of the front process.

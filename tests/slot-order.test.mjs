@@ -1,6 +1,7 @@
 // Runs that wait for a slot of this machine go in order: a run whose change is built first, then the run that waited longest for a slot,
 // counted from the first time it found none (kept with the run, so a restart keeps it). Live, 2026-12-23: a new build took the slot
 // that two finished changes had waited for.
+import { recordNeed } from '../src/needs.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync } from 'node:fs';
@@ -10,7 +11,7 @@ import { open } from '../src/db.mjs';
 import { createController } from '../src/controller.mjs';
 import { explainer } from '../src/router.mjs';
 import { layoutOf } from '../src/lanes.mjs';
-import { remoteOf, HERE } from '../adapters/agent/remote.mjs';
+import { remoteOf } from '../adapters/agent/remote.mjs';
 
 const T = (id, more = {}) => ({ id, source: 'test', job: 'build', repo: 'x', outcome: 'o1', ...more });
 const push = { id: 'push', kind: 'code', run: 'push' };
@@ -34,12 +35,12 @@ function waiting(db, id, { built = false, ends = 5, n = 1, ...more } = {}) {
   db.setStep(run, 'build/make', 'done', { status: 'done' });
   db.setStep(run, 'build/push', 'waiting', { until: { kind: 'time', at: db.now() + ends } });
   assert.ok(db.moveRun(run, ['running'], 'waiting'));
-  db.kv(`${HERE}${id}`, 'its step needs the Mac screen');
+  recordNeed(db, id, ['signed-in-browser'], { why: 'its step needs the Mac screen' });
   return run;
 }
 function holder(db, id) {
   db.upsertTicket(T(id));
-  db.kv(`${HERE}${id}`, 'a step needs the Mac screen');
+  recordNeed(db, id, ['signed-in-browser'], { why: 'a step needs the Mac screen' });
   assert.ok(db.startRun({ id: `${id}#1`, ticket: id, job: 'build', lane: 'x', ttl: 60_000, runbook: plain }));
   return `${id}#1`;
 }

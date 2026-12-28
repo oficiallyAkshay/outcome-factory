@@ -1,0 +1,1 @@
+The cell image now holds the start check file its receiver reads. The images 5.4.0 and 5.4.1 left it out, so a receiver started from them stopped at once and never answered. A test now fails when the receiver reads a file the image does not copy.

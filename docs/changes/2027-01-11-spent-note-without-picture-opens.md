@@ -1,0 +1,1 @@
+A feature note that a cut makes plain but that still has no drawn picture no longer stops the run after its send-backs: the pull request opens as a feature with no note, as it does for a note no cut can mend.

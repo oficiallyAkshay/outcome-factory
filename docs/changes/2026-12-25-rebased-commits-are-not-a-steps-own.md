@@ -1,0 +1,1 @@
+A step whose worktree rebased onto a base that a timed job had moved no longer counts that job's commit as its own push: only the commits the worktree made itself are held against the `directPaths` allowance, so the run no longer stops with the base-moved fault.
