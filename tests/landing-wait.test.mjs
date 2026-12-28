@@ -10,7 +10,7 @@ import { createController } from '../src/controller.mjs';
 import { builtins } from '../src/steps.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
-import { LAND, landWait, MERGE_WAIT } from '../src/landing.mjs';
+import { LAND, landWait, MERGE_WAIT, KEEP_ON_PR } from '../src/landing.mjs';
 import { takeInstructions, giveInstructions } from '../src/questions.mjs';
 import { recordHandled } from '../src/step-fails.mjs';
 
@@ -33,6 +33,7 @@ function world({ turns, slots = 1 }) {
   w.hub = hub;
   const agent = { limitMs: () => 7_200_000, run: async call => {
     if (call.ticket.id !== 'A-1') { w.others.push(call.ticket.id); return { status: 'done', noChange: true, result: 'x', met: [{ line: 1, evidence: 'read back' }], leftOut: [], proof: { sessionId: 'o' } }; }
+    if (call.instructions?.join('\n').includes(KEEP_ON_PR)) throw Object.assign(new Error('agent waiting'), { kind: 'fatal', proof: { sessionId: 's1' }, waiting: { on: [], reason: 'pushed', condition: WORD } }); // sent back to stay on its pull request, it still ends its turn
     w.calls.push(call);
     const end = await turns[Math.min(w.calls.length, turns.length) - 1](w);
     if (end === 'done') return { status: 'done', result: 'added the sum', met: [{ line: 1, evidence: 'read back' }], leftOut: [], proof: { sessionId: 's1' } };
