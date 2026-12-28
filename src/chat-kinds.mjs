@@ -13,6 +13,7 @@
 // The app reads the contracts from GET /api/chats/contracts, so there is one list. An act is run only when the owner presses it, through
 // its own route: the service never runs one, and `by` is always 'owner'.
 import { questionBlocks, chatImages } from './question-chat.mjs';
+import { proofBlocks } from './chat-record.mjs';
 
 const PART = ['kind', 'noun', 'reads', 'example', 'files', 'closed', 'acts'];
 const ROUTE = /^(GET|POST|PUT|PATCH|DELETE) \/api\/\S+$/;
@@ -69,7 +70,6 @@ export const QUESTION = {
 // A proof is an outcome and the key of its line, written `<outcome>:<key>`: an edited proof keeps the key, so it keeps its chat.
 export const splitProof = id => { const i = String(id).indexOf(':'); return i < 1 ? null : { outcome: id.slice(0, i), key: id.slice(i + 1) }; };
 const lineOfProof = (db, id) => { const p = splitProof(id); return p && db.ticket(p.outcome) ? db.lines(p.outcome).find(l => l.key === p.key) ?? null : null; };
-const short = (v, n = 1500) => String(typeof v === 'string' ? v : JSON.stringify(v ?? null)).slice(0, n);
 export const PROOF = {
   kind: 'proof',
   noun: 'proof',
@@ -79,11 +79,7 @@ export const PROOF = {
   reads(db, id) {
     const l = lineOfProof(db, id), p = splitProof(id);
     if (!l) return { blocks: [] };
-    return { blocks: [
-      `[line] ${JSON.stringify({ outcome: p.outcome, line: l.line, key: l.key, text: l.text, detail: l.detail ?? null })}`,
-      `Proof:\n${l.proof ? short(l.proof, 3000) : '(none)'}`,
-      `State and last reading:\n${short({ state: l.state, value: l.value ?? null, evidence: l.evidence ?? null, next: l.next ?? null, removed: l.removed ?? null })}`,
-    ] };
+    return { blocks: proofBlocks(db, p.outcome, l) };
   },
   closed(db, id) {
     const l = lineOfProof(db, id);
