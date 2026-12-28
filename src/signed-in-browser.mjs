@@ -385,10 +385,32 @@ export const restarted = (began, now) => !!began && began !== now;
 // A run marks the browser used (at its start, while it runs, and at its end).
 export const markUsed = (browser, { home = homedir(), now = Date.now } = {}) => { if (browser?.app && browser.profileDir) touch(recordFile(browser, home), now); };
 
+// Why the routine check closed the browser to new runs, or null (the note is in the state folder, beside browser-starts.jsonl).
+export function closedWhy(browser, deps = {}) {
+  try { return JSON.parse(readFileSync(join(dirname(startsFile({ ...deps, browser })), 'browser-closed.json'), 'utf8')).why ?? null; } catch { return null; }
+}
+// What the routine check reads and orders, for the browser the engine started: its process list, its keeper and its quiet and planted looks.
+export function healthTools(browser, { home = homedir(), stateDir, running = () => false, ...deps } = {}) {
+  const rec = () => { const r = readRecord(recordFile(browser, home)); return r && alive(r.pid) ? r : null; };
+  const order = (name, body) => { const k = rec()?.keeper; if (!k) return Promise.reject(new Error('no keeper')); return keeperOrder(k, name, body, deps); };
+  const program = chromePath();
+  return {
+    list: deps.list ?? psList,
+    isTesting: c => /Chrome for Testing/.test(c) || (!!program && String(c).startsWith(program)),
+    tabs: async () => (rec()?.keeper ? (await order('orphans', {})).tabs : []),
+    sweep: () => order('sweep', {}),
+    running,
+    quiet: pid => quietChecks(pid, null, deps),
+    plant: async () => { const k = rec()?.keeper; return k ? plantLook(browser, k, 'check', null, { ...deps, stateDir, home }) : null; },
+  };
+}
 // The agent environment, starting the browser when it is set to be started.
 // A run with no browser need starts none: it only learns of one already running (or why there is none).
 export async function startedEnv(browser, deps, { need = true } = {}) {
   if (!need) return browserEnv(browser?.profileDir ? workerOf(browser, deps?.home) : browser, deps);
+  // The routine check (src/browser-health.mjs) closes the browser to new runs while one of its parts 3 to 6 fails: the run waits and starts again.
+  const closed = deps?.ignoreClosed ? null : closedWhy(browser, deps);
+  if (closed) throw down(`the hourly check closed it until it passes: ${closed}`);
   try {
     const r = await ensureBrowser(browser, deps);
     if (!r.ok) return { OF_BROWSER_ERROR: r.reason };

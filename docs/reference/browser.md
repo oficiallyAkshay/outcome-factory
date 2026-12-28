@@ -40,7 +40,7 @@ A page that asks for a sign-in anyway ends the run blocked with the app's name. 
 
 ## Writes
 
-A change to a live app works only when the ticket names it. The keeper's guard holds every request of every tab, pop-up, frame and service worker of the worker browser at the browser's network layer, and lets only these out: GET, HEAD and OPTIONS; pages on this machine (`127.0.0.1`, `localhost`) except the engine's own port and any address the settings give to an app; addresses an app lists in `reads` or `keepAlive`; and a change the ticket's browser block names (`app`, `method`, `path`, `*` for one part of a path) while its `times` is not used up. `times` is counted for the ticket, so a step that starts again never sends a change twice. The browser's debugging port is refused for every request. A web socket is refused unless the app sets `wsReads`. Sites of banks, brokers, crypto, payment companies and tax offices are refused for every request and cannot be named on a ticket: the engine ships a short list and `refusedSites` in the settings only adds to it, and the cookie import leaves their cookies out. A refused request gets a 403 whose text names the method and address (never a query, body or cookie), and is written once on the ticket. A GET that changes data cannot be told from a read: the sign-out addresses are the one named case. A web socket opened by a worker, and one opened by a page before its response reached the guard, are not stopped. At each start of the browser, and at each hourly look, the keeper plants one change on a page of its own under a made-up app name, on a route that changes each time (click, form, pop-up, frame, service worker, beacon, web socket, refused site); if it arrives, or the guard did not see it, the browser is ended and no run gets a tab. The result is `guard` and `route` in `browser-starts.jsonl`.
+A change to a live app works only when the ticket names it. The keeper's guard holds every request of every tab, pop-up, frame and service worker of the worker browser at the browser's network layer, and lets only these out: GET, HEAD and OPTIONS; pages on this machine (`127.0.0.1`, `localhost`) except the engine's own port and any address the settings give to an app; addresses an app lists in `reads` or `keepAlive`; and a change the ticket's browser block names (`app`, `method`, `path`, `*` for one part of a path) while its `times` is not used up. `times` is counted for the ticket, so a step that starts again never sends a change twice. The browser's debugging port is refused for every request. A web socket is refused unless the app sets `wsReads`. Sites of banks, brokers, crypto, payment companies and tax offices are refused for every request and cannot be named on a ticket: the engine ships a short list and `refusedSites` in the settings only adds to it, and the cookie import leaves their cookies out. A refused request gets a 403 whose text names the method and address (never a query, body or cookie), and is written once on the ticket. A GET that changes data cannot be told from a read: the sign-out addresses are the one named case. A web socket is refused from a page's first script, a frame, a pop-up and a dedicated or service worker alike: the guard's script goes into each document with its response and into each worker before its first line, and the browser's blocked-address list is the second wall. One ticket at a time may hold changes for an app: a ticket whose browser block names `changes` for an app waits, as for any blocker, while another open run belongs to a ticket that names changes for the same app, and its card says which ticket it waits for. A ticket that only reads never waits for this. At each start of the browser, and at each hourly look, the keeper plants one change on a page of its own under a made-up app name, on a route that changes each time (click, form, pop-up, frame, service worker, beacon, web socket, web socket from a worker, refused site); if it arrives, or the guard did not see it, the browser is ended and no run gets a tab. The result is `guard` and `route` in `browser-starts.jsonl`.
 
 ## Clean-up
 
@@ -48,9 +48,26 @@ The engine closes the tabs that runs leave open. It looks once a minute, and onl
 
 ## Checks
 
-- `browser check` reads the imported logins of each app in `apps` and says which have none or have expired. It opens no page.
+- `browser check` runs the routine check by hand and prints one line for each of its 6 parts (exit 1 on a fault). It starts no browser and opens no page. On a machine that is not a Mac, or with no browser set, it says "not set" and raises nothing.
 - `browser check --live` also opens one page of each app in a tab of its own and says whether the page shows a signed-in view.
 - `doctor` prints one line, `browser logins`: the time and result of the last import, the worker browser's state, and the last check. It reads the newest lines of `browser-imports.jsonl` and `browser-starts.jsonl` in the state folder, and says "none yet" for a missing file.
+
+## The routine check
+
+The engine checks the worker browser each hour, and once after an engine update or a new Chrome for Testing. It costs no model call, never opens a page in your Chrome and never reads your keychain. A check that takes longer than 30 seconds is stopped and counts as one fault of the check.
+
+| Part | Passes when |
+|---|---|
+| 1 folders | no data folder of a worker browser that is not running, and no temporary cookie copy older than 10 minutes |
+| 2 tabs | no tab and no download folder of a run that is not running |
+| 3 one-browser | at most one worker browser; it is Chrome for Testing and runs the worker's data folder |
+| 4 quiet | the quiet checks of the start pass |
+| 5 write-block | the write block stops a planted change, on the next route in turn (only when the browser runs already; the check does not start it) |
+| 6 import | the newest line of `browser-imports.jsonl` says the import worked with no prompt and left your cookie file the same |
+
+A fault of 1 or 2 is repaired at once and logged. A fault that is there again at the next check raises one alarm (`engine:browser`), not one an hour. A fault of 3, 4, 5 or 6 closes the browser to new runs until the check passes: a run that needs it waits, and nobody is asked. The note is `browser-closed.json` in the state folder.
+
+Every 15 minutes, for each app in `apps`, the engine does what a run does and changes nothing: it imports the app's cookies, opens the app's `checkPage` (else its `address`) in a tab of its own, looks for its `signedInMark`, plants one change for the write block, and closes the tab. It writes the records a run writes: a line in `browser-imports.jsonl`, a look in `browser-starts.jsonl` (`when: "run-end"`, with `guard` and `route`) and a line in `browser-runs.jsonl` with `run: "planted-<time>"`. A signed-out app is recorded and asks you nothing.
 
 ## Limits
 

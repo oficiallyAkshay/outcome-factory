@@ -123,3 +123,30 @@ test('a board that differs and never catches up is a bad reading, and one that c
   assert.equal(bad.ok, false);
   assert.equal(bad.differences, 1);
 });
+
+test('a row that moved by a clock, with no change number, is sent at the next catch-up and is no bad reading', async () => {
+  let clock = 0;
+  const board = { rows: [row('A', 1)], change: 5 };
+  let s;
+  const read = async () => ({ rows: board.rows.map(r => ({ ...r })), change: board.change });
+  // The clock moved row A at the read; the stream's catch-up sends it 4 s later, under the same change number.
+  const sleep = async ms => { clock += ms; if (clock >= 4000) await s.apply('5', 'ticket', row('A', 2)); };
+  s = createSampler({ read, peek: async () => board.change, now: () => clock, sleep });
+  await s.fill();
+  board.rows = [row('A', 2)]; board.change = 5;
+  const r = await s.sample();
+  assert.equal(r.differences, 0);
+  assert.equal(r.ok, true);
+});
+
+test('a row that stays different after the catch-up window is still a bad reading', async () => {
+  let clock = 0;
+  const board = { rows: [row('A', 1)], change: 5 };
+  const read = async () => ({ rows: board.rows.map(r => ({ ...r })), change: board.change });
+  const s = createSampler({ read, peek: async () => board.change, now: () => clock, sleep: async ms => { clock += ms; } });
+  await s.fill();
+  board.rows = [row('A', 2)];
+  const r = await s.sample();
+  assert.equal(r.differences, 1);
+  assert.equal(r.ok, false);
+});

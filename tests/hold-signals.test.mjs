@@ -34,6 +34,7 @@ const CASES = {
   tworepos: db => { goal(db, 'G'); db.upsertTicket({ id: 'K', source: 'test', title: 'Work K', parent: 'G', outcome: 'G', labels: ['repo:a', 'repo:b'] }); return db.ticket('K'); },
   norepo: db => { goal(db, 'G'); db.upsertTicket({ id: 'K', source: 'test', job: 'build', title: 'Work K', parent: 'G', outcome: 'G' }); db.addEntry({ ticket: 'K', kind: 'note', key: NO_REPO('K'), body: { text: 'no repo' } }); return db.ticket('K'); },
   blocked: db => { goal(db, 'G'); kid(db, 'B', 'G'); kid(db, 'K', 'G', { blockers: ['B'] }); return db.ticket('K'); },
+  appchange: db => { const b = '```browser\n{"apps":["shop"],"changes":[{"app":"shop","method":"POST","path":"/x"}]}\n```'; goal(db, 'G'); kid(db, 'B', 'G', { body: b }); kid(db, 'K', 'G', { body: b }); db.startRun({ id: 'B#1', ticket: 'B', job: 'build' }); return db.ticket('K'); }, // another open run holds changes for the same app
   kids: db => { goal(db, 'G'); kid(db, 'K', 'G'); return db.ticket('G'); },
   billing: db => { goal(db, 'G'); kid(db, 'K', 'G'); db.addEntry({ ticket: 'G', kind: 'finding', key: 'billing:r:1', body: { repo: 'r', round: 1, error: 'billing' } }); return db.ticket('K'); },
   unchanged: db => { goal(db, 'G'); kid(db, 'K', 'G'); db.startRun({ id: 'K#1', ticket: 'K', job: 'build' }); db.moveRun('K#1', ['running'], 'cancelling', { reason: 'withdrawn', by: 'waits' }); db.moveRun('K#1', ['cancelling'], 'cancelled'); db.noteEnd('K#1'); return db.ticket('K'); }, // run ended by a wait, nothing changed since

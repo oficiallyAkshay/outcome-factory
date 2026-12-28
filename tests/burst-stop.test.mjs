@@ -121,6 +121,8 @@ test('a cell Railway does not confirm gone raises one alarm', async () => {
     await p.tick(w.db, w.burst);
     assert.deepEqual(burstCells(w.db), []);
     assert.equal(w.db.alarms().filter(a => a.key.startsWith('burst:leak:')).length, 0, 'gone at last: the alarm clears');
+    const row = w.db.alarmRows().find(r => r.key.startsWith('burst:leak:'));
+    assert.deepEqual(JSON.parse(row.recovered_at ?? '[]'), [], 'a leak that healed itself is no recovery: the repeat rule never files a ticket for Railway lag');
   } finally { await s.close(); }
 });
 

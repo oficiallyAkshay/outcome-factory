@@ -95,7 +95,10 @@ import { reportsMissing } from '../src/report.mjs';
 import { raiseInstructionAlarms, checkInstructions } from '../src/instructions.mjs';
 import { privateWords, screenHistory, screenState } from '../src/screen.mjs';
 import { exec, runTree } from '../adapters/exec.mjs';
-import { checkBrowser, reapBrowser, tabCloser, lookAt, startupCleanup, watchBrowser } from '../src/signed-in-browser.mjs';
+import { checkBrowser, reapBrowser, tabCloser, lookAt, startupCleanup, watchBrowser, healthTools, startedEnv, cookieSource, cleanupRun, noteRun, startsFile, logLook } from '../src/signed-in-browser.mjs';
+import { chromePath } from '../scripts/chrome.mjs';
+import { readSite } from '../src/browser-live-check.mjs';
+import { runHealth, healthLine, plantedLooks, PLANT_EVERY_MS } from '../src/browser-health.mjs';
 import { browserCheckLive, exitCode as liveExitCode } from '../src/browser-live-check.mjs';
 import { settleStrays } from '../src/strays.mjs';
 import { landStale } from '../src/stale-prs.mjs';
@@ -817,6 +820,31 @@ const commands = {
     sched.interval(() => { reapBrowser(b.cfg.adapters?.agent?.browser).catch(e => console.error(`browser: ${e.message}`)); closeTabs(); watchBrowser(b.cfg.adapters?.agent?.browser, watched).catch(e => console.error(`browser: ${e.message}`)); }, 60_000).unref(); // the browser the engine started: ended once no run has used it for a while, and the tabs jobs left open closed
     // Each hour while the worker's browser runs: the quiet checks, one line in browser-starts.jsonl, and an end plus the alarm when one fails.
     sched.interval(async () => { try { await lookAt(b.cfg.adapters?.agent?.browser ?? {}, 'hourly', { deps: { stateDir: dirname(b.cfg.db) } }); } catch (e) { if (e?.browserDown) fault(b.db, 'browser', e); else console.error(`browser: ${e.message}`); } }, 60 * 60_000).unref();
+    // The routine check of the hidden browser (src/browser-health.mjs): each hour and once after an engine update or a new Chrome for Testing, at
+    // most one at a time, with the planted looks of each app every 15 minutes. No model call; a fault of the check goes the way of the browser alarm.
+    {
+      const stateDir = dirname(b.cfg.db), cfgOf = () => b.cfg.adapters?.agent?.browser, one = serial(e => console.error(`browser check: ${e.message}`));
+      const tools = () => healthTools(cfgOf(), { stateDir, running: id => holding.has(id) });
+      const base = () => ({ browser: cfgOf(), stateDir, ...tools(), onAlarm: a => fault(b.db, 'browser', new Error(a.text)), log: l => console.log(new Date().toISOString(), `browser check: ${l.parts.filter(p => !p.ok).map(p => `${p.name} ${p.fixed ? 'fixed' : 'fault'}`).join(', ') || 'all parts pass'}`) });
+      const seen = { key: null };
+      const keyNow = () => { try { return `${VERSION}|${chromePath()}`; } catch { return String(VERSION); } };
+      const check = one(() => runHealth(base()));
+      const looks = one(async () => {
+        const br = cfgOf(), apps = Object.keys(br?.apps ?? {});
+        if (!br?.app || !apps.length) return;
+        const t = tools(), file = startsFile({ stateDir, browser: br });
+        await plantedLooks({ ...base(), apps,
+          start: (run, app) => { noteRun(br, { run, ticket: null, apps: [app] }); return startedEnv(br, { id: run, stateDir, ignoreClosed: true, cookies: cookieSource(br, [app], { stateDir }) }); },
+          readPage: async (env, app) => { const a = br.apps[app]; if (!a?.signedInMark || !(a.checkPage ?? a.address)) return { ok: false, why: 'no check page or mark is set for this app' }; return readSite(env.OF_BROWSER_CDP, { address: a.checkPage ?? a.address, signedInMark: a.signedInMark }); },
+          plant: () => t.plant(),
+          lookLine: l => logLook(file, l),
+          cleanup: (run, app) => cleanupRun(br, { run, apps: [app], ticket: null }, { stateDir }) });
+      });
+      sched.interval(check, 60 * 60_000).unref();
+      sched.interval(() => { const k = keyNow(); if (seen.key !== k) { seen.key = k; check(); } }, 10 * 60_000).unref(); // the first look after the engine's start, and one more when the version or Chrome for Testing changes
+      setTimeout(() => { seen.key = keyNow(); check(); }, 90_000).unref();
+      sched.interval(looks, PLANT_EVERY_MS).unref();
+    }
     trialGuard({ file: trialFile(b.cfg.db), root }).register();
     for (const name of ['light-window', 'sleep']) { const g = trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) }); sched.interval(serial(e => console.error(`${name} reading: ${e.message}`))(() => liveBase && liveReading(g, name, liveBase, token)), 60_000).unref(); }
     { const g = trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) }); sched.interval(serial(e => console.error(`watcher reading: ${e.message}`))(() => watcherReading(g, dirname(resolve(b.cfg.db)))), 60_000).unref(); }
@@ -1125,8 +1153,15 @@ const commands = {
   // The signed-in Chrome of adapters.agent.browser: prints its debugging address, or why a session may not attach (exit 1).
   // `browser check --live --sites <file>`: the owner's cookies imported into the worker's browser, 9 checks (docs/reference/browser.md).
   async browser([sub] = []) {
+    if (sub === 'check' && !o.live) {
+      // The routine check by hand: one line for each part (exit 1 on a fault). It starts no browser and opens no page.
+      const cfg = loadConfig(o.config), br = cfg.adapters?.agent?.browser, stateDir = dirname(resolve(cfg.db));
+      const r = await runHealth({ browser: br, stateDir, ...(br?.app ? healthTools(br, { stateDir }) : {}), alarm: () => {}, running: () => true });
+      for (const l of healthLine(r)) console.log(l);
+      if (!r.ok) process.exitCode = 1;
+      return;
+    }
     if (sub === 'check') {
-      if (!o.live) return console.log('usage: browser check --live --sites <file>');
       try {
         const cfg = loadConfig(o.config);
         process.exitCode = liveExitCode(await browserCheckLive({ config: cfg, sitesFile: o.sites, stateDir: dirname(resolve(cfg.db)) }));

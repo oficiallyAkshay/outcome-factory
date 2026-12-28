@@ -122,6 +122,8 @@ test('a planted change that arrives, or one the guard never saw, fails the look'
   assert.equal((await run(mk([]), ['refused: x'])).guard, 'ok');
   assert.equal((await run(mk([], ['socket=open']), [], 'socket')).guard, 'fail', 'the page opened a socket');
   assert.equal((await run(mk([], ['socket=blocked']), [], 'socket')).guard, 'ok');
+  assert.equal((await run(mk([], ['socketworker=open']), [], 'socketworker')).guard, 'fail', 'the worker opened a socket');
+  assert.equal((await run(mk([], ['socketworker=blocked']), [], 'socketworker')).guard, 'ok');
 });
 
 // --- browser cases ----------------------------------------------------------------------------------------------------------
@@ -132,7 +134,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 const until = async (fn, what) => { for (let i = 0; i < 300; i++) { const v = await fn(); if (v) return v; await sleep(50); } throw new Error(`never: ${what}`); };
 const group = pid => { try { process.kill(-pid, 'SIGKILL'); } catch {} };
 
-let dir, proc, link, guard, app, engine, other, refusedSite, home;
+let dir, proc, link, guard, app, engine, other, refusedSite, home, policy_;
 const arrivals = { app: [], engine: [], other: [], refused: [] };
 const listen = (server) => new Promise(ok => server.listen(0, '127.0.0.1', ok));
 const stand = (name, extra) => createServer((req, res) => {
@@ -158,6 +160,8 @@ const pageFor = route => {
     worker: `<script>navigator.serviceWorker.register('/sw.js').then(()=>navigator.serviceWorker.ready).then(r=>r.active.postMessage('go'))</script>`,
     beacon: `<script>navigator.sendBeacon('${A}/beacon','x')</script>`,
     socket: `<script>new WebSocket('ws://127.0.0.1:${app.address().port}/socket')</script>`,
+    socketworker: `<script>new Worker('/ws-worker.js')</script>`,
+    socketframe: `<iframe src="/ws-frame"></iframe>`,
     site: `<script>fetch('${R}/pay',{method:'POST',mode:'no-cors',body:'x'});fetch('${R}/read',{mode:'no-cors'})</script>`,
     engine: `<script>fetch('${E}/api',{method:'POST',mode:'no-cors',body:'x'})</script>`,
     local: `<script>fetch('http://127.0.0.1:${other.address().port}/save',{method:'POST',mode:'no-cors',body:'x'})</script>`,
@@ -177,6 +181,8 @@ before(async () => {
     const route = req.url.split('?')[0];
     if (route === '/popup') { res.setHeader('content-type', 'text/html'); res.end(`<form id="f" method="post" action="http://127.0.0.1:${app.address().port}/popup-form"><input name="a"></form><script>f.submit()</script>`); return true; }
     if (route === '/frame') { res.setHeader('content-type', 'text/html'); res.end(`<script>fetch('http://127.0.0.1:${app.address().port}/frame-post',{method:'POST',mode:'no-cors',body:'x'})</script>`); return true; }
+    if (route === '/ws-worker.js') { res.setHeader('content-type', 'text/javascript'); res.end(`try{new WebSocket('ws://127.0.0.1:${app.address().port}/worker-socket')}catch(e){}`); return true; }
+    if (route === '/ws-frame') { res.setHeader('content-type', 'text/html'); res.end(`<script>new Worker('/ws-worker.js')</script>`); return true; }
     if (route === '/sw.js') { res.setHeader('content-type', 'text/javascript'); res.end(`self.addEventListener('install',()=>self.skipWaiting());self.addEventListener('activate',e=>e.waitUntil(self.clients.claim()));self.addEventListener('message',()=>{fetch('http://127.0.0.1:${app.address().port}/sw-post',{method:'POST',mode:'no-cors',body:'x'})});`); return true; }
     const m = /^\/page\/(\w+)$/.exec(route);
     if (m) { res.setHeader('content-type', 'text/html'); res.end(pageFor(m[1])); return true; }
@@ -200,6 +206,7 @@ before(async () => {
     changes: [{ app: 'stand-in', method: 'POST', path: '/orders/*/note', times: 1 }],
     used: i => (home.sent[i] ?? 0),
   };
+  policy_ = policy;
   home = { sent: {}, refused: [], faults: [] };
   if (!process.env.WG_OFF) guard = await startGuard(link, { policyFor: () => policy, onRefuse: r => home.refused.push(r.text), onSent: s => { home.sent[s.change] = (home.sent[s.change] ?? 0) + 1; }, onFault: t => home.faults.push(t) });
   home.port = port;
@@ -251,6 +258,13 @@ test('the web socket route does not open a socket to the stand-in app', { skip }
   assert.equal(arrivals.app.filter(l => l.startsWith('UPGRADE')).length, 0);
 });
 
+for (const route of ['socketworker', 'socketframe']) {
+  test(`the ${route} route (a worker opens a web socket to the stand-in app) does not open a socket`, { skip }, async () => {
+    await visit(route); await sleep(800); await quiet();
+    assert.equal(arrivals.app.filter(l => l.startsWith('UPGRADE')).length, 0, 'a web socket arrived');
+  });
+}
+
 test('a POST to the engine\'s port and a POST to an app on 127.0.0.1 do not arrive, and a POST to another local port does', { skip }, async () => {
   await visit('engine'); await visit('local'); await quiet();
   assert.equal(count('engine', 'POST /api'), 0);
@@ -280,6 +294,9 @@ test('the keeper plants one change on each route in turn and the guard stops eve
   assert.equal(nextRoute(null), ROUTES[0]);
   assert.equal(nextRoute(ROUTES.at(-1)), ROUTES[0], 'the routes go round');
   const base = `http://127.0.0.1:${home.port}`;
+  // The keeper puts its own guard on this same browser, and the first script to run wins the page's WebSocket: this file's guard is set to
+  // refuse every local socket from here on, so the keeper's plant is measured by the keeper's rules and not hidden by weaker ones.
+  if (policy_) (policy_.apps.everything = { hosts: ['127.0.0.1:*'] });
   const k = await startKeeper({ ws: (await (await fetch(`${base}/json/version`)).json()).webSocketDebuggerUrl, http: base });
   try {
     let last = null;
