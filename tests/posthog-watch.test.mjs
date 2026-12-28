@@ -346,3 +346,22 @@ test('faults --reports prints one number a proof can read; --list adds the group
   assert.equal(listed[0], '3');
   assert.ok(listed.length > 1 && /^groups not listed:/.test(listed[1]));
 });
+
+test('the report count is read on the engine clock with the watcher ticket stopped, and files nothing', async () => {
+  const { db, calls, reads, engine, pass } = install();
+  db.upsertTicket({ id: 'W', source: 's', job: JOB, intent: 'cancelled', title: 'Watch PostHog',
+    body: 'Watch PostHog.\nVault item: Vault / Analytics item\nFix outcome: F\nLook every: 4 hours\n\n## Done when\n- No fault is seen for 30 days' });
+  const tickets = db.tickets().length;
+  assert.equal(db.kvJson(REPORTS_KEY), null, 'no look has read PostHog yet');
+  await pass(engine());
+  const stored = db.kvJson(REPORTS_KEY);
+  assert.ok(stored && Number.isInteger(stored.count) && stored.senders && stored.at, 'reports:last is stored');
+  assert.deepEqual(stored.count, reportCount(FAULTS, { now: T0 }).count, 'the count is the one reportCount gives');
+  assert.deepEqual(reads[0].map(s => [s.vault, s.item]), [['Vault', 'Analytics item'], ['Vault', 'Analytics item']], 'it reads the watcher item');
+  assert.equal(calls.length, 1, 'one query: the faults');
+  assert.equal(db.findings('W').length, 0, 'no finding');
+  assert.equal(db.entries('W', 'question').length, 0, 'no question');
+  assert.equal(db.tickets().length, tickets, 'no ticket');
+  assert.equal(db.runsOf('W').length, 0, 'the stopped watcher does not run');
+  assert.equal(reportsLines(db).includes('no look has read PostHog yet'), false);
+});

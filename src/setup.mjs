@@ -10,13 +10,14 @@ import { checkBrowser, browserLine, NO_BROWSER } from './signed-in-browser.mjs';
 import { exec } from '../adapters/exec.mjs';
 import { PRESETS } from '../adapters/agent/cli.mjs';
 import { ghToken, READY_LABEL } from '../adapters/tracker/github-issues.mjs';
+import { trackerOf } from '../adapters/tracker/index.mjs';
 import { claudeStatus } from '../adapters/agent/claude-env.mjs';
 import * as platform from '../adapters/platform/index.mjs';
 import { loadConfig, DEFAULTS } from './config.mjs';
 import { checkConfig } from './workflows.mjs';
 import { screenState } from './screen.mjs';
 import { spillproofOn, SPILLPROOF_LINE } from './spillproof.mjs';
-import { DatabaseSync } from 'node:sqlite';
+import { openReader } from './db.mjs';
 import { createKernel } from './github-kernel.mjs';
 
 // The reason the last boot failed (a bad migration, a bad runbook, a port in use) sits in a file beside the database, where
@@ -31,7 +32,7 @@ export function engineFaults(dbPath) {
     let db;
     // A reader never writes: open() would migrate the database of an engine that still runs the old version.
     try {
-      db = new DatabaseSync(dbPath, { readOnly: true });
+      db = openReader(dbPath);
       out.push(...db.prepare(`SELECT text, count FROM alarms WHERE key NOT LIKE 'tracker:%' AND count>0 AND text<>'' ORDER BY last DESC, key`).all().map(a => `${a.text} (x${a.count})`));
       // The disk and load guard's reason is in the API only: nothing clears it when the engine stops.
       const meta = k => db.prepare('SELECT value FROM meta WHERE key=?').get(k)?.value;
@@ -118,9 +119,9 @@ export async function doctor(configPath, { run = exec, env = process.env, node =
   const tracker = cfg?.adapters.tracker;
   if (!tracker || tracker.kind === 'local') line('tracker key', true, 'local board: tickets live in the work database');
   else {
-    const name = tracker.kind === 'github-issues' ? 'GITHUB_TOKEN' : `${tracker.kind.toUpperCase()}_API_KEY`;
+    const found = trackerOf(tracker.kind), name = found?.keyEnv ?? `${tracker.kind.toUpperCase()}_API_KEY`;
     const key = tracker.apiKey || env[name];
-    if (tracker.kind !== 'github-issues') line('tracker key', !!key, key ? `${name} found` : `${name} not found`, `export ${name}`);
+    if (!found?.signIn) line('tracker key', !!key, key ? `${name} found` : `${name} not found`, `export ${name}`);
     else {
       // GitHub Issues: with no key the adapter uses the gh sign-in. The issues hold the work, so the repository must be private.
       const gh = key ? '' : tokenOf();

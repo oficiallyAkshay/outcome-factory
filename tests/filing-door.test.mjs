@@ -392,3 +392,22 @@ test('a plan ticket takes a browser object: the door writes the block, and an un
     assert.match(filed.body, /Add the route\./, 'the ticket keeps its words');
   } finally { srv.close(); }
 });
+
+test('a plan whose outcome has the title of an open outcome under the same parent is refused as a twin; the same plan again, a new title and another parent pass', async () => {
+  const { db, srv, send } = await engine({ seed: db => { db.upsertTicket(head('R-1', 'R')); } });
+  try {
+    const first = await send(plan({ key: 'round-one', outcome: { ...plan().outcome, title: 'Parent: Pool Fixes: Design (Dec 27)', parent: 'R-1' } }));
+    assert.equal(first.http, 200, JSON.stringify(first.faults));
+    const again = await send(plan({ key: 'round-one-second', outcome: { ...plan().outcome, title: 'Parent: Pool Fixes: Design (Dec 27)', parent: 'R-1' } }));
+    assert.equal(again.http, 422);
+    assert.deepEqual(again.faults.map(f => f.rule), ['twin']);
+    assert.match(again.faults[0].text, new RegExp(`${first.receipt.outcome} under R-1 already holds the title`));
+    assert.equal(db.children('R-1').length, 1, 'nothing is written');
+    const same = await send(plan({ key: 'round-one', outcome: { ...plan().outcome, title: 'Parent: Pool Fixes: Design (Dec 27)', parent: 'R-1' } }));
+    assert.equal(same.http, 200, 'the same plan sent again is no twin of its own outcome');
+    const named = await send(plan({ key: 'round-one-other', outcome: { ...plan().outcome, title: 'Parent: Pool Fixes: Design, the rest (Dec 27)', parent: 'R-1' } }));
+    assert.equal(named.http, 200, JSON.stringify(named.faults));
+    const other = await send(plan({ key: 'elsewhere', outcome: { ...plan().outcome, title: 'Parent: Pool Fixes: Design (Dec 27)' } }));
+    assert.equal(other.http, 200, 'the same title under no parent is no twin');
+  } finally { srv.close(); }
+});

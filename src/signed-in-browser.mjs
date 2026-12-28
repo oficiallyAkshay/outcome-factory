@@ -8,13 +8,15 @@ import { connect } from 'node:net';
 import { readFileSync, writeFileSync, mkdirSync, rmSync, appendFileSync } from 'node:fs';
 import { promisify } from 'node:util';
 import { homedir, hostname } from 'node:os';
-import { resolve, dirname, join, basename } from 'node:path';
+import { resolve, dirname, join, basename, relative, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromePath } from '../scripts/chrome.mjs';
 import { sleep } from './time.mjs';
+import { debugPortFlag } from './cdp-link.mjs';
 import { keeperOrder } from './keeper.mjs';
 import { importCookies } from './cookie-import.mjs';
 import { readBrowser } from './browser-field.mjs';
+import { alive } from './proc-start.mjs';
 import { cleanRun, startSweep, writeMarker, watchAnswer, removeInside } from './browser-cleanup.mjs';
 
 const execFileP = promisify(execFileCb);
@@ -69,7 +71,7 @@ export async function checkBrowser({ port, profileDir } = {}, { fetchImpl = fetc
     const pid = info?.processInfo?.find(p => p.type === 'browser')?.id;
     const { stdout } = pid ? await execFile('ps', ['-p', String(pid), '-o', 'command=']) : { stdout: '' };
     const dir = parseUserDataDir(stdout);
-    if (!sameDir(dir, want)) return { ok: false, reason: `the Chrome on port ${port} does not run the signed-in profile folder; not attaching to it` };
+    if (!sameDir(dir, want)) return { ok: false, reason: `the Chrome on port ${port} does not run the signed-in profile folder; not attaching to it`, pid, dir };
   } catch { return { ok: false, reason: `the Chrome on port ${port} did not say which profile folder it runs; not attaching to it` }; }
   return { ok: true, cdpUrl };
 }
@@ -110,7 +112,6 @@ function signInCause(all) {
 // { pid, at, used }. A browser the engine started has a record; one already running has none and is never ended.
 export const idleMs = 30 * 60_000;
 export const recordFile = ({ port, profileDir } = {}, home = homedir()) => resolve(expand(profileDir, home), '..', `.of-browser-${port}.json`);
-const alive = pid => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
 const readRecord = file => { try { const r = JSON.parse(readFileSync(file, 'utf8')); return Number.isInteger(r?.pid) ? r : null; } catch { return null; } };
 
 // The worker's browser: Chrome for Testing on a data folder of its own, `<browser folder>/worker`, never the owner's profile or Chrome.
@@ -121,7 +122,7 @@ export const browserTmp = (browser, home = homedir()) => { const d = join(browse
 export const workerOf = (browser, home = homedir()) => ({ ...browser, profileDir: workerDir(browser, home) });
 // The flags that keep it quiet: no notifications, muted sound, no sync, no extensions, no default-browser check, no session restore, no update prompt, no external app links.
 export const QUIET_FLAGS = ['--mute-audio', '--disable-notifications', '--disable-sync', '--disable-extensions', '--no-default-browser-check', '--no-first-run', '--disable-session-crashed-bubble', '--hide-crash-restore-bubble', '--disable-component-update', '--disable-background-networking', '--disable-features=ExternalProtocolDialog,MediaRouter,Translate', '--disable-external-intent-requests', '--deny-permission-prompts'];
-export const browserArgs = ({ port, profileDir }, home = homedir()) => ['--headless=new', `--user-data-dir=${expand(profileDir, home)}`, `--remote-debugging-port=${port}`, '--remote-debugging-address=127.0.0.1', ...QUIET_FLAGS];
+export const browserArgs = ({ port, profileDir }, home = homedir()) => ['--headless=new', `--user-data-dir=${expand(profileDir, home)}`, debugPortFlag(port), '--remote-debugging-address=127.0.0.1', ...QUIET_FLAGS];
 
 // Before the engine ends a process it reads that pid's command line now: its --user-data-dir must be exactly the worker's folder.
 // A recorded pid alone is never enough (macOS can give an old pid to the owner's Chrome). No DevTools: a frozen browser does not answer.
@@ -209,6 +210,22 @@ function endWorker(browser, { home = homedir(), ps = psSync, kill = process.kill
   return !!r;
 }
 
+// A hidden Chrome on another data folder inside the engine's own browser folder (the old one, before the worker folder) is ended when it
+// holds the port; the folder stays. A Chrome on any other folder, or one that names no folder, is never ended. True when it is gone.
+async function endOldBrowser(check, browser, { home = homedir(), kill = process.kill.bind(process), isAlive = alive, waitMs = 30_000, stepMs = 250, now = Date.now } = {}) {
+  const { pid, dir } = check;
+  if (!Number.isInteger(pid) || typeof dir !== 'string' || !dir) return false;
+  const inside = relative(browserFolder(browser, home), resolve(dir));
+  if (!inside || inside.startsWith('..') || isAbsolute(inside) || sameDir(dir, browser.profileDir)) return false;
+  try { kill(pid, 'SIGTERM'); } catch {}
+  const t0 = now();
+  for (let killed = false; isAlive(pid); await sleep(stepMs)) {
+    if (now() - t0 > waitMs) throw down(`the old Chrome on port ${browser.port} did not end`);
+    if (!killed && now() - t0 > waitMs / 3) { try { kill(pid, 'SIGKILL'); } catch {} killed = true; }
+  }
+  return true;
+}
+
 // Checks the browser; starts it when the setting names `app` and nothing answers on the port. Two runs that start together
 // start it once: a lock folder beside the record is taken by one, and the other waits and attaches to what the first started.
 // The browser is Chrome for Testing on `<browser folder>/worker`, emptied at each start; the setting's `app` only turns the start on.
@@ -218,6 +235,7 @@ export async function ensureBrowser(browser0, deps = {}) {
   const first = await checkBrowser(browser ?? {}, deps);
   const file = browser?.app && Number.isInteger(browser.port) && browser.profileDir ? recordFile(browser, home) : null;
   if (first.ok) { if (file) touch(file, now); return first; }
+  if (file && !deps.endedOld && await endOldBrowser(first, browser, deps)) return ensureBrowser(browser0, { ...deps, endedOld: true });
   if (!file || !/^no Chrome answers on port|^nothing attachable/.test(first.reason)) return first; // a port held by another program is refused, as before
   const lock = `${file}.lock`;
   const t0 = now();

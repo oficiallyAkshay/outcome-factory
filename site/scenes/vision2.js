@@ -48,8 +48,8 @@
     P = {}; fallers = [];
     for (const k in DEF) {
       const p = P[k] = { k, d: DEF[k][0], parents: DEF[k][1], children: [], doms: [] };
-      p.node = el('path', { d: p.d, fill: 'none', stroke: '#3a3832', 'stroke-width': 1.6, 'stroke-linecap': 'round' }, pencil);
-      el('path', { d: p.d, fill: 'none', stroke: '#8fd08e', 'stroke-width': 16, 'stroke-linecap': 'round' }, glow);
+      p.node = el('path', { d: p.d, fill: 'none', stroke: ofc('3a3832'), 'stroke-width': 1.6, 'stroke-linecap': 'round' }, pencil);
+      el('path', { d: p.d, fill: 'none', stroke: ofc('8fd08e'), 'stroke-width': 16, 'stroke-linecap': 'round' }, glow);
       p.len = p.node.getTotalLength();
     }
     for (const k in P) P[k].parents.forEach(q => P[q].children.push(P[k]));
@@ -77,8 +77,8 @@
     el('path', { d: 'M4 2 L4 19 L8.6 14.9 L11.6 21.6 L14.4 20.4 L11.4 13.8 L17.6 13.4 Z', fill: '#fff', stroke: '#000', 'stroke-width': 1.3, 'stroke-linejoin': 'round', transform: 'scale(1.5)' }, cursor);
     cpos = { x: 120, y: 470, s: 1 }; setCursor();
     flag = el('g', { transform: 'translate(1246 280)', opacity: 0, style: 'transition:opacity .6s' }, svg);
-    el('line', { x1: 0, y1: 0, x2: 0, y2: -46, stroke: '#8A8F98', 'stroke-width': 2.5, 'stroke-linecap': 'round' }, flag);
-    cloth = el('polygon', { points: '1,-46 27,-37 1,-28', fill: '#6a665c', class: 'v2-flagcloth' }, flag);
+    el('line', { x1: 0, y1: 0, x2: 0, y2: -46, stroke: ofc('8a8f98'), 'stroke-width': 2.5, 'stroke-linecap': 'round' }, flag);
+    cloth = el('polygon', { points: '1,-46 27,-37 1,-28', fill: ofc('6a665c'), class: 'v2-flagcloth' }, flag);
     glowDot = el('ellipse', { rx: 26, ry: 26, class: 'v2-glowdot' }, svg);
     stalled = null;
   }
@@ -132,7 +132,7 @@
   function finalState() {
     L.all.forEach(d => { d.inner.classList.add('in'); d.r.setAttribute("width", 29); d.r.setAttribute('fill', mix(1)); });
     P.M.doms.forEach(d => { if (d.missing) { const n = { x: d.x, y: d.y, ang: d.ang, p: P.M }; d.g.setAttribute('transform', d.hole.getAttribute('transform')); dg_add(d); } });
-    cloth.setAttribute('fill', '#8fd08e'); glow.setAttribute('opacity', .22); flag.setAttribute('opacity', 1);
+    cloth.setAttribute('fill', ofc('8fd08e')); glow.setAttribute('opacity', .22); flag.setAttribute('opacity', 1);
     for (const k in P) P[k].node.style.strokeDashoffset = 0;
   }
   function dg_add(d) { d.inner = el('g', { class: 'v2-pop in' }, d.g); svg.insertBefore(d.g, cursor); mkBody(d); d.r.setAttribute("width", 29); d.r.setAttribute('fill', mix(1)); d.hole && d.hole.remove(); }
@@ -180,7 +180,7 @@
       const F = P.F; while (F.doms[0].fall === Infinity) await wait(60, t);
       setCap(t, 'Plan ten steps ahead. Then watch it run.').catch(() => {});
       await wait((F.end - T()) * 1000 + FALL * 1000 + 100, t);
-      flag.style.transitionDelay = '0s'; cloth.setAttribute('fill', '#8fd08e'); cloth.classList.add('wave');
+      flag.style.transitionDelay = '0s'; cloth.setAttribute('fill', ofc('8fd08e')); cloth.classList.add('wave');
       glow.setAttribute('opacity', .22);
       await wait(3600, t);
       stage.style.opacity = 0; cap.style.opacity = 0; await wait(900, t);

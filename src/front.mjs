@@ -31,9 +31,10 @@ const MAX_KEPT = 40, KEEP_UNUSED_MS = 10 * 60_000;
 const clean = h => Object.fromEntries(Object.entries(h).filter(([k]) => !HOP.has(k) && k !== 'content-length'));
 const same = (a, b) => { const x = Buffer.from(a), y = Buffer.from(b); return x.length === y.length && timingSafeEqual(x, y); };
 
-export function createFront({ socket, token, db = null, web = null, everyMs = 250, minGapMs = 250, sampleMs = 60_000, onReading = () => {}, on = () => true, log = console.error } = {}) {
+export function createFront({ socket, token, db = null, web = null, everyMs = 250, minGapMs = 250, sampleMs = 60_000, onReading = () => {}, log = console.error } = {}) {
   const kept = new Map(); // key -> { path, status, headers, body, change, used } (ready answers, swapped in whole)
   let helper = null, saved = 0, root = null, away = 0, lastFail = 0; // away: since when the engine has not answered (0: it answers)
+  let helperGone = Promise.resolve(); // settles when the helper thread has ended (and its message port with it)
   const awayHeaders = () => (away ? { 'x-engine-away': 'true', 'x-engine-away-since': new Date(away).toISOString() } : {});
   const gone = e => { lastFail = Date.now(); if (!away) away = lastFail; return e; };
   const refuseAway = (res, req) => {
@@ -46,7 +47,9 @@ export function createFront({ socket, token, db = null, web = null, everyMs = 25
     helper = new Worker(fileURLToPath(new URL('./front-helper.mjs', import.meta.url)), { workerData: { db, socket, token, everyMs, minGapMs, sampleMs } });
     helper.on('message', m => { if (m.type === 'reading') { try { onReading(m); } catch (e) { log(`front reading: ${e.message}`); } } else if (m.type === 'ready') { const k = kept.get(m.key); if (k) kept.set(m.key, { ...k, status: m.status, headers: clean(m.headers), body: m.body, change: m.change }); } });
     helper.on('error', e => { log(`front helper: ${e.message}`); helper = null; });
-    helper.on('exit', () => { helper = null; });
+    let ended;
+    helperGone = new Promise(ok => { ended = ok; });
+    helper.on('exit', () => { helper = null; ended(); });
   };
 
   const refuse = (res, status, message) => {
@@ -120,8 +123,7 @@ export function createFront({ socket, token, db = null, web = null, everyMs = 25
         // No token at all is refused here. A token the front cannot judge (a job's own) goes on, and the engine judges it.
         if (token && !sent && !(req.method === 'GET' && OPEN.test(p))) return refuse(res, 401, 'token missing or wrong');
         const owner = !!token && same(sent, `Bearer ${token}`);
-        // With the change off (a bad reading puts the old way back) every read goes to the engine, at the next request, with no restart.
-        if (req.method === 'GET' && owner && !proxied && KEPT.test(p) && on()) {
+        if (req.method === 'GET' && owner && !proxied && KEPT.test(p)) {
           const key = req.url, k = kept.get(key);
           if (k) { // ready: send the bytes now, however busy the engine is
             k.used = Date.now();
@@ -148,6 +150,11 @@ export function createFront({ socket, token, db = null, web = null, everyMs = 25
   server.keptCount = () => kept.size;
   server.engineAway = () => away;
   const close = server.close.bind(server);
-  server.close = cb => { clearInterval(sweep); helper?.postMessage({ type: 'stop' }); return close(cb); };
+  // The helper is told to stop and ends on its own a little later; close calls back once both the port and the helper are done.
+  server.close = cb => {
+    clearInterval(sweep); helper?.postMessage({ type: 'stop' });
+    const gone = helperGone;
+    return close(e => { gone.then(() => cb?.(e)); });
+  };
   return server;
 }

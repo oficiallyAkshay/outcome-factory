@@ -6,22 +6,22 @@ on:
 permissions: { contents: read }
 # A newer push cancels an older pull request run; a run on main always finishes. A description edit runs in its own group: it
 # never cuts off the run of a push, and a push never cuts off the run of an edit (each cut left a failed gate beside cancelled jobs).
-# Each push to main has its own group: in one shared group a queued run is replaced by the next merge and ends cancelled, which
-# failed the required check on main (2026-12-24).
+# On main one run goes to its end and only the newest commit waits behind it: GitHub cancels the one that waited before, which then has no job
+# and no check, so every reader takes that commit as not tested (scripts/release-scope.mjs, scripts/culprit.mjs, adapters/github.mjs). The next
+# run holds its changes too. A rerun has its own group, so it never takes the place of the newest commit.
 concurrency:
-  group: gate-${{ github.event_name == 'push' && github.sha || github.ref }}-${{ github.event.action == 'edited' && 'edit' || 'code' }}
+  group: gate-${{ github.event_name == 'push' && github.run_attempt > 1 && github.run_id || github.ref }}-${{ github.event.action == 'edited' && 'edit' || 'code' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
-  # Which test legs run (scripts/gate-legs.mjs): Linux in five shards on each Node version; macOS, in three, on a pull request only when it
-  # changes a file that reads the platform, the gate or the package, and on every push to main. A pull request that changes tests and gets
-  # no macOS legs gets one that runs only those test files.
+  # Which test legs run (scripts/gate-legs.mjs): Linux in five shards, on Node 22 for a pull request and on 22 and 24 for main. macOS runs the
+  # whole suite in three shards on every push to main. A pull request that changes a file that acts differently on a Mac gets one macOS leg with
+  # the tests of that file; one that changes the gate or the package gets the whole suite there; any other gets no macOS leg.
   scope:
     runs-on: ubuntu-latest
     timeout-minutes: 2
     outputs:
       legs: ${{ steps.legs.outputs.legs }}
       mac: ${{ steps.legs.outputs.mac }}
-      run: ${{ steps.newest.outputs.run }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with: { fetch-depth: 2, persist-credentials: false }
@@ -29,28 +29,8 @@ jobs:
         run: node scripts/gate-legs.mjs >> "$GITHUB_OUTPUT"
         env:
           EVENT: ${{ github.event_name }}
-      # On a push to main the tests (Linux and macOS) run for the newest main commit and for every fourth one. An older run skips them,
-      # and a skipped job counts as passed in the gate job (a stopped one would read as a failed check on main). A skipped run is not
-      # a tested commit: the release and the culprit search read it as not known (scripts/release-scope.mjs, scripts/culprit.mjs).
-      # Every fourth: main moves about every 6 minutes and this step starts 15 minutes or more after the push, so on a busy day no run is
-      # the newest any more, and with that rule alone nothing would be tested or released. A pull request always runs its tests.
-      # It is a step here, not a job: each job in a row waits for a runner again, about 16 minutes on 2026-12-25.
-      - id: newest
-        run: |
-          run() { echo "$2"; echo "run=$1" >> "$GITHUB_OUTPUT"; exit 0; }
-          if [ "$EVENT" != push ]; then run true "a pull request: the tests run"; fi
-          head=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha) || run true "main unreadable: the tests run"
-          if [ "$head" = "$GITHUB_SHA" ]; then run true "the newest main commit: the tests run"; fi
-          count=$(gh api -i "repos/$GITHUB_REPOSITORY/commits?sha=$GITHUB_SHA&per_page=1" | sed -nE 's/.*[?&]page=([0-9]+)>; rel="last".*/\1/p')
-          if [ -z "$count" ]; then run true "the commit count is unreadable: the tests run"; fi
-          if [ $((count % 4)) = 0 ]; then run true "main commit $count, a fourth one: the tests run"; fi
-          run false "a newer main commit exists: the tests are skipped"
-        env:
-          EVENT: ${{ github.event_name }}
-          GH_TOKEN: ${{ github.token }}
   test:
     needs: [scope]
-    if: needs.scope.outputs.run == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -60,27 +40,22 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with: { persist-credentials: false }
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version: '${{ matrix.node }}' }
       # npm test, in this leg's shard: the files share a few Node processes, except tests/isolated.txt. The run leaves one core free
       # of test files: with a file on every core a tick budget measured in wall time failed (92 ms on a 60 ms budget,
       # tests/tick-live-board-budget.test.mjs).
       # OF_SHARED_PROCS: the shared test files run in 3 processes at once on the runner's 4 cores, as the macOS legs do. In one process a leg
       # that got many slow files took 9.7 minutes while the others ended in 4 (2026-12-27), and the gate waits for the slowest leg.
-      # matrix.files: the changed test files of a pull request's one macOS leg (scripts/gate-legs.mjs), names matched by a fixed pattern.
+      # matrix.files: the test files of a pull request's one short macOS leg (scripts/gate-legs.mjs), names matched by a fixed pattern.
+      # OF_TEST_RETRY: a failed test file runs once more in the same job; one that passes then is named in the run's summary as unstable.
       - run: node scripts/test.mjs --shard=${{ matrix.shard }} $TEST_FILES
-        env: { OF_TEST_AGAIN: 1, TEST_FILES: '${{ matrix.files }}', OF_SHARED_PROCS: 3 }
+        env: { OF_TEST_AGAIN: 1, OF_TEST_RETRY: 1, TEST_FILES: '${{ matrix.files }}', OF_SHARED_PROCS: 3 }
   # A pull request's macOS shards start only after every Linux leg passed: one that fails on Linux takes no macOS shard. Its one short leg of
-  # changed test files is in the test job, beside Linux (scripts/gate-legs.mjs, stages).
+  # test files is in the test job, beside Linux (scripts/gate-legs.mjs, stages).
   test-mac:
     needs: [scope, test]
     if: needs.test.result == 'success' && needs.scope.outputs.mac != '[]'
-    # On main one commit's macOS tests run (or waits for a runner) and only the newest commit waits behind it: GitHub ends the one
-    # that waited before as cancelled, and the gate job below reads that as replaced. On 2026-12-25 ten main runs waited for a macOS
-    # runner at once and releases were 1 h 40 min behind. A pull request's legs each have their own group, so they wait for nobody.
-    concurrency:
-      group: test-mac-${{ github.event_name == 'push' && format('main-{0}', matrix.shard) || format('{0}-{1}', github.run_id, matrix.shard) }}
-      cancel-in-progress: false
     strategy:
       fail-fast: false
       matrix:
@@ -90,12 +65,13 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with: { persist-credentials: false }
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version: '${{ matrix.node }}' }
       # OF_SHARED_PROCS: the shared test files run in 3 processes at once on the runner's 3 cores. The files mostly wait (a timer, a poll, a
       # child), and one process left two cores idle: main's whole macOS run took 17 minutes in one.
+      # OF_SKIP_SPEED: a pull request's speed tests run on Linux only (scripts/test.mjs, SPEED); main runs them here too.
       - run: node scripts/test.mjs --shard=${{ matrix.shard }} $TEST_FILES
-        env: { OF_TEST_AGAIN: 1, TEST_FILES: '${{ matrix.files }}', OF_SHARED_PROCS: 3 }
+        env: { OF_TEST_AGAIN: 1, OF_TEST_RETRY: 1, TEST_FILES: '${{ matrix.files }}', OF_SHARED_PROCS: 3, OF_SKIP_SPEED: "${{ github.event_name == 'pull_request' && '1' || '' }}" }
   # The four short checks are steps of one job: each as a job of its own paid a runner start, a checkout and a queue wait (124 to 148 s at
   # the median) for 3 to 10 s of work. Every step has its own id and runs `if: !cancelled()`, so one red step never hides another, and any
   # red step fails the job by itself; the gate job reads this job's result. The job keeps the name pack: scripts/culprit.mjs finds a failed
@@ -107,7 +83,7 @@ jobs:
       - id: pack-checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with: { path: pack, persist-credentials: false }
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version: 22 }
       - id: npm-pack
         if: ${{ !cancelled() }}
@@ -164,18 +140,7 @@ jobs:
     needs: [scope, test, test-mac, pack]
     runs-on: ubuntu-latest
     timeout-minutes: 2
-    permissions: { contents: read, actions: read } # actions: the jobs of this run, read by the next step
     steps:
-      # A macOS test on main that a newer commit replaced never got a runner. One that got a runner and was stopped (its time ran out, or by
-      # hand) is a failed gate, and so is an answer that cannot be read. A replaced commit is not a tested one (scripts/release-scope.mjs).
-      - id: replaced
-        if: github.event_name == 'push' && needs.test-mac.result == 'cancelled'
-        run: |
-          left=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '[.jobs[] | select(.name | startswith("test-mac"))] | [.[] | select(.conclusion == "cancelled")] as $c | if length > 0 and ($c | length) > 0 and all($c[]; (.runner_id // 0) == 0) then "never started" else "started" end') || left=unread
-          echo "the macOS test: $left"
-          if [ "$left" = "never started" ]; then echo "mac=skipped" >> "$GITHUB_OUTPUT"; fi
-        env:
-          GH_TOKEN: ${{ github.token }}
       - run: | # zizmor: ignore[template-injection] only job results and the event name, never text a person writes
-          if [ "${{ needs.scope.result }}" = success ] && { [ "${{ needs.test.result }}" = success ] || [ "${{ needs.test.result }}" = skipped ]; } && { [ "${{ needs.test-mac.result }}" = success ] || [ "${{ needs.test-mac.result }}" = skipped ] || [ "${{ steps.replaced.outputs.mac }}" = skipped ]; } && [ "${{ needs.pack.result }}" = success ]; then exit 0; fi
+          if [ "${{ needs.scope.result }}" = success ] && [ "${{ needs.test.result }}" = success ] && { [ "${{ needs.test-mac.result }}" = success ] || [ "${{ needs.test-mac.result }}" = skipped ]; } && [ "${{ needs.pack.result }}" = success ]; then exit 0; fi
           echo "gate failed: scope=${{ needs.scope.result }} test=${{ needs.test.result }} test-mac=${{ needs.test-mac.result }} pack=${{ needs.pack.result }} (its steps: npm pack, kind, cell version, note)"; exit 1

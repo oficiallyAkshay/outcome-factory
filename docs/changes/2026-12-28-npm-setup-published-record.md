@@ -1,0 +1,1 @@
+Each npm setup is now kept in one record up to its first real release: the record becomes published only when npm holds a version that a trusted publisher of the repository released after the owner's press, and each waiting ticket gets a note when no release follows within 36 hours.
