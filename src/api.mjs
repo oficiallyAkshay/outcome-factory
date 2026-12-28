@@ -73,6 +73,7 @@ import { checkNow } from './proof-read.mjs';
 import { checkFiling, watchingText, WATCHING } from './filing-check.mjs';
 import { setCounts, putSlots, rowsOf, inForce } from './slot-counts.mjs';
 import { buildRefusal } from './build-findings.mjs';
+import { beginPause, endPause, pauses } from './pause-record.mjs';
 import { callerOf, noteRunnerChange, runnerChanges, SESSION_REFUSAL } from './caller.mjs';
 import { fileFiling, planTeam, streamTeam } from './filing-door.mjs';
 import { servedPage } from './page-source.mjs';
@@ -1510,11 +1511,14 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     { method: 'GET', path: '/api/config', handler: ({ res }) => {
       if (configFile) publish({ settings: settings(configFile) });
       if (!facts().settings) throw httpError(409, 'no config file');
-      json(res, 200, { ...facts().settings, runnerChanges: runnerChanges(db) });
+      json(res, 200, { ...facts().settings, pauses: pauses(db), runnerChanges: runnerChanges(db) });
     } },
     { method: 'POST', path: '/api/config', handler: async ({ req, res }) => {
       if (!configFile) throw httpError(409, 'no config file');
-      const saved = saveSettings(configFile, await body(req));
+      const { by, why, ...change } = await body(req);
+      const was = settings(configFile).paused, saved = saveSettings(configFile, change);
+      if (saved.paused && !was) beginPause(db, 'owner', { who: by, why });
+      else if (!saved.paused) endPause(db, 'owner');
       onSettings(saved); // the controller takes the pause at once: a reload that fails on an unrelated file must not drop it
       syncEngine();
       watcher.config();
@@ -1682,6 +1686,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       slots: slotsView(),
       capacity_until: capacityUntil(),
       guard: db.guardReason(),
+      pauses: pauses(db),
       // The heat cap: the Settings total, the total new starts may fill now, and why it is lower ('hot', or null).
       heat: (h => ({ settings: L.total, total: h ? Math.min(h.total, L.total) : L.total, reason: h?.reason ?? null }))(db.heat()),
       // What the engine says needs a person (a lost Claude login, an outage): the Mac app shows these with their fix.
