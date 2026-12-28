@@ -354,7 +354,7 @@ export function restartKeys(before, after, levels = ['job', 'boot']) {
   // A loaded config renames limits to policy and holds the runbook and workflow folders as parsed objects, so compare the file text.
   const raw = c => { try { return JSON.parse(c.text); } catch { return c; } };
   // `limiter.enabled` is live added or removed too, so a section that holds only it is no change.
-  const noSwitch = c => { const { enabled, ...rest } = c?.limiter ?? {}; return { ...c, limiter: Object.keys(rest).length ? rest : undefined }; };
+  const noSwitch = c => { const { enabled, off, ...rest } = c?.limiter ?? {}; return { ...c, limiter: Object.keys(rest).length ? rest : undefined }; };
   before = noSwitch(raw(before)); after = noSwitch(raw(after));
   return Object.keys(props).filter(k => levels.includes(props[k]['x-reload']) && !same(...[before?.[k], after?.[k]].map(v => restOf(props[k], v, before?.[k], after?.[k]))));
 }
