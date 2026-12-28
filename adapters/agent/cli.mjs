@@ -23,11 +23,14 @@ import { nonFastForward, pushCheckFaults, PUSHFAULTS, CELLSAVE } from './cells.m
 import { cellRunner, jobSheet, remoteOf, remoteCall, isPoolShark, remoteNote, homeNote, commitNote, jobMinutes, jobThere, jobAsk, jobState, stopJob, REMOTE_GRACE, jobRepos, saveLead, dropUnfinished, picturesCommit, liftPictures, hiddenPictures, needsNote, PLACE, LEFT, RECEIVER, DIRECT, RECEIVER_DOWN, REWRITE_WHY, PACKTRY, PACK_TRIES } from './remote.mjs';
 import { pushGuard, guardBin, heldPush, addSecretNames } from './push-guard.mjs';
 import { landsLater, onlyLands, landTo, currentLanding, LAND_MARK, LAND_LIMIT_MS } from '../../src/landing-step.mjs';
-import { ghEnv, spillVars } from './job-gh.mjs';
+import { spillVars } from './public-gate.mjs';
+import { readLimiter } from './write-turn.mjs';
+import { isEnabled } from '../../src/limiter.mjs';
 import { browserVars } from './browser-turn.mjs';
 import { tmpdir } from 'node:os';
 import { makeRunTmp, removeRunTmp, runTmpVars, sweepRunTmp } from './run-tmp.mjs';
 import { checkRoots, oldHistoryLine } from '../../src/roots.mjs';
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { join, resolve, sep, basename, delimiter, dirname } from 'node:path';
 import { homedir, hostname } from 'node:os';
@@ -143,13 +146,21 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
   useTicketBranches(cfg.branchNames === 'ticket'); // adapters.agent.branchNames: "ticket" brings the old branch names back
   // A run with no repository (an outcome review) gets a folder of its own, so the files it writes (a report) are its own.
   const keptOf = (ticket, runId) => (scratch && ticket && runId ? join(dirname(scratch), 'kept', String(ticket).replace(/[^\w.-]+/g, '-'), String(runId).replace(/[^\w.-]+/g, '-')) : null);
-  // The address and token a job's `gh` asks the limiter with (setLimiter, set by the engine once its API listens): { url, token, farUrl }.
-  let jobLimit = null;
   const unguarded = new Set(); // runs whose last step ran on another machine
-  const shimFolder = join(scratch ? dirname(scratch) : tmpdir(), 'gh-shim');
-  const limiterVars = () => (jobLimit ? ghEnv({ folder: shimFolder, limiter: jobLimit, spillproof: cfg.spillproof }) : {});
-  // On the other machine the job service installs the shim itself (adapters/agent/gh-shim.mjs); the address and token go with the job.
-  const farVars = () => (jobLimit?.farUrl ? { OF_LIMITER_URL: jobLimit.farUrl, OF_LIMITER_TOKEN: jobLimit.token, ...spillVars(cfg.spillproof) } : {});
+  // The folder of the engine's `mktemp` and browser launchers. Its name differs for each copy of the code: with no scratch folder it is in
+  // the shared temporary folder, where a test run of another checkout must not overwrite the files a serving engine's jobs use.
+  const toolFolder = join(scratch ? dirname(scratch) : tmpdir(), `job-tools-${createHash('sha256').update(import.meta.dirname).digest('hex').slice(0, 8)}`);
+  // For the session's guard: the limiter's address and job token (./write-turn.mjs), from the file the serving engine keeps
+  // (cfg.limiterFile), with the file's name so a restart is followed; and the Spillproof setting (./public-gate.mjs).
+  const limiterVars = () => {
+    const at = readLimiter(cfg.limiterFile);
+    return { ...spillVars(cfg.spillproof), ...(cfg.limiterFile && { OF_LIMITER_FILE: cfg.limiterFile }), ...(at && { OF_LIMITER_URL: at.url, OF_LIMITER_TOKEN: at.token }) };
+  };
+  // The address and token go with a job to the other machine. It cannot read the file, so it keeps what it was given.
+  const farVars = () => {
+    const at = readLimiter(cfg.limiterFile);
+    return at?.farUrl ? { OF_LIMITER_URL: at.farUrl, OF_LIMITER_TOKEN: at.token, ...spillVars(cfg.spillproof) } : {};
+  };
   const folderOf = runId => (!wt && scratch && runId ? join(scratch, String(runId).replace(/[^\w.-]+/g, '-')) : null);
   // The index file lives in the install folder (home), outside the worktree the agent works in, so its text goes into
   // the prompt: the agent never needs leave to read it.
@@ -447,7 +458,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     markUsed(cfg.browser);
     const keep = cfg.browser?.app ? setInterval(() => markUsed(cfg.browser), 5 * 60_000) : null;
     keep?.unref();
-    const go = () => run(cmd, [...head, ...args], { cwd: dir ?? cwd ?? repo, timeout, grace: policy.killGrace, silent, env: { ...inherited, ...keys, ...browserVars(settingsEnv(cfg.environment, inherited), shimFolder), ...browser, ...limiterVars(), ...vars }, bare: true, input, signal, ...((onAct || onText || onInit) && spec.output === 'stream-json' && { onStdout: actWatcher(onAct ?? (() => {}), { onText, onInit }) }) });
+    const go = () => run(cmd, [...head, ...args], { cwd: dir ?? cwd ?? repo, timeout, grace: policy.killGrace, silent, env: { ...inherited, ...keys, ...browserVars(settingsEnv(cfg.environment, inherited), toolFolder), ...browser, ...limiterVars(), ...vars }, bare: true, input, signal, ...((onAct || onText || onInit) && spec.output === 'stream-json' && { onStdout: actWatcher(onAct ?? (() => {}), { onText, onInit }) }) });
     const once = async () => {
       try { return await go(); }
       catch (e) { if (spec.output === 'stream-json' && /"type"\s*:\s*"result"/.test(e.out ?? '')) return e.out; throw e; }
@@ -487,7 +498,6 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     // The job runner's `sheet` for the other Mac or, with a host, a cell (src/sheets.mjs): { code, out } or null.
     sheetAsk: host => (far ? runnerOf(host).then(({ cmd, env }) => jobSheet({ cmd, env, host, cwd: far.homeDir ?? cwd }), () => null) : Promise.resolve(null)),
     setRemote: r => { far = remoteOf(r); },
-    setLimiter: l => { jobLimit = l; },
     // At an engine start: the temp folders of runs that are no longer open go (./run-tmp.mjs).
     sweepTmp: openIds => sweepRunTmp(openIds),
     // A config reload (and PUT /api/config/models) sets the models again: the next call names the new one. A call already made keeps its own.
@@ -517,8 +527,8 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       if (held && dir && !held.bare) { const b = wt.branch(runId, ticket?.id); await farSync(dir, b).then(() => dropUnfinished(farRun, dir, held.before, { remote: remote ?? 'origin', branch: b, limiter })).catch(() => {}); }
       const words = repo && cfg.words ? await cfg.words(pushRules?.repo) : [];
       // The agent may push; the guard screens what it sends and keeps it to its ticket's branches, and reads each commit for the same
-      // words as it is made. Only this session's git sees it.
-      const guard = dir ? await pushGuard(dir, { ...pushRules, ...(pushRules?.approved && ticket?.id && { approved: pushRules.approved(ticket.id) }), ...(cfg.words && { words }), remote: remote ?? 'origin', base, branches: allowedBranches(ticket, wt.branch(runId, ticket?.id)),
+      // words as it is made. Only this session's git sees it. limiterOn: the config's limiter.enabled, in the guard's own settings file.
+      const guard = dir ? await pushGuard(dir, { ...pushRules, limiterOn: isEnabled(db), ...(pushRules?.approved && ticket?.id && { approved: pushRules.approved(ticket.id) }), ...(cfg.words && { words }), remote: remote ?? 'origin', base, branches: allowedBranches(ticket, wt.branch(runId, ticket?.id)),
         secretEnv: (step.secrets ?? []).map(x => x.env) }) : null; // the names of the session's secret variables, never a value
       const own = folderOf(runId);
       if (own) mkdirSync(own, { recursive: true });
@@ -668,7 +678,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       if (guard && Object.keys(vaultEnv).length) addSecretNames(guard, Object.keys(vaultEnv));
       const tried = db && runId ? openTry(db, { ...tryFacts(), machine: machineOf(away, at.startsWith('burst:') ? at.slice('burst:'.length) : null) }) : null;
       const inTry = async (vars, account) => {
-        const temp = runId && !away ? runTmpVars({ dir: makeRunTmp(runId), shims: shimFolder, env: { PATH: limiterVars().PATH ?? process.env.PATH } }) : null;
+        const temp = runId && !away ? runTmpVars({ dir: makeRunTmp(runId), folder: toolFolder }) : null;
         if (db && runId) { try { db.noteRun(runId, { agent: preset }); } catch {} } // the run keeps which agent holds its steps (the ticket's now.holder)
         const opts = { dir: dir ?? own ?? undefined, step, vars: { ...vaultEnv, ...vars, ...temp, ...guard, ...(guard && { PATH: [guardBin(guard), temp?.PATH ?? process.env.PATH].join(delimiter) }), ...secrets, ...(runId && { [RUN_VAR]: String(runId) }) }, account, signal, db, ticketId: ticket?.id, ticketBody: ticket?.body, ...(away && { away: { ...away, ...(Object.keys(farVars()).length && { vars: farVars() }) } }), onAct: db && runId ? t => { try { if (away?.via) t = String(t).replace('on the other machine', 'in the job receiver of this machine'); db.noteAct(runId, mask(t)); if (away) { const l = (acts.get(runId) ?? []).concat(mask(t)).slice(-6); acts.set(runId, l); db.kv(`lastacts:${runId}`, l.join('; ')); } } catch {} } : undefined, onPool: db && runId ? on => { try { db.notePool(runId, on); } catch {} } : undefined, onText: db && runId ? t => { try { db.kv(`lastmsg:${runId}`, mask(t).slice(0, 1500)); } catch {} } : undefined,
           // The session's id is on record from its first line, so a session killed later can be continued (./resume.mjs cutSession).

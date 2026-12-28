@@ -16,6 +16,7 @@ import { capDecision } from '../src/outcomes.mjs';
 import { screenDiff } from '../src/screen.mjs';
 import { settledFaults } from '../src/choice-rules.mjs';
 import { NONE } from '../src/picks.mjs';
+import { keepLimiter } from '../adapters/agent/write-turn.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 import { world as pushWorld, guarded } from './fixtures/push-world.mjs';
@@ -138,7 +139,8 @@ test('an agent run pushes its own and review branches, screened, and never the d
   // It runs in a process of its own: the fake agent below pushes with a blocking call.
   const limiter = spawn(process.execPath, ['-e', "require('http').createServer((q,r)=>{q.resume();r.setHeader('content-type','application/json');r.end(JSON.stringify(q.url.endsWith('/turn')?{go:true}:{ok:true}))}).listen(0,'127.0.0.1',function(){console.log(this.address().port)})"], { stdio: ['ignore', 'pipe', 'inherit'] });
   const port = await new Promise(go => limiter.stdout.once('data', d => go(Number(d))));
-  const agent = cliAgent({ repo, worktrees: join(root, 'wt'), cmd: 'fake', args: [], output: 'text', guard: { screen: { wordsFile: words } },
+  const limiterFile = join(root, 'limiter.json');
+  const agent = cliAgent({ limiterFile, repo, worktrees: join(root, 'wt'), cmd: 'fake', args: [], output: 'text', guard: { screen: { wordsFile: words } },
     run: async (cmd, args, { cwd, env }) => {
       const git = (...a) => execFileSync('git', a, { cwd, env, stdio: 'pipe' }).toString();
       const push = (name, to) => { try { git('push', 'origin', `HEAD:${to}`); results[name] = 'pushed'; } catch (e) { results[name] = String(e.stderr); } };
@@ -156,7 +158,7 @@ test('an agent run pushes its own and review branches, screened, and never the d
       push('word', 'refs/heads/review/T-1');
       return 'RESULT: {"status":"done","result":"done"}';
     } });
-  agent.setLimiter({ url: `http://127.0.0.1:${port}`, token: 'tok' });
+  keepLimiter(limiterFile, { url: `http://127.0.0.1:${port}`, token: 'tok' });
   try { await agent.run({ run: 'T-1#1', ticket: { id: 'T-1', body: 'Show the fixes of X-9 on review/X-9.' } }); } finally { limiter.kill(); }
   assert.equal(results.own, 'pushed');
   assert.equal(results.review, 'pushed');

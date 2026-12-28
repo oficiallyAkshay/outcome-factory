@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import '../src/quiet-sqlite.mjs'; // first: drops node:sqlite's experimental notice, keeps every other warning
 import { cleanRepos } from '../src/git-cleanup.mjs';
-import { jobToken, farLimiterUrl } from '../adapters/agent/job-gh.mjs';
+import { jobToken, farLimiterUrl, keepLimiter, limiterFile } from '../adapters/agent/write-turn.mjs';
 import { parseArgs } from 'node:util';
 import { mkdirSync, writeFileSync, existsSync, readFileSync, cpSync, rmSync } from 'node:fs';
 import { join, dirname, resolve, basename } from 'node:path';
@@ -14,6 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { shapeReport, fixShape } from '../src/audit-shape.mjs';
 import { open } from '../src/db.mjs';
 import { writeLimiter } from '../src/pr-limit.mjs';
+import { setEnabled } from '../src/limiter.mjs';
 import { githubWait } from '../src/limit-wait.mjs';
 import { githubRefused } from '../src/limit-refused.mjs';
 import { sweepCodePictures } from '../src/pictures.mjs';
@@ -567,7 +568,7 @@ const commands = {
       alarm: a => b.db.alarm(a), stopped: () => ending, firstFails: () => fatal(new Error(`the front process cannot hold port ${port}`)) });
     const bound = p => {
       keepOwnerToken({ token }); claim({ port: p, version: VERSION, token });
-      b.adapters.agent?.setLimiter?.({ url: `http://127.0.0.1:${p}`, token: jobToken(token), farUrl: farLimiterUrl(b.cfg) }); // a job's gh write asks the limiter here (adapters/agent/gh-shim.mjs)
+      keepLimiter(limiterFile(b.cfg.db), { url: `http://127.0.0.1:${p}`, token: jobToken(token), farUrl: farLimiterUrl(b.cfg) }); // a job's gh write asks the limiter here (adapters/agent/write-turn.mjs)
       if (liveBase !== `http://127.0.0.1:${p}`) console.log(`api on http://127.0.0.1:${p}`);
       liveBase = `http://127.0.0.1:${p}`;
     };
@@ -805,6 +806,7 @@ const commands = {
       const follow = !restartKeys(b.pinned, next, ['boot']).length;
       noteRunnerFile(b.db, b.pinned?.adapters?.agent?.remoteSlots, next.adapters?.agent?.remoteSlots, m => console.log(new Date().toISOString(), m)); // a job runner setting the API did not write
       if (follow) { b.proc.config = pinConfig(o.config, next.text).path; b.pinned = next; if (b.setRepos?.(next.adapters?.repos)) filingHooks(next.adapters.repos); b.adapters.agent?.setRemote?.(next.adapters?.agent?.remoteSlots); b.adapters.agent?.setModels?.(next.adapters?.agent); b.adapters.tracker?.setStates?.(next.adapters?.tracker?.states); } // the repository list is live: the controller takes it with the pin
+      setEnabled(b.db, next.limiter?.enabled); // a live switch inside a section that otherwise waits for a restart
       const cfg = b.cfg = bootView(b.pinned, next);
       restartNeeded(b.db, restartKeys(b.booted, next)); // the board shows each key that waits for a restart
       prunePins(o.config, [b.proc.config]); b.adapters.agent?.setRunbooks?.(cfg.runbooks); b.ctl.configure(cfg); api.configure(cfg); moveLists(b.db, next); }, m => console.log(new Date().toISOString(), m), { validate: next => [...checkConfig(next, { code: b.code, waits: b.waits }), ...droppedRepos(b.repos, next.adapters?.repos, b.db.openRepos())], settled: e => (e ? fault(b.db, 'config', e) : healed(b.db, 'config')) }));

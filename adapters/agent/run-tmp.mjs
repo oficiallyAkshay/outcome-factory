@@ -94,14 +94,14 @@ exec "$real" $flags "$tpl"
 `;
 
 // The variables a run's child gets: its folder as TMPDIR (and Claude Code's CLAUDE_CODE_TMPDIR, checked in Claude Code 2.1.337),
-// and a folder with the `mktemp` above first on PATH. `shims`: the engine's folder beside the gh shim.
-export function runTmpVars({ dir, shims, env = process.env }) {
-  mkdirSync(shims, { recursive: true });
-  const file = join(shims, 'mktemp');
+// and a folder with the `mktemp` above first on PATH. `folder`: the engine's own folder of job tools.
+export function runTmpVars({ dir, folder, env = process.env }) {
+  mkdirSync(folder, { recursive: true });
+  const file = join(folder, 'mktemp');
   if (!existsSync(file) || readFileSync(file, 'utf8') !== MKTEMP) { // other runs use the file: it is replaced whole
     const part = `${file}.${process.pid}.part`;
     writeFileSync(part, MKTEMP); chmodSync(part, 0o755); renameSync(part, file);
   }
   const path = String(env.PATH ?? '').split(delimiter).filter(Boolean);
-  return { TMPDIR: dir, CLAUDE_CODE_TMPDIR: dir, OF_MKTEMP_DIR: shims, PATH: [shims, ...path.filter(p => p !== shims)].join(delimiter) };
+  return { TMPDIR: dir, CLAUDE_CODE_TMPDIR: dir, OF_MKTEMP_DIR: folder, PATH: [folder, ...path.filter(p => p !== folder)].join(delimiter) };
 }

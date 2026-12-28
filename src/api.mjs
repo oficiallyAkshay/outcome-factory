@@ -12,7 +12,7 @@ import { readFile, realpath, stat } from 'node:fs/promises';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { writeLimiter } from './pr-limit.mjs';
 import { fileToken } from './claim.mjs';
-import { jobToken } from '../adapters/agent/job-gh.mjs';
+import { jobToken } from '../adapters/agent/write-turn.mjs';
 import { join, relative, isAbsolute, sep, dirname, resolve } from 'node:path';
 import { PLACE_ENTRIES, explainer, board, usage, workingRuns, checkingRuns, outcomeKey, holdersOf, startOrder } from './router.mjs';
 import { whyView, checkUnexplained } from './slot-reasons.mjs';
@@ -1195,7 +1195,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     // Settings > Statuses: each status of the connected tracker with what it means, the status each write moves a ticket to,
     // the saved overrides (`own`), and an ask for each write that two or more statuses fit (none picked: the push writes nothing
     // there until one is). PUT saves only the overrides and the tracker uses them at once, with no restart.
-    // A job's GitHub write takes its turn here (adapters/agent/gh-shim.mjs): the same limiter as the engine's own writes (src/pr-limit.mjs).
+    // A job's GitHub write takes its turn here (adapters/agent/write-turn.mjs): the same limiter as the engine's own writes (src/pr-limit.mjs).
     { method: 'POST', path: '/api/limiter/turn', handler: async ({ req, res }) => {
       const { kind, key } = await body(req);
       if (!/^[\w.]+$/.test(String(kind)) || !key) throw httpError(400, 'kind and key are required');

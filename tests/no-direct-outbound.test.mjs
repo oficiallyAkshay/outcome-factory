@@ -17,7 +17,7 @@ const ALLOWED = {
   'adapters/accounts/cswap.mjs': 'the owner\'s account switch command: ' + LOCAL,
   'adapters/agent/claude-env.mjs': 'reads the local Claude login: ' + LOCAL,
   'adapters/agent/cli.mjs': 'starts the agent command of a run: ' + JOB,
-  'adapters/agent/gh-shim.mjs': 'the gh a job finds on its PATH, copied to machines that hold no engine code: its calls ask the engine limiter and run the real gh, from a job step: ' + JOB,
+  'adapters/agent/write-turn.mjs': 'asks the engine limiter for the turn of a write of the session guard: ' + JOB,
   'adapters/agent/notes.mjs': 'asks the local git whether a commit holds a file, from a job step: ' + JOB,
   'adapters/agent/out-guard.mjs': 'the git and gh a job finds on its PATH: it reads what goes out and runs the real one, from a job step: ' + JOB,
   'adapters/agent/pack.mjs': 'starts the agent pack tools: ' + JOB,
