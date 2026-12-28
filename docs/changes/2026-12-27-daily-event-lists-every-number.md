@@ -1,0 +1,1 @@
+The daily usage event now also carries open tickets, the share of runs that failed, and the pull requests the engine opened, merged and holds open. A new telemetry page lists every number it sends, and a test fails when the page and the event differ. With sharing off, nothing is sent.
