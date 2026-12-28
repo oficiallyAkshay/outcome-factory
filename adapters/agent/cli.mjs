@@ -21,7 +21,7 @@ import { needsOf, needRow, lacking, unlisted, placeKind, recordNeed, hasOpenPull
 import { unknownOf, meetUnknown, HOLD_ON } from '../../src/no-ability.mjs';
 import { findingsOf, countOf, keyOf, brief as refusedBrief, stopReason } from '../../src/refused-push.mjs';
 import { nonFastForward, pushCheckFaults, PUSHFAULTS, CELLSAVE } from './cells.mjs';
-import { cellRunner, jobSheet, remoteOf, remoteCall, remoteNote, homeNote, commitNote, jobMinutes, jobThere, jobAsk, jobState, stopJob, REMOTE_GRACE, jobRepos, saveLead, dropUnfinished, picturesCommit, liftPictures, hiddenPictures, needsNote, PLACE, LEFT, BOUND, RECEIVER, DIRECT, RECEIVER_DOWN, STAYWHY, REWRITE_WHY, PACKTRY, PACK_TRIES } from './remote.mjs';
+import { cellRunner, jobSheet, remoteOf, remoteCall, isPoolShark, remoteNote, homeNote, commitNote, jobMinutes, jobThere, jobAsk, jobState, stopJob, REMOTE_GRACE, jobRepos, saveLead, dropUnfinished, picturesCommit, liftPictures, hiddenPictures, needsNote, PLACE, LEFT, BOUND, RECEIVER, DIRECT, RECEIVER_DOWN, STAYWHY, REWRITE_WHY, PACKTRY, PACK_TRIES } from './remote.mjs';
 import { pushGuard, guardBin, heldPush } from './push-guard.mjs';
 import { landsLater, onlyLands, landTo, currentLanding, LAND_MARK, LAND_LIMIT_MS } from '../../src/landing-step.mjs';
 import { ghEnv, spillVars } from './job-gh.mjs';
@@ -409,7 +409,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     return step.lands && own > 0 ? Math.max(own, Math.min(LAND_LIMIT_MS, far ? far.timeoutMin * 60_000 : Infinity)) : own;
   };
 
-  async function call(prompt, { dir, step = {}, vars, account, signal, purpose = 'build', images, onAct, onText, onInit, resume, away, db, ticketId, ticketBody } = {}) {
+  async function call(prompt, { dir, step = {}, vars, account, signal, purpose = 'build', images, onAct, onPool, onText, onInit, resume, away, db, ticketId, ticketBody } = {}) {
     const set = k => step[k] ?? cfg[k];
     const timeout = limitMs(step), silent = (set('silent') ?? 20 * 60) * 1000;
     prompt = landTo(prompt, { base, remote });
@@ -418,7 +418,9 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       const model = step.model ?? cfg.models?.[purpose] ?? cfg.model;
       const to = await runnerOf(away.via ?? away.host, db);
       const address = takesAddress(to.cmd) ? addressOf(cfgAddress) ?? undefined : undefined;
-      const text = await remoteCall({ cmd: to.cmd, env: to.env, guarded: !!to.env.CELL_TOKEN && !!away.host, cwd: away.cwd ?? dir, repo: away.repo, address, branch: away.branch, prompt, model: model && model !== FOLLOW_MODEL ? model : undefined, timeoutMs: timeout, timeoutMin: far.timeoutMin, stopWaitMs: far.stopWaitMs, permissionMode: set('permissionMode'), caller: away.caller, host: away.host, steps: to.own ? cfg.remoteSlots?.steps !== false : far.steps, signal, onNote: onAct, secrets: away.secrets, secretsNeeded: !!step.secrets?.length }).catch(e => { throw address && e ? Object.assign(e, { addressed: true }) : e; });
+      const picking = !!onPool && isPoolShark(to.cmd);
+      if (picking) onPool(true);
+      const text = await remoteCall({ onSession: picking ? () => onPool(false) : undefined, cmd: to.cmd, env: to.env, guarded: !!to.env.CELL_TOKEN && !!away.host, cwd: away.cwd ?? dir, repo: away.repo, address, branch: away.branch, prompt, model: model && model !== FOLLOW_MODEL ? model : undefined, timeoutMs: timeout, timeoutMin: far.timeoutMin, stopWaitMs: far.stopWaitMs, permissionMode: set('permissionMode'), caller: away.caller, host: away.host, steps: to.own ? cfg.remoteSlots?.steps !== false : far.steps, signal, onNote: onAct, secrets: away.secrets, secretsNeeded: !!step.secrets?.length }).catch(e => { throw address && e ? Object.assign(e, { addressed: true }) : e; }).finally(() => { if (picking) onPool(false); });
       return { text, raw: text };
     }
     const deny = !denyOn || denyOn();
@@ -664,7 +666,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       const inTry = async (vars, account) => {
         const temp = runId && !away ? runTmpVars({ dir: makeRunTmp(runId), shims: shimFolder, env: { PATH: limiterVars().PATH ?? process.env.PATH } }) : null;
         if (db && runId) { try { db.noteRun(runId, { agent: preset }); } catch {} } // the run keeps which agent holds its steps (the ticket's now.holder)
-        const opts = { dir: dir ?? own ?? undefined, step, vars: { ...vars, ...temp, ...guard, ...(guard && { PATH: [guardBin(guard), temp?.PATH ?? process.env.PATH].join(delimiter) }), ...granted, ...secrets, ...(runId && { [RUN_VAR]: String(runId) }) }, account, signal, db, ticketId: ticket?.id, ticketBody: ticket?.body, ...(away && { away: { ...away, ...(Object.keys({ ...granted, ...farVars() }).length && { secrets: { ...granted, ...farVars() } }) } }), onAct: db && runId ? t => { try { if (away?.via) t = String(t).replace('on the other machine', 'in the job receiver of this machine'); db.noteAct(runId, mask(t)); if (away) { const l = (acts.get(runId) ?? []).concat(mask(t)).slice(-6); acts.set(runId, l); db.kv(`lastacts:${runId}`, l.join('; ')); } } catch {} } : undefined, onText: db && runId ? t => { try { db.kv(`lastmsg:${runId}`, mask(t).slice(0, 1500)); } catch {} } : undefined,
+        const opts = { dir: dir ?? own ?? undefined, step, vars: { ...vars, ...temp, ...guard, ...(guard && { PATH: [guardBin(guard), temp?.PATH ?? process.env.PATH].join(delimiter) }), ...granted, ...secrets, ...(runId && { [RUN_VAR]: String(runId) }) }, account, signal, db, ticketId: ticket?.id, ticketBody: ticket?.body, ...(away && { away: { ...away, ...(Object.keys({ ...granted, ...farVars() }).length && { secrets: { ...granted, ...farVars() } }) } }), onAct: db && runId ? t => { try { if (away?.via) t = String(t).replace('on the other machine', 'in the job receiver of this machine'); db.noteAct(runId, mask(t)); if (away) { const l = (acts.get(runId) ?? []).concat(mask(t)).slice(-6); acts.set(runId, l); db.kv(`lastacts:${runId}`, l.join('; ')); } } catch {} } : undefined, onPool: db && runId ? on => { try { db.notePool(runId, on); } catch {} } : undefined, onText: db && runId ? t => { try { db.kv(`lastmsg:${runId}`, mask(t).slice(0, 1500)); } catch {} } : undefined,
           // The session's id is on record from its first line, so a session killed later can be continued (./resume.mjs cutSession).
           onInit: db && runId && ticket?.id && !away ? ({ sessionId }) => { try { recordSession(db, { ticket: ticket.id, run: runId, step: step.id ?? '', sessionId, machine: hostname(), account: account?.name ?? null, folder: dir ?? own ?? null }); } catch {} } : undefined };
         // An answer the engine refused goes back to the session that gave it (resume): only the reasons, nothing redone. A session
