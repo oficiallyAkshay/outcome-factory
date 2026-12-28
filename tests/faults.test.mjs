@@ -169,7 +169,7 @@ test('a stuck report names the kind of step that was running, a job step by its 
   const t = 10 ** 9, stale = t - 95 * 60_000;
   const { faults, events } = launch({ now: () => t });
   const runbook = { id: 'build', steps: [{ id: 'agent', kind: 'agent', index: 'x.md' }, { id: 'open-pull-request', kind: 'code', run: 'github.push' }] };
-  const stuckOn = (run, step) => ({ runsIn: () => [{ id: run, state: 'running', started: stale }], runbookOf: () => runbook,
+  const stuckOn = (run, step) => ({ meta: () => null, runsIn: () => [{ id: run, state: 'running', started: stale }], runbookOf: () => runbook,
     runSteps: () => [{ id: 'build/agent', state: step === 'agent' ? 'running' : 'done', attempts: 1, at: stale - 1 }, ...(step === 'agent' ? [] : [{ id: 'build/open-pull-request', state: 'running', attempts: 1, at: stale }])] });
   await faults.watch(stuckOn('r1', 'agent'), { paused: true });
   await faults.watch(stuckOn('r2', 'job'), { paused: true });

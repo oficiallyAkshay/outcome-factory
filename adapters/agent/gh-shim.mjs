@@ -8,13 +8,14 @@ import { randomBytes } from 'node:crypto';
 import { accessSync, constants, realpathSync } from 'node:fs';
 import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { writeKind } from '../../src/github-write.mjs';
+import { unreachable, writeKind } from '../../src/github-write.mjs';
 import { publicSwitch, audit as spillAudit } from '../../src/spillproof.mjs';
 import { sleep as realSleep } from '../../src/time.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const NAMES = { url: 'OF_LIMITER_URL', token: 'OF_LIMITER_TOKEN' };
-const EVERY = 10_000; // how often a waiting write looks again: a pace the engine named is waited out; an engine out of reach is tried this often
+const EVERY = 10_000; // how often a waiting write looks again: a pace the engine named is waited out; an engine out of reach is tried at first this often
+const FAR = 300_000; // the longest wait between two tries of a limiter out of reach: the wait doubles up to this
 
 // The real gh: the first `gh` on PATH that is not the folder of this shim (OF_REAL_GH names it when the job's start knew it).
 export function realGh(env = process.env) {
@@ -59,15 +60,16 @@ export async function main(args, { audit = spillAudit, cwd = process.cwd(), env 
     if (!a.ok) { say(a.line); return 1; }
   }
   const key = `job:${env.OF_RUN ?? 'run'}:${id}`;
-  let told = false;
+  let told = false, outOfReach = 0;
   for (;;) {
     let go;
     try { go = await ask(fetch, env, '/api/limiter/turn', { kind, key }); }
     catch (e) {
       if (e.fatal) { say(`GitHub write ${kind} refused: ${e.message} (limiter)`); return 1; }
-      if (!told) say(`GitHub write ${kind} waits: the engine's limiter cannot be reached (${e.message}); it goes out when the engine is back`);
-      told = true; await sleep(EVERY); continue;
+      if (!told) say(unreachable(kind, e).message);
+      told = true; await sleep(Math.min(EVERY * 2 ** outOfReach++, FAR)); continue;
     }
+    outOfReach = 0;
     if (go.go) break;
     say(`GitHub write ${kind} waits for its turn from the limiter: ${go.error ?? 'the next try is later'}`);
     told = true; await sleep(Math.max(1000, Math.min(go.at ? go.at - Date.now() : EVERY, 60_000)));

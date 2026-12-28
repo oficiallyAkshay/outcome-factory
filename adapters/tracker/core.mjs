@@ -428,7 +428,8 @@ export async function pushStages({ db, name, out, intentOut = {}, pushFrom = 'no
     }
     if (statusKey(status) !== statusKey(out.done) && ((db.ticket(id) && signOf(db.ticket(id), x => db.ticket(x), x => db.children(x))) || (!owned && await inBacklog?.(id)))) { if (!owned) owe(id); return false; }
     const wrote = await writeStatus({ db, moveTo, comment, id, status, cause: why.cause ?? 'stage', by: why.by, text: why.text, ref: why.ref, current: now, stopped: out.stopped });
-    if (wrote === 'kept' || wrote === 'refused') return true; // the tracker already reads it as closed, or the write was not sent (one alarm)
+    if (wrote === 'kept' || wrote === 'refused') { db.kvDelete(`${name}:last:${id}`); return true; }
+    db.kv(`${name}:last:${id}`, wrote ? statusKey(status) : ''); // the tracker already reads it as closed, or the write was not sent (one alarm)
     if (!wrote) db.addEntry({ ticket: id, kind: 'finding', key: `nostate:${scopeOf(id)}:${status}`, body: { error: `${name}: team ${scopeOf(id)} has no workflow state "${status}": map it in states.out` } });
     else if (read) apply(id, await read(id));
     return true;
@@ -446,7 +447,12 @@ export async function pushStages({ db, name, out, intentOut = {}, pushFrom = 'no
         const { cause = 'failed', by, text } = e.body;
         if (STOP_CAUSES.includes(cause) && cause !== 'failed') { if (out.stopped) await move(e.ticket, out.stopped, false, { cause, by, text, ref: e.seq }); } // a person's cancel or a listed close
         else await stopComment(e.ticket); // a failed run (or a cancelled run no rule names): the status stays
-      } else if (out[e.body.stage]) await move(e.ticket, out[e.body.stage]);
+      } else if (out[e.body.stage]) {
+        // A status equal to the last one pushed for this ticket reads and writes nothing (a waiting-to-running flip maps to In Progress again).
+        const to = out[e.body.stage];
+        if (statusKey(to) !== statusKey(out.done) && db.kv(`${name}:last:${e.ticket}`) === statusKey(to)) { keep(e.seq); continue; }
+        await move(e.ticket, to);
+      }
     } catch (err) {
       // An entry that keeps failing (a status the team lacks, a deleted item) must not block every later one: each try
       // is counted on an alarm row, so a restart keeps the count; after a few it is skipped and recorded on its ticket.
