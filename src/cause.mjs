@@ -4,14 +4,15 @@
 // keep them in one db.tx), so runs that stop at once make one question. A key is never made from the ids of the tickets that wait.
 //
 // Kinds: break (the repository and the error text with the run id taken out), hand step (the exact list in `commands`), browser
-// (src/ask-cause.mjs causeOf), blocker (the blocker's id), billing (the GitHub owner of the repository).
+// (src/ask-cause.mjs causeOf), blocker (the blocker's id), billing (the GitHub owner of the repository), sign-in (the app's name, or
+// 'keychain': src/sign-in.mjs).
 import { causeOf } from './ask-cause.mjs';
 import { question } from './until.mjs';
 import { holdsOf, HOLDS } from './holds.mjs';
 export { holdsOf };
 
 export const SINCE = 'causes-since';
-const KINDS = ['break', 'hand step', 'browser', 'blocker', 'billing'];
+const KINDS = ['break', 'hand step', 'browser', 'blocker', 'billing', 'sign-in'];
 
 // The error text of a break with the run's own id taken out: the run names the asker, not the break.
 export const ownText = (error, run) => (run ? String(error).split(run).join('<run>') : String(error));
@@ -31,6 +32,9 @@ export function storedCause(db, ticket, q) {
 // the owner. Null when there is none.
 export function blockedCause(q) {
   const c = causeOf(q);
+  // A page that turned into a sign-in page in the middle of a run ends the run with the app's name: the same cause as the check before a run.
+  const page = c && /^sign-in page: (.+)$/.exec(c);
+  if (page) return { kind: 'sign-in', key: page[1] };
   if (c) return { kind: 'browser', key: c };
   const cmds = (q?.commands ?? []).map(x => String(x).trim()).filter(Boolean);
   return cmds.length ? { kind: 'hand step', key: JSON.stringify(cmds) } : null;
