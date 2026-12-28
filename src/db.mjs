@@ -983,8 +983,8 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
   //  steps~: the steps that run, redo or wait (a waiting step with what it waits on), never a running step's count of tries.
   const DERIVED = {
     'runs~': { from: 'runs', sig: () => JSON.stringify([
-      st(`SELECT * FROM runs WHERE state IN ('running','interrupted','cancelling','waiting') ORDER BY id`).all().map(r => { for (const k of ['act', 'act_at', 'change', 'claim_until', 'cost', 'tokens', 'ci_minutes', 'ci_cost']) delete r[k]; return r; }),
-      st(`SELECT state, count(*) n, max(ended) e FROM runs WHERE state NOT IN ('running','interrupted','cancelling','waiting') GROUP BY state ORDER BY state`).all()]) },
+      st(`SELECT * FROM runs WHERE state IN (${sqlList(OPEN_RUN)}) ORDER BY id`).all().map(r => { for (const k of ['act', 'act_at', 'change', 'claim_until', 'cost', 'tokens', 'ci_minutes', 'ci_cost']) delete r[k]; return r; }),
+      st(`SELECT state, count(*) n, max(ended) e FROM runs WHERE state NOT IN (${sqlList(OPEN_RUN)}) GROUP BY state ORDER BY state`).all()]) },
     'steps~': { from: 'steps', sig: () => JSON.stringify(st(`SELECT run, id, state, CASE WHEN state='waiting' THEN output END o, CASE WHEN state='waiting' THEN at END a FROM steps WHERE state IN ('running','redo','waiting') ORDER BY run, id`).all()) },
   };
   const derived = d => {
