@@ -66,10 +66,8 @@ jobs:
               const re = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/releases\/download\/([\w.-]+)\/([\w.-]+)$/;
               const feed = JSON.parse(require("fs").readFileSync("site/notes.json", "utf8"));
               for (const e of feed.entries ?? []) { const m = re.exec(e.picture ?? ""); if (m) console.log(m[1] + " " + m[2]); }
-            ' | sort -u | while read -r tag file; do
-              gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern "$file" --dir "site/notes/$tag" --clobber \
-                || echo "Could not copy $tag/$file: its note shows no picture"
-            done
+            ' | sort -u | xargs -r -n 2 -P 8 sh -c 'gh release download "$1" --repo "$GITHUB_REPOSITORY" --pattern "$2" --dir "site/notes/$1" --clobber \
+              || echo "Could not copy $1/$2: its note shows no picture"' _
           fi
       - name: Publish the homepage and what it loads
         if: hashFiles('site/index.html') != ''
