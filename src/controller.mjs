@@ -16,9 +16,9 @@ import { fileURLToPath } from 'node:url';
 import { budgetPass } from './actions-budget.mjs';
 import { createHash } from 'node:crypto';
 import { recordStop as stopped, noteClears, restartCheck, RUNBOOK, THIS_MACHINE } from './restart-gate.mjs';
-import { SIDE_JOBS, OWN_CLOCK, SIDE_LIMIT } from './job-kinds.mjs';
+import { SIDE_JOBS, NO_LIMIT, OWN_CLOCK, SIDE_LIMIT } from './job-kinds.mjs';
 import { mayLand } from './landing.mjs';
-import { slotOrder, markSlotWait, SLOT_WAIT, FAR_HELD, schedule, scheduled, hereFirst, workingRuns, inMode as modeLayout, sideRoom, sideRuns, sideStart, idealPlan, board, usage, mayMove, holdReason, signOf, checkingRuns, fits, readyHold, resumesIntoWork, agentDone, markNoLine, markHeatWait } from './router.mjs';
+import { slotOrder, markSlotWait, SLOT_WAIT, FAR_HELD, schedule, scheduled, hereFirst, workingRuns, inMode as modeLayout, sideRoom, sideStart, idealPlan, board, usage, mayMove, holdReason, signOf, checkingRuns, fits, readyHold, resumesIntoWork, agentDone, markNoLine, markHeatWait } from './router.mjs';
 import { placeRun, placeDecision, seats, roomHere, goOn, cells, onCells, takeCell, freeCell, railwayFits, limitOf, longestAgentMs, remoteHold } from './place.mjs';
 import { mayRun } from './needs.mjs';
 import { markMacWait, recordMacStart } from './mac-starts.mjs';
@@ -659,7 +659,7 @@ export function createController(db0, cfg) {
   // The total the plans fill: the Settings total less what heat cut from each machine. A run on a burst cell is on Railway: it counts
   // against no total, capped or not, so every plan gets those tickets as `off` (src/router.mjs planState). The start plan and the
   // withdraw plan then count the same slots.
-  const cooled = L => ({ ...L, side: sideJobs, ...(adapters.agent?.burst && { off: onCells(db) }) });
+  const cooled = L => ({ ...L, ...(adapters.agent?.burst && { off: onCells(db) }) });
   // Each machine is counted against its own cap: a run over the cap of its machine (heat cut the slots under it) is `spare` and uses no
 // slot of the other machine's share of the total, so one hot machine never stops the other (live, 2026-12-23).
   const heated = L => {
@@ -975,6 +975,7 @@ export function createController(db0, cfg) {
   // lock is held here: each part writes in its own transaction and reads the board again after the gap, so a save that lands in a gap is
   // seen by the parts not yet run or by the next pass, never by half a part. `between` is true (the engine, bin/of.mjs), a function that is given
   // the name of the gap (the tests save in each one), or unset (none: a test that reads the board right after a tick sees no job go on).
+  const START_TURN = 10; // starts with no limit (reviews, proof checks) in one pass: other work gets a turn after each 10
   const gap = async name => { if (typeof between === 'function') await between(name); else if (between === true) await new Promise(ok => setImmediate(ok)); };
   async function tick() {
     passes++;
@@ -1096,7 +1097,7 @@ export function createController(db0, cfg) {
         if (h.child && r.state === 'running' && r.claim_until < db.now() - ttl) { log(`${r.id} job wedged: killed`); signal(h.child, 'SIGKILL', true); }
         continue;
       }
-      if (r.state === 'interrupted' && SIDE_JOBS.has(r.job) && !isAway(db, r.id) && sideRoom(db, { side: sideJobs }) <= 0) continue; // past the limit of side jobs: it goes on when one ends
+      if (r.state === 'interrupted' && SIDE_JOBS.has(r.job) && !NO_LIMIT.has(r.job) && !isAway(db, r.id) && sideRoom(db, sideJobs) <= 0) continue; // past the limit of side jobs: it goes on when one ends
       if (db.runSteps(r.id).length) db.cutRun(r.id, r.state === 'interrupted' ? 'engine-shutdown' : 'engine-killed'); // a job that died: the cut is written when the engine finds it
       if (!cutLapsed.has(r.id)) await saveKept(r, r.state === 'interrupted' ? 'engine-shutdown' : 'engine-killed'); // before anything else touches its folder
       const cut = r.state === 'interrupted' ? db.runSteps(r.id).filter(s => s.state === 'running').at(-1) ?? null : null;
@@ -1288,8 +1289,8 @@ export function createController(db0, cfg) {
     await gap('starts');
     if (!room) started += startLooks();
     // Each outcome with due proofs gets one proof check run in its work stream, ahead of the builds that wait for the same slot
-    // (src/proof-read.mjs). A paused stream skips them; a busy machine or a full stream keeps them pending.
-    try { started += startProofChecks(load?.busy || !!room || outage); } catch (e) { log(`proof checks not started: ${e.message ?? e}`); }
+    // (src/proof-read.mjs). A paused stream skips them; a busy machine, a full disk or an outage keeps them pending.
+    try { started += await startProofChecks(load?.busy ? `busy: ${load.reason}` : room || outage || null); } catch (e) { log(`proof checks not started: ${e.message ?? e}`); }
     // With a burst block the burst is open until endsAt, unless the owner or the cost cap stopped it (src/burst.mjs).
     try { burstTick(db, adapters.agent?.burst); } catch (e) { log(`burst not counted: ${e.message ?? e}`); }
     // The burst's Railway cells start, stop and go down on demand (adapters/agent/railway.mjs).
@@ -1320,6 +1321,7 @@ export function createController(db0, cfg) {
     try { await reportRefused(refused); } catch (e) { log(`refused starts not reported: ${e.message ?? e}`); }
     const laneSlots = id => [...layoutOf(lanes, slots, pools).lanes, ...layoutOf(lanes, slots, pools).pools].find(x => x.id === id)?.slots ?? null;
     wanted += seat.wanted;
+    let sideStarts = 0;
     for (const { ticket, lane, over, side } of picks) {
       // With remote slots on, the run takes a cell: on the other machine, or here. The plan saw a free cell of its kind; when that
       // cell is gone by now, the run waits (src/place.mjs).
@@ -1371,6 +1373,7 @@ export function createController(db0, cfg) {
       });
       if (!began) continue;
       launch(runId); started++;
+      if (side && ++sideStarts % START_TURN === 0) await gap('side-starts');
     }
     if (adapters.agent?.burst) db.kv(WANT, noRoomRecheck(db) ? Math.min(wanted, 1) : wanted);
     if (!(load?.busy || room || outage)) started += startFiling() + startReports();
@@ -1418,7 +1421,7 @@ export function createController(db0, cfg) {
     const busy = new Set(open.map(r => r.ticket));
     let working = open.filter(r => r.job === FILING_JOB).length, route, paused;
     for (const holder of pendingByHolder(db).keys()) {
-      if (working >= MAX_FILING || sideRoom(db, { side: sideJobs }) <= 0) break;
+      if (working >= MAX_FILING || sideRoom(db, sideJobs) <= 0) break;
       const t = db.ticket(holder);
       if (!t || busy.has(holder) || t.intent === 'cancelled' || behindSign(holder)) continue;
       if ((paused ??= pausedLanes())(t)) continue;
@@ -1457,16 +1460,14 @@ export function createController(db0, cfg) {
     return n;
   }
 
-  // The proof check (src/proof-read.mjs): one run for each outcome the scheduler named, beside the slots like any side job. The limit of
-  // side jobs (sideJobs) bounds them, and the checks leave one place of it to the other side jobs, so a row of due proofs never keeps an
-  // outcome's review waiting. A check past the limit stays pending and starts when one ends. A stream that has 0 slots reads nothing, and
-  // each due proof gets the check-in "skipped: stream paused". A check whose run ended without counting (it failed or was cancelled)
+  // The proof check (src/proof-read.mjs): one run for each outcome the scheduler named, beside the slots like any side job. No
+  // limit bounds them (src/job-kinds.json noLimit): every due check starts in the same pass. Only what stops every start (`stopped`: a busy machine, a
+  // full disk or an outage) keeps one pending. A stream that has 0 slots reads nothing, and each due proof gets the check-in "skipped: stream paused". A check whose run ended without counting (it failed or was cancelled)
   // ends, and its proofs are due again at once, twice in a row at most (src/proof-schedule.mjs checkFailed). No build and no heat cap
   // holds a check back (live, 2026-12-20: an every-6-hours look waited hours while the cap held the factory at 1 and a build held it).
-  function startProofChecks(busy) {
+  async function startProofChecks(stopped) {
     if (!runbooks[PROOF_JOB]) return 0;
-    const most = Math.max(1, sideJobs - 1);
-    let n = 0, paused, B, full, beside;
+    let n = 0, paused, B, full;
     for (const d of dueProofs(db)) {
       const t = db.ticket(d.outcome);
       // A build's live check asked before the update (src/live-check.mjs): no run waits for it now, and the line's proof reads the
@@ -1477,16 +1478,11 @@ export function createController(db0, cfg) {
       // A paused stream still has its proofs read, quietly: no why step runs, so nothing is filed for it.
       // Only a stream with no slot at all reads nothing.
       const quiet = (paused ??= pausedLanes())(t);
-      if (busy) continue;
+      if (stopped) { db.kv(`${HELD_ON}${d.outcome}`, String(stopped)); continue; }
       full ??= layoutOf(lanes, slots, pools); B ??= board(db, full);
       const lane = B.route(t) ?? t.lane ?? null, cap = [...full.lanes, ...full.pools].find(x => x.id === lane)?.slots;
-      // A check the owner asked for (d.manual, or d.asked when it counts: src/proof-read.mjs checkNow) starts in a paused stream too, and past the limit.
+      // A check the owner asked for (d.manual, or d.asked when it counts: src/proof-read.mjs checkNow) starts in a paused stream too.
       if (lane != null && cap === 0 && !d.manual && !d.asked) { skipCheck(db, d); log(`${d.outcome} proof check skipped: its work stream is paused`); continue; }
-      beside ??= sideRuns(db).filter(r => r.job === PROOF_JOB).length;
-      if (!d.manual && !d.asked && (beside >= most || sideRoom(db, { side: sideJobs }) <= 0)) {
-        db.kv(`${HELD_ON}${d.outcome}`, beside >= most ? `${beside} proof checks run now, the most at once (the setting sideJobs is ${sideJobs})` : `${sideJobs} of ${sideJobs} side jobs run now (the setting sideJobs)`);
-        continue;
-      }
       const heldOn = db.kv(`${HELD_ON}${d.outcome}`);
       db.kvDelete(`${HELD_ON}${d.outcome}`);
       const runId = `${d.outcome}#proof-${db.now()}-${++seq}`;
@@ -1497,9 +1493,9 @@ export function createController(db0, cfg) {
         return true;
       });
       if (!began) continue;
-      beside++;
       log(`${d.outcome} ${d.manual ? 'manual ' : d.asked ? 'counted ' : ''}proof check ${runId}: line${d.lines.length > 1 ? 's' : ''} ${d.lines.join(', ')}`);
       launch(runId); n++;
+      if (n % START_TURN === 0) await gap('proof-starts');
     }
     return n;
   }
@@ -1514,7 +1510,7 @@ export function createController(db0, cfg) {
     const asked = askConstraints(db, { parentJob: adapters.tracker?.parentJob ?? 'review' }); // once: past reports get their Constraints
     if (asked) log(`${asked} saved report${asked === 1 ? '' : 's'} asked for again: each leaves out a constraint of its outcome`);
     for (const id of reportsDue(db, { parentJob: adapters.tracker?.parentJob ?? 'review' })) {
-      if (working >= MAX_REPORTS || sideRoom(db, { side: sideJobs }) <= 0) break;
+      if (working >= MAX_REPORTS || sideRoom(db, sideJobs) <= 0) break;
       if (busy.has(id)) continue;
       const t = db.ticket(id);
       if (t && (paused ??= pausedLanes())(t)) continue;
