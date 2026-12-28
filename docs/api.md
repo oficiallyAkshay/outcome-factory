@@ -45,7 +45,7 @@ Errors are JSON with one shape: `{ "error": "message", "code": "not_found", "det
 
 ## Token
 
-`serve` always runs with a token: `OF_TOKEN` when set, else one made at boot and written to the claim file (`engine.json`, readable by its owner only).
+`serve` always runs with a token: `OF_TOKEN` when set, else one made at boot and written to `owner.token` in the engine home (readable by its owner only). The claim file (`engine.json`) holds only a file token derived from it: it opens every route except the owner-only ones (answers, notes, file reads, npm setup, chat filing), which answer `401` to it. The owner's app and `outcome-factory` send the owner credential (`OF_TOKEN`, else `owner.token`).
 When a token is set, every `/api/` request, GET included, needs `Authorization: Bearer <token>`, else `401`. Only `GET /api/version` and `GET /api/blobs/:hash` are open (a blob's SHA-256 is its capability). The compare takes the same time for any wrong value.
 A request whose `Host` is not `localhost`, `127.0.0.1` or `[::1]`, or that carries a proxy header (`Forwarded`, `Via`, `X-Real-IP`, `X-Forwarded-*`, `Tailscale-*`), came through a proxy and gets `403` unless it names a login in `proxy.logins` (see Private network proxy). A bare request for `GET /api/blobs/:hash` with a foreign `Host` and no proxy header stays open. A page may call the API from the engine's own origin or an origin in `cors`, not from any local port.
 The engine never writes the token into a served page: `GET /` returns `index.html` as it is, so a local account that reads the page learns no token. The app is given the token another way. `EventSource` cannot send a header, so `GET /api/stream` also takes `?token=<token>`. Webhooks under `/hooks/` keep their signature and skip both checks.

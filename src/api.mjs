@@ -11,6 +11,7 @@ import { createServer } from 'node:http';
 import { readFile, realpath, stat } from 'node:fs/promises';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { writeLimiter } from './pr-limit.mjs';
+import { fileToken } from './claim.mjs';
 import { jobToken } from '../adapters/agent/job-gh.mjs';
 import { join, extname, relative, isAbsolute, sep, dirname, resolve } from 'node:path';
 import { PLACE_ENTRIES, explainer, board, usage, workingRuns, checkingRuns, outcomeKey, holdersOf, urgentCounts } from './router.mjs';
@@ -360,7 +361,9 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     if (why) throw httpError(403, why);
   };
   // The owner's own writes (an answer, a note) are stored as source ui: a build session may not make them (run id from caller()).
+  const owners = new WeakSet(); // requests that carried the owner credential, not the file token
   const ownerOnly = async (req, what) => {
+    if (token && !owners.has(req)) throw httpError(401, `only the owner ${what}: this token opens no owner route`, { code: 'owner_only' });
     const c = await caller(req);
     if (c) throw httpError(403, `only the owner ${what}: a build session may not (run ${c.run})`, { code: 'owner_only' });
   };
@@ -1766,7 +1769,11 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
         const want = Buffer.from(`Bearer ${token}`);
         // A job's own token (src/api.mjs, jobToken) opens only the two limiter routes: a job's gh write asks for a turn there.
         const job = token && req.method === 'POST' && /^\/api\/(limiter\/(turn|settle)|spillproof\/found)$/.test(p) && (jobWant => sent.length === jobWant.length && timingSafeEqual(sent, jobWant))(Buffer.from(`Bearer ${jobToken(token)}`));
-        if (token && !job && !(blob || picture || (req.method === 'GET' && p === '/api/version')) && !(sent.length === want.length && timingSafeEqual(sent, want))) return fail(res, httpError(401, 'token missing or wrong'));
+        const isOwner = token && sent.length === want.length && timingSafeEqual(sent, want);
+        if (isOwner) owners.add(req);
+        const fileWant = Buffer.from(`Bearer ${fileToken(token)}`); // the token in engine.json: every route but the owner-only ones
+        const isFile = token && sent.length === fileWant.length && timingSafeEqual(sent, fileWant);
+        if (token && !job && !(blob || picture || (req.method === 'GET' && p === '/api/version')) && !isOwner && !isFile) return fail(res, httpError(401, 'token missing or wrong'));
         const params = Object.fromEntries(Object.entries(hit.m.groups ?? {}).map(([k, v]) => [k, decodeURIComponent(v)]));
         syncEngine(); loadFacts();
         const guard = guards.get(`${hit.r.method} ${hit.r.path}`);

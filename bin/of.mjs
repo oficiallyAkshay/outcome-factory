@@ -82,7 +82,7 @@ import { install, doctor, format, bootFailed, bootWorked, engineFaults } from '.
 import { createPictureStore } from '../src/note-pictures.mjs';
 import { update, updateHours, pace, MIN_GAP_MS, notesFeed, notePicture, REPO as NOTE_REPO, linkCommand, commandDir, VERSION } from '../src/update.mjs';
 import { remoteDoor, engineCall } from '../src/remote-door.mjs';
-import { running, holder, lock, claim, release, newToken, isStopping, markStopping } from '../src/claim.mjs';
+import { running, holder, lock, claim, release, newToken, keepOwnerToken, ownerToken, isStopping, markStopping } from '../src/claim.mjs';
 import { learn } from '../src/lessons.mjs';
 import { reportsMissing } from '../src/report.mjs';
 import { raiseInstructionAlarms, checkInstructions } from '../src/instructions.mjs';
@@ -219,7 +219,7 @@ function moveLists(db, cfg) {
 async function toEngine(path, body) {
   const engine = await running();
   if (!engine) return null;
-  const r = await engineCall(engine, path, { method: 'POST', body: body ?? {} });
+  const r = await engineCall({ ...engine, token: ownerToken() ?? engine.token }, path, { method: 'POST', body: body ?? {} }); // the owner credential, not the file's token
   const answer = await r.json().catch(() => ({}));
   if (!r.ok) throw Object.assign(new Error(answer.error ?? `the engine answered ${r.status}`), { details: answer.details });
   return answer;
@@ -569,7 +569,7 @@ const commands = {
     listening(() => {
       try {
         const bound = front ? front.port : api.address().port;
-        claim({ port: bound, version: VERSION, token });
+        keepOwnerToken({ token }); claim({ port: bound, version: VERSION, token });
         b.adapters.agent?.setLimiter?.({ url: `http://127.0.0.1:${bound}`, token: jobToken(token), farUrl: farLimiterUrl(b.cfg) }); // a job's gh write asks the limiter here (adapters/agent/gh-shim.mjs)
         liveBase = `http://127.0.0.1:${bound}`;
         console.log(`api on http://127.0.0.1:${bound}`);
