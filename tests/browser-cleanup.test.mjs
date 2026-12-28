@@ -96,7 +96,7 @@ const chrome = chromePath();
 const skip = chrome && existsSync(chrome) ? false : 'no Chrome for Testing or Chromium on this machine: the browser cases of browser-cleanup are skipped';
 let dir, proc, site, keeper, httpBase, regs;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-const until = async (fn, what, seconds = 60) => { for (let i = 0; i < seconds * 20; i++) { const v = await fn(); if (v) return v; await sleep(50); } throw new Error(`never: ${what}`); };
+const until = async (fn, what) => { for (let i = 0; i < 300; i++) { const v = await fn(); if (v) return v; await sleep(50); } throw new Error(`never: ${what}`); };
 const group = pid => { try { process.kill(-pid, 'SIGKILL'); } catch {} };
 const ended = p => new Promise(ok => { if (!p || p.exitCode !== null || p.signalCode) { if (p?.pid) group(p.pid); return ok(); } p.once('exit', () => { group(p.pid); ok(); }); try { p.kill('SIGKILL'); } catch { ok(); } });
 const getJson = async url => (await fetch(url)).json();
