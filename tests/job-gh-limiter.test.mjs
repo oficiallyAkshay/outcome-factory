@@ -103,3 +103,18 @@ test('the other machine reaches the limiter at limiter.farUrl, never at webhooks
   for (const port of [443, 8443, 10000]) assert.equal(farLimiterUrl({ limiter: { farUrl: `https://engine-mac.tail.invalid:${port}` } }), null, `port ${port} has Funnel`);
   assert.equal(farLimiterUrl({ limiter: { farUrl: 'https://engine-mac.tail.invalid' } }), null, 'a bare https address is port 443');
 });
+
+test('a gh on the PATH that is a wrapper of the shim is skipped, and with no real gh the shim stops', async () => {
+  const { mkdirSync, writeFileSync, chmodSync } = await import('node:fs');
+  const { realGh } = await import('../adapters/agent/gh-shim.mjs');
+  const wrap = mkdtempSync(join(tmpdir(), 'wrap-')), real = mkdtempSync(join(tmpdir(), 'real-'));
+  writeFileSync(join(wrap, 'gh'), '#!/bin/sh\nexec node /x/adapters/agent/gh-shim.mjs "$@"\n'); chmodSync(join(wrap, 'gh'), 0o755);
+  const env = { PATH: wrap }; // OF_REAL_GH and OF_GH_SHIM_DIR lost
+  assert.equal(realGh(env), null);
+  writeFileSync(join(real, 'gh'), '#!/bin/sh\necho gh\n'); chmodSync(join(real, 'gh'), 0o755);
+  assert.equal(realGh({ PATH: `${wrap}:${real}` }), join(real, 'gh'));
+  const r = rig(async () => { throw new Error('asked'); }, { env: { ...ENV, OF_REAL_GH: undefined, PATH: wrap } });
+  assert.equal(await main(['pr', 'view', '4'], r.opts), 127);
+  assert.deepEqual(r.ran, []);
+  assert.match(r.said[0], /No real gh/);
+});
