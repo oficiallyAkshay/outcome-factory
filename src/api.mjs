@@ -9,7 +9,7 @@ import { ownerAlarms } from './owner-alerts.mjs';
 import { todoOf } from './alarm-classes.mjs';
 import { createServer } from 'node:http';
 import { readFile, realpath, stat } from 'node:fs/promises';
-import { randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { writeLimiter } from './pr-limit.mjs';
 import { jobToken } from '../adapters/agent/job-gh.mjs';
 import { join, extname, relative, isAbsolute, sep, dirname, resolve } from 'node:path';
@@ -34,12 +34,15 @@ import { record as recordWindowTimes } from './window-times.mjs';
 import { VERSION, notesSince } from './update.mjs';
 import { settings, saveSettings, saveLanes, saveLaneOrder, setLaneMode, setLaneSlots, setLaneName, setModelChoices, modelsOf, saveStates } from './config.mjs';
 import { assertValid } from './schema.mjs';
+import { bodySpec, bodyFaults } from './request-bodies.mjs';
 import { reopenForPicks } from './picks.mjs';
+import { isOff, askedOf, startSetup } from './npm-setup.mjs';
 import { rewriteQuestion, settleUnneeded } from './questions.mjs';
 import { keepSpot } from './spot.mjs';
 import { tracked, doneWhenDetail, CANCEL_CAUSES, OPEN_RUN, CLOSED_STAGE } from './stage.mjs';
 import { coverFaults, writeProofs, writeReasons } from './proof-write.mjs';
 import { typedView, withEngine, fixesDone } from './proof-typed.mjs';
+import { isOutcome } from './board-facts.mjs';
 import { goalDate } from './proof-panel.mjs';
 import { DAY } from './time.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
@@ -86,7 +89,6 @@ const levelOf = runs => runs.some(r => r.startsWith('file:')) ? 'runbook' : !run
 const lessonView = ({ runs, scope, ...l }) => { const [kind, name] = scope.split(/:(.*)/); return { ...l, scope: kind, ...(name ? { [kind]: name } : {}), sources: runs, level: levelOf(runs) }; };
 
 const UI_TICKET_FIELDS = ['id', 'title', 'body', 'repo', 'job', 'parent', 'blockers', 'rank', 'kind', 'intent', 'line'];
-const UI_EVENT_TYPES = ['ticket.upsert', 'note'];
 // Raise it, with info.version in docs/openapi.json, when a route is added or changes: a page names the lowest API it needs.
 const API_VERSION = '0.18.0';
 
@@ -292,7 +294,7 @@ function parseUrl(target) {
   try { return new URL(target, 'http://x'); } catch { throw httpError(400, 'bad request target'); }
 }
 
-export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, pools = [], laneOrder = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], proxy = {}, tailscaleRun = null, pageServer = null, pushFetch = undefined, hooks: hookOpts, repos = null, agent = null, log = console.error, jobs = [], outcomeJob = undefined, tools = integrations(), stream = {}, changes = null, limits = {}, paused = () => false, onSettings = () => {}, updates = null, githubFor = null, tracker: trackerOpt = null, rules = {}, browserApps = [], meters = {}, guard = {}, impactReaders = null, windowTimes = null, reportCommands = {}, caller = callerOf, machine = createMeters({ config: meters, guard, base: configFile ? dirname(resolve(configFile)) : process.cwd() }) } = {}) {
+export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, pools = [], laneOrder = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], proxy = {}, tailscaleRun = null, pageServer = null, pushFetch = undefined, hooks: hookOpts, repos = null, agent = null, log = console.error, jobs = [], outcomeJob = undefined, tools = integrations(), stream = {}, changes = null, light = null, limits = {}, chatContract = () => null, paused = () => false, onSettings = () => {}, updates = null, githubFor = null, tracker: trackerOpt = null, rules = {}, browserApps = [], meters = {}, guard = {}, impactReaders = null, windowTimes = null, reportCommands = {}, caller = callerOf, machine = createMeters({ config: meters, guard, base: configFile ? dirname(resolve(configFile)) : process.cwd() }) } = {}) {
   // An engine passes the memory it holds (the pause, the layout, the agent, the updater, the meters); a process with only the database passes none.
   // Either way every answer below reads these facts from the record (src/engine-facts.mjs): the engine writes the record before it answers.
   const given = arguments[1] ?? {};
@@ -310,13 +312,18 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     try { return { tracker: tracker.name, ...await tracker.statuses() }; }
     catch (e) { throw httpError(502, `the tracker did not answer: ${String(e.message ?? e).slice(0, 160)}`); }
   };
-  const body = async req => {
-    const raw = await readRaw(req);
-    if (!raw) return {};
-    let v;
-    try { v = JSON.parse(raw); } catch { throw httpError(400, 'body is not JSON'); }
-    if (v === null || typeof v !== 'object' || Array.isArray(v)) throw httpError(400, 'body must be a JSON object');
-    return v;
+  // A request's body is read once, so the router's check against the spec and the handler's own read see the same one.
+  const bodies = new WeakMap(), noBody = new WeakSet();
+  const body = req => {
+    if (!bodies.has(req)) bodies.set(req, (async () => {
+      const raw = await readRaw(req);
+      if (!raw) { noBody.add(req); return {}; }
+      let v;
+      try { v = JSON.parse(raw); } catch { throw httpError(400, 'body is not JSON'); }
+      if (v === null || typeof v !== 'object' || Array.isArray(v)) throw httpError(400, 'body must be a JSON object');
+      return v;
+    })());
+    return bodies.get(req);
   };
   // A preview of a site at a question's commit (src/preview.mjs): its command comes from the repository settings only.
   const previews = createPreviews({ repos, ticketRepo: id => db.ticket(id)?.repo ?? null, answered: (t, r) => db.entries(t, 'answer').some(e => e.round === r), hot: async () => (await machine.read().catch(() => ({}))).thermal?.state === 'hot', log });
@@ -507,6 +514,14 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
   // are the same; GET /api/tickets/:id gives the whole ticket. A closed ticket a run works on now keeps its whole row.
   const closedRow = t => (!CLOSED_STAGE.includes(t.stage) || t.now ? t
     : { id: t.id, title: t.title, stage: t.stage, intent: t.intent, parent: t.parent, line: t.line, created: t.created, opened: t.opened, updated: t.updated, blockers: t.blockers, short: true });
+  // The reading of one served short page: its rows are the full rows at their places, a closed row keeps every short field as it
+  // was and has no text, an open row is whole.
+  const lightDiff = (full, sent) => {
+    const keys = ['id', 'title', 'stage', 'intent', 'parent', 'line', 'created', 'opened', 'updated', 'blockers'];
+    let d = sent.length === full.length ? 0 : 1;
+    sent.forEach((r, i) => { const t = full[i]; if (!t || r.id !== t.id) d++; else if (r.short ? keys.some(k => JSON.stringify(r[k]) !== JSON.stringify(t[k])) || ['body', 'lines', 'reasons'].some(k => k in r) : JSON.stringify(r) !== JSON.stringify(JSON.parse(JSON.stringify(t)))) d++; });
+    return { ok: d === 0, detail: `${d} difference(s) between the short list and a full read`, each: true };
+  };
   const listPage = (offset, limit, short = false) => {
     const ctx = placeCtx(), list = placedAll(), key = `${offset}:${limit}${short ? ':short' : ''}`;
     const pages = (ctx.pages ??= new Map());
@@ -594,6 +609,13 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     const l = db.lines(id).find(x => String(x.line) === line || (x.key && x.key === line));
     if (!l) throw httpError(404, 'no such Done-when line');
     return { l };
+  };
+  // The proof door (PUT and trial) takes an outcome only: a work ticket is refused (409 not_an_outcome), naming its outcome when it has one.
+  const outcomeOnly = id => {
+    const t = db.ticket(id);
+    if (isOutcome(db, t, tracker?.parentJob ?? outcomeJob ?? REVIEW_JOB)) return;
+    const up = t.outcome ?? t.parent;
+    throw httpError(409, up ? `${id} is a work ticket: send the proof to its outcome ticket ${up}` : `${id} is a work ticket, not an outcome: send the proof to an outcome ticket`, { code: 'not_an_outcome' });
   };
   // When the first build ticket under line l was done (ms), or null with none: a reading before it is from before the work. The time is
   // the ticket's own record of it; `updated` moves with every later write, so it serves only a ticket with no such record.
@@ -686,7 +708,11 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     { method: 'GET', path: '/api/tickets', handler: ({ url, res }) => {
       const { limit, offset } = page(url, 100), closed = url.searchParams.get('closed');
       if (closed !== null && closed !== 'short') throw httpError(400, 'closed must be short');
-      const { total, body } = listPage(offset, limit, closed === 'short');
+      // With the `light-window` change (`light`: { on, reading }) the short list is sent only while it is on; off, a full read answers.
+      // Each short page sent adds one live reading: the short rows equal the full ones in the fields they keep, and carry no text.
+      const short = closed === 'short' && (!light || light.on());
+      const { total, body } = listPage(offset, limit, short);
+      if (short && light) { try { light.reading(lightDiff(placedAll().slice(offset, offset + limit), JSON.parse(body))); } catch (e) { light.reading({ ok: false, detail: `the reading failed: ${String(e?.message ?? e).slice(0, 120)}` }); } }
       res.writeHead(200, { 'content-type': 'application/json', 'x-total-count': total });
       res.end(body);
     } },
@@ -706,6 +732,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     { method: 'GET', path: '/api/tickets/:id/lines/:line/proof', handler: ({ params, res }) => json(res, 200, proofLine(params)) },
     { method: 'PUT', path: '/api/tickets/:id/lines/:line/proof', handler: async ({ params, req, res }) => {
       const b = await body(req), { l } = lineOf(params);
+      outcomeOnly(params.id);
       const by = editor(b);
       try { writeProofs(db, params.id, [{ line: l.line, proof: b.proof }], { ...writerRules(), by }); }
       catch (e) { if (e.faults) throw httpError(e.code === 'owner_only' ? 403 : 400, e.message, { code: e.code ?? 'proof_refused', details: e.faults }); throw e; }
@@ -717,6 +744,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     // dropped, view } (src/proof-trial.mjs). A refused draft is 200 with ok false; 409 for a line with no proof or a closed outcome.
     { method: 'POST', path: '/api/tickets/:id/lines/:line/proof/trial', handler: async ({ params, req, res }) => {
       const b = await body(req), { l } = lineOf(params), t = db.ticket(params.id), by = editor(b);
+      outcomeOnly(params.id);
       if (!l.proof) throw httpError(409, `line ${l.line} has no proof to edit`, { code: 'no_proof' });
       if (t.intent !== 'open' || t.stage === 'done') throw httpError(409, `${t.id} is closed: its lines are closed`, { code: 'closed' });
       json(res, 200, await trialProof(db, params.id, l, { proof: b.proof, by }, { ...writerRules(), view: () => proofLine(params) }));
@@ -775,9 +803,28 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     // The owner's check of one proof now (src/proof-read.mjs checkNow): 200 when code read it (its manual check-in is the last of the
     // proof view's), 202 when the line is queued for a proof check run; 409 for no proof, met, locked, held, busy, a closed outcome, or a run read while the
     // engine starts nothing (isPaused: the owner's pause, the capacity wait or the guard).
-    { method: 'POST', path: '/api/tickets/:id/lines/:line/check', handler: async ({ params, res }) => {
-      const { l } = lineOf(params), r = await checkNow(db, params.id, l, { paused: isPaused(), ctx: { slug: n => repos?.[n]?.github } });
+    // With { count: true } the reading counts as a scheduled one does (it can meet the target, a bad one resets a held count) and moves no
+    // schedule; only the owner asks for it (a build session is refused, 403). A second press while a counted reading runs is 409 busy.
+    { method: 'POST', path: '/api/tickets/:id/lines/:line/check', handler: async ({ params, req, res }) => {
+      const b = await body(req);
+      if (b.count !== undefined && typeof b.count !== 'boolean') throw httpError(400, 'count is true or false');
+      if (b.count) await ownerOnly(req, 'asks for a check that counts');
+      const { l } = lineOf(params), r = await checkNow(db, params.id, l, { paused: isPaused(), ctx: { slug: n => repos?.[n]?.github }, count: b.count === true, adapters: { tracker } });
       json(res, r.read === 'code' ? 200 : 202, { read: r.read, proof: proofLine(params) });
+    } },
+    // The ticket a chat proposes, filed under this proof's line through the one ticket door (POST /api/filing): { ticket: { title, repo, body,
+    // done[] } }. The line is this one, never the proposal's. Owner only. The door's own faults come back as 422 with their words.
+    { method: 'POST', path: '/api/tickets/:id/lines/:line/file', handler: async ({ params, req, res }) => {
+      await ownerOnly(req, 'files a ticket from a chat');
+      const b = await body(req), { l } = lineOf(params), t = db.ticket(params.id), x = b.ticket;
+      if (!x || typeof x !== 'object' || Array.isArray(x) || typeof x.title !== 'string' || !x.title.trim()) throw httpError(400, 'ticket is { title, repo, body, done }: give the title of the ticket to file');
+      if (CLOSED_STAGE.includes(t.stage)) throw httpError(409, `${t.id} is ${t.stage}: its lines are closed`);
+      const title = x.title.trim();
+      if (db.children(params.id).some(c => c.line === l.line && c.title.startsWith(title))) throw httpError(409, `a ticket titled "${title}" is already filed under line ${l.line}`);
+      const key = `proof-${createHash('sha256').update(`${params.id}\n${l.line}\n${title}`).digest('hex').slice(0, 12)}`;
+      const r = await door({ key, into: params.id, tickets: [{ key: 'ticket', ...x, line: l.line }] });
+      if (r.status === 'refused') throw httpError(422, r.faults.map(f => f.text ?? String(f)).join('; ') || 'the ticket door refused the ticket');
+      json(res, r.status === 'partial' ? 502 : 200, { ok: r.status === 'filed', status: r.status, receipt: r.receipt });
     } },
     // An outcome's done report, its repositories marked private or not from GitHub (an hour's cache), its impact measures read live from npm, GitHub, the run log and the engine's tickets on every call (no cache),
     // and its Work counts and building time read from the board, so a report saved before them shows them too.
@@ -871,6 +918,13 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       if (b.findings !== undefined && !(Array.isArray(b.findings) && b.findings.every(f => f && typeof f.key === 'string' && typeof f.problem === 'string'))) throw httpError(400, 'findings is a list of { key, title, problem, evidence }');
       const r = reopenForPicks(db, params.id, { result: b.result ?? null, findings: b.findings ?? null, tracker: tracker?.name });
       json(res, r.added ? 201 : 200, r);
+    } },
+    // Set up npm on the quiet row: the package is no longer put off, its setup runs, and each ticket that ended for it opens again (src/npm-setup.mjs).
+    { method: 'POST', path: '/api/npm-setup/start', handler: async ({ req, res }) => {
+      const b = await body(req), pkg = typeof b.package === 'string' ? b.package.trim() : '';
+      if (!pkg) throw httpError(400, 'package is the name on npm');
+      if (!isOff(db, pkg) && !askedOf(db, pkg).some(x => x.state === 'ended')) throw httpError(404, 'that package is not put off');
+      json(res, 200, { package: pkg, opened: startSetup(db, pkg, { tracker: tracker?.name }) });
     } },
     // A done ticket goes back to work only with a note that says what is missing (the note is the first thing the new run reads).
     { method: 'POST', path: '/api/tickets/:id/restart', handler: async ({ params, req, res }) => {
@@ -977,7 +1031,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     // A reply may propose an action of the contract as a tool call: the engine runs none, the owner presses it. A closed chat answers 409.
     { method: 'POST', path: '/api/chats/:kind/:id', handler: async ({ params, req, res, signal }) => {
       const b = await body(req);
-      const p = prepareChat(db, agent, { kind: params.kind, id: params.id, text: b.text, files: b.files, retry: typeof b.retry === 'string' ? b.retry : null, signal, log });
+      const p = prepareChat(db, agent, { kind: params.kind, id: params.id, text: b.text, files: b.files, retry: typeof b.retry === 'string' ? b.retry : null, signal, log, contractFile: chatContract });
       if (p.error) throw httpError(p.status, p.error, { ...(p.id ? { details: { id: p.id, text: p.text } } : {}) });
       res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', 'x-vercel-ai-ui-message-stream': 'v1' });
       await p.run(c => { if (!res.writableEnded && !res.destroyed) res.write(`data: ${JSON.stringify(c)}\n\n`); });
@@ -1462,14 +1516,12 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       if (!db.ticket(ticket) && !lines.length) throw httpError(404, 'no ticket');
       json(res, 200, lines.filter(l => l.value != null).map(({ line, text, value, at }) => ({ line, text, value, at })));
     } },
-    // The app's door: source is always 'ui' and the types are only those the controller acts on (a type with no handler would
+    // The app's door: source is always 'ui' and the types are the ones the spec's Event names, those the controller acts on (a type with no handler would
     // answer 200 and do nothing). A tracker event comes only from its adapter, so this door cannot forge tracker truth.
     { method: 'POST', path: '/api/events', handler: async ({ req, res }) => {
       const ev = await body(req);
-      if (!UI_EVENT_TYPES.includes(ev?.type)) throw httpError(400, `type must be one of: ${UI_EVENT_TYPES.join(', ')}`);
       // Its key is namespaced, so it cannot collide with a tracker event's key (linear:ID:ts) and swallow it, and its
       // payload is checked per type, so a bad one is refused here, not dead-lettered by the controller later.
-      if (typeof ev.key !== 'string' || !ev.key) throw httpError(400, 'key is required');
       const p = ev.payload;
       if (ev.type === 'ticket.upsert') {
         if (!p || typeof p !== 'object' || Array.isArray(p)) throw httpError(400, 'payload must be an object');
@@ -1512,7 +1564,20 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     try { return await Promise.race([work, stop]); }
     finally { clearTimeout(timer); ctx.res.off('close', left); busyBy[cls]--; if (!ac.signal.aborted) ac.abort(); }
   };
-  const compiled = routes.map(r => ({ ...r, re: new RegExp(`^${r.path.replace(/:(\w+)/g, '(?<$1>[^/]+)')}$`) }));
+  // A JSON body is checked against its operation's requestBody schema in docs/openapi.json before the handler runs: a body the spec
+  // refuses never reaches a handler, and a body the spec allows is the handler's to run. No route checks a field the spec states.
+  const compiled = routes.map(r => {
+    const spec = bodySpec(r.method, r.path);
+    const handler = !spec ? r.handler : async ctx => {
+      const b = await body(ctx.req);
+      if (spec.required || !noBody.has(ctx.req)) {
+        const faults = bodyFaults(spec.schema, b);
+        if (faults.length) throw httpError(400, `body is invalid: ${faults.join('; ')}`, { details: faults });
+      }
+      return r.handler(ctx);
+    };
+    return { ...r, handler, re: new RegExp(`^${r.path.replace(/:(\w+)/g, '(?<$1>[^/]+)')}$`) };
+  });
 
   // Railway's total is its limit while a burst is open, and never fewer than the cells that exist (src/place.mjs cellView).
   function slotsView() {

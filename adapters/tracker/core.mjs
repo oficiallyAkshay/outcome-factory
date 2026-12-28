@@ -483,7 +483,7 @@ export async function pushStages({ db, name, out, intentOut = {}, pushFrom = 'no
       if (t && held(id) !== want) {
         if (!status) throw new Error('no tracker status is mapped for it');
         let why = {};
-        try { why = JSON.parse(db.kv(`${STOP_WHY}${id}`) ?? '{}'); } catch {}
+        try { why = (db.kvJson(`${STOP_WHY}${id}`) ?? {}); } catch {}
         if (!await move(id, status, true, want === 'cancelled' ? why : { cause: 'intent' })) continue; // owed until the sign is off
       }
       db.kvDelete(k); db.clearAlarm(`owed:${id}`);

@@ -125,7 +125,7 @@ function edits(work) {
     learn: () => ({ everyHours: 400 }),
     screen: () => ({ maxDeletions: 500 }),
     spillproof: () => ({ enabled: false }),
-    cards: () => ({ reviews: true }),
+    cards: () => ({ reviews: true, commands: true }),
     classes: () => ['security'],
     cors: () => ['http://localhost:3000'],
     proxy: () => ({ logins: ['person@corp'] }),
@@ -136,6 +136,7 @@ function edits(work) {
     api: () => ({ busy: 7 }),
     guard: () => ({ maxLoad: 2000 }),
     chatPlant: () => ({ url: 'http://localhost:3000' }),
+    chat: () => ({ writingContract: "/tmp/contract.txt" }),
     meters: () => ({ thermal: { file: 'thermal.json' } }),
     adapters: c => ({ ...c.adapters, agent: { ...c.adapters.agent, branchPrefix: 'live/' } }),
   };

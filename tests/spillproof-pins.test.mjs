@@ -157,6 +157,23 @@ test('a repository that does not allow auto-merge keeps a pin pull request whose
   assert.ok(!f.calls.some(a => a[0] === 'pr' && a[1] === 'merge' && !a.includes('--auto')));
 });
 
+test('a fresh pin pull request that is not clean yet raises no failure; an old one does', async () => {
+  const mk = created => {
+    const f = fake({ 'ci.yml': wf(OLD) }, { prs: [{ number: 4, created_at: created }] }); const inner = f.kernel.gh;
+    f.kernel.gh = async args => {
+      if (args[0] === 'pr' && args.includes('--auto')) throw new Error('GraphQL: Auto merge is not allowed for this repository (enablePullRequestAutoMerge)');
+      if (args[0] === 'pr' && args[1] === 'view') return JSON.stringify({ mergeStateStatus: 'UNKNOWN' });
+      return inner(args);
+    };
+    return f;
+  };
+  const seen = [];
+  await pinOne('o/R', rel, mk(new Date().toISOString()).kernel, undefined, r => seen.push(r));
+  assert.deepEqual(seen, []);
+  await pinOne('o/R', rel, mk(new Date(Date.now() - 9 * 3_600_000).toISOString()).kernel, undefined, r => seen.push(r));
+  assert.equal(seen.length, 1);
+});
+
 test('a green pin pull request that will not merge puts the reason in the alarm', async () => {
   const db = open(':memory:');
   const seen = [];

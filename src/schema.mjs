@@ -1,5 +1,5 @@
 // A small JSON Schema checker, zero dependencies. Keywords: type, enum, const, required, properties,
-// additionalProperties, items, minItems, maxItems, minimum, maximum, exclusiveMinimum, minLength, maxLength, pattern, oneOf, anyOf, $ref, $defs.
+// additionalProperties, minProperties, items, minItems, maxItems, minimum, maximum, exclusiveMinimum, minLength, maxLength, pattern, oneOf, anyOf, $ref, $defs.
 // $ref takes another schema's $id ("lane"), a local pointer ("#/$defs/name") or both ("runbook#/$defs/name").
 // Errors are { path, message }; path is "$" for the root, then ".field" and "[index]".
 import { readFileSync, readdirSync } from 'node:fs';
@@ -55,6 +55,7 @@ function walk(schema, value, path, root) {
     if (schema.items) value.forEach((v, i) => errors.push(...walk(schema.items, v, `${path}[${i}]`, root)));
   }
   if (typeOf(value) === 'object') {
+    if (schema.minProperties !== undefined && Object.keys(value).length < schema.minProperties) add(`fewer than ${schema.minProperties} fields`);
     for (const k of schema.required ?? []) if (!(k in value)) errors.push({ path: `${path}.${k}`, message: 'missing' });
     const props = schema.properties ?? {};
     for (const [k, v] of Object.entries(value)) {

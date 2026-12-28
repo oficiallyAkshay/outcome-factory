@@ -9,7 +9,7 @@ export const ASKED = 'noability-asked:', WAITERS = 'no-ability:';
 // The names of `names` that no place has.
 export const unknownOf = (remote, names) => names.filter(n => Object.keys(PLACES).every(p => lacking(remote, p, [n]).length));
 const offered = remote => [...new Set(Object.values(remote?.has ?? {}).flat())].filter(n => !n.startsWith('repo:'));
-const list = (db, key) => { try { return JSON.parse(db.kv(key) ?? '[]'); } catch { return []; } };
+const list = (db, key) => { try { return (db.kvJson(key) ?? []); } catch { return []; } };
 
 // The one alarm of a need that no machine has: it names every ticket that waits for it, and the list is kept in WAITERS. `keep` is a ticket
 // that stays on the list though it is not over. An empty list clears the alarm (src/no-host.mjs).

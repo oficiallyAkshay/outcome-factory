@@ -266,7 +266,7 @@ const WHY = { class: 'no cause class', 'loop-cause': 'no cause', origin: 'no pla
 /** What faults --reports prints: the count alone on the first line, then one line per bad group: its fingerprint and what is missing. */
 export function reportsLines(db, { plan = PLAN } = {}) {
   let last = null;
-  try { last = JSON.parse(db.kv(REPORTS_KEY) ?? 'null'); } catch {}
+  try { last = db.kvJson(REPORTS_KEY); } catch {}
   const lines = (last?.groups ?? []).map(g => `${g.fingerprint} ${WHY[g.why] ?? g.why}`);
   if (!last) lines.push('no look has read PostHog yet');
   else {
@@ -279,7 +279,7 @@ export function reportsLines(db, { plan = PLAN } = {}) {
 /** What faults --reports prints: the stored number, plus 1 for each sender with no classed report yet, plus 1 for a look older than 8 hours. */
 export function reportsNow(db, { plan = PLAN } = {}) {
   let last = null;
-  try { last = JSON.parse(db.kv(REPORTS_KEY) ?? 'null'); } catch {}
+  try { last = db.kvJson(REPORTS_KEY); } catch {}
   if (!last) return 1 + Object.keys(SENDERS).length;
   const stale = db.now() - last.at > (plan.reports?.lookStaleHours ?? 8) * HOUR;
   return (last.count ?? 0) + Object.values(last.senders ?? {}).filter(s => !s?.first).length + (stale ? 1 : 0);

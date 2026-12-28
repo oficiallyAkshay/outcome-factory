@@ -1,5 +1,6 @@
 // Build what a job needs from an install's config: runbooks, adapters, code steps and wait checks.
 // The controller and every job process build it the same way, so a job runs the same in either.
+import { npmRead } from '../adapters/npm.mjs';
 import { VERSION } from './update.mjs';
 import { clearUnreadCommands } from './proof-unread.mjs';
 import { guarded, SKIPPED } from './refused-call.mjs';
@@ -113,6 +114,7 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts, kernel, job
     tracker: trackerOf(a.tracker?.kind)?.make(a.tracker, { scope: a.repos ? { repos: names, repoInfo: repoMap } : {}, limiter: db && writeLimiter(db), designJob })
       ?? ((!a.tracker || a.tracker.kind === 'local') && db ? local({ db, gateTitles: a.tracker?.gateTitles ?? [], ...(a.tracker?.parentJob && { parentJob: a.tracker.parentJob }), ...(a.tracker?.defaultJob && { defaultJob: a.tracker.defaultJob }) }) : null),
     github: github({ ...(a.github ?? {}), ...where, limits: lim }),
+    npm: npmRead(),
     // adapters.agent.burst is checked here, at start: a bad value stops the start and names its field (src/burst.mjs).
     // With burst.railway, the burst's cells are Railway instances (adapters/agent/railway.mjs); the token is read from the vault.
     agent: Object.assign(a.repos ? routedAgent(repoMap, agentCfg) : cliAgent(agentCfg, { address: a.github?.repo }), { burst }, burst?.railway && { cells: railwayCells({ settings: burst.railway, finish: a.agent?.remoteSlots?.railwayOnly ?? [], vaults: a.agent?.secretVaults ?? [], reader: opReader({ run: runTree, by: 'railway-token' }), paceMs: 30_000, log: t => console.log(t) }) }),

@@ -662,10 +662,22 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       for (const f of files.filter(x => /\.ya?ml$/i.test(x.name))) {
         if (!runsCounter(text(await json('api', `${api}/contents/${f.path}?${ref}`)))) continue;
         const run = (await json('api', `${api}/actions/workflows/${encodeURIComponent(f.name)}/runs?status=completed&per_page=2`))?.workflow_runs ?? [];
-        seen.workflows.push({ path: f.path, conclusion: run[0]?.conclusion ?? null, before: run[1]?.conclusion ?? null });
+        const row = { path: f.path, conclusion: run[0]?.conclusion ?? null, before: run[1]?.conclusion ?? null };
+        // No run yet: when the workflow file was added decides whether the counter has had its first turn (src/clonometer-check.mjs).
+        if (!row.conclusion) row.since = (await json('api', `${api}/commits?path=${encodeURIComponent(f.path)}&${ref.replace('ref=', 'sha=')}&per_page=1`).catch(() => null))?.[0]?.commit?.committer?.date ?? null;
+        seen.workflows.push(row);
       }
       seen.readme = text(await json('api', `${api}/readme?${ref}`).catch(missing));
       return seen;
+    },
+    // The text of a file on the default branch; null when the file is not there. Any other fault throws, so a read that failed is never "absent".
+    async fileText(path) {
+      if (!repo) return null;
+      const ref = `ref=${encodeURIComponent((await mainName()) ?? 'main')}`;
+      try {
+        const f = await json('api', `${api}/contents/${path}?${ref}`);
+        return typeof f?.content === 'string' ? Buffer.from(f.content, 'base64').toString('utf8') : null;
+      } catch (e) { if (/\b404\b|not found/i.test(String(e?.message ?? e))) return null; throw e; }
     },
     // Idempotent: read the remote branch, then push with that value as the lease, so a branch that moved since the read
     // is refused; a branch that is not there yet must still not be. Same tip: nothing to push.
@@ -950,7 +962,10 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       const p = await prView(number, 'state,mergeable,mergeStateStatus,unknown,statusCheckRollup,headRefName,headRefOid,baseRefName', { settle: true });
       if (!p) return p;
       const rollup = await gated(p.statusCheckRollup, p.baseRefName);
-      const { failing, pending } = summarizeChecks(rollup);
+      const { failing, pending: required } = summarizeChecks(rollup);
+      // `gated` keeps only the required checks, so a queued or running job that no rule requires was in neither list and the pull request read
+      // as green while it ran. Every check of the newest runs of the head that has not ended counts as pending.
+      const pending = [...new Set([...required, ...summarizeChecks(newest(p.statusCheckRollup ?? [])).pending])];
       // A required check with no entry at the head never started: it is in neither list, so the wait names it here.
       // Only the entries that speak for the head count: an older, cut-off run's entry of the same name is no result at it.
       const seen = new Set((rollup ?? []).map(c => c.name ?? c.context));
@@ -960,7 +975,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       const missing = running ? [] : absent;
       // unknown: GitHub still had not said whether it merges, so conflicting and behind are no answer yet.
       return { state: String(p.state).toLowerCase(), conflicting: p.mergeable === 'CONFLICTING', behind: p.mergeStateStatus === 'BEHIND', ...(['DRAFT', 'BLOCKED'].includes(p.mergeStateStatus) && { refused: p.mergeStateStatus.toLowerCase() }), ...(p.unknown && { unknown: true }),
-        checks: { failing, ...(rollup.onMain && { onMain: rollup.onMain }), pending: running ? [...pending, ...absent] : pending, ...(running && { running: others }), ...(missing.length && { missing }), ...(p.statusCheckRollup && !p.statusCheckRollup.length && { none: true }), cancelled: [...new Set(cancelledOf(failing.length ? newest(p.statusCheckRollup) : rollup))], ...(failing.length && failedRuns(rollup, failing).length && { ran: failedRuns(rollup, failing).map(([id]) => id) }), ...(failing.length && cutOf(newest(p.statusCheckRollup)).length && { cut: cutOf(newest(p.statusCheckRollup)) }), ...(failing.length && cancelOnlyAt(newest(p.statusCheckRollup)) && { cancelledAt: cancelOnlyAt(newest(p.statusCheckRollup)) }) }, branch: p.headRefName, head: p.headRefOid };
+        checks: { failing, ...(rollup.onMain && { onMain: rollup.onMain }), pending: running ? [...new Set([...pending, ...absent])] : pending, ...(running && { running: others }), ...(missing.length && { missing }), ...(p.statusCheckRollup && !p.statusCheckRollup.length && { none: true }), cancelled: [...new Set(cancelledOf(failing.length ? newest(p.statusCheckRollup) : rollup))], ...(failing.length && failedRuns(rollup, failing).length && { ran: failedRuns(rollup, failing).map(([id]) => id) }), ...(failing.length && cutOf(newest(p.statusCheckRollup)).length && { cut: cutOf(newest(p.statusCheckRollup)) }), ...(failing.length && cancelOnlyAt(newest(p.statusCheckRollup)) && { cancelledAt: cancelOnlyAt(newest(p.statusCheckRollup)) }) }, branch: p.headRefName, head: p.headRefOid };
     },
     // The pull request as the host shows it, raw: the app's CI line reads it ({ url, state, mergeStateStatus, statusCheckRollup }).
     async view(number) { return prView(number, 'url,state,mergeStateStatus,statusCheckRollup'); },
