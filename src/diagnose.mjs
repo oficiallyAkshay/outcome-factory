@@ -72,9 +72,12 @@ export function retryInstruction(db, { ticket, run, sid, failure, where }) {
 }
 
 // The cause of a failed step, read from the run's record: { where, kind, cause } or null when none is found.
-export function diagnose(db, { ticket, run, sid, error, kind, class: cls, failed, shape, cause: raised }) {
+// A run record written before the cause was named holds only the error text of a landing (src/landing.mjs landingFault): read it back to the same cause code.
+const LANDING_TEXT = [[/^merge conflict on pull request \d+$/, 'landing-conflict'], [/^pull request \d+ is open and not merged$/, 'landing-unfinished']];
+export function diagnose(db, { ticket, run, sid, error, kind, class: cls, failed, shape, cause }) {
   if (failed) return null; // the agent said why itself: its own question carries that
   const text = String(error ?? '');
+  const raised = cause ?? (kind === 'conflict' || kind === 'fatal' ? LANDING_TEXT.find(([re]) => re.test(text))?.[1] : undefined);
   if (cls && cls !== 'other') return { where: 'owner', kind: cls, cause: `This is in the ${cls} class, which only you decide. ${text.slice(0, 300)}` };
   // The live system gave its answer and it was no: the engine did nothing wrong, so no fix is filed and nobody is asked (fault-codes.json engine:false).
   if (raised === LIVE_FAILED) return { where: 'verdict', kind: raised, cause: `${RAISED[raised]}: ${text.slice(0, 500)}` };
