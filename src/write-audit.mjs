@@ -4,7 +4,7 @@
 //  - A write with no mark is a person's, from a browser: it is counted (the record's `people`) and never held, never an alarm.
 // A leaf: it imports only the alarm text rules through the database it is given. The read is `hub.recentWrites(since)`, a few
 // listings of the repository (adapters/github.mjs), on the existing read budget.
-import { MINUTE, HOUR } from './time.mjs';
+import { MINUTE, HOUR, clock } from './time.mjs';
 export const EVERY = HOUR;
 // A write is judged only after this long (its turn is recorded just after it goes out), and a turn may come this long after the write.
 export const GRACE = 5 * MINUTE;
@@ -42,7 +42,7 @@ export function compare(shown, passes) {
   return { people, factory, bypass };
 }
 
-const words = w => `${w.type} ${w.id} at ${new Date(w.at).toISOString().slice(11, 16)} UTC, made by ${w.mark}`;
+const words = (w, now) => `${w.type} ${w.id} at ${clock(w.at, { now })}, made by ${w.mark}`;
 
 // The pass: at most once an hour (kept in the database). Reads each hub, compares, keeps the record, raises one alarm or clears it.
 // Returns the record, or null when it is not yet time.
@@ -89,7 +89,7 @@ export async function auditWrites({ db, hubs, prefix, now = db.now(), every = EV
   db.kvJson(LOG, [...log, { at: now, since, upto: reached, bypass: record.bypass.length }].slice(-LOG_KEEP));
   if (record.bypass.length) {
     const made = [...new Set(record.bypass.map(w => w.mark))];
-    db.alarm({ key: KEY, text: `${record.bypass.length} GitHub write${record.bypass.length > 1 ? 's' : ''} in the last hour took no turn from the limiter, so its record is short: ${record.bypass.slice(0, 5).map(w => `${w.repo} ${words(w)}`).join('; ')}. Made by: ${made.join(', ')}.` });
+    db.alarm({ key: KEY, text: `${record.bypass.length} GitHub write${record.bypass.length > 1 ? 's' : ''} in the last hour took no turn from the limiter, so its record is short: ${record.bypass.slice(0, 5).map(w => `${w.repo} ${words(w, now)}`).join('; ')}. Made by: ${made.join(', ')}.` });
   } else if (!record.failed.length) db.clearAlarm(KEY);
   if (record.failed.length) db.alarm({ key: `${KEY}:unread`, text: `The hourly write audit could not read ${record.failed.length} repositor${record.failed.length > 1 ? 'ies' : 'y'}: ${record.failed.slice(0, 3).join('; ')}.` });
   else db.clearAlarm(`${KEY}:unread`);

@@ -8,7 +8,7 @@
 import { fromOwner } from './inputs.mjs';
 import { describe, thingFault } from './thing.mjs';
 import { readThing, SLOW } from './moot.mjs';
-import { HOUR } from './time.mjs';
+import { HOUR, clock } from './time.mjs';
 
 export { HOUR };
 export const LIMIT_MS = 48 * HOUR;
@@ -54,7 +54,7 @@ async function exempt(db, r, held, readers) {
   } catch { return true; }
 }
 
-const since = at => new Date(at).toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
+const since = (at, now) => clock(at, { day: true, now });
 
 // What the engine reads now about the thing a wait named, in one sentence.
 async function readNow(db, t, readers) {
@@ -103,7 +103,7 @@ export async function oldWaitCheck(db, { readers = {}, save = async () => true, 
       // A wait for a time names nothing a person could change, and its only answer was to start again: the engine does that itself.
       if (!b.thing || thingFault(b.thing) || b.thing.type === 'time') {
         db.tx(() => {
-          db.addEntry({ ticket: m.ticket, kind: 'note', key: CLOSED(b.run), body: { text: `${m.ticket} waited for a time to pass since ${since(b.since)}, over 48 hours, so it starts again from its saved work.` } });
+          db.addEntry({ ticket: m.ticket, kind: 'note', key: CLOSED(b.run), body: { text: `${m.ticket} waited for a time to pass since ${since(b.since, now)}, over 48 hours, so it starts again from its saved work.` } });
           db.refreshStage(m.ticket);
         });
         db.kv(askKey(b.run), 'closed');
@@ -114,10 +114,10 @@ export async function oldWaitCheck(db, { readers = {}, save = async () => true, 
       const now_ = await readNow(db, b.thing, readers);
       const round = askOwner(m.ticket, {
         text: `Should ${m.ticket} start again after its long wait?`,
-        body: `The run of ${m.ticket} waited for ${named} since ${since(b.since)}. That is over 48 hours, so the run ended and its work is saved. ${now_}`,
+        body: `The run of ${m.ticket} waited for ${named} since ${since(b.since, now)}. That is over 48 hours, so the run ended and its work is saved. ${now_}`,
         choices: [{ label: 'Start again', description: `${m.ticket} starts a new run from its saved work now.` }],
         suggestion: 'Start again: the new run reads the main branch as it is now.',
-        evidence: `${now_} The wait began ${since(b.since)}.`,
+        evidence: `${now_} The wait began ${since(b.since, now)}.`,
       });
       if (round != null) { db.kv(askKey(b.run), String(round)); out.asked.push({ ticket: m.ticket, round }); }
       continue;

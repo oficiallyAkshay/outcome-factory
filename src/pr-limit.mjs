@@ -1,14 +1,14 @@
 // GitHub's limits on content ("was submitted too quickly (createPullRequest)", "temporarily blocked from content creation"):
 // the pace and the shared wait are the limiter's (src/limiter.mjs, the github row of its settings). This file only words a hold
-// the way the page reads it ("the next try is at HH:MM UTC") and tells the limiter what GitHub answered. Read, as
+// the way the page reads it ("the next try is at 12:14 PM", src/time.mjs clock) and tells the limiter what GitHub answered. Read, as
 // `writeLimiter`, by every adapter that writes to GitHub (src/github-write.mjs takes the turn).
 import { statusOf, isPrLimit, PR_PACE_WORDS, WRITE_PACE_WORDS, PR_REFUSAL_WORDS, WRITE_REFUSAL_WORDS } from './error-kind.mjs';
 import { hold, settle, release } from './limiter.mjs';
+import { clock } from './time.mjs';
 
 const SERVICE = 'github', KIND = 'pr.new';
-const clock = ms => `${new Date(ms).toISOString().slice(11, 16)} UTC`;
-const card = (ms, why, kind) => Object.assign(new Error(`${kind === KIND ? PR_REFUSAL_WORDS : WRITE_REFUSAL_WORDS}${why ? ` (${why})` : ''}: the next try is at ${clock(ms)}.`), { retryAt: ms });
-const words = (h, kind) => h && (h.kind === 'pace' ? Object.assign(new Error(`${kind === KIND ? PR_PACE_WORDS : WRITE_PACE_WORDS}: the next try is at ${clock(h.at)}.`), { retryAt: h.at }) : card(h.at, h.why, kind));
+const card = (ms, why, kind, now) => Object.assign(new Error(`${kind === KIND ? PR_REFUSAL_WORDS : WRITE_REFUSAL_WORDS}${why ? ` (${why})` : ''}: the next try is at ${clock(ms, { now })}.`), { retryAt: ms });
+const words = (h, kind, now) => h && (h.kind === 'pace' ? Object.assign(new Error(`${kind === KIND ? PR_PACE_WORDS : WRITE_PACE_WORDS}: the next try is at ${clock(h.at, { now })}.`), { retryAt: h.at }) : card(h.at, h.why, kind, now));
 // GitHub's refusal of content, or of a write too fast for it (secondary limit): a refusal of any write sets the shared wait.
 const REFUSED = /secondary rate limit|abuse detection/i;
 // The wait GitHub names, in ms: a retry-after on the error (seconds), or "try again in N seconds|minutes" in its words; 0 when it names none.
@@ -26,8 +26,8 @@ const refused = e => isPrLimit(e) || REFUSED.test(String(e?.message ?? e));
 
 // The limiter an adapter takes its turn from (adapters/github.mjs, `limiter`): one for each write kind, keyed by the write itself.
 export const writeLimiter = db => ({
-  hold: (kind, key, { paced = true } = {}) => words(hold(db, SERVICE, kind, key, { paced }), kind),
-  settle: (kind, key, error) => words(settle(db, SERVICE, kind, key, !error ? 'pass' : refused(error) ? 'refused' : 'other', { after: error ? namedWait(error) : 0, cause: error ? causeOf(error) : '', sent: !(kind === 'git.push' && error && keptHere(error)) }), kind),
+  hold: (kind, key, { paced = true } = {}) => words(hold(db, SERVICE, kind, key, { paced }), kind, db.now()),
+  settle: (kind, key, error) => words(settle(db, SERVICE, kind, key, !error ? 'pass' : refused(error) ? 'refused' : 'other', { after: error ? namedWait(error) : 0, cause: error ? causeOf(error) : '', sent: !(kind === 'git.push' && error && keptHere(error)) }), kind, db.now()),
   // The run ended or was lost: its turn goes back.
   giveBack: key => release(db, SERVICE, key),
 });

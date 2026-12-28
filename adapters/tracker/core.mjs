@@ -11,6 +11,7 @@ import { http } from '../outbound.mjs';
 import { asksLook } from '../../src/roles.mjs';
 import { auditTitle } from '../../src/audit-shape.mjs';
 import { knownRepo } from '../../src/repo-key.mjs';
+import { clock } from '../../src/time.mjs';
 
 export const ADAPTER_STAGES = ['alpha', 'stable'];
 export const MAX_ADAPTER_LINES = 250; // an adapter longer than this has tracker-neutral code that belongs here
@@ -163,7 +164,7 @@ export function limitedClient({ name, url, headers = {}, fetchImpl = (u, i) => h
   probe = null, probeMs = 60_000, reserve = 0, isWrite = (body, o) => (o.method ?? 'POST') !== 'GET', kindOf = (body, o) => `${o.method ?? 'POST'} ${o.path || '/'}`.replace(/\d+/g, '#').split('?')[0],
   counter = callCounter(now), onAnswer = () => {} }) {
   const limit = { remaining: null, reset: null, retryAt: null, okAt: null, probedAt: 0 };
-  const limited = (at = limit.retryAt, why = 'rate limit') => Object.assign(new Error(`${name}: ${why}, retry at ${new Date(at).toISOString()}`), { retryAt: at, tracker: name });
+  const limited = (at = limit.retryAt, why = 'rate limit') => Object.assign(new Error(`${name}: ${why}, retry at ${clock(at, { now: now() })}`), { retryAt: at, tracker: name });
   const low = () => limit.remaining !== null && limit.reset > now();
   async function send(body, { path = '', method = 'POST' } = {}) {
     counter.add(kindOf(body, { path, method }));

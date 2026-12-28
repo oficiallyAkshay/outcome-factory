@@ -7,6 +7,8 @@ import { burstCells } from '../src/place.mjs';
 import { WANT, burstOf } from '../src/burst.mjs';
 import { standIn, world, TOKEN, RAILWAY } from './fixtures/railway-stand-in.mjs';
 
+process.env.TZ = 'UTC'; // clock texts are in the machine's zone (src/time.mjs)
+
 const provider = (s, log = () => {}, reads = []) => railwayCells({ settings: { ...RAILWAY, api: s.url, upMinutes: 10 }, vaults: ['Builds'], reader: async ref => { reads.push(ref); return TOKEN; }, log });
 
 test('burst-opened asks Railway for `cells` instances through a stand-in API', async () => {
@@ -178,7 +180,7 @@ test('a 429 holds every Railway call until its Retry-After: the ticks in that ti
     assert.equal(s.calls.length, 1, 'the first call is refused');
     for (let i = 0; i < 5; i++) { w.tick(2000); await p.tick(w.db, w.burst); }
     assert.equal(s.calls.length, 1, 'no call reaches Railway before the Retry-After');
-    assert.equal(lines.filter(l => /Railway asked to wait until 2026-12-22T12:02:01\.000Z/.test(l)).length, 1, lines.join('\n'));
+    assert.equal(lines.filter(l => /Railway asked to wait until 12:02 PM,/.test(l)).length, 1, lines.join('\n'));
     await assert.rejects(p.api.stop('svc-1'), /no call made/, 'a stop by hand in that time reaches no network either');
     s.limit = 0;
     w.tick(120_000);

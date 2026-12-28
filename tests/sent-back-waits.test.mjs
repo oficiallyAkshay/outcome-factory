@@ -91,7 +91,7 @@ test('a card whose look is past due says what it waits for now, not the old time
   assert.ok(w.db.startRun({ id: run, ticket: 'W-1', job: 'build', lane: 'm', ttl: 60_000, runbook: build }));
   w.db.setStep(run, 'build/make', 'waiting', { look: { reason: 'the job still runs' }, until: { kind: 'time', at: w.db.now() + 600_000 } });
   assert.ok(w.db.moveRun(run, ['running'], 'waiting'));
-  assert.match(w.card('W-1'), /^looks again at \d\d:\d\d UTC/, 'before its time it names the time');
+  assert.match(w.card('W-1'), /^looks again at \d{1,2}:\d{2} [AP]M /, 'before its time it names the time');
   w.db.setStep(run, 'build/make', 'waiting', { look: { reason: 'the job still runs' }, until: { kind: 'time', at: w.db.now() - 1 } });
   const card = w.card('W-1');
   assert.doesNotMatch(card, /looks again at/);

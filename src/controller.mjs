@@ -83,7 +83,7 @@ import { readMain, lookMain, replayCulprits, nextMainLook, offRepos, isRepair, L
 import { urgentTicket as urgentByTree } from './board-facts.mjs';
 import { spreadAt, SPREAD_MS } from './spread.mjs';
 import { auditWrites } from './write-audit.mjs';
-import { sleep } from './time.mjs';
+import { sleep, clock, sameClock } from './time.mjs';
 import { watchIdleWaits } from './idle-wait.mjs';
 // A run that only looks at its wait again holds no slot, but each look is a job process of about 60 MB. After an engine start, or when main
 // moved, every waiting run is due at once: 38 looks started in 20 seconds took a Mac to load 73, and the engine gave no answer for 25
@@ -916,7 +916,7 @@ export function createController(db0, cfg) {
         h.since = h.last;
         noteWithdrawn(r.ticket);
         log(`${r.ticket} withdrawn: ${name} is hot; its commits are kept`);
-        const times = heatStops(r.ticket).filter(e => e.at >= now - HEAT_ALARM_MS).map(e => new Date(e.at).toISOString());
+        const times = heatStops(r.ticket).filter(e => e.at >= now - HEAT_ALARM_MS).map(e => clock(e.at, { now: db.now() }));
         if (times.length >= HEAT_ALARM_STOPS && !db.alarmed(`heat:${r.ticket}`).count) db.alarm({ key: `heat:${r.ticket}`, ticket: r.ticket, text: `heat stopped ${r.ticket} ${times.length} times in an hour: ${times.join(', ')}` });
       }
     }
@@ -1164,7 +1164,7 @@ export function createController(db0, cfg) {
     if (stuck.length) {
       const text = `${stuck.length} run${stuck.length === 1 ? ' is' : 's are'} held by a fault that keeps coming back: ${String(stuck[0].error).slice(0, 200)}`;
       // The run count and a retry time in the words change with every tick: only a different fault raises it again.
-      const same = t => String(t ?? '').replace(/^\d+ runs? (is|are)/, '#').replace(/\d+/g, '#');
+      const same = t => sameClock(t).replace(/^\d+ runs? (is|are)/, '#').replace(/\d+/g, '#');
       if (!said || same(said.text) !== same(text)) db.alarm({ key: 'engine:outage', text, cause: 'held-by-fault' });
     } else if (said) db.clearAlarm('engine:outage');
     // A tracker rate limit holds only the steps that wait on the tracker: a ready build still starts, and its
@@ -1719,7 +1719,7 @@ export function createController(db0, cfg) {
     const key = 'engine:github-limit', said = db.alarms().find(a => a.key === key);
     const ends = db.runsIn('waiting').map(r => db.waitingStep(r.id)).filter(h => onGithub(h?.output) && h.output.retryAt > db.now()).map(h => h.output.retryAt);
     if (!ends.length) { if (said) db.clearAlarm(key, { counted: false }); return; } // a limit that ends by itself is no recovery
-    const text = `GitHub rate limit until ${new Date(Math.max(...ends)).toISOString().slice(11, 16)} UTC: steps that need GitHub wait, new builds start.`;
+    const text = `GitHub rate limit until ${clock(Math.max(...ends), { now: db.now() })}: steps that need GitHub wait, new builds start.`;
     if (said?.text !== text) db.alarm({ key, text, until: Math.max(...ends), cause: 'rate-limit' });
   }
   // The time the tracker last answered with no limit in force (0: limited, or never): a probe goes out only while a step waits on
@@ -1733,8 +1733,8 @@ export function createController(db0, cfg) {
     if (held.some(h => !(st?.okAt > h.at)) && T.probe) st = await bound(Promise.resolve().then(() => T.probe())).catch(() => st) ?? st;
     const top = st?.calls?.[0], key = 'engine:tracker-limit', said = db.alarms().find(a => a.key === key);
     if (st?.until) {
-      const clock = new Date(st.until).toISOString().slice(11, 16) + ' UTC';
-      const text = `${T.name ?? 'tracker'} rate limit until ${clock}: steps that need the tracker wait, new builds start.${top ? ` Most calls in the last hour: ${top.kind} (${top.count}).` : ''}`;
+      const until = clock(st.until, { now: db.now() });
+      const text = `${T.name ?? 'tracker'} rate limit until ${until}: steps that need the tracker wait, new builds start.${top ? ` Most calls in the last hour: ${top.kind} (${top.count}).` : ''}`;
       if (!said || !said.text.startsWith(text.split(' Most calls')[0])) db.alarm({ key, text, until: st.until, cause: 'rate-limit' });
     } else if (said) db.clearAlarm(key, { counted: false });
     return st?.until ? 0 : st?.okAt ?? 0;

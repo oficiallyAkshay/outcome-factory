@@ -30,6 +30,7 @@ import { WHY_INDEX, redOf } from './proof-why.mjs';
 import { liveDue, liveRead } from './live-check.mjs';
 import { fingerprint, decideRead, noteRead } from './proof-print.mjs';
 import { fileUnreadFix, clearUnread, stayReason, BOARD_CAUSE, MACHINE_CODES } from './proof-unread.mjs';
+import { clock } from './time.mjs';
 
 export const PROOF_JOB = 'proof-check';
 export const PROOF_INDEX = 'index/proof-check.md';
@@ -130,7 +131,7 @@ export async function readDue(db, ticket, { run, sync = syncCheckouts, ctx } = {
       const d = !manual && l ? decideRead(db, ticket.id, l, print) : { read: true };
       if (!d.read) {
         // A proof read at most once a day says so on its line, with the next read (it is the line's last look, not a check-in).
-        if (d.next) noteLook(db, ticket.id, l, { at: db.now(), result: `not read now: ${d.why}; the next read is ${new Date(d.next).toISOString()}`, refusals: [], next: d.next });
+        if (d.next) noteLook(db, ticket.id, l, { at: db.now(), result: `not read now: ${d.why}; the next read is ${clock(d.next, { day: true, now: db.now() })}`, refusals: [], next: d.next });
         skipped.push(p.line); continue;
       }
       rest.push(p); continue;

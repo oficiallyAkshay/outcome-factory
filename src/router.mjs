@@ -17,6 +17,7 @@ import { mayLand } from './landing-step.mjs';
 import { CLOSED_STAGE, LIVE_STAGES } from './stage.mjs';
 import { missingOf } from './missing.mjs';
 import { SIDE_JOBS, HERE_JOBS, OWN_CLOCK, lineReviewKey } from './job-kinds.mjs';
+import { clock } from './time.mjs';
 
 export { signOf };
 
@@ -781,7 +782,6 @@ const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 // waiting" (live 2026-12-19 and 2026-12-20). The step's other fields only give the words: a run waiting at the merged step names its pull
 // request and whether checks still run; a run that joined another ticket's question names that ticket; a fault names its words; a release
 // wait names the tool and version.
-const clockOf = ms => new Date(ms).toISOString().slice(11, 16) + ' UTC';
 // What a run that goes back into work waits for: a free slot. One that must run on this machine (a step that rewrites its branch,
 // a step the other machine could not run) says so, why, and which tickets hold the local slots now.
 // The time a run first found no free slot is kept with it (`slotwait:<run>`), so an engine restart keeps its place in line. A new run
@@ -829,6 +829,15 @@ function slotWhy(db, r, t, need) {
   return said('work-elsewhere', `${need}${place}`);
 }
 
+// What a wait that ended on a gone thing says (output.moot). A pull request is never named by its number: the web app reads that as a
+// merge still under way.
+function mootWords({ thing, why }) {
+  if (thing?.type !== 'pull-request') return `${why}, waiting for the engine to go on`;
+  if (/ is merged$/.test(why)) return 'pull request merged, waiting for the engine to finish it';
+  if (/ is closed$/.test(why)) return 'pull request closed without a merge, waiting for the engine to go on';
+  return 'the pull request it waited for does not exist, waiting for the engine to go on';
+}
+
 // need(run): the words of a run that failed on a place and waits for the next one, or null (src/place.mjs placeWhy).
 function waitWhy(db, t, need = () => null) {
   for (const r of db.runsOf(t.id).filter(x => x.state === 'waiting')) {
@@ -836,6 +845,8 @@ function waitWhy(db, t, need = () => null) {
     if (!step) return slotWhy(db, r, t, need(r)); // sent back to a step: no step to wait on, a slot to take
     // A time that has come: the wait is over and the run needs a slot to go on, so the card names that, not the old time.
     if (u?.kind === 'time' && u.at <= db.now() && o.kind !== 'transient' && resumesIntoWork(db, r, step)) return slotWhy(db, r, t, need(r));
+    // What it waited for is gone (src/moot.mjs): the time of its wait is only the moment it was found, so the card says what happened.
+    if (o.moot && !(u?.at > db.now())) return said('waits', mootWords(o.moot));
     const words = String(o.failure?.error ?? o.error ?? 'no words').slice(0, 120);
     if (o.ended) return said('waits', 'its old wait has ended and the run goes on');
     if (o.unapproved) return said('waits', 'Waits for your words: write on this ticket in the app');
@@ -860,9 +871,9 @@ function waitWhy(db, t, need = () => null) {
       if (lack) return said('work-elsewhere', lack);
       if (o.kind === 'transient' && isLaunchFault(o)) return said('launch-fault', `its job could not start on the other machine, so it tries again: ${words}`);
       if (o.kind === 'transient') return u.at <= db.now() ? said('slots-full', `tries again when a cell is free: ${words}`) : said('waits', `waits out a fault, then tries again: ${words}`);
-      if (o.failure) return said('waits', `runs its step again at ${clockOf(u.at)} after a failure: ${words}`);
-      if (o.look) return said('waits', `looks again at ${clockOf(u.at)} at what still runs${o.look.reason ? `: ${o.look.reason.slice(0, 120)}` : ''}`);
-      return said('waits', `waits until ${clockOf(u.at)} at step ${step.id}`);
+      if (o.failure) return said('waits', `runs its step again at ${clock(u.at, { now: db.now() })} after a failure: ${words}`);
+      if (o.look) return said('waits', `looks again at ${clock(u.at, { now: db.now() })} at what still runs${o.look.reason ? `: ${o.look.reason.slice(0, 120)}` : ''}`);
+      return said('waits', `waits until ${clock(u.at, { now: db.now() })} at step ${step.id}`);
     }
     return said('waits', `waits at step ${step.id}`);
   }
@@ -985,8 +996,8 @@ export function explainer(db, L, { paused = false, all = null, seat = null, remo
     // A ticket whose places are other than this machine waits for them by name, with the hold of each that holds it.
     if (sp && !sp.only(t) && !sp.takes?.(t)) {
       const off = sp.off?.(t), wait = `waits for a free slot on ${sp.places(t).join(' or ')}`;
-      const { kind, why, until } = off ?? {}, stamp = until ? new Date(until).toISOString().slice(0, 16).replace('T', ' ') : '';
-      if (off) return slotsFull(t, `${wait}: the other machine takes no new run now (${kind === 'down' ? `on hold${why ? `: ${why}` : ''}, until ${stamp} UTC` : `${why}, until the load falls`})${sp.railway?.(t) ? '; no Railway cell is free' : ''}`, note);
+      const { kind, why, until } = off ?? {}, stamp = until ? clock(until, { day: true, now: db.now() }) : '';
+      if (off) return slotsFull(t, `${wait}: the other machine takes no new run now (${kind === 'down' ? `on hold${why ? `: ${why}` : ''}, until ${stamp}` : `${why}, until the load falls`})${sp.railway?.(t) ? '; no Railway cell is free' : ''}`, note);
       if (sp.railway?.(t)) return slotsFull(t, `${wait}: no Railway cell is free`, note);
     }
     const here = onlyHere(sp, t, note);
