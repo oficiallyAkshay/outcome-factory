@@ -23,11 +23,14 @@ function rig(db, { remote: far = remote, total: all = total } = {}) {
   };
   const ctl = createController(db, { lanes: [{ id: 'x', key: 'repo', values: ['x'], slots: all }], slots: all, runbooks: { build }, code, adapters: { agent: { remoteSlots: far } }, log: l => logs.push(l) });
   const run = id => { db.upsertTicket(T(id)); assert.ok(db.startRun({ id: `${id}#1`, ticket: id, job: 'build', lane: 'x', ttl: 60_000, runbook: build })); return `${id}#1`; };
+  // Each run that goes on below failed on the other machine, so this machine is the place the rule leaves it.
+  const failed = r => db.kvJson(`failedat:${r}`, [{ at: 'other', why: 'its job was refused' }]);
   // A run stopped at its make step (an engine stop): interrupted, its step still marked running.
-  const interrupted = id => { const r = run(id); db.setStep(r, 'build/make', 'running'); assert.ok(db.moveRun(r, ['running'], 'interrupted')); return r; };
+  const interrupted = id => { const r = run(id); db.setStep(r, 'build/make', 'running'); assert.ok(db.moveRun(r, ['running'], 'interrupted')); failed(r); return r; };
   // A run held at its push step by a short fault whose retry time is due.
   const waiting = id => {
     const r = run(id);
+    failed(r);
     db.setStep(r, 'build/make', 'done', { status: 'done' });
     db.setStep(r, 'build/push', 'waiting', { retryAt: db.now() + 5, tries: 0, faults: 1, kind: 'transient', error: 'cannot lock ref', until: { kind: 'time', at: db.now() + 5 } });
     assert.ok(db.moveRun(r, ['running'], 'waiting'));
@@ -73,7 +76,7 @@ test('a resume goes before a new pick, a run placed there keeps its place, and a
   const a = w.run('a1'), a2 = w.run('a2');
   const c = w.waiting('c1');
   const far = w.waiting('f1');
-  db.kv(`${PLACE}${far}`, 'remote');
+  db.kv(`${PLACE}${far}`, 'remote'); db.kvDelete(`failedat:${far}`);
   for (let i = 0; i < 20; i++) db.now();
   await w.ctl.tick();
   assert.deepEqual([db.run(a).state, db.run(a2).state], ['running', 'running'], 'no run is stopped');

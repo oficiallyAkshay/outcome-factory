@@ -24,7 +24,7 @@ import { isDocument, keepDocument, documentsOf, lostDocument, textOf } from './d
 import { branchFor } from '../adapters/agent/worktree.mjs';
 import { landingText, landsLater, landerOf, holdLanding, endLandWait, landWait, onlyLands, MERGE_WAIT, LAND_MARK, SEEN_MERGED, AFTER_ROUNDS } from './landing.mjs';
 import { deleteLeftovers } from './leftover-branches.mjs';
-import { keepHere, isAway, placeOf, movedHere } from '../adapters/agent/cells.mjs';
+import { leavePlace, isAway, placeOf, movedHere } from '../adapters/agent/cells.mjs';
 import { REMOTE_GRACE, REWRITE_WHY } from '../adapters/agent/remote.mjs';
 import { billingHold, billingKey, inNoStream, settled } from './router.mjs';
 import { planWait, applyMove } from './wait-link.mjs';
@@ -296,7 +296,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
       if (told) {
         // A no needs the unpushed commits written again, which only this machine allows.
         const no = !told.includes(LAND_MARK);
-        if (no) keepHere(db, run, REWRITE_WHY);
+        if (no) leavePlace(db, run, REWRITE_WHY);
         giveInstructions(db, ticket.id, run, sid, [`answer:${ticket.id}:${a.round}`]); // these words stand for the plain answer
         db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `push-answer:${ticket.id}:${a.round}`, body: { text: told, ...sessionOf(db, ticket.id, run, step.id), ...(no && { rewrites: true }) } });
       } else if (a) db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `answer:${ticket.id}:${prior.output.asked}`, body: { text: answerInstruction(prior.output.question, a.body?.choice, a.body?.text, db, ticket.id) } });
@@ -345,7 +345,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
     let taken = []; // the keys of the instructions the agent of this step was last started with
     let why = { running: 'restart', interrupted: 'resume', waiting: 'answer', redo: 'redo', failed: 'retry' }[prior?.state] ?? 'first';
     for (;;) {
-      // A run that moved to this machine (keepHere) goes on only into a local cell the controller gives it (src/place.mjs goOn): it
+      // A run that left its place (leavePlace) goes on only into a place the controller gives it (src/place.mjs goOn): it
       // waits here, which gives its cell back, and the controller's resume asks for a free one like any waiting run's.
       if (step.kind === 'agent' && movedHere(db, run)) {
         db.setStep(run, sid, 'waiting', { until: time(db.now()), movedHere: true });
@@ -1047,7 +1047,7 @@ async function askBlocked(db, e, { run, sid, at, step, ticket, adapters, rules, 
   // A choice that has the engine act on the branch gets the question back once, and the step runs here from then on: the
   // rewrite it asks for is the build's own work, and only this machine lets its push land (src/choice-rules.mjs engineAct).
   const acts = step.kind === 'agent' ? engineActs(q) : [];
-  if (acts.length && refuse(`ask-engine-act:${at}`, askEngineAct(q.text, acts), { rewrites: true })) { keepHere(db, run, REWRITE_WHY); return AGAIN; }
+  if (acts.length && refuse(`ask-engine-act:${at}`, askEngineAct(q.text, acts), { rewrites: true })) { leavePlace(db, run, REWRITE_WHY); return AGAIN; }
   // A choice that names an action (set up, attach, start, turn on) names what does it, or the question is not shown (src/ask-cause.mjs).
   const idle = step.kind === 'agent' ? unperformed(q) : [];
   if (idle.length) {
@@ -1215,7 +1215,7 @@ function failStep(db, run, sid, e, classes) {
 // landing: what the check of the landing found (src/landing.mjs); free: its checks only still run.
 // rewrites: the instruction makes the build rewrite its branch (one commit on top of main, an amend or squash of
 // a commit the outbound screen refused: src/questions.mjs cleared), which needs a force
-// push. A run placed on the other machine stays here from then on (adapters/agent/cells.mjs keepHere): the job service there refuses
+// push. A run placed on the other machine or a Railway cell fails on that place (adapters/agent/cells.mjs leavePlace): the job service there refuses
 // every force push, so the step could never end there (live, 2026-12-22: four tries of one build, each a whole job lost). The
 // instruction keeps the mark, so a new run that takes it is placed here too (src/place.mjs rewriteDue).
 function redo(db, { run, runbook, ticket, step, sid, scope = '', to, text, head, owner, fault = null, landing = null, free = false, after = false, rewrites = false }) {
@@ -1233,7 +1233,7 @@ function redo(db, { run, runbook, ticket, step, sid, scope = '', to, text, head,
   db.tx(() => {
     db.addEntry({ ticket: ticket.id, kind: 'instruction', key: owner ?? `redo:${run}:${sid}:${redos + 1}`, body: { text, ...(head ? { head } : {}), ...(landing ? { landing } : {}), ...(after ? { after } : {}), ...(free ? { free } : {}), ...(rewrites ? { rewrites } : {}), ...(fault ? { fault } : {}), ...(fault || landing ? sessionTo(db, ticket.id, run, runbook, to) : {}) } });
     for (const s of runbook.steps.slice(target)) db.setStep(run, `${scope}${runbook.id}/${s.id}`, 'redo');
-    if (rewrites) keepHere(db, run, REWRITE_WHY);
+    if (rewrites) leavePlace(db, run, REWRITE_WHY);
   });
   return { state: 'waiting', step: sid, redo: to };
 }

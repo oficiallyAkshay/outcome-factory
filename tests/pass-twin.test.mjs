@@ -27,7 +27,7 @@ const FAULTS = {
   },
 };
 
-const SEED = { 'a late question': 4 }; // the changes of seed 1 make the engine ask nothing
+const SEED = {}; // seed 1 shows each fault; under the one placement rule seed 4 asks no question the fault can delay
 for (const [name, wrap] of Object.entries(FAULTS)) test(`the harness finds ${name}`, { timeout: TIMEOUT }, async () => {
   const { diff } = await twin({ seed: SEED[name] ?? 1, changes: 300, left: EVERY, right: { wrap: wrap() } });
   assert.notEqual(diff, null, `${name} was not found`);
