@@ -535,9 +535,12 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
   };
   const listPage = (offset, limit, short = false) => {
     const list = placedAll(), ctx = placeCtx(), key = `${offset}:${limit}${short ? ':short' : ''}`; // the memo placedAll built or kept, so the pages and the list are one
+    const rows = list.slice(offset, offset + limit), cut = () => Buffer.from(JSON.stringify(short ? rows.map(closedRow) : rows)); // bytes, so a send encodes nothing
+    // A write between the list and this context gives a newer context than the list: its pages are kept only when it holds this list.
+    if (ctx.list !== list) return { total: list.length, body: cut(), rows };
     const pages = (ctx.pages ??= new Map());
-    if (!pages.has(key)) { const rows = list.slice(offset, offset + limit); pages.set(key, Buffer.from(JSON.stringify(short ? rows.map(closedRow) : rows))); } // bytes, so a send encodes nothing
-    return { total: list.length, body: pages.get(key), rows: list.slice(offset, offset + limit) }; // `rows`: the list this page was cut from
+    if (!pages.has(key)) pages.set(key, cut());
+    return { total: list.length, body: pages.get(key), rows }; // `rows`: the list this page was cut from
   };
   // A sign holds work when nothing before it is still open: no card that links into the signed outcome (a blocker of it or of a
   // ticket under it, outside it) is open, so the sign is now what work waits on. A signed outcome with nothing before it holds work at once.

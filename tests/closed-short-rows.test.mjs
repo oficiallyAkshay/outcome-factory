@@ -190,3 +190,23 @@ test('light-window: a write that lands after the page is cut is no difference in
     assert.deepEqual([readings[0].ok, readings[0].detail], [true, '0 difference(s) between the short list and a full read']);
   } finally { srv.close(); }
 });
+
+// The page bytes are kept with the context of one change. A write that lands between the list and the page cut gives the page a newer
+// context than the list it was cut from; the bytes must then not be kept there, or the next read sends the old list under the new change.
+test('light-window: a write between the list and the page cut leaves no old page bytes for the next read', async () => {
+  const db = board(), readings = [];
+  const wrapped = Object.create(db); let armed = false, reads = 0;
+  wrapped.meta = (n, v) => {
+    if (armed && n === 'change' && ++reads === 3) db.upsertTicket({ id: 'Z-1', source: 't', title: 'added after the list', job: 'build', body: TEXT, rank: 1000 });
+    return db.meta(n, v);
+  };
+  const srv = createApi(wrapped, { light: { on: () => { armed = true; return true; }, reading: r => readings.push(r) } }).listen(0, '127.0.0.1');
+  await new Promise(r => srv.once('listening', r));
+  const get = async () => (await fetch(`http://127.0.0.1:${srv.address().port}/api/tickets?closed=short&limit=500`)).json();
+  try {
+    await get();
+    const second = await get();
+    assert.ok(second.some(t => t.id === 'Z-1'), 'the next read holds the ticket written in between');
+    assert.deepEqual(readings.map(r => r.ok), [true, true]);
+  } finally { srv.close(); }
+});
