@@ -3,7 +3,12 @@
 // under the local slots Settings give (src/place.mjs aboveCap). Builds and designs stay under the heat limit.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync, utimesSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { open } from '../src/db.mjs';
+import { createController } from '../src/controller.mjs';
+import { filed } from './fixtures/filed.mjs';
 import { roomHere, goOn, hereUse, hereWait, placeRun, seats, aboveCap, HERE_FULL } from '../src/place.mjs';
 import { idleWaits, idleText } from '../src/idle-wait.mjs';
 import { markSlotWait, scheduled } from '../src/router.mjs';
@@ -132,3 +137,32 @@ test('the slot view lists the free slot heat cuts as the one a check or review t
   assert.match(local(got)[0].why, /above the heat limit/);
   clearHereWait(db, 'here');
 });
+
+// The whole tick: heat holds this machine at 2 of 3 slots for a long time, two builds work, and checks or a review are due.
+for (const kind of ['proof-check', 'review']) {
+  test(`on a hot machine a tick starts one waiting ${kind} beside two builds, and heat then stops none of the three`, async () => {
+    const db = open(':memory:'), file = join(mkdtempSync(join(tmpdir(), 'hot-check-')), 'verdict');
+    let n = 0;
+    const say = v => { writeFileSync(file, `${v}\n`); const at = Date.now() / 1000 + ++n / 1000; utimesSync(file, at, at); };
+    const book = id => ({ id, steps: [{ id: 'go', kind: 'agent', index: `/${id}.md` }] });
+    const ctl = createController(db, { lanes: [{ id: 'main', catchAll: true, slots: 3 }], slots: 3, runbooks: { build: book('build'), review: book('review'), 'proof-check': book('proof-check') },
+      adapters: { agent: { run: () => new Promise(() => {}) } }, code: {}, waits: {}, minFreeGb: 0, disk: () => 1e12, heatFile: () => file, heatRiseMs: 3_600_000, heatStopMs: 0 });
+    const add = (id, job, o = {}) => { db.upsertTicket({ id, source: 'local', title: id, job, intent: 'open', repo: 'r', blockers: [], labels: [], ...o }); filed(db, id); };
+    const running = () => db.runs().filter(r => r.state === 'running').map(r => `${r.ticket} ${r.job}`).sort();
+    say('cool'); add('b1', 'build'); add('b2', 'build');
+    await ctl.tick();
+    assert.deepEqual(running(), ['b1 build', 'b2 build']);
+    say('hot'); await ctl.tick();
+    assert.equal(db.heat().slots["local"].total, 2, 'heat leaves two slots, and both builds work');
+    for (const id of ['o1', 'o2']) {
+      if (kind === 'review') add(id, 'review');
+      else { db.upsertTicket({ id, source: 'local', title: id, job: 'review', intent: 'open', repo: 'r', blockers: [], labels: [] }); add(`${id}-k`, 'build', { parent: id, intent: 'held' }); db.kvJson(`proofsched:pending:${id}`, { at: 1000, lines: [1] }); }
+    }
+    await ctl.tick();
+    assert.equal(running().filter(r => r.endsWith(kind)).length, 1, `one starts: ${running()}`);
+    const now = running();
+    for (let i = 0; i < 5; i++) { say('hot'); await ctl.tick(); }
+    assert.deepEqual(running(), now, 'all three work on, and no second one starts');
+    assert.deepEqual(db.runs().filter(r => r.withdrawn_by).map(r => `${r.ticket} ${r.withdrawn_by}`), [], 'heat stops nothing for it');
+  });
+}

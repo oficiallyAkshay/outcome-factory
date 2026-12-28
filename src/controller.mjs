@@ -921,9 +921,10 @@ export function createController(db0, cfg) {
     const priorityOf = r => { const p = db.ticket(r.ticket)?.priority ?? 0; return p === 0 ? 5 : p; };
     const sustained = h => h.since != null && h.last - h.since >= heatStopMs;
     for (const [h, runs, cap, name] of [[here, at.local, m.localCap, THIS_MACHINE], [there, far ? at.remote : [], m.remoteCap, farMeter?.name ?? OTHER_MACHINE]]) {
-      let over = runs.length - cap;
+      // One proof check or review here may work above the heat limit (src/place.mjs aboveCap): it never makes heat stop a build for it.
+      let over = runs.length - (h === here && runs.some(r => HERE_JOBS.has(r.job)) ? 1 : 0) - cap;
       if (h.cap == null || over <= 0 || !sustained(h)) continue;
-      // Heat stops no proof check and no review: they are short, and they never start past the local slots heat leaves.
+      // Heat stops no proof check and no review: they are short, and only one of them may start past the local slots heat leaves.
       const first = runs.filter(r => r.state === 'running' && !HERE_JOBS.has(r.job) && !stays(r, db.ticket(r.ticket) ?? {})).map(r => ({ r, urgent: priorityOf(r) === 1, recent: stopsIn(r.ticket, HEAT_ALARM_MS), p: priorityOf(r) }))
         .sort((a, b) => a.urgent - b.urgent || a.recent - b.recent || b.p - a.p || b.r.started - a.r.started || (a.r.id < b.r.id ? 1 : -1));
       for (const { r } of first) {
