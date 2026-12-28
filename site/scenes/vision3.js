@@ -38,24 +38,24 @@
       const [cx, cy] = P(i, j), key = i + ',' + j, g = sv('g', {}, back_);
       const pt = (x, y) => x + ',' + y;
       const [dx1, dy1] = off(.32, -.32), [dx2, dy2] = off(.32, .32), hw = dx1, hh = dy2;
-      sv('polygon', { points: [pt(cx - hw, cy), pt(cx, cy + hh), pt(cx, cy + hh + TH), pt(cx - hw, cy + TH)].join(' '), fill: '#0b0b0b' }, g);
-      sv('polygon', { points: [pt(cx, cy + hh), pt(cx + hw, cy), pt(cx + hw, cy + TH), pt(cx, cy + hh + TH)].join(' '), fill: '#080808' }, g);
+      sv('polygon', { points: [pt(cx - hw, cy), pt(cx, cy + hh), pt(cx, cy + hh + TH), pt(cx - hw, cy + TH)].join(' '), fill: ofc('0b0b0b') }, g);
+      sv('polygon', { points: [pt(cx, cy + hh), pt(cx + hw, cy), pt(cx + hw, cy + TH), pt(cx, cy + hh + TH)].join(' '), fill: ofc('080808') }, g);
       const top = [pt(cx, cy - hh), pt(cx + hw, cy), pt(cx, cy + hh), pt(cx - hw, cy)].join(' ');
-      sv('polygon', { points: top, fill: '#121212', stroke: '#1e1d1a', 'stroke-width': 1 }, g);
-      if (key in lit) { const tint = sv('polygon', { points: top, fill: '#ffd9a0', opacity: 0 }, g); desks.push({ i, j, cx, cy, k: lit[key], tint }); }
+      sv('polygon', { points: top, fill: ofc('121212'), stroke: ofc('1e1d1a'), 'stroke-width': 1 }, g);
+      if (key in lit) { const tint = sv('polygon', { points: top, fill: ofc('ffd9a0'), opacity: 0 }, g); desks.push({ i, j, cx, cy, k: lit[key], tint }); }
     });
     desks.sort((a, b) => a.k - b.k);
     const front = sv('svg', { class: 'v3-svg v3-front', viewBox: '0 0 1280 560' }, world);
     const defs = sv('defs', {}, front), f = sv('filter', { id: 'v3b', x: '-20%', y: '-200%', width: '140%', height: '500%' }, defs); sv('feGaussianBlur', { stdDeviation: 4 }, f);
-    const thrG = sv('path', { stroke: '#EEA03C', 'stroke-width': 7, fill: 'none', opacity: 0, filter: 'url(#v3b)', pathLength: 1, 'stroke-linecap': 'round' }, front);
-    const thr = sv('path', { stroke: '#ffd9a0', 'stroke-width': 1.6, fill: 'none', opacity: 0, pathLength: 1, 'stroke-linecap': 'round' }, front);
+    const thrG = sv('path', { stroke: ofc('eea03c'), 'stroke-width': 7, fill: 'none', opacity: 0, filter: 'url(#v3b)', pathLength: 1, 'stroke-linecap': 'round' }, front);
+    const thr = sv('path', { stroke: ofc('ffd9a0'), 'stroke-width': 1.6, fill: 'none', opacity: 0, pathLength: 1, 'stroke-linecap': 'round' }, front);
     desks.forEach(d => {
       const me = d.k < 0, n = me ? null : NAMES[d.k];
       d.dx = 0; d.sy = d.cy - 2;
       const c = [[-.17, -.12], [.17, -.12], [.17, .12], [-.17, .12]].map(([u, v]) => { const o = off(u, v); return (d.cx + o[0]) + ',' + (d.sy + o[1]); }).join(' ');
-      d.sheet = sv('polygon', { points: c, fill: '#e9e2d0', opacity: 0, stroke: '#ffd9a0', 'stroke-width': .8 }, front);
-      d.lines = [-.07, -.023, .023, .07].map(v => { const a = off(-.12, v), b = off(.12, v); const l = sv('line', { x1: d.cx + a[0], y1: d.sy + a[1], x2: d.cx + a[0], y2: d.sy + a[1], stroke: '#6b6458', 'stroke-width': 1.3, 'stroke-linecap': 'round' }, front); l.ax = d.cx + a[0]; l.ay = d.sy + a[1]; l.bx = d.cx + b[0]; l.by = d.sy + b[1]; return l; });
-      const lp = off(-.27, -.27); d.lamp = sv('circle', { cx: d.cx + lp[0], cy: d.cy + lp[1] - 5, r: 3, fill: '#ffd9a0', opacity: 0 }, front);
+      d.sheet = sv('polygon', { points: c, fill: ofc('e9e2d0'), opacity: 0, stroke: ofc('ffd9a0'), 'stroke-width': .8 }, front);
+      d.lines = [-.07, -.023, .023, .07].map(v => { const a = off(-.12, v), b = off(.12, v); const l = sv('line', { x1: d.cx + a[0], y1: d.sy + a[1], x2: d.cx + a[0], y2: d.sy + a[1], stroke: ofc('6b6458'), 'stroke-width': 1.3, 'stroke-linecap': 'round' }, front); l.ax = d.cx + a[0]; l.ay = d.sy + a[1]; l.bx = d.cx + b[0]; l.by = d.sy + b[1]; return l; });
+      const lp = off(-.27, -.27); d.lamp = sv('circle', { cx: d.cx + lp[0], cy: d.cy + lp[1] - 5, r: 3, fill: ofc('ffd9a0'), opacity: 0 }, front);
       d.pool = mk('v3-glow', world); d.tight = mk('v3-glow', world);
       d.pool.style.cssText += `left:${d.cx - 210}px;top:${d.cy - 105}px;width:420px;height:210px`; d.tight.style.cssText += `left:${d.cx - 100}px;top:${d.cy - 62}px;width:200px;height:110px`;
       d.rate = 1 + (d.k * 0.37 % 1.4); d.ph = d.k * 1.7; d.speed = 5 + (d.k * 1.3 % 5);
@@ -68,13 +68,13 @@
     for (let k = 0; k < NAMES.length; k++) {
       const d = by[k], dist = Math.hypot(d.cx - me.cx, d.cy - me.cy), dur = .75 + dist / 900, dep = T.dep0 + k * T.gap;
       d.dep = dep; d.dur = dur; d.arr = dep + dur; d.dist = dist;
-      const r = sv('rect', { x: -11, y: -7.5, width: 22, height: 15, rx: 2, fill: '#f1ead8', opacity: 0 }, front); r.style.filter = 'drop-shadow(0 0 6px rgba(255,217,160,.85))';
+      const r = sv('rect', { x: -11, y: -7.5, width: 22, height: 15, rx: 2, fill: ofc('f1ead8'), opacity: 0 }, front); r.style.filter = 'drop-shadow(0 0 6px rgba(255,217,160,.85))';
       fl.push(r);
     }
     // green wave: far to near
     desks.filter(d => d.k >= 0).sort((a, b) => b.dist - a.dist).forEach((d, r) => d.green = T.g0 + r * T.gg);
-    const slide = sv('rect', { x: -11, y: -7.5, width: 22, height: 15, rx: 2, fill: '#f6d9a8', opacity: 0 }, front); slide.style.filter = 'drop-shadow(0 0 7px rgba(238,160,60,.9))';
-    const tick = sv('path', { d: 'M-8 0 L-2 6 L9 -7', stroke: '#8fd08e', 'stroke-width': 3, fill: 'none', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', pathLength: 1, opacity: 0 }, front);
+    const slide = sv('rect', { x: -11, y: -7.5, width: 22, height: 15, rx: 2, fill: ofc('f6d9a8'), opacity: 0 }, front); slide.style.filter = 'drop-shadow(0 0 7px rgba(238,160,60,.9))';
+    const tick = sv('path', { d: 'M-8 0 L-2 6 L9 -7', stroke: ofc('8fd08e'), 'stroke-width': 3, fill: 'none', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', pathLength: 1, opacity: 0 }, front);
     // spoken line above your desk
     const say = mk('v3-say', world); say.style.left = me.cx + 'px'; say.style.top = (me.cy - 82) + 'px';
     const words = 'Ship the game.'.split(' ').map((w, i, a) => { const s = mk(null, say, w + (i < a.length - 1 ? ' ' : ''), 'span'); return s; });
@@ -130,7 +130,7 @@
       let w = me_ ? ((t - 1.6) / 4 % 1 + 1) % 1 : clamp((t - on - .5) / d.speed);
       if (!me_ && g > 0) w = 1;
       if (me_ && t < 1.6) w = 0;
-      d.lines.forEach((l, k) => { const p = clamp(w * 4 - k); l.setAttribute('x2', l.ax + (l.bx - l.ax) * p); l.setAttribute('y2', l.ay + (l.by - l.ay) * p); l.setAttribute('opacity', (clamp(L * 2, 0, 1) * (me_ ? .9 : .75)).toFixed(2)); l.setAttribute('stroke', g > .5 ? '#5e7d5d' : '#6b6458'); });
+      d.lines.forEach((l, k) => { const p = clamp(w * 4 - k); l.setAttribute('x2', l.ax + (l.bx - l.ax) * p); l.setAttribute('y2', l.ay + (l.by - l.ay) * p); l.setAttribute('opacity', (clamp(L * 2, 0, 1) * (me_ ? .9 : .75)).toFixed(2)); l.setAttribute('stroke', g > .5 ? ofc('5e7d5d') : ofc('6b6458')); });
       // label
       const lo = me_ ? clamp((t - 1.2) / 1.2) : clamp((t - on - .15) / .8);
       d.lab.style.opacity = lo * (me_ ? 1 : (1 - .25 * g));

@@ -1,5 +1,5 @@
 .verdict { position: relative; width: 100%; max-width: 1200px; margin-top: clamp(28px, 5vh, 56px); }
-.verdict .vdbox { position: relative; width: 100%; border: 1px solid #1d1e20; border-radius: 14px; overflow: hidden; background: #0F1011; }
+.verdict .vdbox { position: relative; width: 100%; border: 1px solid var(--of-c-1d1e20); border-radius: 14px; overflow: hidden; background: var(--of-c-0f1011); }
 .verdict .vdscale { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
 .verdict .vdcanvas { opacity: 0; transition: opacity .5s; }
 .verdict .vdcanvas.in { opacity: 1; }

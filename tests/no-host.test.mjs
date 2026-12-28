@@ -1,4 +1,4 @@
-// An unknown need is refused from every source, and a ticket no machine can host is held with one alarm per need (src/no-host.mjs).
+// An unknown need is refused from every source. A need places nothing (adapters/agent/cells.mjs placesLeft): a ticket is never held for it.
 // The names are made up.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -6,8 +6,7 @@ import { open } from '../src/db.mjs';
 import { needsOf, knownNeed } from '../src/needs.mjs';
 import { checkConfig } from '../src/workflows.mjs';
 import { refuseRepoKeys } from '../src/config.mjs';
-import { holdNoHost } from '../src/no-host.mjs';
-import { needWhy } from '../src/place.mjs';
+import { placeRun } from '../src/place.mjs';
 import { remoteOf } from '../adapters/agent/remote.mjs';
 
 const remote = remoteOf({ cmd: ['runner'], slots: 2, repos: ['r'] });
@@ -37,20 +36,10 @@ test('a needs label off the list is dropped, and the ticket gets one note that n
   assert.match(notes[0].body.text, /needs:ghost-ability/);
 });
 
-test('a ticket no machine can host is held with the need named; one alarm lists every held ticket and clears when none waits', () => {
+test('a ticket whose need no machine has is not held: it goes to the first place, and the place finds out by trying', () => {
   const db = board();
-  // A repository need no one has (not railwayOnly) is the one name that is on the list's shape and on no place.
+  ticket(db, 'T-1');
   const far = { ...remote, repoNeeds: { r: ['repo:ghost'] } };
-  const odd = { ...far, has: { ...far.has } };
-  ticket(db, 'T-1'); ticket(db, 'T-2');
-  const held = holdNoHost(db, odd);
-  assert.deepEqual(held, { 'repo:ghost': ['T-1', 'T-2'] });
-  const alarms = db.alarms().filter(a => a.key === 'no-ability:repo:ghost');
-  assert.equal(alarms.length, 1);
-  assert.match(alarms[0].text, /T-1, T-2/);
-  assert.match(needWhy(db, db.ticket('T-1'), odd, { here: 1, other: 1, cells: 1 }), /^needs repo:ghost: no machine has repo:ghost\./);
-  holdNoHost(db, odd);
-  assert.equal(db.alarms().filter(a => a.key === 'no-ability:repo:ghost').length, 1, 'a second pass raises no second alarm');
-  holdNoHost(db, remote);
-  assert.equal(db.alarms().filter(a => a.key.startsWith('no-ability:')).length, 0, 'the alarm clears when no ticket waits for the need');
+  assert.equal(placeRun(db, db.ticket('T-1'), { remote: far, total: 4 }), 'remote');
+  assert.equal(db.alarms().filter(a => a.key.startsWith('no-ability:')).length, 0);
 });
