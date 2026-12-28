@@ -13,11 +13,10 @@ import { createGate, judge, appendKept, importOrThrow, FRESH_MS, HOUR_MS, RUNS_F
 
 const roots = [];
 const root = () => { const d = mkdtempSync(join(tmpdir(), 'sign-in-')); roots.push(d); return d; };
-const servers = [];
-after(() => { for (const s of servers) s.close(); for (const d of roots) rmSync(d, { recursive: true, force: true }); });
+after(() => { for (const d of roots) rmSync(d, { recursive: true, force: true }); });
 
 // The stand-in app: /check shows the mark only for the cookie `sid` it holds as good; `mode` can make it fail with a server error.
-async function standIn() {
+async function standIn(t) {
   const app = { good: 'v1', mode: 'ok', loads: 0, jar: '', endLogin() { app.good = `ended-${Math.random().toString(16).slice(2)}`; } };
   const server = createServer((req, res) => {
     app.loads++;
@@ -26,10 +25,10 @@ async function standIn() {
     res.end(sid === app.good ? 'welcome MARK-IN' : 'Sign in please');
   });
   await new Promise(ok => server.listen(0, '127.0.0.1', ok));
-  servers.push(server);
+  t.after(async () => { server.closeAllConnections(); await new Promise(ok => server.close(ok)); });
   app.port = server.address().port;
   app.load = () => new Promise(done => {
-    const r = request({ host: '127.0.0.1', port: app.port, path: '/check', headers: { cookie: app.jar ? `sid=${app.jar}` : '' } }, res => { let t = ''; res.on('data', c => { t += c; }); res.on('end', () => done({ status: res.statusCode, text: t })); });
+    const r = request({ host: '127.0.0.1', port: app.port, path: '/check', agent: false, headers: { cookie: app.jar ? `sid=${app.jar}` : '' } }, res => { let t = ''; res.on('data', c => { t += c; }); res.on('end', () => done({ status: res.statusCode, text: t })); });
     r.on('error', e => done({ error: e.message })); r.end();
   });
   return app;
@@ -50,9 +49,9 @@ function cookieFile(dir, value) {
 }
 
 // A gate over one stand-in app, with the real cookie import reading the made-up file, a fake clock and a recorder for the questions.
-async function rig(over = {}) {
+async function rig(t, over = {}) {
   const dir = root(), chrome = join(dir, 'chrome'), state = join(dir, 'state');
-  const app = await standIn();
+  const app = await standIn(t);
   app.jar = 'v1'; cookieFile(chrome, 'v1');
   const clock = { t: 1_800_000_000_000 }, asked = [], alarms = [], closed = [], imports = [];
   let key = () => PASSWORD;
@@ -77,8 +76,8 @@ test('judge: the mark is signed in, no mark is signed out, a server error or no 
   assert.equal(judge({ status: 200, text: 'Enter the code we sent you' }, 'MARK-IN'), 'challenge');
 });
 
-test('a good result counts for 30 minutes: 10 runs load the check page once, and a run after 30 minutes loads it again', async () => {
-  const r = await rig();
+test('a good result counts for 30 minutes: 10 runs load the check page once, and a run after 30 minutes loads it again', async t => {
+  const r = await rig(t);
   for (let i = 0; i < 10; i++) assert.deepEqual(await r.gate.before('example', `S-${i}`), { go: true });
   assert.equal(r.app.loads, 1);
   r.clock.t += FRESH_MS + 1;
@@ -86,8 +85,8 @@ test('a good result counts for 30 minutes: 10 runs load the check page once, and
   assert.equal(r.app.loads, 2);
 });
 
-test('a login that a new import repairs makes no question, and 3 waiting tickets all go with one line of the case', async () => {
-  const r = await rig();
+test('a login that a new import repairs makes no question, and 3 waiting tickets all go with one line of the case', async t => {
+  const r = await rig(t);
   await r.gate.before('example', 'S-0');
   r.clock.t += FRESH_MS + 1;
   r.app.endLogin(); cookieFile(r.chrome, r.app.good); // the owner's Chrome still holds a good login
@@ -99,8 +98,8 @@ test('a login that a new import repairs makes no question, and 3 waiting tickets
   assert.deepEqual(r.lines(SIGNOUTS_FILE).map(({ at, ...x }) => x), [{ app: 'example', planted: false, tickets: 3, questions: 0, restarted: 3, failed: 0 }]);
 });
 
-test('still signed out after the import: one question for 3 tickets, one line in browser-runs at once, and a good look closes it with all 3 restarted', async () => {
-  const r = await rig();
+test('still signed out after the import: one question for 3 tickets, one line in browser-runs at once, and a good look closes it with all 3 restarted', async t => {
+  const r = await rig(t);
   await r.gate.before('example', 'S-0');
   r.clock.t += FRESH_MS + 1;
   r.app.endLogin(); // the owner is signed out in his own Chrome too: the cookie file holds the old login
@@ -127,8 +126,8 @@ test('still signed out after the import: one question for 3 tickets, one line in
   assert.equal((await r.gate.before('example', 'S-4')).go, true);
 });
 
-test('a server error of the app makes no question: an alarm, no ask, and the run tries again later', async () => {
-  const r = await rig();
+test('a server error of the app makes no question: an alarm, no ask, and the run tries again later', async t => {
+  const r = await rig(t);
   r.app.mode = 'error';
   const out = await Promise.all(T3.map(t => r.gate.before('example', t)));
   assert.ok(out.every(o => !o.go && o.why === 'down'));
@@ -139,14 +138,14 @@ test('a server error of the app makes no question: an alarm, no ask, and the run
   assert.equal((await r.gate.before('example', 'S-1')).go, true, 'a later try works');
 });
 
-test('a page that asks for a code is left alone: the run goes on and nothing is imported or asked', async () => {
-  const r = await rig({ load: async () => ({ status: 200, text: 'Enter the code we sent to your phone' }) });
+test('a page that asks for a code is left alone: the run goes on and nothing is imported or asked', async t => {
+  const r = await rig(t, { load: async () => ({ status: 200, text: 'Enter the code we sent to your phone' }) });
   assert.equal((await r.gate.before('example', 'S-1')).go, true);
   assert.equal(r.asked.length + r.imports.length, 0);
 });
 
-test('one app signed out does not hold the tickets of another app', async () => {
-  const r = await rig({ apps: { example: { signedIn: 'MARK-IN' }, other: { signedIn: 'OTHER-IN' } } });
+test('one app signed out does not hold the tickets of another app', async t => {
+  const r = await rig(t, { apps: { example: { signedIn: 'MARK-IN' }, other: { signedIn: 'OTHER-IN' } } });
   const load = r.app.load; let other = true;
   const gate = createGate({ apps: { example: { signedIn: 'MARK-IN' }, other: { signedIn: 'OTHER-IN' } }, dir: r.state, now: () => r.clock.t, load: a => (a === 'other' ? (other ? { status: 200, text: 'OTHER-IN' } : { status: 200, text: 'no' }) : load()), reimport: async () => {}, raise: o => { r.asked.push(o); return { joined: false }; } });
   r.app.endLogin();
@@ -155,8 +154,8 @@ test('one app signed out does not hold the tickets of another app', async () => 
   other = false;
 });
 
-test('the keychain refusing the read is one question of its own, asked once for all sites', async () => {
-  const r = await rig({ apps: { example: { signedIn: 'MARK-IN' } } });
+test('the keychain refusing the read is one question of its own, asked once for all sites', async t => {
+  const r = await rig(t, { apps: { example: { signedIn: 'MARK-IN' } } });
   r.setKey(() => { throw Object.assign(new Error('the keychain did not give the key'), { refused: true }); });
   r.app.endLogin();
   const out = await Promise.all(T3.map(t => r.gate.before('example', t)));
@@ -165,8 +164,8 @@ test('the keychain refusing the read is one question of its own, asked once for 
   assert.equal(r.lines(RUNS_FILE).length, 1);
 });
 
-test('a site that signs out again within an hour of each import, 3 times, is marked cannot-be-shared: imports stop and the owner is asked once with that fact', async () => {
-  const r = await rig();
+test('a site that signs out again within an hour of each import, 3 times, is marked cannot-be-shared: imports stop and the owner is asked once with that fact', async t => {
+  const r = await rig(t);
   await r.gate.before('example', 'S-0');
   for (let i = 0; i < 3; i++) {
     r.clock.t += FRESH_MS + 1;
@@ -187,8 +186,8 @@ test('a site that signs out again within an hour of each import, 3 times, is mar
   assert.equal(r.imports.length, 3);
 });
 
-test('"no" or "skip" holds the tickets of the app with that reason, and nothing asks again', async () => {
-  const r = await rig();
+test('"no" or "skip" holds the tickets of the app with that reason, and nothing asks again', async t => {
+  const r = await rig(t);
   await r.gate.before('example', 'S-0');
   r.clock.t += FRESH_MS + 1; r.app.endLogin();
   await Promise.all(T3.map(t => r.gate.before('example', t)));
@@ -199,9 +198,9 @@ test('"no" or "skip" holds the tickets of the app with that reason, and nothing 
   assert.equal(r.lines(SIGNOUTS_FILE).length, 1);
 });
 
-test('the planted case each hour: repaired once, unrepaired the next time, its planted question closed by the engine, lines marked planted with an app not in the settings', async () => {
-  const r = await rig();
-  const standin = await standIn(); standin.jar = 'v1';
+test('the planted case each hour: repaired once, unrepaired the next time, its planted question closed by the engine, lines marked planted with an app not in the settings', async t => {
+  const r = await rig(t);
+  const standin = await standIn(t); standin.jar = 'v1';
   const plant = { name: 'planted-stand-in', mark: 'MARK-IN', tickets: ['P-1', 'P-2', 'P-3'], repairs: false, endLogin: () => standin.endLogin(), reimport: async () => { if (plant.repairs) standin.jar = standin.good; }, restore: () => { standin.jar = standin.good; } };
   const gate = createGate({ apps: {}, dir: r.state, now: () => r.clock.t, load: () => standin.load(), reimport: async () => { throw new Error('never'); }, raise: o => { r.asked.push(o); return { joined: r.asked.length > 1 }; }, close: o => r.closed.push(o), plant });
   const first = await gate.plantOnce(0);
