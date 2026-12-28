@@ -13,7 +13,7 @@ import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { writeLimiter } from './pr-limit.mjs';
 import { jobToken } from '../adapters/agent/job-gh.mjs';
 import { join, relative, isAbsolute, sep, dirname, resolve } from 'node:path';
-import { PLACE_ENTRIES, explainer, board, usage, workingRuns, checkingRuns, outcomeKey, holdersOf, urgentCounts } from './router.mjs';
+import { PLACE_ENTRIES, explainer, board, usage, workingRuns, checkingRuns, outcomeKey, holdersOf, startOrder } from './router.mjs';
 import { whyView, checkUnexplained } from './slot-reasons.mjs';
 import { cellView, remoteHold, seats, limitOf, cells, burstCells } from './place.mjs';
 import { LIMIT, stopBurst, startBurst, openBurst } from './burst.mjs';
@@ -1623,14 +1623,9 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
   async function throughputNow() {
     const ctx = placeCtx(), at = Date.now();
     if (!ctx.throughput) {
-      const { B, all } = ctx, rates = ratesNow(), hours = rates.hours, rank = Object.fromEntries([...L.lanes, ...L.pools].map(x => [x.id, x.rank ?? 0]));
-      const route = t => B.route(t), streamOf = t => B.place.get(outcomeKey(t))?.lane ?? null, byId = ctx.byId;
-      // Urgent (priority 1) goes first, with its open blockers and parents; then the lane's rank and the outcome's turn (src/router.mjs).
-      const urgent = new Set(), lift = t => { if (!t || urgent.has(t.id) || CLOSED_STAGE.includes(t.stage)) return; urgent.add(t.id); for (const b of t.blockers ?? []) lift(byId.get(b)); lift(byId.get(t.parent)); };
-      const going = new Set(db.openRuns().map(r => r.ticket));
-      for (const t of all) if (urgentCounts(B, L, t, going.has(t.id))) lift(t);
-      const turn = (a, b) => { const pa = B.place.get(outcomeKey(a)), pb = B.place.get(outcomeKey(b)); return pa.order - pb.order || pa.created - pb.created || b.rank - a.rank || a.id.localeCompare(b.id); };
-      const before = (a, b) => urgent.has(b.id) - urgent.has(a.id) || (rank[route(b)] ?? 0) - (rank[route(a)] ?? 0) || turn(a, b);
+      const { B, all } = ctx, rates = ratesNow(), hours = rates.hours;
+      const route = t => B.route(t), streamOf = t => B.place.get(outcomeKey(t))?.lane ?? null;
+      const before = startOrder(db, L); // the scheduler's own order (src/router.mjs)
       const lanes = listed(L.lanes, order).map(l => ({ id: l.id, name: nameOf(l), slots: l.slots, off: modeOf(l) === 'off' }));
       const p = throughputPlan(all, { asking: new Set(db.openQuestionIds()), lanes, pools: L.pools, total: L.total, route, streamOf, before, used: usage(db, L, B), hours });
       const finished = new Map(db.raw.prepare(`SELECT ticket, job, max(ended) ended FROM runs WHERE state='done' AND ended IS NOT NULL GROUP BY ticket`).all().map(r => [r.ticket, r]));
