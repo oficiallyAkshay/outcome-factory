@@ -91,6 +91,39 @@ test('a slow full read does not count as a board that is behind: the wait for th
   assert.equal(r.behindMs, 0);
 });
 
+test('a board that equals a full read is not behind, even when its change number moved with no message', async () => {
+  let clock = 0;
+  const board = { rows: [row('A', 1)], change: 5 };
+  const read = async () => ({ rows: board.rows.map(r => ({ ...r })), change: board.change });
+  const sleep = async ms => { clock += ms; };
+  const s = createSampler({ read, peek: async () => board.change, now: () => clock, sleep });
+  await s.fill();
+  board.change = 9; // a change that moved no row: the stream sends no ticket message for it
+  const r = await s.sample();
+  assert.equal(r.differences, 0);
+  assert.equal(r.behindMs, 0);
+  assert.equal(r.ok, true);
+  assert.ok(clock < 100, `waited ${clock} ms for a message that never comes`);
+});
+
+test('a board that differs and never catches up is a bad reading, and one that catches up in time is a good one', async () => {
+  let clock = 0;
+  const board = { rows: [row('A', 1)], change: 5 };
+  const read = async () => ({ rows: board.rows.map(r => ({ ...r })), change: board.change });
+  let s;
+  const sleep = async ms => { clock += ms; if (clock >= 500 && board.late) await s.apply('6', 'ticket', row('B', 1)); };
+  s = createSampler({ read, peek: async () => board.change, now: () => clock, sleep });
+  await s.fill();
+  board.rows = [row('A', 1), row('B', 1)]; board.change = 6; board.late = true;
+  const good = await s.sample();
+  assert.equal(good.ok, true);
+  assert.equal(good.behindMs, 0);
+  board.rows = [row('A', 2), row('B', 1)]; board.change = 7; board.late = false;
+  const bad = await s.sample();
+  assert.equal(bad.ok, false);
+  assert.equal(bad.differences, 1);
+});
+
 test('a row that moved by a clock, with no change number, is sent at the next catch-up and is no bad reading', async () => {
   let clock = 0;
   const board = { rows: [row('A', 1)], change: 5 };
