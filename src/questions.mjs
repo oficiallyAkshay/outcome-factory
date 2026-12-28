@@ -387,7 +387,7 @@ export async function readWords(db, ticket, key, { question, picked = [], words 
   try {
     said = String(await complete?.([`The owner was asked about how something looks: ${JSON.stringify(question ?? '')}`,
       `Picked: ${JSON.stringify(picked)}. Written by the owner: ${JSON.stringify(words)}`,
-      'Reply with one word. GO: the words only agree. CHANGE: they ask for anything to be different, added, fixed, checked or shown again, or they doubt the look. NONE: they decide nothing (skip, later, not sure).'].join('\n'), {}) ?? '');
+      'Reply with one word. GO: they agree, or remark on something else, and ask for no change. CHANGE: they ask for anything to be different, added, fixed, checked or shown again, or they doubt the look. NONE: they decide nothing (skip, later, not sure).'].join('\n'), {}) ?? '');
   } catch {}
   const verdict = /^\W*(go|change|none)\W*$/i.exec(said)?.[1].toLowerCase();
   if (!verdict) return 'change';
