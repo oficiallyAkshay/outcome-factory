@@ -1036,6 +1036,11 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     async files(number) {
       return filesOf(number, await checkout() ? await prView(number, 'baseRefName,headRefOid,state', { near: true }) : null);
     },
+    // The paths that differ between two commits of the repository (a page change made while a pull request lands, src/steps.mjs).
+    async changedBetween(from, to) {
+      const c = await get(`${api}/compare/${from}...${to}`);
+      return (c?.files ?? []).map(f => f.filename).filter(Boolean);
+    },
     // Start the release workflow on the base branch now (releaseWorkflow, else release.yml): a watch's merged fix that no release
     // holds yet (src/watch.mjs).
     async startRelease({ workflow = releaseWorkflow ?? 'release.yml' } = {}) { await put('workflow.run', `workflow:${workflow}`, () => gh('workflow', 'run', workflow, ...(baseName ? ['--ref', baseName] : []))); },
