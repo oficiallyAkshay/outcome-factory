@@ -679,6 +679,16 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
         return typeof f?.content === 'string' ? Buffer.from(f.content, 'base64').toString('utf8') : null;
       } catch (e) { if (/\b404\b|not found/i.test(String(e?.message ?? e))) return null; throw e; }
     },
+    // Start a run of a workflow file on the default branch (the npm setup starts the release this way), and read the runs it has made
+    // since a time (ms): [{ url, status, conclusion }], newest first. A fault throws.
+    async runWorkflow(file) {
+      if (!repo) throw new Error('no repository');
+      await put('api.post', `dispatch:${file}:${Date.now()}`, async () => gh('api', '-X', 'POST', `${api}/actions/workflows/${file}/dispatches`, '-f', `ref=${(await mainName()) ?? 'main'}`));
+    },
+    async workflowRuns(file, since) {
+      const rows = (await json('api', `${api}/actions/workflows/${file}/runs?event=workflow_dispatch&per_page=20`))?.workflow_runs ?? [];
+      return rows.filter(r => Date.parse(r.created_at) >= since).map(r => ({ url: r.html_url, status: r.status, conclusion: r.conclusion }));
+    },
     // Idempotent: read the remote branch, then push with that value as the lease, so a branch that moved since the read
     // is refused; a branch that is not there yet must still not be. Same tip: nothing to push.
     // Pushes the screened commit to the named branch, never HEAD or what the branch name points at now.
