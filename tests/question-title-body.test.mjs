@@ -48,7 +48,8 @@ test('no stored question title ends in "..." or runs past 120 characters, and ev
     assert.ok(typeof b.body === 'string' && b.body.trim(), `${where}: a body above the choices`);
   }
   assert.equal(screen.text, 'Let this change go out?');
-  assert.match(screen.body, /protected \(8 lines\)[\s\S]*And 3 more\./);
+  assert.match(screen.body, /The 8 lines in 8 files are in the app\./);
+  assert.equal(screen.code.length, 8);
 });
 
 test('a split keeps every word: the first whole question is the title and the rest is the body', () => {
