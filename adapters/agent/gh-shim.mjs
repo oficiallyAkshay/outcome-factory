@@ -5,7 +5,7 @@
 // machine that runs jobs (the other Mac, a Railway cell).
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { accessSync, constants, realpathSync } from 'node:fs';
+import { accessSync, closeSync, constants, openSync, readSync, realpathSync } from 'node:fs';
 import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { unreachable, writeKind } from '../../src/github-write.mjs';
@@ -18,14 +18,22 @@ const NAMES = { url: 'OF_LIMITER_URL', token: 'OF_LIMITER_TOKEN' };
 const EVERY = 10_000; // how often a waiting write looks again: a pace the engine named is waited out; an engine out of reach is tried at first this often
 const FAR = 300_000; // the longest wait between two tries of a limiter out of reach: the wait doubles up to this
 
-// The real gh: the first `gh` on PATH that is not the folder of this shim (OF_REAL_GH names it when the job's start knew it).
+// A `gh` that starts a shim (adapters/agent/job-gh.mjs writes it), from this copy of the code or from another one. Taken for the real gh,
+// it starts itself without end, one process more each time.
+const isShim = file => {
+  let fd; try { fd = openSync(file, 'r'); } catch { return false; } // a script must be readable to start, so this one is a program
+  try { const b = Buffer.alloc(1024); return b.toString('utf8', 0, readSync(fd, b, 0, 1024, 0)).includes('gh-shim.mjs'); } finally { closeSync(fd); }
+};
+
+// The real gh: the first `gh` on PATH that is no shim (OF_REAL_GH names it when the job's start knew it). A job's environment may have
+// lost OF_GH_SHIM_DIR, so the file itself is read too.
 export function realGh(env = process.env) {
   if (env.OF_REAL_GH) return env.OF_REAL_GH;
   const own = env.OF_GH_SHIM_DIR ? realpathSync(env.OF_GH_SHIM_DIR) : null;
   for (const d of String(env.PATH ?? '').split(delimiter).filter(Boolean)) {
-    try { if (own && realpathSync(d) === own) continue; accessSync(join(d, 'gh'), constants.X_OK); return join(d, 'gh'); } catch { /* not here */ }
+    try { if (own && realpathSync(d) === own) continue; const gh = join(d, 'gh'); accessSync(gh, constants.X_OK); if (isShim(gh)) continue; return gh; } catch { /* not here */ }
   }
-  return 'gh';
+  return null;
 }
 
 const runReal = (bin, args, env) => new Promise(res => {
@@ -85,6 +93,7 @@ export function agentLimit(env = process.env, { fetch = globalThis.fetch, sleep 
 // args: what the job typed after `gh`. Returns the exit code. Everything outside is a parameter, so a test runs it with fakes.
 export async function main(args, { audit = spillAudit, cwd = process.cwd(), env = process.env, fetch = globalThis.fetch, sleep = realSleep, run = runReal, say = t => process.stderr.write(`${t}\n`), id = randomBytes(6).toString('hex') } = {}) {
   const real = realGh(env), kind = writeKind('gh', args);
+  if (!real) { say('no gh is installed on this machine: PATH holds only the one that asks the engine for its turn'); return 127; }
   if (!kind) return (await run(real, args, env)).code;
   if (!env[NAMES.url] || !env[NAMES.token]) {
     say(`GitHub write ${kind} (gh ${args.slice(0, 2).join(' ')}) is refused on this machine: it did not ask the engine's limiter for a turn (no ${NAMES.url} or ${NAMES.token} in this job's environment)`);

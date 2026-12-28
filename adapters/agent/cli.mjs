@@ -25,6 +25,7 @@ import { pushGuard, guardBin, heldPush, addSecretNames } from './push-guard.mjs'
 import { landsLater, onlyLands, landTo, currentLanding, LAND_MARK, LAND_LIMIT_MS } from '../../src/landing-step.mjs';
 import { ghEnv, spillVars } from './job-gh.mjs';
 import { browserVars } from './browser-turn.mjs';
+import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { makeRunTmp, removeRunTmp, runTmpVars, sweepRunTmp } from './run-tmp.mjs';
 import { checkRoots, oldHistoryLine } from '../../src/roots.mjs';
@@ -146,7 +147,9 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
   // The address and token a job's `gh` asks the limiter with (setLimiter, set by the engine once its API listens): { url, token, farUrl }.
   let jobLimit = null;
   const unguarded = new Set(); // runs whose last step ran on another machine
-  const shimFolder = join(scratch ? dirname(scratch) : tmpdir(), 'gh-shim');
+  // With no scratch folder it is in the machine's temporary folder, named after this copy of the code: a test run from another checkout never
+  // writes the `gh` that a serving engine's jobs find.
+  const shimFolder = scratch ? join(dirname(scratch), 'gh-shim') : join(tmpdir(), `gh-shim-${createHash('sha256').update(import.meta.url).digest('hex').slice(0, 8)}`);
   const limiterVars = () => (jobLimit ? ghEnv({ folder: shimFolder, limiter: jobLimit, spillproof: cfg.spillproof }) : {});
   // On the other machine the job service installs the shim itself (adapters/agent/gh-shim.mjs); the address and token go with the job.
   const farVars = () => (jobLimit?.farUrl ? { OF_LIMITER_URL: jobLimit.farUrl, OF_LIMITER_TOKEN: jobLimit.token, ...spillVars(cfg.spillproof) } : {});

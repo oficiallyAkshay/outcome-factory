@@ -1,10 +1,10 @@
 // A job's GitHub write asks the engine's limiter for a turn on every machine that runs jobs (adapters/agent/gh-shim.mjs).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, statSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { main } from '../adapters/agent/gh-shim.mjs';
+import { main, realGh } from '../adapters/agent/gh-shim.mjs';
 import { ghEnv, jobToken } from '../adapters/agent/job-gh.mjs';
 import { createApi } from '../src/api.mjs';
 import { open } from '../src/db.mjs';
@@ -77,6 +77,20 @@ test('ghEnv makes a gh that runs the shim, first on PATH', () => {
   assert.match(readFileSync(join(folder, 'gh'), 'utf8'), /gh-shim\.mjs/);
   assert.ok(statSync(join(folder, 'gh')).mode & 0o100);
   assert.deepEqual(ghEnv({ folder, limiter: null }), {});
+});
+
+test('a shim on PATH is never taken for the real gh, also when the job lost the name of its folder', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'of-gh-')), shim = join(root, 'shim'), other = join(root, 'other'), real = join(root, 'real');
+  ghEnv({ folder: shim, limiter: { url: 'http://x', token: 't' }, env: { PATH: '' } });
+  mkdirSync(other); mkdirSync(real);
+  writeFileSync(join(other, 'gh'), "#!/bin/sh\nexec node '/another/checkout/adapters/agent/gh-shim.mjs' \"$@\"\n");
+  writeFileSync(join(real, 'gh'), '#!/bin/sh\necho real\n');
+  for (const d of [other, real]) chmodSync(join(d, 'gh'), 0o755);
+  assert.equal(realGh({ PATH: [shim, other, real].join(':') }), join(real, 'gh'));
+  const r = rig(reply({ go: true }), { env: { PATH: [shim, other].join(':') } });
+  assert.equal(await main(['pr', 'list'], r.opts), 127);
+  assert.deepEqual(r.ran, []);
+  assert.match(r.said[0], /no gh is installed/);
 });
 
 test('the engine gives a turn to the job token on the two limiter routes only', async () => {
