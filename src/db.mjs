@@ -934,6 +934,14 @@ export function plainRows(p) {
   return p;
 }
 
+// The one read-only open of a work database (or a copy of it): it never writes, never migrates, and a missing file fails here
+// instead of being made. `timeout` is its busy wait in ms; none sets none.
+export function openReader(path, timeout = null) {
+  const db = new DatabaseSync(path, { readOnly: true });
+  if (timeout != null) db.exec(`PRAGMA busy_timeout=${Number(timeout)}`);
+  return db;
+}
+
 export function open(path = ':memory:', { now = () => Date.now(), copyTo = null, pack: packCopies = false, log = m => console.error(m), check = false, job = false, families = false } = {}) {
   const overlaps = checkFamilies();
   if (overlaps.length) throw new Error(`intake families overlap: ${overlaps.join('; ')}`);
