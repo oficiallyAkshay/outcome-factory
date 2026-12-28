@@ -7,6 +7,7 @@ import { createGate } from './sign-in.mjs';
 import { browserLoad, browserReimport } from './sign-in-live.mjs';
 import { appsOf, cookieSource, writePolicy, startedEnv, noteRun, cleanupRun } from './signed-in-browser.mjs';
 
+export { browserReady } from './browser-ready.mjs'; // the one file a Mac's receiver loads (CELL_BROWSER_MODULE)
 export const REFUSALS = { 'signed-out': 'browser-signed-out', keychain: 'browser-keychain', down: 'browser-down', 'import-failed': 'browser-down' };
 
 // request: { run, ticket, body, machine } sent with the job. browser: the settings of the Mac (adapters.agent.browser). deps stand for the Mac in a test.
