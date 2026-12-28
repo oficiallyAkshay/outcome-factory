@@ -1,0 +1,1 @@
+A ticket's `now.holder` is `engine` for every step of the engine's own jobs (review, proof check, report, filing), also their agent steps, so a running cell shows the Outcome Factory mark; a ticket's build keeps `agent` with its preset, `spillproof` on a push and `github` on a GitHub step.

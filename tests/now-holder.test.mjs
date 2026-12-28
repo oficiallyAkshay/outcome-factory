@@ -86,5 +86,25 @@ test('a step a job runner starts through Pool Shark names poolshark until its se
     ac.abort();
     const now = await holder('P');
     assert.equal(now.holder, 'agent'); assert.equal(now.agent, 'codex');
+  } finally { srv.closeAllConnections(); await new Promise(done => srv.close(done)); }
+});
+
+test('every step of the engine\'s own jobs names the engine, also an agent step; a build keeps the agent and its preset', async () => {
+  const db = open();
+  for (const [id, job] of [['R', 'review'], ['P', 'proof-check'], ['T', 'report'], ['B', 'build']]) {
+    db.upsertTicket({ id, source: 't', job: 'build', title: id });
+    db.startRun({ id: `${id}#1`, ticket: id, job, runbook });
+    db.setStep(`${id}#1`, 'build/make', 'running');
+    db.noteRun(`${id}#1`, { agent: 'codex' });
+  }
+  const { srv, base } = await serve(db);
+  try {
+    const list = await (await fetch(`${base}/api/tickets`)).json();
+    for (const id of ['R', 'P', 'T']) {
+      assert.equal(list.find(t => t.id === id).now.holder, 'engine', id);
+      assert.equal(list.find(t => t.id === id).now.agent, undefined, id);
+    }
+    assert.equal(list.find(t => t.id === 'B').now.holder, 'agent');
+    assert.equal(list.find(t => t.id === 'B').now.agent, 'codex');
   } finally { srv.close(); }
 });

@@ -421,8 +421,8 @@ A ticket's `now` also carries `holder`, one word for who holds the step now: `ow
 code step on GitHub: checks, merge, deploy, release), `spillproof` (the agent's newest call is a push, which the leak screen reads), `poolshark` (a job runner starts the step through Pool Shark
 and no session has begun: it picks a login; it ends at the job line "running" or the first step line, and then the holder is `agent`; with `agent`
 naming the run's preset), `agent`
-(an agent step; `agent` then names the agent preset of the run, such as `claude-code`, `codex` or `gemini-cli`, as the run recorded it) or `engine`
-(every other step, and a step with no clear holder).
+(an agent step of a ticket's build; `agent` then names the agent preset of the run, such as `claude-code`, `codex` or `gemini-cli`, as the run recorded it) or `engine`
+(every step of the engine's own jobs: review, proof check, report and filing, agent steps too; and every other step with no clear holder).
 
 A run carries `epoch`, which a takeover (a claim, or a move to running from another state) adds one to; a job renews its claim only at the epoch
 it started under, so a job that lost its run stops. A run that ends carries `end_reason`: `keep_open` (a review that wrote more work or asked, so
