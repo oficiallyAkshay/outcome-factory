@@ -103,7 +103,8 @@ import { readMemory, formatMemory } from '../src/memory.mjs';
 import { reading, append as logMemory, mark as markMemory, readLog, logFile, windowMax, overheadMax, EVERY_MS as MEMORY_EVERY_MS } from '../src/memory-log.mjs';
 import { trialGuard, trialFile } from '../src/trial.mjs';
 import { runJobsTrial } from '../src/trial-jobs.mjs';
-import { runChangesTrial } from '../src/trial-changes.mjs';
+import { runChangesTrial, cleanTrialCopies } from '../src/trial-changes.mjs';
+import { runReaderTrial, readerHoldBack } from '../src/trial-reader.mjs';
 import { runLightWindowTrial, runSleepTrial, liveReading, windowTrialAtStart } from '../src/trial-window.mjs';
 import { runWatcherTrial, watcherTrialAtStart } from '../src/trial-watcher.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
@@ -290,7 +291,7 @@ async function jobsTrial(cfg, g, switchOn = true) {
 
 // The front process of the `reader` change: forked with the engine's socket, token and database; it answers with the port it holds.
 // Null when the change is off or no front process can run (the engine then binds the port itself).
-async function startFront({ on, db, token, web, port, keepSocket = false }) {
+async function startFront({ on, db, token, web, port, keepSocket = false, guard = null }) {
   if (!on) return null;
   const socket = join(dirname(resolve(db)), 'engine.sock');
   if (!keepSocket) try { rmSync(socket, { force: true }); } catch {}
@@ -302,6 +303,9 @@ async function startFront({ on, db, token, web, port, keepSocket = false }) {
       child.once('exit', () => { clearTimeout(t); no(new Error('exited')); });
       child.send({ socket, token, db: resolve(db), web, port });
     }).catch(e => { try { child.kill(); } catch {} throw e; });
+    // A reading of the live sample is kept one by one; a bad one switches the change off, raises its one alarm and sends the front the
+    // word, so its next read goes to the engine (the old way, no restart).
+    child.on('message', m => { const r = m?.reading; if (!r || !guard) return; guard.reading('reader', { ok: r.ok, detail: r.detail, each: true }); if (!r.ok) { guard.fault('reader', new Error(r.detail)); try { child.send({ off: true }); } catch {} } });
     return { child, socket, port: bound };
   } catch (e) { console.error(`front process: ${e.message}; the engine holds the port itself`); return null; }
 }
@@ -337,7 +341,7 @@ const FORMS = {
   lanes: ['lanes'],
   lane: ['lane <id> <live|off>'],
   memory: ['memory [--json|--window|--overhead|--mark <label>]'],
-  trial: ['trial check <change>|--unproved', 'trial run jobs|changes|watcher'],
+  trial: ['trial check <change>|--unproved', 'trial run jobs|changes|reader|watcher'],
   'start-checks': ['start-checks [file]'],
   learn: ['learn'],
   claude: ['claude [status [--check]|login [--console]] [--json]'],
@@ -531,8 +535,10 @@ const commands = {
     api.once('error', fatal); // a failed bind (EADDRINUSE) must not leave a headless engine ticking
     // The `reader` change (src/trial.mjs), off until its trial passes: a front process holds the port and passes on to the engine over a
     // local socket. With none that can run, the engine binds the port itself, as it does with the change off.
-    const front = await startFront({ on: trialGuard({ file: trialFile(b.cfg.db), root }).active('reader'), db: b.cfg.db, token, web: b.cfg.web && resolve(b.cfg.web), port });
-    pages.front = front; pages.args = { on: true, db: b.cfg.db, token, web: b.cfg.web && resolve(b.cfg.web), port };
+    const readerGuard = trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) });
+    cleanTrialCopies(b.cfg.db); // the copy of a trial that a crash left
+    const front = await startFront({ on: readerGuard.active('reader'), db: b.cfg.db, token, web: b.cfg.web && resolve(b.cfg.web), port, guard: readerGuard });
+    pages.front = front; pages.args = { on: true, db: b.cfg.db, token, web: b.cfg.web && resolve(b.cfg.web), port, guard: readerGuard };
     let liveBase = null; // where the serving engine answers: the window trials take a reading there about every minute while they are on
     let ending = false;
     if (front) {
@@ -714,7 +720,7 @@ const commands = {
       // The planted press of Open page: one card, one place by turns each hour; once a day the page server is stopped first (src/page-planted.mjs).
       press: { hours: () => 1, first: 5 * 60_000, run: work.track('press', serial(e => console.error(`planted press: ${e.message}`))(async () => { const f = pages.front; await plantedPagePress(b.db, { drive: a => driveBrowser(a, { appUrl: `http://127.0.0.1:${f?.port ?? port}`, token }), stopServer: f ? async () => { f.child.kill(); await sleep(300); } : null }); return true; })) },
       // The planted chat press (src/chat-plant.mjs): each hour, on chatPlant.url or else the engine's own page server.
-      chatPlant: { hours: plantHours, first: 90_000, run: work.track('chatPlant', serial(e => console.error(`planted chat press: ${e.message}`))(async () => { const r = await plantedPress(b.db, browserDrive({ ...b.cfg.chatPlant, url: plantUrl(b.cfg) })); if (r.error) console.error(`planted chat press failed: ${r.error}`); return true; })) },
+      chatPlant: { hours: () => plantHours(b.cfg), first: 90_000, run: work.track('chatPlant', serial(e => console.error(`planted chat press: ${e.message}`))(async () => { const r = await plantedPress(b.db, browserDrive({ ...b.cfg.chatPlant, url: plantUrl(b.cfg) })); if (r.error) console.error(`planted chat press failed: ${r.error}`); return true; })) },
       // Each kept page with no record is loaded in a real headless Chrome and gets one (src/page-loads.mjs): at engine start, then each minute.
       pageLoads: { hours: () => 1 / 60, first: 20_000, run: work.track('pageLoads', serial(e => console.error(`page loads: ${e.message}`))(async () => {
         const chrome = findChrome(); if (!chrome) throw new Error('no Chrome found: set CHROME');
@@ -946,6 +952,15 @@ const commands = {
       try {
         const { record, on } = await runChangesTrial({ guard: g, dbFile: cfg.db, lanes: cfg.lanes });
         console.log(o.json ? JSON.stringify(record) : `${record.result}: ${record.checks} check(s), ${record.mismatches} difference(s)${on ? '; on' : ''}`);
+        process.exitCode = record.result === 'passed' ? 0 : 1;
+      } catch (e) { console.error(e.message); process.exit(1); }
+      return;
+    }
+    if (sub === 'run' && change === 'reader') {
+      const cfg = loadConfig(o.config), g = trialGuard({ file: trialFile(cfg.db), root });
+      try {
+        const { record, on } = await runReaderTrial({ guard: g, dbFile: cfg.db, lanes: cfg.lanes, holdBack: readerHoldBack(cfg.db), replay: undefined });
+        console.log(o.json ? JSON.stringify(record) : `${record.result}: ${record.checks} check(s), ${record.mismatches} difference(s), peak ${record.peakRssBytes} bytes, ${record.runMs} ms${on ? '; on' : ''}`);
         process.exitCode = record.result === 'passed' ? 0 : 1;
       } catch (e) { console.error(e.message); process.exit(1); }
       return;

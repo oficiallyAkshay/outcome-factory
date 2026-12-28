@@ -34,6 +34,7 @@ import { record as recordWindowTimes } from './window-times.mjs';
 import { VERSION, notesSince } from './update.mjs';
 import { settings, saveSettings, saveLanes, saveLaneOrder, setLaneMode, setLaneSlots, setLaneName, setModelChoices, modelsOf, saveStates } from './config.mjs';
 import { assertValid } from './schema.mjs';
+import { bodySpec, bodyFaults } from './request-bodies.mjs';
 import { reopenForPicks } from './picks.mjs';
 import { isOff, askedOf, startSetup } from './npm-setup.mjs';
 import { rewriteQuestion, settleUnneeded } from './questions.mjs';
@@ -87,7 +88,6 @@ const levelOf = runs => runs.some(r => r.startsWith('file:')) ? 'runbook' : !run
 const lessonView = ({ runs, scope, ...l }) => { const [kind, name] = scope.split(/:(.*)/); return { ...l, scope: kind, ...(name ? { [kind]: name } : {}), sources: runs, level: levelOf(runs) }; };
 
 const UI_TICKET_FIELDS = ['id', 'title', 'body', 'repo', 'job', 'parent', 'blockers', 'rank', 'kind', 'intent', 'line'];
-const UI_EVENT_TYPES = ['ticket.upsert', 'note'];
 // Raise it, with info.version in docs/openapi.json, when a route is added or changes: a page names the lowest API it needs.
 const API_VERSION = '0.18.0';
 
@@ -311,13 +311,18 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     try { return { tracker: tracker.name, ...await tracker.statuses() }; }
     catch (e) { throw httpError(502, `the tracker did not answer: ${String(e.message ?? e).slice(0, 160)}`); }
   };
-  const body = async req => {
-    const raw = await readRaw(req);
-    if (!raw) return {};
-    let v;
-    try { v = JSON.parse(raw); } catch { throw httpError(400, 'body is not JSON'); }
-    if (v === null || typeof v !== 'object' || Array.isArray(v)) throw httpError(400, 'body must be a JSON object');
-    return v;
+  // A request's body is read once, so the router's check against the spec and the handler's own read see the same one.
+  const bodies = new WeakMap(), noBody = new WeakSet();
+  const body = req => {
+    if (!bodies.has(req)) bodies.set(req, (async () => {
+      const raw = await readRaw(req);
+      if (!raw) { noBody.add(req); return {}; }
+      let v;
+      try { v = JSON.parse(raw); } catch { throw httpError(400, 'body is not JSON'); }
+      if (v === null || typeof v !== 'object' || Array.isArray(v)) throw httpError(400, 'body must be a JSON object');
+      return v;
+    })());
+    return bodies.get(req);
   };
   // A preview of a site at a question's commit (src/preview.mjs): its command comes from the repository settings only.
   const previews = createPreviews({ repos, ticketRepo: id => db.ticket(id)?.repo ?? null, answered: (t, r) => db.entries(t, 'answer').some(e => e.round === r), hot: async () => (await machine.read().catch(() => ({}))).thermal?.state === 'hot', log });
@@ -1501,14 +1506,12 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       if (!db.ticket(ticket) && !lines.length) throw httpError(404, 'no ticket');
       json(res, 200, lines.filter(l => l.value != null).map(({ line, text, value, at }) => ({ line, text, value, at })));
     } },
-    // The app's door: source is always 'ui' and the types are only those the controller acts on (a type with no handler would
+    // The app's door: source is always 'ui' and the types are the ones the spec's Event names, those the controller acts on (a type with no handler would
     // answer 200 and do nothing). A tracker event comes only from its adapter, so this door cannot forge tracker truth.
     { method: 'POST', path: '/api/events', handler: async ({ req, res }) => {
       const ev = await body(req);
-      if (!UI_EVENT_TYPES.includes(ev?.type)) throw httpError(400, `type must be one of: ${UI_EVENT_TYPES.join(', ')}`);
       // Its key is namespaced, so it cannot collide with a tracker event's key (linear:ID:ts) and swallow it, and its
       // payload is checked per type, so a bad one is refused here, not dead-lettered by the controller later.
-      if (typeof ev.key !== 'string' || !ev.key) throw httpError(400, 'key is required');
       const p = ev.payload;
       if (ev.type === 'ticket.upsert') {
         if (!p || typeof p !== 'object' || Array.isArray(p)) throw httpError(400, 'payload must be an object');
@@ -1551,7 +1554,20 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     try { return await Promise.race([work, stop]); }
     finally { clearTimeout(timer); ctx.res.off('close', left); busyBy[cls]--; if (!ac.signal.aborted) ac.abort(); }
   };
-  const compiled = routes.map(r => ({ ...r, re: new RegExp(`^${r.path.replace(/:(\w+)/g, '(?<$1>[^/]+)')}$`) }));
+  // A JSON body is checked against its operation's requestBody schema in docs/openapi.json before the handler runs: a body the spec
+  // refuses never reaches a handler, and a body the spec allows is the handler's to run. No route checks a field the spec states.
+  const compiled = routes.map(r => {
+    const spec = bodySpec(r.method, r.path);
+    const handler = !spec ? r.handler : async ctx => {
+      const b = await body(ctx.req);
+      if (spec.required || !noBody.has(ctx.req)) {
+        const faults = bodyFaults(spec.schema, b);
+        if (faults.length) throw httpError(400, `body is invalid: ${faults.join('; ')}`, { details: faults });
+      }
+      return r.handler(ctx);
+    };
+    return { ...r, handler, re: new RegExp(`^${r.path.replace(/:(\w+)/g, '(?<$1>[^/]+)')}$`) };
+  });
 
   // Railway's total is its limit while a burst is open, and never fewer than the cells that exist (src/place.mjs cellView).
   function slotsView() {
