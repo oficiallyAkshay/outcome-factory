@@ -1057,8 +1057,8 @@
           "paused": { "type": "boolean" },
           "cards": {
             "type": "object",
-            "description": "Cards the app may show. npm and commands are false until their cards pass; both are read live.",
-            "properties": { "npm": { "type": "boolean" }, "commands": { "type": "boolean" } }
+            "description": "Cards the app may show. npm and commands are false until their cards pass; reviews is false until the page and file cards pass (when false every question is raised, stored, shown and answered in its plain form). All are read live, with no restart.",
+            "properties": { "npm": { "type": "boolean" }, "commands": { "type": "boolean" }, "reviews": { "type": "boolean" } }
           },
           "companions": {
             "type": "object",

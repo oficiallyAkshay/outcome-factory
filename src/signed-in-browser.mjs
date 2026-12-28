@@ -9,8 +9,10 @@ import { readFileSync, writeFileSync, mkdirSync, rmSync, appendFileSync } from '
 import { promisify } from 'node:util';
 import { homedir, hostname } from 'node:os';
 import { resolve, dirname, join, basename } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { chromePath } from '../scripts/chrome.mjs';
 import { sleep } from './time.mjs';
+import { keeperOrder } from './keeper.mjs';
 
 const execFileP = promisify(execFileCb);
 export const expand = (p, home = homedir()) => resolve(String(p).replace(/^~(?=\/|$)/, home));
@@ -173,7 +175,7 @@ export const startsFile = ({ stateDir, home = homedir(), browser } = {}) => join
 export function logLook(file, line, { now = Date.now, keep = 1000 } = {}) {
   try {
     mkdirSync(dirname(file), { recursive: true });
-    appendFileSync(file, `${JSON.stringify({ at: now(), machine: line.machine ?? hostname(), id: line.id ?? null, when: line.when, quiet: line.quiet, why: line.why, checks: line.checks ?? [], guard: null, route: null })}\n`);
+    appendFileSync(file, `${JSON.stringify({ at: now(), machine: line.machine ?? hostname(), id: line.id ?? null, when: line.when, quiet: line.quiet, why: line.why, checks: line.checks ?? [], guard: null, route: null, owned: line.owned ?? null })}\n`);
     const lines = readFileSync(file, 'utf8').split('\n').filter(Boolean);
     if (lines.length > keep) writeFileSync(file, `${lines.slice(-keep).join('\n')}\n`);
   } catch {}
@@ -185,7 +187,9 @@ export async function lookAt(browser, when, { id = null, deps = {} } = {}) {
   const w = workerOf(browser, home), r = readRecord(recordFile(browser, home));
   if (!r || !alive(r.pid) || !isWorker(r.pid, w.profileDir, ps)) return null;
   const q = await (deps.quiet ?? quietChecks)(r.pid, null, deps);
-  logLook(startsFile({ ...deps, browser }), { id, when, ...q }, deps);
+  const owned = await keeperOrder(r.keeper, 'owned', {}, deps).then(x => x.owned, () => null);
+  logLook(startsFile({ ...deps, browser }), { id, when, ...q, owned }, deps);
+  if (when === 'run-end' && id) await keeperOrder(r.keeper, 'end', { runId: id }, deps).catch(() => {});
   if (!q.quiet) { endWorker(browser, { ...deps, kill }); throw Object.assign(down(`quiet check failed: ${q.why}`), { check: q.why }); }
   return q;
 }
@@ -194,6 +198,7 @@ export async function lookAt(browser, when, { id = null, deps = {} } = {}) {
 function endWorker(browser, { home = homedir(), ps = psSync, kill = process.kill.bind(process), signal = 'SIGTERM' } = {}) {
   const file = recordFile(browser, home), r = readRecord(file), dir = workerDir(browser, home);
   if (r && alive(r.pid) && isWorker(r.pid, dir, ps)) { try { kill(r.pid, signal); } catch {} rmSync(dir, { recursive: true, force: true }); }
+  endKeeper(r, ps, kill);
   if (r) rmSync(file, { force: true });
   return !!r;
 }
@@ -253,6 +258,41 @@ export async function ensureBrowser(browser0, deps = {}) {
   }
 }
 
+// --- The keeper: one process for the worker's browser, found through the record ---------------------------------------------------
+// It carries no job tag, so it outlasts a job and an update restart of the engine; it ends the browser when it ends. Only a process whose
+// command line shows keeper.mjs is ever ended here.
+const KEEPER = join(dirname(fileURLToPath(import.meta.url)), 'keeper.mjs');
+const isKeeper = (pid, ps = psSync) => /keeper\.mjs/.test(ps(pid));
+function endKeeper(r, ps, kill) { const k = r?.keeper?.pid; if (k && alive(k) && isKeeper(k, ps)) { try { kill(k, 'SIGTERM'); } catch {} } }
+function startKeeperProcess(args) {
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== 'OF_JOB_TAG' && k !== 'OF_WATCHER'));
+  const child = spawn(process.execPath, [KEEPER, JSON.stringify(args)], { detached: true, stdio: 'ignore', env });
+  child.on('error', () => {}); child.unref();
+  return child;
+}
+// The keeper of the running worker browser, started now when there is none (a browser the engine did not start has no record: null).
+export async function ensureKeeper(browser, { home = homedir(), fetchImpl = fetch, ps = psSync, waitMs = 10_000, stepMs = 100, startKeeper = startKeeperProcess } = {}) {
+  const file = recordFile(browser, home), r = readRecord(file);
+  if (!r || !alive(r.pid)) return null;
+  if (r.keeper && alive(r.keeper.pid) && isKeeper(r.keeper.pid, ps)) return r.keeper;
+  const http = `http://127.0.0.1:${browser.port}`;
+  const ws = (await (await fetchImpl(`${http}/json/version`)).json())?.webSocketDebuggerUrl;
+  if (!ws) return null;
+  startKeeper({ ws, http, record: file, chromePid: r.pid, dir: workerDir(browser, home) });
+  for (let t = 0; t < waitMs; t += stepMs) { const k = readRecord(file)?.keeper; if (k && alive(k.pid)) return k; await sleep(stepMs); }
+  throw down('its keeper did not start');
+}
+// A run's own tabs: the engine imports the cookies it is given (through the keeper, never through a relay) and gives the run the address
+// of a relay with a key for this run only.
+async function relayEnv(browser, id, { cookies, ...deps }) {
+  const k = await ensureKeeper(browser, deps);
+  if (!k) return null;
+  const list = cookies ? await cookies() : [];
+  if (list?.length) await keeperOrder(k, 'cookies', { cookies: list }, deps);
+  const { cdp } = await keeperOrder(k, 'register', { runId: id }, deps);
+  return { OF_BROWSER_CDP: cdp };
+}
+
 function touch(file, now) { const r = readRecord(file); if (r) { try { writeFileSync(file, JSON.stringify({ ...r, used: now() })); } catch {} } }
 // A run marks the browser used (at its start, while it runs, and at its end).
 export const markUsed = (browser, { home = homedir(), now = Date.now } = {}) => { if (browser?.app && browser.profileDir) touch(recordFile(browser, home), now); };
@@ -261,7 +301,13 @@ export const markUsed = (browser, { home = homedir(), now = Date.now } = {}) => 
 // A run with no browser need starts none: it only learns of one already running (or why there is none).
 export async function startedEnv(browser, deps, { need = true } = {}) {
   if (!need) return browserEnv(browser?.profileDir ? workerOf(browser, deps?.home) : browser, deps);
-  try { const r = await ensureBrowser(browser, deps); return r.ok ? { OF_BROWSER_CDP: r.cdpUrl } : { OF_BROWSER_ERROR: r.reason }; }
+  try {
+    const r = await ensureBrowser(browser, deps);
+    if (!r.ok) return { OF_BROWSER_ERROR: r.reason };
+    // A run with an id gets a relay of its own tabs when the engine started the browser; the raw address goes to no run.
+    const own = deps?.id && deps.relay !== false && browser?.app && browser.profileDir ? await relayEnv(workerOf(browser, deps?.home), deps.id, deps) : null;
+    return own ?? { OF_BROWSER_CDP: r.cdpUrl };
+  }
   catch (e) { if (e?.browserDown) throw e; return { OF_BROWSER_ERROR: String(e?.message ?? e) }; }
 }
 
@@ -302,6 +348,7 @@ export async function reapBrowser(browser, { force = false, idle = idleMs, home 
   const limit = Number.isFinite(browser.endWaitMs) ? browser.endWaitMs : endWaitMs;
   const deps = { home, ...rest }, how = { kill, list, isAlive, limit };
   if (!isAlive(r.pid)) {
+    endKeeper(r, ps, kill);
     await endProcesses(null, dir, how); // its helpers may still run
     if (removeWorkerDir(browser, deps, dir)) rmSync(file, { force: true });
     return false;
@@ -309,6 +356,7 @@ export async function reapBrowser(browser, { force = false, idle = idleMs, home 
   if (!force && now() - (r.used ?? r.at) < idle) return false;
   // A pid that no longer shows the worker's folder is not ours: the record goes, nothing is ended.
   if (!isWorker(r.pid, dir, ps)) { rmSync(file, { force: true }); return false; }
+  endKeeper(r, ps, kill);
   await endProcesses(r.pid, dir, how);
   if (!removeWorkerDir(browser, deps, dir)) return false;
   rmSync(file, { force: true });

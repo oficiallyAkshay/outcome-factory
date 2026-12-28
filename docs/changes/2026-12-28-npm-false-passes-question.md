@@ -1,0 +1,1 @@
+A blocked question that is not about npm setup can say `"npm": false`, so the npm setup check lets it through to the owner, and the question that sends back a plain npm setup question now names that field.

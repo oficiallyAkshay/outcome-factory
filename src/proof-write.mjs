@@ -78,7 +78,7 @@ export function writeReasons(db, outcome, reasons, titles) {
   for (const r of Array.isArray(reasons) ? reasons : []) if (Number.isInteger(r?.line) && titles[r.line - 1] !== undefined && String(r.reason ?? '').trim()) next[titleKey(titles[r.line - 1])] = String(r.reason).trim();
   if (Object.keys(next).length) db.kv(`lineReasons:${outcome}`, JSON.stringify({ ...Object.fromEntries(have), ...next }));
 }
-export const reasonsOf = (db, outcome) => new Map(Object.entries(JSON.parse(db.kv(`lineReasons:${outcome}`) ?? '{}')));
+export const reasonsOf = (db, outcome) => new Map(Object.entries((db.kvJson(`lineReasons:${outcome}`) ?? {})));
 export const reasonKey = titleKey;
 
 // The faults of a new outcome's lines: its proofs, its reasons, and each line with neither.

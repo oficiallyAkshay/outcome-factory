@@ -848,7 +848,8 @@ async function askBlocked(db, e, { run, sid, at, step, ticket, adapters, rules, 
     const back = NPM_BACK(npmFaults(undefined));
     return refuse(`ask-npm-untyped:${at}`, back) ? AGAIN : failStep(db, run, sid, Object.assign(new Error(`the npm setup question was asked again with no typed fields: ${back.slice(0, 300)}`), { kind: 'fatal', shape: true }), rules.classes);
   }
-  if (step.kind === 'agent' && e.question.npm !== undefined) {
+  // "npm": false is the build's word that this is not an npm setup question: no check, and the field is dropped from the raised copy.
+  if (step.kind === 'agent' && e.question.npm !== undefined && e.question.npm !== false) {
     const g = await npmGate(db, ticket, e.question.npm, adapters), pkg = g.fields?.package ?? g.off?.package ?? String(e.question.npm?.package ?? '');
     const sendBack = (key, text, why) => (refuse(`${key}:${at}`, text) ? AGAIN : failStep(db, run, sid, Object.assign(new Error(why), { kind: 'fatal', shape: true }), rules.classes));
     if (g.back) return sendBack('ask-npm', g.back, `the npm setup question was refused: ${g.back.slice(0, 300)}`);
@@ -873,6 +874,7 @@ async function askBlocked(db, e, { run, sid, at, step, ticket, adapters, rules, 
     return { state: 'waiting', step: sid, asked: round };
   }
   const { files = [], attachments: kept = [], lost = [], withdrawn, page: pageAsked = null, ...q } = e.question;
+  delete q.npm;
   const first = step.kind === 'agent' ? choicesHeld() : null;
   if (first && q.choices?.length && q.choices.every(c => first.some(h => labelOf(h) === labelOf(c)))) q.choices = memo.choices = keepHeld(first, q.choices, withdrawnOf({ withdrawn })).list;
   // A report is kept with its title. One that is named and cannot be kept goes back to the agent: a question without it is no review.
