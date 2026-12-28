@@ -144,10 +144,32 @@ test('a build with commits that names only a running part is landed and ends don
 // reason it waited for, and its agent never runs for it.
 test('a step left waiting to look again ends done at its resume, with its reason, and the agent does not run', async () => {
   const s = shipping(['never asked'], { commits: false, runbook: BUILD }), { db } = s;
-  db.setStep('L-1#1', 'build/make', 'waiting', { look: { n: 2, reason: 'the job still runs' }, until: time(db.now() + 3600_000) });
+  db.setStep('L-1#1', 'build/make', 'waiting', { look: { n: 2, reason: 'the job still runs' }, thing: { type: 'process', machine: 'mac', pid: 4242, started: 'Sun Dec 27 10:00:00 2026' }, until: time(db.now() + 3600_000) });
   assert.equal((await s.go()).state, 'done');
   assert.equal(s.starts, 0, 'no agent ran');
   assert.deepEqual(db.step('L-1#1', 'build/make').output, { status: 'done', result: 'the job still runs' });
+});
+
+// A look that waited for time alone may have lacked a person or a setup step: it ends as one question with its own words, never in silence.
+test('an old look that waited for time alone ends as one question to the owner', async () => {
+  const s = shipping(['never asked'], { commits: false, runbook: BUILD }), { db } = s;
+  db.setStep('L-1#1', 'build/make', 'waiting', { look: { n: 3, reason: 'needs a file and a key that are missing here' }, thing: { type: 'time', at: db.now() + 3600_000 }, until: time(db.now() + 3600_000) });
+  const res = await s.go();
+  assert.equal(res.state, 'waiting');
+  assert.equal(s.starts, 0, 'no agent ran');
+  const q = db.openQuestion('L-1');
+  assert.ok(q, 'a question is open');
+  assert.match(JSON.stringify(q), /needs a file and a key that are missing here/);
+});
+
+test('an old look that waited for an open ticket keeps waiting for that ticket', async () => {
+  const s = shipping(['never asked'], { commits: false, runbook: BUILD }), { db } = s;
+  db.upsertTicket({ id: 'B-1', source: 'local', title: 'The blocker', job: 'build', intent: 'open' });
+  db.setStep('L-1#1', 'build/make', 'waiting', { look: { n: 1, reason: 'waits for the blocker' }, thing: { type: 'ticket', id: 'B-1' }, until: time(db.now() + 3600_000) });
+  const res = await s.go();
+  assert.equal(res.state, 'waiting');
+  assert.deepEqual(db.step('L-1#1', 'build/make').output.until, { kind: 'ticket', ticket: 'B-1' });
+  assert.equal(db.openQuestion('L-1'), null);
 });
 
 test('a step whose wait the engine ended at start ends done with a plain reason', async () => {

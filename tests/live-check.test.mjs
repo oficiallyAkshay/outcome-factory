@@ -66,24 +66,25 @@ test('a run held by a live check when the engine updates ends at start as done, 
 test('endOldHolds ends each look-again wait and live-check hold once, and leaves every other wait', () => {
   let now = 1_000_000_000;
   const db = open(':memory:', { now: () => now });
-  db.upsertTicket({ id: 'W-1', source: 'local', title: 'x', job: 'build', intent: 'open', repo: 'app' });
   const far = now + 24 * HOUR, wait = (run, sid, output) => {
-    assert.ok(db.startRun({ id: run, ticket: 'W-1', job: 'build', lane: 'x', ttl: 60_000, runbook: BUILD }));
+    const ticket = run.split('#')[0];
+    db.upsertTicket({ id: ticket, source: 'local', title: 'x', job: 'build', intent: 'open', repo: 'app' });
+    assert.ok(db.startRun({ id: run, ticket, job: 'build', lane: 'x', ttl: 60_000, runbook: BUILD }));
     db.setStep(run, sid, 'waiting', output);
     assert.ok(db.moveRun(run, ['running'], 'waiting'));
   };
   wait('W-1#1', 'build/live-check', { live: { run: 'W-1#1', round: 1, parts: [PART] }, until: time(far) });
-  wait('W-1#2', 'build/make', { look: { reason: 'the release is not out' }, until: time(far) });
-  wait('W-1#3', 'build/make', { failure: { error: 'x' }, until: time(far) });
-  wait('W-1#4', 'build/make', { look: { reason: 'old' }, ended: true, until: time(now - 5) });
+  wait('W-2#1', 'build/make', { look: { reason: 'the release is not out' }, until: time(far) });
+  wait('W-3#1', 'build/make', { failure: { error: 'x' }, until: time(far) });
+  wait('W-4#1', 'build/make', { look: { reason: 'old' }, ended: true, until: time(now - 5) });
   now += 10;
-  assert.deepEqual(endOldHolds(db).ended.sort(), ['W-1#1', 'W-1#2']);
-  for (const id of ['W-1#1', 'W-1#2']) {
+  assert.deepEqual(endOldHolds(db).ended.sort(), ['W-1#1', 'W-2#1']);
+  for (const id of ['W-1#1', 'W-2#1']) {
     const held = db.waitingStep(id);
-    assert.deepEqual([held.state, held.output.ended, held.output.until], ['waiting', true, time(now)], id);
+    assert.deepEqual([held.output.ended, held.output.until], [true, time(now)], id);
   }
-  assert.equal(db.waitingStep('W-1#2').output.look.reason, 'the release is not out', 'what it waited for is kept');
-  assert.deepEqual(db.waitingStep('W-1#3').output.until, time(far), 'a failure hold is not touched');
+  assert.equal(db.waitingStep('W-2#1').output.look.reason, 'the release is not out', 'what it waited for is kept');
+  assert.deepEqual(db.waitingStep('W-3#1').output.until, time(far), 'a failure hold is not touched');
   assert.deepEqual(endOldHolds(db).ended, [], 'a second start ends nothing more');
 });
 
