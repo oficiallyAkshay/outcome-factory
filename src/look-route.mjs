@@ -15,7 +15,9 @@ export const lookKept = (db, id) => keptOf(db, id)?.look === true;
 
 // May the ticket be routed at all? A `job:` label wins; an audit, a gate and a revert keep their job. Pure.
 export const routable = t => !(t.labels ?? []).some(l => String(l).startsWith('job:')) && !auditTitle(t)
-  && t.kind !== 'gate' && !(t.roles ?? []).includes('revert') && pageTicket(t);
+  && t.kind !== 'gate' && !(t.roles ?? []).includes('revert') && pageTicket(plain(t));
+// "Landing" (a merge) and a "view" (of a database) are engine words: alone they name no page, so they cost no model call.
+const plain = t => Object.fromEntries(['title', 'body'].map(k => [k, String(t[k] ?? '').replace(/\b(?:landing(?!\s+pages?\b)|(?:database|db|sql|materialized)\s+views?)\b/gi, ' ')]));
 
 const prompt = t => 'Decide whether this ticket is work on a look. Answer true when the work makes, redesigns, adds, removes or changes something a person sees on a page, screen or site, also when the look was already picked and is now to be built. '
   + 'Answer false when it changes only behaviour, data, checks, a deploy, or wording with no visible design choice. '

@@ -6,12 +6,14 @@ import { assertValid } from './schema.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { readFileSync } from 'node:fs';
 import { basename, dirname } from 'node:path';
-import { isDesign, designFaults, briefFaults, boardFaults, hashesOf, stepsLine, ASK_DESIGN, designJobFor } from './design-gate.mjs';
+import { isDesign, designFaults, briefFaults, boardFaults, hashesOf, stepsLine, ASK_DESIGN, designJobFor, landsChecked, quotedYes, saidMark } from './design-gate.mjs';
+import { jobUntaken, UNTAKEN } from './router.mjs';
+import { layoutOf } from './lanes.mjs';
 import { readLook, routable } from './look-route.mjs';
 import { changeFaults, ASK_CHANGES, keptChanges, pairsOf } from './page-changes.mjs';
 import { pictured, unpictured, unpaired, stitched, doubtful, dropCode, lookFaults, ASK_AGAIN, ASK_PAIR, ASK_SHOWS, ASK_SPLIT, ASK_ALIKE, ASK_ALIKE_ONE } from './pictures.mjs';
 import { findingsOf, pickQuestion, filePicks, picksOf, pickGated, pickRequired, declaresNoFindings, cutFindings, mendFindings, CUT_BACK, backList, heldWord, withdrawnOf, keepHeld, CHOICES } from './picks.mjs';
-import { aboutLook, pushAnswer, takeInstructions, giveInstructions, raise, classOf, answerInstruction, titled, titleFaults, readingFaults, ASK_TITLE, sendBack, answeredAsks, pickedBefore, asksWhichFixes, pickClosed, lookOwed, wroteOn } from './questions.mjs';
+import { aboutLook, pushAnswer, takeInstructions, giveInstructions, raise, classOf, answerInstruction, titled, titleFaults, readingFaults, ASK_TITLE, sendBack, answeredAsks, pickedBefore, asksWhichFixes, pickClosed, lookOwed, wroteOn, approvedLook, picturesOf } from './questions.mjs';
 import { httpError } from './http-error.mjs';
 import { choiceFaults, pairFaults, askAgain, isThing, reportFaults, settledFaults, askSettled, engineActs, askEngineAct, skipsCheck, SKIP_BACK } from './choice-rules.mjs';
 import { typeOfPage, keepPage, PAGE_BACK, PAGE_BYTES, pageLack, PAGE_ASK, changedHtml } from './pages.mjs';
@@ -139,13 +141,15 @@ export async function withDeadline(call, limit, what, onLate, kind = 'transient'
   } finally { clearTimeout(stuck); }
 }
 
-export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {}, waits = {}, adapters = {}, rules = {}, shouldStop = () => false, policy = {}, cap = policy.outputCap ?? DEFAULT_POLICY.outputCap, resumes = policy.resumes ?? DEFAULT_POLICY.resumes, scope = '', designJob = null }) {
+export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {}, waits = {}, adapters = {}, rules = {}, shouldStop = () => false, policy = {}, cap = policy.outputCap ?? DEFAULT_POLICY.outputCap, resumes = policy.resumes ?? DEFAULT_POLICY.resumes, scope = '', designJob = null, layout = null }) {
+  // A stored run of an older design runbook goes on with the current one, so the pick is built and checked. Steps it did stay done.
+  if (isDesign(runbook) && !landsChecked(runbook) && landsChecked(runbooks.design)) runbook = runbooks.design;
   // `children` is the run's own copy of the runbooks it reaches (bundleOf), not a runbook field.
   assertValid('runbook', (({ children, ...rb }) => rb)(runbook));
   const outputs = {};
   await dropForeignPr(db, { run, runbook, ticket, adapters, scope });
   if (!scope && designJob) {
-    const r = await routeLook(db, { run, runbook, ticket, designJob, adapters, rules, policy });
+    const r = await routeLook(db, { run, runbook, ticket, designJob, adapters, rules, policy, layout });
     if (r) return r;
   }
   for (const step of runbook.steps) {
@@ -652,7 +656,15 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
 // A change request is sent back once, to be shown again; an answer that decides nothing holds the step, and nothing is asked again.
 async function unapproved(db, { run, runbook, ticket, step, sid, scope, adapters, out, refuse }) {
   const owed = await lookOwed(db, ticket.id, sid, adapters.agent.complete && ((...x) => adapters.agent.complete(...x)));
-  if (!owed) return null;
+  const asksLookHere = isDesign(runbook) && step.id === 'ask';
+  if (asksLookHere && out) delete out.lookYes; // the engine's own word, never the agent's
+  if (!owed) {
+    // A design run whose ask step ends with no yes of the owner asks once more. Still none, the merge is asked at the look.
+    if (!asksLookHere) return null;
+    if (!await lookGiven(db, ticket.id, sid, out, adapters)) return refuse(`look-unasked:${run}`, NO_YES) ? { again: true } : null;
+    out.lookYes = saidMark(db, ticket.id);
+    return null;
+  }
   const { round, verdict, words, picked, question: asked } = owed;
   if (verdict === 'declined') {
     db.addEntry({ ticket: ticket.id, kind: 'note', key: `look-declined:${ticket.id}:${round}`, body: { text: `The answer to question ${round} is "${picked}", so nothing is built or merged after it.` } });
@@ -676,6 +688,17 @@ async function unapproved(db, { run, runbook, ticket, step, sid, scope, adapters
   if (back) return back;
   if (!draw && refuse(key, text)) return { again: true };
   return { fail: Object.assign(new Error(`the owner asked for a change on question ${round} and the step ended done without showing it again`), { kind: 'fatal', shape: true }) };
+}
+
+const NO_YES = 'Nothing is approved: no answer of the owner approves a look of this ticket. Ask which look to take (end blocked with the pictures). Only when the owner\'s own words already pick it, end done and copy those words exactly into design.pick.';
+// Is the look approved: by an answer to a look question, or by words of the owner that the agent quotes?
+async function lookGiven(db, id, sid, out, adapters) {
+  if (approvedLook(db, id)) return true;
+  // lookOwed found nothing owed, so a look question of this step that was answered was approved.
+  const questions = db.entries(id, 'question');
+  const last = db.entries(id, 'answer').map(a => questions.findLast(x => x.round === a.round)?.body).filter(q => q && aboutLook(q)).at(-1);
+  if (last && !last.approval && last.need?.step === sid && (picturesOf(last).length || last.page)) return true;
+  return quotedYes(db, id, out, adapters.agent.complete && ((...x) => adapters.agent.complete(...x)));
 }
 
 // The question of a push that waits on the owner for a protected path (src/engine.mjs askProtected), as the waiting result of the step.
@@ -719,7 +742,7 @@ async function earlierOpen(db, { run, ticket, adapters }) {
 
 // A page ticket that reached the default job takes the design job before its first step (src/look-route.mjs): the run is withdrawn
 // and starts again there, with no stop and no question.
-async function routeLook(db, { run, runbook, ticket, designJob, adapters, rules, policy }) {
+async function routeLook(db, { run, runbook, ticket, designJob, adapters, rules, policy, layout }) {
   const dflt = adapters.tracker?.defaultJob ?? 'build', sid = `${runbook.id}/route`;
   const cur = db.ticket(ticket.id) ?? ticket;
   if (db.run(run)?.job !== dflt || cur.job !== dflt || designJob === dflt || !routable(cur)) return null;
@@ -735,6 +758,11 @@ async function routeLook(db, { run, runbook, ticket, designJob, adapters, rules,
   }
   if (!got?.look) {
     if (prior) db.setStep(run, sid, 'done', { skipped: true });
+    return null;
+  }
+  if (layout && jobUntaken(db, layout, cur, designJob)) {
+    db.addEntry({ ticket: ticket.id, kind: 'note', key: `look-untaken:${ticket.id}`, body: { text: UNTAKEN(dflt, designJob) } });
+    db.setStep(run, sid, 'done', { skipped: true });
     return null;
   }
   db.upsertTicket({ id: ticket.id, source: cur.source, job: designJob }, { by: 'engine' });
@@ -1334,7 +1362,7 @@ export async function executeRun(db, runId, engine, { ttl = (engine.policy ?? DE
   timer.unref?.();
   let res;
   try {
-    res = await runJob(db, { run: runId, runbook, ticket, runbooks: runbook.children ?? engine.runbooks, code: engine.code, waits: engine.waits, adapters: engine.adapters?.tracker ? { ...engine.adapters, tracker: engine.adapters.tracker.forDb?.(db) ?? engine.adapters.tracker } : engine.adapters, rules: engine.rules, policy: engine.policy, designJob: designJobFor(engine.adapters?.tracker, engine.runbooks), shouldStop: () => cancelled || lost || stopping() });
+    res = await runJob(db, { run: runId, runbook, ticket, runbooks: runbook.children ?? engine.runbooks, code: engine.code, waits: engine.waits, adapters: engine.adapters?.tracker ? { ...engine.adapters, tracker: engine.adapters.tracker.forDb?.(db) ?? engine.adapters.tracker } : engine.adapters, rules: engine.rules, policy: engine.policy, designJob: designJobFor(engine.adapters?.tracker, engine.runbooks), layout: engine.lanes ? layoutOf(engine.lanes, engine.slots, engine.pools ?? []) : null, shouldStop: () => cancelled || lost || stopping() });
   } catch (e) {
     if (isLocalFault(e)) {
       // The cut-off step is marked interrupted, as a planned stop does, so the fault does not use up its resume budget.

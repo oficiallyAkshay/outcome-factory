@@ -39,7 +39,7 @@ function setup({ reading = 'CHANGE', then = [], first = look() } = {}) {
   }, complete: async prompt => { read.push(prompt); if (reading === null) throw new Error('down'); return reading; } };
   const setReading = v => { reading = v; };
   const adapters = { agent, tracker: local({ db }) };
-  const once = () => runJob(db, { run: 'D#1', runbook: RUNBOOK, ticket: db.ticket('D'), adapters, code: { ...builtins(adapters).code, 'github.unlanded': () => false, 'tracker.comment': () => null }, waits: { 'github.pr.merged': async () => true } });
+  const once = () => runJob(db, { run: 'D#1', runbook: RUNBOOK, ticket: db.ticket('D'), adapters, code: { ...builtins(adapters).code, 'github.unlanded': () => false, 'tracker.comment': () => null }, waits: { 'github.pr.merged': async () => true, 'github.deploy.done': async () => true } });
   const go = async () => { let r; for (let i = 0; i < 12; i++) { r = await once(); if (db.openQuestion('D') || r.state !== 'waiting' || db.waitingStep('D#1')?.output?.unapproved) break; } return r; };
   return { db, go, heard, read, reading: setReading };
 }
@@ -118,7 +118,7 @@ function whole({ ask: turn = 'ask', during = null } = {}) {
   } };
   const adapters = { agent, tracker: local({ db }) };
   const code = { ...builtins(adapters).code, 'github.unlanded': () => true, 'tracker.comment': () => null };
-  const go = async () => { let r; for (let i = 0; i < 12; i++) { r = await runJob(db, { run: 'D#1', runbook: RUNBOOK, ticket: db.ticket('D'), adapters, code, waits: { 'github.pr.merged': async () => true } }); if (db.openQuestion('D') || r.state !== 'waiting') break; } return r; };
+  const go = async () => { let r; for (let i = 0; i < 12; i++) { r = await runJob(db, { run: 'D#1', runbook: RUNBOOK, ticket: db.ticket('D'), adapters, code, waits: { 'github.pr.merged': async () => true, 'github.deploy.done': async () => true } }); if (db.openQuestion('D') || r.state !== 'waiting') break; } return r; };
   return { db, go, ran };
 }
 const picked = async w => { await w.go(); answer(w.db, 'D', { round: 1, choice: 'Build look A' }); return w.go(); };

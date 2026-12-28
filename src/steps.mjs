@@ -21,7 +21,7 @@ import { fileTree, fixLineOf, filePicksUnder, addLines } from './outcome-file.mj
 import { withKey, withAfterRow, withoutLine, stampKeys, doneWhenDetail, tracked, CLOSED_STAGE } from './stage.mjs';
 import { coveredBy, linkLine, engineRepo } from './fixes.mjs';
 import { ENGINE_LINE_TICKET, unservedLines } from './filing-check.mjs';
-import { sealReview, pageTicket, pageFiles, pageFaults, PAGE_METHOD_BACK, matchFaults, MATCH_BACK } from './design-gate.mjs';
+import { sealReview, pageTicket, pageFiles, pageFaults, PAGE_METHOD_BACK, matchFaults, MATCH_BACK, saidMark } from './design-gate.mjs';
 import { SCREEN } from './seen-build.mjs';
 import { screenLines, mockLines, hasMock } from './seen-build.mjs';
 import { seenLineFaults, settleSeen, SEEN_LINE_BACK } from './seen-review.mjs';
@@ -66,8 +66,8 @@ const PICTURE = /\.(?:png|jpe?g|gif|webp|svg)$/i; // a file that shows a look
 // i ask specifically for another look").
 // Asked before the branch is pushed, so no pull request has a number yet: the question is then of the change that comes after the
 // ticket's last merge. A run that has a pull request (one opened by an older engine) keeps the question of that number.
-async function ownerYes(db, run, ticket, outputs, adapters) {
-  if (!needsLook(db, ticket)) return;
+// `design`: a design run, where nothing merges without the owner's yes, whatever the ticket's roles and pictures say.
+async function ownerYes(db, run, ticket, outputs, adapters, design) {
   const n = db.pr(run), next = `look${mergesOf(db, ticket.id).length + 1}`;
   const approvals = [n !== null && `merge:${ticket.id}:${n}`, `merge:${ticket.id}:${next}`].filter(Boolean), approval = approvals[0], id = n ?? next;
   const what = n === null ? 'The change' : `Pull request ${n}`;
@@ -89,7 +89,7 @@ async function ownerYes(db, run, ticket, outputs, adapters) {
   const mine = Object.values(outputs).flatMap(o => (Array.isArray(o?.attachments) ? o.attachments : [])).filter(f => PICTURE.test(String(f)));
   const note = async (key, text) => { if (db.addEntry({ ticket: ticket.id, kind: 'note', key, body: { text } })) try { await adapters.tracker?.comment?.(ticket.id, text, key); } catch {} };
   // With no picture of a new look the question is never asked, for any ticket (OSS-5837): the change merges on green and the ticket says why.
-  if (!mine.length && !db.runsOf(ticket.id).some(r => db.runInputs(r.id).some(i => i.role === 'pictures'))) {
+  if (!design && !mine.length && !db.runsOf(ticket.id).some(r => db.runInputs(r.id).some(i => i.role === 'pictures'))) {
     await note(`no-look:${ticket.id}:${id}`, `No merge question: the change names no picture of a new look, so there is nothing for the owner to judge. ${what} merges when its checks pass.`);
     return;
   }
@@ -108,7 +108,14 @@ async function ownerYes(db, run, ticket, outputs, adapters) {
     await note(`look-approved:${ticket.id}:${id}`, `No merge question: you approved the look on question ${seen.round} (${seen.picked}), and ${matched ? 'a fresh reviewer passed the built page against it' : 'the change shows nothing new'}. ${what} merges.`);
     return;
   }
-  const make = Object.values(outputs).find(o => o?.attachments?.length);
+  // The ask step's yes (a pick, or the owner's own words) holds while the owner has said nothing since.
+  if (design && (outputs.match.skipped || !matchFaults(outputs).length) && outputs.ask?.lookYes === saidMark(db, ticket.id)) {
+    await note(`look-yes:${ticket.id}:${id}`, `No merge question: you approved this look, and a fresh reviewer passed the built page. ${what} merges.`);
+    return;
+  }
+  // A design run whose steps name no file still shows what was drawn.
+  const drawn = design ? outputs.draw?.design?.pictures?.filter(f => typeof f === 'string') : null;
+  const make = Object.values(outputs).find(o => o?.attachments?.length) ?? (drawn?.length ? { attachments: drawn } : undefined);
   const dir = make && (await adapters.agent?.dir?.({ run, ticket }));
   // A redo (a merge of main) may name no picture: the newest pictures any run of this ticket kept go with the question.
   const kept = make ? [] : db.runsOf(ticket.id).flatMap(r => db.runInputs(r.id)).filter(i => i.role === 'pictures').slice(-1).flatMap(i => JSON.parse(String(db.blob(i.hash).data)));
@@ -151,7 +158,8 @@ export function builtins(adapters, rules = {}) {
   // A build that changed nothing skips the look only when nothing of the ticket is off main: an earlier pull request may still be open.
   const look = async ctx => {
     const { db, run, ticket, outputs } = ctx;
-    if (needsLook(db, ticket) && !mayLand(db, run) && (!noPr(outputs) || await unlanded(ctx))) await ownerYes(db, run, ticket, outputs, adapters);
+    const design = !!(outputs.seal && outputs.match);
+    if ((design || needsLook(db, ticket)) && !mayLand(db, run) && (!noPr(outputs) || await unlanded(ctx))) await ownerYes(db, run, ticket, outputs, adapters, design);
     return null;
   };
   const code = {

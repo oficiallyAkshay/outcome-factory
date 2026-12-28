@@ -7,6 +7,8 @@
       "description": "A review that did not pass, or did not cover each picture, goes back to the drawing; after three failed reviews of one direction it is dropped and a new idea is drawn." },
     { "id": "ask", "label": "Asking the owner", "kind": "agent", "index": "index/design-ask.md", "session": "draw", "retries": 1 },
     { "id": "build", "label": "Building the picked look", "kind": "agent", "index": "index/design-build.md", "session": "draw", "timeout": 7200, "retries": 1 },
+    { "id": "check", "label": "Running the checks", "kind": "code", "run": "repo.check", "command": "true", "when": "github.unlanded", "onFail": "build", "maxRedo": 2,
+      "description": "The quick check of the build job: its command is used here too while this one is left as it is." },
     { "id": "match", "label": "Checking the built page", "kind": "agent", "index": "index/design-match.md", "when": "github.unlanded", "retries": 1,
       "description": "A fresh session that did not build the page compares it with the picked look and the owner's words." },
     { "id": "matched", "label": "Holding the page to the look", "kind": "code", "run": "design.matched", "when": "github.unlanded", "onFail": "build", "maxRedo": 3,
@@ -17,5 +19,6 @@
       "description": "Runs when the run left commits that main does not hold: the agent pushes, opens the pull request, fixes red checks and conflicts, and merges, as the build job does." },
     { "id": "landed", "label": "Checking the merge", "kind": "wait", "until": "github.pr.merged", "onConflict": "land", "maxRedo": 2,
       "description": "Done only when the commits of the run are on main; else it goes back to the agent with what is missing." },
+    { "id": "deployed", "label": "Waiting for the deploy", "kind": "wait", "until": "github.deploy.done", "description": "Held until the deploy of the merged commit is done; met at once when the repository config names no deploy." },
     { "id": "report", "label": "Writing the report", "kind": "code", "run": "tracker.comment" }
   ] }
