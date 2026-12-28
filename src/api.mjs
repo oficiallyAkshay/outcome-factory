@@ -73,7 +73,7 @@ import { trialProof } from './proof-trial.mjs';
 import { picksOf, pickKey } from './proof-pick.mjs';
 import { checkNow } from './proof-read.mjs';
 import { checkFiling, watchingText, WATCHING } from './filing-check.mjs';
-import { setCounts, putSlots, rowsOf, inForce } from './slot-counts.mjs';
+import { setCounts, putSlots, rowsOf, inForce, usedCounts } from './slot-counts.mjs';
 import { buildRefusal } from './build-findings.mjs';
 import { beginPause, endPause, pauses } from './pause-record.mjs';
 import { callerOf, noteRunnerChange, runnerChanges, SESSION_REFUSAL } from './caller.mjs';
@@ -1606,7 +1606,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     // A lower count stops no run there: its cells empty as runs end.
     // The counts the engine uses now and every change row (src/slot-counts.mjs); `outcome-factory slots check --three-counts` reads it.
     { method: 'GET', path: '/api/config/slots', handler: ({ res }) => json(res, 200, {
-      used: { 'this-mac': facts().remote ? Math.max(0, L.total - facts().remote.slots) : L.total, ...(facts().remote && { 'production-mac': facts().remote.slots }), ...(facts().burst && { railway: limitOf(db, 'burst', facts().burst.cells) }) },
+      used: usedCounts(db, L, facts().remote, facts().burst),
       changes: rowsOf(db) }) },
     { method: 'PUT', path: '/api/config/slots', handler: async ({ req, res }) => {
       if (!configFile) throw httpError(409, 'no config file');
