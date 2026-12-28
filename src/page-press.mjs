@@ -63,6 +63,7 @@ export function endPress(db, n, { result, title = null, url = null }, { now = Da
   if (p.ended) return p;
   if (!['loaded', 'reason', 'failed'].includes(result)) throw Object.assign(new Error('result must be loaded, reason or failed'), { status: 400 });
   p.ended = now();
+  p.tabTitle = title; p.tabUrl = url; p.recordedUrl = p.url ?? null; // what the new tab showed, and the address the engine recorded for the page
   p.ms = p.ended - p.started;
   p.result = result === 'loaded' && !(p.answer === 'ok' && title === p.title && url === p.url) ? 'failed' : result;
   // A reason is true when the start record gave one; shown over a page that answered, it is false.

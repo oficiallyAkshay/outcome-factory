@@ -175,3 +175,14 @@ test('--why lists the newest presses with the reason each counted, added nothing
   const empty = pressReport(open(':memory:'), NOW);
   assert.deepEqual([empty.count, empty.rows.length, empty.missing.length], [0, 0, 1]);
 });
+
+test('the end record holds the tab title, the tab address, the recorded address and the time taken', async () => {
+  const { db } = world();
+  const { srv, port } = await serve(db);
+  try {
+    const s = await call(port, 'POST', '/api/tickets/A/page/press', { round: 1, url: 'x' });
+    await call(port, 'POST', '/api/tickets/A/page/press/end', { press: s.body.press, loaded: true, title: 'Other', tabUrl: 'http://elsewhere/' });
+    const p = pressesOf(db).find(x => x.n === s.body.press);
+    assert.deepEqual([p.result, p.tabTitle, p.tabUrl, p.recordedUrl === s.body.url, typeof p.ms], ['failed', 'Other', 'http://elsewhere/', true, 'number']);
+  } finally { srv.close(); }
+});

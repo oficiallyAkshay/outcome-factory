@@ -1,0 +1,1 @@
+Each end record of an Open page press now holds the tab title, the tab address, the address the engine recorded and the time taken. `questions check presses` reads the store read only, waits out a lock the engine holds, and finds the board's live store when run from a worktree.

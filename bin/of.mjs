@@ -13,7 +13,7 @@ import { homedir, setPriority } from 'node:os';
 import { planGoal } from '../src/outcomes.mjs';
 import { fileURLToPath } from 'node:url';
 import { shapeReport, fixShape } from '../src/audit-shape.mjs';
-import { open } from '../src/db.mjs';
+import { open, openReader } from '../src/db.mjs';
 import { writeLimiter } from '../src/pr-limit.mjs';
 import { githubWait } from '../src/limit-wait.mjs';
 import { githubRefused } from '../src/limit-refused.mjs';
@@ -1225,9 +1225,14 @@ const commands = {
         try {
           // Run from a folder with no config (a board worktree), it reads the board's own config folder.
           const file = !existsSync(resolve(o.config)) && o.config === 'outcome-factory.json' && existsSync(join(homedir(), '.outcome-factory', 'config', o.config)) ? join(homedir(), '.outcome-factory', 'config', o.config) : o.config;
-          const cfg = loadConfig(file);
+          let cfg = loadConfig(file);
+          const home = join(homedir(), '.outcome-factory', 'config', o.config);
+          // A worktree's own config names a store that is not there: the live store is the one the board's config names.
+          if (!existsSync(cfg.db) && o.config === 'outcome-factory.json' && existsSync(home)) cfg = loadConfig(home);
           if (!existsSync(cfg.db)) throw new Error(`no database at ${cfg.db}`);
-          const db = open(cfg.db);
+          // Read only, with a busy wait, so a write the engine holds never fails the check; a lock that outlasts it is tried again.
+          let db;
+          for (let i = 0; !db; i++) { try { db = openReader(cfg.db, 5000); pressReport(db); } catch (e) { db?.close(); db = undefined; if (i >= 3 || !/locked|busy/i.test(String(e?.message))) throw e; await sleep(500); } }
           try { const r = pressReport(db); console.log(o.why ? [r.count, ...r.missing.map(m => `missing: ${m}`), ...r.rows.slice(0, 30)].join('\n') : r.count); } finally { db.close(); }
         } catch (e) { console.error(`questions check presses: cannot read the store: ${String(e?.message ?? e).split('\n')[0]}`); process.exitCode = 1; }
         return;
