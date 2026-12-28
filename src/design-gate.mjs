@@ -92,6 +92,9 @@ export function matchFaults(outputs) {
 }
 export const MATCH_BACK = faults => `The finished page does not match what the owner picked:\n${faults.map(f => `- ${f}`).join('\n')}\nFix every fault and commit. A fresh reviewer checks it again.`;
 
+// A page file changed after the finished page was checked, while the work lands: the check runs again at the new head.
+export const RELOOK_BACK = head => `Page files changed after the finished page was checked (head ${String(head).slice(0, 12)}), while the work lands. A fresh reviewer checks the page again against the look the owner approved. Change nothing unless the check fails.`;
+
 // Everything the owner wrote on a ticket, oldest first: { at, text (with its question), typed (the owner's words alone), round (an
 // answer's), comment (a tracker comment, which instructs nothing) }.
 function ownerSaid(db, ticket) {
