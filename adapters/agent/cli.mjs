@@ -22,7 +22,7 @@ import { findingsOf, countOf, keyOf, brief as refusedBrief, stopReason } from '.
 import { nonFastForward, pushCheckFaults, PUSHFAULTS, CELLSAVE } from './cells.mjs';
 import { cellRunner, jobSheet, remoteOf, remoteCall, isPoolShark, remoteNote, homeNote, commitNote, jobMinutes, jobThere, jobAsk, jobState, stopJob, REMOTE_GRACE, jobRepos, saveLead, dropUnfinished, picturesCommit, liftPictures, hiddenPictures, needsNote, PLACE, LEFT, RECEIVER, DIRECT, RECEIVER_DOWN, REWRITE_WHY, PACKTRY, PACK_TRIES } from './remote.mjs';
 import { pushGuard, guardBin, heldPush, addSecretNames } from './push-guard.mjs';
-import { landsLater, onlyLands, landTo, currentLanding, LAND_MARK, LAND_LIMIT_MS } from '../../src/landing-step.mjs';
+import { landsLater, onlyLands, designsOnly, landTo, currentLanding, LAND_MARK, LAND_LIMIT_MS } from '../../src/landing-step.mjs';
 import { ghEnv, spillVars } from './job-gh.mjs';
 import { browserVars } from './browser-turn.mjs';
 import { tmpdir } from 'node:os';
@@ -643,7 +643,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       const kept = `remote-answer:${runId}:${step.id ?? ''}`;
       // A step writes code when its runbook pushes the branch after it; one with no runbook counts as a build. A RESULT with a
       // findings list is an audit's, whatever its runbook: it changes nothing.
-      const writes = !runbook?.steps || (!onlyLands(step, outputs) && !!landsLater(runbook, step));
+      const writes = !runbook?.steps || (!onlyLands(step, outputs) && !designsOnly(runbook, step) && !!landsLater(runbook, step));
       const builds = r => writes && !Array.isArray(r.findings);
       // A build with a runbook that pushes its branch always gives `leftOut` when it ends done (adapters/agent/result.mjs leftOutFault).
       const isBuild = !!runbook?.steps && writes;
