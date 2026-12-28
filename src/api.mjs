@@ -294,6 +294,8 @@ function parseUrl(target) {
   try { return new URL(target, 'http://x'); } catch { throw httpError(400, 'bad request target'); }
 }
 
+// A save is confirmed inside this many milliseconds, whatever board work is still running behind it.
+export const SAVE_WAIT_MS = 800;
 export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, pools = [], laneOrder = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], proxy = {}, tailscaleRun = null, pageServer = null, pushFetch = undefined, hooks: hookOpts, repos = null, agent = null, log = console.error, jobs = [], outcomeJob = undefined, tools = integrations(), stream = {}, changes = null, light = null, limits = {}, chatContract = () => null, paused = () => false, onSettings = () => {}, updates = null, githubFor = null, npmSetup = null, tracker: trackerOpt = null, rules = {}, browserApps = [], meters = {}, guard = {}, impactReaders = null, windowTimes = null, reportCommands = {}, caller = callerOf, machine = createMeters({ config: meters, guard, base: configFile ? dirname(resolve(configFile)) : process.cwd() }) } = {}) {
   // An engine passes the memory it holds (the pause, the layout, the agent, the updater, the meters); a process with only the database passes none.
   // Either way every answer below reads these facts from the record (src/engine-facts.mjs): the engine writes the record before it answers.
@@ -887,13 +889,17 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       if (!headTest()(t) && !db.children(t.id).length) throw httpError(400, 'a stop sign goes on an outcome only', { code: 'not_outcome' });
       const started = under(t.id).slice(1).some(id => db.ticket(id)?.stage === 'done' || db.runsOf(id).length > 0);
       const [state, intent] = b.signed ? ['Backlog', 'held'] : [started ? 'In Progress' : 'Todo', 'open'];
-      if (tracker?.moveTo && tracked(t, tracker.name)) {
-        let took;
-        try { took = await writeStatus({ db, tracker, id: t.id, status: state, cause: 'sign' }); }
-        catch (e) { throw httpError(502, `the tracker did not take it: ${String(e.message ?? e).slice(0, 160)}`); }
-        if (!took) throw httpError(502, `the tracker has no ${state} state for ${t.id}`);
-      }
+      // The sign is saved here first and confirmed at once; the tracker write is board work and never holds the confirmation past SAVE_WAIT_MS.
+      // A tracker that refuses puts the old sign back, whether it answers inside the wait or after it.
+      const before = { id: t.id, source: t.source, intent: t.intent, signed: t.signed ?? false };
       db.upsertTicket({ id: t.id, source: t.source, intent, signed: b.signed });
+      if (tracker?.moveTo && tracked(t, tracker.name)) {
+        const write = writeStatus({ db, tracker, id: t.id, status: state, cause: 'sign' }).then(took => { if (!took) throw new Error(`the tracker has no ${state} state for ${t.id}`); });
+        const undo = e => { db.upsertTicket(before); db.wake(); return e; };
+        const first = await Promise.race([write.then(() => null, e => ({ e })), new Promise(r => setTimeout(() => r(false), SAVE_WAIT_MS).unref())]);
+        if (first === false) write.catch(e => { undo(e); log(`sign of ${t.id} was refused by the tracker and put back: ${String(e.message ?? e).slice(0, 160)}`); });
+        else if (first) { undo(first.e); throw httpError(502, `the tracker did not take it: ${String(first.e.message ?? first.e).slice(0, 160)}`); }
+      }
       settleUnneeded(db, [t.id]);
       db.wake();
       json(res, 200, placed([db.ticket(t.id)])[0]);
