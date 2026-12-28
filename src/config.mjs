@@ -12,7 +12,6 @@ import { knownNeed } from './needs.mjs';
 import { FILING_RUNBOOK } from './filing.mjs';
 import { REPORT_RUNBOOK, REPORT_INDEX } from './report.mjs';
 import { PROOF_RUNBOOK } from './proof-read.mjs';
-import { POSTHOG_RUNBOOK, GROUP_INDEX } from './posthog-watch.mjs';
 
 const installedWeb = () => process.env.OF_ENGINE_HOME ? join(dirname(resolve(process.env.OF_ENGINE_HOME)), 'web', 'current') : null;
 
@@ -89,11 +88,6 @@ export function loadConfig(file, { job = false } = {}) {
   const cfg = assertValid('config', parsed);
   const runbooks = readDir(join(base, cfg.runbooks ?? 'runbooks'), 'runbook', job);
   if (!runbooks[FILING_RUNBOOK.id]) runbooks[FILING_RUNBOOK.id] = structuredClone(FILING_RUNBOOK); // the filing-only run of an outcome with picks waiting (src/filing.mjs)
-  // The PostHog watcher's look (src/posthog-watch.mjs); its group step reads index/group.md: the engine's shipped file and the config's own lines (src/instructions.mjs).
-  if (!runbooks[POSTHOG_RUNBOOK['id']]) {
-    const rb = runbooks[POSTHOG_RUNBOOK['id']] = structuredClone(POSTHOG_RUNBOOK);
-    rb.steps.find(s => s.kind === 'agent').index = join(base, GROUP_INDEX);
-  }
   // The done report of a closed outcome (src/report.mjs): index/report.md, the same way.
   if (!runbooks[REPORT_RUNBOOK['id']]) {
     const rb = runbooks[REPORT_RUNBOOK['id']] = structuredClone(REPORT_RUNBOOK);

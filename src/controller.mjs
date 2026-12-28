@@ -30,7 +30,7 @@ import { ringOf, ringText, firstRing } from './ring.mjs';
 import { fixCrossings } from './old-links.mjs';
 import { buildJobOf, mendHung } from './hung-build.mjs';
 import { lookJobOf } from './design-gate.mjs';
-import { watchDue, holdsWork, missedLooks, missedDue, answerFindings, sendDeadlines } from './watch.mjs';
+import { watchDue, holdsWork, missedLooks, missedDue, sendDeadlines } from './watch.mjs';
 import { proofLooks, proveLines } from './proof-watch.mjs';
 import { unservedPass } from './filing-check.mjs';
 import { passGate } from './pass-gate.mjs';
@@ -54,7 +54,6 @@ import { lineLinksStep, LINKS_KEY } from './line-links.mjs';
 import { faultOf, intentOfStage, OPEN_RUN, ENDED_RUN, churned, CLOSED_STAGE, ticketOver } from './stage.mjs';
 import { FILING_JOB, pendingByHolder } from './filing.mjs';
 import { REPORT_JOB, reportsDue, reportStarted, wantReport, askConstraints } from './report.mjs';
-import { JOB as WATCH_JOB } from './posthog-watch.mjs';
 import { CLAUDE_AUTH_TEXT, CLAUDE_CREDIT_TEXT, isGithubLimit, isMachineFault, isPrPace, prTurnCause, isRepoFault, isShortFault, isTrackerLimit, POOL_FAULT_TEXT } from './error-kind.mjs';
 import { withEngine } from './proof-typed.mjs';
 import { time, holdWait, mendWaits, endOldHolds } from './until.mjs';
@@ -818,7 +817,7 @@ export function createController(db0, cfg) {
     const moves = mover();
     // A run that no plan stops: one with a pull request that finishes, an outcome's side work, or one whose agent work is over.
     const stays = (r, t) => checking.has(r.id) || (t.stage === 'done' && db.pr(r.id) !== null)
-      || (moves(r) && (db.pr(r.id) !== null || r.job === FILING_JOB || r.job === REPORT_JOB || r.job === WATCH_JOB || r.job === PROOF_JOB || (db.children(t.id).length > 0 && readyHold(db, t)?.code === 'kids') || agentDone(db, r)));
+      || (moves(r) && (db.pr(r.id) !== null || r.job === FILING_JOB || r.job === REPORT_JOB || r.job === PROOF_JOB || (db.children(t.id).length > 0 && readyHold(db, t)?.code === 'kids') || agentDone(db, r)));
     // A change of order stops a run only for an Urgent ticket that the start plan cannot seat (no free cell of any kind it may take)
     // and that may take this run's cell: a local cell goes to any ticket, a cell of the other machine to one that may run there. Each
     // such ticket stops one run, the lowest ranked first. Any other run the order drops finishes, and the new order applies to the
@@ -1279,12 +1278,9 @@ export function createController(db0, cfg) {
       const tot = layoutOf(lanes, slots, pools).total, far = adapters.agent?.remoteSlots ?? null;
       markHeatWait(db, heated(layoutOf(lanes, slots, pools)), { seat: () => seats(db, { remote: far, total: tot, held: farWas, caps: caps() }), remote: far, log });
     } catch (e) { log(`heat waits not marked: ${e.message ?? e}`); }
-    // The owner's answers on watch findings file their fix tickets before the picks (src/watch.mjs).
-    try { const filing = answerFindings(db, adapters); if (filing) await bound(filing); } catch (e) { log(`watch findings not filed: ${e.message ?? e}`); }
     // The owner's answers on a build's findings file their fix tickets (src/build-findings.mjs).
     try { const asked = answerBuildFindings(db, adapters); if (asked) await bound(asked); } catch (e) { log(`build findings not filed: ${e.message ?? e}`); }
     await gap('starts');
-    if (!room) started += startLooks();
     // Each outcome with due proofs gets one proof check run in its work stream, ahead of the builds that wait for the same slot
     // (src/proof-read.mjs). A paused stream skips them; a busy machine or a full stream keeps them pending.
     try { started += startProofChecks(load?.busy || !!room || outage); } catch (e) { log(`proof checks not started: ${e.message ?? e}`); }
@@ -1428,26 +1424,6 @@ export function createController(db0, cfg) {
       if (!began) continue;
       log(`${holder} filing run ${runId}: an audit's approved picks wait`);
       launch(runId); n++; working++;
-    }
-    return n;
-  }
-
-  // A watcher's look that is due (src/watch.mjs: its next look, set by the last look that judged its line) starts at once, beside the
-  // slots, like a filing or report run: a short code run, which a full queue must not push past its next look. A look withdrawn or
-  // cancelled before its apply judged the line keeps the earlier next look, so the next one starts on this tick. Only a watcher that
-  // has looked once: its first look takes a slot like any start.
-  function startLooks() {
-    const busy = new Set(db.openRuns().map(r => r.ticket));
-    let n = 0, route, paused;
-    for (const [id] of db.watched()) {
-      const t = db.ticket(id);
-      if (!t || !runbooks[t.job] || t.job !== WATCH_JOB || t.intent !== 'open' || busy.has(id) || holdReason(db, t)) continue;
-      if ((paused ??= pausedLanes())(t)) continue;
-      route ??= board(db, layoutOf(lanes, slots, pools)).route;
-      const runId = `${id}#${db.now()}-${++seq}`;
-      if (!db.startRun({ id: runId, ticket: id, job: t.job, lane: route(t) ?? t.lane ?? null, ttl, owner, runbook: runbookOf(t.job) })) continue;
-      log(`${id} look ${runId}: its next look is due`);
-      launch(runId); n++;
     }
     return n;
   }

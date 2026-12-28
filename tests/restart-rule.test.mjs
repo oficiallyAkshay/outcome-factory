@@ -168,7 +168,7 @@ test('a proof check, a watcher look, a second job and an outcome review still st
   withdraw(db, db.run('W#1'), 'waits', ['C']);
   const t = db.ticket('W');
   assert.equal(restartCheck(db, t).ok, false, 'a build with nothing changed is held');
-  for (const job of ['proof-check', 'posthog-watch', 'filing', 'report']) assert.equal(restartCheck(db, { ...t, job }, { side: ['proof-check', 'posthog-watch', 'filing', 'report'] }).ok, true, job);
+  for (const job of ['proof-check', 'filing', 'report']) assert.equal(restartCheck(db, { ...t, job }, { side: ['proof-check', 'filing', 'report'] }).ok, true, job);
   assert.equal(restartCheck(db, { ...t, job: 'review' }).rule, 'new job', 'a second job on the ticket');
   // An outcome review after its last child ends: the child's stage is an input, so the inputs differ.
   put(db, 'P', { job: 'review' });

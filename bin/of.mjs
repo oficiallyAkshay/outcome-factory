@@ -97,7 +97,7 @@ import { fileOffTracker } from '../src/off-tracker.mjs';
 import { checkReleases, RELEASE_READ_MINUTES, readVersion, compareVersions } from '../src/release-wait.mjs';
 import { createFaults } from '../src/faults.mjs';
 import { auditReads, rootTickets, stayedGone } from '../src/posthog-record.mjs';
-import { reportsLines } from '../src/posthog-watch.mjs';
+import { reportsLines } from '../src/posthog-record.mjs';
 import { restartEngine, stopEngine } from '../src/restart.mjs';
 import { tracker } from '../src/drain.mjs';
 import { register, secrets } from '../src/webhooks.mjs';
