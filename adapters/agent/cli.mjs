@@ -158,9 +158,10 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     return { ...spillVars(cfg.spillproof), ...(cfg.limiterFile && { OF_LIMITER_FILE: cfg.limiterFile }), ...(at && { OF_LIMITER_URL: at.url, OF_LIMITER_TOKEN: at.token }) };
   };
   // The address and token go with a job to the other machine. It cannot read the file, so it keeps what it was given.
-  const farVars = () => {
+  // The config's limiter.enabled false goes too (OF_LIMITER_OFF), with or without an address: the cell's guard then lets a write go on.
+  const farVars = db => {
     const at = readLimiter(cfg.limiterFile);
-    return at?.farUrl ? { OF_LIMITER_URL: at.farUrl, OF_LIMITER_TOKEN: at.token, ...spillVars(cfg.spillproof) } : {};
+    return { ...(at?.farUrl && { OF_LIMITER_URL: at.farUrl, OF_LIMITER_TOKEN: at.token, ...spillVars(cfg.spillproof) }), ...(!isEnabled(db) && { OF_LIMITER_OFF: '1' }) };
   };
   const folderOf = runId => (!wt && scratch && runId ? join(scratch, String(runId).replace(/[^\w.-]+/g, '-')) : null);
   // The index file lives in the install folder (home), outside the worktree the agent works in, so its text goes into
@@ -685,7 +686,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       const inTry = async (vars, account) => {
         const temp = runId && !away ? runTmpVars({ dir: makeRunTmp(runId), folder: toolFolder }) : null;
         if (db && runId) { try { db.noteRun(runId, { agent: preset }); } catch {} } // the run keeps which agent holds its steps (the ticket's now.holder)
-        const opts = { dir: dir ?? own ?? undefined, step, vars: { ...vaultEnv, ...vars, ...temp, ...guard, ...(guard && { PATH: [guardBin(guard), temp?.PATH ?? process.env.PATH].join(delimiter) }), ...secrets, ...(runId && { [RUN_VAR]: String(runId) }) }, account, signal, db, ticketId: ticket?.id, ticketBody: ticket?.body, ...(away && { away: { ...away, ...(Object.keys(farVars()).length && { vars: farVars() }) } }), onAct: db && runId ? t => { try { if (away?.via) t = String(t).replace('on the other machine', 'in the job receiver of this machine'); db.noteAct(runId, mask(t)); if (away) { const l = (acts.get(runId) ?? []).concat(mask(t)).slice(-6); acts.set(runId, l); db.kv(`lastacts:${runId}`, l.join('; ')); } } catch {} } : undefined, onPool: db && runId ? on => { try { db.notePool(runId, on); } catch {} } : undefined, onText: db && runId ? t => { try { db.kv(`lastmsg:${runId}`, mask(t).slice(0, 1500)); } catch {} } : undefined,
+        const opts = { dir: dir ?? own ?? undefined, step, vars: { ...vaultEnv, ...vars, ...temp, ...guard, ...(guard && { PATH: [guardBin(guard), temp?.PATH ?? process.env.PATH].join(delimiter) }), ...secrets, ...(runId && { [RUN_VAR]: String(runId) }) }, account, signal, db, ticketId: ticket?.id, ticketBody: ticket?.body, ...(away && { away: { ...away, ...(Object.keys(farVars(db)).length && { vars: farVars(db) }) } }), onAct: db && runId ? t => { try { if (away?.via) t = String(t).replace('on the other machine', 'in the job receiver of this machine'); db.noteAct(runId, mask(t)); if (away) { const l = (acts.get(runId) ?? []).concat(mask(t)).slice(-6); acts.set(runId, l); db.kv(`lastacts:${runId}`, l.join('; ')); } } catch {} } : undefined, onPool: db && runId ? on => { try { db.notePool(runId, on); } catch {} } : undefined, onText: db && runId ? t => { try { db.kv(`lastmsg:${runId}`, mask(t).slice(0, 1500)); } catch {} } : undefined,
           // The session's id is on record from its first line, so a session killed later can be continued (./resume.mjs cutSession).
           onInit: db && runId && ticket?.id && !away ? ({ sessionId }) => { try { recordSession(db, { ticket: ticket.id, run: runId, step: step.id ?? '', sessionId, machine: hostname(), account: account?.name ?? null, folder: dir ?? own ?? null }); } catch {} } : undefined };
         // An answer the engine refused goes back to the session that gave it (resume): only the reasons, nothing redone. A session

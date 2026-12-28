@@ -418,6 +418,8 @@ export function builtins(adapters, rules = {}) {
         await faultTested(ctx, own, s, back);
         endLandWait(db, run);
         if (s.p.branch) await own.deleteBranch?.(s.p.branch);
+        // A fault fix is held open from its merge, whatever steps the board's runbook has after this one (a runbook with no deploy step used to close it at once).
+        if (isFaultFix(db, ticket.id) && !await watchFix(db, { ticket, hub: own, tracker: adapters.tracker, pr: n, outputs: ctx.outputs, foreign: !!ticket.repo && ticket.repo !== engineRepo(adapters, rules.filing?.alarms), policy: rules.policy })) { ctx.said = { pr: n, on: 'merge' }; return false; }
         return `https://github.com/${own.slug}/pull/${n}`;
       }
       ctx.said = { pr: n, on: s.on === 'checks' ? 'checks' : 'merge' };
@@ -471,8 +473,7 @@ export function builtins(adapters, rules = {}) {
            if (s.on === 'checks') await arm(db, { run, ticket, hub: own, pr: n, p: { ...s.p, head: made.head, armed: false } }); return holdOn({ pr: n, head: made.head, next: looked + START_MS }); }
         if (made === false) note({ same: true });
       }
-      // GitHub merges it once the checks pass (src/auto-merge.mjs). A pull request that just passed gets a moment for that before its agent starts.
-      if (s.on === 'checks' && n !== null) await arm(db, { run, ticket, hub: own, pr: n, p: s.p });
+      // The agent merges its own pull request: the engine turns on no auto-merge.
       if (s.on === 'green' && n !== null && s.p?.head && armedFor(db, run) && !s.p.behind && !s.p.checks?.missing?.length && !s.p.checks?.onMain?.length
         && db.addEntry({ ticket: ticket.id, kind: 'finding', key: `automerge-wait:${run}:${s.p.head}`, body: { run, pr: n } })) return holdOn({ pr: n, head: s.p.head, next: looked + START_MS });
       if (w) {
