@@ -223,6 +223,7 @@ export function nextCheckOf(db, outcome, l, { lock = lockOn(db, outcome, l), now
     const phase = holds ? { holds: `waits: ${holds}`, phase: 'held' } : p.run ? { phase: 'running', ...(p.started ? { started: p.started } : {}) } : { phase: 'queued' };
     return { kind: 'running', at: p.at, ...(p.manual ? { manual: true } : {}), ...phase };
   }
+  if (askedLines(db, outcome, COUNTED).includes(l.line)) return { kind: 'running', at: now, phase: 'queued' };
   if (askedLines(db, outcome).includes(l.line)) return { kind: 'running', at: now, manual: true, phase: 'queued' };
   const unlock = num(db.kv(UNLOCK + lid(outcome, l))) ?? now, last = num(db.kv(LAST + lid(outcome, l)));
   const ev = t.event ? { event: t.event, ...(t.line ? { line: t.line } : {}) } : {};
@@ -328,32 +329,42 @@ export function scheduleProofs(db, now = db.now(), { paused = () => false } = {}
       for (const l of due) { db.kv(LAST + lid(outcome, l), String(now)); db.kvDelete(HELD + lid(outcome, l)); if (!lockOn(db, outcome, l).open) rechecked(db, outcome, l); }
       db.kv(PENDING + outcome, JSON.stringify({ at: now, lines: due.map(l => l.line), ...(extra.length ? { extra } : {}) }));
       // A line the owner asked to check that fell due here is read by this check and counts as usual.
-      const left = askedLines(db, outcome).filter(n => !due.some(l => l.line === n));
-      if (left.length) db.kv(ASKED + outcome, JSON.stringify(left)); else db.kvDelete(ASKED + outcome);
+      for (const prefix of [ASKED, COUNTED]) {
+        const left = askedLines(db, outcome, prefix).filter(n => !due.some(l => l.line === n));
+        if (left.length) db.kv(prefix + outcome, JSON.stringify(left)); else db.kvDelete(prefix + outcome);
+      }
     });
     added.push({ outcome, at: now, lines: due.map(l => l.line) });
   }
   // The checks the owner asked for (askCheck) start once their outcome has no pending check: a manual check, whose check-ins never
   // count, moves no schedule and files nothing (src/proof-read.mjs).
-  for (const k of db.kvKeys(ASKED)) {
-    const outcome = k.slice(ASKED.length), lines = askedLines(db, outcome);
-    if (!open(db, outcome) || !lines.length) { db.kvDelete(k); continue; }
-    if (db.kv(PENDING + outcome) !== null) continue;
-    db.tx(() => { db.kv(PENDING + outcome, JSON.stringify({ at: now, lines, manual: true })); db.kvDelete(k); });
-    added.push({ outcome, at: now, lines, manual: true });
+  // A check the owner asked for with count (askCheck, count) is read and counted as a scheduled one is: its pending check has no `manual`
+  // and says `asked`, so its check-ins carry who asked.
+  for (const [prefix, mark] of [[COUNTED, { asked: 'owner' }], [ASKED, { manual: true }]]) {
+    for (const k of db.kvKeys(prefix)) {
+      const outcome = k.slice(prefix.length), lines = askedLines(db, outcome, prefix);
+      if (!open(db, outcome) || !lines.length) { db.kvDelete(k); continue; }
+      if (db.kv(PENDING + outcome) !== null) continue;
+      db.tx(() => { db.kv(PENDING + outcome, JSON.stringify({ at: now, lines, ...mark })); db.kvDelete(k); });
+      added.push({ outcome, at: now, lines, ...mark });
+    }
   }
   return added;
 }
 
 // The owner asked to check line `line` of `outcome` now (POST /api/tickets/:id/lines/:line/check): it waits here for the next tick.
 // A line its outcome's pending check already holds is read by that check, and counts as usual.
-const ASKED = 'proofsched:asked:';
-const askedLines = (db, outcome) => kvJson(db, ASKED + outcome, []);
-export function askCheck(db, outcome, line) {
-  const p = db.kv(PENDING + outcome);
-  if (p && JSON.parse(p).lines?.includes(line)) return;
-  const had = askedLines(db, outcome);
-  if (!had.includes(line)) db.kv(ASKED + outcome, JSON.stringify([...had, line]));
+const ASKED = 'proofsched:asked:', COUNTED = 'proofsched:asked-count:';
+const askedLines = (db, outcome, prefix = ASKED) => kvJson(db, prefix + outcome, []);
+// With `count`, the check is read and counted as a scheduled one is. False: the line is already asked to be counted, so a second press adds nothing.
+export const askedCounted = (db, outcome) => askedLines(db, outcome, COUNTED);
+export function askCheck(db, outcome, line, { count = false } = {}) {
+  const p = db.kv(PENDING + outcome), prefix = count ? COUNTED : ASKED;
+  if (p && JSON.parse(p).lines?.includes(line)) return true;
+  const had = askedLines(db, outcome, prefix);
+  if (count && had.includes(line)) return false;
+  if (!had.includes(line)) db.kv(prefix + outcome, JSON.stringify([...had, line]));
+  return true;
 }
 
 // A skipped check of an event proof: its event is not used up, so it is read once when the stream is live again.
