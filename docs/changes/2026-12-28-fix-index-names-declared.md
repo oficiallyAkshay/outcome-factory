@@ -1,0 +1,1 @@
+The fix index can now keep its open ticket under every name it uses: the unfinished-step name is declared, and the proof fix names take a ticket id, so a strict database no longer refuses the write and raises the alarm-fix alarm.

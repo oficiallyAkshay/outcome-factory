@@ -58,6 +58,8 @@ export function faultTestFault(r, files = []) {
 }
 export function leftOutFault(r, build = false) {
   if (r.status !== 'done' || r.verdict !== undefined || Array.isArray(r.findings)) return null;
+  // A design step (brief, draw, review, match) changes no file and ends with its own `design` part, as its index file shows: it has no open work to list.
+  if (r.leftOut === undefined && r.design && typeof r.design === 'object') return null;
   if (r.leftOut === undefined) return build ? `$.leftOut: required, give the list of open work (each entry ${LEFT_SHAPE}; [] when nothing is left)` : null;
   for (const [i, e] of r.leftOut.entries()) {
     if (e.ticket || e.plan) continue;
@@ -172,6 +174,9 @@ function readAt(lines, at, end) {
     const p = SCHEMAS.result.properties[k];
     if (typeof v === 'string' && p?.type === 'array' && p.items?.type === 'string') kept[k] = v.trim() ? [v] : [];
   }
+  // A field given as null where the schema takes an object is a field not given: a build that fixes no fault gave "faultTest": null and was
+  // stopped by "$.faultTest: expected object, got null" after every resend. The faultTest check then names it in its own words.
+  for (const [k, v] of Object.entries(kept)) if (v === null && SCHEMAS.result.properties[k]?.type === 'object') delete kept[k];
   // A question given as one text is that question's text: OSS-4214 was stopped by "$.question: expected object, got string" after every resend.
   if (typeof kept.question === 'string') kept.question = kept.question.trim() ? { text: kept.question } : undefined;
   if (kept.question === undefined) delete kept.question;
