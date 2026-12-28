@@ -111,7 +111,7 @@ import { runChangesTrial, cleanTrialCopies } from '../src/trial-changes.mjs';
 import { runReaderTrial, readerHoldBack } from '../src/trial-reader.mjs';
 import { runLightWindowTrial, runSleepTrial, liveReading, windowTrialAtStart } from '../src/trial-window.mjs';
 import { startQueue } from '../src/start-queue.mjs';
-import { runWatcherTrial, watcherTrialAtStart } from '../src/trial-watcher.mjs';
+import { runWatcherTrial, watcherTrialAtStart, watcherReading } from '../src/trial-watcher.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
 import { receiptText } from '../src/filing-door.mjs';
 import { trackerOf } from '../adapters/tracker/index.mjs';
@@ -582,7 +582,7 @@ const commands = {
     tickFinished(b.db); // the clock of the stalled-tick check starts with the engine
     attachOutbound(b.db); // the timed calls log each refused answer to this database (src/outbound.mjs)
     const work = tracker(); // the periodic chains below: a stop or a restart waits for them (bounded) before the database closes
-    // The four start trials run one after another, after a pause (src/start-queue.mjs), not together beside the first pass.
+    // The start trials run one after another, after a pause (src/start-queue.mjs), not together beside the first pass.
     const trials = [];
     // An update that changed the jobs files leaves the switch on with a stale record: the old start runs while the trial runs again here, by itself.
     trials.push(() => { const g = trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) });
@@ -595,6 +595,9 @@ const commands = {
     // The hidden-window trial: a start with no valid record for its files runs it on a copy and writes the sleep section of the trial file.
     trials.push(() => { const g = trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) });
       return work.track('sleep-trial', () => windowTrialAtStart({ guard: g, name: 'sleep', dbFile: b.cfg.db, lanes: b.cfg.lanes }).then(r => console.log(new Date().toISOString(), `sleep trial at start: ${r} way`), e => console.error(`sleep trial: ${e.message}`)))(); });
+    // The light-window trial the same way: a start with no valid record for its files runs it on a copy and, on a pass, switches it on.
+    trials.push(() => { const g = trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) });
+      return work.track('light-window-trial', () => windowTrialAtStart({ guard: g, name: 'light-window', dbFile: b.cfg.db, lanes: b.cfg.lanes }).then(r => console.log(new Date().toISOString(), `light-window trial at start: ${r} way`), e => console.error(`light-window trial: ${e.message}`)))(); });
     const trialQueue = startQueue(trials);
     const sched = scheduler(); // owns every timer, the config watch and the event listener; stop and restart close it first
     // Every deadline arms its own wake-up: after each tick one timer is set for the earliest due time the controller
@@ -789,6 +792,7 @@ const commands = {
     sched.interval(async () => { try { await lookAt(b.cfg.adapters?.agent?.browser ?? {}, 'hourly', { deps: { stateDir: dirname(b.cfg.db) } }); } catch (e) { if (e?.browserDown) fault(b.db, 'browser', e); else console.error(`browser: ${e.message}`); } }, 60 * 60_000).unref();
     trialGuard({ file: trialFile(b.cfg.db), root }).register();
     for (const name of ['light-window', 'sleep']) { const g = trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) }); sched.interval(serial(e => console.error(`${name} reading: ${e.message}`))(() => liveBase && liveReading(g, name, liveBase, token)), 60_000).unref(); }
+    { const g = trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) }); sched.interval(serial(e => console.error(`watcher reading: ${e.message}`))(() => watcherReading(g, dirname(resolve(b.cfg.db)))), 60_000).unref(); }
     const watch = {};
     sched.interval(() => watchTick(b.db, b.cfg.policy.recheck, watch), 30_000).unref(); // a tick chain that hangs raises an alarm of its own
     sched.interval(() => { try { faults.watch(b.db, b.cfg).catch(() => {}); } catch (e) { console.error(`fault watch: ${e.message}`); } }, 60_000).unref(); // loop, stuck run, idle engine

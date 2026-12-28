@@ -78,3 +78,12 @@ test('a hidden window that reads, or wakes to another board, gives a reading wit
     assert.equal(READERS.sleep({ differences: 0, reads: 0 }).ok, true);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('a start with no record runs the light-window trial and switches it on on a pass', async () => {
+  const { dir, file, db, g } = setup();
+  try {
+    assert.equal(await windowTrialAtStart({ guard: g, name: 'light-window', dbFile: db }), 'new');
+    const s = JSON.parse(readFileSync(file, 'utf8'))['light-window'];
+    assert.equal(s.on, true); assert.equal(s.record.result, 'passed'); assert.equal(s.readings.length, 1);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
