@@ -29,7 +29,7 @@ export async function startKeeper({ ws, http, record = null, chromePid = null, d
     registry, keys, browser: { ws, http }, WebSocketImpl, fetchImpl,
     listTargets: async () => (await (await fetchImpl(`${http}/json/list`)).json()),
     createTab: async (runId, url) => {
-      const { targetId } = await link.send('Target.createTarget', { url, ...DESKTOP });
+      const { targetId } = await link.send('Target.createTarget', { url });
       registry.claim(targetId, runId);
       return (await pages()).find(t => t.id === targetId) ?? { id: targetId, type: 'page', url, title: '' };
     },

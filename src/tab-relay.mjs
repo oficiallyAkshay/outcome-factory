@@ -74,7 +74,7 @@ export function runFilter({ registry, runId, toClient, toBrowser, fixed = null, 
       if (method === 'Target.createTarget') { // a normal desktop page, in a context this run made or the default one
         if (params.browserContextId && !contexts.has(params.browserContextId)) return reply(id, sessionId, 'refused: not a context of this run');
         pending.set(id, 'create');
-        return toBrowser(JSON.stringify({ ...m, params: { width: WINDOW.width, height: WINDOW.height, ...params } }));
+        return toBrowser(JSON.stringify({ ...m, params }));
       }
       if (method === 'Target.createBrowserContext') { pending.set(id, 'context'); return toBrowser(text); }
       if (method === 'Target.setAutoAttach' || method === 'Target.setDiscoverTargets') {
