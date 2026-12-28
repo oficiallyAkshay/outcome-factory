@@ -58,7 +58,8 @@ test('the shipped agent instructions read the browser reason before other work a
 
 // --- the engine starts the browser itself ---
 import { ensureBrowser, startedEnv, reapBrowser, recordFile, browserArgs } from '../src/signed-in-browser.mjs';
-import { mkdtempSync as mk, existsSync, readFileSync as rd } from 'node:fs';
+import { mkdtempSync as mk, existsSync, readFileSync as rd, mkdirSync } from 'node:fs';
+import { spawn } from 'node:child_process';
 const withApp = home => ({ port: 9444, profileDir: `${home}/profile`, app: '/apps/Chrome' });
 // A fake browser: answers on the port once `start` has run, as the folder's own browser.
 function fake(home) {
@@ -104,15 +105,15 @@ test('the engine ends only a browser it started, once unused, or at once on stop
     // One already running (no record): never ended.
     deps.start = () => { throw new Error('must not start'); }; deps.fetchImpl = async () => ({ ok: true, json: async () => ({ webSocketDebuggerUrl: 'ws://x' }) });
     assert.equal((await ensureBrowser(cfgB, deps)).ok, true);
-    assert.equal(reapBrowser(cfgB, { home, force: true, ps: deps.ps, kill: p => killed.push(p) }), false); assert.deepEqual(killed, []);
+    assert.equal(await reapBrowser(cfgB, { home, force: true, ps: deps.ps, kill: p => killed.push(p), isAlive: p => p === process.pid && !killed.includes(p) }), false); assert.deepEqual(killed, []);
     // One the engine started: kept while in use, ended when idle or on stop.
     const file = recordFile(cfgB, home);
     writeFileSync(file, JSON.stringify({ pid: process.pid, at: 1000, used: 1000 }));
-    assert.equal(reapBrowser(cfgB, { home, ps: deps.ps, now: () => 1000 + 60_000, kill: p => killed.push(p) }), false);
-    assert.equal(reapBrowser(cfgB, { home, ps: deps.ps, now: () => 1000 + 31 * 60_000, kill: p => killed.push(p) }), true);
+    assert.equal(await reapBrowser(cfgB, { home, ps: deps.ps, now: () => 1000 + 60_000, kill: p => killed.push(p), isAlive: p => p === process.pid && !killed.includes(p) }), false);
+    assert.equal(await reapBrowser(cfgB, { home, ps: deps.ps, now: () => 1000 + 31 * 60_000, kill: p => killed.push(p), isAlive: p => p === process.pid && !killed.includes(p) }), true);
     assert.deepEqual(killed, [process.pid]); assert.equal(existsSync(file), false);
     writeFileSync(file, JSON.stringify({ pid: process.pid, at: 1000, used: 1000 }));
-    assert.equal(reapBrowser(cfgB, { home, ps: deps.ps, force: true, now: () => 1001, kill: p => killed.push(p) }), true);
+    assert.equal(await reapBrowser(cfgB, { home, ps: deps.ps, force: true, now: () => 1001, kill: p => killed.push(p), isAlive: p => p === process.pid && killed.length < 2 }), true);
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
 test('a browser that does not start is a retried fault with an alarm and asks the owner nothing', async () => {
@@ -265,13 +266,13 @@ test('the quiet checks read the front app, a window and the owner Chrome pid', a
   assert.equal((await quietChecks(5, null, { lsappinfo: ls('A', '"visible"=true'), owner: async () => 10 })).why, 'owns-a-window');
   assert.deepEqual(await quietChecks(5, null, { lsappinfo: async () => '', owner: async () => 10 }), { quiet: true, why: 'ok' });
 });
-test('a record whose pid belongs to another folder, or has none, ends nothing and is removed', () => {
+test('a record whose pid belongs to another folder, or has none, ends nothing and is removed', async () => {
   const home = mk(join(tmpdir(), 'of-b-')); const cfgB = withApp(home); const killed = [];
   try {
     for (const out of [`Chrome --user-data-dir=${home}/other`, 'Chrome --no-first-run']) {
       const file = recordFile(cfgB, home);
       writeFileSync(file, JSON.stringify({ pid: process.pid, at: 1, used: 1 }));
-      assert.equal(reapBrowser(cfgB, { home, force: true, ps: () => out, kill: p => killed.push(p) }), false);
+      assert.equal(await reapBrowser(cfgB, { home, force: true, ps: () => out, kill: p => killed.push(p), isAlive: p => p === process.pid && !killed.includes(p) }), false);
       assert.deepEqual(killed, []); assert.equal(existsSync(file), false);
     }
     assert.equal(isWorker(1, '/a/worker', () => 'C --user-data-dir=/a/worker'), true);
@@ -317,7 +318,7 @@ test('a real hidden start on a throwaway data folder', { skip: chromePath() ? fa
     assert.equal(r.ok, true);
     pid = JSON.parse(rd(recordFile(cfgB, home), 'utf8')).pid;
     assert.equal(isWorker(pid, workerDir(cfgB, home)), true);
-    assert.equal(reapBrowser(cfgB, { home, force: true }), true);
+    assert.equal(await reapBrowser(cfgB, { home, force: true }), true);
     assert.equal(existsSync(workerDir(cfgB, home)), false);
   } finally { try { if (pid) process.kill(pid, 'SIGKILL'); } catch {} rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
 });
@@ -332,4 +333,73 @@ test('a question that says the browser shows a sign-in page names one cause keye
   assert.notEqual(blockedCause(other).key, blockedCause(a).key);
   assert.equal(blockedCause({ text: 'Which colour for the sign-in button?' }), null);
   assert.equal(blockedCause({ text: 'OF_BROWSER_ERROR is empty, so which colour?' }), null);
+});
+
+// A stand-in browser: keeps writing into its folder for `ms` after SIGTERM, then ends. Its command line names the folder.
+const standIn = (dir, ms) => new Promise(done => {
+  const code = `const fs=require('fs');const d=process.argv[1].slice(16);process.on('SIGTERM',()=>{const t=Date.now();const i=setInterval(()=>{fs.writeFileSync(d+'/f'+Date.now(),'x');if(Date.now()-t>${ms}){clearInterval(i);process.exit(0);}},20);});console.log('up');setInterval(()=>{},1000);`;
+  const c = spawn(process.execPath, ['-e', code, '--', `--user-data-dir=${dir}`], { stdio: ['ignore', 'pipe', 'ignore'] });
+  c.stdout.once('data', () => done(c));
+});
+test('a browser that keeps writing after SIGTERM still ends with its folder deleted and no error', async () => {
+  const home = mk(join(tmpdir(), 'of-b-')); const cfgB = withApp(home); const dir = join(home, 'worker');
+  mkdirSync(dir, { recursive: true });
+  const c = await standIn(dir, 2000);
+  try {
+    writeFileSync(recordFile(cfgB, home), JSON.stringify({ pid: c.pid, at: 1, used: 1 }));
+    assert.equal(await reapBrowser(cfgB, { home, force: true }), true);
+    assert.equal(existsSync(dir), false); assert.equal(existsSync(recordFile(cfgB, home)), false);
+    assert.throws(() => process.kill(c.pid, 0));
+  } finally { try { c.kill('SIGKILL'); } catch {} rmSync(home, { recursive: true, force: true }); }
+});
+test('a process that ignores SIGTERM is ended with SIGKILL after the limit', async () => {
+  const home = mk(join(tmpdir(), 'of-b-')); const cfgB = { ...withApp(home), endWaitMs: 300 }; const dir = join(home, 'worker');
+  mkdirSync(dir, { recursive: true });
+  const c = spawn(process.execPath, ['-e', "process.on('SIGTERM',()=>{});console.log('up');setInterval(()=>{},1000)", '--', `--user-data-dir=${dir}`], { stdio: ['ignore', 'pipe', 'ignore'] });
+  await new Promise(r => c.stdout.once('data', r));
+  try {
+    writeFileSync(recordFile(cfgB, home), JSON.stringify({ pid: c.pid, at: 1, used: 1 }));
+    assert.equal(await reapBrowser(cfgB, { home, force: true }), true);
+    assert.equal(existsSync(dir), false);
+  } finally { try { c.kill('SIGKILL'); } catch {} rmSync(home, { recursive: true, force: true }); }
+});
+test('with the recorded process already dead, a helper that names the folder ends before the folder goes', async () => {
+  const home = mk(join(tmpdir(), 'of-b-')); const cfgB = withApp(home); const dir = join(home, 'worker');
+  mkdirSync(dir, { recursive: true });
+  const helper = spawn(process.execPath, ['-e', "const fs=require('fs');const d=process.argv[1].slice(16);console.log('up');const t=Date.now();const i=setInterval(()=>{fs.writeFileSync(d+'/f'+Date.now(),'x');if(Date.now()-t>500){clearInterval(i);process.exit(0);}},20);", '--', `--user-data-dir=${dir}`], { stdio: ['ignore', 'pipe', 'ignore'] });
+  await new Promise(r => helper.stdout.once('data', r));
+  try {
+    writeFileSync(recordFile(cfgB, home), JSON.stringify({ pid: 2 ** 22 + 12345, at: 1, used: 1 }));
+    assert.equal(await reapBrowser(cfgB, { home }), false);
+    assert.equal(existsSync(dir), false); assert.equal(existsSync(recordFile(cfgB, home)), false);
+    assert.equal(helper.exitCode !== null || helper.signalCode !== null || await new Promise(r => helper.once('exit', () => r(true))), true);
+  } finally { try { helper.kill('SIGKILL'); } catch {} rmSync(home, { recursive: true, force: true }); }
+});
+test('a folder that cannot be deleted makes reapBrowser return false and record it, never throw', async () => {
+  const home = mk(join(tmpdir(), 'of-b-')); const cfgB = withApp(home); const dir = join(home, 'worker');
+  // The delete fails on a folder that holds a read-only subfolder.
+  mkdirSync(join(dir, 'Default'), { recursive: true }); writeFileSync(join(dir, 'Default', 'f'), 'x');
+  const { chmodSync } = await import('node:fs');
+  writeFileSync(recordFile(cfgB, home), JSON.stringify({ pid: 2 ** 22 + 12345, at: 1, used: 1 }));
+  chmodSync(join(dir, 'Default'), 0o500);
+  try {
+    if (process.getuid?.() === 0) return; // root deletes anything: the case cannot be built here
+    assert.equal(await reapBrowser(cfgB, { home, stateDir: home }), false);
+    assert.equal(existsSync(recordFile(cfgB, home)), true); // kept: the next check tries again
+    const line = JSON.parse(rd(join(home, 'browser-starts.jsonl'), 'utf8').trim().split('\n').pop());
+    assert.equal(line.when, 'reap'); assert.match(line.why, /folder not deleted: \w+ worker$/);
+    chmodSync(join(dir, 'Default'), 0o700);
+    assert.equal(await reapBrowser(cfgB, { home, stateDir: home }), false);
+    assert.equal(existsSync(dir), false); assert.equal(existsSync(recordFile(cfgB, home)), false);
+  } finally { try { chmodSync(join(dir, 'Default'), 0o700); } catch {} rmSync(home, { recursive: true, force: true }); }
+});
+test('a process that does not name the worker folder is never signalled', async () => {
+  const home = mk(join(tmpdir(), 'of-b-')); const cfgB = withApp(home); const dir = join(home, 'worker'); const signalled = [];
+  mkdirSync(dir, { recursive: true });
+  const list = () => [{ pid: 4242, command: `Chrome --user-data-dir=${dir}2` }, { pid: 4243, command: `Chrome --user-data-dir=${home}/other` }, { pid: 4244, command: 'Chrome --no-first-run' }];
+  try {
+    writeFileSync(recordFile(cfgB, home), JSON.stringify({ pid: 2 ** 22 + 12345, at: 1, used: 1 }));
+    assert.equal(await reapBrowser(cfgB, { home, list, kill: (p, s) => signalled.push([p, s]), isAlive: () => true }), false);
+    assert.deepEqual(signalled, []);
+  } finally { rmSync(home, { recursive: true, force: true }); }
 });

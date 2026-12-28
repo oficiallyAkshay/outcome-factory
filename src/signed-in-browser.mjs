@@ -8,7 +8,7 @@ import { connect } from 'node:net';
 import { readFileSync, writeFileSync, mkdirSync, rmSync, appendFileSync } from 'node:fs';
 import { promisify } from 'node:util';
 import { homedir } from 'node:os';
-import { resolve, dirname, join } from 'node:path';
+import { resolve, dirname, join, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromePath } from '../scripts/chrome.mjs';
 import { sleep } from './time.mjs';
@@ -304,32 +304,56 @@ export async function startedEnv(browser, deps, { need = true } = {}) {
   catch (e) { if (e?.browserDown) throw e; return { OF_BROWSER_ERROR: String(e?.message ?? e) }; }
 }
 
-// Ends the browser the engine started, once unused for `idle` ms (or at once with `force`, when the engine stops). A browser with no record is
-// not ours and is never ended. Returns true when one was ended.
-export function reapBrowser(browser, { force = false, idle = idleMs, home = homedir(), now = Date.now, kill = process.kill.bind(process), ps = psSync } = {}) {
-  if (!browser?.app || !browser.profileDir || !Number.isInteger(browser.port)) return false;
-  const file = recordFile(browser, home), r = readRecord(file);
-  if (!r) return false;
-  if (!alive(r.pid)) { rmSync(file, { force: true }); rmSync(workerDir(browser, home), { recursive: true, force: true, maxRetries: 40, retryDelay: 100 }); return false; }
-  if (!force && now() - (r.used ?? r.at) < idle) return false;
-  // A pid that no longer shows the worker's folder is not ours: the record goes, nothing is ended.
-  if (!isWorker(r.pid, workerDir(browser, home), ps)) { rmSync(file, { force: true }); return false; }
-  try { kill(r.pid, 'SIGTERM'); } catch {}
-  endKeeper(r, ps, kill);
-  settleBrowser(r.pid);
-  rmSync(file, { force: true });
-  rmSync(workerDir(browser, home), { recursive: true, force: true, maxRetries: 40, retryDelay: 100 });
-  return true;
+// Every process whose command line names the worker's folder (the browser and its helpers), never this one.
+const psList = () => { try { return String(execFileSync('ps', ['-axo', 'pid=,command='], { encoding: 'utf8' })).split('\n').map(l => /^\s*(\d+)\s+(.*)$/.exec(l)).filter(Boolean).map(m => ({ pid: Number(m[1]), command: m[2] })); } catch { return []; } };
+export const endWaitMs = 5000;
+// Waits (by state, not by a fixed sleep) until none of `pids` is alive, up to `limit` ms. Returns the ones still alive.
+async function untilEnded(pids, limit, isAlive) {
+  const end = Date.now() + limit;
+  for (;;) {
+    const left = pids.filter(p => isAlive(p));
+    if (!left.length || Date.now() >= end) return left;
+    await sleep(25);
+  }
+}
+// SIGTERM, wait up to the limit, then SIGKILL what is left and wait again. Only the browser's pid and processes that name the folder.
+async function endProcesses(pid, dir, { kill, list, isAlive, limit }) {
+  const mine = () => [...new Set([...(pid ? [pid] : []), ...list().filter(p => p.pid !== process.pid && sameDir(parseUserDataDir(p.command), dir)).map(p => p.pid)])].filter(p => isAlive(p));
+  const first = mine();
+  if (pid && isAlive(pid)) { try { kill(pid, 'SIGTERM'); } catch {} }
+  if (!(await untilEnded(first, limit, isAlive)).length && !mine().length) return;
+  for (const p of mine()) { try { kill(p, 'SIGKILL'); } catch {} }
+  await untilEnded(mine(), limit, isAlive);
+}
+// Deletes the worker's folder; a folder that stays is recorded (the cause and the last part of its path) and answered with false.
+function removeWorkerDir(browser, deps, dir) {
+  try { rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); return true; }
+  catch (e) { logLook(startsFile({ ...deps, browser }), { when: 'reap', quiet: false, why: `folder not deleted: ${e?.code ?? 'error'} ${basename(dir)}` }); return false; }
 }
 
-// The browser leads its own process group (it is started detached). Wait for it to exit, then end what is left of the group, so no helper
-// process still writes into the data folder while it is removed.
-function settleBrowser(pid) {
-  if (!Number.isInteger(pid) || pid <= 1 || pid === process.pid) return;
-  const pause = new Int32Array(new SharedArrayBuffer(4));
-  for (let i = 0; i < 60 && alive(pid); i++) Atomics.wait(pause, 0, 0, 50);
-  try { process.kill(-pid, 'SIGKILL'); } catch {}
-  for (let i = 0; i < 20; i++) { try { process.kill(-pid, 0); } catch { return; } Atomics.wait(pause, 0, 0, 50); }
+// Ends the browser the engine started, once unused for `idle` ms (or at once with `force`, when the engine stops). A browser with no record is
+// not ours and is never ended. The folder goes only after the browser and every process that names it have ended. Returns true when one was ended
+// and its folder deleted; a folder that cannot be deleted keeps the record, is recorded, and is tried again at the next check.
+export async function reapBrowser(browser, { force = false, idle = idleMs, home = homedir(), now = Date.now, kill = process.kill.bind(process), ps = psSync, list = psList, isAlive = alive, ...rest } = {}) {
+  if (!browser?.app || !browser.profileDir || !Number.isInteger(browser.port)) return false;
+  const file = recordFile(browser, home), r = readRecord(file), dir = workerDir(browser, home);
+  if (!r) return false;
+  const limit = Number.isFinite(browser.endWaitMs) ? browser.endWaitMs : endWaitMs;
+  const deps = { home, ...rest }, how = { kill, list, isAlive, limit };
+  if (!isAlive(r.pid)) {
+    endKeeper(r, ps, kill);
+    await endProcesses(null, dir, how); // its helpers may still run
+    if (removeWorkerDir(browser, deps, dir)) rmSync(file, { force: true });
+    return false;
+  }
+  if (!force && now() - (r.used ?? r.at) < idle) return false;
+  // A pid that no longer shows the worker's folder is not ours: the record goes, nothing is ended.
+  if (!isWorker(r.pid, dir, ps)) { rmSync(file, { force: true }); return false; }
+  endKeeper(r, ps, kill);
+  await endProcesses(r.pid, dir, how);
+  if (!removeWorkerDir(browser, deps, dir)) return false;
+  rmSync(file, { force: true });
+  return true;
 }
 
 // --- Tabs that jobs leave open -----------------------------------------------------------------------------------------
