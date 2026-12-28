@@ -107,7 +107,7 @@ import { reading, append as logMemory, mark as markMemory, readLog, logFile, win
 import { trialGuard, trialFile } from '../src/trial.mjs';
 import { runJobsTrial } from '../src/trial-jobs.mjs';
 import { runChangesTrial, cleanTrialCopies } from '../src/trial-changes.mjs';
-import { runReaderTrial, readerHoldBack } from '../src/trial-reader.mjs';
+import { runReaderTrial, readerHoldBack, readerTrialAtStart } from '../src/trial-reader.mjs';
 import { runLightWindowTrial, runSleepTrial, liveReading, windowTrialAtStart } from '../src/trial-window.mjs';
 import { startQueue } from '../src/start-queue.mjs';
 import { runWatcherTrial, watcherTrialAtStart, watcherReading } from '../src/trial-watcher.mjs';
@@ -594,6 +594,9 @@ const commands = {
     // The light-window trial the same way: a start with no valid record for its files runs it on a copy and, on a pass, switches it on.
     trials.push(() => { const g = trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) });
       return work.track('light-window-trial', () => windowTrialAtStart({ guard: g, name: 'light-window', dbFile: b.cfg.db, lanes: b.cfg.lanes }).then(r => console.log(new Date().toISOString(), `light-window trial at start: ${r} way`), e => console.error(`light-window trial: ${e.message}`)))(); });
+    // The reader trial, last: it replays 5,000 changes on a copy, at low priority; on a pass the front process takes the port at the next start.
+    trials.push(() => { const g = trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) });
+      return work.track('reader-trial', () => readerTrialAtStart({ guard: g, dbFile: b.cfg.db, lanes: b.cfg.lanes, holdBack: readerHoldBack(b.cfg.db) }).then(r => console.log(new Date().toISOString(), `reader trial at start: ${r} way`), e => console.error(`reader trial: ${e.message}`)))(); });
     const trialQueue = startQueue(trials);
     const sched = scheduler(); // owns every timer, the config watch and the event listener; stop and restart close it first
     // Every deadline arms its own wake-up: after each tick one timer is set for the earliest due time the controller

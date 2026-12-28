@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { trialGuard, READERS } from '../src/trial.mjs';
-import { runReaderTrial, lockTrial, checkDisk, REPLAY, MAX_RSS } from '../src/trial-reader.mjs';
+import { runReaderTrial, readerTrialAtStart, lockTrial, checkDisk, REPLAY, MAX_RSS } from '../src/trial-reader.mjs';
 import { cleanTrialCopies } from '../src/trial-changes.mjs';
 import { createSampler, judge } from '../src/front-sample.mjs';
 import { createFront } from '../src/front.mjs';
@@ -150,4 +150,19 @@ test('an answer 5 seconds old gives a bad reading, and a sample of an unchanged 
   s.behindSince = now.t - 5000; // the held board has been behind for 5 seconds
   const r = await s.sample();
   assert.equal(r.ok, false); assert.ok(r.behindMs >= 5000);
+});
+
+test('a start with no record runs the reader trial, switches it on and keeps a reading; a trial that throws leaves a failed record with its cause', async () => {
+  const { dir, db, g } = setup();
+  try {
+    assert.equal(await readerTrialAtStart({ guard: g, dbFile: db, replay: 12, ...quick }), 'new');
+    assert.equal(g.entry('reader').on, true); assert.equal(g.entry('reader').record.result, 'passed'); assert.ok(g.entry('reader').readings.length >= 1);
+    assert.equal(await readerTrialAtStart({ guard: g, dbFile: db, run: () => { throw new Error('no second trial'); } }), 'new'); // valid: not run again
+    const o = setup();
+    try {
+      assert.equal(await readerTrialAtStart({ guard: o.g, dbFile: o.db, run: () => { throw new Error('database is locked'); } }), 'old');
+      const e = o.g.entry('reader');
+      assert.equal(e.record.result, 'failed'); assert.match(e.record.error, /locked/); assert.equal(e.readings.at(-1).ok, false);
+    } finally { rmSync(o.dir, { recursive: true, force: true }); }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
