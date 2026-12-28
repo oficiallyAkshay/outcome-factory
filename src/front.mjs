@@ -15,9 +15,9 @@ import { Worker } from 'node:worker_threads';
 import { timingSafeEqual } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { readFile, realpath, stat } from 'node:fs/promises';
-import { join, extname, relative, isAbsolute, sep } from 'node:path';
+import { typeOfPage } from './pages.mjs';
+import { join, relative, isAbsolute, sep } from 'node:path';
 
-const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript', '.svg': 'image/svg+xml', '.json': 'application/json' };
 export const LOOPBACK_HOST = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
 // A header only a proxy adds: a request that carries one, or names another Host, came through a proxy.
 export const PROXY_HEADER = /^(forwarded|via|x-real-ip|x-forwarded-.+|tailscale-.+)$/;
@@ -101,7 +101,7 @@ export function createFront({ socket, token, db = null, web = null, everyMs = 25
     if (!inside(f)) return refuse(res, 403, 'path outside the web folder');
     if (!(await stat(f)).isFile()) return refuse(res, 404, 'no such file');
     const data = await readFile(f);
-    res.writeHead(200, { 'content-type': TYPES[extname(f)] ?? 'application/octet-stream', 'cache-control': 'no-cache' });
+    res.writeHead(200, { 'content-type': typeOfPage(f), 'cache-control': 'no-cache' });
     res.end(data);
   };
 
