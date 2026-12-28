@@ -15,9 +15,9 @@ const FIELDS = ['message', 'name', 'out', 'err', 'status', 'kind', 'rateLimited'
 const uid = () => process.getuid?.() ?? 0;
 const shortDir = () => `/tmp/of-gh-${uid()}`;
 
-// <folder of the database>/github.sock. A path too long for a unix socket goes to a folder of this user's own under /tmp.
-export function socketPathFor(dbFile) {
-  const path = join(dirname(resolve(dbFile)), 'github.sock');
+// <folder of the database>/<name>. A path too long for a unix socket goes to a folder of this user's own under /tmp.
+export function socketPathFor(dbFile, name = 'github.sock') {
+  const path = join(dirname(resolve(dbFile)), name);
   if (Buffer.byteLength(path) <= MAX_PATH) return path;
   return join(shortDir(), `${createHash('sha256').update(path).digest('hex').slice(0, 24)}.sock`);
 }
@@ -29,6 +29,12 @@ function checkFolder(path, make = false) {
   try { s = lstatSync(dirname(path)); } catch (e) { if (e.code === 'ENOENT') return; throw e; }
   if (!s.isDirectory() || s.uid !== uid()) throw new Error(`${dirname(path)} is not this user's folder`);
   if (make) chmodSync(dirname(path), 0o700);
+}
+// Where the engine listens for its front process, with the folder ready.
+export function engineSocket(dbFile) {
+  const path = socketPathFor(dbFile, 'engine.sock');
+  checkFolder(path, true);
+  return path;
 }
 const answers = path => new Promise((ok, no) => {
   const c = createConnection(path);
