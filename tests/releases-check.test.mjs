@@ -15,7 +15,7 @@ const ago = min => new Date(NOW - min * 60_000).toISOString();
 const R = 'repos/o/r/';
 
 // main, newest first: sha(9) ... sha(1). A release: tag, commit number, minutes ago. A gate run: commit number, minutes since it ended.
-function world({ main = [9, 8, 7, 6, 5, 4, 3, 2, 1], releases = [], runs = [], files = {}, workflow = 'run: node scripts/release-scope.mjs' } = {}) {
+function world({ failed = [], main = [9, 8, 7, 6, 5, 4, 3, 2, 1], releases = [], runs = [], files = {}, workflow = 'run: node scripts/release-scope.mjs' } = {}) {
   const rel = releases.map(([tag, c, min]) => ({ tag_name: tag, draft: false, target_commitish: sha(c), published_at: ago(min) }));
   const gate = runs.map(([c, min]) => ({ head_sha: sha(c), updated_at: ago(min) }));
   const asked = [];
@@ -24,6 +24,7 @@ function world({ main = [9, 8, 7, 6, 5, 4, 3, 2, 1], releases = [], runs = [], f
     if (path.startsWith(`${R}releases?`)) return /page=1$/.test(path) ? rel : [];
     if (path.startsWith(`${R}commits?`)) return /page=1$/.test(path) ? main.map(c => ({ sha: sha(c) })) : [];
     if (path.startsWith(`${R}actions/workflows/gate.yml/runs?`)) return { workflow_runs: /page=1$/.test(path) ? gate : [] };
+    if (path.startsWith(`${R}actions/workflows/release.yml/runs?`)) return { workflow_runs: failed.map(min => ({ updated_at: ago(min) })) };
     const m = /compare\/(\d+)\.\.\.(\d+)$/.exec(path);
     if (m) return { files: (files[`${Number(m[1])}-${Number(m[2])}`] ?? []).map(filename => ({ filename })) };
     throw new Error(`unexpected read ${path}`);
@@ -112,4 +113,11 @@ test('the command prints one number or the usage, and is listed in the usage tex
     assert.match(r.stderr, /usage: releases check --shipped/);
     assert.match(execFileSync('node', [join(root, 'bin/of.mjs'), 'help'], { encoding: 'utf8', env: { ...process.env, OF_HOME: home } }), /releases check --shipped/);
   } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test('a failed release run of the last 24 hours counts one fault, an older one none', async () => {
+  const base = { releases: [['v0.2.0', 6, 300], ['v0.1.0', 3, 600]], runs: [[6, 290], [5, 200], [3, 590]] };
+  assert.equal(await count(world(base)), 0);
+  assert.equal(await count(world({ ...base, failed: [60, 600] })), 2);
+  assert.equal(await count(world({ ...base, failed: [3000] })), 0);
 });
