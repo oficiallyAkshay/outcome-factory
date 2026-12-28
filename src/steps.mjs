@@ -464,6 +464,8 @@ export function builtins(adapters, rules = {}) {
       const noRounds = behindTold || s.on === 'green' && roundsSpent(db, { run, ticket, sid: ctx.key?.slice(run.length + 1) ?? '', max: ctx.step?.maxRedo ?? 2 });
       // A required check that never started, after the agent was told at this commit, is one only an outside poster can set (a status posted from another machine): another send-back changes nothing, so the run waits for its message.
       // A rule of the repository that blocks a clean pull request (a review, a ruleset) is no work of the agent either: it waits for GitHub's message.
+      // GitHub has not yet said whether a clean pull request merges (its mergeability is still computed): that is no work of the agent, so the run waits and reads again, for a bounded time.
+      if (s.on === 'green' && n !== null && s.p?.unknown && (!w || looked - w.began < LONG_MS)) return holdOn({ pr: n, head: s.p.head ?? null, next: looked + START_MS });
       // Checks that fail on main too (the agent was told to end its turn): another send-back at the same commit changes nothing, so the run waits for main to pass.
       // GitHub has not yet said whether it merges (mergeability unsettled): the agent can do nothing and the engine cannot merge, so it looks again.
       if (s.on === 'green' && n !== null && (sent || noRounds) && (s.p?.checks?.missing?.length || s.p?.checks?.onMain?.length || s.p?.refused === 'blocked' || s.p?.refused === 'draft' || s.p?.behind || s.p?.unknown)) return holdOn({ pr: n, head: s.p.head ?? null, next: looked + QUIET_MS });
