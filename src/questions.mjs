@@ -375,13 +375,16 @@ export function wordsOf(question, a) {
 const REFUSAL = /^(?:no\b|not\b|do not|don't|never|skip|none|reject|leave|keep the (?:current|old|present)\b)/i;
 // A refusal that decides: the work is not wanted. "Skip", "Not now" and the like decide nothing and leave the ticket open.
 const DECLINES = /^(?!.*\b(?:now|yet|later|skip|sure)\b)(?:no\b(?!\s+(?:idea|opinion|preference|answer|rush))|do not\b|don't\b|never\b|reject|keep the (?:current|old|present)\b|leave (?:it|the)\b)/i;
+// A choice with a picture of its own names a look ("No border"), so it is never a refusal.
+const refuses = (q, label, words = REFUSAL) => words.test(label) && !pictured({ choices: (q?.choices ?? []).filter(c => c?.label === label) });
 const readKey = (ticket, round) => `look-read:${ticket}:${round}`;
 const readingOf = (db, ticket, key) => db.entries(ticket, 'note').find(e => e.key === key)?.body?.read?.verdict ?? null;
 // The words of an answer that still ask for something: none once they were read as agreement.
 export const askedWords = (db, ticket, round, question, a) => readingOf(db, ticket, readKey(ticket, round)) === 'go' ? '' : wordsOf(question, a);
 
 const READ = { go: 'as agreement with no change', change: 'as a change request', none: 'as deciding nothing' };
-// 'go' (the words only agree), 'change' or 'none' (they decide nothing). A call that fails or answers anything else is 'change', and is not kept.
+// 'go' (the words only agree), 'change' or 'none' (they decide nothing). A reply that is none of these is 'change', and is not kept.
+// A call that fails is an outage: the step waits and reads again.
 export async function readWords(db, ticket, key, { question, picked = [], words }, complete) {
   const kept = readingOf(db, ticket, key);
   if (kept) return kept;
@@ -390,15 +393,15 @@ export async function readWords(db, ticket, key, { question, picked = [], words 
     said = String(await complete?.([`The owner was asked about how something looks: ${JSON.stringify(question ?? '')}`,
       `Picked: ${JSON.stringify(picked)}. Written by the owner: ${JSON.stringify(words)}`,
       'Reply with one word. GO: they agree, or remark on something else, and ask for no change. CHANGE: they ask for anything to be different, added, fixed, checked or shown again, or they doubt the look. NONE: they decide nothing (skip, later, not sure).'].join('\n'), {}) ?? '');
-  } catch {}
+  } catch (e) { throw Object.assign(e, { kind: 'transient' }); }
   const verdict = /^\W*(go|change|none)\W*$/i.exec(said)?.[1].toLowerCase();
   if (!verdict) return 'change';
   db.addEntry({ ticket, kind: 'note', key, body: { text: `The owner's words were read ${READ[verdict]}: ${words.slice(0, 500)}`, read: { verdict } } });
   return verdict;
 }
 
-// A question about a look: it shows one, or it is a brand call. The merge question has its own reader (src/steps.mjs ownerYes).
-const isLook = q => !q.picks && !q.screen && !q.cap && !!(pictured(q) || q.page || q.changes || q.class === 'brand');
+// A question about a look: it shows one. A brand call with nothing to see (a name) is not one. The merge question has its own reader (src/steps.mjs ownerYes).
+const isLook = q => !q.picks && !q.screen && !q.cap && !!(pictured(q) || q.page || q.changes || (q.class === 'brand' && picturesOf(q).length));
 const lastLook = (db, id) => {
   const questions = db.entries(id, 'question');
   return db.entries(id, 'answer').map(a => {
@@ -423,7 +426,7 @@ export async function lookOwed(db, id, sid, complete) {
   if (!last || last.q.approval || last.q.need?.step !== sid) return null;
   const { a, q } = last, picked = takeLabels(q, [a.body?.choice, a.body?.text].filter(Boolean).join(' ')).found;
   let words = wordsOf(q, a.body);
-  const refused = picked.some(l => REFUSAL.test(l));
+  const refused = picked.some(l => refuses(q, l));
   let verdict = words ? await readWords(db, id, readKey(id, a.round), { question: q.text, picked, words }, complete) : picked.length ? 'go' : 'none';
   if (verdict === 'go' && !refused) return null;
   if (verdict === 'go') verdict = 'none';
@@ -433,7 +436,7 @@ export async function lookOwed(db, id, sid, complete) {
     verdict = await readWords(db, id, `${readKey(id, a.round)}:${later.length}`, { question: q.text, picked, words }, complete);
     if (verdict === 'go') return null;
   }
-  if (!later.length && !words && picked.length && picked.every(l => DECLINES.test(l))) verdict = 'declined';
+  if (!later.length && !words && picked.length && picked.every(l => refuses(q, l, DECLINES))) verdict = 'declined';
   return { round: a.round, verdict, words, picked: picked.join(', '), question: q.text };
 }
 
@@ -733,7 +736,7 @@ export function pickedYes(db, run, ticket) {
   if (body.approval || body.screen || body.cap || body.picks || q.at < started || !asksMerge(body.text) || askedWords(db, ticket, q.round, body, a.body)) return null;
   const { found } = takeLabels(body, [a.body?.choice, a.body?.text].filter(Boolean).join(' '));
   const picked = (body.choices ?? []).filter(c => found.includes(c?.label ?? c));
-  if (!picked.length || picked.some(c => REFUSAL.test(c?.label ?? c))) return null;
+  if (!picked.length || picked.some(c => refuses(body, c?.label ?? c))) return null;
   const key = `answer:${ticket}:${q.round}`;
   if (!db.entries(ticket, 'instruction').some(e => e.body.given === key && e.body.run === run)) return null;
   if (['note', 'instruction'].some(k => db.entries(ticket, k).some(e => e.key.startsWith(`n:${ticket}:`) && e.at >= a.at))) return null;
@@ -748,13 +751,22 @@ export function approvedLook(db, id) {
   const last = db.entries(id, 'answer').map(a => ({ a, q: questions.findLast(x => x.round === a.round) })).filter(({ q }) => q && aboutLook(q.body)).at(-1);
   if (!last) return null;
   const { a, q } = last, body = { ...q.body, ...(db.questionView?.(id, a.round) ?? {}) };
-  if (q.body.approval || q.body.picks || q.body.screen || askedWords(db, id, a.round, body, a.body)) return null;
+  if (q.body.approval || q.body.picks || q.body.screen) return null;
+  // At the design job's `ask` step, words read as a go (lookOwed) are the approval too: free words that name no choice, or what the
+  // owner wrote after an answer that approved nothing.
+  const asks = !!q.body.need?.step?.endsWith('/ask');
+  const later = asks ? wroteOn(db, id).filter(e => e.at >= a.at) : [];
+  const laterGo = later.length > 0 && readingOf(db, id, `${readKey(id, a.round)}:${later.length}`) === 'go';
+  if (!laterGo && askedWords(db, id, a.round, body, a.body)) return null;
   const shown = picturesOf(body);
   if (!shown.length && !body.page) return null;
   const { found } = takeLabels(body, [a.body?.choice, a.body?.text].filter(Boolean).join(' '));
-  if (!found.length || found.some(l => REFUSAL.test(l))) return null;
-  if (['note', 'instruction'].some(k => db.entries(id, k).some(e => e.key.startsWith(`n:${id}:`) && e.at >= a.at))) return null;
-  return { round: q.round, picked: found.join(', '), step: q.body.need?.step ?? null, pictures: (body.attachments ?? []).map(f => f?.name).filter(Boolean) };
+  const freeGo = asks && !found.length && readingOf(db, id, readKey(id, a.round)) === 'go';
+  if (!laterGo && !freeGo && (!found.length || found.some(l => refuses(body, l)))) return null;
+  const read = new Set(laterGo ? later.map(e => e.key) : []);
+  if (['note', 'instruction'].some(k => db.entries(id, k).some(e => e.key.startsWith(`n:${id}:`) && e.at >= a.at && !read.has(e.key)))) return null;
+  const said = laterGo ? later.map(e => e.body?.note ?? e.body?.text).join(' ') : wordsOf(body, a.body);
+  return { round: q.round, picked: found.length && !laterGo ? found.join(', ') : said.slice(0, 200), step: q.body.need?.step ?? null, pictures: (body.attachments ?? []).map(f => f?.name).filter(Boolean) };
 }
 
 // His pick of pictured fixes on any ticket of one review is his yes to merging them: a later ticket of that review, or a later run,
@@ -780,7 +792,7 @@ export function reviewYes(db, id) {
     const words = askedWords(db, ticket, a.round, shown, a.body);
     const fixes = (shown.multi || q.picks || shown.choices?.length >= 3) && [q, shown].some(x => asksWhichFixes({ ...shown, text: x.text }) || asksMerge(x.text));
     // A pick among fixes is a yes in words alone; a pick of a look needs the look shown.
-    const picked = (shown.choices ?? []).filter(c => found.includes(c?.label ?? c) && !REFUSAL.test(c?.label ?? c) && (fixes || c.image || c.picture || c.images?.length));
+    const picked = (shown.choices ?? []).filter(c => found.includes(c?.label ?? c) && !refuses(shown, c?.label ?? c) && (fixes || c.image || c.picture || c.images?.length));
     // His pick between pictured looks is his yes to the look too (owner, 2026-12-12: "always asks me again to merge it or not
     // despite approval"). A later question that only refines that look, answered with a choice and no words, settles words he
     // gave with the pick; words there hold it again.

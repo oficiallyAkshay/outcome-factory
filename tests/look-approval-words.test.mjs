@@ -8,7 +8,9 @@ import { fileURLToPath } from 'node:url';
 import { open } from '../src/db.mjs';
 import { runJob } from '../src/runner.mjs';
 import { builtins } from '../src/steps.mjs';
-import { answer, ask, takeNote } from '../src/questions.mjs';
+import { answer, ask, takeNote, approvedLook } from '../src/questions.mjs';
+import { explainer } from '../src/router.mjs';
+import { layoutOf } from '../src/lanes.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 
 const RUNBOOK = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'template', 'runbooks', 'design.json'), 'utf8'));
@@ -57,8 +59,8 @@ for (const [name, a] of [
   assert.match(w.heard.draw.at(-1), /Context only, not approval: the owner picked "Build look A"/);
 });
 
-test('a reading that fails approves nothing, and a second end with no new look fails the step instead of done', async () => {
-  const w = setup({ reading: null, then: [ok()] });
+test('an unreadable reply approves nothing, and a second end with no new look fails the step instead of done', async () => {
+  const w = setup({ reading: 'maybe', then: [ok()] });
   const r = await reply(w, { choice: 'Build look A', text: 'looks good, go' });
   assert.equal(r.step, 'design/ask', JSON.stringify(r));
   assert.notEqual(w.db.ticket('D').stage, 'done');
@@ -80,7 +82,7 @@ test('a skip approves nothing: the ticket stays open, says what it waits for, an
   const r = await reply(w, { text: 'Skip' });
   assert.equal(r.state, 'waiting');
   assert.equal(w.db.openQuestion('D'), null);
-  assert.match(w.db.waitingStep('D#1').output.error, /Nothing is approved.*waits for the owner to write on the ticket/);
+  assert.match(w.db.waitingStep('D#1').output.error, /Nothing is approved.*waits for the owner to write on this ticket in the app/);
   await w.go();
   assert.equal(w.db.entries('D', 'question').length, 1);
   assert.notEqual(w.db.ticket('D').stage, 'done');
@@ -98,13 +100,14 @@ test('after a skip, the owner\'s own words on the ticket move it on; a tracker c
 
 // The whole shipped design job with its real gates: pick, build, match, land. The build adds a screenshot the owner has not seen.
 function whole({ ask: turn = 'ask', during = null } = {}) {
+  let reading = 'GO';
   const db = open(':memory:');
   db.upsertTicket({ id: 'D', source: 's', title: 'The board shows its numbers in a look you approve', body: 'Show me 2 looks to pick from, then build the pick.', job: 'design', intent: 'open', roles: ['owner-review'] });
   db.startRun({ id: 'D#1', ticket: 'D', job: 'design' });
   const dir = mkdtempSync(join(tmpdir(), 'look-'));
   for (const f of ['a.png', 'b.png', 'built.png']) writeFileSync(join(dir, f), f);
   const ran = [];
-  const agent = { dir: async () => dir, complete: async () => 'GO', run: async ({ step }) => {
+  const agent = { dir: async () => dir, complete: async () => reading, run: async ({ step }) => {
     ran.push(step.id);
     if (step.id === 'brief') return ok(BRIEF);
     if (step.id === 'draw') return ok({ design: { direction: 'quiet', pictures: ['a.png', 'b.png'] } });
@@ -118,8 +121,8 @@ function whole({ ask: turn = 'ask', during = null } = {}) {
   } };
   const adapters = { agent, tracker: local({ db }) };
   const code = { ...builtins(adapters).code, 'github.unlanded': () => true, 'tracker.comment': () => null };
-  const go = async () => { let r; for (let i = 0; i < 12; i++) { r = await runJob(db, { run: 'D#1', runbook: RUNBOOK, ticket: db.ticket('D'), adapters, code, waits: { 'github.pr.merged': async () => true } }); if (db.openQuestion('D') || r.state !== 'waiting') break; } return r; };
-  return { db, go, ran };
+  const go = async () => { let r; for (let i = 0; i < 12; i++) { r = await runJob(db, { run: 'D#1', runbook: RUNBOOK, ticket: db.ticket('D'), adapters, code, waits: { 'github.pr.merged': async () => true } }); if (db.openQuestion('D') || r.state !== 'waiting' || db.waitingStep('D#1')?.output?.unapproved && !db.entries('D').some(e => e.key === 'n:D:w1')) break; } return r; };
+  return { db, go, ran, reading: v => { reading = v; } };
 }
 const picked = async w => { await w.go(); answer(w.db, 'D', { round: 1, choice: 'Build look A' }); return w.go(); };
 
@@ -175,4 +178,65 @@ test('"Merge it" with words that ask for a change merges nothing', async () => {
   answer(db, 'P', { round: 1, choice: 'Merge it', text: 'but make the header blue first' });
   const { code } = builtins({ agent: { complete: async () => 'CHANGE' } });
   await assert.rejects(() => code['github.look']({ db, run: 'r', ticket: db.ticket('P'), outputs: {} }), e => /make the header blue first/.test(e.sendBack));
+});
+
+test('an outage of the reading call is retried: no change is asked for and nothing is approved', async () => {
+  const w = setup({ reading: null, then: [ok()] });
+  const r = await reply(w, { choice: 'Build look A', text: 'love it' });
+  assert.equal(r.kind, 'transient', JSON.stringify(r));
+  assert.equal(w.heard.draw.length, 1, 'nothing is drawn again');
+  assert.equal(w.heard.build, undefined);
+  assert.equal(w.db.openQuestion('D'), null);
+  w.reading('GO');
+  assert.equal((await w.go()).state, 'done');
+  assert.equal(w.heard.build.length, 1);
+});
+
+for (const choice of ['No border', 'Don\'t round the corners', 'Leave the header plain']) test(`"${choice}" with a picture of its own is a pick, not a refusal`, async () => {
+  const q = look().question;
+  const first = Object.assign(look(), { question: { ...q, choices: [{ label: choice, description: 'A calm board with few lines.', image: 'a.png' }, q.choices[1]] } });
+  const w = setup({ first, then: [ok()] });
+  assert.equal((await reply(w, { choice })).state, 'done');
+  assert.equal(w.heard.build.length, 1);
+  assert.equal(approvedLook(w.db, 'D')?.picked, choice);
+});
+
+test('after a skip the wait says to write in the app, and shows as waiting for the owner', async () => {
+  const w = setup({ reading: 'NONE', then: [ok()] });
+  await reply(w, { text: 'Skip' });
+  assert.match(w.db.waitingStep('D#1').output.error, /in the app.*tracker comment does not/);
+  w.db.moveRun('D#1', ['running'], 'waiting');
+  const why = explainer(w.db, layoutOf([{ id: 'all', catchAll: true, slots: 1 }], 1, [])).explain({ ...w.db.ticket('D'), stage: 'waiting' });
+  assert.match(why.text, /waits for your words/i);
+});
+
+for (const [name, say] of [
+  ['free words with no label', async w => { await w.go(); answer(w.db, 'D', { round: 1, text: 'the first one, looks great' }); }],
+  ['a skip and then the owner\'s approval in the app', async w => {
+    w.reading('NONE'); await w.go(); answer(w.db, 'D', { round: 1, text: 'Skip' }); await w.go();
+    await takeNote(w.db, 'D', { id: 'w1', text: 'approve look A, build it' }); w.reading('GO');
+  }],
+]) test(`${name}, read as approval, is not asked again at the merge`, async () => {
+  const w = whole();
+  await say(w);
+  assert.equal((await w.go()).state, 'done');
+  assert.equal(w.db.entries('D', 'question').length, 1);
+  assert.ok(w.ran.includes('land'));
+});
+
+test('a brand question that shows nothing is not a look: its answer asks for no new pictures', async () => {
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'N', source: 's', title: 'Name the product', job: 'build', intent: 'open' });
+  db.startRun({ id: 'N#1', ticket: 'N', job: 'build' });
+  let turn = 0;
+  const agent = { complete: async () => 'CHANGE', run: async () => {
+    if (turn++) return ok();
+    throw Object.assign(new Error('blocked'), { blocked: true, question: { class: 'brand', text: 'What is the new product name?', suggestion: 'Pick later', evidence: ['e'],
+      choices: [{ label: 'Keep it open', description: 'No name yet.' }, { label: 'Pick later', description: 'The name waits.' }] } });
+  } };
+  const once = () => runJob(db, { run: 'N#1', runbook: { id: 'build', steps: [{ id: 'build', kind: 'agent', index: 'b.md' }] }, ticket: db.ticket('N'), adapters: { agent, tracker: local({ db }) }, code: {}, waits: {} });
+  await once();
+  assert.equal(db.entries('N', 'question')[0].body.class, 'brand');
+  answer(db, 'N', { round: 1, text: 'Call it Harbor' });
+  assert.equal((await once()).state, 'done');
 });

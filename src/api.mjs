@@ -142,7 +142,7 @@ function labeler(db) {
 const PUSHING = /\bgit push\b|\bpush(?:ing|es)?\b/i;
 function holderOf(db, label, r) {
   const d = label.def?.(r.run, r.step), kind = d?.kind, key = String(d?.until ?? d?.run ?? '');
-  if (r.state === 'waiting' && db.openQuestion(r.ticket)) return { holder: 'owner' };
+  if (r.state === 'waiting' && (db.openQuestion(r.ticket) || db.waitingStep(r.run)?.output?.unapproved)) return { holder: 'owner' };
   if ((kind === 'wait' || kind === 'code') && key.startsWith('github.')) return { holder: 'github' };
   if (kind !== 'agent') return { holder: 'engine' };
   if (r.state === 'running' && r.act && r.act_at >= r.at && PUSHING.test(r.act)) return { holder: 'spillproof' };

@@ -363,6 +363,8 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           out = await withDeadline(() => fn(ctx), limit > 0 ? limit + (step.command ? Math.min(limit, 10_000) : 0) : 0, `step ${step.id}`, () => cutByLimit(db, run), 'fatal');
         } else if (step.kind === 'agent') {
           if (!adapters.agent) throw new Error('no agent adapter');
+          // The owner's words on a look are read before the agent starts: an outage of that read is retried with no agent run.
+          await lookOwed(db, ticket.id, sid, adapters.agent.complete && ((...x) => adapters.agent.complete(...x)));
           // Ticket text that changed since the run's last agent step is read again: this step gets the new text and a
           // note says so. Nothing started is cancelled.
           live = db.ticket(ticket.id) ?? ticket;
@@ -660,7 +662,7 @@ async function unapproved(db, { run, runbook, ticket, step, sid, scope, adapters
     return null;
   }
   if (verdict === 'none') {
-    const text = `Nothing is approved: the answer to question ${round} ("${asked}") decides nothing, so ${ticket.id} stays open and is not asked again. It waits for the owner to write on the ticket: approve the look, or say what to change.`;
+    const text = `Nothing is approved: the answer to question ${round} ("${asked}") decides nothing, so ${ticket.id} stays open and is not asked again. It waits for the owner to write on this ticket in the app (a tracker comment does not wake it): approve the look, or say what to change.`;
     const key = `look-owed:${ticket.id}:${round}`;
     if (db.addEntry({ ticket: ticket.id, kind: 'note', key, body: { text } })) try { await adapters.tracker?.comment?.(ticket.id, text, key); } catch {}
     db.setStep(run, sid, 'waiting', { unapproved: round, said: wroteOn(db, ticket.id).length, error: text, until: event('look-approval', { recheck: false }) });
