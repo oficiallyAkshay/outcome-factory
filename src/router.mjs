@@ -749,8 +749,10 @@ function planState(db, L, { fresh = false, resuming = new Set(), alone = false, 
   // and room and extra only fall in the loops, so a ticket they would skip now they skip then too; the side jobs stay.
   const mayPickNow = !(lean || picksOnly) ? () => true : t => { const at = B.route(t); return SIDE_JOBS.has(t.job) || (used[at] < cap[at] && (room > 0 || extra > 0 || off.has(t.id))); };
   // An outcome's review that no slot takes stays in the ready list, so the order it waits in is the order the plan starts it in; the loops below skip it as before.
-  const lifted = new Set(pool.filter(t => HERE_JOBS.has(t.job) && !inc.has(t.id) && !mayPickNow(t)).map(t => t.id));
-  const mayPick = t => lifted.has(t.id) || mayPickNow(t);
+  // One review may start above the heat limit (src/place.mjs aboveCap), so heat's full total does not lift it out of the plan.
+  const hotOk = t => HERE_JOBS.has(t.job) && !inc.has(t.id) && !!seat?.above?.(t);
+  const lifted = new Set(pool.filter(t => HERE_JOBS.has(t.job) && !inc.has(t.id) && !mayPickNow(t) && !hotOk(t)).map(t => t.id));
+  const mayPick = t => lifted.has(t.id) || mayPickNow(t) || hotOk(t);
   planBuilds.scanned += pool.length;
   // The withdraw plan picks no new review: one that waits stops no running work.
   const ready = pool.filter(t => !(fresh && HERE_JOBS.has(t.job) && !inc.has(t.id)) && mayPick(t) && (!alone || inc.has(t.id)) && can(t) && B.route(t) && !(held.has(t.repo ?? '') && !inc.has(t.id) && !busy.has(t.id)) && (inc.has(t.id) || busy.has(t.id) || !B.unplaced(t)) && !(fresh && !inc.has(t.id) && ctx.kids.has(t.id))).sort((a, b) => landsNow.has(b.id) - landsNow.has(a.id) || urgent.has(b.id) - urgent.has(a.id) || keepsHere(b) - keepsHere(a) || rankOf(b) - rankOf(a) || (seat ? stays(b) - stays(a) : 0) || (waitRun.has(a.id) && waitRun.has(b.id) ? bySlot(waitRun.get(a.id), waitRun.get(b.id)) : 0) || turn(a, b));
@@ -783,9 +785,11 @@ function planState(db, L, { fresh = false, resuming = new Set(), alone = false, 
     if (SIDE_JOBS.has(t.job) || lifted.has(t.id)) continue;
     const at = B.route(t);
     const away = off.has(t.id), over = !away && room <= 0;
-    // A review never runs on a burst cell: with the machine total full it waits.
-    if (over && onlyHereJob(t) && used[at] < cap[at]) waits.add(at);
-    if ((over && extra <= 0) || taken.has(t.id) || passed.has(t.id) || refused.has(t.id) || !below(at, t)) continue;
+    // A review never runs on a burst cell: with the machine total full it waits, unless heat is what fills it and no review or proof check
+    // works here: then one review may start above the heat limit (src/place.mjs aboveCap), and it takes nothing of the burst extra.
+    const hot = over && onlyHereJob(t) && !!seat?.above?.(t);
+    if (over && onlyHereJob(t) && used[at] < cap[at] && !hot) waits.add(at);
+    if ((over && extra <= 0 && !hot) || taken.has(t.id) || passed.has(t.id) || refused.has(t.id) || !below(at, t)) continue;
     // The plan places it: a ticket that has run before and has had no change since is refused here, takes no slot, and is reported once.
     if (!inc.has(t.id) && !busy.has(t.id) && ctx.judged.has(t.id)) { const hold = restartHold(db, t, { side: [...OWN_CLOCK], cap: cap[at], placed: true, holding: new Set(running.map(r => r.id)), elsewhere: on => (on.includes(THIS_MACHINE) ? (seat?.far(t) ? (seat.free?.remote ?? 0) > 0 : !!seat && !seat.only(t)) : (seat?.free?.local ?? 0) > 0) }); if (hold) { refused.set(t.id, { code: 'unchanged', ...hold }); continue; } }
     // A waiting run that goes on (L.holds: ticket -> 'remote' | 'local') is asked for the place it holds: a run placed on the
@@ -797,7 +801,7 @@ function planState(db, L, { fresh = false, resuming = new Set(), alone = false, 
     const where = !seat || away || (fresh && seat.far(t)) ? 'any' : inc.has(t.id) ? (held1 ? seat.hold(held1, over) : 'any') : seat(t, over);
     if (!where) { passed.set(t.id, !!seat.far(t)); if (onlyHereJob(t) && seat.hereLimit !== 0) waits.add(at); continue; }
     picks.push({ ticket: t, lane: at, ...(over && { over }) }); used[at]++; taken.add(t.id);
-    if (over) extra--; else if (!away && where !== 'burst') room--; // a burst cell is on Railway: it takes no slot of the total
+    if (hot) { /* above the heat limit: no slot of the total and no extra */ } else if (over) extra--; else if (!away && where !== 'burst') room--; // a burst cell is on Railway: it takes no slot of the total
   }
   return { picks, ready, B, cap, passed, urgent, refused };
 }
