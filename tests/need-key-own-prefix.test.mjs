@@ -1,9 +1,10 @@
-// A question's need lives under its own entry kind, so the needs sweep (src/needs.mjs) neither deletes it nor logs it as a ticket's need.
+// A question's need lives under its own entry kind, so the start's sweep of old need rows (src/old-marks.mjs) neither deletes it nor logs it as a ticket's need.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { settleUnneeded, needOfQuestion } from '../src/questions.mjs';
-import { dropNeeds, NEED_LOG } from '../src/needs.mjs';
+import { NEED_LOG } from '../src/needs.mjs';
+import { dropOldMarks } from '../src/old-marks.mjs';
 
 test('needOfQuestion survives a needs sweep and no needlog key names a ticket:round id', () => {
   let t = 1000;
@@ -13,7 +14,7 @@ test('needOfQuestion survives a needs sweep and no needlog key names a ticket:ro
   settleUnneeded(db);
   const q = db.openQuestion('K-1');
   assert.deepEqual(needOfQuestion(db, 'K-1', q), { kind: 'ticket' });
-  dropNeeds(db, () => false);
+  dropOldMarks(db);
   assert.deepEqual(needOfQuestion(db, 'K-1', q), { kind: 'ticket' });
   assert.deepEqual(db.kvKeys(NEED_LOG).filter(k => /:\d+$/.test(k)), []);
   assert.equal(db.kvKeys('need:').length, 0);

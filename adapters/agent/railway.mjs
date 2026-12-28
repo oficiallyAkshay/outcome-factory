@@ -35,6 +35,7 @@ import { burstCells, limitOf, jobLeft, backgroundOn, backgroundLost, cellSaving,
 import { PLACE } from './remote.mjs';
 import { sleep, HOUR, MINUTE } from '../../src/time.mjs';
 import { OPEN_RUN } from '../../src/stage.mjs';
+import { backoff } from '../../src/until.mjs';
 
 export const API = 'https://backboard.railway.com/graphql/v2';
 const SPEND = 'burst:spend:'; // burst:spend:<burst id> = { ms, at, from, hourMs }: the cell-time the burst ran so far, and in the hour that began at `from`
@@ -273,7 +274,7 @@ function gated(db, api, say) {
     } catch (e) {
       if (!e.limited) throw e;
       const was = db.kvJson(HELD), n = (was?.n ?? 0) + 1;
-      const ms = e.afterMs ?? Math.min(HOUR, MINUTE * 2 ** (n - 1)), until = db.now() + ms;
+      const ms = e.afterMs ?? backoff(n, MINUTE, HOUR), until = db.now() + ms;
       const at = new Date(until).toISOString(), why = `Railway limits the engine's calls (429 Too Many Requests): ${e.afterMs == null ? `the next call goes at ${at}, after a wait of ${Math.round(ms / MINUTE)} minutes` : `Railway asked to wait until ${at}, and no call goes before then`}`;
       db.kvJson(HELD, { until, n, why });
       say(why);
@@ -318,7 +319,7 @@ async function sweep(db, api, say, all = false) {
     // The lag of Railway's list counts from the first stop Railway answered, not from the mark: a stop held back for an hour (a 429 hold,
     // a failing call) is not an hour of lag. A cell whose stop never answered counts from its mark.
     const tries = (c.tries ?? 0) + 1, stopAt = c.stopAt ?? now, askedAt = c.askedAt ?? (asked.has(c.id) ? now : null); // a cell marked dead elsewhere (adapters/agent/cells.mjs) has no stopAt: its stop starts here
-    save(db, { ...c, state: 'leaked', tries, stopAt, ...(askedAt !== null && { askedAt }), nextAt: now + Math.min(HOUR, MINUTE * 2 ** (tries - 1)) });
+    save(db, { ...c, state: 'leaked', tries, stopAt, ...(askedAt !== null && { askedAt }), nextAt: now + backoff(tries, MINUTE, HOUR) });
     if (ids && tries >= 3 && now - (askedAt ?? stopAt) >= LEAK_GRACE && !db.alarms().some(a => a.key === `${LEAK}${c.id}`)) db.alarm({ key: `${LEAK}${c.id}`, text: `Railway did not confirm that the burst cell ${c.id} is gone after its stop (${c.why}). It may still cost money: the engine asks again after a growing wait, at most one hour; check the Railway project.` });
     out.set(c.id, false);
   }

@@ -1,12 +1,13 @@
 // The real browser of a page load (src/page-loads.mjs): a headless Chrome, started for one page and closed after it, driven over its
 // debugging port with the WebSocket of Node. No package is needed. One load is given LOAD_MS in all.
-import { spawn, execFile } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromePath } from '../scripts/chrome.mjs';
 import { LOAD_MS } from './page-loads.mjs';
 import { sleep } from './time.mjs';
+import { launchChrome, openLink } from './cdp-link.mjs';
 
 export const findChrome = (configured, env = process.env) => configured || chromePath(env);
 
@@ -14,7 +15,7 @@ export const findChrome = (configured, env = process.env) => configured || chrom
 export function chromeLoad(chrome, { ms = LOAD_MS } = {}) {
   return async (address, spec) => {
     const dir = mkdtempSync(join(tmpdir(), 'of-page-chrome-'));
-    const child = spawn(chrome, ['--headless=new', '--no-sandbox', '--disable-gpu', '--no-first-run', '--autoplay-policy=no-user-gesture-required', '--remote-debugging-port=0', `--user-data-dir=${dir}`, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
+    const child = launchChrome(chrome, ['--no-sandbox', '--disable-gpu', '--no-first-run', '--autoplay-policy=no-user-gesture-required', `--user-data-dir=${dir}`, 'about:blank'], 0, { stdio: ['ignore', 'ignore', 'pipe'] });
     const end = Date.now() + ms, left = () => Math.max(1, end - Date.now());
     let ws;
     try {
@@ -25,16 +26,8 @@ export function chromeLoad(chrome, { ms = LOAD_MS } = {}) {
         child.once('exit', () => { clearTimeout(t); no(new Error('Chrome ended at once')); });
         child.stderr.on('data', d => { seen += d; const m = /DevTools listening on (ws:\/\/\S+)/.exec(seen); if (m) { clearTimeout(t); ok(m[1]); } });
       });
-      ws = new WebSocket(url);
-      await new Promise((ok, no) => { ws.onopen = ok; ws.onerror = () => no(new Error('no debugging connection')); });
-      let n = 0;
-      const waits = new Map(), events = [];
-      ws.onmessage = ev => { const m = JSON.parse(ev.data); if (m.id && waits.has(m.id)) { waits.get(m.id)(m); waits.delete(m.id); } else if (m.method) events.push(m); };
-      const send = (method, params = {}, sessionId) => new Promise((ok, no) => {
-        const id = ++n, t = setTimeout(() => no(new Error(`${method} timed out`)), left());
-        waits.set(id, m => { clearTimeout(t); m.error ? no(new Error(m.error.message)) : ok(m.result); });
-        ws.send(JSON.stringify({ id, method, params, sessionId }));
-      });
+      ws = await openLink(url, { timeoutMs: left(), commandMs: left() });
+      const send = (method, params, sessionId) => ws.send(method, params, sessionId);
       const { targetId } = await send('Target.createTarget', { url: 'about:blank' });
       const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
       const run = async expression => (await send('Runtime.evaluate', { expression, returnByValue: true }, sessionId)).result?.value;
@@ -61,6 +54,8 @@ export function chromeLoad(chrome, { ms = LOAD_MS } = {}) {
       try { ws?.close(); } catch { /* closed */ }
       child.kill('SIGKILL');
       await new Promise(r => { if (child.exitCode !== null || child.signalCode) r(); else child.once('exit', r); });
+      // A helper of Chrome can hold the error pipe after the browser ended: close this end, so no pipe outlives the load.
+      if (!child.stderr.closed) await new Promise(r => { child.stderr.once('close', r); child.stderr.destroy(); });
       // A helper process of Chrome may still write into the profile folder: a folder left in the temp area never fails a load.
       try { rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch { /* left for the system's temp clean-up */ }
     }

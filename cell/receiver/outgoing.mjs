@@ -5,6 +5,7 @@
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { randomBytes } from 'node:crypto';
 
 const quote = s => `'${String(s).replaceAll("'", "'\\''")}'`;
 // The options of git that take the next word, before the command.
@@ -124,11 +125,30 @@ export function realCommits(why, copies) {
  * Runs what was typed, or refuses it. bin: the folder of the two programs. hooks, common, url, slug, remote, branches: the hooks folder,
  * the git folder, the remote's address, the repository (owner/name), the remote's name and the branches of this session.
  * screenTexts({ texts, own, repos }) and screenCommit({ commit, branch }) give the reason to refuse, or null. Returns the exit code.
+ * limit: { kind(tool, args), take(kind, key) -> the reason to refuse or null, settle(kind, key, { code, err }) }: the turn from the
+ * limiter that each GitHub write and push takes after the screen and before it goes out. With none (a cell, whose own guard holds the
+ * turn), the write goes out as before.
  */
-export async function guard(tool, args, { bin, hooks, common, url, slug, remote = 'origin', branches = [], screenTexts, screenCommit, env = process.env, run = spawnSync, say = t => process.stderr.write(`${t}\n`) }) {
+export async function guard(tool, args, { limit, err = t => process.stderr.write(t), bin, hooks, common, url, slug, remote = 'origin', branches = [], screenTexts, screenCommit, env = process.env, run = spawnSync, say = t => process.stderr.write(`${t}\n`) }) {
 	const real = p => { try { return fs.realpathSync(p); } catch { return p; } }, own = real(bin);
-	const clean = { ...env, PATH: String(env.PATH ?? '').split(path.delimiter).filter(d => d && real(d) !== own).join(path.delimiter) };
+	// With a limit, the job shim's folder goes too: this guard takes the turn itself, and the shim would take a second one.
+	const shim = limit && env.OF_GH_SHIM_DIR ? real(env.OF_GH_SHIM_DIR) : null;
+	const clean = { ...env, PATH: String(env.PATH ?? '').split(path.delimiter).filter(d => d && real(d) !== own && real(d) !== shim).join(path.delimiter) };
 	const start = (list, input) => { const r = run(tool, list, { env: clean, ...(input !== undefined && { input }), stdio: [input === undefined ? 'inherit' : 'pipe', 'inherit', 'inherit'] }); if (r.error) say(`${tool}: ${r.error.message}`); return r.status ?? 1; };
+	// A write takes its turn from the limiter first and tells it how the write ended; its stderr is kept for that and passed on.
+	const sent = async (list, input) => {
+		const kind = limit?.kind(tool, list);
+		if (!kind) return start(list, input);
+		const key = `job:${env.OF_RUN ?? 'run'}:${randomBytes(6).toString('hex')}`;
+		const why = await limit.take(kind, key);
+		if (why) return no(why);
+		const r = run(tool, list, { env: clean, ...(input !== undefined && { input }), encoding: 'utf8', stdio: [input === undefined ? 'inherit' : 'pipe', 'inherit', 'pipe'] });
+		if (r.error) say(`${tool}: ${r.error.message}`);
+		if (r.stderr) err(r.stderr);
+		const code = r.status ?? 1;
+		await limit.settle(kind, key, { code, err: r.stderr ?? r.error?.message ?? '' });
+		return code;
+	};
 	const ask = list => { const r = run('git', list, { env: clean, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }); return r.status === 0 ? r.stdout.trim() : null; };
 	const inRepo = (globals = []) => { const at = ask([...globals, 'rev-parse', '--path-format=absolute', '--git-common-dir']); return !!at && real(at) === real(common); };
 	const no = why => { say(`Outcome Factory refused this ${tool} ${tool === 'gh' ? args.slice(0, 2).join(' ') : 'push'}: ${why}`); return 1; };
@@ -146,21 +166,21 @@ export async function guard(tool, args, { bin, hooks, common, url, slug, remote 
 			if (rest.slice(0, end < 0 ? undefined : end).some(a => a.startsWith('--no-veri'))) return no(`--no-verify skips the hook that reads what goes out. ${NEXT}`);
 			if ([...globals, env.GIT_CONFIG_PARAMETERS ?? ''].some(a => /core\.hookspath/i.test(a))) return no(`another core.hooksPath skips the hook that reads what goes out. ${NEXT}`);
 			// The hooks folder once more, last: it wins over a changed variable or config file.
-			return start([...globals, '-c', `core.hooksPath=${hooks}`, sub, ...rest]);
+			return sent([...globals, '-c', `core.hooksPath=${hooks}`, sub, ...rest]);
 		}
 		const out = ghOut(args, { env });
 		if (!out) return start(args);
 		const mine = out.repos.length ? out.repos.every(r => r === String(slug ?? '').toLowerCase() && r) : inRepo();
 		const why = await screenTexts({ texts: out.texts, own: mine, repos: out.repos });
 		if (why) return no(`${why}. Nothing was sent. Take that out or say it another way, then run the command again.`);
-		if (!out.merge || !mine) return start(args, out.input);
+		if (!out.merge || !mine) return sent(args, out.input);
 		const branch = branches.find(b => out.merge.named.includes(b)) ?? branches[0];
 		// GitHub itself then refuses the merge when the pull request holds another commit than the one read here.
 		const commit = ask(['rev-parse', '--verify', '-q', `${out.merge.commit ?? `refs/remotes/${remote}/${branch}`}^{commit}`]);
 		if (!commit) return no(`the commit to merge is not in this checkout, so it cannot be read. Fetch or push the branch, then name its newest commit: gh pr merge <number> --squash --match-head-commit <commit>`);
 		const bad = await screenCommit({ commit, branch });
 		if (bad) return no(`the pushed commits do not pass the screen: ${bad}. Nothing was merged. Fix the commits as it says, push, then merge the new commit.`);
-		return start(out.merge.commit ? args : [...args, '--match-head-commit', commit], out.input);
+		return sent(out.merge.commit ? args : [...args, '--match-head-commit', commit], out.input);
 	} catch (e) {
 		return no(e.refused ? `${e.message}.` : `what goes out could not be read (${e.message}), so nothing was sent. Try once more; when it stays, end your turn and give this line.`);
 	}
