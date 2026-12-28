@@ -2553,7 +2553,7 @@
                       },
                       "cause": {
                         "type": "object",
-                        "description": "What the question is about, when code can read it: kind (break, hand step, browser, blocker or billing) and key. Tickets that stop for the same cause join one question.",
+                        "description": "What the question is about, when code can read it: kind (break, hand step, browser, blocker, billing or sign-in) and key. Tickets that stop for the same cause join one question.",
                         "properties": {
                           "kind": {
                             "type": "string"
@@ -3485,7 +3485,7 @@
                     "heat": { "$ref": "#/components/schemas/Heat" },
                     "side": {
                       "type": "object",
-                      "description": "The side jobs that run on this machine now, which hold no slot, and their limit (the setting sideJobs).",
+                      "description": "The side jobs that run on this machine now, which hold no slot, and their limit (the setting sideJobs), which counts no review and no proof check.",
                       "properties": {
                         "limit": { "type": "integer" },
                         "runs": { "type": "array", "items": { "type": "object", "properties": { "run": { "type": "string" }, "ticket": { "type": "string" }, "job": { "type": "string" }, "title": { "type": ["string", "null"] }, "repo": { "type": ["string", "null"] }, "lane": { "type": ["string", "null"] }, "step": { "type": ["string", "null"] }, "since": { "type": ["integer", "null"], "description": "Milliseconds since 1970." } } } }

@@ -1,0 +1,1 @@
+The engine now checks the sign-in of an app before a run, counts a good result for 30 minutes and imports the cookies again from the owner's Chrome when the app is signed out. Only a login that stays signed out becomes one question for the site, joined by every ticket that needs it. The question's cause kind `sign-in` is new in the question schema.
