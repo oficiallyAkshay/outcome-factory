@@ -1,0 +1,1 @@
+The reader no longer counts a board as behind when its rows equal a full read and only a change number with no row moved; it waits up to 2 s for the stream only while rows differ, skips a sample when the board keeps moving, keeps at most 16 lists, and the reader trial reads less often while the front catches up.
