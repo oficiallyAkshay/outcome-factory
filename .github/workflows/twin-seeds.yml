@@ -4,7 +4,6 @@ name: twin-seeds
 on:
   schedule: [{cron: "23 3 * * 0"}]
   workflow_dispatch:
-  push: { branches: [of/b-aa9219def313] }
 permissions: { contents: read }
 jobs:
   seed:
