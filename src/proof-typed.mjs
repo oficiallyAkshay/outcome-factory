@@ -20,6 +20,7 @@
 //             locked is true only while they stop the proof from being read (locksReads); a proof holds no tickets
 import { ticketOver } from './stage.mjs';
 import { waitsOn, baseline, stalled } from './proof-panel.mjs';
+import { clock } from './time.mjs';
 
 
 export const SELECT_HELP = 'give "select", a selector code can run: number (a command that prints one number), field:<path> (a JSON field; field:<path>=<text> is 1 when it equals the text), count:<path> (the length of a JSON list) or match:<regex> (the number of lines that match)';
@@ -343,13 +344,14 @@ export function proofState(proof, checkIns, now, { locked = false } = {}) {
   for (const c of values) {
     if (!meets(proof.target, valueOf(proof.target, c.value))) { start = null; done = null; continue; }
     start ??= c;
-    if (!done && c.made - start.made >= span) done = { state: 'met', at: start.made, reason: span ? `held from ${iso(start.made)} to ${iso(c.made)}` : `met by the check-in made ${iso(c.made)}` };
+    if (!done && c.made - start.made >= span) done = { state: 'met', at: start.made, reason: span ? `held from ${iso(start.made, now)} to ${iso(c.made, now)}` : `met by the check-in made ${iso(c.made, now)}` };
   }
   if (done) return done;
-  if (span && start) return { state: 'waiting', at: start.made, reason: `held since ${iso(start.made)}, until ${iso(start.made + span)}`, waitsOn: 'window' };
+  if (span && start) return { state: 'waiting', at: start.made, reason: `held since ${iso(start.made, now)}, until ${iso(start.made + span, now)}`, waitsOn: 'window' };
   return values.length ? { state: 'waiting', reason: 'no check-in has met the target yet', waitsOn: 'target' } : { state: 'waiting', reason: 'no check-in yet', waitsOn: 'first-check' };
 }
-const iso = ms => new Date(ms).toISOString().slice(0, 16).replace('T', ' ');
+
+const iso = (ms, now) => clock(ms, { day: true, now });
 
 // How a prompt asks an agent for a proof (the planner, the review): one text, so each writes what proofFaults reads. Its standard
 // is that the cell counts what the goal names, cases are counted and not time, and a proof measures from its filing.

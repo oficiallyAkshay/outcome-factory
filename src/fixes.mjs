@@ -13,7 +13,7 @@ import { ended as done } from './board-facts.mjs';
 import { lockOf } from './proof-typed.mjs';
 import { sameFault, evidenceLines, untypedRecord } from './fault-record.mjs';
 import { scrub } from './secrets.mjs';
-import { DAY } from './time.mjs';
+import { DAY, clock } from './time.mjs';
 
 const lineId = l => l.key ?? `#${l.line}`;
 // A fix ticket that ended, unless the engine opened it again and the tracker has not taken that yet.
@@ -116,7 +116,7 @@ export const FIXES = {
     // A red read after a merge names the last change under the line (src/proof-why.mjs lastMerged), the likely cause, with the
     // facts its stored merge holds and nothing more.
     body: f => [f.body, f.merged?.ticket && Number.isInteger(f.merged.number)
-      ? `The last change under this line was ${f.merged.ticket} (pull request ${f.merged.repo ? `${f.merged.repo} ` : ''}#${f.merged.number}), merged ${f.merged.at}. This failure may come from it.`
+      ? `The last change under this line was ${f.merged.ticket} (pull request ${f.merged.repo ? `${f.merged.repo} ` : ''}#${f.merged.number}), merged ${Number.isFinite(Date.parse(f.merged.at)) ? clock(Date.parse(f.merged.at), { day: true }) : f.merged.at}. This failure may come from it.`
       : ''].filter(Boolean).join('\n\n'),
   },
   // A proof code cannot read, six times in a row for one cause or for a day on a daily proof, once every ticket under its line is
@@ -151,7 +151,7 @@ export const FIXES = {
     title: f => `${(f.priors?.length ?? 0) >= 2 ? ALARM_REDESIGN : ALARM_FIX} ${f.cause}`,
     body: f => [`The engine alarm cause ${f.cause} keeps coming back: ${f.why}.`,
       `Keys: ${f.keys.join(', ')}`, ...f.texts.map(x => `Text: ${x}`),
-      `Raised ${f.raises} times, recovered ${f.recoveries} times in 24 hours; first at ${new Date(f.first).toISOString()}, last at ${new Date(f.last).toISOString()}.`,
+      `Raised ${f.raises} times, recovered ${f.recoveries} times in 24 hours; first at ${clock(f.first, { day: true })}, last at ${clock(f.last, { day: true })}.`,
       (f.priors?.length ?? 0) >= 2 ? `Two fixes are done (${f.priors.join(', ')}) and the cause still returns, so a third patch of the symptom is not filed. Redesign at the cause.` : null,
       f.prior ? `The earlier fix ${f.prior} is done and the engine has restarted since, yet the cause is raised again. Find what that fix missed.` : null,
       'Find why this alarm keeps firing and fix that cause.',

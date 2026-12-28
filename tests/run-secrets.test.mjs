@@ -10,6 +10,8 @@ import { opReader, guardedReader, secretEnv, secretFaults, mask, forget, MASK, T
 import { remoteCall } from '../adapters/agent/remote.mjs';
 import { EventEmitter } from 'node:events';
 
+process.env.TZ = 'UTC'; // clock texts are in the machine's zone (src/time.mjs)
+
 const VALUE = 'made-up-read-key-0000aaaa', ID = 'made-up-project-77';
 const ITEM = { env: 'ANALYTICS_KEY', vault: 'Shared', item: 'Analytics (US, project 1)', field: 'read key' };
 const PROJECT = { env: 'ANALYTICS_PROJECT', vault: 'Shared', item: 'Analytics (US, project 1)', field: 'project id' };
@@ -140,7 +142,7 @@ test('after a refusal for the read limit, ten more reads make no call to 1Passwo
   for (let i = 0; i < 10; i++) await assert.rejects(read(ref), e => e.limited && e.retryAt > t);
   assert.equal(calls.length, 1);
   assert.equal(alarms.length, 1);
-  assert.match(alarms[0].text, /is tried before 1970-01-01T01:16:40/);
+  assert.match(alarms[0].text, /is tried before 1:16 AM on 1 Jan 1970/);
   assert.ok(limitHeld(t));
   t += 2 * 3600_000; // after the end, one read is tried again
   await assert.rejects(read(ref), e => e.limited);

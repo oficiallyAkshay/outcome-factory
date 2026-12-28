@@ -49,7 +49,7 @@ import { coverFaults, writeProofs, writeReasons } from './proof-write.mjs';
 import { typedView, withEngine, fixesDone } from './proof-typed.mjs';
 import { isOutcome } from './board-facts.mjs';
 import { goalDate } from './proof-panel.mjs';
-import { DAY } from './time.mjs';
+import { DAY, clock } from './time.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { proveLines, stateOf } from './proof-watch.mjs';
 import { isDocument, DOCUMENT_TYPE, withReplaced, documentsOf, textOf } from './documents.mjs';
@@ -381,7 +381,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
   let order = laneOrder ?? []; // the saved list order of the work streams (PUT /api/lanes/order): reads only, never the scheduler
   const capacityUntil = () => { const t = db.capacityUntil(); return t > db.now() ? t : null; };
   // The one pause is the controller's: the engine passes `paused`, a function that asks it. A file the watcher has not accepted is no pause.
-  const isPaused = () => facts().paused || (capacityUntil() ? `starts wait until ${new Date(capacityUntil()).toISOString()}, capacity` : db.guardReason() || false);
+  const isPaused = () => facts().paused || (capacityUntil() ? `starts wait until ${clock(capacityUntil(), { now: db.now() })}, capacity` : db.guardReason() || false);
   // The heat of each machine (src/controller.mjs checkHeat): the machines that are hot, by the name a reason gives them, and the
   // Settings slots and the slots each machine may fill now, `local` for this machine and `remote` for the other one (with remote slots on).
   const heatView = () => {
@@ -806,7 +806,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       if (CLOSED_STAGE.includes(t.stage)) throw httpError(409, `${t.id} is ${t.stage}: its lines are closed`);
       if (l.state === 'met') throw httpError(409, `line ${l.line} is already met`);
       const reason = b.reason.trim(), at = db.now();
-      db.judgeLines(params.id, 'owner', [{ line: l.line, state: 'met', value: 'waived', evidence: `Marked met by the owner on ${new Date(at).toISOString()}: ${reason}`, settled: { kind: 'waived', ticket: params.id, round: null, by: 'owner', at, reason }, at }]);
+      db.judgeLines(params.id, 'owner', [{ line: l.line, state: 'met', value: 'waived', evidence: `Marked met by the owner at ${clock(at, { day: true, now: at })}: ${reason}`, settled: { kind: 'waived', ticket: params.id, round: null, by: 'owner', at, reason }, at }]);
       db.wake();
       json(res, 200, { line: l.line, state: 'met', settled: db.lines(params.id).find(x => x.line === l.line).settled });
     } },

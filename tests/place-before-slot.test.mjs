@@ -100,7 +100,7 @@ test('a ticket says the other machine is on hold, why and until when, whatever i
   for (const id of ['a1', 'p1']) {
     const text = w.why(id);
     assert.ok(text.startsWith('waits for a free slot on the other machine: the other machine takes no new run now (on hold: the job service is at capacity, until '), text);
-    assert.match(text, / UTC\)$/);
+    assert.match(text, /until \d{1,2}:\d{2} [AP]M on \d{1,2} [A-Z][a-z]{2}(?: \d{4})?\)$/);
     assert.ok(!text.includes('may run only'), text);
   }
 });

@@ -9,6 +9,8 @@ import { createController } from '../src/controller.mjs';
 import { builtins } from '../src/steps.mjs';
 import { findingsOf, watcherOf, posthogLook, POSTHOG_RUNBOOK, JOB } from '../src/posthog-watch.mjs';
 
+process.env.TZ = 'UTC'; // clock texts are in the machine's zone (src/time.mjs)
+
 const HOUR = 3_600_000, MIN = 60_000, T0 = Date.UTC(2026, 11, 12, 12);
 const at = ms => new Date(ms).toISOString().replace('T', ' ').replace('Z', '000');
 const H = h => at(T0 - h * HOUR); // h hours before the look
@@ -199,7 +201,7 @@ test('a look missed while the engine was down raises one board question naming t
   await c.tick();
   const q = db.entries('W', 'question');
   assert.equal(q.length, 1, 'one question');
-  assert.match(q[0].body.text, /Watcher W has had no good look since 2026-12-12 12:00 UTC/);
+  assert.match(q[0].body.text, /Watcher W has had no good look since 12:00 PM on 12 Dec/);
 });
 
 test('the routed agent of a factory with repositories reads the watcher\'s vault item, under the same vault guard', async () => {

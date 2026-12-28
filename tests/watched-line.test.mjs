@@ -14,6 +14,8 @@ import { builtins } from '../src/steps.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 import { typedProof } from './fixtures/proof.mjs';
 
+process.env.TZ = 'UTC'; // clock texts are in the machine's zone (src/time.mjs)
+
 const T0 = Date.UTC(2026, 11, 20, 15);
 const BODY = '## Done when\n- Ship the editor\n  The editor ships.\n- Merges are read\n  Another person merges the pull requests.';
 const live = { streamOf: () => ({ id: 's', mode: 'live' }), repos: ['r'] };
@@ -38,7 +40,7 @@ test('an outcome whose last open line has a scheduled proof and no ticket reads 
   assert.equal(c.lines[1].reason.code, 'watching');
   const l = db.lines('G')[1], next = nextCheckOf(db, 'G', l);
   assert.equal(next.kind, 'clock');
-  assert.equal(watchingText(l, next), `Watching: pull requests merged by another person, next look ${new Date(next.at).toISOString().slice(0, 16).replace('T', ' ')} UTC`);
+  assert.match(watchingText(l, next), /^Watching: pull requests merged by another person, next look \d{1,2}:\d{2} [AP]M on \d{1,2} [A-Z][a-z]{2}(?: \d{4})?$/);
   const read = await countProofs(db, 'G#proof-1', db.ticket('G'), { due: { proofs: [{ line: 2 }] }, read: { checkIns: [{ line: 2, value: 3 }] } }, adapters);
   assert.deepEqual(read.met, [2]);
   assert.equal(watchedLine(db.lines('G')[1], db.lines('G')), false, 'a met line is no longer watched');
@@ -78,7 +80,7 @@ test('the API gives a watched line its watching text with its next look', async 
     const t = await (await fetch(`http://127.0.0.1:${srv.address().port}/api/tickets/G`)).json();
     const l = t.lines.find(x => x.line === 2);
     assert.equal(l.reason.code, 'watching');
-    assert.match(l.reason.text, /^Watching: pull requests merged by another person, next look \d{4}-\d\d-\d\d \d\d:\d\d UTC$/);
+    assert.match(l.reason.text, /^Watching: pull requests merged by another person, next look \d{1,2}:\d{2} [AP]M on \d{1,2} [A-Z][a-z]{2}(?: \d{4})?$/);
     assert.ok(!(t.filing?.lines ?? []).includes(2), 'the watched line is not at fault in the filing');
   } finally { srv.close(); }
 });

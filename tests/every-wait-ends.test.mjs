@@ -12,6 +12,8 @@ import { untilFault, holdWait, HOLD_MAX } from '../src/until.mjs';
 import { explainer } from '../src/router.mjs';
 import { layoutOf } from '../src/lanes.mjs';
 
+process.env.TZ = 'UTC'; // clock texts are in the machine's zone (src/time.mjs)
+
 const MIN = 60_000, DAY = 24 * 3600_000;
 const FAULT = 'linear: Argument Validation Error';
 const crash = { id: 'crash', steps: [{ id: 'make', kind: 'code', run: 'make' }, { id: 'push', kind: 'code', run: 'push' }] };
@@ -217,8 +219,8 @@ test('the card says what ends each kind of wait, read from its way out', () => {
   assert.equal(why('W-4', { wake: ['pr.opened'], until: { kind: 'event', events: ['pr.opened'] } }), 'waits for pr.opened');
   assert.equal(why('W-5', { until: { kind: 'event', events: [] } }), 'waits at step crash/push');
   assert.equal(why('W-6', { release: { tool: 'tidy-tool', machine: 'build Mac', version: '0.2.1' }, until: { kind: 'event', events: ['release-wait'], recheck: false } }), 'waits for tidy-tool 0.2.1 on build Mac');
-  assert.equal(why('W-7', { failure: { error: FAULT }, holds: 2, until: { kind: 'time', at } }), `runs its step again at 18:40 UTC after a failure: ${FAULT}`);
-  assert.equal(why('W-8', { until: { kind: 'time', at } }), 'waits until 18:40 UTC at step crash/push');
+  assert.equal(why('W-7', { failure: { error: FAULT }, holds: 2, until: { kind: 'time', at } }), `runs its step again at 6:40 PM after a failure: ${FAULT}`);
+  assert.equal(why('W-8', { until: { kind: 'time', at } }), 'waits until 6:40 PM at step crash/push');
   assert.match(why('W-9', { kind: 'transient', error: 'socket hang up', until: { kind: 'time', at } }), /waits out a fault, then tries again: socket hang up/);
   // A try the fault sends on at once (live, 2026-12-22: the other machine's job service was out) waits for nothing but a cell.
   assert.equal(why('W-11', { kind: 'transient', error: 'the job service did not answer', until: { kind: 'time', at: db.now() } }), 'tries again when a cell is free: the job service did not answer');

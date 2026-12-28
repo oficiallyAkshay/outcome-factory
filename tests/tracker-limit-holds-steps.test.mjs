@@ -66,7 +66,7 @@ test('a run that waits on a GitHub rate limit stops no other ready build, and th
   assert.ok(h.seen.includes('A-2'), 'a build of the same repository starts');
   assert.equal(h.db.guardReason(), null, 'no machine-wide pause is named');
   assert.equal(h.db.runsIn('waiting').length, 1, 'the limited step still waits');
-  assert.match(h.db.alarms().find(a => a.key === 'engine:github-limit')?.text ?? '', /^GitHub rate limit until \d\d:\d\d UTC: steps that need GitHub wait, new builds start\.$/);
+  assert.match(h.db.alarms().find(a => a.key === 'engine:github-limit')?.text ?? '', /^GitHub rate limit until \d{1,2}:\d{2} [AP]M(?: on \d{1,2} [A-Z][a-z]{2}(?: \d{4})?)?: steps that need GitHub wait, new builds start\.$/);
 });
 
 test('a run that waits on a failed GitHub token pool stops no other ready build', async () => {
@@ -108,7 +108,7 @@ test('a tracker answer before the retry time wakes the waiting step at once', as
   await h.settle();
   assert.equal(h.seen.filter(x => x === 'A-1').length, 1, 'while the tracker stays limited, the step waits for its retry time');
   const line = h.db.alarms().find(a => a.key === 'engine:tracker-limit');
-  assert.match(line?.text ?? '', /^linear rate limit until \d\d:\d\d UTC: .* Most calls in the last hour: issues \(812\)\.$/, 'the board names the limit, its end and the top caller');
+  assert.match(line?.text ?? '', /^linear rate limit until \d{1,2}:\d{2} [AP]M(?: on \d{1,2} [A-Z][a-z]{2}(?: \d{4})?)?: .* Most calls in the last hour: issues \(812\)\.$/, 'the board names the limit, its end and the top caller');
   assert.ok(probes >= 1, 'the tracker is asked while a step waits on it');
   answers = true; h.advance(60_000);
   await h.settle();

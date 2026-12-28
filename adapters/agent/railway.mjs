@@ -33,7 +33,7 @@ import { runTree } from '../exec.mjs';
 import { openBurst, closeBurst, stopBurst, cellMajor, cellStarted, railwayHeld, CELL, WANT, LOST, JOB, COST, HELD } from '../../src/burst.mjs';
 import { burstCells, limitOf, jobLeft, cellSaving, CELLSAVE } from './cells.mjs';
 import { PLACE } from './remote.mjs';
-import { sleep, HOUR, MINUTE } from '../../src/time.mjs';
+import { sleep, HOUR, MINUTE, clock } from '../../src/time.mjs';
 import { OPEN_RUN } from '../../src/stage.mjs';
 import { backoff } from '../../src/until.mjs';
 
@@ -102,7 +102,7 @@ function waitOf(h) {
 export function railwayApi({ api = API, project, environment, service, token, fetch = globalThis.fetch, upload, image, was, run = runTree, wait = 2000, tries = 30, now = Date.now, log = () => {} }) {
   let heldUntil = 0, fetchedAt = -Infinity;
   const ask = async (query, variables) => {
-    if (now() < heldUntil) throw Object.assign(new Error(`Railway asked to wait until ${new Date(heldUntil).toISOString()} (too many calls): no call made`), { held: true });
+    if (now() < heldUntil) throw Object.assign(new Error(`Railway asked to wait until ${clock(heldUntil, { now: now() })} (too many calls): no call made`), { held: true });
     const t = await token();
     let res, body;
     try {
@@ -275,7 +275,7 @@ function gated(db, api, say) {
       if (!e.limited) throw e;
       const was = db.kvJson(HELD), n = (was?.n ?? 0) + 1;
       const ms = e.afterMs ?? backoff(n, MINUTE, HOUR), until = db.now() + ms;
-      const at = new Date(until).toISOString(), why = `Railway limits the engine's calls (429 Too Many Requests): ${e.afterMs == null ? `the next call goes at ${at}, after a wait of ${Math.round(ms / MINUTE)} minutes` : `Railway asked to wait until ${at}, and no call goes before then`}`;
+      const at = clock(until, { now: db.now() }), why = `Railway limits the engine's calls (429 Too Many Requests): ${e.afterMs == null ? `the next call goes at ${at}, after a wait of ${Math.round(ms / MINUTE)} minutes` : `Railway asked to wait until ${at}, and no call goes before then`}`;
       db.kvJson(HELD, { until, n, why });
       say(why);
       throw Object.assign(e, { held: true });

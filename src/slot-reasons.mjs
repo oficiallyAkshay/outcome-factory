@@ -7,6 +7,7 @@ import { REASON_CODES, READY_CODES } from './router.mjs';
 import { placesLeft } from '../adapters/agent/cells.mjs';
 import { SIDE_JOBS } from './job-kinds.mjs';
 import { CLOSED_TICKET } from './stage.mjs';
+import { clock } from './time.mjs';
 
 export const SLOT_CODES = ['starts-next', 'no-ready-ticket', 'none-may-run-here', 'machine-down', 'over-load', 'no-fresh-sheet', 'heat'];
 export const KINDS = { local: ENGINE, remote: OTHER, burst: RAILWAY };
@@ -44,7 +45,7 @@ export function whyView(db, { view, explain, remote, heat = null, all = db.ticke
     let spare = rows.filter(r => r === null).length - cut;
     while (spare-- > 0) {
       let code, why, ticket = null, by = null;
-      if (kind === 'remote' && Number(view.remoteDownUntil) > now) ({ code, why } = { code: 'machine-down', why: `the other machine takes no new run until ${new Date(view.remoteDownUntil).toISOString().slice(0, 16).replace('T', ' ')} UTC${view.remoteDownReason ? `: ${view.remoteDownReason}` : ''}` });
+      if (kind === 'remote' && Number(view.remoteDownUntil) > now) ({ code, why } = { code: 'machine-down', why: `the other machine takes no new run until ${clock(view.remoteDownUntil, { day: true, now })}${view.remoteDownReason ? `: ${view.remoteDownReason}` : ''}` });
       else if (kind === 'remote' && view.remoteHeldFor) ({ code, why } = { code: 'over-load', why: 'the other machine is over its load guard, so no new run goes there' });
       else if (!waiting.length) ({ code, why } = { code: 'no-ready-ticket', why: 'no ticket is ready to start' });
       else {

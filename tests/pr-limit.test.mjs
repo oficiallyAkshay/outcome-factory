@@ -28,7 +28,7 @@ test('the wait doubles to 30 minutes, with one try for each', () => {
   for (let i = 0; i < 5; i++) {
     waits.push(prLimitSettle(f.db, 'r1', new Error(WORDS)).retryAt - f.now());
     const held = prLimitHold(f.db, 'r2');
-    assert.match(held.message, /^GitHub takes no new pull requests for now.*the next try is at \d\d:\d\d UTC\.$/);
+    assert.match(held.message, /^GitHub takes no new pull requests for now.*the next try is at \d{1,2}:\d{2} [AP]M(?: on \d{1,2} [A-Z][a-z]{2}(?: \d{4})?)?\.$/);
     assert.ok(isGithubLimit(held));
     f.at(waits.at(-1));
     assert.equal(prLimitHold(f.db, 'r1'), null, 'one try');

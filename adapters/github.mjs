@@ -10,14 +10,14 @@ import { StringDecoder } from 'node:string_decoder';
 import { logArgs, diffSplitter } from '../src/screen.mjs';
 import { write, refuseSkipped } from '../src/github-write.mjs';
 import { classify as classifyError, isRateFault, isServerFault, mainUnread } from '../src/error-kind.mjs';
-import { sleep } from '../src/time.mjs';
+import { sleep, clock } from '../src/time.mjs';
 import { gateOf } from '../src/gate-of.mjs';
 import { lastTry, UNSTABLE } from '../src/second-try.mjs';
 import { onceALook, keepLook, forgetLook } from '../src/one-look.mjs';
 
 export class RateLimited extends Error {
   constructor(retryAt) {
-    super(`GitHub API rate limit low; retry after ${new Date(retryAt).toISOString()}`);
+    super(`GitHub API rate limit low; retry after ${clock(retryAt)}`);
     this.rateLimited = true;
     this.github = true; // the host's limit: it holds the steps that need the host, never a new run (src/controller.mjs)
     this.retryAt = retryAt;
