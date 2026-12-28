@@ -1688,7 +1688,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
         const unread = r.unread === true, skipped = typeof r.skipped === 'string', made = madeAt(r.made ?? (unread || skipped ? now() : undefined));
         if (!Number.isFinite(made)) throw new Error(`a check-in of ${outcome} line ${line} has no time its proof was made`);
         const body = { line: sampleLine(l), value: unread || skipped ? null : r.value ?? null, source: r.source ?? (l.proof ? sourceText(l.proof) : null), made,
-          ...(unread ? { unread: true, reason: r.reason ?? null, ...(typeof r.code === 'string' ? { code: r.code } : {}) } : {}), ...(skipped ? { skipped: r.skipped } : {}), ...(r.manual ? { manual: true } : {}), ...(r.saw ? { saw: r.saw } : {}), ...(Array.isArray(r.items) ? { items: r.items } : {}), ...(r.itemsCut > 0 ? { itemsCut: r.itemsCut } : {}), ...(Number.isFinite(r.began) ? { began: r.began } : {}) };
+          ...(unread ? { unread: true, reason: r.reason ?? null, ...(typeof r.code === 'string' ? { code: r.code } : {}) } : {}), ...(skipped ? { skipped: r.skipped } : {}), ...(r.manual ? { manual: true } : {}), ...(r.by === 'owner' ? { by: 'owner' } : {}), ...(r.saw ? { saw: r.saw } : {}), ...(Array.isArray(r.items) ? { items: r.items } : {}), ...(r.itemsCut > 0 ? { itemsCut: r.itemsCut } : {}), ...(Number.isFinite(r.began) ? { began: r.began } : {}) };
         const key = `${samplePrefix(outcome, l)}${made}`;
         if (api.addEntry({ ticket: outcome, kind: 'sample', key, body })) return n + 1;
         if (!unread) api.addEntry({ ticket: outcome, kind: 'sample', key: `${key}@${now()}`, body });
@@ -2275,8 +2275,11 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     limitFaults: ({ service, kind, since = 0 } = {}) => st('SELECT service, kind, run, cause, at FROM limiter_faults WHERE at>=? ORDER BY id').all(since)
       .filter(x => (!service || x.service === service) && (!kind || x.kind === kind)),
     // The limiter's record, oldest first: { service, kind, event, at }; narrowed by service, kind, event and a time to start from.
-    limitLogs: ({ service, kind, event, since = 0 } = {}) => st('SELECT service, kind, event, at FROM limiter_log WHERE at>=? ORDER BY id').all(since)
-      .filter(x => (!service || x.service === service) && (!kind || x.kind === kind) && (!event || x.event === event)),
+    limitLogs: ({ service, kind, event, since = 0 } = {}) => st(`SELECT service, kind, event, at FROM limiter_log WHERE at>=? ${service ? 'AND service=?' : ''} ${kind ? 'AND kind=?' : ''} ${event ? 'AND event=?' : ''} ORDER BY id`)
+      .all(since, ...[service, kind, event].filter(Boolean)),
+    // Rows of the limiter's three tables older than `before` go; an ask not yet opened is kept while it is still asked.
+    limitPrune: before => st('DELETE FROM limiter_log WHERE at<?').run(before).changes + st('DELETE FROM limiter_faults WHERE at<?').run(before).changes
+      + st('DELETE FROM limiter_asks WHERE asked<?').run(before).changes,
     kv(name, value) {
       const sk = slotKey(name), row = sk && st('SELECT slot FROM runs WHERE id=?').get(sk[1]);
       if (row) {
