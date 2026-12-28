@@ -89,3 +89,24 @@ export async function watcherTrialAtStart({ guard, root, run }) {
   await runWatcherTrial({ guard, ...(run ? { run } : {}) });
   return guard.active('watcher') ? 'new' : 'old';
 }
+
+// A job the watcher still lists although its leader is gone, while a process of its group lives: the pass ends these each second, so one
+// still there after a short wait is a process of an ended job left alive.
+const groupAlive = g => { try { process.kill(-g, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+function leftOver(dir) {
+  let list; try { list = JSON.parse(readFileSync(listFile(dir), 'utf8')); } catch { return 0; }
+  return Object.entries(list.jobs ?? {}).filter(([k, e]) => !alive(Number(k)) && Object.keys(e.groups ?? {}).some(g => groupAlive(Number(g)))).length;
+}
+
+// One live reading of the watcher beside `dir`: one watcher runs, it holds little, and no job it lists has ended with a process left.
+// Written to the trial file while the change is on. Never throws.
+export async function watcherReading(guard, dir, { wait = 2000 } = {}) {
+  if (!guard.active('watcher')) return null;
+  try {
+    const w = running(dir);
+    let orphans = leftOver(dir);
+    if (orphans) { await sleep(wait); orphans = leftOver(dir); }
+    guard.reading('watcher', { ...READERS.watcher({ watchers: w ? 1 : 0, bytes: w ? await rssOf(w.pid) : 0, orphans }), each: true });
+  } catch (e) { guard.reading('watcher', { ok: false, detail: `the reading failed: ${String(e?.message ?? e).slice(0, 120)}`, each: true }); }
+  return true;
+}

@@ -88,7 +88,7 @@ import { reportsMissing } from '../src/report.mjs';
 import { raiseInstructionAlarms, checkInstructions } from '../src/instructions.mjs';
 import { privateWords, screenHistory, screenState } from '../src/screen.mjs';
 import { exec, runTree } from '../adapters/exec.mjs';
-import { checkBrowser, reapBrowser, tabCloser, lookAt } from '../src/signed-in-browser.mjs';
+import { checkBrowser, reapBrowser, tabCloser, lookAt, startupCleanup, watchBrowser } from '../src/signed-in-browser.mjs';
 import { browserCheckLive, exitCode as liveExitCode } from '../src/browser-live-check.mjs';
 import { settleStrays } from '../src/strays.mjs';
 import { landStale } from '../src/stale-prs.mjs';
@@ -111,7 +111,7 @@ import { runChangesTrial, cleanTrialCopies } from '../src/trial-changes.mjs';
 import { runReaderTrial, readerHoldBack } from '../src/trial-reader.mjs';
 import { runLightWindowTrial, runSleepTrial, liveReading, windowTrialAtStart } from '../src/trial-window.mjs';
 import { startQueue } from '../src/start-queue.mjs';
-import { runWatcherTrial, watcherTrialAtStart } from '../src/trial-watcher.mjs';
+import { runWatcherTrial, watcherTrialAtStart, watcherReading } from '../src/trial-watcher.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
 import { receiptText } from '../src/filing-door.mjs';
 import { linear } from '../adapters/tracker/linear.mjs';
@@ -582,7 +582,7 @@ const commands = {
     tickFinished(b.db); // the clock of the stalled-tick check starts with the engine
     attachOutbound(b.db); // the timed calls log each refused answer to this database (src/outbound.mjs)
     const work = tracker(); // the periodic chains below: a stop or a restart waits for them (bounded) before the database closes
-    // The four start trials run one after another, after a pause (src/start-queue.mjs), not together beside the first pass.
+    // The start trials run one after another, after a pause (src/start-queue.mjs), not together beside the first pass.
     const trials = [];
     // An update that changed the jobs files leaves the switch on with a stale record: the old start runs while the trial runs again here, by itself.
     trials.push(() => { const g = trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) });
@@ -595,6 +595,9 @@ const commands = {
     // The hidden-window trial: a start with no valid record for its files runs it on a copy and writes the sleep section of the trial file.
     trials.push(() => { const g = trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) });
       return work.track('sleep-trial', () => windowTrialAtStart({ guard: g, name: 'sleep', dbFile: b.cfg.db, lanes: b.cfg.lanes }).then(r => console.log(new Date().toISOString(), `sleep trial at start: ${r} way`), e => console.error(`sleep trial: ${e.message}`)))(); });
+    // The light-window trial the same way: a start with no valid record for its files runs it on a copy and, on a pass, switches it on.
+    trials.push(() => { const g = trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) });
+      return work.track('light-window-trial', () => windowTrialAtStart({ guard: g, name: 'light-window', dbFile: b.cfg.db, lanes: b.cfg.lanes }).then(r => console.log(new Date().toISOString(), `light-window trial at start: ${r} way`), e => console.error(`light-window trial: ${e.message}`)))(); });
     const trialQueue = startQueue(trials);
     const sched = scheduler(); // owns every timer, the config watch and the event listener; stop and restart close it first
     // Every deadline arms its own wake-up: after each tick one timer is set for the earliest due time the controller
@@ -784,11 +787,16 @@ const commands = {
     const memoryLog = () => { try { logMemory(logFile(b.cfg.db), reading(readMemory({ serve: process.pid }), Date.now(), engineCpu())); } catch (e) { console.error(`memory log: ${e.message}`); } };
     sched.interval(memoryLog, MEMORY_EVERY_MS).unref();
     const closeTabs = tabCloser(() => b.cfg.adapters?.agent?.browser);
-    sched.interval(() => { reapBrowser(b.cfg.adapters?.agent?.browser).catch(e => console.error(`browser: ${e.message}`)); closeTabs(); }, 60_000).unref(); // the browser the engine started: ended once no run has used it for a while, and the tabs jobs left open closed
+    // Runs the engine still holds (a step id starts with its run's id): a killed run's tabs, downloads and line are finished at the start.
+    const holding = { has: id => { try { return b.db.openRuns().some(r => String(id).startsWith(r.id)); } catch { return true; } } };
+    startupCleanup(b.cfg.adapters?.agent?.browser, { running: holding, stateDir: dirname(b.cfg.db) }).catch(e => console.error(`browser start clean-up: ${e.message}`));
+    const watched = {};
+    sched.interval(() => { reapBrowser(b.cfg.adapters?.agent?.browser).catch(e => console.error(`browser: ${e.message}`)); closeTabs(); watchBrowser(b.cfg.adapters?.agent?.browser, watched).catch(e => console.error(`browser: ${e.message}`)); }, 60_000).unref(); // the browser the engine started: ended once no run has used it for a while, and the tabs jobs left open closed
     // Each hour while the worker's browser runs: the quiet checks, one line in browser-starts.jsonl, and an end plus the alarm when one fails.
     sched.interval(async () => { try { await lookAt(b.cfg.adapters?.agent?.browser ?? {}, 'hourly', { deps: { stateDir: dirname(b.cfg.db) } }); } catch (e) { if (e?.browserDown) fault(b.db, 'browser', e); else console.error(`browser: ${e.message}`); } }, 60 * 60_000).unref();
     trialGuard({ file: trialFile(b.cfg.db), root }).register();
     for (const name of ['light-window', 'sleep']) { const g = trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) }); sched.interval(serial(e => console.error(`${name} reading: ${e.message}`))(() => liveBase && liveReading(g, name, liveBase, token)), 60_000).unref(); }
+    { const g = trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) }); sched.interval(serial(e => console.error(`watcher reading: ${e.message}`))(() => watcherReading(g, dirname(resolve(b.cfg.db)))), 60_000).unref(); }
     const watch = {};
     sched.interval(() => watchTick(b.db, b.cfg.policy.recheck, watch), 30_000).unref(); // a tick chain that hangs raises an alarm of its own
     sched.interval(() => { try { faults.watch(b.db, b.cfg).catch(() => {}); } catch (e) { console.error(`fault watch: ${e.message}`); } }, 60_000).unref(); // loop, stuck run, idle engine
