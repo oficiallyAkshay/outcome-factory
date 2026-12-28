@@ -571,6 +571,8 @@ export function createController(db0, cfg) {
   async function sweep() {
     await savesBeside();
     clearMendedSaves();
+    // The kept folder of a ticket that is done, cancelled or gone is no longer read by any resume: it goes with the sweep, on no timer of its own.
+    try { adapters.agent?.sweepKept?.({ over: id => ticketOver(db0.ticket(id)) }); } catch (e) { log(`kept folders not removed: ${e.message ?? e}`); }
     if (!adapters.agent?.finish) return;
     const since = Number(db.meta('swept_at') ?? db.now() - pol('sweepLookback')), mark = db.now();
     // A done run is here too: its job may have died between the end of the run and the removal.
@@ -1381,6 +1383,8 @@ export function createController(db0, cfg) {
       if (hold.quiet || db.kv(key) !== null) continue; // a hold that names what it waits for (order, heat) is a wait, no fault
       db.kv(key, '1');
       const found = { where: 'engine', kind: 'restart-unchanged', cause: `The ticket was tried again with nothing changed since its last run ended (${hold.cause}). The engine refused the start. Whatever stops a run must also leave the ticket changed, or say what it waits for.` };
+      // A fix ticket is never filed without a fault record (src/fixes.mjs): the refused start gets its own.
+      recordFault(db, { code: 'restart-unchanged', ticket: id, run: hold.run, sid: 'start', error: hold.text, from: { thrown: false, noPlace: 'verdict' } });
       let fix = null;
       try { fix = await fileFix(db, { ticket: id, run: hold.run, sid: 'start', error: hold.text, found }, adapters, rules); } catch (e) { log(`${id}: no fix filed for the refused start: ${e.message ?? e}`); }
       if (!fix) db.alarm({ key, ticket: id, text: `${id} was tried again with nothing changed: ${hold.text}. No fix ticket could be filed for it.` });
@@ -1463,7 +1467,7 @@ export function createController(db0, cfg) {
     let n = 0, paused, B, full, beside;
     for (const d of dueProofs(db)) {
       const t = db.ticket(d.outcome);
-      if (d.run) { if (!OPEN_RUN.includes(db.run(d.run)?.state)) (d.live ? liveFailed : d.manual ? manualEnded : checkFailed)(db, d); continue; }
+      if (d.run) { if (!OPEN_RUN.includes(db.run(d.run)?.state)) (d.live ? liveFailed : d.manual || d.asked ? manualEnded : checkFailed)(db, d); continue; }
       // A build's last live check (src/live-check.mjs) is made for the run that waits, on a ticket a merge may have closed.
       if (!t || (d.live ? !liveWanted(db, t, d.live) : t.intent !== 'open')) { checkEnded(db, d.outcome); continue; }
       // A paused stream still has its proofs read, quietly: no why step runs, so nothing is filed for it.
@@ -1472,13 +1476,13 @@ export function createController(db0, cfg) {
       if (busy) continue;
       full ??= layoutOf(lanes, slots, pools); B ??= board(db, full);
       const lane = B.route(t) ?? t.lane ?? null, cap = [...full.lanes, ...full.pools].find(x => x.id === lane)?.slots;
-      // A check the owner asked for (d.manual: src/proof-read.mjs checkNow) starts in a paused stream too, and past the limit.
+      // A check the owner asked for (d.manual, or d.asked when it counts: src/proof-read.mjs checkNow) starts in a paused stream too, and past the limit.
       if (lane != null && cap === 0 && d.live) { db.kv(`${HELD_ON}${d.outcome}`, 'its work stream has no slot'); continue; }
-      if (lane != null && cap === 0 && !d.manual) { skipCheck(db, d); log(`${d.outcome} proof check skipped: its work stream is paused`); continue; }
+      if (lane != null && cap === 0 && !d.manual && !d.asked) { skipCheck(db, d); log(`${d.outcome} proof check skipped: its work stream is paused`); continue; }
       beside ??= sideRuns(db).filter(r => r.job === PROOF_JOB).length;
       // A live check with no free place here goes to the other machine when its sheet reports what the check declares it needs.
-      const away = !d.manual && !!d.live && (beside >= most || sideRoom(db, { side: sideJobs }) <= 0) && liveFar(d);
-      if (!away && !d.manual && (beside >= most || sideRoom(db, { side: sideJobs }) <= 0)) {
+      const away = !d.manual && !d.asked && !!d.live && (beside >= most || sideRoom(db, { side: sideJobs }) <= 0) && liveFar(d);
+      if (!away && !d.manual && !d.asked && (beside >= most || sideRoom(db, { side: sideJobs }) <= 0)) {
         db.kv(`${HELD_ON}${d.outcome}`, beside >= most ? `${beside} proof checks run now, the most at once (the setting sideJobs is ${sideJobs})` : `${sideJobs} of ${sideJobs} side jobs run now (the setting sideJobs)`);
         continue;
       }
@@ -1494,7 +1498,7 @@ export function createController(db0, cfg) {
       });
       if (!began) continue;
       if (!away) beside++;
-      log(`${d.outcome} ${d.manual ? 'manual ' : ''}proof check ${runId}: line${d.lines.length > 1 ? 's' : ''} ${d.lines.join(', ')}`);
+      log(`${d.outcome} ${d.manual ? 'manual ' : d.asked ? 'counted ' : ''}proof check ${runId}: line${d.lines.length > 1 ? 's' : ''} ${d.lines.join(', ')}`);
       launch(runId); n++;
     }
     return n;

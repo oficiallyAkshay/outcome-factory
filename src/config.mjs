@@ -135,7 +135,8 @@ export function loadConfig(file, { job = false } = {}) {
     companions: cfg.companions ?? {},
     filing: cfg.filing ?? {},
     spillproof: cfg.spillproof ?? {},
-    chatPlant: cfg.chatPlant ?? {},
+    cards: cfg.cards ?? {},
+    chatPlant: cfg.chatPlant ?? {}, chat: cfg.chat ?? {},
     update: cfg.update ?? {}, learn: cfg.learn ?? {}, strays: cfg.strays ?? {},
     cors: cfg.cors ?? [], proxy: cfg.proxy ?? {}, webhooks: cfg.webhooks ?? {}, limiter: cfg.limiter ?? {},
     screen: cfg.screen?.wordsFile ? { ...cfg.screen, wordsFile: resolve(base, cfg.screen.wordsFile), wordsSources: (cfg.screen.wordsSources ?? []).map(s => resolve(base, s)) } : cfg.screen ?? {},
@@ -183,15 +184,18 @@ export function refuseRepoKeys(raw, was = {}) {
 export const COMPANIONS = ['agent', 'logins', 'cleanup', 'resources'];
 export function settings(file) {
   const raw = JSON.parse(readFileSync(resolve(file), 'utf8'));
-  return { paused: raw.paused === true, companions: Object.fromEntries(COMPANIONS.map(k => [k, raw.companions?.[k] ?? null])) };
+  return { paused: raw.paused === true, cards: { npm: raw.cards?.npm === true }, companions: Object.fromEntries(COMPANIONS.map(k => [k, raw.companions?.[k] ?? null])) };
 }
+
+// The npm setup card is on only when this engine's own config file says so; read from the file each time, so a change needs no restart.
+export const npmCardOn = file => settings(file).cards.npm;
 
 export function saveSettings(file, change) {
   if (!change || typeof change !== 'object' || Array.isArray(change)) throw httpError(400, 'body must be an object');
-  const other = Object.keys(change).filter(k => !['paused', 'companions'].includes(k));
+  const other = Object.keys(change).filter(k => !['paused', 'companions', 'cards'].includes(k));
   if (other.length) throw httpError(400, `unknown key: ${other.join(', ')}`);
   editConfig(file, raw => {
-    const next = { ...raw, ...change, ...(change.companions && { companions: { ...raw.companions, ...change.companions } }) };
+    const next = { ...raw, ...change, ...(change.companions && { companions: { ...raw.companions, ...change.companions } }), ...(change.cards && { cards: { ...raw.cards, ...change.cards } }) };
     refuseRepoKeys(next, raw);
     return next;
   });

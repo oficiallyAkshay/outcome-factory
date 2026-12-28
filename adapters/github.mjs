@@ -415,8 +415,8 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
   // protection when the rules name none), and the answer is kept for a day. A read
   // that fails gives the last answer, or none, and is not kept. `requiredRead` throws on a fault; `requiredChecks` never does.
   const lastRules = branch => facts.get(repo, `rules:${branch ?? baseName ?? facts.get(repo, 'info')?.value.default_branch}`)?.value ?? [];
-  const requiredRead = async onBranch => {
-    if (requiredCheck) return [requiredCheck];
+  const requiredRead = async onBranch => (requiredCheck ? [requiredCheck] : rulesRead(onBranch));
+  const rulesRead = async onBranch => {
     const branch = onBranch ?? await mainName();
     if (!branch) return [];
     const had = facts.get(repo, `rules:${branch}`, FACT_DAY);
@@ -433,6 +433,9 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     return facts.set(repo, `rules:${branch}`, [...names]);
   };
   const requiredChecks = async branch => { try { return await requiredRead(branch); } catch { return lastRules(branch); } };
+  // The checks that hold a pull request: the setting's and every one GitHub requires. The setting alone answers for main, where a check
+  // that runs only on pull requests never reports; on a pull request such a check still blocks the merge, so its failure must be seen.
+  const pullChecks = async branch => { try { return [...new Set([...(requiredCheck ? [requiredCheck] : []), ...await rulesRead(branch)])]; } catch { return requiredCheck ? [requiredCheck] : lastRules(branch); } };
   // Whether the base branch takes changes only through a pull request, from everybody: an active `pull_request` rule that nobody bypasses.
   // The branch's rules do not name who bypasses them; the ruleset does, and only to a sign-in that may change it, so it is read with the
   // login. False whenever that cannot be confirmed. Kept a day; a read that fails, or gives no answer, is not kept.
@@ -527,7 +530,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
   // head failed too. A check red on main is not the branch's fault: it never sends the build to a fix round, which cannot make it
   // green. The base is read only when a check fails.
   const gated = async (rollup, base) => {
-    const names = await requiredChecks(base);
+    const names = await pullChecks(base);
     const live = newest(rollup ?? []), checks = names.length ? live.filter(c => names.includes(c.name ?? c.context)) : live, { failing } = summarizeChecks(checks);
     if (!failing.length || !base) return checks;
     const last = new Map();
@@ -659,7 +662,10 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       for (const f of files.filter(x => /\.ya?ml$/i.test(x.name))) {
         if (!runsCounter(text(await json('api', `${api}/contents/${f.path}?${ref}`)))) continue;
         const run = (await json('api', `${api}/actions/workflows/${encodeURIComponent(f.name)}/runs?status=completed&per_page=2`))?.workflow_runs ?? [];
-        seen.workflows.push({ path: f.path, conclusion: run[0]?.conclusion ?? null, before: run[1]?.conclusion ?? null });
+        const row = { path: f.path, conclusion: run[0]?.conclusion ?? null, before: run[1]?.conclusion ?? null };
+        // No run yet: when the workflow file was added decides whether the counter has had its first turn (src/clonometer-check.mjs).
+        if (!row.conclusion) row.since = (await json('api', `${api}/commits?path=${encodeURIComponent(f.path)}&${ref.replace('ref=', 'sha=')}&per_page=1`).catch(() => null))?.[0]?.commit?.committer?.date ?? null;
+        seen.workflows.push(row);
       }
       seen.readme = text(await json('api', `${api}/readme?${ref}`).catch(missing));
       return seen;
@@ -916,7 +922,12 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       return (await openPulls()).filter(p => p.head?.ref?.startsWith(prefix) && own(p)).map(p => ({ number: p.number, head: p.head.ref, created: Date.parse(p.created_at) || null }));
     },
     // Merge a green, clean pull request now, only if its head is still `head` (src/stale-prs.mjs).
-    async mergePr(number, head) { await put('pr.merge', `merge:${number}:${head}`, () => gh('pr', 'merge', String(number), '--squash', '--match-head-commit', head)); },
+    // The method is one the repository allows (squash first): a repository that refuses squash merges made every merge here fail.
+    async mergePr(number, head) {
+      const ok = await allowed().catch(e => { if (isRateFault(e) || e.rateLimited) throw e; return METHODS; });
+      const how = METHODS.find(m => ok.includes(m)) ?? 'squash';
+      await put('pr.merge', `merge:${number}:${head}`, () => gh('pr', 'merge', String(number), `--${how}`, '--match-head-commit', head));
+    },
     // Every open pull request, whoever pushed it: its head commit and base, and the status contexts its head already carries
     // (the screen's status sweep, src/engine.mjs, screens a head that lacks its context).
     async prHeads() {
@@ -942,17 +953,20 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       const p = await prView(number, 'state,mergeable,mergeStateStatus,unknown,statusCheckRollup,headRefName,headRefOid,baseRefName', { settle: true });
       if (!p) return p;
       const rollup = await gated(p.statusCheckRollup, p.baseRefName);
-      const { failing, pending } = summarizeChecks(rollup);
+      const { failing, pending: required } = summarizeChecks(rollup);
+      // `gated` keeps only the required checks, so a queued or running job that no rule requires was in neither list and the pull request read
+      // as green while it ran. Every check of the newest runs of the head that has not ended counts as pending.
+      const pending = [...new Set([...required, ...summarizeChecks(newest(p.statusCheckRollup ?? [])).pending])];
       // A required check with no entry at the head never started: it is in neither list, so the wait names it here.
       // Only the entries that speak for the head count: an older, cut-off run's entry of the same name is no result at it.
       const seen = new Set((rollup ?? []).map(c => c.name ?? c.context));
-      const absent = (await requiredChecks(p.baseRefName)).filter(n => !seen.has(n));
+      const absent = (await pullChecks(p.baseRefName)).filter(n => !seen.has(n));
       // An aggregate job reports only after the jobs it needs end: while another check of the head still runs, it is waited for, never "never started".
       const others = absent.length ? summarizeChecks(p.statusCheckRollup ?? []).pending : [], running = others.length > 0;
       const missing = running ? [] : absent;
       // unknown: GitHub still had not said whether it merges, so conflicting and behind are no answer yet.
       return { state: String(p.state).toLowerCase(), conflicting: p.mergeable === 'CONFLICTING', behind: p.mergeStateStatus === 'BEHIND', ...(['DRAFT', 'BLOCKED'].includes(p.mergeStateStatus) && { refused: p.mergeStateStatus.toLowerCase() }), ...(p.unknown && { unknown: true }),
-        checks: { failing, ...(rollup.onMain && { onMain: rollup.onMain }), pending: running ? [...pending, ...absent] : pending, ...(running && { running: others }), ...(missing.length && { missing }), ...(p.statusCheckRollup && !p.statusCheckRollup.length && { none: true }), cancelled: [...new Set(cancelledOf(failing.length ? newest(p.statusCheckRollup) : rollup))], ...(failing.length && failedRuns(rollup, failing).length && { ran: failedRuns(rollup, failing).map(([id]) => id) }), ...(failing.length && cutOf(newest(p.statusCheckRollup)).length && { cut: cutOf(newest(p.statusCheckRollup)) }), ...(failing.length && cancelOnlyAt(newest(p.statusCheckRollup)) && { cancelledAt: cancelOnlyAt(newest(p.statusCheckRollup)) }) }, branch: p.headRefName, head: p.headRefOid };
+        checks: { failing, ...(rollup.onMain && { onMain: rollup.onMain }), pending: running ? [...new Set([...pending, ...absent])] : pending, ...(running && { running: others }), ...(missing.length && { missing }), ...(p.statusCheckRollup && !p.statusCheckRollup.length && { none: true }), cancelled: [...new Set(cancelledOf(failing.length ? newest(p.statusCheckRollup) : rollup))], ...(failing.length && failedRuns(rollup, failing).length && { ran: failedRuns(rollup, failing).map(([id]) => id) }), ...(failing.length && cutOf(newest(p.statusCheckRollup)).length && { cut: cutOf(newest(p.statusCheckRollup)) }), ...(failing.length && cancelOnlyAt(newest(p.statusCheckRollup)) && { cancelledAt: cancelOnlyAt(newest(p.statusCheckRollup)) }) }, branch: p.headRefName, head: p.headRefOid };
     },
     // The pull request as the host shows it, raw: the app's CI line reads it ({ url, state, mergeStateStatus, statusCheckRollup }).
     async view(number) { return prView(number, 'url,state,mergeStateStatus,statusCheckRollup'); },

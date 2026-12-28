@@ -43,6 +43,7 @@ const ALLOWED = {
   'src/memory.mjs': 'reads the machine\'s memory use: ' + LOCAL,
   'src/meters.mjs': 'reads machine meters: ' + LOCAL,
   'src/open-stream.mjs': 'sets up a stream on the owner\'s order: no timer reaches it',
+  'src/home-chrome.mjs': 'starts the factory\'s own headless Chrome and talks to it on 127.0.0.1 for the hourly open of Home: ' + LOCAL,
   'src/page-chrome.mjs': 'starts a local headless Chrome for one kept page and closes it: ' + LOCAL,
   'src/page-planted-drive.mjs': 'starts the factory\'s own headless Chrome and talks to it on 127.0.0.1 for the hourly planted press: ' + LOCAL,
   'src/page-source.mjs': 'reads a page\'s source from the local checkout: ' + LOCAL,
@@ -57,7 +58,9 @@ const ALLOWED = {
   'src/spillproof.mjs': 'runs the local Spillproof command before a repository goes public, from a job step: ' + JOB,
   'src/start-check.mjs': 'runs the owner\'s start check command before a job starts on this machine: ' + LOCAL,
   'src/steps.mjs': 'runs the commands of a step: ' + JOB,
+  'src/trial-watcher.mjs': 'starts local test processes and reads the process table from a trial run by hand: ' + LOCAL + '; no timer reaches it',
   'src/trial-changes.mjs': 'calls a scratch engine on 127.0.0.1 from a trial run by hand, or once at the engine\'s start after an update: no remote answer, no timer',
+  'src/trial-window.mjs': 'calls a scratch engine on 127.0.0.1 from a trial run by hand, and the live reading of the serving engine: no remote answer',
   'src/update.mjs': 'the probe starts the new version of this engine and calls it on 127.0.0.1; the update\'s remote calls go through the leaf',
 };
 

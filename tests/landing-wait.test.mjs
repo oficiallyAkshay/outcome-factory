@@ -311,3 +311,59 @@ test('a check that is red on main too starts no agent after the fix ticket close
   assert.equal(w.calls.length, sent, 'no agent starts while main fails the same test');
   assert.ok(sent <= 2);
 });
+
+test('a required check that an outside poster sets is waited for once the agent was told, never sent back for again and again', async () => {
+  const w = world({ turns: [push({ checks: checks({ missing: ['replay'] }) }), stay, merge] });
+  await w.go();
+  for (let i = 0; i < 40; i++) await w.go(15 * MIN);
+  assert.equal(w.calls.length, 2, 'the agent is told once, at the same commit');
+  assert.match(w.told(1), /never started: replay/);
+  assert.equal(w.run().state, 'waiting', 'the run waits with no agent while the check is missing');
+  w.prs[7].checks = checks();
+  w.event('check.finished', { conclusion: 'success' });
+  await w.go(MIN);
+  assert.equal(w.calls.length, 3);
+  assert.equal(w.run().state, 'done');
+});
+
+test('a failed check starts the agent at once while another still runs, and is told once for a commit', async () => {
+  const w = world({ turns: [push(), stay, merge] });
+  await w.go();
+  w.prs[7].checks = checks({ failing: ['repo-checks'], pending: ['gate'] });
+  w.event('check.finished', { conclusion: 'failure' });
+  await w.go(MIN);
+  assert.equal(w.calls.length, 2, 'the slow check does not hide the failure');
+  assert.match(w.told(1), /failed: repo-checks\. Others still run \(gate\)/);
+  await w.go(MIN);
+  assert.equal(w.calls.length, 2, 'the same commit is not sent back again while the rest runs');
+  assert.equal(w.run().state, 'waiting');
+  w.prs[7].checks = checks();
+  w.event('check.finished', { conclusion: 'success' });
+  await w.go(MIN);
+  assert.equal(w.calls.length, 3);
+  assert.equal(w.run().state, 'done');
+});
+
+test('a clean pull request that a rule of the repository blocks is waited for once the agent was told, never sent back for again and again', async () => {
+  const w = world({ turns: [push({ checks: checks(), refused: 'blocked' }), stay, merge] });
+  await w.go();
+  for (let i = 0; i < 40; i++) await w.go(15 * MIN);
+  assert.equal(w.calls.length, 2, 'the agent is told once, at the same commit');
+  assert.match(w.told(1), /rule of the repository blocks the merge/);
+  assert.equal(w.run().state, 'waiting', 'the run waits with no agent while the rule blocks');
+  delete w.prs[7].refused;
+  w.event('check.finished', { conclusion: 'success' });
+  await w.go(MIN);
+  assert.equal(w.calls.length, 3);
+  assert.equal(w.run().state, 'done');
+});
+
+test('jobs that were only cancelled wait for the rest of their run', async () => {
+  const w = world({ turns: [push(), merge] });
+  await w.go();
+  w.prs[7].checks = checks({ failing: ['gate'], pending: ['scan'], cancelledAt: 1 });
+  w.event('check.finished', { conclusion: 'cancelled' });
+  await w.go(MIN);
+  assert.equal(w.calls.length, 1);
+  assert.equal(w.run().state, 'waiting');
+});

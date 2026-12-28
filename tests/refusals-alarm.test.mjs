@@ -58,3 +58,17 @@ test('refusals with other words, or of one ticket again and again, or spread ove
   for (let i = 0; i < 4; i++) { one.db.kv(`${PLACE}T-1#1`, 'remote'); farLost(one.db, 'T-1#1', { remoteDown: true, refused: 'no branch', message: 'no branch' }, 300); }
   assert.equal(one.alarms().length, 0);
 });
+
+test('a job taken while refusals are still in the window does not end the alarm, so it does not recover and raise again', () => {
+  const w = world();
+  for (const id of ['T-1', 'T-2', 'T-3']) w.refuse(id);
+  assert.equal(w.alarms().length, 1);
+  w.clock.now += 20 * 60_000;
+  w.refuse('T-7');
+  w.clock.now += 15 * 60_000; // the first three are past the window, T-7 is not
+  farWorked(w.db, 'T-9#1');
+  assert.equal(w.alarms().length, 1, 'a refusal of the same words is still new');
+  w.clock.now += 31 * 60_000;
+  farWorked(w.db, 'T-9#1');
+  assert.equal(w.alarms().length, 0);
+});
