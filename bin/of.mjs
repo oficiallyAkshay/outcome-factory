@@ -88,7 +88,7 @@ import { reportsMissing } from '../src/report.mjs';
 import { raiseInstructionAlarms, checkInstructions } from '../src/instructions.mjs';
 import { privateWords, screenHistory, screenState } from '../src/screen.mjs';
 import { exec, runTree } from '../adapters/exec.mjs';
-import { checkBrowser, reapBrowser, tabCloser, lookAt } from '../src/signed-in-browser.mjs';
+import { checkBrowser, reapBrowser, tabCloser, lookAt, startupCleanup, watchBrowser } from '../src/signed-in-browser.mjs';
 import { browserCheckLive, exitCode as liveExitCode } from '../src/browser-live-check.mjs';
 import { settleStrays } from '../src/strays.mjs';
 import { landStale } from '../src/stale-prs.mjs';
@@ -784,7 +784,11 @@ const commands = {
     const memoryLog = () => { try { logMemory(logFile(b.cfg.db), reading(readMemory({ serve: process.pid }), Date.now(), engineCpu())); } catch (e) { console.error(`memory log: ${e.message}`); } };
     sched.interval(memoryLog, MEMORY_EVERY_MS).unref();
     const closeTabs = tabCloser(() => b.cfg.adapters?.agent?.browser);
-    sched.interval(() => { reapBrowser(b.cfg.adapters?.agent?.browser).catch(e => console.error(`browser: ${e.message}`)); closeTabs(); }, 60_000).unref(); // the browser the engine started: ended once no run has used it for a while, and the tabs jobs left open closed
+    // Runs the engine still holds (a step id starts with its run's id): a killed run's tabs, downloads and line are finished at the start.
+    const holding = { has: id => { try { return b.db.openRuns().some(r => String(id).startsWith(r.id)); } catch { return true; } } };
+    startupCleanup(b.cfg.adapters?.agent?.browser, { running: holding, stateDir: dirname(b.cfg.db) }).catch(e => console.error(`browser start clean-up: ${e.message}`));
+    const watched = {};
+    sched.interval(() => { reapBrowser(b.cfg.adapters?.agent?.browser).catch(e => console.error(`browser: ${e.message}`)); closeTabs(); watchBrowser(b.cfg.adapters?.agent?.browser, watched).catch(e => console.error(`browser: ${e.message}`)); }, 60_000).unref(); // the browser the engine started: ended once no run has used it for a while, and the tabs jobs left open closed
     // Each hour while the worker's browser runs: the quiet checks, one line in browser-starts.jsonl, and an end plus the alarm when one fails.
     sched.interval(async () => { try { await lookAt(b.cfg.adapters?.agent?.browser ?? {}, 'hourly', { deps: { stateDir: dirname(b.cfg.db) } }); } catch (e) { if (e?.browserDown) fault(b.db, 'browser', e); else console.error(`browser: ${e.message}`); } }, 60 * 60_000).unref();
     trialGuard({ file: trialFile(b.cfg.db), root }).register();

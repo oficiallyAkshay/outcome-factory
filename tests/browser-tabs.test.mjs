@@ -229,7 +229,7 @@ test('a run started through the engine gets a relay address, a look writes owned
     assert.deepEqual(lines.map(l => l.owned), [null, true, true], 'the start look comes before the keeper and says null; the others say every tab has one running owner');
     assert.ok(t);
     await lookAt(cfg, 'hour', { id: null, deps: { home, stateDir: home, quiet: async () => ({ quiet: true, why: 'ok' }) } });
-    assert.equal(JSON.parse(readFileSync(startsFile({ stateDir: home, browser: cfg, home }), 'utf8').trim().split('\n').at(-1)).owned, false, 'a tab of an ended run is owned by none until it is cleaned up');
+    assert.equal(JSON.parse(readFileSync(startsFile({ stateDir: home, browser: cfg, home }), 'utf8').trim().split('\n').at(-1)).owned, false, 'the ended run\'s tab is closed at its end, so only the engine\'s own tab is left, and it is owned');
     assert.equal(await reapBrowser(cfg, { home, force: true }), true);
     await until(() => { try { process.kill(rec.keeper.pid, 0); return false; } catch { return true; } }, 'the keeper ends with the browser');
   } finally {
