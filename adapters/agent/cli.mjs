@@ -49,7 +49,7 @@ import { buildPack, namesPins, PACK_MAX } from './pack.mjs';
 import { isDesign } from '../../src/design-gate.mjs';
 import { RUN_VAR } from '../../src/run-var.mjs';
 import { mayTake, lackWhy, OTHER, RAILWAY } from '../../src/may-host.mjs';
-import { inputsHash, openTry, closeTry, endOf, lackedTry, machineOf, ENGINE, cellName } from '../../src/tries.mjs';
+import { inputsHash, openTry, markRanAway, closeTry, endOf, lackedTry, machineOf, ENGINE, cellName } from '../../src/tries.mjs';
 import { newestSaved, resumeStart, resumeFolder, handoverText, recordSession, cutSession, cutSessionOf, patchResumed, newestResumed, setNotesHow, notesHow, ensureResumed, writeResumed, UNBEGUN } from './resume.mjs';
 import { CLOSED_TICKET } from '../../src/stage.mjs';
 
@@ -657,6 +657,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
         if (db) for (const a of db.alarms?.() ?? []) if (a.key.startsWith('engine:start-check:')) { try { db.clearAlarm(a.key); } catch {} }
       }
       const tried = db && runId ? openTry(db, { ...tryFacts(), machine: machineOf(away, at.startsWith('burst:') ? at.slice('burst:'.length) : null) }) : null;
+      if (db && runId && away) { try { markRanAway(db, runId); } catch {} }
       const inTry = async (vars, account) => {
         const temp = runId && !away ? runTmpVars({ dir: makeRunTmp(runId), shims: shimFolder, env: { PATH: limiterVars().PATH ?? process.env.PATH } }) : null;
         if (db && runId) { try { db.noteRun(runId, { agent: preset }); } catch {} } // the run keeps which agent holds its steps (the ticket's now.holder)

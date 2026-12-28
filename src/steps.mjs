@@ -28,6 +28,7 @@ import { seenLineFaults, settleSeen, SEEN_LINE_BACK } from './seen-review.mjs';
 import { ringOf } from './ring.mjs';
 import { planErrors, itemPlan, picksPlan, namePicksPlan, namesOf, picksTarget, picksHolder, pendingPicks, pickNeedKey, pickFiled, preferencesFor, filingContext, accountedKeys, usesCovers, coveredKeys, wholePlan, filedKeys, planLeaves, mergeFindings, ancestorsOf, rootOf } from './filing.mjs';
 import { recordPull } from './pull-record.mjs';
+import { ranAway } from './tries.mjs';
 import { finishedLines, gapLines, gapsOnly, GAPS } from './router.mjs';
 import { ended } from './board-facts.mjs';
 import { handledSince } from './step-fails.mjs';
@@ -314,7 +315,7 @@ export function builtins(adapters, rules = {}) {
       if (w?.next && looked < w.next && !landNews(db, ticket.id, w)) return holdOn();
       const s = await stateOf(ctx, w?.pr ?? null), n = s.pr ?? null, own = n === null ? null : n === had ? hub(ticket, run) : hub(ticket); // a ticket with no repository has no hub
       if (n !== null && n !== had && s.on !== 'nothing') db.setPr(run, n);
-      if (n !== null && s.on !== 'nothing') recordPull(db, { ticket: ticket.id, repo: own.slug, branch: s.p.branch ?? s.branch, number: n, away: db.triesOf(run).some(t => t.machine !== 'engine Mac') });
+      if (n !== null && s.on !== 'nothing') recordPull(db, { ticket: ticket.id, repo: own.slug, branch: s.p.branch ?? s.branch, number: n, away: ranAway(db, run) });
       // One text for whoever lands it: what the agent of this run was told, whatever its runbook.
       const back = (state, failure, after = false) => {
         const free = !after && freeRound(db, { run, ticket, state, waited: !!w || waitsMain(db, run) });

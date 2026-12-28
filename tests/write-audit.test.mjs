@@ -4,7 +4,8 @@ import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { hold, settle } from '../src/limiter.mjs';
 import { auditWrites, compare, KEY, EVERY } from '../src/write-audit.mjs';
-import { recordPull } from '../src/pull-record.mjs';
+import { recordPull, madeAway } from '../src/pull-record.mjs';
+import { markRanAway, ranAway } from '../src/tries.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
 import { createController } from '../src/controller.mjs';
 
@@ -140,4 +141,22 @@ test('a pull request with no record is excused when its branch names a ticket wh
   const r = await auditWrites({ db: f.db, hubs: [hub(shown)], now: f.now() });
   assert.deepEqual(r.bypass.map(w => w.id), [42], 'only the ticket whose agent ran on the engine machine is named');
   assert.equal(r.away, 1);
+});
+
+test('a pull request opened by an agent that ran in the job receiver of the engine machine is excused, though its try names the engine machine', async () => {
+  const f = mk();
+  await auditWrites({ db: f.db, hubs: [hub([])], now: f.now() });
+  f.at(EVERY);
+  for (const id of ['T-5', 'T-6']) { f.db.upsertTicket({ id, source: 'test', title: id }, { by: 'engine' }); f.db.startRun({ id: `${id}#1`, ticket: id, job: 'build' }); f.db.tryOpen({ run: `${id}#1`, step: 'build/make', ticket: id, machine: 'engine Mac' }); }
+  markRanAway(f.db, 'T-5#1'); // the agent step of T-5 was sent through the receiver: its own gh took no turn
+  const shown = [
+    { type: 'pr', id: 51, at: f.now() - 40 * MIN, mark: `branch ${branchFor('T-5')}` },
+    { type: 'pr', id: 52, at: f.now() - 40 * MIN, mark: `branch ${branchFor('T-6')}` },
+  ];
+  const r = await auditWrites({ db: f.db, hubs: [hub(shown)], now: f.now() });
+  assert.deepEqual(r.bypass.map(w => w.id), [52], 'only the agent that ran inside the engine process is named');
+  assert.equal(r.away, 1);
+  // The landing look records the pull request the same way.
+  recordPull(f.db, { ticket: 'T-5', repo: 'acme/app', branch: branchFor('T-5'), number: 53, away: ranAway(f.db, 'T-5#1') });
+  assert.ok(madeAway(f.db, 'acme/app', 53));
 });

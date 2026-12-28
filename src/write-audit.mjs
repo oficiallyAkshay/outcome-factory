@@ -6,6 +6,7 @@
 // listings of the repository (adapters/github.mjs), on the existing read budget.
 import { MINUTE, HOUR } from './time.mjs';
 import { madeAway } from './pull-record.mjs';
+import { ranAway } from './tries.mjs';
 import { branchFor, ticketBranch } from '../adapters/agent/worktree.mjs';
 export const EVERY = HOUR;
 // A write is judged only after this long (its turn is recorded just after it goes out), and a turn may come this long after the write.
@@ -54,7 +55,7 @@ function awayBranches(db, prefix) {
   return branch => {
     map ??= new Map(db.tickets().flatMap(t => [[branchFor(t.id, prefix), t.id], [ticketBranch(t.id, 'review/'), t.id]]));
     const id = map.get(branch);
-    return !!id && db.runsOf(id).some(r => db.triesOf(r.id).some(t => t.machine !== 'engine Mac'));
+    return !!id && db.runsOf(id).some(r => ranAway(db, r.id));
   };
 }
 

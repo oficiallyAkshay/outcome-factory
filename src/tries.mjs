@@ -39,6 +39,12 @@ export function closeTry(db, id, end) {
   try { return db.tryEnd(id, end.ended, end.why == null ? null : scrub(end.why), end.reach ?? null); } catch { return false; }
 }
 
+// Whether the agent of a run did its own GitHub writes outside the engine's limiter: its step went to another machine, or through the
+// job receiver of this one (the try of such a step names the engine machine, so the try alone does not tell). The sender marks the run
+// when it sends the step away (adapters/agent/cli.mjs, beside openTry); the tries of other machines count too, for a run marked before this mark existed.
+export const markRanAway = (db, run) => { if (run) db.kv(`ranaway:${run}`, '1'); };
+export const ranAway = (db, run) => !!db?.kv?.(`ranaway:${run}`) || !!db?.triesOf?.(run).some(t => t.machine !== ENGINE);
+
 // A try that never went out: the engine found before the send that the machine lacks what the step needs, and the step runs here.
 export function lackedTry(db, { run, step, ticket, machine, needs, reach, why }) {
   const id = openTry(db, { run, step, ticket, machine, needs });

@@ -403,7 +403,7 @@ export const INTAKE_FAMILIES = [
   F('fixmerged:', 'src/watch.mjs', 'ms'), F('fixrelstart:', 'src/watch.mjs', 'ms'), F('fixrel:', 'src/watch.mjs', 'ms'), F('fixheld:', 'src/watch.mjs', 'json'),
   F('fixran:', 'src/watch.mjs', 'ms'), F('missed:', 'src/watch.mjs', 'ms'), F('homeless', 'src/intake.mjs', 'json'), F('periodic:', 'src/intake.mjs', 'ms'),
   F('rescan:', 'src/intake.mjs', 'text'), F('writeaudit:', 'src/write-audit.mjs', 'json'), F('stop:why:', 'src/main-red.mjs', 'json'),
-  F('pull:', 'src/pull-record.mjs', 'json'), F('pullbranch:', 'src/pull-record.mjs', 'json'), F('pullaway:', 'src/pull-record.mjs', 'flag'),
+  F('pull:', 'src/pull-record.mjs', 'json'), F('pullbranch:', 'src/pull-record.mjs', 'json'), F('pullaway:', 'src/pull-record.mjs', 'flag'), F('ranaway:', 'src/tries.mjs', 'flag'),
   F('stepfail:', 'src/step-fails.mjs', 'json'), F('stephandled:', 'src/step-fails.mjs', 'json'), F('landing-hold-freed:', 'src/step-fails.mjs', 'ms'),
   F('plan:', 'src/filing-door.mjs', 'json'), F('filing:', 'src/filing-door.mjs', 'text'), F('reports:last', 'src/posthog-watch.mjs', 'json'),
   F('unfiled-named', 'src/unstick.mjs', 'json'), F('stream-set:', 'src/unstick.mjs', 'json'), F('cells:limit:', 'src/slot-counts.mjs', 'ms'),
