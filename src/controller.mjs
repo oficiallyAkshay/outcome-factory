@@ -547,7 +547,7 @@ export function createController(db0, cfg) {
         saveLater.delete(id);
       } catch (e) {
         const n = (saveLater.get(id)?.n ?? 0) + 1;
-        saveLater.set(id, { n, at: db.now() + Math.min(360, 10 * 2 ** (n - 1)) * 60_000 });
+        saveLater.set(id, { n, at: db.now() + backoff(n, 10, 360) * 60_000 });
         log(`${id} save after its stop failed: ${e.message ?? e}`);
       }
     }

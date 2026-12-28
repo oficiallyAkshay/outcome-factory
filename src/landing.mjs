@@ -4,6 +4,7 @@
 // result (`landingState`) and starts the agent again when the work is not on main yet (`landingFault`). This file holds the texts the
 // agent gets and that read. A run that began under an older runbook meets the same rules: its steps `github.push` and `github.pr.open`
 // do nothing, and its merge wait sends the work back to the agent with the landing text (src/steps.mjs).
+import { backoff } from './until.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
 import { hubFor } from './pr-home.mjs';
 import { asksOwner, noPick } from './roles.mjs';
@@ -36,7 +37,7 @@ export const afterRounds = (db, ticket, run) => db.entries(ticket, 'instruction'
 // The time the next round after the fix may start, or null when it may start now.
 export function afterNext(db, ticket, run) {
   const made = afterRounds(db, ticket, run);
-  return made.length ? made.at(-1).at + Math.min(AFTER_WAIT_MS * 2 ** (made.length - 1), AFTER_MAX_MS) : null;
+  return made.length ? made.at(-1).at + backoff(made.length, AFTER_WAIT_MS, AFTER_MAX_MS) : null;
 }
 
 // ---- The runbook ------------------------------------------------------------------------------------------------------------
