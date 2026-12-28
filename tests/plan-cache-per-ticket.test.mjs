@@ -53,8 +53,9 @@ test('the median tick after one step write on a board ten times the size is unde
   const fastest = async scale => Math.min(...[await median(scale), await median(scale), await median(scale), await median(scale), await median(scale)]);
   const small = await fastest(1), big = await fastest(10);
   console.log(`tick after a step write: ${small.toFixed(1)} ms at 1x, ${big.toFixed(1)} ms at 10x`);
-  // Below 4 ms the figure is timer and runner noise: GitHub's Mac gave 1.2 against 4.2 ms and 1.4 against 4.3 ms. The whole-plan rebuild
-  // this replaces took 54 ms against 865 ms, far above the floor.
+  // Below 4 ms the figure is timer and runner noise. GitHub's Mac gave 1.4 against 4.3 ms and 2.1 against 8.8 ms: that was no noise but
+  // two passes that read every ticket on each tick (the leftover sweep and the stopped-blocker rule); with them fixed it is 0.8 against
+  // 0.8 ms here. The whole-plan rebuild this replaces took 54 ms against 865 ms, far above the floor.
   assert.ok(big < 2 * Math.max(small, 4), `${big.toFixed(1)} ms at 10x is not under twice ${small.toFixed(1)} ms at 1x`);
 });
 
