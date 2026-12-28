@@ -5,7 +5,7 @@ import { open } from '../src/db.mjs';
 import { createController } from '../src/controller.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 import { github as realGithub, useKernel } from '../adapters/github.mjs';
-import { readMain, ruledOn, answerText, withLead, wantsCulprit, isRepair, REPAIR_ROLE, FLAKY, watchRequired, offRepos, offLine } from '../src/main-red.mjs';
+import { readMain, replayCulprits, ruledOn, answerText, withLead, wantsCulprit, isRepair, REPAIR_ROLE, FLAKY, watchRequired, offRepos, offLine } from '../src/main-red.mjs';
 import { builtins } from '../src/steps.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
 import { createKernel } from '../src/github-kernel.mjs';
@@ -749,4 +749,45 @@ test('an answer that matches no repair ticket is logged with its failed commit a
   h.culpritAnswer = async sha => annotation(sha);
   await readMain(ctx, LATE(A1, 52188964622));
   assert.ok(logs.some(m => m.includes(A1) && m.includes('52188964622') && /matches no open repair ticket/.test(m)), logs.join('|'));
+});
+
+// ---- culprit answers stored before the late-answer fix (OSS-9133) ----
+// A stored run the engine already marked handled, as the live engine holds them: nothing reads it again unless the start replays it.
+const store = (db, ev, key) => db.addEvent({ key, source: 'github', ...ev }, { handled: true });
+
+test('at start, stored handled did-not-repeat answers for every held commit close the open repair; a test on the code before fails', async () => {
+  const { db, ctx, answers, ticket } = await twoHeld();
+  answers[A1] = annotation(A1); answers[A2] = annotation(A2);
+  store(db, LATE(A1, 52179380370), 'run:a1'); store(db, LATE(A2, 52188964622), 'run:a2');
+  assert.notEqual(db.ticket(ticket.id).intent, 'cancelled');
+  await replayCulprits(ctx);
+  assert.equal(db.ticket(ticket.id).intent, 'cancelled', 'both held commits did not repeat: it closes');
+  assert.match(db.kvJson(`stop:why:${ticket.id}`)?.text ?? '', /did not repeat/);
+});
+
+test('a stored handled broken-by answer is written once on the open repair; a second start writes nothing new', async () => {
+  const { db, h, ctx } = rig();
+  let reads = 0;
+  h.culpritAnswer = async sha => { reads++; return annotation(sha, SHA('c')); };
+  await fail2(ctx, h, A1, 100);
+  await fail2(ctx, h, A2, 200);
+  const id = repairs(db)[0].id;
+  h.culpritAnswer = async sha => null;
+  store(db, LATE(A1, 52137793140), 'run:b1');
+  h.culpritAnswer = async sha => annotation(sha, SHA('c'));
+  await replayCulprits(ctx);
+  const once = commentsOf(db, id), count = once.split(`commit ${SHA('c')}`).length;
+  assert.ok(count > 1, 'the answer is on the ticket');
+  await replayCulprits(ctx);
+  assert.equal(commentsOf(db, id).split(`commit ${SHA('c')}`).length, count, 'a second start writes nothing new');
+  assert.notEqual(db.ticket(id).intent, 'cancelled');
+});
+
+test('a stored did-not-repeat answer for one of two held commits is written and the ticket stays open', async () => {
+  const { db, ctx, answers, ticket } = await twoHeld();
+  answers[A2] = annotation(A2);
+  store(db, LATE(A2, 52188964622), 'run:c2');
+  await replayCulprits(ctx);
+  assert.match(commentsOf(db, ticket.id) + db.ticket(ticket.id).body, /The failure did not repeat/);
+  assert.notEqual(db.ticket(ticket.id).intent, 'cancelled', 'the first commit has no answer: it stays open');
 });
