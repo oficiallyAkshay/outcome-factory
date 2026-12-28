@@ -1,14 +1,14 @@
 name: codeql
-# CodeQL reads the JavaScript of the repository for security faults. It warns and never holds a merge: the job ends green whatever
-# the scan finds or does, and its name is not among the checks a pull request must pass. The findings are in the Security tab.
+# CodeQL reads the JavaScript of main for security faults, after each merge and once a week. It warns and never holds a merge: the job ends
+# green whatever the scan finds or does. It does not run on a pull request: there it took 7% of all runner time (2026-12-28). The findings are in the Security tab.
 on:
-  pull_request:
   push: { branches: [main] }
   schedule: [{ cron: '23 4 * * 1' }]
 permissions: { contents: read }
+# One scan goes to its end and only the newest commit waits: with each merge cutting off the scan before it, few scans of main ended.
 concurrency:
   group: codeql-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 jobs:
   codeql:
     runs-on: ubuntu-latest

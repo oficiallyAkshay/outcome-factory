@@ -16,7 +16,7 @@ import { loadConfig, DEFAULTS } from './config.mjs';
 import { checkConfig } from './workflows.mjs';
 import { screenState } from './screen.mjs';
 import { spillproofOn, SPILLPROOF_LINE } from './spillproof.mjs';
-import { DatabaseSync } from 'node:sqlite';
+import { openReader } from './db.mjs';
 import { createKernel } from './github-kernel.mjs';
 
 // The reason the last boot failed (a bad migration, a bad runbook, a port in use) sits in a file beside the database, where
@@ -31,7 +31,7 @@ export function engineFaults(dbPath) {
     let db;
     // A reader never writes: open() would migrate the database of an engine that still runs the old version.
     try {
-      db = new DatabaseSync(dbPath, { readOnly: true });
+      db = openReader(dbPath);
       out.push(...db.prepare(`SELECT text, count FROM alarms WHERE key NOT LIKE 'tracker:%' AND count>0 AND text<>'' ORDER BY last DESC, key`).all().map(a => `${a.text} (x${a.count})`));
       // The disk and load guard's reason is in the API only: nothing clears it when the engine stops.
       const meta = k => db.prepare('SELECT value FROM meta WHERE key=?').get(k)?.value;

@@ -1,0 +1,1 @@
+A run that waits keeps no end time: the engine stores when it left its slot apart, a trigger refuses an end time on an open run, and a closed ticket whose waiting run has no step waiting for a merge has that run cancelled on the next tick.

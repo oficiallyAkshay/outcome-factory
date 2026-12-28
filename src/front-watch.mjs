@@ -2,6 +2,7 @@
 // raises one alarm that says why and goes on trying with a growing wait (1 s, 2 s, 4 s, up to 1 minute). The engine never answers on
 // the port itself (a first start that fails ends the engine, so a port in use is no silent loop): a window that is open keeps its page while the front process is away.
 import { sleep } from './time.mjs';
+import { backoff } from './until.mjs';
 
 const LIMIT = 3, WINDOW_MS = 60_000, AGAIN_MS = 500, MAX_WAIT_MS = 60_000;
 
@@ -17,7 +18,7 @@ export function watchFront({ start, alarm, now = Date.now, wait = sleep, stopped
       try { const f = await start(); if (f) { watch(f); return f; } } catch { /* the next try */ }
       if (was && firstFails) { firstFails(); return null; } // the very first start fails: the engine ends, as with a port that cannot be bound
       state.front = null;
-      await wait(Math.min(MAX_WAIT_MS, 1000 * 2 ** tries++));
+      await wait(backoff(++tries, 1000, MAX_WAIT_MS));
     }
   };
   const watch = front => {
@@ -31,7 +32,7 @@ export function watchFront({ start, alarm, now = Date.now, wait = sleep, stopped
       const over = deaths.length >= LIMIT;
       if (!over) { alarmed = false; tries = 0; }
       else if (!alarmed) { alarmed = true; alarm({ key: 'engine:front-dies', text: `the front process died ${deaths.length} times in a minute, so the engine tries again with a growing wait until it stays up` }); }
-      await wait(over ? Math.min(MAX_WAIT_MS, 1000 * 2 ** tries++) : AGAIN_MS);
+      await wait(over ? backoff(++tries, 1000, MAX_WAIT_MS) : AGAIN_MS);
       await launch();
     });
   };

@@ -1,0 +1,1 @@
+The light-window check reads the short and the full closed-ticket list again when the board changed between the two reads, so a change during a check is no difference, and a difference that stays names its ticket and field.
