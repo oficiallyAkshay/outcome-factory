@@ -27,6 +27,7 @@ import { ended } from './board-facts.mjs';
 import { ticketOf, isCulpritRun, PASSED } from '../adapters/github.mjs';
 import { ticketOfPull } from './pull-record.mjs';
 import { writeStatus, STOP_WHY } from './status-write.mjs';
+import { reEscape } from './text.mjs';
 
 export const REPAIR_ROLE = 'main-repair';
 export const FLAKY = Object.freeze({ count: 3, days: 7 });
@@ -248,7 +249,7 @@ async function fileRepair(ctx, s, info) {
 // The owner's answers of the last days that bear on the failure, newest first: those on the tickets of the merges, and those that name
 // another repository of this owner that the log names (live, 2026-12-27: a repair asked again for what he had answered on another ticket).
 export function ruledOn(db, { slug, log = '', tickets = [], now = Date.now() }) {
-  const [owner, own] = String(slug).toLowerCase().split('/'), plain = x => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const [owner, own] = String(slug).toLowerCase().split('/'), plain = reEscape;
   const names = new Set([...String(log).toLowerCase().matchAll(new RegExp(`(?<![\\w.-])${plain(owner)}/([\\w-]+(?:\\.[\\w-]+)*)`, 'g'))].map(m => m[1]).filter(n => n !== own));
   if (!names.size && !tickets.length) return [];
   const named = [...names].map(n => new RegExp(`(?<![\\w-])${plain(n)}(?![\\w-])`, 'i'));
