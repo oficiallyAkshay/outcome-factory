@@ -21,4 +21,6 @@ test('repo-checks: no other workflow runs one of these tools again', () => { for
   const other = readFileSync(root + '.github/workflows/' + f, 'utf8').replace(/#.*$/gm, ''); // the comments may name a tool
   assert.doesNotMatch(other, /spillproof@|zizmor|actionlint|osv-scanner|lychee|jscpd|knip|publint|shellcheck /, `${f} runs a tool of repo-checks`); } });
 test('repo-checks: CodeQL warns and never holds a merge', () => { const codeql = readFileSync(root + '.github/workflows/codeql.yml', 'utf8');
-  assert.match(codeql, /^ {4}continue-on-error: true/m); assert.match(codeql, /languages: javascript-typescript/); });
+  assert.match(codeql, /^ {4}continue-on-error: true/m); assert.match(codeql, /languages: javascript-typescript/);
+  assert.match(codeql, /^on:\n  push: \{ branches: \[main\] \}\n  schedule:/m, 'main only, not a pull request');
+  assert.match(codeql, /cancel-in-progress: false/, 'a scan of main goes to its end'); });

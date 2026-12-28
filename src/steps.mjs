@@ -4,7 +4,7 @@ import { resolve as resolvePath, join } from 'node:path';
 import { existsSync } from 'node:fs';
 // The built-in code steps and wait checks that runbooks name. A config may add its own module of steps.
 import { exec } from '../adapters/exec.mjs';
-import { takenOutBack, raise, titled as split, titleFaults, readingFaults, ASK_TITLE, titleBody, ruling, sendBack, answeredAsks, pickedYes, reviewYes, approvedLook, pickedBefore, asksWhichFixes } from './questions.mjs';
+import { takenOutBack, raise, titled as split, titleFaults, readingFaults, ASK_TITLE, titleBody, ruling, sendBack, answeredAsks, pickedYes, reviewYes, approvedLook, pickedBefore, asksWhichFixes, askedWords, readWords, readLookWords, ownerRedoKey } from './questions.mjs';
 import { askChildFindings, unaskedFindings, leftOutParts, OPEN_BACK, missingOf } from './build-findings.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { refuseCut } from './runner.mjs';
@@ -12,7 +12,7 @@ import { choiceFaults, askAgain, reportFaults, settledFaults, askSettled } from 
 import { keep, isRef } from './pictures.mjs';
 import { isDocument, keepDocument, textOf, lostDocument } from './documents.mjs';
 import { budgetHold, budgetOver } from './actions-budget.mjs';
-import { landingState, landingFault, roundsSpent, openBefore, landNow, mayLand, mergesOf, needsLook, branchOf, landWait, holdLanding, endLandWait, landNews, freeRound, failsAsMain, afterNext, LAND, LAND_NEWS, BEHIND_TOLD, STILL_RUNS_MS, CANCEL_WAIT_MS, QUIET_MS, START_MS, LONG_MS } from './landing.mjs';
+import { landingState, landingFault, roundsSpent, openBefore, landNow, mayLand, mergesOf, needsLook, branchOf, landWait, holdLanding, endLandWait, landNews, freeRound, failsAsMain, afterNext, LAND, LAND_NEWS, BEHIND_TOLD, MERGED_TEXT, STILL_RUNS_MS, CANCEL_WAIT_MS, QUIET_MS, START_MS, LONG_MS } from './landing.mjs';
 import { oneLook } from './one-look.mjs';
 import { NO_CHANGE } from '../adapters/github.mjs';
 import { redTests, waitMain, waitsMain, isRepair, MAIN_PASSED } from './main-red.mjs';
@@ -21,7 +21,7 @@ import { fileTree, fixLineOf, filePicksUnder, addLines } from './outcome-file.mj
 import { withKey, withAfterRow, withoutLine, stampKeys, doneWhenDetail, tracked, CLOSED_STAGE } from './stage.mjs';
 import { coveredBy, linkLine, engineRepo } from './fixes.mjs';
 import { ENGINE_LINE_TICKET, unservedLines } from './filing-check.mjs';
-import { sealReview, pageTicket, pageFiles, pageFaults, PAGE_METHOD_BACK } from './design-gate.mjs';
+import { sealReview, pageTicket, pageFiles, pageFaults, PAGE_METHOD_BACK, matchFaults, MATCH_BACK, designYes, saidAfter, readSaid } from './design-gate.mjs';
 import { SCREEN } from './seen-build.mjs';
 import { screenLines, mockLines, hasMock } from './seen-build.mjs';
 import { seenLineFaults, settleSeen, SEEN_LINE_BACK } from './seen-review.mjs';
@@ -45,7 +45,9 @@ import { meets, valueOf, checkInOf, withEngine } from './proof-typed.mjs';
 import { writeProofs } from './proof-write.mjs';
 import { mergeBody, MERGE_ASK_BACK } from './merge-ask.mjs';
 import { hubFor } from './pr-home.mjs';
+import { arm, armedFor } from './auto-merge.mjs';
 import { event } from './until.mjs';
+import { engineUploaded } from './ticket-files.mjs';
 import { shapeFaults, withoutEmpty, ownerAnswerFaults, ownerAnswers, judgedRows, recordFindings, applyWatchAnswer, nameFixOutcome, askFindings, fixMerged, releasedFixes, heldFixes, noteRan, readFixes, revertFixes, reportStillSeen, regroupOnce, putGroups, lookKey, WATCH_MORE, WATCH_STOP } from './watch.mjs';
 
 const pullOf = (db, run) => db.pr(run) ?? (() => { throw new Error('no pull request opened in this run'); })();
@@ -57,6 +59,8 @@ const data = fn => ctx => (refuseCut(ctx.outputs, ctx.step?.id ?? 'that reads it
 const reads = fn => Object.assign(fn, { reads: true });
 // No pull request is due: a step said so (NO_CHANGE), or an audit ended with its pick or with no findings (`noChange`: an audit changes nothing, so no push, no pull request, no title for the outbound screen to stop on).
 // A pull request the landing check found merged counts before either: its address is that step's output.
+// The agent that landed the work ended its turn for the checks and has not given its result since.
+const owesResult = ({ outputs, step }) => { const o = outputs[step?.onConflict]; return Object.values(outputs).some(v => v?.landing === true) && !(o?.status === 'done' && !o.landing); };
 const noPr = outputs => { const vs = Object.values(outputs); return !vs.some(v => typeof v === 'string' && /\/pull\/\d+$/.test(v)) && vs.some(v => v === NO_CHANGE || v?.noChange === true); };
 
 const PICTURE = /\.(?:png|jpe?g|gif|webp|svg)$/i; // a file that shows a look
@@ -66,15 +70,28 @@ const PICTURE = /\.(?:png|jpe?g|gif|webp|svg)$/i; // a file that shows a look
 // i ask specifically for another look").
 // Asked before the branch is pushed, so no pull request has a number yet: the question is then of the change that comes after the
 // ticket's last merge. A run that has a pull request (one opened by an older engine) keeps the question of that number.
-async function ownerYes(db, run, ticket, outputs, adapters) {
-  if (!needsLook(db, ticket)) return;
+// `design`: a design run, where nothing merges without the owner's yes, whatever the ticket's roles and pictures say.
+async function ownerYes(db, run, ticket, outputs, adapters, design) {
   const n = db.pr(run), next = `look${mergesOf(db, ticket.id).length + 1}`;
   const approvals = [n !== null && `merge:${ticket.id}:${n}`, `merge:${ticket.id}:${next}`].filter(Boolean), approval = approvals[0], id = n ?? next;
   const what = n === null ? 'The change' : `Pull request ${n}`;
   const q = db.entries(ticket.id, 'question').findLast(e => approvals.includes(e.body?.approval));
   // A no with words is work to do, not a stop (ruling): the run goes back with them, and the next change is asked about again.
-  const r = ruling(db, ticket.id, q, ['Merge it']);
-  if (r?.go) return;
+  let r = ruling(db, ticket.id, q, ['Merge it']);
+  const complete = adapters.agent?.complete && ((...x) => adapters.agent.complete(...x));
+  // A "Merge it" whose words already sent the change back is spent: the redone change is asked about, whatever was said before.
+  const again = !!r?.go && !!db.entrySeq(ownerRedoKey(ticket.id, q.round));
+  if (again) r = null;
+  if (r?.go) {
+    // "Merge it" with words that ask for a change is a no with those words; in a design run, so is a change written after it.
+    const a = db.entries(ticket.id, 'answer').find(x => x.round === q.round);
+    let words = askedWords(db, ticket.id, q.round, q.body, a.body);
+    if (words && await readWords(db, ticket.id, `look-read:${ticket.id}:${q.round}`, { question: q.body.text, picked: [r.choice], words }, complete) === 'go') words = '';
+    const later = !words && design ? saidAfter(db, ticket.id, a) : [];
+    if (later.length && await readSaid(db, ticket.id, later, { question: q.body.text, picked: [r.choice] }, complete) !== 'go') words = later.map(s => s.typed).join('\n');
+    if (!words) return;
+    r = { ...r, go: false, words, stop: false, sent: false };
+  }
   // A no he has answered past is spent: sending its words back after a later answer asked him the same pick again.
   const spent = r && !r.go && !r.sent && db.entries(ticket.id, 'answer').some(x => x.round > q.round);
   if (r?.stop && !spent) throw Object.assign(new Error('the owner did not approve the merge'), { kind: 'fatal' });
@@ -83,23 +100,36 @@ async function ownerYes(db, run, ticket, outputs, adapters) {
   const mine = Object.values(outputs).flatMap(o => (Array.isArray(o?.attachments) ? o.attachments : [])).filter(f => PICTURE.test(String(f)));
   const note = async (key, text) => { if (db.addEntry({ ticket: ticket.id, kind: 'note', key, body: { text } })) try { await adapters.tracker?.comment?.(ticket.id, text, key); } catch {} };
   // With no picture of a new look the question is never asked, for any ticket (OSS-5837): the change merges on green and the ticket says why.
-  if (!mine.length && !db.runsOf(ticket.id).some(r => db.runInputs(r.id).some(i => i.role === 'pictures'))) {
+  if (!design && !mine.length && !db.runsOf(ticket.id).some(r => db.runInputs(r.id).some(i => i.role === 'pictures'))) {
     await note(`no-look:${ticket.id}:${id}`, `No merge question: the change names no picture of a new look, so there is nothing for the owner to judge. ${what} merges when its checks pass.`);
     return;
   }
-  const yes = pickedYes(db, run, ticket.id) ?? reviewYes(db, ticket.id);
-  if (yes) {
-    // The tracker post is a courtesy: a failed or screened one never holds the merge he asked for.
-    await note(`pick-yes:${ticket.id}:${id}`, `No merge question: your pick on ${yes.ticket ? `${yes.ticket} ` : ''}question ${yes.round} (${yes.picked.join(', ')}) is your yes. ${what} merges.`);
-    return;
+  if (design) {
+    // Only a yes to a look this run shows, for a page a fresh reviewer passed (src/design-gate.mjs designYes).
+    const yes = !again && (outputs.match.skipped || !matchFaults(outputs).length)
+      && await designYes(db, run, ticket.id, { sealed: outputs.seal.sealed, out: outputs.ask, complete });
+    if (yes) {
+      await note(`look-yes:${ticket.id}:${id}`, `No merge question: you approved this look${yes.round ? ` on question ${yes.round}` : ''} (${yes.picked}), and nothing you wrote since asks for a change. ${what} merges.`);
+      return;
+    }
+  } else if (!again) {
+    await readLookWords(db, ticket.id, complete);
+    const yes = pickedYes(db, run, ticket.id) ?? reviewYes(db, ticket.id);
+    if (yes) {
+      // The tracker post is a courtesy: a failed or screened one never holds the merge he asked for.
+      await note(`pick-yes:${ticket.id}:${id}`, `No merge question: your pick on ${yes.ticket ? `${yes.ticket} ` : ''}question ${yes.round} (${yes.picked.join(', ')}) is your yes. ${what} merges.`);
+      return;
+    }
+    // He approved what the ticket showed him: a go-ahead on a question for his look with pictures, and no new picture since.
+    const seen = approvedLook(db, ticket.id);
+    if (seen && !mine.some(f => !seen.pictures.includes(String(f).split('/').pop()))) {
+      await note(`look-approved:${ticket.id}:${id}`, `No merge question: you approved the look on question ${seen.round} (${seen.picked}), and the change shows nothing new. ${what} merges.`);
+      return;
+    }
   }
-  // He approved what the ticket showed him: a go-ahead on a question for his look with pictures, and no new picture since.
-  const seen = approvedLook(db, ticket.id);
-  if (seen && !mine.some(f => !seen.pictures.includes(String(f).split('/').pop()))) {
-    await note(`look-approved:${ticket.id}:${id}`, `No merge question: you approved the look on question ${seen.round} (${seen.picked}), and the change shows nothing new. ${what} merges.`);
-    return;
-  }
-  const make = Object.values(outputs).find(o => o?.attachments?.length);
+  // A design run whose steps name no file still shows what was drawn.
+  const drawn = design ? outputs.draw?.design?.pictures?.filter(f => typeof f === 'string') : null;
+  const make = Object.values(outputs).find(o => o?.attachments?.length) ?? (drawn?.length ? { attachments: drawn } : undefined);
   const dir = make && (await adapters.agent?.dir?.({ run, ticket }));
   // A redo (a merge of main) may name no picture: the newest pictures any run of this ticket kept go with the question.
   const kept = make ? [] : db.runsOf(ticket.id).flatMap(r => db.runInputs(r.id)).filter(i => i.role === 'pictures').slice(-1).flatMap(i => JSON.parse(String(db.blob(i.hash).data)));
@@ -142,7 +172,8 @@ export function builtins(adapters, rules = {}) {
   // A build that changed nothing skips the look only when nothing of the ticket is off main: an earlier pull request may still be open.
   const look = async ctx => {
     const { db, run, ticket, outputs } = ctx;
-    if (needsLook(db, ticket) && !mayLand(db, run) && (!noPr(outputs) || await unlanded(ctx))) await ownerYes(db, run, ticket, outputs, adapters);
+    const design = !!(outputs.seal && outputs.match);
+    if ((design || needsLook(db, ticket)) && !mayLand(db, run) && (!noPr(outputs) || await unlanded(ctx))) await ownerYes(db, run, ticket, outputs, adapters, design);
     return null;
   };
   const code = {
@@ -167,6 +198,11 @@ export function builtins(adapters, rules = {}) {
       const faults = pageFaults(outputs);
       if (faults.length) { const msg = PAGE_METHOD_BACK(faults); throw Object.assign(new Error(msg), { reask: msg }); }
       return 'the brief, the reference board and a passed review are held';
+    },
+    'design.matched': ({ outputs }) => {
+      const faults = matchFaults(outputs);
+      if (faults.length) { const msg = MATCH_BACK(faults); throw Object.assign(new Error(msg), { reask: msg }); }
+      return 'a fresh reviewer passed the finished page';
     },
     'design.seal': async ({ db, run, ticket, outputs }) => sealReview(db, { dir: await adapters.agent?.dir?.({ run, ticket }), outputs, ticket, run }),
     'tracker.comment': async ({ db, run, ticket, outputs, step }) => {
@@ -283,7 +319,7 @@ export function builtins(adapters, rules = {}) {
     if (tracked(ticket, adapters.tracker?.name) && !db.entrySeq(`landed:${run}:${n}`)) {
       // The link of the pull request on the tracker ticket, with the screenshots the build gave and its differences from the mock.
       const kept = db.runInputs(run).filter(i => i.role === 'screens').at(-1), { screens = [], mock } = kept ? JSON.parse(String(db.blob(kept.hash).data)) : {};
-      for (const s of screens) try { s.url = await adapters.tracker.attach?.(ticket.id, { name: s.name ?? `${s.label}.png`, type: s.type ?? 'image/png', data: db.blob(s.hash).data }) ?? null; } catch { s.url = null; }
+      for (const s of screens) try { s.url = await adapters.tracker.attach?.(ticket.id, { name: s.name ?? `${s.label}.png`, type: s.type ?? 'image/png', data: db.blob(s.hash).data }) ?? null; engineUploaded(db, s.url); } catch { s.url = null; }
       try { await adapters.tracker.comment?.(ticket.id, [`Pull request merged: https://github.com/${own.slug}/pull/${n}`, ...screenLines(screens), ...mockLines(mock)].join('\n'), `merged:${run}:${n}`); } catch { /* the link is a courtesy: the merge stands */ }
       db.addEntry({ ticket: ticket.id, kind: 'finding', key: `landed:${run}:${n}`, body: { run, merged: n, head: p.head ?? null } });
     }
@@ -347,6 +383,10 @@ export function builtins(adapters, rules = {}) {
       if (s.on === 'merged') {
         await noteMerge(ctx, own, s);
         await earlier();
+        // GitHub merged it while the agent waited for the checks, so the agent never gave the result of its work: it is started once for that.
+        if (owesResult(ctx) && armedFor(db, run) && db.ticket(ticket.id)?.stage !== 'done'
+          && db.addEntry({ ticket: ticket.id, kind: 'finding', key: `automerged:${run}:${n}`, body: { run, pr: n } }))
+          throw Object.assign(back(s), { landing: 'merged', free: true, message: `pull request ${n} merged by itself: the result of the work is asked for`, sendBack: MERGED_TEXT(n) });
         await faultTested(ctx, own, s, back);
         endLandWait(db, run);
         if (s.p.branch) await own.deleteBranch?.(s.p.branch);
@@ -398,9 +438,13 @@ export function builtins(adapters, rules = {}) {
       if ((s.on === 'checks' || (s.on === 'green' && !s.p.checks?.missing?.length)) && n !== null && own.oneCommit && s.p?.head && !db.entrySeq(`own-commit:${run}:${s.p.head}`)) {
         const note = body => db.addEntry({ ticket: ticket.id, kind: 'finding', key: `own-commit:${run}:${s.p.head}`, body: { run, ...body } });
         const made = await Promise.resolve(own.oneCommit(n)).catch(err => { if (err?.retryAt || err?.rateLimited) throw err; note({ error: String(err?.message ?? err) }); return null; });
-        if (made?.head) { note({ head: made.head }); return holdOn({ pr: n, head: made.head, next: looked + START_MS }); }
+        if (made?.head) { note({ head: made.head }); if (s.on === 'checks') await arm(db, { run, ticket, hub: own, pr: n, p: { ...s.p, head: made.head, armed: false } }); return holdOn({ pr: n, head: made.head, next: looked + START_MS }); }
         if (made === false) note({ same: true });
       }
+      // GitHub merges it once the checks pass (src/auto-merge.mjs). A pull request that just passed gets a moment for that before its agent starts.
+      if (s.on === 'checks' && n !== null) await arm(db, { run, ticket, hub: own, pr: n, p: s.p });
+      if (s.on === 'green' && n !== null && s.p?.head && armedFor(db, run) && !s.p.behind && !s.p.checks?.missing?.length && !s.p.checks?.onMain?.length
+        && db.addEntry({ ticket: ticket.id, kind: 'finding', key: `automerge-wait:${run}:${s.p.head}`, body: { run, pr: n } })) return holdOn({ pr: n, head: s.p.head, next: looked + START_MS });
       if (w) {
         const c = s.p?.checks ?? {}, unbegun = ['green', 'checks'].includes(s.on) && !c.pending?.length && !c.failing?.length ? (c.none ? START_MS : c.missing?.length ? QUIET_MS : 0) : 0;
         // The wait of an earlier head says nothing of a newer one: its checks get their own START_MS / QUIET_MS from the first look at it.

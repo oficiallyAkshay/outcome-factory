@@ -11,6 +11,7 @@
 //  - No tracker, or no open outcome to file under: an `owner` alarm says so. A refused filing is held, with a growing wait.
 // `survey` reads and writes nothing, so the pass and the check `alarms check unacted` read the same facts.
 import { HOUR } from './time.mjs';
+import { backoff } from './until.mjs';
 import { writeFix, coveredBy, FIXES, FIX_TITLE } from './fixes.mjs';
 import { engineLine } from './filing-check.mjs';
 import { ended, isOpenOutcome } from './board-facts.mjs';
@@ -140,7 +141,7 @@ export async function actOnAlarms(db, adapters, { into = null, paused = false, b
           raises: t.raises, recoveries: t.recoveries, first: Number.isFinite(t.first) ? t.first : now, last: t.last || now }));
       } catch (e) {
         const tries = (hold?.tries ?? 0) + 1;
-        db.kvJson(HELD + cause, { tries, until: now + Math.min(HOLD * 2 ** (tries - 1), HOLD_MAX) });
+        db.kvJson(HELD + cause, { tries, until: now + backoff(tries, HOLD, HOLD_MAX) });
         fault(db, 'alarm-fix', e); refused = true;
         continue;
       }

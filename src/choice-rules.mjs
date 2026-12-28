@@ -1,6 +1,7 @@
 // The owner decides on each thing by itself (owner, 2026-12-09, said twice: "Which of the eight faults do you want fixed? Fix all 8 /
 // Fix the numbers I name / Fix none" is a critical error). One choice for each thing, `multi`, and each choice says its impact.
 // The agent contract asked for this and agents ignored it, so the engine refuses the question and asks the agent again.
+import { reEscape } from './text.mjs';
 
 const WORDS = ['two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve', 'thirteen', 'fourteen', 'fifteen', 'sixteen', 'seventeen', 'eighteen', 'nineteen', 'twenty'];
 const NUM = `(?:\\d{1,3}|${WORDS.join('|')})`;
@@ -33,7 +34,7 @@ function countAsked(text, labels) {
   for (const m of t.matchAll(counted)) {
     const n = Number(m[1]) || WORDS.indexOf(m[1].toLowerCase()) + 2;
     if (n < 2) continue;
-    const phrase = m[0].replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const phrase = reEscape(m[0]);
     const found = new RegExp(`^(?:${FOUND})$`, 'i').test(m[2]);
     const which = new RegExp(`\\bwhich\\s+(?:ones?\\s+)?(?:of\\s+)?(?:(?:the|these|those)\\s+)?${phrase}`, 'i').test(t)
       || new RegExp(`\\bwhich\\s+(?:of\\s+(?:them|these|those)\\b|(?:${FOUND})\\b)`, 'i').test(t);

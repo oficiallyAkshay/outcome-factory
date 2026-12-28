@@ -24,9 +24,8 @@ export function openTry(db, { run, step, ticket, machine, needs, hash }) {
   try { return db.tryOpen({ run, step: step ?? '', ticket: ticket ?? null, machine, sheet: sheetHashOf(db, machine), needs, inputs: hash ?? null }); } catch { return null; }
 }
 
-// The end of a try from the fault `e` of the call (null: the call returned). `lacked` is set where the engine marks what a machine
-// lacks (a stay-here mark, a job runner's refusal, a limit of the machine, an archived repository, no answer after the set tries):
-// { reach: 'ticket' | 'run', why }. An account or usage limit, a cancel, heat, a network drop and a cell that went down are never a lack.
+// The end of a try from the fault `e` of the call (null: the call returned). Earlier versions ended a try `lacked`; those rows stay as
+// history and nothing reads them to place a run (adapters/agent/cells.mjs moveOn keeps the places a run failed on instead).
 export function endOf(e, { aborted = false } = {}) {
   if (!e) return { ended: 'done' };
   if (e.lacked) return { ended: 'lacked', reach: e.lacked.reach ?? e.lacked, why: e.lacked.why ?? e.message };
@@ -37,12 +36,6 @@ export function endOf(e, { aborted = false } = {}) {
 export function closeTry(db, id, end) {
   if (id == null) return false;
   try { return db.tryEnd(id, end.ended, end.why == null ? null : scrub(end.why), end.reach ?? null); } catch { return false; }
-}
-
-// A try that never went out: the engine found before the send that the machine lacks what the step needs, and the step runs here.
-export function lackedTry(db, { run, step, ticket, machine, needs, reach, why }) {
-  const id = openTry(db, { run, step, ticket, machine, needs });
-  return closeTry(db, id, { ended: 'lacked', reach, why });
 }
 
 // `outcome-factory slots check --unnamed`: one number.
