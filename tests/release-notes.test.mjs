@@ -416,7 +416,7 @@ test('the carried receiver note is dropped from the feed, so no card has no pict
   assert.equal(rewritten(e, REWRITES), null);
 });
 
-test('a Linear key refused for every outcome exits non-zero after the files are written, and no key does the same', async () => {
+test('a Linear key refused for every outcome exits non-zero after the files are written, and no key is a skipped read that stays green', async () => {
   const { mkdtempSync } = await import('node:fs'), { tmpdir } = await import('node:os'), { join } = await import('node:path');
   const { writeRelease } = await import('../scripts/release-notes.mjs');
   const here = process.cwd(), dir = mkdtempSync(join(tmpdir(), 'rn-'));
@@ -428,7 +428,8 @@ test('a Linear key refused for every outcome exits non-zero after the files are 
   try {
     assert.equal(await writeRelease(input, { key: 'bad', fetch }), 1);
     assert.ok(existsSync('notes.json') && existsSync('held.json') && existsSync('release-notes.md'));
-    assert.equal(await writeRelease(input, { fetch }), 1);
+    assert.equal(await writeRelease(input, { fetch }), 0);
+    assert.ok(JSON.parse(readFileSync('held.json', 'utf8')).held.length === 1, 'the note stays held');
     assert.equal(await writeRelease({ ...input, pulls: [] }, { fetch }), 0);
   } finally { process.chdir(here); console.error = quiet; }
 });
