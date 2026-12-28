@@ -69,7 +69,7 @@ test('Mark met needs a reason, is refused for a build session and a met line, an
   t.after(() => w.srv.close());
   const bare = await w.press('met', { by: 'owner' });
   assert.equal(bare.status, 400);
-  assert.match(bare.body.error, /reason is required/);
+  assert.match(bare.body.error, /\$\.reason: missing/);
   assert.equal((await w.press('met', { by: 'agent', reason: 'it is' })).status, 403);
   const ok = await w.press('met', { by: 'owner', reason: 'I saw it with my own eyes.' });
   assert.equal(ok.status, 200, JSON.stringify(ok.body));
