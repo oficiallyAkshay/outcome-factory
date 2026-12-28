@@ -150,3 +150,16 @@ test('a row that stays different after the catch-up window is still a bad readin
   assert.equal(r.differences, 1);
   assert.equal(r.ok, false);
 });
+
+test('a row the stream moved while a slow full read ran is no bad reading: the read is older than the held board', async () => {
+  let clock = 0, v = 1, change = 6;
+  let s;
+  // Each read takes its snapshot, then a step moves row A and the stream delivers it before the read returns: a busy board is never
+  // read at the change the stream has reached.
+  const read = async () => { const snap = { rows: [row('A', v), row('B', 1)], change }; v++; change++; await s.apply(String(change), 'ticket', row('A', v)); return snap; };
+  s = createSampler({ read, peek: async () => change, now: () => clock, sleep: async ms => { clock += ms; } });
+  s.held = new Map([['A', row('A', 1)], ['B', row('B', 1)]]); s.heldChange = 6;
+  const r = await s.sample();
+  assert.equal(r.differences, 0);
+  assert.equal(r.ok, true);
+});
