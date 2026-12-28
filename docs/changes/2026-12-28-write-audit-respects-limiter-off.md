@@ -1,0 +1,1 @@
+The hourly write audit no longer raises its bypass alarm for writes a job sent while the limiter setting was off, counts them as unturned in its record, and clears the gone-repository alarm once the repository leaves its list.
