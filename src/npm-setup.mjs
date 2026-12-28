@@ -3,11 +3,12 @@
 // the one card text from them, reads the npm registry and its own records first, and asks the owner only when no setup is finished, none runs
 // and the package is not put off. Records live in `entries` of kind `npm-setup`, never anywhere else:
 //   npm-setup:record:<package>:<n>  { package, via: 'card'|'hand', state: 'running'|'failed'|'set-up'|'published', startedAt, setUpAt?, publishedAt?, version? }
-//   npm-setup:off:<package>:<n>     { package, off: true|false, at }   the newest row says whether the owner put the package off
+//   the put-off of a package is a row of the one Not now store (src/not-now.mjs), under the key npm:<package>
 //   npm-setup:asked:<package>:<n>   { package, ticket, state: 'asked'|'ended' }   the tickets that asked, and the ones put off
 // A registry that cannot be read is unread and is read again; it is never taken as "not on npm".
 
 import { pickMachine } from './npm-machine.mjs';
+import { isOff as offOf, setOff as putOff } from './not-now.mjs';
 
 export const SET_UP = 'Set up npm', NOT_NOW = 'Not now';
 export const KIND = 'npm-setup';
@@ -67,7 +68,7 @@ const inOrder = list => list.sort((a, b) => seq(a) - seq(b));
 export const recordsOf = (db, pkg) => inOrder(rows(db, `npm-setup:record:${pkg}:`));
 // Each ticket that asked, with its newest state.
 export const askedOf = (db, pkg) => [...new Map(inOrder(rows(db, `npm-setup:asked:${pkg}:`)).map(r => [r.ticket, r])).values()];
-export const isOff = (db, pkg) => inOrder(rows(db, `npm-setup:off:${pkg}:`)).at(-1)?.off === true;
+export const isOff = (db, pkg) => offOf(db, `npm:${pkg}`);
 const nextKey = (db, prefix) => `${prefix}${db.keyed(prefix).length + 1}`;
 
 // A setup is finished when its record is published, or set up for less than 2 days (an older one has expired at npm).
@@ -101,7 +102,7 @@ export function advanceSteps(db, pkg, { step, state, skipped, version, runs, app
   db.addEntry({ ticket: last.ticket, kind: KIND, key: nextKey(db, `npm-setup:record:${pkg}:`), body: next });
   return true;
 }
-const setOff = (db, ticket, pkg, off) => db.addEntry({ ticket, kind: KIND, key: nextKey(db, `npm-setup:off:${pkg}:`), body: { package: pkg, off, at: db.now() } });
+const setOff = (db, ticket, pkg, off, info) => putOff(db, ticket, `npm:${pkg}`, off, info);
 const markAsked = (db, ticket, pkg, state) => db.addEntry({ ticket, kind: KIND, key: nextKey(db, `npm-setup:asked:${pkg}:`), body: { package: pkg, ticket, state } });
 
 // ---- the decision before a card is raised
@@ -158,7 +159,7 @@ export function answered(db, ticket, q, choice) {
   const waiting = askedOf(db, pkg).filter(a => a.state === 'asked').map(a => a.ticket);
   const hold = [...new Set([ticket, ...waiting])];
   if (label === NOT_NOW.toLowerCase()) {
-    setOff(db, ticket, pkg, true);
+    setOff(db, ticket, pkg, true, { thing: `npm setup of ${pkg}`, choice: NOT_NOW, round: q.round, question: { text: q.body.text, body: q.body.body, choices: q.body.choices, suggestion: q.body.suggestion, evidence: q.body.evidence, class: q.body.class, npm: f, need: q.body.need } });
     for (const t of hold) { markAsked(db, t, pkg, 'ended'); db.addEntry({ ticket: t, kind: 'instruction', key: `npm-answer:${pkg}:${t}:${q.round}`, body: { text: putOffText(pkg) } }); }
     return true;
   }

@@ -3,7 +3,7 @@
 // run's branches out and reads them with the outbound screen. The pre-commit and commit-msg hooks (src/agent-commit.mjs) read each
 // commit for private words and key-shaped lines as it is made. Each repository's own hooks still run, first. The folder bin/ goes first
 // on the session's PATH: its `git` refuses a push that skips the hook, its `gh` reads each text and merge (./out-guard.mjs).
-import { chmodSync, existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { exec, gitEnv } from '../exec.mjs';
@@ -26,6 +26,14 @@ export const heldPush = async dir => existsSync(join(dir, '.git')) && existsSync
 
 // The folder of the guarded git and gh, from what pushGuard returned.
 export const guardBin = guard => join(guard.GIT_CONFIG_VALUE_0, 'bin');
+
+// More names of the session's secret variables (the vault keys of a step placed on this machine, ./vault-keys.mjs): the hooks
+// remember their values from the session's environment, so a commit or push that holds one is refused. Names only, never a value.
+export function addSecretNames(guard, names) {
+  const file = join(guard.GIT_CONFIG_VALUE_0, 'settings.json');
+  const s = JSON.parse(readFileSync(file, 'utf8'));
+  writeFileSync(file, JSON.stringify({ ...s, secretEnv: [...new Set([...(s.secretEnv ?? []), ...names])] }));
+}
 
 // dir: the run's worktree; settings: what the hooks read (settings.words: the private words for this repository, none when it is
 // private; not set: the hooks read screen.wordsFile). Returns the environment that points the session's git at the guard.

@@ -14,6 +14,12 @@ import { cliAgent } from '../../adapters/agent/cli.mjs';
 import { branchFor } from '../../adapters/agent/worktree.mjs';
 import { exec } from '../../adapters/exec.mjs';
 
+import { startLimiter } from './limiter-stub.mjs';
+
+// The engine's limiter, played by a process of its own, for every session these worlds start.
+const limiter = await startLimiter();
+process.on('exit', () => limiter.stop());
+
 export const BRANCH = branchFor('A-1');
 export const SHIPPED = JSON.parse(readFileSync(new URL('../../template/runbooks/build.json', import.meta.url), 'utf8'));
 export const OLD = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'index/build.md', retries: 1 }, { id: 'push', kind: 'code', run: 'github.push' }, { id: 'merged', kind: 'wait', until: 'github.pr.merged', onConflict: 'make', maxRedo: 2 }] };
@@ -22,7 +28,7 @@ export const OLD = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i
 // turns: what the agent does at each start, with `put` (write files and commit) and `push`, which gives null or the refusal.
 export function world(turns, { runbook = SHIPPED, protect = ['deploy/**'], far = false, secrets = null } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'of-protected-')), remote = join(root, 'remote.git'), repo = join(root, 'repo');
-  const env = { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_'))), GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+  const env = { ...limiter.env, ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_'))), GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
   const who = ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'init.defaultBranch=main'];
   const g = (...a) => execFileSync('git', [...who, ...a], { stdio: 'pipe', env }).toString().trim();
   g('init', '-q', '--bare', remote); g('clone', '-q', remote, repo);

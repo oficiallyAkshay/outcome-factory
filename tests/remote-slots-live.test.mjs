@@ -32,11 +32,11 @@ test('a lower remote count stops no run there, and no new run goes there until 4
   assert.equal(agent.remoteSlots.slots, 4);
   assert.equal(agent.setRemote(far(4)), false, 'the same settings again change nothing');
   for (let i = 1; i <= 6; i++) assert.equal(db.run(`R${i}#1`).state, 'running', 'a lower count stops no run');
-  assert.equal(placeRun(db, add('N1'), { remote: agent.remoteSlots, total }), 'local', '6 run there: no new remote placement');
+  assert.equal(placeRun(db, add('N1'), { remote: agent.remoteSlots, total }), null, '6 run there: no new remote placement, and a new run waits');
   db.moveRun('R1#1', ['running'], 'done');
-  assert.equal(placeRun(db, db.ticket('N1'), { remote: agent.remoteSlots, total }), 'local', '5 run there: still none');
+  assert.equal(placeRun(db, db.ticket('N1'), { remote: agent.remoteSlots, total }), null, '5 run there: still none');
   db.moveRun('R2#1', ['running'], 'done');
-  assert.equal(placeRun(db, db.ticket('N1'), { remote: agent.remoteSlots, total }), 'local', '4 run there: the cells are full');
+  assert.equal(placeRun(db, db.ticket('N1'), { remote: agent.remoteSlots, total }), null, '4 run there: the cells are full');
   db.moveRun('R3#1', ['running'], 'done');
   assert.equal(placeRun(db, db.ticket('N1'), { remote: agent.remoteSlots, total }), 'remote', '3 run there: a cell is free');
 });
@@ -45,18 +45,18 @@ test('a higher remote count: the next listed run takes a remote cell', () => {
   const { db, add, start } = board();
   const agent = cliAgent({ run: async () => '', remoteSlots: far(4) });
   for (let i = 1; i <= 4; i++) { assert.equal(placeRun(db, add(`R${i}`), { remote: agent.remoteSlots, total }), 'remote'); start(`R${i}`); }
-  assert.equal(placeRun(db, add('N1'), { remote: agent.remoteSlots, total }), 'local', 'the 4 cells are full');
+  assert.equal(placeRun(db, add('N1'), { remote: agent.remoteSlots, total }), null, 'the 4 cells are full: it waits');
   agent.setRemote(far(6));
   assert.equal(placeRun(db, db.ticket('N1'), { remote: agent.remoteSlots, total }), 'remote');
 });
 
-test('the repository list and the home repository apply live too, and none of the settings needs a restart', () => {
+test('the repository list and the home repository place nothing, settings taken out apply live, and none of them needs a restart', () => {
   const { db, add } = board();
   const agent = routedAgent({ priv: { path: '/nowhere', github: 'o/priv' }, other: { path: '/nowhere2', github: 'o/other' } }, { remoteSlots: far(2) });
   db.upsertTicket({ id: 'O1', source: 'test', job: 'build', repo: 'other' });
   db.upsertTicket({ id: 'H1', source: 'test', job: 'audit' });
-  assert.equal(placeRun(db, db.ticket('O1'), { remote: agent.remoteSlots, total }), 'local');
-  assert.equal(placeRun(db, db.ticket('H1'), { remote: agent.remoteSlots, total }), 'local', 'no home repository: a run with no repository is local');
+  assert.equal(placeRun(db, db.ticket('O1'), { remote: agent.remoteSlots, total }), 'remote', 'a repository that is not listed goes there first');
+  assert.equal(placeRun(db, db.ticket('H1'), { remote: agent.remoteSlots, total }), 'remote', 'no home repository: the step send finds it out');
   agent.setRemote(far(2, { repos: ['priv', 'other'], home: 'priv' }));
   assert.equal(placeRun(db, db.ticket('O1'), { remote: agent.remoteSlots, total }), 'remote');
   assert.equal(placeRun(db, db.ticket('H1'), { remote: agent.remoteSlots, total }), 'remote');
