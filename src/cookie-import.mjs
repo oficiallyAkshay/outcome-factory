@@ -132,6 +132,7 @@ export async function importCookies({ profileDir, from = 'Default', keyProvider 
   } catch (e) {
     line.ok = false;
     line.prompt = !!e?.refused || /keychain/.test(String(e?.message));
+    if (!line.prompt) line.error = String(e?.message ?? e).replace(/\s+/g, ' ').slice(0, 120);
   }
   line.same = src() === before;
   if (stateDir) writeLine(stateDir, line);
