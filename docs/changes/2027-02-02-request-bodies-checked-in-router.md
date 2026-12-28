@@ -1,0 +1,1 @@
+Fixed: the router now checks each JSON request body against its operation's schema in docs/openapi.json before the handler runs, and answers 400 with the faults in `details`. PUT /api/config/models no longer disagrees with its spec: the spec now states the model name rule, and POST /api/events no longer requires a source that the engine sets itself.
