@@ -147,7 +147,7 @@ test('with remote slots, a review and a proof check run only here, never past th
   assert.equal(w.db.kv(`${PLACE}${w.db.runsOf('p1')[0].id}`), null);
   await w.end(`p1 ${PROOF_JOB}`);
   await w.ctl.tick();
-  assert.deepEqual([w.running(), cells(w.db).remote.length], [['p2'], 0]);
+  assert.deepEqual([w.running(), cells(w.db).remote.length], [['r1'], 0], 'a waiting review goes before the next proof check');
 });
 
 test('the setting sideJobs takes a whole number from 1', () => {

@@ -31,7 +31,7 @@ export function saveHereQueue(db, list, now = db.now()) {
   if (!same) db.kv(HERE_QUEUE, JSON.stringify({ at: now, list }));
 }
 function readQueue(db) {
-  try { const q = JSON.parse(db.kv(HERE_QUEUE) ?? 'null'); return q && Array.isArray(q.list) ? q : null; } catch { return null; }
+  try { const q = db.kvJson(HERE_QUEUE); return q && Array.isArray(q.list) ? q : null; } catch { return null; }
 }
 // The place of each waiting ticket in the line of its work stream: Map ticket -> { job, place }. A place counts the waiting checks and
 // reviews of the same work stream in the start order. A ticket that waits with both gives its review. A line older than a wait mark is gone.

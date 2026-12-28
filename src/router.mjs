@@ -137,7 +137,7 @@ function appHold(db, t, ctx) {
   const blocker = appBlocker(t.id, apps, holders);
   if (!blocker) return null;
   const shared = apps.filter(a => holders.find(h => h.ticket === blocker).apps.includes(a));
-  return { code: 'appchange', text: appWhy(blocker, shared), on: blocker };
+  return { code: 'appchange', text: appWhy(blocker, shared), on: [blocker] };
 }
 
 // Why a ticket's blockers, or its outcomes' blockers, hold it, as a hold reason, or null (holdReason's blocker part).
