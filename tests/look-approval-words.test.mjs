@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { open } from '../src/db.mjs';
 import { runJob } from '../src/runner.mjs';
 import { builtins } from '../src/steps.mjs';
-import { answer, ask } from '../src/questions.mjs';
+import { answer, ask, takeNote } from '../src/questions.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 
 const RUNBOOK = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'template', 'runbooks', 'design.json'), 'utf8'));
@@ -36,10 +36,11 @@ function setup({ reading = 'CHANGE', then = [] } = {}) {
     if (t instanceof Error) throw t;
     return t;
   }, complete: async prompt => { read.push(prompt); if (reading === null) throw new Error('down'); return reading; } };
+  const setReading = v => { reading = v; };
   const adapters = { agent, tracker: local({ db }) };
   const once = () => runJob(db, { run: 'D#1', runbook: RUNBOOK, ticket: db.ticket('D'), adapters, code: builtins(adapters).code, waits: { 'github.pr.merged': async () => true } });
   const go = async () => { let r; for (let i = 0; i < 12; i++) { r = await once(); if (db.openQuestion('D') || r.state !== 'waiting' || db.waitingStep('D#1')?.output?.unapproved) break; } return r; };
-  return { db, go, heard, read };
+  return { db, go, heard, read, reading: setReading };
 }
 const reply = async (w, a) => { await w.go(); answer(w.db, 'D', { round: 1, ...a }); return w.go(); };
 
@@ -82,6 +83,16 @@ test('a skip approves nothing: the ticket stays open, says what it waits for, an
   await w.go();
   assert.equal(w.db.entries('D', 'question').length, 1);
   assert.notEqual(w.db.ticket('D').stage, 'done');
+});
+
+test('after a skip, the owner\'s own words on the ticket move it on; a tracker comment does not', async () => {
+  const w = setup({ reading: 'NONE', then: [ok()] });
+  await reply(w, { text: 'Skip' });
+  w.db.addEntry({ ticket: 'D', kind: 'note', key: 'n:D:comment', body: { text: 'looks good', read: null } });
+  assert.equal((await w.go()).state, 'waiting');
+  await takeNote(w.db, 'D', { id: 'w1', text: 'build look A as shown' });
+  w.reading('GO');
+  assert.equal((await w.go()).state, 'done');
 });
 
 test('"Merge it" with words that ask for a change merges nothing', async () => {

@@ -411,6 +411,8 @@ export async function readLook(db, id, complete) {
   const { a, q } = last, words = wordsOf(q, a.body);
   if (words) await readWords(db, id, readKey(id, a.round), { question: q.text, picked: takeLabels(q, a.body?.choice ?? '').found, words }, complete);
 }
+// What the owner wrote to the engine on this ticket. A tracker comment instructs nothing (it is stored unread), so it is not one.
+export const wroteOn = (db, id) => db.entries(id).filter(e => e.key?.startsWith(`n:${id}:`) && (e.kind === 'instruction' || (e.kind === 'note' && e.body?.read)));
 // The look answer that keeps step `sid`, which asked it, from ending done: { round, verdict: 'change' | 'none', words, picked, question },
 // or null when the look is approved. What the owner wrote on the ticket after an answer that approved nothing outranks it.
 export async function lookOwed(db, id, sid, complete) {
@@ -422,7 +424,7 @@ export async function lookOwed(db, id, sid, complete) {
   let verdict = words ? await readWords(db, id, readKey(id, a.round), { question: q.text, picked, words }, complete) : picked.length ? 'go' : 'none';
   if (verdict === 'go' && !refused) return null;
   if (verdict === 'go') verdict = 'none';
-  const later = db.entries(id).filter(e => ['note', 'instruction'].includes(e.kind) && e.key?.startsWith(`n:${id}:`) && e.at >= a.at);
+  const later = wroteOn(db, id).filter(e => e.at >= a.at);
   if (later.length) {
     words = later.map(e => e.body?.note ?? e.body?.text).join('\n');
     verdict = await readWords(db, id, `${readKey(id, a.round)}:${later.length}`, { question: q.text, picked, words }, complete);
