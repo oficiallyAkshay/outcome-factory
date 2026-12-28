@@ -42,7 +42,7 @@ import { addressOf, takesAddress } from '../../src/burst.mjs';
 import { SIDE_JOBS } from '../../src/job-kinds.mjs';
 import { rewriteDue } from '../../src/rewrite-due.mjs';
 import { burstCells, farLost, farUp, farFailed, farWorked, keepHere, staysHere, stayLocal, leaveFar, cellJob, cellStopped, cellGone } from './cells.mjs';
-import { startedEnv, markUsed, lookAt, needsBrowser, needsBrowser as hasBrowserNeed, appsOf, cookieSource, writePolicy, takeRefusals, workerStamp, restarted } from '../../src/signed-in-browser.mjs';
+import { startedEnv, markUsed, lookAt, needsBrowser, needsBrowser as hasBrowserNeed, appsOf, cookieSource, writePolicy, takeRefusals, workerStamp, restarted, noteRun, cleanupRun } from '../../src/signed-in-browser.mjs';
 import { askedApp, addApp } from '../../src/browser-field.mjs';
 import { PROOF_ASK } from '../../src/proof-typed.mjs';
 import { composeIndex, raiseInstructionAlarms, sentCounts, shippedLines, reviewMode } from '../../src/instructions.mjs';
@@ -443,6 +443,8 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     const policy = needBrowser && cfg.browser?.app ? writePolicy(cfg.browser, ticketBody, ticketId, { engine: enginePort ? ['127.0.0.1', 'localhost'].map(host => ({ host, port: enginePort })) : [] }) : null;
     const browser = await startedEnv(cfg.browser, { id: step.id ?? null, ...(cookies && { cookies }), ...(policy && { policy }) }, { need: needBrowser });
     const began = needBrowser && cfg.browser?.app ? workerStamp(cfg.browser) : null;
+    const tidy = needBrowser && cfg.browser?.app && step.id ? { run: step.id, ticket: ticketId ?? null, apps: appsOf(ticketBody) } : null;
+    if (tidy) noteRun(cfg.browser, tidy);
     if (cfg.browser?.app && db) healed(db, 'browser');
     markUsed(cfg.browser);
     const keep = cfg.browser?.app ? setInterval(() => markUsed(cfg.browser), 5 * 60_000) : null;
@@ -456,6 +458,8 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
         // A refusal of the write block is written once on the ticket (method and address, never a query, a body or a cookie).
         if (needBrowser && cfg.browser?.app && db && ticketId) for (const text of await takeRefusals(cfg.browser, step.id ?? null).catch(() => [])) { try { db.addEntry({ ticket: ticketId, kind: 'note', key: `browser-refused:${createHash('sha1').update(text).digest('hex').slice(0, 12)}`, body: { text } }); } catch {} }
         if (needBrowser && cfg.browser?.app) await lookAt(cfg.browser, 'run-end', { id: step.id ?? null }).catch(e => { if (e?.browserDown && db) fault(db, 'browser', e); });
+        // Whatever way the run ended (done, stopped, failed, cancelled): its tabs close, its downloads go, one line for each app says what is left.
+        if (tidy) await cleanupRun(cfg.browser, tidy, { stateDir: cfg.db ? dirname(cfg.db) : undefined }).catch(() => {});
         // The worker's browser started again while this step ran: its tabs and logins are gone, so the step starts again (the start imports the
         // cookies again) with no failed try, and the ticket says why.
         if (restarted(began, workerStamp(cfg.browser))) {

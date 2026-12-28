@@ -128,11 +128,11 @@ export const heldWarning = ({ dropped = [], unread = [] }) => [
   ...unread.map(id => `::warning::the state of outcome ${id} could not be read: its notes stay held`)].join('\n');
 
 // The state of each outcome ('done', 'cancelled' or 'open'), read from Linear with a read-only key; an outcome it cannot read is
-// left out. No key, a failed request or an unknown id: left out and held; the command exits non-zero after its files are written. The key and the response stay out of the log.
-// An outcome it could not read (no key, a refused key, a failed request) is also pushed to `refused`, so the command can fail the step.
+// left out. No key: not read, left out and held, no failure. A failed request or an unknown id: left out and held; the command exits non-zero after its files are written. The key and the response stay out of the log.
+// An outcome it could not read (a refused key, a failed request) is also pushed to `refused`, so the command can fail the step.
 export async function outcomeStates(ids, { key, fetch = globalThis.fetch, refused = [] } = {}) {
   const states = {};
-  if (!key) { refused.push(...new Set(ids)); return states; }
+  if (!key) return states; // no key set: a skipped read, the notes stay held (writeRelease says so once)
   for (const id of new Set(ids)) {
     try {
       const r = await fetch('https://api.linear.app/graphql', { method: 'POST', headers: { 'content-type': 'application/json', authorization: key },
@@ -167,6 +167,7 @@ export async function writeRelease({ repo, version, pulls, appPulls, feed, held 
   const date = new Date().toISOString().slice(0, 10);
   const outcomes = [...held.map(h => h.outcome), ...[...pulls, ...appPulls].map(p => kindOf(p.body) === 'feature' ? outcomeOf(p.body) : null)].filter(Boolean);
   const refused = [], states = await outcomeStates(outcomes, { key, fetch, refused });
+  if (!key && outcomes.length) console.error('no Linear key is set: outcome states are not read, held notes stay held');
   const r = buildRelease({ repo, version, date, pulls, appPulls, feed, exists: existsSync, held, states });
   if (r.skipped?.length) console.error(warning(r.skipped));
   if (r.missing.length) console.error(missingWarning(r.missing));

@@ -15,6 +15,7 @@ import { sleep } from './time.mjs';
 import { keeperOrder } from './keeper.mjs';
 import { importCookies } from './cookie-import.mjs';
 import { readBrowser } from './browser-field.mjs';
+import { cleanRun, startSweep, writeMarker, watchAnswer, removeInside } from './browser-cleanup.mjs';
 
 const execFileP = promisify(execFileCb);
 export const expand = (p, home = homedir()) => resolve(String(p).replace(/^~(?=\/|$)/, home));
@@ -114,6 +115,9 @@ const readRecord = file => { try { const r = JSON.parse(readFileSync(file, 'utf8
 
 // The worker's browser: Chrome for Testing on a data folder of its own, `<browser folder>/worker`, never the owner's profile or Chrome.
 export const workerDir = (browser, home = homedir()) => join(resolve(expand(browser.profileDir, home), '..'), 'worker');
+// The factory's own browser folder (beside the worker's data folder); downloads, run notes and cookie copies live in it, never in the owner's Chrome folder.
+export const browserFolder = (browser, home = homedir()) => resolve(expand(browser.profileDir, home), '..');
+export const browserTmp = (browser, home = homedir()) => { const d = join(browserFolder(browser, home), 'tmp'); try { mkdirSync(d, { recursive: true }); } catch {} return d; };
 export const workerOf = (browser, home = homedir()) => ({ ...browser, profileDir: workerDir(browser, home) });
 // The flags that keep it quiet: no notifications, muted sound, no sync, no extensions, no default-browser check, no session restore, no update prompt, no external app links.
 export const QUIET_FLAGS = ['--mute-audio', '--disable-notifications', '--disable-sync', '--disable-extensions', '--no-default-browser-check', '--no-first-run', '--disable-session-crashed-bubble', '--hide-crash-restore-bubble', '--disable-component-update', '--disable-background-networking', '--disable-features=ExternalProtocolDialog,MediaRouter,Translate', '--disable-external-intent-requests', '--deny-permission-prompts'];
@@ -285,7 +289,7 @@ export async function ensureKeeper(browser, { home = homedir(), fetchImpl = fetc
   const http = `http://127.0.0.1:${browser.port}`;
   const ws = (await (await fetchImpl(`${http}/json/version`)).json())?.webSocketDebuggerUrl;
   if (!ws) return null;
-  startKeeper({ ws, http, record: file, chromePid: r.pid, dir: workerDir(browser, home) });
+  startKeeper({ ws, http, record: file, chromePid: r.pid, dir: workerDir(browser, home), downloads: join(browserFolder(browser, home), 'downloads') });
   for (let t = 0; t < waitMs; t += stepMs) { const k = readRecord(file)?.keeper; if (k && alive(k.pid)) return k; await sleep(stepMs); }
   throw down('its keeper did not start');
 }
@@ -352,7 +356,7 @@ export function cookieSource(browser, names, { importer = importCookies, stateDi
   const profileDir = browser.chromeDir ? expand(browser.chromeDir, home) : join(home, 'Library', 'Application Support', 'Google', 'Chrome');
   return async () => {
     const got = [];
-    await importer({ profileDir, from: browser.from, refused: browser.refusedSites ?? [], relay: { send: async (_method, params) => { got.push(params); return { success: true }; } }, only, stateDir, workerDir: workerDir(browser, home) });
+    await importer({ profileDir, from: browser.from, refused: browser.refusedSites ?? [], relay: { send: async (_method, params) => { got.push(params); return { success: true }; } }, only, stateDir, workerDir: workerDir(browser, home), copyDir: browserTmp(browser, home) });
     return got;
   };
 }
@@ -515,4 +519,40 @@ export function browserLine(stateDir) {
   const last = (list, key) => list.findLast(r => r[key] != null), said = (r, key) => (r ? `${r.at ?? 'at an unknown time'} ${r[key]}` : 'none yet');
   const starts = rows('browser-starts.jsonl'), imp = last(rows('browser-imports.jsonl'), 'result'), state = last(starts, 'state');
   return `last import: ${said(imp, 'result')}; worker browser: ${state ? state.state : 'none yet'}; last check: ${said(last(starts, 'check'), 'check')}`;
+}
+
+// --- A run's end, the next engine start, and a browser that stops answering ---------------------------------------------------------
+// The apps of the run's block and the hosts the settings give them, as the marker keeps them; `info` is { run, ticket, apps }.
+export const noteRun = (browser, info, { home = homedir(), now = Date.now } = {}) => { if (browser?.app && browser.profileDir && info?.run) writeMarker(browserFolder(browser, home), { ...info, at: now(), started: true }); };
+const orderOf = (browser, home, deps) => async (name, body) => {
+  const r = readRecord(recordFile(browser, home));
+  if (!r?.keeper || !alive(r.pid)) throw new Error('no keeper');
+  return keeperOrder(r.keeper, name, body, deps);
+};
+// When a run ends, stops, fails or is cancelled: close its tabs, delete its downloads, write one line for each app of its block.
+export async function cleanupRun(browser, info, { home = homedir(), stateDir, now = Date.now, ...deps } = {}) {
+  if (!browser?.app || !browser.profileDir) return [];
+  return cleanRun({ browserDir: browserFolder(browser, home), stateDir: stateDir ?? process.env.OF_HOME ?? browserFolder(browser, home), run: info.run, ticket: info.ticket, apps: info.apps ?? [], hostsOf: n => hostsOf(browser.apps, [n]), started: info.started !== false, end: info.end ?? 'end', order: orderOf(browser, home, deps), now });
+}
+// At engine start: finish the clean-up of runs that were killed, delete the downloads and cookie copies nothing uses, and end a browser whose
+// keeper is gone (its data folder with it). `running` is the set of run ids the engine still holds.
+export async function startupCleanup(browser, { running = new Set(), home = homedir(), stateDir, now = Date.now, ...deps } = {}) {
+  if (!browser?.app || !browser.profileDir || !Number.isInteger(browser.port)) return [];
+  const r = readRecord(recordFile(browser, home));
+  if (r && alive(r.pid) && !(r.keeper && alive(r.keeper.pid))) await reapBrowser(browser, { force: true, home, ...deps }); // no keeper: nobody watches this browser
+  const folder = browserFolder(browser, home), live = readRecord(recordFile(browser, home));
+  if (!live) removeInside(folder, workerDir(browser, home)); // a data folder no running browser uses
+  const order = async (name, body) => { if (!live?.keeper) throw new Error('no keeper'); return keeperOrder(live.keeper, name, body, deps); };
+  return startSweep({ browserDir: folder, stateDir: stateDir ?? process.env.OF_HOME ?? folder, running, order, now, tmpRoot: join(folder, 'tmp'), hostsOfApp: m => n => hostsOf(browser.apps, [n]) });
+}
+// Each minute: tabs with no running run are closed; a browser that does not answer for 60 seconds is ended (its data folder with it), and
+// the next run's start begins it again with a new cookie import. Runs that were on it see a new start stamp and start their step again.
+export async function watchBrowser(browser, state = {}, { home = homedir(), now = Date.now, fetchImpl = fetch, frozenMs = 60_000, ...deps } = {}) {
+  if (!browser?.app || !browser.profileDir || !Number.isInteger(browser.port)) return 'none';
+  const r = readRecord(recordFile(browser, home));
+  if (!r || !alive(r.pid)) { state.last = null; return 'none'; }
+  const v = await watchAnswer(state, { now, frozenMs, ask: async () => { const res = await fetchImpl(`http://127.0.0.1:${browser.port}/json/version`, { signal: AbortSignal.timeout(5000) }); if (!res.ok) throw new Error('no answer'); } });
+  if (v === 'frozen') { endWorker(browser, { home, signal: 'SIGKILL', ...deps }); state.last = null; return 'restarted'; }
+  if (v === 'ok' && r.keeper) await orderOf(browser, home, deps)('sweep').catch(() => {});
+  return v;
 }
