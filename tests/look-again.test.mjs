@@ -162,6 +162,54 @@ test('an old look that waited for time alone ends as one question to the owner',
   assert.match(JSON.stringify(q), /needs a file and a key that are missing here/);
 });
 
+// Live, 2026-12-28: "try again" to the time-wait question ended the run done in 2 seconds, and the work never ran.
+async function askedTimeWait(reason) {
+  const s = shipping(['The work is done now.'], { commits: false, runbook: BUILD }), { db } = s;
+  db.setStep('L-1#1', 'build/make', 'waiting', { look: { n: 3, reason }, thing: { type: 'time', at: db.now() + 3600_000 }, until: time(db.now() + 3600_000) });
+  await s.go();
+  const q = db.openQuestion('L-1');
+  assert.ok(q, 'a question is open');
+  s.answer = (choice, text = '') => { db.addEntry({ ticket: 'L-1', kind: 'answer', round: q.round, key: `a:L-1:${q.round}`, body: { choice, text } }); };
+  s.q = q;
+  return s;
+}
+
+test('a free answer to the time-wait question sends the step back to the agent with his words, never done', async () => {
+  const s = await askedTimeWait('needs a file and a key that are missing here'), { db } = s;
+  s.answer('', 'try again');
+  assert.equal((await s.go()).redo, 'make', 'the step goes to redo');
+  assert.equal(s.starts, 0);
+  await s.go();
+  assert.equal(s.starts, 1, 'the agent ran again');
+  assert.match(s.told[0], /try again/);
+  assert.match(s.told[0], /Do not wait for time again/);
+  assert.equal(db.step('L-1#1', 'build/make').output.result, 'The work is done now.');
+});
+
+test('the "A step is missing" choice runs the agent again', async () => {
+  const s = await askedTimeWait('needs a file that is missing here'), { db } = s;
+  s.answer('A step is missing', 'the file is in the shared folder');
+  await s.go(); await s.go();
+  assert.equal(s.starts, 1);
+  assert.match(s.told[0], /shared folder/);
+  assert.notEqual(db.step('L-1#1', 'build/make').output.result, 'needs a file that is missing here');
+});
+
+test('"Nothing missing" still ends the step done with its reason, and the agent does not run', async () => {
+  const s = await askedTimeWait('only time can change that'), { db } = s;
+  s.answer('Nothing missing');
+  assert.equal((await s.go()).state, 'done');
+  assert.equal(s.starts, 0);
+  assert.equal(db.step('L-1#1', 'build/make').output.result, 'only time can change that');
+});
+
+test('the time-wait question says what each answer does', async () => {
+  const s = await askedTimeWait('x'), c = s.q.body.choices;
+  assert.match(c.find(x => x.label === 'Nothing missing').description, /ends done/);
+  assert.match(c.find(x => x.label === 'A step is missing').description, /runs this step again/);
+  assert.doesNotMatch(JSON.stringify(c), /A step is missing.*ends done/);
+});
+
 test('an old look that waited for an open ticket keeps waiting for that ticket', async () => {
   const s = shipping(['never asked'], { commits: false, runbook: BUILD }), { db } = s;
   db.upsertTicket({ id: 'B-1', source: 'local', title: 'The blocker', job: 'build', intent: 'open' });
