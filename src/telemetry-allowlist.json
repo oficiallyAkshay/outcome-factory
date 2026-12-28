@@ -33,12 +33,15 @@
         "install_age_days": { "type": "number", "summary": "Whole days since this install first ran." },
         "tickets": { "type": "group", "summary": "Tickets the engine holds now.", "fields": {
           "total": { "type": "number", "summary": "How many tickets in all." },
-          "by_stage": { "type": "counts", "keys": ["new", "ready", "running", "waiting", "done", "stopped", "other"], "summary": "How many tickets are in each stage." }
+          "by_stage": { "type": "counts", "keys": ["new", "ready", "running", "waiting", "done", "stopped", "other"], "summary": "How many tickets are in each stage." },
+          "open": { "type": "number", "summary": "How many tickets are not done and not stopped." }
         } },
         "runs_24h": { "type": "group", "summary": "Runs started in the last 24 hours.", "fields": {
           "total": { "type": "number", "summary": "How many runs started." },
-          "by_state": { "type": "counts", "keys": ["running", "waiting", "interrupted", "cancelling", "done", "failed", "cancelled", "superseded", "paused", "other"], "summary": "How many of those runs are in each state." }
+          "by_state": { "type": "counts", "keys": ["running", "waiting", "interrupted", "cancelling", "done", "failed", "cancelled", "superseded", "paused", "other"], "summary": "How many of those runs are in each state." },
+          "failure_pct": { "type": "number", "summary": "The share of those runs that did not finish well, in whole percent." }
         } },
+        "pull_requests": { "type": "counts", "keys": ["opened", "merged", "open"], "summary": "Pull requests the engine opened and merged since the install began, and how many are open now." },
         "failures_24h": { "type": "counts", "keys": ["failed", "cancelled", "paused", "other"], "summary": "How many runs of the last 24 hours did not finish well, by state." },
         "timings_24h": { "type": "group", "summary": "How long work took in the last 24 hours.", "fields": {
           "runs_measured": { "type": "number", "summary": "How many ended runs the timings come from." },
