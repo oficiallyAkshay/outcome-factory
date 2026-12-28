@@ -10,15 +10,11 @@ import { isGate, faultFree } from './board-facts.mjs';
 import { isPrPace, isRepoFault, BUDGET_WORDS } from './error-kind.mjs';
 import { handParked } from './hand-park.mjs';
 import { ARCHIVED_REASON } from './archived-wait.mjs';
-import { PLACE, STAYWHY, REWRITE_WHY } from '../adapters/agent/remote.mjs';
-import { rewriteDue } from './rewrite-due.mjs';
-import { isAway, cellGone, staysHere } from '../adapters/agent/cells.mjs';
-import { lackWhy, mayHost, ENGINE, OTHER, RAILWAY } from './may-host.mjs';
-import { inputsHash } from './tries.mjs';
+import { PLACE } from '../adapters/agent/remote.mjs';
+import { isAway, cellGone, failedAt, PLACE_WORDS } from '../adapters/agent/cells.mjs';
 import { restartHold, THIS_MACHINE } from './restart-gate.mjs';
 import { mayLand } from './landing-step.mjs';
 import { CLOSED_STAGE, LIVE_STAGES } from './stage.mjs';
-import { needRow, needsOf } from './needs.mjs';
 import { missingOf } from './missing.mjs';
 import { SIDE_JOBS, OWN_CLOCK, SIDE_LIMIT, lineReviewKey } from './job-kinds.mjs';
 
@@ -752,26 +748,21 @@ const LAUNCH_WORDS = /took no job|^\[cell\]/;
 const isLaunchFault = o => o.launch === true || LAUNCH_WORDS.test(String(o.failure?.error ?? o.error ?? ''));
 function slotWhy(db, r, t, need, full) {
   if (SIDE_JOBS.has(r.job)) return said('slots-full', full);
-  if (need) return said('no-machine', `waits: it ${need}`);
   if (db.kv(`${FAR_HELD}${r.id}`) === 'load' && db.kv(`${PLACE}${r.id}`) === 'remote') return said('slots-full', 'waits for the other machine: it is held for load, so no new run goes there, and no slot is free here or on Railway');
-  // A run that stays here keeps its true reason (keepHere); the rewritten-branch words show only for a rewritten branch. A lack of the
-  // other machine that an earlier try found (src/may-host.mjs lackWhy) says why the ticket is kept here too.
-  const lack = lackWhy(db, t, OTHER);
-  const why = rewriteDue(db, t.id) ? REWRITE_WHY : staysHere(db, r.id) ? db.kv(`${STAYWHY}${r.id}`) : lack ? `the other machine could not run its step: ${lack}` : null;
+  // A run that failed on a place waits for the next one by the rule, with the reason of that failure (src/place.mjs placeWhy).
   const place = slotPlace(db, r);
-  if (!why || isAway(db, r.id)) return said('slots-full', `waits for a free slot to go on${place}`);
-  const held = [...new Set(workingRuns(db).filter(x => !SIDE_JOBS.has(x.job) && !isAway(db, x.id)).map(x => x.ticket).filter(x => x !== t.id))];
-  return said('work-elsewhere', `waits for a free slot on this machine: ${why}${held.length ? `. Its slots are held by ${held.join(', ')}` : ''}${place}`);
+  if (!need || isAway(db, r.id)) return said('slots-full', `waits for a free slot to go on${place}`);
+  return said('work-elsewhere', `${need}${place}`);
 }
 
-// need: why a run that needs a slot finds none that has what its ticket needs, or null (src/place.mjs needWhy).
+// need(run): the words of a run that failed on a place and waits for the next one, or null (src/place.mjs placeWhy).
 // full: why a side job that goes back to work waits (sideFull).
 function waitWhy(db, t, need = () => null, full = () => 'waits until fewer side jobs run on this machine') {
   for (const r of db.runsOf(t.id).filter(x => x.state === 'waiting')) {
     const step = db.waitingStep(r.id), o = step?.output ?? {}, u = o.until;
-    if (!step) return slotWhy(db, r, t, need(), full()); // sent back to a step: no step to wait on, a slot to take
+    if (!step) return slotWhy(db, r, t, need(r), full()); // sent back to a step: no step to wait on, a slot to take
     // A time that has come: the wait is over and the run needs a slot to go on, so the card names that, not the old time.
-    if (u?.kind === 'time' && u.at <= db.now() && o.kind !== 'transient' && resumesIntoWork(db, r, step)) return slotWhy(db, r, t, need(), full());
+    if (u?.kind === 'time' && u.at <= db.now() && o.kind !== 'transient' && resumesIntoWork(db, r, step)) return slotWhy(db, r, t, need(r), full());
     const words = String(o.failure?.error ?? o.error ?? 'no words').slice(0, 120);
     if (o.ended) return said('waits', 'its old wait has ended and the run goes on');
     if (u?.kind === 'question') return said('question', u.ticket !== t.id ? `waits on question ${u.round} of ${u.ticket}: the same ${o.browser ? 'missing browser' : 'fault'} stopped both` : 'Waits for your answer');
@@ -791,8 +782,8 @@ function waitWhy(db, t, need = () => null, full = () => 'waits until fewer side 
       if (o.kind === 'retry') return said('waits', `runs its step again after a fault with no cause found (try ${o.retry}): ${words}`);
       // A fault that sends the step on at once (its retry time has come) waits for a cell, not for the fault (live, 2026-12-22).
       if (o.kind === 'transient' && isPrPace({ message: o.error })) return said('waits', `waits its turn: ${words}`);
-      const lack = o.kind === 'transient' && u.at <= db.now() ? need() : null;
-      if (lack) return said('no-machine', `waits: it ${lack}`);
+      const lack = o.kind === 'transient' && u.at <= db.now() ? need(r) : null;
+      if (lack) return said('work-elsewhere', lack);
       if (o.kind === 'transient' && isLaunchFault(o)) return said('launch-fault', `its job could not start on the other machine, so it tries again: ${words}`);
       if (o.kind === 'transient') return u.at <= db.now() ? said('slots-full', `tries again when a cell is free: ${words}`) : said('waits', `waits out a fault, then tries again: ${words}`);
       if (o.failure) return said('waits', `runs its step again at ${clockOf(u.at)} after a failure: ${words}`);
@@ -856,19 +847,19 @@ export function explainer(db, L, { paused = false, all = null, seat = null, remo
   const state = () => (s ??= planState(db, { ...inMode(L, 'live'), ...(seat && { seat: seat() }) }));
   const holds = () => (hc ??= holdContext(db, all ?? db.tickets())); // one read of the board for every ticket this explainer explains
   const say = (code, text) => ({ code, text });
-  // Does a free slot of the engine machine, the other machine or Railway may host the ticket now (src/may-host.mjs)? A ticket that one
-  // does is never told to wait for a slot.
-  const hostable = t => {
-    const free = seat?.()?.free;
-    if (!remote || !free || SIDE_JOBS.has(t.job)) return false;
-    const run = { id: null, ticket: t.id, step: null, needs: needsOf(db, t, remote), inputs: inputsHash(db, t) };
-    // A machine counts only where the ticket may go: the other machine when its repository reaches there, this one when a slot is left
-    // of the heat cut total (the free count of this machine is read under it).
-    const sp = seat();
-    return [[ENGINE, free["local"]], [OTHER, free.remote], [RAILWAY, free.burst]].some(([m, n]) => n > 0 && (m !== ENGINE || (sp.needed?.(t) ?? true)) && (m !== OTHER || (sp.far?.(t) ?? true)) && mayHost(db, m, run, { remote }).ok);
-  };
-  const slotsFull = (t, text, note = '') => (hostable(t) ? say('line', `starts when its turn in the line comes: a free slot may host it${note}`) : say('slots-full', `${text}${note}`));
+  // Is a place the rule leaves to the ticket up with a free slot now (src/place.mjs seats takes)? A ticket that has one is never told to
+  // wait for a slot: it waits only for its turn in the line. run: the waiting run of the ticket, whose failed places count.
+  const runOf = t => db.runsOf(t.id).find(x => x.state === 'waiting')?.id ?? null;
+  const hostable = t => !!remote && !!seat?.()?.takes?.(t, runOf(t));
+  const slotsFull = (t, text, note = '') => (hostable(t) ? say('line', `starts when its turn in the line comes, on ${seat().places(t, runOf(t)).join(' or ')}${note}`) : say('slots-full', `${text}${note}`));
   // The start plan it explains by: what schedule() picks when starts are not paused.
+  // The rule leaves the run this machine alone and this machine has no free slot: the heat cap that holds it, or the runs that have it.
+  const onlyHere = (sp, t, note = '') => {
+    if (!sp || !sp.only(t) || !(sp.localSlots <= 0)) return null;
+    const own = sp.own, cut = heatCut(heat), has = own.length ? `: ${own.join(', ')} ${own.length === 1 ? 'has' : 'have'} it` : '';
+    if (cut) return say('heat', `waits: the heat cap holds ${cut.machine} at ${cut.total} of ${cut.settings} slots, and this run may run only there${has}${note}`);
+    return say('work-elsewhere', `waits: it may run only on this machine, and this machine has no slot${has}${note}`);
+  };
   const explain = t => {
     if (t.stage === 'done') return say('done', 'done');
     // A run sent back to an earlier step holds no slot until it is picked again: its ticket waits, and the card says what for.
@@ -877,23 +868,24 @@ export function explainer(db, L, { paused = false, all = null, seat = null, remo
       if (hold) return say(hold.code, hold.text);
     }
     if (t.stage === 'running') {
-      // A ticket the other machine could not run (a repository its job service does not hold, a step past its limit) runs here: the
-      // card says why, not only that it runs (src/may-host.mjs lackWhy).
-      const here = lackWhy(db, t, OTHER);
-      const row = needRow(db, t.id); // a step named what it needs, and the run went to a machine that has it (src/needs.mjs)
-      return say('running', here ? `running now on this machine: ${here}` : row ? `running now on a machine that has ${row.needs.join(', ')}` : 'running now');
+      // A run that failed on a place runs at the next one: the card says why, not only that it runs.
+      const last = db.runsOf(t.id).filter(x => x.state === 'running').map(x => failedAt(db, x.id).at(-1)).find(Boolean);
+      return say('running', last ? `running now: ${PLACE_WORDS[last.at]} could not run it (${last.why})` : 'running now');
     }
     if (holdsWork(db, t.id)) return say('question', 'Waits for your answer');
     if (t.stage === 'waiting') {
-      const w = waitWhy(db, t, () => seat?.()?.why?.(t), () => sideFull(db, L));
+      const w = waitWhy(db, t, r => seat?.()?.why?.(t, r.id) ?? null, () => sideFull(db, L));
       // A run that waits for a place to go on starts nothing while its work stream is off: the same reason as a ready ticket's.
       if (READY_CODES.includes(w.code)) {
         const at = state().B.route(t), mode = modeOf([...L.lanes, ...L.pools].find(x => x.id === at) ?? {});
         if (at && mode !== 'live') return say('stream-off', `${at} is ${mode}: it starts nothing`);
       }
-      return w.code === 'slots-full' && hostable(t) ? say('line', `starts when its turn in the line comes: a free slot may host it`) : w;
+      // A place the rule gives it is free: it waits only for its turn, whatever kept it before.
+      if (['slots-full', 'work-elsewhere'].includes(w.code) && hostable(t)) return say('line', `starts when its turn in the line comes, on ${seat().places(t, runOf(t)).join(' or ')}`);
+      // Held by the heat cap on the one place left to it: the card names the cap; else the reason its last place failed.
+      const here = ['slots-full', 'work-elsewhere'].includes(w.code) ? onlyHere(seat?.(), t) : null;
+      return here?.code === 'heat' ? here : w;
     }
-    const noCell = x => { const w = lackWhy(db, x, RAILWAY); return w ? `; no Railway cell: ${w}` : ''; };
     const hold = holdReason(db, t, holds());
     // The owner's own hold (a stop sign) names itself; past that, no line comes first: the ticket never runs even once the rest clears.
     if (hold?.code !== 'signed' && untiedNow(state().B, t)) return say('no-stream', state().B.unplaced(t) ? UNPLACED_WHY : NO_LANE_WHY);
@@ -911,25 +903,19 @@ export function explainer(db, L, { paused = false, all = null, seat = null, remo
     const fault = (faults ??= repoFaults(db)).get(t.repo ?? '');
     if (fault && fault !== t.id) return say('repo-fault', `waits: ${fault} met a git fault in the ${t.repo || 'default'} clone, so no new run starts in that repository until it clears`);
     if (st.picks.some(x => x.ticket.id === t.id)) return say('line', `starts next in ${at}${note}`);
-    // A ticket kept for this machine (it may not go to the other one) while this machine has no slot: say that, not a place in line.
     const sp = seat?.();
-    const need = sp?.why?.(t); // what it needs is on no machine, or only on a full one (src/needs.mjs)
-    if (need) return say('no-machine', `waits: it ${need}${note}`);
     if (SIDE_JOBS.has(t.job)) return say(st.cap[at] > 0 ? 'slots-full' : 'stream-off', `${st.cap[at] > 0 ? sideFull(db, L) : `${at} has 0 slots: it starts nothing`}${note}`); // it is in no line for a slot
-    if (sp && !sp.far(t) && sp.localSlots <= 0) {
-      const own = sp.own, { off: offOf, railway: railOf } = sp, off = offOf?.(t), holds = own.length ? `: ${own.join(', ')} ${own.length === 1 ? 'has' : 'have'} it` : '';
+    // A ticket whose places are other than this machine waits for them by name, with the hold of each that holds it.
+    if (sp && !sp.only(t) && !sp.takes?.(t)) {
+      const off = sp.off?.(t), wait = `waits for a free slot on ${sp.places(t).join(' or ')}`;
       const { kind, why, until } = off ?? {}, stamp = until ? new Date(until).toISOString().slice(0, 16).replace('T', ' ') : '';
-      if (off) return slotsFull(t, `waits: the other machine takes no new run now (${kind === 'down' ? `on hold${why ? `: ${why}` : ''}, until ${stamp} UTC` : `${why}, until the load falls`}), and this machine has no slot${holds}${noCell(t)}${railOf?.(t) ? '; no Railway cell is free' : ''}`, note);
-      if (railOf?.(t)) return slotsFull(t, `waits: it may take a Railway cell and none is free, and this machine has no slot${holds}${noCell(t)}`, note);
+      if (off) return slotsFull(t, `${wait}: the other machine takes no new run now (${kind === 'down' ? `on hold${why ? `: ${why}` : ''}, until ${stamp} UTC` : `${why}, until the load falls`})${sp.railway?.(t) ? '; no Railway cell is free' : ''}`, note);
+      if (sp.railway?.(t)) return slotsFull(t, `${wait}: no Railway cell is free`, note);
     }
-    if (sp && !sp.far(t) && sp.localSlots <= 0) {
-      const own = sp.own, cut = heatCut(heat);
-      if (cut) return say('heat', `waits: the heat cap holds ${cut.machine} at ${cut.total} of ${cut.settings} slots, and this run may run only there${own.length ? `: ${own.join(', ')} ${own.length === 1 ? 'has' : 'have'} it` : ''}${noCell(t)}${note}`);
-      return say('work-elsewhere', `waits: it may run only on this machine, and this machine has no slot${own.length ? `: ${own.join(', ')} ${own.length === 1 ? 'has' : 'have'} it` : ''}${noCell(t)}${note}`);
-    }
-    if (st.passed.has(t.id) && sp?.needed?.(t) === false) return slotsFull(t, `waits for a free slot on the other machine or on Railway: this machine is kept for tickets that only it can run${noCell(t)}`, note);
-    // Passed over for a place (planState, L.seat): its turn came and no cell of a kind it may take was free.
-    if (st.passed.has(t.id)) return slotsFull(t, `${st.passed.get(t.id) ? 'waits for a free slot on this machine or the other one' : 'waits for a free local slot: it cannot go to the other machine now'}${noCell(t)}`, note);
+    const here = onlyHere(sp, t, note);
+    if (here) return here;
+    // Passed over for a place (planState, L.seat): its turn came and no place the rule leaves it was up with a free slot.
+    if (st.passed.has(t.id)) return slotsFull(t, `waits for a free slot on ${sp?.places?.(t)?.join(' or ') ?? PLACE_WORDS.here}`, note);
     // Each ready ticket's place in its lane's line, counted once for every ticket this explainer explains.
     if (!queue) { queue = { at: new Map(), size: new Map() }; for (const x of st.ready) { if (SIDE_JOBS.has(x.job)) continue; const l = st.B.route(x); queue.size.set(l, (queue.size.get(l) ?? 0) + 1); queue.at.set(x.id, queue.size.get(l)); } }
     const slots = Math.min(st.cap[at], L.total ?? Infinity);
