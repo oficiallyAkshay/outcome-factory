@@ -25,6 +25,7 @@ export const ALARM_CLASSES = {
   'capacity': owner('Add an account or credit, or wait: new runs start again at the time the alarm names.'),
   'billing': owner('Fix the billing of the code host account, then answer its question.'),
   'burst:cost': owner('Start the burst again after you check what it cost.'),
+  'sheet-update': owner('Run the commands the alarm names on the other Mac, then wait one ask cycle for its new sheet.'),
   'homeless': owner('Give each named ticket a parent outcome in a work stream, or move it to Backlog.'),
   'unknownrepo': owner('Add the repository to adapters.repos, or give the ticket another repo label.'),
   'alarm-unfiled': owner('Give the engine a tracker and an open outcome under filing.alarms, or fix the named cause yourself.'),
@@ -39,7 +40,7 @@ export const ALARM_CLASSES = {
   'burst:railway:failing': WAIT,
   // fix: listed so that a raise of a family nobody listed is a fault of the table, never a silent default
   'engine:stuck': FIX, 'engine:outage': FIX, 'engine:stalled': FIX, 'engine:remote-down': FIX, 'engine:receiver': FIX, 'engine:job-refused': FIX, 'engine:browser': FIX,
-  'engine:tick': FIX, 'engine:uncaught': FIX, 'engine:front-dies': FIX, 'engine:update': FIX, 'engine:snapshot': FIX, 'engine:command': FIX, 'engine:filing-hook': FIX,
+  'engine:tick': FIX, 'engine:sign-in': FIX, 'engine:uncaught': FIX, 'engine:front-dies': FIX, 'engine:update': FIX, 'engine:snapshot': FIX, 'engine:command': FIX, 'engine:filing-hook': FIX,
   'engine:github-poll': FIX, 'engine:webhook-door': FIX, 'hook-lost': FIX, 'engine:write-bypass': FIX, 'engine:alarm-fix': FIX, 'engine:fault': FIX, 'engine:step': FIX, 'engine:ask': FIX,
   'fix-release': FIX, 'burst': FIX, 'fault-record': FIX, 'proofs-stuck': FIX, 'ghpoll': FIX, 'report': FIX, 'base-moved': FIX,
   'trial': FIX, 'earlier-pr': FIX, 'tracker': FIX, 'saved': FIX, 'nolocal': FIX, 'handoff': FIX, 'handback': FIX, 'withdrawn': FIX, 'heat': FIX,

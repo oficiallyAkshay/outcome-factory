@@ -3,6 +3,7 @@
 ```bash
 outcome-factory slots set <production-mac|railway|this-mac> <n>
 outcome-factory slots check --three-counts
+outcome-factory slots check --counts
 outcome-factory slots check --sheets
 outcome-factory slots check --unnamed
 outcome-factory slots holds [--json] [--release <text>]
@@ -10,6 +11,7 @@ outcome-factory slots why [--json]
 outcome-factory slots check --old-marks
 outcome-factory slots check --mac-starts
 outcome-factory slots check --unexplained
+outcome-factory slots check --route-order --hours <n>
 outcome-factory slots check --idle-waits [--hours n]
 ```
 
@@ -19,7 +21,7 @@ The slot counts are three numbers, one for each place that runs work: `productio
 
 At the first start the engine seeds the table from what is in force (a board override wins over the settings file), with the source `first start`, and removes the old `cells:limit:` rows. After that a hand edit of a count in the settings file changes nothing and is never recorded: the engine raises one alarm that names both numbers and the command to run.
 
-`slots check --three-counts` prints one number, 0 when all is well. It adds up the counts the engine uses that differ from their newest record or have none, the records after the first-start seed whose source is not `app or API` or `command`, the records whose old value differs from the new value of the record before, the records with another name, the records of the old `total` or `other-mac` written after a record of a new name, and 1 when there is no record or the engine gives no counts.
+`slots check --three-counts` (also written `--counts`) prints one number, 0 when all is well. It adds up the counts the engine uses that differ from their newest record or have none, the records after the first-start seed whose source is not `app or API` or `command`, the records whose old value differs from the new value of the record before, the records with another name, the records of the old `total` or `other-mac` written after the first record of `production-mac` or `this-mac` (the names only the new scheme writes; a `railway` record before it is checked as a chain), and 1 when there is no record or the engine gives no counts.
 
 `slots check --sheets` prints one number, 0 when each machine the counts and the cell records expect sent its own sheet in the last hour: see [lanes](lanes.md#sheets).
 
@@ -38,3 +40,7 @@ Back to the [README](../../README.md) · [all commands](./)
 A repository in `adapters.agent.remoteSlots.railwayOnly` (also in `repos` while the command reads that list) runs only on a Railway cell: it waits for one and never takes a slot on the other Mac or this one.
 
 `slots check --unnamed` prints one number, 0 when every try names its machine and sheet. It adds up the agent steps sent in the last 24 hours (a stored prompt) with no try that names the machine and a sheet hash, the tries whose machine is not the engine Mac, the other Mac or a cell the engine knows, or whose sheet hash the engine did not keep for that machine, the tries of an ended or dead run with no `ended` value, the runs that hold a slot their row does not name, and 1 when no agent step was sent in that time. See [the API](../api.md#runs).
+
+A new start and a run that goes on try the places in one order: the Production Mac when it has a free slot that can host the step, else a Railway cell, else this Mac. The slot view reads the same decision, so a free slot says a ticket starts there only when the start gives it that slot. Each start and go-on leaves one record with the place it took and the places that had a free slot that could host it.
+
+`slots check --route-order --hours <n>` prints one number, 0 when every start and go-on of the last `n` hours (24 when left out) took the first place in that order that could host it. It adds 1 for each record that took a later place while an earlier one could have hosted it.

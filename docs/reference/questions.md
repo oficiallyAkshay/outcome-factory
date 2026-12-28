@@ -3,7 +3,7 @@
 ```bash
 outcome-factory questions [--json] [--config <file>]
 outcome-factory questions count --duplicates [--hours <n>] [--config <file>]
-outcome-factory questions check presses [--config <file>]
+outcome-factory questions check presses [--why] [--config <file>]
 outcome-factory questions check chat-opens [--why] [--config <file>]
 outcome-factory questions check chat-replies [--why] [--log <file>] [--config <file>]
 outcome-factory questions check pages [--why] [--config <file>]
@@ -103,7 +103,7 @@ The owner's classes are money, client data, brand, security, accounts, deletion,
 ## Presses of Open page
 
 ```bash
-outcome-factory questions check presses [--config <file>]
+outcome-factory questions check presses [--why] [--config <file>]
 ```
 
 Each press of Open page has a start record and an end record (`POST /api/questions/:ticket/:round/press`, `POST /api/presses/:id/end`, [api](../api.md)). `questions check presses` prints one number: the newest presses in a row that loaded. The goal is a number that only grows.
@@ -117,7 +117,7 @@ Each press of Open page has a start record and an end record (`POST /api/questio
 | Failed | Resets to 0. |
 | Start record with no end record after 15 seconds | Resets to 0. |
 
-It prints 0 until the records hold one loaded press made while the page server was stopped and one loaded planted press from each of the three places: the Needs page, the graph and the answer sheet. A press whose new tab shows another title or address than the recorded ones counts as failed. It exits with an error and no number when it cannot read the store. It changes nothing.
+It prints 0 until the records hold one loaded press made while the page server was stopped and one loaded planted press from each of the three places: the Needs page, the graph and the answer sheet. A press whose new tab shows another title or address than the recorded ones counts as failed. It exits with an error and no number when it cannot read the store. It changes nothing. `--why` prints the number, one `missing:` line for each case still absent, then the 30 newest presses, each with its start, its end, its place, its outcome and the reason it counted, added nothing or reset. Run from a folder with no config file, it reads the config in the board's own config folder.
 
 ## The planted press
 
@@ -139,7 +139,7 @@ It prints 0 until the good presses hold all four: a planted press from the Needs
 
 ### The planted press
 
-Each hour the engine drives a headless browser on the app (`chatPlant.url` in the config is optional and defaults to the engine's own page server, and `chatPlant: false` turns the job off; `chatPlant.chrome` and `chatPlant.selectors` are optional, and `puppeteer-core` is an optional dependency that install and update bring in; Chrome is found as the other browser jobs find it). It opens the closed planted question, moves to the open planted one with no reload, presses the chat button, types text and checks that Send turns on. It never sends. By turns it runs on the Needs page and in the graph, and one run in four holds the earlier messages back 5 seconds. The planted questions are no tickets, show nowhere in the app lists and never reach a model. When Chrome or `puppeteer-core` is missing, the engine log says which, the press is recorded as failed, so the number stays 0 and `--why` shows it.
+Every 15 minutes the engine drives a headless browser on the app (`chatPlant.url` in the config is optional and defaults to the engine's own page server, and `chatPlant: false` turns the job off; `chatPlant.chrome` and `chatPlant.selectors` are optional, and `puppeteer-core` is an optional dependency that install and update bring in; Chrome is found as the other browser jobs find it). It opens the closed planted question, moves to the open planted one with no reload, presses the chat button, types text and checks that Send turns on. It never sends. By turns it runs on a planted question and on a planted proof ([chats check opens](chats.md#opens)); the question runs on the Needs page and in the graph by turns, and one question run in four holds the earlier messages back 5 seconds. A failed press keeps a picture of the page. The planted questions are no tickets, show nowhere in the app lists and never reach a model. When Chrome or `puppeteer-core` is missing, the engine log says which, the press is recorded as failed, so the number stays 0 and `--why` shows it.
 
 ## Chat replies
 
@@ -181,3 +181,16 @@ It prints 0 while any kept page has no record, and until the loaded records hold
 ### The planted pages
 
 The engine keeps five test pages on a planted ticket (`planted-pages`) for the cases real questions do not hold yet: an old page, a title of 120 characters, a title with no Latin letter, a page with a video and a page with a link. Their records count. The planted ticket is no ticket and shows nowhere in the app.
+
+## Run the commands of a question
+
+With `cards.commands` on, the owner's press on Run runs the commands of a question in the place the engine picked (`src/command-run.mjs`; the routes are in [../api.md](../api.md)). The settings file holds what the engine needs to place them, under `commands`, read on each call:
+
+| Setting | What it is |
+|---|---|
+| `machines` | Another Mac by name: `{ url, tokenEnv }` or `{ url, keychain: "service:account" }`. This is the receiver the engine already has for its jobs, with the same token. A Mac with no entry has no receiver: its card keeps Copy. |
+| `folders` | The folders a command may run in, by the name a card gives. |
+| `repos` | The scripts a command may run: `{ commit, files }` for each repository. The commit is part of the fingerprint. |
+| `idleMinutes` | How long a step may print nothing before it fails. 10 by default. |
+
+One command is one step. The run stops at the first step that fails and keeps its output; the same press again starts from that step. A step that prints nothing for 10 minutes, or asks for input, fails with that reason. The output is cleaned of secrets before it is stored, and a command sees no variable of the engine or the board. The npm setup uses the same step runner (`src/step-run.mjs`).

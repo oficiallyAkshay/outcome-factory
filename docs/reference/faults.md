@@ -49,14 +49,14 @@ Prints one line for each wrongly closed fix, its id and a typed reason, then a f
 
 | Reason | Adds a line for |
 | --- | --- |
-| `step-never-ran` | A fix done since the first confirmed one whose broken step never ran after the merge. |
+| `step-never-ran` | A done fix, also when no fix was ever confirmed, whose broken step never ran after the merge. |
 | `under-quiet-hours` | A fix done less than `limits.faultQuietHours` after that step ran. |
 | `fault-returned` | A fix done, or confirmed, whose same fault came again on a version that holds it and that is not open again. |
-| `not-confirmed` | A fix done since the first confirmed one that fails another confirmation rule, with no reason reverted, duplicate or cancelled-by-owner. |
+| `not-confirmed` | A done fix that fails another confirmation rule, with no reason reverted, duplicate or cancelled-by-owner. |
 | `ended-unconfirmed-with-pass` | A fix that ended unconfirmed and has a pass entry. |
 | `dependent-still-waiting` | A fix merged and held by the running engine while a ticket still waits on it; the line names that ticket. |
 
-A fix is never closed as confirmed while one of the first three holds: the close is refused and the fix stays open. With no fix confirmed yet, nothing is counted.
+A fix is never closed as confirmed while one of the first three holds: the close is refused and the fix stays open.
 
 ## A fix stays open after its merge
 

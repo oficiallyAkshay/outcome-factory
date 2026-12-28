@@ -1,4 +1,4 @@
-// A finished change must reach main by itself. An open pull request on the engine's branches that has sat for STALE_MS, whose ticket has
+// A finished change must reach main by itself. An open pull request on the engine's branches that has sat for STALE_MS (30 minutes), whose ticket has
 // no live run and has had none for STALE_MS, is taken one of two ways: green and clean, it is merged here; red, in conflict or behind
 // main, its ticket starts again, so an agent fixes it. Work that waits for the owner's look is left alone. One pass every 5 minutes.
 import { branchFor } from '../adapters/agent/worktree.mjs';
@@ -6,7 +6,7 @@ import { recordedTicket } from './pull-record.mjs';
 import { needsLook } from './landing.mjs';
 import { guarded, SKIPPED } from './refused-call.mjs';
 
-export const STALE_MS = 60 * 60_000;
+export const STALE_MS = 30 * 60_000;
 
 // What the pull request reads as: 'clean' (merge it), 'dirty' (red, conflicting or behind main) or null (checks still run, or GitHub has not said).
 export function readiness(p) {
@@ -39,9 +39,17 @@ export async function landStale(db, hubs, { prefix = 'of/', afterMs = STALE_MS, 
         catch (e) { say(`stale:merge:${pr.number}:${p.head}:${Math.floor(now() / afterMs)}`, `pull request ${pr.number} is green and clean but did not merge: ${e?.message ?? e}`); }
         continue;
       }
+      // Only cancelled checks (a cut run, not a fault of the change), no conflict, not behind main: the checks run again, no agent is needed.
+      if (p.checks?.cancelledAt && !p.conflicting && !p.behind && hub.rerunFailed) {
+        const key = `stale:rerun:${pr.number}:${p.head}:${Math.floor(now() / afterMs)}`;
+        if (!say(key, `pull request ${pr.number} has only cancelled checks and no run works on its ticket: the checks run again`)) continue; // once a window
+        try { await hub.rerunFailed(pr.number); }
+        catch (e) { say(`${key}:refused`, `pull request ${pr.number} has only cancelled checks but they did not start again: ${e?.message ?? e}`); }
+        continue;
+      }
       if (!say(`stale:restart:${pr.number}:${p.head}:${Math.floor(now() / afterMs)}`, `pull request ${pr.number} is not ready to merge and no run works on its ticket: the ticket starts again`)) continue;
       db.addEvent({ key: `restart:${t.id}:${db.now()}`, source: 'stale-prs', type: 'restart', ticket: t.id,
-        payload: { note: `Pull request ${pr.number} of this ticket has been open for over an hour and is not ready to merge (red checks, a conflict or behind main). Finish it: fix it and merge it, or close it with the reason when main holds the work.` } });
+        payload: { note: `Pull request ${pr.number} of this ticket has been open for over 30 minutes and is not ready to merge (red checks, a conflict or behind main). Finish it: fix it and merge it, or close it with the reason when main holds the work.` } });
     }
   }
 }

@@ -12,6 +12,7 @@ const LOCAL = 'runs a local command (no remote answer to refuse)';
 const JOB = 'runs inside a job step or a hook; no timer calls it';
 const ALLOWED = {
   'adapters/exec.mjs': 'the process-group runner that src/outbound.mjs and adapters/outbound.mjs give it to the leaf; it reads no answer',
+  'src/command-machines.mjs': 'runs the local command of a question the owner pressed on this machine: ' + LOCAL + '; no timer starts it',
   'adapters/npm.mjs': 'runs the local npm command of one setup the owner pressed: ' + LOCAL + '; no timer starts it',
   'adapters/group-track.mjs': 'tracks the process groups of a job; starts nothing remote',
   'adapters/accounts/cswap.mjs': 'the owner\'s account switch command: ' + LOCAL,
@@ -57,6 +58,8 @@ const ALLOWED = {
   'src/browser-live-check.mjs': 'starts the worker\'s local browser, a stand-in server on 127.0.0.1 and the local ps, lsof and open commands for the live check, run by hand: ' + LOCAL + '; no timer reaches it',
   'src/signed-in-browser.mjs': 'starts the local signed-in browser and reads its debugging address: ' + LOCAL,
   'src/keeper.mjs': 'reads the command line of the worker browser before it ends it, and talks to that browser only on 127.0.0.1: ' + LOCAL,
+  'src/write-plant.mjs': 'the word fetch is script text of the stand-in pages it serves on 127.0.0.1, run by the worker browser; the file calls nothing itself: ' + LOCAL,
+  'src/write-block.mjs': 'the word fetch is script text put into the pages of the worker browser, where it sends a beacon as a request the guard can hold; the file calls nothing itself: ' + LOCAL,
   'src/spillproof.mjs': 'runs the local Spillproof command before a repository goes public, from a job step: ' + JOB,
   'src/start-check.mjs': 'runs the owner\'s start check command before a job starts on this machine: ' + LOCAL,
   'src/steps.mjs': 'runs the commands of a step: ' + JOB,

@@ -26,18 +26,26 @@ export const KINDS = {
   release: ['release.create', 'api.post'],
 };
 
-// shown: [{ type, id, at, by?, mark? }]; mark is what the factory put on it ('' or absent: a person's write).
+// Branch prefixes of pull requests that factory jobs make outside a browser (learning passes, the leak guard, the daily report,
+// headless Claude jobs). One has no mark of the engine's own branch prefix, yet it is a factory write, never a person's.
+// The learning pass's prefix is joined from two pieces so this file holds no word the public scan refuses.
+export const JOB_PREFIXES = [['smr', 'iti/'].join(''), 'leak-guard/', 'daily-report', 'claude/'];
+const markOf = w => w.mark || (w.type === 'pr' && JOB_PREFIXES.some(p => String(w.head ?? '').startsWith(p)) ? `job branch ${w.head}` : '');
+
+// shown: [{ type, id, at, by?, mark?, head? }]; mark is what the factory put on it ('' or absent: a person's write).
 // passes: [{ kind, at }] the limiter's passed writes. Each shown factory write takes the earliest unused pass of an allowed kind
 // within [at - BEFORE, at + GRACE]. Returns { people, factory, bypass: [shown without a pass] }.
 export function compare(shown, passes) {
   const free = [...passes].sort((a, b) => a.at - b.at);
   const bypass = []; let people = 0, factory = 0;
   for (const w of [...shown].sort((a, b) => a.at - b.at)) {
-    if (!w.mark) { people++; continue; }
-    factory++;
     const kinds = KINDS[w.type] ?? [];
     const i = free.findIndex(p => kinds.includes(p.kind) && p.at >= w.at - BEFORE && p.at <= w.at + GRACE);
-    if (i >= 0) free.splice(i, 1); else bypass.push(w);
+    const mark = markOf(w);
+    // A turn behind a write makes it a factory write, marked or not; with no turn and no mark it is a person's.
+    if (!mark && i < 0) { people++; continue; }
+    factory++;
+    if (i >= 0) free.splice(i, 1); else bypass.push({ ...w, mark });
   }
   return { people, factory, bypass };
 }

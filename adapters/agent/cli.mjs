@@ -11,6 +11,7 @@ import { isAudit, AUDIT_RESULT } from '../../src/audit-shape.mjs';
 import { givenText, repoOfTicket } from '../../src/posthog-record.mjs';
 import { parseResult, replyJson, contractFor } from './result.mjs';
 import { runTree } from '../exec.mjs';
+import { signInOf } from '../../src/sign-in-live.mjs';
 import { DEFAULT_POLICY } from '../../src/policy.mjs';
 import { worktrees as makeWorktrees, branchFor, ticketBranch, useTicketBranches } from './worktree.mjs';
 import { keepFolder, dropKept, dropEndedKept } from './save-work.mjs';
@@ -19,13 +20,15 @@ import { foldSaved, recordFolded } from './fold-saved.mjs';
 import { keptNotes } from './notes.mjs';
 import { needsOf } from '../../src/needs.mjs';
 import { findingsOf, countOf, keyOf, brief as refusedBrief, stopReason } from '../../src/refused-push.mjs';
-import { nonFastForward, pushCheckFaults, PUSHFAULTS, CELLSAVE } from './cells.mjs';
+import { failsOnPlace, nonFastForward, pushCheckFaults, PUSHFAULTS, CELLSAVE } from './cells.mjs';
 import { cellRunner, jobSheet, remoteOf, remoteCall, isPoolShark, remoteNote, homeNote, commitNote, jobMinutes, jobThere, jobAsk, jobState, stopJob, REMOTE_GRACE, jobRepos, saveLead, dropUnfinished, picturesCommit, liftPictures, hiddenPictures, needsNote, PLACE, LEFT, RECEIVER, DIRECT, RECEIVER_DOWN, REWRITE_WHY, PACKTRY, PACK_TRIES } from './remote.mjs';
 import { pushGuard, guardBin, heldPush, addSecretNames } from './push-guard.mjs';
-import { landsLater, onlyLands, landTo, currentLanding, LAND_MARK, LAND_LIMIT_MS } from '../../src/landing-step.mjs';
+import { landsLater, onlyLands, designsOnly, landTo, currentLanding, LAND_MARK, LAND_LIMIT_MS } from '../../src/landing-step.mjs';
 import { ghEnv, spillVars } from './job-gh.mjs';
 import { browserVars } from './browser-turn.mjs';
 import { tmpdir } from 'node:os';
+import { createHash } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 import { makeRunTmp, removeRunTmp, runTmpVars, sweepRunTmp } from './run-tmp.mjs';
 import { checkRoots, oldHistoryLine } from '../../src/roots.mjs';
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
@@ -41,7 +44,7 @@ import { addressOf, takesAddress } from '../../src/burst.mjs';
 import { SIDE_JOBS } from '../../src/job-kinds.mjs';
 import { rewriteDue } from '../../src/rewrite-due.mjs';
 import { burstCells, farLost, farUp, farFailed, farWorked, moveOn, failedAt, kindOf, PLACE_WORDS, leaveFar, cellJob, cellStopped, cellGone } from './cells.mjs';
-import { startedEnv, markUsed, lookAt, needsBrowser, needsBrowser as hasBrowserNeed, appsOf, cookieSource, workerStamp, restarted, noteRun, cleanupRun } from '../../src/signed-in-browser.mjs';
+import { startedEnv, markUsed, lookAt, needsBrowser, needsBrowser as hasBrowserNeed, appsOf, cookieSource, writePolicy, takeRefusals, workerStamp, restarted, noteRun, cleanupRun } from '../../src/signed-in-browser.mjs';
 import { askedApp, addApp } from '../../src/browser-field.mjs';
 import { PROOF_ASK } from '../../src/proof-typed.mjs';
 import { composeIndex, raiseInstructionAlarms, sentCounts, shippedLines, reviewMode } from '../../src/instructions.mjs';
@@ -138,7 +141,7 @@ export const FOLLOW_MODEL = 'default';
 // address: the GitHub address (owner/name) of the repository its remote jobs work in, from the engine's own settings (src/engine.mjs).
 // needs: what every run of the repository needs of a place (adapters.repos.<name>.needs, src/needs.mjs).
 // placeNeeds: { jobNeeds, repoNeeds } as placement reads them (src/engine.mjs), read at each step: the try of a step records them.
-export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretReader = opReader({ run: runTree, by: 'step-grants' }), packRun, keychainRun = runTree, address: cfgAddress, releaseNotes = true, needs: repoNeeds = [], placeNeeds = () => ({}) } = {}) {
+export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretReader = opReader({ run: runTree, by: 'step-grants' }), packRun, keychainRun = runTree, address: cfgAddress, releaseNotes = true, needs: repoNeeds = [], placeNeeds = () => ({}), signIn } = {}) {
   const { preset = 'claude-code', cwd, run = runTree, repo, worktrees, base, remote, branchPrefix, git, env = go => go({}), home = process.cwd(), policy = DEFAULT_POLICY, completeTimeout = 180, guard: pushRules, denyOn, onDenyFault, limiter } = cfg; // denyOn: the jobs switch (src/trial.mjs), read at each start; none: always on // pushRules: set by the engine, no config key
   useTicketBranches(cfg.branchNames === 'ticket'); // adapters.agent.branchNames: "ticket" brings the old branch names back
   // A run with no repository (an outcome review) gets a folder of its own, so the files it writes (a report) are its own.
@@ -146,7 +149,8 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
   // The address and token a job's `gh` asks the limiter with (setLimiter, set by the engine once its API listens): { url, token, farUrl }.
   let jobLimit = null;
   const unguarded = new Set(); // runs whose last step ran on another machine
-  const shimFolder = join(scratch ? dirname(scratch) : tmpdir(), 'gh-shim');
+  // With no scratch folder the wrapper lives in a folder of this engine's own code, which a test run from another checkout never reaches.
+  const shimFolder = join(scratch ? dirname(scratch) : dirname(dirname(dirname(fileURLToPath(import.meta.url)))), '.gh-shim');
   const limiterVars = () => (jobLimit ? ghEnv({ folder: shimFolder, limiter: jobLimit, spillproof: cfg.spillproof }) : {});
   // On the other machine the job service installs the shim itself (adapters/agent/gh-shim.mjs); the address and token go with the job.
   const farVars = () => (jobLimit?.farUrl ? { OF_LIMITER_URL: jobLimit.farUrl, OF_LIMITER_TOKEN: jobLimit.token, ...spillVars(cfg.spillproof) } : {});
@@ -439,7 +443,10 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     const needBrowser = needsBrowser([...repoNeeds, ...(step.needs ?? [])]);
     // A run with the need gets the cookies of the apps its ticket's block names, loaded by the engine through the keeper before its first tab.
     const cookies = needBrowser && cfg.browser?.app ? cookieSource(cfg.browser, appsOf(ticketBody), { stateDir: cfg.db ? dirname(cfg.db) : undefined }) : null;
-    const browser = await startedEnv(cfg.browser, { id: step.id ?? null, ...(cookies && { cookies }) }, { need: needBrowser });
+    // The write block: the keeper's guard holds this run to the settings' apps and the ticket's named changes, and to nothing else live.
+    const enginePort = Number(process.env.OF_PORT || 0);
+    const blockPolicy = needBrowser && cfg.browser?.app ? writePolicy(cfg.browser, ticketBody, ticketId, { engine: enginePort ? ['127.0.0.1', 'localhost'].map(host => ({ host, port: enginePort })) : [] }) : null;
+    const browser = await startedEnv(cfg.browser, { id: step.id ?? null, ...(cookies && { cookies }), ...(blockPolicy && { policy: blockPolicy }) }, { need: needBrowser });
     const began = needBrowser && cfg.browser?.app ? workerStamp(cfg.browser) : null;
     const tidy = needBrowser && cfg.browser?.app && step.id ? { run: step.id, ticket: ticketId ?? null, apps: appsOf(ticketBody) } : null;
     if (tidy) noteRun(cfg.browser, tidy);
@@ -453,6 +460,8 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       catch (e) { if (spec.output === 'stream-json' && /"type"\s*:\s*"result"/.test(e.out ?? '')) return e.out; throw e; }
       finally {
         clearInterval(keep); markUsed(cfg.browser);
+        // A refusal of the write block is written once on the ticket (method and address, never a query, a body or a cookie).
+        if (needBrowser && cfg.browser?.app && db && ticketId) for (const text of await takeRefusals(cfg.browser, step.id ?? null).catch(() => [])) { try { db.addEntry({ ticket: ticketId, kind: 'note', key: `browser-refused:${createHash('sha1').update(text).digest('hex').slice(0, 12)}`, body: { text } }); } catch {} }
         if (needBrowser && cfg.browser?.app) await lookAt(cfg.browser, 'run-end', { id: step.id ?? null }).catch(e => { if (e?.browserDown && db) fault(db, 'browser', e); });
         // Whatever way the run ended (done, stopped, failed, cancelled): its tabs close, its downloads go, one line for each app says what is left.
         if (tidy) await cleanupRun(cfg.browser, tidy, { stateDir: cfg.db ? dirname(cfg.db) : undefined }).catch(() => {});
@@ -486,6 +495,8 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     repoList: () => (far ? jobRepos({ cmd: far.cmd, cwd: far.homeDir ?? cwd }) : Promise.resolve(null)),
     // The job runner's `sheet` for the other Mac or, with a host, a cell (src/sheets.mjs): { code, out } or null.
     sheetAsk: host => (far ? runnerOf(host).then(({ cmd, env }) => jobSheet({ cmd, env, host, cwd: far.homeDir ?? cwd }), () => null) : Promise.resolve(null)),
+    // A job to the other Mac's own receiver that updates it from current main (src/sheets.mjs updateStale); rejects when it cannot run.
+    sheetUpdate: async prompt => { if (!far?.homeDir) throw new Error('no home folder to start the job from'); await call(prompt, { dir: far.homeDir, away: { repo: await farName(far.homeDir), branch: base, caller: 'sheet-update', cwd: far.homeDir, bare: true } }); },
     setRemote: r => { far = remoteOf(r); },
     setLimiter: l => { jobLimit = l; },
     // At an engine start: the temp folders of runs that are no longer open go (./run-tmp.mjs).
@@ -501,6 +512,10 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       if (step.purpose === 'check') step = { ...step, model: step.model ?? (outputs?.due?.stronger ? cfg.models?.judge : cfg.models?.check ?? (spec.cmd === 'claude' ? CHECK_MODEL : undefined)) };
       else if (follows || step.session) step = { ...step, model: step.model ?? cfg.models?.build ?? cfg.model ?? (spec.cmd === 'claude' ? FOLLOW_MODEL : undefined) };
       const held = ticket?.id && db?.kv ? await stopHold(db, ticket.id) : null; // throws while a stopped job may still run
+      // A run whose ticket names an app asks the sign-in check first (src/sign-in-live.mjs): signed out, it waits on the one question of that app and
+      // counts no failed try; an app that is down tries again later. A ticket that names no app never meets the check.
+      const checkIn = db?.kv && ticket?.id && runId && (signIn ?? (cfg.browser?.apps ? signInOf(db, { browser: () => cfg.browser, stateDir: cfg.db ? dirname(cfg.db) : undefined }) : null));
+      if (checkIn) { const stop = await checkIn.start({ run: runId, step, ticket }); if (stop) throw stop; }
       // The newest saved entry of the ticket: the branch, the kept files and a handover come back with it (./resume.mjs).
       const note = async moved => { const text = oldHistoryLine(moved), key = `old-history:${runId}`; db?.addEntry?.({ ticket: ticket.id, kind: 'note', key, body: { text } }); };
       // The ticket's files in its tracker are kept first (src/ticket-files.mjs): a file that cannot be read stops the step here.
@@ -643,7 +658,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       const kept = `remote-answer:${runId}:${step.id ?? ''}`;
       // A step writes code when its runbook pushes the branch after it; one with no runbook counts as a build. A RESULT with a
       // findings list is an audit's, whatever its runbook: it changes nothing.
-      const writes = !runbook?.steps || (!onlyLands(step, outputs) && !!landsLater(runbook, step));
+      const writes = !runbook?.steps || (!onlyLands(step, outputs) && !designsOnly(runbook, step) && !!landsLater(runbook, step));
       const builds = r => writes && !Array.isArray(r.findings);
       // A build with a runbook that pushes its branch always gives `leftOut` when it ends done (adapters/agent/result.mjs leftOutFault).
       const isBuild = !!runbook?.steps && writes;
@@ -916,7 +931,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
         // The step answers that it cannot run where it is (blocked, with what it needs): the run failed on that place and goes to the next
         // one by the rule (./cells.mjs moveOn), with no try charged. Nothing is kept on the ticket: its next run is placed from the start.
         const needs = r.status === 'blocked' ? [r.needs ?? []].flat().filter(Boolean) : [];
-        if (far && db && runId && ticket?.id && needs.length && (away || !SIDE_JOBS.has(db.run(runId)?.job))) {
+        if (far && db && runId && ticket?.id && needs.length && (away || !SIDE_JOBS.has(db.run(runId)?.job)) && failsOnPlace(db, runId, far, away && !away.via ? kindAt : 'here', needs)) {
           const why = String(r.result ?? '').trim() || `it needs ${needs.join(', ')}`;
           throw Object.assign(moveOn(db, runId, why, far, { at: away && !away.via ? kindAt : 'here' }), { proof });
         }
