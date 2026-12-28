@@ -21,6 +21,7 @@ import { installPoolshark } from './poolshark.mjs';
 import { ROOT, settleInstalled, spillproofResult } from './spillproof.mjs';
 import os from 'node:os';
 import { startCheck } from '../../src/start-check.mjs';
+import { browserStateDir } from './sheet.mjs';
 import { exec, retiring, repoList, stateFolder, writeState } from './lib.mjs';
 
 const LOGIN_VARS = ['CELL_CLAUDE_TOKENS', 'CELL_ACCOUNT_EXPORT', 'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'];
@@ -38,6 +39,16 @@ export function slotLimits(env) {
 }
 
 const onPath = (name, env) => String(env.PATH ?? '').split(path.delimiter).map(d => path.join(d, name)).find(f => path.isAbsolute(f) && fs.existsSync(f));
+
+// The settings of the worker browser of this Mac (the shape of adapters.agent.browser) in CELL_BROWSER; none: a job that names the browser is refused.
+export function browserJobOf(env) {
+	let browser = null; try { browser = JSON.parse(env.CELL_BROWSER || 'null'); } catch { /* none */ }
+	// Loaded when a job needs it: the image of a Railway cell holds none of the engine's browser code, and no cell gets such a job.
+	return async ({ request }) => {
+		if (!browser) return { ok: false, code: 'browser-down', reason: 'no worker browser is set up on this Mac' };
+		return (await import('../../src/receiver-browser.mjs')).startBrowserJob({ browser, request, stateDir: browserStateDir(env) });
+	};
+}
 
 async function main(env = process.env) {
 	const log = text => process.stderr.write(`[cell] ${text}\n`);
@@ -100,7 +111,7 @@ async function main(env = process.env) {
 	};
 	const health = async () => [...await preflight(), ...await keyFailures({ provider })];
 
-	const service = createService({ config, token: env.CELL_TOKEN, checkouts, keys: provider, env, cellVersion: cellVersion(), poolshark: poolshark.version, spillproof: spillproof.version, health, preflight: jobPreflight, sheet: () => sheet({ config, env, vault: () => provider.readable() }), secrets: login.secrets, lender, log });
+	const service = createService({ config, token: env.CELL_TOKEN, checkouts, keys: provider, env, cellVersion: cellVersion(), poolshark: poolshark.version, spillproof: spillproof.version, health, preflight: jobPreflight, sheet: () => sheet({ config, env, vault: () => provider.readable() }), browserJob: browserJobOf(env), secrets: login.secrets, lender, log });
 	const port = Number(env.PORT ?? 8000);
 	await new Promise((resolve, reject) => service.server.once('error', reject).listen(port, env.CELL_HOST || undefined, resolve));
 	log(`job service listening on ${port}${poolshark.version ? `, Pool Shark ${poolshark.version}` : ''}${spillproof.version ? `, Spillproof ${spillproof.version}` : ''}`);

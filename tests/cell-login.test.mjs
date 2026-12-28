@@ -47,19 +47,19 @@ test('the sheet passes the engine check', async () => {
 
 const macEnv = { CELL_VERSION: '3', OF_BROWSER_CDP: 'http://browser.test', CELL_ENGINE_ADDRESS: 'http://engine.test', CELL_ENGINE_TOKEN: 'tok-made-up', CELL_BOARD_DIR: '/board' };
 const cfg = { service: { repos: { web: 'a/web' } } };
-const allOk = { fetchOk: async () => true, readable: () => true, exists: () => true, pmset: async () => ' SleepDisabled\t\t1\n' };
+const allOk = { ready: () => ({ ok: true }), fetchOk: async () => true, readable: () => true, exists: () => true, pmset: async () => ' SleepDisabled\t\t1\n' };
 
 test('a Mac checks each of the five things itself and sends no time limit when sleep is off', async () => {
 	const urls = [];
 	const s = await sheet({ config: cfg, env: macEnv, platform: 'darwin', deps: { ...allOk, fetchOk: async (u, h, t) => { urls.push([u, h?.Authorization, t]); return true; } } });
 	assert.deepEqual([s.os, s.browser, s.board, s.engine, s.app, s.minutes, s.lacks], ['mac', true, true, true, true, null, {}]);
-	assert.deepEqual(urls, [['http://browser.test/json/version', undefined, undefined], ['http://engine.test/api/cells', 'Bearer tok-made-up', 'keptHere']]);
+	assert.deepEqual(urls, [['http://engine.test/api/cells', 'Bearer tok-made-up', 'keptHere']]);
 	assert.equal(checkSheet(s, { repos: ['web'] }), s);
 });
 
 test('a failed check sends false and the reason in lacks, whatever the owner flags say', async () => {
 	const env = { ...macEnv, CELL_SHEET: JSON.stringify({ browser: true, board: true }) };
-	const s = await sheet({ config: cfg, env, platform: 'darwin', deps: { fetchOk: async () => { throw new Error('connection refused'); }, readable: () => { throw new Error('no such file'); }, exists: () => false, pmset: async () => ' SleepDisabled 0' } });
+	const s = await sheet({ config: cfg, env, platform: 'darwin', deps: { ready: () => ({ ok: false, why: 'connection refused' }), fetchOk: async () => { throw new Error('connection refused'); }, readable: () => { throw new Error('no such file'); }, exists: () => false, pmset: async () => ' SleepDisabled 0' } });
 	assert.deepEqual([s.browser, s.board, s.engine, s.app, s.minutes], [false, false, false, false, 120]);
 	assert.deepEqual(Object.keys(s.lacks).sort(), ['board-data', 'desktop-app', 'engine', 'long-run', 'signed-in-browser']);
 	assert.match(s.lacks['signed-in-browser'], /connection refused/);

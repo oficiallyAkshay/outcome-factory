@@ -47,6 +47,7 @@ import { rewriteDue } from '../../src/rewrite-due.mjs';
 import { burstCells, farLost, farUp, farFailed, farWorked, moveOn, failedAt, kindOf, PLACE_WORDS, leaveFar, cellJob, cellStopped, cellGone } from './cells.mjs';
 import { startedEnv, markUsed, lookAt, needsBrowser, needsBrowser as hasBrowserNeed, appsOf, cookieSource, writePolicy, takeRefusals, workerStamp, restarted, noteRun, cleanupRun } from '../../src/signed-in-browser.mjs';
 import { askedApp, addApp } from '../../src/browser-field.mjs';
+import { BROWSER_REFUSED, ENGINE_MAC, browserJobVars, appendRunLines } from '../../src/browser-place.mjs';
 import { PROOF_ASK } from '../../src/proof-typed.mjs';
 import { composeIndex, raiseInstructionAlarms, sentCounts, shippedLines, reviewMode } from '../../src/instructions.mjs';
 import { buildPack, namesPins, PACK_MAX } from './pack.mjs';
@@ -433,7 +434,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       const address = takesAddress(to.cmd) ? addressOf(cfgAddress) ?? undefined : undefined;
       const picking = !!onPool && isPoolShark(to.cmd);
       if (picking) onPool(true);
-      const text = await remoteCall({ onSession: picking ? () => onPool(false) : undefined, cmd: to.cmd, env: to.env, guarded: !!to.env.CELL_TOKEN && !!away.host, cwd: away.cwd ?? dir, repo: away.repo, address, branch: away.branch, prompt, model: model && model !== FOLLOW_MODEL ? model : undefined, timeoutMs: timeout, timeoutMin: far.timeoutMin, stopWaitMs: far.stopWaitMs, permissionMode: set('permissionMode'), caller: away.caller, host: away.host, steps: to.own ? cfg.remoteSlots?.steps !== false : far.steps, signal, onNote: onAct, vars: away.vars }).catch(e => { throw address && e ? Object.assign(e, { addressed: true }) : e; }).finally(() => { if (picking) onPool(false); });
+      const text = await remoteCall({ onSession: picking ? () => onPool(false) : undefined, cmd: to.cmd, env: to.env, guarded: !!to.env.CELL_TOKEN && !!away.host, cwd: away.cwd ?? dir, repo: away.repo, address, branch: away.branch, prompt, model: model && model !== FOLLOW_MODEL ? model : undefined, timeoutMs: timeout, timeoutMin: far.timeoutMin, stopWaitMs: far.stopWaitMs, permissionMode: set('permissionMode'), caller: away.caller, host: away.host, steps: to.own ? cfg.remoteSlots?.steps !== false : far.steps, signal, onNote: onAct, vars: away.vars, onBrowserLines: lines => appendRunLines(cfg.db ? dirname(cfg.db) : undefined, lines) }).catch(e => { throw address && e ? Object.assign(e, { addressed: true }) : e; }).finally(() => { if (picking) onPool(false); });
       return { text, raw: text };
     }
     const deny = !denyOn || denyOn();
@@ -457,7 +458,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     const blockPolicy = needBrowser && cfg.browser?.app ? writePolicy(cfg.browser, ticketBody, ticketId, { engine: enginePort ? ['127.0.0.1', 'localhost'].map(host => ({ host, port: enginePort })) : [] }) : null;
     const browser = await startedEnv(cfg.browser, { id: step.id ?? null, stateDir: cfg.db ? dirname(cfg.db) : undefined, ...(cookies && { cookies }), ...(blockPolicy && { policy: blockPolicy }) }, { need: needBrowser });
     const began = needBrowser && cfg.browser?.app ? workerStamp(cfg.browser) : null;
-    const tidy = needBrowser && cfg.browser?.app && step.id ? { run: step.id, ticket: ticketId ?? null, apps: appsOf(ticketBody) } : null;
+    const tidy = needBrowser && cfg.browser?.app && step.id ? { run: step.id, ticket: ticketId ?? null, apps: appsOf(ticketBody), machine: ENGINE_MAC, keys: Object.keys({ ...keys, ...vars }).some(k => /KEY|TOKEN|SECRET/.test(k)) } : null;
     if (tidy) noteRun(cfg.browser, tidy);
     if (cfg.browser?.app && db) healed(db, 'browser');
     markUsed(cfg.browser);
@@ -523,7 +524,9 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       // A run whose ticket names an app asks the sign-in check first (src/sign-in-live.mjs): signed out, it waits on the one question of that app and
       // counts no failed try; an app that is down tries again later. A ticket that names no app never meets the check.
       const checkIn = db?.kv && ticket?.id && runId && (signIn ?? (cfg.browser?.apps ? signInOf(db, { browser: () => cfg.browser, stateDir: cfg.db ? dirname(cfg.db) : undefined }) : null));
-      if (checkIn) { const stop = await checkIn.start({ run: runId, step, ticket }); if (stop) throw stop; }
+      // A run placed on the other Mac meets the check there, with the cookies of that Mac (src/receiver-browser.mjs); this one would look with the engine Mac's.
+      const placedOther = !!far && !!db?.kv && !!runId && db.kv(`${PLACE}${runId}`) === 'remote';
+      if (checkIn && !placedOther) { const stop = await checkIn.start({ run: runId, step, ticket }); if (stop) throw stop; }
       // The newest saved entry of the ticket: the branch, the kept files and a handover come back with it (./resume.mjs).
       const note = async moved => { const text = oldHistoryLine(moved), key = `old-history:${runId}`; db?.addEntry?.({ ticket: ticket.id, kind: 'note', key, body: { text } }); };
       // The ticket's files in its tracker are kept first (src/ticket-files.mjs): a file that cannot be read stops the step here.
@@ -693,7 +696,8 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       const inTry = async (vars, account) => {
         const temp = runId && !away ? runTmpVars({ dir: makeRunTmp(runId), folder: toolFolder }) : null;
         if (db && runId) { try { db.noteRun(runId, { agent: preset }); } catch {} } // the run keeps which agent holds its steps (the ticket's now.holder)
-        const opts = { dir: dir ?? own ?? undefined, step, vars: { ...vaultEnv, ...vars, ...temp, ...guard, ...(guard && { PATH: [guardBin(guard), temp?.PATH ?? process.env.PATH].join(delimiter) }), ...secrets, ...(runId && { [RUN_VAR]: String(runId) }) }, account, signal, db, ticketId: ticket?.id, ticketBody: ticket?.body, ...(away && { away: { ...away, ...(Object.keys(farVars(db)).length && { vars: farVars(db) }) } }), onAct: db && runId ? t => { try { if (away?.via) t = String(t).replace('on the other machine', 'in the job receiver of this machine'); db.noteAct(runId, mask(t)); if (away) { const l = (acts.get(runId) ?? []).concat(mask(t)).slice(-6); acts.set(runId, l); db.kv(`lastacts:${runId}`, l.join('; ')); } } catch {} } : undefined, onPool: db && runId ? on => { try { db.notePool(runId, on); } catch {} } : undefined, onText: db && runId ? t => { try { db.kv(`lastmsg:${runId}`, mask(t).slice(0, 1500)); } catch {} } : undefined,
+        const farBrowser = away && !away.via && !away.host ? browserJobVars({ at: 'remote', needs: needsBrowser, run: step.id ?? runId, ticket: ticket?.id, body: ticket?.body }) : {};
+        const opts = { dir: dir ?? own ?? undefined, step, vars: { ...vaultEnv, ...vars, ...temp, ...guard, ...(guard && { PATH: [guardBin(guard), temp?.PATH ?? process.env.PATH].join(delimiter) }), ...secrets, ...(runId && { [RUN_VAR]: String(runId) }) }, account, signal, db, ticketId: ticket?.id, ticketBody: ticket?.body, ...(away && { away: { ...away, ...(Object.keys({ ...farVars(db), ...farBrowser }).length && { vars: { ...farVars(db), ...farBrowser } }) } }), onAct: db && runId ? t => { try { if (away?.via) t = String(t).replace('on the other machine', 'in the job receiver of this machine'); db.noteAct(runId, mask(t)); if (away) { const l = (acts.get(runId) ?? []).concat(mask(t)).slice(-6); acts.set(runId, l); db.kv(`lastacts:${runId}`, l.join('; ')); } } catch {} } : undefined, onPool: db && runId ? on => { try { db.notePool(runId, on); } catch {} } : undefined, onText: db && runId ? t => { try { db.kv(`lastmsg:${runId}`, mask(t).slice(0, 1500)); } catch {} } : undefined,
           // The session's id is on record from its first line, so a session killed later can be continued (./resume.mjs cutSession).
           onInit: db && runId && ticket?.id && !away ? ({ sessionId }) => { try { recordSession(db, { ticket: ticket.id, run: runId, step: step.id ?? '', sessionId, machine: hostname(), account: account?.name ?? null, folder: dir ?? own ?? null }); } catch {} } : undefined };
         // An answer the engine refused goes back to the session that gave it (resume): only the reasons, nothing redone. A session
@@ -753,6 +757,9 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
               // A call the command does not accept (a brief it refuses) is refused again as it is: the run goes to the next place (./cells.mjs farLost).
               const back = farLost(db, runId, e, far.downSec, { remote: far });
               if (back) throw back;
+              // The browser of that Mac cannot serve this run (a site signed out there, its keychain approval missing, its browser down): the run goes to the
+              // next place, the engine's Mac, which has its own cookies. No question, no failed try, and no cookie of one Mac goes to the other.
+              if (db && runId && BROWSER_REFUSED.test(String(e?.reason ?? e?.message ?? ''))) throw Object.assign(moveOn(db, runId, String(e.reason ?? e.message), far, { at: kindAt }), { proof });
               // The job failed there: the fault is this run's alone, and equal failures in a row hold new placements there (./cells.mjs).
               farFailed(db, runId, e, far.downSec, away.branch);
               if (!away.bare) await farSync(dir, away.branch).catch(() => {});

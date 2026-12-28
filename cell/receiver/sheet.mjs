@@ -17,14 +17,18 @@ const fetchOk = async (url, headers, text) => {
 };
 const pmset = () => new Promise(res => execFile('pmset', ['-g'], { timeout: WAIT_MS }, (e, out) => res(e ? '' : String(out))));
 
+// The state folder of the worker browser on this Mac: the folder of the board's database, where the engine's browser code writes its lines.
+export const browserStateDir = env => join(env.CELL_BOARD_DIR || join(env.HOME || homedir(), '.outcome-factory', 'board'), 'state');
+
 // The checks of the cell guide's "Set up a Mac with the five things", each one a question: true, or the reason it is false.
-// The same commands the guide names: the browser's debugging address, the board database file, the engine's /api/cells, the app's
+// The same commands the guide names: the browser (Chrome for Testing is there, the last import worked with no prompt, the last check passed), the board database file, the engine's /api/cells, the app's
 // Info.plist, and sleep disabled. `deps` stands for the machine in a test.
 export async function macChecks({ env = process.env, deps = {} } = {}) {
-	const d = { fetchOk, pmset, readable: p => { accessSync(p, constants.R_OK); return true; }, exists: existsSync, ...deps };
+	// browser-ready loads when a Mac asks: the image of a Railway cell holds none of the engine's browser code.
+	const d = { ready: async o => (await import('../../src/browser-ready.mjs')).browserReady(o), fetchOk, pmset, readable: p => { accessSync(p, constants.R_OK); return true; }, exists: existsSync, ...deps };
 	const board = join(env.CELL_BOARD_DIR || join(env.HOME || homedir(), '.outcome-factory', 'board'), 'state', 'work.db');
 	const run = {
-		browser: async () => { if (!env.OF_BROWSER_CDP) throw new Error(env.OF_BROWSER_ERROR || 'no browser address is set'); await d.fetchOk(`${env.OF_BROWSER_CDP}/json/version`); },
+		browser: async () => { const r = await d.ready({ stateDir: browserStateDir(env), env }); if (!r.ok) throw new Error(r.why); },
 		board: async () => { d.readable(board); },
 		engine: async () => {
 			if (!env.CELL_ENGINE_ADDRESS) throw new Error('no engine address is set');
