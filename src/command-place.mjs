@@ -3,7 +3,7 @@
 // The facts are never trusted: the place comes from the commands alone, and a fact can only add a need or name a machine, never take a need away.
 // Each command keeps every need it has (machine, sign-in, file, password, undo). The strictest need only picks the card.
 
-export const PLACES = ['here', 'machine', 'sign-in', 'file', 'password', 'undo', 'nowhere'];
+const PLACES = ['here', 'machine', 'sign-in', 'file', 'password', 'undo', 'nowhere'];
 // The strictest first.
 const STRICT = ['nowhere', 'undo', 'password', 'file', 'sign-in', 'machine', 'here'];
 const rank = p => STRICT.indexOf(p);
