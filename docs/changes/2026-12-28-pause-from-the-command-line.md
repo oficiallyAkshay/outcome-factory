@@ -1,0 +1,1 @@
+Pause and resume from the command line: `outcome-factory pause --why "<text>" [--by <name>]` records who paused and why, and raises the one notice. `resume` lifts it. `status` and `status --json` list each pause with its way, author, time and reason.
