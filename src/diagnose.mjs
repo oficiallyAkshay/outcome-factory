@@ -28,7 +28,6 @@ import { ARCHIVED_TEXT } from './error-kind.mjs';
 import { ARCHIVED_REASON } from './archived-wait.mjs';
 import { handledSince, recordHandled } from './step-fails.mjs';
 
-const LIVE_FAILED = 'live-check-failed';
 const SENT_BACK = /^([a-z][\w-]*):(.+)$/;
 const CHECKS_FAILED = /^checks failed on pull request \d+/i;
 const WORDS_KEPT_ERROR = `outbound screen refused: ${WORDS_KEPT}`;
@@ -79,8 +78,6 @@ export function diagnose(db, { ticket, run, sid, error, kind, class: cls, failed
   const text = String(error ?? '');
   const raised = cause ?? (kind === 'conflict' || kind === 'fatal' ? LANDING_TEXT.find(([re]) => re.test(text))?.[1] : undefined);
   if (cls && cls !== 'other') return { where: 'owner', kind: cls, cause: `This is in the ${cls} class, which only you decide. ${text.slice(0, 300)}` };
-  // The live system gave its answer and it was no: the engine did nothing wrong, so no fix is filed and nobody is asked (fault-codes.json engine:false).
-  if (raised === LIVE_FAILED) return { where: 'verdict', kind: raised, cause: `${RAISED[raised]}: ${text.slice(0, 500)}` };
   if (RAISED[raised]) return { where: 'engine', kind: raised, cause: `${RAISED[raised]}: ${text.slice(0, 300)}` };
   if (shape) {
     const { once, redos } = record(db, ticket, run, sid);

@@ -51,7 +51,7 @@ test('a busy cell with no recorded commit takes no new run and stops when its ru
   } finally { await s.close(); rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('an older cell whose run only waits stops, so a new cell can start; one that holds background work stays', async () => {
+test('an older cell whose run only waits stops, so a new cell can start', async () => {
   const s = await standIn(), dir = madeUp();
   try {
     const w = world({ idleMinutes: 600 }), { db, burst, tick } = w;
@@ -61,8 +61,8 @@ test('an older cell whose run only waits stops, so a new cell can start; one tha
     const cells = burstCells(db).filter(c => c.state === 'up');
     assert.equal(cells.length, 2);
     for (const id of ['B1', 'B2']) busy(db, `${id}#1`, id);
-    for (const [i, id] of ['B1', 'B2'].entries()) {
-      db.setStep(`${id}#1`, 's', 'waiting', i ? { look: { background: true }, until: { kind: 'time', at: db.now() + 3_600_000 } } : { until: { kind: 'time', at: db.now() + 3_600_000 } });
+    for (const id of ['B1', 'B2']) {
+      db.setStep(`${id}#1`, 's', 'waiting', { until: { kind: 'time', at: db.now() + 3_600_000 } });
       assert.ok(db.moveRun(`${id}#1`, ['running'], 'waiting'));
     }
     const at = id => db.kv(`${PLACE}${id}#1`).slice('burst:'.length);
@@ -75,7 +75,7 @@ test('an older cell whose run only waits stops, so a new cell can start; one tha
     tick(30_000); await p.tick(db, burst);
     assert.ok(!up(plain), 'the older cell stops while its run waits');
     assert.ok(cellGone(db, 'B1#1'), 'and the run is placed again when it goes on');
-    assert.ok(up(background), 'a cell that holds background work stays until its look');
+    assert.ok(!up(background), 'the second older cell stops too: no wait holds a cell for background work');
   } finally { await s.close(); rmSync(dir, { recursive: true, force: true }); }
 });
 
