@@ -293,14 +293,22 @@ export function locksReads(proof) {
   return 'every' in t ? t.every * (MS[t.unit] ?? MS[`${t.unit}s`] ?? 0) < MS.days : false;
 }
 
+// When the count of line l restarted: its mark's time, and never before the last edit that gave its proof another source or machine. The
+// edits outlive the mark, which a reworded line loses: a reading of the old source (a 0 that meant "no") must never count for the new
+// one (a 0 that means "none left"). Null when nothing restarted it.
+export function restartOf(l) {
+  const at = [l.mark?.from, ...(l.edits ?? []).filter(e => e.changes?.some(c => c.field === 'source' || c.field === 'readOn')).map(e => e.at)].filter(Number.isFinite);
+  return at.length ? Math.max(...at) : null;
+}
+
 // The check-ins of line l (its proof and mark) that count, of its stored ones (db.checkIns, each with `got`: when it was last read).
-// One counts when what it shows was made after the count restarted (mark.from). A proof with no window asks whether the claim is true
+// One counts when what it shows was made after the count restarted (restartOf). A proof with no window asks whether the claim is true
 // now, so a pass also counts when it was read after the count began (mark.since: the lock opened, or the line opened again), however
 // old the fact it shows: a repository made private last week is still private. Such a pass must be of the proof's own source as it
 // is now, and no miss may be newer than it, by what it shows or by when it was read: a yes from before a no never counts. Its run must
 // have begun after the count did (`began`), and none counts on the pass where the lock opens, whose mark still holds the old count.
 export function countedOf(l, checkIns) {
-  const from = l.mark?.from ?? null, since = l.mark?.since ?? null;
+  const from = restartOf(l), since = l.mark?.since ?? null;
   if (from == null) return checkIns;
   const isNow = !l.proof.window && since != null, source = isNow ? sourceText(l.proof) : null;
   const read = isNow ? checkIns.filter(x => !x.manual && x.source === source && checkInOf(x)?.kind === 'value') : [];
@@ -415,7 +423,7 @@ export function typedView(l, now) {
   const counted = new Set(countedOf(l, l.samples ?? [])), s = l.live ?? l.mark;
   const state = l.locked && l.state !== 'met' ? 'locked' : l.state === 'met' || s?.state === 'met' ? 'met' : 'waiting';
   const checkIns = (l.samples ?? []).map(r => ({ row: r, c: checkInOf(r) })).filter(x => x.c)
-    .map(({ row, c }) => ({ ...c, ...(row.source != null ? { source: row.source } : {}), ...(Number.isFinite(row.got) ? { got: row.got } : {}), ...(row.manual ? { manual: true } : {}),
+    .map(({ row, c }) => ({ ...c, ...(row.source != null ? { source: row.source } : {}), ...(Number.isFinite(row.got) ? { got: row.got } : {}), ...(row.manual ? { manual: true } : {}), ...(row.by === 'owner' ? { by: 'owner' } : {}),
       counts: !row.manual && counted.has(row) }));
   const source = sourceText(l.proof);
   const values = checkIns.filter(c => c.kind === 'value' && !c.manual && (c.source ?? source) === source && c.made <= now).sort((a, b) => a.made - b.made);

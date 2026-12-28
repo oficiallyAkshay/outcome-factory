@@ -1,0 +1,91 @@
+// The trials of the two light window changes, in the shape of the "changes" trial (src/trial-changes.mjs):
+//   light-window: a window reads the list with closed=short, so a closed ticket comes without its text. The short list and the full
+//                 list must give equal counts, the same tickets in the same order, and the same stage, intent, blockers (waits) and
+//                 times for each; a closed ticket carries no text.
+//   sleep: a hidden window ends its stream and reads nothing; when it shows again the board reads the same as before it slept.
+// Both run on a copy of the work database, never the live one. The same checks give the live reading (liveReading), taken about every
+// minute while the change is on.
+import { withCopy, serveCopy, readAll } from './trial-changes.mjs';
+import { READERS } from './trial.mjs';
+
+const HEAD = { authorization: 'Bearer trial' };
+const SHORT_FIELDS = ['id', 'title', 'stage', 'intent', 'parent', 'line', 'created', 'opened', 'updated', 'blockers'];
+const TEXT = ['body', 'lines', 'reasons'];
+
+// Reads the short and the full list of the board at `base`; gives { checks, mismatches, detail } for one look.
+export async function lightLook(base, token = 'trial') {
+  const h = { authorization: `Bearer ${token}` }, short = [];
+  let total = -1;
+  for (;;) {
+    const r = await fetch(`${base}/api/tickets?closed=short&limit=1000&offset=${short.length}`, { headers: h });
+    total = Number(r.headers.get('x-total-count'));
+    const page = await r.json(); short.push(...page);
+    if (page.length < 1000) break;
+  }
+  const full = await readAll(base, token);
+  let mismatches = 0;
+  if (total !== full.length && short.length !== full.length) mismatches++; // counts
+  full.forEach((t, i) => {
+    const s = short[i];
+    if (!s || s.id !== t.id) { mismatches++; return; }
+    if (s.short) { // a closed row: the short fields equal the full ones, and no text comes with it
+      if (SHORT_FIELDS.some(k => JSON.stringify(s[k]) !== JSON.stringify(t[k])) || TEXT.some(k => k in s)) mismatches++;
+    } else if (JSON.stringify(s) !== JSON.stringify(t)) mismatches++;
+  });
+  return { checks: 1 + full.length, mismatches, tickets: full.length, short: short.filter(x => x.short).length };
+}
+
+// A hidden window: opens the stream, ends it (it sleeps), then wakes and reads the list. Nothing is read while it sleeps, and the list
+// it reads then is the one it read before when the board did not change.
+export async function sleepLook(base, token = 'trial') {
+  const h = { authorization: `Bearer ${token}` }, text = async () => { const r = await fetch(`${base}/api/tickets?limit=1000`, { headers: h }); return { change: r.headers.get('x-change'), body: await r.text() }; };
+  const before = await text(), ac = new AbortController();
+  const stream = await fetch(`${base}/api/stream`, { signal: ac.signal, headers: h });
+  ac.abort(); try { await stream.body?.cancel(); } catch { /* ended */ }
+  const after = await text();
+  const moved = before.change !== after.change; // the board changed while it slept: the readings differ for a reason, no fault
+  return { checks: 2, mismatches: moved || before.body === after.body ? 0 : 1, reads: 0, moved };
+}
+
+const READ = { 'light-window': lightLook, sleep: sleepLook };
+
+async function trial(name, { guard, dbFile, lanes = [{ id: 'main', catchAll: true, slots: 1 }], serve = serveCopy, switchOn = true, now = Date.now }) {
+  const r = await withCopy(dbFile, async copy => {
+    const s = await serve(copy, lanes);
+    try {
+      const steps = [];
+      for (const id of ['TRIAL-A1', 'TRIAL-A2']) if (name === 'light-window') s.db.upsertTicket({ id, source: s.db.tracker() ?? 'trial', title: id, job: 'build', body: 'Some text.', intent: 'closed' });
+      steps.push(await READ[name](s.base));
+      return { checks: steps.reduce((n, x) => n + x.checks, 0), mismatches: steps.reduce((n, x) => n + x.mismatches, 0), steps };
+    } finally { await s.close(); }
+  });
+  const record = guard.record(name, { ...r, at: now() });
+  guard.reading(name, { ok: r.mismatches === 0 && r.checks > 0, detail: `${r.mismatches} difference(s) on the copy of the board` });
+  let on = false;
+  if (switchOn && record.result === 'passed') { guard.turnOn(name); on = true; }
+  return { record, on };
+}
+export const runLightWindowTrial = o => trial('light-window', o);
+export const runSleepTrial = o => trial('sleep', o);
+
+// One live reading of `name` against the serving engine; written to the trial file by the guard. Never throws.
+export async function liveReading(guard, name, base, token) {
+  if (!guard.active(name)) return null;
+  try {
+    const r = await READ[name](base, token);
+    guard.reading(name, { ...READERS[name]({ differences: r.mismatches, reads: r.reads ?? 0 }), each: true });
+  } catch (e) { guard.reading(name, { ok: false, detail: `the reading failed: ${String(e?.message ?? e).slice(0, 120)}`, each: true }); }
+  return true;
+}
+
+// At each engine start: a window change with no valid record for its files (a first start, or an update that touched them) runs its
+// trial on a copy of the board, which writes the change's section of the trial file with its record and first reading and, on a pass,
+// switches it on, so the live readings that follow have a section to join. An owner's off is kept. Never throws.
+export async function windowTrialAtStart({ guard, name = 'sleep', dbFile, lanes, serve, now }) {
+  try {
+    guard.register();
+    if (guard.valid(name) || guard.entry(name).override === 'off') return guard.active(name) ? 'new' : 'old';
+    await (name === 'sleep' ? runSleepTrial : runLightWindowTrial)({ guard, dbFile, lanes, serve, now });
+  } catch { /* the section stays as it was; the next start tries again */ }
+  return guard.active(name) ? 'new' : 'old';
+}

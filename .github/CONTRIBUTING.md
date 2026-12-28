@@ -35,7 +35,7 @@ The HTTP API is in [docs/api.md](../docs/api.md), with the full contract in [doc
 ## Order of work
 
 1. Branch from main.
-2. Run no test suite on your machine. You may run the one test file you are writing. CI runs everything. `PR_BODY="<the pull request body>" npm run prepush` must pass: it runs the leak scan and the kind check of the body, with the gate's own messages, and checks that each changed code file parses, in seconds (`git config core.hooksPath scripts/hooks` runs it on each push). `npm test -- <file>` runs a test file through `scripts/test.mjs`, which keeps the load light: at most 4 processes, low priority, one temp folder deleted at the end, and no repeat of a run that already passed on the same code (`OF_TEST_AGAIN=1` repeats it).
+2. Run no test suite on your machine. You may run the one test file you are writing. CI runs everything. `PR_BODY="<the pull request body>" npm run prepush` must pass: it runs a leak scan (the repo-checks workflow runs it in CI, not the gate) and the kind check of the body, with the gate's messages for the kind, and checks that each changed code file parses, in seconds (`git config core.hooksPath scripts/hooks` runs it on each push). `npm test -- <file>` runs a test file through `scripts/test.mjs`, which keeps the load light: at most 4 processes, low priority, one temp folder deleted at the end, and no repeat of a run that already passed on the same code (`OF_TEST_AGAIN=1` repeats it).
 3. Open a pull request with one line `Kind: feature` (it gives an app user or a developer using the public API more power) or `Kind: fix` (fixes and internal work). The `gate` check must be green before it merges; it fails a pull request with no kind. A feature also needs its note: `Title: <2 to 6 words>`, `Note: <one sentence>`, `Picture: <a drawn .svg>` and `Steps: <its walkthrough>` (see [the release guide](../docs/guides/release.md)). The gate draws the note on the What's new page at 1440, 1000 and 700 px and holds it to the checks of [the release note guide](../docs/design/illustrations.md). Its changelog entry is its own file in [docs/changes](../docs/changes/README.md), never a line in `docs/changelog.md`: two open pull requests then never conflict on it.
 
 ## Repository workflows
@@ -44,7 +44,7 @@ Each one has a guide under [docs/guides](../docs/guides/).
 
 | Workflow | What it does |
 | --- | --- |
-| gate | Tests on Linux and macOS, Node 22 and 24, the leak scan, a pack dry run and, on a pull request, its kind and a feature's note (`scripts/pr-kind.mjs`, the note against [docs/plain-writing.md](../docs/plain-writing.md)). One check name for branch rules: the `gate` job needs every other job, always reports, and only the GitHub Actions app can satisfy it. A run on main is never cancelled. `tests/ci-gate.test.mjs` locks these rules. |
+| gate | Tests on Linux and macOS, Node 22 and 24, a pack dry run and, on a pull request, its kind and a feature's note (`scripts/pr-kind.mjs`, the note against [docs/plain-writing.md](../docs/plain-writing.md)). One check name for branch rules: the `gate` job needs every other job, always reports, and only the GitHub Actions app can satisfy it. A run on main is never cancelled. `tests/ci-gate.test.mjs` locks these rules. |
 | repo-checks | One job, one step for each tool, named as the tool: zizmor, actionlint, spillproof, osv-scanner (blocks only a hole the pull request adds), lychee (links between our own files), knip, shellcheck and publint block; lychee-outside and jscpd only warn. Every step runs even after a failure. The tools are pinned in `.github/tools` and by commit, and Dependabot raises them. `tests/repo-checks.test.mjs` locks the shape. |
 | codeql | A CodeQL scan of the JavaScript. It warns and never holds a merge. |
 | release | On every merge to main that changes the engine, tags the next version and makes a GitHub release that installed engines pick up. Any feature merged since the newest tag raises the minor, else the patch (`scripts/next-version.mjs`). The release opens with the notes of those features and carries the notes feed, `notes.json`, with them on top (`scripts/release-notes.mjs`). Publishing to npm is a hand step. |
@@ -54,7 +54,7 @@ Each one has a guide under [docs/guides](../docs/guides/).
 
 ## The website
 
-`site/` is the public website: static files, no build step. Serve the folder with any static server to preview it. `node site/facts.mjs` recounts the engine's lines into `site/facts.json`. No page reads that file.
+`site/` is the public website: static files, no build step. Serve the folder with any static server to preview it.
 
 ## The README picture
 

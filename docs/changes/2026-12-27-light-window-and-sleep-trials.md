@@ -1,0 +1,1 @@
+`trial run light-window` and `trial run sleep` try the short closed-ticket list and the hidden window on a copy of the board. Each has its own entry in the trial file, off until its trial passes, with an owner override, and while on the engine adds a live reading about every minute.

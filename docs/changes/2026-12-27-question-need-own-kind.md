@@ -1,0 +1,1 @@
+A question's need is kept as its own entry kind, so the needs sweep no longer deletes it each cells pass or writes a needlog row named by a ticket and round. Before, both used the `need:` key, and one busy tick spent 6,000 of 6,840 database statements on that. Questions of an older engine get their need once, on the first start.

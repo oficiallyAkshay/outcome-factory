@@ -1,5 +1,6 @@
 // Build what a job needs from an install's config: runbooks, adapters, code steps and wait checks.
 // The controller and every job process build it the same way, so a job runs the same in either.
+import { npmRead } from '../adapters/npm.mjs';
 import { VERSION } from './update.mjs';
 import { clearUnreadCommands } from './proof-unread.mjs';
 import { guarded, SKIPPED } from './refused-call.mjs';
@@ -117,6 +118,7 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts, kernel, job
       : a.tracker?.kind === 'jira' ? jira({ ...(a.repos && { repos: names, repoInfo: repoMap }), ...a.tracker, designJob })
       : (!a.tracker || a.tracker.kind === 'local') && db ? local({ db, gateTitles: a.tracker?.gateTitles ?? [], ...(a.tracker?.parentJob && { parentJob: a.tracker.parentJob }), ...(a.tracker?.defaultJob && { defaultJob: a.tracker.defaultJob }) }) : null,
     github: github({ ...(a.github ?? {}), ...where, limits: lim }),
+    npm: npmRead(),
     // adapters.agent.burst is checked here, at start: a bad value stops the start and names its field (src/burst.mjs).
     // With burst.railway, the burst's cells are Railway instances (adapters/agent/railway.mjs); the token is read from the vault.
     agent: Object.assign(a.repos ? routedAgent(repoMap, agentCfg) : cliAgent(agentCfg, { address: a.github?.repo }), { burst }, burst?.railway && { cells: railwayCells({ settings: burst.railway, finish: a.agent?.remoteSlots?.railwayOnly ?? [], vaults: a.agent?.secretVaults ?? [], reader: opReader({ run: runTree, by: 'railway-token' }), paceMs: 30_000, log: t => console.log(t) }) }),
@@ -131,6 +133,7 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts, kernel, job
   db?.setTracker?.(adapters.tracker?.name ?? null); // with an outside tracker, the board holds only its tickets (src/db.mjs upsertTicket)
   const rules = {
     screen: cfg.screen ?? {},
+    ...(cfg.cards && { cards: cfg.cards }),
     ...(cfg.filing && { filing: cfg.filing }),
     ...(cfg.lanes && { lanes: cfg.lanes }),
     base: cfg.webhooks?.publicUrl?.replace(/\/+$/, '') || `http://127.0.0.1:${cfg.port}`,
@@ -400,7 +403,7 @@ export function routedAgent(repos, cfg) {
     if (!name) return (made[''] ??= cliAgent({ ...cfg, repo: undefined, worktrees: undefined, ...(cfg.remoteSlots?.home && { remoteSlots: { ...cfg.remoteSlots, homeDir: home?.path } }) }, cfg.cwd ? { address: home?.github, placeNeeds } : { scratch: join(cfg.worktrees ?? tmpdir(), 'of-no-repo'), address: home?.github, placeNeeds }));
     const r = repoOf(repos, name);
     if (!r) throw Object.assign(new Error(`no repo ${name ?? '(none)'} in adapters.repos`), { faultCause: 'unknown-repo' });
-    return (made[name] ??= cliAgent({ ...cfg, ...(cfg.guard && { guard: { ...cfg.guard, repo: r.github, ownRootBranches: r.ownRootBranches } }), repo: r.path, worktrees: cfg.worktrees ? `${cfg.worktrees}/${name}` : undefined, ...(cfg.linearFor && { linear: () => cfg.linearFor(name) }) }, { grant: grantOf(cfg.repoSecrets, name), repoName: name, address: r.github, needs: r.needs, placeNeeds }));
+    return (made[name] ??= cliAgent({ ...cfg, ...(cfg.guard && { guard: { ...cfg.guard, repo: r.github, ownRootBranches: r.ownRootBranches } }), repo: r.path, worktrees: cfg.worktrees ? `${cfg.worktrees}/${name}` : undefined, ...(cfg.linearFor && { linear: () => cfg.linearFor(name) }) }, { grant: grantOf(cfg.repoSecrets, name), repoName: name, address: r.github, releaseNotes: r.releaseNotes ?? /\/outcome-factory$/.test(r.github ?? ''), needs: r.needs, placeNeeds }));
   };
   // The done report of an outcome reads the board and writes a document: it needs no repository, so a label that names a repository
   // the engine no longer lists (a retired one) never stops it. It runs in the plain folder of an outcome review.
@@ -410,6 +413,8 @@ export function routedAgent(repos, cfg) {
   return {
     name: cfg.preset ?? 'claude-code',
     branchPrefix: cfg.branchPrefix,
+    remote: cfg.remote, // the remote and base branch the design review and the landing read (adapters/agent/cli.mjs)
+    base: cfg.base,
     get remoteSlots() { return far && { ...reachOf(far, repos, cfg.burst), jobNeeds }; }, // read at each use: a reload of the repositories counts at once
     setRunbooks: books => { jobNeeds = jobNeedsOf(books); }, // the needs of each job's steps (src/needs.mjs)
     // A reload that changes adapters.agent.remoteSlots (slots, repos, home): placement reads the new settings at once, and each
@@ -440,6 +445,8 @@ export function routedAgent(repos, cfg) {
       return saved;
     },
     sweepTmp: ids => forRepo('').sweepTmp?.(ids),
+    // The sweep removes the kept folders of tickets that are over: each repository's agent holds its own kept root.
+    sweepKept: arg => Object.keys(repos).flatMap(n => forRepo(n).sweepKept?.(arg) ?? []),
     // The job service's repository list (src/controller.mjs): read through the no-repository agent, which holds the home folder.
     repoList: () => forRepo('').repoList(),
     sheetAsk: host => forRepo('').sheetAsk(host),

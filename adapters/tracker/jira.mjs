@@ -12,7 +12,7 @@ export const MARKER = '[outcome-factory]';
 const PROP = 'outcome-factory.comments'; // an issue property: comment key -> comment id, so a repeated comment edits its own
 const CANCEL = /cancel|won.?t|declin|duplicate|reject|abandon|obsolete/i;
 const alike = (status, s) => CANCEL.test(status) && CANCEL.test(s.name); // a cancel goes to a cancel-like status; two of them are an ask
-const FIELDS = ['summary', 'description', 'status', 'resolution', 'labels', 'parent', 'issuelinks', 'issuetype', 'subtasks', 'updated'];
+const FIELDS = ['summary', 'description', 'status', 'resolution', 'labels', 'parent', 'issuelinks', 'issuetype', 'subtasks', 'updated', 'created'];
 
 // Jira's default statuses by name, then its three status categories (new, indeterminate, done); `canceled` is the type this
 // adapter gives a Done-category status that reads as cancelled.
@@ -107,11 +107,14 @@ export function jira({
     },
     // create files an issue: a sub-task under a task, or an issue of `issueType` under an epic. It is moved
     // out of a Backlog first status, so it starts as a Linear ticket filed in Todo does.
-    async create({ title, body, parent, blockers = [], job = null, kind = 'work', repo: tRepo = null, stream = null, roles = [] }) {
-      const labels = fileLabels({ kind, job, repo: tRepo, stream, roles, defaultJob, gateLabels });
-      const sub = parent && ((await must(parent)).fields.issuetype?.hierarchyLevel ?? 0) === 0;
-      const { key } = await post('/issue', { fields: { project: { key: team }, issuetype: { name: sub ? subtaskType : issueType }, summary: title,
-        ...(body ? { description: toAdf(body) } : {}), ...(labels.length ? { labels } : {}), ...(parent ? { parent: { key: parent } } : {}) } });
+    async create({ title, body, parent, blockers = [], job = null, kind = 'work', repo: tRepo = null, stream = null, roles = [], key: onceKey = null }) {
+      // A retry after a fault past the post finds the issue its first try filed: it carries a label made from the key.
+      const once = onceKey ? `of-${idOf(onceKey).slice(0, 18)}` : null;
+      const labels = [...fileLabels({ kind, job, repo: tRepo, stream, roles, defaultJob, gateLabels }), ...(once ? [once] : [])];
+      const earlier = once ? (await post('/search/jql', { jql: `project = "${team}" AND labels = "${once}"`, fields: ['summary'], maxResults: 1 })).issues?.[0]?.key : null;
+      const sub = !earlier && parent && ((await must(parent)).fields.issuetype?.hierarchyLevel ?? 0) === 0;
+      const key = earlier ?? (await post('/issue', { fields: { project: { key: team }, issuetype: { name: sub ? subtaskType : issueType }, summary: title,
+        ...(body ? { description: toAdf(body) } : {}), ...(labels.length ? { labels } : {}), ...(parent ? { parent: { key: parent } } : {}) } })).key;
       for (const b of blockers) await api.block(b, key);
       if (isBacklog(stateOf(await must(key)))) await writeStatus({ moveTo: api.moveTo, id: key, status: map.out.ready ?? DEFAULT_STATES.out.ready, cause: 'filed' }); // no database at hand: nothing stored
       return filed(api.toTicket(await must(key)), job, kind);
@@ -134,13 +137,21 @@ export function jira({
       if (body !== null) await api.updateBody(id, body);
     },
     // A comment's key is kept in an issue property with its comment id, so a repeat with the same key edits that comment
-    // instead of posting again. No comment is read: only the property is.
+    // instead of posting again. Only the property is read, and a comment only when an earlier try died after its post.
     async comment(id, body, key) {
-      const mark = idOf(key), doc = toAdf(body.startsWith(MARKER) ? body : `${MARKER} ${body}`);
+      const mark = idOf(key), tag = `[of:${mark.slice(0, 18)}]`;
+      const doc = toAdf(body.startsWith(MARKER) ? `${MARKER} ${tag}${body.slice(MARKER.length)}` : `${MARKER} ${tag} ${body}`);
       const seen = (await must(id, `&properties=${PROP}`)).properties?.[PROP] ?? {};
-      if (seen[mark]) {
+      // The property is first written as pending: a fault after the post leaves it so, and the retry looks for the comment's own tag
+      // (and only the tag) before it posts again. A repeat of a finished comment reads no comment.
+      if (seen[mark] === 'pending') {
+        const found = ((await get(`/issue/${id}/comment?orderBy=-created&maxResults=100`)).comments ?? []).find(c => adfText(c.body)?.includes(tag));
+        if (found) seen[mark] = found.id;
+      }
+      if (seen[mark] && seen[mark] !== 'pending') {
         try { return await put(`/issue/${id}/comment/${seen[mark]}`, { body: doc }); } catch (e) { if (e.status !== 404) throw e; } // deleted: post again
       }
+      await put(`/issue/${id}/properties/${PROP}`, { ...seen, [mark]: 'pending' });
       const c = await post(`/issue/${id}/comment`, { body: doc });
       await put(`/issue/${id}/properties/${PROP}`, { ...seen, [mark]: c.id });
     },

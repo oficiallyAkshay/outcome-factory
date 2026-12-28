@@ -32,6 +32,7 @@ One page per command of the `outcome-factory` CLI.
 | [alarms](alarms.md) | Prints one number for an alarm check: what the alarm pass left undone, refused calls asked again, or alarms not told. |
 | [faults](faults.md) | Prints one number: how many fault records, fix tickets and events lack their type or evidence. |
 | [questions](questions.md) | Prints one number: how often one cause raised more than one question. |
+| [chats](chats.md) | Checks of the one chat of every object with a contract; each prints no number and exits 1 until its own ticket fills it in. |
 | [releases](releases.md) | Prints one number: the failed gate runs of main with no right culprit answer. |
 | [stops](stops.md) | Prints one number: with `--repeats`, how often a ticket started again with nothing changed; with `--unsaved`, the stops whose work is not known to be kept, plus 1 when the daily test stop has not saved whole; with `--no-cause`, the stops that name no cause. |
 | [proof](proof.md) | Checks every proof of every open outcome and prints one line for each fault, with the fault count last; `proof agent-reads` counts the agent's reads of proofs. |

@@ -1,0 +1,1 @@
+The board count of earlier alarm fixes now reads titles that end in a bracketed line key, as the engine files them. Before, the pattern needed the title to end at the cause, so every live fix title missed and no cause got its redesign ticket on its next return. The open-fix count and the owner-alert count use the same pattern and read them now too.

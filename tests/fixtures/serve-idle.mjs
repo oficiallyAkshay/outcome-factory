@@ -59,7 +59,7 @@ function board(path, outcomes = 30, jobs = 1, live = false) {
       db.upsertTicket({ id: `G-${g}`, source: 'test', title: `outcome ${g}`, job: 'review', intent: g < 2 ? 'cancelled' : 'open', blockers: g % 3 ? [`G-${g - 1}`] : [] });
       for (let k = 0; k < 19; k++) {
         const id = `K-${g}-${k}`;
-        db.upsertTicket({ id, source: 'test', title: `ticket ${g}.${k}`, body: BODY, job: 'build', parent: `G-${g}`, outcome: `G-${g}`, intent: id === 'K-29-0' ? 'closed' : 'open', rank: g * 100 + k });
+        db.upsertTicket({ id, source: 'test', title: `ticket ${g}.${k}`, body: BODY, job: 'build', parent: `G-${g}`, outcome: `G-${g}`, intent: 'open', rank: g * 100 + k });
         db.readLines(id, LINES.map(l => ({ text: `${l} ${id}`, detail: DETAIL })));
         tickets.push(id);
       }
@@ -82,6 +82,8 @@ function board(path, outcomes = 30, jobs = 1, live = false) {
       db.moveRun(id, ['running'], 'waiting');
       db.addEntry({ ticket, kind: 'note', round: 1, key: `settled:${ticket}:1`, body: { text: 'Question 1 is closed with no answer needed: the ticket was cancelled in the tracker.' } });
     }
+    // A run starts on an open ticket; the ticket closes after.
+    db.upsertTicket({ id: 'K-29-0', source: 'test', title: 'ticket 29.0', body: BODY, job: 'build', parent: 'G-29', outcome: 'G-29', intent: 'closed', rank: 2900 });
     for (let i = 0; i < 120; i++) db.addEntry({ ticket: tickets[i * 4 + 3], kind: 'question', round: 1, key: `q:${i}`, body: { text: 'Which one?' } });
     if (live) liveBoard(db, tickets);
   });

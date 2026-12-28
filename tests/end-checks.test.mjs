@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { END_CHECKS, walkEndChecks, GO, back, fail, end } from '../src/end-checks.mjs';
+import { parseResult } from '../adapters/agent/result.mjs';
 
 const entry = name => { const f = END_CHECKS.find(x => x.name === name); assert.ok(f, `no end check ${name}`); return f; };
 const PUSH = { id: 'push', kind: 'code', run: 'github.push' };
@@ -470,7 +471,49 @@ test('auditWhole: the review step of an audit ticket owes no skill and no parts 
   assert.deepEqual(await entry('auditWhole')(m.c), GO);
 });
 
+test('auditWhole: the step that only lands an audit ticket\'s work owes no skill and no parts (repeated-shape fault)', async () => {
+  const m = mk({ out: { status: 'done', result: 'merged' } });
+  m.c.runbook = { id: 'build', steps: [m.c.step] };
+  m.c.step = { ...m.c.step, id: 'land', when: 'github.unlanded', session: 'make' };
+  m.c.outputs = {};
+  m.c.db.tickets = () => [{ id: m.c.ticket.id, title: 'Audit round', parent: 'P' }, { id: 'P', title: 'Parent: Sample is audited on a schedule' }];
+  assert.deepEqual(await entry('auditWhole')(m.c), GO);
+  m.c.step = { ...m.c.step, when: undefined };
+  assert.match((await entry('auditWhole')(m.c)).back.text, /copy of the skill/);
+});
+
+test('auditWhole: a build ticket whose title says its audit findings are fixed owes no skill and no parts (repeated-shape fault)', async () => {
+  const m = mk({ out: { status: 'done' } });
+  m.c.runbook = { id: 'build', steps: [m.c.step] };
+  m.c.db.tickets = () => [{ id: m.c.ticket.id, title: 'Audit round findings fixed', parent: 'P' }, { id: 'P', title: 'Parent: Sample is audited on a schedule' }];
+  assert.deepEqual(await entry('auditWhole')(m.c), GO);
+});
+
 test('auditWhole: a full result ends the audit, and a build ticket is left alone', async () => {
   assert.deepEqual(await entry('auditWhole')(auditRun(WHOLE).c), GO);
   assert.deepEqual(await entry('auditWhole')(mk({ out: { status: 'done' } }).c), GO);
+});
+
+test('auditWhole: the skill and parts of a RESULT line reach the check, so a full audit result ends the step (repeated-shape fault)', async () => {
+  const line = `RESULT: ${JSON.stringify({ status: 'done', result: 'audited', skill: WHOLE.skill, parts: WHOLE.parts, findings: [], leftOut: [] })}`;
+  const out = parseResult(line, { build: true });
+  assert.equal(out.skill, WHOLE.skill);
+  assert.deepEqual(out.parts, WHOLE.parts);
+  assert.deepEqual(await entry('auditWhole')(auditRun(out).c), GO);
+});
+
+test('auditWhole: a ticket filed from findings (title ends in a findings line key) owes no skill and no parts (repeated-shape fault)', async () => {
+  const m = mk({ out: { status: 'done', result: 'r' } });
+  m.c.runbook = { id: 'build', steps: [m.c.step] };
+  m.c.db.tickets = () => [{ id: m.c.ticket.id, title: 'Audit round repeated-shape [sample-findings]', parent: 'P' }, { id: 'P', title: 'Parent: Sample is audited on a schedule' }];
+  assert.deepEqual(await entry('auditWhole')(m.c), GO);
+});
+
+test('auditWhole: a findings ticket whose title key is escaped or followed by another key owes no skill and no parts (repeated-shape fault)', async () => {
+  for (const title of ['Audit round repeated-shape \\[sample-findings\\]', 'Audit round repeated-shape [sample-findings] [other-key]']) {
+    const m = mk({ out: { status: 'done', result: 'r' } });
+    m.c.runbook = { id: 'build', steps: [m.c.step] };
+    m.c.db.tickets = () => [{ id: m.c.ticket.id, title, parent: 'P' }, { id: 'P', title: 'Parent: Sample is audited on a schedule' }];
+    assert.deepEqual(await entry('auditWhole')(m.c), GO, title);
+  }
 });

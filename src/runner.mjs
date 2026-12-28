@@ -7,6 +7,7 @@ import { DEFAULT_POLICY } from './policy.mjs';
 import { readFileSync } from 'node:fs';
 import { basename, dirname, extname } from 'node:path';
 import { isDesign, designFaults, hashesOf, stepsLine, ASK_DESIGN } from './design-gate.mjs';
+import { changeFaults, ASK_CHANGES, keptChanges, pairsOf } from './page-changes.mjs';
 import { pictured, unpictured, unpaired, stitched, doubtful, dropCode, lookFaults, ASK_AGAIN, ASK_PAIR, ASK_SHOWS, ASK_SPLIT, ASK_ALIKE, ASK_ALIKE_ONE } from './pictures.mjs';
 import { findingsOf, pickQuestion, filePicks, picksOf, pickGated, pickRequired, declaresNoFindings, cutFindings, mendFindings, CUT_BACK, backList, heldWord, withdrawnOf, keepHeld, CHOICES } from './picks.mjs';
 import { aboutLook, pushAnswer, takeInstructions, giveInstructions, raise, classOf, answerInstruction, titled, titleFaults, readingFaults, ASK_TITLE, sendBack, answeredAsks, pickedBefore, asksWhichFixes, pickClosed } from './questions.mjs';
@@ -27,6 +28,7 @@ import { planWait, applyMove } from './wait-link.mjs';
 import { classify, isAgentTimeout, isLocalFault, isRateFault, isServerFault, isStopFault, isTrackerLimit } from './error-kind.mjs';
 import { askFailure, failureAnswer, holdFailure, heldFailure } from './failure.mjs';
 import { openCause, joinHold, labelsOf, blockedCause } from './cause.mjs';
+import { npmGate, endPutOff, noteAsked } from './npm-setup.mjs';
 import { fault } from './engine-alarm.mjs';
 import { causeOf, causeKey, grantedRound, unperformed, askUnperformed } from './ask-cause.mjs';
 import { PROOF_JOB } from './proof-read.mjs';
@@ -615,6 +617,14 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         // A failed result says why, what was tried and what the agent recommends: a bare one is asked for once (src/failure.mjs).
         if (e?.failed && step.kind === 'agent' && !(e.failed.tried && e.failed.suggestion)
           && refuse(`fail-lacks:${at}${redoTag()}`, `You ended with status failed (${String(e.failed.reason ?? '').slice(0, 1500)}) and left out ${[!e.failed.tried && 'what you tried ("tried")', !e.failed.suggestion && 'what you recommend ("suggestion")'].filter(Boolean).join(' and ')}. Try the work again; if you still cannot finish it, end failed with "result" (why), "tried" and "suggestion".`)) continue;
+        // A push refused for old history: the branch is of an older history of the repository and is never pushed. The run's worktree goes,
+        // the old branches move aside, and the run goes back to its first agent step, which starts from the remote main. No fault, no question.
+        if (e?.oldHistory && !scope && typeof adapters.agent?.restartFromMain === 'function') {
+          const moved = await adapters.agent.restartFromMain({ run, ticket }).catch(() => null);
+          const to = moved ? runbook.steps.find(s => s.kind === 'agent')?.id : null;
+          const back = to && redo(db, { run, runbook, ticket, step, sid, scope, to, fault: 'old-history', text: 'The branch of this run held old history of the repository, so nothing was pushed and the branch was dropped. Start again from the remote main and do the work again.' });
+          if (back) return back;
+        }
         if (kindOf(e) === 'transient' && transientLeft(prior, policy, e))
           return holdTransient(db, { run, sid, prior, e, policy });
         const waiting = step.kind === 'agent' ? held() : null;
@@ -649,7 +659,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
   const looks = !scope && lookAfterMerge(db, { run, runbook, ticket, outputs });
   if (looks) return looks;
   // A live check the build handed over: the run waits here for it, on no machine (src/live-check.mjs).
-  const live = runbook.id === PROOF_JOB ? null : liveCheck(db, { run, runbook, ticket, outputs, scope });
+  const live = runbook.id === PROOF_JOB ? null : await liveCheck(db, { run, runbook, ticket, outputs, scope, adapters, rules });
   if (live?.fail) return failStep(db, run, live.step, Object.assign(new Error(live.fail), { kind: 'fatal', faultCause: 'live-check-failed', notThrown: true }), rules.classes);
   return live ?? { state: 'done', outputs };
 }
@@ -865,6 +875,34 @@ async function askBlocked(db, e, { run, sid, at, step, ticket, adapters, rules, 
     db.setStep(run, sid, 'waiting', { held: cause, error: why, until: time(at) });
     return { state: 'waiting', step: sid, held: cause, retryAt: at };
   }
+  // A question with the typed npm fields is read before anything is raised (src/npm-setup.mjs): fields or repository wrong, the setup finished
+  // or put off, the registry unread, or another ticket's open card for the same package. Only a card that none of these settles goes on.
+  // The whole of it ships off behind `cards.npm`: while off, the typed fields are dropped and the question is raised and shown as before.
+  if (e.question.npm !== undefined && !(step.kind === 'agent' && rules.cards?.npm === true)) delete e.question.npm;
+  if (step.kind === 'agent' && e.question.npm !== undefined) {
+    const g = await npmGate(db, ticket, e.question.npm, adapters), pkg = g.fields?.package ?? g.off?.package ?? String(e.question.npm?.package ?? '');
+    const sendBack = (key, text, why) => (refuse(`${key}:${at}`, text) ? AGAIN : failStep(db, run, sid, Object.assign(new Error(why), { kind: 'fatal', shape: true }), rules.classes));
+    if (g.back) return sendBack('ask-npm', g.back, `the npm setup question was refused: ${g.back.slice(0, 300)}`);
+    if (g.go) return sendBack('npm-go', `${g.go}, so no card is raised. Go on with the release. Send the whole RESULT line again.`, `asked for npm setup that is finished: ${g.go}`);
+    if (g.off) return sendBack('npm-off', endPutOff(db, ticket.id, pkg), `asked for npm setup that is put off: ${pkg}`);
+    if (g.wait) {
+      const at2 = db.now() + g.ms;
+      db.addEntry({ ticket: ticket.id, kind: 'note', key: `npm-wait:${run}:${sid}:${at2}`, body: { text: `No card is raised yet: ${g.wait}.` } });
+      db.setStep(run, sid, 'waiting', { held: 'npm setup', error: g.wait, until: time(at2) });
+      return { state: 'waiting', step: sid, held: 'npm setup', retryAt: at2 };
+    }
+    noteAsked(db, ticket.id, pkg);
+    if (g.join) {
+      const j = g.join, why = `Another ticket asked for the npm setup of ${pkg}. This ticket waits on question ${j.round} of ${j.ticket} and takes its answer.`;
+      db.setStep(run, sid, 'waiting', { joins: j, question: e.question.text, error: String(e.message ?? e), until: question(j.ticket, j.round) });
+      db.addEntry({ ticket: ticket.id, kind: 'note', key: `joins:${run}:${sid}:${j.ticket}:${j.round}`, body: { text: why } });
+      joinHold(db, ticket.id, j, why);
+      return { state: 'waiting', step: sid, joins: j };
+    }
+    const round = await raise(db, ticket.id, { need: { kind: 'step', step: sid }, ...g.card }, adapters, rules);
+    db.setStep(run, sid, 'waiting', { asked: round, question: g.card.text, until: question(ticket.id, round) });
+    return { state: 'waiting', step: sid, asked: round };
+  }
   const { files = [], attachments: kept = [], lost = [], withdrawn, page: pageAsked = null, ...q } = e.question;
   const first = step.kind === 'agent' ? choicesHeld() : null;
   if (first && q.choices?.length && q.choices.every(c => first.some(h => labelOf(h) === labelOf(c)))) q.choices = memo.choices = keepHeld(first, q.choices, withdrawnOf({ withdrawn })).list;
@@ -974,6 +1012,26 @@ async function askBlocked(db, e, { run, sid, at, step, ticket, adapters, rules, 
     if (sent < 2 && refuse(`ask-alike:${at}:${sent}`, `${ASK_ALIKE(look)}${tail}`)) return AGAIN;
     if (refuse(`ask-alike-one:${at}`, `${ASK_ALIKE_ONE(look)}${tail}`)) return AGAIN;
   }
+  // A question about a page's look gives a list of changes, each with its own before and after pair (src/page-changes.mjs). Switched
+  // off (`cards.reviews`), the list is dropped and no question is refused for it.
+  const changePics = [];
+  if (q.changes && !(step.kind === 'agent' && rules.cards?.reviews === true)) delete q.changes;
+  else if (q.changes) {
+    const [cdir, taken] = [await dirOf(), new Map()];
+    const one = ref => {
+      if (typeof ref !== 'string') return undefined;
+      if (!taken.has(ref)) { const got = pictured(db, cdir, { image: ref }, names); if (got.picture) changePics.push(got.picture); taken.set(ref, got.image); }
+      return taken.get(ref);
+    };
+    const resolved = q.changes.filter(c => c && typeof c === 'object').map(c => ({ ...c, pairs: pairsOf(c).map(p => ({ ...p, before: one(p.before), after: one(p.after) })) }));
+    const bad = changeFaults(resolved, ref => db.blob(ref)?.data ?? null);
+    if (bad.length) {
+      const sent = db.entries(ticket.id, 'instruction').filter(x => x.key?.startsWith(`ask-changes:${at}:`)).length;
+      if (sent < 2 && refuse(`ask-changes:${at}:${sent}`, ASK_CHANGES(bad, q.text))) return AGAIN;
+      return failStep(db, run, sid, Object.assign(new Error(`the page changes were refused twice: ${bad.join('; ')}`), { kind: 'fatal', shape: true }), rules.classes);
+    }
+    q.changes = keptChanges(resolved, ref => ref);
+  }
   // A design run puts a look to the owner only after its method ran: the brief, the reference board and a passed review of exactly
   // these pictures (src/design-gate.mjs). The engine holds the gate; the refusal names what is missing. A picture changed after
   // the review has another hash, so the question is refused until a new review. The ask goes back twice; then the step fails.
@@ -1012,7 +1070,7 @@ async function askBlocked(db, e, { run, sid, at, step, ticket, adapters, rules, 
     return j;
   });
   if (joins) return { state: 'waiting', step: sid, joins };
-  const round = await raise(db, ticket.id, { need: { kind: 'step', step: sid }, ...(step.kind === 'agent' ? titled(q) : q), attachments, ...(kept_page ? { page: kept_page } : {}), ...(bk ? { cause: bk } : {}) }, adapters, rules);
+  const round = await raise(db, ticket.id, { need: { kind: 'step', step: sid }, ...(step.kind === 'agent' ? titled(q) : q), attachments: [...attachments, ...changePics.filter(a => !attachments.some(x => x.hash === a.hash && x.name === a.name))], ...(kept_page ? { page: kept_page } : {}), ...(bk ? { cause: bk } : {}) }, adapters, rules);
   if (cause) db.kv(causeKey(ticket.id, round), cause);
   db.setStep(run, sid, 'waiting', { asked: round, question: e.question.text, error: String(e.message ?? e), ...(bk?.kind === 'browser' ? { browser: bk.key } : {}), until: question(ticket.id, round) });
   return { state: 'waiting', step: sid, asked: round };
@@ -1187,10 +1245,11 @@ async function mergesOnce(db, run, hub, paths) {
   if (!hub?.recentMerges) return [];
   const asked = JSON.stringify([hub.slug ?? null, paths]);
   const had = JSON.parse(db.meta(`${MERGES}${run}`) ?? 'null');
-  if (had?.asked === asked) return had.list;
+  const withFrom = (list, from) => { if (from) list.from = from; return list; };
+  if (had?.asked === asked) return withFrom(had.list, had.from);
   try {
     const list = await hub.recentMerges(paths) ?? [];
-    db.meta(`${MERGES}${run}`, JSON.stringify({ asked, list }));
+    db.meta(`${MERGES}${run}`, JSON.stringify({ asked, list, from: list.from ?? null }));
     return list;
   } catch { return []; }
 }

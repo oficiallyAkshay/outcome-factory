@@ -18,8 +18,9 @@ import { readFile, realpath, stat } from 'node:fs/promises';
 import { join, extname, relative, isAbsolute, sep } from 'node:path';
 
 const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript', '.svg': 'image/svg+xml', '.json': 'application/json' };
-const LOOPBACK_HOST = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
-const PROXY_HEADER = /^(forwarded|via|x-real-ip|x-forwarded-.+|tailscale-.+)$/;
+export const LOOPBACK_HOST = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
+// A header only a proxy adds: a request that carries one, or names another Host, came through a proxy.
+export const PROXY_HEADER = /^(forwarded|via|x-real-ip|x-forwarded-.+|tailscale-.+)$/;
 // The reads the front keeps: lists. A route with an :id in it is a read of one thing and is never kept.
 const KEPT = /^\/api\/(tickets|questions|runs)$/;
 // Open routes: no token needed (the engine decides the rest).
@@ -30,13 +31,20 @@ const MAX_KEPT = 40, KEEP_UNUSED_MS = 10 * 60_000;
 const clean = h => Object.fromEntries(Object.entries(h).filter(([k]) => !HOP.has(k) && k !== 'content-length'));
 const same = (a, b) => { const x = Buffer.from(a), y = Buffer.from(b); return x.length === y.length && timingSafeEqual(x, y); };
 
-export function createFront({ socket, token, db = null, web = null, everyMs = 250, minGapMs = 250, log = console.error } = {}) {
+export function createFront({ socket, token, db = null, web = null, everyMs = 250, minGapMs = 250, sampleMs = 60_000, onReading = () => {}, on = () => true, log = console.error } = {}) {
   const kept = new Map(); // key -> { path, status, headers, body, change, used } (ready answers, swapped in whole)
-  let helper = null, saved = 0, root = null;
+  let helper = null, saved = 0, root = null, away = 0, lastFail = 0; // away: since when the engine has not answered (0: it answers)
+  const awayHeaders = () => (away ? { 'x-engine-away': 'true', 'x-engine-away-since': new Date(away).toISOString() } : {});
+  const gone = e => { lastFail = Date.now(); if (!away) away = lastFail; return e; };
+  const refuseAway = (res, req) => {
+    const body = Buffer.from(JSON.stringify({ error: 'engine away', engineAway: true, since: new Date(away || Date.now()).toISOString() }));
+    res.writeHead(503, { 'content-type': 'application/json', 'content-length': body.length, 'retry-after': '1', ...awayHeaders() });
+    res.end(body);
+  };
   const startHelper = () => {
     if (!db) return;
-    helper = new Worker(fileURLToPath(new URL('./front-helper.mjs', import.meta.url)), { workerData: { db, socket, token, everyMs, minGapMs } });
-    helper.on('message', m => { if (m.type === 'ready') { const k = kept.get(m.key); if (k) kept.set(m.key, { ...k, status: m.status, headers: clean(m.headers), body: m.body, change: m.change }); } });
+    helper = new Worker(fileURLToPath(new URL('./front-helper.mjs', import.meta.url)), { workerData: { db, socket, token, everyMs, minGapMs, sampleMs } });
+    helper.on('message', m => { if (m.type === 'reading') { try { onReading(m); } catch (e) { log(`front reading: ${e.message}`); } } else if (m.type === 'ready') { const k = kept.get(m.key); if (k) kept.set(m.key, { ...k, status: m.status, headers: clean(m.headers), body: m.body, change: m.change }); } });
     helper.on('error', e => { log(`front helper: ${e.message}`); helper = null; });
     helper.on('exit', () => { helper = null; });
   };
@@ -51,13 +59,14 @@ export function createFront({ socket, token, db = null, web = null, everyMs = 25
   const pass = (req, res, { onAnswer } = {}) => {
     const headers = Object.fromEntries(Object.entries(req.headers).filter(([k]) => !HOP.has(k)));
     const up = request({ socketPath: socket, path: req.url, method: req.method, headers }, answer => {
+      away = 0;
       const out = Object.fromEntries(Object.entries(answer.headers).filter(([k]) => !HOP.has(k)));
       res.writeHead(answer.statusCode, out);
       onAnswer?.(answer);
       answer.pipe(res);
       answer.on('error', () => res.destroy());
     });
-    up.on('error', e => { if (!res.headersSent) refuse(res, 502, `the engine does not answer: ${e.code ?? e.message}`); else res.destroy(); });
+    up.on('error', e => { gone(e); if (!res.headersSent) refuseAway(res, req); else res.destroy(); });
     res.on('close', () => up.destroy());
     req.pipe(up);
   };
@@ -66,6 +75,7 @@ export function createFront({ socket, token, db = null, web = null, everyMs = 25
     // Passed on and kept: the answer comes whole to the front, and is also the next ready answer of this key.
     const headers = Object.fromEntries(Object.entries(req.headers).filter(([k]) => !HOP.has(k)));
     const up = request({ socketPath: socket, path: req.url, method: 'GET', headers }, answer => {
+      away = 0;
       const parts = [];
       answer.on('data', c => parts.push(c));
       answer.on('end', () => {
@@ -78,7 +88,7 @@ export function createFront({ socket, token, db = null, web = null, everyMs = 25
         }
       });
     });
-    up.on('error', e => { if (!res.headersSent) refuse(res, 502, `the engine does not answer: ${e.code ?? e.message}`); });
+    up.on('error', e => { gone(e); if (!res.headersSent) refuseAway(res, req); });
     up.end();
   };
 
@@ -90,8 +100,7 @@ export function createFront({ socket, token, db = null, web = null, everyMs = 25
     try { f = await realpath(join(root, p === '/' ? 'index.html' : p)); } catch { return refuse(res, 404, 'no such file'); }
     if (!inside(f)) return refuse(res, 403, 'path outside the web folder');
     if (!(await stat(f)).isFile()) return refuse(res, 404, 'no such file');
-    let data = await readFile(f);
-    if (token && f === join(root, 'index.html')) data = Buffer.from(String(data).replace(/<\/head>/i, `<meta name="of-token" content="${token}"></head>`));
+    const data = await readFile(f);
     res.writeHead(200, { 'content-type': TYPES[extname(f)] ?? 'application/octet-stream', 'cache-control': 'no-cache' });
     res.end(data);
   };
@@ -111,16 +120,19 @@ export function createFront({ socket, token, db = null, web = null, everyMs = 25
         // No token at all is refused here. A token the front cannot judge (a job's own) goes on, and the engine judges it.
         if (token && !sent && !(req.method === 'GET' && OPEN.test(p))) return refuse(res, 401, 'token missing or wrong');
         const owner = !!token && same(sent, `Bearer ${token}`);
-        if (req.method === 'GET' && owner && !proxied && KEPT.test(p)) {
+        // With the change off (a bad reading puts the old way back) every read goes to the engine, at the next request, with no restart.
+        if (req.method === 'GET' && owner && !proxied && KEPT.test(p) && on()) {
           const key = req.url, k = kept.get(key);
           if (k) { // ready: send the bytes now, however busy the engine is
             k.used = Date.now();
-            res.writeHead(k.status, { ...k.headers, 'content-length': k.body.length, 'x-answered-by': 'front' });
+            res.writeHead(k.status, { ...k.headers, 'content-length': k.body.length, 'x-answered-by': 'front', ...awayHeaders() });
             return void res.end(k.body);
           }
           return remember(req, res, key, req.url);
         }
         if (req.method !== 'GET' && req.method !== 'HEAD') {
+          // The engine is away: a save gets the answer at once, so the window can hold it and send it again.
+          if (away && Date.now() - lastFail < 1000) return refuseAway(res, req);
           // A save: passed on; its answer carries the change number, and the helper is woken as the answer passes.
           return pass(req, res, { onAnswer: a => { const c = Number(a.headers['x-change']); if (c > saved) saved = c; helper?.postMessage({ type: 'wake' }); } });
         }
@@ -134,6 +146,7 @@ export function createFront({ socket, token, db = null, web = null, everyMs = 25
   server.start = () => startHelper();
   server.savedChange = () => saved;
   server.keptCount = () => kept.size;
+  server.engineAway = () => away;
   const close = server.close.bind(server);
   server.close = cb => { clearInterval(sweep); helper?.postMessage({ type: 'stop' }); return close(cb); };
   return server;

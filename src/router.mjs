@@ -17,7 +17,7 @@ import { lackWhy, mayHost, ENGINE, OTHER, RAILWAY } from './may-host.mjs';
 import { inputsHash } from './tries.mjs';
 import { restartHold, THIS_MACHINE } from './restart-gate.mjs';
 import { mayLand } from './landing-step.mjs';
-import { CLOSED_STAGE } from './stage.mjs';
+import { CLOSED_STAGE, LIVE_STAGES } from './stage.mjs';
 import { needRow, needsOf } from './needs.mjs';
 import { missingOf } from './missing.mjs';
 import { SIDE_JOBS, OWN_CLOCK, SIDE_LIMIT, lineReviewKey } from './job-kinds.mjs';
@@ -575,7 +575,7 @@ function baseOf(db, L, fresh, inc) {
   // A withdrawn run holds its slot in the start plan until its job has ended (cancelling): its slot given at once ran two jobs in a
   // one-slot lane (live, 2026-12-12).
   const running = (fresh ? working.filter(r => db.ticket(r.ticket)?.stage === 'done' && db.pr(r.id) !== null) : [...working, ...db.runsIn('cancelling')]).filter(r => !SIDE_JOBS.has(r.job));
-  if (fresh) inc = new Set([...working.filter(r => !SIDE_JOBS.has(r.job)),...db.runsIn('interrupted')].map(r => r.ticket).filter(id => ['new', 'ready', 'running', 'waiting'].includes(db.ticket(id)?.stage)));
+  if (fresh) inc = new Set([...working.filter(r => !SIDE_JOBS.has(r.job)),...db.runsIn('interrupted')].map(r => r.ticket).filter(id => LIVE_STAGES.includes(db.ticket(id)?.stage)));
   const busy = new Set(db.openRuns().map(r => r.ticket));
   const all = db.tickets();
   const ctx = holdContext(db, all);

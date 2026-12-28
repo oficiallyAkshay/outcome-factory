@@ -248,16 +248,47 @@ test('a Clock proof that misses 3 check-ins in a row and never met is red; a wor
   assert.equal(work(db).length, 1, 'a second work pick while the ticket is open files nothing more');
 });
 
-test('a proof that met once, or an event proof, is not red for misses in a row', async () => {
+test('a 0 of the old question ("no") never counts as "none left" for the new one, also after the line is reworded', async () => {
+  const { redOf } = await import('../src/proof-why.mjs');
+  const { proveLines } = await import('../src/proof-watch.mjs');
+  const clock = { now: T0 }, db = open(':memory:', { now: () => clock.now });
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'Goal G', body: LINES });
+  // The line asked yes or no first, and "no" was stored as 0. Then it became a count of files whose target is 0.
+  db.setTypedProof('G', 2, { ...ERRORS, target: 'yes', source: { ...SRC, question: 'Is the old name gone everywhere?' } });
+  db.addCheckIns('G', 2, [0, 0].map((value, i) => ({ value, made: T0 - (2 - i) * HOUR })));
+  clock.now += MIN; db.setTypedProof('G', 2, ERRORS);
+  const changed = clock.now;
+  clock.now += MIN; db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'Goal G', body: LINES.replace('Errors stay at 0', 'No file uses the old name') });
+  const line = () => db.lines('G').find(l => l.key === 'errors');
+  assert.equal(line().text.includes('old name'), true, 'the line is reworded');
+  await proveLines(db, 'G');
+  assert.equal(line().mark.from, changed, 'the restart of the count outlives the new words');
+  let red = [];
+  for (let i = 0; i < 3; i++) { clock.now += HOUR; db.addCheckIns('G', 2, [{ value: 1, made: clock.now }]); red = redOf(db, 'G', new Map([[2, { value: 1 }]])); }
+  assert.deepEqual(red.map(r => [r.line, r.state]), [[2, 'never met']], 'three misses of the new question are red');
+});
+
+test('a proof that met once and then misses 3 check-ins in a row is red; an event proof is not', async () => {
   const { redOf } = await import('../src/proof-why.mjs');
   const db = open(':memory:', { now: () => T0 });
   db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'Goal G', body: LINES });
+  filed(db, 'G');
   db.setTypedProof('G', 2, { ...ERRORS, trigger: { type: 'event', event: 'proof-met', line: 'reads' } });
   db.addCheckIns('G', 2, [5, 6, 7].map((value, i) => ({ value, made: T0 - (3 - i) * HOUR })));
   assert.deepEqual(redOf(db, 'G', new Map([[2, { value: 7 }]])), [], 'an event proof waits for its event');
   db.setTypedProof('G', 1, typed(3));
-  db.addCheckIns('G', 1, [3, 1, 1, 1].map((value, i) => ({ value, made: T0 - (4 - i) * HOUR })));
-  assert.deepEqual(redOf(db, 'G', new Map([[1, { value: 1 }]])), [], 'a proof that met once is red only when it broke');
+  const look = (value, n) => { db.addCheckIns('G', 1, [{ value, made: T0 - n * HOUR }]); return redOf(db, 'G', new Map([[1, { value }]])); };
+  assert.deepEqual(look(3, 9), [], 'it met');
+  assert.deepEqual(look(1, 8).map(r => r.state), ['broke'], 'the first miss after it');
+  assert.deepEqual(look(1, 7), [], 'the second miss waits');
+  const red = look(1, 6);
+  assert.deepEqual(red.map(r => r.state), ['still missed'], 'the third miss in a row is red again');
+  assert.match(red[0].reason, /last 3 check-ins gave 1, 1, 1, and none met the target, though an earlier one did/);
+  // A not-yet verdict holds while the value stays, and ends when the target is met again.
+  await explainRed(db, 'G#x', db.ticket('G'), { count: { red }, why: { why: [{ line: 1, pick: 'not-yet', reason: 'reads come in slowly' }] } }, { tracker: local({ db }) }, {}, 0);
+  assert.deepEqual(look(1, 5), [], 'the same value starts no second session');
+  look(3, 4); look(1, 3); look(1, 2);
+  assert.deepEqual(look(1, 1).map(r => r.state), ['still missed'], 'the same misses after a good reading are new');
 });
 
 const REPOS = ['api-core', 'web-app', 'docs-site'];
@@ -398,4 +429,20 @@ test('an event proof that never met and has not moved for 14 days is red, so it 
   assert.deepEqual([at(0, 0), at(1, 1), at(1, 5), at(1, 14)], [[], [], [], []], 'the same value for 13 days is not yet stuck');
   assert.deepEqual(at(1, 15), ['never met']);
   assert.deepEqual(at(2, 16), [], 'a value that moves is progress');
+});
+
+test('a never-met proof whose value is unchanged since its not-yet verdict starts no why; a changed value does', async () => {
+  const { redOf } = await import('../src/proof-why.mjs');
+  const db = open(':memory:', { now: () => T0 });
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'Goal G', body: LINES });
+  db.setTypedProof('G', 2, ERRORS);
+  filed(db, 'G');
+  [93, 56, 38].forEach((value, i) => db.addCheckIns('G', 2, [{ value, made: T0 - (3 - i) * HOUR }]));
+  const red = redOf(db, 'G', new Map([[2, { value: 38 }]]));
+  assert.deepEqual(red.map(r => r.state), ['never met']);
+  const why = [{ line: 2, pick: 'not-yet', reason: 'still falling' }];
+  await explainRed(db, 'G#n', db.ticket('G'), { count: { red }, why: { why } }, { tracker: local({ db }) }, {}, 0);
+  assert.deepEqual(redOf(db, 'G', new Map([[2, { value: 38 }]])), [], 'same value: no why session');
+  db.addCheckIns('G', 2, [{ value: 30, made: T0 }]);
+  assert.deepEqual(redOf(db, 'G', new Map([[2, { value: 30 }]])).map(r => r.state), ['never met'], 'a changed value wakes it');
 });

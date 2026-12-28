@@ -60,7 +60,7 @@
       c.ln.style.strokeDasharray = c.plen; c.ln.style.strokeDashoffset = c.plen;
       const dyo = -(5 + c.size * 0.1);
       c.tx = sv('text', { class: 'v1-tx', 'font-size': c.size, fill: c.col }, grp);
-      const tp = sv('textPath', { href: '#v1p' + c.id, startOffset: c.off }, c.tx); c.ts = sv('tspan', { dy: dyo }, tp); c.ans = sv('tspan', { fill: '#E0A458' }, tp);
+      const tp = sv('textPath', { href: '#v1p' + c.id, startOffset: c.off }, c.tx); c.ts = sv('tspan', { dy: dyo }, tp); c.ans = sv('tspan', { fill: 'var(--of-amber)' }, tp);
       c.stroke = sv('path', { class: 'v1-st', d, transform: `translate(0 ${-(5 + c.size * 0.1 + c.size * 0.3)})` }, grp);
       c.stroke.style.strokeDasharray = `${c.tw} ${c.plen + 20}`; c.stroke.style.strokeDashoffset = c.tw + 4; c.stroke.style.opacity = 1;
       c.grp = grp; c.dyo = dyo;
