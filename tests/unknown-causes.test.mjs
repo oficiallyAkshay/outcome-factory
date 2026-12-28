@@ -30,8 +30,8 @@ function board(code, rb = { id: 'build', steps: [{ id: 'make', kind: 'code', run
 }
 
 test('the four codes are listed and the list names each as an engine fault', () => {
-  for (const c of Object.keys(RAISED)) assert.equal(CODES[c]?.engine, !['saved-commit-missing', 'live-check-failed', 'landing-unfinished', 'landing-conflict', 'old-history'].includes(c), c); // main's alarm already carries the lost saved commit, so it files no fix
-  assert.deepEqual(Object.keys(RAISED), ['agent-killed', 'behind-base', 'branch-parted', 'base-moved', 'head-moved', 'diff-unreadable', 'audit-no-findings', 'no-filing-door', 'remote-main-unread', 'worktree-branch', 'note-refused', 'not-a-work-tree', 'branch-unread', 'unknown-repo', 'pr-closed', 'pr-empty', 'unknown-revision', 'engine-file-missing', 'push-key-refused', 'push-screen-unset', 'saved-commit-missing', 'filing-owed', 'gate-no-findings', 'stuck', 'live-check-failed', 'landing-unfinished', 'landing-conflict', 'job-raw-database', 'old-history', 'push-screen-refused']);
+  for (const c of Object.keys(RAISED)) assert.equal(CODES[c]?.engine, !['saved-commit-missing', 'live-check-failed', 'landing-unfinished', 'landing-conflict', 'landing-checks-running', 'old-history'].includes(c), c); // main's alarm already carries the lost saved commit, so it files no fix
+  assert.deepEqual(Object.keys(RAISED), ['agent-killed', 'behind-base', 'branch-parted', 'base-moved', 'head-moved', 'diff-unreadable', 'audit-no-findings', 'no-filing-door', 'remote-main-unread', 'worktree-branch', 'note-refused', 'not-a-work-tree', 'branch-unread', 'unknown-repo', 'pr-closed', 'pr-empty', 'unknown-revision', 'engine-file-missing', 'push-key-refused', 'push-screen-unset', 'saved-commit-missing', 'filing-owed', 'gate-no-findings', 'stuck', 'live-check-failed', 'landing-unfinished', 'landing-conflict', 'landing-checks-running', 'job-raw-database', 'old-history', 'push-screen-refused']);
 });
 
 test('a process killed by a signal ends as agent-killed, not unknown', async () => {
@@ -179,7 +179,6 @@ test('a landing that is still open with no failed check ends with its own cause 
   const e = landingFault(state, { text: 'land it' });
   assert.equal(e.message, 'pull request 49 is open and not merged');
   assert.equal(e.faultCause, 'landing-unfinished');
-  assert.equal(landingFault({ ...state, on: 'checks' }, { text: 't' }).faultCause, undefined, 'a wait for checks is no fault');
   const { db, engine } = board(() => { throw Object.assign(e, { sendBack: undefined, landing: undefined }); });
   await executeRun(db, 'S-1#1', engine);
   const [r] = faults(db);
@@ -197,6 +196,19 @@ test('a landing in conflict with main repeated again and again ends with its own
   await executeRun(db, 'S-1#1', engine);
   const [r] = faults(db);
   assert.equal(r.body.code, 'landing-conflict');
+  assert.deepEqual(db.keyed('unknown:S-1#1:'), [], 'no timed retry as an unknown fault');
+  assert.deepEqual(db.keyed('question:').filter(x => x.ticket === 'S-1'), [], 'no question to the owner');
+});
+
+test('a landing whose checks still run each time ends with its own cause code, not unknown', async () => {
+  const state = { on: 'checks', pr: 195, branch: 'of/S-1', p: { checks: { failing: [], pending: ['gate'], missing: [] } } };
+  const e = landingFault(state, { text: 'land it' });
+  assert.equal(e.message, 'the checks of pull request 195 still run');
+  assert.equal(e.faultCause, 'landing-checks-running');
+  const { db, engine } = board(() => { throw Object.assign(e, { sendBack: undefined, landing: undefined }); });
+  await executeRun(db, 'S-1#1', engine);
+  const [r] = faults(db);
+  assert.equal(r.body.code, 'landing-checks-running');
   assert.deepEqual(db.keyed('unknown:S-1#1:'), [], 'no timed retry as an unknown fault');
   assert.deepEqual(db.keyed('question:').filter(x => x.ticket === 'S-1'), [], 'no question to the owner');
 });
