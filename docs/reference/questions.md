@@ -186,6 +186,8 @@ The engine keeps five test pages on a planted ticket (`planted-pages`) for the c
 
 With `cards.commands` on, the owner's press on Run runs the commands of a question in the place the engine picked (`src/command-run.mjs`; the routes are in [../api.md](../api.md)). The settings file holds what the engine needs to place them, under `commands`, read on each call:
 
+A command that cannot be undone (the place `undo`) is asked twice. The build gives `lost` and `kept` in plain words, and `copy: true` with a `check` of the fixed list when a copy is made first; without them the question goes back to the build. The first press runs only the steps before the first such command, then the card asks again with the engine's own line (`Loss: <kind>. Target: <target>.`; a loss whose target the engine cannot name is `nowhere`). A press with `confirm: true` on that asking card runs the copy check, then that one command and the steps after it up to the next such command, and is good for 10 minutes. A restart, a changed list or a failed step asks again. The card shows the safe button first, and Command and Enter does not start the loss.
+
 | Setting | What it is |
 |---|---|
 | `machines` | Another Mac by name: `{ url, tokenEnv }` or `{ url, keychain: "service:account" }`. This is the receiver the engine already has for its jobs, with the same token. A Mac with no entry has no receiver: its card keeps Copy. |

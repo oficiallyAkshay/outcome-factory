@@ -79,6 +79,17 @@ function undoKind(t) {
   return null;
 }
 
+// What the engine can name as the target of a loss: the words after the program's own words, else a fixed name for what the command takes.
+const SKIP = { git: 2, npm: 2, gh: 3, docker: 3, railway: 3 };
+const IMPLIED = { 'git reset': 'the working folder', 'git clean': 'the working folder', 'git stash': 'saved work', 'git rebase': 'the current branch', 'git filter-branch': 'the whole history', 'git filter-repo': 'the whole history', 'git replay': 'the current branch', 'git commit': 'the last commit' };
+function targetOf(t) {
+  const rest = t.slice(SKIP[t[0]] ?? 1).filter(w => w && !w.startsWith('-'));
+  if (t[0] === 'git' && t[1] === 'push' && t.some(w => /^\+?:|^\+\S/.test(w))) return rest.join(' ');
+  return rest.join(' ') || IMPLIED[`${t[0]} ${t[1]}`] || '';
+}
+// The engine's own line for a loss, written from its own list and never from the build's words.
+export const lossLine = (kind, target) => `Loss: ${kind}. Target: ${target || 'nowhere'}.`;
+
 function listed(t) {
   const [p, s] = t;
   if (!(p in SAFE)) return false;
@@ -135,6 +146,12 @@ function one(command, facts, env) {
   if (t.some(w => /^\w+=/.test(w) && w === t[0])) return no('The command sets a variable before the program, so it is not on the reversible list.');
   if (t[0] === 'gh' && t[1] === 'api') return no('The command is a raw API call, so what it changes cannot be read from its name.');
   const loss = undoKind(t);
+  let lossInfo = null;
+  if (loss) {
+    const target = targetOf(t);
+    if (!target) return no(`The engine cannot name what the command would lose (${loss}), so it is not run here.`);
+    lossInfo = { kind: loss, target, line: lossLine(loss, target) };
+  }
   if (loss) { needs.add('undo'); reasons.push(`It can lose work you cannot get back (${loss}); you are asked before it runs.`); }
   const script = scriptOf(t);
   let scriptInfo = null;
@@ -144,6 +161,7 @@ function one(command, facts, env) {
     const files = new Set((repoEnv?.files ?? []).map(cleanPath));
     if (!repoEnv || !files.has(cleanPath(script.replace(/^\.\//, '')))) return no('The script is not a file on the default branch of a repository the engine runs, so it is not read.');
     scriptInfo = { repo, path: cleanPath(script), commit: repoEnv.commit ?? null };
+    if (facts.script?.loss === true && !lossInfo) lossInfo = { kind: 'run a script that loses work', target: scriptInfo.path, line: lossLine('run a script that loses work', scriptInfo.path) };
     if (facts.script?.loss === true) { needs.add('undo'); reasons.push('The script is known to lose work; you are asked before it runs.'); }
   } else if (!loss && !listed(t)) {
     return no(`The program "${t.slice(0, 2).join(' ')}" is not on the list of reversible commands.`);
@@ -155,7 +173,7 @@ function one(command, facts, env) {
   for (const l of logins) { needs.add('sign-in'); reasons.push(`It needs a sign-in (${l.service}: ${l.right}).`); }
   needs.add(facts.machine && facts.machine !== env.self ? 'machine' : 'here');
   const place = strictest([...needs]);
-  return { ...base, place, needs: [...needs], program: script && /^(\.|\/|~)/.test(t[0]) ? null : t[0], ...(scriptInfo ? { script: scriptInfo } : {}), reason: reasons.join(' ') || (needs.has('machine') ? 'It is on the reversible list and runs on another machine.' : 'It is on the reversible list and runs here.') };
+  return { ...base, place, needs: [...needs], program: script && /^(\.|\/|~)/.test(t[0]) ? null : t[0], ...(scriptInfo ? { script: scriptInfo } : {}), ...(lossInfo ? { loss: lossInfo } : {}), reason: reasons.join(' ') || (needs.has('machine') ? 'It is on the reversible list and runs on another machine.' : 'It is on the reversible list and runs here.') };
 }
 
 // The result: { place, reason, machine, steps, runnable, faults, back }.
@@ -204,7 +222,8 @@ export function placeOf(commands, facts = {}, env = {}) {
   const runnable = steps.length > 0 && (place === 'here' || place === 'machine') && faults.length === 0;
   const reason = !steps.length ? 'The question has no command.' : (steps.find(s => s.place === place)?.reason || '') + (runnable ? '' : faults.map(x => ` ${x.reason}`).join(''));
   const check = typeof f.check === 'string' && f.check.trim() ? (() => { const r = one(f.check, {}, env); return (r.place === 'here' || r.place === 'machine') ? { command: f.check.trim(), place: r.place } : null; })() : null;
-  return { place, reason: reason.trim(), machine, steps, runnable, faults, back, ...(check ? { check } : {}) };
+  const losses = steps.map((s, index) => (s.needs.includes('undo') && s.loss ? { index, ...s.loss } : null)).filter(Boolean);
+  return { place, reason: reason.trim(), machine, steps, runnable, faults, back, ...(losses.length ? { losses } : {}), ...(check ? { check } : {}) };
 }
 
 // The sign-ins a command needs, read from the command alone.
