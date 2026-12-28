@@ -109,10 +109,8 @@ export function keepPosthog(db, { ticket, run, repo, posthog, now }) {
 const lowest = list => Math.min(...list);
 
 // --audit-reads: for each counted repository the newest records in a row with `complete` true and `from` not later than the `to` of the
-// record before it; the lowest of these. No record at all is an error, never 0.
+// record before it; the lowest of these. A repository with no record counts 0, so a store with none reads 0.
 export function auditReads(db) {
-  const all = recordsAll(db);
-  if (!all.length) throw new Error('no PostHog record is stored: the audits have not given one yet');
   return lowest(COUNTED_REPOS.map(repo => {
     const list = recordsOfRepo(db, repo).map(r => r.body);
     let n = 0;
