@@ -43,7 +43,7 @@ A new run of a repository that may go there takes a remote cell while one is fre
 
 ### Side jobs
 
-An outcome's review, a proof check, a done report, a filing run and a watcher's look run on this machine beside the slots. They hold no slot of a lane, a pool or a machine, and they stop no build. The top-level setting `sideJobs` (default 3, live) says how many run at once, and `GET /api/cells` shows them apart from the slots as `side`. A review past the limit says so on its card: `waits: 3 of 3 side jobs run on this machine now (the setting sideJobs)`. Proof checks take all but one of the places, so a review can always start. A watcher's look counts, but never waits. No side job starts while the machine is too busy, or in a lane with 0 slots. Reviews start in the order of the plan.
+An outcome's review, a proof check, a done report, a filing run and a watcher's look run on this machine beside the slots. They hold no slot of a lane, a pool or a machine, and they stop no build. The top-level setting `sideJobs` (default 3, live) says how many done reports, filing runs and watcher's looks run at once, and `GET /api/cells` shows them apart from the slots as `side`. Reviews and proof checks have no limit and take none of these places: every one that is ready starts at once. A watcher's look counts, but never waits. No side job starts while the machine is too busy, or in a lane with 0 slots. Reviews start in the order of the plan.
 
 ### Where a run may go
 
