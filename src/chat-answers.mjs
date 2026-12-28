@@ -11,6 +11,7 @@ import { instructions } from './chat-service.mjs';
 import { isPlanted } from './chat-presses.mjs';
 import { ask as askOwner } from './questions.mjs';
 import { fileFiling } from './filing-door.mjs';
+import { kvJson } from './kv-json.mjs';
 
 const PER_KIND = 10, TOTAL = 20, CAPPED = 19, BUDGET = 60;
 const MISSING_EACH = 2, MISSING_ALL = 4;
@@ -140,7 +141,7 @@ export function fingerprint(contractFile) {
 }
 
 // --- the cases kept
-export const casesOf = db => db.kvKeys(CASE).map(k => JSON.parse(db.kv(k))).sort((a, b) => a.seq - b.seq);
+export const casesOf = db => db.kvKeys(CASE).map(k => kvJson(db, k)).filter(Boolean).sort((a, b) => a.seq - b.seq);
 export function keepCase(db, c) {
   const seq = db.kvKeys(CASE).length + 1;
   db.kv(`${CASE}${String(seq).padStart(8, '0')}`, JSON.stringify({ ...c, seq }));
@@ -202,7 +203,7 @@ export async function runAnswers(db, deps, { rounds = 1 } = {}) {
   for (let i = 0; i < rounds; i++) {
     const { count } = answersCount(db, fp);
     if (count >= TOTAL) return { stopped: 'done', ran, count };
-    const open = JSON.parse(db.kv(OPEN) ?? 'null');
+    const open = kvJson(db, OPEN);
     if (open && open.fp === fp && !deps.released(open.ticket)) return { stopped: 'waiting', ran, count, ticket: open.ticket };
     if (open) db.kv(OPEN, 'null');
     const used = casesOf(db).filter(c => c.fp === fp).length, allowed = BUDGET + Number(db.kv(`${MORE}${fp}`) ?? 0);
@@ -245,7 +246,7 @@ export async function fileMiss(db, deps, row) {
 
 // The owner's yes to "run more": read from the answer to the question the job asked, once.
 function settleAsk(db, fp) {
-  const a = JSON.parse(db.kv(`${ASKQ}${fp}`) ?? 'null');
+  const a = kvJson(db, `${ASKQ}${fp}`);
   if (!a || db.kv(`${ASKQ}${fp}:done`)) return false;
   const e = db.entries(a.ticket, 'answer').find(x => x.round === a.round);
   if (!e) return false;
