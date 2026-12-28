@@ -49,7 +49,7 @@ Prints one line for each wrongly closed fix, its id and a typed reason, then a f
 
 | Reason | Adds a line for |
 | --- | --- |
-| `step-never-ran` | A fix done since the first confirmed one whose broken step never ran after the merge. |
+| `step-never-ran` | A done fix, also when no fix was ever confirmed, whose broken step never ran after the merge. |
 | `under-quiet-hours` | A fix done less than `limits.faultQuietHours` after that step ran. |
 | `fault-returned` | A fix done, or confirmed, whose same fault came again on a version that holds it and that is not open again. |
 | `not-confirmed` | A fix done since the first confirmed one that fails another confirmation rule, with no reason reverted, duplicate or cancelled-by-owner. |

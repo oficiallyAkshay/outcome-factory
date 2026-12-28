@@ -350,6 +350,8 @@ export function builtins(adapters, rules = {}) {
         await faultTested(ctx, own, s, back);
         endLandWait(db, run);
         if (s.p.branch) await own.deleteBranch?.(s.p.branch);
+        // A fault fix is held open from its merge, whatever steps the board's runbook has after this one (a runbook with no deploy step used to close it at once).
+        if (isFaultFix(db, ticket.id) && !await watchFix(db, { ticket, hub: own, tracker: adapters.tracker, pr: n, outputs: ctx.outputs, foreign: !!ticket.repo && ticket.repo !== engineRepo(adapters, rules.filing?.alarms), policy: rules.policy })) { ctx.said = { pr: n, on: 'merge' }; return false; }
         return `https://github.com/${own.slug}/pull/${n}`;
       }
       ctx.said = { pr: n, on: s.on === 'checks' ? 'checks' : 'merge' };

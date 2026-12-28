@@ -73,7 +73,7 @@ test('an approved fix merges with no second ask, screen or not; only its own wor
 
 test('a merged fix that no release holds starts a release at the next look, within 24 hours of its merge, once', async () => {
   const s = await install();
-  assert.match(await s.merge(), /\/pull\/12$/);
+  assert.equal(await s.merge(), false, 'the merged fix is watched, so the landed step does not pass');
   assert.deepEqual([s.finding().state, s.finding().fixedIn], ['fixed', SHA]);
   s.later(4);
   await s.apply(look('1.4.0'));
@@ -116,12 +116,11 @@ test('a fault seen on the fixed version after the stop window makes one question
   assert.equal(s.db.keyed(`faultback:${s.fix}:`).length, 1, 'the same ticket is sent back');
   assert.ok(s.db.entries(s.db.ticket(s.fix).parent, 'made').some(e => e.key === `revert:${s.fix}:12`), 'the revert is filed once, keyed with the pull request number');
 
-  const c = await install({ releaseOf: async sha => (sha === SHA ? '1.5.0' : null) });
+  const c = await install({ files: ['tests/x.test.mjs'], releaseOf: async sha => (sha === SHA ? '1.5.0' : null) });
   await c.merge();
   c.later(4);
   await c.apply(look('1.4.0'));
-  // the merge and the test the build named, as the watch of the fix writes them
-  c.db.addEntry({ ticket: c.fix, kind: 'note', key: `faultmerged:${c.fix}`, body: { text: 'm', read: { commit: SHA, files: ['tests/x.test.mjs'], foreign: false, at: c.db.now() } } });
+  // the test the build named, as the watch of the fix writes it (the merge is recorded by the landed step)
   c.db.addEntry({ ticket: c.fix, kind: 'note', key: `faulttest:${c.fix}`, body: { text: 't', read: { file: 'tests/x.test.mjs', name: 'the cause' } } });
   c.later(24);
   await c.apply(look(null, false));
