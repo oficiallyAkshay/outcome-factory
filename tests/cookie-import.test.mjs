@@ -151,3 +151,22 @@ test('an import that fails says why, so the sign-in alarm names the cause', asyn
   assert.match(line.error, /no cookie file/);
   await assert.rejects(importOrThrow(async () => line, {}), /the import did not finish: no cookie file/);
 });
+
+import { copyCookieFile } from '../src/cookie-import.mjs';
+import { mkdtempSync as mkd, writeFileSync as wf, readFileSync as rf, rmSync as rm } from 'node:fs';
+import { tmpdir as td } from 'node:os';
+import { join as jn } from 'node:path';
+import { test as t2 } from 'node:test';
+import assert2 from 'node:assert/strict';
+
+t2('a copy refused with EPERM falls back to a plain read and write, and a second refusal names Full Disk Access', () => {
+  const d = mkd(jn(td(), 'cc-'));
+  try {
+    wf(jn(d, 'a'), 'bytes');
+    const deny = () => { throw Object.assign(new Error('EPERM: operation not permitted, copyfile'), { code: 'EPERM' }); };
+    copyCookieFile(jn(d, 'a'), jn(d, 'b'), deny);
+    assert2.equal(rf(jn(d, 'b'), 'utf8'), 'bytes');
+    assert2.throws(() => copyCookieFile(jn(d, 'missing'), jn(d, 'c'), deny), /Full Disk Access/);
+    assert2.throws(() => copyCookieFile(jn(d, 'a'), jn(d, 'c'), () => { throw Object.assign(new Error('x'), { code: 'ENOENT' }); }), /x/);
+  } finally { rm(d, { recursive: true, force: true }); }
+});
