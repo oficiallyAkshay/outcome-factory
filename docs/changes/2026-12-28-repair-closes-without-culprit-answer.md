@@ -1,0 +1,1 @@
+A repair ticket for a red main now closes once main passes on a newer commit, even when the culprit run of a held failed commit gave no answer, an unreadable answer or a skipped one; the close names each such commit, and a culprit run whose rerun jobs are skipped reads as one answer of "none".

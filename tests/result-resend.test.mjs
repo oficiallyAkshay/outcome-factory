@@ -228,3 +228,10 @@ test('a RESULT line under more than 60 later messages is read when the final ans
   assert.equal(r.result, '19 drafts are ready');
   assert.equal(calls.length, 1, 'no resend');
 });
+
+// The design brief step stopped a ticket: the step's index file shows a RESULT line with a `design` part and no `leftOut`, yet the line was refused for it after every resend.
+test('a design step result with its design part and no leftOut is read as done', () => {
+  const line = 'RESULT: {"status":"done","result":"brief","design":{"brief":{"rules":["AGENTS.md"],"approved":["a"],"platform":"web"},"board":[{"source":"a","note":"b"}]}}';
+  assert.equal(parseResult(line, { build: true }).design.brief.platform, 'web');
+  assert.throws(() => parseResult('RESULT: {"status":"done","result":"ok"}', { build: true }), /invalid result: \$\.leftOut/);
+});

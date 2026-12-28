@@ -129,8 +129,10 @@ export function onCells(db) {
 // caps: { local, remote }, the slots each machine may fill while heat cuts them (src/controller.mjs checkHeat).
 // Each function takes the ticket and, for a run placed again, its run id last: a new pick has failed nowhere.
 // seat.far(ticket): may it go to the other machine now. seat.wanted: the tickets it gave no place that may take a burst cell.
+// The order a new start and a go-on try the places: the Production Mac ('remote'), Railway ('burst'), this Mac ('local').
+export const ROUTE_ORDER = ['remote', 'burst', 'local'];
 export function seats(db, { remote, total, held = null, caps = {}, onNone = null }) {
-  if (!remote) return Object.assign((ticket, full = false) => (full ? null : 'local'), { far: () => false, off: () => null, railway: () => false, only: () => true, why: () => null, places: () => [PLACE_WORDS.here], hold: (kind, full = false) => (full ? null : 'local'), wanted: 0 });
+  if (!remote) return Object.assign((ticket, full = false) => (full ? null : 'local'), { could: (ticket, full = false) => (full ? [] : ['local']), far: () => false, off: () => null, railway: () => false, only: () => true, why: () => null, places: () => [PLACE_WORDS.here], hold: (kind, full = false) => (full ? null : 'local'), wanted: 0 });
   const used = cells(db), open = !held && !(Number(db.kv(DOWN) ?? 0) > db.now());
   const free = freeSlots({ remote, total, used, caps, limit: (key, n) => limitOf(db, key, n), freeCells: () => freeCells(db) });
   const KIND = { other: 'remote', cells: 'burst', here: 'local' };
@@ -141,9 +143,16 @@ export function seats(db, { remote, total, held = null, caps = {}, onNone = null
   const card = (ticket, runId) => left(ticket, runId ?? runOf(ticket));
   const up = kind => kind !== 'remote' || open;
   const far = (ticket, _ms, runId = null) => open && left(ticket, runId).includes('other');
+  // The places that have a free slot that can host the run, in ROUTE_ORDER: the place a run takes is the first of them, and the slot
+  // view reads the same list.
+  const could = (ticket, full = false, _ms, runId = null) => {
+    if (SIDE_JOBS.has(ticket?.job)) return ['local']; // it runs here beside the slots and uses none
+    const left_ = left(ticket, runId).map(p => KIND[p]);
+    return ROUTE_ORDER.filter(k => left_.includes(k) && free[k] > 0 && up(k) && (!full || k === 'burst'));
+  };
   const seat = (ticket, full = false, _ms, runId = null) => {
     if (SIDE_JOBS.has(ticket?.job)) return 'local'; // it runs here beside the slots and uses none
-    const where = left(ticket, runId).map(p => KIND[p]).find(k => free[k] > 0 && up(k) && (!full || k === 'burst')) ?? null;
+    const where = could(ticket, full, _ms, runId)[0] ?? null;
     if (where) free[where]--; else if (railwayFits(db, ticket, remote, 0, runId)) seat.wanted++;
     if (!where && onNone) onNone(ticket, free.remote); // the start pass asks it for a ticket it finds no place for (src/mac-starts.mjs)
     return where;
@@ -165,13 +174,19 @@ export function seats(db, { remote, total, held = null, caps = {}, onNone = null
   const places = (ticket, runId = null) => card(ticket, runId).map(p => PLACE_WORDS[p]);
   // free now: a place left to it is up and has a free slot.
   const takes = (ticket, runId = null) => !SIDE_JOBS.has(ticket?.job) && card(ticket, runId).some(p => free[KIND[p]] > 0 && up(KIND[p]));
-  Object.assign(seat, { off, railway, why, places, takes });
+  Object.assign(seat, { off, railway, why, places, takes, could });
   return Object.assign(seat, { far, only, hold, wanted: 0, free, localSlots: free["local"], own: used["local"].map(x => x.id) });
 }
 
 // The place of one run, asked alone: seats() for a single ticket. run: the id of a run placed again (its failed places count).
-export function placeRun(db, ticket, { remote, total, held = null, caps = {}, full = false, run = null }) {
-  return seats(db, { remote, total, held, caps })(ticket, full, 0, run);
+// placeDecision also gives `could`, the places that had a free slot that could host it, in order: `where` is the first of them.
+export function placeDecision(db, ticket, { remote, total, held = null, caps = {}, full = false, run = null }) {
+  const seat = seats(db, { remote, total, held, caps });
+  const could = seat.could(ticket, full, 0, run);
+  return { where: seat(ticket, full, 0, run), could };
+}
+export function placeRun(db, ticket, opts) {
+  return placeDecision(db, ticket, opts).where;
 }
 
 // May a run that goes on (a waiting run's resume, an interrupted run's restart) take a local cell now? A new pick asks placeRun; a
@@ -203,7 +218,15 @@ export function roomFar(db, run, { remote, remoteCap = Infinity, held = null }) 
 // in this pass, so it asks for none here. False: no local cell is free, or the move was lost; nothing is changed.
 export function goOn(db, run, at, go, away = false) {
   return db.tx(() => {
-    if ((!away && !roomHere(db, run, at)) || !roomFar(db, run, at) || !go()) return false;
+    if ((!away && !roomHere(db, run, at)) || !roomFar(db, run, at)) return false;
+    // The places that could host the run, read before it takes its own: recorded with the one it takes (src/route-order.mjs).
+    const t = run.ticket && at.remote && !SIDE_JOBS.has(run.job) ? db.ticket(run.ticket) : null;
+    const could = t ? seats(db, { remote: at.remote, total: at.total, held: at.held ?? null, caps: { local: at.localCap, remote: at.remoteCap } }).could(t) : null;
+    if (!go()) return false;
+    if (t) {
+      const placed = String(placeOf(db, run.id));
+      try { db.routeStart({ run: run.id, ticket: run.ticket, kind: 'go-on', took: away ? (placed.startsWith('burst:') ? 'burst' : 'remote') : 'local', could: JSON.stringify(could) }); } catch { /* the record never stops a run */ }
+    }
     if (at.remote || SIDE_JOBS.has(run.job)) db.kv(`${GOES}${run.id}`, db.now());
     db.kvDelete(`${MOVED}${run.id}`);
     return true;
