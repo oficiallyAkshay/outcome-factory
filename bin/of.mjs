@@ -86,7 +86,7 @@ import { reportsMissing } from '../src/report.mjs';
 import { raiseInstructionAlarms, checkInstructions } from '../src/instructions.mjs';
 import { privateWords, screenHistory, screenState } from '../src/screen.mjs';
 import { exec, runTree } from '../adapters/exec.mjs';
-import { checkBrowser, reapBrowser, tabCloser } from '../src/signed-in-browser.mjs';
+import { checkBrowser, reapBrowser, tabCloser, lookAt } from '../src/signed-in-browser.mjs';
 import { settleStrays } from '../src/strays.mjs';
 import { landStale } from '../src/stale-prs.mjs';
 import { tidyPulls } from '../src/pull-words.mjs';
@@ -757,6 +757,8 @@ const commands = {
     sched.interval(memoryLog, MEMORY_EVERY_MS).unref();
     const closeTabs = tabCloser(() => b.cfg.adapters?.agent?.browser);
     sched.interval(() => { try { reapBrowser(b.cfg.adapters?.agent?.browser); } catch (e) { console.error(`browser: ${e.message}`); } closeTabs(); }, 60_000).unref(); // the browser the engine started: ended once no run has used it for a while, and the tabs jobs left open closed
+    // Each hour while the worker's browser runs: the quiet checks, one line in browser-starts.jsonl, and an end plus the alarm when one fails.
+    sched.interval(async () => { try { await lookAt(b.cfg.adapters?.agent?.browser ?? {}, 'hour', { deps: { stateDir: dirname(b.cfg.db) } }); } catch (e) { if (e?.browserDown) fault(b.db, 'browser', e); else console.error(`browser: ${e.message}`); } }, 60 * 60_000).unref();
     trialGuard({ file: trialFile(b.cfg.db), root }).register();
     for (const name of ['light-window', 'sleep']) { const g = trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) }); sched.interval(serial(e => console.error(`${name} reading: ${e.message}`))(() => liveBase && liveReading(g, name, liveBase, token)), 60_000).unref(); }
     const watch = {};
