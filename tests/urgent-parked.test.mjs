@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { open } from '../src/db.mjs';
-import { plan, board, urgentCounts, inMode } from '../src/router.mjs';
+import { plan, board, urgentCounts, inMode, startOrder } from '../src/router.mjs';
 import { layoutOf } from '../src/lanes.mjs';
 
 const clock = (start = 1000) => { let t = start; return () => ++t; };
@@ -49,7 +49,18 @@ test('the-throughput-forecast-reads-the-same-rule', () => {
   assert.equal(urgentCounts(B, L, db.ticket('S-2'), true), true, 'a run that goes on keeps its rank');
   assert.equal(urgentCounts(B, lanes(), db.ticket('S-2')), true);
   assert.equal(urgentCounts(B, L, db.ticket('M-2')), false, 'not Urgent at all');
-  assert.match(readFileSync(new URL('../src/api.mjs', import.meta.url), 'utf8'), /urgentCounts\(B, L, t,/);
+  const src = readFileSync(new URL('../src/api.mjs', import.meta.url), 'utf8');
+  assert.doesNotMatch(src, /urgentCounts|const turn =/, 'the forecast builds no order of its own');
+  assert.match(src, /startOrder\(db, L\)/);
+});
+
+test('the-forecast-order-equals-the-schedulers', () => {
+  const db = world(), L = inMode(lanes(), 'live'), before = startOrder(db, L);
+  const open = db.tickets().filter(t => t.job === 'build');
+  const forecast = [...open].sort(before).map(t => t.id);
+  assert.equal(forecast[0], 'S-2', 'the urgent ticket goes first');
+  assert.deepEqual(forecast.slice(1), ['M-2', 'M-4'], 'then the outcomes in their turn');
+  assert.equal(ids(plan(db, L))[0], `${forecast[0]}@side`, 'the start plan picks the same first ticket');
 });
 
 test('turning-the-stream-on-makes-the-mark-count-again', () => {
