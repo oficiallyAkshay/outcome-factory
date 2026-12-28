@@ -109,7 +109,7 @@ import { reading, append as logMemory, mark as markMemory, readLog, logFile, win
 import { trialGuard, trialFile } from '../src/trial.mjs';
 import { runJobsTrial } from '../src/trial-jobs.mjs';
 import { runChangesTrial, cleanTrialCopies } from '../src/trial-changes.mjs';
-import { runReaderTrial, readerHoldBack } from '../src/trial-reader.mjs';
+import { runReaderTrial, readerHoldBack, readerTrialAtStart } from '../src/trial-reader.mjs';
 import { runLightWindowTrial, runSleepTrial, liveReading, windowTrialAtStart } from '../src/trial-window.mjs';
 import { startQueue } from '../src/start-queue.mjs';
 import { runWatcherTrial, watcherTrialAtStart, watcherReading } from '../src/trial-watcher.mjs';
@@ -346,7 +346,7 @@ const FORMS = {
   releases: ['releases check --shipped|--culprits [--repo <owner/name>]'],
   slots: ['slots set <production-mac|railway|this-mac> <n>', 'slots check --three-counts|--sheets|--unnamed|--old-marks|--mac-starts|--route-order --hours <n>|--unexplained', 'slots why', 'slots holds [--json] [--release <text>]'],
   stops: ['stops --repeats|--no-cause|--moot-waits|--old-waits [--hours n]', 'stops --hours <n> --unsaved'],
-  faults: ['faults --hours <n> --untyped|--unknown', 'faults --reports', 'faults --closed-early', 'faults --audit-reads', 'faults --root-tickets', 'faults --stayed-gone'],
+  faults: ['faults --hours <n> --untyped|--unknown', 'faults --reports [--list]', 'faults --closed-early', 'faults --audit-reads', 'faults --root-tickets', 'faults --stayed-gone'],
   proof: ['proof audit [--judged-numbers [--list] | --no-evidence [--list]', '  | --standard [--count]]', 'proof convert [--apply]', 'proof shape [--fix]', 'proof scenarios', 'proof waits', 'proof agent-reads --hours <n> --typed|--unchanged|--unread-repeats'],
   service: ['service [install|start|stop|status|uninstall]'],
   schema: ['schema check <file...> [--schema id]'],
@@ -599,6 +599,9 @@ const commands = {
     // The light-window trial the same way: a start with no valid record for its files runs it on a copy and, on a pass, switches it on.
     trials.push(() => { const g = trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) });
       return work.track('light-window-trial', () => windowTrialAtStart({ guard: g, name: 'light-window', dbFile: b.cfg.db, lanes: b.cfg.lanes }).then(r => console.log(new Date().toISOString(), `light-window trial at start: ${r} way`), e => console.error(`light-window trial: ${e.message}`)))(); });
+    // The reader trial, last: it replays 5,000 changes on a copy, at low priority; on a pass the front process takes the port at the next start.
+    trials.push(() => { const g = trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) });
+      return work.track('reader-trial', () => readerTrialAtStart({ guard: g, dbFile: b.cfg.db, lanes: b.cfg.lanes, holdBack: readerHoldBack(b.cfg.db) }).then(r => console.log(new Date().toISOString(), `reader trial at start: ${r} way`), e => console.error(`reader trial: ${e.message}`)))(); });
     const trialQueue = startQueue(trials);
     const sched = scheduler(); // owns every timer, the config watch and the event listener; stop and restart close it first
     // Every deadline arms its own wake-up: after each tick one timer is set for the earliest due time the controller
@@ -1285,7 +1288,7 @@ const commands = {
     if (o['closed-early']) { const cfg = loadConfig(o.config), db = open(cfg.db); try { { const list = closedEarlyList(db, { policy: cfg.policy }); for (const x of list) console.log(`${x.id} ${x.reason}${x.waiting ? ` (${x.waiting} waits)` : ''}`); return console.log(list.length); } } finally { db.close(); } }
     for (const [flag, count] of [['audit-reads', auditReads], ['root-tickets', rootTickets], ['stayed-gone', stayedGone]]) if (o[flag]) { const cfg = loadConfig(o.config), db = open(cfg.db); try { return console.log(count(db)); } finally { db.close(); } } // src/posthog-record.mjs
     const hours = o.hours === undefined ? 24 : Number(o.hours);
-    if (o.reports) { const cfg = loadConfig(o.config), db = open(cfg.db); try { console.log(reportsLines(db).join('\n')); } finally { db.close(); } return; }
+    if (o.reports) { const cfg = loadConfig(o.config), db = open(cfg.db); try { const out = reportsLines(db); console.log((o.list ? out : out.slice(0, 1)).join('\n')); } finally { db.close(); } return; }
     if (!(o.untyped || o.unknown) || !(hours > 0)) return usageError(usageOf(['faults']));
     const cfg = loadConfig(o.config), db = open(cfg.db);
     try { console.log(o.unknown ? unknownCount(db, hours, { tries: cfg.policy?.unknownTries }) : untypedCount(db, hours)); } finally { db.close(); }
