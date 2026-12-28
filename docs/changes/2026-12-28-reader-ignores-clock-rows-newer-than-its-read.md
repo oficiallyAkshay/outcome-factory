@@ -1,0 +1,1 @@
+The front process no longer restarts after a bad reading when a clock moves a row during a slow full read: a row the stream sent after the read began is no difference, even though its change number is the read's.
