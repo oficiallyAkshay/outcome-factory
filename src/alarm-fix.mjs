@@ -120,7 +120,7 @@ export async function actOnAlarms(db, adapters, { into = null, paused = false, b
   for (const g of groups) {
     const { cause } = g, hold = read(db, HELD + cause);
     if (g.state !== 'due') {
-      if (g.save) db.kv(CAUSE + cause, JSON.stringify(g.entry));
+      if (g.save) db.kvJson(CAUSE + cause, g.entry);
       if (g.state === 'quiet' && g.entry.ticket) { mark(g.rows, g.entry.ticket); db.clearAlarm(unfiledKey(cause)); }
       if (g.state === 'idle') db.kvDelete(DUE + cause);
       continue;
@@ -140,13 +140,13 @@ export async function actOnAlarms(db, adapters, { into = null, paused = false, b
           raises: t.raises, recoveries: t.recoveries, first: Number.isFinite(t.first) ? t.first : now, last: t.last || now }));
       } catch (e) {
         const tries = (hold?.tries ?? 0) + 1;
-        db.kv(HELD + cause, JSON.stringify({ tries, until: now + Math.min(HOLD * 2 ** (tries - 1), HOLD_MAX) }));
+        db.kvJson(HELD + cause, { tries, until: now + Math.min(HOLD * 2 ** (tries - 1), HOLD_MAX) });
         fault(db, 'alarm-fix', e); refused = true;
         continue;
       }
       filed.push(id);
     }
-    db.tx(() => { db.kv(CAUSE + cause, JSON.stringify({ ticket: id, at: now, ...(cov && { covered: true }), ...(g.entry?.prior && { prior: g.entry.prior }) })); db.kvDelete(DUE + cause); db.kvDelete(HELD + cause); });
+    db.tx(() => { db.kvJson(CAUSE + cause, { ticket: id, at: now, ...(cov && { covered: true }), ...(g.entry?.prior && { prior: g.entry.prior }) }); db.kvDelete(DUE + cause); db.kvDelete(HELD + cause); });
     mark(g.rows, id);
     db.clearAlarm(unfiledKey(cause));
   }

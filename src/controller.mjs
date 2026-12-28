@@ -1579,7 +1579,7 @@ export function createController(db0, cfg) {
       let had = null; try { had = db.kvJson(`${RESTART}${r.id}`); } catch { /* given anew */ }
       const set = had?.at === held.at && had.from > db.now() - SPREAD_MS ? had : { at: held.at, from: spreadAt(db.now(), r.id) };
       restartAt.set(r.id, set);
-      db.kv(`${RESTART}${r.id}`, JSON.stringify(set));
+      db.kvJson(`${RESTART}${r.id}`, set);
     }
   }
   // When a held step's wait ends by time (ms), read only from its `until` (src/until.mjs): Infinity when only a question, a ticket or

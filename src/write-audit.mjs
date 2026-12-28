@@ -92,9 +92,9 @@ export async function auditWrites({ db, hubs, prefix, now = db.now(), every = EV
   }
   // A hub that could not be read keeps its own cursor: the next pass reads it again from the same time.
   const reached = Math.min(upto, ...Object.values(cursors).filter(c => c >= since));
-  db.kv(STATE, JSON.stringify({ ...record, upto: reached, cursors }));
+  db.kvJson(STATE, { ...record, upto: reached, cursors });
   let log = []; try { log = (db.kvJson(LOG) ?? []); } catch { /* none yet */ }
-  db.kv(LOG, JSON.stringify([...log, { at: now, since, upto: reached, bypass: record.bypass.length }].slice(-LOG_KEEP)));
+  db.kvJson(LOG, [...log, { at: now, since, upto: reached, bypass: record.bypass.length }].slice(-LOG_KEEP));
   if (record.bypass.length) {
     const made = [...new Set(record.bypass.map(w => w.mark))];
     db.alarm({ key: KEY, text: `${record.bypass.length} GitHub write${record.bypass.length > 1 ? 's' : ''} in the last hour took no turn from the limiter, so its record is short: ${record.bypass.slice(0, 5).map(w => `${w.repo} ${words(w)}`).join('; ')}. Made by: ${made.join(', ')}.` });

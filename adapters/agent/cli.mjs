@@ -330,9 +330,9 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
   const jsonOf = (db, key) => { try { return JSON.parse(db?.kv?.(key) ?? 'null'); } catch { return null; } };
   function remoteStopped(db, { run, ticket, e, minutes, startedAt, branch, before, bare, cell }) {
     const limitAt = startedAt + minutes * 60_000;
-    db.kv(`${STOPPED}${run}`, JSON.stringify({ job: e.jobId, ticket, branch, before, bare, cell, limitAt }));
-    if (!bare) db.kv(`${STOPHELD}${ticket}`, JSON.stringify({ job: e.jobId, until: limitAt + REMOTE_GRACE, branch, before, ...(cell && { cell }) }));
-    if (cell && cell !== RECEIVER) db.kv(`${CELLSAVE}${cell}`, JSON.stringify({ until: limitAt + REMOTE_GRACE }));
+    db.kvJson(`${STOPPED}${run}`, { job: e.jobId, ticket, branch, before, bare, cell, limitAt });
+    if (!bare) db.kvJson(`${STOPHELD}${ticket}`, { job: e.jobId, until: limitAt + REMOTE_GRACE, branch, before, ...(cell && { cell }) });
+    if (cell && cell !== RECEIVER) db.kvJson(`${CELLSAVE}${cell}`, { until: limitAt + REMOTE_GRACE });
     cancels.set(run, e.stopping);
     // The cancel answered that the job ended: its edits are saved, so the hold and the cell's wait are over.
     e.stopping.then(a => {
@@ -670,7 +670,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
           await dropUnfinished(farRun, dir, before, { remote: remote ?? 'origin', branch: away.branch, limiter }).catch(() => null);
           if (e?.aborted) return;
           const why = String(e?.reason ?? e?.message ?? e).slice(0, 300), n = (lost?.n ?? 0) + 1;
-          if (e?.settled) db.kv(noAnswer, JSON.stringify({ n, job: e.jobId ?? null, cell: RECEIVER }));
+          if (e?.settled) db.kvJson(noAnswer, { n, job: e.jobId ?? null, cell: RECEIVER });
           if (!e?.settled || n >= NO_ANSWERS) db.kv(`${DIRECT}${runId}`, why);
           if (e?.pushRefused) { const told = `${e.out ?? ''}\n${e.err ?? ''}`; if (!nonFastForward(told)) db.kv(`${PUSHFAULTS}${ticket.id}`, pushCheckFaults(told)); }
           if (e?.remoteDown && !e.refused) {
@@ -759,7 +759,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
               // 2026-12-22: the engine's words alone filled them, and no card said what the job runner gave).
               if (e?.settled && !stopped) {
                 const n = (lost?.n ?? 0) + 1;
-                db.kv(noAnswer, JSON.stringify({ n, job: e.jobId ?? null, ...(away.host && { cell: at.slice('burst:'.length) }) }));
+                db.kvJson(noAnswer, { n, job: e.jobId ?? null, ...(away.host && { cell: at.slice('burst:'.length) }) });
                 if (hereOk || n < NO_ANSWERS) e.retryAt = db.now(); // past that, with no place here, each try is charged
                 const why = e.reason ?? e.message;
                 if (n >= NO_ANSWERS && hereOk) {
@@ -778,7 +778,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
             try { await farSync(dir, away.branch); took = await dropUnfinished(farRun, dir, before, { remote: remote ?? 'origin', branch: away.branch, limiter }).catch(() => null); }
             catch (e) {
               if (e?.kind === 'fatal') { db.kvDelete(kept); throw e; }
-              db.kv(kept, JSON.stringify({ text: got.text, before }));
+              db.kvJson(kept, { text: got.text, before });
               if (e?.retryAt) throw e; // a turn of the write limiter names its own time and words: a wait of this run, no fault that holds the others
               throw Object.assign(new Error(`the work of the step on the other machine did not come back: ${String(e?.message ?? e).slice(0, 300)}`), { kind: 'transient', transfer: true });
             }

@@ -139,7 +139,7 @@ export async function fileUnreadFix(db, adapters, outcome, l, run, machine, into
     // The one board-wide ticket lists the outcomes and lines it covers: a later line joins it with one comment.
     const have = coversOf(db, id);
     if (!have.some(c => c.outcome === outcome && c.line === l.line)) {
-      db.kv(COVERS(id), JSON.stringify([...have, ...covers]));
+      db.kvJson(COVERS(id), [...have, ...covers]);
       if (reused && adapters.tracker?.comment) { try { await adapters.tracker.comment(id, `Also covers:\n${coverLine(outcome, l)}`, `unreadjoin:${id}:${outcome}:${l.line}`); } catch { /* the join stands without the comment */ } }
     }
   }

@@ -153,7 +153,7 @@ function afterFix(db, outcome, l, c) {
   const k = FIXED + lid(outcome, l), seen = (db.kvJson(k) ?? []), done = fixesDone(ticketsUnder(db, outcome, l.line), l.line).map(t => t.id);
   const fresh = done.filter(id => !seen.includes(id));
   if (!fresh.length) return null;
-  db.kv(k, JSON.stringify(done));
+  db.kvJson(k, done);
   const open = openUnder(db, outcome, l);
   return { line: l.line, ...(l.key ? { key: l.key } : {}), text: l.text, state: 'missed after fix',
     reason: `the check-in gave ${c.value}, which misses the target, after ${fresh.join(', ')} merged under the line; ${open.length} build ticket${open.length === 1 ? '' : 's'} under it ${open.length === 1 ? 'is' : 'are'} still open`,
@@ -233,7 +233,7 @@ export async function explainRed(db, run, ticket, outputs, adapters = {}, rules 
     if (after(r)) w.covered = took.get(w.covered) ?? null;
     if (w.pick !== 'unread') db.kvDelete(UNREAD + lid(id, l));
     const done = { line: l.line, pick: w.pick };
-    if (w.pick === 'not-yet' && KEEPS_MISSING.has(r.state)) db.kv(NOTYET + lid(id, l), JSON.stringify(db.checkIns(id, l.line).at(-1)?.value ?? null));
+    if (w.pick === 'not-yet' && KEEPS_MISSING.has(r.state)) db.kvJson(NOTYET + lid(id, l), db.checkIns(id, l.line).at(-1)?.value ?? null);
     if (w.pick === 'not-yet') note(db, id, run, l, `Line ${l.line} is red (${r.reason}), and its proof check found it is not yet met: ${w.reason}. ${r.state === 'missed' ? 'Its trigger cannot come again, so it is checked again once a day until it is met.' : 'It waits for its next trigger.'}`);
     if (w.pick === 'work') { Object.assign(done, await fileWork(db, adapters, id, run, l, r, w.ticket, w.reason, w.covered, w.gap)); took.set(l.line, done.filed ?? done.linked ?? done.open); delete done.open; }
     if (w.pick === 'unread') {
@@ -298,7 +298,7 @@ async function fixProof(db, adapters, rules, outcome, run, l, w) {
         { label: KEEP, description: `The proof of line ${l.line} stays as it is.` }],
       suggestion: KEEP, evidence: [w.reason, ...e.faults], watch: [l.line], class: 'owner' }, adapters, rules);
     // The looser proof waits with the question's round; another question that was already open takes no proposal.
-    if (db.openQuestion(outcome)?.round === round && /^Loosen the proof of line/.test(db.openQuestion(outcome).body?.text ?? '')) db.kv(`${LOOSE}${outcome}:${round}`, JSON.stringify({ line: l.line, proof: w.proof }));
+    if (db.openQuestion(outcome)?.round === round && /^Loosen the proof of line/.test(db.openQuestion(outcome).body?.text ?? '')) db.kvJson(`${LOOSE}${outcome}:${round}`, { line: l.line, proof: w.proof });
     note(db, outcome, run, l, `Line ${l.line}'s proof was wrong: ${w.reason}. The fix loosens it, so the owner is asked (question ${round}).`);
     return { asked: round };
   }

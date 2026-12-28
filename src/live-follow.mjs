@@ -16,8 +16,8 @@ export function startFollow(db, ticket, round, changes, kept = []) {
   const held = new Set(Array.isArray(kept) ? kept : []);
   const key = `${PREFIX}${ticket}:${round}`;
   if (db.kv(key) != null) return false;
-  db.kv(key, JSON.stringify({ ticket, round, changes: keptChanges(list, ref => ref).map((c, i) => ({ ...c, ...(list[i].release ? { release: list[i].release } : {}), ...(Array.isArray(list[i].ignore) ? { ignore: list[i].ignore } : {}) })),
-    kinds: Object.fromEntries(list.map(c => [c.name, held.has(c.name) ? 'kept' : 'shipped'])), live: {}, filed: {} }));
+  db.kvJson(key, { ticket, round, changes: keptChanges(list, ref => ref).map((c, i) => ({ ...c, ...(list[i].release ? { release: list[i].release } : {}), ...(Array.isArray(list[i].ignore) ? { ignore: list[i].ignore } : {}) })),
+    kinds: Object.fromEntries(list.map(c => [c.name, held.has(c.name) ? 'kept' : 'shipped'])), live: {}, filed: {} });
   return true;
 }
 
@@ -37,7 +37,7 @@ export async function followLive(db, { on, merged, released, shoot, bytesOf, fil
     if (!ready.length) continue;
     const shots = new Map();
     for (const c of ready) for (const p of pairsOf(c)) shots.set(p, await shoot(c, p).catch(e => ({ error: String(e?.message ?? e).slice(0, 200) })));
-    const save = () => db.kv(key, JSON.stringify(rec));
+    const save = () => db.kvJson(key, rec);
     const results = judgeLive({ changes: ready, kinds: rec.kinds, bytesOf, liveOf: (c, p) => shots.get(p),
       file: () => null });
     // The fix tickets are filed here, once for each change, and kept in the record before the result is stored.
