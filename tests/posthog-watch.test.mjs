@@ -187,6 +187,18 @@ test('both queries read newest first, and a read that fills the cap says so in t
   assert.doesNotMatch(small.lines[0].value, /capped/, 'a read under the cap says nothing');
 });
 
+test('a refused PostHog read keeps the first 200 characters of the answer body in its error', async () => {
+  const { db } = install();
+  const body = 'Cannot filter the whole properties column. ' + 'x'.repeat(300);
+  const fetchFn = async () => ({ ok: false, status: 400, text: async () => body, json: async () => ({}) });
+  const adapters = { agent: { secrets: async () => ({ POSTHOG_READ_KEY: 'made-up-read-key', POSTHOG_PROJECT_ID: '424242' }) } };
+  await assert.rejects(posthogLook({ db, ticket: db.ticket('W'), adapters, fetchFn, now: T0 }), e => {
+    assert.match(e.message, /answered 400/);
+    assert.ok(e.message.includes(body.slice(0, 200)) && !e.message.includes(body.slice(0, 201)));
+    assert.equal(e.kind, 'transient');
+    return true; });
+});
+
 test('a look missed while the engine was down raises one board question naming the watcher, 4 hours past the missed look', async () => {
   const { db, clock, engine, pass } = install();
   await pass(engine());
@@ -224,7 +236,8 @@ const OLD = (h, install, kind, file, fn) => fault('engine_fault', h, install, ki
 test('the faults query reads the cause, the origin and the whole properties', () => {
   assert.match(queries().faults, /properties\.cause AS cause/);
   assert.match(queries().faults, /properties\.origin AS origin/);
-  assert.match(queries().faults, /toString\(properties\) AS props/);
+  assert.match(queries().faults, /(?<![\w.])properties AS props/);
+  assert.doesNotMatch(queries().faults, /\w+\(\s*properties\s*\)/, 'no function on the whole properties column: PostHog refuses it');
 });
 
 test('old and classed reports of one place are one finding that keeps its state, fix and skip', () => {

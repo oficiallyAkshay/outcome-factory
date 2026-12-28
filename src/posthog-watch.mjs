@@ -37,7 +37,7 @@ export const ROW_CAP = 50000;
 export const queries = (days = PLAN.days) => ({
   faults: `SELECT event, toString(timestamp) AS at, distinct_id AS install, properties.is_test AS is_test, properties.kind AS kind,
   properties.file AS file, properties.function AS function, properties.connector AS connector, properties.step AS step,
-  properties.step_kind AS step_kind, properties.idle_minutes AS idle_minutes, properties.error_name AS error_name, properties.cause AS cause, properties.origin AS origin, toString(properties) AS props, properties.error_code AS error_code, properties.mac_version AS mac_version, properties.app_version AS app_version, properties.engine_version AS engine_version
+  properties.step_kind AS step_kind, properties.idle_minutes AS idle_minutes, properties.error_name AS error_name, properties.cause AS cause, properties.origin AS origin, properties AS props, properties.error_code AS error_code, properties.mac_version AS mac_version, properties.app_version AS app_version, properties.engine_version AS engine_version
 FROM events WHERE timestamp > now() - INTERVAL ${days} DAY AND event IN ('engine_fault', 'app_fault')
 ORDER BY timestamp DESC LIMIT 50000`,
   usage: `SELECT event, toString(timestamp) AS at, distinct_id AS install, properties.is_test AS is_test, properties.step AS step,
@@ -331,7 +331,10 @@ async function hogql(fetchFn, { host, project, key }, query) {
       method: 'POST', headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
       body: JSON.stringify({ query: { kind: 'HogQLQuery', query } }), signal: AbortSignal.timeout(60_000) });
   } catch (e) { throw Object.assign(new Error(`PostHog could not be reached: ${e.message}`), { kind: 'transient' }); }
-  if (!res.ok) throw Object.assign(new Error(`PostHog answered ${res.status} to the watcher's query`), { kind: res.status === 401 || res.status === 403 ? 'fatal' : 'transient' });
+  if (!res.ok) {
+    const body = await res.text?.().then(t => String(t ?? '').slice(0, 200), () => '') ?? '';
+    throw Object.assign(new Error(`PostHog answered ${res.status} to the watcher's query${body ? `: ${body}` : ''}`), { kind: res.status === 401 || res.status === 403 ? 'fatal' : 'transient' });
+  }
   const j = await res.json();
   const cols = j.columns ?? [];
   return (j.results ?? []).map(r => (Array.isArray(r) ? Object.fromEntries(cols.map((c, i) => [c, r[i]])) : r));

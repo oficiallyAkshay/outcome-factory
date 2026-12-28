@@ -1,0 +1,1 @@
+The fault report read selects the whole properties column as a column, so PostHog accepts it and the report count is stored, and a refused read keeps the first 200 characters of the answer in its error.
