@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { hold, settle } from '../src/limiter.mjs';
-import { auditWrites, compare, KEY, EVERY, GRACE, STATE } from '../src/write-audit.mjs';
+import { auditWrites, compare, covers, KEY, EVERY, GRACE, STATE } from '../src/write-audit.mjs';
 import { recordPull } from '../src/pull-record.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
 import { createController } from '../src/controller.mjs';
@@ -151,14 +151,14 @@ test('a repository that returns 404 is named once and leaves the audit list', as
   const gone = { slug: 'acme/gone', recentWrites: async () => { reads++; throw new Error('gh exited 1: gh: Not Found (HTTP 404)'); } };
   await auditWrites({ db: f.db, hubs: [hub([]), gone], now: f.now() });
   assert.equal(reads, 1);
-  assert.equal(f.db.alarmed(`${KEY}:gone:acme/gone`).count, 1);
+  assert.equal(f.db.alarmed(`${KEY}:gone:acme/gone`).count, 0, 'no alarm of its own for a repository that is gone');
   f.at(EVERY);
   const r = await auditWrites({ db: f.db, hubs: [hub([]), gone], now: f.now() });
   f.at(EVERY);
   await auditWrites({ db: f.db, hubs: [hub([]), gone], now: f.now() });
   assert.equal(reads, 1, 'never read again');
   assert.equal(r.failed.length, 0);
-  assert.equal(f.db.alarmed(`${KEY}:gone:acme/gone`).count, 1, 'named once');
+  assert.equal(f.db.alarmed(`${KEY}:gone:acme/gone`).count, 0, 'never an alarm');
 });
 
 test('a pull request of a factory job branch with no turn is a bypass; a person\'s web pull request is counted under people', async () => {
@@ -200,12 +200,27 @@ test('while the limiter is switched off a write with no turn is counted as untur
   assert.equal(r2.bypass.length, 1);
 });
 
-test('the gone-repository alarm clears once the repository leaves the list of hubs', async () => {
+test('an alarm raised for a gone repository by an earlier version is cleared at the next pass that finds it gone', async () => {
   const f = mk();
+  f.db.alarm({ key: `${KEY}:gone:acme/gone`, text: 'old' });
   const gone = { slug: 'acme/gone', recentWrites: async () => { throw new Error('gh: Not Found (HTTP 404)'); } };
   await auditWrites({ db: f.db, hubs: [hub([]), gone], now: f.now() });
-  assert.equal(f.db.alarmed(`${KEY}:gone:acme/gone`).count, 1);
-  f.at(EVERY);
-  await auditWrites({ db: f.db, hubs: [hub([])], now: f.now() });
   assert.equal(f.db.alarmed(`${KEY}:gone:acme/gone`).count, 0);
+});
+
+test('a write whose turn was taken but whose end was never told is no bypass', async () => {
+  const f = mk();
+  await auditWrites({ db: f.db, hubs: [hub([])], now: f.now() });
+  f.at(10 * MIN);
+  assert.equal(hold(f.db, 'github', 'pr.new', 'killed'), null); // the job stopped before it could settle
+  const at = f.now();
+  f.at(EVERY - 10 * MIN + 1);
+  const r = await auditWrites({ db: f.db, hubs: [hub([{ type: 'pr', id: 5, at: at + 1000, mark: 'branch of/x' }])], now: f.now() });
+  assert.equal(r.bypass.length, 0);
+  assert.equal(alarm(f).count, 0);
+});
+
+test('a turn and its pass cover one write, not two', () => {
+  const logs = [{ service: 'github', kind: 'pr.new', event: 'turn', at: 1000 }, { service: 'github', kind: 'pr.new', event: 'pass', at: 1200 }];
+  assert.equal(covers(logs).length, 1);
 });
