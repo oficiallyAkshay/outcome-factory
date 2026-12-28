@@ -46,12 +46,28 @@ test('an untracked file or an edit the update does not touch no longer blocks th
   assert.equal(existsSync(join(w.dir, 'scripts', 'check.mjs')), true);
 });
 
-test('an edit the update would overwrite is left alone and the reason names it', async () => {
+test('an edit the update would overwrite is set aside in a stash, and the fast-forward goes on', async () => {
   const w = world();
   writeFileSync(join(w.remote, 'a.txt'), '2'); g(w.remote, 'add', '.'); g(w.remote, 'commit', '-qm', 'three');
   writeFileSync(join(w.dir, 'a.txt'), 'edited');
   const fault = {};
-  assert.match(await syncCheckouts(cmd, { home: w.home, fault }), /tools checkout could not be fast-forwarded/);
+  assert.equal(await syncCheckouts(cmd, { home: w.home, fault }), null);
+  assert.equal(fault.code, undefined);
+  assert.equal(existsSync(join(w.dir, 'scripts', 'check.mjs')), true);
+  assert.equal(g(w.dir, 'show', 'HEAD:a.txt'), '2');
+  assert.match(g(w.dir, 'stash', 'list'), /outcome-factory sync/);
+});
+
+test('an edit that cannot be set aside still gives checkout-dirty', async () => {
+  const w = world();
+  writeFileSync(join(w.remote, 'a.txt'), '2'); g(w.remote, 'add', '.'); g(w.remote, 'commit', '-qm', 'three');
+  const run = async (dir, args) => {
+    if (args[0] === 'stash') throw new Error('stash failed');
+    return g(dir, ...args);
+  };
+  writeFileSync(join(w.dir, 'a.txt'), 'edited');
+  const fault = {};
+  assert.match(await syncCheckouts(cmd, { home: w.home, fault, run }), /tools checkout could not be fast-forwarded/);
   assert.equal(fault.code, 'checkout-dirty');
 });
 
