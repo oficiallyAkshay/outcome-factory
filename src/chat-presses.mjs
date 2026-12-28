@@ -4,7 +4,7 @@
 // A planted press (planted: true) is one the engine drove itself on a planted question (src/chat-plant.mjs).
 import { randomBytes } from 'node:crypto';
 import { kindOf } from './chat-kinds.mjs';
-import { PLANTED_PREFIX, PLANTED_OPEN, PLANTED_CLOSED, isPlanted, plantedOf } from './chat-planted.mjs';
+import { PLANTED_OPEN, isPlanted, plantedOf } from './chat-planted.mjs';
 
 const PREFIX = 'chat-press:';
 export const PLACES = ['needs', 'graph', 'mac', 'outcome'];
@@ -15,7 +15,7 @@ export const OUTCOMES = ['ready', 'closed', 'failed', 'left'];
 export const FAST_MS = 2000; // a good press ends within this time
 export const WAIT_MS = 10_000; // a start with no end after this time is a failed press
 const KEEP_MS = 30 * 86_400_000;
-export { PLANTED_PREFIX, PLANTED_OPEN, PLANTED_CLOSED, isPlanted };
+export { PLANTED_OPEN, isPlanted };
 // The test objects of the live runs, and the sessions a run or a review started: a press on them is stored as a test press, which no count reads.
 export const TEST_OBJECTS = ['press-test', 'planted-pages'];
 export const TEST_SESSIONS = ['run', 'review'];
