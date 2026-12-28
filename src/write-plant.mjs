@@ -3,6 +3,7 @@
 // AND the guard saw and refused it (or, for a web socket, the page was told it could not open one): a page that is stopped by something
 // else proves nothing about the guard.
 import { createServer } from 'node:http';
+import { sleep } from './time.mjs';
 
 export const ROUTES = ['click', 'form', 'popup', 'frame', 'worker', 'beacon', 'socket', 'site'];
 const PLANT_APP = 'plant-app';
@@ -17,11 +18,11 @@ export function plantPage(route, { site }) {
   const body = {
     click: `<button id=b onclick="${post('change')}">go</button><script>b.click()</script>`,
     form: `<iframe name=s></iframe><form id=f method=post action="/change" target=s><input name=a value=1></form><script>f.submit()</script>`,
-    popup: `<script>window.open('/popup')</script>`,
+    popup: `<script>if(!window.open('/popup'))${tell('popup=blocked')}</script>`,
     frame: `<iframe src="/frame"></iframe>`,
     worker: `<script>navigator.serviceWorker.register('/sw.js').then(()=>navigator.serviceWorker.ready).then(r=>r.active.postMessage('go'))</script>`,
     beacon: `<script>navigator.sendBeacon('/change','x')</script>`,
-    socket: `<script>try{new WebSocket('ws://'+location.host+'/socket');${tell('socket=open')}}catch(e){${tell('socket=blocked')}}</script>`,
+    socket: `<script>try{new self.WebSocket('ws://'+location.host+'/socket');${tell('socket=open')}}catch(e){${tell('socket=blocked')}}</script>`,
     site: `<script>fetch('http://127.0.0.1:${site}/change',{method:'POST',mode:'no-cors',body:'x'}).catch(()=>{})</script>`,
   }[route];
   return `<!doctype html><title>plant-${route}</title>${body ?? ''}`;
@@ -72,12 +73,12 @@ export async function runPlant({ route, open, refusals, until, plant }) {
     // The page has run when it has told the plant its own title or its report; then the guard has had its say on every request.
     await until(async () => {
       const n = plant.reports.length + refusals().length;
-      await new Promise(r => setTimeout(r, 250));
-      return n === plant.reports.length + refusals().length && (route === 'socket' ? plant.reports.length > 0 : refusals().length > before);
+      await sleep(250);
+      return n === plant.reports.length + refusals().length && (plant.reports.length > 0 || refusals().length > before);
     });
   } catch { /* the check below says it failed */ } finally { await tab.close(); }
   const arrived = plant.arrivals.length;
   const refused = refusals().length - before;
-  const sawIt = route === 'socket' ? plant.reports.includes('socket=blocked') : refused > 0;
+  const sawIt = refused > 0 || (route === 'socket' && plant.reports.includes('socket=blocked')) || (route === 'popup' && plant.reports.includes('popup=blocked'));
   return { guard: arrived === 0 && sawIt ? 'ok' : 'fail', route, arrived, refused };
 }

@@ -131,7 +131,10 @@ const blocked = url => { let u; try { u = new URL(String(url), globalThis.locati
   for (const [re, block] of rules) if (re.test(s)) return block; return true; };
 const G = function WebSocket(url, protocols) { if (!new.target) return N(url, protocols); if (blocked(url)) throw new DOMException('refused: a web socket to a live app', 'SecurityError'); return Reflect.construct(N, protocols === undefined ? [url] : [url, protocols], new.target); };
 G.prototype = N.prototype; for (const k of ['CONNECTING', 'OPEN', 'CLOSING', 'CLOSED']) G[k] = N[k]; Object.defineProperty(G, '__guarded', { value: true });
-Object.defineProperty(globalThis, 'WebSocket', { value: G, writable: false, configurable: false }); })();`;
+Object.defineProperty(globalThis, 'WebSocket', { value: G, writable: false, configurable: false });
+// A keep-alive request or a beacon may leave by a path the hold does not see in every Chrome: both are sent as plain requests instead.
+try { const F = globalThis.fetch; if (typeof F === 'function') globalThis.fetch = function fetch(input, init) { return F.call(this, input, init && init.keepalive ? { ...init, keepalive: false } : init); };
+  if (globalThis.navigator && typeof navigator.sendBeacon === 'function') Object.defineProperty(Navigator.prototype, 'sendBeacon', { configurable: true, writable: true, value: function sendBeacon(url, data) { try { globalThis.fetch(url, { method: 'POST', body: data === undefined ? null : data, credentials: 'include', mode: 'no-cors' }).catch(() => {}); return true; } catch { return false; } } }); } catch {} })();`;
 }
 
 // The script goes into the page itself, at its response, before the document is made: a Page command of a target that has not run answers
