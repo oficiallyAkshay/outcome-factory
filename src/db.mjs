@@ -2352,7 +2352,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
         const fam = ownerOfKey(name);
         if (!fam) throw new Error(`intake name ${name} is under no declared family (INTAKE_FAMILIES in src/db.mjs)`);
         const bad = SHAPE_CHECKS[fam.shape]?.(String(value));
-        if (bad) throw new Error(`intake name ${name} must be shape ${fam.shape}: ${bad}`);
+        if (bad) throw Object.assign(new Error(`intake name ${name} must be shape ${fam.shape}: ${bad}`), { faultCause: 'intake-shape' });
       }
       st('INSERT INTO intake (name,value) VALUES (?,?) ON CONFLICT(name) DO UPDATE SET value=excluded.value').run(name, String(value));
       return value;
