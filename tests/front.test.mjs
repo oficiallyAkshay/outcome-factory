@@ -32,7 +32,7 @@ async function rig({ stall = false } = {}) {
   front.start();
   const port = front.address().port;
   return { db, port, front, wrapped, hold: () => { let go; hold = new Promise(r => { go = r; }); return () => { hold = null; go(); }; },
-    async stop() { front.close(); wrapped.close(); api.close(); front.closeAllConnections?.(); wrapped.closeAllConnections?.(); db.close(); rmSync(dir, { recursive: true, force: true }); } };
+    async stop() { await new Promise(r => front.close(r)); wrapped.close(); api.close(); front.closeAllConnections?.(); wrapped.closeAllConnections?.(); db.close(); rmSync(dir, { recursive: true, force: true }); } };
 }
 
 test('a request with no token is refused at the front and never reaches the engine', async () => {
@@ -156,4 +156,12 @@ test('with the engine away the front answers a list from its last answer and say
     assert.equal(JSON.parse(save.body).engineAway, true);
     assert.ok(Date.now() - t < 200);
   } finally { await r.stop(); }
+});
+
+test('close returns only after the helper has exited', async () => {
+  const r = await rig();
+  assert.equal(r.front.helperRunning(), true);
+  await new Promise(ok => r.front.close(ok));
+  assert.equal(r.front.helperRunning(), false);
+  r.wrapped.close(); r.wrapped.closeAllConnections?.(); r.db.close();
 });

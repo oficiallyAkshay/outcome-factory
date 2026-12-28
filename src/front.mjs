@@ -148,6 +148,11 @@ export function createFront({ socket, token, db = null, web = null, everyMs = 25
   server.keptCount = () => kept.size;
   server.engineAway = () => away;
   const close = server.close.bind(server);
-  server.close = cb => { clearInterval(sweep); helper?.postMessage({ type: 'stop' }); return close(cb); };
+  server.helperRunning = () => helper !== null;
+  server.close = cb => {
+    clearInterval(sweep);
+    const h = helper, gone = h ? new Promise(r => { h.once('exit', r); h.postMessage({ type: 'stop' }); }) : Promise.resolve();
+    return close(err => gone.then(() => cb?.(err)));
+  };
   return server;
 }
