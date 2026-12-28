@@ -78,15 +78,19 @@ export function createSampler({ read, peek, now = Date.now, sleep = timeSleep, p
     const board = await peek();
     await (running ?? Promise.resolve()).catch(() => {});
     if (board === s.last) return null;
-    if (board > s.heldChange && s.behindSince == null) s.behindSince = now();
-    let full, d;
-    for (;;) {
-      full = await read(); d = countDifferences(s.held, full.rows);
-      if (d === 0 || s.behindSince == null || now() - s.behindSince > BEHIND_MS) break;
-      await sleep(pollMs);
+    // The full read can take longer than BEHIND_MS on a big board, and the board moves meanwhile. So the wait for the stream starts when
+    // the read ends, and rows are compared only when the held board stands at the change number of the read; a board that moved on
+    // during the read is read again.
+    let full, since = null;
+    for (let t = 0; t < 5; t++) {
+      full = await read();
+      since = now();
+      while (s.heldChange < full.change && now() - since <= BEHIND_MS) { await sleep(pollMs); await (running ?? Promise.resolve()).catch(() => {}); }
+      if (s.heldChange <= full.change) break;
     }
+    const d = countDifferences(s.held, full.rows);
+    s.behindSince = s.heldChange < full.change ? since : null;
     const r = judge({ differences: d, heldChange: s.heldChange, boardChange: full.change, behindSince: s.behindSince, now: now() });
-    if (s.heldChange >= full.change) s.behindSince = null;
     s.last = full.change;
     return r;
   };

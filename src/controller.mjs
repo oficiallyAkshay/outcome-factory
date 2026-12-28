@@ -169,6 +169,7 @@ export function createController(db0, cfg) {
   const mayAnswers = new Map(); // run id -> what mayGo answered it in the last pass (nextDue reads it, and plans nothing of its own)
   const PICK_WAIT = 'pickwait:'; // ticket -> when a pick first left a slot to waiting runs: its own wait, so older waits go first
   const slotHeld = new Set(); // tickets the last plan pass found without a free slot: only a mark of that pass says a look waits for a slot
+  let heatSeen; // the heat verdict the restart marks last read (a value in meta: no table token shows it)
   const leftSaid = new Map(); // ticket -> the last 'leaves a free slot' state said for it, so the line comes once for each ticket and state
   let engineAt = 0, sheetAt = 0, sheetBusy = false, sheetSig = null, runnerVer = null; // the last ask of the sheets (src/sheets.mjs), whether one runs now, the remote settings it saw, the job runner's version
   let runnerAt = 0; // when the job runner's version was last read: every 10 minutes (src/sheets.mjs runnerVersion)
@@ -1317,6 +1318,9 @@ export function createController(db0, cfg) {
       const was = db.recordedTickets(true), judged = new Set([...was].map(id => db.ticket(id)).filter(t => t && ['new', 'ready'].includes(t.stage) && t.job).map(t => t.job));
       let changed = false;
       for (const job of Object.keys(runbooks).filter(j => judged.has(j))) { const h = hashOf(job); if (db.kv(`${RUNBOOK}${job}`) !== h) { db.kv(`${RUNBOOK}${job}`, h); changed = true; } }
+      // A run stopped for heat clears when the verdict cools, and a verdict is a meta value no table token shows.
+      const heatNow = db.meta('heat') ?? null;
+      if (heatNow !== heatSeen) { heatSeen = heatNow; changed = true; }
       await fullCheck.run('clears', ['tickets', 'runs', 'entries', 'lines'], () => noteClears(db, [...OWN_CLOCK]), changed);
     } catch (e) { log(`restart rule not prepared: ${e.message ?? e}`); }
     await gap('plan');

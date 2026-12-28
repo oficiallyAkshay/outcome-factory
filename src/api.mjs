@@ -1033,7 +1033,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       const b = await body(req);
       if (!Number.isInteger(b.round)) throw httpError(400, 'round is the number of the question');
       let r;
-      try { r = pressRun(db, { ticket: params.id, round: b.round, fingerprint: b.fingerprint, by: b.by }, commandRun); }
+      try { r = pressRun(db, { ticket: params.id, round: b.round, fingerprint: b.fingerprint, by: b.by, confirm: b.confirm === true }, commandRun); }
       catch (e) { if (e instanceof RunPressError) throw httpError(e.status, e.message, { code: e.code, details: e.extra }); throw e; }
       r.done?.catch(e => log(`run of ${params.id}: ${e?.message}`)).finally(() => db.wake());
       const { done: _done, ...shown } = r;
