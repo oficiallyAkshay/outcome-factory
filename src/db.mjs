@@ -26,6 +26,7 @@ import { thingOf } from './thing.mjs';
 import { familyOf, classOf, causeOf, WAIT_DEFAULT_MS, OLD_MERGE_ALARM } from './alarm-classes.mjs';
 import { MIRROR_FAILED } from './engine-alarm.mjs';
 import { isShortFault } from './error-kind.mjs';
+import { reEscape } from './text.mjs';
 import { blobStore, cover, mirrorSteps, copyWhole, copyWholeAsync, sweepCopies, restoreFiles, filesDir, MARK } from './blobs.mjs';
 import { alive as runs } from './proc-start.mjs';
 
@@ -2218,7 +2219,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       if (t.length > max) return 'too long';
       let words;
       try { words = typeof privateWords === 'function' ? privateWords() : privateWords; } catch { return 'private word list unreadable'; }
-      if ((words ?? []).some(w => w instanceof RegExp ? w.test(t) : new RegExp(`\\b${String(w).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(t))) return 'private word';
+      if ((words ?? []).some(w => w instanceof RegExp ? w.test(t) : new RegExp(`\\b${reEscape(w)}\\b`, 'i').test(t))) return 'private word';
       return null;
     },
     keepLesson({ text, scope = 'all', status = 'proposed', source = null }) {

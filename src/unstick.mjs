@@ -27,6 +27,7 @@ import { engineRepo } from './fixes.mjs';
 import { repoFrom, knownRepo } from './child.mjs';
 import { revertRepo } from './watch.mjs';
 import { handParked, commentSince, HAND_QUIET_MS } from './hand-park.mjs';
+import { reEscape } from './text.mjs';
 
 const DROP = 'Drop it', NOW = 'Do them now', DROP_ALL = 'Drop them', KEEP = 'Leave them parked', UNBLOCK = 'Drop the blocker', WAIT = 'Keep waiting';
 const open = t => !!t && !settled(t) && !CLOSED_TICKET.includes(t.intent);
@@ -130,7 +131,7 @@ function streamRule(db, L, B, idx, adapters, rules, todo) {
 
 // The repositories a ticket's title and text name, each as a whole name (api, not web-api), the one named first in the text first:
 // a "Repository:" line at the top beats a name the text mentions in passing further down.
-const escape = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const escape = reEscape;
 export const namedRepos = (t, repos) => {
   const text = `${t.title ?? ''}\n${t.body ?? ''}`;
   const at = r => text.search(new RegExp(`(^|[^\\w.-])${escape(r)}(?![\\w-])`, 'i'));

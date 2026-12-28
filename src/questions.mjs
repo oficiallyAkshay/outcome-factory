@@ -16,6 +16,7 @@ import { holdsOf } from './holds.mjs';
 import { streamOf } from './lanes.mjs';
 import { oldConflict, REBASE_TEXT, MERGE_TEXT } from './error-kind.mjs';
 import { placeOf } from './command-place.mjs';
+import { reEscape } from './text.mjs';
 
 // The owner's classes: only a question of one of these reaches him ('other' is settled by the engine, settleChoice below).
 // 'owner' is a call that is his by its kind: a pick of findings, a plan or report approval, keep or stop a late watch, a hand step.
@@ -356,7 +357,7 @@ export function choiceOf(question, a) {
 
 // ---- The owner's words are never lost --------------------------------------------------------------------------------
 // The words of an answer beside the choices: what is left of it once every offered label is taken out. '' when it only named choices.
-const labelled = label => new RegExp(`(?<![\\p{L}\\p{N}])${label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}])`, 'giu');
+const labelled = label => new RegExp(`(?<![\\p{L}\\p{N}])${reEscape(label)}(?![\\p{L}\\p{N}])`, 'giu');
 // Take every offered label out of a text, the longest first: the labels found, and what is left.
 export function takeLabels(question, text) {
   const labels = (question?.choices ?? []).map(c => (typeof c === 'string' ? c : c?.label)).filter(Boolean).sort((x, y) => y.length - x.length);
@@ -1051,7 +1052,7 @@ const ASKED_CHOICES = [WHOLE_CHOICES[0], { label: REMOVE, description: 'The agen
 // The ticket asks for a change to every stopped path when its text names each one, by its path or its file name.
 const asksFor = (t, paths) => {
   const text = `${t?.title ?? ''}\n${t?.body ?? ''}`;
-  return paths.length > 0 && paths.every(p => text.includes(p) || new RegExp(`(^|[\\s\`'"(/])${p.split('/').pop().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[\\s\`'".,:;)])`).test(text));
+  return paths.length > 0 && paths.every(p => text.includes(p) || new RegExp(`(^|[\\s\`'"(/])${reEscape(p.split('/').pop())}($|[\\s\`'".,:;)])`).test(text));
 };
 
 // The owner picked "Take them out" on the last outbound-screen stop of this ticket: a branch left with no change after it holds none of
