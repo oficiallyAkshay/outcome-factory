@@ -27,3 +27,13 @@ test('close stops the queue before its next task', async () => {
   await q.done;
   assert.deepEqual(ran, ['a']);
 });
+
+test('a task that never ends is given up after its limit, so the next one runs', async () => {
+  const ran = [];
+  const err = console.error; console.error = () => {};
+  try {
+    const q = startQueue([() => new Promise(() => {}), async () => ran.push('b')], { firstMs: 0, gapMs: 0, taskMs: 20, wait: () => Promise.resolve() });
+    await q.done;
+  } finally { console.error = err; }
+  assert.deepEqual(ran, ['b']);
+});
