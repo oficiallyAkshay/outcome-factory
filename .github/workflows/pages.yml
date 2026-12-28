@@ -25,12 +25,12 @@ permissions:
   pages: write
   id-token: write
 
-concurrency:
-  group: pages
-  cancel-in-progress: false
-
 jobs:
   deploy:
+    # A release run whose job was skipped made no release, so there is nothing new to publish.
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion != 'skipped'
+    # On the job, after its if: a skipped run never takes the place of a waiting deploy.
+    concurrency: { group: pages, cancel-in-progress: false }
     runs-on: ubuntu-latest
     environment:
       name: github-pages
