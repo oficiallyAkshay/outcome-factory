@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { parseFailed, splitRerun, runCheck, shardHolding, pickRange, findCulprit, investigate, annotation, rangeEntries, label, newerGreen, testedPasses } from '../scripts/culprit.mjs';
+import { parseFailed, splitRerun, runCheck, shardHolding, pickRange, findCulprit, investigate, annotation, rangeEntries, firstFailing, label, newerGreen, testedPasses } from '../scripts/culprit.mjs';
 
 const workflow = readFileSync(fileURLToPath(new URL('../.github/workflows/culprit.yml', import.meta.url)), 'utf8');
 
@@ -134,8 +134,41 @@ test('no tested pass in the look-back widens the range to every commit it reache
 });
 
 test('the result count must match', () => {
-  assert.throws(() => findCulprit({ failed: 'C', order: ['A', 'B'], checks: [check], results: [{ sha: 'A', reproduced: false }] }), /expected/);
-  assert.equal(rangeEntries(['A', 'B'], [check, check]).length, 4);
+  assert.throws(() => findCulprit({ failed: 'C', order: ['A', 'B'], checks: [check], results: [] }), /expected/);
+  assert.equal(rangeEntries(['A', 'B'], [check, check]).length, 2, 'one machine for each check');
+  assert.deepEqual(rangeEntries([], [check]), []);
+  assert.equal(findCulprit({ failed: 'C', order: [], checks: [check], results: [] }), 'C');
+  assert.equal(findCulprit({ failed: 'C', order: ['A', 'B'], checks: [check, check], results: [{ first: 'B' }, { first: 'A' }] }), 'A', 'the earliest break of two checks');
+});
+
+test('the search halves the range: 99 commits take 7 asks, and every place of the break is found', async () => {
+  const order = Array.from({ length: 99 }, (_, i) => `c${i}`);
+  for (let bad = 0; bad <= 99; bad++) {
+    let asks = 0;
+    assert.equal(await firstFailing(order, async (sha) => { asks++; return order.indexOf(sha) >= bad; }), order[bad] ?? null);
+    assert.ok(asks <= 7, `${asks} asks`);
+  }
+  assert.equal(await firstFailing([], async () => true), null);
+});
+
+test('range checks out each commit it asks, on a clean tree, and writes the first that fails', async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, readFileSync: read } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { spawnSync, execFileSync } = await import('node:child_process');
+  const dir = mkdtempSync(join(tmpdir(), 'culprit-range-')), sub = join(dir, 'sub');
+  mkdirSync(join(sub, 'scripts'), { recursive: true });
+  const git = (...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...a], { cwd: sub, encoding: 'utf8' }).trim();
+  git('init', '-q');
+  const order = [0, 1, 2, 3, 4].map((n) => {
+    // Each run leaves a file behind; a run that meets one fails, unless the tree was cleaned. The break is commit 3.
+    writeFileSync(join(sub, 'scripts/leak-scan.mjs'), `import { existsSync, writeFileSync } from 'node:fs';\nif (existsSync('left-${n}')) process.exit(0);\nif (existsSync('left')) process.exit(1);\nwriteFileSync('left-${n}', ''); writeFileSync('left', '');\nprocess.exit(${n >= 3 ? 1 : 0});\n`);
+    git('add', '.'); git('commit', '-qm', `c${n}`);
+    return git('rev-parse', 'HEAD');
+  });
+  const r = spawnSync('node', [fileURLToPath(new URL('../scripts/culprit.mjs', import.meta.url)), 'range', join(dir, 'out/r.json')], { cwd: sub, encoding: 'utf8', env: { ...process.env, CHECK: JSON.stringify({ job: 'pack', os: 'ubuntu-latest', node: 22, step: 'leak' }), ORDER: JSON.stringify(order), ENTRY: '1' } });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(JSON.parse(read(join(dir, 'out/r.json'), 'utf8')), { i: 1, first: order[3] });
 });
 
 test('the answer is one line of JSON in an error annotation titled broken-by', () => {
@@ -150,9 +183,10 @@ test('the workflow runs after the gate on main, names the failed commit and has 
   assert.match(workflow, /^run-name: culprit of \$\{\{ github\.event\.workflow_run\.head_sha \|\| inputs\.sha \}\}$/m);
   assert.match(workflow, /workflow_run\.event == 'push' && github\.event\.workflow_run\.conclusion == 'failure'/);
   const jobs = [...workflow.slice(workflow.indexOf('\njobs:')).matchAll(/^  ([\w-]+):$/gm)].map((m) => m[1]);
-  assert.deepEqual(jobs, ['plan', 'again', 'decide', 'range', 'range-macos', 'culprit']);
+  assert.deepEqual(jobs, ['plan', 'again', 'decide', 'range', 'culprit']);
   for (const bad of ['gate', 'test', 'pack']) assert.ok(!jobs.includes(bad), bad);
-  assert.match(workflow, /max-parallel: 5/); // a 15-commit macOS range at 2 legs took over 3 hours, never inside the 90 minutes the proof allows
+  assert.match(workflow, /timeout-minutes: 75/); // inside the 90 minutes the proof allows
+  assert.match(workflow, /path: sub, fetch-depth: 101,/, 'every commit of the look-back is in the checkout');
   assert.match(workflow, /OF_LEAK_WORDS: \$\{\{ secrets\.OF_LEAK_WORDS \}\}/);
   assert.match(workflow, /contents: read\n  actions: read\n  checks: read\n  pull-requests: read/);
 });

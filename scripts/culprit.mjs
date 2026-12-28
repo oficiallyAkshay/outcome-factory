@@ -117,18 +117,24 @@ export async function testedPasses(commits, passed, tested) {
 
 export const label = (c) => [c.job, c.os, `node ${c.node}`, c.job === 'pack' ? (c.step === 'leak' ? 'leak scan' : 'npm pack') : c.tests.join('; ') || `shard ${c.shard}`].join(', ');
 
-// Every entry of the range matrix: each commit with each check that failed again.
-export function rangeEntries(order, checks) {
-  const out = [];
-  for (const sha of order) checks.forEach((check, k) => out.push({ i: out.length, sha, k, job: check.job, os: check.os, node: check.node, check: JSON.stringify(check) }));
-  return out;
+// The first commit in order (oldest first) that fails, or null. It asks the middle one and halves the range: 7 asks for 99 commits. Every
+// commit at once took 99 machines and 295 minutes for one search (2026-12-28). A commit after the break that passes again hides the
+// break before it: the answer is then the later break, which is the one the failed commit still has.
+export async function firstFailing(order, fails) {
+  let lo = 0, hi = order.length;
+  while (lo < hi) { const mid = (lo + hi) >> 1; if (await fails(order[mid])) hi = mid; else lo = mid + 1; }
+  return order[lo] ?? null;
 }
 
-// The first commit in order whose results show the check failing; the failed commit when none does.
+// The entries of the range matrix: one search for each check that failed again; none when no commit stands between.
+export const rangeEntries = (order, checks) => (order.length ? checks : []).map((check, i) => ({ i, job: check.job, os: check.os, node: check.node, check: JSON.stringify(check) }));
+
+// The earliest commit that a search named; the failed commit when none did. `results` holds one { first } for each check.
 export function findCulprit({ failed, order, checks, results }) {
-  const failing = new Set(results.filter((r) => r.reproduced).map((r) => r.sha));
-  if (results.length !== order.length * checks.length) throw new Error(`${results.length} results, ${order.length * checks.length} expected`);
-  return order.find((sha) => failing.has(sha)) ?? failed;
+  const expected = rangeEntries(order, checks).length;
+  if (results.length !== expected) throw new Error(`${results.length} results, ${expected} expected`);
+  const named = new Set(results.map((r) => r.first));
+  return order.find((sha) => named.has(sha)) ?? failed;
 }
 
 // The answer for a failed commit whose red a newer green commit of main already repaired: there is nothing left to name, and the
@@ -147,7 +153,7 @@ export async function investigate({ failed, checks, order, again, at }) {
   for (const c of checks) if (await again(c)) repeated.push(c);
   if (!repeated.length) return answerOf({ failed, culprit: 'did not repeat', checks });
   const results = [];
-  for (const sha of order) for (const c of repeated) results.push({ sha, reproduced: await at(sha, c) });
+  if (order.length) for (const c of repeated) results.push({ first: await firstFailing(order, (sha) => at(sha, c)) });
   return answerOf({ failed, culprit: findCulprit({ failed, order, checks: repeated, results }), checks: repeated });
 }
 
@@ -155,11 +161,25 @@ export async function investigate({ failed, checks, order, again, at }) {
 const gh = (...a) => new Promise((ok, no) => execFile('gh', a, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }, (e, out) => (e ? no(e) : ok(out))));
 const out = (k, v) => appendFileSync(process.env.GITHUB_OUTPUT, `${k}=${typeof v === 'string' ? v : JSON.stringify(v)}\n`);
 const readResults = (dir) => (existsSync(dir) ? readdirSync(dir).filter((f) => f.endsWith('.json')).map((f) => JSON.parse(readFileSync(join(dir, f), 'utf8'))) : []);
-const split = (entries) => [entries.filter((e) => !e.os.startsWith('macos')), entries.filter((e) => e.os.startsWith('macos'))];
 const tooMany = (n, what) => { if (n > MATRIX_MAX) throw new Error(`${n} ${what} do not fit a matrix of ${MATRIX_MAX}`); };
 
 // Whether a commit's gate run ran its Linux tests and passed them (scripts/release-scope.mjs gateOf).
 const tested = async (sha) => gateOf(JSON.parse(await gh('api', `repos/${process.env.GITHUB_REPOSITORY}/commits/${sha}/check-runs?per_page=100`, '--jq', '[.check_runs[] | {id, name, status, conclusion}]'))) === 'success';
+
+const git = (...a) => new Promise((ok, no) => execFile('git', a, { maxBuffer: 64 * 1024 * 1024 }, (e) => (e ? no(e) : ok())));
+const save = (file, result) => { mkdirSync(join(file, '..'), { recursive: true }); writeFileSync(file, JSON.stringify(result)); };
+// The checkout in the current folder, as runCheck reads it.
+const here = {
+  exists: (p) => existsSync(p),
+  tests: () => readdirSync('tests').filter((f) => f.endsWith('.test.mjs')).map((f) => `tests/${f}`).sort(),
+  run: (cmd, args, env) => new Promise((ok) => {
+    const chunks = [];
+    const c = execFile(cmd, args, { env: { ...process.env, ...env }, maxBuffer: 256 * 1024 * 1024 }, () => {});
+    c.stdout.on('data', (d) => { process.stdout.write(d); chunks.push(Buffer.from(d)); }); // data is a string unless encoding is unset: Buffer.from takes both
+    c.stderr.on('data', (d) => { process.stderr.write(d); chunks.push(Buffer.from(d)); });
+    c.on('close', (code) => ok({ code: code ?? 1, out: Buffer.concat(chunks).toString('utf8') }));
+  }),
+};
 
 const commands = {
   // plan: the failed checks and the commits between the last pass and the failed commit. Env: FAILED_SHA, RUN_ID, RUN_ATTEMPT.
@@ -203,22 +223,23 @@ const commands = {
   },
   // exec <result file>: runs one check in the current folder (the checkout under test). Env: CHECK, SHA, ENTRY.
   async exec(file) {
-    const check = JSON.parse(process.env.CHECK);
-    const io = {
-      exists: (p) => existsSync(p),
-      tests: () => readdirSync('tests').filter((f) => f.endsWith('.test.mjs')).map((f) => `tests/${f}`).sort(),
-      run: (cmd, args, env) => new Promise((ok) => {
-        const chunks = [];
-        const c = execFile(cmd, args, { env: { ...process.env, ...env }, maxBuffer: 256 * 1024 * 1024 }, () => {});
-        c.stdout.on('data', (d) => { process.stdout.write(d); chunks.push(Buffer.from(d)); }); // data is a string unless encoding is unset: Buffer.from takes both
-        c.stderr.on('data', (d) => { process.stderr.write(d); chunks.push(Buffer.from(d)); });
-        c.on('close', (code) => ok({ code: code ?? 1, out: Buffer.concat(chunks).toString('utf8') }));
-      }),
-    };
-    const reproduced = await runCheck(check, io);
-    mkdirSync(join(file, '..'), { recursive: true });
-    writeFileSync(file, JSON.stringify({ i: Number(process.env.ENTRY), sha: process.env.SHA, reproduced }));
+    const check = JSON.parse(process.env.CHECK), reproduced = await runCheck(check, here);
+    save(file, { i: Number(process.env.ENTRY), sha: process.env.SHA, reproduced });
     console.log(`${label(check)} at ${process.env.SHA}: ${reproduced ? 'fails' : 'passes'}`);
+  },
+  // range <result file>: the first commit of ORDER where one check fails, in the current folder, a checkout with those commits. All asks
+  // run on this one machine, so only the first waits for a runner. A pass is asked twice: a test that fails only at times would else
+  // send the search past the break. Env: CHECK, ORDER, ENTRY.
+  async range(file) {
+    const check = JSON.parse(process.env.CHECK);
+    const first = await firstFailing(JSON.parse(process.env.ORDER), async (sha) => {
+      await git('checkout', '--quiet', '--force', '--detach', sha);
+      await git('clean', '-ffdxq'); // what the last commit's run left
+      const fails = await runCheck(check, here) || await runCheck(check, here);
+      console.log(`${label(check)} at ${sha}: ${fails ? 'fails' : 'passes'}`);
+      return fails;
+    });
+    save(file, { i: Number(process.env.ENTRY), first });
   },
   // decide <again folder>: which checks failed again, and the range matrix for them. Env: CHECKS, ORDER.
   async decide(dir) {
@@ -226,11 +247,8 @@ const commands = {
     const results = readResults(dir);
     if (results.length !== checks.length) throw new Error(`${results.length} results of ${checks.length} checks`);
     const repeated = checks.filter((_, i) => results.find((r) => r.i === i)?.reproduced);
-    const [linux, mac] = split(rangeEntries(order, repeated));
-    tooMany(linux.length, 'entries'); tooMany(mac.length, 'macOS entries');
     out('repeated', repeated);
-    out('linux', linux);
-    out('mac', mac);
+    out('range', rangeEntries(order, repeated));
   },
   // answer <again folder> <range folder>: writes the annotation and the summary. Env: FAILED_SHA, CHECKS, ORDER, REPEATED; REPAIRED_BY alone for a stale plan.
   async answer(againDir, rangeDir) {
@@ -258,6 +276,6 @@ const commands = {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const [cmd, ...args] = process.argv.slice(2);
-  if (!commands[cmd]) { console.error('usage: culprit.mjs plan | exec <file> | decide <dir> | answer <again dir> <range dir>'); process.exit(2); }
+  if (!commands[cmd]) { console.error('usage: culprit.mjs plan | exec <file> | range <file> | decide <dir> | answer <again dir> <range dir>'); process.exit(2); }
   commands[cmd](...args).catch((e) => { console.error(`::error title=culprit::${String(e.message).replace(/[\r\n%]/g, ' ')}`); process.exit(1); });
 }

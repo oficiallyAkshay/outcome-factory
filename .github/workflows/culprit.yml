@@ -4,7 +4,7 @@ name: culprit
 # the repair's own gate run would wait behind it. The logic is scripts/culprit.mjs, run from this workflow's own checkout (the "tool"
 # folder): older commits do not hold it. No job here is named gate, test or pack: the engine reads check runs by those names.
 # Jobs: plan (the failed checks and the commits to look at), again (run the failed checks again on the failed commit), decide (did
-# any fail again), range and range-macos (the same checks on each commit between), culprit (the answer, as the broken-by annotation).
+# any fail again), range (the same checks on the commits between, halved each time), culprit (the answer, as the broken-by annotation).
 on:
   workflow_run: { workflows: [gate], types: [completed], branches: [main] } # zizmor: ignore[dangerous-triggers] reads a finished gate run of main; no pull request code runs
   # By hand, or from culprit-heal.yml: a failed gate run of main that has no culprit run. Inputs: the failed commit and its gate run.
@@ -81,8 +81,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       repeated: ${{ steps.decide.outputs.repeated }}
-      linux: ${{ steps.decide.outputs.linux }}
-      mac: ${{ steps.decide.outputs.mac }}
+      range: ${{ steps.decide.outputs.range }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with: { persist-credentials: false }
@@ -93,66 +92,42 @@ jobs:
       - id: decide
         run: node scripts/culprit.mjs decide results/again
         env: { CHECKS: '${{ needs.plan.outputs.checks }}', ORDER: '${{ needs.plan.outputs.order }}' }
+  # One machine for each check that failed again. It halves the commits between: at most 7 of 99 are tested, one after another.
   range:
     needs: [plan, decide]
-    if: needs.decide.outputs.linux != '[]'
+    if: needs.decide.outputs.range != '[]'
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(needs.decide.outputs.linux) }}
+        include: ${{ fromJSON(needs.decide.outputs.range) }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 75 # inside the 90 minutes the red-main proof allows
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with: { path: tool, persist-credentials: false }
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with: { ref: '${{ matrix.sha }}', path: sub, persist-credentials: false }
+        with: { ref: '${{ env.FAILED_SHA }}', path: sub, fetch-depth: 101, persist-credentials: false }
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with: { node-version: '${{ matrix.node }}' }
-      - name: Run the check on this commit
+      - name: Halve the range with the failed tests
         if: matrix.job == 'test'
         working-directory: sub
-        run: node ../tool/scripts/culprit.mjs exec ../out/range-${{ matrix.i }}.json
-        env: { CHECK: '${{ matrix.check }}', SHA: '${{ matrix.sha }}', ENTRY: '${{ matrix.i }}' }
-      - name: Run the pack step on this commit
+        run: node ../tool/scripts/culprit.mjs range ../out/range-${{ matrix.i }}.json
+        env: { CHECK: '${{ matrix.check }}', ORDER: '${{ needs.plan.outputs.order }}', ENTRY: '${{ matrix.i }}' }
+      - name: Halve the range with the failed pack step
         if: matrix.job == 'pack'
         working-directory: sub
-        run: node ../tool/scripts/culprit.mjs exec ../out/range-${{ matrix.i }}.json
+        run: node ../tool/scripts/culprit.mjs range ../out/range-${{ matrix.i }}.json
         env:
           CHECK: '${{ matrix.check }}'
-          SHA: '${{ matrix.sha }}'
+          ORDER: '${{ needs.plan.outputs.order }}'
           ENTRY: '${{ matrix.i }}'
           OF_LEAK_WORDS: ${{ secrets.OF_LEAK_WORDS }}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with: { name: 'range-linux-${{ matrix.i }}', path: out/ }
-  # The macOS legs of the range: at most 5 at a time. At 2 a range of 15 commits took over 3 hours, so the run could not answer inside
-  # the 90 minutes the red-main proof allows.
-  range-macos:
-    needs: [plan, decide]
-    if: needs.decide.outputs.mac != '[]'
-    strategy:
-      fail-fast: false
-      max-parallel: 5
-      matrix:
-        include: ${{ fromJSON(needs.decide.outputs.mac) }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with: { path: tool, persist-credentials: false }
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with: { ref: '${{ matrix.sha }}', path: sub, persist-credentials: false }
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with: { node-version: '${{ matrix.node }}' }
-      - name: Run the check on this commit
-        working-directory: sub
-        run: node ../tool/scripts/culprit.mjs exec ../out/range-${{ matrix.i }}.json
-        env: { CHECK: '${{ matrix.check }}', SHA: '${{ matrix.sha }}', ENTRY: '${{ matrix.i }}' }
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with: { name: 'range-mac-${{ matrix.i }}', path: out/ }
+        with: { name: 'range-${{ matrix.i }}', path: out/ }
   # The answer. It runs only when nothing before it failed (a failed checkout or setup gives no answer) and ends successfully.
   culprit:
-    needs: [plan, again, decide, range, range-macos]
+    needs: [plan, again, decide, range]
     if: ${{ !cancelled() && needs.plan.result == 'success' && !contains(needs.*.result, 'failure') && (needs.decide.result == 'success' || needs.plan.outputs.again == '[]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
