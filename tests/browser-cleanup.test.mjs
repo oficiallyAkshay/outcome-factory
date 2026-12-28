@@ -96,7 +96,7 @@ const chrome = chromePath();
 const skip = chrome && existsSync(chrome) ? false : 'no Chrome for Testing or Chromium on this machine: the browser cases of browser-cleanup are skipped';
 let dir, proc, site, keeper, httpBase, regs;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-const until = async (fn, what) => { for (let i = 0; i < 300; i++) { const v = await fn(); if (v) return v; await sleep(50); } throw new Error(`never: ${what}`); };
+const until = async (fn, what) => { for (let i = 0; i < 1200; i++) { const v = await fn(); if (v) return v; await sleep(50); } throw new Error(`never: ${what}`); };
 const group = pid => { try { process.kill(-pid, 'SIGKILL'); } catch {} };
 const ended = p => new Promise(ok => { if (!p || p.exitCode !== null || p.signalCode) { if (p?.pid) group(p.pid); return ok(); } p.once('exit', () => { group(p.pid); ok(); }); try { p.kill('SIGKILL'); } catch { ok(); } });
 const getJson = async url => (await fetch(url)).json();
@@ -113,7 +113,7 @@ async function openTab(reg, path = '/') {
   const c = client(await wsOf(reg.cdp)); await c.open;
   const { result } = await c.send('Target.createTarget', { url: `http://127.0.0.1:${site.address().port}${path}` });
   const { result: att } = await c.send('Target.attachToTarget', { targetId: result.targetId, flatten: true });
-  await until(async () => (await c.send('Runtime.evaluate', { expression: 'document.readyState', returnByValue: true }, att.sessionId)).result?.result?.value === 'complete', 'the page loads');
+  await until(async () => (await c.send('Runtime.evaluate', { expression: 'location.href !== "about:blank" && document.readyState === "complete"', returnByValue: true }, att.sessionId)).result?.result?.value === true, 'the page loads');
   return { c, targetId: result.targetId, sessionId: att.sessionId, eval: expression => c.send('Runtime.evaluate', { expression, userGesture: true }, att.sessionId) };
 }
 
@@ -124,7 +124,7 @@ before(async () => {
     if (req.url === '/f') { res.setHeader('content-disposition', 'attachment; filename="report.txt"'); return res.end('made-up file'); }
     res.setHeader('content-type', 'text/html');
     if (req.url === '/pop') return res.end('<title>pop</title>');
-    res.end('<title>home</title><a id="p" href="/pop" target="_blank">pop</a><a id="d" href="/f" download>d</a><script>onbeforeunload=e=>{e.preventDefault();e.returnValue="x"}</script>');
+    setTimeout(() => res.end('<title>home</title><a id="p" href="/pop" target="_blank">pop</a><a id="d" href="/f" download>d</a><script>onbeforeunload=e=>{e.preventDefault();e.returnValue="x"}</script>'), 200); // late on purpose: a new tab first holds an empty page that also reads as complete
   });
   await new Promise(ok => site.listen(0, '127.0.0.1', ok));
   proc = spawn(chrome, ['--headless=new', '--no-sandbox', '--no-first-run', `--user-data-dir=${join(dir, 'p')}`, '--remote-debugging-port=0', '--remote-debugging-address=127.0.0.1', 'about:blank'], { stdio: 'ignore', detached: true });
@@ -147,9 +147,10 @@ after(async () => {
 test('a run that ends has no tab left, pop-up and page that asks to stay included, and another run keeps its own', { skip }, async () => {
   const mine = await openTab(regs.end), other = await openTab(regs.other);
   try {
-    await mine.eval('document.getElementById("p").click()');
-    await until(async () => (await pagesOf()).length >= 4, 'the pop-up opens');
-    assert.equal(keeper.registry.mineOf('run-end').length, 2, 'the pop-up is the run\'s');
+    // A Chrome that has just started can lose the first click (measured on GitHub's Mac: no pop-up in 6 seconds, the second click opened one at once).
+    let last = 0;
+    await until(async () => { if (keeper.registry.mineOf('run-end').length >= 2) return true; if (Date.now() - last > 2000) { last = Date.now(); await mine.eval('document.getElementById("p").click()'); } return false; }, 'the pop-up opens as the run\'s');
+    assert.ok((await pagesOf()).some(t => t.url.endsWith('/pop')), 'the browser lists the pop-up');
     const out = await keeperOrder(keeper, 'end', { runId: 'run-end' });
     assert.equal(out.tabsLeft, 0);
     await until(async () => !(await pagesOf()).some(t => keeper.registry.ownerOf(t.id) === 'run-end'), 'its tabs close');

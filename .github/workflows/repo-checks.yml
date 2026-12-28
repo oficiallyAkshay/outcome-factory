@@ -20,7 +20,7 @@ jobs:
       # Full history: Spillproof and jscpd walk back to the base of the pull request.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with: { fetch-depth: 0, persist-credentials: false }
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version: 22 }
       - name: Install the tools
         run: |
@@ -116,11 +116,13 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           command -v shellcheck
+          shebang='^#!.*(^|[/ ])(ba|da|k|z)?sh( |$)'
+          # No program is started for each file: with one head and one grep a file, finding three scripts took longer than checking them.
           git ls-files -z | while IFS= read -r -d '' f; do
             [ -f "$f" ] || continue
             case "$f" in *.sh|*.bash) printf '%s\0' "$f"; continue;; esac
-            first="$(head -n 1 "$f" | tr -d '\0')"
-            if grep -Eq '^#!.*(^|[/ ])(ba|da|k|z)?sh( |$)' <<< "$first"; then printf '%s\0' "$f"; fi
+            first=""; IFS= read -r -n 256 first < "$f" || true
+            if [[ $first =~ $shebang ]]; then printf '%s\0' "$f"; fi
           done > "$RUNNER_TEMP/scripts.list"
           echo "$(tr -cd '\0' < "$RUNNER_TEMP/scripts.list" | wc -c) shell scripts"
           xargs -0 -r shellcheck < "$RUNNER_TEMP/scripts.list"

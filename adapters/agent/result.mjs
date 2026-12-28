@@ -172,6 +172,9 @@ function readAt(lines, at, end) {
     const p = SCHEMAS.result.properties[k];
     if (typeof v === 'string' && p?.type === 'array' && p.items?.type === 'string') kept[k] = v.trim() ? [v] : [];
   }
+  // A field given as null where the schema takes an object is a field not given: a build that fixes no fault gave "faultTest": null and was
+  // stopped by "$.faultTest: expected object, got null" after every resend. The faultTest check then names it in its own words.
+  for (const [k, v] of Object.entries(kept)) if (v === null && SCHEMAS.result.properties[k]?.type === 'object') delete kept[k];
   // A question given as one text is that question's text: OSS-4214 was stopped by "$.question: expected object, got string" after every resend.
   if (typeof kept.question === 'string') kept.question = kept.question.trim() ? { text: kept.question } : undefined;
   if (kept.question === undefined) delete kept.question;

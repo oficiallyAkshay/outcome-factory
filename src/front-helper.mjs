@@ -6,18 +6,17 @@
 // no read transaction stays open and the write-ahead file can shrink. After a change it asks the engine for each kept read again, one
 // at a time, and sends each answer as it comes with the change number the engine gave it.
 import { parentPort, workerData } from 'node:worker_threads';
-import { DatabaseSync } from 'node:sqlite';
+import { openReader } from './db.mjs';
 import { request } from 'node:http';
 import { sleep } from './time.mjs';
-import { createSampler } from './front-sample.mjs';
+import { createSampler, readConsistent } from './front-sample.mjs';
 
 const { db: dbPath, socket, token, everyMs = 250, minGapMs = 250, sampleMs = 60_000 } = workerData;
 let db = null, version = null, wanted = new Map(), running = false, again = false, timer = null, lastRound = 0;
 
 const version$ = () => {
   try {
-    db ??= new DatabaseSync(dbPath, { readOnly: true });
-    db.exec('PRAGMA busy_timeout=250');
+    db ??= openReader(dbPath, 250);
     return db.prepare('PRAGMA data_version').get().data_version;
   } catch { try { db?.close(); } catch {} db = null; return null; }
 };
@@ -80,19 +79,13 @@ const fresh = path => new Promise((ok, no) => {
   req.on('error', no);
   req.end();
 });
-const readAll = async () => {
-  const rows = []; let change = 0;
-  for (;;) {
-    const a = await fresh(`/api/tickets?limit=1000&offset=${rows.length}`), page = JSON.parse(a.body);
-    change = a.change; rows.push(...page);
-    if (page.length < 1000) return { rows, change };
-  }
-};
+const readAll = () => readConsistent(async offset => { const a = await fresh(`/api/tickets?limit=1000&offset=${offset}`); return { change: a.change, rows: JSON.parse(a.body) }; });
 if (sampleMs > 0) {
   const sampler = createSampler({ read: readAll, peek: async () => (await fresh('/api/tickets?limit=1')).change });
   const listen = () => {
     const req = request({ socketPath: socket, path: '/api/stream', method: 'GET', headers: { host: '127.0.0.1', authorization: `Bearer ${token}` } }, res => {
       let buf = '';
+      sampler.reconnected().catch(() => {});
       res.setEncoding('utf8');
       res.on('data', async c => {
         buf += c;

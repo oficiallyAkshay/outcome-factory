@@ -3,7 +3,7 @@
 // stays with the engine, with the reason it cannot move. tests/read-routes.test.mjs fails when a read route is in neither group.
 export const FROM_DATABASE = [
   '/api/version', '/api/update', '/api/tickets', '/api/tickets/:id', '/api/tickets/:id/lines/:line/proof',
-  '/api/tickets/:id/why', '/api/questions', '/api/blobs/:hash', '/api/questions/:ticket/chat', '/api/chats/contracts', '/api/chats/:kind/:id', '/api/questions/:ticket/:round/page', '/api/questions/:ticket/:round/preview',
+  '/api/tickets/:id/why', '/api/questions', '/api/not-now', '/api/blobs/:hash', '/api/questions/:ticket/chat', '/api/chats/contracts', '/api/chats/:kind/:id', '/api/questions/:ticket/:round/page', '/api/questions/:ticket/:round/preview',
   '/api/runs', '/api/runs/:id', '/api/lanes', '/api/push', '/api/streams/:id/layout', '/api/next', '/api/stats', '/api/throughput',
   '/api/meters', '/api/stream', '/api/lessons', '/api/config', '/api/config/slots', '/api/config/models', '/api/outcomes/:id/lines', '/api/metrics',
 ];
@@ -22,6 +22,7 @@ export const WITH_ENGINE = {
   '/api/filing/check/:outcome': 'it asks the tracker for its labels',
   '/api/integrations': 'it runs each installed tool to ask its state',
   '/api/roles': 'it runs each installed tool to ask its state',
+  '/api/tickets/:id/run': 'it reads the run the engine holds in memory and the place it picked for the question',
 };
 
 export const readRoutesOf = routes => routes.filter(r => r.method === 'GET').map(r => r.path);

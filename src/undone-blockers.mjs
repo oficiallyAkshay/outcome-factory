@@ -10,11 +10,19 @@ const settled = t => CLOSED_STAGE.includes(t.stage);
 // A leftover under another outcome than its source waits by the outcome link (src/ring.mjs waitLink): a ticket link across two outcomes is
 // turned into one by the crossing fix and the sweep would never see it again (live, 2026-12-26: two leftovers of one open source had no
 // blocker). A failure on one ticket never stops the ones after it.
+// The leftovers of one ticket list, by their title: the list is the same frozen object until a ticket changes (src/db.mjs tickets), so a
+// tick reads the titles of the board only after a ticket write, not on every pass.
+const leftoversOf = new WeakMap();
+const leftovers = all => {
+  let found = leftoversOf.get(all);
+  if (!found) leftoversOf.set(all, found = all.flatMap(t => { const id = UNDONE.exec(t.title ?? '')?.[1]; return id ? [[t.id, id]] : []; }));
+  return found;
+};
 export async function blockUnbuiltLeftovers(db, adapters) {
   const linked = [];
-  for (const t of db.tickets()) {
+  for (const [leftover, id] of leftovers(db.tickets())) {
     try {
-      const id = UNDONE.exec(t.title ?? '')?.[1], src = id && db.ticket(id);
+      const t = db.ticket(leftover), src = t && db.ticket(id);
       if (!src || settled(t) || settled(src) || (t.blockers ?? []).includes(src.id)) continue;
       const key = `undone-blocked:${t.id}:${src.id}`;
       if (db.entrySeq(key)) continue; // linked before: a link the owner took off stays off

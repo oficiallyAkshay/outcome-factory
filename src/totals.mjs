@@ -35,9 +35,11 @@ function boardTotals(db) {
   const rows = sql => db.raw.prepare(sql).all();
   const by = (sql, word = k => k) => Object.fromEntries(rows(sql).map(r => [word(r.k), r.n]));
   const count = sql => rows(sql)[0].n;
-  const tickets = rows('SELECT id, parent, blockers, stage FROM tickets');
+  const tickets = rows('SELECT id, parent, blockers, stage, job FROM tickets');
   const known = new Map(tickets.map(t => [t.id, t]));
-  const heads = new Set([...tickets.map(t => t.parent), ...rows('SELECT DISTINCT outcome k FROM lines').map(r => r.k)].filter(id => known.has(id)));
+  // An outcome is a parent of other tickets, or a ticket of the review job (src/proof-check.mjs openOutcomes): a ticket that has lines and is neither is not counted.
+  const parents = new Set(tickets.map(t => t.parent));
+  const heads = new Set([...parents, ...rows('SELECT DISTINCT outcome k FROM lines').map(r => r.k).filter(id => known.get(id)?.job === 'review')].filter(id => known.has(id)));
   const lines = by('SELECT state k, count(*) n FROM lines GROUP BY state', k => k.replace(' ', '_'));
   const errors = {};
   for (const r of rows(`SELECT body FROM entries WHERE kind='finding'`)) {

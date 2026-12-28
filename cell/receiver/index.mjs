@@ -13,6 +13,9 @@
 //   POST /jobs/<id>/cancel[?hold=<s>]      stop it; held until it has ended: { state, saved: <commit> | null, nothing?: true, unsaved?: <why> }.
 //                  `saved` is a commit origin took. No `saved` in the answer: the job has not ended yet, so ask GET /jobs/<id>
 //   POST /jobs/<id>/message                give its agent a message before its next tool call
+//   POST /command { press, canon, n, idleMs? }: one command of a question the owner pressed to run; the step runs here and its answer is held until it ends:
+//                  200 { ok, code, output, reason?, stopped? }; 403 with no press of the owner, a press the engine did not sign, an old press or
+//                  commands that are not the ones the press names; the request closing stops the step with its whole process group
 //   GET  /repos, /room (with slots and callSlots, as /health), /sheet
 // A job with no `repo` is a call: it works in an empty folder of its own. With config.callSlots set, calls have slots and a line of their own.
 // Every route but /health and /version needs the bearer token. Every refusal is { ok: false, error }.
@@ -22,9 +25,10 @@ import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { retiring, endLeft, exec as defaultExec, stateFolder, writeState, KILL_GRACE_MS, JOB_ID_PART, JOB_ID_RE, sameAddress, validAddress, PROTOCOL_VERSION, REMOTE_MAX_TIMEOUT_MINUTES, BUILT_IN_KINDS, MESSAGE_MAX_BYTES, STEP_MAX, STEPS_MAX } from './lib.mjs';
+import { retiring, endLeft, exec as defaultExec, stateFolder, writeState, KILL_GRACE_MS, JOB_ID_PART, JOB_ID_RE, validAddress, PROTOCOL_VERSION, REMOTE_MAX_TIMEOUT_MINUTES, BUILT_IN_KINDS, MESSAGE_MAX_BYTES, STEP_MAX, STEPS_MAX } from './lib.mjs';
 import { LIST_HEADER } from './screen.mjs';
 import { globalShapes } from '../../src/credential-shapes.mjs';
+import { runStep, argvOf, childEnv, pressFault, cleanText, IDLE_MS } from './command.mjs';
 
 export const MAX_BODY_BYTES = 2 * 1024 * 1024;
 export const RETRY_AFTER_S = 30;
@@ -54,13 +58,8 @@ const GIT_CONFIG_RE = /^GIT_CONFIG_(COUNT|KEY_\d+|VALUE_\d+)$/;
 // A key list can never hand a job one of the receiver's own secrets.
 const NEVER_A_KEY = /^(CELL_|OP_|ANTHROPIC_|CLAUDE_CODE_OAUTH)/;
 export const jobEnv = env => Object.fromEntries(Object.entries(env).filter(([k]) => JOB_ENV.includes(k) || GIT_CONFIG_RE.test(k)));
-const listed = (repos, name) => Object.hasOwn(repos ?? {}, name) ? repos[name] : undefined;
-/**
- * The keys of a job, by the address that is cloned. The short name a job sends is only its word, so it never counts here. An entry
- * of repoKeys is an owner/name, or a short name this machine's own list maps to an address.
- */
-export const keyNames = (config, address) => [...new Set([...(config.keys ?? []), ...Object.entries(config.repoKeys ?? {})
-	.filter(([name]) => sameAddress(name.includes('/') ? name : listed(config.service?.repos, name), address)).flatMap(([, names]) => names)])].filter(n => !NEVER_A_KEY.test(n));
+// The keys of a job: every key of the vault (./keys.mjs all), the same for every job, less a name that is never a key.
+export const jobKeys = given => Object.fromEntries(Object.entries(given ?? {}).filter(([n]) => !NEVER_A_KEY.test(n)));
 
 const SHAPES = globalShapes();
 function mask(text, values) {
@@ -128,7 +127,7 @@ export function runArgs(body, dir) {
 }
 
 /**
- * config: { stateDir, scratch, slots, callSlots?, keys, repoKeys, service: { repos } }. checkouts: ./checkout.mjs. keys: ./keys.mjs. health and preflight resolve
+ * config: { stateDir, scratch, slots, callSlots?, service: { repos } }. checkouts: ./checkout.mjs. keys: ./keys.mjs. health and preflight resolve
  * to the list of what is wrong: health for /health, preflight before each job (the keys are read by the job itself). secrets: the
  * logins' values, a list that may fill later; no answer or log line shows one. lender: ./gh-lend.mjs, or none.
  */
@@ -298,12 +297,10 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 			}
 			if (signal.aborted) return fail('cancelled before it started');
 			// Keys are read at the start of every job, so a changed key reaches this one with no restart.
-			const names = keyNames(config, job.address);
-			given = await keys.load(names).catch(() => null);
-			if (!given) { given = {}; return fail('the keys could not be read'); }
+			let why = null;
+			given = await Promise.resolve(keys?.all ? keys.all() : {}).then(jobKeys, e => { why = String(e?.message ?? e); return null; });
+			if (!given) { given = {}; return fail(`the keys could not be read: ${why}`); }
 			job.secrets.push(...Object.values(given));
-			const missing = names.filter(n => !(n in given));
-			if (missing.length) return fail(`key ${missing.join(', ')} is missing`);
 			const childEnv = { ...jobEnv(env), ...given, ...(work?.env ?? {}), CELL_SECRET_NAMES: Object.keys(given).join(' '), CELL_JOB_SETTINGS: settingsFile(job) };
 			// A call builds nothing in the folder the repositories' builds share, and reads no instruction file of the machine.
 			if (!work) { delete childEnv.CARGO_TARGET_DIR; childEnv.CLAUDE_CODE_DISABLE_CLAUDE_MDS = '1'; }
@@ -496,6 +493,24 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 		return send({ status: 200, body: { jobId: id, state: 'delivered' } });
 	}
 
+	// One command of a question the owner pressed (src/command-run.mjs). The press is proved by the engine's signature with the shared token.
+	async function postCommand(req, res, send) {
+		const raw = await readBody(req);
+		if (raw === null) return send(refuse(413, 'the body is too big'));
+		let b;
+		try { b = JSON.parse(raw); } catch { return send(refuse(400, 'body is not JSON')); }
+		const canon = b?.canon, n = b?.n;
+		if (!canon || !Array.isArray(canon.commands) || !Number.isInteger(n) || typeof canon.commands[n] !== 'string') return send(refuse(400, 'canon.commands and n name the command to run'));
+		const fault = pressFault(token, b.press, canon, now());
+		if (fault) return send(refuse(403, fault, { code: 'no_press' }));
+		if (config.commandFolders && canon.folder != null && !(canon.folder in config.commandFolders)) return send(refuse(403, `this machine has no folder named ${canon.folder}`, { code: 'no_folder' }));
+		const ac = new AbortController();
+		res.on('close', () => { if (!res.writableEnded) ac.abort(); });
+		const idleMs = Number.isInteger(b.idleMs) && b.idleMs >= 1000 && b.idleMs <= IDLE_MS ? b.idleMs : IDLE_MS;
+		const out = await runStep({ argv: argvOf(canon.commands[n]), cwd: config.commandFolders?.[canon.folder] ?? config.scratch ?? undefined, env: childEnv(env), idleMs, signal: ac.signal, clean: t => cleanText(t, secrets) });
+		return send({ status: 200, body: { ok: out.code === 0, ...out } });
+	}
+
 	// The body, or null when it is over the limit.
 	const readBody = req => new Promise(resolve => {
 		let size = 0;
@@ -546,6 +561,7 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 		}
 		if (m && get && !m[2]) return getJob(m[1], url, res, send);
 		if (m && req.method === 'POST' && m[2]) return action(m[1], m[2], url, req, res, send);
+		if (req.method === 'POST' && route === '/command') return postCommand(req, res, send);
 		if (req.method === 'POST' && route === '/run') return postRun(req, res, send);
 		return send(refuse(404, 'not found'));
 	}

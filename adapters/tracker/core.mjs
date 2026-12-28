@@ -9,6 +9,7 @@ import { exec } from '../exec.mjs';
 import { writeStatus, stopNote, PARKED, STOP_WHY, STOP_CAUSES } from '../../src/status-write.mjs';
 import { http } from '../outbound.mjs';
 import { asksLook } from '../../src/roles.mjs';
+import { auditTitle } from '../../src/audit-shape.mjs';
 import { knownRepo } from '../../src/repo-key.mjs';
 
 export const ADAPTER_STAGES = ['alpha', 'stable'];
@@ -23,6 +24,10 @@ export const stableId = key => { const h = createHash('sha256').update(key).dige
 // "Todo" and "To Do" are one status. A status nothing maps is held and named by `unmapped`, so the engine asks about it once.
 // `out` maps an engine stage to a tracker status name; null writes nothing.
 export const statusKey = name => String(name ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
+// A write by a name the team lacks fits each state of the same Linear type whose name holds no ticket (never Triage, blocked,
+// review, waiting, hold: a ticket filed there would sit for ever). One fit is taken; two or more are an ask: nothing is written.
+const TYPE_OF = { todo: 'unstarted', inprogress: 'started', done: 'completed', canceled: 'canceled', cancelled: 'canceled', backlog: 'backlog' };
+export const alike = (status, s) => s.type === TYPE_OF[statusKey(status)] && !/triage|block|review|wait|hold|pause/i.test(s.name);
 // `set(overrides)` swaps the overrides in place (PUT /api/statuses): every reader of the map sees them at once, with no restart.
 export function statusMap(defaults, overrides = {}) {
   // Backlog is parked, not stopped: nobody started the ticket, so no config may map it to a stop (a stopped ticket reads as
@@ -80,7 +85,7 @@ export function ticketRules({ jobLabels = {}, defaultJob = 'build', designJob = 
     jobOf(labels, text = null) {
       for (const n of labels) if (Object.hasOwn(jobLabels, n)) return jobLabels[n];
       const tagged = labels.find(n => n.startsWith('job:'));
-      return tagged ? tagged.slice(4) : designJob && text && asksLook(text) ? designJob : defaultJob;
+      return tagged ? tagged.slice(4) : designJob && text && asksLook(text) && !auditTitle(text) ? designJob : defaultJob;
     },
   };
 }
@@ -122,6 +127,24 @@ export async function putFile(fetchImpl, url, { type, data, headers = [] }) {
   if (!url) throw new Error('the tracker gave no upload address');
   const r = await fetchImpl(url, { method: 'PUT', headers: { 'content-type': type, 'cache-control': 'public, max-age=31536000', ...Object.fromEntries((headers ?? []).map(h => [h.key, h.value])) }, body: data });
   if (!r.ok) throw new Error(`the upload answered ${r.status}`);
+}
+
+// A file's bytes read from a tracker's own upload host with the tracker's key, at most `max` of them. The key goes to that host
+// only: another address is refused and a redirect is not followed. Each refusal says why in words the ticket can show.
+export async function getFile(fetchImpl, url, { host, key, max, timeoutMs = 120_000 }) {
+  const to = new URL(url);
+  if (to.protocol !== 'https:' || to.hostname !== host) throw new Error(`its address is not on ${host}`);
+  const large = () => new Error(`too large (at most ${max / 1024 / 1024} MB)`);
+  let r;
+  try { r = await fetchImpl(url, { headers: { authorization: key }, redirect: 'error', signal: AbortSignal.timeout(timeoutMs) }); }
+  catch { throw new Error('the upload host did not answer'); }
+  if (!r.ok) throw new Error(`the upload host answered ${r.status}`);
+  if (Number(r.headers.get('content-length') ?? 0) > max) throw large();
+  const parts = []; let size = 0;
+  try { for await (const part of r.body ?? []) { if ((size += part.length) > max) break; parts.push(part); } }
+  catch { throw new Error('the download broke off'); }
+  if (size > max) throw large();
+  return { data: Buffer.concat(parts), type: String(r.headers.get('content-type') || 'application/octet-stream').split(';')[0].trim() };
 }
 
 // One HTTP door to the tracker with its rate limit. A rate limit never sleeps the caller (the loop or a job): the call
@@ -425,7 +448,7 @@ export async function pushStages({ db, name, out, intentOut = {}, pushFrom = 'no
     if (statusKey(status) !== statusKey(out.done) && ((db.ticket(id) && signOf(db.ticket(id), x => db.ticket(x), x => db.children(x))) || (!owned && await inBacklog?.(id)))) { if (!owned) owe(id); return false; }
     const wrote = await writeStatus({ db, moveTo, comment, id, status, cause: why.cause ?? 'stage', by: why.by, text: why.text, ref: why.ref, current: now, stopped: out.stopped });
     if (wrote === 'kept' || wrote === 'refused') { db.kvDelete(`${name}:last:${id}`); return true; }
-    db.kv(`${name}:last:${id}`, wrote ? statusKey(status) : ''); // the tracker already reads it as closed, or the write was not sent (one alarm)
+    db.kvJson(`${name}:last:${id}`, wrote ? statusKey(status) : ''); // the tracker already reads it as closed, or the write was not sent (one alarm)
     if (!wrote) db.addEntry({ ticket: id, kind: 'finding', key: `nostate:${scopeOf(id)}:${status}`, body: { error: `${name}: team ${scopeOf(id)} has no workflow state "${status}": map it in states.out` } });
     else if (read) apply(id, await read(id));
     return true;
@@ -446,7 +469,7 @@ export async function pushStages({ db, name, out, intentOut = {}, pushFrom = 'no
       } else if (out[e.body.stage]) {
         // A status equal to the last one pushed for this ticket reads and writes nothing (a waiting-to-running flip maps to In Progress again).
         const to = out[e.body.stage];
-        if (statusKey(to) !== statusKey(out.done) && db.kv(`${name}:last:${e.ticket}`) === statusKey(to)) { keep(e.seq); continue; }
+        if (statusKey(to) !== statusKey(out.done) && db.kvJson(`${name}:last:${e.ticket}`) === statusKey(to)) { keep(e.seq); continue; }
         await move(e.ticket, to);
       }
     } catch (err) {

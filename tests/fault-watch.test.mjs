@@ -177,6 +177,13 @@ test('the result of a fault fix gives faultTest, in a file the change holds', ()
   assert.deepEqual(parseResult(`RESULT: ${JSON.stringify({ status: 'done', result: 'ok', faultTest: TEST, leftOut: [] })}`, { build: true }).faultTest, TEST);
 });
 
+test('a RESULT line with "faultTest": null is read, and the faultTest check names the missing test', () => {
+  const line = `RESULT: ${JSON.stringify({ status: 'done', result: 'ok', faultTest: null, leftOut: [] })}`;
+  const got = parseResult(line, { build: true });
+  assert.equal(got.faultTest, undefined);
+  assert.match(faultTestFault(got, [TEST.file]), /faultTest: required/);
+});
+
 test('faults --closed-early is listed in outcome-factory help and in the faults usage', async () => {
   const { execFileSync } = await import('node:child_process');
   const { join, dirname } = await import('node:path');

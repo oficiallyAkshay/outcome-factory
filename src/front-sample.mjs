@@ -19,20 +19,45 @@ export function countDifferences(held, rows) {
   return rows.filter(r => JSON.stringify(r) !== JSON.stringify(held.get(r.id))).length + [...held.keys()].filter(id => !ids.has(id)).length;
 }
 
+// A list read in pages, every page at one change number: a board that moves between two pages would shift rows from one page to the
+// next, and the read would hold a row twice or not at all. `page(offset)` gives { change, rows }. It reads again up to `tries` times
+// and then gives the last read as it is.
+export async function readConsistent(page, size = 1000, tries = 5) {
+  let rows, change;
+  for (let t = 0; t < tries; t++) {
+    rows = []; change = null;
+    let steady = true;
+    for (;;) {
+      const a = await page(rows.length);
+      if (change !== null && a.change !== change) steady = false;
+      change = a.change; rows.push(...a.rows);
+      if (a.rows.length < size) break;
+    }
+    if (steady) break;
+  }
+  return { rows, change };
+}
+
 // `read()` gives { rows, change } from a fresh connection; `peek()` gives the board's change number alone.
 export function createSampler({ read, peek, now = Date.now, sleep = timeSleep, pollMs = 100 }) {
   const s = { held: new Map(), heldChange: 0, behindSince: null, last: null };
   s.fill = async () => { const { rows, change } = await read(); s.held = new Map(rows.map(r => [r.id, r])); s.heldChange = change; };
   // One stream message, as a window applies it: `ticket` sets a row; `board` and `reset` read the list again.
-  s.apply = async (id, event, data) => {
+  // One message at a time, in the order they came: a read for a `board` message must not end after a later `ticket` message and overwrite it.
+  let queue = Promise.resolve();
+  s.apply = (id, event, data) => (queue = queue.catch(() => {}).then(() => step(id, event, data)));
+  const step = async (id, event, data) => {
     if (event === 'ticket') { s.held.set(data.id, data); s.heldChange = Math.max(s.heldChange, Number(id) || 0); }
     else if (event === 'board' || event === 'reset') await s.fill();
     else if (Number(id) > s.heldChange) s.heldChange = Number(id);
   };
+  // The stream came back after it dropped: what changed while it was away never arrives, so the board is read again.
+  s.reconnected = () => s.apply('0', 'reset', {});
   // A sample, or null when the board did not change since the last one. While the held board is behind it waits up to BEHIND_MS for the
   // stream to arrive; a row that still differs, or a board behind for longer, is a bad reading.
   s.sample = async () => {
     const board = await peek();
+    await queue.catch(() => {});
     if (board === s.last) return null;
     if (board > s.heldChange && s.behindSince == null) s.behindSince = now();
     let full, d;

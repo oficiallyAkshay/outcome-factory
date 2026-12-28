@@ -27,6 +27,7 @@ import { engineRepo } from './fixes.mjs';
 import { repoFrom, knownRepo } from './child.mjs';
 import { revertRepo } from './watch.mjs';
 import { handParked, commentSince, HAND_QUIET_MS } from './hand-park.mjs';
+import { reEscape } from './text.mjs';
 
 const DROP = 'Drop it', NOW = 'Do them now', DROP_ALL = 'Drop them', KEEP = 'Leave them parked', UNBLOCK = 'Drop the blocker', WAIT = 'Keep waiting';
 const open = t => !!t && !settled(t) && !CLOSED_TICKET.includes(t.intent);
@@ -130,7 +131,7 @@ function streamRule(db, L, B, idx, adapters, rules, todo) {
 
 // The repositories a ticket's title and text name, each as a whole name (api, not web-api), the one named first in the text first:
 // a "Repository:" line at the top beats a name the text mentions in passing further down.
-const escape = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const escape = reEscape;
 export const namedRepos = (t, repos) => {
   const text = `${t.title ?? ''}\n${t.body ?? ''}`;
   const at = r => text.search(new RegExp(`(^|[^\\w.-])${escape(r)}(?![\\w-])`, 'i'));
@@ -226,6 +227,9 @@ function parkedRule(db, L, B, idx, adapters, rules, todo) {
   // sixth of its time walking them again).
   const view = db.board?.();
   const memo = view?.byId === idx.byId ? (view.leaves ??= new Map()) : new Map();
+  // The outcomes whose open work is all parked read tickets, outcomes and the lanes' modes alone: kept until a ticket or an outcome changes.
+  const modes = [...L.lanes, ...L.pools].map(l => `${l.id}:${modeOf(l)}`).join(',');
+  const found = () => {
   const stuck = new Map();
   for (const { id } of db.outcomes()) {
     const x = idx.byId.get(id);
@@ -235,6 +239,9 @@ function parkedRule(db, L, B, idx, adapters, rules, todo) {
     const leaves = [...leavesOf(id, idx, memo)].sort();
     if (leaves.every(l => l !== id && idx.byId.get(l).intent === 'held' && !idx.byId.get(l).signed && under(l, id, idx))) stuck.set(id, leaves);
   }
+    return stuck;
+  };
+  const stuck = view?.byId === idx.byId && db.viewMemo ? db.viewMemo(`parkedSets:${modes}`, ['tickets', 'outcomes'], found) : found();
   for (const [id, leaves] of stuck) {
     if ([...stuck.keys()].some(o => o !== id && under(id, o, idx))) continue;
     const x = idx.byId.get(id), set = leaves.join(',');
@@ -270,10 +277,14 @@ export const latestEnded = (db, id) => db.runsOf(id).filter(r => !OPEN_RUN.inclu
 export const failedBlocker = (db, id, x) => !!x && x.stage === 'stopped' && !cancelled(x) && latestEnded(db, id)?.state === 'failed';
 function blockerRule(db, idx, adapters, rules, todo) {
   const stuckOn = (x, id) => failedBlocker(db, id, x);
-  for (const t of idx.all) {
-    if (!t.blockers?.length || !['new', 'ready'].includes(t.stage) || !open(t) || t.intent === 'held' || db.openQuestion(t.id)) continue;
+  // The tickets that wait on a blocker are read from tickets alone, so the board view keeps them until a ticket changes.
+  const view = db.board?.();
+  const waiting = view?.byId === idx.byId ? (view.blockWaiters ??= idx.all.filter(t => t.blockers?.length && ['new', 'ready'].includes(t.stage) && open(t) && t.intent !== 'held')) : idx.all;
+  for (const t of waiting) {
+    if (!t.blockers?.length || !['new', 'ready'].includes(t.stage) || !open(t) || t.intent === 'held') continue;
     const b = (t.blockers ?? []).find(id => stuckOn(idx.byId.get(id), id) && !db.keyed(`unstick:${t.id}:`).some(e => e.key.endsWith(':blocker') && setOf(e) === id));
-    if (!b) continue;
+    // The open question is read last: it is a read of the database for each waiter, and most waiters have no stopped blocker.
+    if (!b || db.openQuestion(t.id)) continue;
     const x = idx.byId.get(b);
     // A fix ticket the engine filed for a failed step that itself stopped holds nothing: the blocker comes off and the step runs again. No question.
     if (db.keyed('diagnose:').some(e => e.kind === 'made' && e.body?.id === b)) {

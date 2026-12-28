@@ -22,6 +22,8 @@ only what is its tracker's own.
 
 ## How to write an adapter
 
+Each adapter also exports a `descriptor`, and `index.mjs` lists them: the one place the engine, setup and the fault counts learn a tracker's kind, connector word, key variable and factory. Add your file's descriptor to that list with one line.
+
 1. Make `adapters/tracker/<name>.mjs` with a factory, `<name>(options) -> adapter`. Keep in it only what is your
    tracker's own: sign-in (the key and the team), the status defaults, the poll timing (`pollSeconds`), the API calls,
    and `toTicket` (one tracker item to one engine ticket).
@@ -92,6 +94,7 @@ An adapter is a plain object made by a factory: `linear(options) -> adapter`.
 | `hook` | no | The webhook door at `/hooks/<name>`: `{ name, signature(headers), event(body, { db, headers, now }) }`. `signature` names the header that carries the body's HMAC; `event` turns one signed body into one event, `null` (ignored) or `{ refuse }` (a replay). |
 | `toTicket(item)` | no | Maps one tracker item to an engine ticket. Exported so tests and tools can use it. |
 | `create({ title, body, parent, blockers, job, kind, key, repo })` | yes | Files a ticket under an outcome. `kind: 'gate'` files a gate. A filed ticket always starts in To Do, never in Backlog: only the owner parks. `repo` names its repository (Linear: the `repo:<name>` label). |
+| `files(ticketId)`, `download(url, max)` | no | The files the ticket holds in the tracker (`files`: `{ url, name }`) and the bytes of one (`download`: `{ data, type }`, at most `max`), read with the tracker's key from its own upload host only. The engine keeps them on the ticket before an agent step (src/ticket-files.mjs); a file it cannot read stops the step. Linear: links to `uploads.linear.app` in the text and attachments. |
 | `roles(ticketId)` | no | The roles of a ticket, as a list of names. A ticket with `audit-pick` or `owner-review` sends its findings to the owner as a pick before they are filed. Linear reads them from the role-record link attachments; the local board reads `role:` labels. A read that fails throws. |
 | `setRepo(ticketId, repo)` | no | Records the repository the engine took for a ticket (Linear: the `repo:<name>` label, any other `repo:` label removed). |
 | `setStream(ticketId, stream)` | no | Records the work stream of an outcome as its `stream:<id>` label, any other `stream:` label removed. `create` takes `stream` too. |

@@ -24,16 +24,18 @@ function rig(db, { slots = 2, total = 5 } = {}) {
   writeFileSync(join(dir, 'job'), '#!/bin/sh\nexec sleep 30\n', { mode: 0o755 }); // a job that starts and writes nothing
   const ctl = createController(db, { lanes: [{ id: 'x', key: 'repo', values: ['x'], slots: total }], slots: total, runbooks: { build }, code: {}, adapters: { agent: { remoteSlots: remote } }, process: { db: join(dir, 'none.db'), engine: join(dir, 'none.mjs'), node: join(dir, 'job') }, log: l => logs.push(l) });
   const run = id => { db.upsertTicket(T(id)); assert.ok(db.startRun({ id: `${id}#1`, ticket: id, job: 'build', lane: 'x', ttl: 60_000, runbook: build })); return `${id}#1`; };
-  // A run held at its make step by a short fault whose retry time is due; `far`: the fault of a job the other machine did not take.
+  // A run held at its make step by a short fault whose retry time is due, that failed on the other machine, so this machine is its
+  // next place; `far`: the fault of a job the other machine did not take, which is no failure of the run (the machine was down).
   const waiting = (id, far = false) => {
     const r = run(id);
     db.setStep(r, 'build/make', 'waiting', { retryAt: db.now() + 5, tries: 0, faults: 1, kind: 'transient', error: far ? 'the other machine took no job' : 'cannot lock ref', ...(far && { remote: true }), until: { kind: 'time', at: db.now() + 5 } });
     assert.ok(db.moveRun(r, ['running'], 'waiting'));
+    if (!far) db.kvJson(`failedat:${r}`, [{ at: 'other', why: 'its job was refused' }]);
     return r;
   };
-  const local = () => cellView(db, { remote, total }).local.filter(Boolean).length;
+  const busyHere = () => cellView(db, { remote, total }).local.filter(Boolean).length;
   const states = ids => ids.map(id => db.run(id).state).sort();
-  return { ctl, remote, total, dir, logs, run, waiting, local, states };
+  return { ctl, remote, total, dir, logs, run, waiting, busyHere, states };
 }
 const end = async w => { await w.ctl.shutdown({ grace: 0 }); rmSync(w.dir, { recursive: true, force: true }); };
 
@@ -44,7 +46,7 @@ test('with 3 local slots and 2 in use, three runs that go on in the same pass le
   for (let i = 0; i < 20; i++) db.now(); // the retry times pass
   await w.ctl.tick();
   assert.deepEqual(w.states(ids), ['running', 'running', 'running', 'waiting', 'waiting'], w.logs.join('\n'));
-  assert.equal(w.local(), 3, 'GET /api/cells shows no more local runs than the local cells');
+  assert.equal(w.busyHere(), 3, 'GET /api/cells shows no more local runs than the local cells');
   assert.equal(w.logs.filter(l => /waits for a free local cell: 3 of 3 in use/.test(l)).length, 2, w.logs.join('\n'));
   // The next pass, with that job still starting, starts none.
   await w.ctl.tick();
@@ -53,11 +55,11 @@ test('with 3 local slots and 2 in use, three runs that go on in the same pass le
   assert.ok(db.moveRun(ids[0], ['running'], 'done'));
   await w.ctl.tick();
   assert.deepEqual(w.states(ids), ['done', 'running', 'running', 'running', 'waiting']);
-  assert.equal(w.local(), 3);
+  assert.equal(w.busyHere(), 3);
   await end(w);
 });
 
-test('a job the other machine does not take waits for a local slot when none is free', async () => {
+test('a job the other machine does not take waits for the other machine, and takes no free local slot', async () => {
   const db = open(':memory:', { now: clock() });
   const w = rig(db, { slots: 2, total: 3 }); // 1 local cell
   db.kv(DOWN, db.now() + 1_000_000); // the other machine takes no new run for a while
@@ -65,14 +67,18 @@ test('a job the other machine does not take waits for a local slot when none is 
   const back = [w.waiting('f1', true), w.waiting('f2', true)]; // their jobs were not taken: no place, the retry is due at once
   for (let i = 0; i < 20; i++) db.now();
   await w.ctl.tick();
-  assert.deepEqual(w.states(back), ['waiting', 'waiting'], 'neither goes on here: the local cell is in use');
-  assert.equal(w.local(), 1);
-  // The cell frees: one of the two takes it in that pass, and the other still waits.
+  assert.deepEqual(w.states(back), ['waiting', 'waiting'], 'neither goes on here');
+  assert.equal(w.busyHere(), 1);
+  // The cell frees: a machine that is down is no failure of the run, so both still wait for it.
   assert.ok(db.moveRun(a, ['running'], 'done'));
   await w.ctl.tick();
-  assert.deepEqual(w.states(back), ['running', 'waiting'], w.logs.join('\n'));
-  assert.equal(w.local(), 1, 'never 2 local runs in 1 local cell');
+  assert.deepEqual(w.states(back), ['waiting', 'waiting'], w.logs.join('\n'));
+  assert.equal(w.busyHere(), 0, 'the free local cell stays free');
   assert.deepEqual(back.map(id => db.kv(`${PLACE}${id}`)), [null, null], 'neither was placed on the machine that is held');
+  // The hold ends: both go to the other machine.
+  db.kvDelete(DOWN);
+  await w.ctl.tick();
+  assert.deepEqual(back.map(id => db.kv(`${PLACE}${id}`)), ['remote', 'remote'], w.logs.join('\n'));
   await end(w);
 });
 

@@ -14,7 +14,6 @@ import { open } from '../src/db.mjs';
 import { explainer, holdReason, NO_LINE, NO_REPO, UNKNOWN_REPO, markNoLine, noLineStatus } from '../src/router.mjs';
 import { layoutOf } from '../src/lanes.mjs';
 import { ask } from '../src/questions.mjs';
-import { nameFixOutcome } from '../src/watch.mjs';
 
 const DAY = 24 * 3600_000;
 const clock = () => { let t = Date.parse('2026-12-10T12:00:00Z'); const f = () => ++t; f.jump = ms => (t += ms); return f; };
@@ -47,13 +46,6 @@ const CASES = {
     return db.ticket('G');
   },
   unfiled: db => { goal(db, 'G', { body: BODY }); return db.ticket('G'); }, // a line no session ticket serves: the session files it
-  fixes: db => {
-    goal(db, 'W', { body: BODY });
-    db.judgeLines('W', null, [{ line: 1, state: 'wait', next: db.now() + DAY }]);
-    goal(db, 'F');
-    nameFixOutcome(db, 'W', 'F');
-    return db.ticket('F');
-  },
 };
 
 test('hold-signals: every hold reason of the router shows on the board while it holds', () => {

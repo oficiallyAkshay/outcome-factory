@@ -1,15 +1,26 @@
-// Where a job's keys come from, behind one interface: load(names) -> { NAME: value }. The receiver asks at the start of every
-// ticket, so a key that changed reaches the next ticket with no restart. A key is never printed, logged or stored.
-//   env      the keys are variables of this process (Railway Variables). Used until the vault is chosen.
-//   connect  1Password Connect, on the private network: OP_CONNECT_HOST, OP_CONNECT_TOKEN, OP_VAULT (the vault's id or name). One
-//            item per key, titled with the key's name; its `credential` field (else `password`) is the value. With OP_ITEM, one
-//            item holds them all, each a field with the key's name. CELL_KEY_ITEMS ({ NAME: title } or { NAME: [titles] }) names the item of a
-//            key that has its own; the values of a list are joined by commas, in its order, and one that is missing leaves out the key.
+// Where a job's keys come from. Every job gets every key of the one vault the cell reads: there is no list of names and no map of
+// which repository or job may have which key. The receiver asks at the start of every ticket, so a key that changed reaches the
+// next ticket with no restart. A key is never printed, logged or stored.
+//   connect  1Password Connect, on the private network: OP_CONNECT_HOST, OP_CONNECT_TOKEN, OP_VAULT (the vault's id or name). Each
+//            item whose title is a variable name (capitals, digits and _, not first a digit) is one key of that name; its
+//            `credential` field (else `password`) is the value. With OP_ITEM, each field of that one item whose label is a variable
+//            name is a key too. An item with another title (a login, a GitHub App, a note) is not a key.
+//   env      the three settings are not all set: the cell reads no vault, and a job gets no key. Its logins (login-items.mjs)
+//            may still be variables of this process, read by name.
+// Never a key: a name that starts CELL_, OP_, ANTHROPIC_ or CLAUDE_CODE_OAUTH, the cell's logins (CELL_LOGIN_ITEMS), its GitHub
+// Apps (CELL_GH_READ_APPS), and a value that is the cell's own token or the key server's sign-in.
+// The engine uses the same rule for a step on its own machine (adapters/agent/vault-keys.mjs): isKey and keyValue are the one rule.
+const NAME = /^[A-Z_][A-Z0-9_]*$/;
+const NEVER_A_KEY = /^(CELL_|OP_|ANTHROPIC_|CLAUDE_CODE_OAUTH)/;
+export const isKey = n => typeof n === 'string' && NAME.test(n) && !NEVER_A_KEY.test(n);
+// The value of a key item: its `credential` field, else its password field.
+export const keyValue = i => { const fs = i?.fields ?? []; return (fs.find(x => x.id === 'credential' || x.label === 'credential') ?? fs.find(x => x.purpose === 'PASSWORD'))?.value; };
+
 export function envKeys(env = process.env) {
-	return { kind: 'env', ping: async () => true, load: async names => Object.fromEntries(names.filter(n => env[n] !== undefined && env[n] !== '').map(n => [n, env[n]])) };
+	return { kind: 'env', ping: async () => true, load: async names => Object.fromEntries(names.filter(n => env[n] !== undefined && env[n] !== '').map(n => [n, env[n]])), all: async () => ({}), readable: async () => false };
 }
 
-export function connectKeys({ host, token, vault, item: shared, items = {}, fetchImpl = fetch, timeoutMs = 10_000 }) {
+export function connectKeys({ host, token, vault, item: shared, skip = {}, fetchImpl = fetch, timeoutMs = 10_000 }) {
 	const call = async path => {
 		const r = await fetchImpl(`${host.replace(/\/$/, '')}${path}`, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(timeoutMs) });
 		if (!r.ok) throw new Error(`the key server answered ${r.status}`);
@@ -20,30 +31,60 @@ export function connectKeys({ host, token, vault, item: shared, items = {}, fetc
 		if (!id) id = (await call(`/v1/vaults?filter=${encodeURIComponent(`name eq "${vault.replace(/"/g, '')}"`)}`))[0]?.id ?? vault;
 		return id;
 	};
+	const items = async () => `/v1/vaults/${encodeURIComponent(await vaultId())}/items`;
 	const named = async title => {
-		const at = `/v1/vaults/${encodeURIComponent(await vaultId())}/items`;
+		const at = await items();
 		const found = await call(`${at}?filter=${encodeURIComponent(`title eq "${title.replace(/"/g, '')}"`)}`);
 		return found.length ? call(`${at}/${found[0].id}`) : null;
 	};
-	const valueOf = i => { const fs = i?.fields ?? []; return (fs.find(x => x.id === 'credential' || x.label === 'credential') ?? fs.find(x => x.purpose === 'PASSWORD'))?.value; };
+	const valueOf = keyValue;
+	const titles = new Set(skip.titles ?? []), values = new Set((skip.values ?? []).filter(Boolean));
+	let lastOk = null; // the last read of the vault: true it worked, false it failed, null none yet
 	return {
 		kind: 'connect',
 		ping: async () => { try { await call('/health'); return true; } catch { return false; } },
+		// Named items, for the Mac's own start (its token and GitHub token): a name with no item is left out.
 		load: async names => {
-			const out = {}, all = shared && names.some(n => !Object.hasOwn(items, n)) ? await named(shared) : null;
+			const out = {}, all = shared ? await named(shared) : null;
 			for (const name of names) {
-				const own = Object.hasOwn(items, name) ? [items[name]].flat() : null;
-				const values = own ? await Promise.all(own.map(async t => valueOf(await named(t)))) : [shared ? (all?.fields ?? []).find(x => x.label === name)?.value : valueOf(await named(name))];
-				if (values.length && values.every(Boolean)) out[name] = values.join(',');
+				const value = shared ? (all?.fields ?? []).find(x => x.label === name)?.value : valueOf(await named(name));
+				if (value) out[name] = value;
 			}
 			return out;
+		},
+		// Every key of the vault. A read that fails throws with the reason, never a value.
+		all: async () => {
+			try {
+				const at = await items();
+				const list = (await call(at)).filter(i => typeof i?.title === 'string' && (isKey(i.title) || i.title === shared) && !titles.has(i.title));
+				const read = await Promise.all(list.map(async i => [i.title, await call(`${at}/${encodeURIComponent(i.id)}`)]));
+				const out = {};
+				for (const [title, item] of read) {
+					if (title === shared) { for (const f of item?.fields ?? []) if (typeof f.label === 'string' && isKey(f.label) && f.value) out[f.label] ??= f.value; continue; }
+					const v = valueOf(item);
+					if (v) out[title] = v;
+				}
+				for (const [k, v] of Object.entries(out)) if (values.has(v) || titles.has(k)) delete out[k];
+				lastOk = true;
+				return out;
+			} catch (e) {
+				lastOk = false;
+				throw new Error(`the vault ${vault} could not be read: ${String(e?.message ?? e).replace(/\s+/g, ' ').slice(0, 200)}`);
+			}
+		},
+		// For the sheet: true when a read worked last time, else when a read of the vault's list works now.
+		readable: async () => {
+			if (lastOk) return true;
+			try { await call(await items()); return true; } catch { return false; }
 		},
 	};
 }
 
-// The names a job may be given: a service lists them in config.service.keys; nothing else is ever read from the store.
+const listOf = text => { const t = String(text ?? ''); return t.split(t.includes(',') ? ',' : /\s+/).map(n => n.trim()).filter(Boolean); }; // as login-items.mjs reads it
+const appTitles = text => { try { return Object.values(JSON.parse(text || '{}')).filter(v => typeof v === 'string'); } catch { return []; } };
+
 export function keyProvider(env = process.env, fetchImpl = fetch) {
-	return env.OP_CONNECT_HOST && env.OP_CONNECT_TOKEN && env.OP_VAULT
-		? connectKeys({ host: env.OP_CONNECT_HOST, token: env.OP_CONNECT_TOKEN, vault: env.OP_VAULT, item: env.OP_ITEM, items: JSON.parse(env.CELL_KEY_ITEMS || '{}'), fetchImpl })
-		: envKeys(env);
+	if (!(env.OP_CONNECT_HOST && env.OP_CONNECT_TOKEN && env.OP_VAULT)) return envKeys(env);
+	const skip = { titles: [...listOf(env.CELL_LOGIN_ITEMS), ...appTitles(env.CELL_GH_READ_APPS)], values: [env.CELL_TOKEN, env.OP_CONNECT_TOKEN] };
+	return connectKeys({ host: env.OP_CONNECT_HOST, token: env.OP_CONNECT_TOKEN, vault: env.OP_VAULT, item: env.OP_ITEM, skip, fetchImpl });
 }

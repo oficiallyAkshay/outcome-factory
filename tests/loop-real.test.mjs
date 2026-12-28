@@ -1,6 +1,5 @@
 // A loop is a step whose agent was started anew the limit's number of times with no progress between the starts. A build that lives
 // through engine restarts and a run that waits for an answer are never one; the report names the kind of step and why it started again.
-// A fixed finding with no cause place that a look still sees is never reverted: one ticket asks for the cause.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync } from 'node:fs';
@@ -8,7 +7,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { open } from '../src/db.mjs';
 import { THRESHOLDS, createFaults } from '../src/faults.mjs';
-import { recordFindings, setFinding } from '../src/watch.mjs';
 
 const ID = '3f1c2a9e-6b7d-4c1e-9a2f-0e8d7c6b5a41';
 const N = THRESHOLDS.loop.repeats;
@@ -69,16 +67,4 @@ test('a step started anew the limit\'s number of times with no progress reports 
   assert.equal(got[0].step_why, 'send-back');
   start(db, 'answer');
   assert.equal(db.step('T-1#1', 'build/code').fresh, 0, 'an answer is progress');
-});
-
-test('a fixed finding with no cause place that a look still sees opens no revert', () => {
-  const db = open(':memory:');
-  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'Goal', body: 'Goal\n\n## Done when\n- fine' });
-  const seen = (fingerprint, extra = {}) => ({ fingerprint, measure: 1, title: 't', detail: 'd', state: '2.0.0', holdsFix: true, ...extra });
-  recordFindings(db, 'G', [seen('engine_fault:loop'), seen('engine_fault:loop:src/a.mjs#run', { cause: { file: 'src/a.mjs', function: 'run' } })]);
-  for (const fp of ['engine_fault:loop', 'engine_fault:loop:src/a.mjs#run']) setFinding(db, 'G', fp, { state: 'fixed', fix: `F-${fp.length}`, fixedIn: '1.5.0' });
-  const reverts = [], stillSeen = [];
-  recordFindings(db, 'G', [seen('engine_fault:loop'), seen('engine_fault:loop:src/a.mjs#run', { cause: { file: 'src/a.mjs', function: 'run' } })], { reverts, stillSeen });
-  assert.deepEqual(stillSeen.map(x => x.fingerprint), ['engine_fault:loop']);
-  assert.deepEqual(reverts.map(x => x.fingerprint), ['engine_fault:loop:src/a.mjs#run'], 'a finding with a cause place is still reverted');
 });

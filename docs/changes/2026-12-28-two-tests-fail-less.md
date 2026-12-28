@@ -1,0 +1,1 @@
+**Two tests no longer fail for reasons of their own.** The load test read every route once before its timed window, so a cold first read is not counted as the slowest one. A page load now closes its end of the browser's error pipe when the load ends; before, each load left one pipe open.
