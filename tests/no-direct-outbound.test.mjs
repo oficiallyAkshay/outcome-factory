@@ -55,6 +55,7 @@ const ALLOWED = {
   'src/push.mjs': 'sends the phone alert when an event happens; no timer sends it, and a refused push drops its subscription',
   'src/setup.mjs': 'install and doctor, run by hand: no timer reaches them',
   'src/signed-in-browser.mjs': 'starts the local signed-in browser and reads its debugging address: ' + LOCAL,
+  'src/keeper.mjs': 'reads the command line of the worker browser before it ends it, and talks to that browser only on 127.0.0.1: ' + LOCAL,
   'src/spillproof.mjs': 'runs the local Spillproof command before a repository goes public, from a job step: ' + JOB,
   'src/start-check.mjs': 'runs the owner\'s start check command before a job starts on this machine: ' + LOCAL,
   'src/steps.mjs': 'runs the commands of a step: ' + JOB,
