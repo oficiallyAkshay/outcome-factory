@@ -64,12 +64,24 @@ export function parseIsolated(text) {
   return new Set(text.split('\n').map(l => l.replace(/#.*/, '').trim()).filter(Boolean));
 }
 
-// The files of shard "part/count": every count-th file of the sorted list, so a file keeps its shard when it changes group.
-export function shardOf(files, spec) {
+// Each file's weight, from the stored table tests/shard-times.json (about seconds a file takes; a file not in it weighs 1).
+export const SHARD_TIMES = 'tests/shard-times.json';
+const readTimes = () => { try { return JSON.parse(readFileSync(SHARD_TIMES, 'utf8')); } catch { return {}; } };
+
+// The files of shard "part/count": the sorted list dealt heaviest first to the lightest shard, so the shards take about as long. The deal
+// depends only on the file names and the table, so a file keeps its shard until the table moves it.
+export function shardOf(files, spec, times = readTimes()) {
   if (!spec) return files;
   const [part, count] = spec.split('/').map(Number);
   if (!(count >= 1 && part >= 1 && part <= count)) throw new Error(`bad shard ${spec}: use part/count, such as 1/3`);
-  return [...files].sort().filter((_, i) => i % count === part - 1);
+  const w = f => (times[f] > 0 ? times[f] : 1);
+  const load = Array(count).fill(0), mine = [];
+  for (const f of [...files].sort().sort((a, b) => w(b) - w(a))) {
+    const i = load.indexOf(Math.min(...load));
+    load[i] += w(f);
+    if (i === part - 1) mine.push(f);
+  }
+  return mine.sort();
 }
 
 // The files that share one process, and the files that run alone.
