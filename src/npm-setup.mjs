@@ -30,7 +30,7 @@ export function npmFaults(npm) {
   return out;
 }
 export const fieldsOf = npm => ({ package: npm.package.trim(), repo: npm.repo.trim(), workflow: npm.workflow.trim(), environment: String(npm.environment ?? '').trim() });
-export const NPM_BACK = faults => `The npm setup question was refused: ${faults.join('; ')}. Ask only after your other release checks passed, and give the typed fields "npm": {"package","repo","workflow","environment"} (the environment may be empty). The engine writes the card text from them. Send the whole RESULT line again.`;
+export const NPM_BACK = faults => `The npm setup question was refused: ${faults.join('; ')}. Ask only after your other release checks passed, and give the typed fields "npm": {"package","repo","workflow","environment"} (the environment may be empty). The engine writes the card text from them. If this is not an npm setup question, send it again with "npm": false. Send the whole RESULT line again.`;
 
 // A question with no typed "npm" field that still asks about npm setup in its own words (npm trust, a trusted publisher, npm publish).
 const SETUP_WORDS = /\bnpm\s+trust\b|trusted[\s-]+publish|\bnpm\s+publish\b|npm\s+setup/i;
