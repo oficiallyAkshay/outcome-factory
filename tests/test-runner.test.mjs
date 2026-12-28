@@ -33,7 +33,7 @@ test('the isolated list, the shard and the split', async () => {
   assert.deepEqual(splitTests(files, isolated), { shared: ['tests/a.test.mjs', 'tests/c.test.mjs', 'tests/e.test.mjs'], alone: ['tests/b.test.mjs', 'tests/d.test.mjs'] });
   const parts = [1, 2, 3].map(p => shardOf(files, `${p}/3`));
   assert.deepEqual(parts.flat().sort(), files);
-  assert.deepEqual(parts[0], ['tests/a.test.mjs', 'tests/d.test.mjs']);
+  assert.deepEqual(parts[0], ["tests/a.test.mjs", "tests/d.test.mjs"]);
   assert.throws(() => shardOf(files, '4/3'), /bad shard/);
 });
 
@@ -294,4 +294,17 @@ test('a folder of another user in the temp folder is no leak', { skip: !process.
     assert.deepEqual(leftBehind([], dir), ['systemd-private-made-up']);
     assert.deepEqual(leftBehind([], dir, process.getuid() + 1), []);
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('the shards hold every test file once, and the stored table keeps the five Linux shards within 30 percent', async () => {
+  const { shardOf, allTests, SHARD_TIMES } = await import('../scripts/test.mjs');
+  const all = allTests();
+  for (const count of [3, 5]) {
+    const parts = Array.from({ length: count }, (_, i) => shardOf(all, `${i + 1}/${count}`));
+    assert.equal(parts.flat().length, all.length, 'the same number of files run as before');
+    assert.deepEqual(parts.flat().sort(), all);
+  }
+  const times = JSON.parse(readFileSync(SHARD_TIMES, 'utf8'));
+  const sums = Array.from({ length: 5 }, (_, i) => shardOf(all, `${i + 1}/5`).reduce((n, f) => n + (times[f] > 0 ? times[f] : 1), 0));
+  assert.ok(Math.max(...sums) <= Math.min(...sums) * 1.3, `shard weights ${sums}`);
 });
