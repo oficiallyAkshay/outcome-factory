@@ -7,6 +7,8 @@ import { DAY } from './time.mjs';
 import { familyOf, todoOf, cleanCause } from './alarm-classes.mjs';
 import { billingHold } from './router.mjs';
 import { FIX_TITLE } from './alarm-fix.mjs';
+import { readFacts as engineFacts } from './engine-facts.mjs';
+import { syncPauses } from './pause-record.mjs';
 import { ended } from './board-facts.mjs';
 
 export const CAUSE = 'push:cause:', RAN = 'push:alarms-ran', ACCEPTED = 'push:accepted', ACCEPTED_QUESTIONS = 'push:accepted:questions';
@@ -21,6 +23,7 @@ const causeOfRow = r => r.cause ?? r.key;
 // The alarms the engine itself keeps for an owner cause that has no writer of its own: every account spent, and a billing hold.
 export function reconcile(db, now = db.now()) {
   const until = db.capacityUntil();
+  syncPauses(db, { owner: engineFacts(db).paused === true, guard: db.guardReason(), capacity: until && until > now ? until : null });
   if (until && until > now) db.alarm({ key: CAPACITY_KEY, text: `Every account is spent: new runs wait until ${new Date(until).toISOString()}.` });
   else db.clearAlarm(CAPACITY_KEY);
   const repos = new Set(db.keyed('billing:').map(e => e.body?.repo ?? ''));

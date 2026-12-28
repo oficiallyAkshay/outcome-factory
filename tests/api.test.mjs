@@ -1459,3 +1459,21 @@ test('an answer keeps card and by only when the owner pressed a page or file car
   for (const id of ['R-sup', 'press-test', 'planted-pages']) assert.deepEqual([('by' in body(id)), ('card' in body(id))], [false, false], `${id} does not count`);
   srv.close();
 });
+
+test('a pause set with POST /api/config keeps who, when and why, shows them on /api/config and /api/stats, and ends with the pause', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-pauserec-'));
+  const file = join(dir, 'outcome-factory.json');
+  writeFileSync(file, JSON.stringify({ slots: 1 }));
+  const db = open();
+  const { srv, base } = await serve(db, { ...LANES, configFile: file });
+  try {
+    const post = body => fetch(`${base}/api/config`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    const r1 = await post({ paused: true, by: 'ana', why: 'rotating keys' }); assert.equal(r1.status, 200, await r1.text());
+    const cfg = await (await fetch(`${base}/api/config`)).json(), stats = await (await fetch(`${base}/api/stats`)).json();
+    for (const [a, b] of [[cfg.pauses, 'config'], [stats.pauses, 'stats']]) assert.deepEqual([b, a.length, a[0].who, a[0].why], [b, 1, 'ana', 'rotating keys']);
+    assert.ok(cfg.pauses[0].at > 0);
+    assert.equal(db.alarmRows().filter(r => r.key === 'pause:owner' && r.count > 0).length, 1);
+    await post({ paused: false });
+    assert.deepEqual((await (await fetch(`${base}/api/config`)).json()).pauses, []);
+  } finally { srv.close(); }
+});
