@@ -179,3 +179,20 @@ export async function runReaderTrial({ guard, dbFile, lanes = [{ id: 'main', cat
   if (switchOn && record.result === 'passed') { guard.turnOn('reader'); on = true; }
   return { record, on };
 }
+
+// At each engine start: the reader has no record yet (a first start, or none that passed) -> its trial runs on a copy of the board, one
+// at a time and at low priority, and on a pass switches the change on (the front process takes the port at the next start). A failed
+// record stays a day before the next try; a trial that throws leaves a failed record naming the cause. An owner's off is kept. Never throws.
+export async function readerTrialAtStart({ guard, run = runReaderTrial, now = Date.now, ...o }) {
+  try {
+    guard.register();
+    const e = guard.entry('reader');
+    if (guard.valid('reader') || e.override === 'off' || (e.record && now() - e.record.at < 24 * 60 * 60 * 1000)) return guard.active('reader') ? 'new' : 'old';
+    try { await run({ guard, now, ...o }); }
+    catch (err) {
+      if (!err.record) guard.record('reader', { checks: 0, mismatches: 0, error: String(err?.message ?? err).slice(0, 200) });
+      guard.reading('reader', { ok: false, detail: `the trial did not run: ${String(err?.message ?? err).slice(0, 120)}`, each: true });
+    }
+  } catch { /* the file cannot be written; the next start tries again */ }
+  return guard.active('reader') ? 'new' : 'old';
+}

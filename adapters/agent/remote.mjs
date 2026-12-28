@@ -313,7 +313,8 @@ export function remoteCall(o) {
   const call = { ...o, ...(drop.has('--steps') && { steps: false }), ...(drop.has('--caller') && { caller: undefined }), ...(drop.has('--address') && { address: undefined }), ...(drop.has('--secret-env') && !o.secretsNeeded && { secrets: undefined }) };
   return callOnce(call).catch(e => {
     const flag = e.refused ? optionalFlagIn(e.reason) : null;
-    if (!flag || !call[OPTIONAL.get(flag)] || (flag === '--secret-env' && o.secretsNeeded)) throw e;
+    if (flag === '--secret-env' && o.secretsNeeded) throw Object.assign(e, { secretsRefused: true }); // by design: the step runs on the engine machine, no fault of the job sender
+    if (!flag || !call[OPTIONAL.get(flag)]) throw e;
     DROPPED.set(key, new Map([...drop].map(f => [f, DROPPED.get(key).get(f)]).concat([[flag, at]])));
     return remoteCall(o);
   });
