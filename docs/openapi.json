@@ -1077,7 +1077,21 @@
               "resources": { "type": ["string", "null"] }
             }
           },
-          "runnerChanges": {
+          "pauses": {
+            "type": "array",
+            "description": "Each pause now on: who set it, when and why. A pause with no author shows who as unknown.",
+            "items": {
+              "type": "object",
+              "required": ["way", "who", "at", "why"],
+              "properties": {
+                "way": { "type": "string", "enum": ["owner", "guard", "capacity"] },
+                "who": { "type": "string" },
+                "at": { "type": "integer" },
+                "why": { "type": "string" }
+              }
+            }
+          },
+"runnerChanges": {
             "type": "array",
             "description": "GET only: the last 20 changes of the cell limits and the job runner setting, newest first; a change a build session asked for is refused and has refused: true.",
             "items": {
@@ -1252,6 +1266,31 @@
           "400": { "description": "No package name.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "401": { "description": "Missing or wrong token.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "403": { "description": "A build session sent it.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
+    "/api/tickets/{id}/npm": {
+      "post": {
+        "summary": "The owner's press on the npm card of a ticket's open question: Set up npm, or Try again from the failed step. It runs the setup of the card's package; each step shows on the question as body.npm (state, steps with label and state, url, canRun, why, error, run). A build session is refused.",
+        "security": [{ "bearer": [] }],
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": {
+          "202": { "description": "{ package, started }: the setup runs.", "content": { "application/json": { "schema": { "type": "object", "required": ["package", "started"], "properties": { "package": { "type": "string" }, "started": { "type": "boolean" } } } } } },
+          "403": { "description": "A build session sent it.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "404": { "description": "The ticket has no npm card open.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "409": { "description": "A setup of that package runs now, or it is done.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
+    "/api/tickets/{id}/npm/stop": {
+      "post": {
+        "summary": "Stop the running setup of the npm card of a ticket's open question: its npm process ends and the finished steps are kept. A build session is refused.",
+        "security": [{ "bearer": [] }],
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": {
+          "200": { "description": "{ package, stopped }: stopped is false when none ran.", "content": { "application/json": { "schema": { "type": "object", "required": ["package", "stopped"], "properties": { "package": { "type": "string" }, "stopped": { "type": "boolean" } } } } } },
+          "403": { "description": "A build session sent it.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "404": { "description": "The ticket has no npm card open.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
         }
       }
     },
@@ -4936,7 +4975,21 @@
                         }
                       }
                     },
-                    "capacity_until": {
+                    "pauses": {
+                      "type": "array",
+                      "description": "Each pause now on: who set it, when and why. A pause with no author shows who as unknown.",
+                      "items": {
+                        "type": "object",
+                        "required": ["way", "who", "at", "why"],
+                        "properties": {
+                          "way": { "type": "string", "enum": ["owner", "guard", "capacity"] },
+                          "who": { "type": "string" },
+                          "at": { "type": "integer" },
+                          "why": { "type": "string" }
+                        }
+                      }
+                    },
+"capacity_until": {
                       "type": [
                         "integer",
                         "null"
@@ -5858,7 +5911,7 @@
         }
       },
       "post": {
-        "summary": "Change some settings: { paused?, companions?, cards? }. The file is checked against the config schema and written whole; the engine reloads it without a restart (companions reach job processes only; the controller's own agent keeps its boot preset until a restart).",
+        "summary": "Change some settings: { paused?, by?, why?, companions?, cards? }. A new pause stores who (`by`), when and why (`why`), shows them as `pauses` here and in GET /api/stats, and raises one owner notice. The file is checked against the config schema and written whole; the engine reloads it without a restart (companions reach job processes only; the controller's own agent keeps its boot preset until a restart).",
         "requestBody": {
           "content": {
             "application/json": {
@@ -5867,6 +5920,8 @@
                 "additionalProperties": false,
                 "properties": {
                   "paused": { "type": "boolean" },
+                  "by": { "type": "string", "maxLength": 80, "description": "Who sets the pause; shown as unknown when left out." },
+                  "why": { "type": "string", "maxLength": 200, "description": "Why the pause is set." },
                   "cards": { "type": "object" },
                   "companions": { "type": "object" }
                 }

@@ -276,6 +276,8 @@ You do not need a shell on that Mac. When SSH to it is refused, send it the file
 
 The Mac's receiver makes these same checks itself each time it is asked for its sheet, and a flag in `sheet` no longer stands for a check: the browser counts when `OF_BROWSER_CDP` answers `/json/version`, the board when `<board folder>/state/work.db` is readable (`boardDir` in the settings, default `~/.outcome-factory/board`), the engine when `engine.address` answers `/api/cells` with `keptHere` (`engine.token` is the bearer token), the app when the `Info.plist` exists, and a long run when sleep is disabled and `sheet.minutes` is unset (the sheet then gives `minutes` null). A check that fails sends false and its reason in `lacks`. Set `remoteSlots.timeoutMin` to null in the engine settings so the engine keeps that no time limit for the other Mac.
 
+A stale sheet of the other Mac (build `dev`, or older than the engine's cell version) needs no one at first: the engine sends its receiver an update job from current main and asks for the sheet again. When it cannot, or the next sheet is still stale, it raises one alarm with these commands and each thing the sheet lacks.
+
 Last, ask the Mac for its own sheet: `node cell/client.mjs --at <address> --keychain <service>:<account> sheet`. A Mac with the four steps done prints `"board":true`, `"engine":true`, `"app":true`, `"minutes":null` and `"os":"mac"`, and `"browser":true` once its browser copy is there. The engine Mac's own sheet reads `{"os":"mac","minutes":null,"browser":true,"board":true,"engine":true,"app":true}`: `minutes` null is no time limit. A thing the sheet lacks shows on a waiting ticket's card as `it lacks <thing>`; run its step again and check once more.
 
 ## The key server for Railway cells

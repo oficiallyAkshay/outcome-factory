@@ -79,6 +79,11 @@ export function moveOn(db, runId, why, remote, opts = {}) {
   return Object.assign(new Error(`${PLACE_WORDS[at]} could not run this step (${text}), so the run goes to ${left.map(p => PLACE_WORDS[p]).join(' or ')}`), { kind: 'transient', remote: true, lacks: true, retryAt: db.now() });
 }
 
+// Does a "blocked, with needs" answer fail the run on the place it came from? On this machine, the last place, it does only when the
+// sheet says this machine lacks a need, or another place is still left to try: an answer that names only what this machine has is a question like any other, and no place is
+// left for the run to go to (it raised the placefail alarm each time, with nothing a fix could change).
+export const failsOnPlace = (db, runId, far, at, needs) => at !== 'here' || needs.some(n => !(far?.has?.here ?? []).includes(n)) || placesLeft(db, runId, far).some(p => p !== 'here');
+
 // Did git refuse the push as a non-fast-forward (a rewritten branch, or one that moved)? Only that refusal counts as a rewrite. A
 // push check (a hook: "prepush: N fault(s)") refuses a branch that did not move either, and that is no rewrite.
 export const nonFastForward = text => /non-fast-forward|fetch first|tip of your current branch is behind/i.test(String(text ?? ''));

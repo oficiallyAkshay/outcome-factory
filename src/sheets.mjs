@@ -153,7 +153,31 @@ export async function askSheets(db, ctx, ask) {
   }
   if (!ctx.far) return;
   const cells = (ctx.cells ?? []).filter(c => isUp(c, db.now()) && c.url), ms = ctx.limitMs ?? ASK_LIMIT_MS * 2;
-  await Promise.allSettled([within(one(db, OTHER, undefined, ctx, ask), ms), ...cells.map(c => within(one(db, cellName(c.id), c.url, ctx, ask, c.ref ?? ctx.runner ?? 'cell'), ms))]);
+  await Promise.allSettled([within(one(db, OTHER, undefined, ctx, ask).then(() => updateStale(db, ctx)), ms), ...cells.map(c => within(one(db, cellName(c.id), c.url, ctx, ask, c.ref ?? ctx.runner ?? 'cell'), ms))]);
+}
+
+// A stale sheet of the other Mac (a `dev` build, or older than MIN_BUILD): the engine takes the next step itself. It sends one job to the
+// Mac's own receiver that updates the receiver from current main, and asks for the sheet again. When it cannot send the job, or the next
+// ask after the job (a cycle later) is still stale, it raises one alarm, the hand step: the commands of the cell guide section "Set up a
+// Mac with the five things" and each thing the sheet lacks. A current sheet clears both.
+export const UPDATE_SENT = 'sheets:update'; // kv: the time (ms) of the update job last sent
+export const handKey = `sheet-update:${OTHER}`;
+export const COMMANDS = ['node cell/mac.mjs update --root <folder>', 'node cell/mac.mjs status --root <folder>', 'node cell/client.mjs --at <address> --keychain <service>:<account> sheet'];
+export const UPDATE_JOB = `Update the job receiver of this Mac from current main. Make a fresh clone of the repository main, find the folder this receiver was installed with (its --root), run \`${COMMANDS[0]}\` from the clone, then run \`${COMMANDS[1]}\` and print its line. Change nothing else.`;
+const lacksOf = sheet => Object.entries(sheet.lacks ?? {}).map(([k, v]) => `${k} (${v})`);
+export async function updateStale(db, ctx) {
+  const r = lastSent(db, OTHER), sheet = r ? JSON.parse(r.body) : null;
+  if (!sheet || !staleBuild(sheet.build)) { db.kvDelete?.(UPDATE_SENT); db.clearAlarm?.(handKey); return; }
+  const sent = Number(db.kv(UPDATE_SENT));
+  if (sent && db.now() - sent < ASK_EVERY_MS) return; // the job was sent lately: give the receiver its cycle
+  let why = sent ? 'it was still stale after an update job' : null;
+  if (!sent) {
+    if (typeof ctx.update !== 'function') why = 'the engine has no job runner to send the update through';
+    else try { await ctx.update(UPDATE_JOB); db.kv(UPDATE_SENT, String(db.now())); db.kv(ASK_NOW, '1'); return; } catch (e) { why = `the update job did not run: ${String(e?.message ?? e).slice(0, 150)}`; }
+  }
+  if (db.alarmed(handKey).count) return;
+  const lacks = lacksOf(sheet);
+  db.alarm({ key: handKey, text: `The other Mac's sheet is stale (build ${sheet.build}) and ${why}. Do these on that Mac, from a current checkout, as the cell guide section "Set up a Mac with the five things" says: ${COMMANDS.join('; ')}. It still lacks: ${lacks.length ? lacks.join('; ') : 'nothing named'}.` });
 }
 
 // A cell record is up when it says so and its health was read lately: a record nobody reads any more (the burst is off, Railway

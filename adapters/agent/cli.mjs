@@ -20,7 +20,7 @@ import { foldSaved, recordFolded } from './fold-saved.mjs';
 import { keptNotes } from './notes.mjs';
 import { needsOf } from '../../src/needs.mjs';
 import { findingsOf, countOf, keyOf, brief as refusedBrief, stopReason } from '../../src/refused-push.mjs';
-import { nonFastForward, pushCheckFaults, PUSHFAULTS, CELLSAVE } from './cells.mjs';
+import { failsOnPlace, nonFastForward, pushCheckFaults, PUSHFAULTS, CELLSAVE } from './cells.mjs';
 import { cellRunner, jobSheet, remoteOf, remoteCall, isPoolShark, remoteNote, homeNote, commitNote, jobMinutes, jobThere, jobAsk, jobState, stopJob, REMOTE_GRACE, jobRepos, saveLead, dropUnfinished, picturesCommit, liftPictures, hiddenPictures, needsNote, PLACE, LEFT, RECEIVER, DIRECT, RECEIVER_DOWN, REWRITE_WHY, PACKTRY, PACK_TRIES } from './remote.mjs';
 import { pushGuard, guardBin, heldPush, addSecretNames } from './push-guard.mjs';
 import { landsLater, onlyLands, designsOnly, landTo, currentLanding, LAND_MARK, LAND_LIMIT_MS } from '../../src/landing-step.mjs';
@@ -45,7 +45,7 @@ import { addressOf, takesAddress } from '../../src/burst.mjs';
 import { SIDE_JOBS, HERE_JOBS } from '../../src/job-kinds.mjs';
 import { rewriteDue } from '../../src/rewrite-due.mjs';
 import { burstCells, farLost, farUp, farFailed, farWorked, moveOn, failedAt, kindOf, PLACE_WORDS, leaveFar, cellJob, cellStopped, cellGone } from './cells.mjs';
-import { startedEnv, markUsed, lookAt, needsBrowser, needsBrowser as hasBrowserNeed, appsOf, cookieSource, workerStamp, restarted, noteRun, cleanupRun } from '../../src/signed-in-browser.mjs';
+import { startedEnv, markUsed, lookAt, needsBrowser, needsBrowser as hasBrowserNeed, appsOf, cookieSource, writePolicy, takeRefusals, workerStamp, restarted, noteRun, cleanupRun } from '../../src/signed-in-browser.mjs';
 import { askedApp, addApp } from '../../src/browser-field.mjs';
 import { PROOF_ASK } from '../../src/proof-typed.mjs';
 import { composeIndex, raiseInstructionAlarms, sentCounts, shippedLines, reviewMode } from '../../src/instructions.mjs';
@@ -452,7 +452,10 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     const needBrowser = needsBrowser([...repoNeeds, ...(step.needs ?? [])]);
     // A run with the need gets the cookies of the apps its ticket's block names, loaded by the engine through the keeper before its first tab.
     const cookies = needBrowser && cfg.browser?.app ? cookieSource(cfg.browser, appsOf(ticketBody), { stateDir: cfg.db ? dirname(cfg.db) : undefined }) : null;
-    const browser = await startedEnv(cfg.browser, { id: step.id ?? null, ...(cookies && { cookies }) }, { need: needBrowser });
+    // The write block: the keeper's guard holds this run to the settings' apps and the ticket's named changes, and to nothing else live.
+    const enginePort = Number(process.env.OF_PORT || 0);
+    const blockPolicy = needBrowser && cfg.browser?.app ? writePolicy(cfg.browser, ticketBody, ticketId, { engine: enginePort ? ['127.0.0.1', 'localhost'].map(host => ({ host, port: enginePort })) : [] }) : null;
+    const browser = await startedEnv(cfg.browser, { id: step.id ?? null, ...(cookies && { cookies }), ...(blockPolicy && { policy: blockPolicy }) }, { need: needBrowser });
     const began = needBrowser && cfg.browser?.app ? workerStamp(cfg.browser) : null;
     const tidy = needBrowser && cfg.browser?.app && step.id ? { run: step.id, ticket: ticketId ?? null, apps: appsOf(ticketBody) } : null;
     if (tidy) noteRun(cfg.browser, tidy);
@@ -466,6 +469,8 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       catch (e) { if (spec.output === 'stream-json' && /"type"\s*:\s*"result"/.test(e.out ?? '')) return e.out; throw e; }
       finally {
         clearInterval(keep); markUsed(cfg.browser);
+        // A refusal of the write block is written once on the ticket (method and address, never a query, a body or a cookie).
+        if (needBrowser && cfg.browser?.app && db && ticketId) for (const text of await takeRefusals(cfg.browser, step.id ?? null).catch(() => [])) { try { db.addEntry({ ticket: ticketId, kind: 'note', key: `browser-refused:${createHash('sha1').update(text).digest('hex').slice(0, 12)}`, body: { text } }); } catch {} }
         if (needBrowser && cfg.browser?.app) await lookAt(cfg.browser, 'run-end', { id: step.id ?? null }).catch(e => { if (e?.browserDown && db) fault(db, 'browser', e); });
         // Whatever way the run ended (done, stopped, failed, cancelled): its tabs close, its downloads go, one line for each app says what is left.
         if (tidy) await cleanupRun(cfg.browser, tidy, { stateDir: cfg.db ? dirname(cfg.db) : undefined }).catch(() => {});
@@ -499,6 +504,8 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     repoList: () => (far ? jobRepos({ cmd: far.cmd, cwd: far.homeDir ?? cwd }) : Promise.resolve(null)),
     // The job runner's `sheet` for the other Mac or, with a host, a cell (src/sheets.mjs): { code, out } or null.
     sheetAsk: host => (far ? runnerOf(host).then(({ cmd, env }) => jobSheet({ cmd, env, host, cwd: far.homeDir ?? cwd }), () => null) : Promise.resolve(null)),
+    // A job to the other Mac's own receiver that updates it from current main (src/sheets.mjs updateStale); rejects when it cannot run.
+    sheetUpdate: async prompt => { if (!far?.homeDir) throw new Error('no home folder to start the job from'); await call(prompt, { dir: far.homeDir, away: { repo: await farName(far.homeDir), branch: base, caller: 'sheet-update', cwd: far.homeDir, bare: true } }); },
     setRemote: r => { far = remoteOf(r); },
     // At an engine start: the temp folders of runs that are no longer open go (./run-tmp.mjs).
     sweepTmp: openIds => sweepRunTmp(openIds),
@@ -932,7 +939,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
         // The step answers that it cannot run where it is (blocked, with what it needs): the run failed on that place and goes to the next
         // one by the rule (./cells.mjs moveOn), with no try charged. Nothing is kept on the ticket: its next run is placed from the start.
         const needs = r.status === 'blocked' ? [r.needs ?? []].flat().filter(Boolean) : [];
-        if (far && db && runId && ticket?.id && needs.length && (away || !(SIDE_JOBS.has(db.run(runId)?.job) || HERE_JOBS.has(db.run(runId)?.job)))) {
+        if (far && db && runId && ticket?.id && needs.length && (away || !(SIDE_JOBS.has(db.run(runId)?.job) || HERE_JOBS.has(db.run(runId)?.job))) && failsOnPlace(db, runId, far, away && !away.via ? kindAt : 'here', needs)) {
           const why = String(r.result ?? '').trim() || `it needs ${needs.join(', ')}`;
           throw Object.assign(moveOn(db, runId, why, far, { at: away && !away.via ? kindAt : 'here' }), { proof });
         }

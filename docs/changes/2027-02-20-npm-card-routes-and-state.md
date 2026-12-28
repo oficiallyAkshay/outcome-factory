@@ -1,0 +1,1 @@
+The npm setup card can now start, follow and stop its setup: `POST /api/tickets/:id/npm` runs the setup of the package the question names, `POST /api/tickets/:id/npm/stop` ends it, and the open question's `body.npm` shows each step, the approval address, any failure, whether this machine can run it, and the release run.

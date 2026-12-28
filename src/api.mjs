@@ -39,7 +39,7 @@ import { assertValid } from './schema.mjs';
 import { bodySpec, bodyFaults } from './request-bodies.mjs';
 import { reopenForPicks } from './picks.mjs';
 import { listOff, startNotNow } from './not-now.mjs';
-import { isOff, askedOf, startSetup, recordsOf as npmRecords, advanceSteps } from './npm-setup.mjs';
+import { isOff, askedOf, startSetup, recordsOf as npmRecords, advanceSteps, answered as npmAnswered, SET_UP } from './npm-setup.mjs';
 import { runSetup, stopSetup, isActive, unfinished, sweepTemp } from './npm-run.mjs';
 import { press as pressRun, view as runView, stop as stopCommandRun, recover as recoverRuns, tickWaiting, PressError as RunPressError } from './command-run.mjs';
 import { passPublished } from './npm-publish.mjs';
@@ -75,6 +75,7 @@ import { checkNow } from './proof-read.mjs';
 import { checkFiling, watchingText, WATCHING } from './filing-check.mjs';
 import { setCounts, putSlots, rowsOf, inForce } from './slot-counts.mjs';
 import { buildRefusal } from './build-findings.mjs';
+import { beginPause, endPause, pauses } from './pause-record.mjs';
 import { callerOf, noteRunnerChange, runnerChanges, SESSION_REFUSAL } from './caller.mjs';
 import { fileFiling, planTeam, streamTeam } from './filing-door.mjs';
 import { servedPage } from './page-source.mjs';
@@ -536,10 +537,13 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     return { ok: d === 0, detail: `${d} difference(s) between the short list and a full read`, each: true };
   };
   const listPage = (offset, limit, short = false) => {
-    const ctx = placeCtx(), list = placedAll(), key = `${offset}:${limit}${short ? ':short' : ''}`;
+    const list = placedAll(), ctx = placeCtx(), key = `${offset}:${limit}${short ? ':short' : ''}`; // the memo placedAll built or kept, so the pages and the list are one
+    const rows = list.slice(offset, offset + limit), cut = () => Buffer.from(JSON.stringify(short ? rows.map(closedRow) : rows)); // bytes, so a send encodes nothing
+    // A write between the list and this context gives a newer context than the list: its pages are kept only when it holds this list.
+    if (ctx.list !== list) return { total: list.length, body: cut(), rows };
     const pages = (ctx.pages ??= new Map());
-    if (!pages.has(key)) { const rows = list.slice(offset, offset + limit); pages.set(key, Buffer.from(JSON.stringify(short ? rows.map(closedRow) : rows))); } // bytes, so a send encodes nothing
-    return { total: list.length, body: pages.get(key) };
+    if (!pages.has(key)) pages.set(key, cut());
+    return { total: list.length, body: pages.get(key), rows }; // `rows`: the list this page was cut from
   };
   // A sign holds work when nothing before it is still open: no card that links into the signed outcome (a blocker of it or of a
   // ticket under it, outside it) is open, so the sign is now what work waits on. A signed outcome with nothing before it holds work at once.
@@ -723,10 +727,11 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       const { limit, offset } = page(url, 100), closed = url.searchParams.get('closed');
       if (closed !== null && closed !== 'short') throw httpError(400, 'closed must be short');
       // With the `light-window` change (`light`: { on, reading }) the short list is sent only while it is on; off, a full read answers.
-      // Each short page sent adds one live reading: the short rows equal the full ones in the fields they keep, and carry no text.
+      // Each short page sent adds one live reading: the short rows equal the full ones in the fields they keep, and carry no text. The page is
+      // read against the list it was cut from: a write of another process after the cut builds a newer list, and that is no difference.
       const short = closed === 'short' && (!light || light.on());
-      const { total, body } = listPage(offset, limit, short);
-      if (short && light) { try { light.reading(lightDiff(placedAll().slice(offset, offset + limit), JSON.parse(body))); } catch (e) { light.reading({ ok: false, detail: `the reading failed: ${String(e?.message ?? e).slice(0, 120)}` }); } }
+      const { total, body, rows } = listPage(offset, limit, short);
+      if (short && light) { try { light.reading(lightDiff(rows, JSON.parse(body))); } catch (e) { light.reading({ ok: false, detail: `the reading failed: ${String(e?.message ?? e).slice(0, 120)}` }); } }
       res.writeHead(200, { 'content-type': 'application/json', 'x-total-count': total });
       res.end(body);
     } },
@@ -982,6 +987,27 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       runSetup(db, pkg, npmSetup).catch(e => log(`npm setup of ${pkg}: ${e?.message}`));
       json(res, 202, { package: pkg, started: true });
     } },
+    // The owner's press on the npm card of a ticket's open question: Set up npm, or Try again from the failed step. The package is the card's own.
+    // The state shows on the question as body.npm (src/npm-setup.mjs showSetup). 202 { package, started }; 404 with no card; 409 while one runs.
+    { method: 'POST', path: '/api/tickets/:id/npm', handler: async ({ params, req, res }) => {
+      await ownerOnly(req, 'starts an npm setup');
+      const q = db.openQuestion(params.id), pkg = q?.body?.npm?.package;
+      if (!pkg) throw httpError(404, 'that ticket has no npm card open');
+      if (!npmSetup) throw httpError(501, 'this engine has no npm setup');
+      if (isActive(pkg)) throw httpError(409, 'a setup of that package runs now');
+      if (!npmRecords(db, pkg).length) npmAnswered(db, params.id, q, SET_UP);
+      if (['set-up', 'published'].includes(npmRecords(db, pkg).at(-1)?.state)) throw httpError(409, 'the setup of that package is done');
+      advanceSteps(db, pkg, { state: 'running', failed: null });
+      runSetup(db, pkg, npmSetup).catch(e => log(`npm setup of ${pkg}: ${e?.message}`));
+      json(res, 202, { package: pkg, started: true });
+    } },
+    // Stop for the same card: the npm process ends and the finished steps stay.
+    { method: 'POST', path: '/api/tickets/:id/npm/stop', handler: async ({ params, req, res }) => {
+      await ownerOnly(req, 'stops an npm setup');
+      const pkg = db.openQuestion(params.id)?.body?.npm?.package;
+      if (!pkg) throw httpError(404, 'that ticket has no npm card open');
+      json(res, 200, { package: pkg, stopped: stopSetup(pkg) });
+    } },
     // Stop ends the running npm process and keeps the finished steps.
     { method: 'POST', path: '/api/npm-setup/stop', handler: async ({ req, res }) => {
       await ownerOnly(req, 'stops an npm setup');
@@ -1200,7 +1226,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     { method: 'POST', path: '/api/tickets/:id/page/press/end', handler: async ({ params, req, res }) => {
       const b = await body(req), n = Number(b.press), cur = pressesOf(db).find(x => x.n === n && x.ticket === params.id);
       if (!cur) throw httpError(404, 'no such press');
-      const p = endPress(db, n, b.loaded === true ? { result: 'loaded', title: cur.title, url: cur.sent ?? cur.url } : { result: 'failed' });
+      const p = endPress(db, n, b.loaded === true ? { result: 'loaded', title: b.title ?? cur.title, url: b.tabUrl ?? b.url ?? cur.sent ?? cur.url } : { result: 'failed' });
       json(res, 200, { press: p.n, result: p.result });
     } },
     // The end of a press: loaded (the new tab showed the page's own title at the recorded address), reason (the app showed the reason) or failed.
@@ -1563,11 +1589,14 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     { method: 'GET', path: '/api/config', handler: ({ res }) => {
       if (configFile) publish({ settings: settings(configFile) });
       if (!facts().settings) throw httpError(409, 'no config file');
-      json(res, 200, { ...facts().settings, runnerChanges: runnerChanges(db) });
+      json(res, 200, { ...facts().settings, pauses: pauses(db), runnerChanges: runnerChanges(db) });
     } },
     { method: 'POST', path: '/api/config', handler: async ({ req, res }) => {
       if (!configFile) throw httpError(409, 'no config file');
-      const saved = saveSettings(configFile, await body(req));
+      const { by, why, ...change } = await body(req);
+      const was = settings(configFile).paused, saved = saveSettings(configFile, change);
+      if (saved.paused && !was) beginPause(db, 'owner', { who: by, why });
+      else if (!saved.paused) endPause(db, 'owner');
       onSettings(saved); // the controller takes the pause at once: a reload that fails on an unrelated file must not drop it
       syncEngine();
       watcher.config();
@@ -1735,6 +1764,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       slots: slotsView(),
       capacity_until: capacityUntil(),
       guard: db.guardReason(),
+      pauses: pauses(db),
       // The heat cap: the Settings total, the total new starts may fill now, and why it is lower ('hot', or null).
       heat: (h => ({ settings: L.total, total: h ? Math.min(h.total, L.total) : L.total, reason: h?.reason ?? null }))(db.heat()),
       // What the engine says needs a person (a lost Claude login, an outage): the Mac app shows these with their fix.
