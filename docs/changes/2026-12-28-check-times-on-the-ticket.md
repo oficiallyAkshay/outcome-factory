@@ -1,0 +1,1 @@
+**Each check on a ticket's pull request shows when it started and ended** (API 0.21.0). `GET /api/tickets/:id/ci` now gives every check `started` and `completed`, GitHub's times as ISO text, or `null` when GitHub gives none. The other fields are unchanged.

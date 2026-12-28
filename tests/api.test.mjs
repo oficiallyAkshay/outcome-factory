@@ -1299,13 +1299,14 @@ test('GET /api/tickets/:id/ci reads the pull request a ticket made and its check
   db.setPr('run1', 28);
   const asked = [];
   const githubFor = t => ({ view: async n => { asked.push([t.id, n]); return { state: 'OPEN', url: 'https://github.com/o/r/pull/28', mergeStateStatus: 'BLOCKED', statusCheckRollup: [
-    { name: 'test (22)', status: 'COMPLETED', conclusion: 'SUCCESS', detailsUrl: 'https://x/1' }, { name: 'ci', status: 'IN_PROGRESS', conclusion: '', detailsUrl: 'https://x/2' }] }; } });
+    { name: 'test (22)', status: 'COMPLETED', conclusion: 'SUCCESS', detailsUrl: 'https://x/1', startedAt: '2026-12-28T10:00:00Z', completedAt: '2026-12-28T10:04:30Z' }, { name: 'ci', status: 'IN_PROGRESS', conclusion: '', detailsUrl: 'https://x/2', startedAt: '2026-12-28T10:01:00Z', completedAt: '0001-01-01T00:00:00Z' }, { context: 'legacy', state: 'SUCCESS', startedAt: '', completedAt: undefined }] }; } });
   const { srv, base } = await serve(db, { githubFor });
   const ci = await (await fetch(`${base}/api/tickets/T-1/ci`)).json();
   assert.deepEqual(asked, [['T-1', 28]]);
   assert.equal(ci.pr, 28);
   assert.equal(ci.ci, 'pending');
-  assert.deepEqual(ci.checks.map(c => [c.name, c.conclusion]), [['test (22)', 'success'], ['ci', null]]);
+  assert.deepEqual(ci.checks.map(c => [c.name, c.conclusion]), [['test (22)', 'success'], ['ci', null], ['legacy', 'success']]);
+  assert.deepEqual(ci.checks.map(c => [c.started, c.completed]), [['2026-12-28T10:00:00.000Z', '2026-12-28T10:04:30.000Z'], ['2026-12-28T10:01:00.000Z', null], [null, null]]);
   assert.deepEqual(await (await fetch(`${base}/api/tickets/T-2/ci`)).json(), { pr: null });
   assert.equal((await fetch(`${base}/api/tickets/NOPE/ci`)).status, 404);
   srv.close();
