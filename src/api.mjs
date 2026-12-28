@@ -42,6 +42,7 @@ import { keepSpot } from './spot.mjs';
 import { tracked, doneWhenDetail, CANCEL_CAUSES, OPEN_RUN, CLOSED_STAGE } from './stage.mjs';
 import { coverFaults, writeProofs, writeReasons } from './proof-write.mjs';
 import { typedView, withEngine, fixesDone } from './proof-typed.mjs';
+import { isOutcome } from './board-facts.mjs';
 import { goalDate } from './proof-panel.mjs';
 import { DAY } from './time.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
@@ -609,6 +610,13 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     if (!l) throw httpError(404, 'no such Done-when line');
     return { l };
   };
+  // The proof door (PUT and trial) takes an outcome only: a work ticket is refused (409 not_an_outcome), naming its outcome when it has one.
+  const outcomeOnly = id => {
+    const t = db.ticket(id);
+    if (isOutcome(db, t, tracker?.parentJob ?? outcomeJob ?? REVIEW_JOB)) return;
+    const up = t.outcome ?? t.parent;
+    throw httpError(409, up ? `${id} is a work ticket: send the proof to its outcome ticket ${up}` : `${id} is a work ticket, not an outcome: send the proof to an outcome ticket`, { code: 'not_an_outcome' });
+  };
   // When the first build ticket under line l was done (ms), or null with none: a reading before it is from before the work. The time is
   // the ticket's own record of it; `updated` moves with every later write, so it serves only a ticket with no such record.
   const firstDone = (r, id, l) => {
@@ -724,6 +732,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     { method: 'GET', path: '/api/tickets/:id/lines/:line/proof', handler: ({ params, res }) => json(res, 200, proofLine(params)) },
     { method: 'PUT', path: '/api/tickets/:id/lines/:line/proof', handler: async ({ params, req, res }) => {
       const b = await body(req), { l } = lineOf(params);
+      outcomeOnly(params.id);
       const by = editor(b);
       try { writeProofs(db, params.id, [{ line: l.line, proof: b.proof }], { ...writerRules(), by }); }
       catch (e) { if (e.faults) throw httpError(e.code === 'owner_only' ? 403 : 400, e.message, { code: e.code ?? 'proof_refused', details: e.faults }); throw e; }
@@ -735,6 +744,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     // dropped, view } (src/proof-trial.mjs). A refused draft is 200 with ok false; 409 for a line with no proof or a closed outcome.
     { method: 'POST', path: '/api/tickets/:id/lines/:line/proof/trial', handler: async ({ params, req, res }) => {
       const b = await body(req), { l } = lineOf(params), t = db.ticket(params.id), by = editor(b);
+      outcomeOnly(params.id);
       if (!l.proof) throw httpError(409, `line ${l.line} has no proof to edit`, { code: 'no_proof' });
       if (t.intent !== 'open' || t.stage === 'done') throw httpError(409, `${t.id} is closed: its lines are closed`, { code: 'closed' });
       json(res, 200, await trialProof(db, params.id, l, { proof: b.proof, by }, { ...writerRules(), view: () => proofLine(params) }));

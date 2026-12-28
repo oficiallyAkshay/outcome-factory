@@ -38,7 +38,7 @@ One page per command of the `outcome-factory` CLI.
 | [proof](proof.md) | Checks every proof of every open outcome and prints one line for each fault, with the fault count last; `proof agent-reads` counts the agent's reads of proofs. |
 | [learn](learn.md) | Runs one learning pass now: reads the runs finished since the last pass and proposes lessons. |
 | [screen](screen.md) | Names each commit of a repository that holds a private word, before the repository goes public. |
-| [browser](browser.md) | Prints the signed-in Chrome's debugging address, or why a session may not attach. |
+| [browser](browser.md) | Prints the worker browser's debugging address, or why a session may not attach. |
 | [claude](claude.md) | Finds Claude Code and checks that it is signed in, on any setup; `claude login` signs in, `--check` proves it with one real call. |
 | [webhooks](webhooks.md) | Registers the Linear and GitHub webhooks that make the tracker pull a slow fallback. |
 | [releases](releases.md) | Prints one number: the engine changes that passed the gate on main and no release holds yet. |

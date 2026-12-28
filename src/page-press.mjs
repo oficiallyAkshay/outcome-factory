@@ -16,7 +16,7 @@ export const REASONS = {
   stopping: 'The engine is stopping, so the page cannot open.',
 };
 
-const read = (db, k) => { try { return JSON.parse(db.kv(k)); } catch { return null; } };
+const read = (db, k) => { try { return db.kvJson(k); } catch { return null; } };
 // Every press, oldest first.
 export const pressesOf = db => db.kvKeys(KEY).map(k => read(db, k)).filter(Boolean);
 const save = (db, p) => db.kv(keyOf(p.n), JSON.stringify(p));

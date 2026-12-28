@@ -1,0 +1,1 @@
+The culprit workflow's plan step no longer fails when no tested pass is in its look-back: it searches every commit the look-back reaches and names the first one that fails again, or the failed commit.

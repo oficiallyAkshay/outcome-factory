@@ -120,6 +120,14 @@ export function freeRound(db, { run, ticket, state, waited }) {
   return rounds.length < ROUNDS && (state.on === 'checks' ? same < STILL_ROUNDS : !!waited && same === 0);
 }
 
+// Can the agent of this run be sent back for the landing once more? The count is the one of `redo` (src/runner.mjs): rounds of the landing that
+// are not free, since the owner's last "Try again". With none left, a clean pull request is not failed for it: the engine merges it itself.
+export function roundsSpent(db, { run, ticket, sid, max = 2 }) {
+  const made = db.entries(ticket.id, 'instruction').filter(x => x.key.startsWith(`redo:${run}:${sid}:`));
+  const since = made.slice(made.findLastIndex(x => x.key.includes(':retry:')) + 1).filter(x => x.body?.landing && !x.body.free && !x.body.after);
+  return since.length >= max;
+}
+
 // Does the pull request fail only as the red main does, after its agent had a round for that? Then no agent can end it: the run waits for
 // main (src/main-red.mjs). main: the failed tests of the red main, null when it passes.
 export function failsAsMain(db, { run, ticket, state, main, tests = [] }) {
@@ -193,6 +201,11 @@ export async function landingState({ db, run, ticket, outputs, step, adapters, c
   // cannot start again before it ends), and a commit whose agent already heard of the failure (the rest of its checks may tell it more).
   const failed = p.checks?.failing?.length > 0;
   if (p.checks?.pending?.length && (!failed || p.checks.cancelledAt || heardRed(db, run, ticket, p.head))) return { on: 'checks', ...found };
+  // A check of the newest head that GitHub does not list yet (none at all, or a required one that has not started) is no ended check: with no
+  // wait begun yet the pull request reads as checking, so no agent is told to merge while one may still appear. The wait then holds the
+  // START_MS / QUIET_MS window itself (src/steps.mjs).
+  const c = p.checks ?? {};
+  if (!failed && !landWait(db, run) && (c.none || c.missing?.length)) return { on: 'checks', ...found };
   return { on: failed ? 'red' : 'green', ...found };
 }
 
@@ -217,6 +230,9 @@ export const SCAN_REFUSED = /spillproof ci: refused:/;
 // A format check prints the lines it would change (rustfmt: "Diff in <file>:<line>:", gofmt: "diff -u", prettier: "[warn] <file>"); the tool, not a hand edit, makes them right.
 export const FORMAT_FAILED = /^Diff in \S+:\d+:|^diff -u |^\[warn\] \S+\.\w+$|Code style issues found/m;
 export const FORMAT_TEXT = 'A format check failed: run the formatter of that language over the whole project (cargo fmt, gofmt, prettier) and commit what it changes, so every file the check names is rewritten by the tool, never by hand.';
+// A gate that skips its tests on a pull request edit looks for a passed run of this head and finds none: only a new commit starts the tests, so a body edit or a rerun of the gate never clears it.
+export const UNTESTED_HEAD = /no passed run tested this head/;
+export const UNTESTED_TEXT = 'The gate found no passed test run for this head: its tests were skipped on an edit of the pull request, and no earlier run tested this head. Do not edit the pull request body or rerun the gate: neither starts the tests. Push a new commit (merge origin/main, or add the next piece of work) so the tests run on the new head, then go on from step 3.';
 export const SCAN_SQUASH = 'The public scan refused a line that an earlier commit of this branch added. The scan reads every commit of the branch, so a new commit on top never clears it. Write the refused text another way in the files, then make the branch one commit of the same tree: merge origin/main, git reset --soft to the base, git commit, and push it with git push --force-with-lease: the branch on the remote still holds the refused commit, so a plain push is refused, and merging that old head back into the branch brings the refused commit back into the scan, so never do that. Check with git log -p main..HEAD, not only git diff main.';
 
 const shown = (s, failure) => {
@@ -227,9 +243,9 @@ const shown = (s, failure) => {
         failure.tests?.length && `These tests failed in CI: ${failure.tests.map(t => `"${t.name}"${t.file ? ` (${t.file})` : ''}`).join('; ')}.`,
         checks.cut?.length && `These jobs were cancelled at their time limit, not failed by a test: ${checks.cut.map(j => `${j.name}${j.minutes ? ` (after ${j.minutes} minutes)` : ''}`).join(', ')}. Find why they ran so long and make them end inside the limit, or run them again once with gh run rerun <run> --failed.`,
         'CI tests this branch together with the newest main, so merge origin/main first and fix the cause in the merged tree.',
-        SCAN_REFUSED.test(failure.log ?? '') && `${SCAN_SQUASH} This is the one case where a force push is right.`, FORMAT_FAILED.test(failure.log ?? '') && FORMAT_TEXT, failure.log && `The failing log, the last lines of each failed job:\n${failure.log}`] };
+        SCAN_REFUSED.test(failure.log ?? '') && `${SCAN_SQUASH} This is the one case where a force push is right.`, FORMAT_FAILED.test(failure.log ?? '') && FORMAT_TEXT, UNTESTED_HEAD.test(failure.log ?? '') && UNTESTED_TEXT, failure.log && `The failing log, the last lines of each failed job:\n${failure.log}`] };
     case 'conflict': return { said: `merge conflict on pull request ${n}`, told: [`Pull request ${n} conflicts with main: other pull requests merged while this one ran. Read the ticket or pull request that changed the other side before you resolve it.`] };
-    case 'checks': return { said: `the checks of pull request ${n} still run`, told: [`Pull request ${n} is open and its checks still run: ${checks.pending.join(', ')}. Go on from step 3.`] };
+    case 'checks': return { said: `the checks of pull request ${n} still run`, told: [`Pull request ${n} is open and its checks still run: ${[...(checks.pending ?? []), ...(checks.missing ?? [])].join(', ') || 'none is listed yet'}. Go on from step 3.`] };
     case 'green': return { said: `pull request ${n} is open and not merged`, told: [s.mergeError && `The engine tried to merge pull request ${n} itself and GitHub refused: ${s.mergeError} Read that cause, clear it and merge; merging again with no change does nothing.`, s.p?.refused === 'draft'
       ? `Pull request ${n} is still a draft, so GitHub refuses the merge. Run gh pr ready ${n}, then go on from step 6. Merging again while it is a draft changes nothing.`
       : s.p?.refused === 'blocked'
@@ -252,7 +268,7 @@ const shown = (s, failure) => {
 export function landingFault(state, { text, failure = {}, free = state.on === 'checks', after = false }) {
   const { said, told } = shown(state, failure), red = state.on === 'red';
   return Object.assign(new Error(said), { landing: state.on, free: free && !after, ...(after && { after }), kind: red ? 'checks-failed' : state.on === 'conflict' ? 'conflict' : 'fatal', pr: state.pr ?? null, head: state.p?.head,
-    ...(!red && state.on !== 'conflict' && state.on !== 'checks' && { faultCause: 'landing-unfinished' }), ...(state.on === 'conflict' && { faultCause: 'landing-conflict' }),
+    ...(!red && state.on !== 'conflict' && state.on !== 'checks' && { faultCause: 'landing-unfinished' }), ...(state.on === 'checks' && { faultCause: 'landing-checks-running' }), ...(state.on === 'conflict' && { faultCause: 'landing-conflict' }),
     ...(red && SCAN_REFUSED.test(failure.log ?? '') && { rewrites: true }),
     ...(red && { checksFailed: true, failing: state.p.checks.failing, failedTests: failure.tests ?? [], failedLog: failure.log ?? '' }), ...(state.on === 'conflict' && { conflict: true }),
     sendBack: [`The work of this ticket is not finished: it is not on main yet. Branch: ${state.branch}.`, ...told, 'This is your work, never a question to the owner. Finish the landing now.', `\n${text}`].filter(Boolean).join(' ') });
