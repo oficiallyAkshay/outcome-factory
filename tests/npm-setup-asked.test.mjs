@@ -146,3 +146,30 @@ test('with cards.npm off a question about npm is raised, stored and shown as bef
   assert.equal(q.body.text, 'Can the release publish to npm?', 'the build\'s own words');
   assert.equal(q.body.npm, undefined, 'no typed fields are kept');
 });
+
+const plain = (over = {}) => Object.assign(new Error('agent blocked'), { kind: 'fatal', blocked: true, question: { text: 'Run npm trust for acme-widgets so the release can publish?', body: 'Add a trusted publisher on npm.', choices: [], suggestion: 'Ask', evidence: ['checks passed'], files: [], lost: [], ...over } });
+
+test('an npm setup question with no typed fields goes back once, then fails as a shape fault', async () => {
+  const db = board();
+  const r = await go(db, 'T-1', plain());
+  assert.equal(db.openQuestion('T-1'), null, 'no plain question is raised');
+  assert.ok(told(db, 'T-1', /"npm" is missing/), JSON.stringify(r));
+  const again = await go(db, 'T-1', plain());
+  assert.equal(again.state, 'lost', JSON.stringify(again));
+  assert.equal(db.openQuestion('T-1'), null);
+});
+
+test('a plain question about something else, or any question while cards.npm is off, is raised as before', async () => {
+  const db = board();
+  await go(db, 'T-1', plain({ text: 'Which colour is the button?', body: 'Blue or green.' }));
+  assert.ok(db.openQuestion('T-1'));
+  const offDb = board();
+  await go(offDb, 'T-1', plain(), world(), off);
+  assert.ok(offDb.openQuestion('T-1'));
+});
+
+test('the setup commands in the choices or commands also count as an npm setup question', async () => {
+  const db = board();
+  await go(db, 'T-1', plain({ text: 'Can you help?', body: '', commands: ['npm publish --access public'] }));
+  assert.equal(db.openQuestion('T-1'), null);
+});
