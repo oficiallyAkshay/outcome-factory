@@ -382,6 +382,13 @@ export function inNoStream(db, lanes, ticket) {
   return B.unplaced(ticket) || !B.route(ticket);
 }
 
+// A stream that lists its jobs, and no pool, takes `job`: a ticket the engine moved to it would never start.
+export function jobUntaken(db, L, ticket, job) {
+  const B = board(db, L, [...db.tickets().filter(t => t.id !== ticket.id), ticket]);
+  return !!B.route(ticket) && !B.route({ ...ticket, job });
+}
+export const UNTAKEN = (from, job) => `This ticket is page work, but it stays on the ${from} job: no work stream or pool that holds it takes the ${job} job. Add ${job} to the stream's jobs to run it there.`;
+
 // Inside one outcome, work that already runs (keep) goes before the tickets that wait, and only then the tracker's rank: the tracker
 // gives a ticket a new rank when its build starts (Linear moves it to In Progress), often below its waiting siblings. Ranked first,
 // the withdraw plan pulled each build the start plan had just picked and the next sibling started (live, 2026-12-17: six of one
@@ -781,6 +788,7 @@ function waitWhy(db, t, need = () => null) {
     if (u?.kind === 'time' && u.at <= db.now() && o.kind !== 'transient' && resumesIntoWork(db, r, step)) return slotWhy(db, r, t, need());
     const words = String(o.failure?.error ?? o.error ?? 'no words').slice(0, 120);
     if (o.ended) return said('waits', 'its old wait has ended and the run goes on');
+    if (o.unapproved) return said('waits', 'Waits for your words: write on this ticket in the app');
     if (u?.kind === 'question') return said('question', u.ticket !== t.id ? `waits on question ${u.round} of ${u.ticket}: the same ${o.browser ? 'missing browser' : 'fault'} stopped both` : 'Waits for your answer');
     if (u?.kind === 'ticket') return said('blocked', `waits for ${u.ticket} to finish`);
     if (u?.kind === 'event') {

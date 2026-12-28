@@ -158,7 +158,8 @@ test('after a pick of pictured looks, words on any other kind of question never 
     const why = `${kind}: "${q.text}"`;
     assert.deepEqual(reviewYes(db, 'M')?.picked, ['B'], why);
     let asked = null;
-    const { code } = builtins({ tracker: local({ db }), github: {} });
+    // The words of a "Merge it" are read: these ask for no change.
+    const { code } = builtins({ tracker: local({ db }), github: {}, agent: { complete: async () => 'GO' } });
     db.startRun({ id: 'r', ticket: 'M', job: 'build' });
     db.setPr('r', 7);
     try { await code['github.look']({ db, run: 'r', ticket: db.ticket('M'), outputs: {} }); } catch (e) { asked = e.question?.text ?? String(e.message); }
