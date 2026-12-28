@@ -70,7 +70,7 @@ export async function oldWaitCheck(db, { readers = {}, save = async () => true, 
   for (const r of db.runsIn('waiting')) {
     if (live.has(r.id)) continue;
     const held = db.waitingStep(r.id);
-    if (!held) continue;
+    if (!held || held.output?.unapproved) continue; // a look nothing approved waits for the owner, however long
     out.read++;
     const rec = firstWait(db, r.ticket, held.at);
     if (now - rec.at <= LIMIT_MS) continue;
@@ -152,7 +152,7 @@ export function oldWaitParts(db, now = db.now(), placed = new Set()) {
   let events = null;
   for (const r of db.runsIn('waiting')) {
     const held = db.waitingStep(r.id);
-    if (!held) continue;
+    if (!held || held.output?.unapproved) continue;
     let rec = null;
     try { rec = db.kvJson(firstKey(r.ticket)); } catch { /* none */ }
     const change = changeAt(db, r.ticket), from0 = rec && rec.change === change ? Math.min(rec.at, Math.max(held.at, change)) : Math.max(held.at, change);

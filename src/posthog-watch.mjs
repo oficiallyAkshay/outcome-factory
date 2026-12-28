@@ -285,6 +285,29 @@ export function reportsNow(db, { plan = PLAN } = {}) {
   return (last.count ?? 0) + Object.values(last.senders ?? {}).filter(s => !s?.first).length + (stale ? 1 : 0);
 }
 
+// ---- The count on its own clock ----------------------------------------------------------------------------------------------
+// The bad-report count must not depend on the watcher ticket: a person may stop it, and `faults --reports` would then never leave
+// "no look has read PostHog yet". This read runs on the engine's clock with no agent. It reads the faults the way the look does,
+// stores REPORTS_KEY with reportCount, and makes no finding, ticket or question. It reads the vault item the watcher ticket names,
+// whatever the ticket's state: stopping the watcher stops its filing, not this check.
+export const COUNT_EVERY = HOUR;
+export async function readReportCount({ db, adapters = {}, fetchFn = globalThis.fetch, now = db.now(), every = COUNT_EVERY }) {
+  let last = null;
+  try { last = db.kvJson(REPORTS_KEY); } catch {}
+  if (last?.at != null && now - last.at < every) return null;
+  const ticket = db.tickets().find(t => t.job === JOB && /^\s*[-*]?\s*Vault item:/im.test(t.body ?? ''));
+  if (!ticket || ticket.intent === 'open') return null; // an open watcher stores the count with each look
+  const w = watcherOf(ticket.body), read = adapters.agent?.secrets;
+  if (typeof read !== 'function') throw fatal('the agent adapter cannot read vault items, so the report count cannot read PostHog');
+  const { POSTHOG_READ_KEY: key, POSTHOG_PROJECT_ID: project } = await read([
+    { env: 'POSTHOG_READ_KEY', vault: w.vault, item: w.item, field: PLAN.fields.key },
+    { env: 'POSTHOG_PROJECT_ID', vault: w.vault, item: w.item, field: PLAN.fields.project }]);
+  const faults = await hogql(fetchFn, { host: PLAN.host, project, key }, queries().faults);
+  const stored = { ...reportCount(faults, { now }), at: db.now() };
+  db.kvJson(REPORTS_KEY, stored);
+  return stored;
+}
+
 // ---- The look ------------------------------------------------------------------------------------------------------------
 // A ticket id in a line, also when the tracker wrote it as a link; else the line's first word.
 const idOf = v => (v == null ? null : /\b[A-Za-z][A-Za-z0-9]*-\d+\b/.exec(v)?.[0] ?? v.split(/\s+/)[0]);

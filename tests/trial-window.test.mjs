@@ -142,3 +142,31 @@ test('a light-window trial that throws at the start leaves a failed record with 
     assert.equal(g.entry('light-window').on, true);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+import { lightLook } from '../src/trial-window.mjs';
+function fakeBoard(handler) {
+  return new Promise(ok => { const srv = createServer(handler); srv.listen(0, '127.0.0.1', () => ok({ base: `http://127.0.0.1:${srv.address().port}`, close: () => srv.close() })); });
+}
+const row = (id, extra = {}) => ({ id, title: id, stage: 'done', intent: 'closed', blockers: [], ...extra });
+
+test('light look: a board change during the check is no difference, and a real one names the ticket and the field', async () => {
+  let n = 0, still = false;
+  const full = [row('T-1'), row('T-2')];
+  const b = await fakeBoard((req, res) => {
+    const u = new URL(req.url, 'http://x');
+    const short = u.searchParams.get('closed') === 'short';
+    if (u.searchParams.get('limit') === '1') n++;
+    res.setHeader('x-change', String(still ? 7 : n));
+    const list = short ? full.map((t, i) => (i === 1 ? { ...t, short: true, stage: still ? 'ready' : 'done' } : { ...t, short: true })) : full;
+    res.setHeader('content-type', 'application/json'); res.end(JSON.stringify(list.slice(Number(u.searchParams.get('offset') ?? 0))));
+  });
+  try {
+    // the change number moves on every read: the check keeps no difference
+    const moving = await lightLook(b.base, 't', 3);
+    assert.equal(moving.mismatches, 0); assert.equal(moving.moved, true);
+    // a still board with a real difference: named
+    still = true;
+    const real = await lightLook(b.base, 't', 3);
+    assert.equal(real.mismatches, 1); assert.deepEqual(real.detail, [{ ticket: 'T-2', field: 'stage' }]);
+  } finally { b.close(); }
+});

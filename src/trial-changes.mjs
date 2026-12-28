@@ -4,14 +4,14 @@
 // closed ticket, a removed ticket, and moves that change the lane, explain, order or progress of other tickets.
 // After each change it compares the window with a full read of GET /api/tickets: one check for each change, one mismatch for each
 // ticket that differs. The trial record passes only with at least one check and no mismatch; then the guard may switch the change on.
-import { open } from './db.mjs';
+import { open, openReader } from './db.mjs';
 import { createApi } from './api.mjs';
-import { DatabaseSync } from 'node:sqlite';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { sleep } from './time.mjs';
+import { alive } from './proc-start.mjs';
 
 const PAGE = 1000; // the most tickets one read of the list gives
 
@@ -29,9 +29,9 @@ export async function withCopy(dbFile, run, { copy = copyFile, before = null } =
   before?.(file); // the disk check of a trial: it throws, and nothing is copied
   const dir = mkdtempSync(join(dirname(file), `${name}${process.pid}-`)), to = join(dir, basename(file));
   try {
-    const live = new DatabaseSync(file, { readOnly: true });
+    const live = openReader(file, 5000);
     try {
-      live.exec('PRAGMA busy_timeout=5000; BEGIN'); live.prepare('SELECT count(*) FROM sqlite_master').get();
+      live.exec('BEGIN'); live.prepare('SELECT count(*) FROM sqlite_master').get();
       await copy(file, to);
       if (existsSync(`${file}-wal`)) await copy(`${file}-wal`, `${to}-wal`);
     } finally { live.close(); }
@@ -47,7 +47,6 @@ export function cleanTrialCopies(dbFile) {
     if (pid && !alive(Number(pid))) rmSync(join(dirname(file), f), { recursive: true, force: true });
   }
 }
-const alive = pid => { try { process.kill(pid, 0); return true; } catch (e) { return e.code !== 'ESRCH'; } };
 
 // A trial ticket. With a connected tracker the database takes only its tickets, so the trial's own carry its name on the copy.
 const T = (db, id, o = {}) => ({ id, source: db.tracker() ?? 'trial', title: id, job: 'build', ...o });

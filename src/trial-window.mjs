@@ -12,27 +12,44 @@ const HEAD = { authorization: 'Bearer trial' };
 const SHORT_FIELDS = ['id', 'title', 'stage', 'intent', 'parent', 'line', 'created', 'opened', 'updated', 'blockers'];
 const TEXT = ['body', 'lines', 'reasons'];
 
-// Reads the short and the full list of the board at `base`; gives { checks, mismatches, detail } for one look.
-export async function lightLook(base, token = 'trial') {
-  const h = { authorization: `Bearer ${token}` }, short = [];
-  let total = -1;
+const changeOf = async (base, h) => (await fetch(`${base}/api/tickets?limit=1`, { headers: h })).headers.get('x-change');
+
+// One pass: the short list, then the full read; gives the differences, each naming its ticket and field.
+async function lightPass(base, token, h) {
+  const short = [];
   for (;;) {
     const r = await fetch(`${base}/api/tickets?closed=short&limit=1000&offset=${short.length}`, { headers: h });
-    total = Number(r.headers.get('x-total-count'));
     const page = await r.json(); short.push(...page);
     if (page.length < 1000) break;
   }
-  const full = await readAll(base, token);
-  let mismatches = 0;
-  if (total !== full.length && short.length !== full.length) mismatches++; // counts
+  const full = await readAll(base, token), diffs = [];
+  if (short.length !== full.length) diffs.push({ field: 'count', short: short.length, full: full.length });
   full.forEach((t, i) => {
     const s = short[i];
-    if (!s || s.id !== t.id) { mismatches++; return; }
+    if (!s || s.id !== t.id) { diffs.push({ ticket: t.id, field: 'order' }); return; }
     if (s.short) { // a closed row: the short fields equal the full ones, and no text comes with it
-      if (SHORT_FIELDS.some(k => JSON.stringify(s[k]) !== JSON.stringify(t[k])) || TEXT.some(k => k in s)) mismatches++;
-    } else if (JSON.stringify(s) !== JSON.stringify(t)) mismatches++;
+      for (const k of SHORT_FIELDS) if (JSON.stringify(s[k]) !== JSON.stringify(t[k])) diffs.push({ ticket: t.id, field: k });
+      for (const k of TEXT) if (k in s) diffs.push({ ticket: t.id, field: k, why: 'text in a short row' });
+    } else if (JSON.stringify(s) !== JSON.stringify(t)) diffs.push({ ticket: t.id, field: 'record' });
   });
-  return { checks: 1 + full.length, mismatches, tickets: full.length, short: short.filter(x => x.short).length };
+  return { diffs, full: full.length, short: short.filter(x => x.short).length };
+}
+
+// Reads the short and the full list of the board at `base`; gives { checks, mismatches, detail } for one look.
+// The two reads take time, so a board change between them makes the lists differ for a reason that is no fault. A pass counts only when
+// the change number is the same before and after it; a pass that moved is read again, and a board that keeps moving through every try
+// counts no difference. A difference that stays on a still board is real: it names the ticket and the field.
+export async function lightLook(base, token = 'trial', tries = 5) {
+  const h = { authorization: `Bearer ${token}` };
+  let r = null, moved = false;
+  for (let i = 0; i < tries; i++) {
+    const before = await changeOf(base, h);
+    r = await lightPass(base, token, h);
+    moved = before !== await changeOf(base, h);
+    if (!moved) break;
+  }
+  const diffs = moved ? [] : r.diffs;
+  return { checks: 1 + r.full, mismatches: diffs.length, tickets: r.full, short: r.short, moved, detail: diffs.slice(0, 5) };
 }
 
 // A hidden window: opens the stream, ends it (it sleeps), then wakes and reads the list. Nothing is read while it sleeps, and the list
