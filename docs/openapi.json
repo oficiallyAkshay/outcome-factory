@@ -2553,7 +2553,7 @@
                       },
                       "cause": {
                         "type": "object",
-                        "description": "What the question is about, when code can read it: kind (break, hand step, browser, blocker or billing) and key. Tickets that stop for the same cause join one question.",
+                        "description": "What the question is about, when code can read it: kind (break, hand step, browser, blocker, billing or sign-in) and key. Tickets that stop for the same cause join one question.",
                         "properties": {
                           "kind": {
                             "type": "string"
