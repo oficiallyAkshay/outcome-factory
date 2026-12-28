@@ -110,12 +110,15 @@ export async function plantedSignOut({ dir, now = Date.now, n = 0, alarm = () =>
   } finally { await app.close(); }
 }
 
+// Every sign-in alarm key is engine:sign-in:<app>; the key is written out here so the alarm table check can read it.
+function signInAlarm(db, key, text) { return db.alarm({ key: `engine:sign-in:${String(key).split(':').pop()}`, ticket: null, text }); }
+
 // One sign-in check for an engine database. browser: the setting (or a function that gives it); load, reimport: given in tests.
 export function liveSignIn({ db, browser = {}, stateDir, now = Date.now, load, reimport } = {}) {
   const br = () => (typeof browser === 'function' ? browser() : browser) ?? {};
   const apps = () => br().apps ?? {};
   const dir = stateDir;
-  const alarm = (key, text) => { try { db.alarm({ key, ticket: null, text }); } catch { /* an alarm never stops a run */ } };
+  const alarm = (key, text) => { try { signInAlarm(db, key, text); } catch { /* an alarm never stops a run */ } };
   const known = new Map(); // app -> { ticket, round }: the question this check made, or took up again after a restart
   // The apps are read at each look, so a settings change applies with no restart.
   const gate = createGate({
@@ -206,7 +209,7 @@ export function signInTasks({ db, browser, stateDir, now = Date.now, track = (_n
     signInPlant: { hours: () => (Object.keys(br().apps ?? {}).length ? 1 : 0), first: 120_000, run: track('signInPlant', async () => {
       const n = Number(db.kv('sign-in-plant:n') ?? 0);
       db.kv('sign-in-plant:n', String(n + 1));
-      await plantedSignOut({ dir: stateDir, now, n, alarm: (key, text) => db.alarm({ key, ticket: null, text }) });
+      await plantedSignOut({ dir: stateDir, now, n, alarm: (key, text) => signInAlarm(db, key, text) });
       return true;
     }) },
   };
