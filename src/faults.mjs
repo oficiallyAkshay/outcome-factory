@@ -66,7 +66,6 @@ export function createFaults({ send = sendEvent, sendOpts = {}, home = engineHom
     const origin = place.file ? 'ours' : last.thrown === false ? 'none' : 'outside';
     return [place, { cause: last.code, origin, error: { error_name: last.error_name, error_code: last.error_code } }];
   };
-  let idleSince = null;
   return {
     report,
     seen,
@@ -113,7 +112,10 @@ export function createFaults({ send = sendEvent, sendOpts = {}, home = engineHom
         }
       }
       const ready = !cfg.paused && workingRuns(db).length === 0 && schedule(db, layoutOf(cfg.lanes ?? [], cfg.slots ?? 1, cfg.pools ?? [])).length > 0;
-      idleSince = ready ? idleSince ?? t : null;
+      // The start of the stretch is kept in the database, so an engine restart does not begin the count again.
+      const idleSince = ready ? Number(db.meta('idle_since')) || t : null;
+      if (ready && db.meta('idle_since') == null) db.meta('idle_since', idleSince);
+      if (!ready && db.meta('idle_since') != null) db.meta('idle_since', null);
       if (ready && t - idleSince >= thresholds.idle.minutes * 60_000) { recordWatched(db, 'idle', { idleSince }); out.push(report('idle', {}, { cause: 'idle', origin: 'none' })); }
       return Promise.all(out);
     },
