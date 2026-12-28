@@ -10,7 +10,7 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { open } from '../src/db.mjs';
 import { createController } from '../src/controller.mjs';
-import { remoteOf, DOWN } from '../adapters/agent/remote.mjs';
+import { remoteOf, DOWN, PLACE } from '../adapters/agent/remote.mjs';
 import { FAILED_AT } from '../adapters/agent/cells.mjs';
 import { CELL } from '../src/burst.mjs';
 import { markSlotWait } from '../src/router.mjs';
@@ -231,4 +231,22 @@ test('a wait that ends before the limit is forgotten and never counted; a run be
   const got = idleWaitLog(db);
   assert.deepEqual(got.map(w => w.run), [run]);
   assert.match(got[0].rule, /Railway could host it/);
+});
+
+test('a waiting run that keeps its place on the other machine is not listed for a free Railway slot', () => {
+  const c = at(), db = open(':memory:', { now: c.now });
+  const run = waiting(db, 'placed');
+  db.kv(`${PLACE}${run}`, 'remote');
+  c.t += 10 * MIN;
+  assert.equal(idleWaits(db, { free: { local: 0, remote: 0, burst: 1 } }).runs.length, 0);
+  assert.deepEqual(idleWaits(db, { free: { local: 0, remote: 1, burst: 1 } }).places, ['remote']);
+});
+
+test('a waiting run that keeps a Railway cell is listed only for a free Railway slot', () => {
+  const c = at(), db = open(':memory:', { now: c.now });
+  const run = waiting(db, 'cell');
+  db.kv(`${PLACE}${run}`, 'burst:c1');
+  c.t += 10 * MIN;
+  assert.equal(idleWaits(db, { free: { local: 1, remote: 1, burst: 0 } }).runs.length, 0);
+  assert.deepEqual(idleWaits(db, { free: { local: 1, remote: 1, burst: 1 } }).places, ['burst']);
 });

@@ -10,6 +10,7 @@ import { SLOT_WAIT, resumesIntoWork } from './router.mjs';
 import { SIDE_JOBS, HERE_JOBS } from './job-kinds.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { mayHere, failedOn } from '../adapters/agent/cells.mjs';
+import { PLACE } from '../adapters/agent/remote.mjs';
 
 export const IDLE_ALARM = 'slots:idle-wait';
 export const IDLE_LOG = 'idlewait:raises';
@@ -19,6 +20,8 @@ export const IDLE_WAIT_MS = DEFAULT_POLICY.idleWait;
 export const IDLE_START_MS = 120_000;
 const KEEP_MS = 30 * 24 * 3600_000, KEEP_ROWS = 1000;
 const PLACE_WORDS = { local: 'this machine', remote: 'the other machine', burst: 'Railway' };
+// A run that keeps a place (the other machine, or a Railway cell) goes on there alone (src/place.mjs roomFar, roomHere): a free slot elsewhere is no slot for it.
+const KEPT_PLACE = at => (at === 'remote' ? 'remote' : String(at ?? '').startsWith('burst:') ? 'burst' : null);
 const RULE_PLACE = { remote: 'other', burst: 'cells' }; // the names of the placement rule (adapters/agent/cells.mjs PLACES)
 
 // A wait that ends by itself later, or only by an answer or another ticket, is no wait for a slot.
@@ -37,7 +40,7 @@ export function idleWaits(db, { free = {}, limitMs = IDLE_WAIT_MS, now = db.now(
     if (!Number.isFinite(since) || now - since <= limitMs) continue;
     const step = db.waitingStep(r.id);
     if (step && (!resumesIntoWork(db, r, step) || !due(step.output?.until, now))) continue;
-    const failed = failedOn(db, r.id), its = open.filter(p => (HERE_JOBS.has(r.job) ? p === 'local' : p === 'local' ? mayHere(db, r.id, remote) : !failed.has(RULE_PLACE[p])));
+    const failed = failedOn(db, r.id), kept = KEPT_PLACE(db.kv(`${PLACE}${r.id}`)), its = open.filter(p => kept ? p === kept : (HERE_JOBS.has(r.job) ? p === 'local' : p === 'local' ? mayHere(db, r.id, remote) : !failed.has(RULE_PLACE[p])));
     if (!its.length) continue;
     its.forEach(p => used.add(p));
     runs.push({ run: r.id, ticket: r.ticket, since, places: its });
