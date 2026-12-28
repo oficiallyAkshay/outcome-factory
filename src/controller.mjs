@@ -1393,7 +1393,7 @@ export function createController(db0, cfg) {
       // A free slot here counts only for a run the placement rule gives this machine; a free slot elsewhere, for a run not failed there.
       // The tickets in the line that a free place could host: the explainer says `line` for a ready ticket whose next step some place hosts.
       let ready = [];
-      try {
+      if (Object.values(free).some(n => Number(n) > 0)) try {
         const explain = explainer(db, layoutOf(lanes, slots, pools), { paused: false, seat: () => s, remote: far }).explain;
         ready = db.tickets().filter(t => t.stage === 'ready' && !db.runsOf(t.id).some(r => r.state === 'running')).map(t => ({ t, w: explain(t) })).filter(x => x.w.code === 'line')
           .map(x => ({ ticket: x.t.id, places: s.could(x.t, false, 0, null), rule: x.w.text }));

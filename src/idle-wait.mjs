@@ -67,7 +67,7 @@ export function recordIdleWaits(db, { free = {}, ready = [], limitMs = IDLE_WAIT
   }
   const passed = [];
   for (const row of Object.values(rows)) if (!row.counted && now - row.since > limitMs) { row.counted = true; passed.push({ ticket: row.ticket, run: row.run, since: row.since, at: now, places: row.places, rule: row.rule }); }
-  db.kvJson(IDLE_ROWS, rows);
+  if (JSON.stringify(rows) !== JSON.stringify(old)) db.kvJson(IDLE_ROWS, rows);
   if (passed.length) db.kvJson(IDLE_WAITS, [...(db.kvJson(IDLE_WAITS) ?? []).filter(w => now - w.at < KEEP_MS), ...passed].slice(-KEEP_ROWS));
   return Object.values(rows);
 }
