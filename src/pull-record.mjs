@@ -48,4 +48,3 @@ export function alarmUnmatched(db, { repo, number, branch }) {
 }
 
 // Whether the pull request was opened by an agent that ran on another machine.
-export const madeAway = (db, repo, number) => !!db?.kv?.(`pullaway:${repo}#${Number(number)}`);

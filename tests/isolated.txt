@@ -13,4 +13,8 @@ tests/signed-in-browser.test.mjs # starts one real hidden Chrome for Testing on 
 tests/browser-tabs.test.mjs # starts one throwaway browser, a keeper process and a relay; the browser and its folder must end before the process shares
 tests/browser-live-check.test.mjs # starts one Chrome for Testing on a throwaway folder and stand-in sites on 127.0.0.1
 tests/browser-write-block.test.mjs # starts one throwaway browser, a keeper and stand-in sites on 127.0.0.1; the browser and its folder must end before the process shares
+tests/ask-classes.test.mjs # starts a stand-in limiter process (tests/fixtures/limiter-stub.mjs) that ends with the process
+tests/outgoing-guard.test.mjs # starts a stand-in limiter process (tests/fixtures/limiter-stub.mjs) that ends with the process
+tests/protected-push.test.mjs # starts a stand-in limiter process (tests/fixtures/limiter-stub.mjs) that ends with the process
+tests/screen-take-out-history.test.mjs # starts a stand-in limiter process (tests/fixtures/limiter-stub.mjs) that ends with the process
 tests/browser-cleanup.test.mjs # starts one throwaway browser and a keeper; the browser and its folder must end before the process shares
