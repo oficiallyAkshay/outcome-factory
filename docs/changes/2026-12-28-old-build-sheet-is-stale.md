@@ -1,0 +1,1 @@
+A sheet from a build older than the engine's cell version, or from a `dev` build, no longer counts as a good reading: the engine shows it as stale on a slot and on a waiting ticket's card, and a Mac that lacks a thing still names it in `lacks`.

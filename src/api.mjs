@@ -1,7 +1,8 @@
 // The API: reads the work database, takes events, and serves the app's page, so the app needs no server of its own.
 import { pressStart, pressEnd, PressError, isPlanted, PLANTED_OPEN } from './chat-presses.mjs';
 import { watchingLabel } from './fault-watch.mjs';
-import { startPress, endPress } from './page-press.mjs';
+import { startPress, endPress, pressesOf, PLACE_HINT } from './page-press.mjs';
+import { PLANTED_TICKET } from './page-planted.mjs';
 import { pageOf, pageUrl, pageName, pageIdOf, namePages, rangeOf, typeOfPage } from './pages.mjs';
 import * as phone from './phone.mjs';
 import * as push from './push.mjs';
@@ -1151,6 +1152,21 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       const b = await body(req);
       const port = Number(/:(\d+)$/.exec(req.headers.host ?? '')?.[1] ?? server.address()?.port) || undefined;
       json(res, 200, await startPress(db, { ticket: params.ticket, round: params.round, place: b.place, planted: b.planted === true, port, startServer: pageServer?.start, stopping: () => closing }));
+    } },
+    // The routes the app calls (web/ctl/pagepress.js): the start with { round, url } and the end with { press, loaded }. The app does not say where it
+    // was pressed, so the planted press leaves its place in the store; a press that gets a reason has no end call, so it is ended here.
+    { method: 'POST', path: '/api/tickets/:id/page/press', handler: async ({ params, req, res }) => {
+      const b = await body(req), planted = params.id === PLANTED_TICKET;
+      const port = Number(/:(\d+)$/.exec(req.headers.host ?? '')?.[1] ?? server.address()?.port) || undefined;
+      const r = await startPress(db, { ticket: params.id, round: b.round, place: b.place ?? (planted ? db.kv(PLACE_HINT) : null), planted, sent: b.url, port, startServer: pageServer?.start, stopping: () => closing });
+      if (!r.ok) endPress(db, r.press, { result: 'reason' });
+      json(res, 200, r);
+    } },
+    { method: 'POST', path: '/api/tickets/:id/page/press/end', handler: async ({ params, req, res }) => {
+      const b = await body(req), n = Number(b.press), cur = pressesOf(db).find(x => x.n === n && x.ticket === params.id);
+      if (!cur) throw httpError(404, 'no such press');
+      const p = endPress(db, n, b.loaded === true ? { result: 'loaded', title: cur.title, url: cur.sent ?? cur.url } : { result: 'failed' });
+      json(res, 200, { press: p.n, result: p.result });
     } },
     // The end of a press: loaded (the new tab showed the page's own title at the recorded address), reason (the app showed the reason) or failed.
     { method: 'POST', path: '/api/presses/:id/end', handler: async ({ params, req, res }) => {

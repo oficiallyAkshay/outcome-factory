@@ -2780,6 +2780,27 @@
         }
       }
     },
+    "/api/tickets/{id}/page/press": {
+      "post": {
+        "summary": "A press of Open page as the app makes it: { round, url }. The same check and start record as the question press. The ticket of the engine's own test question is recorded as a planted press, at the place the planted press is driving. A press that gets a reason is ended at once as a reason.",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "requestBody": { "content": { "application/json": { "schema": { "type": "object", "properties": { "round": { "type": "integer" }, "url": { "type": "string", "description": "The address the app will open; the end counts as failed when it differs from the recorded one." } } } } } },
+        "responses": {
+          "200": { "description": "The check. press is the number the end call names.", "content": { "application/json": { "schema": { "type": "object", "required": ["ok", "press"], "properties": { "ok": { "type": "boolean" }, "url": { "type": "string" }, "reason": { "type": "string" }, "press": { "type": "integer" } } } } } }
+        }
+      }
+    },
+    "/api/tickets/{id}/page/press/end": {
+      "post": {
+        "summary": "The end of a press as the app reports it: { press, loaded }. loaded true means the new tab opened the recorded address; anything else is a failed press.",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["press"], "properties": { "press": { "type": "integer" }, "loaded": { "type": "boolean" } } } } } },
+        "responses": {
+          "200": { "description": "The end record.", "content": { "application/json": { "schema": { "type": "object", "properties": { "press": { "type": "integer" }, "result": { "type": "string" } } } } } },
+          "404": { "description": "No such press on this ticket.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
     "/api/chat-presses": {
       "post": {
         "summary": "Record the start of a press on Chat about this question: the ticket and the place (needs, graph or mac). A ticket of the planted questions needs no stored ticket. It changes no work.",
