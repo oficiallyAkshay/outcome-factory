@@ -633,7 +633,9 @@ function planState(db, L, { fresh = false, resuming = new Set(), alone = false, 
   const ctx = base.ctx, used = { ...base.used };
   // The hold of each ticket is read once for the change of the board; a run that goes on is asked as a ready ticket.
   const holds = planMemo(db, timed(db, 'planHolds'), () => new Map(), HOLD_TABLES);
-  const holdOf = (t, goes) => { const k = `${goes ? 'r' : 't'}:${t.id}`; if (!holds.has(k)) holds.set(k, holdReason(db, goes ? { ...t, stage: 'ready' } : t, ctx)); return holds.get(k); };
+  // A done ticket whose run goes on with an open pull request (its landing was sent back) is asked as an open one: the tracker's Done holds nothing of it.
+  const landing = t => { const r = t.stage === 'done' && db.runsIn('waiting').find(x => x.ticket === t.id); return !!r && db.pr(r.id) !== null; };
+  const holdOf = (t, goes) => { const k = `${goes ? 'r' : 't'}:${t.id}`; if (!holds.has(k)) holds.set(k, holdReason(db, goes ? { ...t, stage: 'ready', ...(landing(t) && { intent: 'open' }) } : t, ctx)); return holds.get(k); };
   // A finished ticket is asked only when it goes on (inc): most of a board is finished, and each waiting run asks for a plan.
   const live = base.live ??= all.filter(t => !settled(t));
   const asked = [...inc].some(id => { const t = base.ctx.byId.get(id); return t && settled(t); }) ? all : live;

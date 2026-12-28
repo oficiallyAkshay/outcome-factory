@@ -321,8 +321,12 @@ export function builtins(adapters, rules = {}) {
         waitMain(db, run, null);
         landNow(db, run);
         endLandWait(db, run);
+        // A done ticket whose open pull request fails goes back to work: its agent runs again on the branch.
+        if (db.ticket(ticket.id)?.stage === 'done') db.reopenDone(ticket.id, adapters.tracker?.name ?? null, { by: 'engine' });
         return landingFault(state, { failure, free, after, text: LAND({ branch: state.branch, fault: isFaultFix(db, ticket.id), guarded: rules.screen?.protected }) });
       };
+      // A done ticket with no open pull request (closed unmerged, or none) starts no run.
+      if (!['red', 'conflict', 'checks', 'green', 'merged', 'nothing'].includes(s.on) && db.ticket(ticket.id)?.stage === 'done') { endLandWait(db, run); return none(db, ticket); }
       const earlier = async () => { const before = await openBefore({ ...ctx, adapters, pr: n }); if (before.length) throw back({ ...s, on: 'earlier', before }); };
       if (s.on === 'nothing') {
         await earlier();
