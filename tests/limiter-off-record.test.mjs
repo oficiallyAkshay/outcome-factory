@@ -59,3 +59,10 @@ test('the config schema takes limiter.off and refuses another key in it', () => 
   assert.doesNotThrow(() => assertValid('config', cfg));
   assert.throws(() => assertValid('config', { limiter: { off: { who: 'x' } } }));
 });
+
+test('the same switch read again at each start and config change is one raise, not many', () => {
+  const f = mk();
+  for (let i = 0; i < 3; i++) setEnabled(f.db, false, { by: 'sam', why: 'bulk', until: new Date(T0 + 5 * HOUR).toISOString() });
+  watchSwitch(f.db);
+  assert.equal(f.db.alarmed(OFF_ALARM).count, 1);
+});

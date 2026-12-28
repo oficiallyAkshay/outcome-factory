@@ -184,7 +184,10 @@ export function watchSwitch(db, writes = []) {
   const o = offOf(db); if (!o) return;
   const at = t => clock(t, { now: db.now() });
   const named = writes.length ? ` Writes with no turn: ${writes.slice(0, 8).map(w => `${w.repo} ${w.type} ${w.id}`).join('; ')}${writes.length > 8 ? `; and ${writes.length - 8} more` : ''}.` : '';
-  db.alarm?.({ key: OFF_ALARM, text: `The write limiter is off: switched off by ${o.by} since ${at(o.since)}, because ${o.why}. It comes on again at ${at(o.until)}.${named}` });
+  const text = `The write limiter is off: switched off by ${o.by} since ${at(o.since)}, because ${o.why}. It comes on again at ${at(o.until)}.${named}`;
+  // The same words already stand: the switch has not changed, so this is no new raise (each start, config read and audit pass calls here).
+  if (db.alarmRows?.().some(r => r.key === OFF_ALARM && r.count > 0 && r.text === text)) return;
+  db.alarm?.({ key: OFF_ALARM, text });
 }
 
 // Before the write: null when this run may go, else { kind: 'wait'|'pace', at, why? } (the caller words the hold).
