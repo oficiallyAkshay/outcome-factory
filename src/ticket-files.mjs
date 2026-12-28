@@ -27,8 +27,8 @@ export async function keepTicketFiles(db, tracker, ticket, tries = `filetry:${ti
   };
   let files;
   const last = `filelist:${ticket.id}`;
-  try { files = await tracker.files(ticket.id); db.kv(last, JSON.stringify(files)); }
-  catch { files = [...filesOf({ description: ticket.body }), ...JSON.parse(db.kv(last) ?? '[]')]; }
+  try { files = await tracker.files(ticket.id); db.kvJson(last, files); }
+  catch { files = [...filesOf({ description: ticket.body }), ...db.kvJson(last) ?? []]; }
   const have = new Set(attachmentsOf(db, ticket.id).filter(f => f.url && db.blob(f.hash)).map(f => bare(f.url)));
   for (const f of files) {
     if (have.has(bare(f.url)) || db.kv(`upload:${bare(f.url)}`)) continue;
