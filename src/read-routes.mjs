@@ -22,6 +22,7 @@ export const WITH_ENGINE = {
   '/api/filing/check/:outcome': 'it asks the tracker for its labels',
   '/api/integrations': 'it runs each installed tool to ask its state',
   '/api/roles': 'it runs each installed tool to ask its state',
+  '/api/tickets/:id/run': 'it reads the run the engine holds in memory and the place it picked for the question',
 };
 
 export const readRoutesOf = routes => routes.filter(r => r.method === 'GET').map(r => r.path);
