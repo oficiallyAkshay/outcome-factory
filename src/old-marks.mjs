@@ -1,7 +1,7 @@
 // The old placement marks are gone: where a ticket may run is decided at each ask from the sheet of each machine and the tries
 // (src/may-host.mjs), and nothing is stored about it. dropOldMarks removes what earlier versions stored; checkOldMarks is
 // `outcome-factory slots check --old-marks`.
-import { STAYWHY } from '../adapters/agent/remote.mjs';
+import { STAYWHY, BOUND } from '../adapters/agent/remote.mjs';
 import { splitSlot } from './db.mjs';
 import { ENGINE, OTHER } from './sheets.mjs';
 import { needLog, knownNeed } from './needs.mjs';
@@ -25,6 +25,9 @@ export function dropOldMarks(db) {
   }
   // A run kept here because its rule files could not be built is placed anew: that failure passes, and the mark had no end.
   for (const k of db.kvKeys(STAYWHY)) if (String(db.kv(k)).startsWith('the pack could not be built')) { db.kvDelete(k); db.kvDelete(`cell:moved:${k.slice(STAYWHY.length)}`); n++; }
+  // A run kept and bound here because a job command refused --secret-env (the sign-ins its repository grants) is placed anew: that
+  // command now gets the job without them (adapters/agent/remote.mjs remoteCall). Live, 2026-12-27: 46 such runs stood in line here.
+  for (const k of db.kvKeys(STAYWHY)) if (/unknown (?:argument|option|flag)s?:?\s*['"`]?--secret-env\b/i.test(String(db.kv(k)))) { const id = k.slice(STAYWHY.length); db.kvDelete(k); db.kvDelete(`${BOUND}${id}`); db.kvDelete(`cell:moved:${id}`); n++; }
   return n;
 }
 

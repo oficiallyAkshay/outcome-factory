@@ -8,7 +8,7 @@ import { REFUSED } from '../../src/start-check.mjs';
 export const placeOf = (db, id) => db.kv(`${PLACE}${id}`);
 // Is the run placed on the other machine or a burst cell now? A run that stays here is not: it has no place (staysHere).
 export const isAway = (db, id) => placeOf(db, id) !== null;
-// Does the run stay on this machine for the rest of its steps? Its reason is kept (stayHere).
+// Does the run stay on this machine for the rest of its steps? Its reason is kept (keepHere).
 export const staysHere = (db, id) => (db.kv?.(`${STAYWHY}${id}`) ?? null) !== null;
 
 // The run leaves the other machine or its burst cell: it holds no place there, and its end is no end on a burst cell (src/burst.mjs).
@@ -28,7 +28,7 @@ export const MOVED = 'cell:moved:'; // cell:moved:<run id> = when the run moved 
 export const movedHere = (db, runId) => db.kv(`${MOVED}${runId}`) !== null;
 // why: the true reason, kept for the card (src/router.mjs slotWhy); none given keeps the one an earlier mark of the run holds.
 // bound: no other machine can go on with the run either, so it is not placed away again while no local slot is free: it waits for one.
-export function stayHere(db, runId, why = null, { bound = false } = {}) {
+export function keepHere(db, runId, why = null, { bound = false } = {}) {
   if (!isAway(db, runId)) return false;
   if (bound) db.kv(`${BOUND}${runId}`, '1');
   leaveFar(db, runId);
@@ -43,7 +43,7 @@ export function stayHere(db, runId, why = null, { bound = false } = {}) {
 // waits in this machine's line with the reason on its card while none is. The error charges no try and no fault (lacks, retryAt).
 // null: the run held no place away, so it is local as it is and the step goes on.
 export function stayLocal(db, runId, why) {
-  if (!stayHere(db, runId, why)) return null;
+  if (!keepHere(db, runId, why)) return null;
   return Object.assign(new Error(`this step must run on this machine (${String(why).slice(0, 300)}), so it waits for a free local slot`), { kind: 'transient', remote: true, lacks: true, retryAt: db.now() });
 }
 
@@ -93,7 +93,7 @@ export function cellStopped(db, runId, why) {
   if (id === null) return false;
   const c = burstCells(db).find(x => x.id === id);
   leaveFar(db, runId);
-  if (c) db.kv(`${CELL}${c.id}`, JSON.stringify({ ...c, state: 'dead', run: null, why }));
+  if (c) db.kvJson(`${CELL}${c.id}`, { ...c, state: 'dead', run: null, why });
   return true;
 }
 // The keys of the runs placed on a burst cell, from one read of every place.
@@ -165,7 +165,7 @@ export function farLost(db, runId, e, downSec, { hereOk = true } = {}) {
   const refused = lost === null && e?.refused, listed = refused && at.startsWith('burst:') && !e.addressed && /repo must be one of/i.test(String(e.refused));
   if (refused && !listed) {
     noteRefusal(db, runId, String(e.refused));
-    if (hereOk) stayHere(db, runId, `its job was refused: ${e.refused}`, { bound: true }); else leaveFar(db, runId);
+    if (hereOk) keepHere(db, runId, `its job was refused: ${e.refused}`, { bound: true }); else leaveFar(db, runId);
     return Object.assign(new Error(hereOk ? e.message : `the job was refused, and this machine lacks what the ticket needs: ${e.reason ?? e.message}`), { kind: 'transient', remote: true, lacked: { reach: 'ticket', why: String(e.refused).slice(0, 300) }, ...(hereOk && { retryAt: db.now() }) }); // a refusal of the job runner is a lack of the machine, for the ticket (src/tries.mjs)
   }
   leaveFar(db, runId);
@@ -176,11 +176,11 @@ export function farLost(db, runId, e, downSec, { hereOk = true } = {}) {
   const oldCell = listed ? burstCells(db).find(x => x.id === at.slice('burst:'.length)) : null;
   if (noRoom) {
     const reset = resetOf(e.reason ?? e.message), now = db.now();
-    db.kv(NOROOM, JSON.stringify({ until: reset && reset > now ? reset : now + NOROOM_RECHECK_MS, ...(reset && reset > now && { reset: true }), why: String(e.reason ?? e.message).slice(0, 400) }));
-  } else if (oldCell) db.kv(`${CELL}${oldCell.id}`, JSON.stringify({ ...oldCell, run: null, older: true, behind: true }));
+    db.kvJson(NOROOM, { until: reset && reset > now ? reset : now + NOROOM_RECHECK_MS, ...(reset && reset > now && { reset: true }), why: String(e.reason ?? e.message).slice(0, 400) });
+  } else if (oldCell) db.kvJson(`${CELL}${oldCell.id}`, { ...oldCell, run: null, older: true, behind: true });
   else if (at.startsWith('burst:')) {
     const c = burstCells(db).find(x => x.id === at.slice('burst:'.length));
-    if (c) db.kv(`${CELL}${c.id}`, JSON.stringify({ ...c, state: 'dead', run: null, why: 'it did not take the job' }));
+    if (c) db.kvJson(`${CELL}${c.id}`, { ...c, state: 'dead', run: null, why: 'it did not take the job' });
   } else if (lost === null) farHold(db, downSec, e.reason ?? e.message, !!e?.noRoom && !e?.refused);
   return Object.assign(new Error(lost !== null ? `the burst cell ${lost} went down while it held the run: ${e?.message ?? 'no words'}` : e.message), { kind: 'transient', remote: true, retryAt: db.now() });
 }
@@ -194,7 +194,7 @@ const refusalsOf = db => { let all = []; try { all = (db.kvJson(REFUSALS) ?? [])
 const alike = (all, words) => new Set(all.filter(x => x.words === words).map(x => x.ticket)).size;
 function noteRefusal(db, runId, text) {
   const words = text.replace(/\S*[\d/]\S*/g, '#').slice(0, 300), all = [...refusalsOf(db), { ticket: db.run(runId)?.ticket ?? runId, words, at: db.now() }].slice(-200);
-  db.kv(REFUSALS, JSON.stringify(all));
+  db.kvJson(REFUSALS, all);
   if (alike(all, words) >= REFUSALS_ALARM && !db.alarmed('engine:job-refused').count) fault(db, 'job-refused', `the job sender refused the jobs of ${REFUSALS_ALARM} or more tickets with the same words, so they run on this machine: ${text.slice(0, 600)}`);
 }
 
@@ -214,7 +214,7 @@ function farHold(db, downSec, why, full = false) {
   if (full) return;
   const was = db.kvJson(OUT);
   const since = was && now - was.last <= 2 * win ? was.since : now;
-  db.kv(OUT, JSON.stringify({ since, last: now }));
+  db.kvJson(OUT, { since, last: now });
   const min = Math.round((now - since) / 60_000);
   if (now - since > win && !db.alarmed('engine:remote-down').count) fault(db, 'remote-down', `the other machine has taken no job for ${min} minute${min === 1 ? '' : 's'}: ${String(why).slice(0, 600)}`);
 }
@@ -239,7 +239,7 @@ export function farFailed(db, runId, e, downSec, branch = null) {
   const words = (branch ? String(e.message ?? e).split(branch).join('') : String(e.message ?? e)).replace(/\b[0-9a-f]{7,64}\b|\d+/gi, '#').slice(0, 300);
   const was = db.kvJson(FAILS);
   const n = was?.words === words ? was.n + 1 : 1;
-  db.kv(FAILS, JSON.stringify({ words, n }));
+  db.kvJson(FAILS, { words, n });
   // The card shows the first 120 characters of the reason: what the job runner said comes first, without its "[name] " tag, and the
   // count after it (a copy engine with a closed address, 2026-12-22: the engine's own words filled all 120).
   if (n >= FAILS_IN_ROW) farHold(db, downSec, `${String(e.reason ?? e.message ?? e).replace(/^\[[^\]\s]+\] /, '').slice(0, 500)} (${n} jobs in a row failed there with the same words)`);

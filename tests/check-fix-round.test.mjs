@@ -152,7 +152,7 @@ test('a fix round for a refused note tells the agent to update the open pull req
   assert.equal(res.state, 'done', JSON.stringify(res));
   assert.match(prompts[1], /Rule 2, short sentences/, "the fix round holds the gate's words");
   assert.match(prompts[1], /update the open one of this branch with `gh pr edit`/);
-  assert.match(prompts[1], /`Title:`, `Note:`, `Picture:` and `Steps:`/);
+  assert.match(prompts[1], /`Title:`, `Note:` and `Picture:`/);
 });
 
 // The installed engine holds only the package's files: a script that src/ imports (the note check above) ships with it.

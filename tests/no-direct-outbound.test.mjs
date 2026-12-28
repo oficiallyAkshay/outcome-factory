@@ -12,12 +12,12 @@ const LOCAL = 'runs a local command (no remote answer to refuse)';
 const JOB = 'runs inside a job step or a hook; no timer calls it';
 const ALLOWED = {
   'adapters/exec.mjs': 'the process-group runner that src/outbound.mjs and adapters/outbound.mjs give it to the leaf; it reads no answer',
+  'adapters/npm.mjs': 'runs the local npm command of one setup the owner pressed: ' + LOCAL + '; no timer starts it',
   'adapters/group-track.mjs': 'tracks the process groups of a job; starts nothing remote',
   'adapters/accounts/cswap.mjs': 'the owner\'s account switch command: ' + LOCAL,
   'adapters/agent/claude-env.mjs': 'reads the local Claude login: ' + LOCAL,
   'adapters/agent/cli.mjs': 'starts the agent command of a run: ' + JOB,
   'adapters/agent/gh-shim.mjs': 'the gh a job finds on its PATH, copied to machines that hold no engine code: its calls ask the engine limiter and run the real gh, from a job step: ' + JOB,
-  'src/sheets.mjs': 'asks the version of the job runner, from the start pass: ' + LOCAL,
   'adapters/agent/notes.mjs': 'asks the local git whether a commit holds a file, from a job step: ' + JOB,
   'adapters/agent/out-guard.mjs': 'the git and gh a job finds on its PATH: it reads what goes out and runs the real one, from a job step: ' + JOB,
   'adapters/agent/pack.mjs': 'starts the agent pack tools: ' + JOB,

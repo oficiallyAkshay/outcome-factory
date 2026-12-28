@@ -148,7 +148,7 @@ export function githubPoll(db, { repos = () => ({}), prefix, kernel = processKer
       if (short != null) { if (!db.alarmed(alarm).count) db.alarm({ key: alarm, text: `github poll for ${repo} (${event}) stopped at ${MAX_PAGES} pages, ${Math.ceil(short / 60_000)} minutes of events not reached` }); }
       else db.clearAlarm(alarm);
       for (const e of found) if (db.addEvent(e)) { added++; hookSends(e) && health?.missed(repo, `${e.type}${e.payload.number ? ` of #${e.payload.number}` : ''}`, e.payload.at); log(`${e.type} ${repo}${e.ticket ? ` ${e.ticket}` : ''}`); }
-      db.kv(key, JSON.stringify({ since: kept.since, ...(Number.isFinite(newest) && { newest }), ...(resume && { resume, reached, head: newHead }), hash, changed: now(), ...(SEEN[event] && { seen: SEEN[event](body) }) }));
+      db.kvJson(key, { since: kept.since, ...(Number.isFinite(newest) && { newest }), ...(resume && { resume, reached, head: newHead }), hash, changed: now(), ...(SEEN[event] && { seen: SEEN[event](body) }) });
     });
     return added;
   }
@@ -216,7 +216,7 @@ export function githubPoll(db, { repos = () => ({}), prefix, kernel = processKer
         }
       }
       // Written when a quiet list was due, not at every pass of a busy one.
-      if (todo.some(([id]) => now() - (was[id] ?? 0) >= quietMs)) db.kv(ASKED, JSON.stringify(asked));
+      if (todo.some(([id]) => now() - (was[id] ?? 0) >= quietMs)) db.kvJson(ASKED, asked);
       if (failed) throw failed;
       return added;
     },

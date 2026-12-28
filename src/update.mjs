@@ -198,9 +198,12 @@ async function installManaged(home, { version, tarball, digest, fetchImpl = outF
     if (JSON.parse(readFileSync(join(tmp, 'package.json'), 'utf8')).version !== version) throw new Error('the package is not the version it claims');
     rmSync(dir, { recursive: true, force: true }); renameSync(tmp, dir);
   }
+  const link = join(home, 'current');
+  const live = () => { try { return readlinkSync(link) === version; } catch { return false; } };
   const bad = await check(dir, version, { db, config });
-  if (bad) { rmSync(dir, { recursive: true, force: true }); throw Object.assign(new Error(bad), { check: true }); }
-  const link = join(home, 'current'), next = join(home, '.current.next'); rmSync(next, { force: true }); symlinkSync(version, next); renameSync(next, link);
+  // A version the link already points at is what the next start runs: a failed second check never removes it.
+  if (bad) { if (!live()) rmSync(dir, { recursive: true, force: true }); throw Object.assign(new Error(bad), { check: true }); }
+  const next = join(home, '.current.next'); rmSync(next, { force: true }); symlinkSync(version, next); renameSync(next, link);
   return dir;
 }
 

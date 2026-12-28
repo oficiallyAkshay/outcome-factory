@@ -6,5 +6,4 @@ exclude = [
 ]
 exclude_path = [
   # Its sample buttons point at routes of the running app (/pages/P-1), which no file holds.
-  'docs/design/app-controls.html',
 ]

@@ -58,7 +58,7 @@ export function dropStaleMethod(db, outcome, l) {
 // Write the record of a line's proof check, and the method note when its check-in read.
 export function noteLook(db, outcome, l, record, method = null) {
   if (method && !staleMethod(method)) db.kv(METHOD + lid(outcome, l), method);
-  db.kv(LAST + lid(outcome, l), JSON.stringify(record));
+  db.kvJson(LAST + lid(outcome, l), record);
 }
 
 // A proof checked again at once when its lock opens: the why step filed a build ticket under the line (src/proof-why.mjs), and the
