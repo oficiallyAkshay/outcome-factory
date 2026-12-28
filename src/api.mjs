@@ -13,7 +13,7 @@ import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { writeLimiter } from './pr-limit.mjs';
 import { jobToken } from '../adapters/agent/job-gh.mjs';
 import { join, relative, isAbsolute, sep, dirname, resolve } from 'node:path';
-import { PLACE_ENTRIES, explainer, board, usage, workingRuns, checkingRuns, outcomeKey, holdersOf, urgentCounts } from './router.mjs';
+import { PLACE_ENTRIES, explainer, board, usage, workingRuns, checkingRuns, outcomeKey, holdersOf, startOrder } from './router.mjs';
 import { whyView, checkUnexplained } from './slot-reasons.mjs';
 import { cellView, remoteHold, seats, limitOf, cells, burstCells } from './place.mjs';
 import { LIMIT, stopBurst, startBurst, openBurst } from './burst.mjs';
@@ -294,6 +294,8 @@ function parseUrl(target) {
   try { return new URL(target, 'http://x'); } catch { throw httpError(400, 'bad request target'); }
 }
 
+// A save is confirmed inside this many milliseconds, whatever board work is still running behind it.
+export const SAVE_WAIT_MS = 800;
 export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, pools = [], laneOrder = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], proxy = {}, tailscaleRun = null, pageServer = null, pushFetch = undefined, hooks: hookOpts, repos = null, agent = null, log = console.error, jobs = [], outcomeJob = undefined, tools = integrations(), stream = {}, changes = null, light = null, limits = {}, chatContract = () => null, paused = () => false, onSettings = () => {}, updates = null, githubFor = null, npmSetup = null, tracker: trackerOpt = null, rules = {}, browserApps = [], meters = {}, guard = {}, impactReaders = null, windowTimes = null, reportCommands = {}, caller = callerOf, machine = createMeters({ config: meters, guard, base: configFile ? dirname(resolve(configFile)) : process.cwd() }) } = {}) {
   // An engine passes the memory it holds (the pause, the layout, the agent, the updater, the meters); a process with only the database passes none.
   // Either way every answer below reads these facts from the record (src/engine-facts.mjs): the engine writes the record before it answers.
@@ -887,13 +889,17 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       if (!headTest()(t) && !db.children(t.id).length) throw httpError(400, 'a stop sign goes on an outcome only', { code: 'not_outcome' });
       const started = under(t.id).slice(1).some(id => db.ticket(id)?.stage === 'done' || db.runsOf(id).length > 0);
       const [state, intent] = b.signed ? ['Backlog', 'held'] : [started ? 'In Progress' : 'Todo', 'open'];
-      if (tracker?.moveTo && tracked(t, tracker.name)) {
-        let took;
-        try { took = await writeStatus({ db, tracker, id: t.id, status: state, cause: 'sign' }); }
-        catch (e) { throw httpError(502, `the tracker did not take it: ${String(e.message ?? e).slice(0, 160)}`); }
-        if (!took) throw httpError(502, `the tracker has no ${state} state for ${t.id}`);
-      }
+      // The sign is saved here first and confirmed at once; the tracker write is board work and never holds the confirmation past SAVE_WAIT_MS.
+      // A tracker that refuses puts the old sign back, whether it answers inside the wait or after it.
+      const before = { id: t.id, source: t.source, intent: t.intent, signed: t.signed ?? false };
       db.upsertTicket({ id: t.id, source: t.source, intent, signed: b.signed });
+      if (tracker?.moveTo && tracked(t, tracker.name)) {
+        const write = writeStatus({ db, tracker, id: t.id, status: state, cause: 'sign' }).then(took => { if (!took) throw new Error(`the tracker has no ${state} state for ${t.id}`); });
+        const undo = e => { db.upsertTicket(before); db.wake(); return e; };
+        const first = await Promise.race([write.then(() => null, e => ({ e })), new Promise(r => setTimeout(() => r(false), SAVE_WAIT_MS).unref())]);
+        if (first === false) write.catch(e => { undo(e); log(`sign of ${t.id} was refused by the tracker and put back: ${String(e.message ?? e).slice(0, 160)}`); });
+        else if (first) { undo(first.e); throw httpError(502, `the tracker did not take it: ${String(first.e.message ?? first.e).slice(0, 160)}`); }
+      }
       settleUnneeded(db, [t.id]);
       db.wake();
       json(res, 200, placed([db.ticket(t.id)])[0]);
@@ -1209,7 +1215,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     // go back to the settings (remoteSlots.slots, burst.cells). It applies on the next tick, with no restart; a lower limit lets
     // running work finish. The burst limit is never above burst.maxCells.
     { method: 'PUT', path: '/api/cells/limits', handler: async ({ req, res }) => {
-      if (!agent?.remoteSlots && inForce(db, 'other-mac') === null) throw httpError(409, 'remote slots are off'); // a count of 0 turns them off but they stay set
+      if (!agent?.remoteSlots && inForce(db, 'production-mac') === null) throw httpError(409, 'remote slots are off'); // a count of 0 turns them off but they stay set
       const b = await body(req);
       await fromApp(req, 'cell limits', b);
       for (const [k, v] of Object.entries(b ?? {})) {
@@ -1220,8 +1226,8 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       }
       if (Object.keys(b ?? {}).length) {
         const was = { remote: limitOf(db, 'remote', agent.remoteSlots?.slots ?? 0), burst: agent.burst ? limitOf(db, 'burst', agent.burst.cells) : null };
-        const r = setCounts(db, configFile, Object.fromEntries(Object.entries(b).map(([k, v]) => [k === 'remote' ? 'other-mac' : 'railway', v])), 'app or API', { log, raw: { slots: L.total, lanes, pools, adapters: { agent: { ...(agent.remoteSlots && { remoteSlots: { ...agent.remoteSlots } }), ...(agent.burst && { burst: { ...agent.burst } }) } } } });
-        for (const k of Object.keys(b)) noteRunnerChange(db, { what: `${k} cell limit`, by: 'the API', from: was[k], to: k === 'remote' ? r['other-mac'] : r.railway }, log);
+        const r = setCounts(db, configFile, Object.fromEntries(Object.entries(b).map(([k, v]) => [k === 'remote' ? 'production-mac' : 'railway', v])), 'app or API', { log, raw: { slots: L.total, lanes, pools, adapters: { agent: { ...(agent.remoteSlots && { remoteSlots: { ...agent.remoteSlots } }), ...(agent.burst && { burst: { ...agent.burst } }) } } } });
+        for (const k of Object.keys(b)) noteRunnerChange(db, { what: `${k} cell limit`, by: 'the API', from: was[k], to: k === 'remote' ? r['production-mac'] : r.railway }, log);
         agent.setRemote?.(r.remoteSlots); syncEngine();
         placeMemo = null;
         watcher.config();
@@ -1482,16 +1488,16 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       watcher.config();
       json(res, 200, saved);
     } },
-    // The machine total and the remote slots, set together: the placing rule and GET /api/cells take them at once, with no restart.
-    // A lower remote count stops no run there: its cells empty as runs end.
-    // The counts the engine uses now and every change row (src/slot-counts.mjs); `outcome-factory slots check --counts` reads it.
+    // The three slot counts, each set on its own: the placing rule and GET /api/cells take them at once, with no restart.
+    // A lower count stops no run there: its cells empty as runs end.
+    // The counts the engine uses now and every change row (src/slot-counts.mjs); `outcome-factory slots check --three-counts` reads it.
     { method: 'GET', path: '/api/config/slots', handler: ({ res }) => json(res, 200, {
-      used: { total: L.total, ...(facts().remote && { 'other-mac': facts().remote.slots }), ...(facts().burst && { railway: limitOf(db, 'burst', facts().burst.cells) }) },
+      used: { 'this-mac': facts().remote ? Math.max(0, L.total - facts().remote.slots) : L.total, ...(facts().remote && { 'production-mac': facts().remote.slots }), ...(facts().burst && { railway: limitOf(db, 'burst', facts().burst.cells) }) },
       changes: rowsOf(db) }) },
     { method: 'PUT', path: '/api/config/slots', handler: async ({ req, res }) => {
       if (!configFile) throw httpError(409, 'no config file');
       const b = await body(req);
-      await fromApp(req, 'machine total and remote slots', b);
+      await fromApp(req, 'slot counts', b);
       const was = JSON.parse(await readFile(configFile, 'utf8')).adapters?.agent?.remoteSlots ?? null;
       const r = putSlots(db, configFile, b, 'app or API', log);
       L = r.layout;
@@ -1499,7 +1505,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       agent?.setRemote?.(r.remoteSlots); syncEngine();
       placeMemo = null;
       watcher.config();
-      json(res, 200, { total: r.total, local: r.local, remote: r.remote });
+      json(res, 200, { 'production-mac': r['production-mac'], railway: r.railway, 'this-mac': r['this-mac'] });
     } },
     // The model of each kind of job. A change applies to the next step on every machine, with no restart; a step that runs keeps its own.
     { method: 'GET', path: '/api/config/models', handler: async ({ res }) => {
@@ -1617,14 +1623,9 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
   async function throughputNow() {
     const ctx = placeCtx(), at = Date.now();
     if (!ctx.throughput) {
-      const { B, all } = ctx, rates = ratesNow(), hours = rates.hours, rank = Object.fromEntries([...L.lanes, ...L.pools].map(x => [x.id, x.rank ?? 0]));
-      const route = t => B.route(t), streamOf = t => B.place.get(outcomeKey(t))?.lane ?? null, byId = ctx.byId;
-      // Urgent (priority 1) goes first, with its open blockers and parents; then the lane's rank and the outcome's turn (src/router.mjs).
-      const urgent = new Set(), lift = t => { if (!t || urgent.has(t.id) || CLOSED_STAGE.includes(t.stage)) return; urgent.add(t.id); for (const b of t.blockers ?? []) lift(byId.get(b)); lift(byId.get(t.parent)); };
-      const going = new Set(db.openRuns().map(r => r.ticket));
-      for (const t of all) if (urgentCounts(B, L, t, going.has(t.id))) lift(t);
-      const turn = (a, b) => { const pa = B.place.get(outcomeKey(a)), pb = B.place.get(outcomeKey(b)); return pa.order - pb.order || pa.created - pb.created || b.rank - a.rank || a.id.localeCompare(b.id); };
-      const before = (a, b) => urgent.has(b.id) - urgent.has(a.id) || (rank[route(b)] ?? 0) - (rank[route(a)] ?? 0) || turn(a, b);
+      const { B, all } = ctx, rates = ratesNow(), hours = rates.hours;
+      const route = t => B.route(t), streamOf = t => B.place.get(outcomeKey(t))?.lane ?? null;
+      const before = startOrder(db, L); // the scheduler's own order (src/router.mjs)
       const lanes = listed(L.lanes, order).map(l => ({ id: l.id, name: nameOf(l), slots: l.slots, off: modeOf(l) === 'off' }));
       const p = throughputPlan(all, { asking: new Set(db.openQuestionIds()), lanes, pools: L.pools, total: L.total, route, streamOf, before, used: usage(db, L, B), hours });
       const finished = new Map(db.raw.prepare(`SELECT ticket, job, max(ended) ended FROM runs WHERE state='done' AND ended IS NOT NULL GROUP BY ticket`).all().map(r => [r.ticket, r]));

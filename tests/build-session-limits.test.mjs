@@ -30,7 +30,7 @@ async function start(caller) {
 
 const WRITES = [
   ['PUT', '/api/cells/limits', { remote: 0 }],
-  ['PUT', '/api/config/slots', { total: 6, remote: 0 }],
+  ['PUT', '/api/config/slots', { 'this-mac': 4 }],
   ['PUT', '/api/config/models', { build: 'opus' }],
   ['POST', '/api/lanes/web', { slots: 0 }],
 ];
@@ -63,7 +63,7 @@ test('the same calls from the app are accepted, and each change shows who made i
     const saved = JSON.parse(readFileSync(s.file, 'utf8'));
     assert.equal(saved.adapters.agent.remoteSlots.slots, 0);
     assert.equal(saved.lanes[0].slots, 0);
-    assert.equal(s.db.slotCount('other-mac'), 0);
+    assert.equal(s.db.slotCount('production-mac'), 0);
     const shown = (await (await fetch(`${s.base}/api/config`)).json()).runnerChanges;
     assert.deepEqual(shown.map(c => [c.what, c.by, c.refused ?? false]), [['remote cell limit', 'the API', false]]); // one count, one change
     assert.equal(shown[0].from, 2);

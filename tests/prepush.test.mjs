@@ -104,7 +104,7 @@ test('a module the push check imports that the real tree lacks fails the test lo
 
 test('the pack job of the gate has no leak scan of its own, and repo-checks runs Spillproof', () => {
   const gate = readFileSync(join(root, '.github/workflows/gate.yml'), 'utf8');
-  const pack = gate.slice(gate.indexOf('\n  pack:'), gate.indexOf('\n  kind:'));
+  const pack = gate.slice(gate.indexOf('\n  pack:'), gate.indexOf('\n  # One stable check name'));
   assert.doesNotMatch(pack, /leak-scan/);
   const checks = readFileSync(join(root, '.github/workflows/repo-checks.yml'), 'utf8');
   assert.match(checks, /oficiallyAkshay\/spillproof@[0-9a-f]{40}/);
