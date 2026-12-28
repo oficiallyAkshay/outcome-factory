@@ -2098,7 +2098,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       try { same = !!rec && api.inputsNow(id, rec) === rec.inputs; } catch { same = false; }
       return () => { if (same) try { st('UPDATE runs SET inputs=? WHERE id=?').run(api.inputsNow(id, rec), rec.id); } catch { /* the next start reads the ticket as it is */ } };
     },
-    activeSteps: () => st("SELECT r.ticket, r.id run, r.agent, r.act, r.act_at, s.id step, s.state, s.at FROM runs r JOIN steps s ON s.run=r.id WHERE r.state IN ('running','waiting') AND s.state IN ('running','waiting') ORDER BY s.at, s.rowid").all(),
+    activeSteps: () => st("SELECT r.ticket, r.id run, r.job, r.agent, r.act, r.act_at, s.id step, s.state, s.at FROM runs r JOIN steps s ON s.run=r.id WHERE r.state IN ('running','waiting') AND s.state IN ('running','waiting') ORDER BY s.at, s.rowid").all(),
     // The waiting runs that joined another ticket's question: by = the run's ticket. The list of questions asks this for each question,
     // so it is one kept query for the few steps that join: 100 questions that each read 290 waiting runs took 230 ms (2026-12-25).
     joins: () => st(`SELECT r.ticket AS by, json_extract(s.output,'$.joins.ticket') AS ticket, json_extract(s.output,'$.joins.round') AS round
