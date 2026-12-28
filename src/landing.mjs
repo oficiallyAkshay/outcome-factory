@@ -201,6 +201,11 @@ export async function landingState({ db, run, ticket, outputs, step, adapters, c
   // cannot start again before it ends), and a commit whose agent already heard of the failure (the rest of its checks may tell it more).
   const failed = p.checks?.failing?.length > 0;
   if (p.checks?.pending?.length && (!failed || p.checks.cancelledAt || heardRed(db, run, ticket, p.head))) return { on: 'checks', ...found };
+  // A check of the newest head that GitHub does not list yet (none at all, or a required one that has not started) is no ended check: with no
+  // wait begun yet the pull request reads as checking, so no agent is told to merge while one may still appear. The wait then holds the
+  // START_MS / QUIET_MS window itself (src/steps.mjs).
+  const c = p.checks ?? {};
+  if (!failed && !landWait(db, run) && (c.none || c.missing?.length)) return { on: 'checks', ...found };
   return { on: failed ? 'red' : 'green', ...found };
 }
 
@@ -240,7 +245,7 @@ const shown = (s, failure) => {
         'CI tests this branch together with the newest main, so merge origin/main first and fix the cause in the merged tree.',
         SCAN_REFUSED.test(failure.log ?? '') && `${SCAN_SQUASH} This is the one case where a force push is right.`, FORMAT_FAILED.test(failure.log ?? '') && FORMAT_TEXT, UNTESTED_HEAD.test(failure.log ?? '') && UNTESTED_TEXT, failure.log && `The failing log, the last lines of each failed job:\n${failure.log}`] };
     case 'conflict': return { said: `merge conflict on pull request ${n}`, told: [`Pull request ${n} conflicts with main: other pull requests merged while this one ran. Read the ticket or pull request that changed the other side before you resolve it.`] };
-    case 'checks': return { said: `the checks of pull request ${n} still run`, told: [`Pull request ${n} is open and its checks still run: ${checks.pending.join(', ')}. Go on from step 3.`] };
+    case 'checks': return { said: `the checks of pull request ${n} still run`, told: [`Pull request ${n} is open and its checks still run: ${[...(checks.pending ?? []), ...(checks.missing ?? [])].join(', ') || 'none is listed yet'}. Go on from step 3.`] };
     case 'green': return { said: `pull request ${n} is open and not merged`, told: [s.mergeError && `The engine tried to merge pull request ${n} itself and GitHub refused: ${s.mergeError} Read that cause, clear it and merge; merging again with no change does nothing.`, s.p?.refused === 'draft'
       ? `Pull request ${n} is still a draft, so GitHub refuses the merge. Run gh pr ready ${n}, then go on from step 6. Merging again while it is a draft changes nothing.`
       : s.p?.refused === 'blocked'
