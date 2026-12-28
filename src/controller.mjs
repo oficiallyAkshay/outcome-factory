@@ -18,7 +18,7 @@ import { createHash } from 'node:crypto';
 import { recordStop as stopped, noteClears, restartCheck, RUNBOOK, THIS_MACHINE } from './restart-gate.mjs';
 import { SIDE_JOBS, OWN_CLOCK, SIDE_LIMIT } from './job-kinds.mjs';
 import { mayLand } from './landing.mjs';
-import { slotOrder, markSlotWait, SLOT_WAIT, FAR_HELD, schedule, scheduled, hereFirst, workingRuns, inMode as modeLayout, sideRoom, sideRuns, sideStart, idealPlan, board, usage, mayMove, holdReason, signOf, checkingRuns, fits, readyHold, resumesIntoWork, agentDone, markNoLine, markHeatWait } from './router.mjs';
+import { slotOrder, markSlotWait, SLOT_WAIT, FAR_HELD, schedule, scheduled, hereFirst, workingRuns, inMode as modeLayout, sideRoom, sideRuns, sideStart, idealPlan, board, usage, mayMove, holdReason, signOf, checkingRuns, fits, readyHold, resumesIntoWork, agentDone, markNoLine, markHeatWait, jobUntaken, UNTAKEN } from './router.mjs';
 import { placeRun, seats, roomHere, goOn, cells, onCells, takeCell, freeCell, railwayFits, limitOf, longestAgentMs, remoteHold } from './place.mjs';
 import { mayRun } from './needs.mjs';
 import { markMacWait, recordMacStart } from './mac-starts.mjs';
@@ -276,7 +276,8 @@ export function createController(db0, cfg) {
       // A look ticket the tracker read as a plain build (a local board, or a feed made before the design job) takes the design job while no
       // run has started on it and no `job:` label names another (src/design-gate.mjs lookJobOf), so the method runs as its steps.
       const look = !stays && lookJobOf({ ...prior, ...t }, { tracker: adapters.tracker, runbooks, runs: db.runsOf(p.id), kept: lookKept(db, p.id) });
-      if (look) t.job = look;
+      if (look && jobUntaken(db, layoutOf(lanes, slots, pools), { ...prior, ...t }, look)) db.addEntry({ ticket: p.id, kind: 'note', key: `look-untaken:${p.id}`, body: { text: UNTAKEN(t.job, look) } });
+      else if (look) t.job = look;
       if (isOutcomeHead({ ...db.ticket(p.id), ...t }, runbooks)) createOutcome(db, t, { job: adapters.tracker?.parentJob });
       else db.upsertTicket(t);
       markHandPark(db, p.id, prior); // a started ticket a person moved to Backlog: asked about after a day only (src/hand-park.mjs)

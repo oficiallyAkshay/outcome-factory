@@ -1,6 +1,6 @@
 # Design question
 
-When the owner's words already pick this look and the pictures show it unchanged, do not ask again: end done and name the pick.
+When the owner's words already pick this look and the pictures show it unchanged, do not ask again: end done, name the pick, and copy the owner's words that pick it, exactly, into design.pick.
 
 Else: the pictures passed review and are sealed. Ask the owner which look to take or whether to approve it. Use the same pictures, unchanged: a picture changed after the review needs a new review, and the engine refuses the question.
 

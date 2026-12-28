@@ -7,7 +7,9 @@
 //   seal   the engine hashes the reviewed pictures when the review passed (a code step, src/steps.mjs design.seal)
 // A question about a look is refused unless the run holds the brief, the board and a seal whose hashes hold every picture of the
 // question. A picture changed after the review has another hash, so it needs a new review. Pure, except sealReview (it keeps files).
+import { createHash } from 'node:crypto';
 import { keep } from './pictures.mjs';
+import { readWords } from './questions.mjs';
 import { asksLook } from './roles.mjs';
 import { auditTitle } from './audit-shape.mjs';
 
@@ -15,6 +17,8 @@ export { asksLook };
 
 export const DESIGN = 'design';
 export const isDesign = runbook => runbook?.id === DESIGN;
+// A design runbook that builds the pick and checks it. An older one does neither.
+export const landsChecked = runbook => !!runbook?.steps?.some(s => s.run === 'design.matched');
 // The job a look ticket takes: the config's `designJob`, else the design job whenever the install holds its runbook, so a board
 // that never set the key still runs the method (the live board ran none of it while the key stayed unset). Pure.
 export const designJobFor = (tracker, runbooks) => tracker?.designJob ?? (runbooks?.[DESIGN] ? DESIGN : null);
@@ -71,7 +75,7 @@ export const ASK_DESIGN = (faults, q = '') => `The engine did not show the owner
 
 // The one line the owner reads under a look question: which steps ran and which did not, with the reason.
 export function stepsLine(outputs = {}, runbook = null) {
-  const ids = (runbook?.steps ?? []).map(s => s.id).filter(id => !['ask', 'report', 'look', 'land', 'landed', 'build', 'match', 'matched'].includes(id));
+  const ids = (runbook?.steps ?? []).map(s => s.id).filter(id => !['ask', 'report', 'look', 'land', 'landed', 'build', 'check', 'match', 'matched', 'deployed'].includes(id));
   const ran = ids.filter(id => outputs[id] && !outputs[id].skipped);
   const miss = ids.filter(id => !ran.includes(id));
   const reviews = outputs.seal?.rounds ?? 1;
@@ -88,23 +92,47 @@ export function matchFaults(outputs) {
 }
 export const MATCH_BACK = faults => `The finished page does not match what the owner picked:\n${faults.map(f => `- ${f}`).join('\n')}\nFix every fault and commit. A fresh reviewer checks it again.`;
 
-// What the owner wrote on a ticket, word for word and oldest first, for every design step. An answer the engine decided is not his.
-export const OWNER_CAP = 20_000;
-export function ownerWords(db, ticket) {
+// Everything the owner wrote on a ticket, oldest first: { at, text (with its question), typed (the owner's words alone) }.
+function ownerSaid(db, ticket) {
   const questions = db.entries(ticket, 'question'), said = [];
   for (const a of db.entries(ticket, 'answer')) {
     if (a.body?.note === 'decided by the engine') continue;
     const q = questions.findLast(x => x.round === a.round);
     const words = [a.body?.choice, a.body?.text].filter(Boolean).join(': ');
-    if (words) said.push({ at: a.at, text: `Question: ${[q?.body?.text, q?.body?.body].filter(Boolean).join('\n')}\nAnswer: ${words}` });
+    if (words) said.push({ at: a.at, typed: a.body?.text, text: `Question: ${[q?.body?.text, q?.body?.body].filter(Boolean).join('\n')}\nAnswer: ${words}` });
   }
   // A person's note or instruction is keyed `n:<ticket>:`; the engine's own entries are not.
   for (const kind of ['note', 'instruction']) for (const e of db.entries(ticket, kind)) {
     const words = e.key?.startsWith(`n:${ticket}:`) && (kind === 'instruction' ? e.body?.note ?? e.body?.text : e.body?.text);
-    if (words) said.push({ at: e.at, text: words });
+    if (words) said.push({ at: e.at, typed: words, text: words });
   }
+  return said.sort((a, b) => a.at - b.at);
+}
+
+// The owner's own message that holds the words an agent quotes as the pick (`design.pick`), or null. Words the owner did not write
+// are no quote, and one word is too little to be one.
+const flat = v => String(v ?? '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+export function quotedPick(db, ticket, out) {
+  const quote = flat(out?.design?.pick);
+  return quote.includes(' ') ? ownerSaid(db, ticket).findLast(s => ` ${flat(s.typed)} `.includes(` ${quote} `))?.typed ?? null : null;
+}
+
+// Does that message approve? The whole of it is read, never the cut quote alone.
+export async function quotedYes(db, ticket, out, complete) {
+  const words = quotedPick(db, ticket, out);
+  if (!words) return false;
+  const key = `look-read:${ticket}:quote:${createHash('sha256').update(words).digest('hex').slice(0, 16)}`;
+  return await readWords(db, ticket, key, { question: 'Which look to build', words }, complete) === 'go';
+}
+
+// How much the owner has said on a ticket. The ask step keeps it with its yes, so anything said after it ends that yes.
+export const saidMark = (db, ticket) => ownerSaid(db, ticket).length;
+
+// What the owner wrote on a ticket, word for word and oldest first, for every design step. An answer the engine decided is not his.
+export const OWNER_CAP = 20_000;
+export function ownerWords(db, ticket) {
+  const said = ownerSaid(db, ticket);
   if (!said.length) return '';
-  said.sort((a, b) => a.at - b.at);
   const kept = [];
   let size = 0;
   for (const s of said.toReversed()) {
