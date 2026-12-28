@@ -2,7 +2,8 @@
 // a run on the base branch of a repository with a required check asks the host for the newest finished result of the required checks
 // (the newest commit with a finished, not cancelled run, at most 20 back), though newer commits are still waiting (nothing polls).
 //  - Failed: the failed jobs run again once. Passed on that rerun: the test is recorded as flaky with the link to the run; a test flaky
-//    FLAKY.count times in FLAKY.days days files the repair ticket, as does a rerun that fails again.
+//    FLAKY.count times in FLAKY.days days files the repair ticket, as does a rerun that fails again. A test file that passed on the second
+//    try inside its own job (a warning on the check, hub.unstableTests) counts the same.
 //  - One open repair ticket (Urgent, the role main-repair) for a repository at a time: a new failure is added to it. It holds the failed
 //    tests, the last lines of the log, the last commit that passed and each merge since, with its ticket. When a newer commit passes before
 //    its build starts, the ticket closes itself; when a rerun of the failed commit passes it closes too, unless its build has an open pull request.
@@ -119,6 +120,11 @@ export async function readMain(ctx, ev) {
     const reran = s.rerun?.sha === res.sha;
     if (reran) {
       for (const test of s.rerun.tests.length ? s.rerun.tests : ['(no test named)']) s.flaky.push({ test, at: now, url: s.rerun.url });
+    }
+    // A test file that passed on the second try of its job leaves main green, so it is counted here, once for each commit.
+    if (s.unstableAt !== res.sha && hub.unstableTests) {
+      const found = await hub.unstableTests(res.sha).catch(faulted(ctx, 'read the unstable tests'));
+      if (found) { s.unstableAt = res.sha; for (const f of found) s.flaky.push({ ...f, at: now }); }
     }
     s.rerun = null;
     s.last = null;

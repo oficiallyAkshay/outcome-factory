@@ -85,6 +85,30 @@ test('a failure that passes on its rerun gives no ticket and is recorded as flak
   assert.match(t.body, /runs\/1\b/);
 });
 
+test('a test file that passed on the second try of its job counts as flaky once for each commit; the third commit files the repair', async () => {
+  const { db, h, ctx } = rig(), asked = [];
+  h.unstableTests = async sha => { asked.push(sha); return [{ test: 'tests/slow.test.mjs', url: `https://example.invalid/${sha}` }]; };
+  for (const sha of ['c1', 'c1', 'c2']) { h.main = result(sha, 'success'); await readMain(ctx, event(sha)); }
+  assert.deepEqual(asked, ['c1', 'c2'], 'a commit read again is not counted again');
+  assert.equal(repairs(db).length, 0);
+  h.unstableTests = async () => { throw new Error('unreadable'); };
+  h.main = result('c3', 'success'); await readMain(ctx, event('c3'));
+  assert.equal(repairs(db).length, 0, 'an answer that cannot be read counts nothing and stops nothing');
+  h.unstableTests = async sha => [{ test: 'tests/slow.test.mjs', url: `https://example.invalid/${sha}` }];
+  h.main = result('c4', 'success'); await readMain(ctx, event('c4'));
+  const [t] = repairs(db);
+  assert.match(t.body, /tests\/slow\.test\.mjs/);
+  assert.match(t.body, /3 times in 7 days/);
+});
+
+test('the unstable tests of a commit come from the warnings of its checks, and a check with none is not read', async () => {
+  const row = (id, n) => ({ id, name: `test ${id}`, html_url: `https://example.invalid/job/${id}`, output: { annotations_count: n } });
+  const f = fake([plenty, ['commits/c1/check-runs', { check_runs: [row(1, 0), row(2, 2)] }],
+    ['check-runs/2/annotations', [{ title: 'unstable test', path: 'tests/slow.test.mjs', message: 'm' }, { title: 'other', path: 'x', message: 'm' }]]]);
+  assert.deepEqual(await mkg(f).unstableTests('c1'), [{ test: 'tests/slow.test.mjs', url: 'https://example.invalid/job/2' }]);
+  assert.ok(!f.calls.some(c => c.includes('check-runs/1/annotations')));
+});
+
 test('flaky passes more than 7 days apart do not add up', async () => {
   const { db, h, ctx, at } = rig();
   for (const [i, sha] of ['c1', 'c2', 'c3'].entries()) {

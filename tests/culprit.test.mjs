@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { parseFailed, splitRerun, runCheck, shardHolding, pickRange, findCulprit, investigate, annotation, rangeEntries, firstFailing, label, newerGreen, testedPasses } from '../scripts/culprit.mjs';
+import { parseFailed, splitRerun, runCheck, shardHolding, pickRange, findCulprit, investigate, annotation, rangeEntries, firstFailing, label, newerGreen, readHistory, HISTORY } from '../scripts/culprit.mjs';
 
 const workflow = readFileSync(fileURLToPath(new URL('../.github/workflows/culprit.yml', import.meta.url)), 'utf8');
 
@@ -22,6 +22,11 @@ const ioOf = ({ files = FILES, failing = [], scripts = true } = {}) => {
     },
   };
 };
+
+// One side of the GraphQL answer: each commit with what its gate run gave.
+const historyOf = (h) => ({ history: { nodes: Object.entries(h).map(([oid, gate], i) => ({ oid, statusCheckRollup: gate === 'none' ? null : { contexts: { nodes: [{},
+  { databaseId: i * 10 + 1, name: 'test (ubuntu-latest, 22, 1/5)', status: 'COMPLETED', conclusion: gate === 'skipped' ? 'SKIPPED' : gate === 'success' ? 'SUCCESS' : 'FAILURE' },
+  { databaseId: i * 10 + 2, name: 'gate', status: gate === 'waiting' ? 'QUEUED' : 'COMPLETED', conclusion: gate === 'waiting' ? null : gate === 'skipped' ? 'SUCCESS' : gate.toUpperCase() }] } } })) } });
 
 // A history: P passed; A, B, C came after it; C failed. B breaks the test "parses a row".
 const history = { failed: 'C', commits: ['C', 'B', 'A', 'P', 'O'], passed: ['P', 'O'], breaks: { B: ['parses a row'], C: ['parses a row'] } };
@@ -124,8 +129,7 @@ test('no tested pass in the look-back widens the range to every commit it reache
   assert.deepEqual(pickRange(['C', 'B', 'P'], ['P'], 2), ['B']);
   // The look-back holds only passes that skipped their tests (not tested) and cancelled runs (not passed): no pass is left.
   const commits = ['C', 'B', 'A', 'S1', 'S2'];
-  const passes = await testedPasses(commits.slice(1), ['S1', 'S2'], async () => false);
-  const order = pickRange(commits, passes);
+  const order = pickRange(commits, readHistory(historyOf({ C: 'failure', B: 'cancelled', A: 'cancelled', S1: 'skipped', S2: 'skipped' })).tested);
   assert.deepEqual(order, ['S2', 'S1', 'A', 'B']);
   const at = atOf({ breaks: { A: ['parses a row'], B: ['parses a row'], C: ['parses a row'] } });
   assert.equal((await investigate({ failed: 'C', checks: [check], order, again: (c) => at('C', c), at })).culprit, 'A');
@@ -234,22 +238,29 @@ test('a failed commit whose red is repaired still gets an answer from the culpri
 
 test('a passed run that skipped its tests is not a pass: the range reaches back to the last tested commit and still names the culprit', async () => {
   // main, newest first: F failed; S2 and S1 passed the gate with their tests skipped; B broke it; P was tested and green.
-  const commits = ['F', 'S2', 'S1', 'B', 'P'], passed = ['S2', 'S1', 'P'];
-  const asked = [];
-  const tested = async (sha) => { asked.push(sha); return sha === 'P'; };
-  const order = pickRange(commits, await testedPasses(commits.slice(1), passed, tested));
+  const { commits, tested } = readHistory(historyOf({ F: 'failure', S2: 'skipped', S1: 'skipped', B: 'cancelled', P: 'success' }));
+  assert.deepEqual(commits, ['F', 'S2', 'S1', 'B', 'P']);
+  assert.deepEqual(tested, ['P']);
+  const order = pickRange(commits, tested);
   assert.deepEqual(order, ['B', 'S1', 'S2']);
-  assert.deepEqual(asked, ['S2', 'S1', 'P'], 'a commit that is not a pass is never asked');
   const at = async (sha) => ['B', 'S1', 'S2', 'F'].includes(sha);
   const a = await investigate({ failed: 'F', checks: [check], order, again: async () => true, at });
   assert.equal(a.culprit, 'B', 'the bad commit among the skipped ones');
 });
 
-test('a skipped run is never a newer green, and an unreadable answer is not a pass', async () => {
-  const main = ['E', 'D', 'C', 'B'];
-  assert.equal(newerGreen(main, 'C', await testedPasses(main.slice(0, 3), ['D'], async () => false)), null);
-  assert.equal(newerGreen(main, 'C', await testedPasses(main.slice(0, 3), ['D'], async () => { throw new Error('x'); })), null);
-  assert.equal(newerGreen(main, 'C', await testedPasses(main.slice(0, 3), ['D'], async () => true)), 'D');
+test('a skipped run is never a newer green, and a commit with no readable result is not a pass', () => {
+  const green = (h) => { const { commits, tested } = readHistory(historyOf(h)); return newerGreen(commits, 'C', tested); };
+  assert.equal(green({ E: 'waiting', D: 'skipped', C: 'failure' }), null);
+  assert.equal(green({ E: 'waiting', D: 'none', C: 'failure' }), null);
+  assert.equal(green({ E: 'waiting', D: 'success', C: 'failure' }), 'D');
+  assert.deepEqual(readHistory(null), { commits: [], tested: [] });
+});
+
+test('one query reads 100 commits with their check results', () => {
+  assert.match(HISTORY, /main:object\(expression:"main"\)/);
+  assert.match(HISTORY, /history\(first:100\)/);
+  assert.match(HISTORY, /statusCheckRollup/);
+  assert.match(workflow, /statuses: read/);
 });
 
 test('a failed test-mac job of every name the gate emits becomes a check', async () => {
@@ -280,12 +291,11 @@ test('plan reads the attempt the event names and answers "did not repeat" when a
   const reply = (re, body) => `if echo "$*" | grep -Eq '${re}'; then printf '%s' '${JSON.stringify(body)}'; exit 0; fi\n`;
   const leg = 'test (ubuntu-latest, 22, 4/5)';
   writeFileSync(`${dir}/gh`, '#!/bin/sh\n'
+    + reply('api graphql', { data: { repository: { main: historyOf({ F: 'failure', E: 'skipped' }), failed: historyOf({ F: 'failure', E: 'skipped' }) } } })
     + reply('attempts/1/jobs', [{ id: 1, name: leg, conclusion: 'failure' }, { id: 2, name: 'gate', conclusion: 'failure' }])
     + reply('attempts/2/jobs', [{ id: 3, name: leg, conclusion: 'success' }])
     + reply('actions/runs/9 ', 2) + reply('actions/runs/9$', 2)
     + reply('actions/jobs/1/logs', '')
-    + reply('gate.yml/runs', [])
-    + reply('commits\\?sha=main', ['F', 'E'])
     + 'exit 1\n');
   chmodSync(`${dir}/gh`, 0o755);
   const outFile = `${dir}/out`;

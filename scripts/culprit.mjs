@@ -101,18 +101,18 @@ export function newerGreen(main, failed, passed) {
   return main.slice(0, at).find((sha) => set.has(sha)) ?? null;
 }
 
-// The commit of `passed` that really ran the tests, newest first in `commits`: a gate run that skipped them (an older main commit,
-// until 2026-12-28) is success too, but it says nothing about the commit. `tested(sha)` is asked for passed commits only,
-// until one answers yes; an unreadable answer counts as not tested. Returns the list to give pickRange or newerGreen.
-export async function testedPasses(commits, passed, tested) {
-  const set = new Set(passed), out = [];
-  for (const sha of commits) {
-    if (!set.has(sha)) continue;
-    let ok = false;
-    try { ok = await tested(sha); } catch { /* not known */ }
-    if (ok) { out.push(sha); break; }
-  }
-  return out;
+// One query for the newest commits of main and the ones up to the failed commit, each with the check results of its gate run. It replaces a
+// list of runs, two lists of commits and one read for each passed commit. The rollup is the cheap field: the same results read through
+// check suites pass GitHub's limit for one query at 100 commits (measured 2026-12-28).
+export const HISTORY = `query($owner:String!,$name:String!,$failed:String!){repository(owner:$owner,name:$name){main:object(expression:"main"){...past} failed:object(expression:$failed){...past}}}
+fragment past on Commit{history(first:${LOOK_BACK}){nodes{oid statusCheckRollup{contexts(first:100){nodes{... on CheckRun{databaseId name status conclusion}}}}}}}`;
+
+// One side of that answer as { commits, tested }, newest first. A commit counts as tested only when its gate ran the Linux tests and passed
+// them (gateOf): a gate run that skipped them (an older main commit, until 2026-12-28) is success too, but says nothing about the commit.
+export function readHistory(side) {
+  const nodes = side?.history?.nodes ?? [], low = (v) => (v == null ? null : String(v).toLowerCase());
+  const rows = (n) => (n.statusCheckRollup?.contexts?.nodes ?? []).filter((c) => c?.name).map((c) => ({ id: c.databaseId, name: c.name, status: low(c.status), conclusion: low(c.conclusion) }));
+  return { commits: nodes.map((n) => n.oid), tested: nodes.filter((n) => gateOf(rows(n)) === 'success').map((n) => n.oid) };
 }
 
 export const label = (c) => [c.job, c.os, `node ${c.node}`, c.job === 'pack' ? (c.step === 'leak' ? 'leak scan' : 'npm pack') : c.tests.join('; ') || `shard ${c.shard}`].join(', ');
@@ -163,8 +163,13 @@ const out = (k, v) => appendFileSync(process.env.GITHUB_OUTPUT, `${k}=${typeof v
 const readResults = (dir) => (existsSync(dir) ? readdirSync(dir).filter((f) => f.endsWith('.json')).map((f) => JSON.parse(readFileSync(join(dir, f), 'utf8'))) : []);
 const tooMany = (n, what) => { if (n > MATRIX_MAX) throw new Error(`${n} ${what} do not fit a matrix of ${MATRIX_MAX}`); };
 
-// Whether a commit's gate run ran its Linux tests and passed them (scripts/release-scope.mjs gateOf).
-const tested = async (sha) => gateOf(JSON.parse(await gh('api', `repos/${process.env.GITHUB_REPOSITORY}/commits/${sha}/check-runs?per_page=100`, '--jq', '[.check_runs[] | {id, name, status, conclusion}]'))) === 'success';
+// Both histories, asked a second time when GitHub refuses or cuts the first answer (gh then fails).
+async function histories(failed) {
+  const [owner, name] = process.env.GITHUB_REPOSITORY.split('/');
+  const ask = () => gh('api', 'graphql', '-f', `query=${HISTORY}`, '-f', `owner=${owner}`, '-f', `name=${name}`, '-f', `failed=${failed}`);
+  const r = JSON.parse(await ask().catch(ask)).data.repository;
+  return { main: readHistory(r.main), back: readHistory(r.failed) };
+}
 
 const git = (...a) => new Promise((ok, no) => execFile('git', a, { maxBuffer: 64 * 1024 * 1024 }, (e) => (e ? no(e) : ok())));
 const save = (file, result) => { mkdirSync(join(file, '..'), { recursive: true }); writeFileSync(file, JSON.stringify(result)); };
@@ -185,10 +190,8 @@ const commands = {
   // plan: the failed checks and the commits between the last pass and the failed commit. Env: FAILED_SHA, RUN_ID, RUN_ATTEMPT.
   async plan() {
     const repo = process.env.GITHUB_REPOSITORY, failed = process.env.FAILED_SHA;
-    const passedNow = JSON.parse(await gh('api', `repos/${repo}/actions/workflows/gate.yml/runs?branch=main&event=push&status=success&per_page=100`, '--jq', '[.workflow_runs[].head_sha]'));
-    const mainNow = JSON.parse(await gh('api', `repos/${repo}/commits?sha=main&per_page=${LOOK_BACK}`, '--jq', '[.[].sha]'));
-    const at = mainNow.indexOf(failed);
-    const green = newerGreen(mainNow, failed, at < 0 ? [] : await testedPasses(mainNow.slice(0, at + 1), passedNow, tested));
+    const { main, back } = await histories(failed);
+    const green = newerGreen(main.commits, failed, main.tested);
     if (green) { // stale: no job after plan runs, as each waits for a result of `again`
       console.log(`the red of ${failed} is repaired on main: ${green} passed the gate after it`);
       out('checks', []); out('order', []); out('again', []); out('green', green);
@@ -213,9 +216,8 @@ const commands = {
       out('checks', []); out('order', []); out('again', []); out('green', ''); out('unrunnable', unrunnable.join(', '));
       return;
     }
-    const commits = JSON.parse(await gh('api', `repos/${repo}/commits?sha=${failed}&per_page=${LOOK_BACK}`, '--jq', '[.[].sha]'));
-    if (commits[0] !== failed) throw new Error('the commit list does not start at the failed commit');
-    const order = pickRange(commits, await testedPasses(commits.slice(1), passedNow, tested));
+    if (back.commits[0] !== failed) throw new Error('the commit list does not start at the failed commit');
+    const order = pickRange(back.commits, back.tested);
     tooMany(checks.length, 'checks');
     out('checks', checks);
     out('order', order);

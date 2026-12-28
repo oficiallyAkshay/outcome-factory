@@ -12,6 +12,7 @@ import { write, refuseSkipped } from '../src/github-write.mjs';
 import { classify as classifyError, isRateFault, isServerFault, mainUnread } from '../src/error-kind.mjs';
 import { sleep } from '../src/time.mjs';
 import { gateOf } from '../src/gate-of.mjs';
+import { lastTry, UNSTABLE } from '../src/second-try.mjs';
 import { onceALook, keepLook, forgetLook } from '../src/one-look.mjs';
 
 export class RateLimited extends Error {
@@ -1093,6 +1094,14 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       }
       return { failed: a.failed, culprit: a.culprit, pull: a.pull ?? pr?.number ?? null, check: a.check ?? '', url, pr };
     },
+    // The test files of one commit that failed and then passed on the second try of the same job, from the warnings the test runner leaves on
+    // its checks (scripts/test.mjs), as [{ test, url }]. Only a check that has a warning is read.
+    async unstableTests(sha) {
+      const rows = ((await json('api', `${api}/commits/${sha}/check-runs?per_page=100`))?.check_runs ?? []).filter(r => r.output?.annotations_count > 0);
+      const out = new Map();
+      for (const r of rows) for (const n of (await notesOf(r.id)) ?? []) if (n.title === UNSTABLE && n.path && !out.has(n.path)) out.set(n.path, { test: n.path, url: r.html_url });
+      return [...out.values()];
+    },
     // Runs again the failed jobs of one run (the same call a pull request's checks use).
     async rerunMain(run) { await rerunRun(String(run)); },
     // The failing tests and the last lines of the log of one run, as { tests: [name], log }. A log that cannot be read gives less, never a fault.
@@ -1371,7 +1380,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
 // Bounded: the first 20 names, 300 characters each.
 export const MAX_FAILED_TESTS = 20;
 export function failedTestsIn(log) {
-  const lines = String(log ?? '').split('\n').map(l => l.replace(/^[^\t\n]*\t[^\t\n]*\t/, '').replace(/^\d{4}-\d\d-\d\dT[\d:.]+Z\s?/, '').replace(/\x1b\[[0-9;]*m/g, '').trimEnd());
+  const lines = lastTry(log).split('\n').map(l => l.replace(/^[^\t\n]*\t[^\t\n]*\t/, '').replace(/^\d{4}-\d\d-\d\dT[\d:.]+Z\s?/, '').replace(/\x1b\[[0-9;]*m/g, '').trimEnd());
   const file = /((?:[\w.@-]+\/)*[\w.@-]+\.(?:test|spec)\.[cm]?[jt]sx?)/;
   const out = [];
   lines.forEach((l, i) => {
@@ -1404,7 +1413,7 @@ const COMPILE_ERROR = /error\[E\d+\]|error: could not compile|SyntaxError:|Canno
 const COMPILE_HINT = 'The code does not compile, so no test ran. Merge origin/main first: a function or file that main renamed or removed is still used here. Then build the tests of the failing command without running the suite (for Rust `cargo test --no-run`, for TypeScript `tsc --noEmit`, for Node `node --check <file>`) until it builds, and fix every error it names.';
 export function failedLogTail(log) {
   const jobs = new Map();
-  for (const raw of String(log ?? '').split('\n')) {
+  for (const raw of lastTry(log).split('\n')) {
     const job = /^([^\t\n]*)\t[^\t\n]*\t/.exec(raw)?.[1] ?? '';
     const l = raw.replace(/^[^\t\n]*\t[^\t\n]*\t/, '').replace(/^\uFEFF?\d{4}-\d\d-\d\dT[\d:.]+Z\s?/, '').replace(/(?:\x1b|\^\[)\[[0-9;]*m/g, '').trimEnd();
     if (!l.trim() || /^##\[(?:end)?group\]/.test(l)) continue;
