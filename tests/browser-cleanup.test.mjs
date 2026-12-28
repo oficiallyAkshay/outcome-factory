@@ -147,10 +147,9 @@ after(async () => {
 test('a run that ends has no tab left, pop-up and page that asks to stay included, and another run keeps its own', { skip }, async () => {
   const mine = await openTab(regs.end), other = await openTab(regs.other);
   try {
-    const click = await mine.eval('document.getElementById("p").click()');
-    // The run's own tabs, not every page: the browser's empty first page is not always there.
-    try { await until(() => keeper.registry.mineOf('run-end').length === 2, 'the pop-up opens as the run\'s'); }
-    catch (e) { throw new Error(`${e.message}; click ${JSON.stringify(click)}; pages ${JSON.stringify((await pagesOf()).map(t => [t.url, keeper.registry.ownerOf(t.id)]))}`); }
+    // A Chrome that has just started can lose the first click (measured on GitHub's Mac: no pop-up in 6 seconds, the second click opened one at once).
+    let last = 0;
+    await until(async () => { if (keeper.registry.mineOf('run-end').length >= 2) return true; if (Date.now() - last > 2000) { last = Date.now(); await mine.eval('document.getElementById("p").click()'); } return false; }, 'the pop-up opens as the run\'s');
     assert.ok((await pagesOf()).some(t => t.url.endsWith('/pop')), 'the browser lists the pop-up');
     const out = await keeperOrder(keeper, 'end', { runId: 'run-end' });
     assert.equal(out.tabsLeft, 0);
