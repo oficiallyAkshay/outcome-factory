@@ -85,6 +85,7 @@ if (sampleMs > 0) {
   const listen = () => {
     const req = request({ socketPath: socket, path: '/api/stream', method: 'GET', headers: { host: '127.0.0.1', authorization: `Bearer ${token}` } }, res => {
       let buf = '';
+      sampler.reconnected().catch(() => {});
       res.setEncoding('utf8');
       res.on('data', async c => {
         buf += c;

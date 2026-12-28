@@ -51,6 +51,8 @@ export function createSampler({ read, peek, now = Date.now, sleep = timeSleep, p
     else if (event === 'board' || event === 'reset') await s.fill();
     else if (Number(id) > s.heldChange) s.heldChange = Number(id);
   };
+  // The stream came back after it dropped: what changed while it was away never arrives, so the board is read again.
+  s.reconnected = () => s.apply('0', 'reset', {});
   // A sample, or null when the board did not change since the last one. While the held board is behind it waits up to BEHIND_MS for the
   // stream to arrive; a row that still differs, or a board behind for longer, is a bad reading.
   s.sample = async () => {
