@@ -121,7 +121,7 @@ export const browserFolder = (browser, home = homedir()) => resolve(expand(brows
 export const browserTmp = (browser, home = homedir()) => { const d = join(browserFolder(browser, home), 'tmp'); try { mkdirSync(d, { recursive: true }); } catch {} return d; };
 export const workerOf = (browser, home = homedir()) => ({ ...browser, profileDir: workerDir(browser, home) });
 // The flags that keep it quiet: no notifications, muted sound, no sync, no extensions, no default-browser check, no session restore, no update prompt, no external app links.
-export const QUIET_FLAGS = ['--mute-audio', '--disable-notifications', '--disable-sync', '--disable-extensions', '--no-default-browser-check', '--no-first-run', '--disable-session-crashed-bubble', '--hide-crash-restore-bubble', '--disable-component-update', '--disable-background-networking', '--disable-features=ExternalProtocolDialog,MediaRouter,Translate', '--disable-external-intent-requests', '--deny-permission-prompts'];
+export const QUIET_FLAGS = ['--mute-audio', '--disable-notifications', '--disable-sync', '--disable-extensions', '--no-default-browser-check', '--no-first-run', '--disable-session-crashed-bubble', '--hide-crash-restore-bubble', '--disable-component-update', '--disable-background-networking', '--disable-features=ExternalProtocolDialog,MediaRouter,Translate', '--disable-external-intent-requests', '--deny-permission-prompts', '--disable-popup-blocking'];
 export const browserArgs = ({ port, profileDir }, home = homedir()) => ['--headless=new', `--user-data-dir=${expand(profileDir, home)}`, debugPortFlag(port), '--remote-debugging-address=127.0.0.1', ...QUIET_FLAGS];
 
 // Before the engine ends a process it reads that pid's command line now: its --user-data-dir must be exactly the worker's folder.
@@ -182,7 +182,7 @@ export const startsFile = ({ stateDir, home = homedir(), browser } = {}) => join
 export function logLook(file, line, { now = Date.now, keep = 1000 } = {}) {
   try {
     mkdirSync(dirname(file), { recursive: true });
-    appendFileSync(file, `${JSON.stringify({ at: now(), machine: line.machine ?? hostname(), id: line.id ?? null, when: line.when, quiet: line.quiet, why: line.why, checks: line.checks ?? [], guard: null, route: null, owned: line.owned ?? null })}\n`);
+    appendFileSync(file, `${JSON.stringify({ at: now(), machine: line.machine ?? hostname(), id: line.id ?? null, when: line.when, quiet: line.quiet, why: line.why, checks: line.checks ?? [], guard: line.guard ?? null, route: line.route ?? null, owned: line.owned ?? null })}\n`);
     const lines = readFileSync(file, 'utf8').split('\n').filter(Boolean);
     if (lines.length > keep) writeFileSync(file, `${lines.slice(-keep).join('\n')}\n`);
   } catch {}
@@ -196,6 +196,11 @@ export async function lookAt(browser, when, { id = null, deps = {} } = {}) {
   const q = await (deps.quiet ?? quietChecks)(r.pid, null, deps);
   const owned = await keeperOrder(r.keeper, 'owned', {}, deps).then(x => x.owned, () => null);
   logLook(startsFile({ ...deps, browser }), { id, when, ...q, owned }, deps);
+  // The hourly look plants one change too, on the next route.
+  if (when === 'hour' && r.keeper && q.quiet) {
+    const g = await plantLook(browser, r.keeper, 'hour-plant', id, deps);
+    if (g.guard !== 'ok') { endWorker(browser, { ...deps, kill }); throw Object.assign(down(`the write block let a planted change through (route ${g.route ?? 'none'})`), { check: 'write-block' }); }
+  }
   if (when === 'run-end' && id) await keeperOrder(r.keeper, 'end', { runId: id }, deps).catch(() => {});
   if (!q.quiet) { endWorker(browser, { ...deps, kill }); throw Object.assign(down(`quiet check failed: ${q.why}`), { check: q.why }); }
   return q;
@@ -306,6 +311,15 @@ export async function ensureKeeper(browser, { home = homedir(), fetchImpl = fetc
   for (let t = 0; t < waitMs; t += stepMs) { const k = readRecord(file)?.keeper; if (k && alive(k.pid)) return k; await sleep(stepMs); }
   throw down('its keeper did not start');
 }
+// The route of the newest look that had one, so the next look takes the next route.
+const lastRoute = file => { try { return readFileSync(file, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l)).reverse().find(l => l.route)?.route ?? null; } catch { return null; } };
+// One planted look: the keeper plants one change on a page of its own and says whether it arrived. The line of the look holds `guard` and `route`.
+async function plantLook(browser, keeper, when, id, deps = {}) {
+  const file = startsFile({ ...deps, browser });
+  const g = await keeperOrder(keeper, 'plant', { last: lastRoute(file) }, { ...deps, timeoutMs: 30_000 }).catch(e => ({ guard: 'fail', route: null, fault: `the planted look did not run: ${String(e?.message ?? e).slice(0, 120)}` }));
+  logLook(file, { id, when, quiet: g.guard === 'ok', why: g.guard === 'ok' ? 'ok' : 'write-block-planted-change', guard: g.guard, route: g.route, owned: null }, deps);
+  return g;
+}
 // A run's own tabs: the engine imports the cookies it is given (through the keeper, never through a relay) and gives the run the address
 // of a relay with a key for this run only.
 async function relayEnv(browser, id, { cookies, ...deps }) {
@@ -313,6 +327,11 @@ async function relayEnv(browser, id, { cookies, ...deps }) {
   if (!k) return null;
   const list = cookies ? await cookies() : [];
   if (list?.length) await keeperOrder(k, 'cookies', { cookies: list }, deps);
+  // One planted look at the write block for each start of the browser. A change that arrived ends the browser, and no run gets a tab.
+  let g = await keeperOrder(k, 'guard', {}, deps).catch(() => ({}));
+  if (!g.fault && g.guard == null) g = await plantLook(browser, k, 'start', id, deps);
+  if (g.fault || g.guard === 'fail') { endWorker(browser, deps); throw down(`the write block let a planted change through (route ${g.route ?? 'none'})${g.fault ? `: ${g.fault}` : ''}`); }
+  if (deps.policy) await keeperOrder(k, 'policy', { runId: id, policy: deps.policy }, deps);
   const { cdp } = await keeperOrder(k, 'register', { runId: id }, deps);
   return { OF_BROWSER_CDP: cdp };
 }
@@ -327,6 +346,26 @@ export const hostsOf = (apps, names) => [...new Set(names.flatMap(n => {
   if (Array.isArray(a.hosts)) return a.hosts;
   try { return [new URL(a.address).hostname]; } catch { return []; }
 }))];
+// The rules the keeper's guard holds one run to: every app of the settings (a change to any is refused, a local one too), the ticket's named
+// changes, and the engine's own address. `body`: the ticket text with its browser block. Pure.
+export function writePolicy(browser, body, ticket, { engine = [] } = {}) {
+  const r = readBrowser(body);
+  const block = r.found && !r.fault ? r.value : {};
+  const apps = {};
+  for (const [name, a] of Object.entries(browser?.apps ?? {})) {
+    let hosts = Array.isArray(a?.hosts) ? a.hosts : [];
+    if (!hosts.length) { try { hosts = [new URL(a.address).host]; } catch { hosts = []; } }
+    apps[name] = { hosts, reads: a?.reads ?? [], keepAlive: a?.keepAlive ?? [], wsReads: !!a?.wsReads };
+  }
+  const changes = (Array.isArray(block.changes) ? block.changes : []).filter(c => apps[c?.app]);
+  return { ticket: ticket ?? null, apps, engine, changes, refusedSites: browser?.refusedSites ?? [] };
+}
+// The refusals the guard told to one run since the last call, each once: for the ticket's note.
+export async function takeRefusals(browser, id, deps = {}) {
+  const r = readRecord(recordFile(browser, deps.home ?? homedir()));
+  if (!r?.keeper || !id) return [];
+  return (await keeperOrder(r.keeper, 'refusals', { runId: id }, deps).catch(() => ({}))).refused ?? [];
+}
 // The function a run's start calls to get the cookies of its apps: it reads the owner's Chrome cookies (src/cookie-import.mjs, read only,
 // one line of counts) and returns the ones of those hosts for the keeper to load. null when the block names no app with a host.
 export function cookieSource(browser, names, { importer = importCookies, stateDir, home = homedir() } = {}) {
@@ -335,7 +374,7 @@ export function cookieSource(browser, names, { importer = importCookies, stateDi
   const profileDir = browser.chromeDir ? expand(browser.chromeDir, home) : join(home, 'Library', 'Application Support', 'Google', 'Chrome');
   return async () => {
     const got = [];
-    await importer({ profileDir, from: browser.from, relay: { send: async (_method, params) => { got.push(params); return { success: true }; } }, only, stateDir, workerDir: workerDir(browser, home), copyDir: browserTmp(browser, home) });
+    await importer({ profileDir, from: browser.from, refused: browser.refusedSites ?? [], relay: { send: async (_method, params) => { got.push(params); return { success: true }; } }, only, stateDir, workerDir: workerDir(browser, home), copyDir: browserTmp(browser, home) });
     return got;
   };
 }

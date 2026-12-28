@@ -22,6 +22,7 @@ export const ALARM_CLASSES = {
   'engine:blob-lost': owner('Copy the named file back from the files folder of a snapshot, or of the second copy.'),
   'engine:phone-public': owner('Turn the public phone address off: tailscale funnel --https=<port> off.'),
   'budget': owner('Raise the GitHub Actions budget, or wait for the next billing month.'),
+  'pause': owner('Lift the pause when you are ready: starts stay held until then, or until the guard or the accounts clear it.'),
   'capacity': owner('Add an account or credit, or wait: new runs start again at the time the alarm names.'),
   'billing': owner('Fix the billing of the code host account, then answer its question.'),
   'burst:cost': owner('Start the burst again after you check what it cost.'),
