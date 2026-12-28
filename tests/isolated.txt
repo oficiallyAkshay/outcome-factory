@@ -10,3 +10,4 @@ tests/pass-twin-3.test.mjs # minutes of engine ticks, each long and synchronous:
 tests/serve-idle-replay.test.mjs # measures the CPU of its engine, and a poll cut while it connects can leave its socket open past the test
 tests/moved-run-waits-for-cell.test.mjs # the admitted run's agent never ends, so the step's deadline timer stays open past the test
 tests/signed-in-browser.test.mjs # starts one real hidden Chrome for Testing on a throwaway folder and waits for its port
+tests/browser-tabs.test.mjs # starts one throwaway browser, a keeper process and a relay; the browser and its folder must end before the process shares

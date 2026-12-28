@@ -66,6 +66,7 @@ const chrome = chromePath();
 const have = chrome && existsSync(chrome);
 const skip = have ? false : 'no Chrome for Testing or Chromium on this machine: the browser cases of browser-tabs are skipped';
 let dir, proc, pages, site, keeper, httpBase, wsUrl;
+const ended = p => new Promise(ok => { if (!p || p.exitCode !== null || p.signalCode) return ok(); p.once('exit', ok); try { p.kill('SIGKILL'); } catch { ok(); } });
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const until = async (fn, what) => { for (let i = 0; i < 200; i++) { const v = await fn(); if (v) return v; await sleep(50); } throw new Error(`never: ${what}`); };
 
@@ -99,9 +100,9 @@ before(async () => {
 });
 after(async () => {
   try { await keeper?.stop(); } catch {}
-  try { proc?.kill('SIGKILL'); } catch {}
+  await ended(proc);
   await new Promise(ok => site ? site.close(ok) : ok());
-  if (dir) rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  if (dir) rmSync(dir, { recursive: true, force: true, maxRetries: 40, retryDelay: 100 });
 });
 
 const wsOf = async cdp => (await getJson(`${cdp}/json/version`)).webSocketDebuggerUrl;
@@ -196,8 +197,39 @@ test('the keeper and its relay outlast the process that started them, and a new 
     await until(() => { try { process.kill(p2.pid, 0); return p2.exitCode !== null; } catch { return true; } }, 'the browser ends with its keeper');
   } finally {
     try { if (pid) process.kill(pid, 'SIGKILL'); } catch {}
-    try { p2.kill('SIGKILL'); } catch {}
+    await ended(p2);
+    await sleep(300);
+    rmSync(d2, { recursive: true, force: true, maxRetries: 40, retryDelay: 100 });
+  }
+});
+
+test('a run started through the engine gets a relay address, a look writes owned, and ending the browser ends its keeper', { skip }, async () => {
+  const { startedEnv, ensureBrowser, lookAt, reapBrowser, recordFile, startsFile } = await import('../src/signed-in-browser.mjs');
+  const home = mkdtempSync(join(tmpdir(), 'of-keep-'));
+  const cfg = { port: 19500 + (process.pid % 400), profileDir: `${home}/profile`, app: 'x' };
+  const deps = { home, stateDir: home, waitMs: 15000, id: 'run-e', extraArgs: ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage', 'about:blank'], quiet: async () => ({ quiet: true, why: 'ok' }) };
+  let rec;
+  try {
+    const env = await startedEnv(cfg, deps);
+    assert.match(env.OF_BROWSER_CDP, /^http:\/\/127\.0\.0\.1:\d+\/[0-9a-f]{48}$/, 'a relay address with a key, never the raw port');
+    assert.notEqual(env.OF_BROWSER_CDP, `http://127.0.0.1:${cfg.port}`);
+    rec = JSON.parse(readFileSync(recordFile(cfg, home), 'utf8'));
+    assert.ok(rec.keeper.pid && rec.keeper.control, 'the keeper is named in the record file');
+    const c = client((await getJson(`${env.OF_BROWSER_CDP}/json/version`)).webSocketDebuggerUrl); await c.open;
+    const t = (await c.send('Target.createTarget', { url: 'about:blank' })).result.targetId; c.close();
+    await lookAt(cfg, 'hour', { id: 'run-e', deps: { home, stateDir: home, quiet: async () => ({ quiet: true, why: 'ok' }) } });
+    await lookAt(cfg, 'run-end', { id: 'run-e', deps: { home, stateDir: home, quiet: async () => ({ quiet: true, why: 'ok' }) } });
+    const lines = readFileSync(startsFile({ stateDir: home, browser: cfg, home }), 'utf8').trim().split('\n').map(l => JSON.parse(l));
+    assert.deepEqual(lines.map(l => l.owned), [null, true, true], 'the start look comes before the keeper and says null; the others say every tab has one running owner');
+    assert.ok(t);
+    await lookAt(cfg, 'hour', { id: null, deps: { home, stateDir: home, quiet: async () => ({ quiet: true, why: 'ok' }) } });
+    assert.equal(JSON.parse(readFileSync(startsFile({ stateDir: home, browser: cfg, home }), 'utf8').trim().split('\n').at(-1)).owned, false, 'a tab of an ended run is owned by none until it is cleaned up');
+    assert.equal(reapBrowser(cfg, { home, force: true }), true);
+    await until(() => { try { process.kill(rec.keeper.pid, 0); return false; } catch { return true; } }, 'the keeper ends with the browser');
+  } finally {
+    try { if (rec?.keeper?.pid) process.kill(rec.keeper.pid, 'SIGKILL'); } catch {}
+    try { if (rec?.pid) process.kill(rec.pid, 'SIGKILL'); } catch {}
     await sleep(200);
-    rmSync(d2, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    rmSync(home, { recursive: true, force: true, maxRetries: 40, retryDelay: 100 });
   }
 });
