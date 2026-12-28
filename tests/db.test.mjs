@@ -223,6 +223,13 @@ test('the account pool tables come from a migration, and the intake table has on
   db.close();
 });
 
+test('a read of the steps of one id by its name uses an index, not a scan of every done step', () => {
+  const db = open(':memory:');
+  const plan = db.raw.prepare(`EXPLAIN QUERY PLAN SELECT 1 FROM steps s WHERE s.id=? AND s.state='done' AND s.at>?`).all('build/merged', 0).map(r => r.detail).join('\n');
+  assert.match(plan, /USING (COVERING )?INDEX steps_id/);
+  db.close();
+});
+
 test('a step restart after a wait or a redo does not count as a crash cut-off', () => {
   const db = open(':memory:');
   db.upsertTicket({ id: 'a', source: 'test', job: 'build', outcome: 'x' });
