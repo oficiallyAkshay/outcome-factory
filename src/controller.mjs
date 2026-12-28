@@ -23,7 +23,7 @@ import { placeRun, seats, roomHere, goOn, cells, onCells, takeCell, freeCell, ra
 import { mayRun } from './needs.mjs';
 import { markMacWait, recordMacStart } from './mac-starts.mjs';
 import { burstTick, openBurst, noRoomRecheck, WANT } from './burst.mjs';
-import { PLACE, BOUND } from '../adapters/agent/remote.mjs';
+import { PLACE, BOUND, DOWN } from '../adapters/agent/remote.mjs';
 import { cellGone, leaveFar, isAway, staysHere, burstCells } from '../adapters/agent/cells.mjs';
 import { askSheets, putEngine, repoKeysAlarm, repoNamesOf, runnerVersion, ASK_NOW, ASK_EVERY_MS } from './sheets.mjs';
 import { ringOf, ringText, firstRing } from './ring.mjs';
@@ -86,6 +86,7 @@ import { urgentTicket as urgentByTree } from './board-facts.mjs';
 import { spreadAt, SPREAD_MS } from './spread.mjs';
 import { auditWrites } from './write-audit.mjs';
 import { sleep } from './time.mjs';
+import { watchIdleWaits } from './idle-wait.mjs';
 // A run that only looks at its wait again holds no slot, but each look is a job process of about 60 MB. After an engine start, or when main
 // moved, every waiting run is due at once: 38 looks started in 20 seconds took a Mac to load 73, and the engine gave no answer for 25
 // seconds (live, 2026-12-25). So this many looks go at once, and the others follow as each ends. A look older than LOOK_LONG_MS
@@ -176,6 +177,7 @@ export function createController(db0, cfg) {
   // the resumes and starts go ahead from the stored state (OSS-4916). The same call is never made twice at once: a later tick waits for
   // the one still running. The time of each read is logged once, with the first start or resume.
   const startedAt = Date.now(), reads = {}, slowOpen = new Map();
+  const idleState = { bootAt: db.now(), seen: 0 }; // src/idle-wait.mjs: the engine's start and the ticks in a row that work waited while a slot was free
   let passes = 0, firstLogged = false;
   const slow = (name, make) => {
     let p = slowOpen.get(name);
@@ -1371,6 +1373,15 @@ export function createController(db0, cfg) {
     }
     if (adapters.agent?.burst) db.kv(WANT, noRoomRecheck(db) ? Math.min(wanted, 1) : wanted);
     if (!(load?.busy || room || outage)) started += startFiling() + startReports();
+    // Work that waits while a slot is free (src/idle-wait.mjs): the free slots of each place that is up, after this pass's starts. A
+    // machine held for load or down, or an outage that holds every start, frees no slot.
+    try {
+      const total = layoutOf(lanes, slots, pools).total, s = seats(db, { remote: far, total, held: farHeld, caps: caps() });
+      const free = outage ? {} : s.free ? { ...s.free } : { local: Math.max(0, total - cells(db)["local"].length) };
+      if (load?.busy) free["local"] = 0;
+      if (farHeld || Number(db.kv(DOWN) ?? 0) > db.now()) free.remote = 0;
+      watchIdleWaits(db, { free, limitMs: pol('idleWait'), state: idleState });
+    } catch (e) { log(`idle waits not checked: ${e.message ?? e}`); }
     // The daily test stop (src/stops-unsaved.mjs): a throwaway repository, no agent and no run slot. Off unless the config of the engine asks (cfg.selfTest).
     if (cfg.selfTest && !chores.has('stops:selftest') && selfTestDue(db))
       chores.set('stops:selftest', selfTest(db0, cfg.selfTest === true ? {} : cfg.selfTest).catch(e => log(`test stop not run: ${e.message ?? e}`)).finally(() => { chores.delete('stops:selftest'); try { db.wake(); } catch {} }));
