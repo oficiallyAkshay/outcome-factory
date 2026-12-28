@@ -4,6 +4,7 @@
 // `Fetch.enable` on every URL, and only then runs. A target whose guard cannot be set up is closed, never left open.
 import { createHash } from 'node:crypto';
 import { decide, socketGuardScript, socketPatterns, injectHtml, cspAllow, refusalText } from './write-block.mjs';
+import { sleep } from './time.mjs';
 
 // Every request is held at the request stage.
 // A document's response is held as well: the web socket script is put into it before it is made (see src/write-block.mjs).
@@ -110,7 +111,7 @@ export async function startGuard(link, { policyFor, runOf = () => null, onRefuse
   async function open(url, beforeGo = () => {}) {
     const { targetId } = await link.send('Target.createTarget', { url: 'about:blank' });
     let held = null;
-    for (let i = 0; i < 400 && !(held = ready.get(targetId)); i++) await new Promise(r => setTimeout(r, 25));
+    for (let i = 0; i < 400 && !(held = ready.get(targetId)); i++) await sleep(25);
     if (!held) { try { await link.send('Target.closeTarget', { targetId }); } catch {} throw new Error('the guard did not take the new tab'); }
     await held.done;
     await beforeGo(targetId);
