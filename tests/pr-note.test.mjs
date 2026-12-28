@@ -1,5 +1,5 @@
-// A pull request marked feature carries its note: a title of 2 to 6 words, one sentence, a drawn picture and its walkthrough
-// steps. No motion or still is asked for. The gate check fails a feature without them; a fix needs nothing. The release reads
+// A pull request marked feature carries its note: a title of 2 to 6 words, one sentence, a drawn picture. No
+// motion, still or walkthrough is asked for. The gate check fails a feature without them; a fix needs nothing. The release reads
 // it by pull request.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -10,11 +10,11 @@ import { join } from 'node:path';
 import { open } from '../src/db.mjs';
 import { LAND, landingText } from '../src/landing.mjs';
 import { parseResult, CONTRACT } from '../adapters/agent/result.mjs';
-import { noteOf, noteGap, stepsOf } from '../scripts/pr-kind.mjs';
+import { noteOf, noteGap } from '../scripts/pr-kind.mjs';
 
 const read = f => readFileSync(new URL(`../${f}`, import.meta.url), 'utf8');
-// A drawn picture and its walkthrough, the lines a feature's note ends with.
-const DRAWN = 'Picture: .github/notes/export.svg\nSteps: [{"target": ".oc-card", "text": "Open a board."}]';
+// A drawn picture, the line a feature's note ends with.
+const DRAWN = 'Picture: .github/notes/export.svg';
 const gate = (body, env = {}) => {
   try { return { code: 0, out: execFileSync('node', ['scripts/pr-kind.mjs'], { cwd: new URL('..', import.meta.url), env: { ...process.env, PR_BODY: body, ...env }, encoding: 'utf8', stdio: 'pipe' }) }; }
   catch (e) { return { code: e.status, out: String(e.stderr) }; }
@@ -22,13 +22,13 @@ const gate = (body, env = {}) => {
 
 test('the note is read from the description: one line, its motion, or its still and the reason the motion failed', () => {
   assert.deepEqual(noteOf('Closes T-1\n\nTitle: Export a board\nNote: Export a board as CSV\nMotion: .github/notes/export.gif\nKind: feature'),
-    { title: 'Export a board', note: 'Export a board as CSV', motion: '.github/notes/export.gif', still: null, reason: null, picture: null, steps: null, none: null });
+    { title: 'Export a board', note: 'Export a board as CSV', motion: '.github/notes/export.gif', still: null, reason: null, picture: null, none: null });
   assert.deepEqual(noteOf('Note: Export\r\nStill: https://example.com/a.png\r\nMotion failed: no display on the build machine\r\n'),
-    { title: null, note: 'Export', motion: null, still: 'https://example.com/a.png', reason: 'no display on the build machine', picture: null, steps: null, none: null });
-  assert.deepEqual(noteOf('nothing here'), { title: null, note: null, motion: null, still: null, reason: null, picture: null, steps: null, none: null });
+    { title: null, note: 'Export', motion: null, still: 'https://example.com/a.png', reason: 'no display on the build machine', picture: null, none: null });
+  assert.deepEqual(noteOf('nothing here'), { title: null, note: null, motion: null, still: null, reason: null, picture: null, none: null });
 });
 
-test('a feature with no note, or with a note but no drawn picture and walkthrough, fails the gate check', () => {
+test('a feature with no note, or with a note but no drawn picture, fails the gate check', () => {
   const cases = {
     'no note': 'Closes T-1\n\nKind: feature',
     'note, nothing else': 'Title: Export a board\nNote: Export a board as CSV\nKind: feature',
@@ -62,29 +62,32 @@ test('no motion or still is asked for: a motion alone fails, and the gate names 
   assert.doesNotMatch(read('.github/pull_request_template.md'), /Motion|Still:/, 'the template asks for no motion or still');
 });
 
-test('a feature with a drawn picture and its walkthrough steps passes; a picture that is no .svg or steps that are no list fail', () => {
-  const steps = 'Steps: [{"target": ".tbtn.gsign", "text": "Pick Stop sign.", "until": "click"}, {"target": "#graph", "text": "The cards after it wait."}]';
+test('a feature with Title, Note and a drawn picture passes with no Steps line; a picture that is no .svg fails', () => {
   const note = 'Title: Stop work at a card\nNote: Stop work at a card and every card after it\n';
-  for (const body of [`${note}Picture: .github/notes/stop-sign.svg\n${steps}\nKind: feature`, `${note}Picture: https://example.com/stop.svg\n${steps}\nKind: feature`]) {
+  for (const body of [`${note}Picture: .github/notes/stop-sign.svg\nKind: feature`, `${note}Picture: https://example.com/stop.svg\nKind: feature`]) {
     assert.equal(noteGap(body), null, body);
     assert.deepEqual(gate(body), { code: 0, out: 'kind: feature\n' });
   }
-  assert.deepEqual(stepsOf(steps.slice(7)), [{ target: '.tbtn.gsign', text: 'Pick Stop sign.', until: 'click' }, { target: '#graph', text: 'The cards after it wait.' }]);
   const bad = {
-    'picture that moves': `${note}Picture: .github/notes/stop-sign.gif\n${steps}\nKind: feature`,
-    'picture with no steps': `${note}Picture: .github/notes/stop-sign.svg\nKind: feature`,
-    'steps with no picture': `${note}${steps}\nKind: feature`,
-    'steps that are no JSON': `${note}Picture: a.svg\nSteps: open the menu\nKind: feature`,
-    'an empty list': `${note}Picture: a.svg\nSteps: []\nKind: feature`,
-    'a step with no target': `${note}Picture: a.svg\nSteps: [{"text": "Pick it."}]\nKind: feature`,
-    'a step with an unknown part': `${note}Picture: a.svg\nSteps: [{"target": "#a", "text": "Pick it.", "wait": 3}]\nKind: feature`,
+    'picture that moves': `${note}Picture: .github/notes/stop-sign.gif\nKind: feature`,
+    'no picture': `${note}Kind: feature`,
   };
   for (const [name, body] of Object.entries(bad)) {
     assert.ok(noteGap(body), name);
     const r = gate(body);
     assert.equal(r.code, 1, `${name}: the gate check fails`);
-    assert.match(r.out, /Picture|Steps/, name);
+    assert.match(r.out, /Picture/, name);
   }
+});
+
+test('a Steps line in a body is ignored: no fault, whatever it holds', () => {
+  const note = 'Title: Stop work at a card\nNote: Stop work at a card and every card after it\nPicture: .github/notes/stop-sign.svg\n';
+  for (const steps of ['Steps: [{"target": ".tbtn.gsign", "text": "Pick Stop sign.", "until": "click"}]', 'Steps: open the menu', 'Steps: []', 'Steps: none', 'Steps: [{"text": "Pick it."}]']) {
+    const body = `${note}${steps}\nKind: feature`;
+    assert.equal(noteGap(body), null, steps);
+    assert.deepEqual(gate(body), { code: 0, out: 'kind: feature\n' });
+  }
+  assert.ok(!('steps' in noteOf(`${note}Steps: [{"target": "#a", "text": "x"}]`)), 'the note holds no steps');
 });
 
 test('a fix passes with no note', () => {
@@ -99,16 +102,17 @@ test('the build result carries the note, and the agent that lands the work is to
   for (const field of [/"note"/, /"picture"/, /"title" \(2 to 6 words/, /"noNote"/]) assert.match(CONTRACT, field);
   assert.doesNotMatch(CONTRACT, /"motion"|"still"|"motionFailed"/, 'the contract asks for no motion or still');
   const land = LAND({ branch: 'of/T-1' });
-  for (const line of ['`Kind: feature`', '`Title:`', '`Note:`', '`Picture:`', '`Steps:`', '`No note: <why>`']) assert.ok(land.includes(line), line);
+  for (const line of ['`Kind: feature`', '`Title:`', '`Note:`', '`Picture:`', '`No note: <why>`']) assert.ok(land.includes(line), line);
   assert.match(land, /update the open one of this branch with `gh pr edit`/, 'a changed note reaches the pull request');
-  assert.doesNotMatch(land, /Motion|Still:/);
+  assert.doesNotMatch(land, /Motion|Still:|Steps/);
 });
 
-test('the build runbook tells the agent to write the note and draw its picture and steps when it marks a pull request feature, and asks for no motion', () => {
+test('the build runbook tells the agent to write the note and draw its picture when it marks a pull request feature, and asks for no motion', () => {
   const build = read('template/index/build.md');
   assert.match(build, /"note"/);
   assert.match(build, /"picture"/);
-  assert.match(build, /"steps"/);
+  assert.doesNotMatch(build, /steps|walkthrough/i, 'the build instructions ask for no walkthrough');
+  assert.doesNotMatch(read('template/index/review.md'), /Steps:|walkthrough/i);
   assert.match(build, /\.github\/notes\//);
   assert.doesNotMatch(build, /motion/i);
 });
@@ -233,20 +237,4 @@ test('a feature under an outcome is told to name it on an "Outcome:" line, so th
   assert.match(told('OSS-12'), /`Outcome: OSS-10`/);
   assert.doesNotMatch(told('OSS-21'), /Outcome:/, 'the standing fix outcome never closes');
   assert.doesNotMatch(told('OSS-30'), /Outcome:/, 'a ticket with no outcome');
-});
-
-// A control outside the app window (the menu bar) has no step to mark: "Steps: none, <where the control is>".
-const OUTSIDE = place => `Title: Try again from the menu\nNote: Try again from the menu bar when a run stops\nPicture: .github/notes/export.svg\nSteps: none, ${place}\nKind: feature`;
-
-test('a note with "Steps: none, in the menu bar" passes the gate check', () => {
-  assert.equal(noteGap(OUTSIDE('in the menu bar')), null);
-  assert.equal(gate(OUTSIDE('in the menu bar')).code, 0);
-});
-
-test('"Steps: none" with no place, a place the sentence does not name, and a missing Steps line are still refused', () => {
-  assert.match(noteGap(OUTSIDE('').replace('Steps: none, \n', 'Steps: none\n')), /no walkthrough/);
-  assert.match(noteGap(OUTSIDE('').replace('Steps: none, \n', 'Steps: none,\n')), /no walkthrough/);
-  assert.match(noteGap(OUTSIDE('in the dock')), /does not say where/);
-  assert.match(noteGap(OUTSIDE('in the menu bar').replace(/Steps:.*\n/, '')), /no walkthrough/);
-  assert.equal(gate(OUTSIDE('in the dock')).code, 1);
 });

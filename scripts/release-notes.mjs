@@ -25,7 +25,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFi
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { kindOf, noteOf, stepsOf, noStepsPlace, PICTURE, STILL, OUTCOME } from './pr-kind.mjs';
+import { kindOf, noteOf, PICTURE, STILL, OUTCOME } from './pr-kind.mjs';
 import { inHead, mergedPulls, newestTag, released } from './next-version.mjs';
 import { validate } from '../src/schema.mjs';
 
@@ -41,7 +41,6 @@ export function noteEntry(pr, { version, date, from, download }) {
   if (kindOf(pr.body) !== 'feature') return null;
   const n = noteOf(pr.body);
   if (!n.note) return null;
-  const steps = n.steps && !noStepsPlace(n.steps) ? stepsOf(n.steps) : null;
   const pick = n.picture && PICTURE.test(n.picture) ? n.picture : n.still && STILL.test(n.still) && n.reason ? n.still : null;
   let picture = null, asset = null;
   if (pick && LINK.test(pick)) picture = pick;
@@ -50,7 +49,7 @@ export function noteEntry(pr, { version, date, from, download }) {
     asset = { path: pick.replace(/^\.?\//, ''), name };
     picture = `${download}/${name}`;
   }
-  const entry = { version, date, ...(n.title && { title: n.title }), sentence: n.note, ...(picture && { picture }), ...(steps && { steps }) };
+  const entry = { version, date, ...(n.title && { title: n.title }), sentence: n.note, ...(picture && { picture }) };
   return { entry, asset, number: pr.number, merged: pr.merged_at, outcome: outcomeOf(pr.body) };
 }
 // The outcome a feature's ticket belongs to, from its "Outcome: <id>" line (the engine writes it on a feature whose ticket sits
