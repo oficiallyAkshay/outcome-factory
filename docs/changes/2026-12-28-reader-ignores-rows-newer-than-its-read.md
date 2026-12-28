@@ -1,0 +1,1 @@
+The front process no longer restarts after a bad reading when the board moves during a full read: a row the stream moved past the read's change number is no difference, so a busy board stops raising the reader alarm.
