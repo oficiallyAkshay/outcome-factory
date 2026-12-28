@@ -27,6 +27,7 @@ import { familyOf, classOf, causeOf, WAIT_DEFAULT_MS, OLD_MERGE_ALARM } from './
 import { MIRROR_FAILED } from './engine-alarm.mjs';
 import { isShortFault } from './error-kind.mjs';
 import { blobStore, cover, mirrorSteps, copyWhole, copyWholeAsync, sweepCopies, restoreFiles, filesDir, MARK } from './blobs.mjs';
+import { alive as runs } from './proc-start.mjs';
 
 
 // The types of the events a proof can wait for, beside a closed ticket.
@@ -532,10 +533,11 @@ function snapshot(db, path, version) {
 }
 // The child ends itself when its parent is gone (a kill or a crash runs no exit handler) or its time is up. A thread of its own
 // watches, as VACUUM INTO and quick_check hold the thread they run on.
-const WATCH = `const { parent, limit } = require('node:worker_threads').workerData;
+const WATCH = `const alive = ${runs};
+const { parent, limit } = require('node:worker_threads').workerData;
 const end = () => process.kill(process.pid, 'SIGKILL');
 setTimeout(end, limit);
-setInterval(() => { try { process.kill(parent, 0); if (process.ppid === parent) return; } catch { /* no such process */ } end(); }, 500);`;
+setInterval(() => { if (alive(parent) && process.ppid === parent) return; end(); }, 500);`;
 // The work of one child process at the lowest priority, so it never holds the event loop of the caller. With a second path it first
 // copies the file there (VACUUM INTO reads one committed state, and writers go on meanwhile), checks the copy and links the stored
 // files that its emptied rows point to (cover in src/blobs.mjs). It then runs the damage check (quick_check) on the file itself: a
@@ -609,7 +611,6 @@ export const checkDamage = async (file, { timeout = 10 * 60_000, onChild = null 
 const COPY_LIMIT = 30 * 60_000;
 // Removes what earlier copies left: half files and a copy that failed its check. No copy that any list shows has such a name.
 const LEFT = /^\d+-v\d+\.db(\.gz|\.files)?(\.\d+)?\.(part(-journal|-wal|-shm)?|bad)$/;
-const runs = pid => { try { process.kill(pid, 0); return true; } catch (e) { return e.code !== 'ESRCH'; } };
 // The age counts both ways: a half file dated in the future (the clock was set back) is no newer than one that old.
 function beingMade(dir, f) {
   const maker = /\.(\d+)\.part/.exec(f)?.[1];
