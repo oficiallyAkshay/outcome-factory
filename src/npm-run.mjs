@@ -11,6 +11,7 @@
 // The `npm` it runs is an adapter (adapters/npm.mjs npmCli); a test gives a stand-in that behaves as the installed npm does:
 // `npm login --auth-type=web` prints "Login at:" and the address on the output even with no terminal (lib/utils/open-url.js
 // outputMsg), while a request for a one-time code (EOTP) with no terminal only fails, with no address (lib/utils/auth.js otplease).
+import { sleep } from './time.mjs';
 import { mkdtempSync, rmSync, writeFileSync, readdirSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -61,7 +62,7 @@ export async function runSetup(db, pkg, deps) {
   if (!f) return { failed: { step: 'check', reason: `no setup of ${pkg} is recorded with its repository and workflow` } };
   const ctl = new AbortController();
   active.set(pkg, { abort: () => ctl.abort() });
-  const { npm, log = () => {}, sleep = ms => new Promise(r => setTimeout(r, ms)) } = deps, wait = { ...RUN_WAIT, ...(deps.wait ?? {}) };
+  const { npm, log = () => {}, sleep: sleepFor = ms => sleep(ms) } = deps, wait = { ...RUN_WAIT, ...(deps.wait ?? {}) };
   let temp = null;
   const done = (step, extra = {}) => advanceSteps(db, pkg, { step, state: 'running', ...extra });
   const stopped = () => { if (ctl.signal.aborted) throw new Fail('stopped', 'the owner stopped the setup'); };
@@ -121,7 +122,7 @@ export async function runSetup(db, pkg, deps) {
       const hub = deps.github(t), since = db.now() - 60_000;
       try { await hub.runWorkflow(f.workflow); } catch (e) { throw new Fail('release', `the workflow ${f.workflow} did not start for ${t}: ${scrub(e.message)}`); }
       let run = null;
-      for (let i = 0; i < wait.tries && !run; i++) { stopped(); run = (await hub.workflowRuns(f.workflow, since))?.[0] ?? null; if (!run && i < wait.tries - 1) await sleep(wait.ms); }
+      for (let i = 0; i < wait.tries && !run; i++) { stopped(); run = (await hub.workflowRuns(f.workflow, since))?.[0] ?? null; if (!run && i < wait.tries - 1) await sleepFor(wait.ms); }
       if (!run) throw new Fail('release', `no run of ${f.workflow} appeared for ${t}`);
       if (run.conclusion && run.conclusion !== 'success') throw new Fail('release', `the run of ${f.workflow} for ${t} failed (${run.conclusion})`);
       runs[t] = run.url;
