@@ -155,11 +155,11 @@ export async function askSheets(db, ctx, ask) {
 export const isUp = (c, now) => !!c && c.state === 'up' && ((c.checkedAt ?? c.upAt) === undefined || now - (c.checkedAt ?? c.upAt) <= UP_STALE_MS);
 export const upCells = db => db.kvKeys(CELL).map(k => { try { return db.kvJson(k); } catch { return null; } }).filter(c => isUp(c, db.now()));
 
-// `slots check --counts`'s sibling: the expected machines (the engine Mac, the other Mac when its count is over 0, each cell that is up)
+// `slots check --three-counts`'s sibling: the expected machines (the engine Mac, the other Mac when its count is over 0, each cell that is up)
 // with no sheet of their own sent in the last hour, plus 1 when the counts or the cell records cannot be read.
 export function checkSheets(db, now = db.now()) {
   let n = 0, otherMac = 0, cells = [];
-  try { if (db.slotCount('total') === null) n++; otherMac = db.slotCount('other-mac') ?? 0; } catch { n++; }
+  try { if (db.slotCount('this-mac') === null) n++; otherMac = db.slotCount('production-mac') ?? 0; } catch { n++; }
   try { cells = upCells(db); } catch { n++; }
   const sent = new Set(db.sheetRows().filter(r => r.sent && now - r.at <= FRESH_MS).map(r => r.machine));
   const expected = [ENGINE, ...(otherMac > 0 ? [OTHER] : []), ...cells.map(c => cellName(c.id))];

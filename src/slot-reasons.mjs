@@ -15,7 +15,7 @@ export const SLOT_CODES = ['starts-next', 'no-ready-ticket', 'none-may-run-here'
 export const KINDS = { local: ENGINE, remote: OTHER, burst: RAILWAY };
 const PHRASE = { blocked: 'wait on a blocker', kids: 'wait on open child tickets', question: 'wait for an answer', signed: 'are held by a stop sign', intent: 'are held by their intent', gate: 'are gates', billing: 'wait on a billing question',
   fixes: 'wait on a fix watch', watch: 'wait for their next look', unchanged: 'wait for something to change', 'no-machine': 'need a machine that has what they need', 'work-elsewhere': 'must run on one machine that has no free slot', 'no-stream': 'sit in no work stream',
-  'stream-off': 'sit in a stream that is off', paused: 'wait while starts are paused', 'repo-fault': 'wait on a repository fault', waits: 'wait on an event or a time', 'slots-full': 'wait for a slot', line: 'wait their turn', heat: 'wait while a machine is hot', cycle: 'sit in a blocker cycle' };
+  'stream-off': 'sit in a stream that is off', paused: 'wait while starts are paused', 'repo-fault': 'wait on a repository fault', waits: 'wait on an event or a time', 'slots-full': 'wait for a slot', 'launch-fault': 'wait after a failed launch', line: 'wait their turn', heat: 'wait while a machine is hot', cycle: 'sit in a blocker cycle' };
 const phrase = code => PHRASE[code] ?? `are held (${code})`;
 
 // The tickets that wait for a place: each open ticket in stage new or ready, and each waiting run that needs a slot to go on (a run that
@@ -94,7 +94,8 @@ export function checkUnexplained(db, { read, explain, remote, all = db.tickets()
     const stale = kind !== 'local' && x.free.some(f => f.kind === kind && f.code === 'no-fresh-sheet');
     if (!down && !stale && x.free.filter(f => f.kind === kind).length !== want) n++;
   }
-  const ready = x.waiting.filter(w => READY_CODES.includes(w.code));
+  // A ticket held by a failed launch waits for a retry, not for a place: no free slot is owed to it.
+  const ready = x.waiting.filter(w => READY_CODES.includes(w.code) && w.code !== 'launch-fault');
   for (const [kind, machine] of Object.entries(KINDS)) {
     if (!x.free.some(f => f.kind === kind)) continue;
     const given = new Set(x.free.filter(f => f.code === 'starts-next').map(f => f.ticket));
