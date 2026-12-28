@@ -10,6 +10,7 @@ import { removeInside, filesIn, seenOf } from './browser-cleanup.mjs';
 import { execFileSync } from 'node:child_process';
 import { openLink } from './cdp-link.mjs';
 import { Registry, ENGINE } from './tab-owners.mjs';
+import { sleep } from './time.mjs';
 import { startRelay, DESKTOP } from './tab-relay.mjs';
 
 const psOf = pid => { try { return String(execFileSync('ps', ['-p', String(pid), '-o', 'command='], { encoding: 'utf8' })); } catch { return ''; } };
@@ -64,7 +65,7 @@ export async function startKeeper({ ws, http, record = null, chromePid = null, d
     for (let i = 0; i < 60 && open.length; i++) {
       const now = new Set((await pages().catch(() => [])).map(t => t.id));
       open = ids.filter(t => now.has(t));
-      if (open.length) await new Promise(r => setTimeout(r, 50));
+      if (open.length) await sleep(50);
     }
     return Math.max(open.length, left);
   };
