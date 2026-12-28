@@ -4,7 +4,7 @@ import { readFileSync, writeFileSync, renameSync, rmSync, mkdirSync, openSync, c
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { homedir } from 'node:os';
-import { startOf } from './proc-start.mjs';
+import { startOf, alive } from './proc-start.mjs';
 
 export const engineHome = (env = process.env) => env.OF_HOME || join(homedir(), '.outcome-factory');
 export const claimFile = (home = engineHome()) => join(home, 'engine.json');
@@ -17,7 +17,6 @@ export function readClaim(home = engineHome()) {
   } catch { return null; }
 }
 
-const alive = pid => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
 
 // The pid is the process that was recorded, not a later one that reused the number: alive, and (when a start time was
 // recorded) the same start time. A record without a start time is judged by the pid alone: claim() and lock() below still write
