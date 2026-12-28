@@ -85,6 +85,8 @@ Prints one number from the board database and changes nothing. The proof of done
 
 An engine no webhook can reach reads GitHub every `githubPollSeconds` (30), only for repositories a waiting proof names, through the GitHub kernel ([serve](serve.md#github-calls)): conditional requests, and a spent limit waits until its reset. A quiet repository is read every 5 minutes: one with no run of the engine that has not ended, no red main and no change in that list in the last 10 minutes. The poll counts a list as handled only once it has stored the events, so a change that another reader saw first still wakes its proof. No answer for 5 minutes raises an alarm that names the cause. A release wakes only the proofs of its repository; a pull request or CI check proof is matched by its number, or workflow and branch. An event that arrives while a work stream is off is read once when the stream is live. A comment or attachment on the outcome or a ticket under it wakes its `report-landed` proof. An event proof that nothing has woken for 3 days raises an alarm.
 
+A proof sent to a work ticket (`PUT /api/tickets/<id>/lines/<n>/proof` or its `proof/trial` twin) is refused with 409 `not_an_outcome` and one sentence naming the outcome ticket to use; nothing is stored. Send it to the outcome ticket.
+
 Every command except `proof scenarios` reads `--config <file>` (default `outcome-factory.json` in the current folder).
 
 Back to the [README](../../README.md) · [all commands](./)
