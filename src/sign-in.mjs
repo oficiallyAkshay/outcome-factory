@@ -46,7 +46,7 @@ export function appendKept(file, line, keep = KEEP_LINES) {
 // the gate asks the one keychain question; any other failure of the import is an alarm, never a question.
 export async function importOrThrow(importer, args) {
   const line = await importer(args);
-  if (!line?.ok) throw Object.assign(new Error(line?.prompt ? 'the keychain did not give the key' : 'the import did not finish'), { refused: !!line?.prompt });
+  if (!line?.ok) throw Object.assign(new Error(line?.prompt ? 'the keychain did not give the key' : line?.error ? `the import did not finish: ${line.error}` : 'the import did not finish'), { refused: !!line?.prompt });
   return line;
 }
 
