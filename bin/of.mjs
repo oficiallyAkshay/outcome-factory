@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import '../src/quiet-sqlite.mjs'; // first: drops node:sqlite's experimental notice, keeps every other warning
 import { cleanRepos } from '../src/git-cleanup.mjs';
+import { commandRunDeps } from '../src/command-machines.mjs';
 import { jobToken, farLimiterUrl } from '../adapters/agent/job-gh.mjs';
 import { parseArgs } from 'node:util';
 import { mkdirSync, writeFileSync, existsSync, readFileSync, cpSync, rmSync } from 'node:fs';
@@ -23,6 +24,7 @@ import { burstCells } from '../adapters/agent/cells.mjs';
 import { slotHolds, slotHoldsText, releaseHolds } from '../src/slot-holds.mjs';
 import { checkOldMarks } from '../src/old-marks.mjs';
 import { macStartsSinceWait } from '../src/mac-starts.mjs';
+import { routeSkips } from '../src/route-order.mjs';
 import { idleRaises } from '../src/idle-wait.mjs';
 import { whyText } from '../src/slot-reasons.mjs';
 import { applyCounts, checkThreeCounts, setCounts, commandRefused, NAMES } from '../src/slot-counts.mjs';
@@ -32,7 +34,7 @@ import { createController, verdictFiles, freeBytes } from '../src/controller.mjs
 import { tableGrowth, growthText } from '../src/db-growth.mjs';
 import { createApi } from '../src/api.mjs';
 import { npmCli } from '../adapters/npm.mjs';
-import { pressCount } from '../src/page-press.mjs';
+import { pressReport } from '../src/page-press.mjs';
 import { plantedPress as plantedPagePress } from '../src/page-planted.mjs';
 import { driveBrowser } from '../src/page-planted-drive.mjs';
 import { createMeters } from '../src/meters.mjs';
@@ -152,7 +154,7 @@ const argv = process.argv.slice(2).filter((a, i, all) => !(VALUE_FLAGS.has(a) &&
 const parse = () => parseArgs({ args: argv, allowPositionals: true, options: {
   sites: { type: 'string' },
   config: { type: 'string', default: process.env.OF_CONFIG || 'outcome-factory.json' }, every: { type: 'string' }, json: { type: 'boolean' }, window: { type: 'boolean' }, release: { type: 'string' }, overhead: { type: 'boolean' }, mark: { type: 'string' }, param: { type: 'string', multiple: true }, schema: { type: 'string' },
-  untyped: { type: 'boolean' }, reports: { type: 'boolean' }, unknown: { type: 'boolean' }, unneeded: { type: 'boolean' }, dir: { type: 'string' }, repo: { type: 'string', multiple: true }, team: { type: 'string' }, since: { type: 'string' }, 'no-service': { type: 'boolean' }, check: { type: 'boolean' }, 'three-counts': { type: 'boolean' }, counts: { type: 'boolean' }, sheets: { type: 'boolean' }, unnamed: { type: 'boolean' }, 'old-marks': { type: 'boolean' }, 'mac-starts': { type: 'boolean' }, 'idle-waits': { type: 'boolean' }, unexplained: { type: 'boolean' }, preview: { type: 'boolean' }, unproved: { type: 'boolean' }, console: { type: 'boolean' }, live: { type: 'boolean' }, stream: { type: 'string' }, use: { type: 'string' }, github: { type: 'string' }, public: { type: 'boolean' }, slots: { type: 'string' }, port: { type: 'string' }, https: { type: 'string' }, fix: { type: 'boolean' }, 'judged-numbers': { type: 'boolean' }, 'no-evidence': { type: 'boolean' }, apply: { type: 'boolean' }, list: { type: 'boolean' }, culprits: { type: 'boolean' }, hours: { type: 'string' }, days: { type: 'string' }, keep: { type: 'string' }, shipped: { type: 'boolean' }, 'github-limit': { type: 'string' }, least: { type: 'string' }, canceled: { type: 'boolean' }, cold: { type: 'boolean' }, unsaved: { type: 'boolean' }, repeats: { type: 'boolean' }, typed: { type: 'boolean' }, 'allow-off': { type: 'boolean' }, unchanged: { type: 'boolean' }, 'unread-repeats': { type: 'boolean' }, duplicates: { type: 'boolean' }, terms: { type: 'boolean' }, retry: { type: 'boolean' }, 'no-cause': { type: 'boolean' }, 'moot-waits': { type: 'boolean' }, 'old-waits': { type: 'boolean' }, 'closed-early': { type: 'boolean' }, 'audit-reads': { type: 'boolean' }, 'root-tickets': { type: 'boolean' }, 'stayed-gone': { type: 'boolean' }, why: { type: 'boolean' }, log: { type: 'string' }, help: { type: 'boolean', short: 'h' } } });
+  untyped: { type: 'boolean' }, reports: { type: 'boolean' }, unknown: { type: 'boolean' }, unneeded: { type: 'boolean' }, dir: { type: 'string' }, repo: { type: 'string', multiple: true }, team: { type: 'string' }, since: { type: 'string' }, 'no-service': { type: 'boolean' }, check: { type: 'boolean' }, 'three-counts': { type: 'boolean' }, counts: { type: 'boolean' }, sheets: { type: 'boolean' }, unnamed: { type: 'boolean' }, 'old-marks': { type: 'boolean' }, 'mac-starts': { type: 'boolean' }, 'idle-waits': { type: 'boolean' }, 'route-order': { type: 'boolean' }, unexplained: { type: 'boolean' }, preview: { type: 'boolean' }, unproved: { type: 'boolean' }, console: { type: 'boolean' }, live: { type: 'boolean' }, stream: { type: 'string' }, use: { type: 'string' }, github: { type: 'string' }, public: { type: 'boolean' }, slots: { type: 'string' }, port: { type: 'string' }, https: { type: 'string' }, fix: { type: 'boolean' }, 'judged-numbers': { type: 'boolean' }, 'no-evidence': { type: 'boolean' }, apply: { type: 'boolean' }, list: { type: 'boolean' }, culprits: { type: 'boolean' }, hours: { type: 'string' }, days: { type: 'string' }, keep: { type: 'string' }, shipped: { type: 'boolean' }, 'github-limit': { type: 'string' }, least: { type: 'string' }, canceled: { type: 'boolean' }, cold: { type: 'boolean' }, unsaved: { type: 'boolean' }, repeats: { type: 'boolean' }, typed: { type: 'boolean' }, 'allow-off': { type: 'boolean' }, unchanged: { type: 'boolean' }, 'unread-repeats': { type: 'boolean' }, duplicates: { type: 'boolean' }, terms: { type: 'boolean' }, retry: { type: 'boolean' }, 'no-cause': { type: 'boolean' }, 'moot-waits': { type: 'boolean' }, 'old-waits': { type: 'boolean' }, 'closed-early': { type: 'boolean' }, 'audit-reads': { type: 'boolean' }, 'root-tickets': { type: 'boolean' }, 'stayed-gone': { type: 'boolean' }, why: { type: 'boolean' }, log: { type: 'string' }, help: { type: 'boolean', short: 'h' } } });
 let parsed;
 try { parsed = parse(); } catch (e) {
   const flag = /'([^']+)'/.exec(String(e?.message))?.[1];
@@ -341,11 +343,11 @@ const FORMS = {
   phone: ['phone on|off|status [--https n] [--json]'],
   restart: ['restart <id>'],
   report: ['report <id>', 'report missing|backfill [--since d] [--team T]'],
-  questions: ['questions [--json]', 'questions count --duplicates|--retry [--terms]|--unneeded [--hours n]', 'questions check chat-opens [--why]', 'questions check chat-replies [--why] [--log <file>]', 'questions check pages [--why]', 'questions check presses'],
+  questions: ['questions [--json]', 'questions count --duplicates|--retry [--terms]|--unneeded [--hours n]', 'questions check chat-opens [--why]', 'questions check chat-replies [--why] [--log <file>]', 'questions check pages [--why]', 'questions check presses [--why]'],
   chats: ['chats check opens|answers|cases|runs [--why]'],
   alarms: ['alarms check unacted|retries|messages'],
   releases: ['releases check --shipped|--culprits [--repo <owner/name>]'],
-  slots: ['slots set <production-mac|railway|this-mac> <n>', 'slots check --three-counts|--counts|--sheets|--unnamed', 'slots check --old-marks|--mac-starts|--unexplained','slots check --idle-waits [--hours n]', 'slots why', 'slots holds [--json] [--release <text>]'],
+  slots: ['slots set <production-mac|railway|this-mac> <n>', 'slots check --three-counts|--counts|--sheets|--unnamed', 'slots check --old-marks|--mac-starts|--unexplained', 'slots check --route-order --hours <n>','slots check --idle-waits [--hours n]', 'slots why', 'slots holds [--json] [--release <text>]'],
   stops: ['stops --repeats|--no-cause|--moot-waits|--old-waits [--hours n]', 'stops --hours <n> --unsaved'],
   faults: ['faults --hours <n> --untyped|--unknown', 'faults --reports [--list]', 'faults --closed-early', 'faults --audit-reads', 'faults --root-tickets', 'faults --stayed-gone'],
   proof: ['proof audit [--judged-numbers [--list] | --no-evidence [--list]', '  | --standard [--count]]', 'proof convert [--apply]', 'proof shape [--fix]', 'proof scenarios', 'proof waits', 'proof agent-reads --hours <n> --typed|--unchanged|--unread-repeats'],
@@ -540,7 +542,7 @@ const commands = {
     const hookOpts = { prefix: b.cfg.adapters.agent?.branchPrefix, tracker: b.adapters.tracker, ...(b.adapters.heard && { onTold: t => b.adapters.heard.heard(t) }), ...b.hooks,
       names: () => Object.values(b.cfg.adapters?.repos ?? {}).map(r => r.github).filter(Boolean), keeps: repo => watched(b.db).has(`${repo} ci-finished`) };
     const pages = { front: null, args: null }; // the page server is the front process when one holds the port (the press route starts it again when it is down)
-    const api = createApi(b.db, { token, pageServer: { start: async () => { if (!pages.front || (pages.front.child.exitCode === null && pages.front.child.signalCode === null)) return; const f = await startFront({ ...pages.args, keepSocket: true }); if (f) pages.front = f; } }, windowTimes: join(dirname(resolve(b.cfg.db)), 'state', 'window-times.jsonl'), meters: b.cfg.meters, guard: b.cfg.guard, machine: b.machine, lanes: b.cfg.lanes, laneOrder: b.cfg.laneOrder, slots: b.cfg.machineSlots ?? b.cfg.slots, sideJobs: b.cfg.sideJobs, pools: b.cfg.pools, configFile: resolve(o.config), web: b.cfg.web, cors: b.cfg.cors, proxy: b.cfg.proxy, repos: b.repos ?? b.cfg.adapters.repos, agent: b.adapters.agent, rules: b.rules, browserApps: Object.keys(b.cfg.adapters.agent?.browser?.apps ?? {}), githubFor: b.adapters.githubFor, npmSetup: { npm: npmCli(), registry: pkg => b.adapters.npm.registry(pkg), machines: b.adapters.npmMachines, github: id => b.adapters.githubFor(b.db.ticket(id)) }, reportCommands: b.cfg.adapters.reportCommands, chatContract: () => b.cfg.chat?.writingContract ?? null, jobs: Object.keys(b.cfg.runbooks), outcomeJob: b.cfg.adapters.tracker?.parentJob, paused: () => b.ctl.isPaused(),
+    const api = createApi(b.db, { token, pageServer: { start: async () => { if (!pages.front || (pages.front.child.exitCode === null && pages.front.child.signalCode === null)) return; const f = await startFront({ ...pages.args, keepSocket: true }); if (f) pages.front = f; } }, windowTimes: join(dirname(resolve(b.cfg.db)), 'state', 'window-times.jsonl'), meters: b.cfg.meters, guard: b.cfg.guard, machine: b.machine, lanes: b.cfg.lanes, laneOrder: b.cfg.laneOrder, slots: b.cfg.machineSlots ?? b.cfg.slots, sideJobs: b.cfg.sideJobs, pools: b.cfg.pools, configFile: resolve(o.config), web: b.cfg.web, cors: b.cfg.cors, proxy: b.cfg.proxy, repos: b.repos ?? b.cfg.adapters.repos, agent: b.adapters.agent, rules: b.rules, browserApps: Object.keys(b.cfg.adapters.agent?.browser?.apps ?? {}), githubFor: b.adapters.githubFor, commandRun: commandRunDeps({ file: resolve(o.config), port }), npmSetup: { npm: npmCli(), registry: pkg => b.adapters.npm.registry(pkg), machines: b.adapters.npmMachines, github: id => b.adapters.githubFor(b.db.ticket(id)) }, reportCommands: b.cfg.adapters.reportCommands, chatContract: () => b.cfg.chat?.writingContract ?? null, jobs: Object.keys(b.cfg.runbooks), outcomeJob: b.cfg.adapters.tracker?.parentJob, paused: () => b.ctl.isPaused(),
       light: (g => ({ on: () => g.active('light-window'), reading: r => g.reading('light-window', r) }))(trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) })), // off until its trial passes
       changes: (g => ({ on: () => g.active('changes'), fault: e => g.fault('changes', e), reading: r => g.reading('changes', r) }))(trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) })), // off until its trial passes
       onSettings: ({ paused }) => { b.cfg = { ...b.cfg, paused }; b.ctl.configure({ paused }); }, // the controller takes the pause even when a full reload then fails on an unrelated file
@@ -1186,10 +1188,12 @@ const commands = {
       // `questions check chat-opens`: one number and nothing else; --why adds one line for each missing case and each failed press. An unreadable store exits 1.
       if (what === 'presses') {
         try {
-          const cfg = loadConfig(o.config);
+          // Run from a folder with no config (a board worktree), it reads the board's own config folder.
+          const file = !existsSync(resolve(o.config)) && o.config === 'outcome-factory.json' && existsSync(join(homedir(), '.outcome-factory', 'config', o.config)) ? join(homedir(), '.outcome-factory', 'config', o.config) : o.config;
+          const cfg = loadConfig(file);
           if (!existsSync(cfg.db)) throw new Error(`no database at ${cfg.db}`);
           const db = open(cfg.db);
-          try { console.log(pressCount(db)); } finally { db.close(); }
+          try { const r = pressReport(db); console.log(o.why ? [r.count, ...r.missing.map(m => `missing: ${m}`), ...r.rows.slice(0, 30)].join('\n') : r.count); } finally { db.close(); }
         } catch (e) { console.error(`questions check presses: cannot read the store: ${String(e?.message ?? e).split('\n')[0]}`); process.exitCode = 1; }
         return;
       }
@@ -1209,7 +1213,7 @@ const commands = {
         } catch (e) { console.error(`questions check chat-replies: ${String(e?.message ?? e).split('\n')[0]}`); process.exitCode = 1; } finally { db?.close(); }
         return;
       }
-      if (what !== 'chat-opens' && what !== 'pages') return usageError('usage: questions check chat-opens|chat-replies|pages [--why] | questions check presses');
+      if (what !== 'chat-opens' && what !== 'pages') return usageError('usage: questions check chat-opens|chat-replies|pages|presses [--why]');
       let db;
       try {
         const cfg = loadConfig(o.config);
@@ -1375,6 +1379,7 @@ const commands = {
     if (sub === 'check' && o['old-marks']) { const cfg = loadConfig(o.config), far = cfg.adapters?.agent?.remoteSlots, db = open(cfg.db); try { console.log(checkOldMarks(db, { settings: { railwayOnly: far?.railwayOnly ?? [], runbooks: cfg.runbooks, repoNeeds: Object.fromEntries(Object.entries(cfg.adapters?.repos ?? {}).filter(([, x]) => x?.needs?.length).map(([k, x]) => [k, x.needs])) } })); } finally { db.close(); } return; } // src/old-marks.mjs
     if (sub === 'check' && o['idle-waits']) { const db = open(loadConfig(o.config).db); try { console.log(idleRaises(db, { hours: o.hours === undefined ? 24 : Number(o.hours) })); } finally { db.close(); } return; } // src/idle-wait.mjs
     if (sub === 'check' && o['mac-starts']) { const db = open(loadConfig(o.config).db); try { console.log(macStartsSinceWait(db)); } finally { db.close(); } return; } // src/mac-starts.mjs
+    if (sub === 'check' && o['route-order']) { const hours = Number(o.hours ?? 24); if (!(hours > 0)) return usageError(usageOf(['slots'])); const db = open(loadConfig(o.config).db); try { console.log(routeSkips(db, hours)); } finally { db.close(); } return; } // src/route-order.mjs
     if (sub === 'check' && o.unnamed) { const db = open(loadConfig(o.config).db); try { console.log(checkUnnamed(db, { cells: burstCells(db) })); } finally { db.close(); } return; } // src/tries.mjs
     if (sub !== 'check' || !(o['three-counts'] || o.counts)) return usageError(usageOf(['slots']));
     let used = null;

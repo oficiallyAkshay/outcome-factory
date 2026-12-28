@@ -93,7 +93,7 @@ export function advance(db, pkg, state, { version = null } = {}) {
 }
 // One step of a setup, kept in the record of the package: { steps: { <id>: { at, done, skipped?, version?, runs? } }, approve?, failed? }.
 // A new row, like advance: the newest row is the state. approve: the address npm gave for the owner's approval (null once approved).
-export function advanceSteps(db, pkg, { step, state, skipped, version, runs, approve, failed, partial, via } = {}) {
+export function advanceSteps(db, pkg, { step, state, skipped, version, runs, approve, failed, partial, via, machine } = {}) {
   const last = recordsOf(db, pkg).at(-1);
   if (!last) return false;
   const at = db.now(), { key: _k, at: _a, ticket: _t, ...body } = last, steps = { ...(last.steps ?? {}) };
@@ -102,8 +102,38 @@ export function advanceSteps(db, pkg, { step, state, skipped, version, runs, app
   const next = { ...body, steps, ...(state ? { state } : {}), ...(time ? { [time]: at } : {}), ...(version ? { version } : {}), ...(via ? { via } : {}) };
   if (approve !== undefined) { if (approve) next.approve = approve; else delete next.approve; }
   if (failed !== undefined) { if (failed) next.failed = failed; else delete next.failed; }
+  if (machine) next.machine = machine;
   db.addEntry({ ticket: last.ticket, kind: KIND, key: nextKey(db, `npm-setup:record:${pkg}:`), body: next });
+  showSetup(db, pkg);
   return true;
+}
+
+// ---- what the open question shows
+// The four steps the card lists, in order, with the id each has in the record (the `check` step before them is not shown).
+export const CARD_STEPS = [['sign-in', 'Signed in to npm'], ['claim', 'Claim the name'], ['trust', 'Add the trusted publisher'], ['release', 'Start the release']];
+// body.npm of the card: the typed fields, then { state: 'ready'|'running'|'failed'|'done', steps: [{ id, label, state: 'waiting'|'running'|'done'|'failed', reason? }],
+// url? (npm's approval page, while npm waits), canRun, why? (when it cannot run), error?, run? (the release run's address) }. The steps of the record are the source.
+export function cardOf(fields, rec, noMachine = null) {
+  const steps = rec?.steps ?? {}, failed = rec?.state === 'failed' ? rec.failed : null, ids = CARD_STEPS.map(([id]) => id);
+  const at = failed ? (ids.includes(failed.step) ? failed.step : ids.find(i => !steps[i]?.done)) : null;
+  const running = rec?.state === 'running' ? ids.find(i => !steps[i]?.done) : null;
+  const list = CARD_STEPS.map(([id, label]) => {
+    const state = steps[id]?.done ? 'done' : id === at ? 'failed' : id === running ? 'running' : 'waiting';
+    return { id, label, state, ...(state === 'failed' ? { reason: failed.reason } : {}) };
+  });
+  const state = !rec ? 'ready' : rec.state === 'running' ? 'running' : rec.state === 'failed' ? 'failed' : 'done';
+  const canRun = rec?.machine ? rec.machine.canRun !== false : !noMachine, why = canRun ? null : (rec?.machine?.why ?? noMachine), runs = Object.values(steps.release?.runs ?? {});
+  return { ...fields, state, steps: list, canRun, ...(why ? { why } : {}), ...(rec?.approve ? { url: rec.approve } : {}), ...(failed ? { error: failed.reason } : {}), ...(runs.length ? { run: runs[0] } : {}) };
+}
+// Show the state of the setup of a package on each open question that is its card. The entry of the question never changes; its view does.
+export function showSetup(db, pkg) {
+  const rec = recordsOf(db, pkg).at(-1);
+  if (!rec) return;
+  for (const t of new Set([rec.ticket, ...askedOf(db, pkg).map(a => a.ticket)].filter(Boolean))) {
+    const q = db.openQuestion(t), n = q?.body?.npm;
+    if (!n || n.package !== pkg) continue;
+    db.setQuestionView(t, q.round, { ...(db.questionView(t, q.round) ?? {}), npm: cardOf({ package: n.package, repo: n.repo, workflow: n.workflow, environment: n.environment }, rec, q.body.noMachine ?? null) });
+  }
 }
 const setOff = (db, ticket, pkg, off, info) => putOff(db, ticket, `npm:${pkg}`, off, info);
 const markAsked = (db, ticket, pkg, state) => db.addEntry({ ticket, kind: KIND, key: nextKey(db, `npm-setup:asked:${pkg}:`), body: { package: pkg, ticket, state } });

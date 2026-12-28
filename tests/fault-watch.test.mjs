@@ -177,6 +177,13 @@ test('the result of a fault fix gives faultTest, in a file the change holds', ()
   assert.deepEqual(parseResult(`RESULT: ${JSON.stringify({ status: 'done', result: 'ok', faultTest: TEST, leftOut: [] })}`, { build: true }).faultTest, TEST);
 });
 
+test('a RESULT line with "faultTest": null is read, and the faultTest check names the missing test', () => {
+  const line = `RESULT: ${JSON.stringify({ status: 'done', result: 'ok', faultTest: null, leftOut: [] })}`;
+  const got = parseResult(line, { build: true });
+  assert.equal(got.faultTest, undefined);
+  assert.match(faultTestFault(got, [TEST.file]), /faultTest: required/);
+});
+
 test('faults --closed-early is listed in outcome-factory help and in the faults usage', async () => {
   const { execFileSync } = await import('node:child_process');
   const { join, dirname } = await import('node:path');
@@ -218,4 +225,11 @@ test('a landing fix whose pull request is merged or closed stays closed, and is 
   b.tick(LANDING_LOOK_MS + 1);
   await landingFixReturns(b.db, b.adapters);
   assert.equal(b.reads, 1);
+});
+
+test('--closed-early counts done fault fixes with no end record also when no fix was ever confirmed', () => {
+  const b = board();
+  b.db.setIntent('F', 'closed');
+  assert.equal(b.db.ticket('F').stage, 'done');
+  assert.deepEqual(closedEarlyList(b.db, { now: b.at() }), [{ id: 'F', reason: 'step-never-ran' }]);
 });

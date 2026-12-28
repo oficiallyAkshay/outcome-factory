@@ -1250,6 +1250,74 @@
         }
       }
     },
+    "/api/tickets/{id}/npm": {
+      "post": {
+        "summary": "The owner's press on the npm card of a ticket's open question: Set up npm, or Try again from the failed step. It runs the setup of the card's package; each step shows on the question as body.npm (state, steps with label and state, url, canRun, why, error, run). A build session is refused.",
+        "security": [{ "bearer": [] }],
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": {
+          "202": { "description": "{ package, started }: the setup runs.", "content": { "application/json": { "schema": { "type": "object", "required": ["package", "started"], "properties": { "package": { "type": "string" }, "started": { "type": "boolean" } } } } } },
+          "403": { "description": "A build session sent it.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "404": { "description": "The ticket has no npm card open.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "409": { "description": "A setup of that package runs now, or it is done.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
+    "/api/tickets/{id}/npm/stop": {
+      "post": {
+        "summary": "Stop the running setup of the npm card of a ticket's open question: its npm process ends and the finished steps are kept. A build session is refused.",
+        "security": [{ "bearer": [] }],
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": {
+          "200": { "description": "{ package, stopped }: stopped is false when none ran.", "content": { "application/json": { "schema": { "type": "object", "required": ["package", "stopped"], "properties": { "package": { "type": "string" }, "stopped": { "type": "boolean" } } } } } },
+          "403": { "description": "A build session sent it.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "404": { "description": "The ticket has no npm card open.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
+    "/api/tickets/{id}/run": {
+      "get": {
+        "summary": "What the card of a question's commands shows before the press (its place, whether it runs, its fingerprint) and the run so far, step by step with the cleaned output of each.",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }, { "name": "round", "in": "query", "required": true, "schema": { "type": "integer" } }],
+        "security": [{ "bearer": [] }],
+        "responses": {
+          "200": { "description": "{ round, place, reason, machine, runnable, waits, fingerprint, run }: run is null before the press.", "content": { "application/json": { "schema": { "type": "object" } } } },
+          "401": { "description": "Missing or wrong token.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "404": { "description": "No ticket, or no question in that round.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "501": { "description": "The engine runs no commands, or the command cards are off.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      },
+      "post": {
+        "summary": "The owner's press on Run: runs the commands of the open question, one step each, and stops at the first that fails. Try again is the same press: it starts from the failed or unknown step. The press sends the fingerprint the card showed; any difference answers 409 with code card_changed and the new fingerprint, and nothing runs. Only the owner's own press (by: owner) is taken: a build session, the chat and the supervisor are refused.",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "security": [{ "bearer": [] }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["round", "fingerprint"], "additionalProperties": false, "properties": { "round": { "type": "integer" }, "fingerprint": { "type": "string", "description": "The fingerprint the card showed." }, "by": { "type": "string", "description": "The value owner, sent by the app's own press only. Any other value, or none, is refused with 403 and code not_owner_press." } } } } } },
+        "responses": {
+          "200": { "description": "Nothing started: { started: false, busy } while a run goes on or waits, { started: false, done } when the run finished.", "content": { "application/json": { "schema": { "type": "object" } } } },
+          "202": { "description": "The run started (or waits for its machine): { started: true, state }.", "content": { "application/json": { "schema": { "type": "object" } } } },
+          "400": { "description": "No round.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "401": { "description": "Missing or wrong token.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "403": { "description": "A build session, the chat or the supervisor sent it: only the owner's press runs commands.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "404": { "description": "No ticket.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "409": { "description": "The card changed (code card_changed, with the new fingerprint), no question is open in that round, or the commands can run in no place (code nowhere, with the reason).", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "501": { "description": "The engine runs no commands, or the command cards are off.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
+    "/api/tickets/{id}/run/stop": {
+      "post": {
+        "summary": "Stop the run of a question's commands: the process and everything it started end, and the finished steps are kept. A run that waits for its machine is cancelled. A build session is refused.",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "security": [{ "bearer": [] }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["round"], "additionalProperties": false, "properties": { "round": { "type": "integer" } } } } } },
+        "responses": {
+          "200": { "description": "{ round, stopped }: stopped is false when nothing ran or waited.", "content": { "application/json": { "schema": { "type": "object" } } } },
+          "400": { "description": "No round.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "401": { "description": "Missing or wrong token.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "403": { "description": "A build session sent it.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
     "/api/alarms/{key}/retry": {
       "post": {
         "summary": "Try again on a refused call: forgets the refusal, so the next timed pass calls once. The key is the whole alarm key (engine:refused:<name>:<target>), URL-encoded.",
@@ -2777,6 +2845,27 @@
           "200": { "description": "The end record.", "content": { "application/json": { "schema": { "type": "object", "properties": { "press": { "type": "integer" }, "result": { "type": "string" } } } } } },
           "400": { "description": "result is not one of the three.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "404": { "description": "No such press.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
+    "/api/tickets/{id}/page/press": {
+      "post": {
+        "summary": "A press of Open page as the app makes it: { round, url }. The same check and start record as the question press. The ticket of the engine's own test question is recorded as a planted press, at the place the planted press is driving. A press that gets a reason is ended at once as a reason.",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "requestBody": { "content": { "application/json": { "schema": { "type": "object", "properties": { "round": { "type": "integer" }, "url": { "type": "string", "description": "The address the app will open; the end counts as failed when it differs from the recorded one." } } } } } },
+        "responses": {
+          "200": { "description": "The check. press is the number the end call names.", "content": { "application/json": { "schema": { "type": "object", "required": ["ok", "press"], "properties": { "ok": { "type": "boolean" }, "url": { "type": "string" }, "reason": { "type": "string" }, "press": { "type": "integer" } } } } } }
+        }
+      }
+    },
+    "/api/tickets/{id}/page/press/end": {
+      "post": {
+        "summary": "The end of a press as the app reports it: { press, loaded }. loaded true means the new tab opened the recorded address; anything else is a failed press.",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["press"], "properties": { "press": { "type": "integer" }, "loaded": { "type": "boolean" } } } } } },
+        "responses": {
+          "200": { "description": "The end record.", "content": { "application/json": { "schema": { "type": "object", "properties": { "press": { "type": "integer" }, "result": { "type": "string" } } } } } },
+          "404": { "description": "No such press on this ticket.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
         }
       }
     },

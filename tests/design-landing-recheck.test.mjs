@@ -38,14 +38,14 @@ function world({ changed, matches = [PASS] }) {
   return w;
 }
 
-test('a commit made while landing that changes a page file sends the run back to the page check, and nothing is armed for it', async () => {
+test('a commit made while landing that changes a page file sends the run back to the page check, and the engine arms nothing for it', async () => {
   const w = world({ changed: ['web/app.css', 'src/engine.mjs'] });
   await w.go();
   assert.deepEqual(w.compared[0], ['head1', 'head2']);
   assert.equal(w.seen.filter(s => s === 'match').length, 2);
   assert.match(w.heard.filter(([s]) => s === 'match')[1][1], /Page files changed after the finished page was checked/);
   assert.ok(w.disarmed >= 1);
-  assert.deepEqual(w.order, ['arm after 2 matches']); // armed only once the second check passed
+  assert.deepEqual(w.order, []); // the agent merges: the engine turns on no auto-merge
 });
 
 test('a repair that changes no page file is not checked again and merges as before', async () => {
@@ -53,7 +53,7 @@ test('a repair that changes no page file is not checked again and merges as befo
   await w.go();
   assert.equal(w.compared.length >= 1, true);
   assert.equal(w.seen.filter(s => s === 'match').length, 1);
-  assert.ok(w.armed >= 1);
+  assert.equal(w.armed, 0, 'the agent merges: the engine turns on no auto-merge');
   assert.equal(w.db.openQuestion('P'), null);
 });
 
