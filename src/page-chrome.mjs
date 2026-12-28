@@ -61,6 +61,8 @@ export function chromeLoad(chrome, { ms = LOAD_MS } = {}) {
       try { ws?.close(); } catch { /* closed */ }
       child.kill('SIGKILL');
       await new Promise(r => { if (child.exitCode !== null || child.signalCode) r(); else child.once('exit', r); });
+      // A helper of Chrome can hold the error pipe after the browser ended: close this end, so no pipe outlives the load.
+      if (!child.stderr.closed) await new Promise(r => { child.stderr.once('close', r); child.stderr.destroy(); });
       // A helper process of Chrome may still write into the profile folder: a folder left in the temp area never fails a load.
       try { rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch { /* left for the system's temp clean-up */ }
     }

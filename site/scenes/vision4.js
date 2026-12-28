@@ -25,13 +25,13 @@
   const f14 = el('filter', { id: 'v4b14', x: '-50%', y: '-50%', width: '200%', height: '200%' }, defs); el('feGaussianBlur', { stdDeviation: 14 }, f14);
   const f3 = el('filter', { id: 'v4b3', x: '-50%', y: '-50%', width: '200%', height: '200%' }, defs); el('feGaussianBlur', { stdDeviation: 3 }, f3);
   const cg = el('linearGradient', { id: 'v4cone', x1: 0, y1: 0, x2: 1, y2: 0 }, defs);
-  el('stop', { offset: 0, 'stop-color': '#ffe2a8', 'stop-opacity': .95 }, cg); el('stop', { offset: 1, 'stop-color': '#ffb85c', 'stop-opacity': 0 }, cg);
+  el('stop', { offset: 0, 'stop-color': ofc('ffe2a8'), 'stop-opacity': .95 }, cg); el('stop', { offset: 1, 'stop-color': ofc('ffb85c'), 'stop-opacity': 0 }, cg);
   const rg = el('radialGradient', { id: 'v4rg' }, defs);
   el('stop', { offset: 0, 'stop-color': '#fff' }, rg); el('stop', { offset: .55, 'stop-color': '#fff' }, rg); el('stop', { offset: 1, 'stop-color': '#000' }, rg);
   const mask = el('mask', { id: 'v4m', maskUnits: 'userSpaceOnUse', x: -400, y: -400, width: 2100, height: 1300 }, defs);
   const mc = el('circle', { cx: 130, cy: 270, r: 150, fill: 'url(#v4rg)' }, mask);
   const lg = el('radialGradient', { id: 'v4lake' }, defs);
-  el('stop', { offset: 0, 'stop-color': '#0d2230' }, lg); el('stop', { offset: 1, 'stop-color': '#07121b' }, lg);
+  el('stop', { offset: 0, 'stop-color': ofc('0d2230') }, lg); el('stop', { offset: 1, 'stop-color': ofc('07121b') }, lg);
 
   // terrain contours
   const ct = el('g', { fill: 'none', id: 'v4ct' }, defs);
@@ -47,12 +47,12 @@
       el('path', { d: d + 'Z' }, ct);
     }
   });
-  el('use', { href: '#v4ct', stroke: '#141310', 'stroke-width': 1 }, svg);
-  const litCt = el('g', { mask: 'url(#v4m)' }, svg); el('use', { href: '#v4ct', stroke: '#2f2a1d', 'stroke-width': 1.1 }, litCt);
+  el('use', { href: '#v4ct', stroke: ofc('141310'), 'stroke-width': 1 }, svg);
+  const litCt = el('g', { mask: 'url(#v4m)' }, svg); el('use', { href: '#v4ct', stroke: ofc('2f2a1d'), 'stroke-width': 1.1 }, litCt);
 
   // lake
-  const lake = el('path', { fill: 'url(#v4lake)', stroke: '#1d3a4c', 'stroke-width': 1.2, opacity: 0, d: 'M560 392 C560 352 620 336 690 338 C770 336 835 352 832 388 C830 424 770 436 690 434 C610 436 560 428 560 392Z' }, svg);
-  const lakeGlow = el('path', { fill: 'none', stroke: '#6fb4d0', 'stroke-width': 1, opacity: 0, d: lake.getAttribute('d') }, svg);
+  const lake = el('path', { fill: 'url(#v4lake)', stroke: ofc('1d3a4c'), 'stroke-width': 1.2, opacity: 0, d: 'M560 392 C560 352 620 336 690 338 C770 336 835 352 832 388 C830 424 770 436 690 434 C610 436 560 428 560 392Z' }, svg);
+  const lakeGlow = el('path', { fill: 'none', stroke: ofc('6fb4d0'), 'stroke-width': 1, opacity: 0, d: lake.getAttribute('d') }, svg);
 
   // roads
   const T = 'M60 270 L250 270 ';
@@ -71,7 +71,7 @@
     r.tab = []; for (let i = 0; i <= 500; i++) { const l = r.L * i / 500, p = r.line.getPointAtLength(l); r.tab.push([l, p.x, p.y]); }
     r.lenAtX = x => { for (const s of r.tab) if (s[1] >= x) return s[0]; return r.L; };
     r.near = (x, y) => { let b = r.tab[0], bd = 1e9; for (const s of r.tab) { const d = (s[1] - x) ** 2 + (s[2] - y) ** 2; if (d < bd) { bd = d; b = s; } } return b[0]; };
-    r.head = el('circle', { r: 5, fill: '#fff4d6', opacity: 0 }, null);
+    r.head = el('circle', { r: 5, fill: ofc('fff4d6'), opacity: 0 }, null);
   });
   const heads = el('g', { style: 'mix-blend-mode:screen', filter: 'url(#v4b3)' }, svg);
   roads.forEach(r => heads.appendChild(r.head));
@@ -94,9 +94,9 @@
   // destination
   const D = { x: 1150, y: 260 };
   const dest = el('g', { opacity: 0 }, svg);
-  const dHalo = el('circle', { cx: D.x, cy: D.y, r: 22, fill: '#ffd88a', filter: 'url(#v4b14)', opacity: .6 }, dest);
-  const dBloom = el('circle', { cx: D.x, cy: D.y, r: 30, fill: '#eaffe6', filter: 'url(#v4b14)', opacity: 0 }, dest);
-  const dCore = el('circle', { cx: D.x, cy: D.y, r: 7, fill: '#fff4d6' }, dest);
+  const dHalo = el('circle', { cx: D.x, cy: D.y, r: 22, fill: ofc('ffd88a'), filter: 'url(#v4b14)', opacity: .6 }, dest);
+  const dBloom = el('circle', { cx: D.x, cy: D.y, r: 30, fill: ofc('eaffe6'), filter: 'url(#v4b14)', opacity: 0 }, dest);
+  const dCore = el('circle', { cx: D.x, cy: D.y, r: 7, fill: ofc('fff4d6') }, dest);
   const dTxt = el('text', { class: 'v4-end', x: D.x - 4, y: D.y - 38, 'text-anchor': 'middle' }, dest); dTxt.textContent = 'The game is live';
 
   // lights
@@ -112,8 +112,8 @@
   const TP1 = TS + price0 * M, TP2 = TP1 + PAUSE, TGREEN = TP1 + 1.7;
   const lights = spec.map(s => {
     const r = roads[s.ri];
-    s.trail = el('path', { d: r.d, fill: 'none', stroke: '#ffcf70', 'stroke-width': 3.4, 'stroke-linecap': 'round', opacity: 0 }, gL);
-    s.dot = el('circle', { r: 4.8, fill: '#fff0c4', opacity: 0 }, gL);
+    s.trail = el('path', { d: r.d, fill: 'none', stroke: ofc('ffcf70'), 'stroke-width': 3.4, 'stroke-linecap': 'round', opacity: 0 }, gL);
+    s.dot = el('circle', { r: 4.8, fill: ofc('fff0c4'), opacity: 0 }, gL);
     return s;
   });
   const lightP = (s, t) => {
@@ -123,14 +123,14 @@
 
   // amber beam
   const beam = el('line', { stroke: 'var(--of-amber)', 'stroke-width': 4, 'stroke-linecap': 'round', opacity: 0, filter: 'url(#v4b3)' }, svg);
-  const beam2 = el('line', { stroke: '#ffd08a', 'stroke-width': 1.8, 'stroke-linecap': 'round', opacity: 0 }, svg);
+  const beam2 = el('line', { stroke: ofc('ffd08a'), 'stroke-width': 1.8, 'stroke-linecap': 'round', opacity: 0 }, svg);
 
   // car with headlights
   const car = el('g', {}, svg);
   const coneG = el('g', { style: 'mix-blend-mode:screen' }, car);
   const cone = el('path', { d: 'M0 0 L150 -42 Q166 0 150 42 Z', fill: 'url(#v4cone)', filter: 'url(#v4b3)' }, coneG);
-  const carDot = el('circle', { r: 6, fill: '#fff6dc' }, car);
-  el('circle', { r: 12, fill: '#ffd88a', opacity: .35, filter: 'url(#v4b6)' }, car);
+  const carDot = el('circle', { r: 6, fill: ofc('fff6dc') }, car);
+  el('circle', { r: 12, fill: ofc('ffd88a'), opacity: .35, filter: 'url(#v4b6)' }, car);
   const carRoad = roads[2];
 
   const CAPS = [[0.4, 'Most work is done by headlights: one step visible.'], [3.6, 'Now see the whole road, ten turns ahead.'], [8.8, 'Every road gets driven at once. You drive one.'], [TP1 - .2, 'One turn needed you. Only that one.'], [17.2, 'Plan ten steps ahead. Arrive.']];
@@ -152,7 +152,7 @@
     const open = t < 3.6 ? 0 : clamp((t - 3.6) / 2.5);
     const bloom = ss(17.0, 18.8, t);
     const roadOp = lerp(.55, 1, open);
-    const glowCol = mix('#b9772c', '#8fd08e', bloom), lineCol = mix('#c79a52', '#e8ffe4', bloom);
+    const glowCol = mix(ofc('b9772c'), ofc('8fd08e'), bloom), lineCol = mix(ofc('c79a52'), ofc('e8ffe4'), bloom);
     roads.forEach(r => {
       const rev = r.lenAtX(front);
       r.glow.style.strokeDasharray = r.line.style.strokeDasharray = r.L;
@@ -186,9 +186,9 @@
     });
     dest.setAttribute('opacity', clamp((front - 1090) / 80));
     const bp = 1 + .06 * Math.sin(t * 3);
-    dHalo.setAttribute('r', lerp(22, 30, bloom) * bp); dHalo.setAttribute('fill', mix('#ffd88a', '#c8ffc4', bloom));
+    dHalo.setAttribute('r', lerp(22, 30, bloom) * bp); dHalo.setAttribute('fill', mix(ofc('ffd88a'), ofc('c8ffc4'), bloom));
     dBloom.setAttribute('opacity', bloom * .95); dBloom.setAttribute('r', lerp(30, 70, bloom) * bp);
-    dCore.setAttribute('r', lerp(7, 11, bloom)); dCore.setAttribute('fill', mix('#fff4d6', '#f4fff2', bloom));
+    dCore.setAttribute('r', lerp(7, 11, bloom)); dCore.setAttribute('fill', mix(ofc('fff4d6'), ofc('f4fff2'), bloom));
 
     lights.forEach(s => {
       const r = roads[s.ri], on = t >= s.ts && t < 17 + 2;

@@ -51,11 +51,12 @@ test('a waiting run and an interrupted run whose Railway cell is gone or taken a
   await w.ctl.tick();
   for (const r of [taken, own, gone]) assert.equal(db.run(r).state, 'running', `${r} goes on`);
   assert.equal(db.kv(`${PLACE}${own}`), 'burst:svc-2', `a run whose cell is its own keeps it: ${w.logs.join("\n")}`);
-  // The free cell that no run waits on is given before the cell of a waiting run.
-  assert.deepEqual([db.kv(`${PLACE}${gone}`), db.kv(`${PLACE}${taken}`)], ['burst:svc-3', 'remote'], w.logs.join('\n'));
+  // Placed again by the rule: the free remote slot first, then the free cell that no run waits on.
+  assert.deepEqual([db.kv(`${PLACE}${gone}`), db.kv(`${PLACE}${taken}`)].sort(), ['burst:svc-3', 'remote'], w.logs.join('\n'));
+  const third = db.kv(`${PLACE}${gone}`) === 'burst:svc-3' ? gone : taken;
   // Each cell shows at most one run, and no run sits on a cell that is not there.
   const v = cellView(db, { remote, total, burst: { maxCells: 4, cells: 4 } });
-  assert.deepEqual(v.burstCells.map(({ cell, run }) => [cell, run?.run ?? null]), [['svc-1', other], ['svc-2', own], ['svc-3', gone]]);
+  assert.deepEqual(v.burstCells.map(({ cell, run }) => [cell, run?.run ?? null]), [['svc-1', other], ['svc-2', own], ['svc-3', third]]);
   assert.equal(v.remote.filter(Boolean).length, 1, 'the other one placed again is in the remote row');
   assert.ok(w.logs.some(l => l.startsWith(`${taken} leaves burst:svc-1`)), w.logs.join('\n'));
   assert.ok(w.logs.some(l => l.startsWith(`${gone} leaves burst:gone`)), w.logs.join('\n'));

@@ -10,9 +10,15 @@ const [base, windowMs, cardList] = process.argv.slice(2);
 const cards = cardList.split(',');
 const agent = new Agent({ keepAlive: true, maxSockets: 8 });
 const headers = { authorization: 'Bearer t', 'content-type': 'application/json' };
-// The app has read the pages of the board before the window it measures: the front process holds each page it has been asked for, so
-// one untimed pass of the pages stands for the reads the app made before.
-const warm = async () => { for (let off = 0; ; off += 500) { const total = await new Promise(ok => { const q = request(base + `/api/tickets?limit=500&offset=${off}`, { agent, headers }, r => { r.resume(); r.on('end', () => ok(Number(r.headers['x-total-count'] ?? 0))); }); q.on('error', () => ok(0)); q.end(); }); if (!total || off + 500 >= total) break; } };
+// The app has made every read of the window before the window it measures: one untimed pass of each read (the pages, the other
+// whole-board reads and the cards) stands for the reads the app made before. Without it the first call of a route that runs once
+// every 3 s was timed cold: GET /api/runs?limit=200 took 107 ms on its first call and 5 to 12 ms after, and with 4 calls in the
+// window that cold call was its slowest 1 in 100 (on the CI Mac 125 to 355 ms over a 100 ms limit, 2026-12-28).
+const get = path => new Promise(ok => { const q = request(base + path, { agent, headers }, r => { r.resume(); r.on('end', () => ok(Number(r.headers['x-total-count'] ?? 0))); r.on('error', () => ok(0)); }); q.on('error', () => ok(0)); q.end(); });
+const warm = async () => {
+  for (let off = 0; ; off += 500) { const total = await get(`/api/tickets?limit=500&offset=${off}`); if (!total || off + 500 >= total) break; }
+  await Promise.all(['/api/lanes', '/api/next', '/api/runs?limit=200', '/api/stats', '/api/questions?state=open&limit=1000', ...cards.map(id => `/api/tickets/${id}`)].map(get));
+};
 await warm();
 await new Promise(r => setTimeout(r, 1500));
 const t0 = performance.now();

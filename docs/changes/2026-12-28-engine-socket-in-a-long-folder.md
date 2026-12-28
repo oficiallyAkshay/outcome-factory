@@ -1,0 +1,1 @@
+The engine starts on Node 24 in a data folder with a long path again: Node 24 refuses a socket path over about 100 characters, so in such a folder the engine listens on a short path under `/tmp`, in a folder only its own user can open, as the GitHub socket already did.

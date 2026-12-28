@@ -95,7 +95,7 @@ test('a cell with no commit stays as before when there is no upload', async () =
   } finally { await s.close(); }
 });
 
-test('a ticket one cell refuses for its repository runs on another cell, with no mark that keeps it here', async () => {
+test('a ticket one cell refuses for its repository runs on another cell, and a refusal of the other machine fails only the run there', async () => {
   const s = await standIn();
   try {
     const w = world({ idleMinutes: 600 }), { db, burst, tick } = w;
@@ -110,9 +110,9 @@ test('a ticket one cell refuses for its repository runs on another cell, with no
     assert.ok(c.older && c.behind && c.run === null);
     assert.ok(takeCell(db, 'B1#1'));
     assert.notEqual(db.kv(`${PLACE}B1#1`), `burst:${first}`, 'the ticket runs on the other cell');
-    // The same refusal from the other machine keeps this run here with the refusal's words, and never the ticket.
+    // The same refusal from the other machine fails this run there with the refusal's words, and never the ticket.
     db.kv(`${PLACE}B1#1`, 'remote');
     farLost(db, 'B1#1', Object.assign(new Error('refused'), { remoteDown: true, refused: 'repo must be one of: a, b' }), 300);
-    assert.deepEqual([db.kv(`${PLACE}B1#1`), db.kv('stayswhy:B1#1')], [null, 'its job was refused: repo must be one of: a, b']);
+    assert.deepEqual([db.kv(`${PLACE}B1#1`), db.kvJson('failedat:B1#1')], [null, [{ at: 'other', why: 'its job was refused: repo must be one of: a, b' }]]);
   } finally { await s.close(); }
 });
