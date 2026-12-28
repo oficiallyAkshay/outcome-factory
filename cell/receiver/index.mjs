@@ -61,6 +61,8 @@ const GIT_CONFIG_RE = /^GIT_CONFIG_(COUNT|KEY_\d+|VALUE_\d+)$/;
 export const jobEnv = env => Object.fromEntries(Object.entries(env).filter(([k]) => JOB_ENV.includes(k) || GIT_CONFIG_RE.test(k)));
 // The keys of a job: every key of the vault (./keys.mjs all), the same for every job, less a name that is never a key.
 // The engine's limiter, where this job's GitHub writes take their turn (cell/receiver/limit.mjs): its address and the job's own narrow token.
+// The engine's config `limiter.enabled` false, sent with the job as limiter.off (an older engine sends none: on).
+export const limiterOff = b => b?.limiter?.off === true;
 export const limiterEnv = b => (typeof b?.limiter?.url === 'string' && /^https?:\/\//.test(b.limiter.url) && typeof b.limiter.token === 'string' && b.limiter.token ? { OF_LIMITER_URL: b.limiter.url, OF_LIMITER_TOKEN: b.limiter.token } : {});
 export const jobKeys = given => Object.fromEntries(Object.entries(given ?? {}).filter(([n]) => !NEVER_A_KEY.test(n)));
 
@@ -295,7 +297,7 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 		let work = null, given = {}, answer;
 		try {
 			if (job.address) {
-				work = await checkouts.prepare({ jobId: id, address: job.address, branch: body.branch, listFile, step: text => { addStep(job, text); wake(job); } });
+				work = await checkouts.prepare({ jobId: id, address: job.address, branch: body.branch, listFile, limiterOff: limiterOff(body), step: text => { addStep(job, text); wake(job); } });
 				if (work.error) { const error = redact(work.error, job.secrets), { code } = work; work = null; return { status: 422, body: { jobId: id, error, ...(code && { code }) } }; }
 			}
 			if (signal.aborted) return fail('cancelled before it started');

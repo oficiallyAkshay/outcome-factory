@@ -149,7 +149,7 @@ export function createCheckouts({ root, env = process.env, exec = run, stateDir 
 		if (clone) await git(clone, ['worktree', 'prune']);
 	}
 
-	async function prepare({ jobId, address, branch, listFile, step = () => {} }) {
+	async function prepare({ jobId, address, branch, listFile, limiterOff = false, step = () => {} }) {
 		if (!validAddress(address)) return { error: 'the repository must be given as owner/name' };
 		if (!JOB_ID_RE.test(jobId ?? '')) return { error: 'jobId must be 12 lower-case hex characters' };
 		if (!(typeof branch === 'string' && BRANCH_RE.test(branch) && !branch.includes('..'))) return { error: 'branch must be a branch name' };
@@ -184,7 +184,7 @@ export function createCheckouts({ root, env = process.env, exec = run, stateDir 
 			// The job's git and gh (outgoing.mjs), first on its PATH. The receiver's own push at the end does not need them.
 			const bin = path.join(hookDir, 'bin'), guardFile = path.join(bin, 'settings.json');
 			writeGuards(bin, { script: OUT_GUARD, args: [guardFile], env });
-			fs.writeFileSync(guardFile, JSON.stringify({ hooks: hookDir, common: clone, url, branch, screen, list: listFile ?? '', settings: screenSettings, path: env.PATH }), { mode: 0o600 });
+			fs.writeFileSync(guardFile, JSON.stringify({ hooks: hookDir, common: clone, url, branch, screen, list: listFile ?? '', settings: screenSettings, path: env.PATH, ...(limiterOff && { limiterOn: false }) }), { mode: 0o600 });
 			const wiring = { ...hookEnv(hookDir), ...(env.CARGO_TARGET_DIR ? { CARGO_TARGET_DIR: path.join(env.CARGO_TARGET_DIR, key) } : {}) };
 			step('the checkout is ready');
 			const brief = PROTECTED.has(branch)
