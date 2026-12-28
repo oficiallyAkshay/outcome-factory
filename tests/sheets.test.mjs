@@ -5,7 +5,7 @@ import { EventEmitter } from 'node:events';
 import { open } from '../src/db.mjs';
 import { jobSheet } from '../adapters/agent/remote.mjs';
 import { CELL } from '../src/burst.mjs';
-import { askSheets, sheetFor, checkSheets, repoKeysAlarm, ENGINE, OTHER, RAILWAY, NO_FRESH, FRESH_MS, cellName } from '../src/sheets.mjs';
+import { askSheets, sheetFor, checkSheets, repoKeysAlarm, ENGINE, OTHER, RAILWAY, NO_FRESH, FRESH_MS, cellName, fromRunner } from '../src/sheets.mjs';
 
 const HOUR = FRESH_MS;
 const clock = { t: 1_800_000_000_000 };
@@ -71,8 +71,8 @@ test('a Railway slot with no running cell reads the newest cell sheet whatever i
 
 test('slots check --sheets counts a cell that is up and never sent a sheet', async () => {
   const db = mk();
-  db.slotAdd({ name: 'total', old: null, value: 4, source: 'first start' });
-  db.slotAdd({ name: 'other-mac', old: null, value: 1, source: 'first start' });
+  db.slotAdd({ name: 'this-mac', old: null, value: 3, source: 'first start' });
+  db.slotAdd({ name: 'production-mac', old: null, value: 1, source: 'first start' });
   cell(db, 'c1'); cell(db, 'c2', 'starting');
   assert.equal(checkSheets(db), 3, 'the engine Mac has not written one, the other Mac and the cell sent none');
   const c = ctx({ cells: [{ id: 'c1', state: 'up', url: 'https://c1.example.test' }] });
@@ -82,7 +82,7 @@ test('slots check --sheets counts a cell that is up and never sent a sheet', asy
   assert.equal(checkSheets(db), 0);
   clock.t += HOUR + 1;
   assert.equal(checkSheets(db), 3);
-  db.slotAdd({ name: 'other-mac', old: 1, value: 0, source: 'command' });
+  db.slotAdd({ name: 'production-mac', old: 1, value: 0, source: 'command' });
   assert.equal(checkSheets(db), 2, 'the other Mac is not expected at a count of 0');
   assert.equal(checkSheets(open(':memory:')), 2 + 0, 'no counts: 1 for the unreadable counts, 1 for the engine Mac with no sheet');
 });
@@ -123,7 +123,7 @@ test('a cell record that is not running is not counted as up and is not expected
   const db = mk();
   db.kv(`${CELL}old`, JSON.stringify({ id: 'old', state: 'up', url: 'https://old.example.test', checkedAt: clock.t - 2 * HOUR }));
   db.kv(`${CELL}live`, JSON.stringify({ id: 'live', state: 'up', url: 'https://live.example.test', checkedAt: clock.t }));
-  db.slotCount?.('total');
+  db.slotCount?.('this-mac');
   const asked = [];
   await askSheets(db, ctx({ cells: [JSON.parse(db.kv(`${CELL}old`)), JSON.parse(db.kv(`${CELL}live`))] }), async host => { asked.push(host); return answer(good())(); });
   assert.ok(!asked.includes('https://old.example.test'));
@@ -142,7 +142,7 @@ test('a refused cell sheet raises one alarm that names the field', async () => {
 
 test('a machine that is up and whose sheet has not changed has a sent sheet under 30 minutes old: the engine Mac, the other Mac and a cell', async () => {
   const db = mk(), c = ctx({ cells: [{ id: 'c9', state: 'up', url: 'https://c9.example.test' }] });
-  cell(db, 'c9'); db.slotCount && db.slotCount('other-mac');
+  cell(db, 'c9'); db.slotCount && db.slotCount('production-mac');
   const ask = answer(good({ os: 'mac' })), ages = () => Object.fromEntries(db.sheetRows().filter(r => r.sent).map(r => [r.machine, clock.t - r.at]));
   await askSheets(db, c, ask);
   for (let i = 0; i < 6; i++) { clock.t += 600_000; await askSheets(db, c, ask); } // every 10 minutes for an hour, the sheet never changes
@@ -189,4 +189,22 @@ test('sweeping old sheet-names alarms records no recovery, so the alarm pass fil
   const rows = db.alarmRows().filter(r => r.key.startsWith('sheet-names:'));
   const recovered = rows.reduce((n, r) => n + JSON.parse(r.recovered_at ?? '[]').length, 0);
   assert.equal(recovered, 0);
+});
+
+test('the other Mac keeps the no time limit it sent only when the settings set none', () => {
+  const body = good({ os: 'mac', repos: ['alpha'], minutes: null });
+  assert.equal(fromRunner(body, OTHER, ctx()).minutes, 90, 'a limit in the settings still caps it');
+  assert.equal(fromRunner(body, OTHER, ctx({ far: { ...far, noLimit: true } })).minutes, null);
+  assert.equal(fromRunner(good({ minutes: 200 }), OTHER, ctx({ far: { ...far, noLimit: true } })).minutes, 90, 'a number is still capped');
+});
+
+test('the sheet alarm of a cell that is no longer up is cleared on the next pass; the alarm of a cell that is up stays', async () => {
+  const db = mk();
+  const upCell = { id: 'c8', state: 'up', url: 'https://c8.example.test', checkedAt: clock.t };
+  const downCell = { id: 'c9', state: 'up', url: 'https://c9.example.test', checkedAt: clock.t };
+  await askSheets(db, ctx({ cells: [upCell, downCell] }), answer(good({ vault: 'yes' })));
+  const open = () => db.alarms().filter(x => x.key.startsWith('sheet:cell:')).map(x => x.key).sort();
+  assert.deepEqual(open(), ['sheet:cell:c8', 'sheet:cell:c9']);
+  await askSheets(db, ctx({ cells: [upCell, { ...downCell, state: 'stopped' }] }), async () => ({ code: 2, out: '' }));
+  assert.deepEqual(open(), ['sheet:cell:c8']);
 });

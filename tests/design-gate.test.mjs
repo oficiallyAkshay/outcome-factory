@@ -57,7 +57,14 @@ test('a look question with no brief is refused, and the refusal names the missin
   const { db, go, heard } = setup(full({ brief: [ok(none)] }));
   await go();
   assert.equal(db.openQuestion('D'), null);
-  assert.ok(heard.some(h => /did not show the owner your look question.*the brief lacks the design rules it read, the approved work it studied, the platform standard/.test(h)));
+  assert.ok(heard.some(h => /cannot show the owner a look: the brief lacks the design rules it read, the approved work it studied, the platform standard/.test(h)));
+});
+
+test('a look question whose brief step wrote no design goes back to the brief step, and is asked once the brief is written', async () => {
+  const { db, go, heard } = setup(full({ brief: [ok({ note: 'merged' }), ok(BRIEF)] }));
+  assert.equal((await go()).state, 'waiting');
+  assert.ok(heard.some(h => /Write the design brief again.*"design"/.test(h)), 'the brief agent is told what to write');
+  assert.equal(db.openQuestion('D').body.choices.length, 2);
 });
 
 test('a look question with no reference board is refused, and the refusal names it', async () => {
@@ -140,7 +147,7 @@ test('a board whose runbooks folder lacks the design file still loads the design
   const dir = mkdtempSync(join(tmpdir(), 'of-design-'));
   writeFileSync(join(dir, 'outcome-factory.json'), JSON.stringify({ runbooks: 'runbooks' }));
   const cfg = loadConfig(join(dir, 'outcome-factory.json'));
-  assert.deepEqual(cfg.runbooks.design.steps.map(s => s.id), ['brief', 'draw', 'review', 'seal', 'ask', 'report']);
+  assert.deepEqual(cfg.runbooks.design.steps.map(s => s.id), ['brief', 'draw', 'review', 'seal', 'ask', 'build', 'check', 'match', 'matched', 'look', 'land', 'landed', 'deployed', 'report']);
   const tpl = join(dirname(fileURLToPath(import.meta.url)), '..', 'template');
   assert.ok(cfg.runbooks.design.steps.find(s => s.id === 'brief').index.startsWith(tpl), 'the instruction file resolves under the engine template folder');
   assert.equal(designJobFor({ kind: 'linear' }, cfg.runbooks), 'design');
@@ -179,4 +186,18 @@ test('a ticket rule keeps an audit set to Owner review: yes on the default job; 
   assert.equal(rules.jobOf([], audit), 'build');
   const look = { title: 'New logo mock-ups', body: 'Owner review: yes\nDraw three logo designs.' };
   assert.equal(rules.jobOf([], look), 'design');
+});
+
+test('the design runbook lands commits its run leaves off main, through the build landing steps', async () => {
+  const { landingWait, landerOf } = await import('../src/landing.mjs');
+  const ids = RUNBOOK.steps.map(s => s.id);
+  const build = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'template', 'runbooks', 'build.json'), 'utf8'));
+  const same = id => ({ ...build.steps.find(s => s.id === id) });
+  const mine = id => RUNBOOK.steps.find(s => s.id === id);
+  assert.ok(ids.indexOf('ask') < ids.indexOf('look') && ids.indexOf('look') < ids.indexOf('land') && ids.indexOf('land') < ids.indexOf('landed') && ids.indexOf('landed') < ids.indexOf('report'));
+  assert.equal(mine('look').run, same('look').run);
+  assert.equal(mine('land').when, 'github.unlanded');
+  assert.equal(mine('landed').until, same('landed').until);
+  assert.equal(landingWait(RUNBOOK)?.id, 'landed');
+  assert.equal(landerOf(RUNBOOK)?.id, 'land');
 });

@@ -2,7 +2,7 @@
 
 You work on a ticket whose result is a look the owner picks or approves. This step writes the brief only: draw nothing.
 
-1. Read the ticket. Restate the goal in one line. Read the repository's AGENTS.md or CLAUDE.md first.
+1. Read the ticket. Restate the goal in one line. Read the repository's AGENTS.md or CLAUDE.md first. Read the owner's words about this page, every earlier answer included, and quote them in the brief.
 2. Read the design rules the repository and the board keep (its design and brand files). Name each file you read.
 3. Study the work the owner approved before (earlier looks, mocks and releases of this product). Name each one.
 4. Find real references: at least three, each a web address you opened or a file of the repository, each with a note on what it teaches this look.

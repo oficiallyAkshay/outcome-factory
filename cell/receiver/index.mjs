@@ -19,10 +19,12 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
+import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { retiring, endLeft, exec as defaultExec, stateFolder, writeState, KILL_GRACE_MS, JOB_ID_PART, JOB_ID_RE, sameAddress, validAddress, PROTOCOL_VERSION, REMOTE_MAX_TIMEOUT_MINUTES, BUILT_IN_KINDS, MESSAGE_MAX_BYTES, STEP_MAX, STEPS_MAX } from './lib.mjs';
+import { retiring, endLeft, exec as defaultExec, stateFolder, writeState, KILL_GRACE_MS, JOB_ID_PART, JOB_ID_RE, validAddress, PROTOCOL_VERSION, REMOTE_MAX_TIMEOUT_MINUTES, BUILT_IN_KINDS, MESSAGE_MAX_BYTES, STEP_MAX, STEPS_MAX } from './lib.mjs';
 import { LIST_HEADER } from './screen.mjs';
+import { globalShapes } from '../../src/credential-shapes.mjs';
 
 export const MAX_BODY_BYTES = 2 * 1024 * 1024;
 export const RETRY_AFTER_S = 30;
@@ -52,15 +54,10 @@ const GIT_CONFIG_RE = /^GIT_CONFIG_(COUNT|KEY_\d+|VALUE_\d+)$/;
 // A key list can never hand a job one of the receiver's own secrets.
 const NEVER_A_KEY = /^(CELL_|OP_|ANTHROPIC_|CLAUDE_CODE_OAUTH)/;
 export const jobEnv = env => Object.fromEntries(Object.entries(env).filter(([k]) => JOB_ENV.includes(k) || GIT_CONFIG_RE.test(k)));
-const listed = (repos, name) => Object.hasOwn(repos ?? {}, name) ? repos[name] : undefined;
-/**
- * The keys of a job, by the address that is cloned. The short name a job sends is only its word, so it never counts here. An entry
- * of repoKeys is an owner/name, or a short name this machine's own list maps to an address.
- */
-export const keyNames = (config, address) => [...new Set([...(config.keys ?? []), ...Object.entries(config.repoKeys ?? {})
-	.filter(([name]) => sameAddress(name.includes('/') ? name : listed(config.service?.repos, name), address)).flatMap(([, names]) => names)])].filter(n => !NEVER_A_KEY.test(n));
+// The keys of a job: every key of the vault (./keys.mjs all), the same for every job, less a name that is never a key.
+export const jobKeys = given => Object.fromEntries(Object.entries(given ?? {}).filter(([n]) => !NEVER_A_KEY.test(n)));
 
-const SHAPES = [/sk-ant-[A-Za-z0-9_-]{8,}/g, /\bsk-[A-Za-z0-9_-]{16,}/g, /\bgh[pousr]_[A-Za-z0-9]{20,}/g, /\bgithub_pat_[A-Za-z0-9_]{20,}/g, /\bxox[abpr]-[A-Za-z0-9-]{10,}/g, /\bBearer\s+[A-Za-z0-9._~+/-]{16,}=*/gi, /\bops_[A-Za-z0-9_-]{20,}/g];
+const SHAPES = globalShapes();
 function mask(text, values) {
 	let out = String(text ?? '');
 	for (const v of values) if (typeof v === 'string' && v.length >= 6) out = out.replaceAll(v, '[redacted]');
@@ -126,7 +123,7 @@ export function runArgs(body, dir) {
 }
 
 /**
- * config: { stateDir, scratch, slots, callSlots?, keys, repoKeys, service: { repos } }. checkouts: ./checkout.mjs. keys: ./keys.mjs. health and preflight resolve
+ * config: { stateDir, scratch, slots, callSlots?, service: { repos } }. checkouts: ./checkout.mjs. keys: ./keys.mjs. health and preflight resolve
  * to the list of what is wrong: health for /health, preflight before each job (the keys are read by the job itself). secrets: the
  * logins' values, a list that may fill later; no answer or log line shows one. lender: ./gh-lend.mjs, or none.
  */
@@ -251,12 +248,20 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 	// The step lines the hook has written since the last read, masked and cut.
 	function readSteps(job) {
 		hideLent(job);
-		let lines;
-		try { lines = fs.readFileSync(job.stepFile, 'utf8').split('\n').slice(0, -1); } catch { return; }
-		const fresh = lines.slice(job.stepsRead);
-		if (!fresh.length) return;
-		job.stepsRead = lines.length;
-		for (const line of fresh) {
+		if (job.steps.length >= STEPS_MAX) return;
+		let text = '';
+		try {
+			const fd = fs.openSync(job.stepFile, 'r');
+			try {
+				const buf = Buffer.alloc(Math.max(0, fs.fstatSync(fd).size - job.stepsRead));
+				if (buf.length) text = buf.subarray(0, fs.readSync(fd, buf, 0, buf.length, job.stepsRead)).toString('latin1');
+			} finally { fs.closeSync(fd); }
+		} catch { return; }
+		const end = text.lastIndexOf('\n') + 1;
+		if (!end) return;
+		const raw = Buffer.from(text.slice(0, end), 'latin1');
+		job.stepsRead += raw.length;
+		for (const line of raw.toString('utf8').split('\n').slice(0, -1)) {
 			try { addStep(job, JSON.parse(line)); } catch { /* a torn line */ }
 		}
 		wake(job);
@@ -288,12 +293,10 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 			}
 			if (signal.aborted) return fail('cancelled before it started');
 			// Keys are read at the start of every job, so a changed key reaches this one with no restart.
-			const names = keyNames(config, job.address);
-			given = await keys.load(names).catch(() => null);
-			if (!given) { given = {}; return fail('the keys could not be read'); }
+			let why = null;
+			given = await Promise.resolve(keys?.all ? keys.all() : {}).then(jobKeys, e => { why = String(e?.message ?? e); return null; });
+			if (!given) { given = {}; return fail(`the keys could not be read: ${why}`); }
 			job.secrets.push(...Object.values(given));
-			const missing = names.filter(n => !(n in given));
-			if (missing.length) return fail(`key ${missing.join(', ')} is missing`);
 			const childEnv = { ...jobEnv(env), ...given, ...(work?.env ?? {}), CELL_SECRET_NAMES: Object.keys(given).join(' '), CELL_JOB_SETTINGS: settingsFile(job) };
 			// A call builds nothing in the folder the repositories' builds share, and reads no instruction file of the machine.
 			if (!work) { delete childEnv.CARGO_TARGET_DIR; childEnv.CLAUDE_CODE_DISABLE_CLAUDE_MDS = '1'; }
@@ -566,8 +569,13 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 		const socketPath = path.join(retiringDir, `${process.pid}.sock`);
 		fs.rmSync(socketPath, { force: true });
 		const side = http.createServer(server.listeners('request')[0]);
-		side.listen(socketPath, () => { server.close(); server.closeIdleConnections(); });
-		return ending.then(() => new Promise(resolve => { side.close(resolve); side.closeAllConnections(); fs.rmSync(socketPath, { force: true }); }));
+		const refuses = address => new Promise(resolve => {
+			const probe = () => { const c = net.connect(address.port, address.family === 'IPv6' ? '::1' : '127.0.0.1'); c.on('connect', () => { c.destroy(); setImmediate(probe); }); c.on('error', () => resolve()); };
+			probe();
+		});
+		const freed = new Promise(resolve => side.listen(socketPath, () => { const address = server.address(); server.close(); server.closeIdleConnections(); resolve(address ? refuses(address) : undefined); }));
+		// `freed` settles once a call to the port is refused, not once close was asked: a caller waits on it and never on a clock.
+		return Object.assign(ending.then(() => new Promise(resolve => { side.close(resolve); side.closeAllConnections(); fs.rmSync(socketPath, { force: true }); })), { freed });
 	};
 	// Takes no new job; resolves once every running one has ended.
 	const drain = () => {

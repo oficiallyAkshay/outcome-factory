@@ -2,7 +2,7 @@
 // The note check: a feature pull request's note, drawn on the What's new page beside the five benchmark notes
 // (docs/design/illustrations/notes.json) at 1440, 1000 and 700 px wide in headless Chrome, and held to the checks of the
 // release note guide (docs/design/illustrations.md):
-//   - the note has a title, a sentence, a picture and a walkthrough;
+//   - the note has a title, a sentence, and a picture;
 //   - the picture is a drawn .svg: no raster image, no recording (nothing in it moves), no terminal (no monospace text, no prompt);
 //   - no outline, ring or lit box round a focus; one accent colour (the app's status green and red and the Outcome Factory
 //     mark do not count);
@@ -12,19 +12,16 @@
 //   - one amber mark: amber shapes and words that touch (within MARK_GAP) are one mark, and a second mark further off fails;
 //   - at most MAX_WORDS words drawn as text: every other word is a grey bar;
 //   - every card in a row is the same height;
-//   - each walkthrough step's control exists in the app (docs/design/app-controls.html);
-//   - each step that asks the user to do something moves on by itself: its until is an action the app reports
-//     (docs/design/app-actions.json).
 // The page follows the guide's Page part: cards two across above 900 px and one across below, the picture area 16 by 9.6.
 // No owner looks at it: the gate check fails the pull request on any fault, and a note that passes merges.
 // Usage (the gate check): PR_BODY="<body>" HEAD_DIR=<the pull request's files> [CHROME=<path>] node scripts/note-check.mjs
-import { spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { delimiter, join, resolve, sep } from 'node:path';
 import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
-import { kindOf, noteOf, stepsOf, noStepsPlace, asks, designFile, PICTURE } from './pr-kind.mjs';
+import { kindOf, noteOf, PICTURE } from './pr-kind.mjs';
 import { chromePath } from './chrome.mjs';
+import { launchChrome, openLink } from '../src/cdp-link.mjs';
 
 export const WIDTHS = [1440, 1000, 700];
 export const MIN_TEXT_PX = 10;
@@ -39,12 +36,6 @@ export function benchmarks() {
   return JSON.parse(read('docs/design/illustrations/notes.json'))
     .map(n => ({ ...n, svg: read(`docs/design/illustrations/${n.picture}`), benchmark: true }));
 }
-
-// The actions the app's walkthrough reports, the words of a step that asks for one, and the key combinations that do.
-export function appActions() {
-  return JSON.parse(designFile('app-actions.json'));
-}
-export { asks };
 
 // A picture's faults that its bytes show: not an svg at all (a raster or a recording under an .svg name), or an svg that
 // holds a raster, a recording or a script.
@@ -83,8 +74,7 @@ export function page(notes) {
 .wn-txt{display:flex;flex-direction:column;gap:6px;padding:16px;flex:1} .wn-txt h3{margin:0;font-size:17px} .wn-txt p{margin:0;color:#a4a9b2}
 .wn-foot{margin-top:auto;display:flex;justify-content:space-between;color:#8a8f98}
 </style></head><body><header class="wn-head"><a href="#">Back</a><h1>What's new</h1></header>
-<main class="wn-body"><section><h2>Dec 12 <span>0.0.0</span></h2><ul class="wn-grid">${notes.map(card).join('\n')}</ul></section></main>
-<div id="app-controls" hidden>${designFile('app-controls.html')}</div></body></html>`;
+<main class="wn-body"><section><h2>Dec 12 <span>0.0.0</span></h2><ul class="wn-grid">${notes.map(card).join('\n')}</ul></section></main></body></html>`;
 }
 
 // Runs in the page: the facts of each card at the current width. Colours are read as the browser computes them, so a
@@ -185,19 +175,7 @@ function measure() {
       f.room = { left: b.x0, top: b.y0, right: W - b.x1, bottom: H - b.y1 };
     }
   }
-  const ctl = document.getElementById('app-controls');
-  // Steps are targets, or { target, until }. A click moves on when the target marks a listed control; any other until when
-  // it marks a listed part that shows.
-  const steps = JSON.parse(document.body.dataset.steps || '[]').map(s => (typeof s === 'string' ? { target: s } : s));
-  const actions = JSON.parse(document.body.dataset.actions || '[]');
-  const all = sel => { try { return [...ctl.querySelectorAll(sel)]; } catch { return []; } };
-  const meets = (sel, others) => all(sel).some(el => others.some(o => o && all(o).includes(el)));
-  const reported = s => (s.until === 'click' ? meets(s.target, actions.map(a => a.control)) : meets(s.until, actions.map(a => a.shows)));
-  return {
-    cards: out,
-    missing: [...new Set(steps.filter(s => !all(s.target).length).map(s => s.target))],
-    unreported: steps.filter(s => s.until && !reported(s)).map(s => JSON.stringify([s.target, s.until])),
-  };
+  return { cards: out };
 }
 
 // The amber pieces of a picture joined into marks: pieces within MARK_GAP of one another are one mark. Each mark is the list of what it holds.
@@ -236,24 +214,28 @@ export function cardFaults(f, width) {
 export { chromePath };
 
 // Headless Chrome driven over its debugging socket (Node's own WebSocket): load the page, then read measure() at each width.
-export async function render(html, steps, { chrome = chromePath(), widths = WIDTHS, actions = appActions().actions, startTimeout = 30000 } = {}) {
+export async function render(html, { chrome = chromePath(), widths = WIDTHS, startTimeout = 30000 } = {}) {
   if (!chrome) throw new Error('no Chrome found: set CHROME to its path');
   const dir = mkdtempSync(join(tmpdir(), 'note-check-'));
   const file = join(dir, 'page.html');
-  writeFileSync(file, html.replace('<body>', `<body data-steps="${esc(JSON.stringify(steps))}" data-actions="${esc(JSON.stringify(actions))}">`));
+  writeFileSync(file, html);
   // Ubuntu 24.04 runners refuse Chrome's own sandbox; the page is a local file with the picture's scripts taken out.
-  const flags = ['--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check', '--hide-scrollbars', '--remote-debugging-port=0',
+  const flags = ['--disable-gpu', '--no-first-run', '--no-default-browser-check', '--hide-scrollbars',
     `--user-data-dir=${join(dir, 'profile')}`, ...(process.platform === 'linux' ? ['--no-sandbox'] : []), 'about:blank'];
   // A browser that gives no debugging address in time is stopped and started once more; a second failure is the error.
   let proc;
   const start = () => new Promise((ok, fail) => {
     let err = '';
-    const p = proc = spawn(chrome, flags, { stdio: ['ignore', 'ignore', 'pipe'] });
+    const p = proc = launchChrome(chrome, flags, 0, { stdio: ['ignore', 'ignore', 'pipe'] });
     const t = setTimeout(() => fail(new Error(`Chrome did not start: ${err.slice(-300)}`)), startTimeout);
     p.stderr.on('data', d => { err += d; const m = /DevTools listening on (ws:\/\/\S+)/.exec(err); if (m) { clearTimeout(t); ok(m[1]); } });
     p.on('exit', c => { clearTimeout(t); fail(new Error(`Chrome exited ${c}: ${err.slice(-300)}`)); });
   });
-  const stop = async p => { if (p.exitCode === null) await new Promise(r => { p.once('exit', r); p.kill(); setTimeout(r, 5000).unref(); }); };
+  // The exit comes before the error pipe closes, and a Chrome child can hold the pipe longer: close our end, so no handle outlives render.
+  const stop = async p => {
+    if (p.exitCode === null) await new Promise(r => { p.once('exit', r); p.kill(); setTimeout(r, 5000).unref(); });
+    if (!p.stderr.destroyed) await new Promise(r => { p.stderr.once('close', r); p.stderr.destroy(); setTimeout(r, 2000).unref(); });
+  };
   try {
     let browser;
     try { browser = await start(); } catch { await stop(proc); browser = await start(); }
@@ -263,16 +245,9 @@ export async function render(html, steps, { chrome = chromePath(), widths = WIDT
       tab = (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).find(t => t.type === 'page');
       if (!tab) await new Promise(r => setTimeout(r, 100));
     }
-    const ws = new WebSocket(tab.webSocketDebuggerUrl);
-    await new Promise((ok, fail) => { ws.onopen = ok; ws.onerror = () => fail(new Error('could not reach Chrome')); });
-    let id = 0; const wait = new Map(), events = new Map();
-    ws.onmessage = e => {
-      const m = JSON.parse(e.data);
-      if (m.id && wait.has(m.id)) { const [ok, fail] = wait.get(m.id); wait.delete(m.id); m.error ? fail(new Error(m.error.message)) : ok(m.result); }
-      else if (m.method && events.has(m.method)) events.get(m.method)();
-    };
-    const send = (method, params = {}) => new Promise((ok, fail) => { const i = ++id; wait.set(i, [ok, fail]); ws.send(JSON.stringify({ id: i, method, params })); });
-    const once = name => new Promise(r => events.set(name, r));
+    const ws = await openLink(tab.webSocketDebuggerUrl);
+    const send = (method, params) => ws.send(method, params);
+    const once = name => new Promise(r => ws.on(name, r));
     await send('Page.enable');
     const result = {};
     for (const width of widths) {
@@ -294,33 +269,23 @@ export async function render(html, steps, { chrome = chromePath(), widths = WIDT
 }
 
 // Every fault of these notes on the page, as "<title>: <fault>" lines; an empty list passes. Each note is
-// { title, sentence, svg, steps }; the benchmark notes are drawn beside them and held to the same checks.
+// { title, sentence, svg }; the benchmark notes are drawn beside them and held to the same checks.
 export async function check(notes, opts = {}) {
   const all = [...notes, ...(opts.benchmarks ?? benchmarks())];
-  const faults = new Set(), acts = appActions();
+  const faults = new Set();
   const say = (n, text) => faults.add(`${n.title || 'The note'}: ${text}`);
   for (const n of all) {
     if (!n.title) say(n, 'the note has no title');
     if (!n.sentence) say(n, 'the note has no sentence');
     if (!n.svg) say(n, 'the note has no picture');
-    if (!n.steps?.length && !n.noSteps) say(n, 'the note has no walkthrough steps');
     for (const f of n.svg ? sourceFaults(n.svg) : []) say(n, f);
-    for (const s of n.steps ?? []) if (!s.until && asks(s.text, acts))
-      say(n, `the step "${s.text}" asks the user to do something but has no until: add "until": "click" (the app moves on when its control is clicked) or "until": "<a part that shows>", from the actions in docs/design/app-actions.json`);
   }
-  const steps = all.flatMap(n => (n.steps ?? []).map(({ target, until }) => ({ target, until })));
-  const seen = await render(page(all), steps, { actions: acts.actions, ...opts });
-  for (const [width, { cards, missing, unreported }] of Object.entries(seen)) {
+  const seen = await render(page(all), opts);
+  for (const [width, { cards }] of Object.entries(seen)) {
     for (const f of cards) for (const text of cardFaults(f, width)) say(all[f.i], text);
     const rows = Map.groupBy(cards, c => c.top);
     for (const row of rows.values()) if (Math.max(...row.map(c => c.height)) - Math.min(...row.map(c => c.height)) > 1)
       faults.add(`At ${width} px the cards in a row differ in height (${row.map(c => Math.round(c.height)).join(' and ')} px): every card in a row is the same height`);
-    for (const n of all) for (const s of n.steps ?? []) {
-      if (missing.includes(s.target)) say(n, `the step "${s.text}" marks "${s.target}", which is no control of the app (docs/design/app-controls.html)`);
-      else if (s.until && unreported.includes(JSON.stringify([s.target, s.until]))) say(n, s.until === 'click'
-        ? `the step "${s.text}" waits for a click on "${s.target}", which is no control the app reports a click on: mark a control that docs/design/app-actions.json lists, or add the action there`
-        : `the step "${s.text}" waits for "${s.until}", which is no action the app reports: use "click" on a control that docs/design/app-actions.json lists, or a part that it lists as shown`);
-    }
   }
   return [...faults];
 }
@@ -341,7 +306,7 @@ export async function noteFromBody(body, headDir) {
       if (p.startsWith(root + sep) && existsSync(p)) svg = readFileSync(realpathSync(p)).toString('utf8');
     }
   }
-  return { title: n.title, sentence: n.note, svg, ...(noStepsPlace(n.steps) && { noSteps: true }), steps: n.steps ? stepsOf(n.steps) ?? [] : [] };
+  return { title: n.title, sentence: n.note, svg };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

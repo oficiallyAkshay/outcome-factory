@@ -77,6 +77,7 @@ test('every hot query uses an index', () => {
 test('a claim is a compare-and-set: a live claim of another owner wins', () => {
   let t = 1000;
   const db = open(':memory:', { now: () => t });
+  db.upsertTicket({ id: 'a', source: 'test', job: 'build', outcome: 'x' });
   db.startRun({ id: 'r', ticket: 'a', job: 'build', ttl: 100 });
   assert.equal(db.claim('r', { owner: 'p2', ttl: 100 }), false, 'live claim holds');
   t = 1200;
@@ -95,7 +96,7 @@ test('two processes never both win the claim on one run', async () => {
     // 100 runs is enough overlap for the race; 300 made the loser wait past the 5 s busy timeout on a loaded CI runner.
     const N = 100;
     const db = open(path);
-    db.tx(() => { for (let i = 0; i < N; i++) db.startRun({ id: `r${i}`, ticket: `t${i}`, job: 'build', ttl: -1 }); });
+    db.tx(() => { for (let i = 0; i < N; i++) db.upsertTicket({ id: `t${i}`, source: 'test', job: 'build', outcome: 'x' }); for (let i = 0; i < N; i++) db.startRun({ id: `r${i}`, ticket: `t${i}`, job: 'build', ttl: -1 }); });
     db.close();
     const go = Date.now() + 400;
     const child = owner => new Promise((res, rej) => {
@@ -170,6 +171,7 @@ test('opening a database waits on a lock another process holds, instead of faili
 test('moveRun moves a run only from the states it names, and sets the claim or the end the new state needs', () => {
   let t = 1000;
   const db = open(':memory:', { now: () => t });
+  db.upsertTicket({ id: 'a', source: 'test', job: 'build', outcome: 'x' });
   db.startRun({ id: 'r', ticket: 'a', job: 'build', ttl: 100, owner: 'p1' });
   assert.equal(db.moveRun('r', ['waiting'], 'cancelled'), false, 'a run not in the named state does not move');
   assert.equal(db.run('r').state, 'running');
@@ -218,6 +220,13 @@ test('the account pool tables come from a migration, and the intake table has on
   assert.equal(db.kv('x:y'), '5');
   db.kv('x:y', 'z');
   assert.equal(db.kv('x:y'), 'z');
+  db.close();
+});
+
+test('a read of the steps of one id by its name uses an index, not a scan of every done step', () => {
+  const db = open(':memory:');
+  const plan = db.raw.prepare(`EXPLAIN QUERY PLAN SELECT 1 FROM steps s WHERE s.id=? AND s.state='done' AND s.at>?`).all('build/merged', 0).map(r => r.detail).join('\n');
+  assert.match(plan, /USING (COVERING )?INDEX steps_id/);
   db.close();
 });
 
@@ -540,4 +549,21 @@ test('keyed parses the bodies of a stored list once, and a write to that list pa
     db.addEntry({ ticket: 'K', kind: 'note', key: 'kp:5', body: { text: 't', read: { n: 5 } } });
     assert.deepEqual(db.keyed('kp:').map(e => e.body.read.n), [0, 1, 2, 3, 4, 5]);
   } finally { JSON.parse = real; }
+});
+
+test('a run that waits keeps no end time, so a 15 day old waiting run keeps its inputs, and the database refuses an open run with an end time', () => {
+  let t = 0;
+  const db = open(':memory:', { now: () => t });
+  db.upsertTicket({ id: 'T-1', source: 't', job: 'build' });
+  db.startRun({ id: 'wait', ticket: 'T-1', job: 'build' });
+  db.recordInputs('wait', 'a', { command: 'the waiting prompt' });
+  assert.ok(db.moveRun('wait', ['running'], 'waiting'));
+  const row = db.raw.prepare(`SELECT ended, left_slot FROM runs WHERE id='wait'`).get();
+  assert.equal(row.ended, null, 'a wait ends nothing');
+  assert.equal(row.left_slot, 0, 'it records when the run left its slot');
+  t = 15 * DAY;
+  assert.equal(db.pruneRunInputs(), 0);
+  assert.equal(db.runInputs('wait').length, 1, 'the inputs of a waiting run stay');
+  assert.throws(() => db.raw.prepare(`UPDATE runs SET ended=5 WHERE id='wait'`).run(), /a run that is open has no end time/);
+  assert.throws(() => db.raw.prepare(`INSERT INTO runs (id, ticket, job, state, started, ended) VALUES ('x','T-1','build','running',1,2)`).run(), /a run that is open has no end time/);
 });

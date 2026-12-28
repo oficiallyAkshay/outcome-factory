@@ -8,11 +8,11 @@ import { local } from '../adapters/tracker/local.mjs';
 import { holdReason } from '../src/router.mjs';
 import { restartCheck, recordStop, noteClears, CLEARED, DROPPED } from '../src/restart-gate.mjs';
 
-function factory({ slots = 1 } = {}) {
+function factory({ slots = 1, rules } = {}) {
   const db = open(':memory:');
   const adapters = { tracker: local({ db }), agent: { run: () => new Promise(() => {}) } };
   const { code, waits } = builtins(adapters);
-  const ctl = createController(db, { lanes: [{ id: 'rest', catchAll: true, slots }], slots, runbooks: { build: { id: 'build', steps: [{ id: 'work', kind: 'agent', index: '/build.md' }] } }, code, waits, adapters, minFreeGb: 0, disk: () => 1e12 });
+  const ctl = createController(db, { lanes: [{ id: 'rest', catchAll: true, slots }], slots, runbooks: { build: { id: 'build', steps: [{ id: 'work', kind: 'agent', index: '/build.md' }] } }, code, waits, adapters, minFreeGb: 0, disk: () => 1e12, ...(rules ? { rules } : {}) });
   return { db, ctl };
 }
 const put = (db, id, more = {}, by) => db.upsertTicket({ id, source: 'local', title: id, job: 'build', intent: 'open', blockers: [], ...more }, by && { by });
@@ -42,6 +42,35 @@ test('a run that waits on a closed ticket starts at most once more, then the tic
   assert.match(hold.text, /^held: nothing changed since its last run ended \(/);
   assert.equal(alarms(db).length, 1, 'one report to the failure route');
   assert.equal(alarms(db)[0].count, 1);
+});
+
+test('a ticket whose awaited ticket closed while its run was still going starts again, with no fault report', async () => {
+  const { db, ctl } = factory({ slots: 2 });
+  put(db, 'D');
+  put(db, 'W');
+  await ctl.tick();
+  const first = db.runsIn('running').find(r => r.ticket === 'W');
+  assert.ok(first);
+  // D closes while the run of W is still going; the run then ends as a wait for D, after D closed.
+  put(db, 'D', { intent: 'closed' });
+  withdraw(db, first, 'waits', ['D']);
+  for (let i = 0; i < 3; i++) await ctl.tick();
+  assert.equal(db.runsOf('W').length, 2, 'what it waited for ended after the run began, so it starts again');
+  assert.equal(alarms(db).length, 0, 'no fault report');
+});
+
+test('a ticket held while the ticket it waits for is still open raises no fault report', async () => {
+  const { db, ctl } = factory({ slots: 2 });
+  put(db, 'D');
+  put(db, 'W');
+  await ctl.tick();
+  const first = db.runsIn('running').find(r => r.ticket === 'W');
+  assert.ok(first);
+  withdraw(db, first, 'waits', ['D']);
+  for (let i = 0; i < 3; i++) await ctl.tick();
+  assert.equal(db.runsOf('W').length, 1, 'no new start');
+  assert.equal(holdReason(db, db.ticket('W')).code, 'unchanged');
+  assert.equal(alarms(db).length, 0, 'it names the open ticket it waits for: no fault report');
 });
 
 test('a changed text, then an answer, each start the ticket once', async () => {
@@ -353,4 +382,20 @@ test('the start of a heat-stopped ticket is refused on the hot machine and allow
   assert.equal(at('local'), false, 'not placed on the hot machine again');
   assert.equal(at('remote'), true);
   assert.equal(at('burst'), true);
+});
+
+test('a refused start with a place to file writes its fault record first, so the fix is filed and no fault-record alarm is raised', async () => {
+  const rules = { filing: { alarms: { under: 'FIXES', repo: 'engine' } } };
+  const { db, ctl } = factory({ rules });
+  put(db, 'FIXES', { job: 'review' });
+  put(db, 'C', { intent: 'closed' });
+  put(db, 'W');
+  await ctl.tick();
+  const first = open1(db);
+  withdraw(db, first, 'waits', ['C']);
+  for (let i = 0; i < 4; i++) await ctl.tick();
+  assert.equal(db.alarms().filter(a => a.key === 'fault-record').length, 0, 'no fault-record alarm');
+  const rec = db.keyed(`fault:${first.id}:start:`).filter(e => e.kind === 'fault');
+  assert.equal(rec.length, 1, 'one record for the refused start');
+  assert.equal(rec[0].body.code, 'restart-unchanged');
 });

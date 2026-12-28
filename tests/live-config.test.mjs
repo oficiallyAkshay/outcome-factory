@@ -99,6 +99,7 @@ function edits(work) {
   cpSync(join(work, 'tools.json'), join(work, 'tools2.json'));
   return {
     paused: () => true,
+    cards: () => ({ npm: true }),
     minFreeGb: () => 1,
     slots: () => 5,
     sideJobs: () => 4,
@@ -113,6 +114,7 @@ function edits(work) {
     pools: c => c.pools.map(l => ({ ...l, slots: l.slots + 1 })),
     laneOrder: c => (c.lanes ?? []).map(l => l.id).reverse(),
     tools: () => 'tools2.json',
+    cards: () => ({ reviews: true }),
     companions: () => ({ cleanup: 'none' }),
     update: () => ({ auto: false, everyHours: 400 }),
     strays: () => ({ everyHours: 400 }),
@@ -124,6 +126,7 @@ function edits(work) {
     learn: () => ({ everyHours: 400 }),
     screen: () => ({ maxDeletions: 500 }),
     spillproof: () => ({ enabled: false }),
+    cards: () => ({ reviews: true, commands: true }),
     classes: () => ['security'],
     cors: () => ['http://localhost:3000'],
     proxy: () => ({ logins: ['person@corp'] }),
@@ -134,6 +137,7 @@ function edits(work) {
     api: () => ({ busy: 7 }),
     guard: () => ({ maxLoad: 2000 }),
     chatPlant: () => ({ url: 'http://localhost:3000' }),
+    chat: () => ({ writingContract: "/tmp/contract.txt" }),
     meters: () => ({ thermal: { file: 'thermal.json' } }),
     adapters: c => ({ ...c.adapters, agent: { ...c.adapters.agent, branchPrefix: 'live/' } }),
   };

@@ -5,7 +5,7 @@ import { open } from '../src/db.mjs';
 import { createController } from '../src/controller.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 import { github as realGithub, useKernel } from '../adapters/github.mjs';
-import { readMain, answerText, withLead, wantsCulprit, isRepair, REPAIR_ROLE, FLAKY, watchRequired, offRepos, offLine } from '../src/main-red.mjs';
+import { readMain, replayCulprits, ruledOn, answerText, withLead, wantsCulprit, isRepair, REPAIR_ROLE, FLAKY, watchRequired, offRepos, offLine } from '../src/main-red.mjs';
 import { builtins } from '../src/steps.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
 import { createKernel } from '../src/github-kernel.mjs';
@@ -83,6 +83,30 @@ test('a failure that passes on its rerun gives no ticket and is recorded as flak
   assert.equal(repairs(db).length, 1, 'the third flaky pass in 7 days files the repair');
   assert.match(t.body, /3 times in 7 days/);
   assert.match(t.body, /runs\/1\b/);
+});
+
+test('a test file that passed on the second try of its job counts as flaky once for each commit; the third commit files the repair', async () => {
+  const { db, h, ctx } = rig(), asked = [];
+  h.unstableTests = async sha => { asked.push(sha); return [{ test: 'tests/slow.test.mjs', url: `https://example.invalid/${sha}` }]; };
+  for (const sha of ['c1', 'c1', 'c2']) { h.main = result(sha, 'success'); await readMain(ctx, event(sha)); }
+  assert.deepEqual(asked, ['c1', 'c2'], 'a commit read again is not counted again');
+  assert.equal(repairs(db).length, 0);
+  h.unstableTests = async () => { throw new Error('unreadable'); };
+  h.main = result('c3', 'success'); await readMain(ctx, event('c3'));
+  assert.equal(repairs(db).length, 0, 'an answer that cannot be read counts nothing and stops nothing');
+  h.unstableTests = async sha => [{ test: 'tests/slow.test.mjs', url: `https://example.invalid/${sha}` }];
+  h.main = result('c4', 'success'); await readMain(ctx, event('c4'));
+  const [t] = repairs(db);
+  assert.match(t.body, /tests\/slow\.test\.mjs/);
+  assert.match(t.body, /3 times in 7 days/);
+});
+
+test('the unstable tests of a commit come from the warnings of its checks, and a check with none is not read', async () => {
+  const row = (id, n) => ({ id, name: `test ${id}`, html_url: `https://example.invalid/job/${id}`, output: { annotations_count: n } });
+  const f = fake([plenty, ['commits/c1/check-runs', { check_runs: [row(1, 0), row(2, 2)] }],
+    ['check-runs/2/annotations', [{ title: 'unstable test', path: 'tests/slow.test.mjs', message: 'm' }, { title: 'other', path: 'x', message: 'm' }]]]);
+  assert.deepEqual(await mkg(f).unstableTests('c1'), [{ test: 'tests/slow.test.mjs', url: 'https://example.invalid/job/2' }]);
+  assert.ok(!f.calls.some(c => c.includes('check-runs/1/annotations')));
 });
 
 test('flaky passes more than 7 days apart do not add up', async () => {
@@ -217,6 +241,36 @@ test('the state of a pull request counts all the required checks and no other', 
   assert.deepEqual((await f.g.pr(3)).checks.failing, ['scan'], 'a failed required check holds the merge');
   const g = noSetting([ruleOf('ci'), pr, ...tail]);
   assert.equal((await g.g.checks(3)).state, 'pass', 'a check GitHub does not require is not read');
+});
+
+test('a pull request counts the checks GitHub requires beside the one the setting names; main reads the setting alone', async () => {
+  const roll = [{ __typename: 'CheckRun', name: 'gate', status: 'IN_PROGRESS', conclusion: '' }, { __typename: 'CheckRun', name: 'scan', status: 'COMPLETED', conclusion: 'FAILURE' }, { __typename: 'CheckRun', name: 'extra', status: 'COMPLETED', conclusion: 'FAILURE' }];
+  const f = fake([ruleOf('gate', 'scan'), ['pr view', { title: 't', headRefName: 'b', headRefOid: 'abc', baseRefName: 'main', isCrossRepository: false, statusCheckRollup: roll }], ...tail]);
+  const g = github({ repo: 'o/r', run: f.run, requiredCheck: 'gate', base: 'main' });
+  const { checks } = await g.pr(3);
+  assert.deepEqual([checks.failing, checks.pending], [['scan'], ['gate']]);
+  assert.deepEqual(await g.requiredChecks(), ['gate']);
+});
+
+test('the repair ticket holds the answers the owner already gave about a repository the log names, and no other', async () => {
+  const { db, h, ctx } = rig();
+  const answer = (ticket, text, choice) => { db.upsertTicket({ id: ticket, source: 'local', job: 'build', title: ticket, body: '' }); db.addEntry({ ticket, kind: 'question', round: 1, key: `q:${ticket}:1`, body: { text } }); db.addEntry({ ticket, kind: 'answer', round: 1, key: `a:${ticket}:1`, body: { choice, text: choice } }); };
+  answer('S-1', 'May I make the scanner repository again?', 'Yes, make it and pin that');
+  answer('S-2', 'Which colour?', 'Blue');
+  answer('T-41', 'Keep the old name?', 'No');
+  ctx.now = () => Date.now();
+  h.runFailures = async () => ({ tests: [], log: 'Unable to resolve action `O/scanner@abc`' });
+  h.main = result('c1', 'failure');
+  await readMain(ctx, event('c1'));
+  h.main = result('c1', 'failure', 200);
+  await readMain(ctx, event('c1', 2));
+  const [t] = repairs(db);
+  assert.match(t.body, /S-1 round 1: "May I make the scanner repository again\?" He answered: "Yes, make it and pin that"/);
+  assert.match(t.body, /T-41 round 1/, 'an answer on the ticket of a merge counts');
+  assert.match(t.body, /Never ask what one of them settles/);
+  assert.match(t.body, /was for that ticket alone/, 'an earlier yes is no standing permission');
+  assert.doesNotMatch(t.body, /Which colour/);
+  assert.deepEqual(ruledOn(db, { slug: 'o/r', log: 'o/scanner', now: Date.now() + 4 * DAY }), [], 'an old answer is left out');
 });
 
 test('the status names each repository where the repair is off', async () => {
@@ -673,4 +727,91 @@ test('a live culprit run closes an open repair on did not repeat, and a fault of
   h.culpritAnswer = async sha => answer({ failed: sha, culprit: 'did not repeat', pull: null, pr: null });
   await readMain(ctx, LIVE('c1'));
   assert.equal(db.ticket(repairs(db)[0].id).intent, 'cancelled');
+});
+
+// ---- a culprit answer that comes after its repair ticket (OSS-8993) ----
+// The stored live shapes (runs 52179380370 and 52137793140): the run-name carries the failed commit, the run's own sha is the main tip,
+// and the answer is the job annotation { failed, culprit, pull, check }.
+const A1 = SHA('a'), A2 = SHA('b'), TIP = SHA('f');
+const LATE = (failed, run) => ({ type: 'check.finished', payload: { repo: 'o/r', name: `culprit of ${failed}`, path: '.github/workflows/culprit.yml', run, attempt: 1, conclusion: 'success', sha: TIP, branch: 'main', prs: [], url: `https://example.invalid/o/r/actions/runs/${run}` } });
+const annotation = (failed, culprit = 'did not repeat') => ({ failed, culprit, pull: null, check: 'gate', url: 'https://example.invalid/o/r/actions/runs/900', pr: null });
+// Main failed on A1; the repair ticket exists; main failed again on A2 (added to the ticket); no answer is there yet.
+async function twoHeld() {
+  const r = rig(), answers = {};
+  r.h.culpritAnswer = async sha => answers[sha] ?? null;
+  await fail2(r.ctx, r.h, A1, 100);
+  await fail2(r.ctx, r.h, A2, 200);
+  return { ...r, answers, ticket: repairs(r.db)[0] };
+}
+const commentsOf = (db, id) => db.raw.prepare('SELECT * FROM entries WHERE ticket=?').all(id).map(e => String(e.body)).join('\n');
+
+test('a late answer for the first failed commit and one for a commit added later are each written on the open repair ticket', async () => {
+  const { db, ctx, answers, ticket } = await twoHeld();
+  answers[A1] = annotation(A1, SHA('c')); answers[A2] = annotation(A2, SHA('d'));
+  await readMain(ctx, LATE(A1, 52137793140));
+  await readMain(ctx, LATE(A2, 52179380370));
+  const seen = commentsOf(db, ticket.id) + db.ticket(ticket.id).body;
+  assert.ok(seen.includes(`commit ${SHA('c')}`), 'the answer for the first commit is there');
+  assert.ok(seen.includes(`commit ${SHA('d')}`), 'the answer for the later commit is there');
+  assert.equal(db.ticket(ticket.id).intent === 'cancelled', false);
+});
+
+test('did not repeat closes the repair only when every failed commit it holds has that answer', async () => {
+  const { db, ctx, answers, ticket } = await twoHeld();
+  answers[A2] = annotation(A2);
+  await readMain(ctx, LATE(A2, 52179380370));
+  assert.notEqual(db.ticket(ticket.id).intent, 'cancelled', 'the first commit has no answer yet: the ticket stays open');
+  answers[A1] = annotation(A1);
+  await readMain(ctx, LATE(A1, 52137793140));
+  assert.equal(db.ticket(ticket.id).intent, 'cancelled', 'both did not repeat: it closes');
+  assert.match(db.kvJson(`stop:why:${ticket.id}`)?.text ?? '', /did not repeat/);
+});
+
+test('an answer that matches no repair ticket is logged with its failed commit and run', async () => {
+  const { ctx, h } = rig();
+  const logs = []; ctx.log = m => logs.push(m);
+  h.culpritAnswer = async sha => annotation(sha);
+  await readMain(ctx, LATE(A1, 52188964622));
+  assert.ok(logs.some(m => m.includes(A1) && m.includes('52188964622') && /matches no open repair ticket/.test(m)), logs.join('|'));
+});
+
+// ---- culprit answers stored before the late-answer fix (OSS-9133) ----
+// A stored run the engine already marked handled, as the live engine holds them: nothing reads it again unless the start replays it.
+const store = (db, ev, key) => db.addEvent({ key, source: 'github', ...ev }, { handled: true });
+
+test('at start, stored handled did-not-repeat answers for every held commit close the open repair; a test on the code before fails', async () => {
+  const { db, ctx, answers, ticket } = await twoHeld();
+  answers[A1] = annotation(A1); answers[A2] = annotation(A2);
+  store(db, LATE(A1, 52179380370), 'run:a1'); store(db, LATE(A2, 52188964622), 'run:a2');
+  assert.notEqual(db.ticket(ticket.id).intent, 'cancelled');
+  await replayCulprits(ctx);
+  assert.equal(db.ticket(ticket.id).intent, 'cancelled', 'both held commits did not repeat: it closes');
+  assert.match(db.kvJson(`stop:why:${ticket.id}`)?.text ?? '', /did not repeat/);
+});
+
+test('a stored handled broken-by answer is written once on the open repair; a second start writes nothing new', async () => {
+  const { db, h, ctx } = rig();
+  let reads = 0;
+  h.culpritAnswer = async sha => { reads++; return annotation(sha, SHA('c')); };
+  await fail2(ctx, h, A1, 100);
+  await fail2(ctx, h, A2, 200);
+  const id = repairs(db)[0].id;
+  h.culpritAnswer = async sha => null;
+  store(db, LATE(A1, 52137793140), 'run:b1');
+  h.culpritAnswer = async sha => annotation(sha, SHA('c'));
+  await replayCulprits(ctx);
+  const once = commentsOf(db, id), count = once.split(`commit ${SHA('c')}`).length;
+  assert.ok(count > 1, 'the answer is on the ticket');
+  await replayCulprits(ctx);
+  assert.equal(commentsOf(db, id).split(`commit ${SHA('c')}`).length, count, 'a second start writes nothing new');
+  assert.notEqual(db.ticket(id).intent, 'cancelled');
+});
+
+test('a stored did-not-repeat answer for one of two held commits is written and the ticket stays open', async () => {
+  const { db, ctx, answers, ticket } = await twoHeld();
+  answers[A2] = annotation(A2);
+  store(db, LATE(A2, 52188964622), 'run:c2');
+  await replayCulprits(ctx);
+  assert.match(commentsOf(db, ticket.id) + db.ticket(ticket.id).body, /The failure did not repeat/);
+  assert.notEqual(db.ticket(ticket.id).intent, 'cancelled', 'the first commit has no answer: it stays open');
 });

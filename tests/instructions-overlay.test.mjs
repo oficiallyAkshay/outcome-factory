@@ -10,6 +10,8 @@ import { composeIndex, scanIndex, shippedLines, checkInstructions, sentCounts, S
 import { build } from '../scripts/shipped-lines.mjs';
 
 const shipped = file => readFileSync(join(SHIPPED, file), 'utf8');
+// build.md and review.md carry the shared owner-question rules after their own text (src/instructions.mjs PARTS).
+const given = file => (file === 'build.md' ? `${shipped(file).trimEnd()}\n\n${shipped('owner-question.md').trimEnd()}\n` : shipped(file));
 const real = t => t.split('\n').filter(l => l.trim());
 const board = (name, text) => {
   const home = mkdtempSync(join(tmpdir(), 'of-ovl-')), dir = join(home, 'index');
@@ -42,8 +44,8 @@ test('a board file that lacks shipped lines and holds a local line gives every s
 
 test('with no board file or an empty one the base is given alone; a full old copy repeats nothing', () => {
   const none = composeIndex({ file: board('build.md', null).file });
-  assert.equal(none.text, shipped('build.md'));
-  assert.equal(composeIndex({ file: board('build.md', '').file }).text, shipped('build.md'));
+  assert.equal(none.text, given('build.md'));
+  assert.equal(composeIndex({ file: board('build.md', '').file }).text, given('build.md'));
   const full = composeIndex({ file: board('build.md', `${shipped('build.md')}\nOne more local line here.\n`).file });
   assert.deepEqual(full.ownLines, ['One more local line here.']);
   assert.equal(full.text.split('\n').filter(l => l === real(shipped('build.md'))[2]).length, 1);

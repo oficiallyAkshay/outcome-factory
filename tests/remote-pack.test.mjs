@@ -9,7 +9,8 @@ import { dirname, join } from 'node:path';
 import { open } from '../src/db.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
 import { buildPack, namesPins, folderOf, FILLER_PATH } from '../adapters/agent/pack.mjs';
-import { PLACE, STAYWHY } from '../adapters/agent/remote.mjs';
+import { PLACE } from '../adapters/agent/remote.mjs';
+import { failedAt, kindOf } from '../adapters/agent/cells.mjs';
 
 const tmp = () => mkdtempSync(join(tmpdir(), 'of-pack-test-'));
 const sh = (cwd, ...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', '-c', 'commit.gpgsign=false', ...a], { cwd, encoding: 'utf8' });
@@ -97,16 +98,17 @@ test('a remote step gets every rule file its runbook names, in the job it is sen
   } finally { r.done(); }
 });
 
-test('a step whose files cannot be sent gives up its place and waits for a local slot, sending no job there and starting no agent here', async () => {
+test('a step whose files cannot be sent fails on its place and goes to the next one, sending no job there and starting no agent here', async () => {
   for (const place of ['remote', 'burst:svc-1']) {
     const w = world(), r = rig(w, home(w.root, { filler: false }));
     try {
       r.db.kv(`${PLACE}T-1#1`, place);
-      await assert.rejects(r.go(), e => e.kind === 'transient' && e.lacks === true && e.retryAt === r.db.now() && /waits for a free local slot/.test(e.message));
+      await assert.rejects(r.go(), e => e.kind === 'transient' && e.lacks === true && e.retryAt === r.db.now() && /so the run goes to (the other machine|this machine)/.test(e.message));
       assert.deepEqual(w.jobs(), [], 'no job went to the other machine');
-      assert.deepEqual(r.here, [], 'no agent started here: the local slot is asked for first');
-      assert.notEqual(r.db.kv(`${STAYWHY}T-1#1`), null, 'the run holds no place away and stays here');
-      // With a free local slot the run goes on and the step runs here, from its saved work.
+      assert.deepEqual(r.here, [], 'no agent started here: the run is placed again first');
+      assert.deepEqual(failedAt(r.db, 'T-1#1').map(f => f.at), [kindOf(place)], 'the place it failed on joins its list');
+      assert.equal(r.db.kv(`${PLACE}T-1#1`), null, 'the run holds no place away');
+      // Placed here, the run goes on and the step runs here, from its saved work.
       const out = await r.go();
       assert.equal(out.status, 'done');
       assert.deepEqual(r.here, ['claude'], 'the agent ran on this machine');
@@ -123,13 +125,13 @@ test('a run that was never placed away is local as it is: its step starts at onc
   } finally { r.done(); }
 });
 
-test('a filler that fails gives the run a new place in 5 minutes, and only the third failure in a row keeps it here', async () => {
+test('a filler that fails gives the run a new place in 5 minutes, and only the third failure in a row fails it on the other machine', async () => {
   const w = world(), h = home(w.root), filler = join(h, 'pins', FILLER_PATH), good = readFileSync(filler, 'utf8'), r = rig(w, h);
   try {
     writeFileSync(filler, 'process.exit(1);');
     const soon = e => e.kind === 'transient' && e.remote === true && e.lacks === true && e.retryAt === r.db.now() + 5 * 60_000;
     await assert.rejects(r.go(), soon);
-    assert.equal(r.db.kv(`${STAYWHY}T-1#1`), null, 'nothing keeps it here');
+    assert.deepEqual(failedAt(r.db, 'T-1#1'), [], 'it failed nowhere yet');
     assert.equal(r.db.kv(`${PLACE}T-1#1`), null, 'it holds no place while it waits');
     r.db.kv(`${PLACE}T-1#1`, 'remote'); writeFileSync(filler, good);
     assert.equal((await r.go()).status, 'done');
@@ -137,7 +139,7 @@ test('a filler that fails gives the run a new place in 5 minutes, and only the t
     writeFileSync(filler, 'process.exit(1);');
     for (let i = 0; i < 2; i++) { r.db.kv(`${PLACE}T-1#1`, 'remote'); await assert.rejects(r.go(), soon); }
     r.db.kv(`${PLACE}T-1#1`, 'remote');
-    await assert.rejects(r.go(), /waits for a free local slot/);
-    assert.match(r.db.kv(`${STAYWHY}T-1#1`), /could not be built/);
+    await assert.rejects(r.go(), /so the run goes to this machine/);
+    assert.match(failedAt(r.db, 'T-1#1').at(-1).why, /could not be built/);
   } finally { r.done(); }
 });

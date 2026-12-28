@@ -2,29 +2,29 @@
    Sources:
    - Linear: measured on linear.app (public CSS custom properties and computed styles, 2026-12-09). Numbers are quoted per block as "LIN".
    - Taste rules: ids (LS landing, HI hierarchy, LY layout, DN density, CT colour/type, DP depth, MO motion, IX interaction, BR brand).
-   Fixed meanings kept: surfaces black #0d0c0a family, text #f2efe9 family, GREEN #8fd08e = done only, AMBER #E0A458 = needs the person only.
+   Fixed meanings kept: surfaces black var(--of-ground) family, text var(--of-paper) family, GREEN var(--of-c-8fd08e) = done only, AMBER (--of-amber) = needs the person only.
    Selectors start with :root so they beat the scene files (and #id selectors) without !important. */
 
 /* ==========================================================================
    1. TOKENS
    ========================================================================== */
 :root {
-  /* Surfaces. LIN bg-level 0..3 = #08090a #0f1011 #141516 #191a1b; same 4 steps on the page's warm-black family (taste rule CT20: depth = surface steps + 1px lines). */
-  --bg-0: #0d0c0a;            /* page */
-  --bg-1: #0b0b0b;            /* card / frame */
-  --bg-2: #101011;            /* tile, panel */
-  --bg-3: #161617;            /* raised control */
-  --bg-4: #1d1d1e;            /* hover on raised */
-  /* Text. LIN text-primary/secondary/tertiary/quaternary = #f7f8f8 #d0d6e0 #8a8f98 #62666d. Contrast measured on #0b0b0b (taste rule CT29, DN31). */
-  --tx-1: #f2efe9;            /* 16.7:1 headings, primary */
-  --tx-2: #cfcac1;            /* 11.7:1 body on dark */
-  --tx-3: #9a958c;            /* 6.4:1 secondary / captions */
-  --tx-4: #8a857c;            /* 5.2:1 quiet labels. Nothing below this is used for text (the old #6f6b63 was 3.6:1) */
-  --tx-ink: #0b0b0b;          /* text on light buttons */
+  /* Surfaces. LIN bg-level 0..3 = var(--of-c-08090a) var(--of-c-0f1011) var(--of-c-141516) var(--of-c-191a1b); same 4 steps on the page's warm-black family (taste rule CT20: depth = surface steps + 1px lines). */
+  --bg-0: var(--of-ground);            /* page */
+  --bg-1: var(--of-c-0b0b0b);            /* card / frame */
+  --bg-2: var(--of-c-101011);            /* tile, panel */
+  --bg-3: var(--of-c-161617);            /* raised control */
+  --bg-4: var(--of-c-1d1d1e);            /* hover on raised */
+  /* Text. LIN text-primary/secondary/tertiary/quaternary = var(--of-c-f7f8f8) var(--of-c-d0d6e0) var(--of-c-8a8f98) var(--of-c-62666d). Contrast measured on var(--of-c-0b0b0b) (taste rule CT29, DN31). */
+  --tx-1: var(--of-paper);            /* 16.7:1 headings, primary */
+  --tx-2: var(--of-c-cfcac1);            /* 11.7:1 body on dark */
+  --tx-3: var(--of-c-9a958c);            /* 6.4:1 secondary / captions */
+  --tx-4: var(--of-c-8a857c);            /* 5.2:1 quiet labels. Nothing below this is used for text (the old var(--of-c-6f6b63) was 3.6:1) */
+  --tx-ink: var(--of-c-0b0b0b);          /* text on light buttons */
   /* Meaning colours. One kind each (taste rule CT17, CT33). */
-  --ok: #8fd08e;              /* done, and only done */
-  --ask: #e0a458;             /* needs the person, and only that */
-  --info: #9cc3e6;            /* running / information */
+  --ok: var(--of-c-8fd08e);              /* done, and only done */
+  --ask: var(--of-amber);             /* needs the person, and only that */
+  --info: var(--of-c-9cc3e6);            /* running / information */
   /* Lines. LIN border-primary/secondary/tertiary = white at 8% 12% 15%; hairline 1px. Warm white here. */
   --ln-1: rgba(242, 239, 233, .06);
   --ln-2: rgba(242, 239, 233, .09);
@@ -68,18 +68,18 @@
   --dot-size: 24px;
   /* map the old names to the new ones so older scene rules follow the system */
   --bg: var(--bg-0); --ink: var(--tx-1); --soft: var(--tx-2); --muted: var(--tx-3); --faint: var(--tx-4);
-  --line: var(--ln-2); --amber: var(--ask);
+  --line: var(--ln-2);
 }
 @media (min-width: 1025px) { :root { --gutter: 20px; } }
 
 /* ==========================================================================
    2. BASE: selection, focus, scrollbar, motion
    ========================================================================== */
-:root { color-scheme: dark; scrollbar-width: thin; scrollbar-color: #2a2927 var(--bg-0); }
+:root { color-scheme: dark; scrollbar-width: thin; scrollbar-color: var(--of-c-2a2927) var(--bg-0); }
 ::-webkit-scrollbar { width: 10px; height: 10px; }
 ::-webkit-scrollbar-track { background: var(--bg-0); }
-::-webkit-scrollbar-thumb { background: #2a2927; border-radius: var(--r-pill); border: 2px solid var(--bg-0); }
-::-webkit-scrollbar-thumb:hover { background: #3a3835; }
+::-webkit-scrollbar-thumb { background: var(--of-c-2a2927); border-radius: var(--r-pill); border: 2px solid var(--bg-0); }
+::-webkit-scrollbar-thumb:hover { background: var(--of-c-3a3835); }
 ::selection { background: rgba(242, 239, 233, .24); color: #fff; }
 /* Focus ring. Amber means "needs you", so the ring is neutral ink (taste rule CT17, CT33). LIN uses one accent ring. */
 :root a:focus-visible, :root button:focus-visible, :root [tabindex]:focus-visible, :root summary:focus-visible { outline: 2px solid var(--tx-1); outline-offset: 3px; border-radius: var(--r-sm); box-shadow: 0 0 0 5px rgba(5, 5, 5, .9); }
@@ -144,7 +144,7 @@ body { text-rendering: optimizeLegibility; font-feature-settings: "cv11", "ss03"
 :root .btn .abadge { margin: 0 0 0 var(--s-1); padding: 3px 8px; font-size: 11px; letter-spacing: .08em; line-height: 1; opacity: .75; }
 :root .btn.primary { background: var(--tx-1); color: var(--tx-ink); border-color: var(--tx-1); box-shadow: var(--sh-stack), inset 0 1px 0 rgba(255, 255, 255, .5); }
 :root .btn.primary:hover { background: #fff; border-color: #fff; }
-:root .btn.primary:active { background: #e3dfd7; border-color: #e3dfd7; transform: translateY(1px); }
+:root .btn.primary:active { background: var(--of-c-e3dfd7); border-color: var(--of-c-e3dfd7); transform: translateY(1px); }
 :root .btn.ghost { background: rgba(242, 239, 233, .06); color: var(--tx-1); border-color: var(--ln-3); box-shadow: var(--hi); }
 :root .btn.ghost:hover { background: rgba(242, 239, 233, .11); border-color: var(--ln-4); }
 :root .btn.ghost:active { background: rgba(242, 239, 233, .15); transform: translateY(1px); }
@@ -168,7 +168,7 @@ body { text-rendering: optimizeLegibility; font-feature-settings: "cv11", "ss03"
 :root .nav nav a:hover { color: var(--tx-1); background: rgba(242, 239, 233, .07); }
 :root .nav nav a.strong { margin-left: var(--s-2); padding: 0 var(--s-4); background: var(--tx-1); color: var(--tx-ink); font-weight: var(--fw-medium); box-shadow: var(--sh-stack), inset 0 1px 0 rgba(255, 255, 255, .5); }
 :root .nav nav a.strong:hover { background: #fff; color: var(--tx-ink); }
-:root .nav nav a.strong:active { background: #e3dfd7; transform: translateY(1px); }
+:root .nav nav a.strong:active { background: var(--of-c-e3dfd7); transform: translateY(1px); }
 /* v3.css hides the text links under 700px; the display:inline-flex above would undo it, so say it again with the same weight. */
 :root .nav .brand, :root .nav .brand .wm { white-space: nowrap; }
 @media (max-width: 700px) { :root .nav { top: 8px; height: 52px; padding-left: var(--s-4); } :root .nav .alpha { display: none; } :root .nav nav a:not(.strong) { display: none; } :root .nav nav a.strong { margin-left: 0; } }
@@ -201,7 +201,7 @@ body { text-rendering: optimizeLegibility; font-feature-settings: "cv11", "ss03"
    ========================================================================== */
 :root .v3feat .fcard, :root .closer .closer-r { border: 1px solid var(--ln-2); border-radius: var(--r-frame); background-color: var(--bg-1); background-image: var(--dot); background-size: var(--dot-size) var(--dot-size); background-position: calc(var(--dot-size) / 2) calc(var(--dot-size) / 2); box-shadow: var(--hi); }
 :root .kt { border: 1px solid var(--ln-2); border-radius: var(--r-frame); background: var(--bg-2); box-shadow: var(--hi); transition: border-color var(--t-base) var(--ease-hover), background-color var(--t-base) var(--ease-hover); }
-:root .kt:hover { border-color: var(--ln-4); background: #131314; }
+:root .kt:hover { border-color: var(--ln-4); background: var(--of-c-131314); }
 :root .kt-ico { width: 48px; height: 48px; stroke-width: 1.6; }
 :root .kt-kind { color: var(--tx-4); }
 :root .kt-q { font-size: clamp(20px, 1.7vw, 24px); line-height: 1.2; letter-spacing: -.022em; font-weight: var(--fw-semibold); color: var(--tx-1); text-wrap: balance; }
@@ -250,4 +250,29 @@ body { text-rendering: optimizeLegibility; font-feature-settings: "cv11", "ss03"
   :root .btn.big { height: 48px; padding: 0 var(--s-5); font-size: 15px; }
   :root .v3copy .btns, :root .closer .cta { flex-direction: column; align-items: stretch; }
   :root .v3copy .btns .btn, :root .closer .cta .btn { width: 100%; }
+}
+
+/* At phone width the demo window shows one pane: the canvas. The side list would squeeze it to a sliver and overlap it. */
+@media (max-width: 480px) { :root .v3demo .story .lpanel { display: none; } }
+
+/* At phone width the tools bar keeps its workstream menu and drops the buttons it cannot fit, so nothing runs past the window.
+   The goal card's overlay no longer keeps room for the hidden side list, and the card fits the window. */
+@media (max-width: 480px) {
+  :root .v3demo .story .gbar > :not(.wsdd) { display: none; }
+  :root .v3demo .story .gbar { max-width: calc(100% - 2 * var(--s3)); top: calc(var(--s3) + var(--gt-h, 56px) + var(--s2)); left: var(--s3); right: auto; }
+  :root .v3demo .story .oover { right: 0; }
+  :root .v3demo .story .onode, :root .v3demo .story .onode .gn.ocn { max-width: calc(100% - 2 * var(--s3)); width: calc(100% - 2 * var(--s3)) !important; margin-inline: auto; box-sizing: border-box; }
+}
+
+/* At phone width the New outcome panel fills the window less the edge (the side list it made room for is hidden), and sits above the goal cards so Start takes the tap. */
+@media (max-width: 480px) {
+  :root .v3demo .story .stage .composer { z-index: 20; left: 50%; width: calc(100% - 24px); }
+  :root .v3demo .story .stage .composer .nw { width: 100%; height: auto; }
+  :root .v3demo .story .stage .composer .nw-col { padding: 16px 12px; max-width: 100%; }
+}
+
+/* At phone width the story list sits above the board's floating title card, workstream menu and minimap, so nothing covers its heading. */
+@media (max-width: 480px) {
+  :root .v3demo .story .ptrack { z-index: 20; }
+  :root .v3demo .story .stage.idle .gmini { display: none; }
 }

@@ -32,18 +32,20 @@ import { HOUR, DAY } from './time.mjs';
 const fatal = m => Object.assign(new Error(m), { kind: 'fatal' });
 
 // ---- The queries (HogQL). One row per event; all grouping is done here, so recorded answers test it whole. -----------------
+// A read that returns exactly this many rows may have lost older rows; the look says so.
+export const ROW_CAP = 50000;
 export const queries = (days = PLAN.days) => ({
   faults: `SELECT event, toString(timestamp) AS at, distinct_id AS install, properties.is_test AS is_test, properties.kind AS kind,
   properties.file AS file, properties.function AS function, properties.connector AS connector, properties.step AS step,
   properties.step_kind AS step_kind, properties.idle_minutes AS idle_minutes, properties.error_name AS error_name, properties.cause AS cause, properties.origin AS origin, toString(properties) AS props, properties.error_code AS error_code, properties.mac_version AS mac_version, properties.app_version AS app_version, properties.engine_version AS engine_version
 FROM events WHERE timestamp > now() - INTERVAL ${days} DAY AND event IN ('engine_fault', 'app_fault')
-ORDER BY timestamp LIMIT 50000`,
+ORDER BY timestamp DESC LIMIT 50000`,
   usage: `SELECT event, toString(timestamp) AS at, distinct_id AS install, properties.is_test AS is_test, properties.step AS step,
   properties.timings_24h.run_median_ms AS run_median_ms,
   properties.timings_24h.runs_measured AS runs, properties.delivery.done_24h AS done_24h, properties.app_version AS app_version, properties.engine_version AS engine_version
 FROM events WHERE timestamp > now() - INTERVAL ${days} DAY
   AND event IN ('onboarding_step', 'onboarding_finished', 'daily_usage', 'app_opened', 'engine_started')
-ORDER BY timestamp LIMIT 50000`,
+ORDER BY timestamp DESC LIMIT 50000`,
 });
 
 // ---- Rows to findings ----------------------------------------------------------------------------------------------------
@@ -264,7 +266,7 @@ const WHY = { class: 'no cause class', 'loop-cause': 'no cause', origin: 'no pla
 /** What faults --reports prints: the count alone on the first line, then one line per bad group: its fingerprint and what is missing. */
 export function reportsLines(db, { plan = PLAN } = {}) {
   let last = null;
-  try { last = JSON.parse(db.kv(REPORTS_KEY) ?? 'null'); } catch {}
+  try { last = db.kvJson(REPORTS_KEY); } catch {}
   const lines = (last?.groups ?? []).map(g => `${g.fingerprint} ${WHY[g.why] ?? g.why}`);
   if (!last) lines.push('no look has read PostHog yet');
   else {
@@ -277,10 +279,33 @@ export function reportsLines(db, { plan = PLAN } = {}) {
 /** What faults --reports prints: the stored number, plus 1 for each sender with no classed report yet, plus 1 for a look older than 8 hours. */
 export function reportsNow(db, { plan = PLAN } = {}) {
   let last = null;
-  try { last = JSON.parse(db.kv(REPORTS_KEY) ?? 'null'); } catch {}
+  try { last = db.kvJson(REPORTS_KEY); } catch {}
   if (!last) return 1 + Object.keys(SENDERS).length;
   const stale = db.now() - last.at > (plan.reports?.lookStaleHours ?? 8) * HOUR;
   return (last.count ?? 0) + Object.values(last.senders ?? {}).filter(s => !s?.first).length + (stale ? 1 : 0);
+}
+
+// ---- The count on its own clock ----------------------------------------------------------------------------------------------
+// The bad-report count must not depend on the watcher ticket: a person may stop it, and `faults --reports` would then never leave
+// "no look has read PostHog yet". This read runs on the engine's clock with no agent. It reads the faults the way the look does,
+// stores REPORTS_KEY with reportCount, and makes no finding, ticket or question. It reads the vault item the watcher ticket names,
+// whatever the ticket's state: stopping the watcher stops its filing, not this check.
+export const COUNT_EVERY = HOUR;
+export async function readReportCount({ db, adapters = {}, fetchFn = globalThis.fetch, now = db.now(), every = COUNT_EVERY }) {
+  let last = null;
+  try { last = db.kvJson(REPORTS_KEY); } catch {}
+  if (last?.at != null && now - last.at < every) return null;
+  const ticket = db.tickets().find(t => t.job === JOB && /^\s*[-*]?\s*Vault item:/im.test(t.body ?? ''));
+  if (!ticket || ticket.intent === 'open') return null; // an open watcher stores the count with each look
+  const w = watcherOf(ticket.body), read = adapters.agent?.secrets;
+  if (typeof read !== 'function') throw fatal('the agent adapter cannot read vault items, so the report count cannot read PostHog');
+  const { POSTHOG_READ_KEY: key, POSTHOG_PROJECT_ID: project } = await read([
+    { env: 'POSTHOG_READ_KEY', vault: w.vault, item: w.item, field: PLAN.fields.key },
+    { env: 'POSTHOG_PROJECT_ID', vault: w.vault, item: w.item, field: PLAN.fields.project }]);
+  const faults = await hogql(fetchFn, { host: PLAN.host, project, key }, queries().faults);
+  const stored = { ...reportCount(faults, { now }), at: db.now() };
+  db.kvJson(REPORTS_KEY, stored);
+  return stored;
 }
 
 // ---- The look ------------------------------------------------------------------------------------------------------------
@@ -327,13 +352,14 @@ export async function posthogLook({ db, ticket, step = {}, adapters = {}, fetchF
   const [faults, usage] = [await hogql(fetchFn, at, q.faults), await hogql(fetchFn, at, q.usage)];
   const seen = findingsOf(faults, usage, { now, plan: { ...PLAN, days } });
   // Stored only after both reads answered: a failed look keeps the old number and the old time.
-  db.kv(REPORTS_KEY, JSON.stringify({ ...reportCount(faults, { now }), at: db.now() }));
+  db.kvJson(REPORTS_KEY, { ...reportCount(faults, { now }), at: db.now() });
   const lines = db.lines(ticket.id);
   if (!lines.length) throw fatal('the watcher has no Done-when line to wait on');
   // The questions open from before grouping close first, so their findings count as new reports to group.
   regroupOnce(db, ticket.id, adapters.tracker?.name);
   const real = faults.filter(r => !isTest(r.is_test)).length;
-  const value = `${seen.length} finding${seen.length === 1 ? '' : 's'}; ${real} real fault report${real === 1 ? '' : 's'} in ${days} days`;
+  const capped = [faults, usage].some(rows => rows.length >= ROW_CAP);
+  const value = `${seen.length} finding${seen.length === 1 ? '' : 's'}; ${real} real fault report${real === 1 ? '' : 's'} in ${days} days${capped ? `; capped read: a query returned ${ROW_CAP} rows, so the oldest events may be missing` : ''}`;
   return { status: 'done', verdict: 'wait', result: `Looked at PostHog: ${value}.`, ...(w.fixOutcome ? { fixOutcome: w.fixOutcome } : {}),
     lines: lines.map(l => ({ line: l.line, result: 'wait', next: w.lookMinutes, value, method: `PostHog engine_fault, app_fault and usage events of the last ${days} days, grouped by the triage plan; test events add no impact` })),
     seen, ran: ranOf(usage), ...groupContext(db, ticket.id, seen) };

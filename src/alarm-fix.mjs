@@ -11,7 +11,8 @@
 //  - No tracker, or no open outcome to file under: an `owner` alarm says so. A refused filing is held, with a growing wait.
 // `survey` reads and writes nothing, so the pass and the check `alarms check unacted` read the same facts.
 import { HOUR } from './time.mjs';
-import { writeFix, coveredBy } from './fixes.mjs';
+import { backoff } from './until.mjs';
+import { writeFix, coveredBy, FIXES, FIX_TITLE } from './fixes.mjs';
 import { engineLine } from './filing-check.mjs';
 import { ended, isOpenOutcome } from './board-facts.mjs';
 import { fault, healed, RECUR } from './engine-alarm.mjs';
@@ -20,9 +21,16 @@ import { cleanCause, OLD_MERGE_ALARM } from './alarm-classes.mjs';
 export const STAND = 3600_000, GRACE = 600_000, RECUR_SPAN = RECUR.hours * HOUR, HOLD = 30 * 60_000, HOLD_MAX = 12 * 3600_000;
 const BOOT = Date.now(); // the start of this engine process
 const CAUSE = 'alarmcause:', DUE = 'alarmdue:', HELD = 'alarmhold:', RAN = 'alarmpass:ran';
-export const FIX_TITLE = /^Fix the recurring alarm (\S+)$/;
+export { FIX_TITLE };
 
-const read = (db, name) => { try { return JSON.parse(db.kv(name) ?? 'null'); } catch { return null; } };
+// The finished fixes of a cause: its stored prior, plus every finished alarm fix ticket on the board whose title names the cause (either form).
+export function priorFixes(db, cause, entry) {
+  const ids = new Set([entry?.prior, ...(entry?.priors ?? [])].filter(Boolean));
+  for (const t of db.tickets()) if (FIX_TITLE.exec(t.title ?? '')?.[1] === cause && stateOf(t) === 'done') ids.add(t.id);
+  return [...ids];
+}
+
+const read = (db, name) => { try { return db.kvJson(name); } catch { return null; } };
 const stateOf = t => !t ? 'done' : t.intent === 'cancelled' ? 'canceled' : t.intent === 'closed' || t.stage === 'done' ? 'done' : 'open';
 const standing = (r, now) => r.count > 0 && r.text && now - r.last <= RECUR_SPAN; // a row last raised over a day ago waits until it is raised again
 const recovered = r => { try { return JSON.parse(r.recovered_at ?? '[]'); } catch { return []; } };
@@ -113,7 +121,7 @@ export async function actOnAlarms(db, adapters, { into = null, paused = false, b
   for (const g of groups) {
     const { cause } = g, hold = read(db, HELD + cause);
     if (g.state !== 'due') {
-      if (g.save) db.kv(CAUSE + cause, JSON.stringify(g.entry));
+      if (g.save) db.kvJson(CAUSE + cause, g.entry);
       if (g.state === 'quiet' && g.entry.ticket) { mark(g.rows, g.entry.ticket); db.clearAlarm(unfiledKey(cause)); }
       if (g.state === 'idle') db.kvDelete(DUE + cause);
       continue;
@@ -122,24 +130,24 @@ export async function actOnAlarms(db, adapters, { into = null, paused = false, b
     if (hold && hold.until > now) { refused = true; continue; }
     const place = tracker?.create ? placeOf(db, g.rows, into, parentJob) : null;
     if (!place) { owner(db, cause, tracker?.create ? 'no-outcome' : 'no-tracker', tracker?.create ? 'config filing.alarms.under names no open outcome and the alarm sits under none.' : 'the engine has no tracker to file in.'); continue; }
-    const title = `Fix the recurring alarm ${cause}`;
+    const priors = priorFixes(db, cause, g.entry), title = FIXES.alarm.title({ cause, priors }); // two finished fixes: one redesign ticket, never a third patch
     const cov = coveredBy(db, place.under, { title, repo: into?.repo ?? null });
     let id = cov;
     if (!id) {
       const t = g.t, rows = g.rows;
       try {
-        ({ id } = await writeFix(db, adapters, 'alarm', { cause, under: place.under, line: place.line ?? engineLine(db, place.under), into, prior: g.entry?.prior ?? null, why: t.why,
+        ({ id } = await writeFix(db, adapters, 'alarm', { cause, under: place.under, line: place.line ?? engineLine(db, place.under), into, prior: g.entry?.prior ?? null, priors, why: t.why,
           keys: [...new Set(rows.map(r => r.key))].slice(0, 20), texts: [...new Set(rows.filter(r => r.count > 0).map(r => String(r.text).slice(0, 300)))].slice(0, 5),
           raises: t.raises, recoveries: t.recoveries, first: Number.isFinite(t.first) ? t.first : now, last: t.last || now }));
       } catch (e) {
         const tries = (hold?.tries ?? 0) + 1;
-        db.kv(HELD + cause, JSON.stringify({ tries, until: now + Math.min(HOLD * 2 ** (tries - 1), HOLD_MAX) }));
+        db.kvJson(HELD + cause, { tries, until: now + backoff(tries, HOLD, HOLD_MAX) });
         fault(db, 'alarm-fix', e); refused = true;
         continue;
       }
       filed.push(id);
     }
-    db.tx(() => { db.kv(CAUSE + cause, JSON.stringify({ ticket: id, at: now, ...(cov && { covered: true }), ...(g.entry?.prior && { prior: g.entry.prior }) })); db.kvDelete(DUE + cause); db.kvDelete(HELD + cause); });
+    db.tx(() => { db.kvJson(CAUSE + cause, { ticket: id, at: now, ...(cov && { covered: true }), ...(g.entry?.prior && { prior: g.entry.prior }) }); db.kvDelete(DUE + cause); db.kvDelete(HELD + cause); });
     mark(g.rows, id);
     db.clearAlarm(unfiledKey(cause));
   }

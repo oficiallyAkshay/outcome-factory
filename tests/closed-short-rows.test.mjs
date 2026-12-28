@@ -150,3 +150,22 @@ test('closed-short-rows: the whole first read of a board of 3,200 tickets is und
     if (process.env.OF_SHORT_SIZES) console.log(`whole ${full.bytes} bytes, short ${short.bytes} bytes`);
   } finally { srv.close(); }
 });
+
+// The light-window change: off, a short request is answered with the full list; on, each served short page adds one clean reading.
+test('light-window: off serves the full list; on serves short rows and adds one reading for each served page', async () => {
+  const readings = []; let on = false;
+  const srv = createApi(board(), { light: { on: () => on, reading: r => readings.push(r) } }).listen(0, '127.0.0.1');
+  await new Promise(r => srv.once('listening', r));
+  const base = `http://127.0.0.1:${srv.address().port}`;
+  const get = async () => (await fetch(`${base}/api/tickets?closed=short&limit=500`)).json();
+  try {
+    assert.ok((await get()).every(t => !t.short), 'off: whole rows');
+    assert.equal(readings.length, 0, 'off: no reading');
+    on = true;
+    const rows = await get();
+    assert.equal(rows.filter(t => t.short).length, 12, 'on: closed tickets come short');
+    assert.equal(readings.length, 1);
+    assert.deepEqual([readings[0].ok, readings[0].each], [true, true]);
+    await get(); assert.equal(readings.length, 2);
+  } finally { srv.close(); }
+});

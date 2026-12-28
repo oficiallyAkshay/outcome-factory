@@ -28,7 +28,7 @@ export const local = url => { const m = RELEASE.exec(url ?? ''); return m ? `not
 
 // The picture of one note: the drawn picture the feed links (it never moves), from the site's copy of a release file; a note
 // with none gets none.
-export const picture = url => /^https:\/\//.test(url ?? '') ? `<img class="wn-media" src="${esc(local(url))}" alt="" loading="lazy" decoding="async">` : '';
+export const picture = (url, alt = '') => /^https:\/\//.test(url ?? '') ? `<img class="wn-media" src="${esc(local(url))}" alt="${esc(alt)}" loading="lazy" decoding="async">` : '';
 
 // The page's timeline: one block per version, one row per note.
 export function render(feed) {
@@ -41,7 +41,7 @@ export function render(feed) {
   return groups.map(g => `<section class="wn-rel" aria-label="Version ${esc(g.version)}">
 <div class="wn-ver"><b>${esc(g.version)}</b><time datetime="${esc(g.date)}">${day(g.date)}</time></div><div class="wn-rail" aria-hidden="true"><i></i></div>
 <ol class="wn-rows">${g.notes.map(n => {
-    const pic = picture(n.picture);
+    const pic = picture(n.picture, [n.title, n.sentence].filter(Boolean).join(". ").replace(/`/g, ""));
     return `<li class="wn-row" data-version="${esc(n.version)}"><div class="wn-thumb${pic ? '' : ' wn-none'}">${pic}</div><div>${n.title ? `<h3 class="wn-name">${esc(n.title)}</h3>` : ''}<p class="wn-line">${line(n.sentence)}</p></div></li>`;
   }).join('')}</ol></section>`).join('\n');
 }

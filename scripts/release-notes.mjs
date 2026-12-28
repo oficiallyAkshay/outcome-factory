@@ -25,7 +25,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFi
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { kindOf, noteOf, stepsOf, noStepsPlace, PICTURE, STILL, OUTCOME } from './pr-kind.mjs';
+import { kindOf, noteOf, PICTURE, STILL, OUTCOME } from './pr-kind.mjs';
 import { inHead, mergedPulls, newestTag, released } from './next-version.mjs';
 import { validate } from '../src/schema.mjs';
 
@@ -41,7 +41,6 @@ export function noteEntry(pr, { version, date, from, download }) {
   if (kindOf(pr.body) !== 'feature') return null;
   const n = noteOf(pr.body);
   if (!n.note) return null;
-  const steps = n.steps && !noStepsPlace(n.steps) ? stepsOf(n.steps) : null;
   const pick = n.picture && PICTURE.test(n.picture) ? n.picture : n.still && STILL.test(n.still) && n.reason ? n.still : null;
   let picture = null, asset = null;
   if (pick && LINK.test(pick)) picture = pick;
@@ -50,7 +49,7 @@ export function noteEntry(pr, { version, date, from, download }) {
     asset = { path: pick.replace(/^\.?\//, ''), name };
     picture = `${download}/${name}`;
   }
-  const entry = { version, date, ...(n.title && { title: n.title }), sentence: n.note, ...(picture && { picture }), ...(steps && { steps }) };
+  const entry = { version, date, ...(n.title && { title: n.title }), sentence: n.note, ...(picture && { picture }) };
   return { entry, asset, number: pr.number, merged: pr.merged_at, outcome: outcomeOf(pr.body) };
 }
 // The outcome a feature's ticket belongs to, from its "Outcome: <id>" line (the engine writes it on a feature whose ticket sits
@@ -129,17 +128,19 @@ export const heldWarning = ({ dropped = [], unread = [] }) => [
   ...unread.map(id => `::warning::the state of outcome ${id} could not be read: its notes stay held`)].join('\n');
 
 // The state of each outcome ('done', 'cancelled' or 'open'), read from Linear with a read-only key; an outcome it cannot read is
-// left out. No key, a failed request or an unknown id: left out, never a stop. The key and the response stay out of the log.
-export async function outcomeStates(ids, { key, fetch = globalThis.fetch } = {}) {
+// left out. No key: not read, left out and held, no failure. A failed request or an unknown id: left out and held; the command exits non-zero after its files are written. The key and the response stay out of the log.
+// An outcome it could not read (a refused key, a failed request) is also pushed to `refused`, so the command can fail the step.
+export async function outcomeStates(ids, { key, fetch = globalThis.fetch, refused = [] } = {}) {
   const states = {};
-  if (!key) return states;
+  if (!key) return states; // no key set: a skipped read, the notes stay held (writeRelease says so once)
   for (const id of new Set(ids)) {
     try {
       const r = await fetch('https://api.linear.app/graphql', { method: 'POST', headers: { 'content-type': 'application/json', authorization: key },
         body: JSON.stringify({ query: 'query($id: String!) { issue(id: $id) { state { type } } }', variables: { id } }), signal: AbortSignal.timeout(20000) });
       const type = r.ok ? (await r.json())?.data?.issue?.state?.type : null;
       if (type) states[id] = type === 'completed' ? 'done' : ['canceled', 'duplicate'].includes(type) ? 'cancelled' : 'open';
-    } catch { /* left out: held */ }
+      else if (!r.ok) refused.push(id);
+    } catch { refused.push(id); /* left out: held */ }
   }
   return states;
 }
@@ -159,6 +160,29 @@ export function appNotes(refs, since, message) {
     if (m && isoOf(m[1]) > after) pulls.push({ number: Number(m[2]), merged_at: isoOf(m[1]), body: `Kind: feature\n${message(sha)}` });
   }
   return pulls;
+}
+
+// The release step: writes the notes files in the current folder, and returns 1 (after the files are written) when an outcome's state could not be read.
+export async function writeRelease({ repo, version, pulls, appPulls, feed, held }, { key, fetch = globalThis.fetch } = {}) {
+  const date = new Date().toISOString().slice(0, 10);
+  const outcomes = [...held.map(h => h.outcome), ...[...pulls, ...appPulls].map(p => kindOf(p.body) === 'feature' ? outcomeOf(p.body) : null)].filter(Boolean);
+  const refused = [], states = await outcomeStates(outcomes, { key, fetch, refused });
+  if (!key && outcomes.length) console.error('no Linear key is set: outcome states are not read, held notes stay held');
+  const r = buildRelease({ repo, version, date, pulls, appPulls, feed, exists: existsSync, held, states });
+  if (r.skipped?.length) console.error(warning(r.skipped));
+  if (r.missing.length) console.error(missingWarning(r.missing));
+  if (r.unpictured.length) { console.error(unpicturedText(r.unpictured)); process.exit(1); }
+  if (r.dropped.length || r.unread.length) console.error(heldWarning(r));
+  const errors = validate('notes', r.feed);
+  if (errors.length) { console.error(`the notes feed does not fit schemas/notes.json:\n${errors.map(e => `  ${e.path}: ${e.message}`).join('\n')}`); process.exit(1); }
+  writeFileSync('release-notes.md', r.text);
+  writeFileSync(FEED, `${JSON.stringify(r.feed, null, 1)}\n`);
+  writeFileSync(HELD, `${JSON.stringify({ held: r.held }, null, 1)}\n`);
+  mkdirSync('notes-assets', { recursive: true });
+  for (const a of r.assets) copyFileSync(a.path, join('notes-assets', a.name));
+  console.error(`notes for v${version}: ${r.feed.entries.length - (feed?.entries?.length ?? 0)} new, ${r.feed.entries.length} in the feed, ${r.held.length} held for their outcome`);
+  if (refused.length) { console.error(`::error::the state of outcome ${[...new Set(refused)].join(', ')} could not be read from Linear (key missing or refused): its notes stay held`); return 1; }
+  return 0;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
@@ -185,20 +209,5 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       .split('\n').filter(Boolean).map(l => { const [ref, sha] = l.split('\t'); return { ref, sha }; });
     appPulls = appNotes(refs, since, sha => gh(['api', `repos/${repo}/git/tags/${sha}`, '--jq', '.message']));
   }
-  const date = new Date().toISOString().slice(0, 10);
-  const outcomes = [...held.map(h => h.outcome), ...[...pulls, ...appPulls].map(p => kindOf(p.body) === 'feature' ? outcomeOf(p.body) : null)].filter(Boolean);
-  const states = await outcomeStates(outcomes, { key: process.env.LINEAR_API_KEY });
-  const r = buildRelease({ repo, version, date, pulls, appPulls, feed, exists: existsSync, held, states });
-  if (r.skipped?.length) console.error(warning(r.skipped));
-  if (r.missing.length) console.error(missingWarning(r.missing));
-  if (r.unpictured.length) { console.error(unpicturedText(r.unpictured)); process.exit(1); }
-  if (r.dropped.length || r.unread.length) console.error(heldWarning(r));
-  const errors = validate('notes', r.feed);
-  if (errors.length) { console.error(`the notes feed does not fit schemas/notes.json:\n${errors.map(e => `  ${e.path}: ${e.message}`).join('\n')}`); process.exit(1); }
-  writeFileSync('release-notes.md', r.text);
-  writeFileSync(FEED, `${JSON.stringify(r.feed, null, 1)}\n`);
-  writeFileSync(HELD, `${JSON.stringify({ held: r.held }, null, 1)}\n`);
-  mkdirSync('notes-assets', { recursive: true });
-  for (const a of r.assets) copyFileSync(a.path, join('notes-assets', a.name));
-  console.error(`notes for v${version}: ${r.feed.entries.length - (feed?.entries?.length ?? 0)} new, ${r.feed.entries.length} in the feed, ${r.held.length} held for their outcome`);
+  process.exitCode = await writeRelease({ repo, version, pulls, appPulls, feed, held }, { key: process.env.LINEAR_API_KEY });
 }

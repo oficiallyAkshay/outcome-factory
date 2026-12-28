@@ -6,6 +6,7 @@ import { assertValid, SCHEMAS } from './schema.mjs';
 import { layoutOf, checkLanes, withLanes, byLabel, nameFaults, KEYS, MODES } from './lanes.mjs';
 import { resolvePolicy } from './policy.mjs';
 import { httpError } from './http-error.mjs';
+import { WRITE_STAGES } from './stage.mjs';
 import { takesAddress } from './burst.mjs';
 import { knownNeed } from './needs.mjs';
 import { FILING_RUNBOOK } from './filing.mjs';
@@ -30,11 +31,10 @@ function takeStreamLists(raw) {
 
 // The config file with every lane's outcomes list removed; false when it held none.
 export function dropStreamLists(file) {
-  const raw = JSON.parse(readFileSync(resolve(file), 'utf8'));
-  if (!(raw.lanes ?? []).some(l => l && 'outcomes' in l)) return false;
-  takeStreamLists(raw);
-  writeConfig(file, raw);
-  return true;
+  return !!editConfig(file, raw => {
+    if (!(raw.lanes ?? []).some(l => l && 'outcomes' in l)) return false;
+    takeStreamLists(raw);
+  });
 }
 
 export const DEFAULTS = Object.fromEntries(['port', 'slots', 'sideJobs'].map(k => [k, SCHEMAS.config.properties[k].default]));
@@ -55,6 +55,7 @@ function resolveAdapterPaths(a = {}, base) {
 
 // A job process (job: true) runs from the run's stored runbook snapshot, so it skips a file that does not load and the
 // controller refuses it.
+import { landsChecked } from './design-gate.mjs';
 const DESIGN_FILE = fileURLToPath(new URL('../template/runbooks/design.json', import.meta.url));
 const TEMPLATE_DIR = fileURLToPath(new URL('../template/', import.meta.url));
 function readDir(dir, schema, job, taken = {}) {
@@ -106,8 +107,9 @@ export function loadConfig(file, { job = false } = {}) {
     for (const s of rb.steps.filter(x => x.kind === 'agent')) s.index = join(base, s.index);
   }
   // The design method (template/runbooks/design.json): a board whose runbooks folder never got the file (an install older than the
-  // method) still runs it, from the engine's own copy; its agent steps read the shipped index files the same way.
-  if (!runbooks.design) {
+  // method) still runs it, from the engine's own copy; its agent steps read the shipped index files the same way. So does a board whose
+  // own design.json is older and checks no built page: run as it is, it ends a ticket done with nothing built. Its file stays as it is.
+  if (!landsChecked(runbooks.design)) {
     try {
       runbooks.design = assertValid('runbook', JSON.parse(readFileSync(DESIGN_FILE, 'utf8')));
       // The index files come from the engine's own template folder: an older board's index folder holds none of the design files, so a
@@ -115,6 +117,10 @@ export function loadConfig(file, { job = false } = {}) {
       for (const s of runbooks.design.steps) if (s.kind === 'agent' && s.index) s.index = join(TEMPLATE_DIR, s.index);
     } catch (e) { if (!job) throw e; console.error(`skipping the shipped design runbook: ${e.message}`); }
   }
+  // The design job's quick check is the build job's, until the design runbook names its own.
+  const quick = rb => rb?.steps.find(s => s.run === 'repo.check');
+  const own = quick(runbooks.design), shared = quick(runbooks.build);
+  if (own?.command === 'true' && shared) Object.assign(own, { command: shared.command, ...(shared.timeout && { timeout: shared.timeout }), ...(shared.cwd && { cwd: shared.cwd }) });
   for (const rb of Object.values(runbooks)) for (const s of rb.steps) if (s.kind === 'agent' && s.index) s.index = resolve(base, s.index);
   const workflows = readDir(join(base, cfg.workflows ?? 'workflows'), 'workflow', job, runbooks);
   for (const wf of Object.values(workflows)) {
@@ -135,7 +141,8 @@ export function loadConfig(file, { job = false } = {}) {
     companions: cfg.companions ?? {},
     filing: cfg.filing ?? {},
     spillproof: cfg.spillproof ?? {},
-    chatPlant: cfg.chatPlant ?? {},
+    cards: cfg.cards ?? {},
+    chatPlant: cfg.chatPlant ?? {}, chat: cfg.chat ?? {},
     update: cfg.update ?? {}, learn: cfg.learn ?? {}, strays: cfg.strays ?? {},
     cors: cfg.cors ?? [], proxy: cfg.proxy ?? {}, webhooks: cfg.webhooks ?? {}, limiter: cfg.limiter ?? {},
     screen: cfg.screen?.wordsFile ? { ...cfg.screen, wordsFile: resolve(base, cfg.screen.wordsFile), wordsSources: (cfg.screen.wordsSources ?? []).map(s => resolve(base, s)) } : cfg.screen ?? {},
@@ -183,25 +190,40 @@ export function refuseRepoKeys(raw, was = {}) {
 export const COMPANIONS = ['agent', 'logins', 'cleanup', 'resources'];
 export function settings(file) {
   const raw = JSON.parse(readFileSync(resolve(file), 'utf8'));
-  return { paused: raw.paused === true, companions: Object.fromEntries(COMPANIONS.map(k => [k, raw.companions?.[k] ?? null])) };
+  return { paused: raw.paused === true, cards: { npm: raw.cards?.npm === true, commands: raw.cards?.commands === true, reviews: raw.cards?.reviews === true }, companions: Object.fromEntries(COMPANIONS.map(k => [k, raw.companions?.[k] ?? null])) };
 }
+
+// The npm setup card is on only when this engine's own config file says so; read from the file each time, so a change needs no restart.
+export const npmCardOn = file => settings(file).cards.npm;
 
 export function saveSettings(file, change) {
   if (!change || typeof change !== 'object' || Array.isArray(change)) throw httpError(400, 'body must be an object');
-  const other = Object.keys(change).filter(k => !['paused', 'companions'].includes(k));
+  const other = Object.keys(change).filter(k => !['paused', 'companions', 'cards'].includes(k));
   if (other.length) throw httpError(400, `unknown key: ${other.join(', ')}`);
-  const raw = JSON.parse(readFileSync(resolve(file), 'utf8'));
-  const next = { ...raw, ...change, ...(change.companions && { companions: { ...raw.companions, ...change.companions } }) };
-  try { assertValid('config', next); } catch (e) { throw httpError(400, e.message, { details: e.errors }); }
-  refuseRepoKeys(next, raw);
-  writeConfig(file, next);
+  editConfig(file, raw => {
+    const next = { ...raw, ...change, ...(change.companions && { companions: { ...raw.companions, ...change.companions } }), ...(change.cards && { cards: { ...raw.cards, ...change.cards } }) };
+    refuseRepoKeys(next, raw);
+    return next;
+  });
   return settings(file);
 }
 
-function writeConfig(file, raw) {
-  const tmp = `${resolve(file)}.tmp`;
-  writeFileSync(tmp, JSON.stringify(raw, null, 2) + '\n');
-  renameSync(tmp, resolve(file));
+// The one door for a config write: it reads the file now (never a copy read earlier), lets `change` edit it in place or return a
+// replacement, refuses a result the schema does not accept (400, nothing written) and writes it atomically. `change` returning
+// false writes nothing. `backup` names a copy of the old file to keep. Answers what was written, or false.
+// An old file may still hold lane outcomes lists (handed on at load): they are left in the file, and the schema reads a copy without them.
+const takeLists = raw => { const c = structuredClone(raw); takeStreamLists(c); return c; };
+export function editConfig(file, change, { backup } = {}) {
+  const path = resolve(file), old = readFileSync(path, 'utf8'), raw = JSON.parse(old);
+  const out = change(raw);
+  if (out === false) return false;
+  const next = out ?? raw;
+  try { assertValid('config', takeLists(next)); } catch (e) { throw httpError(400, e.message, { details: e.errors }); }
+  if (backup) writeFileSync(backup, old);
+  const tmp = `${path}.tmp`;
+  writeFileSync(tmp, JSON.stringify(next, null, 2) + '\n');
+  renameSync(tmp, path);
+  return next;
 }
 
 function apiLimits(a = {}) {
@@ -215,26 +237,25 @@ function apiLimits(a = {}) {
 
 export function setLaneMode(file, id, mode) {
   if (!MODES.includes(mode)) throw new Error(`mode must be one of ${MODES.join(', ')}`);
-  const path = resolve(file);
-  const raw = JSON.parse(readFileSync(path, 'utf8'));
-  raw.lanes = withLanes(raw.lanes); // the default workstream is written on its first change
-  const lane = [...raw.lanes, ...(raw.pools ?? [])].find(l => l.id === id);
-  if (!lane) throw new Error(`no lane or pool ${id}`);
-  lane.mode = mode;
-  writeConfig(path, raw);
+  let lane;
+  editConfig(file, raw => {
+    raw.lanes = withLanes(raw.lanes); // the default workstream is written on its first change
+    lane = [...raw.lanes, ...(raw.pools ?? [])].find(l => l.id === id);
+    if (!lane) throw new Error(`no lane or pool ${id}`);
+    lane.mode = mode;
+  });
   return lane;
 }
 
 // POST /api/lanes/:id { slots }: one lane's or pool's slots. The config reload brings it to the scheduler with no restart.
 export function setLaneSlots(file, id, slots) {
   if (!Number.isInteger(slots) || slots < 0 || slots > 1000) throw httpError(400, 'slots must be a whole number, 0 to 1000');
-  const path = resolve(file);
-  const raw = JSON.parse(readFileSync(path, 'utf8'));
-  raw.lanes = withLanes(raw.lanes); // the default workstream is written on its first change
-  const lane = [...raw.lanes, ...(raw.pools ?? [])].find(l => l.id === id);
-  if (!lane) throw httpError(404, `no lane or pool ${id}`);
-  lane.slots = slots;
-  writeConfig(path, raw);
+  const raw = editConfig(file, raw => {
+    raw.lanes = withLanes(raw.lanes); // the default workstream is written on its first change
+    const lane = [...raw.lanes, ...(raw.pools ?? [])].find(l => l.id === id);
+    if (!lane) throw httpError(404, `no lane or pool ${id}`);
+    lane.slots = slots;
+  });
   return layoutOf(raw.lanes, raw.slots ?? DEFAULTS.slots, raw.pools ?? []);
 }
 
@@ -242,40 +263,34 @@ export function setLaneSlots(file, id, slots) {
 // clears it, so the name made from the id comes back. A refused name writes nothing.
 export function setLaneName(file, id, name) {
   if (typeof name !== 'string') throw httpError(400, 'name must be text');
-  const path = resolve(file);
-  const raw = JSON.parse(readFileSync(path, 'utf8'));
-  raw.lanes = withLanes(raw.lanes);
-  const lane = raw.lanes.find(l => l.id === id);
-  if (!lane) throw httpError(404, `no work stream ${id}`);
-  const clean = name.trim(), faults = nameFaults(raw.lanes, id, clean);
-  if (faults.length) throw httpError(400, faults.join('; '), { details: faults });
-  if (clean) lane.name = clean; else delete lane.name;
-  writeConfig(path, raw);
+  const clean = name.trim();
+  editConfig(file, raw => {
+    raw.lanes = withLanes(raw.lanes);
+    const lane = raw.lanes.find(l => l.id === id);
+    if (!lane) throw httpError(404, `no work stream ${id}`);
+    const faults = nameFaults(raw.lanes, id, clean);
+    if (faults.length) throw httpError(400, faults.join('; '), { details: faults });
+    if (clean) lane.name = clean; else delete lane.name;
+  });
   return clean || null;
 }
 
 // PUT /api/config/models { build, review, check, judge, plan, interpret, default }: the model of each kind of job
 // (adapters.agent.models; `default` is adapters.agent.model). Only the named ones change; null takes one out. A refused body
 // writes nothing. Answers the models as written.
-export const MODEL_JOBS = ['build', 'review', 'check', 'judge', 'plan', 'interpret'];
 export const modelsOf = agent => ({ ...(agent?.model && { default: agent.model }), ...agent?.models });
 export function setModelChoices(file, body) {
-  if (!body || typeof body !== 'object' || Array.isArray(body) || !Object.keys(body).length) throw httpError(400, 'body must name at least one job and its model');
-  const path = resolve(file);
-  const raw = JSON.parse(readFileSync(path, 'utf8'));
-  const agent = raw.adapters?.agent;
-  if (!agent) throw httpError(409, 'the config names no agent (adapters.agent)');
-  const models = { ...agent.models };
-  for (const [job, model] of Object.entries(body)) {
-    if (job !== 'default' && !MODEL_JOBS.includes(job)) throw httpError(400, `unknown job: ${job}; use ${[...MODEL_JOBS, 'default'].join(', ')}`);
-    if (model !== null && !(typeof model === 'string' && model.length <= 100 && /^[A-Za-z0-9][A-Za-z0-9._[\]-]*$/.test(model))) throw httpError(400, `${job} must be a model name, or null`);
-    if (job === 'default') { if (model === null) delete agent.model; else agent.model = model; }
-    else if (model === null) delete models[job]; else models[job] = model;
-  }
-  if (Object.keys(models).length) agent.models = models; else delete agent.models;
-  try { assertValid('config', raw); } catch (e) { throw httpError(400, e.message, { details: e.errors }); }
-  writeConfig(path, raw);
-  return agent;
+  // The body's shape (known jobs, a model name or null, at least one) is the spec's: the router checks it before this runs.
+  return editConfig(file, raw => {
+    const agent = raw.adapters?.agent;
+    if (!agent) throw httpError(409, 'the config names no agent (adapters.agent)');
+    const models = { ...agent.models };
+    for (const [job, model] of Object.entries(body)) {
+      if (job === 'default') { if (model === null) delete agent.model; else agent.model = model; }
+      else if (model === null) delete models[job]; else models[job] = model;
+    }
+    if (Object.keys(models).length) agent.models = models; else delete agent.models;
+  }).adapters.agent;
 }
 
 // PUT /api/lanes/order { ids }: the order the app lists the work streams in, every lane id once. Only laneOrder is written, so
@@ -283,57 +298,53 @@ export function setModelChoices(file, body) {
 export function saveLaneOrder(file, body) {
   const ids = body?.ids;
   if (!Array.isArray(ids) || !ids.every(id => typeof id === 'string')) throw httpError(400, 'ids must be a list of lane ids');
-  const path = resolve(file);
-  const raw = JSON.parse(readFileSync(path, 'utf8'));
-  const known = withLanes(raw.lanes).map(l => l.id);
-  const problems = [
-    ...ids.filter((id, i) => ids.indexOf(id) !== i).map(id => `lane ${id} is named twice`),
-    ...ids.filter(id => !known.includes(id)).map(id => `no lane ${id}`),
-    ...known.filter(id => !ids.includes(id)).map(id => `lane ${id} is missing`),
-  ];
-  if (problems.length) throw httpError(400, problems.join('; '), { details: problems });
-  raw.laneOrder = ids;
-  writeConfig(path, raw);
+  editConfig(file, raw => {
+    const known = withLanes(raw.lanes).map(l => l.id);
+    const problems = [
+      ...ids.filter((id, i) => ids.indexOf(id) !== i).map(id => `lane ${id} is named twice`),
+      ...ids.filter(id => !known.includes(id)).map(id => `no lane ${id}`),
+      ...known.filter(id => !ids.includes(id)).map(id => `lane ${id} is missing`),
+    ];
+    if (problems.length) throw httpError(400, problems.join('; '), { details: problems });
+    raw.laneOrder = ids;
+  });
   return ids;
 }
 
 export function saveLanes(file, body) {
-  const path = resolve(file);
   if (!KEYS.includes(body?.key)) throw httpError(400, `key must be one of ${KEYS.join(', ')}`);
   if (!Array.isArray(body.lanes)) throw httpError(400, 'lanes must be a list');
-  const raw = JSON.parse(readFileSync(path, 'utf8'));
-  const old = Object.fromEntries([...(raw.lanes ?? []), ...(raw.pools ?? [])].map(x => [x.id, x]));
-  // A lane by label (no key) cannot be written as a row: the editor would give it a key, and drop its rank, min and jobs.
-  for (const l of raw.lanes ?? []) if (byLabel(l)) throw httpError(400, `lane ${l.id} is a lane by label: edit the config file, this editor would drop its rank, min and jobs`);
-  const keep = id => Object.fromEntries(['description', 'abilities', 'mode', 'name'].filter(k => old[id]?.[k] !== undefined).map(k => [k, old[id][k]]));
-  const other = body.lanes.find(l => l?.key !== undefined && l.key !== body.key);
-  if (other) throw httpError(400, `lanes mix key kinds: ${body.key} and ${other.key}; use one kind per install`);
-  raw.lanes = body.lanes.map(l => ({ id: l?.id, ...(l?.catchAll ? { catchAll: true } : { key: body.key, values: l?.values }), slots: l?.slots, ...keep(l?.id) }));
-  raw.pools = (body.pools ?? []).map(p => ({ id: p?.id, jobs: p?.jobs, slots: p?.slots, ...keep(p?.id) }));
-  delete raw.slots; // the machine total is the sum of the slots
-  try { assertValid('config', raw); } catch (e) { throw httpError(400, e.message, { details: e.errors }); }
-  const problems = checkLanes(raw.lanes, raw.pools);
-  if (problems.length) throw httpError(400, problems.join('; '), { details: problems });
-  writeConfig(path, raw);
+  const raw = editConfig(file, raw => {
+    const old = Object.fromEntries([...(raw.lanes ?? []), ...(raw.pools ?? [])].map(x => [x.id, x]));
+    // A lane by label (no key) cannot be written as a row: the editor would give it a key, and drop its rank, min and jobs.
+    for (const l of raw.lanes ?? []) if (byLabel(l)) throw httpError(400, `lane ${l.id} is a lane by label: edit the config file, this editor would drop its rank, min and jobs`);
+    const keep = id => Object.fromEntries(['description', 'abilities', 'mode', 'name'].filter(k => old[id]?.[k] !== undefined).map(k => [k, old[id][k]]));
+    const other = body.lanes.find(l => l?.key !== undefined && l.key !== body.key);
+    if (other) throw httpError(400, `lanes mix key kinds: ${body.key} and ${other.key}; use one kind per install`);
+    raw.lanes = body.lanes.map(l => ({ id: l?.id, ...(l?.catchAll ? { catchAll: true } : { key: body.key, values: l?.values }), slots: l?.slots, ...keep(l?.id) }));
+    raw.pools = (body.pools ?? []).map(p => ({ id: p?.id, jobs: p?.jobs, slots: p?.slots, ...keep(p?.id) }));
+    delete raw.slots; // the machine total is the sum of the slots
+    try { assertValid('config', raw); } catch (e) { throw httpError(400, e.message, { details: e.errors }); }
+    const problems = checkLanes(raw.lanes, raw.pools);
+    if (problems.length) throw httpError(400, problems.join('; '), { details: problems });
+  });
   return layoutOf(raw.lanes, 0, raw.pools);
 }
 
 // PUT /api/statuses: the tracker's status overrides (adapters.tracker.states) replaced by the body, which holds only what
 // differs from the adapter's defaults. `in`: a status name to a meaning; `out`: a write to a status name, or null for none.
-const WRITE_STAGES = ['ready', 'running', 'waiting', 'done', 'stopped'];
 export function saveStates(file, body) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw httpError(400, 'body must be an object');
   const other = Object.keys(body).filter(k => !['in', 'out'].includes(k));
   if (other.length) throw httpError(400, `unknown key: ${other.join(', ')}`);
   const badOut = Object.entries(body.out ?? {}).filter(([k, v]) => !WRITE_STAGES.includes(k) || !(v === null || (typeof v === 'string' && v.trim())));
   if (badOut.length) throw httpError(400, `out takes ${WRITE_STAGES.join(', ')}, each a status name or null: ${badOut.map(([k]) => k).join(', ')}`);
-  const raw = JSON.parse(readFileSync(resolve(file), 'utf8'));
-  const t = raw.adapters?.tracker;
-  if (!t || t.kind === 'local') throw httpError(409, 'the config names no outside tracker');
   const states = Object.fromEntries(['in', 'out'].filter(k => Object.keys(body[k] ?? {}).length).map(k => [k, body[k]]));
-  if (Object.keys(states).length) t.states = states; else delete t.states;
-  try { assertValid('config', raw); } catch (e) { throw httpError(400, e.message, { details: e.errors }); }
-  writeConfig(file, raw);
+  editConfig(file, raw => {
+    const t = raw.adapters?.tracker;
+    if (!t || t.kind === 'local') throw httpError(409, 'the config names no outside tracker');
+    if (Object.keys(states).length) t.states = states; else delete t.states;
+  });
   return states;
 }
 

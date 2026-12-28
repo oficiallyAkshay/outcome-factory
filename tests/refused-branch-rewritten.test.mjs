@@ -1,5 +1,5 @@
-// A private word in a commit the branch already holds goes back to the build marked `rewrites`, so the step runs in a local cell (the
-// other machine and a Railway cell refuse the force push it needs). And the engine never settles a question with a choice that has
+// A private word in a commit the branch already holds goes back to the build marked `rewrites`, so the run fails on the place it is at
+// (the other machine refuses the force push it needs) and goes to the next place by the rule. And the engine never settles a question with a choice that has
 // the engine act on the branch: no code does that act.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -12,9 +12,10 @@ import { screened } from '../src/engine.mjs';
 import { executeRun, bundleOf } from '../src/runner.mjs';
 import { raise, settleChoice } from '../src/questions.mjs';
 import { engineAct, engineActs } from '../src/choice-rules.mjs';
-import { placeRun, rewriteDue, burstOk } from '../src/place.mjs';
+import { placeRun, rewriteDue, railwayFits } from '../src/place.mjs';
 import { local } from '../adapters/tracker/local.mjs';
-import { remoteOf, PLACE, STAYWHY } from '../adapters/agent/remote.mjs';
+import { remoteOf, PLACE } from '../adapters/agent/remote.mjs';
+import { failedAt } from '../adapters/agent/cells.mjs';
 
 const WORD = 'zebracorn';
 const build = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'build.md' }, { id: 'push', kind: 'code', run: 'github.push', retries: 1, onFail: 'make', maxRedo: 2, with: { branch: 'of/W-1' } }] };
@@ -43,28 +44,27 @@ const twoCommits = [`\0${'a'.repeat(40)}`, 'A Builder <noreply@example.invalid>'
   `\0${'b'.repeat(40)}`, 'A Builder <noreply@example.invalid>', 'A Builder <noreply@example.invalid>', 'Add the index', '\0\0',
   'diff --git a/docs/index.md b/docs/index.md', '--- a/docs/index.md', '+++ b/docs/index.md', '@@ -1 +1 @@', '+The guide.'].join('\n');
 
-test('a hit in the text of an earlier commit sends the step to a local cell, never to the other machine or a Railway cell', async () => {
+test('a hit in the text of an earlier commit fails the run on the other machine, and the rule sends it on to a Railway cell', async () => {
   const root = mkdtempSync(join(tmpdir(), 'of-rewrites-'));
   const hub = { diff: async () => twoCommits, push: async () => assert.fail('nothing is pushed') };
   const { db, run, go } = world(hub, root);
   // The build ran on the other machine, and a Railway cell stands free.
   db.kv(`${PLACE}${run}`, 'remote');
-  db.kv('burst-cell:c1', JSON.stringify({ id: 'c1', state: 'up', url: 'http://cell.invalid', run: null }));
+  db.kv('burst:cell:c1', JSON.stringify({ id: 'c1', state: 'up', url: 'http://cell.invalid', run: null }));
   const res = await go();
   assert.equal(res.redo, 'make', JSON.stringify(res));
   const sent = db.entries('W-1', 'instruction').find(e => e.key.startsWith('screen-words:'));
   assert.equal(sent.body.rewrites, true, 'the send-back is marked as a rewrite of the branch');
   assert.match(sent.body.text, /commit aaaaaaa file docs\/guide\.md/);
-  assert.notEqual(db.kv(`${STAYWHY}${run}`), null, 'the run leaves the other machine and stays here');
+  assert.deepEqual(failedAt(db, run).map(f => f.at), ['other'], 'the run failed on the other machine');
+  assert.equal(db.kv(`${PLACE}${run}`), null, 'and left it');
   assert.equal(rewriteDue(db, 'W-1'), true);
   assert.equal(db.entries('W-1', 'question').length, 0);
-  // A new run of the ticket, while no build took the instruction: a local cell, though the other machine and a burst cell are free.
+  // The run itself goes on at the next place, a Railway cell; nothing is stored on the ticket, so a new run starts at the first place.
   const t = db.ticket('W-1');
-  assert.equal(burstOk(db, t, remote), false, 'no Railway cell takes it');
-  assert.equal(placeRun(db, t, { remote, total }), 'local');
-  assert.equal(placeRun(db, t, { remote, total, full: true }), null, 'with no local cell free it waits; it never goes to a Railway cell');
-  db.addEntry({ ticket: 'W-1', kind: 'instruction', key: `g:${sent.key}`, body: { given: sent.key, run, step: 'build/make' } });
-  assert.equal(placeRun(db, t, { remote, total }), 'remote', 'once a build took it, the ticket may run there again');
+  assert.equal(railwayFits(db, t, remote, 0, run), true, 'the next place of the run is a Railway cell');
+  assert.equal(placeRun(db, t, { remote, total, run }), 'burst');
+  assert.equal(placeRun(db, t, { remote, total }), 'remote', 'a new run of the ticket failed nowhere');
   rmSync(root, { recursive: true, force: true });
 });
 

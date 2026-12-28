@@ -321,3 +321,14 @@ test('a look that nothing holds back and that does not start still raises the qu
   assert.equal(await missedLooks(db, {}, {}, undefined, 0, () => false, () => false), 1);
   assert.equal(questions().length, 1);
 });
+
+test('an old pass-over mark does not hide the question when a free slot did not start the look', async () => {
+  const { db, clock, state, engine, questions, pass } = install();
+  const c = engine();
+  await pass(c);
+  db.kv('pickwait:G', clock.now); // a mark left by an earlier pass; no pass of this tick found the watcher without a slot
+  state.look = () => new Promise(() => {});
+  clock.now = T0 + 121 * MIN;
+  await c.tick();
+  assert.equal(questions().length, 1, 'the stale mark is no proof that the look waits for a slot');
+});

@@ -1,0 +1,1 @@
+A culprit answer that comes after its red main repair ticket is now written on that ticket, for its first failed commit and for each commit added later as "Main failed again". The ticket closes on "did not repeat" only when every failed commit it holds has that answer or a passing rerun, and an answer that matches no repair ticket is logged with its failed commit and run.

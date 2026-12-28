@@ -60,7 +60,7 @@ export async function guarded(db, { name, target, settings = null, signIn = 'log
     // A refusal is held and the inputs differ: the call is allowed again, and the log says what allowed it.
     if (held != null && !quiet) {
       release();
-      const was = JSON.parse(db.kv(`${PARTS}${id}`) ?? 'null');
+      const was = db.kvJson(`${PARTS}${id}`);
       allowed({ db, call: name, target }, !was ? 'inputs changed' : was.start !== parts.start ? 'engine start' : was.settings !== parts.settings ? 'settings changed' : 'sign-in changed');
     }
   } catch {}
@@ -76,7 +76,7 @@ export async function guarded(db, { name, target, settings = null, signIn = 'log
       if (e) {
         const untried = lender && e.signIn === 'login' && !e.lentTried, answer = String(e.message ?? e).slice(0, 300) + (e.status && !String(e.message ?? '').includes(String(e.status)) ? ` (answered ${e.status})` : '');
         try {
-          db.kv(store, hash); db.kv(`${PARTS}${id}`, JSON.stringify(parts));
+          db.kv(store, hash); db.kvJson(`${PARTS}${id}`, parts);
           const text = `${name} of ${target} was refused: ${answer}. ${untried ? 'The engine holds another sign-in for this kind of call that was not tried. ' : ''}Give the permission or fix the setting. The engine asks again after a settings change, its next start or Try again.`;
           // The same answer to a call made again (an engine start, a settings change) is no new refusal: the alarm that stands keeps its count.
           const same = retried && db.alarms().some(a => a.key === refusedKey(name, target) && a.text === text);

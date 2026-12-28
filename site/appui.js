@@ -175,7 +175,7 @@
     if (p.pts.length > keep) p.pts.splice(0, p.pts.length - keep);
     var px = c.clientWidth || 23, W = Math.round(px * 2);
     if (c.width !== W) c.width = c.height = W;
-    var col = getComputedStyle(c).getPropertyValue('--acc').trim() || '#E0A458';
+    var col = getComputedStyle(c).getPropertyValue('--acc').trim() || getComputedStyle(document.documentElement).getPropertyValue('--of-amber').trim();
     var g = c.getContext('2d'), m = W * 0.46;
     g.clearRect(0, 0, W, W); g.strokeStyle = col; g.lineCap = 'round'; g.lineJoin = 'round';
     for (i = 1; i < p.pts.length; i++) {
@@ -488,7 +488,7 @@
     return opts;
   }
   var PLACEHOLDER = function (hero) { // a neutral inline picture for compare questions: data URI, no request
-    var s = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 520 300"><rect width="520" height="300" fill="#0D1117"/><rect x="40" y="36" width="140" height="12" rx="4" fill="#2a2e36"/>' + (hero ? '<rect x="40" y="70" width="440" height="90" rx="8" fill="#E0A458"/>' : '') + '<rect x="40" y="' + (hero ? 180 : 70) + '" width="360" height="10" rx="4" fill="#3a3e46"/><rect x="40" y="' + (hero ? 200 : 90) + '" width="300" height="10" rx="4" fill="#3a3e46"/></svg>';
+    var s = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 520 300"><rect width="520" height="300" fill="' + ofc('0d1117') + '"/><rect x="40" y="36" width="140" height="12" rx="4" fill="' + ofc('2a2e36') + '"/>') + (hero ? '<rect x="40" y="70" width="440" height="90" rx="8" fill="' + getComputedStyle(document.documentElement).getPropertyValue('--of-amber').trim() + '"/>' : '') + '<rect x="40" y="' + (hero ? 180 : 70) + ('" width="360" height="10" rx="4" fill="' + ofc('3a3e46') + '"/><rect x="40" y="') + (hero ? 200 : 90) + ('" width="300" height="10" rx="4" fill="' + ofc('3a3e46') + '"/></svg>');
     return 'data:image/svg+xml;utf8,' + encodeURIComponent(s);
   };
 

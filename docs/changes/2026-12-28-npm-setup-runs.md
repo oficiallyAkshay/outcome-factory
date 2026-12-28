@@ -1,0 +1,1 @@
+The npm setup runs as one engine action: it signs in to npm, claims the name, adds the trusted publisher and starts the release, keeps each finished step, and removes its temporary sign-in when it ends, fails or stops. The owner's press starts it, never a build.

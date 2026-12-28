@@ -1,0 +1,1 @@
+The tab relay now works with a Playwright `connectOverCDP` script: it answers the browser-wide download setting and the browser's own target info that Playwright sends at connect, without changing the browser, and it passes on the attach event of a tab the run just made before the answer that made it. Reading cookies through the relay is still refused.

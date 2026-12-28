@@ -1,6 +1,6 @@
-# Release notes: words, pictures and walkthrough
+# Release notes: words and pictures
 
-How a release note is written, drawn and walked through. Every feature that changes what a user can do writes its note to this guide. The worked examples are the five pictures of the 0.12 to 0.20 notes (the What's new benchmark, owner 2026-12-12).
+How a release note is written and drawn. Every feature that changes what a user can do writes its note to this guide. The worked examples are the five pictures of the 0.12 to 0.20 notes (the What's new benchmark, owner 2026-12-12).
 
 ## The point
 
@@ -54,7 +54,7 @@ The five pictures of the benchmark, one file each in [illustrations/](illustrati
 
 ### The kept notes of 0.9, 0.21 to 0.31 and the app
 
-Each kept note after the benchmark has its own picture, drawn to the same rules. Its rewrite in `scripts/note-rewrites.json` names the picture and the walkthrough steps. A control outside the app window (the menu bar) cannot be marked by a step: its note says `Steps: none, <where the control is>`, the sentence says the place, and the note has no walkthrough.
+Each kept note after the benchmark has its own picture, drawn to the same rules. Its rewrite in `scripts/note-rewrites.json` names the picture. A control outside the app window (the menu bar) cannot be marked by a step: its note says `Steps: none, <where the control is>`, the sentence says the place, and the note has no walkthrough.
 
 | Note | Picture | Kind | What it shows |
 | -- | -- | -- | -- |
@@ -80,17 +80,11 @@ Cut instead of drawn: the 0.17 live impact note repeats the done report note (me
 * A card is the picture, the title, the sentence, the version and Show me.
 * The header is the back link and "What's new" only.
 
-## Walkthrough
-
-* Show me opens the note's detail: the big picture, the version, the day, where it lives, the title, the sentence, "Show me in the app", and "n of N" with arrows.
-* Show me in the app goes to the page, marks the real control and shows a small card beside it with the step, Skip and Next.
-* A step that asks the user to do something moves on by itself when they do it (open an outcome, pick Stop sign, open Statuses). The user is never left on a step after doing it.
-
 ## Checks (a note merges when they pass)
 
 The gate's `note` job (`scripts/note-check.mjs`) draws the pull request's note on the What's new page beside the five benchmark notes ([notes.json](illustrations/notes.json)), at three widths (1440, 1000 and 700 px wide), and fails it on any of these. No owner looks at it.
 
-* every note has a title, a sentence, a picture and a walkthrough;
+* every note has a title, a sentence and a picture;
 * no picture is a recording, a terminal or a raster screenshot of a whole screen;
 * no outline or ring round a focus in a picture; one accent colour;
 * the drawing leaves room on the dot grid (bleed on one edge only);
@@ -99,7 +93,5 @@ The gate's `note` job (`scripts/note-check.mjs`) draws the pull request's note o
 * one amber mark: amber shapes and words that sit close together (within 60 units of the 640 wide picture) are one mark, and a second mark further off fails, counted as separate shapes or words and not as colours;
 * at most 16 words drawn as text (the most any benchmark or kept picture draws): the real section headings and the few words the note is about, every other word a grey bar;
 * every card in a row is the same height;
-* each walkthrough step's control exists: its target marks a control in [app-controls.html](app-controls.html), the app's controls as the app draws them. A step that marks a new control adds that control there;
-* each step that asks the user to do something (an action verb anywhere in its text: open, click, pick, press, select, tap, hover, hold, drag, write, choose or turn on, or a key combination such as Cmd+Z) has an `until` that names an action the app reports: `"click"` on a control the app reports a click on, or a part that shows once the action is done. An action with no part of its own (a text size, Cmd+Z, a Cmd+drag box, a dragged card, a kept note, a hovered line, Check now, Send report) marks the page, so its `until` is `[data-did~="<name>"]`. The list of actions is kept in [app-actions.json](app-actions.json), from the app's walkthrough; a step for a new action adds it there. A step that only tells says no ask ("A change takes effect at once", not "Your pick takes effect").
 
 Back to the [plain-writing guide](../plain-writing.md)

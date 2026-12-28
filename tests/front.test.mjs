@@ -31,8 +31,12 @@ async function rig({ stall = false } = {}) {
   await listen(front, [0, '127.0.0.1']);
   front.start();
   const port = front.address().port;
-  return { db, port, front, hold: () => { let go; hold = new Promise(r => { go = r; }); return () => { hold = null; go(); }; },
-    async stop() { front.close(); wrapped.close(); api.close(); front.closeAllConnections?.(); wrapped.closeAllConnections?.(); db.close(); rmSync(dir, { recursive: true, force: true }); } };
+  return { db, port, front, wrapped, hold: () => { let go; hold = new Promise(r => { go = r; }); return () => { hold = null; go(); }; },
+    async stop() {
+      const closed = new Promise(ok => front.close(ok)); // calls back once the front's helper thread has ended
+      wrapped.close(); api.close(); front.closeAllConnections?.(); wrapped.closeAllConnections?.();
+      await closed; db.close(); rmSync(dir, { recursive: true, force: true });
+    } };
 }
 
 test('a request with no token is refused at the front and never reaches the engine', async () => {
@@ -115,23 +119,57 @@ test('with the engine held for 10 seconds, every list read is still answered wit
   } finally { await r.stop(); }
 });
 
-test('the page files are the front\'s own, and the token is put in the page', async () => {
+test('the page files are the front\'s own, and the token is never put in the page', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'of-web-'));
   writeFileSync(join(dir, 'index.html'), '<html><head></head><body>hi</body></html>');
   const socket = join(dir, 'none.sock'), front = createFront({ socket, token: TOKEN, web: dir, log: () => {} });
   await listen(front, [0, '127.0.0.1']);
   try {
     const page = await call(front.address().port, '/');
-    assert.equal(page.status, 200); assert.match(page.body, new RegExp(`of-token" content="${TOKEN}`));
+    assert.equal(page.status, 200); assert.equal(page.body, '<html><head></head><body>hi</body></html>'); assert.ok(!page.body.includes('of-token') && !page.body.includes(TOKEN));
     assert.equal((await call(front.address().port, '/../x')).status, 404);
-    assert.equal((await call(front.address().port, '/api/tickets', { headers: auth })).status, 502); // no engine behind: said so, not hung
+    assert.equal((await call(front.address().port, '/api/tickets', { headers: auth })).status, 503); // no engine behind: said so (engine away), not hung
   } finally { front.close(); rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('the reader change ships off and has its own live reading', () => {
+test('the reader change has its own live reading', () => {
   assert.ok(CHANGES.includes('reader'));
   assert.equal(READERS.reader({ front: 1, slowReads: 0, bytes: 1e6 }).ok, true);
   assert.equal(READERS.reader({ front: 1, slowReads: 1, bytes: 1e6 }).ok, false);
   const dir = mkdtempSync(join(tmpdir(), 'of-trial-r-'));
   try { assert.equal(trialGuard({ file: join(dir, 't.json'), root: '.' }).active('reader'), false); } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('the front calls back from close only once its helper thread has ended, so no message port of it is left open', async () => {
+  const ports = () => process.getActiveResourcesInfo().filter(r => r === 'MessagePort').length;
+  const before = ports();
+  const r = await rig();
+  try {
+    assert.equal((await call(r.port, '/api/tickets', { headers: auth })).status, 200);
+    assert.ok(ports() > before, 'the helper thread holds a message port while it runs');
+    const left = await new Promise(ok => { r.front.close(() => ok(ports())); r.front.closeAllConnections(); });
+    assert.equal(left, before, 'no message port of the helper is open when close calls back');
+  } finally { await r.stop(); }
+});
+
+test('with the engine away the front answers a list from its last answer and says so, and refuses a save at once', async () => {
+  const r = await rig();
+  try {
+    const first = await call(r.port, '/api/tickets', { headers: auth });
+    assert.equal(first.status, 200);
+    assert.equal(first.headers['x-engine-away'], undefined);
+    r.wrapped.close(); r.wrapped.closeAllConnections?.();
+    const down = await call(r.port, '/api/alive', { headers: auth });
+    assert.equal(down.status, 503);
+    assert.equal(JSON.parse(down.body).engineAway, true);
+    const read = await call(r.port, '/api/tickets', { headers: auth });
+    assert.equal(read.status, 200);
+    assert.equal(read.headers['x-engine-away'], 'true');
+    assert.ok(Date.parse(read.headers['x-engine-away-since']) > 0);
+    const t = Date.now();
+    const save = await call(r.port, '/api/goals', { method: 'POST', headers: { ...auth, 'content-type': 'application/json' }, body: '{"text":"x"}' });
+    assert.equal(save.status, 503);
+    assert.equal(JSON.parse(save.body).engineAway, true);
+    assert.ok(Date.now() - t < 200);
+  } finally { await r.stop(); }
 });

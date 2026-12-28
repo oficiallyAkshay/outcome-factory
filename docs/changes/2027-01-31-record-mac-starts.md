@@ -1,0 +1,1 @@
+A start of a run that needs a Mac now leaves one record with its Mac and whether it waited for the engine Mac while the other Mac had a free slot, and `slots check --mac-starts` prints the count of starts since the last such wait.

@@ -14,8 +14,8 @@ const file = cfg => join(dirname(cfg.db), 'webhooks.json');
 export function secrets(cfg) { try { return JSON.parse(readFileSync(file(cfg), 'utf8')); } catch { return null; } }
 
 // A second register keeps the secrets it made before, so the webhooks already made still verify, and brings a webhook that is there
-// up to date in place of a second one. GitHub's secret is saved first, so a stop in the middle leaves no webhook whose secret is lost; Linear's is
-// saved once its webhook is made, because its secret alone slows the tracker pull. A repository that refuses does not stop the others.
+// up to date in place of a second one. GitHub's secret is saved first, so a stop in the middle leaves no webhook whose secret is lost; Linear's waits under a pending key until every team has its webhook, because its secret alone slows
+// the tracker pull. A repository that refuses does not stop the others.
 export async function register(cfg, { tracker, kernel = processKernel(), limiter = null, secret = () => randomBytes(32).toString('hex') } = {}) {
   const bare = u => u?.replace(/\/+$/, ''), base = bare(cfg.webhooks?.publicUrl), door = bare(cfg.webhooks?.githubUrl) ?? base;
   if (!door) throw new Error('set webhooks.publicUrl or webhooks.githubUrl in the config: the public address that reaches this engine');
@@ -26,7 +26,13 @@ export async function register(cfg, { tracker, kernel = processKernel(), limiter
   if (slugs.length) s.github ??= secret();
   const save = () => { mkdirSync(dirname(cfg.db), { recursive: true }); writeFileSync(file(cfg), JSON.stringify(s), { mode: 0o600 }); };
   save();
-  if (toLinear) { const mine = s.linear ?? secret(); await tracker.webhook(`${base}/hooks/linear`, mine); s.linear = mine; save(); made.push('linear'); }
+  // The Linear secret waits under linearPending until every team has its webhook: a failure on one team still leaves the secret the made ones sign with, and the next run signs them all with it.
+  if (toLinear) {
+    const mine = s.linear ?? s.linearPending ?? secret();
+    if (!s.linear) { s.linearPending = mine; save(); }
+    await tracker.webhook(`${base}/hooks/linear`, mine);
+    s.linear = mine; delete s.linearPending; save(); made.push('linear');
+  }
   const url = `${door}/hooks/github`;
   const refused = [];
   for (const github of slugs) try {

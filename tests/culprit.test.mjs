@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { parseFailed, splitRerun, runCheck, shardHolding, pickRange, findCulprit, investigate, annotation, rangeEntries, label, newerGreen, testedPasses } from '../scripts/culprit.mjs';
+import { parseFailed, splitRerun, runCheck, shardHolding, pickRange, findCulprit, investigate, annotation, rangeEntries, firstFailing, label, newerGreen, readHistory, HISTORY } from '../scripts/culprit.mjs';
 
 const workflow = readFileSync(fileURLToPath(new URL('../.github/workflows/culprit.yml', import.meta.url)), 'utf8');
 
@@ -22,6 +22,11 @@ const ioOf = ({ files = FILES, failing = [], scripts = true } = {}) => {
     },
   };
 };
+
+// One side of the GraphQL answer: each commit with what its gate run gave.
+const historyOf = (h) => ({ history: { nodes: Object.entries(h).map(([oid, gate], i) => ({ oid, statusCheckRollup: gate === 'none' ? null : { contexts: { nodes: [{},
+  { databaseId: i * 10 + 1, name: 'test (ubuntu-latest, 22, 1/5)', status: 'COMPLETED', conclusion: gate === 'skipped' ? 'SKIPPED' : gate === 'success' ? 'SUCCESS' : 'FAILURE' },
+  { databaseId: i * 10 + 2, name: 'gate', status: gate === 'waiting' ? 'QUEUED' : 'COMPLETED', conclusion: gate === 'waiting' ? null : gate === 'skipped' ? 'SUCCESS' : gate.toUpperCase() }] } } })) } });
 
 // A history: P passed; A, B, C came after it; C failed. B breaks the test "parses a row".
 const history = { failed: 'C', commits: ['C', 'B', 'A', 'P', 'O'], passed: ['P', 'O'], breaks: { B: ['parses a row'], C: ['parses a row'] } };
@@ -119,11 +124,55 @@ test('the pack steps are run again as the gate runs them', async () => {
   assert.deepEqual(io.calls, [['node', 'scripts/leak-scan.mjs'], ['npm', 'pack', '--dry-run']]);
 });
 
-test('no earlier pass in reach is a fault, and the result count must match', () => {
-  assert.throws(() => pickRange(['C', 'B', 'A'], []), /no commit that passed/);
-  assert.throws(() => pickRange(['C', 'B', 'P'], ['P'], 2), /no commit that passed/);
-  assert.throws(() => findCulprit({ failed: 'C', order: ['A', 'B'], checks: [check], results: [{ sha: 'A', reproduced: false }] }), /expected/);
-  assert.equal(rangeEntries(['A', 'B'], [check, check]).length, 4);
+test('no tested pass in the look-back widens the range to every commit it reaches', async () => {
+  assert.deepEqual(pickRange(['C', 'B', 'A'], []), ['A', 'B']);
+  assert.deepEqual(pickRange(['C', 'B', 'P'], ['P'], 2), ['B']);
+  // The look-back holds only passes that skipped their tests (not tested) and cancelled runs (not passed): no pass is left.
+  const commits = ['C', 'B', 'A', 'S1', 'S2'];
+  const order = pickRange(commits, readHistory(historyOf({ C: 'failure', B: 'cancelled', A: 'cancelled', S1: 'skipped', S2: 'skipped' })).tested);
+  assert.deepEqual(order, ['S2', 'S1', 'A', 'B']);
+  const at = atOf({ breaks: { A: ['parses a row'], B: ['parses a row'], C: ['parses a row'] } });
+  assert.equal((await investigate({ failed: 'C', checks: [check], order, again: (c) => at('C', c), at })).culprit, 'A');
+  const none = atOf({ breaks: {} });
+  assert.equal((await investigate({ failed: 'C', checks: [check], order, again: async () => true, at: none })).culprit, 'C');
+});
+
+test('the result count must match', () => {
+  assert.throws(() => findCulprit({ failed: 'C', order: ['A', 'B'], checks: [check], results: [] }), /expected/);
+  assert.equal(rangeEntries(['A', 'B'], [check, check]).length, 2, 'one machine for each check');
+  assert.deepEqual(rangeEntries([], [check]), []);
+  assert.equal(findCulprit({ failed: 'C', order: [], checks: [check], results: [] }), 'C');
+  assert.equal(findCulprit({ failed: 'C', order: ['A', 'B'], checks: [check, check], results: [{ first: 'B' }, { first: 'A' }] }), 'A', 'the earliest break of two checks');
+});
+
+test('the search halves the range: 99 commits take 7 asks, and every place of the break is found', async () => {
+  const order = Array.from({ length: 99 }, (_, i) => `c${i}`);
+  for (let bad = 0; bad <= 99; bad++) {
+    let asks = 0;
+    assert.equal(await firstFailing(order, async (sha) => { asks++; return order.indexOf(sha) >= bad; }), order[bad] ?? null);
+    assert.ok(asks <= 7, `${asks} asks`);
+  }
+  assert.equal(await firstFailing([], async () => true), null);
+});
+
+test('range checks out each commit it asks, on a clean tree, and writes the first that fails', async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, readFileSync: read } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { spawnSync, execFileSync } = await import('node:child_process');
+  const dir = mkdtempSync(join(tmpdir(), 'culprit-range-')), sub = join(dir, 'sub');
+  mkdirSync(join(sub, 'scripts'), { recursive: true });
+  const git = (...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t', ...a], { cwd: sub, encoding: 'utf8' }).trim();
+  git('init', '-q');
+  const order = [0, 1, 2, 3, 4].map((n) => {
+    // Each run leaves a file behind; a run that meets one fails, unless the tree was cleaned. The break is commit 3.
+    writeFileSync(join(sub, 'scripts/leak-scan.mjs'), `import { existsSync, writeFileSync } from 'node:fs';\nif (existsSync('left-${n}')) process.exit(0);\nif (existsSync('left')) process.exit(1);\nwriteFileSync('left-${n}', ''); writeFileSync('left', '');\nprocess.exit(${n >= 3 ? 1 : 0});\n`);
+    git('add', '.'); git('commit', '-qm', `c${n}`);
+    return git('rev-parse', 'HEAD');
+  });
+  const r = spawnSync('node', [fileURLToPath(new URL('../scripts/culprit.mjs', import.meta.url)), 'range', join(dir, 'out/r.json')], { cwd: sub, encoding: 'utf8', env: { ...process.env, CHECK: JSON.stringify({ job: 'pack', os: 'ubuntu-latest', node: 22, step: 'leak' }), ORDER: JSON.stringify(order), ENTRY: '1' } });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(JSON.parse(read(join(dir, 'out/r.json'), 'utf8')), { i: 1, first: order[3] });
 });
 
 test('the answer is one line of JSON in an error annotation titled broken-by', () => {
@@ -135,12 +184,13 @@ test('the answer is one line of JSON in an error annotation titled broken-by', (
 
 test('the workflow runs after the gate on main, names the failed commit and has no job named gate, test or pack', () => {
   assert.match(workflow, /workflow_run: \{ workflows: \[gate\], types: \[completed\], branches: \[main\] \}/);
-  assert.match(workflow, /^run-name: culprit of \$\{\{ github\.event\.workflow_run\.head_sha \}\}$/m);
+  assert.match(workflow, /^run-name: culprit of \$\{\{ github\.event\.workflow_run\.head_sha \|\| inputs\.sha \}\}$/m);
   assert.match(workflow, /workflow_run\.event == 'push' && github\.event\.workflow_run\.conclusion == 'failure'/);
   const jobs = [...workflow.slice(workflow.indexOf('\njobs:')).matchAll(/^  ([\w-]+):$/gm)].map((m) => m[1]);
-  assert.deepEqual(jobs, ['plan', 'again', 'decide', 'range', 'range-macos', 'culprit']);
+  assert.deepEqual(jobs, ['plan', 'again', 'decide', 'range', 'culprit']);
   for (const bad of ['gate', 'test', 'pack']) assert.ok(!jobs.includes(bad), bad);
-  assert.match(workflow, /max-parallel: 2/);
+  assert.match(workflow, /timeout-minutes: 75/); // inside the 90 minutes the proof allows
+  assert.match(workflow, /path: sub, fetch-depth: 101,/, 'every commit of the look-back is in the checkout');
   assert.match(workflow, /OF_LEAK_WORDS: \$\{\{ secrets\.OF_LEAK_WORDS \}\}/);
   assert.match(workflow, /contents: read\n  actions: read\n  checks: read\n  pull-requests: read/);
 });
@@ -188,22 +238,29 @@ test('a failed commit whose red is repaired still gets an answer from the culpri
 
 test('a passed run that skipped its tests is not a pass: the range reaches back to the last tested commit and still names the culprit', async () => {
   // main, newest first: F failed; S2 and S1 passed the gate with their tests skipped; B broke it; P was tested and green.
-  const commits = ['F', 'S2', 'S1', 'B', 'P'], passed = ['S2', 'S1', 'P'];
-  const asked = [];
-  const tested = async (sha) => { asked.push(sha); return sha === 'P'; };
-  const order = pickRange(commits, await testedPasses(commits.slice(1), passed, tested));
+  const { commits, tested } = readHistory(historyOf({ F: 'failure', S2: 'skipped', S1: 'skipped', B: 'cancelled', P: 'success' }));
+  assert.deepEqual(commits, ['F', 'S2', 'S1', 'B', 'P']);
+  assert.deepEqual(tested, ['P']);
+  const order = pickRange(commits, tested);
   assert.deepEqual(order, ['B', 'S1', 'S2']);
-  assert.deepEqual(asked, ['S2', 'S1', 'P'], 'a commit that is not a pass is never asked');
   const at = async (sha) => ['B', 'S1', 'S2', 'F'].includes(sha);
   const a = await investigate({ failed: 'F', checks: [check], order, again: async () => true, at });
   assert.equal(a.culprit, 'B', 'the bad commit among the skipped ones');
 });
 
-test('a skipped run is never a newer green, and an unreadable answer is not a pass', async () => {
-  const main = ['E', 'D', 'C', 'B'];
-  assert.equal(newerGreen(main, 'C', await testedPasses(main.slice(0, 3), ['D'], async () => false)), null);
-  assert.equal(newerGreen(main, 'C', await testedPasses(main.slice(0, 3), ['D'], async () => { throw new Error('x'); })), null);
-  assert.equal(newerGreen(main, 'C', await testedPasses(main.slice(0, 3), ['D'], async () => true)), 'D');
+test('a skipped run is never a newer green, and a commit with no readable result is not a pass', () => {
+  const green = (h) => { const { commits, tested } = readHistory(historyOf(h)); return newerGreen(commits, 'C', tested); };
+  assert.equal(green({ E: 'waiting', D: 'skipped', C: 'failure' }), null);
+  assert.equal(green({ E: 'waiting', D: 'none', C: 'failure' }), null);
+  assert.equal(green({ E: 'waiting', D: 'success', C: 'failure' }), 'D');
+  assert.deepEqual(readHistory(null), { commits: [], tested: [] });
+});
+
+test('one query reads 100 commits with their check results', () => {
+  assert.match(HISTORY, /main:object\(expression:"main"\)/);
+  assert.match(HISTORY, /history\(first:100\)/);
+  assert.match(HISTORY, /statusCheckRollup/);
+  assert.match(workflow, /statuses: read/);
 });
 
 test('a failed test-mac job of every name the gate emits becomes a check', async () => {
@@ -234,12 +291,11 @@ test('plan reads the attempt the event names and answers "did not repeat" when a
   const reply = (re, body) => `if echo "$*" | grep -Eq '${re}'; then printf '%s' '${JSON.stringify(body)}'; exit 0; fi\n`;
   const leg = 'test (ubuntu-latest, 22, 4/5)';
   writeFileSync(`${dir}/gh`, '#!/bin/sh\n'
+    + reply('api graphql', { data: { repository: { main: historyOf({ F: 'failure', E: 'skipped' }), failed: historyOf({ F: 'failure', E: 'skipped' }) } } })
     + reply('attempts/1/jobs', [{ id: 1, name: leg, conclusion: 'failure' }, { id: 2, name: 'gate', conclusion: 'failure' }])
     + reply('attempts/2/jobs', [{ id: 3, name: leg, conclusion: 'success' }])
     + reply('actions/runs/9 ', 2) + reply('actions/runs/9$', 2)
     + reply('actions/jobs/1/logs', '')
-    + reply('gate.yml/runs', [])
-    + reply('commits\\?sha=main', ['F', 'E'])
     + 'exit 1\n');
   chmodSync(`${dir}/gh`, 0o755);
   const outFile = `${dir}/out`;
