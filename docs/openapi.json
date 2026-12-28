@@ -2709,7 +2709,8 @@
           "round": { "type": "integer", "minimum": 1 },
           "choice": { "type": ["string", "null"], "description": "The label of one of the question's choices." },
           "text": { "type": "string", "description": "Free text; needed when there is no choice." },
-          "by": { "type": "string", "enum": ["owner"], "description": "Sent by the app when the owner himself pressed the answer; kept on the answer entry, never for a planted test question." },
+          "by": { "type": "string", "enum": ["owner"], "description": "Sent by the app, and by outcome-factory answer, for the owner's own answer; kept on the answer entry, never for a planted test question." },
+          "via": { "type": "string", "enum": ["command"], "description": "Sent by outcome-factory answer beside by; kept on the answer entry. The app sends none." },
           "card": { "type": "string", "enum": ["page", "file"], "description": "With by: the new page card or file card that was pressed; kept on the answer entry. The old card sends none." } } } } } },
         "responses": {
           "201": { "description": "Answer recorded.", "content": { "application/json": { "schema": { "type": "object", "properties": { "round": { "type": "integer" }, "added": { "type": "boolean" } } } } } },
