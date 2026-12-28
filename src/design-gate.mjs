@@ -21,11 +21,12 @@ export const designJobFor = (tracker, runbooks) => tracker?.designJob ?? (runboo
 // The design job for a ticket that still holds the default job though its text asks the owner for a look: the incoming ticket data
 // merged over the stored one, with the runs it has had. Null when it already has another job, a `job:` label, a run, or the board has
 // no design runbook. Pure.
-export function lookJobOf(t, { tracker, runbooks, runs = [] } = {}) {
+// `kept`: an earlier read said this ticket is look work (src/look-route.mjs), which holds after runs too.
+export function lookJobOf(t, { tracker, runbooks, runs = [], kept = false } = {}) {
   const design = designJobFor(tracker, runbooks), dflt = tracker?.defaultJob ?? 'build';
-  if (!design || t?.job !== dflt || runs.length || (t.labels ?? []).some(l => String(l).startsWith('job:'))) return null;
+  if (!design || t?.job !== dflt || (t.labels ?? []).some(l => String(l).startsWith('job:'))) return null;
   // An audit keeps the default job whatever its `Owner review:` line says: its findings are the work, not a drawing.
-  return asksLook(t) && !auditTitle(t) ? design : null;
+  return (kept || (!runs.length && asksLook(t))) && !auditTitle(t) ? design : null;
 }
 export const DROP_AFTER = 3; // failed reviews of one direction: it is dropped and a new idea is drawn
 
@@ -70,12 +71,48 @@ export const ASK_DESIGN = (faults, q = '') => `The engine did not show the owner
 
 // The one line the owner reads under a look question: which steps ran and which did not, with the reason.
 export function stepsLine(outputs = {}, runbook = null) {
-  const ids = (runbook?.steps ?? []).map(s => s.id).filter(id => !['ask', 'report', 'look', 'land', 'landed'].includes(id));
+  const ids = (runbook?.steps ?? []).map(s => s.id).filter(id => !['ask', 'report', 'look', 'land', 'landed', 'build', 'match', 'matched'].includes(id));
   const ran = ids.filter(id => outputs[id] && !outputs[id].skipped);
   const miss = ids.filter(id => !ran.includes(id));
   const reviews = outputs.seal?.rounds ?? 1;
   const ranTxt = ran.map(id => (id === 'review' && reviews > 1 ? `review (passed after ${reviews})` : id === 'seal' ? 'review sealed' : id)).join(', ');
   return `Steps that ran: ${ranTxt || 'none'}. Not run: ${miss.length ? miss.map(id => `${id} (not reached)`).join(', ') : 'none'}.`;
+}
+
+// The built page against the picked look: a fresh reviewer's passed check is what lets a design run go on to the landing.
+export function matchFaults(outputs) {
+  if (!outputs?.match || outputs.match.skipped) return ['no fresh reviewer checked the finished page'];
+  const d = partOf(outputs, 'match');
+  if (d.pass !== true) return list(d.faults).length ? list(d.faults) : ['the check did not pass'];
+  return list(d.reviewed).length ? [] : ['the check names no picture it reviewed'];
+}
+export const MATCH_BACK = faults => `The finished page does not match what the owner picked:\n${faults.map(f => `- ${f}`).join('\n')}\nFix every fault and commit. A fresh reviewer checks it again.`;
+
+// What the owner wrote on a ticket, word for word and oldest first, for every design step. An answer the engine decided is not his.
+export const OWNER_CAP = 20_000;
+export function ownerWords(db, ticket) {
+  const questions = db.entries(ticket, 'question'), said = [];
+  for (const a of db.entries(ticket, 'answer')) {
+    if (a.body?.note === 'decided by the engine') continue;
+    const q = questions.findLast(x => x.round === a.round);
+    const words = [a.body?.choice, a.body?.text].filter(Boolean).join(': ');
+    if (words) said.push({ at: a.at, text: `Question: ${[q?.body?.text, q?.body?.body].filter(Boolean).join('\n')}\nAnswer: ${words}` });
+  }
+  // A person's note or instruction is keyed `n:<ticket>:`; the engine's own entries are not.
+  for (const kind of ['note', 'instruction']) for (const e of db.entries(ticket, kind)) {
+    const words = e.key?.startsWith(`n:${ticket}:`) && (kind === 'instruction' ? e.body?.note ?? e.body?.text : e.body?.text);
+    if (words) said.push({ at: e.at, text: words });
+  }
+  if (!said.length) return '';
+  said.sort((a, b) => a.at - b.at);
+  const kept = [];
+  let size = 0;
+  for (const s of said.toReversed()) {
+    if (size + s.text.length > OWNER_CAP) { if (!kept.length) kept.push(s.text.slice(-OWNER_CAP)); break; }
+    kept.unshift(s.text); size += s.text.length;
+  }
+  const left = said.length - kept.length;
+  return `The owner's own words on this ticket, oldest first:\n${left ? `(${left} older left out)\n` : ''}${kept.join('\n\n')}\n`;
 }
 
 // The seal: after a review, the engine hashes the pictures the review covers. A review that did not pass, or that did not cover each

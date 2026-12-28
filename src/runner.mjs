@@ -6,7 +6,8 @@ import { assertValid } from './schema.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { readFileSync } from 'node:fs';
 import { basename, dirname } from 'node:path';
-import { isDesign, designFaults, briefFaults, boardFaults, hashesOf, stepsLine, ASK_DESIGN } from './design-gate.mjs';
+import { isDesign, designFaults, briefFaults, boardFaults, hashesOf, stepsLine, ASK_DESIGN, designJobFor } from './design-gate.mjs';
+import { readLook, routable } from './look-route.mjs';
 import { changeFaults, ASK_CHANGES, keptChanges, pairsOf } from './page-changes.mjs';
 import { pictured, unpictured, unpaired, stitched, doubtful, dropCode, lookFaults, ASK_AGAIN, ASK_PAIR, ASK_SHOWS, ASK_SPLIT, ASK_ALIKE, ASK_ALIKE_ONE } from './pictures.mjs';
 import { findingsOf, pickQuestion, filePicks, picksOf, pickGated, pickRequired, declaresNoFindings, cutFindings, mendFindings, CUT_BACK, backList, heldWord, withdrawnOf, keepHeld, CHOICES } from './picks.mjs';
@@ -138,11 +139,15 @@ export async function withDeadline(call, limit, what, onLate, kind = 'transient'
   } finally { clearTimeout(stuck); }
 }
 
-export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {}, waits = {}, adapters = {}, rules = {}, shouldStop = () => false, policy = {}, cap = policy.outputCap ?? DEFAULT_POLICY.outputCap, resumes = policy.resumes ?? DEFAULT_POLICY.resumes, scope = '' }) {
+export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {}, waits = {}, adapters = {}, rules = {}, shouldStop = () => false, policy = {}, cap = policy.outputCap ?? DEFAULT_POLICY.outputCap, resumes = policy.resumes ?? DEFAULT_POLICY.resumes, scope = '', designJob = null }) {
   // `children` is the run's own copy of the runbooks it reaches (bundleOf), not a runbook field.
   assertValid('runbook', (({ children, ...rb }) => rb)(runbook));
   const outputs = {};
   await dropForeignPr(db, { run, runbook, ticket, adapters, scope });
+  if (!scope && designJob) {
+    const r = await routeLook(db, { run, runbook, ticket, designJob, adapters, rules, policy });
+    if (r) return r;
+  }
   for (const step of runbook.steps) {
     // A nested run of a runbook is scoped to the step that runs it, so a runbook twice in one run keeps two sets of rows.
     const sid = `${scope}${runbook.id}/${step.id}`;
@@ -605,7 +610,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         const waiting = step.kind === 'agent' ? held() : null;
         if (waiting) return await askPicks(waiting.found, waiting.out, waiting.shots);
         if (e?.sendBack) {
-          const to = (step.kind === 'agent' ? step : runbook.steps.slice(0, runbook.steps.indexOf(step)).findLast(x => x.kind === 'agent'))?.id;
+          const to = step.kind === 'agent' ? step.id : builderBefore(runbook, step);
           const back = to && redo(db, { run, runbook, ticket, step, sid, scope, to, text: e.sendBack, owner: e.ownerKey, rewrites: !!e.rewrites });
           if (back) return back;
         }
@@ -674,6 +679,41 @@ async function earlierOpen(db, { run, ticket, adapters }) {
     } catch { /* unread: not held */ }
   }
   return null;
+}
+
+// A page ticket that reached the default job takes the design job before its first step (src/look-route.mjs): the run is withdrawn
+// and starts again there, with no stop and no question.
+async function routeLook(db, { run, runbook, ticket, designJob, adapters, rules, policy }) {
+  const dflt = adapters.tracker?.defaultJob ?? 'build', sid = `${runbook.id}/route`;
+  const cur = db.ticket(ticket.id) ?? ticket;
+  if (db.run(run)?.job !== dflt || cur.job !== dflt || designJob === dflt || !routable(cur)) return null;
+  const prior = db.step(run, sid);
+  if (prior?.state === 'done' || db.runSteps(run).some(s => s.id !== sid)) return null;
+  const complete = adapters.agent?.complete;
+  let got = null;
+  try { got = await readLook(db, cur, complete && (p => complete.call(adapters.agent, p))); }
+  catch (e) {
+    if (isLocalFault(e)) throw e;
+    if (transientLeft(prior, policy, e)) return holdTransient(db, { run, sid, prior, e, policy });
+    db.addEntry({ ticket: ticket.id, kind: 'note', key: `look-route-failed:${run}`, body: { text: `The check for page design work failed, so this ticket runs as a build: ${errorText(e).slice(0, 300)}` } });
+  }
+  if (!got?.look) {
+    if (prior) db.setStep(run, sid, 'done', { skipped: true });
+    return null;
+  }
+  db.upsertTicket({ id: ticket.id, source: cur.source, job: designJob }, { by: 'engine' });
+  db.addEntry({ ticket: ticket.id, kind: 'note', key: `look-route:${run}`, body: { text: `This ticket runs the ${designJob} job, because ${got.why || 'it changes what a person sees'}. It starts again on that job at once.` } });
+  db.setStep(run, sid, 'done', { movedTo: designJob });
+  return { state: 'withdrawn', step: sid, moved: designJob, by: 'moved' };
+}
+
+// The step a code step's send-back goes to: the one that builds, never a reviewer that ran after it. That is the session the lander
+// goes on in; a runbook without one, or a check after the landing, keeps the last agent step before the check.
+function builderBefore(runbook, step) {
+  const at = runbook.steps.indexOf(step), before = runbook.steps.slice(0, at);
+  const lander = landerOf(runbook);
+  const session = before.includes(lander) ? null : lander?.session;
+  return (before.find(s => s.id === session) ?? before.findLast(s => s.kind === 'agent'))?.id;
 }
 
 // The ticket takes the new repository's label (here and in the tracker) and the run is withdrawn: it starts again there.
@@ -1258,7 +1298,7 @@ export async function executeRun(db, runId, engine, { ttl = (engine.policy ?? DE
   timer.unref?.();
   let res;
   try {
-    res = await runJob(db, { run: runId, runbook, ticket, runbooks: runbook.children ?? engine.runbooks, code: engine.code, waits: engine.waits, adapters: engine.adapters?.tracker ? { ...engine.adapters, tracker: engine.adapters.tracker.forDb?.(db) ?? engine.adapters.tracker } : engine.adapters, rules: engine.rules, policy: engine.policy, shouldStop: () => cancelled || lost || stopping() });
+    res = await runJob(db, { run: runId, runbook, ticket, runbooks: runbook.children ?? engine.runbooks, code: engine.code, waits: engine.waits, adapters: engine.adapters?.tracker ? { ...engine.adapters, tracker: engine.adapters.tracker.forDb?.(db) ?? engine.adapters.tracker } : engine.adapters, rules: engine.rules, policy: engine.policy, designJob: designJobFor(engine.adapters?.tracker, engine.runbooks), shouldStop: () => cancelled || lost || stopping() });
   } catch (e) {
     if (isLocalFault(e)) {
       // The cut-off step is marked interrupted, as a planned stop does, so the fault does not use up its resume budget.
