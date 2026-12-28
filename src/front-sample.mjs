@@ -6,6 +6,9 @@ import { sleep as timeSleep } from './time.mjs';
 // nothing kept and compares that read with the held board. A reading is good when no row differs and the held board was at most
 // BEHIND_MS behind the engine's board. Every sample is a real case: one that finds the board unchanged gives none.
 export const BEHIND_MS = 2000;
+// A row can move with no change number (a clock time that fell due); the engine's stream sends it at its next catch-up (10 s). So a
+// difference that stands at the read's own change number gets this long to be sent before it counts as a bad reading.
+export const SETTLE_MS = 15_000;
 
 // One reading from the difference count and how long the held board has lagged the board's change number.
 export function judge({ differences, heldChange, boardChange, behindSince, now }) {
@@ -39,7 +42,7 @@ export async function readConsistent(page, size = 1000, tries = 5) {
 }
 
 // `read()` gives { rows, change } from a fresh connection; `peek()` gives the board's change number alone.
-export function createSampler({ read, peek, now = Date.now, sleep = timeSleep, pollMs = 100 }) {
+export function createSampler({ read, peek, now = Date.now, sleep = timeSleep, pollMs = 100, settleMs = SETTLE_MS, settleStepMs = 1000 }) {
   const s = { held: new Map(), heldChange: 0, behindSince: null, last: null };
   s.fill = async () => { const { rows, change } = await read(); s.held = new Map(rows.map(r => [r.id, r])); s.heldChange = change; };
   // One stream message, as a window applies it: `ticket` sets a row; `board` and `reset` read the list again.
@@ -81,14 +84,23 @@ export function createSampler({ read, peek, now = Date.now, sleep = timeSleep, p
     // The full read can take longer than BEHIND_MS on a big board, and the board moves meanwhile. So the wait for the stream starts when
     // the read ends, and rows are compared only when the held board stands at the change number of the read; a board that moved on
     // during the read is read again.
-    let full, since = null;
-    for (let t = 0; t < 5; t++) {
-      full = await read();
-      since = now();
-      while (s.heldChange < full.change && now() - since <= BEHIND_MS) { await sleep(pollMs); await (running ?? Promise.resolve()).catch(() => {}); }
-      if (s.heldChange <= full.change) break;
+    const once = async () => {
+      let full, since = null;
+      for (let t = 0; t < 5; t++) {
+        full = await read();
+        since = now();
+        while (s.heldChange < full.change && now() - since <= BEHIND_MS) { await sleep(pollMs); await (running ?? Promise.resolve()).catch(() => {}); }
+        if (s.heldChange <= full.change) break;
+      }
+      return { full, since, d: countDifferences(s.held, full.rows) };
+    };
+    let { full, since, d } = await once();
+    // A row that differs while the held board stands at the read's change moved by a clock: the stream sends it at its next catch-up, so
+    // the board is read again until the rows agree, for at most `settleMs`. A row still different after that is a bad reading.
+    for (let waited = 0; d > 0 && s.heldChange >= full.change && waited < settleMs; waited += settleStepMs) {
+      await sleep(settleStepMs); await (running ?? Promise.resolve()).catch(() => {});
+      ({ full, since, d } = await once());
     }
-    const d = countDifferences(s.held, full.rows);
     s.behindSince = s.heldChange < full.change ? since : null;
     const r = judge({ differences: d, heldChange: s.heldChange, boardChange: full.change, behindSince: s.behindSince, now: now() });
     s.last = full.change;

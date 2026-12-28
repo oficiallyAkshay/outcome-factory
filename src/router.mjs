@@ -790,6 +790,9 @@ function planState(db, L, { fresh = false, resuming = new Set(), alone = false, 
     if (!inc.has(t.id) && !busy.has(t.id) && ctx.judged.has(t.id)) { const hold = restartHold(db, t, { side: [...OWN_CLOCK], cap: cap[at], placed: true, holding: new Set(running.map(r => r.id)), elsewhere: on => (on.includes(THIS_MACHINE) ? (seat?.far(t) ? (seat.free?.remote ?? 0) > 0 : !!seat && !seat.only(t)) : (seat?.free?.local ?? 0) > 0) }); if (hold) { refused.set(t.id, { code: 'unchanged', ...hold }); continue; } }
     // A waiting run that goes on (L.holds: ticket -> 'remote' | 'local') is asked for the place it holds: a run placed on the
     // other machine needs a slot there, one that stays here needs one here.
+    // Two starts of one tick are ordered too: a ticket whose changes touch an app that a ticket picked earlier in this plan changes waits for the next tick.
+    const mine = changeApps(t.body);
+    if (mine.length && picks.some(p => !p.side && appBlocker(t.id, mine, [{ ticket: p.ticket.id, apps: changeApps(p.ticket.body) }]))) continue;
     const held1 = inc.has(t.id) ? L.holds?.get(t.id) : undefined;
     const where = !seat || away || (fresh && seat.far(t)) ? 'any' : inc.has(t.id) ? (held1 ? seat.hold(held1, over) : 'any') : seat(t, over);
     if (!where) { passed.set(t.id, !!seat.far(t)); if (onlyHereJob(t) && seat.hereLimit !== 0) waits.add(at); continue; }
