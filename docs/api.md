@@ -41,7 +41,7 @@ a closed or cancelled ticket to an open state, or a restart lifts a stop, the ru
 makes the ticket `done` or `stopped`.
 
 A known path with the wrong method gets `405` and an `allow` header. An unknown path gets `404`.
-Errors are JSON with one shape: `{ "error": "message", "code": "not_found", "details"? }`. `code` is a machine word (`bad_request`, `unauthorized`, `forbidden`, `not_found`, `method_not_allowed`, `conflict`, `payload_too_large`, `not_implemented`, `answer_conflict`, `ticket_owned`, `not_in_tracker`, `no_outcome`, `no_line`, `no_blocker`, `not_outcome`, `cycle`, `crossing`, `layout_refused`, `busy`, `unavailable`, `timeout`, `bad_gateway`, `client_closed`, `internal`, `error`); `unavailable` is a `503` answer (a hook that has no secret); `timeout` is the `504` deadline; `bad_gateway` is the `502` answer when the planner agent fails; `client_closed` is `499`; `busy` is the `429` answer of a route that is at its limit (it sends `retry-after`); `error` is any other 4xx status with no word of its own; a failed config or lanes check is `bad_request` with the list of problems in `details`. `details` carries extra fields where a route has them. A `500` says only `internal error` and the engine logs the cause.
+Errors are JSON with one shape: `{ "error": "message", "code": "not_found", "details"? }`. `code` is a machine word (`bad_request`, `unauthorized`, `forbidden`, `not_found`, `method_not_allowed`, `conflict`, `payload_too_large`, `not_implemented`, `answer_conflict`, `ticket_owned`, `not_in_tracker`, `no_outcome`, `no_line`, `no_blocker`, `not_outcome`, `cycle`, `crossing`, `layout_refused`, `busy`, `unavailable`, `timeout`, `bad_gateway`, `client_closed`, `internal`, `error`); `unavailable` is a `503` answer (a hook that has no secret); `timeout` is the `504` deadline; `bad_gateway` is the `502` answer when the planner agent fails; `client_closed` is `499`; `busy` is the `429` answer of a route that is at its limit (it sends `retry-after`); `error` is any other 4xx status with no word of its own; a failed config or lanes check is `bad_request` with the list of problems in `details`. A JSON body is checked against its operation's `requestBody` schema in `openapi.json` before the handler runs: a body the spec refuses is `bad_request` with each fault in `details`. `details` carries extra fields where a route has them. A `500` says only `internal error` and the engine logs the cause.
 
 ## Token
 
@@ -504,6 +504,12 @@ checkout), `commit` and `branch` (from the page's `page.json`, else from git), a
 
 After the merge of page work (a pull request that changes `web/` in the repository whose `web/page.json` holds the app page), the
 build's report says `Not live` in place of `Done` while the served page does not hold the merge commit, and names both.
+
+## npm setup
+
+A build that needs npm setup asks once, with typed fields, when its release is ready. A package that is set up or put off raises no card.
+
+`POST /api/npm-setup/start` with `{ package }` is Set up npm on the quiet row of a package the owner put off. It clears the put-off, records the setup as running and opens again each ticket that ended for it, so the release runs after the setup. It answers `200 { package, opened }`, 400 without a package name, or 404 when the package is not put off and no ticket ended for it.
 
 ## Refused calls
 

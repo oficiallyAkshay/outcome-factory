@@ -17,6 +17,12 @@ export const DAY_MS = DAY;
 const BURST_MS = 10_000;
 
 // The files each change owns, relative to the engine folder. The tickets that build a change list its files here.
+// The changes whose pass stays valid when an update changes their files: no trial runs at an update. The load test and the replay in
+// the gate, and the live samples, watch them after it. Their record keeps the version it was made at.
+export const STABLE = new Set(['reader']);
+// The changes whose every clean live reading counts (a sample is a real case, however close to the last): the proof counts them one by one.
+export const EACH = new Set(['reader']);
+
 export const OWN_FILES = { jobs: ['adapters/agent/deny.mjs', 'src/trial-jobs.mjs'], watcher: ['src/job-watcher.mjs'], changes: ['src/held-rows.mjs'], reader: ['src/front.mjs', 'src/front-helper.mjs'], 'light-window': ['src/trial-window.mjs'], sleep: ['src/trial-window.mjs'] };
 
 export function known(change) {
@@ -36,7 +42,7 @@ export const READERS = {
   jobs: m => ({ ok: m.leftOutServers === 0 && m.missingToolFailures === 0, detail: `${m.leftOutServers} job(s) lack the board's server, ${m.missingToolFailures} failed for a missing tool` }),
   watcher: m => ({ ok: m.watchers === 1 && m.bytes < 50 * 1024 * 1024 && m.orphans === 0, detail: `${m.watchers} watcher(s), ${m.bytes} bytes, ${m.orphans} process(es) of ended jobs alive` }),
   changes: m => ({ ok: m.differences === 0, detail: `${m.differences} difference(s) between the held board and a full read` }),
-  reader: m => ({ ok: m.front === 1 && m.slowReads === 0 && m.bytes < 200 * 1024 * 1024, detail: `${m.front} front process(es), ${m.slowReads} read(s) over 500 ms, ${m.bytes} bytes` }),
+  reader: m => ({ ok: m.front === 1 && m.slowReads === 0 && m.bytes < 200 * 1024 * 1024 && (m.differences ?? 0) === 0 && (m.behindMs ?? 0) <= 2000, detail: `${m.front} front process(es), ${m.slowReads} read(s) over 500 ms, ${m.bytes} bytes, ${m.differences ?? 0} difference(s), ${m.behindMs ?? 0} ms behind` }),
   'light-window': m => ({ ok: m.differences === 0, detail: `${m.differences} difference(s) between the short list and a full read` }),
   sleep: m => ({ ok: m.differences === 0 && m.reads === 0, detail: `${m.reads} read(s) while hidden, ${m.differences} difference(s) after waking` }),
 };
@@ -48,7 +54,7 @@ export function trialGuard({ file, root = '.', own = OWN_FILES, now = Date.now, 
   const edit = (c, f) => { const s = load(); const r = f(entry(s, known(c))); save(s); return r; };
   const get = c => entry(load(), known(c));
 
-  const valid = c => { const r = get(c).record; return !!r && r.result === 'passed' && r.version === versionOf(c, root, own); };
+  const valid = c => { const r = get(c).record; return !!r && r.result === 'passed' && (STABLE.has(c) || r.version === versionOf(c, root, own)); };
   const guard = {
     valid,
     // Every change has its entry in the file, off, from the first start: a proof that reads one finds it even before its trial runs.
@@ -97,7 +103,7 @@ export function trialGuard({ file, root = '.', own = OWN_FILES, now = Date.now, 
     reading(c, { ok, detail = '', each = false }) {
       // A clean reading that follows a clean one within 10 seconds takes its place, so a burst (a job's every start) does not fill the
       // file. `each` keeps every reading (the changes check gives one for each change the board sends): the proof counts them one by one.
-      edit(c, e => { const t = now(), rs = e.readings.filter(r => t - r.at < DAY_MS), last = rs.at(-1); if (!each && ok && last?.ok && t - last.at < BURST_MS) rs.pop(); e.readings = [...rs, { ok: !!ok, detail, at: t }]; });
+      edit(c, e => { const t = now(), rs = e.readings.filter(r => t - r.at < DAY_MS), last = rs.at(-1); if (!each && !EACH.has(c) && ok && last?.ok && t - last.at < BURST_MS) rs.pop(); e.readings = [...rs, { ok: !!ok, detail, at: t }]; });
     },
     // `trial check <change>`: 1 only when on, valid and every reading of the last 24 hours is clean. No reading in that time is an error.
     check(c) {

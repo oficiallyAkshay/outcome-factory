@@ -105,7 +105,7 @@ test('PUT /api/cells/limits sets each source on its own, and refuses a burst lim
     r = await put({ burst: 2 });
     assert.deepEqual((await r.json()).limits, { remote: 3, burst: 2, maxCells: 4 }, 'the remote limit stays as set');
     assert.equal(db.slotCount('railway'), 2, 'the one table holds the count');
-    for (const [b, why] of [[{ burst: 5 }, /over maxCells \(4\)/], [{ remote: -1 }, /whole number/], [{ remote: 1.5 }, /whole number/], [{ local: 2 }, /unknown limit: local/]]) {
+    for (const [b, why] of [[{ burst: 5 }, /over maxCells \(4\)/], [{ remote: -1 }, /\$\.remote: below 0/], [{ remote: 1.5 }, /\$\.remote: expected integer/], [{ local: 2 }, /unknown limit: local/]]) {
       r = await put(b);
       assert.equal(r.status, 400, JSON.stringify(b));
       assert.match((await r.json()).error, why);
