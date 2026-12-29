@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
-import { saveRun, readRuns, incomplete, runsCount, nextRun, grantMore, fileFaults } from '../src/chats-runs.mjs';
+import { saveRun, readRuns, incomplete, runsCount, nextRun, grantMore, fileFaults, runsStep, runBrief, parseRun } from '../src/chats-runs.mjs';
 
 const LIST = [{ id: 'press', places: ['chrome', 'webkit'] }, { id: 'long-text' }];
 const NOW = { app: 'a1', engine: 'e1' };
@@ -59,4 +59,32 @@ test('a planted fault is filed once, joins a covering ticket, and is named in th
   const e = db([run({ faults: [{ key: 'other', steps: 's', picture: 'p', repo: 'x' }] })]);
   await fileFaults(e, { ...deps, covering: () => 'T-2', file: async () => assert.fail('filed') });
   assert.equal(readRuns(e)[0].faults[0].ticket, 'T-2');
+});
+
+const recText = (o = {}) => 'notes\nRUN: ' + JSON.stringify({ start: 1, end: 3_600_000, code: NOW, cases: cases(), looked: { from: 0, to: 31 * 60_000 }, faults: [], ...o });
+test('a run that finds a planted fault is saved, filed once and named in the record; then the next run waits for the ticket', async () => {
+  const d = open(':memory:'), plans = [];
+  const fault = { key: 'planted-fault', kind: 'fast presses', repo: 'outcome-factory', steps: 'press twice', picture: 'p.png' };
+  const deps = { list: LIST, released: NOW, outcome: 'GOAL-1', open: () => true, file: async p => { plans.push(p); return 'T-5'; }, start: async b => { assert.match(b, /session": "run"/); assert.match(b, /30 minutes/); return recText({ faults: [fault] }); } };
+  assert.equal(await runsStep(d, deps), 'started');
+  assert.equal(plans.length, 1);
+  assert.equal(readRuns(d)[0].faults[0].ticket, 'T-5');
+  assert.equal(await runsStep(d, { ...deps, start: async () => assert.fail('started') }), 'wait');
+  assert.equal(plans.length, 1);
+  assert.match(runsCount(d, { list: LIST, released: NOW }).why.join('\n'), /fault planted-fault \(T-5\)/);
+});
+test('a record the agent did not give is no run, and 10 faulty runs ask once; a yes gives 10 more', async () => {
+  const d = open(':memory:'), asked = [];
+  assert.equal(await runsStep(d, { list: LIST, released: NOW, start: async () => 'no line' }), 'failed');
+  assert.equal(readRuns(d).length, 0);
+  for (let i = 0; i < 10; i++) saveRun(d, run({ faults: [{ key: `k${i}`, steps: 's', picture: 'p', repo: 'x', ticket: 'T-1' }] }));
+  let answer = null;
+  const deps = { list: LIST, released: NOW, open: () => false, ask: t => { asked.push(t); return { ticket: 'G', round: 1 }; }, answer: () => answer, start: async () => recText() };
+  assert.equal(await runsStep(d, deps), 'ask');
+  assert.equal(await runsStep(d, deps), 'ask');
+  assert.equal(asked.length, 1);
+  answer = 'Yes, run 10 more';
+  assert.equal(await runsStep(d, deps), 'started');
+  assert.equal(parseRun('RUN: {bad', 'x'), null);
+  assert.match(runBrief({ list: LIST, released: NOW, id: 'x' }), /RUN:/);
 });

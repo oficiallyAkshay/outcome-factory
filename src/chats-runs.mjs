@@ -1,6 +1,8 @@
 // `chats check runs` (docs/reference/chats.md): the agent's runs through the live chat. Each run is one record in the key-value store.
 // Code, never the agent, decides whether a record is complete, and counts the newest complete runs in a row with no fault on the chat code
 // that is released now. Faults go once to the ticket door; a fault an open ticket covers joins it.
+import { ask as askOwner } from './questions.mjs';
+import { fileFiling } from './filing-door.mjs';
 export const PLACES = ['chrome', 'webkit', 'mac'];
 export const MIN_LOOK_MS = 30 * 60_000; // the free look for other faults lasts at least this long
 export const CLEAN_NEEDED = 2; // runs stop after this many clean ones in a row on the same chat code
@@ -91,4 +93,66 @@ export async function fileFaults(db, deps) {
     if (changed) saveRun(db, run);
   }
   return filed;
+}
+
+// The brief of one run. The agent works on the released app and saves nothing itself: it ends with one line `RUN: {json}`, the record below.
+export function runBrief({ list, released, id }) {
+  return [`You test the live chat of the released app (chat code ${code(released)}). Run id: ${id}.`,
+    'Use the app in Chrome, in WebKit and in the Mac app, on a test proof and a test question that are in no list of the owner. Send every session with "session": "run" so the presses are stored as test presses.',
+    'Walk every case below in every place named, and keep a picture of each. Then look for other faults for at least 30 minutes: odd order, fast presses, long text, narrow windows, two windows, a slow engine and stray keys.',
+    'A case that stops, restarts or breaks the engine, or forces a failed reply, runs only against a second engine of the released version with its own empty board. Never stop or restart the live engine and never change anything of the owner.',
+    `Cases: ${JSON.stringify(list)}`,
+    'End with one line: RUN: {"start":<ms>,"end":<ms>,"code":{"app":"<version in the app>","engine":"<version in the engine>"},"cases":[{"case":"<id>","place":"<place>","picture":"<path>"}],"faults":[{"key":"<words-joined>","kind":"<kind>","repo":"<repository that holds it>","place":"<place>","steps":"<steps that repeat it>","picture":"<path>"}],"looked":{"from":<ms>,"to":<ms>}}'].join('\n');
+}
+export function parseRun(text, id) {
+  const m = /^RUN:\s*(\{.*\})\s*$/m.exec(String(text ?? ''));
+  if (!m) return null;
+  try { return { ...JSON.parse(m[1]), id }; } catch { return null; }
+}
+
+// One turn of the loop. deps: { list, released, open(ticket), start(brief) => text, file, covering, outcome, line, ask(text) => { ticket, round }, answer(ask) => text|null, log }.
+// Returns 'done' | 'ask' | 'wait' | 'started' | 'failed'. Faults are filed first; a yes to the question gives 10 more runs.
+export async function runsStep(db, deps) {
+  const { list, released } = deps;
+  await fileFaults(db, deps);
+  const pending = db.kvJson(`${GRANT}ask:${code(released)}`);
+  if (pending) {
+    const a = deps.answer?.(pending);
+    if (a === null || a === undefined) return 'ask';
+    db.kv(`${GRANT}ask:${code(released)}`, '');
+    if (/^yes/i.test(String(a))) grantMore(db, released);
+  }
+  const next = nextRun(db, { list, released, open: deps.open });
+  if (next === 'ask') {
+    const r = deps.ask?.(`The agent ran 10 times through the live chat and has no two clean runs in a row. Run 10 more?`);
+    if (r) db.kvJson(`${GRANT}ask:${code(released)}`, r);
+    return 'ask';
+  }
+  if (next !== 'start') return next;
+  const id = `r${Date.now()}`;
+  let text = '';
+  try { text = await deps.start(runBrief({ list, released, id })); } catch (e) { deps.log?.(`chat runs: the run failed: ${e.message}`); return 'failed'; }
+  const rec = parseRun(text, id);
+  if (!rec) { deps.log?.('chat runs: the agent gave no record'); return 'failed'; }
+  saveRun(db, rec);
+  await fileFaults(db, deps);
+  return 'started';
+}
+
+// The engine's job: off until chat.runs.outcome, chat.runs.list and chat.runs.released are set.
+export async function runsJob(b) {
+  const chat = b.cfg.chat ?? {}, c = chat.runs ?? {}, agent = b.adapters.agent;
+  if (!c.outcome || !Array.isArray(c.list) || !c.list.length || !c.released?.app || !c.released?.engine || !agent?.complete) return null;
+  const repos = b.cfg.adapters?.repos ?? {};
+  const repo = c.repo ?? Object.keys(repos).find(k => /\/outcome-factory$/.test(repos[k].github)) ?? Object.keys(repos)[0];
+  return runsStep(b.db, {
+    list: c.list, released: c.released, outcome: c.outcome, line: c.line ?? 1,
+    open: id => { const t = b.db.ticket(id); return !!t && t.stage !== 'done'; },
+    covering: f => { const t = b.db.tickets().find(x => x.stage !== 'done' && String(x.title ?? '').includes(f.key)); return t?.id ?? null; },
+    file: async plan => { const r = await fileFiling(b.db, b.adapters, plan.tickets ? { ...plan, tickets: plan.tickets.map(t => ({ ...t, repo: t.repo ?? repo })) } : plan); return r.receipt?.rows?.find(x => x.row === 'ticket')?.id ?? null; },
+    start: brief => agent.complete(brief, {}),
+    ask: text => { const round = askOwner(b.db, c.outcome, { text, choices: ['Yes, run 10 more', 'No, stop here'], suggestion: 'No, stop here', evidence: ['chats check runs'], need: { kind: 'ticket' } }); return typeof round === 'number' || typeof round === 'string' ? { ticket: c.outcome, round } : null; },
+    answer: p => b.db.entries(p.ticket, 'answer').find(x => x.round === p.round)?.body?.choice ?? null,
+    log: m => console.error(m),
+  });
 }
