@@ -1,0 +1,1 @@
+A run's saved commits are folded before the push again: the outbound screen now reads the private word list the engine hands over as pattern text, so a run no longer stays on its machine with the fault "w.test is not a function".

@@ -15,7 +15,7 @@ import { signInOf } from '../../src/sign-in-live.mjs';
 import { DEFAULT_POLICY } from '../../src/policy.mjs';
 import { worktrees as makeWorktrees, branchFor, ticketBranch, useTicketBranches } from './worktree.mjs';
 import { keepFolder, dropKept, dropEndedKept } from './save-work.mjs';
-import { privateWords, screenDiff, logArgs, pictureFolders } from '../../src/screen.mjs';
+import { privateWords, screenDiff, patterns, logArgs, pictureFolders } from '../../src/screen.mjs';
 import { foldSaved, recordFolded } from './fold-saved.mjs';
 import { keptNotes } from './notes.mjs';
 import { needsOf, BROWSER_NEED } from '../../src/needs.mjs';
@@ -86,9 +86,6 @@ const wordsOf = choices => choices?.map(c => (typeof c === 'string' ? c : (({ im
 const allowedBranches = (ticket, own) => [...new Set([own, ...[ticket?.id, ...(`${ticket?.title ?? ''}\n${ticket?.body ?? ''}`.match(/\b[A-Za-z][A-Za-z0-9]*-\d+\b/g) ?? [])].filter(Boolean).map(id => ticketBranch(id, 'review/'))])];
 
 // The private words of a public repository, as the agent reads them (each a case-insensitive regular expression).
-// The settings' private words are patterns as text (src/engine.mjs agentWords); the screens read regular expressions.
-export const wordPatterns = list => (list ?? []).map(w => (w instanceof RegExp ? w : new RegExp(String(w), 'i')));
-
 export const privateWordsPart = words => 'This repository is public. Never write a text that one of these private word patterns matches ' +
   '(one regular expression a line, case-insensitive) in code, tests, commit messages, the pull request or notes. Use made-up names. ' +
   `Never write these patterns anywhere either:\n${words.map(w => `- ${w}`).join('\n')}\n`;
@@ -234,7 +231,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     const at = remote ?? 'origin', main = String(base ?? 'HEAD').replace(/^refs\/heads\//, '').replace(new RegExp(`^${at}/`), '');
     const told = `${e?.message ?? ''}\n${e?.err ?? ''}`, count = countOf(told);
     let found = [];
-    try { found = findingsOf(String(await farGit(dir, 'diff', '-U0', '--no-color', '--no-ext-diff', `refs/remotes/${at}/${main}...HEAD`)), { words: wordPatterns(cfg.words ? await cfg.words(pushRules?.repo) : []), held: t => mask(t) !== t }); } catch { /* the lines stay unnamed: the count says how many */ }
+    try { found = findingsOf(String(await farGit(dir, 'diff', '-U0', '--no-color', '--no-ext-diff', `refs/remotes/${at}/${main}...HEAD`)), { words: patterns(cfg.words ? await cfg.words(pushRules?.repo) : []), held: t => mask(t) !== t }); } catch { /* the lines stay unnamed: the count says how many */ }
     const key = keyOf(found, count), mark = `refused-push:${id}`;
     if (db.kv(mark) === key) throw Object.assign(new Error(stopReason(found)), { kind: 'fatal', final: true });
     db.kv(mark, key);
@@ -250,7 +247,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       const f = await foldSaved({ git: a => farGit(dir, ...a), tip: head, main: mainRef, remoteTip, title });
       if (!f) return null;
       const text = String(await farGit(dir, ...logArgs(), '--reverse', '-M', `${mainRef}..${f.tip}`, ...(remoteTip ? ['--not', remoteTip] : [])));
-      const words = wordPatterns(cfg.words ? await cfg.words(pushRules?.repo) : []);
+      const words = patterns(cfg.words ? await cfg.words(pushRules?.repo) : []);
       const stops = await screenDiff(text, { ...pushRules?.screen, words, held: t => mask(t) !== t, pictures: pictureFolders(pushRules?.screen, pushRules?.repo) });
       if (stops.length) throw stay(`the outbound screen stopped the saved work (${[...new Set(stops.map(x => x.rule))].join(', ')}), so the branch was not pushed`);
       await farGit(dir, 'reset', '-q', '--hard', f.tip);
@@ -494,7 +491,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
         clearInterval(keep); markUsed(cfg.browser);
         // A refusal of the write block is written once on the ticket (method and address, never a query, a body or a cookie).
         if (needBrowser && cfg.browser?.app && db && ticketId) for (const text of await takeRefusals(cfg.browser, named).catch(() => [])) { try { db.addEntry({ ticket: ticketId, kind: 'note', key: `browser-refused:${createHash('sha1').update(text).digest('hex').slice(0, 12)}`, body: { text } }); } catch {} }
-        if (needBrowser && cfg.browser?.app) await lookBrowser(cfg.browser, 'run-end', { id: named, deps: { stateDir: stateDir } }).catch(e => { if (e?.browserDown && db) fault(db, 'browser', e); });
+        if (needBrowser && cfg.browser?.app) await lookBrowser(cfg.browser, 'run-end', { id: named, deps: { stateDir: stateDir }, ends: !tidy }).catch(e => { if (e?.browserDown && db) fault(db, 'browser', e); });
         // Whatever way the run ended (done, stopped, failed, cancelled): its tabs close, its downloads go, one line for each app says what is left.
         if (tidy) await cleanupRun(cfg.browser, tidy, { stateDir: stateDir }).catch(() => {});
         // The worker's browser started again while this step ran: its tabs and logins are gone, so the step starts again (the start imports the

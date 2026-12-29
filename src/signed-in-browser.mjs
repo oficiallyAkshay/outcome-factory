@@ -17,7 +17,7 @@ import { keeperOrder, KEEPER_VERSION } from './keeper.mjs';
 import { importCookies } from './cookie-import.mjs';
 import { readBrowser } from './browser-field.mjs';
 import { alive } from './proc-start.mjs';
-import { cleanRun, startSweep, writeMarker, watchAnswer, removeInside } from './browser-cleanup.mjs';
+import { readMarkers, cleanRun, startSweep, writeMarker, watchAnswer, removeInside } from './browser-cleanup.mjs';
 
 const execFileP = promisify(execFileCb);
 export const expand = (p, home = homedir()) => resolve(String(p).replace(/^~(?=\/|$)/, home));
@@ -217,7 +217,8 @@ export function logLook(file, line, { now = Date.now, keep = 1000 } = {}) {
   } catch {}
 }
 // A look at the running worker browser (end of a run that had a tab, or the hourly check): the quiet checks, a line, and an end when one fails.
-export async function lookAt(browser, when, { id = null, deps = {} } = {}) {
+// `ends: false` leaves the run's end to the caller: the keeper answers an `end` once and forgets the pages, so the caller that makes the run's record asks it itself.
+export async function lookAt(browser, when, { id = null, deps = {}, ends = true } = {}) {
   const { home = homedir(), ps = psSync, kill = process.kill.bind(process) } = deps;
   if (!browser?.app || !browser.profileDir || !Number.isInteger(browser.port)) return null;
   const w = workerOf(browser, home), r = readRecord(recordFile(browser, home));
@@ -231,7 +232,7 @@ export async function lookAt(browser, when, { id = null, deps = {} } = {}) {
     const g = await plantLook(browser, r.keeper, 'hour-plant', id, deps);
     if (g.guard !== 'ok') { endWorker(browser, { ...deps, kill }); throw Object.assign(down(`the write block let a planted change through (route ${g.route ?? 'none'})`), { check: 'write-block' }); }
   }
-  if (when === 'run-end' && id) await keeperOrder(r.keeper, 'end', { runId: id }, deps).catch(() => {});
+  if (when === 'run-end' && id && ends) await keeperOrder(r.keeper, 'end', { runId: id }, deps).catch(() => {});
   if (!q.quiet) { endWorker(browser, { ...deps, kill }); throw Object.assign(down(`quiet check failed: ${q.why}`), { check: q.why }); }
   return q;
 }
@@ -341,7 +342,7 @@ export async function ensureKeeper(browser, { home = homedir(), fetchImpl = fetc
   if (r.keeper && alive(r.keeper.pid) && isKeeper(r.keeper.pid, ps)) {
     // A keeper of another version (it outlasts an update restart of the engine) is replaced once no run uses it. It is ended with a kill, not
     // its stop order, because that ends the browser too; the browser and its tabs stay. One that cannot say it is free is kept.
-    if (r.keeper.version === version || !await isFree(r.keeper, order, fetchImpl)) return r.keeper;
+    if (r.keeper.version === version || !await isFree(r.keeper, order, fetchImpl, browserFolder(browser, home))) return r.keeper;
     try { kill(r.keeper.pid, 'SIGKILL'); } catch {}
     for (let t = 0; t < 3000 && alive(r.keeper.pid); t += stepMs) await sleep(stepMs);
     const { keeper: _old, ...rest } = readRecord(file) ?? r;
@@ -355,9 +356,14 @@ export async function ensureKeeper(browser, { home = homedir(), fetchImpl = fetc
   throw down('its keeper did not start');
 }
 // True when no run uses the keeper: it says so (`busy`), or an older one with no such order owns no tab.
-async function isFree(keeper, order, fetchImpl) {
+// The oldest keepers answer `owned` with `true`, not a list: such a keeper is free when no run has a note in the browser's `runs` folder.
+async function isFree(keeper, order, fetchImpl, folder) {
   try { return (await order(keeper, 'busy', {}, { fetchImpl })).runs === 0; } catch { /* an older keeper has no such order */ }
-  try { return (await order(keeper, 'owned', {}, { fetchImpl })).owned?.length === 0; } catch { return false; }
+  try {
+    const { owned } = await order(keeper, 'owned', {}, { fetchImpl });
+    if (Array.isArray(owned)) return owned.length === 0;
+    return readMarkers(folder).length === 0;
+  } catch { return false; }
 }
 // The route of the newest look that had one, so the next look takes the next route.
 const lastRoute = file => { try { return readFileSync(file, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l)).reverse().find(l => l.route)?.route ?? null; } catch { return null; } };

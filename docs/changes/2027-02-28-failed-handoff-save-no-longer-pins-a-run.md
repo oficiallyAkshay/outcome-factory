@@ -1,1 +1,1 @@
-A run whose saved work could not be folded for the hand-off, because the private words reached the screen as text, now folds and moves to a free place. A run whose branch held old history now also moves to a free place and starts again from the remote main, where before it stayed here for a local slot.
+A run whose branch held old history, so its work was moved aside, now moves to a free place on another machine and starts again from the remote main. Before, it stayed on this Mac and waited for a local slot beside free slots.
