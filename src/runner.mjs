@@ -248,7 +248,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
     }
     // The once-only send-backs of this try (src/diagnose.mjs retryTag): each "Try again" of the owner gives them once more.
     const at = `${run}:${sid}${retryTag(db, ticket.id, run, sid)}`;
-    const ctx = { db, run, ticket, outputs, key: `${run}/${sid}`, step: { ...step.with, ...step } };
+    const ctx = { db, run, ticket, outputs, runbook, key: `${run}/${sid}`, step: { ...step.with, ...step } };
     // The agent before it landed the change as far as its checks: the run waits for them at the check of the landing, with no agent.
     if (!scope && step.kind === 'agent' && onlyLands(step) && landWait(db, run)) { db.setStep(run, sid, 'done', { skipped: true }); outputs[step.id] = { skipped: true }; continue; }
     // A step with `when` runs only when that code check says yes; else it is done with nothing to give.

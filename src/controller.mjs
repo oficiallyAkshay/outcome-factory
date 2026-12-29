@@ -1015,6 +1015,7 @@ export function createController(db0, cfg) {
   // lock is held here: each part writes in its own transaction and reads the board again after the gap, so a save that lands in a gap is
   // seen by the parts not yet run or by the next pass, never by half a part. `between` is true (the engine, bin/of.mjs), a function that is given
   // the name of the gap (the tests save in each one), or unset (none: a test that reads the board right after a tick sees no job go on).
+  const KEY_CHUNK = 20; // line keys written in one go: a save waits for 20 writes at most (about 60 ms on a 6,400-ticket board)
   const START_TURN = 10; // many reviews or proof checks may start in one pass: other work gets a turn after each 10
   const gap = async name => { if (typeof between === 'function') await between(name); else if (between === true) await new Promise(ok => setImmediate(ok)); };
   // Auto-merge goes off for a run that ended or while the engine is paused (src/auto-merge.mjs). The tick never waits for GitHub here.
@@ -1064,7 +1065,7 @@ export function createController(db0, cfg) {
     noAutoMerge(false);
     await gap('repost');
     await slow('repost', () => bound(repost(db, adapters, { ...rules, skip: behindSign }))).catch(e => log(`questions not reposted: ${e.message ?? e}`));
-    try { keyLines(db, { parentJob: adapters.tracker?.parentJob }); await slow('keys', () => bound(sendKeys(db, adapters.tracker))); } catch (e) { log(`line keys not written: ${e.message ?? e}`); }
+    try { for (let more = true; more;) { more = keyLines(db, { parentJob: adapters.tracker?.parentJob, limit: KEY_CHUNK }) === 'more'; if (more) await gap('keys-chunk'); } await slow('keys', () => bound(sendKeys(db, adapters.tracker))); } catch (e) { log(`line keys not written: ${e.message ?? e}`); }
     if (moved) {
       moved = false;
       try {

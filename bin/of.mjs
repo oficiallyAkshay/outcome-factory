@@ -23,7 +23,7 @@ import { githubRefused } from '../src/limit-refused.mjs';
 import { sweepCodePictures } from '../src/pictures.mjs';
 import { checkSheets } from '../src/sheets.mjs';
 import { checkUnnamed } from '../src/tries.mjs';
-import { burstCells, placeAnew } from '../adapters/agent/cells.mjs';
+import { burstCells, placeAnew, liftedCases } from '../adapters/agent/cells.mjs';
 import { slotHolds, slotHoldsText, releaseHolds } from '../src/slot-holds.mjs';
 import { checkOldMarks } from '../src/old-marks.mjs';
 import { macStartsSinceWait } from '../src/mac-starts.mjs';
@@ -164,7 +164,7 @@ const argv = raw.filter((a, i, all) => !(VALUE_FLAGS.has(a) && (all[i + 1] === u
 // A bad flag ends in one plain line, like a fault the engine raises on purpose, not in parseArgs' stack.
 const parse = () => parseArgs({ args: argv, allowPositionals: true, options: {
   sites: { type: 'string' },
-  config: { type: 'string', default: process.env.OF_CONFIG || 'outcome-factory.json' }, by: { type: 'string' }, every: { type: 'string' }, json: { type: 'boolean' }, window: { type: 'boolean' }, release: { type: 'string' }, overhead: { type: 'boolean' }, mark: { type: 'string' }, param: { type: 'string', multiple: true }, schema: { type: 'string' },
+  config: { type: 'string', default: process.env.OF_CONFIG || 'outcome-factory.json' }, by: { type: 'string' }, every: { type: 'string' }, json: { type: 'boolean' }, lifted: { type: 'boolean' }, window: { type: 'boolean' }, release: { type: 'string' }, overhead: { type: 'boolean' }, mark: { type: 'string' }, param: { type: 'string', multiple: true }, schema: { type: 'string' },
   untyped: { type: 'boolean' }, reports: { type: 'boolean' }, unknown: { type: 'boolean' }, unneeded: { type: 'boolean' }, dir: { type: 'string' }, repo: { type: 'string', multiple: true }, team: { type: 'string' }, since: { type: 'string' }, 'no-service': { type: 'boolean' }, check: { type: 'boolean' }, 'three-counts': { type: 'boolean' }, choice: { type: 'string' }, text: { type: 'string' }, round: { type: 'string' }, counts: { type: 'boolean' }, sheets: { type: 'boolean' }, unnamed: { type: 'boolean' }, 'old-marks': { type: 'boolean' }, 'mac-starts': { type: 'boolean' }, 'idle-waits': { type: 'boolean' }, 'route-order': { type: 'boolean' }, 'here-only': { type: 'boolean' }, unexplained: { type: 'boolean' }, preview: { type: 'boolean' }, unproved: { type: 'boolean' }, console: { type: 'boolean' }, live: { type: 'boolean' }, stream: { type: 'string' }, use: { type: 'string' }, github: { type: 'string' }, public: { type: 'boolean' }, slots: { type: 'string' }, port: { type: 'string' }, https: { type: 'string' }, fix: { type: 'boolean' }, 'judged-numbers': { type: 'boolean' }, 'no-evidence': { type: 'boolean' }, apply: { type: 'boolean' }, list: { type: 'boolean' }, culprits: { type: 'boolean' }, hours: { type: 'string' }, days: { type: 'string' }, keep: { type: 'string' }, shipped: { type: 'boolean' }, 'github-limit': { type: 'string' }, least: { type: 'string' }, canceled: { type: 'boolean' }, cold: { type: 'boolean' }, unsaved: { type: 'boolean' }, repeats: { type: 'boolean' }, typed: { type: 'boolean' }, 'allow-off': { type: 'boolean' }, unchanged: { type: 'boolean' }, 'unread-repeats': { type: 'boolean' }, duplicates: { type: 'boolean' }, terms: { type: 'boolean' }, retry: { type: 'boolean' }, 'no-cause': { type: 'boolean' }, 'moot-waits': { type: 'boolean' }, 'old-waits': { type: 'boolean' }, 'closed-early': { type: 'boolean' }, 'audit-reads': { type: 'boolean' }, 'root-tickets': { type: 'boolean' }, 'stayed-gone': { type: 'boolean' }, why: { type: 'boolean' }, log: { type: 'string' }, help: { type: 'boolean', short: 'h' } } });
 let parsed;
 try { parsed = parse(); } catch (e) {
@@ -356,7 +356,7 @@ const FORMS = {
   burst: ['burst stop|start'],
   phone: ['phone on|off|status [--https n] [--json]'],
   restart: ['restart <id>'],
-  place: ['place <id>'],
+  place: ['place <id>', 'place --lifted --json'],
   answer: ['answer <ticket> [--choice "<label>"] [--text "<words>"] [--round n]'],
   report: ['report <id>', 'report missing|backfill [--since d] [--team T]'],
   questions: ['questions [--json]', 'questions count --duplicates|--retry [--terms]|--unneeded [--hours n]', 'questions check chat-opens [--why]', 'questions check chat-replies [--why] [--log <file>]', 'questions check pages [--why]', 'questions check presses [--why]'],
@@ -1117,6 +1117,11 @@ const commands = {
   },
   // Places a waiting run anew: it forgets the places it failed on (docs/reference/place.md).
   place([id]) {
+    if (o.lifted) { // the refusals lifted when a report held the lack, newest first (docs/reference/place.md)
+      const db = open(loadConfig(o.config).db);
+      try { console.log(JSON.stringify(liftedCases(db))); } finally { db.close(); }
+      return;
+    }
     if (!id) return usageError('usage: place <id>');
     const db = open(loadConfig(o.config).db);
     try {
