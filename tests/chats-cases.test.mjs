@@ -2,7 +2,7 @@
 // The result file has the shape the app's chat-cases workflow writes (scripts/chat-results.mjs of the app): { commits, pass, fail, skipped, rows }.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { casesCount, defaultAppRepo } from '../src/chats-cases.mjs';
+import { casesCount, defaultAppRepo, CHAT_CODE } from '../src/chats-cases.mjs';
 
 const NOW = Date.parse('2027-01-10T12:00:00Z'), A = 'a'.repeat(40), E = 'e'.repeat(40);
 const row = (key, place, result) => ({ key, place, result });
@@ -43,4 +43,10 @@ test('a run on older chat code of either repository gives no number', async () =
 test('the app repository defaults to the engine repository name with -web, under the same owner', () => {
   assert.equal(defaultAppRepo('some-owner/engine-repo'), 'some-owner/engine-repo-web');
   assert.equal(defaultAppRepo(null), null);
+});
+test('only chat code counts as a change: a test or a doc with chat in its name does not', () => {
+  assert.equal(CHAT_CODE.test('tests/proof-chat-actions.test.mjs'), false);
+  assert.equal(CHAT_CODE.test('docs/reference/chats.md'), false);
+  assert.equal(CHAT_CODE.test('src/chat-service.mjs'), true);
+  assert.equal(CHAT_CODE.test('web/chatpanel.js'), true);
 });

@@ -50,7 +50,7 @@ Prints one line for each wrongly closed fix, its id and a typed reason, then a f
 | Reason | Adds a line for |
 | --- | --- |
 | `step-never-ran` | A done fix, also when no fix was ever confirmed, whose broken step never ran after the merge. |
-| `under-quiet-hours` | A fix done less than `limits.faultQuietHours` after that step ran. |
+| `under-quiet-hours` | A fix done with fewer than `limits.faultCleanPasses` clean passes and less than `limits.faultQuietHours` after that step first ran. |
 | `fault-returned` | A fix done, or confirmed, whose same fault came again on a version that holds it and that is not open again. |
 | `not-confirmed` | A done fix that fails another confirmation rule, with no reason reverted, duplicate or cancelled-by-owner. |
 | `ended-unconfirmed-with-pass` | A fix that ended unconfirmed and has a pass entry. |
@@ -60,7 +60,7 @@ A fix is never closed as confirmed while one of the first three holds: the close
 
 ## A fix stays open after its merge
 
-A fault fix stays open after its merge and watches; no agent runs and it holds no slot. Its card says "Watching that the fault stays gone". Its pull request says that the ticket stays open until the fault is shown gone. The broken ticket runs again once the running engine holds the fix (the release that holds the merge commit, or a later one). The fix is confirmed when the broken step passed on such a version, `limits.faultQuietHours` (24) passed after that pass, the same fault did not come again on such a version, and the test named in the result field `faultTest` is among the merged files. It then closes with one comment. With no pass in `limits.faultUnconfirmedDays` (7), it ends unconfirmed: cancelled, never done. A close reason is one of reverted, duplicate, cancelled-by-owner, unconfirmed.
+A fault fix stays open after its merge and watches; no agent runs and it holds no slot. Its card says "Watching that the fault stays gone" with its count, such as "3 of 5 clean passes". Its pull request says that the ticket stays open until the fault is shown gone. The broken ticket runs again once the running engine holds the fix (the release that holds the merge commit, or a later one). A pass is a completed run of the broken step on any ticket, on such a version; each run counts once. The fix is confirmed when `limits.faultCleanPasses` (5) passes came in a row with no repeat of the same fault, or when `limits.faultQuietHours` (24) passed after the first pass; in both cases the same fault did not come again on such a version, and the test named in the result field `faultTest` is among the merged files. It then closes with one comment. With no pass in `limits.faultUnconfirmedDays` (7), it ends unconfirmed: cancelled, never done. A close reason is one of reverted, duplicate, cancelled-by-owner, unconfirmed.
 
 ## faults --reports
 

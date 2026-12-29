@@ -1,0 +1,1 @@
+A fault fix now closes after 5 clean passes of the broken step in a row, on any ticket, with no repeat of the fault, or after 24 quiet hours with at least one pass, whichever comes first. A repeat of the fault sets the count back to 0. The card of a watched fix shows the count, such as 3 of 5 clean passes. The limit is `faultCleanPasses`.

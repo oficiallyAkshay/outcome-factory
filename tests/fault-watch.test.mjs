@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { holdReason } from '../src/router.mjs';
-import { watchFix, endFix, earlyReason, confirmation, closedEarly, closedEarlyList, landingFixReturns, LANDING_LOOK_MS, endOf, closeReason, mergeOf, freeKey, reopenAgain } from '../src/fault-watch.mjs';
+import { watchingLabel, watchFix, endFix, earlyReason, confirmation, closedEarly, closedEarlyList, landingFixReturns, LANDING_LOOK_MS, endOf, closeReason, mergeOf, freeKey, reopenAgain } from '../src/fault-watch.mjs';
 import { faultTestFault, parseResult } from '../adapters/agent/result.mjs';
 import { DEFAULT_POLICY } from '../src/policy.mjs';
 
@@ -232,4 +232,44 @@ test('--closed-early counts done fault fixes with no end record also when no fix
   b.db.setIntent('F', 'closed');
   assert.equal(b.db.ticket('F').stage, 'done');
   assert.deepEqual(closedEarlyList(b.db, { now: b.at() }), [{ id: 'F', reason: 'step-never-ran' }]);
+});
+
+// Passes on other tickets: a run of any ticket that completed the broken step after the engine held the fix counts once.
+const other = (b, n) => { for (let i = 0; i < n; i++) { const id = `X${i}`; if (!b.db.ticket(id)) b.db.upsertTicket({ id, source: 's', job: 'build', intent: 'open', parent: 'O', title: id }); pass2(b, id, `${id}#r`); b.tick(1000); } };
+const pass2 = (b, ticket, run) => { b.db.startRun({ id: run, ticket, job: 'build' }); b.db.setStep(run, 'build/merged', 'done', {}); };
+
+test('5 passes on other tickets with no repeat confirm the fix before 24 hours, and the card shows the count', async () => {
+  const b = board(); await b.look({ foreign: true }); b.tick(HOUR);
+  other(b, 3); await b.look({ foreign: true });
+  assert.match(watchingLabel(b.db, 'F'), /3 of 5 clean passes/);
+  assert.equal(await b.look({ foreign: true }), false);
+  other(b, 5); 
+  assert.equal(await b.look({ foreign: true }), true);
+  assert.equal(endOf(b.db, 'F').body.read.reason, 'confirmed');
+  assert.match(b.comments.at(-1)[1], /5 clean passes/);
+  assert.ok(b.at() - 1_000_000 < DAY);
+  // a fix closed on the count is not listed by --closed-early
+  b.db.setIntent('F', 'closed');
+  assert.deepEqual(closedEarlyList(b.db, { now: b.at() }), []);
+});
+
+test('a repeat of the fault sets the clean count to 0 and the fix stays open', async () => {
+  const b = board(); await b.look({ foreign: true }); b.tick(HOUR);
+  other(b, 4); await b.look({ foreign: true });
+  b.db.addEntry({ ticket: 'B', kind: 'fault', key: 'fault:B#3:build/merged:0', body: { ...REC, ticket: 'B', run: 'B#3' } });
+  b.tick(1000);
+  assert.match(watchingLabel(b.db, 'F'), /0 of 5 clean passes/);
+  const x = b.db.ticket('X9') ?? b.db.upsertTicket({ id: 'X9', source: 's', job: 'build', intent: 'open', parent: 'O', title: 'x' });
+  pass2(b, 'X9', 'X9#r'); await b.look({ foreign: true });
+  assert.match(watchingLabel(b.db, 'F'), /1 of 5 clean passes/);
+  assert.equal(endOf(b.db, 'F'), null);
+  assert.ok(confirmation(b.db, 'F', { now: b.at() }).miss.some(m => /same fault came again/.test(m)));
+});
+
+test('one pass and fewer than 5 still closes after 24 quiet hours', async () => {
+  const b = board(); await b.look({ foreign: true }); b.tick(HOUR); other(b, 1); await b.look({ foreign: true });
+  assert.equal(await b.look({ foreign: true }), false);
+  b.tick(25 * HOUR);
+  assert.equal(await b.look({ foreign: true }), true);
+  assert.match(b.comments.at(-1)[1], /Confirmed.*hours.*1 pass/);
 });

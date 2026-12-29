@@ -1,0 +1,1 @@
+A step on another machine takes along only the drawings its outputs or instruction name and the newest round; older rounds stay here and the prompt says so, and when the set is still over the limit the oldest rounds go first.

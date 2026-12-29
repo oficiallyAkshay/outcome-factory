@@ -100,38 +100,55 @@ export async function checkHeld(db, fix, { hub = null, version = VERSION, holds 
   return false;
 }
 
-// A pass: a run of the broken ticket completed the broken step after the running engine held the fix. Written once for each run.
+// A pass: a run of any ticket completed the broken step after the running engine held the fix. Written once for each run.
 export function notePasses(db, fix, { version = VERSION } = {}) {
   const held = heldOf(db, fix);
   if (!held) return 0;
   let n = 0;
-  for (const rec of recordsOf(db, fix)) {
-    const { ticket, step } = rec.body;
-    if (!ticket || !step) continue;
-    for (const run of db.runsOf(ticket)) {
-      const s = db.step(run.id, step);
-      if (s?.state !== 'done' || s.at < held.at) continue;
-      if (put(db, `${K.pass}${rk(db, fix)}:${run.id}`, fix, `${ticket} completed ${step} on ${version}.`, { fix, step, version, ticket, at: s.at })) n++;
+  const steps = new Set(recordsOf(db, fix).map(r => r.body?.step).filter(Boolean));
+  if (!steps.size) return 0;
+  for (const t of db.tickets()) {
+    if (t.id === fix) continue;
+    for (const run of db.runsOf(t.id)) {
+      if (run.ended != null && run.ended < held.at) continue;
+      for (const step of steps) {
+        const s = db.step(run.id, step);
+        if (s?.state !== 'done' || s.at < held.at) continue;
+        if (put(db, `${K.pass}${rk(db, fix)}:${run.id}`, fix, `${t.id} completed ${step} on ${version}.`, { fix, step, version, ticket: t.id, at: s.at })) n++;
+      }
     }
   }
   return n;
 }
 
-// Is the fix confirmed? One function of typed fields: a pass on a holding version; faultQuietHours since that pass; no same fault on a
-// holding version since the merge; the named test among the merged files. `upTo` limits the records read (a fix that ended).
+// The passes in a row since the last repeat of the fault: a repeat on a version that holds the fix sets the count back to 0.
+function cleanOf(db, fix, passes, upTo = Infinity) {
+  const last = Math.max(0, ...againOf(db, fix, upTo).map(r => r.at));
+  return passes.filter(p => p.body?.read?.at > last).length;
+}
+// The count the card shows: clean passes in a row and the target.
+export function cleanPasses(db, fix, { policy = DEFAULT_POLICY } = {}) {
+  const passes = db.keyed(`${K.pass}${rk(db, fix)}:`);
+  return { clean: cleanOf(db, fix, passes), need: policy.faultCleanPasses };
+}
+
+// Is the fix confirmed? One function of typed fields: a pass on a holding version; faultCleanPasses passes in a row with no repeat, or
+// faultQuietHours since the first pass; no same fault on a holding version since the merge; the named test among the merged files.
+// `upTo` limits the records read (a fix that ended).
 export function confirmation(db, fix, { now = db.now(), policy = DEFAULT_POLICY, upTo = Infinity } = {}) {
   const m = mergeOf(db, fix), held = heldOf(db, fix), miss = [];
   const passes = db.keyed(`${K.pass}${rk(db, fix)}:`).filter(e => e.body?.read?.at <= upTo);
   const first = passes.length ? Math.min(...passes.map(p => p.body.read.at)) : null;
+  const clean = cleanOf(db, fix, passes, upTo), byCount = clean >= policy.faultCleanPasses;
   const test = exact(db, `${K.test}${rk(db, fix)}`)?.body?.read;
   if (!m) miss.push('not merged');
   if (!held) miss.push('the running engine does not hold the fix');
   if (first == null) miss.push('no pass of the broken step');
-  else if (Math.min(now, upTo) - first < policy.faultQuiet) miss.push('the quiet time has not passed');
+  else if (!byCount && Math.min(now, upTo) - first < policy.faultQuiet) miss.push('the quiet time has not passed');
   const again = againOf(db, fix, upTo);
   if (again.length) miss.push('the same fault came again on a version that holds the fix');
   if (!test || !(m?.body?.read?.files ?? []).includes(test.file)) miss.push('the named test is not among the merged files');
-  return { ok: !miss.length, miss, passes: passes.length, hours: first == null ? 0 : Math.floor((Math.min(now, upTo) - first) / 3_600_000), version: held?.body?.read?.version ?? null };
+  return { ok: !miss.length, miss, passes: passes.length, clean, byCount, hours: first == null ? 0 : Math.floor((Math.min(now, upTo) - first) / 3_600_000), version: held?.body?.read?.version ?? null };
 }
 // The records of the same fault as the fix's own that came after the running engine held the fix.
 function againOf(db, fix, upTo = Infinity) {
@@ -182,7 +199,9 @@ export async function watchFix(db, { ticket, hub = null, tracker = null, pr = nu
   notePasses(db, fix, { version });
   const c = confirmation(db, fix, { now, policy });
   if (c.ok) {
-    await endFix(db, tracker, fix, 'confirmed', `Confirmed: the fault stayed gone on ${c.version ?? 'the running engine'} for ${c.hours} hours after the broken step passed (${c.passes} ${c.passes === 1 ? 'pass' : 'passes'}).`, { now });
+    await endFix(db, tracker, fix, 'confirmed', c.byCount
+      ? `Confirmed: the fault stayed gone on ${c.version ?? 'the running engine'} for ${c.clean} clean passes in a row.`
+      : `Confirmed: the fault stayed gone on ${c.version ?? 'the running engine'} for ${c.hours} hours after the broken step passed (${c.passes} ${c.passes === 1 ? 'pass' : 'passes'}).`, { now });
     return true;
   }
   const since = Math.max(mergeOf(db, fix).body.read.at ?? mergeOf(db, fix).at, ...reopens(db, fix).map(r => r.at));
@@ -208,7 +227,7 @@ export function reopenAgain(db, tracker = null) {
 }
 
 // Why a fix may not close as confirmed, as a typed reason, or null when it may: the broken step never ran after the merge, less than
-// faultQuietHours passed since it ran, or the same fault came again on a version that holds the fix.
+// neither faultCleanPasses clean passes nor faultQuietHours passed since it ran, or the same fault came again on a version that holds the fix.
 export function earlyReason(db, fix, { now = db.now(), policy = DEFAULT_POLICY } = {}) {
   const c = confirmation(db, fix, { now, policy });
   if (c.ok) return null;
@@ -236,7 +255,11 @@ export function closedEarlyList(db, { policy = DEFAULT_POLICY, now = db.now() } 
 export const closedEarly = (db, opts) => closedEarlyList(db, opts).length;
 
 // The card of a merged fault fix that is still watched says so, in place of the deploy wait it sits in.
-export const watchingLabel = (db, id) => (mergeOf(db, id) && !endOf(db, id) ? WATCHING : null);
+export function watchingLabel(db, id) {
+  if (!mergeOf(db, id) || endOf(db, id)) return null;
+  const { clean, need } = cleanPasses(db, id);
+  return `${WATCHING}: ${clean} of ${need} clean passes`;
+}
 
 const SENDBACKS = 2;
 // A fix with the fault back on a version that holds it: the fix is reverted (the revert merges without the owner), then the same ticket goes
