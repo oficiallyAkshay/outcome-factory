@@ -1,0 +1,1 @@
+When the push check refuses text in a screen a helper drew, that helper now draws the screen again and is told what was refused. Before, each new try used the finished drawing again, so the same text was refused every time.
