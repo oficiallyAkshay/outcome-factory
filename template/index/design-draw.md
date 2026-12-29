@@ -8,5 +8,7 @@ When a review sent the drawing back and helpers drew screens again, the end of t
 
 When the review step sent the drawing back, fix every fault it named. After three failed reviews of one direction, drop it and draw a new idea under a new direction name, unless the send-back says to keep the layout the owner saw.
 
+On the path `change`, do not draw from nothing. Copy each saved page named in `design.today` to the screen's own folder and change only what the ticket names. Everything else stays exactly as in the real page. Never redraw the page from memory or in a new style. There is no shared style to invent: the saved page holds the app's own tokens and parts.
+
 End with one line:
 RESULT: {"status":"done","result":"<what you drew>","design":{"direction":"<a short name of this direction>","pictures":["<path of each picture>"]}}

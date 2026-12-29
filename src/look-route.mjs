@@ -2,7 +2,7 @@
 // cheap model call reads the ones it says no to. It lives in the engine, not in a runbook step, because a board may keep its own older
 // build.json that a new step would never reach.
 import { createHash } from 'node:crypto';
-import { asksLook } from './roles.mjs';
+import { asksLook, smallFix } from './roles.mjs';
 import { auditTitle } from './audit-shape.mjs';
 import { pageTicket } from './design-gate.mjs';
 
@@ -14,7 +14,7 @@ const keptOf = (db, id) => db.kvJson(KEY(id));
 export const lookKept = (db, id) => keptOf(db, id)?.look === true;
 
 // May the ticket be routed at all? A `job:` label wins; an audit, a gate and a revert keep their job. Pure.
-export const routable = t => !(t.labels ?? []).some(l => String(l).startsWith('job:')) && !auditTitle(t)
+export const routable = t => !(t.labels ?? []).some(l => String(l).startsWith('job:')) && !auditTitle(t) && !smallFix(t)
   && t.kind !== 'gate' && !(t.roles ?? []).includes('revert') && pageTicket(plain(t));
 // "Landing" (a merge) and a "view" (of a database) are engine words: alone they name no page, so they cost no model call.
 const plain = t => Object.fromEntries(['title', 'body'].map(k => [k, String(t[k] ?? '').replace(/\b(?:landing(?!\s+pages?\b)|(?:database|db|sql|materialized)\s+views?)\b/gi, ' ')]));

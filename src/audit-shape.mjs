@@ -42,6 +42,14 @@ const FINDINGS_KEY = /\\?\[[\w.-]+-findings\\?\](?:\s*\\?\[[\w.-]+\\?\])*\s*$/i;
 // Is the ticket an audit or a round by its title (never a fix ticket)? The one rule of scheduledAudits and lookJobOf. Pure.
 // A title that ends in a findings line key ("[name-findings]") is a ticket filed from findings: a fix, never an audit.
 export const auditTitle = t => /\b(?:audit|round)\b/i.test(t?.title ?? '') && !/\bfix(?:es|ed|ing)?\b/i.test(t?.title ?? '') && !FINDINGS_KEY.test(t?.title ?? '');
+// One audit of a design, by its title: it says design, look, UI or the design skill's name (`skill`, the config's designSkill). A round,
+// a schedule, a parent and a ticket with a `job:` label are not one: they keep their job. Pure.
+export function designAudit(t, skill = null) {
+  const title = String(t?.title ?? '');
+  if (!auditTitle(t) || /\bround\b|^\s*Parent:/i.test(title) || SCHEDULE_PARENT.test(title) || /^Audit shape:/m.test(t?.body ?? '')) return false;
+  if ((t.labels ?? []).some(l => String(l).startsWith('job:'))) return false;
+  return /\b(?:design|look|ui)\b/i.test(title) || (!!skill && title.toLowerCase().includes(String(skill).split(':').pop().toLowerCase()));
+}
 const open = t => (t.intent ?? 'open') === 'open' || t.intent === 'held';
 // The open round and audit tickets under a schedule parent, at any depth: a title with "audit" or "round", never a fix ticket. A ticket
 // set to `Owner review: yes`, by its own text or that of a ticket above it, has the owner's pick on purpose and is left out. Pure.
@@ -70,8 +78,9 @@ export function fixShape(db) {
   return { fixed, titled };
 }
 
-// Is this ticket an audit? A scheduled round or audit ticket (scheduledAudits above), or a run of the audit runbook. Pure.
-export const isAudit = (ticket, tickets, runbookId) => runbookId === 'audit' || scheduledAudits(tickets ?? []).some(t => t.id === ticket?.id);
+// Is this ticket an audit? A scheduled round or audit ticket (scheduledAudits above), a run of the audit runbook, or the audit step of
+// the design runbook. Pure.
+export const isAudit = (ticket, tickets, runbookId, stepId = null) => runbookId === 'audit' || (runbookId === 'design' && stepId === 'audit') || scheduledAudits(tickets ?? []).some(t => t.id === ticket?.id);
 
 // The words of the first prompt of an audit, so its done result names the two fields the end check reads (auditFaults) the first time.
 export const AUDIT_RESULT = 'This ticket is an audit. Your done RESULT line also gives "skill": the path or pinned commit of the copy of the skill you read, and "parts": one entry for each part the ticket text names, { "part", "ran" } with what was run, or { "part", "notRun", "lacks" } with the thing this machine lacks. An audit result without both is sent back. When you read PostHog, also give "posthog": { repo, from, to, complete, gap (only when complete is false), reports, installs, bad, tickets: [{ key, faults, verdict }], fixes: [{ ticket, faults, version, ran, returned }] } (docs/reference/faults.md); a "posthog" object with a missing or wrong field is sent back.\n';

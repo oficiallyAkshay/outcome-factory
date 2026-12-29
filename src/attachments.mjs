@@ -24,3 +24,19 @@ export async function attach(db, tracker, ticket, { name, type, data }) {
   db.addEntry({ ticket: ticket.id, kind: 'attachment', key: `attachment:${ticket.id}:${hash}:${name}`, body });
   return body;
 }
+
+// The pictures of a finding, as they are kept on it.
+export const shotsFor = f => [f?.picture, ...(f?.pictures ?? [])].filter(p => p?.hash);
+// Every finding the owner picked that has pictures, from the stored picks.
+export const pickedShots = db => db.tickets().flatMap(t => db.entries(t.id, 'pick')).flatMap(e => e.body?.findings ?? []).filter(f => f.shots?.length);
+// A ticket filed for findings (its `covers` entry, else `findings` all) gets their pictures as its own files, so its agent sees them.
+export function attachShots(db, id, findings, { all = false } = {}) {
+  const covers = new Set(db.entries(id, 'covers').flatMap(e => e.body?.keys ?? []).map(String));
+  for (const f of findings) {
+    if (!all && !covers.has(String(f.key))) continue;
+    for (const p of f.shots ?? []) {
+      const data = db.blob(p.hash)?.data;
+      if (data) db.addEntry({ ticket: id, kind: 'attachment', key: `attachment:${id}:${p.hash}:${safeName(p.name)}`, body: { name: safeName(p.name), type: p.type, size: data.length, hash: p.hash, url: null } });
+    }
+  }
+}

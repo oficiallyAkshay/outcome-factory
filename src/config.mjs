@@ -54,7 +54,7 @@ function resolveAdapterPaths(a = {}, base) {
 
 // A job process (job: true) runs from the run's stored runbook snapshot, so it skips a file that does not load and the
 // controller refuses it.
-import { landsChecked } from './design-gate.mjs';
+import { currentDesign } from './design-gate.mjs';
 const DESIGN_FILE = fileURLToPath(new URL('../template/runbooks/design.json', import.meta.url));
 const TEMPLATE_DIR = fileURLToPath(new URL('../template/', import.meta.url));
 function readDir(dir, schema, job, taken = {}) {
@@ -103,7 +103,7 @@ export function loadConfig(file, { job = false } = {}) {
   // The design method (template/runbooks/design.json): a board whose runbooks folder never got the file (an install older than the
   // method) still runs it, from the engine's own copy; its agent steps read the shipped index files the same way. So does a board whose
   // own design.json is older and checks no built page: run as it is, it ends a ticket done with nothing built. Its file stays as it is.
-  if (!landsChecked(runbooks.design)) {
+  if (!currentDesign(runbooks.design)) {
     try {
       runbooks.design = assertValid('runbook', JSON.parse(readFileSync(DESIGN_FILE, 'utf8')));
       // The index files come from the engine's own template folder: an older board's index folder holds none of the design files, so a

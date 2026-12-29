@@ -6,7 +6,7 @@
 import { backoff } from './until.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
 import { hubFor } from './pr-home.mjs';
-import { noPick } from './roles.mjs';
+import { noPick, smallFix } from './roles.mjs';
 import { REVERT } from './watch.mjs';
 import { pageTicket } from './design-gate.mjs';
 import { rootOf } from './filing.mjs';
@@ -49,7 +49,7 @@ export const landerOf = (runbook, wait = landingWait(runbook)) => {
 // ---- Who must look first ----------------------------------------------------------------------------------------------------
 // Work for the owner's look merges only after his yes. A revert of a fix a watch still sees needs none.
 export function needsLook(db, ticket) {
-  if (ticket.roles?.includes(REVERT)) return false;
+  if (ticket.roles?.includes(REVERT) || smallFix(ticket)) return false; // a small fix restores a look he approved already
   return noPick(ticket, ticket.parent ? db.ticket(ticket.parent) : null) || !!ticket.roles?.includes('owner-review');
 }
 

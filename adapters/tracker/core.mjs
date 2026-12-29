@@ -8,8 +8,8 @@ import { signOf } from '../../src/sign.mjs';
 import { exec } from '../exec.mjs';
 import { writeStatus, stopNote, PARKED, STOP_WHY, STOP_CAUSES } from '../../src/status-write.mjs';
 import { http } from '../outbound.mjs';
-import { asksLook } from '../../src/roles.mjs';
-import { auditTitle } from '../../src/audit-shape.mjs';
+import { asksLook, smallFix } from '../../src/roles.mjs';
+import { auditTitle, designAudit } from '../../src/audit-shape.mjs';
 import { knownRepo } from '../../src/repo-key.mjs';
 import { clock } from '../../src/time.mjs';
 
@@ -74,7 +74,7 @@ export function statusView(map, all, alike) {
 }
 
 // Job, gate and skip rules from labels and titles, the same for every tracker.
-export function ticketRules({ jobLabels = {}, defaultJob = 'build', designJob = null, skipTitles = [], gateTitles = [], gateLabels = [] } = {}) {
+export function ticketRules({ jobLabels = {}, defaultJob = 'build', designJob = null, designSkill = null, skipTitles = [], gateTitles = [], gateLabels = [] } = {}) {
   const skips = skipTitles.map(x => new RegExp(x)), gates = gateTitles.map(x => new RegExp(x));
   return {
     gated: gates.length > 0 || gateLabels.length > 0,
@@ -86,7 +86,7 @@ export function ticketRules({ jobLabels = {}, defaultJob = 'build', designJob = 
     jobOf(labels, text = null) {
       for (const n of labels) if (Object.hasOwn(jobLabels, n)) return jobLabels[n];
       const tagged = labels.find(n => n.startsWith('job:'));
-      return tagged ? tagged.slice(4) : designJob && text && asksLook(text) && !auditTitle(text) ? designJob : defaultJob;
+      return tagged ? tagged.slice(4) : designJob && text && (designAudit(text, designSkill) || (asksLook(text) && !auditTitle(text) && !smallFix(text))) ? designJob : defaultJob;
     },
   };
 }

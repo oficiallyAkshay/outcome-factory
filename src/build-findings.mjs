@@ -10,6 +10,7 @@ import { isRef } from './pictures.mjs';
 import { doneWhenDetail } from './stage.mjs';
 import { filesTickets } from './filing-check.mjs';
 import { noPick } from './roles.mjs';
+import { designPath, designReview } from './design-gate.mjs';
 import { ended, hasReview } from './board-facts.mjs';
 import { ownerAnswers } from './watch.mjs';
 
@@ -225,7 +226,9 @@ export const buildFiles = (db, ticket, job) => job === 'audit' || filesTickets(t
 // the runs of an outcome are no build of it.
 export function buildRefusal(db, id, parentJob = 'review') {
   const run = db.run(id), t = run && db.ticket(run.ticket);
-  if (!t || hasReview(t, parentJob) || buildFiles(db, t, run.job)) return null;
+  // A design audit with `Owner review: no` files its own fixes.
+  const audits = run && t && designPath({ brief: db.step(id, 'design/brief')?.output }) === 'audit' && designReview(db, t) === 'no';
+  if (!t || hasReview(t, parentJob) || buildFiles(db, t, run.job) || audits) return null;
   return `nothing was filed: this call comes from the build of ${t.id}, and a build files no tickets. Finish the work in ${t.id}. Put what you cannot finish in "leftOut" of your result, and the review of the outcome files what is missing.`;
 }
 
