@@ -585,7 +585,7 @@ title or the note, one of `S`, `M`, `L` or `XL`; a write may leave it out, and a
 writes one item (`kind` is `cards`, `frames` or `notes`) and `DELETE` on the same path takes it away; both answer the whole layout.
 The last write of an item wins, and writes to other items are kept. A write that breaks a frame rule is refused with `409`
 `layout_refused` and nothing is written: two frames overlap, a card is in two frames, a frame is narrower or lower than its cards
-take together, or a note is over 80 characters. Its `details` holds `problems` (`{ rule, item, message }`, `rule` being `overlap`,
+take together, or a note is over 80 characters (the header note of the graph, whose item id starts with `stream:`, may hold 4,000 characters, new lines kept as sent; the message names the limit that applies). Its `details` holds `problems` (`{ rule, item, message }`, `rule` being `overlap`,
 `two_frames`, `too_small` or `note_too_long`) and `layout`, the stored layout, which the client loads in place of its own. An
 unknown work stream is `404`; an unknown kind, a wrong field or a size outside `S`, `M`, `L` and `XL` is `400`.
 Each accepted write or delete sends a `layout` event on `GET /api/stream` that names the work stream; a refused write sends none.

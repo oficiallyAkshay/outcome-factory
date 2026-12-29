@@ -4668,7 +4668,7 @@
           "200": { "description": "The work stream's whole layout after the write.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Layout" } } } },
           "400": { "description": "An unknown kind, or an item with a field missing, of the wrong type or unknown, or a size outside S, M, L and XL.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "404": { "description": "No work stream with this id.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
-          "409": { "description": "The write breaks a frame rule (layout_refused): frames overlap, a card is in two frames, a frame is smaller than its cards, or a note is over 80 characters. Nothing is written; details.problems lists each break ({ rule, item, message }) and details.layout is the stored layout, which the client loads in place of its own.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+          "409": { "description": "The write breaks a frame rule (layout_refused): frames overlap, a card is in two frames, a frame is smaller than its cards, or a note is over 80 characters (4,000 for a header note, an item id that starts with stream:). Nothing is written; details.problems lists each break ({ rule, item, message }) and details.layout is the stored layout, which the client loads in place of its own.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
         }
       },
       "delete": {
@@ -4683,7 +4683,7 @@
           "200": { "description": "The work stream's whole layout after the write.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Layout" } } } },
           "400": { "description": "An unknown kind.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "404": { "description": "No work stream with this id.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
-          "409": { "description": "The write breaks a frame rule (layout_refused): frames overlap, a card is in two frames, a frame is smaller than its cards, or a note is over 80 characters. Nothing is written; details.problems lists each break ({ rule, item, message }) and details.layout is the stored layout, which the client loads in place of its own.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+          "409": { "description": "The write breaks a frame rule (layout_refused): frames overlap, a card is in two frames, a frame is smaller than its cards, or a note is over 80 characters (4,000 for a header note, an item id that starts with stream:). Nothing is written; details.problems lists each break ({ rule, item, message }) and details.layout is the stored layout, which the client loads in place of its own.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
         }
       }
     },

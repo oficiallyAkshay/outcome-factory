@@ -1,0 +1,1 @@
+A work stream's header note, the layout note whose item id starts with `stream:`, may hold up to 4,000 characters with its new lines kept; the note under an outcome card keeps its limit of 80, and a refusal names the limit that applies.
