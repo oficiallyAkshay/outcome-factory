@@ -1793,8 +1793,7 @@ export function createController(db0, cfg) {
   async function oldWaitTick() {
     const readers = { ...readersOf({ db, adapters, rules }), machine: hostname() };
     const save = async r => { await saveKept(r, 'age'); return db.entries(r.ticket, 'saved').some(e => e.body?.run === r.id && e.body.whole === true); };
-    const askOwner = (ticket, q) => ask(db, ticket, { need: { kind: 'ticket' }, quoted: true, class: 'owner', classes: rules.classes, ...q });
-    try { await bound(oldWaitCheck(db, { readers, save, askOwner, live })); } catch (e) { log(`age check failed: ${e.message ?? e}`); }
+    try { await bound(oldWaitCheck(db, { readers, save, live })); } catch (e) { log(`age check failed: ${e.message ?? e}`); }
   }
   // A step held by a tracker's rate limit (src/error-kind.mjs isTrackerLimit): an older step's words say it too.
   // The words of a fault with ids and numbers taken out, so the same fault on two tickets reads the same.
