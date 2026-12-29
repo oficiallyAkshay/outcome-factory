@@ -182,3 +182,14 @@ test('a new web address never stops: a binary file and a link alike', async () =
   assert.deepEqual(await rules(part('a.svg', '+<svg xmlns="http://ns.example.net/svg"><a href="https://new.example.net/">')), []);
   assert.deepEqual(await rules(part('a.png', '+zebracorn ghp_' + 'a'.repeat(36))), ['secret', 'private-words']);
 });
+
+test('a question that offers two real calls, one already answered in his words, is settled by that answer and not failed', () => {
+  const choices = [{ label: 'Retry the mock-up screenshot when a browser slot is free', description: 'a' }, { label: 'Say in the pull request that the picture shows the pane text', description: 'b' }];
+  const text = 'May this run open a pull request now, or retry the screenshot first?';
+  const answered = [{ round: 2, texts: ['Which picture goes in?'], choices: [], multi: false, words: '', said: 'Retry the mock-up screenshot when a browser slot is free: Say in the pull request that the picture shows the pane text' }];
+  const faults = settledFaults({ text, choices }, answered);
+  assert.equal(faults.length, 1);
+  assert.match(faults[0], /already answered this in round 2/);
+  assert.doesNotMatch(faults.join(), /no answer changes/);
+  assert.deepEqual(settledFaults({ text, choices }, []), [], 'new, it is asked');
+});
