@@ -285,3 +285,23 @@ test('base-guard: a timed job\'s commit with no changed file is no stray push, a
   assert.equal(res.state, 'done');
   assert.equal(db.entries('T-1', 'question').length, 0, 'no question to the owner');
 });
+
+test('base-guard: a timed job\'s merge of a moved base is judged by its parents, not by the files of the other side', async () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'of-base-guard-'));
+  const mk = (commits, files) => github({ repo: 'o/r', cwd, base: 'main', directPaths: ['notes'], run: async (cmd, args, o) => {
+    if (cmd === 'git') return execFileSync('git', [...ID, ...args], { ...o, encoding: 'utf8' });
+    const line = [cmd, ...args].join(' ');
+    if (line.includes('api rate_limit')) return JSON.stringify(plenty);
+    if (line.includes('/compare/')) return JSON.stringify({ status: 'ahead', commits });
+    if (/\/commits\/m1$/.test(line)) return JSON.stringify({ files: files.map(filename => ({ filename })) });
+    if (/\/commits\/j1$/.test(line)) return JSON.stringify({ files: [{ filename: 'notes/a.md' }] });
+    return line.includes('/pulls') ? '[]' : '';
+  } });
+  const parents = [{ sha: 'j1' }, { sha: 'pr1' }];
+  const range = [{ sha: 'pr1' }, { sha: 'j1' }, { sha: 'm1', parents }];
+  // m1 merges another commit of the move into the job's commit and shows that commit's files.
+  const g = mk(range, ['src/other.mjs']);
+  assert.ok(!(await g.strayOnBase('a', 'm1')).includes('m1'), 'the merge is no stray push');
+  const alien = mk([{ sha: 'j1' }, { sha: 'm1', parents: [{ sha: 'j1' }, { sha: 'unknown' }] }], ['src/other.mjs']);
+  assert.ok((await alien.strayOnBase('a', 'm1')).includes('m1'), 'a merge of a commit outside the move stays stray');
+});

@@ -1298,7 +1298,12 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       // the commit's own pull request list, and a message that names the number (a rebase merge keeps the commit's own message), may not say so.
       let closed;
       const mergedAs = async sha => (closed ??= (await json('api', `${api}/pulls?state=closed&sort=updated&direction=desc&per_page=50`).catch(() => null)) ?? []).some(p => p?.merged_at && p.merge_commit_sha === sha);
-      const held = async ({ sha, commit }) => {
+      const inRange = new Set((c.commits ?? []).map(x => x.sha));
+      const held = async ({ sha, commit, parents }) => {
+        // A timed job that pulls a moved base writes a merge commit: GitHub lists that commit's files against its first parent, so
+        // the files the other side changed look like the job's own. A merge whose parents are all the start of the move or
+        // commits of this same move adds nothing of its own: each parent is judged by itself.
+        if (parents?.length > 1 && !own.includes(sha) && parents.every(q => q?.sha === from || inRange.has(q?.sha))) return true;
         // A commit's files that GitHub does not answer (a refused read, a spent limit) show nothing about it: like a failed read of
         // the base head, that checks nothing, so the commit is held once the pull request reads below also name none.
         let unread = false;
