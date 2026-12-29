@@ -210,3 +210,18 @@ test('a brief step that asks a look question is told to write the brief and not 
   const q = db.openQuestion('D').body;
   assert.match(q.body, /Steps that ran: brief, draw, review, review sealed\./, 'the only question is the ask step\'s, after the whole method');
 });
+
+test('a crop of a reviewed picture is no change after the review: the look question is asked, and a crop of an unreviewed one is refused', () => {
+  const names = new Map([['c1', 'none-bg-crop.png'], ['c2', 'night-bg-crop.png'], ['c3', 'other-crop.png']]);
+  const seal = { pass: true, sealed: ['h1'], names: ['none-bg.png', 'night-bg.png'] };
+  assert.deepEqual(designFaults({ brief: ok(BRIEF), seal }, ['c1', 'c2'], names).filter(f => /changed or added/.test(f)), []);
+  assert.match(designFaults({ brief: ok(BRIEF), seal }, ['c1', 'c3'], names).join(), /changed or added after the review.*other-crop\.png/);
+});
+
+test('the ask step that crops the reviewed pictures is asked, not refused three times', async () => {
+  const crop = dir => { writeFileSync(join(dir, 'a-crop.png'), 'cut of a'); writeFileSync(join(dir, 'b-crop.png'), 'cut of b'); return Object.assign(new Error('blocked'), { blocked: true, question: { ...ASK.question, choices: [
+    { label: 'Quiet', description: 'A calm board with few lines.', image: 'a-crop.png' }, { label: 'Loud', description: 'A dense board with bold bands.', image: 'b-crop.png' }] } }); };
+  const { db, go } = setup(full({ ask: [crop] }));
+  await go();
+  assert.ok(db.openQuestion('D'), 'the owner is asked');
+});

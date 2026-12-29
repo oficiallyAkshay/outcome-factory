@@ -51,7 +51,7 @@ test('a waiting run and an interrupted run whose Railway cell is gone or taken a
   await w.ctl.tick();
   for (const r of [taken, own, gone]) assert.equal(db.run(r).state, 'running', `${r} goes on`);
   assert.equal(db.kv(`${PLACE}${own}`), 'burst:svc-2', `a run whose cell is its own keeps it: ${w.logs.join("\n")}`);
-  // Placed again by the rule: the free remote slot first, then the free cell that no run waits on.
+  // Placed again by the rule: the free cell that no run waits on first, then the free remote slot.
   assert.deepEqual([db.kv(`${PLACE}${gone}`), db.kv(`${PLACE}${taken}`)].sort(), ['burst:svc-3', 'remote'], w.logs.join('\n'));
   const third = db.kv(`${PLACE}${gone}`) === 'burst:svc-3' ? gone : taken;
   // Each cell shows at most one run, and no run sits on a cell that is not there.

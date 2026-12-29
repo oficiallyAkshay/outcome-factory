@@ -227,10 +227,10 @@ test('a run that needs the browser waits while the check keeps it closed, and a 
   const s = setup();
   try {
     writeFileSync(join(s.stateDir, 'browser-closed.json'), JSON.stringify({ at: NOW, why: 'quiet: x' }));
-    await assert.rejects(startedEnv(s.ctx.browser, { home: s.root, stateDir: s.stateDir, id: 'r' }), e => e.browserDown === true && e.kind === 'transient' && /closed it/.test(e.message) && !e.question);
+    await assert.rejects(startedEnv({ ...s.ctx.browser, port: 1 }, { home: s.root, stateDir: s.stateDir, id: 'r' }), e => e.browserDown === true && e.kind === 'transient' && /closed it/.test(e.message) && !e.question);
     // with the note gone the run goes on (a port nothing answers on: it fails for another reason, not the note)
     rmSync(join(s.stateDir, 'browser-closed.json'));
-    await assert.rejects(startedEnv({ ...s.ctx.browser, app: '/nonexistent/chrome' }, { home: s.root, stateDir: s.stateDir, id: 'r', chrome: () => null }), e => !/closed it/.test(e.message));
+    await assert.rejects(startedEnv({ ...s.ctx.browser, port: 1, app: '/nonexistent/chrome' }, { home: s.root, stateDir: s.stateDir, id: 'r', chrome: () => null }), e => !/closed it/.test(e.message));
   } finally { s.done(); }
 });
 

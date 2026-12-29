@@ -22,13 +22,15 @@ const literal = p => `:(literal)${p}`;
 export const topFolders = paths => [...new Set(paths.map(p => String(p).split('/')[0]))].sort();
 
 // Where a run's files may go: the repository's own remote when it is private; else the one private repository the settings name
-// (adapters.agent.carryRepo), by its address. A public repository never holds them, so with neither the files stay on the engine
-// machine. closed(slug): is that repository private, read now? Returns the remote to push to and to fetch from, or null.
-export async function carryTarget({ own, closed, carryRepo, at = 'origin' }) {
+// (adapters.agent.carryRepo), by its address. A public repository holds them only when the set is the run's own pictures and reports
+// (`pictures`): they sit in the hidden ref until the run ends, readable by anyone meanwhile, and the owner chose that so such a step
+// runs on any machine. A file a person attached never goes to a public repository: with no private place the step stays on the
+// engine machine. closed(slug): is that repository private, read now? Returns the remote to push to and to fetch from, or null.
+export async function carryTarget({ own, closed, carryRepo, at = 'origin', pictures = false }) {
   const yes = async slug => { try { return await closed(slug) === true; } catch { return false; } };
   if (await yes(own)) return at;
   if (carryRepo && carryRepo !== own && await yes(carryRepo)) return `https://github.com/${carryRepo}.git`;
-  return null;
+  return pictures && own ? at : null;
 }
 
 // What the job is told. `at`: the name of the remote in its checkout (origin).

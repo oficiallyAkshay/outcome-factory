@@ -174,10 +174,11 @@ export function liveSignIn({ db, browser = {}, stateDir, now = Date.now, load, r
   const apps = () => br().apps ?? {};
   const dir = stateDir;
   const alarm = (key, text) => { try { signInAlarm(db, key, text); } catch { /* an alarm never stops a run */ } };
+  const clear = key => { try { if (db.alarms().some(a => a.key === key)) db.clearAlarm(key); } catch { /* an alarm never stops a run */ } };
   const known = new Map(); // app -> { ticket, round }: the question this check made, or took up again after a restart
   // The apps are read at each look, so a settings change applies with no restart.
   const gate = createGate({
-    apps: new Proxy({}, { get: (_t, k) => apps()[k] }), dir, now, alarm,
+    apps: new Proxy({}, { get: (_t, k) => apps()[k] }), dir, now, alarm, clear,
     load: app => (load ?? (a => browserLoad(br(), a, { stateDir: dir })))(app),
     reimport: app => (reimport ?? (a => browserReimport(br(), a, { stateDir: dir })))(app),
     mac, google: google === null ? null : (google ?? (a => browserGoogle(br(), a, { stateDir: dir }))),

@@ -107,3 +107,19 @@ test('the planted case runs each hour on the engine timers with a fake clock and
   assert.equal(signInTasks({ db: r.db, browser: {}, stateDir: r.dir }).signInPlant.hours(), 0);
   assert.equal((await plantedSignOut({ dir: r.dir, now: () => clock.t, n: 2 })).length, 3);
 });
+
+test('a good import or a signed-in look clears the sign-in alarms an earlier failure raised', async t => {
+  for (const [key, message, how] of [['engine:sign-in:example', 'the import did not finish', 'import'], ['engine:sign-in-access:example', 'Full Disk Access was refused', 'import'], ['engine:sign-in:example', 'x', 'look']]) {
+    const r = rig(t);
+    let fail = true, signedIn = false;
+    const gate = liveSignIn({ db: r.db, browser: BROWSER, stateDir: r.dir, now: () => r.clock.t, google: null,
+      load: async () => ({ status: 200, text: signedIn ? 'hello MARK-IN' : 'Sign in please' }),
+      reimport: async () => { if (fail) throw new Error(message); signedIn = true; } });
+    await gate.start({ run: 'r0', step: { id: 'make' }, ticket: r.tickets[0] });
+    assert.ok(r.db.alarms().some(a => a.key === key), `${key} raised`);
+    fail = false; r.clock.t += 3 * 3600_000;
+    if (how === 'look') signedIn = true;
+    await gate.start({ run: 'r1', step: { id: 'make' }, ticket: r.tickets[1] });
+    assert.ok(!r.db.alarms().some(a => a.key === key), `${key} cleared`);
+  }
+});

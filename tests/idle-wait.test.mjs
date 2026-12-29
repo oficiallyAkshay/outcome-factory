@@ -339,3 +339,15 @@ test('a run whose work could not be saved to move is no idle wait, and the list 
   assert.equal(got.runs.length, 0);
   assert.match(got.held[0].why, /could not be saved/);
 });
+
+test('a run whose ticket is held by a blocker keeps no idle wait, and the list says why', () => {
+  const c = at(), db = open(':memory:', { now: c.now });
+  const run = waiting(db, 'k');
+  db.upsertTicket({ id: 'other', source: 'test', job: 'build', repo: 'x', outcome: 'o' });
+  db.upsertTicket({ id: 'k', source: 'test', job: 'build', repo: 'x', outcome: 'o', blockers: ['other'] });
+  c.t += IDLE_WAIT_MS + 1;
+  const got = idleWaits(db, { free: { burst: 5 } });
+  assert.equal(got.runs.length, 0, 'the router starts nothing for a held ticket, so no free slot is idle for it');
+  assert.equal(got.held[0].run, run);
+  assert.match(got.held[0].why, /Blocked by other/);
+});

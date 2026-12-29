@@ -327,7 +327,17 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
         if (!keepMine) { await git('update-ref', `refs/heads/${b}`, theirs); mine = theirs; }
       } else if (theirs && mine !== theirs && (!mine || await anc(mine, theirs))) { await git('update-ref', `refs/heads/${b}`, theirs); mine = theirs; }
       // A saved commit that is on neither side (nor in main) is lost work: one alarm names it, and the run does not start.
-      if (saved?.head && !(await Promise.all([mine, theirs, start].filter(Boolean).map(side => anc(saved.head, side)))).some(Boolean)) {
+      let lostHead = saved?.head && !(await Promise.all([mine, theirs, start].filter(Boolean).map(side => anc(saved.head, side)))).some(Boolean);
+      // The commit may still lie in the repository on no branch (a merged pull request deletes its branch on both sides): then it is not lost.
+      // Its change already in main is landed work; else it comes back as the branch, or is kept under refs/parted/ beside a branch that holds other work.
+      const kept = lostHead ? await sha(saved.head) : null;
+      if (kept) {
+        const landed = !String(await git('cherry', start, kept).catch(() => '+')).split('\n').some(l => l.startsWith('+'));
+        if (!landed && !mine) { await git('update-ref', `refs/heads/${b}`, kept); mine = kept; }
+        else if (!landed) { await git('update-ref', `refs/parted/${b}/${kept.slice(0, 12)}`, kept); info.parted.push(`refs/parted/${b}/${kept.slice(0, 12)}`); }
+        lostHead = false;
+      }
+      if (lostHead) {
         throw Object.assign(new Error(`the saved commit ${String(saved.head).slice(0, 12)} of ${ticket ?? id} is on neither the local branch nor ${remote}/${b}, so the run does not start`), { kind: 'fatal', missingSaved: String(saved.head), faultCause: 'saved-commit-missing' });
       }
       // A commit at the tip that only deletes most of the files of its parent is a save of a half removed folder, never work: it is dropped.

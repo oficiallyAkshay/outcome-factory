@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Outcome Factory API",
-    "version": "0.21.0",
+    "version": "0.22.0",
     "description": "Read the work database, follow changes live, and send events. See docs/api.md."
   },
   "servers": [
@@ -1842,7 +1842,7 @@
           "proof": { "type": ["object", "null"], "description": "The whole typed proof: { target, window, trigger, source, readOn, measure?, watchOnly?, kind?, items? }." },
           "by": { "type": "string", "description": "Who saves it: owner (the app), or the agent's name. Only owner may loosen." } } } } } },
         "responses": {
-          "200": { "description": "Saved and counted again: the same view GET gives. A new target judges the stored check-ins again; a new source keeps them as history (counts false) and the count starts again.", "content": { "application/json": { "schema": { "allOf": [{ "type": "object", "required": ["line", "key"], "properties": { "line": { "type": "integer" }, "key": { "type": ["string", "null"] } } }, { "$ref": "#/components/schemas/TypedProofView" }] } } } },
+          "200": { "description": "Saved and counted again: the same view GET gives. A new target judges the stored check-ins again; a new source keeps them as history (counts false) and the count starts again.", "content": { "application/json": { "schema": { "allOf": [{ "type": "object", "required": ["line", "key"], "properties": { "line": { "type": "integer" }, "key": { "type": ["string", "null"] } } }, { "$ref": "#/components/schemas/TypedProofView" }, { "type": "object", "properties": { "firstRun": { "type": "object", "description": "Only for a command proof: the one run the save made. ran false: it was not run here (warning says why). value: the number it printed. error: why it failed. warning: no data yet or not built yet; the save stands.", "properties": { "ran": { "type": "boolean" }, "value": {}, "error": { "type": "string" }, "warning": { "type": "string" }, "code": { "type": "string" } } } } }] } } } },
           "400": { "description": "code proof_refused: the filing check refused the proof, each fault named in details; or code no_by: by is missing.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "401": { "description": "Missing or wrong token.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "403": { "description": "code owner_only: the edit loosens the proof and by is not owner; details names each loosening. Nothing is written.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
@@ -2885,6 +2885,29 @@
           "200": { "description": "The end record.", "content": { "application/json": { "schema": { "type": "object", "properties": { "press": { "type": "integer" }, "result": { "type": "string" } } } } } },
           "400": { "description": "result is not one of the three.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "404": { "description": "No such press.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
+    "/api/tickets/{id}/preview": {
+      "post": {
+        "summary": "Start the preview of a question of this ticket, as the app calls it: { round }. The same start as the question's preview route. The ticket's read then carries the state in the question's preview.",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "requestBody": { "content": { "application/json": { "schema": { "type": "object", "properties": { "round": { "type": ["integer", "null"], "description": "The question's round; the open question when left out." } } } } } },
+        "responses": {
+          "200": { "description": "The preview: state, commit, url when ready, and error with output when failed.", "content": { "application/json": { "schema": { "type": "object", "required": ["state", "commit"], "properties": { "state": { "type": "string", "enum": ["starting", "ready", "failed"] }, "commit": { "type": "string" }, "url": { "type": "string" }, "error": { "type": "string" }, "output": { "type": "array", "items": { "type": "string" } } } } } } },
+          "400": { "description": "The question names no commit.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "404": { "description": "No ticket, or no question in that round.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "409": { "description": "The repository has no preview command.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "503": { "description": "This machine is hot and none starts now.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      },
+      "delete": {
+        "summary": "Stop the preview of a question of this ticket and remove its worktree.",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "requestBody": { "content": { "application/json": { "schema": { "type": "object", "properties": { "round": { "type": ["integer", "null"], "description": "The question's round; the open question when left out." } } } } } },
+        "responses": {
+          "200": { "description": "It is stopped.", "content": { "application/json": { "schema": { "type": "object", "properties": { "stopped": { "type": "boolean" } } } } } },
+          "404": { "description": "No ticket, no question in that round, or no preview is running.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
         }
       }
     },

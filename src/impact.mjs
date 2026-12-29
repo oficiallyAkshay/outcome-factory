@@ -30,7 +30,7 @@ export const READS = {
 // npm: metric downloads (default; the from..to days, else the last week), version (the latest), or distTags (the count of
 // dist-tags other than latest).
 export const npmReader = (fetchFn = fetch) => async ({ ref, metric = 'downloads', from, to }, { signal } = {}) => {
-  const pkg = ref.replace('/', '%2f');
+  const pkg = ref.replace(/\//g, '%2f');
   if (metric === 'version') return need((await getJson(fetchFn, `https://registry.npmjs.org/${pkg}/latest`, signal)).version, 'version');
   if (metric === 'distTags') return Object.keys(need(await getJson(fetchFn, `https://registry.npmjs.org/-/package/${pkg}/dist-tags`, signal), 'dist-tags')).filter(t => t !== 'latest').length;
   if (metric !== 'downloads') throw new Error(`npm has no metric ${metric}`);

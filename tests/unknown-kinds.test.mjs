@@ -103,6 +103,7 @@ test('a saved commit on neither the local branch nor the remote ends as saved-co
   const branch = g(repo, 'for-each-ref', '--format=%(refname:short)', 'refs/heads/of/').trim().split('\n')[0];
   g(origin, 'branch', '-D', branch).toString();
   g(repo, 'branch', '-D', branch);
+  g(repo, 'update-ref', '-d', `refs/remotes/origin/${branch}`); // a stale tracking ref would still hold the commit
   g(repo, 'reflog', 'expire', '--expire=now', '--all'); g(repo, 'gc', '-q', '--prune=now');
   const e = await wt.open('R-2', 'T-1', undefined, { ...saved, key: 'saved:R-1:1' }).then(() => null, x => x);
   assert.ok(e?.missingSaved, 'the real start raised the error');

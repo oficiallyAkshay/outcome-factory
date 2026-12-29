@@ -41,7 +41,7 @@ test('a refused run goes to the next place at once and is not pinned: no stay or
   assert.equal(placeRun(w.db, w.ticket('T-1'), { remote, total, run: r }), 'burst', 'the run goes to a Railway cell, not to this machine');
   assert.match(seats(w.db, { remote, total }).why(w.ticket('T-1'), r), /^waits for a free slot on a Railway cell: the other machine could not run it \(its job was refused: no branch\)$/);
   w.db.moveRun(r, ['running'], 'failed');
-  assert.equal(placeRun(w.db, w.ticket('T-1'), { remote, total }), 'remote', 'a new run of the ticket goes to the other machine again');
+  assert.equal(placeRun(w.db, w.ticket('T-1'), { remote, total }), 'burst', 'a new run of the ticket starts from the first place again');
   w.run('T-9'); // a pass counts the cells and drops the marks of a run that ended
   seats(w.db, { remote, total });
   assert.equal(w.db.kv(`${FAILED_AT}${r}`), null, 'the record dies with the run');
@@ -55,7 +55,7 @@ test('with the other machine and the cells full and this machine free, a run tha
   assert.equal(placeRun(w.db, w.ticket('T-1'), { remote, total, run: r }), null, 'a run placed again waits');
   assert.equal(roomHere(w.db, w.db.run(r), { remote, total }), false, 'it goes on in no local cell');
   const s = seats(w.db, { remote, total });
-  assert.deepEqual(s.places(w.ticket('T-1'), r), ['the other machine', 'a Railway cell']);
+  assert.deepEqual(s.places(w.ticket('T-1'), r), ['a Railway cell', 'the other machine']);
   assert.equal(s.takes(w.ticket('T-1'), r), false);
 });
 
@@ -70,7 +70,7 @@ test('a run that failed on both other places starts on this machine', () => {
   assert.equal(placeRun(w.db, w.ticket('T-1'), { remote, total, run: r }), 'local');
   assert.equal(roomHere(w.db, w.db.run(r), { remote, total }), true);
   w.db.moveRun(r, ['running'], 'done');
-  assert.equal(placeRun(w.db, w.ticket('T-1'), { remote, total }), 'remote', 'the ticket keeps nothing: a new run starts at the first place');
+  assert.equal(placeRun(w.db, w.ticket('T-1'), { remote, total }), 'burst', 'the ticket keeps nothing: a new run starts at the first place');
 });
 
 test('with no other place in the settings a new run goes to this machine', () => {
@@ -110,7 +110,7 @@ test('after start, a board that holds each old row holds none, and every run is 
   assert.equal(dropOldMarks(w.db), 0, 'a second start finds none');
   assert.equal(checkOldMarks(w.db) - (w.db.triesFrom(0).length ? 0 : 1), 0, 'the check counts no old row');
   const s = seats(w.db, { remote, total });
-  assert.deepEqual([s(w.ticket('A'), false, 0, a), s(w.ticket('B'), false, 0, b)], ['remote', 'burst']);
+  assert.deepEqual([s(w.ticket('A'), false, 0, a), s(w.ticket('B'), false, 0, b)], ['burst', 'remote']);
 });
 
 // Live: a run failed on the other machine, a Railway cell and this machine, waited for its retry, and then no place took it: no place

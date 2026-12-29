@@ -16,7 +16,7 @@ import { DEFAULT_POLICY } from '../../src/policy.mjs';
 import { worktrees as makeWorktrees, branchFor, ticketBranch, useTicketBranches } from './worktree.mjs';
 import { keepFolder, dropKept, dropEndedKept } from './save-work.mjs';
 import { privateWords, screenDiff, patterns, logArgs, pictureFolders } from '../../src/screen.mjs';
-import { foldSaved, recordFolded } from './fold-saved.mjs';
+import { foldSaved, recordFolded, recordMoved } from './fold-saved.mjs';
 import { keptNotes } from './notes.mjs';
 import { needsOf, BROWSER_NEED } from '../../src/needs.mjs';
 import { findingsOf, countOf, keyOf, brief as refusedBrief, stopReason } from '../../src/refused-push.mjs';
@@ -59,6 +59,14 @@ import { RUN_VAR } from '../../src/run-var.mjs';
 import { inputsHash, openTry, closeTry, endOf, machineOf, ENGINE, OTHER, cellName } from '../../src/tries.mjs';
 import { newestSaved, resumeStart, resumeFolder, handoverText, recordSession, cutSession, cutSessionOf, patchResumed, newestResumed, setNotesHow, notesHow, ensureResumed, writeResumed, UNBEGUN } from './resume.mjs';
 import { CLOSED_TICKET } from '../../src/stage.mjs';
+
+// Takes the saver's commit off the branch (./remote.mjs dropUnfinished) and writes the new ids on the ticket's saved entries, so a later
+// start still finds the saved commit on the branch it was moved to.
+const dropAndRecord = async (db, ticketId, ...args) => {
+  const took = await dropUnfinished(...args);
+  if (took && ticketId) { try { recordMoved(db, ticketId, took.now); } catch { /* the entry stays as it was */ } }
+  return took;
+};
 
 export { PRESETS };
 
@@ -400,7 +408,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       if (dir) {
         try {
           await farSync(dir, rec.branch);
-          took = await dropUnfinished(farRun, dir, rec.before, { remote: remote ?? 'origin', branch: rec.branch, limiter }).catch(() => null);
+          took = await dropAndRecord(db, rec.ticket, farRun, dir, rec.before, { remote: remote ?? 'origin', branch: rec.branch, limiter }).catch(() => null);
           head = String(await farGit(dir, 'rev-parse', 'HEAD')).trim();
           files = String(await farGit(dir, 'diff', '--name-only', '-z', rec.before, 'HEAD').catch(() => '')).split('\0').filter(Boolean);
           const c = ans.saved?.commit && String(await farGit(dir, 'rev-parse', '--verify', '-q', `${ans.saved.commit}^{commit}`).catch(() => '')).trim();
@@ -564,7 +572,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
         else dir = await wt.open(runId, ticket?.id, note);
       }
       // The branch again, after the stopped job's limit: its saver's commit leaves the branch, its edits stay in the worktree.
-      if (held && dir && !held.bare) { const b = wt.branch(runId, ticket?.id); await farSync(dir, b).then(() => dropUnfinished(farRun, dir, held.before, { remote: remote ?? 'origin', branch: b, limiter })).catch(() => {}); }
+      if (held && dir && !held.bare) { const b = wt.branch(runId, ticket?.id); await farSync(dir, b).then(() => dropAndRecord(db, ticket?.id, farRun, dir, held.before, { remote: remote ?? 'origin', branch: b, limiter })).catch(() => {}); }
       const words = repo && cfg.words ? await cfg.words(pushRules?.repo) : [];
       // The agent may push; the guard screens what it sends and keeps it to its ticket's branches, and reads each commit for the same
       // words as it is made. Only this session's git sees it. limiterOn: the config's limiter.enabled, in the guard's own settings file.
@@ -660,13 +668,13 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       if (notes?.reason) { const wait = local(notes.reason); why(db, runId, ticket, notes.reason); if (wait) throw wait; }
       const some = list => `${list.slice(0, 3).join(', ')}${list.length > 3 ? ', ...' : ''}`;
       // The pictures and the attached files go along in a ref of the run when its repository is private (./carried.mjs); only when
-      // they cannot (a public repository, files too large, a refused push) does the step stay on this machine as before.
+      // they cannot (attached files of a public repository, files too large, a refused push) does the step stay on this machine as before.
       let carryAt = null;
-      const toCarry = canSend && !pack?.reason && !notes?.reason && (hidden.length || unsent.length) && dir && wt && db?.kvKeys && runId && repo && cfg.closed && (carryAt = await carryTarget({ own: pushRules?.repo, closed: cfg.closed, carryRepo: cfg.carryRepo, at: remote ?? 'origin' }))
+      const toCarry = canSend && !pack?.reason && !notes?.reason && (hidden.length || unsent.length) && dir && wt && db?.kvKeys && runId && repo && cfg.closed && (carryAt = await carryTarget({ own: pushRules?.repo, closed: cfg.closed, carryRepo: cfg.carryRepo, at: remote ?? 'origin', pictures: !unsent.length }))
         ? [...hidden, ...(unsent.length ? [`${ATTACHED}/.gitignore`, ...attachmentsOf(db, ticket.id).map(f => `${ATTACHED}/${f.name}`)] : [])] : [];
       const carried = toCarry.length ? await takeAlong(db, runId, dir, wt.branch(runId, ticket?.id), toCarry, carryAt) : null;
       if (carried?.reason) { try { db.noteAct(runId, `Its files stay on this machine: ${carried.reason}`); } catch {} }
-      const shots = !canSend || pack?.reason || notes?.reason || carried?.ref ? null : hidden.length ? `its pictures (${some(hidden)}) are in this run's folder only and never reach the other machine`
+      const shots = !canSend || pack?.reason || notes?.reason || carried?.ref ? null : hidden.length && !unsent.length ? `its pictures (${some(hidden)}) are in this run's folder only and never reach the other machine`
         : unsent.length ? `its attached files (${some(unsent)}) are on this machine only and never reach the other machine` : null;
       if (shots) { const wait = local(shots); why(db, runId, ticket, shots); if (wait) throw wait; }
       const placed = canSend && !pack?.reason && !notes?.reason && !shots;
@@ -747,7 +755,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
         // A job with no answer may still run there: the next try asks first, as for the other machine.
         const viaFault = async (e, { before, noAnswer, lost }) => {
           await farSync(dir, away.branch).catch(() => {});
-          await dropUnfinished(farRun, dir, before, { remote: remote ?? 'origin', branch: away.branch, limiter }).catch(() => null);
+          await dropAndRecord(db, ticket?.id, farRun, dir, before, { remote: remote ?? 'origin', branch: away.branch, limiter }).catch(() => null);
           if (e?.aborted) return;
           const why = String(e?.reason ?? e?.message ?? e).slice(0, 300), n = (lost?.n ?? 0) + 1;
           if (e?.settled) db.kvJson(noAnswer, { n, job: e.jobId ?? null, cell: RECEIVER });
@@ -826,7 +834,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
               // same minute again (live, 2026-12-22: a second hour there left nothing on the branch, and a third job began), so the
               // run fails on that place and goes to the next one, at once, from what the worktree holds. The ticket's next run is placed as any other.
               // A job that failed any other way after its saver ran leaves that commit too: it is taken out the same way.
-              const saved = away.bare ? null : await dropUnfinished(farRun, dir, before, { remote: remote ?? 'origin', branch: away.branch, limiter }).catch(() => null);
+              const saved = away.bare ? null : await dropAndRecord(db, ticket?.id, farRun, dir, before, { remote: remote ?? 'origin', branch: away.branch, limiter }).catch(() => null);
               if (e?.limitHit) {
                 const n = away.bare ? 0 : Number(String(await farGit(dir, 'rev-list', '--count', `${before}..HEAD`).catch(() => '')).trim()) || 0;
                 const m = moveOn(db, runId, `its job there was stopped at the ${e.minutes}-minute limit of the step, and its checkout there was removed; this worktree holds the commits it made${saved ? ` and, ${saved.edits ? 'with no commit' : 'in the commit it made after them'}, the edits it had not committed` : ''}`, far);
@@ -860,7 +868,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
           // A job that finished after its saver ran pushed its own commits on top of the saver's: that commit leaves the branch here
           // too, and the commit the agent names is read as the one that now stands for it (farHeld).
           if (!away.bare) {
-            try { await farSync(dir, away.branch); took = await dropUnfinished(farRun, dir, before, { remote: remote ?? 'origin', branch: away.branch, limiter }).catch(() => null); }
+            try { await farSync(dir, away.branch); took = await dropAndRecord(db, ticket?.id, farRun, dir, before, { remote: remote ?? 'origin', branch: away.branch, limiter }).catch(() => null); }
             catch (e) {
               if (e?.kind === 'fatal') { db.kvDelete(kept); throw e; }
               db.kvJson(kept, { text: got.text, before });
