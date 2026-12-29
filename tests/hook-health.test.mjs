@@ -134,3 +134,16 @@ test('the door answers a signed GitHub message and nothing else', async t => {
   assert.equal(told.length, 1, 'a message with a bad signature is not heard');
   for (const [path, method] of [['/hooks/linear', 'POST'], ['/api/tickets', 'GET'], ['/', 'GET'], ['/hooks/github', 'GET']]) assert.equal(await send(path, 'k', method), 404, path);
 });
+
+test('an event that ended before the door listened is no lost message, one after it is', () => {
+  const w = clock(), h = hookHealth(w.db, { doorShut: true });
+  h.heard({ repo: 'o/r' });
+  const early = w.now() - 5 * MIN;
+  w.later(10 * MIN);
+  h.opened();
+  w.later(10 * MIN);
+  h.missed('o/r', 'check.finished', early);
+  assert.equal(h.live('o/r'), true, 'it ended while the door was shut: GitHub sent no message the engine could take');
+  h.missed('o/r', 'check.finished', w.now() - 5 * MIN);
+  assert.equal(h.live('o/r'), false, 'it ended with the door open and no message came');
+});
