@@ -32,7 +32,7 @@ import { totals } from './totals.mjs';
 import { plan as throughputPlan, pace as throughputPace, ratesOf, unitsAhead, creditAhead, FIXED, UNITS_PER_HOUR } from './throughput.mjs';
 import { integrations, roles, choose } from './integrations.mjs';
 import { httpError } from './http-error.mjs';
-import { record as recordWindowTimes } from './window-times.mjs';
+import { record as recordWindowTimes, load as loadWindowTimes, KINDS as WINDOW_KINDS } from './window-times.mjs';
 import { VERSION, notesSince } from './update.mjs';
 import { settings, saveSettings, saveLanes, saveLaneOrder, setLaneMode, setLaneSlots, setLaneName, setModelChoices, modelsOf, saveStates } from './config.mjs';
 import { assertValid } from './schema.mjs';
@@ -1363,6 +1363,14 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       if (!windowTimes) throw httpError(409, 'no folder for window times');
       const { rows } = await body(req);
       json(res, 200, recordWindowTimes(windowTimes, rows, { jobs: db.runsIn('running').length }));
+    } },
+    // Read the kept rows back: ?kind=save&minJobs=4 lists one kind at that many jobs or more; misses=<ms> keeps a failed row or one slower than that. The newest `limit` rows (200 by default, at most 1,000).
+    { method: 'GET', path: '/api/window-times', handler: async ({ url, res }) => {
+      if (!windowTimes) throw httpError(409, 'no folder for window times');
+      const kind = url.searchParams.get('kind'), minJobs = Number(url.searchParams.get('minJobs') ?? 0), misses = url.searchParams.get('misses'), limit = Math.min(Number(url.searchParams.get('limit') ?? 200) || 200, 1000);
+      if (kind && !WINDOW_KINDS.includes(kind)) throw httpError(400, `kind is one of ${WINDOW_KINDS.join(', ')}`);
+      const rows = loadWindowTimes(windowTimes).filter(r => (!kind || r.kind === kind) && (r.jobs ?? 0) >= minJobs && (misses === null || !r.ok || r.ms > Number(misses)));
+      json(res, 200, { rows: rows.slice(-limit), total: rows.length });
     } },
     { method: 'GET', path: '/api/statuses', handler: async ({ res }) => json(res, 200, await statusesNow()) },
     { method: 'PUT', path: '/api/statuses', handler: async ({ req, res }) => {

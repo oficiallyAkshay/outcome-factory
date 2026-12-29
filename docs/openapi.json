@@ -3484,6 +3484,27 @@
       }
     },
     "/api/window-times": {
+      "get": {
+        "summary": "Read the kept window times back: query kind, minJobs (jobs running then, at least), misses (a number of ms: keep a failed row or one slower than that) and limit (newest rows, 200 by default, at most 1000).",
+        "responses": {
+          "200": {
+            "description": "The newest matching rows in the order they came, and the count of all matching rows.",
+            "content": { "application/json": { "schema": { "type": "object", "properties": { "rows": { "type": "array", "items": { "type": "object" } }, "total": { "type": "integer" } } } } }
+          },
+          "400": {
+            "description": "kind is not a known kind.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "401": {
+            "description": "No token or a wrong one.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "409": {
+            "description": "This engine has no folder for window times.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      },
       "post": {
         "summary": "The window or the menu bar sends a batch of the times it measured. One JSON object a line lands in state/window-times.jsonl beside the work database; the newest 20,000 reads and the newest 5,000 rows of each other kind stay.",
         "requestBody": {

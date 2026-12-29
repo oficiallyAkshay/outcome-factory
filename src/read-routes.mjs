@@ -11,6 +11,7 @@ export const FROM_DATABASE = [
 export const WITH_ENGINE = {
   '/api/alive': 'it is answered only by the engine, to say it is alive and how old its last pass is',
   '/api/notes': 'it reads the release feed over the network',
+  '/api/window-times': 'it reads a file beside the work database that only the engine writes',
   '/api/notes/pictures/:tag/:name': 'it reads a release picture from the release feed over the network',
   '/api/reports/:outcome': 'it asks GitHub whether each repository is private and runs the report readers',
   '/api/tickets/:id/ci': 'it asks GitHub for the checks of the pull request',
