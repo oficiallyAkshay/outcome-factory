@@ -1,0 +1,1 @@
+A write limiter the config switches off with `limiter.enabled: false` now stays off until the config says `true`: no timer, restart or update turns it on, and `limiter.off.until` is optional (with an end named it comes on at that time). An off the owner ordered raises no alarm and files no ticket; the status shows who, why and since when under `limiterOff`.
