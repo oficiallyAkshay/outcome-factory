@@ -61,7 +61,7 @@ function rig({ reviews = [PASS], finals = [PASS], runbook = RUNBOOK, on = () => 
     if (kind === 'final') return line(next(finals, kind));
     return ASK;
   };
-  const agent = cliAgent({ cmd: 'fake-agent', output: 'text', cwd: dir, home: HOME, run, capture: fakeCapture }, { stateDir: tmp() });
+  const agent = cliAgent({ cmd: 'fake-agent', output: 'text', cwd: dir, home: HOME, run }, { stateDir: tmp(), capture: fakeCapture });
   const adapters = { agent, tracker: local({ db }) };
   const once = () => runJob(db, { run: 'D#1', runbook, ticket: db.ticket('D'), adapters, code: builtins(adapters).code });
   const go = async () => { let r; for (let i = 0; i < 12; i++) { r = await once(); if (db.openQuestion('D') || r.state !== 'waiting') break; } return r; };

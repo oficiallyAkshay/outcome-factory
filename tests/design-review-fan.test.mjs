@@ -60,7 +60,7 @@ function rig({ screens = [screen('a'), screen('b')], on = () => null, finals = [
     if (kind === 'ask') return 'RESULT: {"status":"done","result":"asked"}';
     return 'faults: 0';
   };
-  const agent = cliAgent({ cmd: 'fake-agent', output: 'text', cwd: dir, home: HOME, run, capture }, { stateDir: tmp() });
+  const agent = cliAgent({ cmd: 'fake-agent', output: 'text', cwd: dir, home: HOME, run }, { stateDir: tmp(), capture });
   const adapters = { agent, tracker: local({ db }) };
   const step = (id, outputs) => { const s = RUNBOOK.steps.find(x => x.id === id); return agent.run({ db, run: 'D#1', runbook: RUNBOOK, step: s, index: s.index, ticket: db.ticket('D'), outputs }); };
   // The whole run up to the seal.

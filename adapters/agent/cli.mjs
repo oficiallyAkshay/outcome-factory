@@ -158,7 +158,7 @@ const HELPERS_AT_ONCE = 8;
 // address: the GitHub address (owner/name) of the repository its remote jobs work in, from the engine's own settings (src/engine.mjs).
 // needs: what every run of the repository needs of a place (adapters.repos.<name>.needs, src/needs.mjs).
 // placeNeeds: { jobNeeds, repoNeeds } as placement reads them (src/engine.mjs), read at each step: the try of a step records them.
-export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretReader = secretReaderOf({ connect: cfg.connect, run: runTree, by: 'step-grants' }), packRun, keychainRun = runTree, address: cfgAddress, releaseNotes = true, needs: repoNeeds = [], placeNeeds = () => ({}), signIn, browserDeps, stateDir } = {}) {
+export function cliAgent(cfg = {}, { scratch, capture: takeCapture, relocate = relocateClaude, secretReader = secretReaderOf({ connect: cfg.connect, run: runTree, by: 'step-grants' }), packRun, keychainRun = runTree, address: cfgAddress, releaseNotes = true, needs: repoNeeds = [], placeNeeds = () => ({}), signIn, browserDeps, stateDir } = {}) {
   const { preset = 'claude-code', cwd, run = runTree, repo, worktrees, base, remote, branchPrefix, git, env = go => go({}), home = process.cwd(), policy = DEFAULT_POLICY, completeTimeout = 180, guard: pushRules, denyOn, onDenyFault, limiter } = cfg; // denyOn: the jobs switch (src/trial.mjs), read at each start; none: always on // pushRules: set by the engine, no config key
   const startBrowser = browserDeps?.startedEnv ?? startedEnv, lookBrowser = browserDeps?.lookAt ?? lookAt; // seams for a test: the real browser is the default
   useTicketBranches(cfg.branchNames === 'ticket'); // adapters.agent.branchNames: "ticket" brings the old branch names back
@@ -982,7 +982,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
                 return { ok: false, reason: mask(String(reason)).slice(0, 300), ...(fault?.status === 429 && { noRoom: true }) };
               };
               if (node.capture) {
-                const captureNode = cfg.capture ?? (await import('../../cell/receiver/capture.mjs')).captureNode;
+                const captureNode = takeCapture ?? (await import('../../cell/receiver/capture.mjs')).captureNode;
                 const got = await captureNode(node, { cwd: folder ?? process.cwd(), env: process.env, signal: one, minutes });
                 return got.ok ? { ok: true, text: mask(got.text) } : { ...got, reason: mask(got.reason).slice(0, 300) };
               }

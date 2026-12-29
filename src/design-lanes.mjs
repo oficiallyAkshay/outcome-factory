@@ -154,8 +154,9 @@ export function judgeNode(screens) {
 export const SKEPTIC = [
 	'Test again, in the real page in a browser, every high finding of the judge, and each medium one whose evidence is a machine fact.',
 	'Try to prove each one wrong: a fixture, something the brief asked for, a state that cannot happen, a page that had not finished loading.',
-	'Keep only what you saw yourself. Do not run the checks again and do not look for new faults.',
-	'Put the findings you kept in `faults`, each with its screen id, and the rest in `minor`.',
+	'The checkers read pictures only, so do what a picture cannot show: in each screen press every control once, and open and close every dialog with the keyboard alone. A control that does nothing, or a dialog the keyboard cannot leave, is high.',
+	'Keep only what you saw yourself. Do not run the other checks again.',
+	'Sort by what a fault does, not by who found it: each high one you saw, your own finds too, goes in `faults` with its screen id. Medium and low ones go in `minor`: the build fixes them, and they start no new drawing.',
 	'The engine lists the captured pictures as reviewed itself: give `reviewed` as [].',
 	'When a browser cannot be started, answer notRun ["browser"].',
 ].join('\n');
