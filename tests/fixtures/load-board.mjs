@@ -80,6 +80,18 @@ export function calibrate() {
   return runs.sort((a, b) => a - b)[2];
 }
 
+// Every process a run starts (engine, front, client). A test that fails or times out never reaches the finally of run(), so
+// endAll() ends them from an after hook; without it the shard waits on them until the job limit cancels it.
+const started = new Set();
+const track = p => { started.add(p); p.once('exit', () => started.delete(p)); return p; };
+export const alive = () => [...started].filter(p => p.exitCode === null && p.signalCode === null);
+export async function endAll() {
+  const left = alive();
+  const gone = left.map(p => new Promise(r => p.once('exit', r)));
+  for (const p of left) p.kill('SIGKILL');
+  await Promise.all(gone);
+}
+
 // Start the engine on the board, run the 8 jobs and the client for the window, and give back every request's wait.
 export async function run() {
   const began = Date.now();
@@ -88,7 +100,7 @@ export async function run() {
   const { db: made, cards, running } = board(path);
   made.close();
   const built = Date.now() - began;
-  const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', ENGINE], { env: { ...process.env, OF_REPLAY_ENGINE: path, OF_REPLAY_JOBS: String(JOBS), OF_REPLAY_SLOW_TRACKER: '3000', OF_REPLAY_SOCKET: join(dir, 'engine.sock') }, stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
+  const child = track(spawn(process.execPath, ['--disable-warning=ExperimentalWarning', ENGINE], { env: { ...process.env, OF_REPLAY_ENGINE: path, OF_REPLAY_JOBS: String(JOBS), OF_REPLAY_SLOW_TRACKER: '3000', OF_REPLAY_SOCKET: join(dir, 'engine.sock') }, stdio: ['ignore', 'inherit', 'inherit', 'ipc'] }));
   child.on('error', () => {});
   const job = open(path, { log: () => {} });
   const timers = [];
@@ -97,7 +109,7 @@ export async function run() {
     const port = await new Promise((ok, no) => { child.once('message', m => ok(m.port)); child.once('exit', c => no(new Error(`the engine exited ${c}`))); });
     await new Promise(r => setTimeout(r, 1000)); // the engine's first tick has run before it names its port
     // The window reads through the front process, as the app does live: the real src/front-main.mjs on the engine's socket.
-    front = fork(FRONT, [], { stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
+    front = track(fork(FRONT, [], { stdio: ['ignore', 'inherit', 'inherit', 'ipc'] }));
     front.on('error', () => {});
     const frontPort = await new Promise((ok, no) => { front.once('message', m => (m.bound ? ok(m.bound) : no(new Error(m.failed ?? 'the front refused')))); front.once('exit', c => no(new Error(`the front exited ${c}`))); front.send({ socket: join(dir, 'engine.sock'), token: 't', db: path, web: null, port: 0 }); });
     await new Promise(r => setTimeout(r, 1500)); // the front's first ready answers
@@ -112,7 +124,7 @@ export async function run() {
       timers.push(setTimeout(() => { job.setStep(id, 'build/merged', 'running', { act: `step ${n}` }); timers.push(setInterval(() => job.setStep(id, 'build/merged', 'running', { act: `step ${n}` }), 30_000)); }, 3000 + j * 1000));
       timers.push(setInterval(() => job.addEntry({ ticket: id.slice(0, -2), kind: 'note', round: 1, key: `job:${id}:${n++}`, body: { text: 'What the job did.' } }), 10_000 + j * 700));
     });
-    client = spawn(process.execPath, [CLIENT, `http://127.0.0.1:${frontPort}`, String(WINDOW_MS), cards.join(',')], { stdio: ['ignore', 'pipe', 'inherit'] });
+    client = track(spawn(process.execPath, [CLIENT, `http://127.0.0.1:${frontPort}`, String(WINDOW_MS), cards.join(',')], { stdio: ['ignore', 'pipe', 'inherit'] }));
     let out = '';
     client.stdout.on('data', d => { out += d; });
     await new Promise((ok, no) => { client.once('exit', ok); client.once('error', no); });

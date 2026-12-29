@@ -1030,7 +1030,8 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     async restartFromMain({ run: runId, ticket }) {
       if (!wt) return [];
       await wt.close(runId, { ticket: ticket?.id });
-      return wt.retire();
+      // The worktree is gone: a failed move of the old branches must not pin the run here, since the next open starts from the remote main.
+      return wt.retire().catch(() => []);
     },
     // A run that moves to another machine (src/controller.mjs placedAgain): its edits are committed and its branch is pushed to the
     // run's own branch first. A fault is thrown with its words; the run then stays here.
