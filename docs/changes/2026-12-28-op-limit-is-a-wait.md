@@ -1,0 +1,1 @@
+The 1Password read limit alarm is now a wait that ends by itself at the time it names. Before, it had no class, so the engine treated it as a fault to fix and each new hold raised it again and sought a fix ticket. A test pins its class and that the alarm carries the end of the hold.

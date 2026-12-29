@@ -13,15 +13,23 @@ import { randomBytes } from 'node:crypto';
 
 export const CARRIED_MARK = 'of: carried files';
 export const CARRIED_MAX = 50 * 1024 * 1024; // bytes one step takes along; a larger set stays on the engine machine
-export const CARRIED = 'carried:'; // carried:<run id> = { ref, tree, repo }
+export const CARRIED = 'carried:'; // carried:<run id> = { ref, tree, repo, at }
 export const carriedRef = branch => `refs/of/carried/${branch}`;
-// The address of the repository that carries the files of runs of a repository that is not private (remoteSlots.carry, owner/name).
-export const carryAddress = slug => `https://github.com/${slug}.git`;
 const WHO = ['-c', 'user.name=Outcome Factory', '-c', 'user.email=noreply@outcome-factory.invalid', '-c', 'commit.gpgsign=false'];
 const literal = p => `:(literal)${p}`;
 
 // The top folders of the paths, for the brief: the commit holds nothing else, so a folder names exactly its carried files.
 export const topFolders = paths => [...new Set(paths.map(p => String(p).split('/')[0]))].sort();
+
+// Where a run's files may go: the repository's own remote when it is private; else the one private repository the settings name
+// (adapters.agent.carryRepo), by its address. A public repository never holds them, so with neither the files stay on the engine
+// machine. closed(slug): is that repository private, read now? Returns the remote to push to and to fetch from, or null.
+export async function carryTarget({ own, closed, carryRepo, at = 'origin' }) {
+  const yes = async slug => { try { return await closed(slug) === true; } catch { return false; } };
+  if (await yes(own)) return at;
+  if (carryRepo && carryRepo !== own && await yes(carryRepo)) return `https://github.com/${carryRepo}.git`;
+  return null;
+}
 
 // What the job is told. `at`: the name of the remote in its checkout (origin).
 export const carriedNote = (ref, paths, at = 'origin') => `\nFiles of this run that git does not hold are ready for you: ${paths.length === 1 ? paths[0] : `${paths.length} files in ${topFolders(paths).join(' and ')}`}. ` +

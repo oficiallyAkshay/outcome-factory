@@ -29,7 +29,7 @@ import { createKernelClient, socketPathFor, SOCKET_ENV } from './github-kernel-s
 import { PRESETS } from '../adapters/agent/presets.mjs';
 import { privateWords, screenText, screenDiff, refusal, generalize, pictureFolders, refusalLines, protectedOnly, approvalKey } from './screen.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
-import { mask, scrub, opReader, onLimit } from './secrets.mjs';
+import { mask, scrub, secretReaderOf, onLimit, onConnectFault, connectFaults } from './secrets.mjs';
 import { railwayCells } from '../adapters/agent/railway.mjs';
 import { runTree } from '../adapters/exec.mjs';
 import { restoreLookClocks } from './watch.mjs';
@@ -104,7 +104,7 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts, kernel, job
   const linearFor = async name => !!(await (name && adapters.githubFor ? adapters.githubFor({ repo: name }) : adapters.github)?.rebaseOnly?.());
   // The engine's state folder goes to the agent beside its settings (a key of the settings file would be one more to document): its Chrome job records are written there.
   const stateDir = cfg.db ? dirname(resolve(cfg.db)) : undefined;
-  const agentCfg = { recordFault, ...(db && { limiter: writeLimiter(db) }), spillproof: cfg.spillproof, factsText, guard, policy: pol, linearFor, linear: () => linearFor(), ticketFiles: (d, t) => keepTicketFiles(d, adapters.tracker, t), words: agentWords(cfg.screen ?? {}, () => [adapters.github, ...(adapters.githubs ?? [])], openNames), closed: agentClosed(() => [adapters.github, ...(adapters.githubs ?? [])]), completeTimeout: Math.max(1, (cfg.apiLimits?.model ?? MODEL_MS) / 1000 - 20), ...(cfg.db && { worktrees: join(dirname(cfg.db), 'worktrees.noindex'), limiterFile: limiterFile(cfg.db) }), ...(a.agent ?? {}), ...(cfg.db && jobsSwitch(cfg.db, db)), abilities: Object.fromEntries((cfg.lanes ?? []).filter(l => l.abilities).map(l => [l.id, l.abilities])), env: async go => { const p = await poolOf(); return p ? p.env(go) : go({}); } };
+  const agentCfg = { recordFault, ...(db && { limiter: writeLimiter(db) }), spillproof: cfg.spillproof, factsText, guard, policy: pol, linearFor, linear: () => linearFor(), ticketFiles: (d, t) => keepTicketFiles(d, adapters.tracker, t), words: agentWords(cfg.screen ?? {}, () => [adapters.github, ...(adapters.githubs ?? [])], openNames), closed: agentClosed(() => [adapters.github, ...(adapters.githubs ?? [])], slug => visibilities([slug], { kernel }).then(m => m.get(slug))), completeTimeout: Math.max(1, (cfg.apiLimits?.model ?? MODEL_MS) / 1000 - 20), ...(cfg.db && { worktrees: join(dirname(cfg.db), 'worktrees.noindex'), limiterFile: limiterFile(cfg.db) }), ...(a.agent ?? {}), ...(cfg.db && jobsSwitch(cfg.db, db)), abilities: Object.fromEntries((cfg.lanes ?? []).filter(l => l.abilities).map(l => [l.id, l.abilities])), env: async go => { const p = await poolOf(); return p ? p.env(go) : go({}); } };
   // adapters.github.readToken: a pool lends the token the REST reads go with (adapters/github.mjs lender); one for this process.
   const lend = a.github?.readToken ? lender(a.github.readToken) : null;
   const keepDir = cfg.db ? join(dirname(resolve(cfg.db)), 'github-reads') : null;
@@ -113,7 +113,10 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts, kernel, job
   kernel ??= job && cfg.db && process.env[SOCKET_ENV] === socketPathFor(cfg.db) ? createKernelClient(process.env[SOCKET_ENV], { callMs: lim.callMs })
     : createKernel({ ...(lend && { lend }), ...(keepDir && { keepDir }), ...(db && { db }), callMs: lim.callMs, grace: lim.grace });
   const where = { ...(a.agent?.base && { base: a.agent.base }), ...(a.agent?.remote && { remote: a.agent.remote }), ...(lend && { readToken: lend }), ...(keepDir && { keepDir }), kernel, ...(db && { limiter: writeLimiter(db), facts: keptFacts(db), commits: db }) }; // every GitHub write takes a turn from the kernel limiter
+  const connectProblems = connectFaults(a.agent?.connect);
+  if (connectProblems.length) throw new Error(connectProblems[0]);
   const burst = burstOf(a.agent?.burst);
+  onConnectFault(x => db?.alarm?.(x)); // one alarm that names 1Password Connect when it cannot be read (src/secrets.mjs)
   onLimit(x => db?.alarm?.(x)); // one alarm when 1Password's read limit is used up (src/secrets.mjs)
   const designJob = designJobFor(a.tracker, cfg.runbooks); // a look ticket takes the design job when the install holds its runbook
   const adapters = {
@@ -125,7 +128,7 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts, kernel, job
     npmMachines: async () => [await localMachine(npmCli())],
     // adapters.agent.burst is checked here, at start: a bad value stops the start and names its field (src/burst.mjs).
     // With burst.railway, the burst's cells are Railway instances (adapters/agent/railway.mjs); the token is read from the vault.
-    agent: Object.assign(a.repos ? routedAgent(repoMap, agentCfg, { browserDeps, stateDir }) : cliAgent(agentCfg, { address: a.github?.repo, browserDeps, stateDir }), { burst }, burst?.railway && { cells: railwayCells({ settings: burst.railway, finish: a.agent?.remoteSlots?.railwayOnly ?? [], vaults: a.agent?.secretVaults ?? [], reader: opReader({ run: runTree, by: 'railway-token' }), paceMs: 30_000, log: t => console.log(t) }) }),
+    agent: Object.assign(a.repos ? routedAgent(repoMap, agentCfg, { browserDeps, stateDir }) : cliAgent(agentCfg, { address: a.github?.repo, browserDeps, stateDir }), { burst }, burst?.railway && { cells: railwayCells({ settings: burst.railway, finish: a.agent?.remoteSlots?.railwayOnly ?? [], vaults: a.agent?.secretVaults ?? [], reader: secretReaderOf({ connect: a.agent?.connect, run: runTree, by: 'railway-token' }), paceMs: 30_000, log: t => console.log(t) }) }),
     // A ticket names its repository (repos.<name>): its GitHub adapter and its agent's worktrees follow it.
     githubs: a.repos ? Object.values(a.repos).map(r => gh(r.github, r.path, r.requiredCheck, a.github?.minuteCost, lim, { ...where, deploy: r.deploy, releaseWorkflow: r.releaseWorkflow, directPaths: r.directPaths, ownRootBranches: r.ownRootBranches })) : null,
     githubFor: a.repos ? ((t, run) => { const r = repoOf(repoMap, t?.repo); if (!r) throw new Error(`ticket ${t?.id} has no known repo (${t?.repo ?? 'none'})`); return gh(run && db ? pullHome(r, db.prOpened(run)) : r.github, r.path, r.requiredCheck, a.github?.minuteCost, lim, { ...where, deploy: r.deploy, releaseWorkflow: r.releaseWorkflow, directPaths: r.directPaths, ownRootBranches: r.ownRootBranches }); }) : null,
@@ -213,9 +216,12 @@ export function agentWords(screen, ghs, shared) {
 
 // Is the repository `slug` private, read now? Only then do a run's pictures and attached files go to a ref of it for a job on another
 // machine (adapters/agent/carried.mjs). A public repository, or one whose visibility cannot be read, is not: anyone could fetch them.
-export function agentClosed(ghs) {
+export function agentClosed(ghs, read = null) {
   return async slug => {
-    try { return (await ghs().find(g => g?.slug && g.slug === slug)?.visibility?.()) === 'private'; } catch { return false; }
+    try {
+      const own = ghs().find(g => g?.slug && g.slug === slug);
+      return (own ? await own.visibility?.() : await read?.(slug)) === 'private'; // a repository the engine has no adapter for (the carry repository) is read by its name
+    } catch { return false; }
   };
 }
 
