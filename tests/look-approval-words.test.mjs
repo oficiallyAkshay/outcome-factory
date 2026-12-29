@@ -33,7 +33,7 @@ function setup({ reading = 'CHANGE', then = [], first = look() } = {}) {
     (heard[step.id] ??= []).push(instructions.join('\n'));
     if (step.id === 'brief') return ok(BRIEF);
     if (step.id === 'draw') return draw();
-    if (step.id === 'review') return ok({ design: { pass: true, reviewed: ['a.png', 'b.png'] } });
+    if (step.id === 'review' || step.id === 'final') return ok({ design: { pass: true, reviewed: ['a.png', 'b.png'] } });
     if (step.id === 'build') return ok(); // nothing left off main, so no check and no landing follows
     const t = asks[Math.min(asked++, asks.length - 1)];
     if (t instanceof Error) throw t;
@@ -111,7 +111,7 @@ function whole({ ask: turn = 'ask', during = null } = {}) {
     ran.push(step.id);
     if (step.id === 'brief') return ok(BRIEF);
     if (step.id === 'draw') return ok({ design: { direction: 'quiet', pictures: ['a.png', 'b.png'] } });
-    if (step.id === 'review' || step.id === 'match') return ok({ design: { pass: true, reviewed: ['a.png', 'b.png'] } });
+    if (step.id === 'review' || step.id === 'final' || step.id === 'match') return ok({ design: { pass: true, reviewed: ['a.png', 'b.png'] } });
     if (step.id === 'ask' && turn === 'ask' && ran.filter(s => s === 'ask').length === 1) throw look();
     if (step.id === 'build') { await during?.(db); return ok({ attachments: ['built.png'] }); }
     return ok();
@@ -127,7 +127,7 @@ test('one approval is enough: pick, build, a passed match, then land with no sec
   const w = whole();
   assert.equal((await picked(w)).state, 'done');
   assert.equal(w.db.entries('D', 'question').length, 1);
-  assert.deepEqual(w.ran, ['brief', 'draw', 'review', 'ask', 'ask', 'build', 'match', 'land']);
+  assert.deepEqual(w.ran, ['brief', 'draw', 'review', 'final', 'ask', 'ask', 'build', 'match', 'land']);
 });
 
 test('with no pick at the ask step, the look before the landing still asks', async () => {

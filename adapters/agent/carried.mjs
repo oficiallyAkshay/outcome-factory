@@ -67,11 +67,28 @@ export function chooseCarried({ paths, dir, named = '', max = CARRIED_MAX, size 
   return { take, left: left.sort() };
 }
 
-// What the job is told. `at`: the name of the remote in its checkout (origin).
-export const carriedNote = (ref, paths, at = 'origin', left = []) => `\nFiles of this run that git does not hold are ready for you: ${paths.length === 1 ? paths[0] : `${paths.length} files in ${topFolders(paths).join(' and ')}`}. ` +
-  `Before you read one of them, bring them into your working folder with these two commands, from its top folder: \`git fetch -q ${at} ${ref}\` and then \`git restore --overlay --source=FETCH_HEAD --worktree -- ${topFolders(paths).join(' ')}\`. ` +
-  'They are not your work: never add one of them to a commit of your work.\n' +
-  (left.length ? `${left.length} files of older rounds (${topFolders(left).join(', ')}) stayed on the engine machine; ask for one by name if you need it.\n` : '');
+// What the job is told. `at`: the name of the remote in its checkout (origin). `not`: folders a helper of this job already brought in
+// and drew again, so the commands leave them as they are.
+export const carriedNote = (ref, paths, at = 'origin', left = [], not = []) => {
+  const want = paths.filter(p => !not.some(d => p.startsWith(`${d}/`)));
+  if (!want.length) return '';
+  const folders = topFolders(want), skip = not.filter(d => folders.includes(d.split('/')[0]));
+  return `\nFiles of this run that git does not hold are ready for you: ${want.length === 1 ? want[0] : `${want.length} files in ${folders.join(' and ')}`}. ` +
+    `Before you read one of them, bring them into your working folder with these two commands, from its top folder: \`git fetch -q ${at} ${ref}\` and then \`git restore --overlay --source=FETCH_HEAD --worktree -- ${[...folders, ...skip.map(d => `':(exclude)${d}'`)].join(' ')}\`. ` +
+    (skip.length ? `Do not bring back ${skip.join(', ')} in any other way: the helpers drew there again. ` : '') +
+    'They are not your work: never add one of them to a commit of your work.\n' +
+    (left.length ? `${left.length} files of older rounds (${topFolders(left).join(', ')}) stayed on the engine machine; ask for one by name if you need it.\n` : '');
+};
+
+// What a helper is told when it mends files that only the run's ref holds. The helpers run side by side in one checkout, so each
+// fetches into a ref of its own and reads it with `git archive`, which takes no index lock. Empty when the ref holds none of `dirs`.
+export const bringNote = (ref, paths, at, id, dirs = []) => {
+  const have = dirs.filter(d => paths.some(p => p.startsWith(`${d}/`)));
+  if (!have.length) return '';
+  const mine = `refs/of/brought/${String(id).replace(/[^a-z0-9-]/g, '-')}`;
+  return `\nThe files you mend are not in this checkout yet. Before anything else, run these two commands from its top folder: \`git fetch -q --no-write-fetch-head ${at} +${ref}:${mine}\` and then \`git archive ${mine} ${have.join(' ')} | tar -xf -\`. ` +
+    'They are not your work: never add one of them to a commit.\n';
+};
 
 // The line of a failed push that says why: git's first line only names the command.
 function faultLine(e) {

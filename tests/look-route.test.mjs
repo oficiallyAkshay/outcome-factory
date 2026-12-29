@@ -175,7 +175,7 @@ function built(match) {
     return { status: 'done', result: 'ok', ...list[Math.min(i, list.length - 1)] };
   } };
   const adapters = { agent, tracker: local({ db }) };
-  const code = { ...builtins(adapters).code, 'github.unlanded': () => true, 'design.seal': () => ({ pass: true }), 'github.look': () => { seen.push('look'); return 'ok'; }, 'tracker.comment': () => null };
+  const code = { ...builtins(adapters).code, 'github.unlanded': () => true, 'design.judged': () => 'ok', 'design.seal': () => ({ pass: true }), 'github.look': () => { seen.push('look'); return 'ok'; }, 'tracker.comment': () => null };
   const runbook = { ...DESIGN, steps: DESIGN.steps.filter(s => s.id !== 'landed') };
   const go = async () => { let r; for (let i = 0; i < 12; i++) { r = await runJob(db, { run: 'P#1', runbook, ticket: db.ticket('P'), adapters, code }); if (r.state !== 'waiting' || db.openQuestion('P')) break; } return r; };
   return { db, go, seen, heard };
@@ -208,7 +208,7 @@ test('the owner\'s no at the look goes to the step that builds, never to a revie
     const agent = { run: async ({ step, instructions }) => { if (instructions.join().includes('said no')) heard.push(step.id); return { status: 'done', result: 'ok' }; } };
     let said = false;
     const adapters = { agent, tracker: local({ db }) };
-    const code = { ...builtins(adapters).code, 'design.pageTicket': () => false, 'design.pageChanged': () => true, 'github.unlanded': () => true, 'repo.check': () => 'ok', 'design.pageCheck': () => 'ok', 'design.seal': () => 'ok', 'design.matched': () => 'ok',
+    const code = { ...builtins(adapters).code, 'design.pageTicket': () => false, 'design.pageChanged': () => true, 'github.unlanded': () => true, 'repo.check': () => 'ok', 'design.pageCheck': () => 'ok', 'design.judged': () => 'ok', 'design.seal': () => 'ok', 'design.matched': () => 'ok',
       'github.look': () => (said ? 'ok' : (said = true, no())), 'tracker.comment': () => null };
     const waits = { 'github.pr.merged': () => true, 'github.deploy.done': () => true };
     for (let i = 0; i < 6; i++) if ((await runJob(db, { run: 'P#1', runbook, ticket: db.ticket('P'), adapters, code, waits })).state !== 'waiting') break;

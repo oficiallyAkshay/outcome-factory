@@ -1,0 +1,1 @@
+A review that finds faults in a design drawing now draws only the faulty screens again, one helper for each, and one final full pass by a fresh agent checks all screens together before the pictures are sealed; a required check that could not run is no fault of the drawing and never counts as a pass.
