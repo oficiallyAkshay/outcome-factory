@@ -331,10 +331,10 @@ export function createWatcher(db, { view = rows => rows, label = () => null, max
       res.on('close', () => {
         clearInterval(beat);
         clients.delete(res);
-        if (!clients.size) { db.off('change', onChange); clearInterval(catchup); }
+        if (!clients.size) { db.off('change', onChange); clearInterval(catchup); clearTimeout(tpTimer); tpTimer = null; }
       });
     },
-    close() { for (const c of clients) c.end(); },
+    close() { clearTimeout(tpTimer); tpTimer = null; for (const c of clients) c.end(); },
   };
 }
 
