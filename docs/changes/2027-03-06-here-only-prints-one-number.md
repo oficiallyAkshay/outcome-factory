@@ -1,0 +1,1 @@
+`slots check --here-only` prints one number again, as the proof of "This Mac runs only what must" reads it. The run lines now come only with `--list`. Before, they came first every time, so the proof could not read its source.
