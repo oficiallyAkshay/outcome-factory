@@ -621,7 +621,7 @@ const commands = {
       return work.track('light-window-trial', () => windowTrialAtStart({ guard: g, name: 'light-window', dbFile: b.cfg.db, lanes: b.cfg.lanes }).then(r => console.log(new Date().toISOString(), `light-window trial at start: ${r} way`), e => console.error(`light-window trial: ${e.message}`)))(); });
     // The reader trial, last: it replays 5,000 changes on a copy, at low priority; on a pass the front process takes the port at the next start.
     trials.push(() => { const g = trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) });
-      return work.track('reader-trial', () => readerTrialAtStart({ guard: g, dbFile: b.cfg.db, lanes: b.cfg.lanes, holdBack: readerHoldBack(b.cfg.db) }).then(r => console.log(new Date().toISOString(), `reader trial at start: ${r} way`), e => console.error(`reader trial: ${e.message}`)))(); });
+      return work.track('reader-trial', () => readerTrialAtStart({ guard: g, dbFile: b.cfg.db, lanes: b.cfg.lanes, holdBack: readerHoldBack(b.cfg.db), isolate: true }).then(r => console.log(new Date().toISOString(), `reader trial at start: ${r} way`), e => console.error(`reader trial: ${e.message}`)))(); });
     const trialQueue = startQueue(trials);
     const sched = scheduler(); // owns every timer, the config watch and the event listener; stop and restart close it first
     // Every deadline arms its own wake-up: after each tick one timer is set for the earliest due time the controller
@@ -1059,7 +1059,7 @@ const commands = {
     if (sub === 'run' && change === 'reader') {
       const cfg = loadConfig(o.config), g = trialGuard({ file: trialFile(cfg.db), root });
       try {
-        const { record, on } = await runReaderTrial({ guard: g, dbFile: cfg.db, lanes: cfg.lanes, holdBack: readerHoldBack(cfg.db), replay: undefined });
+        const { record, on } = await runReaderTrial({ guard: g, dbFile: cfg.db, lanes: cfg.lanes, holdBack: readerHoldBack(cfg.db), replay: undefined, isolate: true });
         console.log(o.json ? JSON.stringify(record) : `${record.result}: ${record.checks} check(s), ${record.mismatches} difference(s), peak ${record.peakRssBytes} bytes, ${record.runMs} ms${on ? '; on' : ''}`);
         process.exitCode = record.result === 'passed' ? 0 : 1;
       } catch (e) { console.error(e.message); process.exit(1); }

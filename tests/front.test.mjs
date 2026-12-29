@@ -173,3 +173,22 @@ test('with the engine away the front answers a list from its last answer and say
     assert.ok(Date.now() - t < 200);
   } finally { await r.stop(); }
 });
+
+test('a reading with a difference stops the kept answers, and the next read puts a right one back', async () => {
+  const r = await rig();
+  try {
+    await call(r.port, '/api/tickets?limit=10&offset=0', { headers: auth });
+    for (let i = 0; i < 100 && !r.front.keptCount(); i++) await new Promise(ok => setTimeout(ok, 10));
+    const first = await call(r.port, '/api/tickets?limit=10&offset=0', { headers: auth });
+    assert.equal(first.headers['x-answered-by'], 'front');
+    r.front.reading({ ok: false, detail: '3 difference(s)' });
+    assert.equal(r.front.keptCount(), 0);
+    const next = await call(r.port, '/api/tickets?limit=10&offset=0', { headers: auth });
+    assert.notEqual(next.headers['x-answered-by'], 'front', 'the engine answers while no right answer is kept');
+    assert.equal(next.status, 200);
+    assert.equal(r.front.keptCount(), 1, 'its answer is kept again');
+    r.front.reading({ ok: true, healed: true, detail: 'healed' });
+    assert.equal(r.front.keptCount(), 0, 'a healed reading stops them too');
+    r.front.reading({ ok: true, detail: '0' });
+  } finally { await r.stop(); }
+});

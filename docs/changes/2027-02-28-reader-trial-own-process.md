@@ -1,0 +1,1 @@
+The reader trial now replays the board in a process of its own, so its 1 GB limit counts the reader alone and not the engine that starts it, and any reading of the held board with a difference stops the kept answers until the next reads put right ones back.
