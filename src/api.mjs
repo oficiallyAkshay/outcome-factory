@@ -758,7 +758,10 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       setTimeout(() => u.restart(), 200);
     } },
     { method: 'GET', path: '/api/tickets', handler: ({ url, res }) => {
-      const { limit, offset } = page(url, 100), closed = url.searchParams.get('closed');
+      // `all=1` answers the whole list in one response, from one list at one change number: a read made of pages is torn by a board that
+      // moves between two requests (a row slips to the next page), so the reader's held board is compared with this read.
+      const whole = url.searchParams.get('all') === '1', closed = url.searchParams.get('closed');
+      const { limit, offset } = whole ? { limit: Number.MAX_SAFE_INTEGER, offset: 0 } : page(url, 100);
       if (closed !== null && closed !== 'short') throw httpError(400, 'closed must be short');
       // With the `light-window` change (`light`: { on, reading }) the short list is sent only while it is on; off, a full read answers.
       // Each short page sent adds one live reading: the short rows equal the full ones in the fields they keep, and carry no text. The page is
