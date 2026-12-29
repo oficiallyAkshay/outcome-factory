@@ -13,19 +13,23 @@ export function recordRoute(db, { run, ticket, kind, took, could }) {
 
 // A record is a skip when a place earlier in the order than the one it took was among those that could host it. `could` is stored in the
 // order of its day, so a record made before the order changed is judged by the order it followed.
-export const skipped = row => { const could = JSON.parse(row.could || '[]'), at = ROUTE_ORDER.indexOf(row.took); if (could.includes(row.took)) return could[0] !== row.took; return could.some(k => ROUTE_ORDER.indexOf(k) < at); };
+// A record whose `could` lists the Production Mac before Railway was made under the order before 2026-12-28 (pull request 2171): it is
+// judged by no later order and is never counted. A run counts once, whatever its kinds (a start that took this Mac also leaves a go-on).
+const OLD_ORDER = could => could.includes('remote') && could.includes('burst') && could.indexOf('remote') < could.indexOf('burst');
+export const skipped = row => { const could = JSON.parse(row.could || '[]'); if (OLD_ORDER(could)) return false; const at = ROUTE_ORDER.indexOf(row.took); if (could.includes(row.took)) return could[0] !== row.took; return could.some(k => ROUTE_ORDER.indexOf(k) < at); };
+const counted = (db, hours) => { const seen = new Set(); return db.routeRows(hours).filter(r => skipped(r) && !seen.has(r.run) && seen.add(r.run)); };
 
 // The skips among the records of the last `hours` hours.
-export const routeSkips = (db, hours) => db.routeRows(hours).filter(skipped).length;
+export const routeSkips = (db, hours) => counted(db, hours).length;
 
 // The skips that took this Mac: starts and go-ons on this Mac while an earlier place could have hosted them. `slots check --here-only`.
-export const hereSkips = (db, hours) => db.routeRows(hours).filter(r => r.took === 'local' && skipped(r)).length;
+export const hereSkips = (db, hours) => counted(db, hours).filter(r => r.took === 'local').length;
 
 // The skips as a list, one entry for each run, with its cause: `launch-fault` (the run failed to launch on an earlier place), `pin` (it
 // failed on an earlier place for another reason), `held-read-as-free` (the Production Mac is held or down now), else `stale-free-slot`.
 // `slots check --route-order --list`.
 export function routeList(db, hours) {
-  return db.routeRows(hours).filter(skipped).map(r => {
+  return counted(db, hours).map(r => {
     const failed = failedAt(db, r.run), held = Number(db.kv(DOWN) ?? 0) > db.now();
     const cause = failed.some(f => isLaunchFault(f)) ? 'launch-fault' : failed.some(f => f.at !== 'here') ? 'pin' : held ? 'held-read-as-free' : 'stale-free-slot';
     return { run: r.run, ticket: r.ticket, kind: r.kind, took: r.took, could: JSON.parse(r.could || '[]'), cause };
@@ -37,7 +41,7 @@ export function routeList(db, hours) {
 // Mac (a step only this Mac can host) is no skip and is not listed.
 export function hereList(db, hours) {
   const causes = new Map(routeList(db, hours).map(x => [`${x.run}\u0000${x.kind}`, x.cause]));
-  return db.routeRows(hours).filter(r => r.took === 'local' && skipped(r)).map(r => {
+  return counted(db, hours).filter(r => r.took === 'local').map(r => {
     const steps = db.runSteps(r.run), could = JSON.parse(r.could || '[]');
     return { run: r.run, ticket: r.ticket, step: steps.length ? steps[steps.length - 1].id : '-', at: r.at, kind: r.kind, could: could.filter(k => k !== 'local'), cause: causes.get(`${r.run}\u0000${r.kind}`) };
   });
