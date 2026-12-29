@@ -836,7 +836,7 @@ const commands = {
       const base = () => ({ browser: cfgOf(), stateDir, ...tools(), onAlarm: a => fault(b.db, 'browser', new Error(a.text)), log: l => console.log(new Date().toISOString(), `browser check: ${l.parts.filter(p => !p.ok).map(p => `${p.name} ${p.fixed ? 'fixed' : 'fault'}`).join(', ') || 'all parts pass'}`) });
       const seen = { key: null };
       const keyNow = () => { try { return `${VERSION}|${chromePath()}`; } catch { return String(VERSION); } };
-      const check = one(() => runHealth(base()));
+      const check = one(async () => { const r = await runHealth(base()); if (r?.recheckMs) setTimeout(() => check(), r.recheckMs).unref(); return r; }); // a closed browser is looked at again after 5 minutes, not after an hour
       const looks = one(async () => {
         const br = cfgOf(), apps = Object.keys(br?.apps ?? {});
         if (!br?.app || !apps.length) return;

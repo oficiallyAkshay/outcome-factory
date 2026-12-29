@@ -16,7 +16,7 @@ import { browserFolder, workerDir, parseUserDataDir } from './signed-in-browser.
 import { removeInside } from './browser-cleanup.mjs';
 import { debugPortFlag } from './cdp-link.mjs';
 
-export const CHECK_LIMIT_MS = 30_000, COPY_MAX_AGE_MS = 10 * 60_000, YOUNG_FOLDER_MS = 60_000, PLANT_EVERY_MS = 15 * 60_000;
+export const CHECK_LIMIT_MS = 30_000, COPY_MAX_AGE_MS = 10 * 60_000, YOUNG_FOLDER_MS = 60_000, PLANT_EVERY_MS = 15 * 60_000, RECHECK_CLOSED_MS = 5 * 60_000;
 export const closedFile = stateDir => join(stateDir, 'browser-closed.json');
 export const healthFile = stateDir => join(stateDir, 'browser-health.json');
 const readJson = file => { try { return JSON.parse(readFileSync(file, 'utf8')); } catch { return null; } };
@@ -29,6 +29,8 @@ const notSet = ({ browser, platform = process.platform }) => !browser?.app || !b
 const ageOf = (path, now) => { try { return now - statSync(path).mtimeMs; } catch { return 0; } };
 const inside = (root, dir) => { const r = relative(resolve(root), resolve(dir)); return !!r && !r.startsWith('..') && !isAbsolute(r); };
 const namesDir = (command, dir) => { const d = parseUserDataDir(command); return typeof d === 'string' && d.length > 0 && resolve(d) === resolve(dir); };
+// The program of a command line is a Chrome (any build): a shell or script that only names the folder is not.
+export const isChromeProgram = command => { const exe = String(command ?? '').trim().split(/\s--/)[0]; return /chrom/i.test(exe.split('/').pop()); };
 const entries = dir => { try { return readdirSync(dir); } catch { return []; } };
 
 // The six parts, in order; each { n, name, ok, fixed, text }. `repair: false` only reads.
@@ -36,7 +38,7 @@ export async function checkHealth(ctx) {
   const { browser, home = homedir(), stateDir, now = Date.now, list = () => [], isTesting = () => true, tabs = async () => [], sweep = async () => ({}), running = () => false, quiet, plant, repair = true } = ctx;
   const folder = browserFolder(browser, home), worker = workerDir(browser, home), at = now();
   const procs = list();
-  const mains = procs.filter(p => !/--type=/.test(p.command) && (inside(folder, parseUserDataDir(p.command) ?? '') || new RegExp(`${debugPortFlag(browser.port)}(?:\\s|$)`).test(p.command)));
+  const mains = procs.filter(p => isChromeProgram(p.command) && !/--type=/.test(p.command) && (inside(folder, parseUserDataDir(p.command) ?? '') || new RegExp(`${debugPortFlag(browser.port)}(?:\\s|$)`).test(p.command)));
   const parts = [], add = (n, name, ok, text = 'ok', fixed = false) => parts.push({ n, name, ok, fixed: !ok && fixed, text });
 
   // 1: folders
@@ -104,10 +106,10 @@ export async function runHealth(ctx) {
   try {
     mkdirSync(stateDir, { recursive: true });
     writeFileSync(healthFile(stateDir), JSON.stringify({ at: now(), prev: [...badNames], alarmed: [...alarmed] }));
-    if (closing.length) writeFileSync(closedFile(stateDir), JSON.stringify({ at: now(), why: closing.map(p => `${p.name}: ${p.text}`).join('; ') })); else rmSync(closedFile(stateDir), { force: true });
+    if (closing.length) writeFileSync(closedFile(stateDir), JSON.stringify({ at: now(), why: closing.map(p => `${p.name}: ${p.text}`).join('; '), retryAt: now() + RECHECK_CLOSED_MS })); else rmSync(closedFile(stateDir), { force: true });
   } catch {}
   try { log({ at: now(), ok: !bad.length, parts: parts.map(({ name, ok, fixed }) => ({ name, ok, fixed })) }); } catch {}
-  return { ok: !bad.length, closed: closing.length > 0, parts };
+  return { ok: !bad.length, closed: closing.length > 0, parts, ...(closing.length && { recheckMs: RECHECK_CLOSED_MS }) };
 }
 export const healthLine = r => r.notSet ? ['not set: no worker browser is set up on this Mac'] : r.parts.map(p => `${p.n} ${p.name}: ${p.ok ? 'ok' : p.fixed ? 'fixed' : 'fault'}${p.ok && p.text === 'ok' ? '' : ` (${p.text})`}`);
 

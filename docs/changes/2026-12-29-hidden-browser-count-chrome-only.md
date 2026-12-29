@@ -1,0 +1,1 @@
+The hourly check of the hidden browser counts a process as a second worker browser only when it is a Chrome program, so a shell or script that only names the worker's folder no longer closes the browser to runs. A real second Chrome still closes it, and a closed browser is checked again after 5 minutes, not after an hour.
