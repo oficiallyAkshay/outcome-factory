@@ -19,6 +19,7 @@ import { keepDocument, textOf, inRunFolder } from './documents.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
 import { liveParts, liveDoes, DOES_BACK } from './live-check.mjs';
 import { keyless } from './stage.mjs';
+import { isDesign } from './design-gate.mjs';
 import { seenAsk, seenFaults, hasMock, SEEN_BACK, SEEN_LAST, SEEN_TRIES, SEEN_ERROR } from './seen-build.mjs';
 import { askBuildFindings, gateFailed, GATE_BACK, GATE_AGREE, NEEDS_BACK, FINDINGS_BACK, questionFaults, QUESTION_BACK, rankFaults, RANK_BACK, needsOwner, undoneEntries, skipAnswer, skippedParts, answerMarks, recordSkips, UNDONE_BACK, ALONE_BACK, MARKS_BACK, sameLine, reviewed, buildFiles, recordMissing, missingPart, missingFinding, unaccountedLines, ACCOUNT_BACK } from './build-findings.mjs';
 import { landsLater, onlyLands } from './landing.mjs';
@@ -613,7 +614,18 @@ async function buildFindings(c) {
   return GO;
 }
 
-export const END_CHECKS = [news, proof, notMerged, noChangeCommits, noPictureFiles, noRunFolderFiles, faultTest, liveDoing, seenRead, seenBuild, readFindings, cutFinding, noChange, heldList,
+// The draw step of a design run names only pictures the engine can keep, read before any review runs: a missing one goes back to
+// the drawing at once, with no review and no failed round. Once for each set of missing files; the seal then refuses it as before.
+export const DRAWN_BACK = files => `design.pictures names files that are not kept: ${files.join(', ')}. Each must be a picture file (png, jpg, gif, webp or svg, at most 5 MB) that exists in your worktree; an HTML page is not kept, so save a picture of it. Save each one, then send the whole RESULT line again.`;
+async function drawnKept(c) {
+  if (!doneAgent(c) || !isDesign(c.runbook) || c.step.id !== 'draw') return GO;
+  const named = Array.isArray(c.out.design?.pictures) ? c.out.design.pictures.filter(p => typeof p === 'string' && p.trim()) : [];
+  const dir = named.length ? await c.dirOf() : null;
+  const gone = dir ? named.filter(p => !keep(c.db, dir, p)) : [];
+  return gone.length ? back(`drawn-missing:${c.run}:${c.sid}:${createHash('sha256').update([...new Set(gone)].sort().join('\n')).digest('hex').slice(0, 16)}`, DRAWN_BACK(gone)) : GO;
+}
+
+export const END_CHECKS = [news, proof, notMerged, noChangeCommits, noPictureFiles, noRunFolderFiles, drawnKept, faultTest, liveDoing, seenRead, seenBuild, readFindings, cutFinding, noChange, heldList,
   gateFailBack, gateAgree, gateOwner, requiredAsk, requiredEnd, gateNoFindings, noFindingsNote, undoneBack, undoneKeep,
   filePlan, filingOwed, capOut, noPickFindings, pickedOnce, auditWhole, auditPosthog, auditRanked, questionShape, pickPictures, askPick, findingsBack, buildFindings];
 

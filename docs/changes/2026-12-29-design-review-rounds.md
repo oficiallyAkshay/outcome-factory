@@ -1,0 +1,1 @@
+A design review now names every fault in one round, and minor faults no longer fail it: the build fixes them. A picture the drawing names but did not keep goes back to the drawing before any review. After you answer a look question, failed reviews no longer drop the layout you saw.
