@@ -59,7 +59,7 @@ function world({ roles = [], ask = {}, runbook = DESIGN, runbooks, note } = {}) 
       ...(step.id === 'match' && { design: { pass: true, reviewed: ['a.png'] } }) };
   } };
   const adapters = { agent, tracker: local({ db }) };
-  const code = { ...builtins(adapters).code, 'github.unlanded': () => true, 'design.seal': () => ({ pass: true }), 'repo.check': () => 'ok', 'tracker.comment': () => null };
+  const code = { ...builtins(adapters).code, 'github.unlanded': () => true, 'design.judged': () => 'ok', 'design.seal': () => ({ pass: true }), 'repo.check': () => 'ok', 'tracker.comment': () => null };
   const waits = { 'github.pr.merged': async () => true, 'github.deploy.done': async () => true };
   const go = async () => { let r; for (let i = 0; i < 12; i++) { r = await runJob(db, { run: 'P#1', runbook, runbooks, ticket: db.ticket('P'), adapters, code, waits }); if (r.state !== 'waiting' || db.openQuestion('P')) break; } return r; };
   return { db, go, seen };

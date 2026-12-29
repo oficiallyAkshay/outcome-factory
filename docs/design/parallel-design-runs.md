@@ -2,7 +2,11 @@
 
 How the design job starts many helpers at once. The engine and the job service start them in code; no agent chooses to.
 
-Built so far: the helpers of `draw`, on every machine. A drawing that a review sent back is still mended by one agent. The parallel `review`, `judged` and `final` come next.
+Built so far: the helpers of `draw`, `judged` and `final`, on every machine. The parallel `review` comes next: one agent reviews all screens.
+
+A failed review names each fault with its screen. Then only the faulty screens get a helper, all at once. A dropped direction draws every screen again. A fault with no known screen, or later words of the owner, leave the drawing to the step's own agent. A review or a final pass that lists a required check as not run (`design.notRun`) runs again and never passes.
+
+On another machine, a helper that mends a screen first brings in its folder and the shared style from the run's ref. It uses `git archive`, so helpers side by side need no lock of the git index. The step's agent brings in every other file and leaves the mended folders as they are.
 
 ## The steps
 

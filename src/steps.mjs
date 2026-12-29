@@ -22,7 +22,7 @@ import { withKey, withAfterRow, withoutLine, stampKeys, doneWhenDetail, tracked,
 import { coveredBy, linkLine, engineRepo } from './fixes.mjs';
 import { ENGINE_LINE_TICKET, unservedLines } from './filing-check.mjs';
 import { methodOf, kindOf, pathOf, methodFaults, runBody, ASK_METHOD, filesCheck } from './design-method.mjs';
-import { sealReview, pageTicket, pageFiles, pageFaults, PAGE_METHOD_BACK, matchFaults, MATCH_BACK, RELOOK_BACK, designYes, saidAfter, readSaid } from './design-gate.mjs';
+import { sealReview, judgeReview, pageTicket, pageFiles, pageFaults, PAGE_METHOD_BACK, matchFaults, MATCH_BACK, RELOOK_BACK, designYes, saidAfter, readSaid } from './design-gate.mjs';
 import { SCREEN } from './seen-build.mjs';
 import { screenLines, mockLines, hasMock } from './seen-build.mjs';
 import { seenLineFaults, settleSeen, SEEN_LINE_BACK } from './seen-review.mjs';
@@ -261,7 +261,8 @@ export function builtins(adapters, rules = {}) {
       if (again) db.meta(`${RELOOK}${run}`, null);
       return 'a fresh reviewer passed the finished page';
     },
-    'design.seal': async ({ db, run, ticket, outputs }) => sealReview(db, { dir: await adapters.agent?.dir?.({ run, ticket }), outputs, ticket, run }),
+    'design.judged': ({ db, run, ticket, outputs }) => judgeReview(db, { outputs, ticket, run }),
+    'design.seal': async ({ db, run, ticket, outputs, runbook }) => sealReview(db, { dir: await adapters.agent?.dir?.({ run, ticket }), outputs, ticket, run, runbook }),
     'tracker.comment': async ({ db, run, ticket, outputs, step }) => {
       const text = report(outputs, await pageLiveOf(db, run, ticket, outputs));
       return adapters.tracker?.comment?.(ticket.id, text, `report:${run}${step?.id ? `:${step.id}` : ''}`);

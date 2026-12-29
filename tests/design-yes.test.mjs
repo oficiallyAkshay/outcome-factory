@@ -32,7 +32,7 @@ function world({ again = false, roles = [], pick = true, during = null, note = n
     ran.push(step.id);
     if (step.id === 'brief') return ok(BRIEF);
     if (step.id === 'draw') { drawn++; for (const f of ['a.png', 'b.png']) writeFileSync(join(dir, f), `${f} ${run} ${drawn}`); return ok({ design: { direction: 'quiet', pictures: ['a.png', 'b.png'] } }); }
-    if (step.id === 'review' || step.id === 'match') return ok({ design: { pass: true, reviewed: ['a.png', 'b.png'] } });
+    if (step.id === 'review' || step.id === 'final' || step.id === 'match') return ok({ design: { pass: true, reviewed: ['a.png', 'b.png'] } });
     if (step.id === 'ask') {
       asks++;
       if (pick && !asked) { asked = true; throw look(more, undoable); }
