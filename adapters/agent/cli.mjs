@@ -160,7 +160,7 @@ const HELPERS_AT_ONCE = 8;
 // needs: what every run of the repository needs of a place (adapters.repos.<name>.needs, src/needs.mjs).
 // placeNeeds: { jobNeeds, repoNeeds } as placement reads them (src/engine.mjs), read at each step: the try of a step records them.
 export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretReader = secretReaderOf({ connect: cfg.connect, run: runTree, by: 'step-grants' }), packRun, keychainRun = runTree, address: cfgAddress, releaseNotes = true, needs: repoNeeds = [], placeNeeds = () => ({}), signIn, browserDeps, stateDir } = {}) {
-  const { preset = 'claude-code', cwd, run = runTree, repo, worktrees, base, remote, branchPrefix, git, env = go => go({}), home = process.cwd(), policy = DEFAULT_POLICY, completeTimeout = 180, guard: pushRules, denyOn, onDenyFault, limiter } = cfg; // denyOn: the jobs switch (src/trial.mjs), read at each start; none: always on // pushRules: set by the engine, no config key
+  const { preset = 'claude-code', cwd, run = runTree, repo, worktrees, base, remote, branchPrefix, git, env = go => go({}), home = process.cwd(), policy = DEFAULT_POLICY, completeTimeout = 180, guard: pushRules, denyOn, onDenyFault, limiter, configModule } = cfg; // configModule: set by the engine, no config key // denyOn: the jobs switch (src/trial.mjs), read at each start; none: always on // pushRules: set by the engine, no config key
   const startBrowser = browserDeps?.startedEnv ?? startedEnv, lookBrowser = browserDeps?.lookAt ?? lookAt; // seams for a test: the real browser is the default
   useTicketBranches(cfg.branchNames === 'ticket'); // adapters.agent.branchNames: "ticket" brings the old branch names back
   // A run with no repository (an outcome review) gets a folder of its own, so the files it writes (a report) are its own.
@@ -192,7 +192,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
   const spec = { ...p, ...Object.fromEntries(['cmd', 'args', 'output'].filter(k => cfg[k] !== undefined).map(k => [k, cfg[k]])) };
   const wt = repo ? makeWorktrees({ repo, dir: worktrees, base, policy, words: () => privateWords(pushRules?.screen), ...(cfg.copy && { copy: cfg.copy }), ...(cfg.linear && { linear: cfg.linear }), ...(remote && { remote }), ...(branchPrefix !== undefined && { prefix: branchPrefix }), ...(git ? { run: git } : {}), ...(limiter && { limiter }), ...(pushRules?.ownRootBranches && { ownRootBranches: pushRules.ownRootBranches }) }) : null;
 
-  // The config repositories (adapters.agent.configRepos, docs/reference/config-repos.md). cfg.configModule loads the code that keeps
+  // The config repositories (adapters.agent.configRepos, docs/reference/config-repos.md). configModule loads the code that keeps
   // them (cell/receiver/config-repos.mjs), set by the engine; tests pass a fake.
   const configNames = (cfg.configRepos ?? []).map(r => String(r.address).split('/').pop());
   // A step this machine starts itself brings them to main first. why: why design work cannot run on them now, or null; current(name):
@@ -201,7 +201,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
   async function updateConfig() {
     let repos = {}, list = cfg.configRepos, said = null;
     try {
-      const { parseList, updateAll } = await cfg.configModule();
+      const { parseList, updateAll } = await configModule();
       list = parseList(cfg.configRepos);
       ({ repos } = await updateAll({ list, root: join(packHome(), 'pins'), env: process.env, log: t => console.log(t) }));
     } catch (e) { said = String(e?.message ?? e).split('\n')[0].slice(0, 200); console.error(`config repositories: ${said}`); }
