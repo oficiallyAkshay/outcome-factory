@@ -1,5 +1,6 @@
 // The helper plans of agent steps (a runbook step's `fan`): what each helper is told, its model, its time and the folder it keeps.
 // The engine and the job service start them in code (cell/receiver/fan.mjs, docs/design/parallel-design-runs.md). Pure.
+import { areaOf, sourcesFor, touchedBy } from './design-area.mjs';
 const SCREEN_ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const SCREENS_MAX = 40;
 const DIR = '.report/design';
@@ -44,17 +45,18 @@ const today = (outputs, s) => (changes(outputs) && saved(outputs, s)
 const agreed = outputs => `The agreed design of the brief (data):\n${JSON.stringify({ result: outputs.brief.result, design: outputs.brief.design })}\n`;
 const RULES = 'Commit nothing, push nothing and start no helpers. Do not ask a question. Write no RESULT line.';
 
-const said = faults => faults.map(f => `- ${f.text}`).join('\n');
 const pageOf = s => `The page of your screen is ${DIR}/${s.id}/index.html. It must answer each of these states by exactly this name, as ?state=<name> ` +
   `(a space arrives as %20): ${s.states.join(', ')}. The capture opens those names and no other.\n`;
 const NO_PICTURES = 'Take no pictures and write no picture script: after every screen is drawn, one capture takes them all.\n';
-// The one capture of all screens, run by the step's own agent after the helpers drew. The engine's capture is at OF_CAPTURE in its
-// environment. Ids and state names hold no quote (SCREEN_ID, statesOf), so the single quotes hold.
-const joining = screens => `The helpers drew the screens and took no pictures. Take them all with this command, run once from the top folder of the repository:\n` +
-  `echo '${JSON.stringify({ root: DIR, screens: screens.map(s => ({ id: s.id, states: s.states })), widths: WIDTHS })}' | node "$OF_CAPTURE"\n` +
-  `Read the pictures and the faults it prints. Fix what is broken, and where the screens disagree with each other or with the shared style. ` +
-  `Redraw nothing that is right, and run the same command again after a fix. Name in \`pictures\` the pictures it printed: the review opens those. ` +
-  `Only when the command cannot run at all, take the pictures yourself and say why in your result.\n`;
+// The one capture of all screens, run by the step's own agent. The engine's capture is at OF_CAPTURE in its environment. Ids and
+// state names hold no quote (SCREEN_ID, statesOf), so the single quotes hold. A screen's `from` names the screens that affect it:
+// the capture takes it again when one of them changed. A redraw fixes only what its edit broke, so no other screen is touched.
+const capture = (screens, area, { helpers, redraw }) =>
+  `${helpers ? 'The helpers drew the screens and took no pictures. Take them all' : 'Take the pictures of all screens'} with this command, run once from the top folder of the repository:\n` +
+  `echo '${JSON.stringify({ root: DIR, screens: sourcesFor(screens, area), widths: WIDTHS })}' | node "$OF_CAPTURE"\n` +
+  `It retakes only the pictures of a screen whose page or style changed, and prints the others again as reused. Name every picture it printed in \`pictures\`, the reused ones too: the review opens those. ` +
+  `Read the new pictures and the faults it prints. ${redraw ? 'Fix what your edit broke.' : 'Fix what is broken, and where the screens disagree with each other or with the shared style. Redraw nothing that is right.'} ` +
+  `Run the same command again after a fix. Only when the command cannot run at all, take the pictures yourself and say why in your result.\n`;
 
 // The first drawing: the style helper, then one helper for each screen. A dropped direction draws every screen again the same way.
 function every(screens, outputs, sentBack) {
@@ -77,41 +79,54 @@ function every(screens, outputs, sentBack) {
   }))];
 }
 
-// One faulty screen, mended in place. The round in the task keeps a kept answer of an earlier round from standing for this one.
-const mend = (s, outputs, sentBack) => ({
-  id: `draw:${s.id}`, model: 'sonnet', minutes: 20, after: [], keeps: [`${DIR}/${s.id}`], bring: [`${DIR}/${s.id}`, ...(changes(outputs) ? [TODAY] : [SHARED])],
-  task: `Your task: mend one screen. This is redraw round ${sentBack.round}.\nScreen: ${s.name} (${s.id}). What it must show and do: ${s.what}\n${pageOf(s)}` +
-    `The page is there already in ${DIR}/${s.id}/. A review found these faults in it:\n${said(sentBack.faults.filter(f => f.screen === s.id))}\n` +
-    `Fix each of them and keep the rest of the page.\n${NO_PICTURES}` +
-    `Write only in ${DIR}/${s.id}/. Never edit ${SHARED}/ or another screen. When a fault needs a change of the shared style, say so in your answer.\n` +
-    `${today(outputs, s)}${agreed(outputs)}${RULES} End with a short list of the files and of any open problem.`,
-});
-
-const DRAWN_AGAIN = 'Name every picture of every screen in the result line, the screens nobody drew again included.';
-
-// sentBack: the newest failed review of the drawing ({ screens?, faults, drop?, direction, round }), or undefined for the first drawing.
+// sentBack: the newest failed review of the drawing ({ screens?, faults, drop?, direction, round }), undefined for the first drawing
+// and null after the owner's later words. Helpers draw only where every screen is new: the first drawing of two screens or more, and
+// a dropped direction. Any other redraw is an edit by the step's own agent, which knows the pages (drawNote).
 function draw({ outputs, sentBack }) {
   const screens = screensOf(outputs);
-  if (screens.length < 2) return null; // one screen is drawn by the step's own agent, as before
-  if (!sentBack) return { nodes: every(screens, outputs), note: joining(screens) };
-  if (sentBack.drop) {
-    return { nodes: every(screens, outputs, sentBack), skip: changes(outputs) ? screens.map(s => `${DIR}/${s.id}`) : [DIR],
-      note: `The direction "${sentBack.direction}" is dropped. Helpers drew every screen again under a new idea: bring back none of its old files in ${DIR}/, and give the new direction a new name. ` +
-        `The faults listed above are of the old direction: check that the new drawing does not repeat them.\n${joining(screens)}${DRAWN_AGAIN}\n` };
-  }
+  if (screens.length < 2) return null; // one screen is drawn by the step's own agent
+  if (sentBack === undefined) return { nodes: every(screens, outputs) };
+  if (!sentBack?.drop) return null;
+  return { nodes: every(screens, outputs, sentBack), skip: changes(outputs) ? screens.map(s => `${DIR}/${s.id}`) : [DIR] };
+}
+
+const called = list => list.map(s => `${s.name} (${s.id})`).join(', ');
+const IN_PLACE = `Edit the pages that are in ${DIR}/ in place. Do not read the ticket again and do not draw a screen anew.`;
+
+// What a redraw after a failed review may change: the faulty screens, and those their change can affect. `sentBack.screens` is there
+// only when every fault names a screen.
+function edit(screens, area, sentBack) {
   const faulty = screens.filter(s => sentBack.screens?.includes(s.id));
-  if (!faulty.length) return null; // a fault with no known screen: the step's own agent mends the drawing
-  return { nodes: faulty.map(s => mend(s, outputs, sentBack)), skip: faulty.map(s => `${DIR}/${s.id}`),
-    note: `The engine drew these screens again, each with a helper that was told its faults: ${faulty.map(s => `${s.name} (${s.id})`).join(', ')}. ` +
-      `The instructions above list every fault: check that each is fixed and finish only what a helper left. Change no other screen, except what the shared style forces.\n` +
-      `${joining(screens)}${DRAWN_AGAIN}\n` };
+  if (!faulty.length) {
+    return sentBack.faults?.length
+      ? `${IN_PLACE} Not every fault names a screen: fix each fault where you see it, and change nothing the faults do not ask for.\n` : '';
+  }
+  const touched = touchedBy(area, faulty.map(s => s.id));
+  const near = screens.filter(s => touched.includes(s.id) && !faulty.includes(s));
+  return `${IN_PLACE}\nEdit these screens, which have the faults: ${called(faulty)}. ` +
+    (near.length ? `Their change can affect these screens: ${called(near)}. Look at them, and edit them only when a fix forces it. ` : '') +
+    'Change no other screen.\n';
+}
+
+// What the step's own agent reads for a drawing, with helpers or without: what it may change and the one command that takes the
+// pictures. '' when the brief lists no screen. `helpers`: the engine drew the screens with helpers first.
+export function drawNote({ outputs, sentBack, helpers = false } = {}) {
+  const screens = screensOf(outputs);
+  if (!screens.length) return '';
+  const area = areaOf(outputs, screens), drop = !!sentBack?.drop, redraw = sentBack !== undefined && !drop;
+  const before = drop
+    ? `The direction "${sentBack.direction}" is dropped. ${helpers ? 'Helpers drew every screen again under a new idea' : 'Draw every screen again under a new idea'}: bring back none of its old files in ${DIR}/, and give the new direction a new name. ` +
+      `The faults listed above are of the old direction: check that the new drawing does not repeat them.\n`
+    : sentBack === null ? `The owner's words sent the drawing back. ${IN_PLACE} Change what those words name, and nothing else.\n`
+      : sentBack ? edit(screens, area, sentBack) : '';
+  return before + capture(screens, area, { helpers, redraw });
 }
 
 const PLANS = { 'design.draw': draw };
 
-// { nodes: [{ id, task, model, minutes, after, keeps, bring? }], note?, skip? }, or null when the step needs no helpers. A redraw
-// also gives `note` for the step's own agent, `skip` (folders it must not bring back over the helpers' work) and, on a node, `bring`
-// (the folders its helper brings back first on another machine).
+// { nodes: [{ id, task, model, minutes, after, keeps, bring? }], skip? }, or null when the step needs no helpers. A dropped direction
+// also gives `skip` (folders the step's agent must not bring back over the helpers' work). `bring` on a node: the folders its helper
+// brings back first on another machine.
 export function planFan(name, { outputs, sentBack } = {}) {
   if (!Object.hasOwn(PLANS, name)) throw new Error(`unknown helper plan: ${name}`);
   return PLANS[name]({ outputs, sentBack });

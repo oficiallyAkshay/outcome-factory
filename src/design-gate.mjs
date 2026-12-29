@@ -1,27 +1,60 @@
 // The design method as engine steps, and the gate that keeps a look from the owner until the method ran (owner, 2026-12-25: "the full
 // runbook didnt run at all"). The design runbook has the steps brief, draw, review, seal and ask. The agent steps report their part in
 // a `design` field of the RESULT line; the engine, not the agent, holds the gate in askBlocked (src/runner.mjs):
-//   brief  design.brief { rules, approved, platform } and design.board [{ source, note }] (the reference board)
-//   draw   design.pictures [path], design.direction
+//   brief  design.brief { rules, approved, platform } and design.board [{ source, note }] (the reference board); design.area
+//          { product, changes, affects, requirements } names what changes and what that affects (src/design-area.mjs)
+//   draw   design.pictures [path], design.direction; the engine adds design.hashes { path: hash } and design.pages { screen: hash }
 //   review design.pass, design.reviewed [path], design.faults [{ screen, fault } or text], design.minor [text], design.notRun [name]
 //          (a fresh agent that did not draw; only a fault stops the pass, the build fixes the minor ones; a check that could not
-//          run stops it too)
-//   judged a failed review goes back to the drawing, each fault to its screen (a code step, design.judged)
+//          run stops it too), design.checked [{ requirement, met }]: an unmet requirement is a fault
+//   judged a failed review goes back to the drawing, each fault to its screen (a code step, design.judged). Its `design-fail:`
+//          note keeps `seen` { path: hash }, the pictures covered since the last drop, and `pages`, so the next review opens only
+//          what a fault or a change touched
 //   final  one more full pass by a fresh agent over all screens, after the last fix; the same fields as review
-//   seal   the engine hashes the pictures the last pass reviewed (a code step, src/steps.mjs design.seal)
+//   seal   the engine hashes the pictures the passes reviewed: an unchanged picture stays covered (a code step, src/steps.mjs design.seal)
 // A question about a look is refused unless the run holds the brief, the board and a seal whose hashes hold every picture of the
-// question. A picture changed after the review has another hash, so it needs a new review. Pure, except sealReview (it keeps files).
+// question. A picture changed after the review has another hash, so it needs a new review. Pure, except sealReview (it keeps files) and
+// stalePictures (it reads them).
 import { createHash } from 'node:crypto';
+import { join } from 'node:path';
 import { keep } from './pictures.mjs';
 import { readWords, readKey, lastLook, refuses, looksOf, looksNamed, DECIDED, DECLINES, takeLabels, wordsOf, picturesOf } from './questions.mjs';
 import { asksLook, reviewLine, smallFix } from './roles.mjs';
 import { auditTitle, designAudit } from './audit-shape.mjs';
 import { screensOf } from './design-fan.mjs';
+import { areaOf, sourcesFor, reviewScope, scopeWords, unmetOf } from './design-area.mjs';
+import { shotsOf } from '../cell/receiver/capture.mjs';
 
 export { asksLook };
 
 export const DESIGN = 'design';
 export const isDesign = runbook => runbook?.id === DESIGN;
+// One agent session does all the work of a design run: it writes the brief, draws, mends, asks, builds and lands. The steps that judge
+// that work (review, final, match, and the audit) each start a session of their own and never go on in this one.
+const WORKING = new Set(['brief', 'draw', 'ask', 'build', 'land']);
+export const worksOn = (runbook, step) => isDesign(runbook) && WORKING.has(step);
+export const judgesOn = (runbook, step) => isDesign(runbook) && ['review', 'final', 'match'].includes(step);
+// The working session of a design run: the one its newest working step answered from, or null.
+export function workSession(db, ticket, run) {
+  const e = db.entries(ticket, 'proof').findLast(x => [...WORKING].some(s => x.key.startsWith(`proof:${run}:${s}:`)) && typeof x.body?.sessionId === 'string' && x.body.sessionId);
+  return e?.body.sessionId ?? null;
+}
+// The failed reviews of a run, oldest first (the bodies of its `design-fail:` notes).
+export const failedReviews = (db, run, ticket) => db.entries(ticket, 'note').filter(e => String(e.key).startsWith(`design-fail:${run}:`)).map(e => e.body);
+// The pictures a failed review left covered: none after a drop, its direction is gone.
+export const carried = note => (note && !note.drop ? note.seen ?? {} : {});
+// The drawn screens and the change area the brief gave them.
+export const areaFor = outputs => { const screens = screensOf(outputs); return { screens, area: areaOf(outputs, screens) }; };
+// The named pictures whose page, style or source changed after they were taken: each needs a new picture. A picture the engine's capture
+// did not take has no source on record and is not judged here.
+export function stalePictures(dir, outputs, pictures = []) {
+  if (!dir) return [];
+  const { screens, area } = areaFor(outputs), root = join(dir, '.report', 'design');
+  return sourcesFor(screens, area).flatMap(s => {
+    const shot = shotsOf(root, s);
+    return shot?.source && !shot.current ? pictures.filter(p => String(p).includes(`shots/${shot.name}/`)) : [];
+  });
+}
 // A design runbook that builds the pick and checks it. An older one does neither.
 export const landsChecked = runbook => !!runbook?.steps?.some(s => s.run === 'design.matched');
 // A design runbook as it ships now: it checks what it builds and it has the audit path. An older copy is replaced by the engine's.
@@ -69,7 +102,8 @@ export function faultsOf(value, outputs) {
     return [{ screen: ids.has(f.screen) ? f.screen : null, text: text(f.fault) ? f.fault : JSON.stringify(f) }];
   });
 }
-const faultLines = (value, outputs) => faultsOf(value, outputs).map(f => (f.screen ? `${f.screen}: ${f.text}` : f.text));
+const faultLine = f => (f.screen ? `${f.screen}: ${f.text}` : f.text);
+const faultLines = (value, outputs) => faultsOf(value, outputs).map(faultLine);
 
 // What the brief step must hold, each part named when it is missing.
 // The screens of a change that lack today's saved page or its picture. A screen the ticket makes new says `new` and needs neither.
@@ -264,9 +298,21 @@ export function ownerWords(db, ticket) {
   return `The owner's own words on this ticket, oldest first:\n${left ? `(${left} older left out)\n` : ''}${kept.join('\n\n')}\n`;
 }
 
-// What a design step reads besides the ticket. The review and the final pass, from the second round of the run: the faults the newest earlier rounds
-// named, read from the stored `design-fail:` notes, whatever their direction was called (live, 2026-12-29: a drawing got a new
-// direction name nearly every round though its layout stayed). The build and the check of the built page: the minor faults of the review that passed.
+// The screens whose page or pictures changed since the failed review `note`. A note from before the engine kept hashes says nothing.
+export function changedSince(outputs, note) {
+  if (!note?.seen) return [];
+  const draw = partOf(outputs, 'draw'), { screens } = areaFor(outputs);
+  // With no screen in scope, what reviewScope opens is the pictures that review did not see.
+  const fresh = reviewScope({ screens, drawn: draw.hashes ?? {}, before: note.seen, faulted: [] }).open;
+  return screens.map(s => s.id).filter(id => (note.pages?.[id] && draw.pages?.[id] !== note.pages[id])
+    || fresh.some(p => new RegExp(`(?:shots/${id}-[0-9a-f]{12}|\\.report/design/${id})/`).test(p)));
+}
+
+// What a design step reads besides the ticket. The review and the final pass: what to open. The first review and the final pass take
+// the whole change area; a review of a redraw takes what the faults and the changes touched. From the second round of the run also the
+// faults the newest earlier rounds named, read from the stored `design-fail:` notes, whatever their direction was called (live,
+// 2026-12-29: a drawing got a new direction name nearly every round though its layout stayed). The build and the check of the built
+// page: the minor faults of the review that passed.
 const EARLIER_MAX = 5;
 export function roundWords(db, run, step, outputs = {}) {
   if (step === 'match') {
@@ -279,8 +325,18 @@ export function roundWords(db, run, step, outputs = {}) {
     return minor.length ? `${say}:\n${minor.map(m => `- ${m}`).join('\n')}\n` : '';
   }
   if ((step !== 'review' && step !== 'final') || !db?.entries) return '';
-  const earlier = db.entries(db.run(run)?.ticket, 'note').filter(e => String(e.key).startsWith(`design-fail:${run}:`)).slice(-EARLIER_MAX).map(e => e.body.text);
-  return earlier.length ? `Earlier rounds named these faults. Check that each one that still applies to this drawing is fixed, then look for faults the redraw caused:\n${earlier.map(t => `- ${t}`).join('\n')}\n` : '';
+  const ticket = db.run(run)?.ticket, failed = failedReviews(db, run, ticket), newest = failed.at(-1);
+  const { screens, area } = areaFor(outputs), hashes = partOf(outputs, 'draw').hashes ?? {};
+  // Only a redraw that the newest failed review alone sent back is scoped: a drop or the owner's later words open everything.
+  const sent = step === 'review' && Object.keys(hashes).length ? redrawOf(db, run, ticket) : null;
+  const scope = reviewScope({ area, screens, drawn: hashes, before: sent && !sent.drop ? sent.seen : null, faulted: sent?.screens ?? null });
+  const changed = changedSince(outputs, newest);
+  const earlier = failed.slice(-EARLIER_MAX).map(e => e.text);
+  return [
+    changed.length && `Screens changed since the last failed review: ${changed.join(', ')}.`,
+    scopeWords({ area, scope, last: step === 'final' }),
+    earlier.length && `Earlier rounds named these faults. Check that each one that still applies to this drawing is fixed, then look for faults the redraw caused:\n${earlier.map(t => `- ${t}`).join('\n')}`,
+  ].filter(Boolean).join('\n') + '\n';
 }
 
 // A required check that could not run stops the pass and is no fault of the drawing: the error is final, so nothing goes back to
@@ -299,28 +355,41 @@ export function refuseNotRun(outputs, steps) {
 }
 const refusal = message => Object.assign(new Error(message), { kind: 'fatal', final: true });
 
+// The hashes of the pictures a pass reviewed, as { path: hash }. The draw step's own hash wins: it is the file the reviewer saw.
+function coveredBy(db, { outputs, dir }, reviewed) {
+  const hashes = partOf(outputs, 'draw').hashes ?? {};
+  return Object.fromEntries(list(reviewed).map(p => [p, hashes[p] ?? (dir ? keep(db, dir, p)?.hash : null)]).filter(([, h]) => h));
+}
+
 // A failed review goes back to the draw step, with a note that names the faults and their screens. After DROP_AFTER failed reviews
 // of one direction the send-back says to drop it, unless the owner has answered a look question of this ticket: then the layout he
 // saw stays.
-function sendBack(db, { outputs, ticket, run }, why, faults = []) {
+function sendBack(db, { outputs, ticket, run, dir }, why, faults = [], reviewed = []) {
   const direction = String(partOf(outputs, 'draw').direction ?? partOf(outputs, 'review').direction ?? 'direction').slice(0, 60);
-  const notes = () => db.entries(ticket.id, 'note').filter(e => String(e.key).startsWith(`design-fail:${run}:`));
+  const notes = () => failedReviews(db, run, ticket.id);
   const key = `design-fail:${run}:${direction}`;
-  const n = notes().filter(e => String(e.key).startsWith(`${key}:`)).length + 1;
+  const n = db.entries(ticket.id, 'note').filter(e => String(e.key).startsWith(`${key}:`)).length + 1;
   const last = lastLook(db, ticket.id), saw = !!last && !last.q.approval && last.a.body?.note !== DECIDED;
   const screens = faults.length && faults.every(f => f.screen) ? [...new Set(faults.map(f => f.screen))] : null;
+  const drop = n >= DROP_AFTER && !saw;
+  const seen = { ...carried(notes().at(-1)), ...coveredBy(db, { outputs, dir }, reviewed) };
   db.addEntry({ ticket: ticket.id, kind: 'note', key: `${key}:${n}`, body: { text: `Design review ${n} of direction "${direction}" failed: ${why}`,
-    direction, round: notes().length + 1, faults, ...(screens && { screens }), ...(n >= DROP_AFTER && !saw && { drop: true }) } });
-  const msg = n < DROP_AFTER ? `The review failed (${why}). Fix every fault it names, draw again, and the review runs again on a fresh agent.`
+    direction, round: notes().length + 1, faults, ...(screens && { screens }), ...(drop && { drop: true }), seen, pages: { ...partOf(outputs, 'draw').pages } } });
+  let msg = n < DROP_AFTER ? `The review failed (${why}). Fix every fault it names, draw again, and the review runs again on a fresh agent.`
     : saw ? `The review failed ${n} times for the direction "${direction}": ${why}. Fix every fault it names and keep the layout the owner saw, then the review runs again on a fresh agent.`
       : `The review failed ${n} times for the direction "${direction}": ${why}. Drop this direction. Draw a new idea under a new direction name, then the review runs again on a fresh agent.`;
+  // The same session edits what is faulty: a redraw of the rest would only need a new review.
+  if (screens && !drop) msg += ` Edit only these screens: ${screens.join(', ')}. Leave every other screen as it is, then run the capture command again: it retakes only what changed.`;
   throw Object.assign(new Error(msg), { reask: msg });
 }
 
 // The verdict of one pass: sent back to draw unless it passed and names a reviewed picture.
 function passOf(db, at, step) {
   const d = partOf(at.outputs, step), faults = faultsOf(d.faults, at.outputs);
-  if (d.pass !== true) sendBack(db, at, faultLines(d.faults, at.outputs).join('; ') || 'it did not pass', faults);
+  // A requirement the reviewer found unmet is a fault, whatever it wrote in `pass`.
+  const unmet = unmetOf(areaFor(at.outputs).area, d.checked);
+  if (!faults.length) faults.push(...unmet.map(r => ({ screen: null, text: `requirement ${r.n} is not met: ${r.text}` })));
+  if (d.pass !== true || unmet.length) sendBack(db, at, faults.map(faultLine).join('; ') || 'it did not pass', faults, d.reviewed);
   if (!list(d.reviewed).length) sendBack(db, at, 'it names no picture it reviewed');
   return d;
 }
@@ -344,27 +413,58 @@ export function redrawOf(db, run, ticket) {
   return step === 'judged' || step === 'seal' ? notes.at(-1).body : null;
 }
 
-// The seal: the engine hashes the pictures the last pass covers, the final pass where the runbook has one. A pass that failed, or
-// that did not cover each picture the draw step made, goes back to the draw step.
+// What a working step reads when it must start in a new session (its session is on another machine or gone): where the work stands.
+export function workHandover(db, run, ticket, outputs, step) {
+  if (step === 'brief') return '';
+  const note = failedReviews(db, run, ticket).at(-1), passed = !!outputs?.seal?.pass;
+  const { screens, area } = areaFor(outputs);
+  // A redraw clears the draw step's output, so the newest note stands in for what it held.
+  const direction = partOf(outputs, 'draw').direction ?? note?.direction;
+  const seen = carried(note);
+  const standing = passed ? outputs.seal.sealed?.length ?? 0
+    : reviewScope({ area, screens, drawn: partOf(outputs, 'draw').hashes ?? seen, before: seen, faulted: note?.screens ?? null }).standing.length;
+  const faults = passed ? [] : (note?.faults ?? []).map(faultLine);
+  const edit = !passed && note && (note.drop ? 'That direction is dropped: draw a new idea under a new direction name.'
+    : note.screens ? `Screens to edit: ${note.screens.join(', ')}. Leave every other screen as it is.` : '');
+  return [
+    'An earlier session did the work of this design run so far. Go on from its files; do not start over.',
+    direction && `Direction: "${String(direction).slice(0, 60)}".`,
+    'The files of each screen are in .report/design/<screen id>/.',
+    faults.length && `The newest failed review named these faults:\n${faults.slice(0, 12).map(f => `- ${f.slice(0, 300)}`).join('\n')}${faults.length > 12 ? `\n(${faults.length - 12} more)` : ''}`,
+    edit,
+    standing && `${standing} reviewed pictures stand.`,
+    area.changes.length && `Changed screens: ${area.changes.map(c => c.screen).join(', ')}.`,
+    area.affects.length && `Affected screens: ${area.affects.map(a => a.screen).join(', ')}.`,
+  ].filter(Boolean).join('\n') + '\n';
+}
+
+// The seal: the engine hashes the pictures the passes cover. The last pass (the final pass where the runbook has one) must have run
+// and passed. A picture is covered when that pass reviewed it, or an earlier pass of this run since the last drop: a reused picture
+// stays covered. A pass that failed, a picture no pass covered, or one whose page changed after it was taken goes back to the draw step.
 export function sealReview(db, { dir, outputs, ticket, run, runbook }) {
   const last = runbook?.steps?.some(s => s.id === 'final') ? 'final' : 'review';
   if (last === 'final' && (!outputs?.final || outputs.final.skipped)) throw refusal('the final pass over all screens did not run, so nothing is sealed');
   const passes = [...new Set(['review', last])];
   refuseNotRun(outputs, passes);
-  const at = { outputs, ticket, run }, rev = passOf(db, at, last);
+  const at = { outputs, ticket, run, dir }, rev = passOf(db, at, last);
   const draw = partOf(outputs, 'draw');
   const direction = String(draw.direction ?? rev.direction ?? 'direction').slice(0, 60);
-  const back = why => sendBack(db, at, why);
+  const back = why => sendBack(db, at, why, [], rev.reviewed);
   const drawn = list(draw.pictures), reviewed = list(rev.reviewed);
   const hash = p => keep(db, dir, p)?.hash ?? null;
   const reviewedHash = reviewed.map(hash), drawnHash = drawn.map(hash);
   const gone = reviewed.filter((_, i) => !reviewedHash[i]);
   if (gone.length) return back(`these reviewed pictures are not kept files: ${gone.join(', ')}`);
-  const uncovered = drawn.filter((_, i) => !drawnHash[i] || !reviewedHash.includes(drawnHash[i]));
+  const stale = stalePictures(dir, outputs, drawn);
+  if (stale.length) return back(`the page or style of these pictures changed after they were taken: ${stale.join(', ')}. Run the capture command again: it retakes only what changed`);
+  const covered = new Set([...reviewedHash, ...Object.values(carried(failedReviews(db, run, ticket.id).at(-1))),
+    ...Object.values(coveredBy(db, at, partOf(outputs, 'review').reviewed))]);
+  const uncovered = drawn.filter((_, i) => !drawnHash[i] || !covered.has(drawnHash[i]));
   if (uncovered.length) return back(`the review did not cover: ${uncovered.join(', ')}`);
-  const rounds = db.entries(ticket.id, 'note').filter(e => String(e.key).startsWith(`design-fail:${run}:`)).length + 1;
+  const rounds = failedReviews(db, run, ticket.id).length + 1;
   const minor = [...new Set(passes.flatMap(s => faultLines(partOf(outputs, s).minor, outputs)))];
-  return { pass: true, sealed: [...new Set(reviewedHash)], names: [...new Set(reviewed.map(p => String(p).split(/[\\/]/).pop()))], direction, rounds, minor };
+  const names = [...reviewed, ...drawn].map(p => String(p).split(/[\\/]/).pop());
+  return { pass: true, sealed: [...new Set([...reviewedHash, ...drawnHash])], names: [...new Set(names)], direction, rounds, minor };
 }
 
 // A page changed inside a normal build: the build job gets the brief and the review as steps too. `pagebrief` runs

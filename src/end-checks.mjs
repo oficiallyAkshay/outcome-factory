@@ -11,7 +11,8 @@
 // Order matters: an earlier entry's send-back means a later entry never reads that answer.
 import { createHash } from 'node:crypto';
 import { basename, resolve, sep } from 'node:path';
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { keep, pictured, unpictured, unpaired, doubtful, dropCode, ASK_AGAIN, ASK_PAIR, ASK_SHOWS } from './pictures.mjs';
 import { noPick } from './roles.mjs';
 import { LOOK_FIELDS, findingsOf, pickGated, pickRequired, declaresNoFindings, cutFindings, mendFindings, CUT_BACK, backList, heldWord, withdrawnOf, keepHeld } from './picks.mjs';
@@ -20,7 +21,11 @@ import { keepDocument, textOf, inRunFolder } from './documents.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
 import { liveParts, liveDoes, DOES_BACK } from './live-check.mjs';
 import { keyless } from './stage.mjs';
-import { todayGaps, isDesign, designPath, designReview, auditStep } from './design-gate.mjs';
+import { todayGaps, isDesign, designPath, designReview, auditStep, stalePictures, failedReviews, redrawOf } from './design-gate.mjs';
+import { screensOf } from './design-fan.mjs';
+import { areaOf, areaGaps, touchedBy, requirementGaps } from './design-area.mjs';
+import { realFaults, REAL_BACK } from './design-real.mjs';
+import { attachmentsOf } from './attachment-files.mjs';
 import { attachShots, shotsFor } from './attachments.mjs';
 import { seenAsk, seenFaults, hasMock, SEEN_BACK, SEEN_LAST, SEEN_TRIES, SEEN_ERROR } from './seen-build.mjs';
 import { askBuildFindings, gateFailed, GATE_BACK, GATE_AGREE, NEEDS_BACK, FINDINGS_BACK, questionFaults, QUESTION_BACK, rankFaults, RANK_BACK, needsOwner, undoneEntries, skipAnswer, skippedParts, answerMarks, recordSkips, UNDONE_BACK, ALONE_BACK, MARKS_BACK, sameLine, reviewed, buildFiles, recordMissing, missingPart, missingFinding, unaccountedLines, ACCOUNT_BACK } from './build-findings.mjs';
@@ -656,11 +661,85 @@ async function buildFindings(c) {
 // the drawing at once, with no review and no failed round. Once for each set of missing files; the seal then refuses it as before.
 export const DRAWN_BACK = files => `design.pictures names files that are not kept: ${files.join(', ')}. Each must be a picture file (png, jpg, gif, webp or svg, at most 5 MB) that exists in your worktree under .report/design/, the only folder whose pictures come back from another machine; an HTML page is not kept, so save a picture of it. Save each one there, name its new path, then send the whole RESULT line again.`;
 async function drawnKept(c) {
-  if (!doneAgent(c) || !isDesign(c.runbook) || c.step.id !== 'draw') return GO;
-  const named = Array.isArray(c.out.design?.pictures) ? c.out.design.pictures.filter(p => typeof p === 'string' && p.trim()) : [];
-  const dir = named.length ? await c.dirOf() : null;
-  const gone = dir ? named.filter(p => !keep(c.db, dir, p)) : [];
-  return gone.length ? back(`drawn-missing:${c.run}:${c.sid}:${createHash('sha256').update([...new Set(gone)].sort().join('\n')).digest('hex').slice(0, 16)}`, DRAWN_BACK(gone)) : GO;
+  if (!drawing(c)) return GO;
+  const design = c.out.design;
+  const named = Array.isArray(design?.pictures) ? design.pictures.filter(p => typeof p === 'string' && p.trim()) : [];
+  const dir = design && typeof design === 'object' ? await c.dirOf() : null;
+  if (!dir) return GO;
+  const kept = named.map(p => [p, keep(c.db, dir, p)]);
+  const gone = kept.filter(([, k]) => !k).map(([p]) => p);
+  if (gone.length) return back(`drawn-missing:${c.run}:${c.sid}:${setKey(gone)}`, DRAWN_BACK(gone));
+  // What was drawn, by content: the next redraw and review read it to see which pictures and pages changed.
+  c.out = { ...c.out, design: { ...design, hashes: Object.fromEntries(kept.map(([p, k]) => [p, k.hash])), pages: pageHashes(dir, screensOf(c.outputs)) } };
+  return GO;
+}
+
+const drawing = c => doneAgent(c) && isDesign(c.runbook) && c.step.id === 'draw';
+const setKey = list => createHash('sha256').update([...new Set(list)].sort().join('\n')).digest('hex').slice(0, 16);
+// Each screen's own folder only: the shared style is no change of one screen.
+function pageHashes(dir, screens) {
+  const out = {};
+  for (const { id } of screens) {
+    const top = resolve(dir, '.report', 'design', id);
+    let files;
+    try { files = readdirSync(top, { recursive: true, withFileTypes: true }).filter(e => e.isFile()).map(e => resolve(e.parentPath, e.name)).sort(); } catch { continue; }
+    const hash = createHash('sha256');
+    for (const f of files) { const data = readFileSync(f); hash.update(`${f.slice(top.length)}\0${data.length}\0`).update(data); }
+    if (files.length) out[id] = hash.digest('hex').slice(0, 16);
+  }
+  return out;
+}
+
+// A picture taken before its page changed shows a screen that is gone: it is taken again before a review opens it. Once for each set.
+export const STALE_BACK = files => `These pictures are older than the page or style they show: ${files.join(', ')}. Run the capture command again, name the new pictures in design.pictures and send the whole RESULT line again.`;
+async function drawnStale(c) {
+  if (!drawing(c) || !Array.isArray(c.out.design?.pictures)) return GO;
+  const stale = stalePictures(await c.dirOf(), { ...c.outputs, draw: c.out }, c.out.design.pictures);
+  return stale.length ? back(`drawn-stale:${c.run}:${c.sid}:${setKey(stale)}`, STALE_BACK(stale)) : GO;
+}
+
+// A picture of the drawing has a real source when it is a file of the repository or one the person added to the ticket.
+function trackedIn(c, dir) {
+  let blobs, added;
+  return data => {
+    added ??= new Set(attachmentsOf(c.db, c.ticket.id).map(f => f.hash));
+    if (added.has(createHash('sha256').update(data).digest('hex'))) return true;
+    if (!blobs) {
+      let listed = '';
+      try { listed = execFileSync('git', ['-C', dir, 'ls-files', '-s', '-z'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 << 20 }); } catch { /* no repository: it tracks nothing */ }
+      blobs = new Set(listed.split('\0').map(l => l.split(' ')[1]).filter(Boolean));
+    }
+    // A repository names its files with sha1 or sha256.
+    return ['sha1', 'sha256'].some(a => blobs.has(createHash(a).update(`blob ${data.length}\0`).update(data).digest('hex')));
+  };
+}
+
+// A made-up drawing never reaches a reviewer (src/design-real.mjs): two send-backs for each round of drawing, then the step fails.
+const REAL_TRIES = 2;
+async function drawnReal(c) {
+  if (!drawing(c)) return GO;
+  const dir = await c.dirOf();
+  if (!dir) return GO;
+  const faults = realFaults({ dir, screens: screensOf(c.outputs), brief: c.outputs?.brief?.design, draw: c.out.design, tracked: trackedIn(c, dir) });
+  if (!faults.length) return GO;
+  const error = fatal(`the drawing holds made-up parts: ${faults.slice(0, 3).map(f => `${f.screen}: ${f.text}`).join('; ')}`.slice(0, 600));
+  const at = `drawn-real:${c.run}:${c.sid}:${failedReviews(c.db, c.run, c.ticket.id).length}:`;
+  const n = c.db.entries(c.ticket.id, 'instruction').filter(e => e.key.startsWith(at)).length;
+  return n >= REAL_TRIES ? fail(error) : back(`${at}${n + 1}`, REAL_BACK(faults), { otherwise: error });
+}
+
+// A redraw after a review changes the faulty screens and those they affect. Another changed page is named once, since its
+// standing pictures would be reviewed again for nothing.
+export const ONLY_BACK = screens => `You also changed screens that no fault names and no faulty screen affects: ${screens.join(', ')}. Undo the edit. When a fix forced it, keep it, take their pictures again and say so in the result. Then send the whole RESULT line again.`;
+function drawnOnly(c) {
+  if (!drawing(c)) return GO;
+  const sent = redrawOf(c.db, c.run, c.ticket.id);
+  if (!sent?.screens?.length || !sent.pages || sent.drop) return GO;
+  const pages = c.out.design?.pages;
+  if (!pages) return GO;
+  const screens = screensOf(c.outputs), allowed = touchedBy(areaOf(c.outputs, screens), sent.screens);
+  const changed = screens.map(s => s.id).filter(id => !allowed.includes(id) && sent.pages[id] && sent.pages[id] !== pages[id]);
+  return changed.length ? back(`drawn-only:${c.run}:${c.sid}:${failedReviews(c.db, c.run, c.ticket.id).length}`, ONLY_BACK(changed)) : GO;
 }
 
 // The brief of a change saves today's screen (its running page and a picture) before anything is drawn: one that lacks them goes back
@@ -673,7 +752,35 @@ async function todayKept(c) {
   const there = p => { const full = resolve(dir, String(p)); return full.startsWith(resolve(dir) + sep) && existsSync(full); };
   const gone = !dir ? [] : named.flatMap(t => [t.page && !there(t.page) && t.page, t.picture && !keep(c.db, dir, t.picture) && t.picture].filter(Boolean));
   const gaps = [...todayGaps({ brief: c.out }), ...gone];
-  return gaps.length ? back(`brief-today:${c.run}:${c.sid}`, TODAY_BACK(gaps)) : GO;
+  return gaps.length ? back(`brief-today:${c.run}:${c.sid}`, TODAY_BACK(gaps), { otherwise: fatal(`today's app was not saved, so nothing can be drawn on it: ${gaps.join(', ')}`) }) : GO;
+}
+
+// The brief names the area the change reaches, so each review round opens only what it must. A gap goes back once. The first whole
+// area is kept for the run: a later brief does not move what the reviews are held to.
+export const AREA_BACK = gaps => `The design area of the brief has gaps: ${gaps.join(' ')} Give it in "design.area" in this shape and send the whole RESULT line again: {"area":{"product":[{"id","name"}],"changes":[{"screen","parts"}],"affects":[{"screen","parts","because"}],"requirements":["..."]}}. "product" lists the screens of the product, "changes" the screens the ticket changes, "affects" the screens a change reaches ("because" names the changed screen), "requirements" what the finished design must meet.`;
+function areaKept(c) {
+  if (!doneAgent(c) || !isDesign(c.runbook) || c.step.id !== 'brief' || designPath({ brief: c.out }) === 'audit') return GO;
+  const screens = screensOf({ brief: c.out }), key = `design-area:${c.run}`;
+  const stored = c.db.entries(c.ticket.id, 'note').find(e => e.key === key)?.body.area;
+  if (stored && !areaGaps({ brief: { design: { area: stored } } }, screens).length) {
+    c.out = { ...c.out, design: { ...c.out.design, area: stored } };
+    return GO;
+  }
+  const gaps = areaGaps({ brief: c.out }, screens);
+  if (gaps.length) return back(`brief-area:${c.run}:${c.sid}`, AREA_BACK(gaps));
+  note(c, key, 'The design area of this run.', { area: c.out.design.area });
+  return GO;
+}
+
+// A pass over the whole change area answers each requirement: the missing numbers are asked of the same judge once. A review of
+// named faults only is not asked.
+export const CHECKED_BACK = missing => `Your result answers no "met" for these requirements: ${missing.join(', ')}. Check each and answer it in "design.checked", for example [{"requirement":1,"met":true}], with your other answers kept. Then send the whole RESULT line again.`;
+function requirementsKept(c) {
+  if (!doneAgent(c) || !isDesign(c.runbook) || !['review', 'final'].includes(c.step.id)) return GO;
+  const sent = c.step.id === 'review' ? redrawOf(c.db, c.run, c.ticket.id) : null;
+  if (sent && !sent.drop) return GO;
+  const missing = requirementGaps(areaOf(c.outputs, screensOf(c.outputs)), c.out.design?.checked);
+  return missing.length ? back(`design-checked:${c.run}:${c.sid}:${failedReviews(c.db, c.run, c.ticket.id).length}`, CHECKED_BACK(missing)) : GO;
 }
 
 // Each finding of a design audit has its screen, state, width, what right looks like and a picture. One that lacks any goes back once.
@@ -701,7 +808,7 @@ async function filedFor(c, findings) {
   });
 }
 
-export const END_CHECKS = [news, proof, notMerged, noChangeCommits, noPictureFiles, noRunFolderFiles, drawnKept, todayKept, liveDoing, seenRead, seenBuild, readFindings, cutFinding, designFinding, noChange, heldList, auditOpen,
+export const END_CHECKS = [news, proof, notMerged, noChangeCommits, noPictureFiles, noRunFolderFiles, drawnKept, drawnStale, drawnReal, drawnOnly, todayKept, areaKept, requirementsKept, liveDoing, seenRead, seenBuild, readFindings, cutFinding, designFinding, noChange, heldList, auditOpen,
   gateFailBack, gateAgree, gateOwner, requiredAsk, requiredEnd, gateNoFindings, noFindingsNote, undoneBack, undoneKeep,
   filePlan, filingOwed, capOut, noPickFindings, pickedOnce, auditWhole, auditPosthog, auditRanked, questionShape, pickPictures, askPick, findingsBack, buildFindings];
 

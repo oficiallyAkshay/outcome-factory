@@ -8,7 +8,7 @@ import { DEFAULT_POLICY } from './policy.mjs';
 import { readFileSync } from 'node:fs';
 import { basename, dirname, extname } from 'node:path';
 import { methodOf, kindOf as workKind, pathOf, methodFaults, runBody, ASK_METHOD, filesCheck } from './design-method.mjs';
-import { isDesign, designFaults, briefFaults, boardFaults, hashesOf, stepsLine, ASK_DESIGN, ASK_EARLY, designJobFor, currentDesign, designPath, lookOwed, designYes, isMatchBack } from './design-gate.mjs';
+import { isDesign, designFaults, briefFaults, boardFaults, hashesOf, stepsLine, ASK_DESIGN, ASK_EARLY, designJobFor, currentDesign, designPath, lookOwed, designYes, isMatchBack, worksOn, judgesOn, workSession } from './design-gate.mjs';
 import { jobUntaken, UNTAKEN } from './router.mjs';
 import { layoutOf } from './lanes.mjs';
 import { readLook, routable } from './look-route.mjs';
@@ -374,6 +374,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
       }
       db.setStep(run, sid, 'running');
       db.startedStep(run, sid, why);
+      const anew = why === 'first' || why === 'redo'; // not a part-way start: earlier steps worked since this one did
       why = 'send-back';
       try {
         let out, live = null, since = null, landing = null;
@@ -406,9 +407,23 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           const instructions = takeInstructions(db, ticket.id, run, sid, taken);
           // Only send-backs pending: the step resumes the session they name. Any other news (an answer, a changed ticket) starts fresh.
           const pending = db.entries(ticket.id, 'instruction').filter(x => taken.includes(x.key));
-          const resume = pending.length && pending.every(x => x.body.session) ? pending.at(-1).body.session : undefined;
+          let resume = pending.length && pending.every(x => x.body.session) ? pending.at(-1).body.session : undefined;
           // A step that goes on in an earlier step's session (`session`: that step's id) gets its whole prompt in that session.
-          const follows = !resume && step.session ? sessionOf(db, ticket.id, run, step.session).session : undefined;
+          let follows = !resume && step.session ? sessionOf(db, ticket.id, run, step.session).session : undefined;
+          // A design run has one working session, and it alone decides where a working step goes on, whatever session a send-back names.
+          const work = worksOn(runbook, step.id) ? workSession(db, ticket.id, run) : null;
+          const mine = sessionOf(db, ticket.id, run, step.id).session;
+          if (work) {
+            // Only the new lines go to a step that answered there and goes on part-way, or that a send-back starts again. Every other start
+            // sends the whole prompt: after another step's work, or with a changed ticket text, a line alone does not say what to do.
+            const goes = mine === work && pending.length > 0 && !pending.some(x => x.key.startsWith('changed:')) && (!anew || pending.some(x => /^(redo|look-change):/.test(x.key)));
+            resume = goes ? work : undefined;
+            follows = goes ? undefined : work;
+          }
+          // A step that judges goes on only in a session it answered from itself: it never sees how the work was made.
+          if (judgesOn(runbook, step.id)) { follows = undefined; if (resume !== mine) resume = undefined; }
+          // News, not a refusal of this step's own answer: the agent reads other words with it (adapters/agent/cli.mjs sendBackPrompt).
+          const goesOn = !!work && pending.some(x => !x.body.session || /^(redo|look-change|answer|n|release|quiet):/.test(x.key));
           // The run package carries the kept lessons of the ticket's scope and the recent merges on the paths its text
           // names (a failed read leaves them out; the run goes on); lessons the agent returns are proposed for its repository.
           // An outcome review has no repository of its own: its run package then holds no recent merges.
@@ -434,7 +449,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           const baseAt = closed ? null : await Promise.resolve(hub?.baseHead?.()).catch(() => null);
           let threw = null;
           since = db.entrySeq();
-          try { out = await withDeadline(() => adapters.agent.run({ db, runbook, step: does, index: step.index, ticket: live, run, outputs, instructions, landing, resume, follows, lessons: db.lessonsFor(ticket).map(l => l.text), merges, signal: stop.signal }), agentLimit > 0 ? agentLimit + 2 * (policy.killGrace ?? DEFAULT_POLICY.killGrace) + farGrace : 0, `agent step ${step.id}`, () => { cutByLimit(db, run); stop.abort(); }, 'transient', { agentTimeout: true }); }
+          try { out = await withDeadline(() => adapters.agent.run({ db, runbook, step: does, index: step.index, ticket: live, run, outputs, instructions, landing, resume, follows, ...(goesOn && { goesOn }), lessons: db.lessonsFor(ticket).map(l => l.text), merges, signal: stop.signal }), agentLimit > 0 ? agentLimit + 2 * (policy.killGrace ?? DEFAULT_POLICY.killGrace) + farGrace : 0, `agent step ${step.id}`, () => { cutByLimit(db, run); stop.abort(); }, 'transient', { agentTimeout: true }); }
           catch (err) { threw = err; }
           const baseNow = baseAt ? await Promise.resolve(hub.baseHead()).catch(() => baseAt) : baseAt;
           const own = baseNow !== baseAt && hub?.directPaths?.length ? await Promise.resolve(dirOf().then(d => d && hub.ownCommits?.(d, baseAt))).catch(() => []) ?? [] : [];

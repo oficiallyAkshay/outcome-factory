@@ -202,9 +202,10 @@ export function recordSession(db, { ticket, run, step, sessionId, machine, accou
 const ended = p => !p.isError || /^error_/.test(p.subtype ?? '');
 
 // The newest cut-off session of this step on this machine: one of this run (a restart inside the run) or of the run the saved entry names
-// (a new run). A step that ended with an answer or a fatal fault is not continued. Returns the session entry's body, or null.
-export function cutSession(db, { ticket, step, run, machine, saved = null }) {
-  return cutSessionOf(db.entries(ticket, 'session'), db.entries(ticket, 'proof'), { step, machine, runs: [run, saved?.run] }).at(-1)?.body ?? null;
+// (a new run). A step that ended with an answer or a fatal fault is not continued. since: a number of db.entrySeq; a session begun before it
+// worked on what the run has replaced since (./cli.mjs, a design run). Returns the session entry's body, or null.
+export function cutSession(db, { ticket, step, run, machine, saved = null, since = 0 }) {
+  return cutSessionOf(db.entries(ticket, 'session').filter(e => !since || db.entrySeq(e.key) > since), db.entries(ticket, 'proof'), { step, machine, runs: [run, saved?.run] }).at(-1)?.body ?? null;
 }
 
 // The one test for a cut-off session, used by the start (cutSession, with its step) and by `stops --cold` (src/stops-cold.mjs, any step of

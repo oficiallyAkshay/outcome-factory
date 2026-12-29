@@ -537,6 +537,46 @@ function folderHash(dir) {
 	return h.digest('hex').slice(0, 12);
 }
 
+// Everything that can change how a screen looks: its own folder, the shared one, its day's folder and the folders of the screens it names.
+// A folder that is missing adds nothing; a link is not followed.
+export function sourceOf(root, { id, from = [] }) {
+	const h = createHash('sha256');
+	const walk = (base, rel = '') => {
+		let found = [];
+		try {
+			for (const e of fs.readdirSync(path.join(base, rel), { withFileTypes: true })) {
+				const next = rel ? `${rel}/${e.name}` : e.name;
+				if (e.isDirectory()) found = found.concat(walk(base, next));
+				else if (e.isFile()) found.push(next);
+			}
+		} catch { /* a folder that is not there */ }
+		return found;
+	};
+	for (const label of new Set([id, 'shared', `today/${id}`, ...sorted(from)])) {
+		const base = path.join(root, label);
+		for (const name of sorted(walk(base))) {
+			const bytes = fs.readFileSync(path.join(base, name));
+			h.update(`${label}/${name}\0${bytes.length}\0`).update(bytes);
+		}
+	}
+	return h.digest('hex').slice(0, 16);
+}
+
+// The newest folder of a screen's pictures. `current`: its facts name this source and no picture was edited since it was written.
+export function shotsOf(root, { id, from = [] }) {
+	const shots = path.join(root, 'shots');
+	let names = [];
+	try { names = fs.readdirSync(shots).filter(n => n.startsWith(`${id}-`) && /^[0-9a-f]{12}$/.test(n.slice(id.length + 1))); } catch { /* no shots */ }
+	const mtime = n => { try { return fs.statSync(path.join(shots, n)).mtimeMs; } catch { return 0; } };
+	const name = names.sort((a, b) => mtime(b) - mtime(a) || (a < b ? 1 : -1))[0];
+	if (!name) return null;
+	const dir = path.resolve(shots, name);
+	let source = null, same = false;
+	try { source = JSON.parse(fs.readFileSync(path.join(dir, 'facts.json'), 'utf8')).source ?? null; } catch { /* no facts */ }
+	try { same = folderHash(dir) === name.slice(id.length + 1); } catch { /* not a folder of files */ }
+	return { dir, name, source, current: same && typeof source === 'string' && source === sourceOf(root, { id, from }) };
+}
+
 // The folder of a screen replaces its older ones.
 function save(shots, id, files) {
 	const side = path.join(shots, `.${id}.tmp`);
@@ -562,6 +602,7 @@ function specFault(spec) {
 	for (const s of screens) {
 		if (typeof s?.id !== 'string' || !ID_RE.test(s.id) || s.id === 'shots') return `a screen's id is not allowed: ${String(s?.id).slice(0, 80)}`;
 		if (!list(s.states, x => typeof x === 'string' && STATE_RE.test(x))) return `screen ${s.id}: states must be different short names`;
+		if (s.from !== undefined && !(Array.isArray(s.from) && s.from.every(x => typeof x === 'string' && ID_RE.test(x) && x !== 'shots'))) return `screen ${s.id}: from must list screen ids`;
 	}
 	if (new Set(screens.map(s => s.id)).size !== screens.length) return 'two screens have one id';
 	if (!list(widths, w => Number.isInteger(w) && w >= 200 && w <= 4000)) return 'widths must be different whole numbers from 200 to 4000';
@@ -581,19 +622,28 @@ export async function capture(spec, { cwd = process.cwd(), chrome, env = process
 	} catch { return none(spec.screens, `no folder at ${spec.root}`); }
 	const shots = path.join(root, 'shots');
 	try { if (!fs.lstatSync(shots).isDirectory()) return none(spec.screens, `${spec.root}/shots is not a folder`); } catch { /* made below */ }
-	const bin = chrome || findChrome(env);
-	const noChrome = 'no Chrome found: set CHROME, or install Chrome for Testing or Chromium';
-	if (!bin) return none(spec.screens, noChrome);
-
-	const jobs = [], failed = [];
+	const jobs = [], failed = [], reuse = new Map();
 	for (const s of spec.screens) {
 		let there = false;
 		try { const real = fs.realpathSync(path.join(root, s.id, 'index.html')); there = inside(root, real) && fs.statSync(real).isFile(); } catch { /* no page */ }
+		// A screen whose source is unchanged keeps its pictures, when every asked one is there.
+		const old = there && shotsOf(root, s);
+		if (old?.current) {
+			try {
+				const names = s.states.flatMap(state => spec.widths.map(width => `${state}-${width}.png`));
+				if (names.every(n => fs.statSync(path.join(old.dir, n)).isFile())) {
+					const faults = JSON.parse(fs.readFileSync(path.join(old.dir, 'facts.json'), 'utf8')).faults;
+					if (Array.isArray(faults)) { reuse.set(s.id, { dir: path.posix.join(spec.root, 'shots', old.name), names, faults }); continue; }
+				}
+			} catch { /* a picture or the facts are gone: take it again */ }
+		}
 		for (const state of s.states) for (const width of spec.widths) {
 			if (there) jobs.push({ id: s.id, state, width, deep: width === spec.widths[0] });
 			else failed.push({ id: s.id, state, width, why: `no page at ${spec.root}/${s.id}/index.html` });
 		}
 	}
+	const bin = jobs.length && (chrome || findChrome(env));
+	if (jobs.length && !bin) return none(spec.screens, 'no Chrome found: set CHROME, or install Chrome for Testing or Chromium');
 
 	const results = new Map();
 	const key = j => `${j.id} ${j.state} ${j.width}`;
@@ -622,8 +672,15 @@ export async function capture(spec, { cwd = process.cwd(), chrome, env = process
 	}
 
 	const screens = [];
+	let taken = 0, reused = 0;
 	for (const s of spec.screens) {
 		if (failed.some(f => f.id === s.id)) continue;
+		const kept = reuse.get(s.id);
+		if (kept) {
+			screens.push({ id: s.id, dir: kept.dir, pictures: kept.names.map(n => `${kept.dir}/${n}`), faults: kept.faults, reused: true });
+			reused += kept.names.length;
+			continue;
+		}
 		const files = [], states = {};
 		for (const state of s.states) {
 			const widths = {};
@@ -640,12 +697,13 @@ export async function capture(spec, { cwd = process.cwd(), chrome, env = process
 		const measured = JSON.parse(JSON.stringify(states).replaceAll(origin, '').replaceAll(new URL(origin).host, 'local'));
 		// The faults are in the file too, so a reader of the folder alone has them.
 		const faults = faultsOf(measured);
-		const facts = JSON.stringify({ id: s.id, faults, states: measured }, null, 1);
+		const facts = JSON.stringify({ id: s.id, source: sourceOf(root, s), faults, states: measured }, null, 1);
 		fs.mkdirSync(shots, { recursive: true });
 		const dir = path.posix.join(spec.root, 'shots', save(shots, s.id, [...files, ['facts.json', `${facts}\n`]]));
-		screens.push({ id: s.id, dir, pictures: files.map(([name]) => `${dir}/${name}`), faults });
+		screens.push({ id: s.id, dir, pictures: files.map(([name]) => `${dir}/${name}`), faults, reused: false });
+		taken += files.length;
 	}
-	return { ok: failed.length === 0, screens, failed };
+	return { ok: failed.length === 0, screens, failed, taken, reused };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(fs.realpathSync(process.argv[1])).href) {
