@@ -17,8 +17,10 @@ const CLIENT = fileURLToPath(new URL('./load-client.mjs', import.meta.url));
 export const OUTCOMES = 320, PER_OUTCOME = 19, JOBS = Number(process.env.OF_LOAD_JOBS) || 8, QUESTIONS = 120, CLOSED_SHARE = 0.88;
 export const WINDOW_MS = Number(process.env.OF_LOAD_WINDOW_MS) || 10_000;
 const DAY = 86_400_000;
-// The loop is taken as at least this long, as in serve-idle.mjs: a quick CI runner earns no tighter yardstick.
-const CALIB_MIN_MS = 20;
+// The loop is taken as at least this long: a quick CI runner earns no tighter yardstick. It is 30 ms, inside the live Mac's 28 to 50 ms:
+// at 20 ms (a limit of 100 ms) the tiny read GET /api/version failed 3 times in 7 days on Linux runners, each time with its slowest
+// 1 in 100 at 109 ms against a middle of 7 ms, a stall of the shared runner that the CPU-time loop cannot see.
+const CALIB_MIN_MS = 30;
 // A route is slow when its slowest 1 in 100 waits more than this many loops. On the live Mac (loop 28 to 50 ms) the tiny reads that
 // waited over 200 ms waited about 5 loops or more.
 export const SLOW_LOOPS = 5;
