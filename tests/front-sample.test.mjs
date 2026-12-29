@@ -188,3 +188,21 @@ test('a row a clock moved, sent with the change number the read already holds, i
   await Promise.all([first, second]);
   assert.deepEqual(s.held.get('A'), row('A', 2));
 });
+
+test('rows the clock keeps moving between reads are no bad reading, but a row that stands still and differs is', async () => {
+  const run = async still => {
+    let clock = 0, n = 0;
+    const board = { change: 5 };
+    // Row A changes at every read (a clock text) and the stream does not send it in time; row B never changes.
+    const read = async () => { n++; return { rows: [row('A', n), row('B', still ? 2 : 1)], change: board.change }; };
+    const s = createSampler({ read, peek: async () => board.change + 1, now: () => clock, sleep: async ms => { clock += ms; } });
+    s.held = new Map([['A', row('A', 0)], ['B', row('B', 1)]]); s.heldChange = 5; s.filledAt = 5;
+    return s.sample();
+  };
+  const moving = await run(false);
+  assert.equal(moving.differences, 0);
+  assert.equal(moving.ok, true);
+  const standing = await run(true);
+  assert.equal(standing.differences, 1);
+  assert.equal(standing.ok, false);
+});

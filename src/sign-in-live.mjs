@@ -4,7 +4,7 @@
 // planted case each hour (bin/of.mjs). docs/reference/browser.md, "Sign-in check".
 import { createServer, request } from 'node:http';
 import { createGate, askSignIn, closeSignIn, importOrThrow, signInCause, googleCause, KEYCHAIN_CAUSE, questionFor, HOUR_MS } from './sign-in.mjs';
-import { appsOf, ensureBrowser, ensureKeeper, hostsOf, workerOf, workerDir, browserTmp, chromeFolder } from './signed-in-browser.mjs';
+import { appsOf, ensureBrowser, ensureKeeper, endWorker, hostsOf, workerOf, workerDir, browserTmp, chromeFolder } from './signed-in-browser.mjs';
 import { importCookies, readCookies } from './cookie-import.mjs';
 import { signInWithGoogle } from './google-sign-in.mjs';
 import { keeperOrder } from './keeper.mjs';
@@ -80,13 +80,26 @@ export async function browserReimport(browser, app, { stateDir, importer = impor
 // only read) is loaded into the worker browser, the app's button is pressed, and the Google login is taken out again in every case before any run
 // gets a tab. Only the app's own login stays in the worker browser. Never types a password or a code (src/google-sign-in.mjs).
 export const GOOGLE_SITES = ['google.com', 'youtube.com'];
-export async function browserGoogle(browser, app, { stateDir, start = ensureBrowser, keeper = ensureKeeper, order = keeperOrder, read = readCookies, drive = tabDriver } = {}) {
+export const PROBE = { name: 'of-take-out-probe', value: '1', domain: '.google.com', path: '/', secure: true, httpOnly: true, sameSite: 'Lax' };
+// One harmless Google cookie is set and taken out through this keeper before the real login is loaded: a keeper that cannot take a cookie
+// out (an order it lacks, a command the browser refuses, a cookie it never finds) loads nothing. Answers { ok } | { ok: false, reason }.
+export async function proveTakeOut(k, order) {
+  try {
+    await order(k, 'cookies', { cookies: [{ ...PROBE, expires: Math.floor(Date.now() / 1000) + 600 }] });
+    const o = await order(k, 'dropCookies', { sites: GOOGLE_SITES });
+    if (o.dropped >= 1 && o.left === 0) return { ok: true };
+    return { ok: false, reason: `the keeper took out ${o.dropped ?? 'an unknown number of'} cookies and left ${o.left ?? 'an unknown number'}` };
+  } catch (e) { return { ok: false, reason: String(e?.message ?? e).slice(0, 120) }; }
+}
+export async function browserGoogle(browser, app, { stateDir, start = ensureBrowser, keeper = ensureKeeper, order = keeperOrder, read = readCookies, drive = tabDriver, end = endWorker } = {}) {
   const settings = browser.apps?.[app];
   if (!settings?.address) return { ok: false, why: 'failed', reason: `${app} has no address in the settings` };
   const r = await start(browser, { stateDir });
   if (!r.ok) return { ok: false, why: 'failed', reason: r.reason };
   const k = await keeper(workerOf(browser));
   if (!k) return { ok: false, why: 'failed', reason: 'the worker browser has no keeper' };
+  const proof = await proveTakeOut(k, order);
+  if (!proof.ok) { try { await order(k, 'dropCookies', { sites: GOOGLE_SITES }); } catch { /* nothing was loaded */ } return { ok: false, why: 'failed', reason: `the keeper cannot take a Google login out, so none was loaded (${proof.reason})` }; }
   const google = {
     load: async () => {
       const all = (await read({ profileDir: chromeFolder(browser), from: browser.from, copyDir: browserTmp(browser) })).filter(c => GOOGLE_SITES.some(s => String(c.domain).replace(/^\./, '').endsWith(s)));
@@ -95,11 +108,20 @@ export async function browserGoogle(browser, app, { stateDir, start = ensureBrow
     },
     remove: async () => { const o = await order(k, 'dropCookies', { sites: GOOGLE_SITES }); if (o.left) throw new Error('Google cookies are left'); },
   };
-  const tab = await drive(r.cdpUrl, settings);
+  let tab, out;
   try {
-    const out = await signInWithGoogle({ app, settings, driver: tab.driver, google, signedIn: s => String(s.text ?? '').includes(settings.signedIn) });
-    return out;
-  } finally { await tab.close(); }
+    tab = await drive(r.cdpUrl, settings);
+    out = await signInWithGoogle({ app, settings, driver: tab.driver, google, signedIn: s => String(s.text ?? '').includes(settings.signedIn) });
+  } catch (e) {
+    // The tab could not be opened: nothing ran, but the login may be loaded, so it is taken out here.
+    out = { ok: false, why: 'failed', reason: String(e?.message ?? e).slice(0, 160) };
+    try { await google.remove(); } catch { out = { ...out, reason: 'the Google login could not be taken out of the worker browser', stuck: true }; }
+  }
+  try { await tab?.close(); } catch { /* the browser may be gone */ }
+  // A Google login that could not be taken out never stays in a browser that later runs use: the browser ends and its folder is deleted
+  // before any run gets a tab (the next run starts a new browser with none). The alarm of the gate comes on top of this.
+  if (out.stuck) { try { end(browser, { stateDir }); } catch { /* an alarm follows from the gate */ } }
+  return out;
 }
 
 // The stand-in app of the planted case: a server on 127.0.0.1 that ends its login on demand. Closed by `close` in every case.

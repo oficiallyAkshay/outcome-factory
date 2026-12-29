@@ -3,9 +3,10 @@
 // that needs the record's token. The engine finds it through the record file. Runs live in job processes that outlast an update restart
 // of the engine, so the keeper does too: it carries no job tag. When it ends, the worker's browser is ended with it.
 import { createServer } from 'node:http';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, createHash } from 'node:crypto';
 import { readFileSync, writeFileSync, chmodSync, mkdirSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { removeInside, filesIn, seenOf } from './browser-cleanup.mjs';
 import { execFileSync } from 'node:child_process';
 import { openLink } from './cdp-link.mjs';
@@ -16,6 +17,9 @@ import { startGuard } from './write-guard.mjs';
 import { ChangeCounts, keepCookie } from './write-block.mjs';
 import { startPlant, plantPolicy, runPlant, nextRoute } from './write-plant.mjs';
 import { alive } from './proc-start.mjs';
+
+// The version of a keeper is the hash of this file: an update that changes it makes every older keeper "of another version" (src/signed-in-browser.mjs ensureKeeper).
+export const KEEPER_VERSION = (() => { try { return createHash('sha1').update(readFileSync(fileURLToPath(import.meta.url))).digest('hex').slice(0, 12); } catch { return 'unknown'; } })();
 
 const psOf = pid => { try { return String(execFileSync('ps', ['-p', String(pid), '-o', 'command='], { encoding: 'utf8' })); } catch { return ''; } };
 
@@ -123,15 +127,20 @@ export async function startKeeper({ ws, http, record = null, chromePid = null, d
     },
     // The engine alone sets cookies: the cookies come in this order and go to the browser; no relay carries the command.
     // The Google login of a sign-in is loaded with `cookies` and taken out here, before any run gets a tab: every cookie of the named sites goes.
+    // The browser's own connection has no Network.deleteCookies (measured on Chrome for Testing: "wasn't found"), so each cookie is set again
+    // already expired, which removes it. `dropped` is how many were there: a caller that set one harmless cookie first reads it as proof.
     async dropCookies({ sites = [] }) {
       const own = d => sites.some(x => { const h = String(d).replace(/^\./, '').toLowerCase(); return h === x || h.endsWith(`.${x}`); });
       const { cookies = [] } = await link.send('Storage.getCookies', {});
-      for (const c of cookies.filter(c => own(c.domain))) await link.send('Network.deleteCookies', { name: c.name, domain: c.domain, path: c.path });
+      const mine = cookies.filter(c => own(c.domain));
+      if (mine.length) await link.send('Storage.setCookies', { cookies: mine.map(c => ({ name: c.name, value: '', domain: c.domain, path: c.path, secure: c.secure, httpOnly: c.httpOnly, ...(c.sameSite ? { sameSite: c.sameSite } : {}), ...(c.partitionKey ? { partitionKey: c.partitionKey } : {}), expires: 1 })) });
       const left = ((await link.send('Storage.getCookies', {})).cookies ?? []).filter(c => own(c.domain)).length;
-      return { left };
+      return { left, dropped: mine.length };
     },
     async cookies({ cookies }) { const keep = cookies.filter(c => keepCookie(c)); await link.send('Storage.setCookies', { cookies: keep }); return { count: keep.length }; },
     async owned() { return { owned: await owned() }; },
+    // How many runs are registered: an update replaces a keeper of another version only when this is 0.
+    async busy() { return { runs: keys.size }; },
     // The rules of one run (its ticket's named changes, the apps of the settings) and the refusals told to it so far.
     async policy({ runId, policy }) { policies.set(runId, policy ?? {}); return { ok: true }; },
     async refusals({ runId }) { const list = refused.get(runId) ?? []; refused.delete(runId); return { refused: list }; },
@@ -181,7 +190,7 @@ export async function startKeeper({ ws, http, record = null, chromePid = null, d
   }
   const watch = setInterval(() => { if (chromePid && !alive(chromePid)) stop(); }, 1000); watch.unref?.();
   link.closed.then(() => stop());
-  const info = { pid: process.pid, control: controlPort, relay: relay.port, token };
+  const info = { pid: process.pid, control: controlPort, relay: relay.port, token, version: KEEPER_VERSION };
   if (record) {
     let r = {}; try { r = JSON.parse(readFileSync(record, 'utf8')); } catch {}
     writeFileSync(record, JSON.stringify({ ...r, keeper: info })); try { chmodSync(record, 0o600); } catch {}

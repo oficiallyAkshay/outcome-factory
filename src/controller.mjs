@@ -1584,7 +1584,13 @@ export function createController(db0, cfg) {
         continue;
       }
       use ??= hereUse(db, cellsOf());
-      const wait = hereWait(use, lane, { anyStream: cap === 0, check: !(d.manual || d.asked) });
+      // A place whose own sheet says it has what a check needs takes it before this machine, by the one rule (src/place.mjs placesOf),
+      // while the check's work stream has a slot: the stream's limit counts wherever the check runs.
+      const far = adapters.agent?.remoteSlots ?? null, stream = hereWait(use, lane, { anyStream: cap === 0, ignoreKeep: true });
+      const away = far && !String(stream ?? '').startsWith('no free slot in the work stream')
+        ? placeDecision(db, { ...(t ?? { id: d.outcome }), job: PROOF_JOB }, { remote: far, total: layoutOf(lanes, slots, pools).total, held: far.guard && farMeter ? remoteHold(farMeter, far.guard, db.now()) : null, caps: caps() }).where : null;
+      const goesFar = away === 'remote' || (away === 'burst' && !!freeCell(db));
+      const wait = goesFar ? null : hereWait(use, lane, { anyStream: cap === 0, check: !(d.manual || d.asked) });
       if (wait) {
         heldOnSlot(d, wait);
         if (lane != null && cap > 0 && use.limit > 0) waitingHere.add(lane);
@@ -1598,13 +1604,15 @@ export function createController(db0, cfg) {
       const runId = `${d.outcome}#proof-${db.now()}-${++seq}`;
       const began = db.tx(() => {
         if (!db.startRun({ id: runId, ticket: d.outcome, job: PROOF_JOB, lane, ttl, owner, runbook: runbookOf(PROOF_JOB) })) return false;
+        if (goesFar && away === 'remote') db.kv(`${PLACE}${runId}`, 'remote');
+        if (goesFar && away === 'burst') takeCell(db, runId);
         checkStarted(db, d.outcome, runId, { quiet });
         proofWaited(db, d, runId, heldOn);
         return true;
       });
       if (!began) continue;
       use = null;
-      if (db.kv(HERE_LAST) !== 'here') db.kv(HERE_LAST, 'here');
+      if (!goesFar && db.kv(HERE_LAST) !== 'here') db.kv(HERE_LAST, 'here');
       log(`${d.outcome} ${d.manual ? 'manual ' : d.asked ? 'counted ' : ''}proof check ${runId}: line${d.lines.length > 1 ? 's' : ''} ${d.lines.join(', ')}`);
       launch(runId); n++;
       if (n % START_TURN === 0) await gap('proof-starts');

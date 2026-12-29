@@ -81,11 +81,15 @@ export function createSampler({ read, peek, now = Date.now, sleep = timeSleep, p
   // stream to arrive; a row that still differs, or a board behind for longer, is a bad reading.
   // A row is newer than the read when it came after the read's change number, or (a row a clock moved keeps the change number it had)
   // when it came after the read began.
-  const diff = full => countDifferences(s.held, full.rows, id => s.filledAt > full.change || s.filledFrom > full.at || (s.movedAt.get(id) ?? 0) > full.change || (s.movedClock.get(id) ?? -Infinity) > full.at);
+  // A row that is not the same in this read as in the read before it, in the same sample, is still moving (a clock text, and each read
+  // of a big board moves more of them): it is the engine's catch-up that sends it, and the next read of it differs again. Only a row that
+  // stands still across two reads and still differs from the held board is a bad reading.
+  const diff = full => countDifferences(s.held, full.rows, id => s.filledAt > full.change || s.filledFrom > full.at || (s.movedAt.get(id) ?? 0) > full.change || (s.movedClock.get(id) ?? -Infinity) > full.at || full.moving?.has(id));
   s.sample = async () => {
     const board = await peek();
     await (running ?? Promise.resolve()).catch(() => {});
     if (board === s.last) return null;
+    s.readJson = null; // the first read of a sample is compared with nothing: a row that moved since the last sample is no excuse
     // The full read can take longer than BEHIND_MS on a big board, and the board moves meanwhile. So the wait for the stream starts when
     // the read ends, and rows are compared only when the held board stands at the change number of the read; a board that moved on
     // during the read is read again.
@@ -94,6 +98,9 @@ export function createSampler({ read, peek, now = Date.now, sleep = timeSleep, p
       for (let t = 0; t < 5; t++) {
         const at = now();
         full = { ...(await read()), at };
+        const json = new Map(full.rows.map(r => [r.id, JSON.stringify(r)]));
+        if (s.readJson) full.moving = new Set([...json].filter(([id, j]) => s.readJson.get(id) !== j).map(([id]) => id));
+        s.readJson = json;
         since = now();
         while (s.heldChange < full.change && now() - since <= BEHIND_MS && diff(full) > 0) { await sleep(pollMs); await (running ?? Promise.resolve()).catch(() => {}); }
         if (s.heldChange <= full.change || diff(full) === 0) break;

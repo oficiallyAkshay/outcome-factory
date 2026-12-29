@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { runJob } from '../adapters/agent/remote.mjs';
 import { basename } from 'node:path';
 import { readFileSync } from 'node:fs';
-import { checkSheet, SHEET_FIELDS, SHEET_EXTRA } from './needs.mjs';
+import { checkSheet, sheetNames, SHEET_FIELDS, SHEET_EXTRA } from './needs.mjs';
 import { CELL } from './burst.mjs';
 import { sleep } from './time.mjs';
 
@@ -104,6 +104,17 @@ export function sheetFor(db, machine, ctx, now = db.now()) {
   }
   if (!ctx.far) return { ok: false, why: NO_FRESH };
   return { ok: true, sheet: composed(machine === OTHER ? OTHER : 'cell', ctx, { names: ctx.runnerNames ?? null }), sent: false, at: now };
+}
+
+// What each place has now: the fixed names of the remote settings (src/needs.mjs hasOf) and what the newest sheet a machine sent says of
+// itself, while that sheet counts (under an hour old, a build that is not stale). The cells have what the newest cell sheet says.
+// So a job that needs the board data or the live engine may go to a machine whose sheet says it has them, and to no other.
+export function farHas(db, remote, now = db?.now?.() ?? Date.now()) {
+  const has = remote?.has ?? {};
+  let rows = []; try { rows = db?.sheetRows?.() ?? []; } catch {}
+  const counts = r => r && r.sent && now - r.at <= FRESH_MS ? (() => { try { const s = JSON.parse(r.body); return staleBuild(s.build) ? null : s; } catch { return null; } })() : null;
+  const add = (list, sheet) => [...new Set([...(list ?? []), ...sheetNames(sheet)])];
+  return { ...has, other: add(has.other, counts(newest(rows, r => r.machine === OTHER))), cells: add(has.cells, counts(newest(rows, r => r.machine.startsWith('cell:')))) };
 }
 
 // A repository key of remoteSlots.repos that names no repository (adapters.repos).
