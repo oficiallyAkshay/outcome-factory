@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { compare, update, latest, updateHours, notesFeed, notesSince, linkCommand } from '../src/update.mjs';
+import { compare, update, latest, newestVersion, updateHours, notesFeed, notesSince, linkCommand } from '../src/update.mjs';
 import { periodic } from '../src/intake.mjs';
 import { serviceFile } from '../adapters/platform/index.mjs';
 import { fileURLToPath } from 'node:url';
@@ -17,6 +17,20 @@ test('versions compare as numbers, and a pre-release sorts first', () => {
 test('the latest release needs its npm package to count', async () => {
   assert.deepEqual(await latest({ repo: 'o/r', fetchImpl: release('v0.2.0') }), { version: '0.2.0', tarball: 'https://x/outcome-factory-0.2.0.tgz' });
   assert.equal(await latest({ repo: 'o/r', fetchImpl: release('v0.2.0', ['OutcomeFactory.dmg']) }), null);
+});
+
+test('the timed check reads the redirect of the release page and asks the API only for a newer release', async () => {
+  const asked = [];
+  const page = to => async (url, init) => { asked.push(url); return url.startsWith('https://github.com/') ? { status: 302, headers: { get: h => (h === 'location' ? to : null) } } : release('v0.2.0')(url, init); };
+  const at = 'https://github.com/o/r/releases/tag/v0.2.0';
+  assert.equal(await newestVersion({ repo: 'o/r', fetchImpl: page(at) }), '0.2.0');
+  assert.equal(await newestVersion({ repo: 'o/r', fetchImpl: page('https://github.com/o/r/releases') }), null, 'no release yet');
+  asked.length = 0;
+  assert.equal((await update({ current: '0.2.0', peek: true, repo: 'o/r', fetchImpl: page(at) })).state, 'current');
+  assert.deepEqual(asked, ['https://github.com/o/r/releases/latest'], 'no API read');
+  assert.equal((await update({ current: '0.1.0', peek: true, repo: 'o/r', fetchImpl: page(at), isGlobal: () => false })).state, 'available');
+  assert.equal(asked.at(-1), 'https://api.github.com/repos/o/r/releases/latest');
+  assert.equal((await update({ current: '0.1.0', peek: true, repo: 'o/r', fetchImpl: async () => ({ status: 500 }) })).state, 'failed');
 });
 
 test('a release answer that is not ok is a failed check, except a missing release', async () => {
@@ -42,7 +56,7 @@ test('a newer release installs from its tarball; a current one or a git copy doe
   assert.equal(bad.state, 'failed');
 });
 
-test('a running engine with default settings installs a release published 5 minutes earlier; an everyHours config keeps its interval', async () => {
+test('a running engine with default settings installs a release published a minute earlier; an everyHours config keeps its interval', async () => {
   const M = 60_000;
   const engine = (cfg, tag) => {
     let t = 0;
@@ -55,8 +69,8 @@ test('a running engine with default settings installs a release published 5 minu
   const fresh = engine({}, () => tag);
   assert.deepEqual(await fresh(M), ['current']);
   tag = 'v0.2.0'; // published just after the first check
-  assert.deepEqual(await fresh(5 * M), ['current']); // not yet due
-  assert.deepEqual(await fresh(M + 5 * M), ['current', 'installed']); // 5 minutes later it is in
+  assert.deepEqual(await fresh(M + M / 2), ['current']); // not yet due
+  assert.deepEqual(await fresh(2 * M), ['current', 'installed']); // a minute later it is in
   tag = 'v0.1.0';
   const old = engine({ everyHours: 6 }, () => tag);
   await old(M);

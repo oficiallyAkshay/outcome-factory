@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { createController } from '../src/controller.mjs';
-import { update, pace, urgentNote, MIN_GAP_MS } from '../src/update.mjs';
+import { update, pace, urgentNote } from '../src/update.mjs';
 import { FAILED_AT } from '../adapters/agent/cells.mjs';
 
 test('the first pass resumes a lapsed run from the stored state while a slow read goes on, and never takes a live one', async () => {
@@ -35,23 +35,29 @@ test('the first pass resumes a lapsed run from the stored state while a slow rea
   } finally { slow.forEach(clearTimeout); await ctl.shutdown?.({ grace: 100 }); }
 });
 
-test('an update waits only for the gap since the last one; an urgent release goes at once', () => {
+const MIN_GAP_MS = 10 * 60_000; // the gap a config sets with "minMinutes": 10
+
+test('with no gap in the config a release is never held', () => {
+  assert.equal(pace({ now: 1, lastAt: 0 }), 0);
+});
+
+test('an update waits only for the gap a config sets since the last one; an urgent release goes at once', () => {
   assert.equal(pace({ now: 5, lastAt: null }), 0);
-  assert.equal(pace({ now: MIN_GAP_MS + 1, lastAt: 1 }), 0);
-  assert.equal(pace({ now: 60_000, lastAt: 0 }), MIN_GAP_MS - 60_000, 'the wait is bound by the gap');
-  assert.equal(pace({ now: 60_000, lastAt: 0, urgent: true }), 0);
+  assert.equal(pace({ now: MIN_GAP_MS + 1, lastAt: 1, minGapMs: MIN_GAP_MS }), 0);
+  assert.equal(pace({ now: 60_000, lastAt: 0, minGapMs: MIN_GAP_MS }), MIN_GAP_MS - 60_000, 'the wait is bound by the gap');
+  assert.equal(pace({ now: 60_000, lastAt: 0, urgent: true, minGapMs: MIN_GAP_MS }), 0);
   assert.equal(urgentNote('fixes a thing\nUrgent: yes\n'), true);
   assert.equal(urgentNote('not urgent: yes'), false);
 });
 
-test('five releases within ten minutes lead to at most two updates, and an urgent one goes at once', async () => {
+test('with a gap of ten minutes, five releases within it lead to at most two updates, and an urgent one goes at once', async () => {
   let now = 0, last = null, n = 0, urgent = false;
   const releaseAt = () => async () => ({ ok: true, json: async () => ({ tag_name: `v0.${n}.0`, body: urgent ? 'Urgent: yes' : '', assets: [{ name: `outcome-factory-0.${n}.0.tgz`, browser_download_url: 'https://x/a.tgz' }] }) });
   const installs = [];
   let current = '0.0.0';
   const check = async () => {
     const r = await update({ current, repo: 'o/r', fetchImpl: releaseAt(), exec: () => ({ status: 0, stdout: '', stderr: '' }), isGlobal: () => true, check: async () => null,
-      hold: rel => pace({ now, lastAt: last, urgent: !!rel.urgent }) });
+      hold: rel => pace({ now, lastAt: last, urgent: !!rel.urgent, minGapMs: MIN_GAP_MS }) });
     if (r.state === 'installed') { installs.push([now, r.version]); last = now; current = r.version; }
     return r;
   };
