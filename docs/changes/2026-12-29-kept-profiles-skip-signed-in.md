@@ -1,0 +1,1 @@
+The count of kept profile folders no longer includes the signed-in browser's own profile folder. That folder is in use, so the count could never reach 0 while the signed-in browser was set up. Only an unused old profile folder is counted now.
