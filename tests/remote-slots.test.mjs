@@ -1054,10 +1054,15 @@ test('a push the screen refuses twice for text that only main holds stops the ti
     await assert.rejects(go('T-1#1'), e => e.lacks === true);
     await go('T-1#1');
     rig.db.moveRun('T-1#1', ['running'], 'cancelled'); assert.ok(rig.db.startRun({ id: 'T-1#2', ticket: 'T-1', job: 'build', lane: 'x', owner: 'me' })); rig.db.kv(`${PLACE}T-1#2`, 'remote');
-    const again = await go('T-1#2').catch(e => e);
+    assert.equal(rig.db.kv('refused-push:T-1:flat'), '1', 'the first refusal made the branch one commit on top of main, and told the agent nothing');
+    assert.equal(rig.db.kv('refused-push:T-1'), null);
+    const second = await go('T-1#2').catch(e => e);
+    assert.notEqual(second.kind, 'fatal', 'a refusal after the branch was made flat is tried once more');
+    rig.db.moveRun('T-1#2', ['running'], 'cancelled'); assert.ok(rig.db.startRun({ id: 'T-1#3', ticket: 'T-1', job: 'build', lane: 'x', owner: 'me' })); rig.db.kv(`${PLACE}T-1#3`, 'remote');
+    const again = await go('T-1#3').catch(e => e);
     assert.equal(again.kind, 'fatal');
     assert.equal(again.faultCause, 'push-screen-main-text');
-    assert.equal(diagnose(rig.db, { ticket: 'T-1', run: 'T-1#2', sid: 'build/make', error: again.message, kind: again.kind, cause: again.faultCause }).kind, 'push-screen-main-text');
+    assert.equal(diagnose(rig.db, { ticket: 'T-1', run: 'T-1#3', sid: 'build/make', error: again.message, kind: again.kind, cause: again.faultCause }).kind, 'push-screen-main-text');
   } finally { rig.done(); }
 });
 

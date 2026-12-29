@@ -74,7 +74,8 @@ export const sheetNames = sheet => (!sheet ? [] : [
 export const SHEET_FIELDS = ['os', 'repos', 'minutes', 'browser', 'board', 'rewrite', 'vault', 'build'];
 // Fields a sheet may add: `engine` and `app` (true or false: the live engine can be reached; the desktop app is installed) and `lacks`
 // (each thing the machine lacks, with its reason). A sheet that leaves them out says the machine lacks them.
-export const SHEET_EXTRA = ['engine', 'app', 'lacks'];
+// `config` (one entry per config repository, by name: its commit, or null when the machine has no files of it, and whether that is main's).
+export const SHEET_EXTRA = ['engine', 'app', 'lacks', 'config'];
 const FLAGS = ['browser', 'board', 'rewrite', 'vault'];
 const bad = (field, why) => { throw new Error(`sheet field "${field}" ${why}`); };
 
@@ -90,6 +91,7 @@ export function checkSheet(sheet, { repos = [] } = {}) {
   for (const k of FLAGS) if (typeof sheet[k] !== 'boolean') bad(k, 'is not true or false');
   for (const k of ['engine', 'app']) if (k in sheet && typeof sheet[k] !== 'boolean') bad(k, 'is not true or false');
   if ('lacks' in sheet && !(sheet.lacks && typeof sheet.lacks === 'object' && !Array.isArray(sheet.lacks) && Object.values(sheet.lacks).every(v => typeof v === 'string'))) bad('lacks', 'is not a list of reasons');
+  if ('config' in sheet && !(sheet.config && typeof sheet.config === 'object' && !Array.isArray(sheet.config) && Object.values(sheet.config).every(v => v && (v.commit === null || typeof v.commit === 'string') && typeof v.current === 'boolean'))) bad('config', 'is not a list of commits');
   if (typeof sheet.build !== 'string' || !sheet.build.trim()) bad('build', 'is empty');
   return sheet;
 }

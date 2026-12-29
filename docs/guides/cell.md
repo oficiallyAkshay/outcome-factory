@@ -90,15 +90,29 @@ Pool Shark releases several times a day, so the image does not hold it. Each Lin
 
 A Mac does not do this: it installs the pinned commit.
 
-## Skills at start
+## Configuration repositories
 
-A design step reads skills of the job's Claude, which the image does not hold. Each Linux cell clones the skills repositories that its settings name when it starts, and links the listed skills into the skills folder of the job's Claude (`~/.claude/skills`). The repository names are only in the cell's settings: the image and this repository hold none.
+A machine can keep the latest main of private repositories that hold rules and skills, and jobs run them from those files. The image and this repository name none of them: the list is a setting of the machine. With the list unset or empty the feature is off.
 
-- `CELL_SKILLS_REPOS`: a JSON list of repository addresses (`owner/name`). Each is cloned with the cell's GitHub token to `/opt/skills/<name>`. List a second repository when a skill reads it.
-- `CELL_SKILLS`: a JSON list of `<name>:<path in that clone>`. Each path is linked as `~/.claude/skills/<last part of the path>`.
-- A root step does it, as for Spillproof (`receiver/start.sh` runs `receiver/skills.mjs`). The clones are root's, so a job reads them and cannot change them. The step writes `/opt/skills/result.json`, which holds the commit of each clone, and the receiver waits for it at most 5 minutes.
-- `/health` shows `skills`: the commit of each clone, the skills linked, and `failed` with the reasons. A failed clone does not make `/health` answer 503, so the cell still takes work that is not design.
-- The cell's sheet then says `lacks: { skills }`. A cell with no skills set says the same. A design step is never placed on a place whose fresh sheet says it lacks the skills; it goes to a machine that has them, and to this machine when no other does. A sheet that says nothing lacks nothing.
+The list is a JSON array, one entry for each repository:
+
+```json
+[{ "address": "example/rules" }, { "address": "example/skillset", "skills": ["craft/lettering"], "needs": ["design"] }]
+```
+
+- `address`: `owner/name`. The copy is the folder `<home>/.outcome-factory/pins/<name>`.
+- `skills` (optional): paths in the repository. On a Linux cell each is linked as `~/.claude/skills/<last part of the path>`.
+- `needs` (optional): kinds of work that must not run unless this repository is current.
+
+On a Linux cell the list is the variable `CELL_CONFIG_REPOS`. On a Mac it is the setting `configRepos` of `config.json`.
+
+- Each copy is a real folder, has no git remote and is read only. A new commit is fetched beside it and swapped in whole. A download that no one waits for any more is kept beside it and swapped in at a later update.
+- A failure is tried once more after 3 seconds. A second failure keeps the older files, and the next update tries again. Nothing is counted.
+- A Linux cell runs a small root step for it (`receiver/start.sh` runs `receiver/config-repos.mjs`). The copies are root's, so a job reads them and cannot change them. The step installs them at the start, then updates when the receiver asks over a socket. The receiver asks before a job starts when no other job runs; with jobs running nothing is swapped, and the receiver only checks that main has not moved. A step that is gone or silent counts as a failed update. A skill name a job made itself is set aside under a hidden name.
+- A Mac updates in the receiver itself, before each job and every 30 minutes, also while jobs run. It touches only the listed folders. It links no skills.
+- A job waits for an update at most 20 seconds from the arrival of its request, the wait for a slot counted (a start that got its slot late still has 3 seconds), because the client gives up after 30. Then a job with no `needs` starts on the files as they are, and a job with `needs` is refused.
+- A job sent with `needs` (client flag `--needs design`) is refused with status 503 and code `config-behind` when a listed repository for that need is not current. Every other job runs on the older files.
+- `/health` shows `config` as `{ "1": { "commit", "current" } }`, by place in the list, because it needs no token. The sheet shows the same by repository name. A fault here never makes `/health` answer 503.
 
 ## Spillproof at start
 
