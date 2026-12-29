@@ -1,6 +1,7 @@
 // The start plan asks each ticket for a place before it gives it a slot (src/router.mjs planState, L.seat; src/place.mjs seats). A
-// ticket that runs only on this machine was picked while the local cells were full: it took a slot of the plan, got no place, and
-// the free cells on the other machine stayed empty while a ticket that may run anywhere waited behind it.
+// ticket that ran only on this machine was picked while the local cells were full: it took a slot of the plan, got no place, and
+// the free cells on the other machine stayed empty while a ticket that may run anywhere waited behind it. By the one rule every new
+// pick goes to the other machine first, so the free cells there go in the order of the line, and a full local side holds no pick.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
@@ -11,11 +12,10 @@ import { cellView, seats } from '../src/place.mjs';
 import { remoteOf, PLACE, DOWN, DOWN_WHY } from '../adapters/agent/remote.mjs';
 import { LIMIT } from '../src/burst.mjs';
 
-const LOCAL = 'waits: it may run only on this machine, and this machine has no slot'; // the reason goes on to name the runs that hold the slots
 const clock = () => { let t = 1000; return () => ++t; };
 const make = { id: 'make', kind: 'code', run: 'make' };
 const build = { id: 'build', steps: [make] };
-// 8 remote cells and 3 local cells. The other machine holds the repository `far` only, so a ticket of `near` runs only here.
+// 8 remote cells and 3 local cells. The repository list (`far`) places nothing.
 const remote = remoteOf({ cmd: ['runner'], slots: 8, repos: ['far'] }), total = 11;
 // Two work streams by label share the machine total. The stream `pool` ranks above the stream `sys`.
 const lanes = [{ id: 'pool', slots: 10, rank: 2 }, { id: 'sys', slots: 10, rank: 1 }];
@@ -39,51 +39,41 @@ function rig(db) {
   return { ctl, logs, ready, run, used, why, runs, end };
 }
 
-test('with the local cells full, a ticket that may run anywhere starts in the same pass as two higher tickets that run only here wait', async () => {
+test('with the local cells full, the free cells of the other machine go to the picks in the order of the line', async () => {
   const db = open(':memory:', { now: clock() });
   const w = rig(db);
   const here = ['l1', 'l2', 'l3'].map(id => w.run(id, 'near'));
   for (const id of ['r1', 'r2', 'r3', 'r4', 'r5']) w.run(id, 'far');
   w.ready('p1', 'near'); w.ready('p2', 'near'); w.ready('s1', 'far');
   assert.deepEqual(w.used(), [3, 5], '3 of 3 local and 5 of 8 remote cells in use');
-  // Before the pass: the reason line of each ticket that runs only here names the local slot, never "starts next".
-  assert.ok(w.why('p1').startsWith(LOCAL), w.why('p1'));
-  assert.ok(w.why('p2').startsWith(LOCAL), w.why('p2'));
-  assert.equal(w.why('s1'), 'starts next in sys');
-  assert.equal(await w.ctl.tick(), 1, 'one pass starts one run');
-  assert.equal(w.runs('s1').length, 1, 'the ticket that may run anywhere started');
-  assert.equal(db.kv(`${PLACE}${w.runs('s1')[0].id}`), 'remote', 'on the other machine');
-  assert.deepEqual([db.runsOf('p1').length, db.runsOf('p2').length], [0, 0], 'the two local tickets wait');
-  assert.deepEqual(w.used(), [3, 6]);
-
-  // A local place frees: the higher-ranked local ticket takes it first, and the next one says why it still waits.
-  assert.ok(db.moveRun(here[0], ['running'], 'done'));
   assert.equal(w.why('p1'), 'starts next in pool');
+  assert.equal(w.why('s1'), 'starts next in sys');
+  assert.equal(await w.ctl.tick(), 3, 'one pass starts the three runs');
+  for (const id of ['p1', 'p2', 's1']) assert.equal(db.kv(`${PLACE}${w.runs(id)[0].id}`), 'remote', `${id} on the other machine`);
+  assert.deepEqual(w.used(), [3, 8]);
+  // A local place frees: no new pick takes it, as no run failed on the other places.
+  assert.ok(db.moveRun(here[0], ['running'], 'done'));
+  w.ready('p3', 'near');
   await w.ctl.tick();
-  assert.equal(w.runs('p1').length, 1, 'the first local ticket took the free local cell');
-  assert.equal(db.kv(`${PLACE}${w.runs('p1')[0].id}`), null, 'here');
-  assert.equal(db.runsOf('p2').length, 0);
-  assert.ok(w.why('p2').startsWith(LOCAL), w.why('p2'));
-  assert.deepEqual(w.used(), [3, 6]);
+  assert.equal(db.runsOf('p3').length, 0, 'the new pick waits for the other machine');
+  assert.deepEqual(w.used(), [2, 8]);
   await w.end();
 });
 
-test('a build that started past a ticket with no place is not stopped for it, and order still holds among tickets with a place', async () => {
+test('a build that started is not stopped for a higher ticket with no place, and order holds among tickets with a place', async () => {
   const db = open(':memory:', { now: clock() });
   const w = rig(db);
   for (const id of ['l1', 'l2', 'l3']) w.run(id, 'near');
   for (const id of ['r1', 'r2', 'r3', 'r4', 'r5', 'r6']) w.run(id, 'far');
-  // Two free remote cells and three tickets that may take one: the two first in line start, in their order.
+  // Two free remote cells and five tickets that may take one: the two first in line start, in their order.
   w.ready('p1', 'near'); w.ready('p2', 'near'); w.ready('s1', 'far'); w.ready('s2', 'far'); w.ready('s3', 'far');
   await w.ctl.tick();
-  assert.deepEqual(['s1', 's2', 's3'].map(id => w.runs(id).length), [1, 1, 0]);
+  assert.deepEqual(['p1', 'p2', 's1', 's2', 's3'].map(id => w.runs(id).length), [1, 1, 0, 0, 0]);
   assert.deepEqual(w.used(), [3, 8], 'every cell is in use: 11 builds, the machine total');
-  // The next passes: the two local tickets rank above every running remote build and still have no place, so nothing is withdrawn.
   await w.ctl.tick(); await w.ctl.tick();
   assert.deepEqual(w.used(), [3, 8]);
-  assert.equal(db.runsOf('s3').length, 0);
   assert.deepEqual(w.logs.filter(l => /withdrawn/.test(l)), []);
-  assert.deepEqual(['s1', 's2'].map(id => db.runsOf(id).length), [1, 1], 'no build was started twice');
+  assert.deepEqual(['p1', 'p2'].map(id => db.runsOf(id).length), [1, 1], 'no build was started twice');
   await w.end();
 });
 
@@ -94,22 +84,23 @@ test('a ticket that may go to the other machine and finds both sides full says s
   for (const id of ['r1', 'r2', 'r3', 'r4', 'r5']) w.run(id, 'far');
   db.kv(`${LIMIT}remote`, '5'); // the owner's limit: 5 remote cells, all in use; the machine total still has 3 slots
   w.ready('s1', 'far');
-  assert.equal(w.why('s1'), 'waits for a free slot on this machine or the other one');
+  assert.equal(w.why('s1'), 'waits for a free slot on the other machine');
   assert.equal(await w.ctl.tick(), 0);
   assert.equal(db.runsOf('s1').length, 0);
   await w.end();
 });
 
-test('a ticket that may run on the other machine says it is on hold, why and until when; a ticket kept here still says so', () => {
+test('a ticket says the other machine is on hold, why and until when, whatever its repository', () => {
   const db = open(':memory:', { now: clock() });
   const w = rig(db);
   for (const id of ['l1', 'l2', 'l3']) w.run(id, 'near');
   w.ready('p1', 'near'); w.ready('a1', 'far');
   for (const id of ['r1', 'r2', 'r3', 'r4', 'r5', 'r6', 'r7', 'r8']) w.run(id, 'far');
   db.kv(DOWN, db.now() + 3_600_000); db.kv(DOWN_WHY, 'the job service is at capacity');
-  const text = w.why('a1');
-  assert.ok(text.startsWith('waits: the other machine takes no new run now (on hold: the job service is at capacity, until '), text);
-  assert.match(text, / UTC\), and this machine has no slot/);
-  assert.ok(!text.includes('may run only'), text);
-  assert.ok(w.why('p1').startsWith(LOCAL), w.why('p1'));
+  for (const id of ['a1', 'p1']) {
+    const text = w.why(id);
+    assert.ok(text.startsWith('waits for a free slot on the other machine: the other machine takes no new run now (on hold: the job service is at capacity, until '), text);
+    assert.match(text, /until \d{1,2}:\d{2} [AP]M on \d{1,2} [A-Z][a-z]{2}(?: \d{4})?\)$/);
+    assert.ok(!text.includes('may run only'), text);
+  }
 });

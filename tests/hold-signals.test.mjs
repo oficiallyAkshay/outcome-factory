@@ -14,7 +14,6 @@ import { open } from '../src/db.mjs';
 import { explainer, holdReason, NO_LINE, NO_REPO, UNKNOWN_REPO, markNoLine, noLineStatus } from '../src/router.mjs';
 import { layoutOf } from '../src/lanes.mjs';
 import { ask } from '../src/questions.mjs';
-import { nameFixOutcome } from '../src/watch.mjs';
 
 const DAY = 24 * 3600_000;
 const clock = () => { let t = Date.parse('2026-12-10T12:00:00Z'); const f = () => ++t; f.jump = ms => (t += ms); return f; };
@@ -35,6 +34,7 @@ const CASES = {
   tworepos: db => { goal(db, 'G'); db.upsertTicket({ id: 'K', source: 'test', title: 'Work K', parent: 'G', outcome: 'G', labels: ['repo:a', 'repo:b'] }); return db.ticket('K'); },
   norepo: db => { goal(db, 'G'); db.upsertTicket({ id: 'K', source: 'test', job: 'build', title: 'Work K', parent: 'G', outcome: 'G' }); db.addEntry({ ticket: 'K', kind: 'note', key: NO_REPO('K'), body: { text: 'no repo' } }); return db.ticket('K'); },
   blocked: db => { goal(db, 'G'); kid(db, 'B', 'G'); kid(db, 'K', 'G', { blockers: ['B'] }); return db.ticket('K'); },
+  appchange: db => { const b = '```browser\n{"apps":["shop"],"changes":[{"app":"shop","method":"POST","path":"/x"}]}\n```'; goal(db, 'G'); kid(db, 'B', 'G', { body: b }); kid(db, 'K', 'G', { body: b }); db.startRun({ id: 'B#1', ticket: 'B', job: 'build' }); return db.ticket('K'); }, // another open run holds changes for the same app
   kids: db => { goal(db, 'G'); kid(db, 'K', 'G'); return db.ticket('G'); },
   billing: db => { goal(db, 'G'); kid(db, 'K', 'G'); db.addEntry({ ticket: 'G', kind: 'finding', key: 'billing:r:1', body: { repo: 'r', round: 1, error: 'billing' } }); return db.ticket('K'); },
   unchanged: db => { goal(db, 'G'); kid(db, 'K', 'G'); db.startRun({ id: 'K#1', ticket: 'K', job: 'build' }); db.moveRun('K#1', ['running'], 'cancelling', { reason: 'withdrawn', by: 'waits' }); db.moveRun('K#1', ['cancelling'], 'cancelled'); db.noteEnd('K#1'); return db.ticket('K'); }, // run ended by a wait, nothing changed since
@@ -47,13 +47,6 @@ const CASES = {
     return db.ticket('G');
   },
   unfiled: db => { goal(db, 'G', { body: BODY }); return db.ticket('G'); }, // a line no session ticket serves: the session files it
-  fixes: db => {
-    goal(db, 'W', { body: BODY });
-    db.judgeLines('W', null, [{ line: 1, state: 'wait', next: db.now() + DAY }]);
-    goal(db, 'F');
-    nameFixOutcome(db, 'W', 'F');
-    return db.ticket('F');
-  },
 };
 
 test('hold-signals: every hold reason of the router shows on the board while it holds', () => {

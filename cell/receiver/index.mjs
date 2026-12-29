@@ -8,22 +8,29 @@
 //                  maxTokens (1 or more) and textOnly (true): for a call only, given to `poolshark run` as --max-tokens and --text-only
 //                  detach: 202 { jobId, status: "queued" }; else 200 { jobId, lane, account, exitCode, result, ... }
 //                  409 { seen } the caller's own jobId is known: the job was taken before; 409 { wordsWanted } asks for the private hash list; 429 at capacity (after a wait for a slot); 503 { draining }
+//                  429's error: at capacity: <used> of <slots> slots busy [<caller> <seconds>s[ stopping], ...]: who holds the slots and for how long, never a word of a brief
 //   GET  /jobs/<id>[?hold=<s>&steps=<n>]   202 while it runs (held until it ends or a step past n), then the stored answer
 //        [?waitMs=<ms>&steps=<n>]        the same, held until the job ends or the time is over; a new step does not end it
 //   POST /jobs/<id>/cancel[?hold=<s>]      stop it; held until it has ended: { state, saved: <commit> | null, nothing?: true, unsaved?: <why> }.
 //                  `saved` is a commit origin took. No `saved` in the answer: the job has not ended yet, so ask GET /jobs/<id>
 //   POST /jobs/<id>/message                give its agent a message before its next tool call
+//   POST /command { press, canon, n, idleMs? }: one command of a question the owner pressed to run; the step runs here and its answer is held until it ends:
+//                  200 { ok, code, output, reason?, stopped? }; 403 with no press of the owner, a press the engine did not sign, an old press or
+//                  commands that are not the ones the press names; the request closing stops the step with its whole process group
 //   GET  /repos, /room (with slots and callSlots, as /health), /sheet
 // A job with no `repo` is a call: it works in an empty folder of its own. With config.callSlots set, calls have slots and a line of their own.
 // Every route but /health and /version needs the bearer token. Every refusal is { ok: false, error }.
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
+import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { retiring, endLeft, exec as defaultExec, stateFolder, writeState, KILL_GRACE_MS, JOB_ID_PART, JOB_ID_RE, sameAddress, validAddress, PROTOCOL_VERSION, REMOTE_MAX_TIMEOUT_MINUTES, BUILT_IN_KINDS, MESSAGE_MAX_BYTES, STEP_MAX, STEPS_MAX } from './lib.mjs';
+import { retiring, endLeft, exec as defaultExec, stateFolder, writeState, KILL_GRACE_MS, JOB_ID_PART, JOB_ID_RE, validAddress, PROTOCOL_VERSION, REMOTE_MAX_TIMEOUT_MINUTES, BUILT_IN_KINDS, MESSAGE_MAX_BYTES, STEP_MAX, STEPS_MAX } from './lib.mjs';
+import { NEVER_A_KEY } from './keys.mjs';
 import { LIST_HEADER } from './screen.mjs';
 import { globalShapes } from '../../src/credential-shapes.mjs';
+import { runStep, argvOf, childEnv, pressFault, cleanText, IDLE_MS } from './command.mjs';
 
 export const MAX_BODY_BYTES = 2 * 1024 * 1024;
 export const RETRY_AFTER_S = 30;
@@ -42,6 +49,7 @@ const RENEW_MS = 5 * 60_000;
 const HOOK = fileURLToPath(new URL('./message-hook.mjs', import.meta.url));
 const MODES = ['default', 'plan', 'acceptEdits', 'bypassPermissions'];
 const NAME_RE = /^[A-Za-z0-9._:/-]{1,80}$/;
+const HOLDERS_MAX = 16; // jobs a refusal at capacity names
 const REPO_RE = /^[A-Za-z0-9._:/-]{1,140}$/;
 const BRANCH_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$/;
 
@@ -50,16 +58,16 @@ const BRANCH_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$/;
 const JOB_ENV = ['HOME', 'PATH', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LC_ALL', 'TMPDIR', 'GH_TOKEN', 'RUSTUP_HOME', 'CARGO_HOME', 'CARGO_TARGET_DIR', 'PLAYWRIGHT_BROWSERS_PATH',
 	'SPILLPROOF_CLI', 'SPILLPROOF_HOME', 'POOLSHARK_CONFIG', 'POOLSHARK_STATE_DIR', 'DISABLE_AUTOUPDATER'];
 const GIT_CONFIG_RE = /^GIT_CONFIG_(COUNT|KEY_\d+|VALUE_\d+)$/;
-// A key list can never hand a job one of the receiver's own secrets.
-const NEVER_A_KEY = /^(CELL_|OP_|ANTHROPIC_|CLAUDE_CODE_OAUTH)/;
 export const jobEnv = env => Object.fromEntries(Object.entries(env).filter(([k]) => JOB_ENV.includes(k) || GIT_CONFIG_RE.test(k)));
-const listed = (repos, name) => Object.hasOwn(repos ?? {}, name) ? repos[name] : undefined;
-/**
- * The keys of a job, by the address that is cloned. The short name a job sends is only its word, so it never counts here. An entry
- * of repoKeys is an owner/name, or a short name this machine's own list maps to an address.
- */
-export const keyNames = (config, address) => [...new Set([...(config.keys ?? []), ...Object.entries(config.repoKeys ?? {})
-	.filter(([name]) => sameAddress(name.includes('/') ? name : listed(config.service?.repos, name), address)).flatMap(([, names]) => names)])].filter(n => !NEVER_A_KEY.test(n));
+// The keys of a job: every key of the vault (./keys.mjs all), the same for every job, less a name that is never a key.
+// The engine's limiter, where this job's GitHub writes take their turn (cell/receiver/limit.mjs): its address and the job's own narrow token.
+// The engine's config `limiter.enabled` false, sent with the job as limiter.off (an older engine sends none: on).
+export const limiterOff = b => b?.limiter?.off === true;
+export const limiterEnv = b => (typeof b?.limiter?.url === 'string' && /^https?:\/\//.test(b.limiter.url) && typeof b.limiter.token === 'string' && b.limiter.token ? { OF_LIMITER_URL: b.limiter.url, OF_LIMITER_TOKEN: b.limiter.token } : {});
+// The live engine, for a job on a Mac whose settings hold the engine link (cell/mac.mjs `engine`): its address and the file token, which
+// opens every route but the owner-only ones. A machine with no link gives neither, and the token is masked in all the job writes.
+export const engineEnv = env => (env?.CELL_ENGINE_ADDRESS && env?.CELL_ENGINE_TOKEN ? { OF_ENGINE_ADDRESS: env.CELL_ENGINE_ADDRESS, OF_ENGINE_TOKEN: env.CELL_ENGINE_TOKEN } : {});
+export const jobKeys = given => Object.fromEntries(Object.entries(given ?? {}).filter(([n]) => !NEVER_A_KEY.test(n)));
 
 const SHAPES = globalShapes();
 function mask(text, values) {
@@ -83,8 +91,11 @@ const keptOf = body => (body && 'saved' in body ? { saved: body.saved, ...(body.
 const sha256 = text => createHash('sha256').update(String(text)).digest();
 const refuse = (status, error, extra = {}, headers = {}) => ({ status, body: { ok: false, error, ...extra }, headers });
 
+// main and master are taken too: a job on one of them reads only, since its checkout names the branch read-only and the push check
+// refuses every push to it (./checkout.mjs, ./prepush.mjs). A job that pushes nothing (the engine's receiver update, a ticket with no
+// repository) works in the default branch, and refusing that name here sent each of them back to the engine's machine.
 export function validBranch(b) {
-	return typeof b === 'string' && BRANCH_RE.test(b) && !b.includes('..') && !b.includes('//') && !b.endsWith('/') && !b.endsWith('.') && !b.endsWith('.lock') && !['main', 'master'].includes(b);
+	return typeof b === 'string' && BRANCH_RE.test(b) && !b.includes('..') && !b.includes('//') && !b.endsWith('/') && !b.endsWith('.') && !b.endsWith('.lock');
 }
 
 // Why a /run body cannot be taken, or null. repos: the machine's own list, { short name: owner/name }.
@@ -93,6 +104,7 @@ export function bodyError(body, repos) {
 	const { kind, prompt, model, timeoutMin, repo, address, branch, permissionMode, detach, steps, caller, parent, jobId, maxTokens, textOnly } = body;
 	if (!BUILT_IN_KINDS.includes(kind)) return refuse(400, `kind must be ${BUILT_IN_KINDS.join(', ')}`);
 	if (jobId !== undefined && !(typeof jobId === 'string' && JOB_ID_RE.test(jobId))) return refuse(400, 'jobId must be 12 hex characters');
+	if (body.browser !== undefined && !(body.browser && typeof body.browser === 'object' && typeof body.browser.run === 'string' && body.browser.run)) return refuse(400, 'browser must be an object with a run');
 	if (typeof prompt !== 'string' || !prompt.trim()) return refuse(400, 'prompt must be a non-empty string');
 	if (model !== undefined && !(typeof model === 'string' && /^[A-Za-z0-9][A-Za-z0-9._[\]-]{0,63}$/.test(model))) return refuse(400, 'model must be a model id');
 	if (timeoutMin !== undefined && !(Number.isInteger(timeoutMin) && timeoutMin >= 1 && timeoutMin <= REMOTE_MAX_TIMEOUT_MINUTES)) return refuse(400, `timeoutMin must be a whole number from 1 to ${REMOTE_MAX_TIMEOUT_MINUTES}`);
@@ -109,7 +121,7 @@ export function bodyError(body, repos) {
 		if (!names.includes(repo)) return refuse(400, `repo must be one of ${names.join(', ') || '(none): this machine has no list, so the job must give the address'}`, { code: 'repo-not-listed' });
 		if (!validAddress(repos[repo])) return refuse(400, `this machine's list does not give ${repo} as owner/name`, { code: 'bad-address' });
 	}
-	if (branch !== undefined && !validBranch(branch)) return refuse(400, 'branch is not a valid branch name other than main or master');
+	if (branch !== undefined && !validBranch(branch)) return refuse(400, 'branch is not a valid branch name');
 	if (permissionMode !== undefined && !(repo !== undefined && MODES.includes(permissionMode))) return refuse(400, `permissionMode needs repo and branch, and is one of ${MODES.join(', ')}`);
 	return null;
 }
@@ -127,12 +139,12 @@ export function runArgs(body, dir) {
 }
 
 /**
- * config: { stateDir, scratch, slots, callSlots?, keys, repoKeys, service: { repos } }. checkouts: ./checkout.mjs. keys: ./keys.mjs. health and preflight resolve
+ * config: { stateDir, scratch, slots, callSlots?, service: { repos } }. checkouts: ./checkout.mjs. keys: ./keys.mjs. health and preflight resolve
  * to the list of what is wrong: health for /health, preflight before each job (the keys are read by the job itself). secrets: the
  * logins' values, a list that may fill later; no answer or log line shows one. lender: ./gh-lend.mjs, or none.
  */
 export function createService({ config, token, checkouts, keys, command = ['poolshark'], env = process.env, exec = defaultExec, now = Date.now, cellVersion = '0.0.0', poolshark, spillproof,
-	health = async () => [], preflight = health, sheet = () => null, holdMs = HOLD_MAX_MS, killGraceMs = KILL_GRACE_MS, healthTtlMs = 15_000, secrets = [], lender = null, renewMs = RENEW_MS, log: logTo = () => {} }) {
+	health = async () => [], preflight = health, sheet = () => null, holdMs = HOLD_MAX_MS, killGraceMs = KILL_GRACE_MS, healthTtlMs = 15_000, secrets = [], lender = null, renewMs = RENEW_MS, browserJob = null, log: logTo = () => {} }) {
 	const major = Number.parseInt(cellVersion, 10); // `cell` stays a whole number: a client from before 5.1.0 knows a receiver by it
 	if (!token) throw new Error('the service needs a token');
 	const log = text => logTo(mask(text, secrets));
@@ -289,21 +301,25 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 		const { id } = job;
 		const signal = job.ac.signal;
 		const fail = (reason, status = 200) => ({ status, body: { jobId: id, exitCode: 1, reason } });
-		let work = null, given = {}, answer;
+		let work = null, given = {}, answer, browserRun = null, browserLines = [];
 		try {
 			if (job.address) {
-				work = await checkouts.prepare({ jobId: id, address: job.address, branch: body.branch, listFile, step: text => { addStep(job, text); wake(job); } });
+				work = await checkouts.prepare({ jobId: id, address: job.address, branch: body.branch, listFile, limiterOff: limiterOff(body), step: text => { addStep(job, text); wake(job); } });
 				if (work.error) { const error = redact(work.error, job.secrets), { code } = work; work = null; return { status: 422, body: { jobId: id, error, ...(code && { code }) } }; }
 			}
 			if (signal.aborted) return fail('cancelled before it started');
 			// Keys are read at the start of every job, so a changed key reaches this one with no restart.
-			const names = keyNames(config, job.address);
-			given = await keys.load(names).catch(() => null);
-			if (!given) { given = {}; return fail('the keys could not be read'); }
-			job.secrets.push(...Object.values(given));
-			const missing = names.filter(n => !(n in given));
-			if (missing.length) return fail(`key ${missing.join(', ')} is missing`);
-			const childEnv = { ...jobEnv(env), ...given, ...(work?.env ?? {}), CELL_SECRET_NAMES: Object.keys(given).join(' '), CELL_JOB_SETTINGS: settingsFile(job) };
+			let why = null;
+			given = await Promise.resolve(keys?.all ? keys.all() : {}).then(jobKeys, e => { why = String(e?.message ?? e); return null; });
+			if (!given) { given = {}; return fail(`the keys could not be read: ${why}`); }
+			// A job that names the signed-in browser gets its tab from the worker browser of this Mac (src/receiver-browser.mjs): a refusal fails the job
+			// here, and the engine sends the run to its own Mac, asking no one.
+			if (body.browser && browserJob) {
+				browserRun = await browserJob({ request: body.browser });
+				if (!browserRun.ok) return fail(`${browserRun.code}: ${browserRun.reason}`);
+			}
+			job.secrets.push(...Object.values(given), ...(body.limiter?.token ? [body.limiter.token] : []), ...(engineEnv(env).OF_ENGINE_TOKEN ? [env.CELL_ENGINE_TOKEN] : []));
+			const childEnv = { ...jobEnv(env), ...given, ...(work?.env ?? {}), ...limiterEnv(body), ...engineEnv(env), ...(browserRun?.env ?? {}), CELL_SECRET_NAMES: Object.keys(given).join(' '), CELL_JOB_SETTINGS: settingsFile(job) };
 			// A call builds nothing in the folder the repositories' builds share, and reads no instruction file of the machine.
 			if (!work) { delete childEnv.CARGO_TARGET_DIR; childEnv.CLAUDE_CODE_DISABLE_CLAUDE_MDS = '1'; }
 			const cwd = work?.dir ?? path.join(callsDir, id);
@@ -315,19 +331,20 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 			try {
 				if (!work) stateFolder(cwd);
 				r = await exec(command[0], [...command.slice(1), ...runArgs(body, cwd)], {
-					env: childEnv, cwd, input: `${work?.brief ?? ''}${body.prompt}`, signal, killGraceMs,
+					env: childEnv, cwd, input: `${work?.brief ?? ''}${browserRun?.note ?? ''}${body.prompt}`, signal, killGraceMs,
 					timeoutMs: (body.timeoutMin ?? DEFAULT_TIMEOUT_MIN) * 60_000 + TIMEOUT_GRACE_MS,
 				});
 			} finally {
 				clearInterval(reading);
 				readSteps(job);
 				read = lentDone?.() ?? {};
+				if (browserRun?.ok) browserLines = await browserRun.finish({ keys: Object.keys(given).length > 0 });
 				// A script the job put in the background would run on for hours, with no one to read its result, and keep the machine full.
 				const left = await endLeft(`CELL_JOB_SETTINGS=${childEnv.CELL_JOB_SETTINGS}`, { env, graceMs: Math.min(2000, killGraceMs) }).catch(() => 0);
 				if (left) log(`job ${id} left ${left} processes running: ended`);
 				if (!work) fs.rmSync(cwd, { recursive: true, force: true });
 			}
-			answer = { ...readOutput(id, r, job), ...read };
+			answer = { ...readOutput(id, r, job), ...read, ...(browserLines.length && { browserLines }) };
 			return { status: 200, body: answer, stopped: r.timedOut || r.aborted || /(^|; then )timed out$/.test(answer.reason ?? '') };
 		} catch (e) {
 			return fail(`the job could not be run: ${redact(e?.message ?? e, job.secrets).slice(0, 200)}`);
@@ -396,6 +413,14 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 		return null;
 	}
 
+	// What a refusal for no free slot says: the slots in use and, for each job that holds one, the caller's name and how long it has run.
+	// It is one line of text, so it reaches the engine through every client, and it holds no word of a brief.
+	const fullWords = slots => {
+		const held = [...live.values()].filter(j => j.slots === slots).slice(0, HOLDERS_MAX);
+		const list = held.map(j => `${j.caller} ${Math.round((now() - j.since) / 1000)}s${j.cancelled ? ' stopping' : ''}`);
+		return `at capacity: ${slots.inUse} of ${slots.limit} slots busy [${list.join(', ')}]`;
+	};
+
 	const drainingAnswer = () => {
 		const left = Math.max(0, ...[...live.values()].map(j => j.deadline - now()));
 		return refuse(503, 'restarting: running jobs are finishing first', { draining: true }, { 'retry-after': String(left ? Math.ceil(left / 1000) : RETRY_AFTER_S) });
@@ -424,13 +449,13 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 		if (unfit.length) return send(refuse(503, `this cell cannot take a job: ${unfit.join('; ')}`, { code: 'cell-unfit', failed: unfit }));
 		// At capacity the request is held until a job ends, then refused with no wait named: the caller asks again on its own event.
 		const got = !draining && await takeSlot(slots, res);
-		const not = res.destroyed ? () => {} : draining ? () => send(drainingAnswer()) : !got ? () => send(refuse(429, 'at capacity')) : seen() ? () => send(seen()) : null;
+		const not = res.destroyed ? () => {} : draining ? () => send(drainingAnswer()) : !got ? () => send(refuse(429, fullWords(slots))) : seen() ? () => send(seen()) : null;
 		if (not) { if (got) freeSlot(slots); return not(); }
 		let id = body.jobId ?? randomBytes(6).toString('hex');
 		while (live.has(id) || read(id)) id = randomBytes(6).toString('hex');
 		const dir = path.join(runDir, id);
 		// The address is settled once, here, and kept in the job's record.
-		const job = { id, slots, address: body.repo === undefined ? undefined : body.address ?? repos[body.repo], dir, inbox: path.join(dir, 'inbox'), stepFile: path.join(dir, 'steps'), stepsRead: 0, steps: [], secrets: [token, env.GH_TOKEN, ...secrets], waiters: new Set(), endWaiters: new Set(), ac: new AbortController(), state: 'queued', cancelled: false, finish: null, deadline: now() + (body.timeoutMin ?? DEFAULT_TIMEOUT_MIN) * 60_000 };
+		const job = { id, slots, caller: String(body.caller ?? 'service'), since: now(), address: body.repo === undefined ? undefined : body.address ?? repos[body.repo], dir, inbox: path.join(dir, 'inbox'), stepFile: path.join(dir, 'steps'), stepsRead: 0, steps: [], secrets: [token, env.GH_TOKEN, ...secrets], waiters: new Set(), endWaiters: new Set(), ac: new AbortController(), state: 'queued', cancelled: false, finish: null, deadline: now() + (body.timeoutMin ?? DEFAULT_TIMEOUT_MIN) * 60_000 };
 		try {
 			stateFolder(dir);
 			write(id, { state: 'queued', address: job.address });
@@ -495,6 +520,24 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 		return send({ status: 200, body: { jobId: id, state: 'delivered' } });
 	}
 
+	// One command of a question the owner pressed (src/command-run.mjs). The press is proved by the engine's signature with the shared token.
+	async function postCommand(req, res, send) {
+		const raw = await readBody(req);
+		if (raw === null) return send(refuse(413, 'the body is too big'));
+		let b;
+		try { b = JSON.parse(raw); } catch { return send(refuse(400, 'body is not JSON')); }
+		const canon = b?.canon, n = b?.n;
+		if (!canon || !Array.isArray(canon.commands) || !Number.isInteger(n) || typeof canon.commands[n] !== 'string') return send(refuse(400, 'canon.commands and n name the command to run'));
+		const fault = pressFault(token, b.press, canon, now());
+		if (fault) return send(refuse(403, fault, { code: 'no_press' }));
+		if (config.commandFolders && canon.folder != null && !(canon.folder in config.commandFolders)) return send(refuse(403, `this machine has no folder named ${canon.folder}`, { code: 'no_folder' }));
+		const ac = new AbortController();
+		res.on('close', () => { if (!res.writableEnded) ac.abort(); });
+		const idleMs = Number.isInteger(b.idleMs) && b.idleMs >= 1000 && b.idleMs <= IDLE_MS ? b.idleMs : IDLE_MS;
+		const out = await runStep({ argv: argvOf(canon.commands[n]), cwd: config.commandFolders?.[canon.folder] ?? config.scratch ?? undefined, env: childEnv(env), idleMs, signal: ac.signal, clean: t => cleanText(t, secrets) });
+		return send({ status: 200, body: { ok: out.code === 0, ...out } });
+	}
+
 	// The body, or null when it is over the limit.
 	const readBody = req => new Promise(resolve => {
 		let size = 0;
@@ -545,6 +588,7 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 		}
 		if (m && get && !m[2]) return getJob(m[1], url, res, send);
 		if (m && req.method === 'POST' && m[2]) return action(m[1], m[2], url, req, res, send);
+		if (req.method === 'POST' && route === '/command') return postCommand(req, res, send);
 		if (req.method === 'POST' && route === '/run') return postRun(req, res, send);
 		return send(refuse(404, 'not found'));
 	}
@@ -575,8 +619,12 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 		const socketPath = path.join(retiringDir, `${process.pid}.sock`);
 		fs.rmSync(socketPath, { force: true });
 		const side = http.createServer(server.listeners('request')[0]);
-		const freed = new Promise(resolve => side.listen(socketPath, () => { server.close(); server.closeIdleConnections(); resolve(); }));
-		// `freed` settles once the port refuses new calls: a caller waits on it and never on a clock.
+		const refuses = address => new Promise(resolve => {
+			const probe = () => { const c = net.connect(address.port, address.family === 'IPv6' ? '::1' : '127.0.0.1'); c.on('connect', () => { c.destroy(); setImmediate(probe); }); c.on('error', () => resolve()); };
+			probe();
+		});
+		const freed = new Promise(resolve => side.listen(socketPath, () => { const address = server.address(); server.close(); server.closeIdleConnections(); resolve(address ? refuses(address) : undefined); }));
+		// `freed` settles once a call to the port is refused, not once close was asked: a caller waits on it and never on a clock.
 		return Object.assign(ending.then(() => new Promise(resolve => { side.close(resolve); side.closeAllConnections(); fs.rmSync(socketPath, { force: true }); })), { freed });
 	};
 	// Takes no new job; resolves once every running one has ended.

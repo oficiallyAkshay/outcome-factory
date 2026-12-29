@@ -1,0 +1,1 @@
+`proof audit --judged-numbers` now counts a typed proof as converted only when an agent read it and no code reading of its current source equals that reading; a proof no agent read is no longer counted.

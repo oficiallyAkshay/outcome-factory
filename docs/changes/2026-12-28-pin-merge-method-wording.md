@@ -1,0 +1,1 @@
+A Spillproof pin pull request now falls back to the next merge method when GitHub words the refusal as "rebase merging is not allowed", so a repository that bans rebase merges no longer keeps the pin alarm raised.

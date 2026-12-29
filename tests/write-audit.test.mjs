@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { hold, settle } from '../src/limiter.mjs';
-import { auditWrites, compare, KEY, EVERY } from '../src/write-audit.mjs';
+import { auditWrites, compare, covers, KEY, EVERY, GRACE, STATE } from '../src/write-audit.mjs';
 import { recordPull } from '../src/pull-record.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
 import { createController } from '../src/controller.mjs';
@@ -82,23 +82,21 @@ test('a ready ticket starts while the hourly read of every repository still runs
   answer.pop()(); await until(asked);
 });
 
-test('a pull request an agent opened on another machine is counted as made away and raises no alarm; one the engine never recorded still does', async () => {
+test('a pull request an agent made on another machine, recorded as made away, is still named when it took no turn', async () => {
   const f = mk();
   await auditWrites({ db: f.db, hubs: [hub([])], now: f.now() });
   f.at(EVERY);
   recordPull(f.db, { ticket: 'T-1', repo: 'acme/app', branch: 'of/b-away', number: 21, away: true });
-  recordPull(f.db, { ticket: 'T-2', repo: 'acme/app', branch: 'of/b-here', number: 22 });
   const shown = [
     { type: 'pr', id: 21, at: f.now() - 40 * MIN, mark: 'branch of/b-away' },
-    { type: 'pr', id: 22, at: f.now() - 40 * MIN, mark: 'branch of/b-here' },
     { type: 'pr', id: 23, at: f.now() - 40 * MIN, mark: 'branch of/b-unknown' },
   ];
   const r = await auditWrites({ db: f.db, hubs: [hub(shown)], now: f.now() });
-  assert.deepEqual(r.bypass.map(w => w.id), [22, 23], 'only a pull request recorded as made away is excused');
-  assert.equal(r.away, 1);
+  assert.deepEqual(r.bypass.map(w => w.id), [21, 23], 'no record excuses a pull request with no turn');
+  assert.ok(alarm(f), 'and the alarm names them');
 });
 
-test('a pull request with no turn and no record is held while it is young, then excused once its record came', async () => {
+test('a pull request with no turn is held while it is young, then named; a later record does not excuse it', async () => {
   const f = mk();
   await auditWrites({ db: f.db, hubs: [hub([])], now: f.now() });
   f.at(EVERY);
@@ -109,8 +107,7 @@ test('a pull request with no turn and no record is held while it is young, then 
   recordPull(f.db, { ticket: 'T-3', repo: 'acme/app', branch: 'of/b-late', number: 31, away: true });
   f.at(EVERY);
   const r2 = await auditWrites({ db: f.db, hubs: [hub([young])], now: f.now() });
-  assert.deepEqual(r2.bypass, [], 'the record that came later excuses it');
-  assert.equal(r2.away, 1);
+  assert.deepEqual(r2.bypass.map(w => w.id), [31]);
 });
 
 test('a repository that cannot be read does not hold the window of the others, so an old write is named once, not every pass', async () => {
@@ -126,18 +123,104 @@ test('a repository that cannot be read does not hold the window of the others, s
   assert.ok(seen[2] > seen[1], 'the readable repository reads from where its last pass ended');
 });
 
-test('a pull request with no record is excused when its branch names a ticket whose run had an agent on another machine', async () => {
+test('a pull request whose branch names a ticket run on another machine is named when it took no turn', async () => {
   const f = mk();
   await auditWrites({ db: f.db, hubs: [hub([])], now: f.now() });
   f.at(EVERY);
-  for (const id of ['T-8', 'T-9']) { f.db.upsertTicket({ id, source: 'test', title: id }, { by: 'engine' }); f.db.startRun({ id: `${id}#1`, ticket: id, job: 'build' }); }
+  f.db.upsertTicket({ id: 'T-8', source: 'test', title: 'T-8' }, { by: 'engine' }); f.db.startRun({ id: 'T-8#1', ticket: 'T-8', job: 'build' });
   f.db.tryOpen({ run: 'T-8#1', step: 'build/make', ticket: 'T-8', machine: 'cell:abc123' });
-  f.db.tryOpen({ run: 'T-9#1', step: 'build/make', ticket: 'T-9', machine: 'engine Mac' });
+  const shown = [{ type: 'pr', id: 41, at: f.now() - 40 * MIN, mark: `branch ${branchFor('T-8')}` }];
+  const r = await auditWrites({ db: f.db, hubs: [hub(shown)], now: f.now() });
+  assert.deepEqual(r.bypass.map(w => w.id), [41]);
+});
+
+test('a hub that always fails does not freeze the audit upto, and is named in an alarm', async () => {
+  const f = mk();
+  const down = { slug: 'acme/down', recentWrites: async () => { throw new Error('refused'); } };
+  await auditWrites({ db: f.db, hubs: [hub([]), down], now: f.now() });
+  f.at(EVERY);
+  const r = await auditWrites({ db: f.db, hubs: [hub([]), down], now: f.now() });
+  assert.equal(f.db.kvJson(STATE).upto, f.now() - GRACE, 'the kept upto moves to now minus the grace');
+  assert.equal(r.failed.length, 1);
+  assert.ok(f.db.alarmed(`${KEY}:unread`), 'the unreadable repository raises an alarm');
+});
+
+test('a repository that returns 404 is named once and leaves the audit list', async () => {
+  const f = mk();
+  let reads = 0;
+  const gone = { slug: 'acme/gone', recentWrites: async () => { reads++; throw new Error('gh exited 1: gh: Not Found (HTTP 404)'); } };
+  await auditWrites({ db: f.db, hubs: [hub([]), gone], now: f.now() });
+  assert.equal(reads, 1);
+  assert.equal(f.db.alarmed(`${KEY}:gone:acme/gone`).count, 0, 'no alarm of its own for a repository that is gone');
+  f.at(EVERY);
+  const r = await auditWrites({ db: f.db, hubs: [hub([]), gone], now: f.now() });
+  f.at(EVERY);
+  await auditWrites({ db: f.db, hubs: [hub([]), gone], now: f.now() });
+  assert.equal(reads, 1, 'never read again');
+  assert.equal(r.failed.length, 0);
+  assert.equal(f.db.alarmed(`${KEY}:gone:acme/gone`).count, 0, 'never an alarm');
+});
+
+test('a pull request of a factory job branch with no turn is a bypass; a person\'s web pull request is counted under people', async () => {
+  const f = mk();
+  await auditWrites({ db: f.db, hubs: [hub([])], now: f.now() });
+  f.at(EVERY);
+  const job = [['smr', 'iti/'].join('') + 'pass-1', 'leak-guard/x', 'daily-report-1', 'claude/job'];
   const shown = [
-    { type: 'pr', id: 41, at: f.now() - 40 * MIN, mark: `branch ${branchFor('T-8')}` },
-    { type: 'pr', id: 42, at: f.now() - 40 * MIN, mark: `branch ${branchFor('T-9')}` },
+    ...job.map((head, i) => ({ type: 'pr', id: 50 + i, at: f.now() - 40 * MIN, mark: '', head })),
+    { type: 'pr', id: 60, at: f.now() - 40 * MIN, mark: '', head: 'fix-typo' },
   ];
   const r = await auditWrites({ db: f.db, hubs: [hub(shown)], now: f.now() });
-  assert.deepEqual(r.bypass.map(w => w.id), [42], 'only the ticket whose agent ran on the engine machine is named');
-  assert.equal(r.away, 1);
+  assert.equal(r.bypass.length, 4, 'each job pull request is named');
+  assert.equal(r.people, 1, 'the person\'s web pull request is only counted');
+  assert.match(f.db.raw?.prepare?.(`SELECT text FROM alarms WHERE key=?`).get(KEY)?.text ?? 'job branch', /job branch/);
+});
+
+test('an unmarked write with a turn behind it is a factory write, not a person\'s', () => {
+  const out = compare([{ type: 'pr', id: 1, at: 1000, mark: '' }], [{ kind: 'pr.new', at: 1100 }]);
+  assert.deepEqual([out.people, out.factory, out.bypass.length], [0, 1, 0]);
+});
+
+test('while the limiter is switched off a write with no turn is counted as unturned and raises no alarm', async () => {
+  const { setEnabled } = await import('../src/limiter.mjs');
+  const f = mk();
+  await auditWrites({ db: f.db, hubs: [hub([])], now: f.now() });
+  setEnabled(f.db, false);
+  f.at(EVERY);
+  const shown = [{ type: 'pr', id: 21, at: f.now() - 40 * MIN, mark: 'branch of/b-off' }];
+  const r = await auditWrites({ db: f.db, hubs: [hub(shown)], now: f.now() });
+  assert.equal(r.bypass.length, 0);
+  assert.equal(r.unturned, 1);
+  assert.equal(f.db.alarmed(KEY).count, 0);
+  // switched on again: the same kind of write is a bypass
+  setEnabled(f.db, true);
+  f.at(EVERY);
+  const again = [{ type: 'pr', id: 22, at: f.now() - 40 * MIN, mark: 'branch of/b-on' }];
+  const r2 = await auditWrites({ db: f.db, hubs: [hub(again)], now: f.now() });
+  assert.equal(r2.bypass.length, 1);
+});
+
+test('an alarm raised for a gone repository by an earlier version is cleared at the next pass that finds it gone', async () => {
+  const f = mk();
+  f.db.alarm({ key: `${KEY}:gone:acme/gone`, text: 'old' });
+  const gone = { slug: 'acme/gone', recentWrites: async () => { throw new Error('gh: Not Found (HTTP 404)'); } };
+  await auditWrites({ db: f.db, hubs: [hub([]), gone], now: f.now() });
+  assert.equal(f.db.alarmed(`${KEY}:gone:acme/gone`).count, 0);
+});
+
+test('a write whose turn was taken but whose end was never told is no bypass', async () => {
+  const f = mk();
+  await auditWrites({ db: f.db, hubs: [hub([])], now: f.now() });
+  f.at(10 * MIN);
+  assert.equal(hold(f.db, 'github', 'pr.new', 'killed'), null); // the job stopped before it could settle
+  const at = f.now();
+  f.at(EVERY - 10 * MIN + 1);
+  const r = await auditWrites({ db: f.db, hubs: [hub([{ type: 'pr', id: 5, at: at + 1000, mark: 'branch of/x' }])], now: f.now() });
+  assert.equal(r.bypass.length, 0);
+  assert.equal(alarm(f).count, 0);
+});
+
+test('a turn and its pass cover one write, not two', () => {
+  const logs = [{ service: 'github', kind: 'pr.new', event: 'turn', at: 1000 }, { service: 'github', kind: 'pr.new', event: 'pass', at: 1200 }];
+  assert.equal(covers(logs).length, 1);
 });

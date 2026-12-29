@@ -63,7 +63,7 @@ test('the API opened on the database alone, with no controller, answers each rou
   const [a, b] = [await listen(engine), await listen(alone)];
   const sample = { '/api/tickets/:id': '/api/tickets/ABC-1', '/api/tickets/:id/lines/:line/proof': '/api/tickets/ABC-1/lines/1/proof', '/api/tickets/:id/why': '/api/tickets/ABC-1/why',
     '/api/blobs/:hash': `/api/blobs/${'0'.repeat(64)}`, '/api/questions/:ticket/chat': '/api/questions/ABC-1/chat', '/api/questions/:ticket/:round/page': '/api/questions/ABC-1/1/page', '/api/questions/:ticket/:round/preview': '/api/questions/ABC-1/1/preview',
-    '/api/runs/:id': '/api/runs/none', '/api/streams/:id/layout': '/api/streams/web/layout', '/api/outcomes/:id/lines': '/api/outcomes/ABC-0/lines', '/api/metrics': '/api/metrics?ticket=ABC-1' };
+    '/api/chats/:kind/:id': '/api/chats/question/ABC-1', '/api/runs/:id': '/api/runs/none', '/api/streams/:id/layout': '/api/streams/web/layout', '/api/outcomes/:id/lines': '/api/outcomes/ABC-0/lines', '/api/metrics': '/api/metrics?ticket=ABC-1' };
   try {
     await answer(a, '/api/version'); // the engine writes its record before it answers
     for (const route of FROM_DATABASE) {
@@ -77,7 +77,7 @@ test('the API opened on the database alone, with no controller, answers each rou
     assert.match((await answer(b, '/api/tickets/ABC-1/why')).body.why, /paused/);
     assert.deepEqual((await answer(b, '/api/meters')).body, meters);
     assert.equal((await answer(b, '/api/update')).body.latest, '0.3.1');
-    assert.equal((await answer(b, '/api/config/slots')).body.used['other-mac'], 2);
+    assert.equal((await answer(b, '/api/config/slots')).body.used['production-mac'], 2);
     assert.equal((await answer(b, '/api/lanes')).body.heat.machines[0], 'this Mac');
   } finally { engine.close(); alone.close(); engine.closeAllConnections?.(); alone.closeAllConnections?.(); rmSync(dir, { recursive: true, force: true }); }
 });

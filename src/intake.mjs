@@ -89,9 +89,9 @@ export function tellHomeless(db, lanes = []) {
   const found = !L.lanes.some(l => !l.catchAll) ? [] : all.filter(t => !settled(t) && (t.intent ?? 'open') === 'open'
     && (B.unplaced(t) || !B.route(t)) && !off.has(B.place.get(outcomeKey(t))?.lane));
   let seen = {};
-  try { seen = JSON.parse(db.kv('homeless') ?? '{}'); } catch {}
+  try { seen = (db.kvJson('homeless') ?? {}); } catch {}
   const next = Object.fromEntries(found.map(t => [t.id, seen[t.id] ?? db.now()]));
-  if (JSON.stringify(next) !== JSON.stringify(seen)) db.kv('homeless', JSON.stringify(next));
+  if (JSON.stringify(next) !== JSON.stringify(seen)) db.kvJson('homeless', next);
   const late = Object.keys(next).filter(id => db.now() - next[id] >= HOMELESS_GRACE).sort();
   const names = late.slice(0, 10).join(', ') + (late.length > 10 ? ` and ${late.length - 10} more` : '');
   const text = late.length ? `Nothing will ever run ${names}: give ${late.length === 1 ? 'it' : 'each'} a parent outcome in a work stream, or move it to Backlog.` : null;

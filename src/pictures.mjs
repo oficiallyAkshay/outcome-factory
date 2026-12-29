@@ -3,9 +3,10 @@
 // about a thing that can be seen and has no picture goes back to the agent once; after that the question is asked as it is.
 import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { inflateSync } from 'node:zlib';
+import { typeOfPage } from './pages.mjs';
 import { basename, extname, resolve, sep } from 'node:path';
 
-const TYPES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.svg': 'image/svg+xml' };
+const PICTURES = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg']);
 const MAX = 5_000_000;
 // What the page can draw as it is: a data or web address, or the hash of a kept file.
 export const isRef = s => typeof s === 'string' && s.length <= 1_500_000 && /^(?:data:image\/|https?:\/\/|[0-9a-f]{64}$)/.test(s);
@@ -13,7 +14,7 @@ export const isRef = s => typeof s === 'string' && s.length <= 1_500_000 && /^(?
 // The picture file `path` of the folder `dir`, kept: { hash, name, type }. Null for a file that is no picture, is too large,
 // is missing or is outside the folder.
 export function keep(db, dir, path) {
-  const type = TYPES[extname(String(path)).toLowerCase()];
+  const type = PICTURES.has(extname(String(path)).toLowerCase()) ? typeOfPage(path) : null;
   if (!dir || !type) return null;
   try {
     const top = realpathSync(dir), f = realpathSync(resolve(top, String(path)));
@@ -286,7 +287,8 @@ const measured = d => `${pct(d)} of the picture differs, at least ${pct(ALIKE)} 
 // A small change on a full screen shot measures as the same picture: the part that changes fills few cells of the grid. Cropped to
 // that part, at one size, it fills the picture (tests/pick-pictures.test.mjs). The limit stays: the owner could not tell such options apart.
 const CROP = `Crop every picture to the part that changes (the one row, card or control, with a little of what is around it), every option at the same size and no more than ${WIDE} times wider than high, so that part fills the picture: ` +
-  `the engine compares the pictures on a ${GRID} by ${GRID} grid, and a small change on a full screen shot fills too few of its cells.`;
+  `the engine compares the pictures on a ${GRID} by ${GRID} grid, and a small change on a full screen shot fills too few of its cells. ` +
+  `Name each crop after the reviewed picture it is cut from, with -crop before the extension (a crop of none-desktop-controls.png is none-desktop-controls-crop.png): the engine accepts a crop only by that name.`;
 export const ASK_ALIKE = faults => `The owner cannot tell the pictures of your look question apart: ${faults.join('; ').slice(0, 1500)}. ` +
   `Do not ask it this way. ${CROP} Draw each option as its own, clearly different design, in the same scene, so the difference shows at a glance; drop an option that is not different. ` +
   'In a before and after picture, write "Before: <what it shows>" above the left side and "After: <the option>" above the right side, in large letters inside the picture. ' +

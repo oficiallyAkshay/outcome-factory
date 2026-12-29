@@ -4,10 +4,12 @@
 //  - A question in an owner class, and a Stop on the outbound screen, stay open. A ticket in Canceled is not touched.
 //  - Safe to repeat: the closing note has a kv mark (`retry-closed:`). A step is made to run again only while its question has that note, so a closed
 //    question is not closed twice, and a stop halfway is finished at the next start.
-import { ownerClass, OWNER_STOP, handledSince, recordHandled, retryText } from './step-fails.mjs';
+import { ownerClass, OWNER_STOP, handledSince, recordHandled, recordFail, retryText } from './step-fails.mjs';
 import { time } from './until.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { CLOSED_TICKET } from './stage.mjs';
+import { machineStepAsk, engineActs } from './choice-rules.mjs';
+import { classOf } from './questions.mjs';
 
 export const RULE_SINCE = 'retry-rule-since', POST = 'retry-post:', CLOSED = 'retry-closed:';
 const WHY = 'the engine retries this by rule now';
@@ -49,6 +51,34 @@ export function closeFailureAsks(db, policy = DEFAULT_POLICY) {
       db.setStep(r.id, sid, 'waiting', { ...rest, retryAt: now, kind: 'retry', retry: n, until: time(now) });
       db.refreshStage(ticket);
     });
+  }
+  return closed;
+}
+
+// At engine start: an open question of class other that an agent asked and whose only call is a run again, or a step on the engine machine
+// (src/choice-rules.mjs machineStepAsk), closes with a note and its step runs again as one counted try, as a new such question already does
+// (src/runner.mjs). Only a question that holds a waiting step of its own round is touched; a pick, a screen stop, an approval, a cap or a
+// watch is not. Safe to repeat: a closed question is no longer open.
+export function closeMachineAsks(db, policy = DEFAULT_POLICY) {
+  const max = policy.unknownTries ?? DEFAULT_POLICY.unknownTries;
+  let closed = 0;
+  for (const r of db.runsIn('waiting')) {
+    const w = db.waitingStep(r.id), o = w?.output, ticket = r.ticket, q = live(db, ticket) ? db.openQuestion(ticket) : null, b = q?.body;
+    if (!q || !b || o?.failure || o?.joins || o?.picks || o?.asked !== q.round) continue;
+    if (classOf(b.class) !== 'other' || b.picks || b.screen || b.approval || b.cap || b.watch || engineActs(b).length || !machineStepAsk(b)) continue;
+    const sid = w.id, error = `the blocked agent asked the owner for a run again or a step on the engine machine: ${String(b.text ?? '').slice(0, 300)}`, now = db.now();
+    if (handledSince(db, ticket, sid, 'retry').length >= max) continue;
+    const { asked, until, ...rest } = o;
+    db.tx(() => {
+      db.addEntry({ ticket, kind: 'note', round: q.round, key: `settled:${ticket}:${q.round}`, body: { text: `Question ${q.round} is closed with no answer needed: ${WHY}.` } });
+      db.kv(`${POST}${ticket}:${q.round}`, '1');
+      recordFail(db, { ticket, run: r.id, sid, class: 'other', error });
+      const n = recordHandled(db, { ticket, sid }, 'retry', { run: r.id, retryAt: now });
+      db.addEntry({ ticket, kind: 'instruction', key: `retry:${r.id}:${sid}:auto${n}`, body: { text: retryText({ n: n - 1, max, error, failed: null }) } });
+      db.setStep(r.id, sid, 'waiting', { ...rest, retryAt: now, kind: 'retry', retry: n, until: time(now) });
+      db.refreshStage(ticket);
+    });
+    closed++;
   }
   return closed;
 }

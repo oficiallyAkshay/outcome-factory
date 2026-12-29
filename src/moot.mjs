@@ -8,8 +8,6 @@ import { thingFault, describe } from './thing.mjs';
 import { time } from './until.mjs';
 import { startOf } from './proc-start.mjs';
 import { OPEN_RUN, ticketOver } from './stage.mjs';
-import { WATCHABLE } from './thing.mjs';
-import { LOOK_MAX_MS } from './look-again.mjs';
 import { HOUR } from './time.mjs';
 
 export { HOUR };
@@ -67,7 +65,7 @@ export async function readThing(db, t, readers = {}) {
 export const mootCame = (t, why) => `What you waited for is gone: ${describe(t)} (${why}). It can no longer end your wait, and no timer or person ended it. Your work is saved. Read the state of it now: when its result is in the repository, use it, then finish the work and end done. When the work cannot go on without it, end with the real fault. Never wait on it again.`;
 
 // The record of a thing's reads, kept for the run: { sig, ok (last read that succeeded), tried (last try), gone (since), why }.
-export function readOf(db, run) { try { return JSON.parse(db.kv(readKey(run))); } catch { return null; } }
+export function readOf(db, run) { try { return db.kvJson(readKey(run)); } catch { return null; } }
 
 // One pass over the waiting runs. `save(run)` keeps the work of a run; `repoGone(run, thing, why)` ends a run whose repository is gone
 // and asks. Returns { read, unread, ended }. The pass is recorded each time (at most once a minute), also when nothing waits.
@@ -83,19 +81,22 @@ export async function mootCheck(db, { readers = {}, save = async () => {}, repoG
     if (SLOW.includes(t.type) && rec.tried > now - HOUR) continue;
     const res = await readThing(db, t, readers);
     rec.tried = now; out.read++;
-    if (res.state === 'unread') { rec.why = res.why; out.unread++; db.kv(readKey(r.id), JSON.stringify(rec)); continue; }
+    if (res.state === 'unread') { rec.why = res.why; out.unread++; db.kvJson(readKey(r.id), rec); continue; }
     rec.ok = now; rec.why = null; rec.gone = res.state === 'gone' ? rec.gone ?? now : null;
-    db.kv(readKey(r.id), JSON.stringify(rec));
+    db.kvJson(readKey(r.id), rec);
     if (res.state !== 'gone') continue;
     const key = `moot:${r.id}:${held.id}:${held.at}`;
     if (db.entries(r.ticket, 'instruction').some(e => e.key === key) || db.entries(r.ticket, 'note').some(e => e.key === key)) continue; // found gone twice: acts once
+    // The same step waiting again for the same gone thing was woken once already, and its instruction said so: it stays on its own wait.
+    const said = mootCame(t, res.why), prefix = `moot:${r.id}:${held.id}:`;
+    if (['instruction', 'note'].some(k => db.entries(r.ticket, k).some(e => e.key.startsWith(prefix) && e.body?.text === said))) continue;
     await save(r);
     if (t.type === 'repository') {
       db.tx(() => db.addEntry({ ticket: r.ticket, kind: 'note', key, body: { text: `Ends: ${mootCame(t, res.why).split('. ')[0]}. Nothing can run there, so the run ends and the owner is asked.` } }));
       await repoGone(r, t, res.why);
     } else {
       db.tx(() => {
-        db.addEntry({ ticket: r.ticket, kind: 'instruction', key, body: { text: mootCame(t, res.why) } });
+        db.addEntry({ ticket: r.ticket, kind: held.output?.live ? 'note' : 'instruction', key, body: { text: mootCame(t, res.why) } }); // a live check waits for its next look: no agent reads this
         db.setStep(r.id, held.id, 'waiting', { ...held.output, moot: { thing: t, why: res.why, at: now }, thing: { type: 'time', at: now, ...(t.repo ? { repo: t.repo } : {}) }, until: time(now) });
       });
     }
@@ -130,44 +131,4 @@ export function readersOf({ db, adapters = {}, rules = {} }) {
     repo: async repo => { try { await hubOf(repo).archived(); return 'present'; } catch (e) { if (e?.status === 404 || /\b404\b|not found|could not resolve to a repository/i.test(String(e?.message ?? e))) return 'gone'; throw e; } },
     release: t => !rules.updaters?.length || rules.updaters.some(u => u.tool === t.tool && (!t.machine || u.machine === t.machine)),
   };
-}
-
-// A wait only for time to pass (no ticket, pull request, release or process ends it): { type: 'time', at } with `at` a time in the future,
-// as epoch milliseconds or an ISO date, and the reason the result gives. It must end within a day, so it never goes on for ever. The wait
-// is held until `at` ({ thing, ms }); a time that has passed, one too far off or one with no reason is a fault.
-export const PAST_TIME = 'the time to wait for has already passed, so a wait would end at once: go on with the work';
-function timeLook(db, w, reason) {
-  const at = typeof w.at === 'string' ? Date.parse(w.at) : w.at, now = db.now();
-  if (!Number.isFinite(at)) return { fault: 'a time to wait for names no end time: give "at" as a date or as milliseconds' };
-  if (!String(reason ?? '').trim()) return { fault: 'a wait for time gives no reason: say in "result" what the time is for' };
-  if (at <= now) return { fault: PAST_TIME };
-  if (at - now > LOOK_MAX_MS) return { fault: 'the time to wait for is more than a day away: a wait for time ends within 24 hours, and looks again then' };
-  return { thing: { type: 'time', at }, ms: at - now };
-}
-
-// What a "look-again" result names as the thing it watches (`watches`): { thing } when it is a ticket, pull request, release or process that
-// is still open; { fault } when it names no typed thing; { gone, thing } when the thing has ended (the agent gets its state and where its result is).
-export const NO_THING = 'it names no thing';
-// An agent often sends its one thing in a wrapper: a list of one, or a JSON text. Both name the thing; anything else names none.
-export function oneThing(w) {
-  if (typeof w === 'string') { try { w = JSON.parse(w); } catch { return null; } }
-  if (Array.isArray(w)) w = w.length === 1 ? w[0] : null;
-  return w && typeof w === 'object' && !Array.isArray(w) ? w : null;
-}
-export async function lookThing(db, w, { readers = {}, ticket, machine = hostname(), reason = '' } = {}) {
-  w = oneThing(w);
-  if (!w) return { fault: NO_THING };
-  const t = { ...w };
-  if (t.type === 'process') {
-    t.machine ??= machine;
-    if (Number.isInteger(t.pid) && !t.started && t.machine === machine) { t.started = startOf(t.pid); if (!t.started) return { gone: `process ${t.pid} has already ended`, thing: t }; }
-  }
-  if (t.type === 'pull-request' || t.type === 'release') t.repo ??= ticket?.repo ?? '';
-  if (t.type === 'time') return timeLook(db, w, reason);
-  if (!WATCHABLE.includes(t.type)) return { fault: `a look-again watches a ticket, pull-request, release or process, not "${String(t.type).slice(0, 40)}"` };
-  const f = thingFault(t);
-  if (f) return { fault: f };
-  if (t.type === 'ticket' && t.id === ticket?.id) return { fault: 'a ticket cannot watch itself' };
-  const res = await readThing(db, t, readers);
-  return res.state === 'gone' ? { gone: res.why, thing: t } : { thing: t };
 }

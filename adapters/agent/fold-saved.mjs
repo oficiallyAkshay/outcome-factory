@@ -55,3 +55,12 @@ export function recordFolded(db, ticket, stands) {
   }
   return n;
 }
+
+// A branch that was written again (the saver's commit taken off, a rebase at a start) moves every saved commit of the ticket with it:
+// now(id) = the commit that stands for `id`. Every saved entry that names a moved commit gets the new id (recordFolded).
+export function recordMoved(db, ticket, now) {
+  if (!db?.entries || typeof now !== 'function') return 0;
+  const stands = {};
+  for (const e of db.entries(ticket, 'saved')) for (const c of [...(e.body.commits ?? []), e.body.head]) if (c && now(c) !== c) stands[c] = now(c);
+  return recordFolded(db, ticket, stands);
+}

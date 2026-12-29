@@ -1,0 +1,1 @@
+The proof chat now offers Check and count, which stores the reading as a scheduled one is so it can meet the target or reset a held count and says who asked, beside Check now, Mark met, Remove, Open the edit and File the ticket; a question chat offers no action.

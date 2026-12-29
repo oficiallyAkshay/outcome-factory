@@ -81,15 +81,28 @@ export function bareLines(db, { parentJob = 'review' } = {}) {
 //   still:     code cannot read it yet, so it still waits for an agent to convert it: it is judged-text with a number target, or a typed
 //              source with no selector code can run (`select`, src/proof-typed.mjs selectFault), and the outcome lists no exception for it.
 //              An exception is the line's reason (the outcome's reasons) when it names the proof's source type or the selector it lacks.
-//   converted: code reads it (a typed source with a selector), but no code reading equals the last check-in the agent made (read with a
-//              `saw`). A code reading is the newest check-in with no `saw`, made for the proof's current source (its source text, type and
+//   converted: code reads it (a typed source with a selector), an agent read it (a check-in with a `saw`), and no code reading of the current
+//              source equals that agent reading. A proof no agent read has nothing to convert and is not counted. A code reading is the newest check-in with no `saw`, made for the proof's current source (its source text, type and
 //              fields); the stored method's words are never compared.
+//   reworded:  a number target reworded as a judged yes (rewordedNumber) while its source is judged-text, with no reason on the outcome.
 //   judged:    a judged-text proof that stays (not counted above) with no `measure`, the plain words that name its evidence.
 const noSelector = p => byCode(p) && selectFault(p.source.type, p.source.select ?? (p.source.type === 'command' ? 'number' : null)) !== null;
 const blank = v => typeof v !== 'string' || !v.trim();
+// The one definition of a number reworded as a judged yes, shared by the audit and the conversion pass (src/proof-convert.mjs): the line's
+// proof is judged-text with the target "yes", and an edit of it changed the target from a number to "yes". Returns the target it had and
+// the last typed source an edit moved away from (or null), else null.
+export function rewordedNumber(l) {
+  const p = l?.proof;
+  if (!p || p.source?.type !== 'judged-text' || p.target !== 'yes') return null;
+  const edits = Array.isArray(l.edits) ? l.edits : [];
+  const num = edits.flatMap(e => e.changes ?? []).filter(c => c.field === 'target' && c.from && typeof c.from === 'object' && c.to === 'yes').at(-1);
+  if (!num) return null;
+  const src = edits.flatMap(e => e.changes ?? []).filter(c => c.field === 'source' && c.from?.type && c.from.type !== 'judged-text').at(-1);
+  return { target: num.from, source: src?.from ?? null };
+}
 // rows: one { outcome, line, part, type } for each counted line, in board order.
 export function judgedNumbers(db, { parentJob = 'review' } = {}) {
-  const n = { still: 0, converted: 0, judged: 0 }, rows = [];
+  const n = { still: 0, converted: 0, judged: 0, reworded: 0 }, rows = [];
   const count = (part, o, l) => { n[part]++; rows.push({ outcome: o.id, line: l.line, part, type: l.proof.source.type }); };
   for (const o of openOutcomes(db, { parentJob })) {
     const why = reasonsOf(db, o.id);
@@ -103,18 +116,19 @@ export function judgedNumbers(db, { parentJob = 'review' } = {}) {
         else if (type === 'judged-text' && blank(p.measure)) count('judged', o, l);
         continue;
       }
+      if (rewordedNumber(l)) { if (!reason) count('reworded', o, l); continue; }
       if (byCode(p)) {
         const reads = db.checkIns(o.id, l.line).filter(c => c.unread !== true && typeof c.skipped !== 'string' && c.value != null);
         const agent = reads.filter(c => c.saw).at(-1), code = reads.filter(c => !c.saw && c.source === sourceText(p)).at(-1);
         // The conversion pass (src/proof-convert.mjs) records why code cannot read a line: a reason that names the source type or the selector is an exception.
         if (reason && names(reason, p)) continue;
-        if (!code || (agent && String(agent.value) !== String(code.value))) count('converted', o, l);
+        if (agent && (!code || String(agent.value) !== String(code.value))) count('converted', o, l);
         continue;
       }
       if (type === 'judged-text' && blank(p.measure)) count('judged', o, l);
     }
   }
-  return { ...n, total: n.still + n.converted + n.judged, rows };
+  return { ...n, total: n.still + n.converted + n.judged + n.reworded, rows };
 }
 
 // The judged proofs that name no evidence (`proof audit --no-evidence`): a judged-text proof (target "yes") with no `source.evidence` is read

@@ -3,7 +3,10 @@
 // as the environment variable `env`. The read never prompts: it needs a service account token (OP_SERVICE_ACCOUNT_TOKEN), and with
 // none it fails with a plain reason instead of opening the 1Password app. Every value read is remembered in this process, and mask()
 // replaces it in any text before the text leaves: a log line, a transcript, a comment, a question, a pull request, a commit message.
-import { DAY } from './time.mjs';
+// A step on the engine machine also gets every key of those vaults (adapters/agent/vault-keys.mjs), listed by the reader's `vault`.
+import { readFileSync } from 'node:fs';
+import { DAY, clock } from './time.mjs';
+import { connectApi } from '../cell/receiver/keys.mjs';
 export const MASK = '[secret]';
 export const TOKEN_VAR = 'OP_SERVICE_ACCOUNT_TOKEN';
 const MIN = 4; // a shorter value is too common a string to mask by its text, so it is refused
@@ -67,16 +70,16 @@ let limitHold = null, limitAlarm = null;
 export const onLimit = fn => { limitAlarm = fn; };
 export const limitHeld = (now = Date.now()) => (limitHold && now < limitHold.until ? limitHold.until : null);
 export const forgetLimit = () => { limitHold = null; reads.length = 0; };
-const limitError = until => Object.assign(new Error(`1Password read refused: the daily read limit is used up; no read is tried before ${new Date(until).toISOString()}`), { retryAt: until, limited: true });
+const limitError = until => Object.assign(new Error(`1Password read refused: the daily read limit is used up; no read is tried before ${clock(until)}`), { retryAt: until, limited: true });
 function holdLimit(message, now) {
   const m = /try again in\s+(\d+)\s*(second|minute|hour)/i.exec(message);
   const ms = m ? Number(m[1]) * { second: 1000, minute: 60_000, hour: 3600_000 }[m[2].toLowerCase()] : HOLD_DEFAULT;
   const until = now + Math.max(ms, 60_000);
   if (limitHold && now < limitHold.until) return limitHold.until;
   limitHold = { until };
-  const text = `1Password's read limit is used up: no 1Password read is tried before ${new Date(until).toISOString()}; steps that need an item wait for it`;
+  const text = `1Password's read limit is used up: no 1Password read is tried before ${clock(until)}; steps that need an item wait for it`;
   console.log(text);
-  limitAlarm?.({ key: 'op-limit', text });
+  limitAlarm?.({ key: 'op-limit', text, until });
   return until;
 }
 
@@ -84,23 +87,99 @@ function holdLimit(message, now) {
 // failure, and `op` is never started, so it cannot ask for the desktop app's unlock. run: the command runner (adapters/exec.mjs).
 // by: the name of this reader, counted with the item name (never a value) for the status.
 export function opReader({ env = process.env, run, timeout = 30_000, by = 'engine', now = Date.now } = {}) {
-  return async ({ vault, item, field }) => {
-    const token = env[TOKEN_VAR] || held;
-    if (!token) throw refused(`no 1Password service account token is set (${TOKEN_VAR}); the engine does not open the 1Password app to ask`);
+  const tokenOf = () => env[TOKEN_VAR] || held;
+  const noToken = () => refused(`no 1Password service account token is set (${TOKEN_VAR}); the engine does not open the 1Password app to ask`);
+  // One call of op with the token alone and stdin closed; `item` names the read for the count, `failed` its failure, never a value.
+  const op = async (token, args, item, failed) => {
     const wait = limitHeld(now());
     if (wait) throw limitError(wait);
-    reads.push({ at: now(), by, item: `${vault} / ${item}` });
+    reads.push({ at: now(), by, item });
     trim(now());
-    const out = await run('op', ['item', 'get', item, '--vault', vault, '--fields', `label=${field}`, '--reveal'], {
+    return run('op', args, {
       env: { PATH: env.PATH ?? '', HOME: env.HOME ?? '', [TOKEN_VAR]: token, OP_BIOMETRIC_UNLOCK_ENABLED: 'false' }, bare: true, input: '', timeout,
     }).catch(e => {
       const msg = mask(e.message).replaceAll(token, MASK);
       if (LIMIT.test(msg)) throw limitError(holdLimit(msg, now()));
-      throw refused(`op could not read ${named({ vault, item, field })}: ${msg}`);
+      throw refused(`${failed}: ${msg}`);
     });
+  };
+  const reader = async ({ vault, item, field }) => {
+    const token = tokenOf();
+    if (!token) throw noToken();
+    const out = await op(token, ['item', 'get', item, '--vault', vault, '--fields', `label=${field}`, '--reveal'], `${vault} / ${item}`, `op could not read ${named({ vault, item, field })}`);
     return String(out).replace(/\r?\n$/, '');
   };
+  // Every item of one vault whose title `want` keeps, as [{ title, fields }]: one read for the vault's list, then one for each kept
+  // item, VAULT_READS at a time. An item `want` drops is never read. A read that fails names the vault, never a value.
+  reader.vault = async (vault, want = () => true) => {
+    const token = tokenOf();
+    if (!token) throw noToken();
+    const json = async (args, item) => {
+      const out = await op(token, args, `${vault} / ${item}`, `op could not read the vault ${vault}`);
+      try { return JSON.parse(String(out)); } catch { throw refused(`op gave no list for the vault ${vault}`); }
+    };
+    const list = await json(['item', 'list', '--vault', vault, '--format', 'json'], '(list)');
+    if (!Array.isArray(list)) throw refused(`op gave no list for the vault ${vault}`);
+    const kept = list.filter(i => typeof i?.id === 'string' && typeof i?.title === 'string' && want(i.title));
+    const out = new Array(kept.length);
+    let next = 0;
+    await Promise.all(Array.from({ length: Math.min(VAULT_READS, kept.length) }, async () => {
+      while (next < kept.length) {
+        const n = next++, i = kept[n];
+        const item = await json(['item', 'get', i.id, '--vault', vault, '--format', 'json', '--reveal'], i.title);
+        out[n] = { title: i.title, fields: Array.isArray(item?.fields) ? item.fields : [] };
+      }
+    }));
+    return out;
+  };
+  return reader;
 }
+// 1Password Connect as the reader (adapters.agent.connect: { host, tokenFile }). With it set the engine reads 1Password only through
+// Connect's HTTP API (the calls of cell/receiver/keys.mjs connectApi) and never starts `op`, also when Connect fails: a failure is a
+// short wait (retryAt) and one alarm that names Connect. The token is read from its file at each read: never from the config, never
+// logged, never given to a step (isEngineToken). The direct read limit hold does not apply: Connect has no such limit.
+let connectHeld = null, connectAlarm = null;
+export const onConnectFault = fn => { connectAlarm = fn; };
+const CONNECT_WAIT = 60_000;
+export const connectFaults = c => (c === undefined ? [] : !c || typeof c !== 'object' || typeof c.host !== 'string' || !/^https?:\/\//.test(c.host) || typeof c.tokenFile !== 'string' || !c.tokenFile.trim()
+  ? ['adapters.agent.connect must be { "host": "http://...", "tokenFile": "<path>" }'] : []);
+export function connectReader({ connect, readFile = p => readFileSync(p, 'utf8'), fetchImpl = fetch, by = 'engine', now = Date.now, timeoutMs = 10_000 } = {}) {
+  const fail = why => {
+    const until = now() + CONNECT_WAIT;
+    const text = `1Password Connect could not be read (${why}); the engine does not read 1Password directly, so steps that need an item wait and try again at ${clock(until)}`;
+    connectAlarm?.({ key: 'op-connect', text });
+    return Object.assign(new Error(`1Password Connect read refused: ${why}`), { retryAt: until, connect: true });
+  };
+  // One read: the token from its file, then fn(api). The message is masked and never holds the token.
+  const withApi = async (item, fn) => {
+    let token;
+    try { token = readFile(connect.tokenFile).trim(); } catch { throw fail('its token file cannot be read'); }
+    if (!token) throw fail('its token file is empty');
+    connectHeld = token;
+    const api = connectApi({ host: connect.host, token, fetchImpl, timeoutMs });
+    reads.push({ at: now(), by, item });
+    trim(now());
+    try { return await fn(api); } catch (e) { throw fail(mask(String(e?.message ?? e)).replaceAll(token, MASK).replace(/\s+/g, ' ').slice(0, 200)); }
+  };
+  const reader = ({ vault, item, field }) => withApi(`${vault} / ${item}`, async api => {
+    const full = await api.named(vault, item);
+    const v = (full?.fields ?? []).find(f => f.label === field)?.value;
+    if (typeof v !== 'string') throw new Error(`no item ${named({ vault, item, field })}`);
+    return v.replace(/\r?\n$/, '');
+  });
+  reader.vault = (vault, want = () => true) => withApi(`${vault} / (vault)`, async api => {
+    const at = await api.items(vault), list = await api.call(at);
+    if (!Array.isArray(list)) throw new Error(`no list for the vault ${vault}`);
+    const kept = list.filter(i => typeof i?.id === 'string' && typeof i?.title === 'string' && want(i.title));
+    return Promise.all(kept.map(async i => { const item = await api.call(`${at}/${encodeURIComponent(i.id)}`); return { title: i.title, fields: Array.isArray(item?.fields) ? item.fields : [] }; }));
+  });
+  return reader;
+}
+// The reader of this engine: Connect when adapters.agent.connect is set, else the 1Password CLI (opReader).
+export const secretReaderOf = ({ connect, ...rest } = {}) => (connect ? connectReader({ connect, by: rest.by, now: rest.now, fetchImpl: rest.fetchImpl, readFile: rest.readFile }) : opReader(rest));
+const VAULT_READS = 4; // the reads of one vault's items that run at once
+// True for the token the engine reads 1Password with: no step gets it, whatever item holds it.
+export const isEngineToken = v => typeof v === 'string' && v !== '' && (v === (process.env[TOKEN_VAR] || held) || v === connectHeld);
 
 // The reader a run gets: it reads only the items its step named, from an allowed vault, and remembers each value to mask it.
 export function guardedReader(list, vaults, reader) {
@@ -121,36 +200,5 @@ export async function secretEnv(list, { vaults = [], reader } = {}) {
   const get = guardedReader(list, vaults, reader);
   const out = {};
   for (const s of list) out[s.env] = await get(s);
-  return out;
-}
-
-// The items a repository's steps may read (adapters.agent.repoSecrets[repo]: [{ env, vault, item, field }]); none set: none. A step
-// gets exactly these for its own run, on this machine or on a Railway cell, and is refused any other item (guardedReader).
-export const grantOf = (grants, repo) => (repo && grants && Object.hasOwn(grants, repo) && Array.isArray(grants[repo]) ? grants[repo] : []);
-// The item the 1Password CLI says it does not hold: the item is missing, which no retry on another machine changes.
-const NO_ITEM = /isn't an item|is not an item|isn.t a field|not found|no item|could not be found|doesn't exist/i;
-export const itemMissing = e => NO_ITEM.test(String(e?.message ?? e));
-// The one question to the owner when an allowed item is not in the vault: it names the sign-in, never a value.
-export function missingQuestion(s, repo) {
-  const what = `${s.vault} / ${s.item}`;
-  return Object.assign(new Error(`the 1Password item ${what} that steps of ${repo ?? 'this repository'} may read does not exist`), {
-    kind: 'fatal', blocked: true, noMove: true,
-    question: {
-      text: `Add the sign-in "${s.item}" to the 1Password vault "${s.vault}"?`.slice(0, 120),
-      body: `Steps of ${repo ?? 'this repository'} may read the item "${s.item}" (field "${s.field}") from the vault "${s.vault}", and the vault holds no such item. The step needs it as ${s.env}. It stays on this machine's queue until the item exists; it does not move to another machine.`,
-      choices: [], files: [], lost: [], class: 'accounts', suggestion: `Add the item "${s.item}" with a field "${s.field}" to "${s.vault}", then answer here.`,
-      evidence: `1Password read of ${what} / ${s.field} found no item. No value was read.`,
-    },
-  });
-}
-// The values of a repository's granted items as { [env]: value }, read once for a run and masked from then on. An item that does
-// not exist ends the step with the one question above. `extra`: the step's own items, read only when the grant holds them too.
-export async function grantedEnv(grant, { vaults = [], reader, repo } = {}) {
-  if (!grant?.length) return {};
-  const get = guardedReader(grant, vaults, reader);
-  const out = {};
-  for (const s of grant) {
-    try { out[s.env] = await get(s); } catch (e) { throw itemMissing(e) ? missingQuestion(s, repo) : e; }
-  }
   return out;
 }

@@ -1,6 +1,6 @@
 // The why step of the proof check: it runs only when the count leaves a proof red (its
-// check-in of this run a miss after the target held, a miss whose trigger cannot come again, a Clock proof that never met in
-// NEVER_MET check-ins in a row, or unread), in the same session as the read step, on the work stream's build model. The session finds out why
+// check-in of this run a miss after the target held, a miss whose trigger cannot come again, a Clock proof that missed
+// NEVER_MET check-ins in a row with no fix open, or unread), in the same session as the read step, on the work stream's build model. The session finds out why
 // and picks exactly one of four for each red proof; this file acts on the pick. The session investigates and files; it never writes
 // a fix itself: a fix goes through a build ticket, with a pull request and CI.
 //   - not-yet: the value still moves toward the target. Nothing is filed; the proof waits for its next trigger, or, when its trigger
@@ -8,7 +8,7 @@
 //   - work: work is missing or broke. One build ticket is filed under the line (src/fixes.mjs, kind `proof`). It locks the proof
 //     (src/proof-look.mjs lockOn) until it is done; then the proof is checked again at once (src/proof-look.mjs recheckOn).
 //   - unread: the source is down or out of reach. The check-in is unread with the reason, and the next trigger tries again. A ticket
-//     is filed only when the same reason (src/stage.mjs faultOf) repeats on the next why.
+//     is filed only when the same reason repeats for as many reads as any unread proof (src/proof-unread.mjs runDue).
 //   - wrong: a bad source or target. The session gives the corrected typed proof, saved through the edit route's one writer
 //     (src/proof-write.mjs writeProofs, by `proof-check`). A tighter target saves; a looser one is one question to the owner, and his
 //     "Loosen it" saves it (settleLoosens).
@@ -21,13 +21,16 @@
 // once for each build ticket that lands and still leaves a miss (`missed after fix`), and once when a proof that had held breaks. The
 // session gets each open ticket under the line (id, title, stage, text) and the fixes done, and a work pick there names every open ticket it
 // read (`read`) and what none of them covers (`gap`); the engine then files that gap once, also while an earlier fix of the line is open.
+// A red proof after a merge names the merge: each red entry carries `merged`, the last build ticket under the line whose pull request
+// merged before the red read (lastMerged), and a `proof` fix filed for it says so. A ticket closes when its work merges, so
+// the read after the merge is the first that can see what the change did: the session and the fix both start from that ticket.
 import { writeFix, fixEnded, coveredBy, linkLine, openIn } from './fixes.mjs';
 import { writeProofs, proofsFaults } from './proof-write.mjs';
 import { proveLines } from './proof-watch.mjs';
-import { meets, valueOf, sourceText, withEngine, redWhileOpen, fixesDone, lockOf } from './proof-typed.mjs';
+import { meets, valueOf, restartOf, sourceText, withEngine, redWhileOpen, fixesDone, lockOf } from './proof-typed.mjs';
 import { raise } from './questions.mjs';
-import { faultOf } from './stage.mjs';
 import { recheckOn, ticketsUnder, ownFixes } from './proof-look.mjs';
+import { fileUnreadFix, UNREAD_FIX_AFTER, takeReview, noteFix } from './proof-unread.mjs';
 import { stalled } from './proof-panel.mjs';
 import { spent, triggerOf, nextClock, MAX_GAP } from './proof-schedule.mjs';
 
@@ -35,10 +38,11 @@ export const WHY_INDEX = 'index/proof-why.md';
 export const PICKS = ['not-yet', 'work', 'unread', 'wrong'];
 export const LOOSEN = 'Loosen it', KEEP = 'Keep it';
 const lid = (outcome, l) => `${outcome}:${l.key ?? `#${l.line}`}`;
-const UNREAD = 'proofwhy:unread:', LOOSE = 'proofwhy:loosen:', FIXED = 'proofwhy:fixed:';
-// A Clock proof that misses this many check-ins in a row and has never met its target is red: it would else wait for ever.
+const LOOSE = 'proofwhy:loosen:', FIXED = 'proofwhy:fixed:';
+// A Clock proof that misses this many check-ins in a row with no fix open is red, whether or not it met its target before: it would else
+// wait for ever.
 export const NEVER_MET = 3;
-const BROKE = 'proofwhy:broke:', NOTYET = 'proofwhy:notyet:';
+const BROKE = 'proofwhy:broke:', NOTYET = 'proofwhy:notyet:', KEEPS_MISSING = new Set(['never met', 'still missed']);
 // The characters of ticket text that go to the why step, over all its open tickets, so its output stays under the policy's outputCap (src/policy.mjs).
 export const TEXT_BUDGET = 24000, TEXT_EACH = 2000;
 
@@ -57,7 +61,7 @@ export function openProofTicket(db, outcome, l) {
 // got: the check-ins of this run, by line. A proof is red when this run's check-in could not be read, or
 // when it misses the target after the one before it met (a window that held broke), or when it misses and its trigger cannot come
 // again (a "proof met" that already happened: nothing would check it again), or when it is a Clock proof that missed NEVER_MET
-// check-ins in a row and never met, or an Event proof that never met and whose value has not moved for 14 days (unless a ticket a proof filed under the line is still open). A met line and a locked one are
+// check-ins in a row (`never met`, or `still missed` when it met once before), or an Event proof that never met and whose value has not moved for 14 days (unless a ticket a proof filed under the line is still open). A met line and a locked one are
 // never red.
 export function redOf(db, outcome, got) {
   const out = [];
@@ -65,22 +69,27 @@ export function redOf(db, outcome, got) {
     const c = got.get(l.line);
     if (!c || !l.proof || l.state === 'met' || l.mark?.state === 'met') continue; // a met line, also one waiting at the close gate
     if (l.mark?.lock || l.mark?.state === 'locked') { const r = redWhileOpen(l.proof) && afterFix(db, outcome, l, c); if (r) out.push(r); continue; }
-    const from = l.mark?.from ?? null, ins = db.checkIns(outcome, l.line);
+    const from = restartOf(l), ins = db.checkIns(outcome, l.line);
     const values = ins.filter(x => (from == null || x.made > from) && x.unread !== true && x.value != null), hit = x => meets(l.proof.target, valueOf(l.proof.target, x.value));
     const clock = triggerOf(l)?.clock, every = clock ? nextClock({ ...clock, at: null }, 0) : 0;
     // A clock proof is compared over its own interval, so the extra readings between (MAX_GAP) neither hide a break nor make one.
     const before = every > MAX_GAP ? values.filter(x => x.made <= values.at(-1)?.made - every * 0.9).at(-1) : values.at(-2);
     const broke = c.unread !== true && values.length > 1 && !hit(values.at(-1)) && !!before && hit(before);
     const missed = c.unread !== true && c.value != null && !hit(c) && (spent(db, outcome, l) || fixedAndRed(db, outcome, l));
-    // Extra readings do not bring "never met" forward: the misses must span the intervals the proof names.
-    const never = c.unread !== true && c.value != null && !!clock && values.length >= NEVER_MET && values.at(-1).made - values[0].made >= (NEVER_MET - 1) * every * 0.9
-      && !values.some(hit) && !openProofTicket(db, outcome, l);
+    // The misses since the last reading that met. Extra readings do not bring this forward: they must span the intervals the proof names.
+    const run = values.slice(values.findLastIndex(hit) + 1);
+    const still = c.unread !== true && c.value != null && !!clock && run.length >= NEVER_MET && run.at(-1).made - run[0].made >= (NEVER_MET - 1) * every * 0.9
+      && !openProofTicket(db, outcome, l);
+    // A reading that met ends the last not-yet verdict: the same miss later is a new one.
+    if (c.unread !== true && c.value != null && hit(c)) db.kvDelete(NOTYET + lid(outcome, l));
     // An event proof gets no clock's word: it is stuck when it never met and has read one same value for STALLED_DAYS. "Proof met" comes once, so `missed` names that one.
     const stuck = c.unread !== true && c.value != null && !!triggerOf(l)?.event && triggerOf(l).event !== 'proof-met' && values.length >= NEVER_MET
       && !values.some(hit) && !!stalled(values, 'target', db.now()) && !openProofTicket(db, outcome, l);
     // A typed source code could not read is stored unread with its reason and starts no agent: only a judged-text answer goes to why.
-    const codeUnread = c.unread === true && l.proof.source?.type !== 'judged-text';
-    const state = codeUnread ? null : c.unread === true ? 'unread' : broke ? 'broke' : missed ? 'missed' : never || stuck ? 'never met' : null;
+    // Except a line whose earlier fix ended while the source still fails (src/proof-unread.mjs): it goes once, with the earlier fixes.
+    const earlier = c.unread === true && l.proof.source?.type !== 'judged-text' ? takeReview(db, outcome, l) : null;
+    const codeUnread = c.unread === true && l.proof.source?.type !== 'judged-text' && !earlier;
+    const state = codeUnread ? null : c.unread === true ? 'unread' : broke ? 'broke' : missed ? 'missed' : still && values.some(hit) ? 'still missed' : still || stuck ? 'never met' : null;
     const open = openUnder(db, outcome, l);
     if (open.length && state !== 'unread') {
       const r = afterFix(db, outcome, l, c);
@@ -88,14 +97,15 @@ export function redOf(db, outcome, got) {
       if (state !== 'broke' || !freshBreak(db, outcome, l, before)) continue;
     }
     if (!state) continue;
-    // A never-met proof whose value is the one its last not-yet verdict read has nothing new for a paid session.
-    if (state === 'never met' && db.kv(NOTYET + lid(outcome, l)) === JSON.stringify(c.value)) continue;
+    // A proof that keeps missing with the value its last not-yet verdict read has nothing new for a paid session.
+    if (KEEPS_MISSING.has(state) && db.kv(NOTYET + lid(outcome, l)) === JSON.stringify(c.value)) continue;
     out.push({ line: l.line, ...(l.key ? { key: l.key } : {}), text: l.text, state,
-      reason: state === 'unread' ? c.reason ?? 'the source could not be read' : state === 'broke' ? `the check-in gave ${values.at(-1).value} after an earlier one met the target`
+      ...(earlier && { earlier: earlier.fixes, cause: earlier.cause }),
+      reason: state === 'unread' ? `${c.reason ?? 'the source could not be read'}${earlier ? `; ${earlier.fixes.map(x => x.id).join(', ')} finished and the source still cannot be read for the same cause: say whether the proof is wrong (pick wrong, with the corrected proof) or work is missing (pick work, one ticket that names each earlier fix and what it missed)` : ''}` : state === 'broke' ? `the check-in gave ${values.at(-1).value} after an earlier one met the target`
         : state === 'missed' ? (spent(db, outcome, l) ? `the check-in gave ${c.value}, which misses the target, and its trigger ("proof met" of ${l.proof.trigger.line}) cannot come again`
           : `the check-in gave ${c.value}, which misses the target, and every fix ticket under the line is done, so nothing will wake this event proof again`)
-        : `the last ${NEVER_MET} check-ins gave ${values.slice(-NEVER_MET).map(x => x.value).join(', ')}, and no check-in has met the target`,
-      source: sourceText(l.proof), proof: l.proof, open, fixesDone: fixesDone(ticketsUnder(db, outcome, l.line), l.line).map(t => t.id),
+        : `the last ${NEVER_MET} check-ins gave ${values.slice(-NEVER_MET).map(x => x.value).join(', ')}, and ${state === 'still missed' ? 'none met the target, though an earlier one did' : 'no check-in has met the target'}`,
+      source: sourceText(l.proof), proof: l.proof, open, fixesDone: fixesDone(ticketsUnder(db, outcome, l.line), l.line).map(t => t.id), ...mergedOf(db, outcome, l, c),
       checkIns: ins.slice(-6).map(x => ({ ...(x.unread ? { unread: true, reason: x.reason ?? null } : { value: x.value }), made: new Date(x.made).toISOString() })) });
   }
   // The open build tickets of the whole outcome go with each red proof: a fix one of them covers is never filed again under this line.
@@ -121,6 +131,21 @@ export function fixedAndRed(db, outcome, l) {
   return fixesDone(under, l.line).length > 0 && !lockOf(under, l.line).locked;
 }
 
+// The last build ticket under line `l` whose pull request merged at or before `before`: { ticket, number, repo, at }, or null. Only a
+// stored GitHub merge counts (its event holds the number and repository), so the fix never names a number the engine did not read.
+export function lastMerged(db, outcome, l, before = db.now()) {
+  const done = fixesDone(ticketsUnder(db, outcome, l.line), l.line).map(t => t.id);
+  if (!done.length) return null;
+  let last = null;
+  for (const e of db.eventsOf(done)) {
+    const n = Number(e.payload?.number);
+    if (e.type !== 'pr.merged' || !done.includes(e.ticket) || !Number.isInteger(n) || n <= 0 || e.at > before) continue;
+    if (!last || e.at >= last.at) last = { ticket: e.ticket, number: n, repo: typeof e.payload?.repo === 'string' ? e.payload.repo : null, at: e.at };
+  }
+  return last;
+}
+const mergedOf = (db, outcome, l, c) => { const m = lastMerged(db, outcome, l, c?.made ?? db.now()); return m ? { merged: { ...m, at: new Date(m.at).toISOString() } } : {}; };
+
 // The open build tickets under line `l`, as { id, title, stage, text }: the work a new fix must not repeat.
 const openUnder = (db, outcome, l) => ticketsUnder(db, outcome, l.line).filter(t => lockOf([t], l.line).locked).map(t => ({ id: t.id, title: t.title ?? '', stage: t.stage ?? null, text: String(t.body ?? '') }));
 
@@ -128,14 +153,14 @@ const openUnder = (db, outcome, l) => ticketsUnder(db, outcome, l.line).filter(t
 // has seen yet: its red entry, or null. Each merged fix makes the line red once; the open tickets under the line go with it.
 function afterFix(db, outcome, l, c) {
   if (c.unread === true || c.value == null || meets(l.proof.target, valueOf(l.proof.target, c.value))) return null;
-  const k = FIXED + lid(outcome, l), seen = JSON.parse(db.kv(k) ?? '[]'), done = fixesDone(ticketsUnder(db, outcome, l.line), l.line).map(t => t.id);
+  const k = FIXED + lid(outcome, l), seen = (db.kvJson(k) ?? []), done = fixesDone(ticketsUnder(db, outcome, l.line), l.line).map(t => t.id);
   const fresh = done.filter(id => !seen.includes(id));
   if (!fresh.length) return null;
-  db.kv(k, JSON.stringify(done));
+  db.kvJson(k, done);
   const open = openUnder(db, outcome, l);
   return { line: l.line, ...(l.key ? { key: l.key } : {}), text: l.text, state: 'missed after fix',
     reason: `the check-in gave ${c.value}, which misses the target, after ${fresh.join(', ')} merged under the line; ${open.length} build ticket${open.length === 1 ? '' : 's'} under it ${open.length === 1 ? 'is' : 'are'} still open`,
-    source: sourceText(l.proof), proof: l.proof, fixed: fresh, open, fixesDone: done,
+    source: sourceText(l.proof), proof: l.proof, fixed: fresh, open, fixesDone: done, ...mergedOf(db, outcome, l, c),
     checkIns: db.checkIns(outcome, l.line).slice(-6).map(x => ({ ...(x.unread ? { unread: true, reason: x.reason ?? null } : { value: x.value }), made: new Date(x.made).toISOString() })) };
 }
 
@@ -209,19 +234,17 @@ export async function explainRed(db, run, ticket, outputs, adapters = {}, rules 
     const l = db.lines(id).find(x => x.line === r.line), w = got.get(r.line);
     if (!l?.proof) continue;
     if (after(r)) w.covered = took.get(w.covered) ?? null;
-    if (w.pick !== 'unread') db.kvDelete(UNREAD + lid(id, l));
     const done = { line: l.line, pick: w.pick };
-    if (w.pick === 'not-yet' && r.state === 'never met') db.kv(NOTYET + lid(id, l), JSON.stringify(db.checkIns(id, l.line).at(-1)?.value ?? null));
+    if (w.pick === 'not-yet' && KEEPS_MISSING.has(r.state)) db.kvJson(NOTYET + lid(id, l), db.checkIns(id, l.line).at(-1)?.value ?? null);
     if (w.pick === 'not-yet') note(db, id, run, l, `Line ${l.line} is red (${r.reason}), and its proof check found it is not yet met: ${w.reason}. ${r.state === 'missed' ? 'Its trigger cannot come again, so it is checked again once a day until it is met.' : 'It waits for its next trigger.'}`);
-    if (w.pick === 'work') { Object.assign(done, await fileWork(db, adapters, id, run, l, r, w.ticket, w.reason, w.covered, w.gap)); took.set(l.line, done.filed ?? done.linked ?? done.open); delete done.open; }
+    if (w.pick === 'work' && r.earlier?.length) w.ticket.body += `\n\nEarlier fixes of this line that finished and did not help: ${r.earlier.map(x => `${x.id} (${x.title})`).join('; ')}.`;
+    if (w.pick === 'work') { Object.assign(done, await fileWork(db, adapters, id, run, l, r, w.ticket, w.reason, w.covered, w.gap)); took.set(l.line, done.filed ?? done.linked ?? done.open); delete done.open; if (done.filed && r.earlier) noteFix(db, id, l, done.filed, r.cause); }
     if (w.pick === 'unread') {
       if (r.state !== 'unread' && !l.mark?.lock) db.addCheckIns(id, l.line, [{ unread: true, reason: w.reason, made: db.now(), source: sourceText(l.proof) }]);
-      const same = db.kv(UNREAD + lid(id, l)) === faultOf(w.reason);
-      db.kv(UNREAD + lid(id, l), faultOf(w.reason));
-      if (same) done.filed = (await fileWork(db, adapters, id, run, l, r, { title: `Fix: ${l.text}: its source cannot be read`,
-        body: [`The proof of line ${l.line} ("${l.text}") reads ${r.source}, and two proof checks in a row could not read it for the same reason: ${w.reason}.`,
-          'Find why the source cannot be read and fix that.', '', 'Done when:', `- The proof check of line ${l.line} reads its source again.`].join('\n') }, w.reason)).filed;
-      else note(db, id, run, l, `Line ${l.line}'s source could not be read: ${w.reason}. The next trigger tries again; the same reason again files a ticket.`);
+      // The fix waits for the same count as every unread proof (src/proof-unread.mjs runDue), never two reads.
+      const fixId = await fileUnreadFix(db, adapters, id, l, run, l.proof.readOn, rules.filing?.alarms);
+      if (fixId) done.filed = fixId;
+      else note(db, id, run, l, `Line ${l.line}'s source could not be read: ${w.reason}. The next trigger tries again; the same reason in ${UNREAD_FIX_AFTER} reads in a row files a ticket.`);
     }
     if (w.pick === 'wrong') Object.assign(done, await fixProof(db, adapters, rules, id, run, l, w));
     out.push(done);
@@ -252,7 +275,8 @@ async function fileWork(db, adapters, outcome, run, l, r, t, reason, covered = n
     note(db, outcome, run, l, `Line ${l.line} is red (${r.reason}): ${reason}. ${had} is open in this outcome and already covers the cause, so nothing new is filed: line ${l.line} is linked to ${on}. ${PROOF_TICKET_RULE}`);
     return { filed: null, linked: on };
   }
-  const { id, reused } = await writeFix(db, adapters, 'proof', { outcome, l, run, gap: gapKey, title: t.title, repo: t.repo ?? null, body: `${t.body}\n\nThe proof check of ${outcome} filed this ticket: line ${l.line} is red (${r.reason}). ${PROOF_TICKET_RULE}` });
+  const { id, reused } = await writeFix(db, adapters, 'proof', { outcome, l, run, gap: gapKey, title: t.title, repo: t.repo ?? null, merged: r.merged ?? null,
+    body: `${t.body}\n\nThe proof check of ${outcome} filed this ticket: line ${l.line} is red (${r.reason}). ${PROOF_TICKET_RULE}` });
   if (reused) { note(db, outcome, run, l, `Line ${l.line} is red (${r.reason}): ${reason}. ${id} already holds this gap, so nothing more is filed.`); return { filed: null, open: id }; }
   recheckOn(db, outcome, l);
   note(db, outcome, run, l, `Line ${l.line} is red (${r.reason}): ${reason}. ${id} is filed under the line. ${PROOF_TICKET_RULE}`);
@@ -275,7 +299,7 @@ async function fixProof(db, adapters, rules, outcome, run, l, w) {
         { label: KEEP, description: `The proof of line ${l.line} stays as it is.` }],
       suggestion: KEEP, evidence: [w.reason, ...e.faults], watch: [l.line], class: 'owner' }, adapters, rules);
     // The looser proof waits with the question's round; another question that was already open takes no proposal.
-    if (db.openQuestion(outcome)?.round === round && /^Loosen the proof of line/.test(db.openQuestion(outcome).body?.text ?? '')) db.kv(`${LOOSE}${outcome}:${round}`, JSON.stringify({ line: l.line, proof: w.proof }));
+    if (db.openQuestion(outcome)?.round === round && /^Loosen the proof of line/.test(db.openQuestion(outcome).body?.text ?? '')) db.kvJson(`${LOOSE}${outcome}:${round}`, { line: l.line, proof: w.proof });
     note(db, outcome, run, l, `Line ${l.line}'s proof was wrong: ${w.reason}. The fix loosens it, so the owner is asked (question ${round}).`);
     return { asked: round };
   }
@@ -287,7 +311,7 @@ export function settleLoosens(db, { machines } = {}) {
     const [outcome, round] = [k.slice(LOOSE.length, k.lastIndexOf(':')), Number(k.slice(k.lastIndexOf(':') + 1))];
     const a = db.entries(outcome, 'answer').find(x => x.round === round);
     if (!a) continue;
-    const p = JSON.parse(db.kv(k));
+    const p = db.kvJson(k);
     db.kvDelete(k);
     if (a.body?.choice === LOOSEN) writeProofs(db, outcome, [{ line: p.line, proof: p.proof }], { machines, by: 'owner' });
   }

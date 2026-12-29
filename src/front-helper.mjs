@@ -6,17 +6,17 @@
 // no read transaction stays open and the write-ahead file can shrink. After a change it asks the engine for each kept read again, one
 // at a time, and sends each answer as it comes with the change number the engine gave it.
 import { parentPort, workerData } from 'node:worker_threads';
-import { DatabaseSync } from 'node:sqlite';
+import { openReader } from './db.mjs';
 import { request } from 'node:http';
 import { sleep } from './time.mjs';
+import { createSampler, readConsistent, streamParser } from './front-sample.mjs';
 
-const { db: dbPath, socket, token, everyMs = 250, minGapMs = 250 } = workerData;
+const { db: dbPath, socket, token, everyMs = 250, minGapMs = 250, sampleMs = 60_000 } = workerData;
 let db = null, version = null, wanted = new Map(), running = false, again = false, timer = null, lastRound = 0;
 
 const version$ = () => {
   try {
-    db ??= new DatabaseSync(dbPath, { readOnly: true });
-    db.exec('PRAGMA busy_timeout=250');
+    db ??= openReader(dbPath, 250);
     return db.prepare('PRAGMA data_version').get().data_version;
   } catch { try { db?.close(); } catch {} db = null; return null; }
 };
@@ -58,10 +58,48 @@ function look() {
 }
 
 parentPort.on('message', m => {
-  if (m.type === 'want') { wanted.set(m.key, m.path); if (wanted.size > 40) wanted.delete(wanted.keys().next().value); round(); }
+  if (m.type === 'want') { wanted.set(m.key, m.path); if (wanted.size > 16) wanted.delete(wanted.keys().next().value); round(); }
   else if (m.type === 'drop') wanted.delete(m.key);
   else if (m.type === 'wake') round();
   else if (m.type === 'stop') { clearTimeout(timer); try { db?.close(); } catch {} process.exit(0); }
 });
 look();
 parentPort.postMessage({ type: 'up' });
+
+// The live sample of the `reader` change (src/front-sample.mjs): the stream applied to a held board, compared with a full read on a
+// fresh connection at most once in `sampleMs`. Each reading goes to the front, which gives it to the engine's trial guard.
+const fresh = path => new Promise((ok, no) => {
+  const req = request({ socketPath: socket, path, method: 'GET', agent: false, headers: { host: '127.0.0.1', authorization: `Bearer ${token}`, connection: 'close', 'accept-encoding': 'identity' }, timeout: 60_000 }, res => {
+    const parts = [];
+    res.on('data', c => parts.push(c));
+    res.on('end', () => ok({ change: Number(res.headers['x-change']) || 0, body: Buffer.concat(parts).toString() }));
+    res.on('error', no);
+  });
+  req.on('timeout', () => req.destroy(new Error('timeout')));
+  req.on('error', no);
+  req.end();
+});
+const readAll = () => readConsistent(async offset => { const a = await fresh(`/api/tickets?limit=1000&offset=${offset}`); return { change: a.change, rows: JSON.parse(a.body) }; });
+if (sampleMs > 0) {
+  const sampler = createSampler({ read: readAll, peek: async () => (await fresh('/api/tickets?limit=1')).change });
+  const listen = () => {
+    const req = request({ socketPath: socket, path: '/api/stream', method: 'GET', headers: { host: '127.0.0.1', authorization: `Bearer ${token}` } }, res => {
+      const feed = streamParser((id, event, data) => sampler.apply(id, event, data));
+      sampler.reconnected().catch(() => {});
+      res.setEncoding('utf8');
+      res.on('data', feed);
+      res.on('end', () => setTimeout(listen, 1000).unref());
+      res.on('error', () => {});
+    });
+    req.on('error', () => setTimeout(listen, 1000).unref());
+    req.end();
+  };
+  (async () => { try { await sampler.fill(); } catch {} listen(); })();
+  // A sample on a big board can outlast `sampleMs`: the next one waits for it, so two samples never share the held board's marks.
+  let sampling = false;
+  setInterval(async () => {
+    if (sampling) return;
+    sampling = true;
+    try { const r = await sampler.sample(); if (r) parentPort.postMessage({ type: 'reading', ...r }); } catch { /* a busy engine is no fault of the front */ } finally { sampling = false; }
+  }, sampleMs).unref();
+}

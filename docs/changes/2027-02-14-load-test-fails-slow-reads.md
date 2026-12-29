@@ -1,0 +1,1 @@
+The load test of the live board now fails the gate when a read's slowest 1 in 100 waits over the limit in two windows in a row, so one stall of a shared runner does not fail it; a save is printed, not enforced.

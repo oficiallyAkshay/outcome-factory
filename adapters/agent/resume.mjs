@@ -2,6 +2,7 @@
 // from ./worktree.mjs open (local and remote copies, main taken in); this file puts the kept files back, builds the handover the prompt
 // holds with no model call, and writes the `resumed:<run>:<n>` entry. The daily test stop (src/stops-unsaved.mjs) runs the same path.
 import { fenced } from './fence.mjs';
+import { recordMoved } from './fold-saved.mjs';
 import { copyFileSync, existsSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { RUN_FOLDERS } from '../../src/documents.mjs';
@@ -133,14 +134,11 @@ export async function resumeStart({ db, wt, run, ticket, note, saved = db ? newe
   if (info.rewritten && db?.rewriteEntry) {
     const map = new Map(info.rewritten.from.length === info.rewritten.to.length ? info.rewritten.from.map((c, i) => [c, info.rewritten.to[i]]) : []);
     const tip = info.rewritten.from.at(-1);
+    const now = c => map.get(c) ?? (c === tip ? info.rewritten.to.at(-1) : c);
+    // Every saved entry of the ticket follows, not only the newest: an older entry is the way back when the newest one is lost.
+    recordMoved(db, ticket.id, now);
     const row = db.entries(ticket.id, 'saved').find(e => e.key === saved.key);
-    if (row) {
-      const body = { ...row.body };
-      body.commits = (body.commits ?? []).map(c => map.get(c) ?? c);
-      if (body.head && (map.has(body.head) || body.head === tip)) body.head = map.get(body.head) ?? info.rewritten.to.at(-1);
-      db.rewriteEntry(saved.key, body);
-      saved = { ...saved, commits: body.commits, head: body.head };
-    }
+    if (row) saved = { ...saved, commits: row.body.commits, head: row.body.head };
   }
   const restored = restoreKept(path, saved, copy ? { copy } : {});
   const before = db?.entries?.(ticket.id, 'resumed').filter(e => e.body.run === run) ?? [];
@@ -152,11 +150,17 @@ export async function resumeStart({ db, wt, run, ticket, note, saved = db ? newe
   const body = { run, saved: saved.key, start: info.head, handover, how: 'handover', holds, notes: notesHow(saved), ...(db && { why: unbegunWhy(db, ticket.id, saved) }), ...(!holds && { heldNot: restored.missing.length ? `kept files could not be put back: ${list(restored.missing, 5)}` : 'the saved head is not part of the start' }) };
   let entry = null;
   if (db && !again) {
-    entry = { ticket: ticket.id, kind: 'resumed', key: `resumed:${run}:${before.length + 1}`, body };
-    db.addEntry(entry);
+    entry = writeResumed(db, ticket.id, run, body);
     nameOlder(db, ticket, run, saved, handover);
   }
   return { path, handover: again ? null : handover, entry: entry ?? { body }, restored };
+}
+
+// The one writer of a `resumed` entry: the key counts the run's entries, and the body takes its defaults (no start, the handover way, holds).
+export function writeResumed(db, ticket, run, body) {
+  const entry = { ticket, kind: 'resumed', key: `resumed:${run}:${db.entries(ticket, 'resumed').filter(e => e.body.run === run).length + 1}`, body: { run, saved: null, start: null, how: 'handover', holds: true, ...body } };
+  db.addEntry(entry);
+  return entry;
 }
 
 // Every earlier saved stop of the ticket that no start names is named by this start too, so a stop saved after a newer one (or while a
@@ -165,7 +169,7 @@ function nameOlder(db, ticket, run, saved, handover) {
   const all = db.entries(ticket.id, 'resumed');
   for (const e of db.entries(ticket.id, 'saved')) {
     if (e.key === saved.key || e.body.run === run || all.some(r => r.body.saved === e.key)) continue;
-    db.addEntry({ ticket: ticket.id, kind: 'resumed', key: `resumed:${run}:${db.entries(ticket.id, 'resumed').filter(x => x.body.run === run).length + 1}`, body: { run, saved: e.key, start: null, handover, how: 'handover', holds: true, why: 'a later saved stop of the ticket carries this work on', notes: notesHow(saved) } });
+    writeResumed(db, ticket.id, run, { saved: e.key, handover, why: 'a later saved stop of the ticket carries this work on', notes: notesHow(saved) });
   }
 }
 
@@ -177,8 +181,7 @@ export async function resumeFolder({ db, run, ticket, folder, saved = newestSave
   const handover = handoverText({ saved, info: {}, restored, changed: { instructions, ticket, ticketChanged: !!(saved.at && ticket.updated && ticket.updated > saved.at) }, last });
   const body = { run, saved: saved.key, start: null, handover, how: 'handover', holds: restored.missing.length === 0, notes: notesHow(saved), why: unbegunWhy(db, ticket.id, saved), ...(restored.missing.length && { heldNot: `kept files could not be put back: ${list(restored.missing, 5)}` }) };
   if (before.some(e => e.body.saved === saved.key)) return { handover: null, entry: null, restored };
-  const entry = { ticket: ticket.id, kind: 'resumed', key: `resumed:${run}:${before.length + 1}`, body };
-  db.addEntry(entry);
+  const entry = writeResumed(db, ticket.id, run, body);
   nameOlder(db, ticket, run, saved, handover);
   return { handover, entry, restored };
 }
@@ -219,9 +222,7 @@ export function cutSessionOf(sessions, proofs, { step, machine, runs, before = n
 export function ensureResumed({ db, run, ticket, saved, instructions = [], last = null }) {
   if (!saved || db.entries(ticket.id, 'resumed').some(e => e.body.saved === saved.key)) return null;
   const handover = handoverText({ saved, changed: { instructions, ticket, ticketChanged: !!(saved.at && ticket.updated && ticket.updated > saved.at) }, last });
-  const entry = { ticket: ticket.id, kind: 'resumed', key: `resumed:${run}:${db.entries(ticket.id, 'resumed').filter(e => e.body.run === run).length + 1}`, body: { run, saved: saved.key, start: null, handover, how: 'handover', holds: true, notes: notesHow(saved), why: unbegunWhy(db, ticket.id, saved) } };
-  db.addEntry(entry);
-  return entry;
+  return writeResumed(db, ticket.id, run, { saved: saved.key, handover, notes: notesHow(saved), why: unbegunWhy(db, ticket.id, saved) });
 }
 
 // The `resumed` entry of this run that holds the start: its body is changed in place (`how: session`, or why the session was not continued).

@@ -1,0 +1,1 @@
+An old Spillproof pin pull request that is armed but still open is now read: one behind its base is updated, one that is clean merges now, one in conflict is closed so a fresh one opens, and any other state is named in the pin alarm instead of leaving it with no reason.

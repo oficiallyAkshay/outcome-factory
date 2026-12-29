@@ -3,41 +3,80 @@
 // engine's key-value store. `questions check chat-opens` reads them (docs/reference/questions.md); nothing else changes them.
 // A planted press (planted: true) is one the engine drove itself on a planted question (src/chat-plant.mjs).
 import { randomBytes } from 'node:crypto';
+import { kindOf } from './chat-kinds.mjs';
+import { PLANTED_OPEN, isPlanted, plantedOf } from './chat-planted.mjs';
 
 const PREFIX = 'chat-press:';
-export const PLACES = ['needs', 'graph', 'mac'];
-export const OUTCOMES = ['ready', 'closed', 'failed'];
+export const PLACES = ['needs', 'graph', 'mac', 'outcome'];
+// The press of any kind that has a contract (src/chat-kinds.mjs): { kind, id, place, version?, at } and its end, kept beside the question records.
+const ANY = 'chats-press:';
+// `left`: the owner closed the chat or left before the field worked, inside 10 seconds. It is stored and adds nothing (src/chats-opens.mjs).
+export const OUTCOMES = ['ready', 'closed', 'failed', 'left'];
 export const FAST_MS = 2000; // a good press ends within this time
 export const WAIT_MS = 10_000; // a start with no end after this time is a failed press
 const KEEP_MS = 30 * 86_400_000;
-export const PLANTED_PREFIX = 'planted-chat-';
-export const PLANTED_OPEN = `${PLANTED_PREFIX}open`;
-export const PLANTED_CLOSED = `${PLANTED_PREFIX}closed`;
-export const isPlanted = ticket => String(ticket ?? '').startsWith(PLANTED_PREFIX);
+export { PLANTED_OPEN, isPlanted };
+// The test objects of the live runs, and the sessions a run or a review started: a press on them is stored as a test press, which no count reads.
+export const TEST_OBJECTS = ['press-test', 'planted-pages'];
+export const TEST_SESSIONS = ['run', 'review'];
+const isTest = (b, target) => b?.test === true || TEST_SESSIONS.includes(b?.session) || TEST_OBJECTS.includes(target);
 
 export class PressError extends Error { constructor(status, message) { super(message); this.status = status; } }
 
-// The start of a press: { ticket, place, planted?, held? }. Returns { id, at }.
+// The start of a press: { kind?, id? | ticket, place, version?, planted?, held? }. A kind other than question has its contract and its object.
+// A press on a question is stored in the question record (read by `questions check chat-opens`) and in the record of every kind.
+// Returns { id, at }.
 export function pressStart(db, b, now = db.now()) {
-  const ticket = typeof b?.ticket === 'string' ? b.ticket.trim() : '';
-  if (!ticket) throw new PressError(400, 'a ticket is required');
+  const kind = typeof b?.kind === 'string' && b.kind ? b.kind : 'question';
+  const target = typeof (b?.id ?? b?.ticket) === 'string' ? (b.id ?? b.ticket).trim() : '';
+  if (!target) throw new PressError(400, kind === 'question' ? 'a ticket is required' : 'an id is required');
   if (!PLACES.includes(b?.place)) throw new PressError(400, `place is one of ${PLACES.join(', ')}`);
-  const planted = isPlanted(ticket);
-  if (!planted && !db.ticket(ticket)) throw new PressError(404, 'no ticket');
+  const version = b?.version === undefined ? null : String(b.version).slice(0, 40);
   const id = `${now}-${randomBytes(3).toString('hex')}`;
-  const open = planted ? ticket === PLANTED_OPEN : !!db.openQuestion(ticket);
-  db.kv(`${PREFIX}${id}:start`, JSON.stringify({ ticket, place: b.place, planted, held: b.held === true, open, at: now }));
+  const test = isTest(b, target), planted = isPlanted(target);
+  // The record of every kind: the object, the place, the panel version, whether the object was open at the press, and whether it is a planted or a test press.
+  const any = open => db.kvJson(`${ANY}${id}:start`, { kind, id: target, place: b.place, version, held: b.held === true, open, planted, test, at: now });
+  if (kind !== 'question') {
+    const c = kindOf(kind);
+    if (!c) throw new PressError(400, `no chat for the kind ${kind}`);
+    const state = planted ? (target === plantedOf(kind).open || target === plantedOf(kind).closed ? { closed: target === plantedOf(kind).closed } : null) : c.closed(db, target);
+    if (!state) throw new PressError(404, `no such ${c.noun}`);
+    any(!state.closed);
+    return { id, at: now };
+  }
+  if (!planted && !db.ticket(target)) throw new PressError(404, 'no ticket');
+  const open = planted ? target === PLANTED_OPEN : !!db.openQuestion(target);
+  // A test press is never in the question record: the question check reads that record and counts none of them.
+  if (!test) db.kvJson(`${PREFIX}${id}:start`, { ticket: target, place: b.place, planted, held: b.held === true, open, at: now });
+  any(open);
   for (const k of db.kvKeys(PREFIX)) { const at = Number(k.slice(PREFIX.length).split('-')[0]); if (at < now - KEEP_MS) db.kvDelete(k); }
+  for (const k of db.kvKeys(ANY)) { const at = Number(k.slice(ANY.length).split('-')[0]); if (at < now - KEEP_MS) db.kvDelete(k); }
   return { id, at: now };
 }
 
 // The end of a press: { outcome: ready | closed | failed }. A second end for one press is refused.
 export function pressEnd(db, id, b, now = db.now()) {
-  if (!db.kv(`${PREFIX}${id}:start`)) throw new PressError(404, 'no such press');
+  const own = db.kv(`${PREFIX}${id}:start`), any = db.kv(`${ANY}${id}:start`);
+  if (!own && !any) throw new PressError(404, 'no such press');
   if (!OUTCOMES.includes(b?.outcome)) throw new PressError(400, `outcome is one of ${OUTCOMES.join(', ')}`);
-  if (db.kv(`${PREFIX}${id}:end`)) throw new PressError(409, 'the press already has its end');
-  db.kv(`${PREFIX}${id}:end`, JSON.stringify({ outcome: b.outcome, at: now, ...(typeof b.reason === 'string' && b.reason ? { reason: b.reason.slice(0, 200) } : {}) }));
+  if (db.kv(`${PREFIX}${id}:end`) || db.kv(`${ANY}${id}:end`)) throw new PressError(409, 'the press already has its end');
+  // `field`: what the panel saw at a real press, { enabled, focused }. `picture`: the file kept of the page after a planted press failed.
+  const field = b.field && typeof b.field === 'object' ? { enabled: b.field.enabled === true, focused: b.field.focused === true } : null;
+  const end = JSON.stringify({ outcome: b.outcome, at: now, ...(typeof b.reason === 'string' && b.reason ? { reason: b.reason.slice(0, 200) } : {}), ...(field ? { field } : {}), ...(typeof b.picture === 'string' && b.picture ? { picture: b.picture.slice(0, 300) } : {}) });
+  if (own) db.kv(`${PREFIX}${id}:end`, end);
+  if (any) db.kv(`${ANY}${id}:end`, end);
   return { id, at: now };
+}
+
+// Every press of every kind, oldest first: { id, kind, objectId, place, version, held, at, end: { outcome, at } | null }.
+export function readAnyPresses(db) {
+  const out = [];
+  for (const [k, v] of db.kvPrefixed(ANY)) {
+    if (!k.endsWith(':start')) continue;
+    const id = k.slice(ANY.length, -':start'.length), end = db.kv(`${ANY}${id}:end`), p = JSON.parse(v);
+    out.push({ id, kind: p.kind, objectId: p.id, place: p.place, version: p.version, held: p.held, open: p.open ?? null, planted: p.planted === true, test: p.test === true, at: p.at, end: end ? JSON.parse(end) : null });
+  }
+  return out.sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : 1));
 }
 
 // Every press, oldest first: { id, ticket, place, planted, held, open, at, end: { outcome, at } | null }.
@@ -57,6 +96,7 @@ export function readPresses(db) {
 export function judgePress(p, now) {
   if (!p.end) return now - p.at > WAIT_MS ? ['bad', 'no end within 10 seconds'] : ['wait', ''];
   if (p.end.outcome === 'failed') return ['bad', p.end.reason ? `the press failed: ${p.end.reason}` : 'the press failed'];
+  if (p.end.outcome === 'left') return ['skip', '']; // left early: the owner closed or left before the field worked
   if (p.end.outcome === 'closed') return p.open ? ['bad', 'the closed note showed on an open question'] : ['skip', ''];
   return p.end.at - p.at <= FAST_MS ? ['good', ''] : ['slow', ''];
 }
@@ -75,6 +115,14 @@ export function chatOpens(db, now = db.now()) {
     if (verdict === 'bad') { count = 0; why.push(`${new Date(p.at).toISOString()} ${p.ticket} ${p.place}${p.planted ? ' planted' : ''}: ${reason}`); }
     else if (verdict === 'good') { count++; good.push(p); }
   }
+  // A planted press that failed for want of a browser: one line of its own, with the newest cause.
+  const browser = presses.filter(p => p.planted && p.end?.outcome === 'failed' && /puppeteer-core is not installed|no Chrome found/.test(p.end.reason ?? '')).pop();
+  if (browser) why.unshift(`missing: the press browser: ${browser.end.reason}`);
+  // No planted press at all, or the app did not answer: one line of its own, so the cause is named and not left to guess.
+  const planted = presses.filter(p => p.planted);
+  if (!planted.length) why.unshift('missing: no planted press has run yet: the hourly chatPlant job starts 90 seconds after the engine starts, so check the engine log for "planted chat press"');
+  const silent = planted.filter(p => p.end?.outcome === 'failed' && /ERR_CONNECTION|ECONNREFUSED|net::ERR|Navigation timeout|chatPlant\.url is not set/.test(p.end.reason ?? '')).pop();
+  if (silent) why.unshift(`missing: the app did not answer the press: ${silent.end.reason}`);
   const missing = CASES.filter(([, f]) => !good.some(f)).map(([name]) => `missing: no ${name}`);
   return { count: missing.length ? 0 : count, why: [...missing, ...why] };
 }

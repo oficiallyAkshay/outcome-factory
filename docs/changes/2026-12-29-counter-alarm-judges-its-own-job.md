@@ -1,0 +1,1 @@
+The counter alarm now judges the counter's own job, not the whole workflow run. Before, a workflow that ran the counter beside another job showed the counter as failed whenever the other job failed, so the alarm kept returning. Now a failed run whose counter job succeeded counts as a good run, and a failed counter job still raises the alarm.

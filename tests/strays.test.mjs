@@ -62,3 +62,10 @@ test('a pull request on an old branch named by its ticket id reaches that ticket
   assert.equal(db.alarms?.().some(a => /pull-unmatched/.test(a.key)) ?? false, false);
   assert.match(db.entries('T-2', 'finding').at(-1).body.error, /closed pull request 9/);
 });
+
+test('a pull request on a branch named by its ticket id and a word after it reaches that ticket and raises no alarm', async () => {
+  const db = board(), g = hub([{ number: 11, head: 'of/T-2-audit' }]);
+  await settleStrays(db, [g]);
+  assert.equal(db.alarms?.().some(a => /pull-unmatched/.test(a.key)) ?? false, false);
+  assert.match(db.entries('T-2', 'finding').at(-1).body.error, /closed pull request 11/);
+});

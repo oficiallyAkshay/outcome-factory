@@ -1,0 +1,1 @@
+**A waiting proof check or review shows its place in line** (API 0.20.0). A ticket in the list and in its own read now carries `hereLine`, the job that waits (`proof-check` or `review`) and its place in the line of its work stream, counted in the order the engine starts them. When a check or review starts is unchanged.

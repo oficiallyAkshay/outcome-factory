@@ -65,7 +65,7 @@ test('a step cut off by the engine\'s own count leaves a record with its step an
   for (let i = 0; i < 12; i++) db.setStep('S-1#1', 'build/make', 'running');
   await executeRun(db, 'S-1#1', engine);
   const [b] = faults(db);
-  typed(b, 'unknown');
+  typed(b, 'step-cut-off');
   assert.equal(b.thrown, false);
   assert.equal(b.noPlace, 'not-thrown');
   assert.match(b.error, /step cut off \d+ times/);

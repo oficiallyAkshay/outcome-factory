@@ -1,0 +1,1 @@
+Two errors that differ only in a commit id, or in the lines after a broken pipe, now count as one cause, so a repeated proof read files one fix ticket; saving a proof that has a command runs it once and shows its number or its error (a command with no data yet or not built yet is a warning, and the save stands).

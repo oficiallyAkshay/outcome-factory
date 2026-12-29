@@ -3,10 +3,12 @@
 // first raise, when a phone accepted its alert and when it cleared (`push:cause:<cause>`): nothing is sent twice for a cause until it
 // has been clear for 24 hours, and not again after a restart. A send no phone accepted is tried again every 5 minutes. The alert of
 // a question (the Actions budget, the code host billing) is the message of its cause: the pass sends none and records that one.
-import { DAY } from './time.mjs';
+import { DAY, clock } from './time.mjs';
 import { familyOf, todoOf, cleanCause } from './alarm-classes.mjs';
 import { billingHold } from './router.mjs';
 import { FIX_TITLE } from './alarm-fix.mjs';
+import { readFacts as engineFacts } from './engine-facts.mjs';
+import { syncPauses } from './pause-record.mjs';
 import { ended } from './board-facts.mjs';
 
 export const CAUSE = 'push:cause:', RAN = 'push:alarms-ran', ACCEPTED = 'push:accepted', ACCEPTED_QUESTIONS = 'push:accepted:questions';
@@ -14,14 +16,15 @@ export const CAPACITY_KEY = 'capacity', RETRY_MS = 5 * 60_000, ON_TIME_MS = 5 * 
 const ASKS = new Set(['budget', 'billing']); // a cause whose own question already sends its alert
 
 const num = v => { const n = Number(v); return Number.isFinite(n) && n > 0 ? n : null; };
-const read = (db, cause) => { try { return JSON.parse(db.kv(CAUSE + cause) ?? 'null'); } catch { return null; } };
+const read = (db, cause) => { try { return db.kvJson(CAUSE + cause); } catch { return null; } };
 const owners = db => db.alarmRows().filter(r => r.class === 'owner');
 const causeOfRow = r => r.cause ?? r.key;
 
 // The alarms the engine itself keeps for an owner cause that has no writer of its own: every account spent, and a billing hold.
 export function reconcile(db, now = db.now()) {
   const until = db.capacityUntil();
-  if (until && until > now) db.alarm({ key: CAPACITY_KEY, text: `Every account is spent: new runs wait until ${new Date(until).toISOString()}.` });
+  syncPauses(db, { owner: engineFacts(db).paused === true, guard: db.guardReason(), capacity: until && until > now ? until : null });
+  if (until && until > now) db.alarm({ key: CAPACITY_KEY, text: `Every account is spent: new runs wait until ${clock(until, { now })}.` });
   else db.clearAlarm(CAPACITY_KEY);
   const repos = new Set(db.keyed('billing:').map(e => e.body?.repo ?? ''));
   for (const k of owners(db).filter(r => r.count > 0 && r.key.startsWith('billing:')).map(r => r.key.slice('billing:'.length))) repos.add(k);
@@ -60,7 +63,7 @@ export async function ownerPass(db, { send, alertOf, now, settleMs, state }) {
         if (q != null && q >= rec.first) { rec.sent = q; rec.n = 1; dirty = true; }
       } else if ((rec.retry ?? 0) <= t) due.push({ g, rec });
     }
-    if (dirty) db.kv(CAUSE + g.cause, JSON.stringify(rec));
+    if (dirty) db.kvJson(CAUSE + g.cause, rec);
   }
   if (!(t - Number(db.kv(RAN) ?? 0) < 60_000)) db.kv(RAN, String(t));
   if (!due.length) { state.pending = null; return 0; }
@@ -71,7 +74,7 @@ export async function ownerPass(db, { send, alertOf, now, settleMs, state }) {
   for (const { g, rec } of due) {
     if (out?.sent > 0) { rec.sent = t; rec.n = (rec.n ?? 0) + 1; rec.retry = null; }
     else rec.retry = t + RETRY_MS;
-    db.kv(CAUSE + g.cause, JSON.stringify(rec));
+    db.kvJson(CAUSE + g.cause, rec);
   }
   return out?.sent > 0 ? due.length : 0;
 }

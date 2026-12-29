@@ -168,3 +168,19 @@ test('the first start gives an old question a need from what holds it, and close
   settleUnneeded(db);
   assert.equal(db.kv(UNNEEDED_FIRST), first, 'the first time is kept');
 });
+
+test('a start after the first gives an old question with no need its need once, and it closes when its ticket closes', () => {
+  const db = world();
+  db.upsertTicket(T('B-1'));
+  db.kv(UNNEEDED_FIRST, '1'); // an older start already ran the first pass
+  db.addEntry({ ticket: 'B-1', kind: 'question', round: 1, key: 'q:B-1:1', body: { text: 'Which way?', choices: [{ label: 'A' }], suggestion: 'A', evidence: ['e'], class: 'other' } });
+  assert.equal(needOfQuestion(db, 'B-1', { round: 1 }), null);
+  assert.equal(settleUnneeded(db), 0);
+  assert.deepEqual(needOfQuestion(db, 'B-1', { round: 1 }), { kind: 'ticket' });
+  const entries = db.entries('B-1', 'qneed').length;
+  assert.equal(settleUnneeded(db), 0);
+  assert.equal(db.entries('B-1', 'qneed').length, entries, 'a repeat start changes nothing');
+  db.upsertTicket({ id: 'B-1', source: 'local', intent: 'closed' });
+  assert.equal(settleUnneeded(db), 1);
+  assert.equal(db.openQuestion('B-1'), null);
+});

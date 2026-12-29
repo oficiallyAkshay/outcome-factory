@@ -1,0 +1,1 @@
+The gate runs its four short checks (npm pack, pull request kind, cell version and release note) as steps of one job instead of four, so each pull request saves three runner starts, checkouts and queue waits; each step still fails the gate by itself.

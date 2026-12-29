@@ -13,6 +13,7 @@ import { createApi } from '../src/api.mjs';
 import { claim, release } from '../src/claim.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 import { fileChild } from '../src/child.mjs';
+import { readBrowser } from '../src/browser-field.mjs';
 
 const bin = fileURLToPath(new URL('../bin/of.mjs', import.meta.url));
 const lanes = [{ id: 'of', key: 'repo', values: ['r'], slots: 1, mode: 'live' }, { id: 'rest', catchAll: true, slots: 1 }];
@@ -30,12 +31,12 @@ const plan = (o = {}) => ({
 });
 const auth = { authorization: 'Bearer made-up', 'content-type': 'application/json' };
 
-async function engine({ create = null, seed = () => {}, labels = null, extra = {} } = {}) {
+async function engine({ create = null, seed = () => {}, labels = null, extra = {}, browserApps = [] } = {}) {
   const db = open();
   seed(db);
   const board = local({ db });
   const tracker = { ...board, ...(create ? { create: t => create(t, board) } : {}), ...(labels ? { labels } : {}), ...extra };
-  const srv = createApi(db, { tracker, lanes, repos: { r: {} }, token: 'made-up', log: () => {} }).listen(0, '127.0.0.1');
+  const srv = createApi(db, { tracker, lanes, repos: { r: {} }, browserApps, token: 'made-up', log: () => {} }).listen(0, '127.0.0.1');
   await new Promise(r => srv.once('listening', r));
   const base = `http://127.0.0.1:${srv.address().port}`;
   const send = async p => { const r = await fetch(`${base}/api/filing`, { method: 'POST', headers: auth, body: JSON.stringify(p) }); return { ...(await r.json()), http: r.status }; };
@@ -371,5 +372,57 @@ test('the same plan with no schedule and no ticket is refused, and nothing is wr
     const w = await send(scheduled({}, schedule({ watchOnly: undefined })));
     assert.equal(w.http, 422, 'a proof that is not watch-only is no schedule');
     assert.equal(db.tickets().length, before);
+  } finally { srv.close(); }
+});
+
+test('a plan ticket takes a browser object: the door writes the block, and an unknown app or a change with no method is refused with the known names', async () => {
+  const { db, srv, send } = await engine({ browserApps: ['shop'] });
+  const withBrowser = (key, browser) => plan({ key, tickets: [{ ...plan().tickets[0], browser }, plan().tickets[1]] });
+  try {
+    const bad = await send(withBrowser('b1', { apps: ['moon'] }));
+    assert.equal(bad.status, 'refused');
+    assert.match(bad.faults.find(x => x.rule === 'browser').text, /moon.*Known names: repo, shop/);
+    const noMethod = await send(withBrowser('b2', { apps: ['shop'], changes: [{ app: 'shop', path: '/x' }] }));
+    assert.match(noMethod.faults.find(x => x.rule === 'browser').text, /method/);
+    assert.equal(db.tickets().length, 0, 'a refused plan writes nothing');
+    const ok = await send(withBrowser('b3', { apps: ['repo', 'shop'], changes: [{ app: 'shop', method: 'POST', path: '/x', times: 2 }] }));
+    assert.equal(ok.status, 'filed');
+    const filed = db.ticket(ok.receipt.rows.find(r => r.row === 'ticket').id);
+    assert.deepEqual(readBrowser(filed.body).value.apps, ['repo', 'shop']);
+    assert.match(filed.body, /Add the route\./, 'the ticket keeps its words');
+  } finally { srv.close(); }
+});
+
+test('a plan whose outcome has the title of an open outcome under the same parent is refused as a twin; the same plan again, a new title and another parent pass', async () => {
+  const { db, srv, send } = await engine({ seed: db => { db.upsertTicket(head('R-1', 'R')); } });
+  try {
+    const first = await send(plan({ key: 'round-one', outcome: { ...plan().outcome, title: 'Parent: Pool Fixes: Design (Dec 27)', parent: 'R-1' } }));
+    assert.equal(first.http, 200, JSON.stringify(first.faults));
+    const again = await send(plan({ key: 'round-one-second', outcome: { ...plan().outcome, title: 'Parent: Pool Fixes: Design (Dec 27)', parent: 'R-1' } }));
+    assert.equal(again.http, 422);
+    assert.deepEqual(again.faults.map(f => f.rule), ['twin']);
+    assert.match(again.faults[0].text, new RegExp(`${first.receipt.outcome} under R-1 already holds the title`));
+    assert.equal(db.children('R-1').length, 1, 'nothing is written');
+    const same = await send(plan({ key: 'round-one', outcome: { ...plan().outcome, title: 'Parent: Pool Fixes: Design (Dec 27)', parent: 'R-1' } }));
+    assert.equal(same.http, 200, 'the same plan sent again is no twin of its own outcome');
+    const named = await send(plan({ key: 'round-one-other', outcome: { ...plan().outcome, title: 'Parent: Pool Fixes: Design, the rest (Dec 27)', parent: 'R-1' } }));
+    assert.equal(named.http, 200, JSON.stringify(named.faults));
+    const other = await send(plan({ key: 'elsewhere', outcome: { ...plan().outcome, title: 'Parent: Pool Fixes: Design (Dec 27)' } }));
+    assert.equal(other.http, 200, 'the same title under no parent is no twin');
+  } finally { srv.close(); }
+});
+
+test('a plan that points at a tracker attachment is refused with the branch way named, and nothing is written', async () => {
+  const { db, srv, send } = await engine();
+  try {
+    const before = db.tickets().length;
+    const link = 'https://uploads.linear.app/aaaa/bbbb/design.zip';
+    const bad = plan({ tickets: [{ ...plan().tickets[0], body: `Build the page from [the design](${link}).` }, plan().tickets[1]] });
+    const r = await send(bad);
+    assert.equal(r.http, 422);
+    assert.deepEqual(r.faults.map(f => `${f.ticket} ${f.rule}`), ['plan:route attachment']);
+    assert.match(r.faults[0].text, /branch of a private repository/);
+    assert.equal(db.tickets().length, before, 'nothing is written');
+    assert.equal((await send(plan())).http, 200, 'the same plan with the design on a branch files');
   } finally { srv.close(); }
 });

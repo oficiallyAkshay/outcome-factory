@@ -224,3 +224,15 @@ test('a send owed by an older engine, with no copy of what the tracker held, pul
   assert.equal(db.ticket('G').body, edit);
   assert.deepEqual(db.kvKeys('send:'), []);
 });
+
+test('keying many outcomes stops after a limit of writes so a save waits for one chunk, and the next call goes on', () => {
+  const db = open(':memory:');
+  for (let g = 0; g < 7; g++) db.upsertTicket({ id: `G-${g}`, source: 'linear', title: `Outcome ${g}`, job: 'review', intent: 'open', body: 'Goal.\n\n## Done when\n- One line\n' });
+  const keyed = () => [0, 1, 2, 3, 4, 5, 6].filter(g => /\[[a-z-]+\]/.test(db.ticket(`G-${g}`).body)).length;
+  assert.equal(keyLines(db, { limit: 3 }), 'more');
+  assert.equal(keyed(), 3, 'one chunk writes at most 3');
+  assert.equal(keyLines(db, { limit: 3 }), 'more');
+  assert.equal(keyed(), 6);
+  assert.equal(keyLines(db, { limit: 3 }), true, 'the last chunk finds nothing left');
+  assert.equal(keyed(), 7);
+});

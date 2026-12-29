@@ -225,6 +225,15 @@ test('the usage line of a release that knew only the wait form is option-unrelea
   assert.equal(causeOf({ reason: err.message }), 'option-unreleased');
 });
 
+test('the usage line of a release before questions check chat-replies is option-unreleased', async () => {
+  const { readByCode } = await import('../src/proof-code-read.mjs');
+  const err = Object.assign(new Error('/bin/sh exited 1: usage: questions check chat-opens|pages [--why] | questions check presses'), { code: 1 });
+  const r = await readByCode({ readOn: 'm', source: { type: 'command', command: 'outcome-factory questions check chat-replies' } }, { machine: 'm', shell: async () => { throw err; } });
+  assert.equal(r.code, 'option-unreleased');
+  const { causeOf } = await import('../src/proof-unread.mjs');
+  assert.equal(causeOf({ reason: err.message }), 'option-unreleased');
+});
+
 test('a command that gives tar the GNU option --wildcards still reads its source', async () => {
   const { readByCode, defaultContext } = await import('../src/proof-code-read.mjs');
   const { mkdtempSync, writeFileSync } = await import('node:fs');
@@ -485,4 +494,13 @@ test('a number command that searches or tests and exits 1 with nothing printed r
   assert.equal((await readByCode(src('printf "a\\nb\\n" | grep zzz'), ctx)).value, 0);
   assert.equal((await readByCode(src('test 1 -eq 2'), ctx)).value, 0);
   assert.match((await readByCode(src('exit 1'), ctx)).reason, /exited 1 with no output and no error text/);
+});
+
+test('a run-list selector that names the run field alone reads the newest run', () => {
+  const list = JSON.stringify({ total_count: 1, workflow_runs: [{ conclusion: 'success' }, { conclusion: 'failure' }] });
+  assert.equal(selectValue('field:conclusion=success', list), 1);
+  assert.equal(selectValue('field:conclusion=failure', list), 0);
+  assert.equal(selectValue('field:workflow_runs.1.conclusion=failure', list), 1);
+  assert.throws(() => selectValue('field:nothing=x', list), /has no value at nothing/);
+  assert.throws(() => selectValue('field:conclusion=success', '{"workflow_runs":[]}'), /has no value at conclusion/);
 });

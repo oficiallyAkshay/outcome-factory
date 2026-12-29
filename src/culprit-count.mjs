@@ -7,6 +7,7 @@
 //   - None judged (the workflow exists and no failed gate run is due): 0, because no red main is left unanswered. Each judged commit counts 1 when it has no successful culprit run, no job named culprit, no annotation titled
 //     broken-by, an answer for another commit, or a culprit that is not among the commits between the last gate pass before the failure and
 //     the failed commit; 0 when the answer says "did not repeat" or "repaired" (a newer commit of main passed the gate) or names such a commit; 0 also when the commit's own gate run was run again and is no longer failed. The count is the sum.
+import { clock } from './time.mjs';
 export const READ_GAP_MS = 30 * 60_000, DUE_MS = 90 * 60_000, WEEK_MS = 7 * 86_400_000, MAX_JUDGED = 30;
 export const KEY = 'culprits:count';
 
@@ -26,7 +27,7 @@ export async function countCulprits(read, now = Date.now(), note = () => {}) {
   if (first) opened = Math.max(born, Date.parse(((await read(`${GATE}head_sha=${failedOf(first)}`)).workflow_runs[0] ?? first).created_at));
   const from = Math.max(opened, now - WEEK_MS), due = r => Date.parse(r.created_at) >= from && Date.parse(r.created_at) < now - DUE_MS;
   const early = red.filter(r => Date.parse(r.created_at) < opened && Date.parse(r.created_at) > now - WEEK_MS && Date.parse(r.created_at) < now - DUE_MS).length;
-  if (early) note(`not counted: ${early} failed main gate run(s) from before the culprit workflow first answered (${new Date(opened).toISOString()})`);
+  if (early) note(`not counted: ${early} failed main gate run(s) from before the culprit workflow first answered (${clock(opened, { day: true, now })})`);
   const judged = [...new Set([...red.filter(due).map(r => r.head_sha), ...[...ok, ...ko].filter(due).map(failedOf)])].slice(0, MAX_JUDGED);
   if (!judged.length) return 0;
   const misses = await Promise.all(judged.map(f => missed(read, ok, f)));
@@ -55,9 +56,9 @@ async function missed(read, ok, f) {
 
 // The stored number, or a fresh read when the stored one is older than READ_GAP_MS. A failed read with no number in the gap throws.
 export async function culpritCount(db, read, now = Date.now(), note = () => {}) {
-  const kept = JSON.parse(db.kv(KEY) ?? 'null');
+  const kept = db.kvJson(KEY);
   if (kept && now - kept.at < READ_GAP_MS) return kept.n;
   const n = await countCulprits(read, now, note);
-  db.kv(KEY, JSON.stringify({ at: now, n }));
+  db.kvJson(KEY, { at: now, n });
   return n;
 }

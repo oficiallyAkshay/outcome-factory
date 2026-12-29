@@ -1,0 +1,1 @@
+The check that the worker browser takes no focus now fails only when the worker browser itself came to the front, so changing apps during a start no longer ends a healthy browser. A start also keeps the browser open for up to 10 minutes while a keychain question is open, and a look that fails before any tab opened records 0 tabs left.

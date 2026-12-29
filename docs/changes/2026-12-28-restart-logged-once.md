@@ -1,0 +1,1 @@
+Each restart the window reports to `POST /api/window-times` is now written to `state/window-times.jsonl` once: rows of kind `restart` with the same `at` count as one entry, in a batch and across batches, so the restart count is right.

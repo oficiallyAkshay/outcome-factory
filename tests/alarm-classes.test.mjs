@@ -246,3 +246,8 @@ test('the alarms of the two GitHub token pools are the owner\'s', () => {
   assert.deepEqual(keys.map(k => classOf(k)), ['owner', 'owner']);
   assert.ok(keys.every(k => ALL.includes('`engine:config:github-${from.pool}`') && isListed(k)));
 });
+
+test('the 1Password read limit alarm is a wait: it ends by itself and files no fix ticket', () => {
+  assert.equal(classOf('op-limit'), 'wait');
+  assert.ok(isListed('op-limit'));
+});

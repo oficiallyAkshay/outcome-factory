@@ -3,7 +3,7 @@
 ```bash
 outcome-factory questions [--json] [--config <file>]
 outcome-factory questions count --duplicates [--hours <n>] [--config <file>]
-outcome-factory questions check presses [--config <file>]
+outcome-factory questions check presses [--why] [--config <file>]
 outcome-factory questions check chat-opens [--why] [--config <file>]
 outcome-factory questions check chat-replies [--why] [--log <file>] [--config <file>]
 outcome-factory questions check pages [--why] [--config <file>]
@@ -82,6 +82,10 @@ Each open question on a failed step closes when the class stored on the step (`f
 - A ticket in Canceled is not moved.
 - A second start changes nothing. A stop halfway is finished at the next start. An answer that arrives for a closed round is kept as a note.
 
+### Questions that ask only for a run again
+
+At each engine start, an open question of class `other` that an agent asked, whose only call is to run the step again or to run a step on the engine machine, closes with a `settled:<ticket>:<round>` note. Its step runs again as one counted try: a `stepfail` entry is stored, so `questions count --retry` sees it. A question in an owner class, a pick, a screen stop, an approval, a cap or a watch stays open. A new such question is never posted (src/runner.mjs).
+
 ## Questions nothing needs
 
 ```bash
@@ -103,7 +107,7 @@ The owner's classes are money, client data, brand, security, accounts, deletion,
 ## Presses of Open page
 
 ```bash
-outcome-factory questions check presses [--config <file>]
+outcome-factory questions check presses [--why] [--config <file>]
 ```
 
 Each press of Open page has a start record and an end record (`POST /api/questions/:ticket/:round/press`, `POST /api/presses/:id/end`, [api](../api.md)). `questions check presses` prints one number: the newest presses in a row that loaded. The goal is a number that only grows.
@@ -117,7 +121,7 @@ Each press of Open page has a start record and an end record (`POST /api/questio
 | Failed | Resets to 0. |
 | Start record with no end record after 15 seconds | Resets to 0. |
 
-It prints 0 until the records hold one loaded press made while the page server was stopped and one loaded planted press from each of the three places: the Needs page, the graph and the answer sheet. A press whose new tab shows another title or address than the recorded ones counts as failed. It exits with an error and no number when it cannot read the store. It changes nothing.
+It prints 0 until the records hold one loaded press made while the page server was stopped and one loaded planted press from each of the three places: the Needs page, the graph and the answer sheet. A press whose new tab shows another title or address than the recorded ones counts as failed. It exits with an error and no number when it cannot read the store. It changes nothing. `--why` prints the number, one `missing:` line for each case still absent, then the 30 newest presses, each with its start, its end, its place, its outcome and the reason it counted, added nothing or reset. Run from a folder with no config file, it reads the config in the board's own config folder.
 
 ## The planted press
 
@@ -135,11 +139,11 @@ Each hour the engine presses Open page on a real card of its own planted test qu
 | The closed note on an open question | Resets to 0. A closed note on a question that is closed adds nothing. |
 | A start with no end after 10 seconds | Resets to 0. A start younger than 10 seconds waits. |
 
-It prints 0 until the good presses hold all four: a planted press from the Needs page, a planted press from the graph, a planted press with the earlier messages held back 5 seconds, and a real press from the Mac app. `--why` prints the number, then one line for each missing case (`missing: no ...`) and one for each failed press.
+It prints 0 until the good presses hold all four: a planted press from the Needs page, a planted press from the graph, a planted press with the earlier messages held back 5 seconds, and a real press from the Mac app. `--why` prints the number, then one line for each missing case (`missing: no ...`) and one for each failed press. It also names the cause of a press that cannot run: `missing: no planted press has run yet` (the hourly job starts 90 seconds after the engine), `missing: the press browser: ...` (no Chrome or no puppeteer-core) and `missing: the app did not answer the press: ...`. A real press from the Mac app is written by `POST /api/chat-presses` (start) and `POST /api/chat-presses/:id/end` with `place: mac`, stored in the engine store under `chat-press:`.
 
 ### The planted press
 
-Each hour the engine drives a headless browser on the app (`chatPlant.url` in the config is optional and defaults to the engine's own page server; `chatPlant.chrome` and `chatPlant.selectors` are optional, and `puppeteer-core` must be installed beside the engine). It opens the closed planted question, moves to the open planted one with no reload, presses the chat button, types text and checks that Send turns on. It never sends. By turns it runs on the Needs page and in the graph, and one run in four holds the earlier messages back 5 seconds. The planted questions are no tickets, show nowhere in the app lists and never reach a model. When the browser or `puppeteer-core` is missing, the press is recorded as failed, so the number stays 0 and `--why` shows it.
+Every 15 minutes the engine drives a headless browser on the app (`chatPlant.url` in the config is optional and defaults to the engine's own page server, and `chatPlant: false` turns the job off; `chatPlant.chrome` and `chatPlant.selectors` are optional, and `puppeteer-core` is an optional dependency that install and update bring in; Chrome is found as the other browser jobs find it). It opens the closed planted question, moves to the open planted one with no reload, presses the chat button, types text and checks that Send turns on. It never sends. By turns it runs on a planted question and on a planted proof ([chats check opens](chats.md#opens)); the question runs on the Needs page and in the graph by turns, and one question run in four holds the earlier messages back 5 seconds. A failed press keeps a picture of the page. The planted questions are no tickets, show nowhere in the app lists and never reach a model. When Chrome or `puppeteer-core` is missing, the engine log says which, the press is recorded as failed, so the number stays 0 and `--why` shows it.
 
 ## Chat replies
 
@@ -156,7 +160,7 @@ Every message in a question's chat ends in a reply or a named failure. A message
 | No reply and no failure mark after 90 seconds | Resets to 0. A younger message waits. |
 | A reply stored on another question than its message | Resets to 0. |
 
-The engine writes one log line for each fault of the reply agent or of a chat route: `<time> question-chat error <ticket> <message id, or - for a route> <text>`. The command reads the log (`--log <file>`, default `engine.log` beside the database). A line newer than the oldest counted message that no message shows as a named failure resets the count to 0. `--why` prints the number, then one line for each reset cause and each such log line. A store or a log it cannot read prints no number and exits 1, never 0.
+The engine writes one log line for each fault of the reply agent or of a chat route: `<time> question-chat error <ticket> <message id, or - for a route> <text>`. The command reads the log (`--log <file>`, default `engine.log` beside the database, else `serve.log` of the service in the home folder). A line newer than the oldest counted message that no message shows as a named failure resets the count to 0. `--why` prints the number, then one line for each reset cause and each such log line. A store or a log it cannot read prints no number and exits 1, never 0.
 
 ## Kept pages open
 
@@ -181,3 +185,24 @@ It prints 0 while any kept page has no record, and until the loaded records hold
 ### The planted pages
 
 The engine keeps five test pages on a planted ticket (`planted-pages`) for the cases real questions do not hold yet: an old page, a title of 120 characters, a title with no Latin letter, a page with a video and a page with a link. Their records count. The planted ticket is no ticket and shows nowhere in the app.
+
+## Run the commands of a question
+
+With `cards.commands` on, the owner's press on Run runs the commands of a question in the place the engine picked (`src/command-run.mjs`; the routes are in [../api.md](../api.md)). The settings file holds what the engine needs to place them, under `commands`, read on each call:
+
+A command that cannot be undone (the place `undo`) is asked twice. The build gives `lost` and `kept` in plain words, and `copy: true` with a `check` of the fixed list when a copy is made first; without them the question goes back to the build. The first press runs only the steps before the first such command, then the card asks again with the engine's own line (`Loss: <kind>. Target: <target>.`; a loss whose target the engine cannot name is `nowhere`). A press with `confirm: true` on that asking card runs the copy check, then that one command and the steps after it up to the next such command, and is good for 10 minutes. A restart, a changed list or a failed step asks again. The card shows the safe button first, and Command and Enter does not start the loss.
+
+| Setting | What it is |
+|---|---|
+| `machines` | Another Mac by name: `{ url, tokenEnv }` or `{ url, keychain: "service:account" }`. This is the receiver the engine already has for its jobs, with the same token. A Mac with no entry has no receiver: its card keeps Copy. |
+| `folders` | The folders a command may run in, by the name a card gives. |
+| `repos` | The scripts a command may run: `{ commit, files }` for each repository. The commit is part of the fingerprint. |
+| `idleMinutes` | How long a step may print nothing before it fails. 10 by default. |
+
+One command is one step. The run stops at the first step that fails and keeps its output; the same press again starts from that step. A step that prints nothing for 10 minutes, or asks for input, fails with that reason. The output is cleaned of secrets before it is stored, and a command sees no variable of the engine or the board. The npm setup uses the same step runner (`src/step-run.mjs`).
+
+## A stopped change
+
+When the outbound screen stops a change, its question says in plain words what the change does, why it needs a yes and what each answer does for it. The words come from the build's own summary; with none, the question says only how many files and lines the stopped part holds, and never guesses. A protected path reads: this folder holds the engine's settings, so a change to it needs your yes, and nothing private was found.
+
+The stopped lines are not in the text. They are in the question's `code` field: each file with its path and its lines in order, each with its sign (`added` or `removed`), whether only an earlier commit holds it, and its whole text. A line shaped like a key, or one that holds a private word, is never in the field: it is marked `hidden`. The text ends with how many lines are in the app, so a tracker post shows the plain words alone. See [the API](../api.md).

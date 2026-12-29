@@ -121,6 +121,28 @@ test('counterFacts reads the workflows that run the counter, their last run and 
   assert.deepEqual(await github({ repo: 'o/r', kernel: { gh: args => run('gh', args) } }).counterFacts(), { visibility: 'private', fork: false, archived: false, workflows: [], readme: '' });
 });
 
+// A workflow that runs the counter beside another job (the footfall step) fails as a whole when the other job fails: the counter's own job decides.
+test('a failed run whose counter job succeeded counts as a good counter run', async () => {
+  const b64 = s => Buffer.from(s).toString('base64');
+  const jobs = [{ name: 'clonometer', conclusion: 'success', steps: [{ name: `Run ${CLONOMETER_ACTION}@abc` }] }, { name: 'footfall', conclusion: 'failure', steps: [{ name: 'Run o/footfall@abc' }] }];
+  const answers = {
+    'repos/o/r': { private: false, fork: false, archived: false, default_branch: 'main' },
+    'repos/o/r/contents/.github/workflows?ref=main': [{ name: 'f.yml', path: '.github/workflows/f.yml' }],
+    'repos/o/r/contents/.github/workflows/f.yml?ref=main': { content: b64(`- uses: ${CLONOMETER_ACTION}@abc`) },
+    'repos/o/r/actions/workflows/f.yml/runs?status=completed&per_page=2': { workflow_runs: [{ id: 2, conclusion: 'failure' }, { id: 1, conclusion: 'failure' }] },
+    'repos/o/r/actions/runs/2/jobs?per_page=100': { jobs },
+    'repos/o/r/actions/runs/1/jobs?per_page=100': { jobs },
+    'repos/o/r/readme?ref=main': { content: b64(`see ${BADGE_FILE}`) },
+  };
+  const run = async (cmd, args) => { const k = args[1]; if (!(k in answers)) throw new Error('HTTP 404: Not Found'); return JSON.stringify(answers[k]); };
+  const f = await github({ repo: 'o/r', kernel: { gh: args => run('gh', args) } }).counterFacts();
+  assert.deepEqual(f.workflows, [{ path: '.github/workflows/f.yml', conclusion: 'success', before: 'success' }]);
+  assert.equal(judge(f), null);
+  jobs[0].conclusion = 'failure';
+  const bad = await github({ repo: 'o/r', kernel: { gh: args => run('gh', args) } }).counterFacts();
+  assert.match(judge(bad), /failed/);
+});
+
 // The organizations the user owns are listed too; one the user is only a member of is not.
 const withOrgs = (lists, orgs) => ({
   get: async path => ({ body: path === 'user' ? { login: 'o' } : orgs() }),
@@ -157,4 +179,36 @@ test('a facts read or a list that fails is reported as unread, so the caller rea
   assert.equal((await watchClonometer(db, [], { kernel: kernelOf(run), make })).unread.length, 0);
   listFails = true;
   assert.equal((await watchClonometer(db, [], { kernel: kernelOf(run), make })).unread.length, 1);
+});
+
+test('a counter added in the last seven hours has had no turn to run, so no finished run is no fault yet', () => {
+  const now = Date.parse('2026-12-27T22:00:00Z');
+  const w = since => pub({ workflows: [{ path: 'a', conclusion: null, since }] });
+  assert.equal(judge(w('2026-12-27T20:00:00Z'), now), null);
+  assert.match(judge(w('2026-12-27T10:00:00Z'), now), /no finished run/);
+  assert.match(judge(w(null), now), /no finished run/);
+});
+test('counterFacts gives the commit time of a workflow file that has no finished run', async () => {
+  const b64 = s => Buffer.from(s).toString('base64');
+  const answers = {
+    'repos/o/r': { private: false, fork: false, archived: false, default_branch: 'main' },
+    'repos/o/r/contents/.github/workflows?ref=main': [{ name: 'c.yml', path: '.github/workflows/c.yml' }],
+    'repos/o/r/contents/.github/workflows/c.yml?ref=main': { content: b64(`- uses: ${CLONOMETER_ACTION}@abc`) },
+    'repos/o/r/actions/workflows/c.yml/runs?status=completed&per_page=2': { workflow_runs: [] },
+    'repos/o/r/commits?path=.github%2Fworkflows%2Fc.yml&sha=main&per_page=1': [{ commit: { committer: { date: '2026-12-27T21:00:00Z' } } }],
+    'repos/o/r/readme?ref=main': { content: b64(BADGE_FILE) },
+  };
+  const run = async (_c, args) => { if (!(args[1] in answers)) throw new Error('HTTP 404: Not Found'); return JSON.stringify(answers[args[1]]); };
+  const f = await github({ repo: 'o/r', kernel: { gh: args => run('gh', args) } }).counterFacts();
+  assert.deepEqual(f.workflows, [{ path: '.github/workflows/c.yml', conclusion: null, before: null, since: '2026-12-27T21:00:00Z' }]);
+});
+
+test('a failed counter in a repository with no token secret is the owner\'s alarm, naming the secret', async () => {
+  const db = open(':memory:');
+  const failed = { workflows: [{ path: 'c.yml', conclusion: 'failure', before: null }] };
+  assert.match(judge(pub({ ...failed, tokenMissing: true })), /no TRAFFIC_TOKEN secret/);
+  const run = async (cmd, args) => (args[0] === 'api' ? 'o\n' : JSON.stringify([{ nameWithOwner: 'o/New' }]));
+  const make = slug => ({ slug, counterFacts: async () => pub({ ...failed, tokenMissing: true }) });
+  await watchClonometer(db, [], { kernel: kernelOf(run), make });
+  assert.equal(db.alarms().find(a => a.key === alarmKey('o/New')).class, 'owner');
 });

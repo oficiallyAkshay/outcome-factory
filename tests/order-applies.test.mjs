@@ -155,7 +155,7 @@ test('paused, a new order starts and stops nothing; an off lane still stops its 
 // The live case of 2026-12-12 00:03 ET: every slot full, an outcome's review sent back to its apply step (a redo), its own run of
 // another outcome waking, and a build of a higher outcome whose retry falls due. None of them is a change of order or slots, so none
 // withdraws a running build: each goes on only into a free slot, and the first free slot goes to the highest of them.
-test('a review in redo, own runs and a retry waking with every slot full withdraw no build; the review goes on beside the slots', async () => {
+test('a review in redo, own runs and a retry waking with every slot full withdraw no build; a waiting review takes the first free slot', async () => {
   const db = open(':memory:', { now: clock() });
   const review = { id: 'review', steps: [{ id: 's', kind: 'code', run: 'ok' }] };
   const goal = (id, o = {}) => db.upsertTicket({ id, source: 'test', job: 'review', repo: 'x', ...o });
@@ -182,15 +182,16 @@ test('a review in redo, own runs and a retry waking with every slot full withdra
   for (let i = 0; i < 3; i++) await ctl.tick();
   assert.deepEqual(db.runsOf('b1').concat(db.runsOf('b2')).filter(r => r.end_reason === 'withdrawn').map(r => r.id), [], 'no build is withdrawn');
   assert.deepEqual(running().filter(t => t.startsWith('b')), ['b1', 'b2'], 'both builds keep their slots');
-  assert.equal(db.run('A#1').state, 'running', 'the review is a side job: it needs no free slot');
+  assert.equal(db.run('A#1').state, 'waiting', 'the review waits for a free slot');
+  assert.equal(db.run('C#1').state, 'waiting', 'the other review waits too');
   assert.equal(db.run('d1#1').state, 'waiting', 'the retry waits for a free slot');
-  assert.ok(await until(() => held.has('C')), 'the own run held by its open child goes on at once');
-  for (const t of ['b1', 'C']) { held.get(t)(); held.delete(t); }
-  assert.ok(await until(() => db.runsOf('b1')[0].state === 'done' && db.run('C#1').state === 'done'));
+  held.get('b1')(); held.delete('b1');
+  assert.ok(await until(() => db.runsOf('b1')[0].state === 'done'));
   await ctl.tick();
-  assert.equal(db.run('d1#1').state, 'running', 'the free slot goes to the waiting build');
+  assert.ok(await until(() => held.has('A')), 'the first free slot goes to the highest of them');
+  assert.equal(db.run('d1#1').state, 'waiting');
+  assert.equal(db.run('C#1').state, 'waiting');
   assert.equal(db.runsOf('b2')[0].state, 'running');
-  assert.ok(await until(() => held.has('A')));
   await free();
 });
 
@@ -217,7 +218,7 @@ test('an outcome review that becomes ready waits for a free slot and never withd
 // judges its line at wait and files a child outcome whose tickets come a moment later. The withdraw plan then read the review as held
 // and withdrew it although its agent work was done, and the start plan, which did not count the run while its job still ended, started
 // the next review beside it. Here an engine restart (a second controller on the same database) also lands in the middle of the apply.
-test('with one side job at a time, a running review that files a child outcome across an engine restart runs one run at a time and withdraws none', async () => {
+test('a running review that files a child outcome across an engine restart runs one run at a time for its outcome and withdraws none', async () => {
   const db = open(':memory:', { now: clock() });
   const heads = ['A', 'B', 'C'];
   for (const id of heads) db.upsertTicket({ id, source: 'test', job: 'review', repo: id.toLowerCase(), labels: ['stream:audits'], body: '## Done when\n- Rounds keep running\n' });
@@ -234,10 +235,10 @@ test('with one side job at a time, a running review that files a child outcome a
       return { verdict: 'files', keepOpen: true };
     },
   };
-  const cfg = { lanes: [{ id: 'audits', slots: 1 }], slots: 6, sideJobs: 1, runbooks: { review }, code,
+  const cfg = { lanes: [{ id: 'audits', slots: 1 }], slots: 6, runbooks: { review }, code,
     adapters: { agent: { run: async () => ({ status: 'done', result: 'judged' }), finish: async () => {} } } };
   const most = { n: 0 };
-  const count = () => { most.n = Math.max(most.n, db.runsIn('running', 'cancelling').filter(r => r.lane === 'audits').length); };
+  const count = () => { most.n = Math.max(most.n, ...heads.map(h => db.runsIn('running', 'cancelling').filter(r => r.ticket === h).length)); };
   const before = createController(db, cfg);
   await before.tick(); count();
   assert.ok(await until(() => gates.has('A')), 'the review of A is in its apply step');
@@ -246,10 +247,10 @@ test('with one side job at a time, a running review that files a child outcome a
   gates.get('A')(); gates.delete('A');
   assert.ok(await until(() => db.runsOf('A')[0].state !== 'running' && db.runsOf('A')[0].state !== 'cancelling'));
   for (let i = 0; i < 3; i++) { await after.tick(); count(); }
-  assert.ok(await until(() => gates.size > 0), 'the next review starts once the place is free');
+  assert.ok(await until(() => gates.size > 0), 'the other reviews run beside it');
   for (const ok of gates.values()) ok();
   await before.settle(); await after.settle(); count();
-  assert.equal(most.n, 1, 'one run at a time');
+  assert.equal(most.n, 1, 'one run at a time for each outcome');
   assert.deepEqual(db.runsOf('A').map(r => [r.state, r.end_reason]), [['done', 'keep_open']], 'the review that filed its child ends done, kept open');
   assert.deepEqual(heads.flatMap(h => db.runsOf(h)).filter(r => r.end_reason === 'withdrawn').map(r => r.id), [], 'no run is withdrawn');
 });
@@ -333,11 +334,15 @@ test('2 of 3 local cells in use, the other machine full and tickets placed highe
   for (const id of ['r1', 'r2', 'l1', 'l2']) assert.ok(['running', 'done'].includes(db.run(`${id}#1`).state), `${id} goes on`);
 });
 
-test('an Urgent ticket that the start plan can start in a free local cell stops nothing', async () => {
+// The one placement rule: a new run goes to the other machine or a Railway cell, and to this machine only after it failed on both. So a free
+// local cell does not seat the Urgent ticket: with the other machine full it takes the cell of the lowest build there, once, and the
+// builds on this machine are kept.
+test('an Urgent ticket with the other machine full takes one cell there, not the free local cell, and stops no local build', async () => {
   const db = open(':memory:', { now: clock() });
   const ctl = crowded(db, true);
   for (let i = 0; i < 3; i++) await ctl.tick();
-  assert.deepEqual(db.runs().filter(r => r.withdrawn_by === 'order').map(r => r.ticket), []);
+  assert.deepEqual(db.runs().filter(r => r.withdrawn_by === 'order').map(r => r.ticket), ['r2']);
+  for (const id of ['l1', 'l2']) assert.ok(['running', 'done'].includes(db.run(`${id}#1`).state), `${id} goes on`);
 });
 
 test('an Urgent ticket that the start plan cannot start stops one running build', async () => {

@@ -1,0 +1,1 @@
+A save made in the middle of a pass is confirmed within 1 second even when many notes wait: the pass now reads waiting notes, the unserved-goal alarms, the line-key sends and each open question in stretches of about 40 milliseconds and lets waiting saves run between them.

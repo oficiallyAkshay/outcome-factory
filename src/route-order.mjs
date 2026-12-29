@@ -1,0 +1,49 @@
+// One record for each start and each go-on: the place it took and the places that had a free slot that could host it. The order of
+// places is ROUTE_ORDER (src/place.mjs seats): Railway, then the Production Mac, then this Mac. Nothing reads the records to decide;
+// `outcome-factory slots check --route-order --hours <n>` prints the count of skips: records that took a place while an earlier one
+// in the order could have hosted it.
+import { ROUTE_ORDER } from './place.mjs';
+import { failedAt, isLaunchFault } from '../adapters/agent/cells.mjs';
+import { DOWN } from '../adapters/agent/remote.mjs';
+
+// kind: 'start' or 'go-on'. took: 'remote', 'burst' or 'local'. could: the places with a free slot that could host the run.
+export function recordRoute(db, { run, ticket, kind, took, could }) {
+  return db.routeStart({ run, ticket, kind, took, could: JSON.stringify(could ?? []) });
+}
+
+// A record is a skip when a place earlier in the order than the one it took was among those that could host it. `could` is stored in the
+// order of its day, so a record made before the order changed is judged by the order it followed.
+// A record whose `could` lists the Production Mac before Railway was made under the order before 2026-12-28 (pull request 2171): it is
+// judged by no later order and is never counted. A run counts once, whatever its kinds (a start that took this Mac also leaves a go-on).
+const OLD_ORDER = could => could.includes('remote') && could.includes('burst') && could.indexOf('remote') < could.indexOf('burst');
+export const skipped = row => { const could = JSON.parse(row.could || '[]'); if (OLD_ORDER(could)) return false; const at = ROUTE_ORDER.indexOf(row.took); if (could.includes(row.took)) return could[0] !== row.took; return could.some(k => ROUTE_ORDER.indexOf(k) < at); };
+const counted = (db, hours) => { const seen = new Set(); return db.routeRows(hours).filter(r => skipped(r) && !seen.has(r.run) && seen.add(r.run)); };
+
+// The skips among the records of the last `hours` hours.
+export const routeSkips = (db, hours) => counted(db, hours).length;
+
+// The skips that took this Mac: starts and go-ons on this Mac while an earlier place could have hosted them. `slots check --here-only`.
+export const hereSkips = (db, hours) => counted(db, hours).filter(r => r.took === 'local').length;
+
+// The skips as a list, one entry for each run, with its cause: `launch-fault` (the run failed to launch on an earlier place), `pin` (it
+// failed on an earlier place for another reason), `held-read-as-free` (the Production Mac is held or down now), else `stale-free-slot`.
+// `slots check --route-order --list`.
+export function routeList(db, hours) {
+  return counted(db, hours).map(r => {
+    const failed = failedAt(db, r.run), held = Number(db.kv(DOWN) ?? 0) > db.now();
+    const cause = failed.some(f => isLaunchFault(f)) ? 'launch-fault' : failed.some(f => f.at !== 'here') ? 'pin' : held ? 'held-read-as-free' : 'stale-free-slot';
+    return { run: r.run, ticket: r.ticket, kind: r.kind, took: r.took, could: JSON.parse(r.could || '[]'), cause };
+  });
+}
+
+// The counted runs of `slots check --here-only`, one entry for each: ticket, step (the newest step of the run, `-` when it has none), the
+// time of the start, the places that could have hosted it and the cause (as routeList). A run whose `could` holds no place before this
+// Mac (a step only this Mac can host) is no skip and is not listed.
+export function hereList(db, hours) {
+  const causes = new Map(routeList(db, hours).map(x => [`${x.run}\u0000${x.kind}`, x.cause]));
+  return counted(db, hours).filter(r => r.took === 'local').map(r => {
+    const steps = db.runSteps(r.run), could = JSON.parse(r.could || '[]');
+    return { run: r.run, ticket: r.ticket, step: steps.length ? steps[steps.length - 1].id : '-', at: r.at, kind: r.kind, could: could.filter(k => k !== 'local'), cause: causes.get(`${r.run}\u0000${r.kind}`) };
+  });
+}
+export const hereLine = x => `${x.ticket} ${x.step} ${x.kind} at ${new Date(x.at).toISOString()}: ${x.could.join(' or ') || 'an earlier place'} could host it (${x.cause})`;

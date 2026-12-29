@@ -1,13 +1,12 @@
-// A free remote slot is kept only for a waiting run that may take it (src/controller.mjs `lacking`): runs kept for this machine hold
-// none. Live, 2026-12-23: nine waiting runs that run only here kept both slots of the other machine empty from every new build.
-import { recordNeed } from '../src/needs.mjs';
+// A free remote slot is kept only for a waiting run that may take it (src/controller.mjs `lacking`): runs that failed on the other
+// machine hold none. Live, 2026-12-23: nine waiting runs that ran only here kept both slots of the other machine empty from every new build.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { createController } from '../src/controller.mjs';
 import { remoteOf, PLACE } from '../adapters/agent/remote.mjs';
 import { CELL } from '../src/burst.mjs';
-import { stayHere } from '../adapters/agent/cells.mjs';
+import { leavePlace } from '../adapters/agent/cells.mjs';
 import { world } from './fixtures/railway-stand-in.mjs';
 
 const clock = () => { let t = 1000; return () => ++t; };
@@ -27,20 +26,19 @@ function rig(db, guard, said = []) {
     db.setStep(`${id}#1`, 'build/make', 'done', { status: 'done' });
     db.setStep(`${id}#1`, 'build/push', 'waiting', { until: { kind: 'time', at: db.now() + 5 }, remote: true });
     assert.ok(db.moveRun(`${id}#1`, ['running'], 'waiting'));
-    if (here) recordNeed(db, id, ['signed-in-browser'], { why: 'its step needs the Mac screen' });
+    if (here) db.kvJson(`failedat:${id}#1`, [{ at: 'other', why: 'its step needs the Mac screen' }]);
     return `${id}#1`;
   };
   const holder = (id, where) => {
     db.upsertTicket(T(id));
-    recordNeed(db, id, ['signed-in-browser'], { why: 'a step needs the Mac screen' });
-    assert.ok(db.startRun({ id: `${id}#1`, ticket: id, job: 'build', lane: 'x', ttl: 60_000, runbook: build }));
-    if (where === 'remote') { db.kv(`${PLACE}${id}#1`, 'remote'); db.kvDelete(`need:${id}`); }
+    assert.ok(db.startRun({ id: `${id}#1`, ticket: id, job: 'build', lane: 'x', ttl: 60_000, runbook: build })); // no place: a local cell
+    if (where === 'remote') db.kv(`${PLACE}${id}#1`, 'remote');
     return `${id}#1`;
   };
   return { ctl, waiting, holder };
 }
 
-test('nine waiting runs that run only here keep no remote slot from a new build', async () => {
+test('nine waiting runs that failed on the other machine keep no remote slot from a new build', async () => {
   const db = open(':memory:', { now: clock() });
   const said = [];
   const w = rig(db, null, said);
@@ -56,7 +54,7 @@ test('nine waiting runs that run only here keep no remote slot from a new build'
 });
 
 function burstRig(said = [], cellUp = true) {
-  const { db, burst } = world();
+  const { db, burst, tick: later } = world();
   const ends = [];
   const cellsFake = { tick: async d => { if (cellUp) d.kv(`${CELL}svc-1`, JSON.stringify({ id: 'svc-1', state: 'up', url: 'svc-1.example.invalid', startedAt: d.now(), upAt: d.now(), idleSince: d.now(), run: null })); } };
   const guard = () => { for (const r of ends.splice(0)) assert.ok(db.moveRun(r, ['running'], 'cancelled')); return null; };
@@ -66,10 +64,10 @@ function burstRig(said = [], cellUp = true) {
   const holder = (id, where) => {
     db.upsertTicket(T(id, { parent: 'H', outcome: 'H', intent: 'open', blockers: [] }));
     assert.ok(db.startRun({ id: `${id}#1`, ticket: id, job: 'build', lane: 'side', ttl: 60_000, runbook: build }));
-    if (where === 'remote') db.kv(`${PLACE}${id}#1`, 'remote'); else recordNeed(db, id, ['signed-in-browser'], { why: 'a step needs the Mac screen' });
+    if (where === 'remote') db.kv(`${PLACE}${id}#1`, 'remote'); // else no place: a local cell
     return `${id}#1`;
   };
-  return { db, ctl, ends, holder };
+  return { db, ctl, ends, holder, later };
 }
 
 test('a waiting run that may take the remote slot gets it, and the new build takes a free Railway cell', async () => {
@@ -141,7 +139,34 @@ test('a pick that waited longer than a resumed run starts before it', async () =
   assert.equal(db.runsOf('n1').length, 1, 'the older pick started within one free slot');
 });
 
-// Live, 2026-12-25: a waiting run kept for this Mac whose own stream is full cannot use a free local slot, yet it held the slot from
+// Live, 2026-12-25 and 12-27: a pick was marked as waiting only when it first left a slot, so every run that lacked a slot by then
+// went before it, one free slot after another. Its wait begins when it is first picked with no slot to take.
+test('a pick that found no free slot goes before runs that came to wait after it', async () => {
+  const said = [];
+  const { db, ctl, ends, holder, later } = burstRig(said, false);
+  holder('h1');
+  const r1 = holder('r1', 'remote');
+  holder('r2', 'remote');
+  const tix = { parent: 'H', outcome: 'H', intent: 'open', blockers: [] };
+  db.upsertTicket(T('n1', tix));
+  await ctl.tick(); // every slot is full: n1 waits from now
+  later(5000);
+  const resumed = id => {
+    db.upsertTicket(T(id, tix));
+    assert.ok(db.startRun({ id: `${id}#1`, ticket: id, job: 'build', lane: 'side', ttl: 60_000, runbook: build }));
+    db.setStep(`${id}#1`, 'build/make', 'done', { status: 'done' });
+    db.setStep(`${id}#1`, 'build/push', 'waiting', { until: { kind: 'time', at: db.now() - 1 }, remote: true });
+    assert.ok(db.moveRun(`${id}#1`, ['running'], 'waiting'));
+  };
+  resumed('w1');
+  resumed('w2');
+  await ctl.tick();
+  ends.push(r1);
+  await ctl.tick();
+  assert.equal(db.runsOf('n1').length, 1, 'the older pick took the first free slot');
+});
+
+// Live, 2026-12-25: a waiting run left only this machine whose own stream is full cannot use a free local slot, yet it held the slot from
 // the front ticket of another stream for two hours. A slot is left only to a run that would go on in it.
 test('a free local slot is not left to a waiting run whose own stream is full', async () => {
   const db = open(':memory:', { now: clock() });
@@ -158,7 +183,7 @@ test('a free local slot is not left to a waiting run whose own stream is full', 
   db.setStep('w1#1', 'build/push', 'waiting', { until: { kind: 'time', at: db.now() - 1 }, remote: true });
   assert.ok(db.moveRun('w1#1', ['running'], 'waiting'));
   db.kv(`${PLACE}w1#1`, 'remote');
-  stayHere(db, 'w1#1', 'its step rewrites its branch');
+  leavePlace(db, 'w1#1', 'its step rewrites its branch');
   db.upsertTicket(T('n1', { repo: 'b', outcome: 'o2' }));
   age(db);
   ends.push(h2); // the slot frees after the walk

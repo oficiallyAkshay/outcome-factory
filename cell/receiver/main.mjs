@@ -1,7 +1,8 @@
 // The cell's start: the logins go to the account switcher and leave this process's environment, Pool Shark gets its settings,
 // a Linux cell installs Pool Shark (./poolshark.mjs) and waits for its clone of Spillproof (./spillproof.mjs), then the service listens.
 // A cell has no private name: the repositories, the token and the keys' names are all variables.
-//   CELL_TOKEN  CELL_LOGIN_ITEMS, CELL_CLAUDE_TOKENS or CELL_ACCOUNT_EXPORT  CELL_REPOS  CELL_KEYS  CELL_REPO_KEYS  CELL_SPILLPROOF_LIST_COMMAND  CELL_SPILLPROOF_HASHES
+//   CELL_TOKEN  CELL_LOGIN_ITEMS, CELL_CLAUDE_TOKENS or CELL_ACCOUNT_EXPORT  CELL_REPOS  CELL_SPILLPROOF_LIST_COMMAND  CELL_SPILLPROOF_HASHES
+//   OP_CONNECT_HOST  OP_CONNECT_TOKEN  OP_VAULT  OP_ITEM (the one vault; every job gets every key of it: ./keys.mjs)
 //   CELL_GH_READ_APPS (optional, gh-lend.mjs)
 //   CELL_START_CHECK  CELL_MACHINE (optional: a command that must pass before each job, and the name its records give the machine)
 //   CELL_SLOTS  CELL_CALL_SLOTS  CELL_SCRATCH  CELL_HOST  PORT  CELL_LOGIN_POOL  CELL_POOLSHARK_REPO  CELL_SPILLPROOF_REPO (the image sets both)
@@ -20,6 +21,7 @@ import { installPoolshark } from './poolshark.mjs';
 import { ROOT, settleInstalled, spillproofResult } from './spillproof.mjs';
 import os from 'node:os';
 import { startCheck } from '../../src/start-check.mjs';
+import { browserStateDir } from './sheet.mjs';
 import { exec, retiring, repoList, stateFolder, writeState } from './lib.mjs';
 
 const LOGIN_VARS = ['CELL_CLAUDE_TOKENS', 'CELL_ACCOUNT_EXPORT', 'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'];
@@ -37,6 +39,24 @@ export function slotLimits(env) {
 }
 
 const onPath = (name, env) => String(env.PATH ?? '').split(path.delimiter).map(d => path.join(d, name)).find(f => path.isAbsolute(f) && fs.existsSync(f));
+
+// The settings of the worker browser of this Mac (the shape of adapters.agent.browser) in CELL_BROWSER; none: a job that names the browser is refused.
+export function browserJobOf(env) {
+	let browser = null; try { browser = JSON.parse(env.CELL_BROWSER || 'null'); } catch { /* none */ }
+	// The browser code is the engine's, and the image of a Railway cell holds none of it: a Mac names its file in CELL_BROWSER_MODULE (cell/mac.mjs).
+	return async ({ request }) => {
+		if (!browser || !env.CELL_BROWSER_MODULE) return { ok: false, code: 'browser-down', reason: 'no worker browser is set up on this Mac' };
+		return (await import(pathToFileURL(env.CELL_BROWSER_MODULE).href)).startBrowserJob({ browser, request, stateDir: browserStateDir(env) });
+	};
+}
+
+// A Mac with `browser` in its settings makes its first cookie import and check at its start, then the routine check each hour (src/receiver-browser.mjs keepBrowser).
+export async function keepBrowserOf(env, log) {
+	let browser = null; try { browser = JSON.parse(env.CELL_BROWSER || 'null'); } catch { /* none */ }
+	if (!browser?.app || !env.CELL_BROWSER_MODULE) return null;
+	try { return (await import(pathToFileURL(env.CELL_BROWSER_MODULE).href)).keepBrowser({ browser, stateDir: browserStateDir(env), log: text => log(text) }); }
+	catch (e) { log(`the browser check could not start: ${e?.message ?? e}`); return null; }
+}
 
 async function main(env = process.env) {
 	const log = text => process.stderr.write(`[cell] ${text}\n`);
@@ -77,7 +97,6 @@ async function main(env = process.env) {
 
 	const config = {
 		stateDir, scratch, ...limits,
-		keys: (env.CELL_KEYS ?? '').split(/[\s,]+/).filter(Boolean), repoKeys: JSON.parse(env.CELL_REPO_KEYS || '{}'),
 		service: { repos: repoList(env) },
 	};
 	// The checkout's git runs the repository's own pre-push check, so it gets a job's environment, never the receiver's.
@@ -98,11 +117,12 @@ async function main(env = process.env) {
 		const started = await startCheck({ command: env.CELL_START_CHECK, machine: env.CELL_MACHINE || os.hostname(), version: spillproof.version ?? null, file: path.join(stateDir, 'start-checks.jsonl') });
 		return started.ok ? preflight() : [started.reason];
 	};
-	const health = async () => [...await preflight(), ...await keyFailures({ provider, required: config.keys })];
+	const health = async () => [...await preflight(), ...await keyFailures({ provider })];
 
-	const service = createService({ config, token: env.CELL_TOKEN, checkouts, keys: provider, env, cellVersion: cellVersion(), poolshark: poolshark.version, spillproof: spillproof.version, health, preflight: jobPreflight, sheet: () => sheet({ config, env }), secrets: login.secrets, lender, log });
+	const service = createService({ config, token: env.CELL_TOKEN, checkouts, keys: provider, env, cellVersion: cellVersion(), poolshark: poolshark.version, spillproof: spillproof.version, health, preflight: jobPreflight, sheet: () => sheet({ config, env, vault: () => provider.readable() }), browserJob: browserJobOf(env), secrets: login.secrets, lender, log });
 	const port = Number(env.PORT ?? 8000);
 	await new Promise((resolve, reject) => service.server.once('error', reject).listen(port, env.CELL_HOST || undefined, resolve));
+	const keeper = await keepBrowserOf(env, log);
 	log(`job service listening on ${port}${poolshark.version ? `, Pool Shark ${poolshark.version}` : ''}${spillproof.version ? `, Spillproof ${spillproof.version}` : ''}`);
 	// The first stop signal drains; a second one stops the running jobs.
 	await new Promise(resolve => {
@@ -113,6 +133,7 @@ async function main(env = process.env) {
 		process.on('SIGTERM', stop);
 		process.on('SIGINT', stop);
 	});
+	keeper?.stop();
 	await service.close();
 	return 0;
 }

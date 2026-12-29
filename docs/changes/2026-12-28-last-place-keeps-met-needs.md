@@ -1,0 +1,1 @@
+**A step that ends blocked on the engine machine, naming only things that machine has, no longer raises the `placefail` alarm.** The run has no place left to go to, so the answer is now a question like any other. A need the engine machine lacks still moves the run on, and the other places are unchanged.

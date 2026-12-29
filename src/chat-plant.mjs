@@ -1,65 +1,88 @@
-// The planted press, once an hour (bin/of.mjs, the `chatPlant` job). A headless browser opens the app on a closed planted question,
-// moves to an open planted one with no reload, presses "Chat about this question", types text and checks that Send turns on. It never
-// sends. By turns it runs on the Needs page and in the graph; one run in four holds the earlier messages back 5 seconds.
-// The planted questions are not tickets: no list reads them, and the chat routes answer for them without a model (src/api.mjs).
-// This file holds the turns and the records; the browser work is `drive`, which is handed in so a test never starts one.
-import { pressStart, pressEnd, PLANTED_OPEN, PLANTED_CLOSED } from './chat-presses.mjs';
+// The planted press, every 15 minutes (bin/of.mjs, the `chatPlant` job). A headless browser opens the app on a planted object, presses
+// "Chat about this ..." (question or proof), types text and checks that Send turns on. It never sends. By turns it runs on a planted open
+// question and on a planted open proof. Of each four presses of one kind: one holds the earlier messages back 5 seconds, and a different one
+// comes from the closed planted object to the open one with no reload. A question press runs on the Needs page and in the graph by turns.
+// The planted objects are not tickets or proofs: no list reads them, and the chat routes answer for them without a model (src/chat-planted.mjs).
+// A press that fails keeps a picture of the page. This file holds the turns and the records; the browser work is `drive`, which is handed in
+// so a test never starts one.
+import { mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { chromePath } from '../scripts/chrome.mjs';
+import { pressStart, pressEnd } from './chat-presses.mjs';
+import { plantedOf } from './chat-planted.mjs';
 
 export const HOLD_MS = 5000;
 
 // The app the browser opens: chatPlant.url when set, else the engine's own page server (the same address the planted page press uses).
 // Without the default the hourly job was never queued, since no engine config named a url.
 export const plantUrl = cfg => cfg.chatPlant?.url || `http://127.0.0.1:${cfg.port}`;
-// The job runs every hour with no config key; it is never off.
-export const plantHours = () => 1;
+// The job runs every hour with no config key; only `chatPlant: false` turns it off.
+export const plantHours = cfg => (cfg?.chatPlant === false ? 0 : 0.25);
 const COUNT = 'chat-plant:runs';
 
-// Run number n -> where it runs and whether it holds the messages back: places alternate, and the held run alternates between them.
-export const turnOf = n => ({ place: (n + Math.floor(n / 4)) % 2 ? 'graph' : 'needs', held: n % 4 === 3 });
+// Run number n of one kind -> where it runs and which way it goes: places alternate, one run in four holds the messages back, and a
+// different one in four comes from the closed object to the open one.
+export const turnOf = n => ({ place: (n + Math.floor(n / 4)) % 2 ? 'graph' : 'needs', held: n % 4 === 3, fromClosed: n % 4 === 1 });
+const KINDS = ['question', 'proof'];
 
-// drive({ place, held, holdMs, closed, open, start, end }): the browser. It calls start() at the press and end('ready'|'closed'|'failed')
-// when the field takes text and Send is on, the closed note shows, or it fails. A press the driver leaves with no end, or a driver that
-// throws, is ended as failed. Returns the press record.
+// drive({ kind, place, held, fromClosed, holdMs, closed, open, start, end }): the browser. It calls start(version) at the press and
+// end('ready'|'closed'|'failed', reason, picture) when the field takes text and Send is on, the closed note shows, or it fails. A press the
+// driver leaves with no end, or a driver that throws, is ended as failed. Returns the press record.
 export async function plantedPress(db, drive, now = () => db.now()) {
   const n = Number(db.kv(COUNT) ?? 0);
   db.kv(COUNT, String(n + 1));
-  const { place, held } = turnOf(n);
+  const kind = KINDS[n % 2], { place, held, fromClosed } = turnOf(Math.floor(n / 2));
+  const where = kind === 'proof' ? 'outcome' : place;
+  const { open, closed } = plantedOf(kind);
   let id = null, ended = false;
-  const start = () => { id = pressStart(db, { ticket: PLANTED_OPEN, place, held }, now()).id; };
-  const end = (outcome, reason) => { if (id && !ended) { ended = true; pressEnd(db, id, { outcome, reason }, now()); } };
-  try { await drive({ place, held, holdMs: HOLD_MS, closed: PLANTED_CLOSED, open: PLANTED_OPEN, start, end }); }
-  catch (e) { if (!id) start(); const error = String(e?.message ?? e).split('\n')[0]; end('failed', error); return { id, place, held, error }; }
+  const start = version => { if (id) return; id = pressStart(db, { kind, id: open, place: where, held, ...(version ? { version } : {}) }, now()).id; };
+  const end = (outcome, reason, picture) => { if (id && !ended) { ended = true; pressEnd(db, id, { outcome, reason, picture }, now()); } };
+  try { await drive({ kind, place: where, held, fromClosed, holdMs: HOLD_MS, closed, open, start, end }); }
+  catch (e) { if (!id) start(); const error = String(e?.message ?? e).split('\n')[0]; end('failed', error); return { id, kind, place: where, held, fromClosed, error }; }
   if (!id) start();
   end('failed');
-  return { id, place, held };
+  return { id, kind, place: where, held, fromClosed };
 }
 
 // The browser, through puppeteer-core when it is installed beside the engine; the engine has no dependency of its own. Without it the
 // press is recorded as failed, so the count stays 0 and `--why` says so. The selectors are the app's: set under `chatPlant.selectors`.
 const PUPPETEER = 'puppeteer-core';
-export function browserDrive({ url, chrome = process.env.CHROME, selectors = {}, load = () => import(PUPPETEER) } = {}) {
-  const s = { chat: '[data-chat-open]', field: '[data-chat-field]', send: '[data-chat-send]', note: '[data-chat-closed]', question: id => `[data-question="${id}"]`, ...selectors };
+export function browserDrive({ url, chrome = chromePath(), selectors = {}, load = () => import(PUPPETEER), pictures = null } = {}) {
+  const s = { chat: '[data-chat-open]', field: '[data-chat-field]', send: '[data-chat-send]', note: '[data-chat-closed]', version: '[data-chat-version]', object: (kind, id) => `[data-${kind}="${id}"]`, ...selectors };
   return async ctx => {
     if (!url) throw new Error('chatPlant.url is not set');
-    const { default: puppeteer } = await load();
+    if (!chrome) throw new Error('no Chrome found: install Chrome or Chromium, or set chatPlant.chrome or CHROME');
+    const { default: puppeteer } = await load().catch(e => { throw new Error(`puppeteer-core is not installed beside the engine (${String(e?.message ?? e).split('\n')[0]})`); });
     const browser = await puppeteer.launch({ executablePath: chrome, headless: true });
+    let page = null;
+    // A failed press keeps a picture of the page, named by the time and the object; no folder, or a page that cannot be drawn: no picture.
+    const keep = async () => {
+      if (!pictures || !page) return undefined;
+      try { mkdirSync(pictures, { recursive: true }); const file = join(pictures, `${Date.now()}-${ctx.kind}.png`); await page.screenshot({ path: file }); return file; } catch { return undefined; }
+    };
     try {
-      const page = await browser.newPage();
+      page = await browser.newPage();
       if (ctx.held) {
         await page.setRequestInterception(true);
-        page.on('request', r => { if (/\/api\/questions\/[^/]+\/chat/.test(r.url()) && r.method() === 'GET') setTimeout(() => r.continue().catch(() => {}), ctx.holdMs); else r.continue().catch(() => {}); });
+        page.on('request', r => { if (/\/api\/(questions\/[^/]+\/chat|chats\/[^/]+\/[^/]+)/.test(r.url()) && r.method() === 'GET') setTimeout(() => r.continue().catch(() => {}), ctx.holdMs); else r.continue().catch(() => {}); });
       }
-      await page.goto(`${url}#/${ctx.place === 'graph' ? 'graph' : 'needs'}`, { waitUntil: 'networkidle0' });
-      await page.click(s.question(ctx.closed)); // a closed question first, then the open one with no reload
-      await page.click(s.question(ctx.open));
-      ctx.start();
+      await page.goto(`${url}#/${ctx.place === 'graph' ? 'graph' : ctx.place === 'outcome' ? 'outcome' : 'needs'}`, { waitUntil: 'networkidle0' });
+      if (ctx.fromClosed) await page.click(s.object(ctx.kind, ctx.closed)); // a closed object first, then the open one with no reload
+      await page.click(s.object(ctx.kind, ctx.open));
+      const version = await page.$eval(s.version, el => el.getAttribute('data-chat-version')).catch(() => undefined);
+      ctx.start(version);
       await page.click(s.chat);
       const hit = await Promise.race([page.waitForSelector(s.field, { timeout: 10_000 }).then(() => 'field'), page.waitForSelector(s.note, { timeout: 10_000 }).then(() => 'note')]).catch(() => 'none');
       if (hit === 'note') return ctx.end('closed');
-      if (hit !== 'field') return ctx.end('failed');
+      if (hit !== 'field') return ctx.end('failed', 'no field within 10 seconds', await keep());
       await page.type(s.field, 'planted press');
       const on = await page.$eval(s.send, el => !el.disabled).catch(() => false);
-      ctx.end(on ? 'ready' : 'failed'); // Send is never pressed
+      if (on) ctx.end('ready'); // Send is never pressed
+      else ctx.end('failed', 'Send stayed off after the text was typed', await keep());
+    } catch (e) {
+      const picture = await keep();
+      const error = String(e?.message ?? e).split('\n')[0];
+      ctx.start(); ctx.end('failed', error, picture);
     } finally { await browser.close(); }
   };
 }

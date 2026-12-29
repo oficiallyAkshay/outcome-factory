@@ -1,0 +1,118 @@
+// The PostHog record of an audit is kept whole on its ticket, and three counts of `faults` read it (src/posthog-record.mjs).
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { open } from '../src/db.mjs';
+import { auditPosthog } from '../src/end-checks.mjs';
+import { givenText, keepPosthog, recordsAll, auditReads, rootTickets, stayedGone, FIRST_FROM, LATE, NO_READ } from '../src/posthog-record.mjs';
+
+const ENGINE = 'oficiallyAkshay/outcome-factory', MAC = 'oficiallyAkshay/outcome-factory-mac';
+const day = n => new Date(Date.UTC(2026, 11, 23 + n, 16, 46)).toISOString();
+const rec = (repo, a, b, more = {}) => ({ repo, from: day(a), to: day(b), complete: true, reports: 3, installs: 2, bad: 0, tickets: [], fixes: [], ...more });
+let n = 0;
+function board() {
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'O', source: 's', job: 'review', intent: 'open', title: 'Outcome' });
+  const keep = (repo, a, b, more) => { const id = `A-${++n}`; db.upsertTicket({ id, source: 's', job: 'build', intent: 'open', parent: 'O', title: 'Audit', repo: 'x' }); keepPosthog(db, { ticket: id, run: `${id}#1`, repo, posthog: rec(repo, a, b, more), now: day(b) }); return { id, run: `${id}#1` }; };
+  // A ticket the audit filed: the filing receipt holds it under the plan key and the ticket key.
+  const file = (at, key, id, { cancelled = false, done = false } = {}) => {
+    db.upsertTicket({ id, source: 's', job: 'build', intent: cancelled ? 'cancelled' : done ? 'closed' : 'open', parent: 'O', title: `Fix ${id}` });
+    db.addEntry({ ticket: 'O', kind: 'made', key: `filing:${at.id}:${at.run}:plan1:${key}`, body: { id } });
+  };
+  const fix = id => db.addEntry({ ticket: 'O', kind: 'made', key: `diagnose:${id}:r:s:c`, body: { id } });
+  return { db, keep, file, fix };
+}
+
+test('the posthog object of a done audit is stored whole and read back unchanged; a wrong field sends the result back once', async () => {
+  const { db } = board();
+  db.upsertTicket({ id: 'AUD', source: 's', job: 'build', intent: 'open', title: 'Audit', repo: 'k' });
+  const p = rec(ENGINE, 0, 1, { tickets: [{ key: 'a', faults: ['f1'], verdict: 'held' }], fixes: [{ ticket: 'F-1', faults: ['f1'], version: '1.2.3', ran: 2, returned: 0 }] });
+  const ctx = out => { const sent = []; return { sent, c: { step: { kind: 'agent' }, out: { status: 'done', ...out }, runbook: { id: 'audit' }, db, ticket: { id: 'AUD' }, adapters: {}, outputs: {}, run: 'AUD#1', at: 1, refuse: (k, t) => { sent.push(t); return true; } } }; };
+  const ok = ctx({ posthog: p });
+  assert.deepEqual(await auditPosthog(ok.c), { go: true });
+  assert.deepEqual(db.entries('AUD', 'posthog').map(e => e.body), [p]);
+  assert.equal(db.entries('AUD', 'posthog')[0].key, 'posthog:AUD:AUD#1');
+  const { posthog: _x, ...rest } = p;
+  for (const bad of [{ ...p, installs: undefined }, { ...p, from: 'soon' }, { ...p, tickets: [{ key: 'a', faults: ['f'] }] }, { ...p, fixes: [{ ticket: 'F', faults: [], version: '1', ran: '2', returned: 0 }] }]) {
+    const t = ctx({ posthog: bad }), r = await auditPosthog(t.c);
+    assert.ok(r.back, JSON.stringify(bad).slice(0, 40));
+    assert.match(r.back.text, /"posthog" object has a fault/);
+  }
+});
+
+test('--audit-reads: the lower in-row count of two repositories, 0 after a bad read, 0 with no record', () => {
+  const { db, keep } = board();
+  assert.equal(auditReads(db), 0, 'no record at all reads 0, never an error');
+  keep(ENGINE, 0, 1); keep(ENGINE, 1, 2); keep(ENGINE, 2, 3);
+  assert.equal(auditReads(db), 0, 'the Mac app has no record');
+  keep(MAC, 0, 2); keep(MAC, 2, 3);
+  assert.equal(auditReads(db), 2, 'the lower of 3 and 2');
+  keep('other/repo', 0, 1);
+  assert.equal(auditReads(db), 2, 'another repository is not counted');
+  keep(MAC, 3, 4, { complete: false, gap: 'one query was cut at its row limit' });
+  assert.equal(auditReads(db), 0, 'a partial read');
+  keep(MAC, 3, 5); keep(MAC, 5, 6);
+  assert.equal(auditReads(db), 2, 'the newest two in a row after the partial one');
+  const late = keep(MAC, 7, 8);
+  assert.equal(db.entries(late.id, 'posthog')[0].body.complete, false, 'a read that started after the PostHog from it was given');
+  assert.equal(auditReads(db), 0);
+  db.addEntry({ ticket: late.id, kind: 'posthog', key: `posthog:${late.id}:x`, body: rec(MAC, 8, 9) });
+  assert.equal(auditReads(db), 1, 'the row is the one complete record after the late one');
+  db.addEntry({ ticket: late.id, kind: 'posthog', key: `posthog:${late.id}:y`, body: rec(MAC, 10, 11) });
+  assert.equal(auditReads(db), 0, 'a complete record whose from is later than the to of the record before it is not in the row');
+});
+
+test('a read that started late, or an audit that gave no read, is stored with complete false', () => {
+  const { db, keep } = board();
+  const late = keep(MAC, 2, 3); // the Mac app has no record: PostHog from is the watcher's last look, day 0
+  assert.equal(db.entries(late.id, 'posthog')[0].body.complete, false);
+  assert.equal(db.entries(late.id, 'posthog')[0].body.gap, LATE);
+  const first = keep(ENGINE, 0, 1);
+  assert.equal(db.entries(first.id, 'posthog')[0].body.complete, true);
+  db.upsertTicket({ id: 'N-1', source: 's', job: 'build', intent: 'open', parent: 'O', title: 'Audit' });
+  const none = keepPosthog(db, { ticket: 'N-1', run: 'N-1#1', repo: ENGINE, posthog: undefined, now: day(5) });
+  assert.equal(none.complete, false); assert.equal(none.gap, NO_READ);
+  assert.equal(keepPosthog(db, { ticket: 'N-1', run: 'N-1#2', repo: 'other/new', posthog: undefined, now: day(5) }), null, 'no earlier record: nothing is stored');
+  assert.equal(auditReads(db), 0);
+});
+
+test('the instruction to an audit holds PostHog from and a row for each done fault ticket, for a repository with records or on the list', () => {
+  const { db, keep, file, fix } = board();
+  assert.equal(givenText(db, 'other/new'), '', 'neither on the list nor with a record');
+  assert.equal(givenText(db, ENGINE), `PostHog from: ${FIRST_FROM}\n`);
+  assert.equal(givenText(db, MAC), `PostHog from: ${FIRST_FROM}\n`);
+  const a = keep(ENGINE, 0, 1, { tickets: [{ key: 'a', faults: ['fp1'], verdict: 'held' }, { key: 'b', faults: ['fp2'], verdict: 'held' }] });
+  file(a, 'a', 'F-1', { done: true }); fix('F-1');
+  file(a, 'b', 'F-2'); fix('F-2');
+  const text = givenText(db, ENGINE);
+  assert.match(text, new RegExp(`^PostHog from: ${day(1)}\\n`));
+  assert.equal(text.split('\n').filter(l => l.startsWith('- ')).length, 1, 'only the done fault ticket');
+  assert.match(text, /- F-1 /);
+  keep('other/new', 0, 1);
+  assert.match(givenText(db, 'other/new'), /^PostHog from: /, 'a repository with a record is given one');
+  assert.equal(givenText(db, MAC).includes('F-1'), false);
+});
+
+test('--root-tickets counts the held tickets the board holds, leaves out a cancelled one and prints the lower repository', () => {
+  const { db, keep, file } = board();
+  const e = keep(ENGINE, 0, 1, { tickets: [{ key: 'a', faults: [], verdict: 'held' }, { key: 'b', faults: [], verdict: 'held' }, { key: 'c', faults: [], verdict: 'held' }, { key: 'd', faults: [], verdict: 'fell' }, { key: 'gone', faults: [], verdict: 'held' }] });
+  file(e, 'a', 'R-1'); file(e, 'b', 'R-2'); file(e, 'c', 'R-3', { cancelled: true }); file(e, 'd', 'R-4');
+  assert.equal(rootTickets(db), 0, 'the Mac app has no record');
+  const m = keep(MAC, 0, 1, { tickets: [{ key: 'a', faults: [], verdict: 'held' }] });
+  file(m, 'a', 'R-5');
+  assert.equal(rootTickets(db), 1, 'the engine has 2, the Mac app 1; the cancelled, the fallen and the unknown ticket are left out');
+});
+
+test('--stayed-gone counts a fix once, is 0 after a returned fault and ignores a fix nobody ran', () => {
+  const { db, keep } = board();
+  const f = (ticket, ran, returned) => ({ ticket, faults: ['x'], version: '1.0.0', ran, returned });
+  keep(ENGINE, 0, 1, { fixes: [f('F-1', 0, 0), f('F-2', 3, 0)] });
+  keep(ENGINE, 1, 2, { fixes: [f('F-1', 1, 0), f('F-2', 4, 0)] });
+  assert.equal(stayedGone(db), 2, 'F-2 counts once; F-1 first ran in the second record; the 0 of its first record is no case');
+  keep(ENGINE, 2, 3, { fixes: [f('F-3', 2, 1), f('F-1', 5, 9)] });
+  assert.equal(stayedGone(db), 0, 'the newest case is a miss; F-1 keeps its first case');
+  keep(ENGINE, 3, 4, { fixes: [f('F-4', 1, 0), f('F-5', 1, 0)] });
+  assert.equal(stayedGone(db), 2, 'the newest good cases in a row');
+  keep(ENGINE, 4, 5, { fixes: [f('F-6', 0, 0)], complete: false, gap: 'a query failed' });
+  assert.equal(stayedGone(db), 2, 'a partial record and a fix nobody ran add no case');
+  assert.equal(recordsAll(db).length, 5);
+});

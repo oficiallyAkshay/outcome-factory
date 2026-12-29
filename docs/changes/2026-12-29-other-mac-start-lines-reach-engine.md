@@ -1,0 +1,1 @@
+The start line of a job on the other Mac now comes back with the job's answer and is written once in the engine's `browser-starts.jsonl`, beside the run lines in `browser-runs.jsonl`. Before, the other Mac kept its start lines in its own file, so a real run there was not in the count. A start line has the run's id, so the engine's file shows which run it belongs to.

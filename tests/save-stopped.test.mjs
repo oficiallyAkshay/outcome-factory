@@ -206,3 +206,23 @@ test('a next run that finds a commit on its branch that only deletes most of the
   assert.match(wt.resumed('R-7b').dropped[0].why, /only deleted 12 of 15 files/);
   assert.equal(g(repo, 'rev-parse', branch).trim(), g(again, 'rev-parse', 'HEAD').trim());
 });
+
+test('the kept folders of tickets that are over are removed in one pass; a ticket that can still start keeps its folder', async () => {
+  const { root, wt } = repoWith();
+  for (const t of ['T-DONE', 'T-LIVE', 'T-GONE']) mkdirSync(join(root, 'kept', t, 'R-1'), { recursive: true });
+  const over = id => id !== 'T-LIVE';
+  assert.deepEqual(wt.dropEndedKept(over).sort(), ['T-DONE', 'T-GONE']);
+  assert.equal(existsSync(join(root, 'kept', 'T-DONE')), false);
+  assert.equal(existsSync(join(root, 'kept', 'T-LIVE', 'R-1')), true);
+});
+
+test('the controller sweep asks the agent to remove kept folders of done, cancelled and gone tickets only', async () => {
+  const db = open(':memory:');
+  const asked = [];
+  const agent = { run: async () => ({ status: 'done', result: 'x' }), finish: async () => null, sweepKept: ({ over }) => { for (const id of ['T-D', 'T-R', 'T-X']) asked.push([id, over(id)]); } };
+  db.upsertTicket({ id: 'T-D', source: 'test', job: 'build', outcome: 'a' }); db.setIntent('T-D', 'closed');
+  db.upsertTicket({ id: 'T-R', source: 'test', job: 'build', outcome: 'a' });
+  const c = createController(db, { lanes: [{ id: 'all', catchAll: true, slots: 1 }], slots: 1, runbooks: { build: { id: 'build', steps: [] } }, adapters: { agent } });
+  await c.tick(); await c.settle();
+  assert.deepEqual(asked.slice(0, 3), [['T-D', true], ['T-R', false], ['T-X', true]]);
+});

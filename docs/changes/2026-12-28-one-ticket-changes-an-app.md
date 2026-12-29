@@ -1,0 +1,1 @@
+A ticket whose browser block names changes for an app now waits while another open run holds changes for the same app, and its card names that ticket; a ticket that only reads never waits. The worker browser also refuses a web socket to a live app from a worker, a frame, a pop-up and a page's first script, and the planted look now tries a socket from a worker as well.

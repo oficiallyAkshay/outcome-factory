@@ -5,20 +5,21 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { createService, keyNames, redact } from '../cell/receiver/index.mjs';
+import { createService, jobKeys, redact, bodyError, validBranch } from '../cell/receiver/index.mjs';
 import { poolConfig, slotLimits } from '../cell/receiver/main.mjs';
 import { exec, repoList, validAddress } from '../cell/receiver/lib.mjs';
 import { sheet } from '../cell/receiver/sheet.mjs';
 
 const TOKEN = 'service-token-for-tests';
-const SECRETS = { CELL_TOKEN: TOKEN, OP_CONNECT_TOKEN: 'op-connect-value', CELL_CLAUDE_TOKENS: 'login-value', CELL_SPILLPROOF_HASHES: 'hash-list-value', CELL_SPILLPROOF_LIST_COMMAND: 'list-command-value', CELL_KEYS: 'x' };
+const SECRETS = { CELL_TOKEN: TOKEN, OP_CONNECT_TOKEN: 'op-connect-value', CELL_CLAUDE_TOKENS: 'login-value', CELL_SPILLPROOF_HASHES: 'hash-list-value', CELL_SPILLPROOF_LIST_COMMAND: 'list-command-value' };
 // Plays `poolshark run`: what the prompt says it does; the hook runs as Claude Code would run it.
 const FAKE = `
 const fs = require('fs'), { spawnSync, spawn } = require('child_process');
-const prompt = fs.readFileSync(0, 'utf8').split('\\n').pop();
+const input = fs.readFileSync(0, 'utf8'), prompt = input.split('\\n').pop();
 const hook = event => { const s = JSON.parse(fs.readFileSync(process.env.CELL_JOB_SETTINGS)); return spawnSync('sh', ['-c', s.hooks[event.hook_event_name][0].hooks[0].command], { input: JSON.stringify(event), encoding: 'utf8' }).stdout; };
 const done = result => process.stdout.write(JSON.stringify({ result, lane: 'pool', account: 1, model_run: { main: 'm' } }));
 if (prompt === 'env') done(JSON.stringify(process.env));
+else if (prompt === 'input') done(input);
 else if (prompt === 'place') { const files = fs.readdirSync('.'); fs.writeFileSync('left-over', 'x'); done(JSON.stringify({ cwd: process.cwd(), files, args: process.argv.slice(2), env: process.env })); }
 else if (prompt === 'spent') process.stdout.write(JSON.stringify({ result: 'r', model: 'claude-x', model_run: null, input_tokens: 12, output_tokens: 0, cache_read_input_tokens: null, total_cost_usd: 0.25 }));
 else if (prompt === 'sleep') setInterval(() => {}, 1000);
@@ -49,10 +50,11 @@ async function start(t, over = {}) {
 		prepare: async ({ address }) => over.refuse ?? ({ dir: work, env: { FROM_CHECKOUT: address }, brief: 'brief\n', finish: async o => { finished.push(o); return over.finish?.(o) ?? {}; } }),
 	};
 	let loads = 0;
-	const keys = { load: async names => { loads++; return Object.fromEntries(names.map(n => [n, `value-of-${n}`])); } };
+	// Every key of the vault, as ./keys.mjs all() gives it; CELL_TOKEN stands for a name that is never a key.
+	const keys = { all: async () => { loads++; return Object.fromEntries(['BUILD_KEY', 'APP_KEY', 'CELL_TOKEN'].map(n => [n, `value-of-${n}`])); } };
 	const env = { PATH: process.env.PATH, CARGO_TARGET_DIR: path.join(dir, 'builds'), HOME: dir, TMPDIR: dir, GH_TOKEN: 'gh-value', ...(over.retiring && { CELL_RETIRING_DIR: over.retiring }), ...SECRETS };
-	const config = { stateDir: over.stateDir ?? path.join(dir, 'state'), scratch: path.join(dir, 'scratch'), slots: over.slots ?? 2, callSlots: over.callSlots, keys: ['BUILD_KEY', 'CELL_TOKEN'], repoKeys: over.repoKeys ?? { app: ['APP_KEY'] }, service: { repos: over.repos ?? { app: 'acme/app' } } };
-	const service = createService({ config, token: TOKEN, checkouts, keys, env, command: [process.execPath, fake], cellVersion: '7.2.1', poolshark: '0.10.6', spillproof: '0.3.0', holdMs: over.holdMs ?? 3000, killGraceMs: 200 });
+	const config = { stateDir: over.stateDir ?? path.join(dir, 'state'), scratch: path.join(dir, 'scratch'), slots: over.slots ?? 2, callSlots: over.callSlots, service: { repos: over.repos ?? { app: 'acme/app' } } };
+	const service = createService({ config, token: TOKEN, checkouts, keys, env, command: [process.execPath, fake], cellVersion: '7.2.1', poolshark: '0.10.6', spillproof: '0.3.0', holdMs: over.holdMs ?? 3000, killGraceMs: 200, ...(over.browserJob && { browserJob: over.browserJob }) });
 	await new Promise(r => service.server.listen(0, '127.0.0.1', r));
 	const url = `http://127.0.0.1:${service.server.address().port}`;
 	t.after(async () => { service.stopAll(); await service.drain(); await service.close(); fs.rmSync(dir, { recursive: true, force: true }); });
@@ -96,18 +98,19 @@ test('a job runs detached or held, and its answer is kept', async t => {
 	assert.match((await s.run('x', { repo: 'other', branch: 'b' })).json.error, /repo must be one of app/);
 });
 
-test('a job gets only the allowed environment, the checkout additions and its keys, read at each start', async t => {
+test('a job gets only the allowed environment, the checkout additions and every key of the vault, read at each start', async t => {
 	const s = await start(t);
 	const env = async more => JSON.parse((await s.end((await s.run('env', more)).json.jobId)).json.result);
 	const plain = await env();
 	// The result is masked: a key value or the GitHub token never comes back.
 	assert.equal(plain.GH_TOKEN, '[redacted]');
 	assert.equal(plain.BUILD_KEY, '[redacted]');
-	assert.equal(plain.APP_KEY, undefined);
+	assert.equal(plain.APP_KEY, '[redacted]', 'a call gets every key too');
 	for (const name of Object.keys(SECRETS)) assert.equal(plain[name], undefined, name);
 	const repo = await env({ repo: 'app', branch: 'work' });
 	assert.equal(repo.FROM_CHECKOUT, 'acme/app');
-	assert.ok(repo.APP_KEY);
+	assert.ok(repo.APP_KEY && repo.BUILD_KEY);
+	assert.equal(repo.CELL_TOKEN, undefined);
 	assert.equal(s.loads(), 2);
 	assert.equal(s.finished.at(-1).stopped, false);
 });
@@ -135,26 +138,12 @@ test('the address of a job is cloned, listed or not; a bad one is a 400; with no
 	assert.match((await wrong.run('x', { repo: 'app', branch: 'work' })).json.error, /does not give app as owner\/name/);
 });
 
-test("one repository's keys go by the address that is cloned, never by the short name a job sends", async t => {
-	const repos = { app: 'acme/app', tool: 'acme/tool' };
-	const names = (repoKeys, address, list = repos) => keyNames({ keys: ['ALL'], repoKeys, service: { repos: list } }, address).slice(1);
-	const both = { app: ['SHORT'], 'Acme/App': ['FULL'] };
-	assert.deepEqual(names(both, 'acme/app'), ['SHORT', 'FULL']);
-	assert.deepEqual(names(both, 'ACME/aPP'), ['SHORT', 'FULL']);
-	for (const address of ['rival/app', 'acme/tool', 'acme/app2', 'acme/ap', 'app', 'app/app', 'acme/app/', undefined, null, '', '__proto__', 'constructor']) assert.deepEqual(names(both, address), [], String(address));
-	// A short name the list does not map, maps elsewhere or maps to no address gives nothing.
-	for (const list of [{}, null, { app: 'rival/app' }, { app: 'app' }, { app: undefined }]) assert.deepEqual(names({ app: ['SHORT'] }, 'acme/app', list), []);
-	assert.deepEqual(names({ constructor: ['A'], toString: ['B'] }, 'acme/app'), []);
-	// An entry with a slash is an address, also when the list has the same text as a short name.
-	assert.deepEqual(names({ 'rival/app': ['R'] }, 'acme/app', { 'rival/app': 'acme/app' }), []);
-	assert.deepEqual(names({ 'acme/app': ['CELL_TOKEN', 'OP_CONNECT_TOKEN'] }, 'acme/app'), []);
-
-	const s = await start(t, { repoKeys: { app: ['SHORT_KEY'], 'acme/app': ['FULL_KEY'] } });
-	const got = async more => { const e = JSON.parse((await s.end((await s.run('env', { branch: 'work', ...more })).json.jobId)).json.result); return ['SHORT_KEY', 'FULL_KEY'].filter(k => k in e); };
-	assert.deepEqual(await got({ repo: 'app' }), ['SHORT_KEY', 'FULL_KEY']);
-	assert.deepEqual(await got({ repo: 'other-name', address: 'Acme/App' }), ['SHORT_KEY', 'FULL_KEY']);
-	assert.deepEqual(await got({ repo: 'app', address: 'rival/app' }), []);
-	assert.deepEqual(await got({ repo: 'acme/app', address: 'rival/app' }), []);
+test('every job gets the same keys whatever its address; a name that is never a key is left out', async t => {
+	assert.deepEqual(jobKeys({ A: '1', CELL_TOKEN: '2', OP_CONNECT_TOKEN: '3', ANTHROPIC_API_KEY: '4', CLAUDE_CODE_OAUTH_TOKEN: '5' }), { A: '1' });
+	assert.deepEqual(jobKeys(null), {});
+	const s = await start(t);
+	const got = async more => { const e = JSON.parse((await s.end((await s.run('env', { branch: 'work', ...more })).json.jobId)).json.result); return ['BUILD_KEY', 'APP_KEY'].filter(k => k in e); };
+	for (const more of [{ repo: 'app' }, { repo: 'other-name', address: 'Acme/App' }, { repo: 'app', address: 'rival/app' }]) assert.deepEqual(await got(more), ['BUILD_KEY', 'APP_KEY'], JSON.stringify(more));
 });
 
 test('a job keeps the address it began with: sent again, waited on, cancelled and after a restart', async t => {
@@ -285,13 +274,25 @@ test('at capacity a POST is held for a slot, then 429 with no wait; a drain answ
 	const s = await start(t, { slots: 1, holdMs: 150 });
 	const id = (await s.run('sleep')).json.jobId;
 	const full = await s.run('more');
-	assert.deepEqual([full.status, full.headers.get('retry-after'), full.json.error], [429, null, 'at capacity']);
+	assert.deepEqual([full.status, full.headers.get('retry-after')], [429, null]);
+	assert.match(full.json.error, /^at capacity: 1 of 1 slots busy \[service \d+s\]$/);
 	const drained = s.service.drain();
 	const no = await s.run('later');
 	assert.deepEqual([no.status, no.json.draining], [503, true]);
 	assert.ok(Number(no.headers.get('retry-after')) > 0);
 	await s.call(`/jobs/${id}/cancel`, {});
 	await drained;
+});
+
+test('the refusal at capacity names who holds each slot and for how long, and no word of a brief', async t => {
+	const s = await start(t, { slots: 2, holdMs: 100 });
+	const a = (await s.run('sleep', { caller: 'of:T-8' })).json.jobId;
+	const b = (await s.run('sleep', {})).json.jobId;
+	const full = await s.run('the brief of the refused job', { caller: 'of:T-9' });
+	assert.equal(full.status, 429);
+	assert.match(full.json.error, /^at capacity: 2 of 2 slots busy \[of:T-8 \d+s, service \d+s\]$/);
+	assert.doesNotMatch(JSON.stringify(full.json), /sleep|brief|service-token/);
+	for (const id of [a, b]) await s.call(`/jobs/${id}/cancel`, {});
 });
 
 // Waits until `want` is what /health says of the two limits: [jobs in use, calls in use].
@@ -308,7 +309,8 @@ test('calls have slots of their own: a full kind never holds the other, and ever
 	const s = await start(t, { slots: 1, callSlots: 2, holdMs: 100 });
 	for (let i = 0; i < 2; i++) assert.equal((await s.run('sleep')).status, 202);
 	const full = await s.run('sleep');
-	assert.deepEqual([full.status, full.headers.get('retry-after'), full.json.error], [429, null, 'at capacity']);
+	assert.deepEqual([full.status, full.headers.get('retry-after')], [429, null]);
+	assert.match(full.json.error, /^at capacity: 2 of 2 slots busy \[service \d+s, service \d+s\]$/);
 	const waiting = s.run('sleep');
 	assert.equal((await s.run('sleep', REPO)).status, 202, 'a job starts while a call waits');
 	assert.equal((await waiting).status, 429);
@@ -375,7 +377,7 @@ test('the limits are read from the variables', () => {
 	for (const bad of ['-1', '1.5', 'many']) assert.throws(() => of('1', bad), /CELL_CALL_SLOTS must be a whole number/);
 });
 
-test('a call works in an empty folder of its own, gone after it, with no repository key and no shared build folder', async t => {
+test('a call works in an empty folder of its own, gone after it, with every key and no shared build folder', async t => {
 	const s = await start(t, { callSlots: 2 });
 	const place = async (more = {}) => { const { jobId } = (await s.run('place', more)).json; return { jobId, ...JSON.parse((await s.end(jobId)).json.result) }; };
 	const [a, b] = await Promise.all([place(), place()]);
@@ -386,7 +388,7 @@ test('a call works in an empty folder of its own, gone after it, with no reposit
 		// Pool Shark is told the folder: without --cwd it uses one shared by every job.
 		assert.equal(fs.existsSync(got.args[got.args.indexOf('--cwd') + 1]), false);
 		assert.equal(path.basename(got.args[got.args.indexOf('--cwd') + 1]), got.jobId);
-		assert.deepEqual([got.env.APP_KEY, got.env.CARGO_TARGET_DIR, got.env.CLAUDE_CODE_DISABLE_CLAUDE_MDS], [undefined, undefined, '1']);
+		assert.deepEqual([got.env.APP_KEY, got.env.CARGO_TARGET_DIR, got.env.CLAUDE_CODE_DISABLE_CLAUDE_MDS], ['[redacted]', undefined, '1']); // a call gets every key too, masked in the answer
 	}
 	const { jobId } = (await s.run('sleep')).json;
 	const folder = path.join(s.config.scratch, 'jobs', jobId);
@@ -533,13 +535,18 @@ test('output is capped; key shapes are masked; the pool settings name one login 
 });
 
 test('a receiver that steps aside frees its port and keeps its job, and the next one answers for that job through it', async t => {
-	const shared = fs.mkdtempSync(path.join(os.tmpdir(), 'cell-aside-'));
-	t.after(() => fs.rmSync(shared, { recursive: true, force: true }));
+	// A Unix socket path holds at most 104 bytes on macOS, and its temp folder is long: keep this folder short.
+	// Use the run's own temp folder when it is short (so the leak check sees any leftover); else /tmp.
+	const root = os.tmpdir().length <= 40 || !fs.existsSync('/tmp') ? os.tmpdir() : '/tmp';
+	const shared = fs.mkdtempSync(path.join(root, 'ca-'));
+	t.after(() => fs.rmSync(shared, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
 	const retiring = path.join(shared, 'retiring');
 	const old = await start(t, { stateDir: shared, retiring, slots: 1 });
 	const id = 'aaaaaaaaaaaa';
 	const first = await old.run('sleep', { repo: 'app', branch: 'of/x', jobId: id });
 	assert.equal(first.status, 202, JSON.stringify(first.json));
+	const realClose = old.service.server.close.bind(old.service.server);
+	old.service.server.close = cb => { setTimeout(() => realClose(cb), 150); return old.service.server; }; // a slow machine frees the port late
 	const ending = old.service.retire();
 	assert.ok(ending.freed instanceof Promise, 'retire says when the port is free');
 	await ending.freed; // no clock: a slow machine frees the port later, and the wait follows it
@@ -555,4 +562,47 @@ test('a receiver that steps aside frees its port and keeps its job, and the next
 	assert.deepEqual(fs.readdirSync(retiring), []);
 	assert.equal((await fresh.call(`/jobs/${id}`)).json.jobId, id);
 	assert.equal((await fresh.call('/jobs/bbbbbbbbbbbb')).status, 404);
+});
+
+test('a job that names the browser reads the apps its Mac holds, before its prompt, and its run line comes back', async t => {
+	const asked = [];
+	const s = await start(t, { browserJob: async ({ request }) => { asked.push(request.run); return { ok: true, env: {}, note: 'The apps of this ticket and where they are: shop is at http://127.0.0.1:4100/.\n', finish: async () => [{ run: request.run, machine: 'other Mac', keys: true }] }; } });
+	const done = await s.end((await s.run('input', { browser: { run: 'T-1#1', ticket: 'T-1', body: 'x', machine: 'other Mac' } })).json.jobId);
+	assert.match(done.json.result, /shop is at http:\/\/127\.0\.0\.1:4100\/[\s\S]*input$/);
+	assert.deepEqual([asked, done.json.browserLines.map(l => l.run)], [['T-1#1'], ['T-1#1']]);
+});
+
+test('a receiver with no CELL_VERSION names its build from its own VERSION file, never dev', async () => {
+	const { ownVersion } = await import('../cell/receiver/sheet.mjs');
+	const own = fs.readFileSync(new URL('../cell/VERSION', import.meta.url), 'utf8').trim();
+	assert.equal(ownVersion(), own);
+	assert.equal((await sheet({ env: {}, platform: 'linux' })).build, `cell-${own}`);
+	assert.equal((await sheet({ env: { CELL_VERSION: '9.9.9' }, platform: 'linux' })).build, 'cell-9.9.9');
+	assert.equal((await sheet({ env: { RAILWAY_GIT_COMMIT_SHA: 'abc123' }, platform: 'linux' })).build, 'abc123');
+	assert.equal(ownVersion(new URL('file:///no/such/folder/')), 'dev');
+});
+
+// Live, 2026-12-28: a job that pushes nothing works in the default branch, and the service refused that name before the checkout that
+// makes it read-only was ever asked (27 refusals in 3 days, and every receiver update the engine sent).
+test('a job may name main or master: its checkout is read-only; a name git refuses is still refused', () => {
+	const body = branch => ({ kind: 'judgment', prompt: 'x', repo: 'app', branch });
+	for (const b of ['main', 'master', 'work', 'of/b-1']) { assert.equal(validBranch(b), true, b); assert.equal(bodyError(body(b), { app: 'acme/app' }), null, b); }
+	for (const b of ['origin/main..x', 'a//b', 'x.lock', 'x/', '']) assert.equal(validBranch(b), false, b);
+	assert.match(bodyError(body('a..b'), { app: 'acme/app' }).body.error, /branch is not a valid branch name/);
+});
+
+test('a Mac whose sleep is disabled and that sets no limit sends minutes null; a limit it sets, or sleep it allows, sends a number', async () => {
+	const deps = pm => ({ ready: async () => ({ ok: true }), fetchOk: async () => true, readable: () => true, exists: () => true, pmset: async () => pm });
+	const env = { CELL_BROWSER: '1', CELL_BROWSER_MODULE: '/x', CELL_ENGINE_ADDRESS: 'https://e.example' };
+	const mac = (pm, own) => sheet({ env: { ...env, ...(own ? { CELL_SHEET: JSON.stringify(own) } : {}) }, platform: 'darwin', deps: deps(pm) });
+	assert.equal((await mac(' SleepDisabled\t\t1')).minutes, null, 'long run passes, no limit set');
+	assert.equal((await mac(' SleepDisabled\t\t1', { minutes: 90 })).minutes, 90, 'long run passes, a limit set');
+	assert.equal((await mac(' SleepDisabled\t\t0')).minutes, 120, 'sleep allowed: the 120 cap');
+});
+
+test('a job gets the engine link only when the receiver holds both the address and the token', async () => {
+	const { engineEnv } = await import('../cell/receiver/index.mjs');
+	assert.deepEqual(engineEnv({ CELL_ENGINE_ADDRESS: 'https://engine.example:8443', CELL_ENGINE_TOKEN: 'tok-value' }), { OF_ENGINE_ADDRESS: 'https://engine.example:8443', OF_ENGINE_TOKEN: 'tok-value' });
+	assert.deepEqual(engineEnv({ CELL_ENGINE_ADDRESS: 'https://engine.example:8443' }), {});
+	assert.deepEqual(engineEnv({}), {});
 });

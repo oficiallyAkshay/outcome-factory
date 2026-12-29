@@ -1,0 +1,1 @@
+A pull request with a queued or running check on its newest commit now reads as still checking, so the engine no longer wakes its build to merge early, and a refused merge with no failed check and no conflict tells the build to end its turn and leave main alone.

@@ -179,6 +179,15 @@ async function bounded(ms, what, work) {
   try { return await Promise.race([work(stop.signal), late]); } finally { clearTimeout(timer); }
 }
 
+// A release is unpacked with tar, so its optional dependencies (the browser driver of the planted chat press) are not there until npm
+// installs them beside it. A failed install is not an update failure: the engine runs, and the press says the driver is missing.
+async function bringDrivers(dir, exec) {
+  let wanted = [];
+  try { wanted = Object.keys(JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')).optionalDependencies ?? {}); } catch {}
+  if (!wanted.length || wanted.every(n => existsSync(join(dir, 'node_modules', n, 'package.json')))) return;
+  await exec('npm', ['install', '--omit=dev', '--no-fund', '--no-audit', '--no-package-lock', '--ignore-scripts'], { cwd: dir, encoding: 'utf8', timeout: NPM_TIMEOUT });
+}
+
 // An app-managed engine (the Mac app sets OF_ENGINE_HOME): each version unpacks into <home>/<version>, and the <home>/current link
 // points at the one to run. The new version must pass `check` (the probe) before the link moves; if not, it is removed.
 async function installManaged(home, { version, tarball, digest, fetchImpl = outFetch, exec = run, check = probe, db = null, config = null, downloadMs = DOWNLOAD_MS } = {}) {
@@ -198,9 +207,13 @@ async function installManaged(home, { version, tarball, digest, fetchImpl = outF
     if (JSON.parse(readFileSync(join(tmp, 'package.json'), 'utf8')).version !== version) throw new Error('the package is not the version it claims');
     rmSync(dir, { recursive: true, force: true }); renameSync(tmp, dir);
   }
+  await bringDrivers(dir, exec); // a version unpacked by an earlier engine has none: it gets them too
+  const link = join(home, 'current');
+  const live = () => { try { return readlinkSync(link) === version; } catch { return false; } };
   const bad = await check(dir, version, { db, config });
-  if (bad) { rmSync(dir, { recursive: true, force: true }); throw Object.assign(new Error(bad), { check: true }); }
-  const link = join(home, 'current'), next = join(home, '.current.next'); rmSync(next, { force: true }); symlinkSync(version, next); renameSync(next, link);
+  // A version the link already points at is what the next start runs: a failed second check never removes it.
+  if (bad) { if (!live()) rmSync(dir, { recursive: true, force: true }); throw Object.assign(new Error(bad), { check: true }); }
+  const next = join(home, '.current.next'); rmSync(next, { force: true }); symlinkSync(version, next); renameSync(next, link);
   return dir;
 }
 

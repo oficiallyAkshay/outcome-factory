@@ -4,14 +4,15 @@
 // keep them in one db.tx), so runs that stop at once make one question. A key is never made from the ids of the tickets that wait.
 //
 // Kinds: break (the repository and the error text with the run id taken out), hand step (the exact list in `commands`), browser
-// (src/ask-cause.mjs causeOf), blocker (the blocker's id), billing (the GitHub owner of the repository).
+// (src/ask-cause.mjs causeOf), blocker (the blocker's id), billing (the GitHub owner of the repository), sign-in (the app's name, or
+// 'keychain': src/sign-in.mjs).
 import { causeOf } from './ask-cause.mjs';
 import { question } from './until.mjs';
 import { holdsOf, HOLDS } from './holds.mjs';
 export { holdsOf };
 
 export const SINCE = 'causes-since';
-const KINDS = ['break', 'hand step', 'browser', 'blocker', 'billing'];
+const KINDS = ['break', 'hand step', 'browser', 'blocker', 'billing', 'sign-in'];
 
 // The error text of a break with the run's own id taken out: the run names the asker, not the break.
 export const ownText = (error, run) => (run ? String(error).split(run).join('<run>') : String(error));
@@ -24,13 +25,16 @@ const classOfBody = body => body?.class ?? 'other';
 // The cause a question was stored with (in its body, or in the kv row the first start wrote for an older question).
 export function storedCause(db, ticket, q) {
   if (q?.body?.cause) return q.body.cause;
-  try { return JSON.parse(db.kv(`cause:${ticket}:${q?.round}`) ?? 'null'); } catch { return null; }
+  try { return db.kvJson(`cause:${ticket}:${q?.round}`); } catch { return null; }
 }
 
 // The cause of an agent's blocked question, from what code can read in it: a browser (or machine fact), else the commands it hands
 // the owner. Null when there is none.
 export function blockedCause(q) {
   const c = causeOf(q);
+  // A page that turned into a sign-in page in the middle of a run ends the run with the app's name: the same cause as the check before a run.
+  const page = c && /^sign-in page: (.+)$/.exec(c);
+  if (page) return { kind: 'sign-in', key: page[1] };
   if (c) return { kind: 'browser', key: c };
   const cmds = (q?.commands ?? []).map(x => String(x).trim()).filter(Boolean);
   return cmds.length ? { kind: 'hand step', key: JSON.stringify(cmds) } : null;
@@ -82,7 +86,7 @@ export function mergeCauses(db) {
   for (const t of db.openQuestionIds()) {
     const q = db.openQuestion(t), c = q && causeFor(db, t, q);
     if (!c?.key) continue;
-    if (!storedCause(db, t, q)) db.kv(`cause:${t}:${q.round}`, JSON.stringify(c)); // an older lone question stores its cause too, once; its text stays
+    if (!storedCause(db, t, q)) db.kvJson(`cause:${t}:${q.round}`, c); // an older lone question stores its cause too, once; its text stays
     const k = JSON.stringify([c.kind, c.key, classOfBody(q.body), labelsOf(q.body?.choices)]);
     (groups.get(k) ?? groups.set(k, []).get(k)).push({ t, q, c });
   }
@@ -91,7 +95,7 @@ export function mergeCauses(db) {
     if (list.length < 2) continue;
     const [keep, ...rest] = list, to = { ticket: keep.t, round: keep.q.round };
     db.tx(() => {
-      if (!keep.q.body?.cause) db.kv(`cause:${keep.t}:${keep.q.round}`, JSON.stringify(keep.c));
+      if (!keep.q.body?.cause) db.kvJson(`cause:${keep.t}:${keep.q.round}`, keep.c);
       for (const x of rest) {
         const held = holdsOf(db, x.t, x.q.round);
         db.addEntry({ ticket: x.t, kind: 'note', round: x.q.round, key: `settled:${x.t}:${x.q.round}`, body: { text: `Question ${x.q.round} is closed with no answer needed: it asked the same as question ${to.round} on ${to.ticket}, which now holds this ticket.` } });

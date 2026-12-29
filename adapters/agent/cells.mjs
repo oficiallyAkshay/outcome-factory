@@ -1,15 +1,14 @@
 // The cell records the adapters read and write: all kv rows, so an adapter needs no part of the scheduler. src/place.mjs places
 // runs on top of these.
-import { NO_ROOM, resetOf, PLACE, DOWN, DOWN_WHY, FAILS, FAILS_IN_ROW, STAYWHY, BOUND } from './remote.mjs';
-import { CELL, LIMIT, LOST, SLOT, JOB, NOROOM, NOROOM_RECHECK_MS } from '../../src/burst.mjs';
+import { NO_ROOM, resetOf, PLACE, DOWN, DOWN_WHY, DOWN_FULL, FULL_SEC, AT_CAPACITY, FAILS, FAILS_IN_ROW } from './remote.mjs';
+import { CELL, LIMIT, LOST, SLOT, JOB, NOROOM, NOROOM_RECHECK_MS, openBurst } from '../../src/burst.mjs';
 import { fault, healed } from '../../src/engine-alarm.mjs';
 import { REFUSED } from '../../src/start-check.mjs';
+import { farHas } from '../../src/sheets.mjs';
 
 export const placeOf = (db, id) => db.kv(`${PLACE}${id}`);
-// Is the run placed on the other machine or a burst cell now? A run that stays here is not: it has no place (staysHere).
+// Is the run placed on the other machine or a burst cell now? A run on this machine has no place.
 export const isAway = (db, id) => placeOf(db, id) !== null;
-// Does the run stay on this machine for the rest of its steps? Its reason is kept (stayHere).
-export const staysHere = (db, id) => (db.kv?.(`${STAYWHY}${id}`) ?? null) !== null;
 
 // The run leaves the other machine or its burst cell: it holds no place there, and its end is no end on a burst cell (src/burst.mjs).
 export function leaveFar(db, runId) {
@@ -17,35 +16,124 @@ export function leaveFar(db, runId) {
   db.kvDelete(`${SLOT}${runId}`);
 }
 
-// The run's steps from now on run on this machine, in a local cell, and no fault of a job there places it away again: a step
-// that rewrites its branch (a rebase on main, one commit on top of main) needs a force push, and the job service on the other
-// machine refuses every one by design. A run that was never placed away keeps no record: it is local as it is.
-//
-// The move takes no local cell by itself: the run holds the mark MOVED until the controller admits it (src/place.mjs goOn, which asks
-// roomHere as it does for a run that resumes). The runner makes a run with the mark wait before its next agent step, so it gives its
-// cell back and the card says what it waits for (live, 2026-12-25: three runs moved to a Mac in one second with 1 local slot and 5 jobs).
-export const MOVED = 'cell:moved:'; // cell:moved:<run id> = when the run moved to this machine and has not been given a local cell
+// ---- The one rule of where a run goes (src/place.mjs seats): the first place, in the order of PLACES, that has a free slot and that
+// this run has not failed on. This machine comes last: a run takes it only after it failed on both other places, or when the settings
+// hold neither. Nothing about what a ticket needs or what a place has is read: a place that cannot do the work fails the run there, and
+// the run goes to the next place. A place that is full or down is no failure: the run waits for it.
+// failedat:<run id> = [{ at, why }]: the places this run failed on, in order. It dies with the run (src/place.mjs cells). Nothing is
+// kept on the ticket, so the ticket's next run is placed from the start.
+export const PLACES = ['cells', 'other', 'here'];
+export const PLACE_WORDS = { other: 'the other machine', cells: 'a Railway cell', here: 'this machine' };
+export const FAILED_AT = 'failedat:';
+export const kindOf = at => (at === 'remote' ? 'other' : String(at ?? '').startsWith('burst:') ? 'cells' : 'here');
+export function failedAt(db, runId) {
+  if (!runId) return [];
+  try { const v = db.kvJson(`${FAILED_AT}${runId}`); return Array.isArray(v) ? v : []; } catch { return []; }
+}
+// A fault of the run itself, not of the place: its pictures or files sit in that run's folder only, or it needed the live engine. It says
+// nothing about whether the place can host the ticket, so a place that gave it counts as failed only from its second such fault (a run
+// that keeps failing the same way there is not sent back for ever).
+export const runLocalFault = why => /pictures?\b[^.]*\b(never reach|sit in|only in)|\b(attached )?files?\b[^.]*\b(sit|left|stay)\b[^.]*\b(run'?s? )?folder|\blive engine\b/i.test(String(why ?? ''));
+// A refusal that named a lack (`needs`) ends once the report of that place holds every name (farHas in the sheets module: the newest
+// sheet and the settings, a stale build left out): the run is offered to the place again. No remote given: the report is not known here.
+const lackOver = (db, { at: place, needs }, remote) => !!remote && place !== 'here' && Array.isArray(needs) && needs.length > 0 && needs.every(n => (farHas(db, remote)[place] ?? []).includes(n));
+// A launch fault: the place took no job (its job service was restarting, unreachable or full). It says nothing about whether the place can
+// host the step, so it never pins a run away from that place: the run is offered the place again after a short wait.
+export const LAUNCH_FAULT = /took no job|restarting|unreachable|ECONN(REFUSED|RESET)|temporarily unavailable/i;
+export const isLaunchFault = (f, why = f?.why) => (f?.at ?? 'other') !== 'here' && LAUNCH_FAULT.test(String(why ?? ''));
+export const LAUNCH_RETRY_MS = 30_000;
+// The case of each refusal that was lifted (src/place.mjs asks placesLeft): lifted:<run id>:<place> = { run, ticket, machine, needs, refusedAt,
+// liftedAt, ok }, written once when the place's report first holds the lack. ok: the run is offered that place now; false: the settings
+// still hold it back (no slots there). `outcome-factory place --lifted --json` counts the cases in a row (liftedCases).
+export const LIFTED = 'lifted:';
+function noteLifts(db, runId, remote) {
+  if (!remote || !runId) return;
+  const held = placesHeld(db, remote);
+  for (const f of failedAt(db, runId)) {
+    const key = `${LIFTED}${runId}:${f.at}`;
+    if (isLaunchFault(f) || !lackOver(db, f, remote) || db.kv(key) !== null) continue;
+    db.kvJson(key, { run: runId, ticket: db.run(runId)?.ticket ?? null, machine: f.at, needs: f.needs, refusedAt: f.when ?? null, liftedAt: db.now(), ok: held.includes(f.at) });
+  }
+}
+// The cases, newest first, and the newest ones in a row with ok true: a case with ok false ends the row.
+export function liftedCases(db) {
+  const cases = db.kvKeys(LIFTED).map(k => { try { return db.kvJson(k); } catch { return null; } }).filter(Boolean).sort((a, b) => b.liftedAt - a.liftedAt);
+  const i = cases.findIndex(c => !c.ok);
+  return { inARow: i < 0 ? cases.length : i, cases: cases.map(({ run, ticket, machine, needs, ok }) => ({ run, ticket, machine, needs, ok })) };
+}
+export const failedOn = (db, runId, remote) => new Set(failedAt(db, runId).filter(f => !isLaunchFault(f) && (!f['local'] || f.at === 'here' || f.n >= 2) && !lackOver(db, f, remote)).map(f => f.at));
+// The places the settings hold now, in the order of PLACES: Railway cells while a burst is open or a cell is up and their limit is above 0,
+// the other machine while its slots are above 0, and this machine always. With no remote slots there is this machine alone.
+export function placesHeld(db, remote) {
+  if (!remote) return ['here'];
+  const other = limitOf(db, 'remote', remote.slots) > 0, cellsOn = !!(openBurst(db) || burstCells(db).length) && limitOf(db, 'burst', 1) > 0;
+  return PLACES.filter(p => ({ cells: cellsOn, other, here: true })[p]);
+}
+// The places this run has not failed on, in the order of the rule: the other places it has not failed on, else this machine unless it
+// failed here too. [] once it failed on every place the settings hold: the run that fails again then has no place left (moveOn). runId
+// null: a new pick, which failed nowhere.
+function untried(db, runId, remote) {
+  const failed = failedOn(db, runId, remote), away = placesHeld(db, remote).filter(p => p !== 'here' && !failed.has(p));
+  return away.length ? away : failed.has('here') ? [] : ['here'];
+}
+// Where this run may go now, in the order of the rule: the places it has not failed on. Once it failed on every place the settings hold
+// and its retry came, it goes on at the last place, this machine, so a waiting run always has a place. Every question of where a waiting
+// run may go reads this; only moveOn asks whether a place is left after another failure (untried).
+export function placesLeft(db, runId, remote) {
+  noteLifts(db, runId, remote);
+  const left = untried(db, runId, remote);
+  return left.length ? left : ['here'];
+}
+export const mayHere = (db, runId, remote) => placesLeft(db, runId, remote)[0] === 'here';
+
+// The run failed on the place it is at (a refused job, an answer that it cannot run there, a finding before the send, the limit stop, no
+// answer after the set tries): the place joins the run's list and the run leaves it. Returns the places left (remote undefined: not
+// known here, so this machine is taken as left).
+// moved: the run is not between two tries of a step (src/runner.mjs), so it holds the mark MOVED and waits before its next agent step
+// until the controller places it again (src/place.mjs goOn).
+export const MOVED = 'cell:moved:'; // cell:moved:<run id> = the run left its place and has not been placed again
 export const movedHere = (db, runId) => db.kv(`${MOVED}${runId}`) !== null;
-// why: the true reason, kept for the card (src/router.mjs slotWhy); none given keeps the one an earlier mark of the run holds.
-// bound: no other machine can go on with the run either, so it is not placed away again while no local slot is free: it waits for one.
-export function stayHere(db, runId, why = null, { bound = false } = {}) {
-  if (!isAway(db, runId)) return false;
-  if (bound) db.kv(`${BOUND}${runId}`, '1');
+export function failPlace(db, runId, why, remote = undefined, { at = kindOf(placeOf(db, runId)), moved = false, needs = [] } = {}) {
+  const all = failedAt(db, runId), was = all.filter(f => f.at !== at), local = runLocalFault(why);
+  const n = local ? 1 + (all.find(f => f.at === at && f.local)?.n ?? 0) : 0;
+  db.kvJson(`${FAILED_AT}${runId}`, [...was, { at, why: String(why ?? 'no reason given').slice(0, 300), ...(needs.length ? { needs: needs.map(String), when: db.now() } : {}), ...(local ? { local: true, n } : {}) }]);
   leaveFar(db, runId);
-  db.kv(`${STAYWHY}${runId}`, String(why ?? db.kv(`${STAYWHY}${runId}`) ?? 'it stays on this machine').slice(0, 500));
-  db.kv(`${MOVED}${runId}`, db.now());
+  if (moved) db.kv(`${MOVED}${runId}`, db.now());
+  return remote === undefined ? ['here'] : untried(db, runId, remote);
+}
+// A run placed away whose next step cannot go there (it rewrites its branch, which needs a force push no job service makes) fails on that
+// place between two steps (src/runner.mjs): it waits before its next agent step until it is placed again. False: it holds no place away.
+export function leavePlace(db, runId, why) {
+  if (!isAway(db, runId)) return false;
+  failPlace(db, runId, why, undefined, { moved: true });
   return true;
 }
-
-// A step placed on the other machine or a Railway cell finds, before it starts, that it must run here (rule files, saved notes, a
-// branch or an archived repository that cannot go there). It gives up its place, and the error it returns sends the run to wait: the
-// run goes on by the check any run has for a local slot (src/place.mjs roomHere), so it starts here only while one is free, and
-// waits in this machine's line with the reason on its card while none is. The error charges no try and no fault (lacks, retryAt).
-// null: the run held no place away, so it is local as it is and the step goes on.
-export function stayLocal(db, runId, why) {
-  if (!stayHere(db, runId, why)) return null;
-  return Object.assign(new Error(`this step must run on this machine (${String(why).slice(0, 300)}), so it waits for a free local slot`), { kind: 'transient', remote: true, lacks: true, retryAt: db.now() });
+// The error a step throws when its run failed on its place: the run is placed again by the rule, at once, and no try is charged (retryAt,
+// lacks). Once it failed on every place the settings hold it ends as a failed step does, with one alarm that names the run and the reason.
+export function moveOn(db, runId, why, remote, opts = {}) {
+  const at = opts.at ?? kindOf(placeOf(db, runId)), left = failPlace(db, runId, why, remote, { at, needs: opts.needs ?? [] });
+  const text = String(why ?? 'no reason given').slice(0, 300);
+  if (!left.length) {
+    const ticket = db.run(runId)?.ticket ?? null;
+    try { db.alarm({ key: `placefail:${runId}`, ticket, text: `The run ${runId} failed on every place it may go. The last, ${PLACE_WORDS[at]}: ${text}` }); } catch {}
+    return Object.assign(new Error(`the run failed on every place it may go; the last, ${PLACE_WORDS[at]}: ${text}`), { kind: 'fatal' });
+  }
+  return Object.assign(new Error(`${PLACE_WORDS[at]} could not run this step (${text}), so the run goes to ${left.map(p => PLACE_WORDS[p]).join(' or ')}`), { kind: 'transient', remote: true, lacks: true, retryAt: db.now() + (LAUNCH_FAULT.test(text) && at !== 'here' ? LAUNCH_RETRY_MS : 0) });
 }
+
+// The owner's command (outcome-factory place <id>): each waiting run of the ticket forgets every place it failed on and the mark that holds it,
+// so the rule places it from the start. Returns the ids of the runs placed anew.
+export function placeAnew(db, ticketId) {
+  const runs = db.runsOf(ticketId).filter(r => r.state === 'waiting');
+  const ids = runs.map(({ id }) => id);
+  for (const id of ids) { db.kvDelete(`${FAILED_AT}${id}`); db.kvDelete(`${MOVED}${id}`); }
+  return ids;
+}
+
+// Does a "blocked, with needs" answer fail the run on the place it came from? On this machine, the last place, it does only when the
+// sheet says this machine lacks a need, or another place is still left to try: an answer that names only what this machine has is a question like any other, and no place is
+// left for the run to go to (it raised the placefail alarm each time, with nothing a fix could change).
+export const failsOnPlace = (db, runId, far, at, needs) => at !== 'here' || needs.some(n => !(far?.has?.here ?? []).includes(n)) || placesLeft(db, runId, far).some(p => p !== 'here');
 
 // Did git refuse the push as a non-fast-forward (a rewritten branch, or one that moved)? Only that refusal counts as a rewrite. A
 // push check (a hook: "prepush: N fault(s)") refuses a branch that did not move either, and that is no rewrite.
@@ -63,12 +151,12 @@ export const PUSHFAULTS = 'pushfaults:'; // pushfaults:<ticket id> = the faults 
 // The counts in the slot count table (src/slot-counts.mjs), else the settings: remoteSlots.slots and burst.cells. Read on
 // every placement, so a change applies with no restart; a lower limit starts nothing new and lets running work finish.
 export const limitOf = (db, kind, fallback) => {
-  const v = db.slotCount?.(kind === 'remote' ? 'other-mac' : 'railway') ?? db.kv(`${LIMIT}${kind}`); // the slot count table; a row of an earlier version until the first start folds it in
+  const v = db.slotCount?.(kind === 'remote' ? 'production-mac' : 'railway') ?? db.kv(`${LIMIT}${kind}`); // the slot count table; a row of an earlier version until the first start folds it in
   return v === null ? fallback : Number(v);
 };
 
 // The burst cells (adapters/agent/railway.mjs) the engine knows, each { id, state, url, startedAt, upAt, idleSince, run }.
-export const burstCells = db => db.kvKeys(CELL).map(k => { try { return JSON.parse(db.kv(k)); } catch { return null; } }).filter(Boolean);
+export const burstCells = db => db.kvKeys(CELL).map(k => { try { return db.kvJson(k); } catch { return null; } }).filter(Boolean);
 
 // A job sent to a burst cell is open there until its call ends with the job over (an answer, or a fault the job runner gave back).
 // The job runner's cancel reaches only the production host, never a cell: a job stopped here (a cancelled run, a step past its
@@ -79,50 +167,27 @@ const cellAt = (db, runId) => { const at = String(placeOf(db, runId) ?? ''); ret
 // A job that ended closes the mark of every cell it holds, by the run and not by its place: a run that lost its place while its job
 // ran (it stays here now, or was placed again) left the mark open, and the free cell stopped as busy for good.
 export function cellJob(db, runId, open) {
-  if (!open) { for (const key of db.kvKeys(JOB)) if (db.kv(key) === runId) db.kvDelete(key); return; }
+  if (!open) { for (const key of db.kvKeys(JOB)) if (db.kvJson(key) === runId) db.kvDelete(key); return; }
   const id = cellAt(db, runId);
-  if (id !== null) db.kv(`${JOB}${id}`, runId);
+  if (id !== null) db.kvJson(`${JOB}${id}`, runId);
 }
 // cellsave:<cell id> = { until }: the job of a stopped step may still hold edits no commit holds on that cell. The cell is not removed
 // until its cancel is answered (the job service saves the edits then) or the job's limit and REMOTE_GRACE have passed (railway.mjs sweep).
 export const CELLSAVE = 'cellsave:';
-export const cellSaving = (db, cellId) => { try { return Number(JSON.parse(db.kv(`${CELLSAVE}${cellId}`) ?? 'null')?.until) > db.now(); } catch { return false; } };
+export const cellSaving = (db, cellId) => { try { return Number(db.kvJson(`${CELLSAVE}${cellId}`)?.until) > db.now(); } catch { return false; } };
 // The step's job was stopped here while it ran on its cell: the cell is not used again, and the run is placed again.
 export function cellStopped(db, runId, why) {
   const id = cellAt(db, runId);
   if (id === null) return false;
   const c = burstCells(db).find(x => x.id === id);
   leaveFar(db, runId);
-  if (c) db.kv(`${CELL}${c.id}`, JSON.stringify({ ...c, state: 'dead', run: null, why }));
+  if (c) db.kvJson(`${CELL}${c.id}`, { ...c, state: 'dead', run: null, why });
   return true;
 }
 // The keys of the runs placed on a burst cell, from one read of every place.
 const placedOn = (db, cellId) => [...db.kvPrefixed(PLACE)].filter(([, at]) => at === `burst:${cellId}`).map(([k]) => k).sort();
-// The runs that wait for their own background work on a cell (the step's look says `background`, src/runner.mjs lookLater) and whose
-// look is not yet due: the cell holds that work, so it is not stopped by the idle rule, not given to another run, and counts as in
-// use. The wait is at most 2 hours (src/look-again.mjs BACKGROUND_MAX_MS). Each is { run, step, look, at }.
-export function backgroundOn(db, cellId) {
-  const out = [];
-  for (const key of placedOn(db, cellId)) {
-    const id = key.slice(PLACE.length);
-    if (db.run(id)?.state !== 'waiting') continue;
-    const s = db.runSteps(id).findLast(x => x.state === 'waiting' && x.output?.look?.background);
-    const at = s?.output?.until?.at;
-    if (s && !s.output.look.lost && Number(at) > db.now()) out.push({ run: id, step: s.id, look: s.output.look, at });
-  }
-  return out;
-}
-// The machine of a run that waits for its background work is lost: its work ended, so the run is resumed now, not at the look, and the
-// prompt says so (src/look-again.mjs lookCame). False for a run with no such wait.
-export function backgroundLost(db, runId) {
-  const s = db.runSteps(runId).findLast(x => x.state === 'waiting' && x.output?.look?.background && !x.output.look.lost);
-  if (!s || db.run(runId)?.state !== 'waiting') return false;
-  db.setStep(runId, s.id, 'waiting', { ...s.output, look: { ...s.output.look, lost: true }, until: { kind: 'time', at: db.now() } });
-  return true;
-}
-
 // Is the cell's job still open with no running run to wait for it? Then the cell is busy for good.
-export const jobLeft = (db, id, holder) => { const r = db.kv(`${JOB}${id}`); return r !== null && r !== holder; };
+export const jobLeft = (db, id, holder) => { const r = db.kvJson(`${JOB}${id}`); return r !== null && r !== holder; };
 
 // Has the run's burst cell gone from under it? A run that waits keeps its place `burst:<cell>`, but holds no cell meanwhile: the
 // cell can stop while idle or be taken by another run (src/place.mjs takeCell). True when the cell is no longer up with an address,
@@ -132,8 +197,7 @@ export function cellGone(db, runId) {
   const id = cellAt(db, runId);
   if (id === null) return false;
   const c = burstCells(db).find(x => x.id === id);
-  if (!c || c.state !== 'up' || !c.url) { backgroundLost(db, runId); return true; }
-  if (backgroundOn(db, id).some(b => b.run !== runId)) return true;
+  if (!c || c.state !== 'up' || !c.url) return true;
   if (c.run) return c.run !== runId;
   if (jobLeft(db, id, runId)) return true;
   return placedOn(db, id).some(k => k !== `${PLACE}${runId}` && db.run(k.slice(PLACE.length))?.state === 'running');
@@ -141,13 +205,11 @@ export function cellGone(db, runId) {
 
 // A step on the other machine or a burst cell that must go back to the queue, or null when the fault `e` is the step's own: the job
 // was not taken (remoteDown), or its burst cell went down while it held the run (LOST, adapters/agent/railway.mjs). The run loses its
-// place and is placed again on the next tick (src/controller.mjs). The production host takes no new run for `downSec`; a burst cell
+// place and is placed again on the next tick (src/controller.mjs). The production host takes no new run for `downSec` (at capacity: farFull); a burst cell
 // that did not take the job is not used again.
-// A refused call (exit 2, or a job the service rejected) is a fault of the command or of the brief, never a need of the ticket: the same
-// call is refused again, so this one run goes on here (bound), its card gives the refusal's own words, and the ticket's next run is
-// placed as any other. hereOk: this machine has what the run needs (src/needs.mjs). When it has not, a refused call counts as a try, and
-// the step fails with the reason once its tries are used.
-export function farLost(db, runId, e, downSec, { hereOk = true } = {}) {
+// A refused call (exit 2, or a job the service rejected): that place cannot run this run, so the run fails there and goes to the next
+// place (moveOn), its card gives the refusal's own words, and the ticket's next run is placed as any other. remote: the remote slots.
+export function farLost(db, runId, e, downSec, { remote } = {}) {
   const at = String(placeOf(db, runId) ?? ''), lost = db.kv(`${LOST}${runId}`);
   if (!e?.remoteDown && lost === null) return null;
   // A machine whose start check failed (src/start-check.mjs) takes no job: the ticket is placed again, one alarm names the machine and the
@@ -165,8 +227,7 @@ export function farLost(db, runId, e, downSec, { hereOk = true } = {}) {
   const refused = lost === null && e?.refused, listed = refused && at.startsWith('burst:') && !e.addressed && /repo must be one of/i.test(String(e.refused));
   if (refused && !listed) {
     noteRefusal(db, runId, String(e.refused));
-    if (hereOk) stayHere(db, runId, `its job was refused: ${e.refused}`, { bound: true }); else leaveFar(db, runId);
-    return Object.assign(new Error(hereOk ? e.message : `the job was refused, and this machine lacks what the ticket needs: ${e.reason ?? e.message}`), { kind: 'transient', remote: true, lacked: { reach: 'ticket', why: String(e.refused).slice(0, 300) }, ...(hereOk && { retryAt: db.now() }) }); // a refusal of the job runner is a lack of the machine, for the ticket (src/tries.mjs)
+    return moveOn(db, runId, `its job was refused: ${e.refused}`, remote);
   }
   leaveFar(db, runId);
   db.kvDelete(`${LOST}${runId}`);
@@ -176,12 +237,16 @@ export function farLost(db, runId, e, downSec, { hereOk = true } = {}) {
   const oldCell = listed ? burstCells(db).find(x => x.id === at.slice('burst:'.length)) : null;
   if (noRoom) {
     const reset = resetOf(e.reason ?? e.message), now = db.now();
-    db.kv(NOROOM, JSON.stringify({ until: reset && reset > now ? reset : now + NOROOM_RECHECK_MS, ...(reset && reset > now && { reset: true }), why: String(e.reason ?? e.message).slice(0, 400) }));
-  } else if (oldCell) db.kv(`${CELL}${oldCell.id}`, JSON.stringify({ ...oldCell, run: null, older: true, behind: true }));
+    db.kvJson(NOROOM, { until: reset && reset > now ? reset : now + NOROOM_RECHECK_MS, ...(reset && reset > now && { reset: true }), why: String(e.reason ?? e.message).slice(0, 400) });
+  } else if (oldCell) db.kvJson(`${CELL}${oldCell.id}`, { ...oldCell, run: null, older: true, behind: true });
   else if (at.startsWith('burst:')) {
     const c = burstCells(db).find(x => x.id === at.slice('burst:'.length));
-    if (c) db.kv(`${CELL}${c.id}`, JSON.stringify({ ...c, state: 'dead', run: null, why: 'it did not take the job' }));
-  } else if (lost === null) farHold(db, downSec, e.reason ?? e.message, !!e?.noRoom && !e?.refused);
+    if (c) db.kvJson(`${CELL}${c.id}`, { ...c, state: 'dead', run: null, why: 'it did not take the job' });
+  } else if (lost === null) {
+    const why = e.reason ?? e.message;
+    if (!e?.refused && AT_CAPACITY.test(String(why))) farFull(db, String(why));
+    else farHold(db, downSec, why, !!e?.noRoom && !e?.refused);
+  }
   return Object.assign(new Error(lost !== null ? `the burst cell ${lost} went down while it held the run: ${e?.message ?? 'no words'}` : e.message), { kind: 'transient', remote: true, retryAt: db.now() });
 }
 
@@ -190,11 +255,11 @@ export function farLost(db, runId, e, downSec, { hereOk = true } = {}) {
 // job taken once no row of refusals is left (farWorked): a row still in the window means the fault goes on, and ending the alarm then
 // made it recover and raise again when the next equal refusals came (recovered 3 times in a day).
 const REFUSALS = 'refusals', REFUSALS_ALARM = 3, REFUSALS_MS = 30 * 60_000;
-const refusalsOf = db => { let all = []; try { all = JSON.parse(db.kv(REFUSALS) ?? '[]'); } catch {} return all.filter(x => db.now() - x.at < REFUSALS_MS); };
+const refusalsOf = db => { let all = []; try { all = (db.kvJson(REFUSALS) ?? []); } catch {} return all.filter(x => db.now() - x.at < REFUSALS_MS); };
 const alike = (all, words) => new Set(all.filter(x => x.words === words).map(x => x.ticket)).size;
 function noteRefusal(db, runId, text) {
   const words = text.replace(/\S*[\d/]\S*/g, '#').slice(0, 300), all = [...refusalsOf(db), { ticket: db.run(runId)?.ticket ?? runId, words, at: db.now() }].slice(-200);
-  db.kv(REFUSALS, JSON.stringify(all));
+  db.kvJson(REFUSALS, all);
   if (alike(all, words) >= REFUSALS_ALARM && !db.alarmed('engine:job-refused').count) fault(db, 'job-refused', `the job sender refused the jobs of ${REFUSALS_ALARM} or more tickets with the same words, so they run on this machine: ${text.slice(0, 600)}`);
 }
 
@@ -212,11 +277,40 @@ function farHold(db, downSec, why, full = false) {
   db.kv(DOWN, now + win);
   db.kv(DOWN_WHY, String(why).slice(0, 600));
   if (full) return;
-  const was = (() => { try { return JSON.parse(db.kv(OUT) ?? 'null'); } catch { return null; } })();
+  const was = db.kvJson(OUT);
   const since = was && now - was.last <= 2 * win ? was.since : now;
-  db.kv(OUT, JSON.stringify({ since, last: now }));
+  db.kvJson(OUT, { since, last: now });
   const min = Math.round((now - since) / 60_000);
   if (now - since > win && !db.alarmed('engine:remote-down').count) fault(db, 'remote-down', `the other machine has taken no job for ${min} minute${min === 1 ? '' : 's'}: ${String(why).slice(0, 600)}`);
+}
+// What a full job service said of its slots (cell/receiver/index.mjs), in the words of the card. The engine sends a job only while it
+// counts a free slot, so a job that holds one there and is not a running run of its ticket here is said too. The caller of a job of
+// the engine is of:<ticket id>. An older service says only "at capacity".
+const FULL_SAID = /(\d+) of (\d+) slots busy(?: \[([^\]]*)\])?/, HOLDERS_SHOWN = 4;
+function fullWords(db, said) {
+  const m = FULL_SAID.exec(said);
+  if (!m) return 'the job service is at capacity';
+  const counted = new Map(), holders = [], uncounted = new Set();
+  for (const r of db.runsIn('running')) if (placeOf(db, r.id) === 'remote') counted.set(r.ticket, (counted.get(r.ticket) ?? 0) + 1);
+  for (const part of (m[3] ?? '').split(', ')) {
+    const [, caller, sec, stopping] = /^(\S+) (\d+)s( stopping)?$/.exec(part) ?? [];
+    if (!caller) continue;
+    const ticket = caller.startsWith('of:') ? caller.slice(3) : null, min = Math.floor(sec / 60);
+    holders.push(`${ticket ?? `a job of ${caller}`} for ${min ? `${min} min` : 'under 1 min'}${stopping ? ', stopping' : ''}`);
+    if (!ticket) continue;
+    if (counted.get(ticket) > 0) counted.set(ticket, counted.get(ticket) - 1); else uncounted.add(ticket);
+  }
+  const list = [...holders.slice(0, HOLDERS_SHOWN), ...(holders.length > HOLDERS_SHOWN ? [`${holders.length - HOLDERS_SHOWN} more`] : [])];
+  return `${m[1]} of ${m[2]} slots busy${list.length ? ` (${list.join(', ')})` : ''}${uncounted.size ? `; the engine does not count ${[...uncounted].join(', ')} as running there` : ''}`;
+}
+// Every slot of that machine is taken: it is up, and a slot frees as soon as a job ends. So the hold is short, starts no outage count
+// and raises no alarm. A longer hold that runs stays as it is.
+function farFull(db, said) {
+  const until = db.now() + FULL_SEC * 1000, words = fullWords(db, said);
+  if (Number(db.kv(DOWN) ?? 0) > until) return;
+  db.kv(DOWN, until);
+  db.kv(DOWN_WHY, `full: ${words}; tried again in ${FULL_SEC} s`);
+  db.kvJson(DOWN_FULL, { until, words });
 }
 export function farUp(db) {
   for (const a of db.alarms?.() ?? []) if (a.key.startsWith('engine:start-check:')) { try { db.clearAlarm(a.key); } catch {} }
@@ -237,9 +331,9 @@ export function farFailed(db, runId, e, downSec, branch = null) {
   // An answer the job runner gave again from its store (the same request, sent again) says nothing of the machine or the link.
   if (!e?.remote || e.pushRefused || e.limitHit || REPLAYED.test(String(e.message ?? '')) || String(placeOf(db, runId) ?? '').startsWith('burst:')) return;
   const words = (branch ? String(e.message ?? e).split(branch).join('') : String(e.message ?? e)).replace(/\b[0-9a-f]{7,64}\b|\d+/gi, '#').slice(0, 300);
-  const was = (() => { try { return JSON.parse(db.kv(FAILS) ?? 'null'); } catch { return null; } })();
+  const was = db.kvJson(FAILS);
   const n = was?.words === words ? was.n + 1 : 1;
-  db.kv(FAILS, JSON.stringify({ words, n }));
+  db.kvJson(FAILS, { words, n });
   // The card shows the first 120 characters of the reason: what the job runner said comes first, without its "[name] " tag, and the
   // count after it (a copy engine with a closed address, 2026-12-22: the engine's own words filled all 120).
   if (n >= FAILS_IN_ROW) farHold(db, downSec, `${String(e.reason ?? e.message ?? e).replace(/^\[[^\]\s]+\] /, '').slice(0, 500)} (${n} jobs in a row failed there with the same words)`);

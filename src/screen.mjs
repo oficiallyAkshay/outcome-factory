@@ -99,7 +99,11 @@ export const pictureFolders = (screen = {}, slug) => { const f = screen.pictureF
 
 // Returns [{ rule, lines }].
 // held: a test for a value the engine read as a secret (src/secrets.mjs); an added line or a commit message that holds one stops (secret-value).
+// The engine hands a run's words over as pattern sources (agentWords); the screen reads regular expressions.
+export const patterns = list => (list ?? []).map(w => (w instanceof RegExp ? w : new RegExp(w, 'i')));
+
 export async function screenDiff(diff, { protected: protect = [], words = [], held = () => false, pictures } = {}) {
+  words = patterns(words);
   const { lines, paths, added } = changes(diff), stops = [];
   const add = (rule, hit) => hit.length && stops.push({ rule, lines: hit });
   const globs = protect.map(glob), guarded = p => globs.some(g => g.test(p));

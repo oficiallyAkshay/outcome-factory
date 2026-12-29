@@ -44,6 +44,21 @@ test('a run that waits on a closed ticket starts at most once more, then the tic
   assert.equal(alarms(db)[0].count, 1);
 });
 
+test('a ticket whose awaited ticket closed while its run was still going starts again, with no fault report', async () => {
+  const { db, ctl } = factory({ slots: 2 });
+  put(db, 'D');
+  put(db, 'W');
+  await ctl.tick();
+  const first = db.runsIn('running').find(r => r.ticket === 'W');
+  assert.ok(first);
+  // D closes while the run of W is still going; the run then ends as a wait for D, after D closed.
+  put(db, 'D', { intent: 'closed' });
+  withdraw(db, first, 'waits', ['D']);
+  for (let i = 0; i < 3; i++) await ctl.tick();
+  assert.equal(db.runsOf('W').length, 2, 'what it waited for ended after the run began, so it starts again');
+  assert.equal(alarms(db).length, 0, 'no fault report');
+});
+
 test('a ticket held while the ticket it waits for is still open raises no fault report', async () => {
   const { db, ctl } = factory({ slots: 2 });
   put(db, 'D');
@@ -168,7 +183,7 @@ test('a proof check, a watcher look, a second job and an outcome review still st
   withdraw(db, db.run('W#1'), 'waits', ['C']);
   const t = db.ticket('W');
   assert.equal(restartCheck(db, t).ok, false, 'a build with nothing changed is held');
-  for (const job of ['proof-check', 'posthog-watch', 'filing', 'report']) assert.equal(restartCheck(db, { ...t, job }, { side: ['proof-check', 'posthog-watch', 'filing', 'report'] }).ok, true, job);
+  for (const job of ['proof-check', 'filing', 'report']) assert.equal(restartCheck(db, { ...t, job }, { side: ['proof-check', 'filing', 'report'] }).ok, true, job);
   assert.equal(restartCheck(db, { ...t, job: 'review' }).rule, 'new job', 'a second job on the ticket');
   // An outcome review after its last child ends: the child's stage is an input, so the inputs differ.
   put(db, 'P', { job: 'review' });
@@ -369,9 +384,10 @@ test('the start of a heat-stopped ticket is refused on the hot machine and allow
   assert.equal(at('burst'), true);
 });
 
+// Two slots: the review of FIXES takes one of them.
 test('a refused start with a place to file writes its fault record first, so the fix is filed and no fault-record alarm is raised', async () => {
   const rules = { filing: { alarms: { under: 'FIXES', repo: 'engine' } } };
-  const { db, ctl } = factory({ rules });
+  const { db, ctl } = factory({ slots: 2, rules });
   put(db, 'FIXES', { job: 'review' });
   put(db, 'C', { intent: 'closed' });
   put(db, 'W');

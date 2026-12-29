@@ -27,7 +27,7 @@ function digest(cmd, code, out, err) {
 // The git settings one session or call gets through its environment: its hooks folder, and no cleanup of git's own (src/git-cleanup.mjs).
 export const gitEnv = hooks => ({ GIT_CONFIG_COUNT: '2', GIT_CONFIG_KEY_0: 'core.hooksPath', GIT_CONFIG_VALUE_0: hooks, GIT_CONFIG_KEY_1: 'maintenance.auto', GIT_CONFIG_VALUE_1: 'false' });
 
-export function runTree(cmd, args, { cwd, env, bare = false, input, timeout = 30 * 60_000, silent = 0, grace = 5000, onStdout, signal, whole = false, explain = stderrTail } = {}) {
+function runOnce(cmd, args, { cwd, env, bare = false, input, timeout = 30 * 60_000, silent = 0, grace = 5000, onStdout, signal, whole = false, explain = stderrTail } = {}) {
   timeout = Math.min(timeout, MAX_TIMER); silent = Math.min(silent, MAX_TIMER); grace = Math.min(grace, MAX_TIMER);
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(Object.assign(new Error(`${cmd} aborted`), { aborted: true }));
@@ -63,11 +63,19 @@ export function runTree(cmd, args, { cwd, env, bare = false, input, timeout = 30
       if (out.length > KEEP) cut = true;
       out = out.slice(-KEEP); err = err.slice(-KEEP);
       if (whole && cut) return settle(reject, Object.assign(new Error(`${cmd} printed more than ${KEEP} characters`), { code, out, err }));
-      code === 0 ? settle(resolve, out) : settle(reject, Object.assign(new Error(explain(cmd, code, out, err)), { code, out, err }, code === null && sig ? { signal: sig, faultCause: 'agent-killed' } : {}, cmd === 'git' && code === 128 && /this operation must be run in a work tree/.test(err) ? { faultCause: 'not-a-work-tree' } : {}, cmd === 'git' && code === 128 && /ambiguous argument|unknown revision or path not in the working tree/.test(err) ? { faultCause: 'unknown-revision' } : {}, cmd === 'git' && /spillproof pre-push: no settings file/.test(err) ? { faultCause: 'push-screen-unset' } : {}, cmd === 'git' && /spillproof pre-push: refused:/.test(err) ? { faultCause: 'push-screen-refused', sendBack: screenBack(err) } : {}, cmd === 'git' && /(?:^|\n)push guard: refused: \d+ keys? found/.test(err) ? { faultCause: 'push-key-refused', sendBack: keyBack(err) } : {}));
+      code === 0 ? settle(resolve, out) : settle(reject, Object.assign(new Error(explain(cmd, code, out, err)), { code, out, err }, code === null && sig ? { signal: sig, faultCause: 'agent-killed' } : {}, cmd === 'git' && code === 128 && /this operation must be run in a work tree/.test(err) ? { faultCause: 'not-a-work-tree' } : {}, cmd === 'git' && code === 128 && /ambiguous argument|unknown revision or path not in the working tree/.test(err) ? { faultCause: 'unknown-revision' } : {}, cmd === 'git' && code === 128 && /Unable to read current working directory: Interrupted system call/.test(err) ? { faultCause: 'cwd-interrupted' } : {}, cmd === 'git' && /spillproof pre-push: no settings file/.test(err) ? { faultCause: 'push-screen-unset' } : {}, cmd === 'git' && /spillproof pre-push: refused:/.test(err) ? { faultCause: 'push-screen-refused', sendBack: screenBack(err) } : {}, cmd === 'git' && /(?:^|\n)push guard: refused: \d+ keys? found/.test(err) ? { faultCause: 'push-key-refused', sendBack: keyBack(err) } : {}));
     });
     p.stdin.on('error', () => {}); // a command may exit before it reads its input (EPIPE); its exit code decides
     p.stdin.end(input ?? '');
   });
+}
+
+// A git call that met EINTR while it read its working directory did nothing yet: it runs again, up to three times in all, before the fault is raised.
+export async function runTree(cmd, args, opts = {}) {
+  for (let n = 1; ; n++) {
+    try { return await runOnce(cmd, args, opts); }
+    catch (e) { if (e.faultCause !== 'cwd-interrupted' || n >= 3 || opts.signal?.aborted) throw e; }
+  }
 }
 
 // A push the screen refused goes back to the agent once with the screen's own lines: it takes the finding out and commits again. The

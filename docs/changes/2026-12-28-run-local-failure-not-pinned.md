@@ -1,0 +1,1 @@
+A run that fails on another place for a fault of the run itself, such as pictures left in its folder, no longer counts that place as unable to host the ticket, so the ticket goes back to a free Production Mac or Railway slot and stays off a hot this Mac; a second such fault on the same place counts as a failure.

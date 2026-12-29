@@ -1,0 +1,1 @@
+The agent that writes a change now takes it through to the merge. It waits for its checks with a command that returns when one changes, acts on the first failed job, and merges the pull request itself, keeping its slot until then. The engine no longer turns on auto-merge, and starts an agent again on the same branch only when the agent's process is lost.

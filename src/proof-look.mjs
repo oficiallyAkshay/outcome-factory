@@ -42,7 +42,7 @@ export const ownFixes = db => {
 };
 
 // The record of a line's last proof check: { at, result, refusals, error? }, or null before the first.
-export function lastLook(db, outcome, l) { try { return JSON.parse(db.kv(LAST + lid(outcome, l))); } catch { return null; } }
+export function lastLook(db, outcome, l) { try { return db.kvJson(LAST + lid(outcome, l)); } catch { return null; } }
 // A method that names a versioned engine folder (engine/0.59.7/...) runs that old engine in place of the proof's own command, so it
 // is never kept nor handed on: the proof's command is read as written (template/index/proof-check.md).
 export const staleMethod = m => typeof m === 'string' && /\bengine[\\/]v?\d+\.\d+\.\d+([\\/]|$)/.test(m);
@@ -58,7 +58,7 @@ export function dropStaleMethod(db, outcome, l) {
 // Write the record of a line's proof check, and the method note when its check-in read.
 export function noteLook(db, outcome, l, record, method = null) {
   if (method && !staleMethod(method)) db.kv(METHOD + lid(outcome, l), method);
-  db.kv(LAST + lid(outcome, l), JSON.stringify(record));
+  db.kvJson(LAST + lid(outcome, l), record);
 }
 
 // A proof checked again at once when its lock opens: the why step filed a build ticket under the line (src/proof-why.mjs), and the

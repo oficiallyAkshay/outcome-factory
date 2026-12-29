@@ -390,3 +390,48 @@ test('the real probe-config loads a valid settings file and names only the path 
   assert.equal(junk.status, 1);
   assert.doesNotMatch(junk.stderr, /made-up-value/);
 });
+
+// 2026-12-27: the link had moved, the engine never restarted, and the next timed update checked the same version again.
+test('a failed second check never removes the version the current link points at', async () => {
+  const { mkdtempSync, existsSync, readlinkSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const home = mkdtempSync(join(tmpdir(), 'of-home-')), fetchImpl = await tarball();
+  assert.equal((await update({ current: '0.1.0', repo: 'o/r', managed: home, fetchImpl })).state, 'installed');
+  const r = await update({ current: '0.1.0', repo: 'o/r', managed: home, fetchImpl, check: async () => 'no answer in time' });
+  assert.equal(r.state, 'failed');
+  assert.equal(readlinkSync(join(home, 'current')), '0.2.0');
+  assert.ok(existsSync(join(home, 'current', 'package.json')));
+});
+
+test('an app-managed update installs the optional dependencies beside the new version, and a failed install does not fail the update', async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, existsSync, readFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { execFileSync } = await import('node:child_process');
+  const src = mkdtempSync(join(tmpdir(), 'of-pkg-'));
+  mkdirSync(join(src, 'package', 'bin'), { recursive: true });
+  writeFileSync(join(src, 'package', 'package.json'), JSON.stringify({ name: 'outcome-factory', version: '0.2.0', type: 'module', optionalDependencies: { 'puppeteer-core': '1.0.0' } }));
+  writeFileSync(join(src, 'package', 'bin', 'of.mjs'), HEALTHY, { mode: 0o755 });
+  execFileSync('tar', ['-czf', join(src, 'p.tgz'), '-C', src, 'package']);
+  const tgz = readFileSync(join(src, 'p.tgz'));
+  const fetchImpl = async url => (url.includes('api.github.com') ? release('v0.2.0')() : { ok: true, arrayBuffer: async () => tgz });
+  const run = fail => { const calls = []; const exec = async (cmd, args, o) => {
+    if (cmd === 'tar') { try { execFileSync(cmd, args); return { status: 0 }; } catch (e) { return { status: 1, stderr: String(e) }; } }
+    calls.push({ cmd, args, cwd: o.cwd });
+    if (!fail) { mkdirSync(join(o.cwd, 'node_modules', 'puppeteer-core'), { recursive: true }); writeFileSync(join(o.cwd, 'node_modules', 'puppeteer-core', 'package.json'), '{}'); }
+    return { status: fail ? 1 : 0, stderr: '' };
+  }; return { calls, exec }; };
+  for (const fail of [false, true]) {
+    const home = mkdtempSync(join(tmpdir(), 'of-home-'));
+    mkdirSync(join(home, '0.1.0')); symlinkSync('0.1.0', join(home, 'current'));
+    const { calls, exec } = run(fail);
+    const r = await update({ current: '0.1.0', repo: 'o/r', managed: home, exec, fetchImpl });
+    assert.deepEqual(r, { state: 'installed', version: '0.2.0' });
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].cmd, 'npm');
+    assert.equal(calls[0].args[0], 'install');
+    assert.equal(calls[0].cwd, join(home, '0.2.0'));
+    assert.equal(existsSync(join(home, '0.2.0', 'node_modules', 'puppeteer-core', 'package.json')), !fail);
+  }
+});

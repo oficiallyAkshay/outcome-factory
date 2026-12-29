@@ -7,10 +7,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createCheckouts, WIP_SUBJECT } from '../cell/receiver/checkout.mjs';
 import { exec } from '../cell/receiver/lib.mjs';
+import { startLimiter } from './fixtures/limiter-stub.mjs';
+
+// The engine's limiter: a job's push takes its turn there (cell/receiver/limit.mjs).
+const limiter = await startLimiter();
+test.after(() => limiter.stop());
 
 const base = mkdtempSync(join(tmpdir(), 'cell checkout-'));
 test.after(() => rmSync(base, { recursive: true, force: true }));
-const env = { PATH: process.env.PATH, HOME: base, GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 'noreply@example.invalid', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 'noreply@example.invalid', CARGO_TARGET_DIR: join(base, 'target') };
+const env = { ...limiter.env, PATH: process.env.PATH, HOME: base, GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 'noreply@example.invalid', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 'noreply@example.invalid', CARGO_TARGET_DIR: join(base, 'target') };
 const git = (cwd, ...args) => execFileSync('git', ['-C', cwd, ...args], { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 const origin = join(base, 'origin.git');
 const seed = join(base, 'seed');

@@ -1,6 +1,7 @@
 // The owner decides on each thing by itself (owner, 2026-12-09, said twice: "Which of the eight faults do you want fixed? Fix all 8 /
 // Fix the numbers I name / Fix none" is a critical error). One choice for each thing, `multi`, and each choice says its impact.
 // The agent contract asked for this and agents ignored it, so the engine refuses the question and asks the agent again.
+import { reEscape } from './text.mjs';
 
 const WORDS = ['two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve', 'thirteen', 'fourteen', 'fifteen', 'sixteen', 'seventeen', 'eighteen', 'nineteen', 'twenty'];
 const NUM = `(?:\\d{1,3}|${WORDS.join('|')})`;
@@ -33,7 +34,7 @@ function countAsked(text, labels) {
   for (const m of t.matchAll(counted)) {
     const n = Number(m[1]) || WORDS.indexOf(m[1].toLowerCase()) + 2;
     if (n < 2) continue;
-    const phrase = m[0].replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const phrase = reEscape(m[0]);
     const found = new RegExp(`^(?:${FOUND})$`, 'i').test(m[2]);
     const which = new RegExp(`\\bwhich\\s+(?:ones?\\s+)?(?:of\\s+)?(?:(?:the|these|those)\\s+)?${phrase}`, 'i').test(t)
       || new RegExp(`\\bwhich\\s+(?:of\\s+(?:them|these|those)\\b|(?:${FOUND})\\b)`, 'i').test(t);
@@ -141,6 +142,27 @@ const ENGINE_ACTS = [
 ];
 export const engineAct = c => ENGINE_ACTS.some(p => p.test(typeof c === 'string' ? c : `${c?.label ?? ''}. ${c?.description ?? ''}`));
 export const engineActs = ({ choices = [] } = {}) => (choices ?? []).filter(engineAct).map(c => (typeof c === 'string' ? c : c.label));
+// A question of class 'other' whose only call is for the engine to run the step again, or to run a step on the engine machine, is no
+// question for the owner (live, 2026-12-29: "Run `outcome-factory faults --reports` on the engine machine", "Can the engine run this
+// ticket again", "Retry the merge later"; the owner answered one: "This is a machine step, not a question for the owner"). The call is
+// the suggestion, or, with no suggestion, every choice. The runner ends such a question as a failed step (src/runner.mjs), which the
+// retry rule runs again and counts as a stepfail entry (src/step-fails.mjs).
+// The call must open with the run again, so "Set up the browser, then retry" (a different cause, src/ask-cause.mjs) is not read as one.
+const START = '^\\W*(?:(?:let|have|ask|wait\\s+for)\\s+the\\s+engine\\s+(?:to\\s+)?|can\\s+the\\s+engine\\s+)?';
+const MACHINE_STEP = [
+  new RegExp(`${START}(?:re-?runs?|retry|retries)\\b`, 'i'),
+  new RegExp(`${START}(?:run|runs|try|start|restart|check|read)\\b[^.;?]{0,60}?\\bagain\\b`, 'i'),
+  /\b(?:on|from|at|by)\s+the\s+engine(?:'s)?\s+(?:machine|mac|host)\b/i,
+  /\bengine\s+machine\b/i,
+];
+const callText = c => (typeof c === 'string' ? c : `${c?.label ?? ''}. ${c?.description ?? ''}`);
+export const machineStep = c => MACHINE_STEP.some(p => p.test(callText(c)));
+export function machineStepAsk({ suggestion, choices = [] } = {}) {
+  const said = String(suggestion ?? '').trim();
+  if (said) return machineStep(said);
+  const list = (choices ?? []).filter(c => c && (typeof c === 'string' || c.label));
+  return list.length > 0 && list.every(machineStep);
+}
 export const askEngineAct = (text, labels) => `The engine did not show the owner your question (${String(text ?? '').slice(0, 1500)}): the choice ${labels.map(l => `"${l}"`).join(', ')} asks the engine to act on the branch, and no answer makes the engine do that. `
   + 'At its own push the engine already sets the author and committer of your commits to its identity when those are the only private words, so do not ask for that. '
   + 'Any other rewrite is your work, and this step now runs on the engine machine, where it can be done: change the commit that holds the fault (git commit --amend, or git reset --soft to the base and one clean commit) and end done. '

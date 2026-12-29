@@ -19,6 +19,7 @@ import { proofsFaults, writeProofs } from '../src/proof-write.mjs';
 import { shapeFaults } from '../src/watch.mjs';
 import { filed } from './fixtures/filed.mjs';
 import { typedProof } from './fixtures/proof.mjs';
+import { clock } from '../src/time.mjs';
 
 const MIN = 60_000, HOUR = 60 * MIN, T0 = Date.UTC(2026, 11, 24, 9);
 const run = (id, at, conclusion = 'success') => JSON.stringify({ workflow_runs: [{ id, run_number: id + 1, conclusion, head_sha: 'abc', created_at: at, updated_at: at, html_url: `https://x.test/runs/${id}` }] });
@@ -94,7 +95,7 @@ test('an old judged proof with no named evidence is read at most once a day', as
   assert.equal(w.calls.length, 1, 'a day has not passed');
   const look = lastLook(w.db, 'G', w.db.lines('G')[0]);
   assert.match(look.result, /read at most once a day/);
-  assert.equal(look.next, look.next && new Date(look.result.split('next read is ')[1]).getTime(), 'the line gives the next read');
+  assert.equal(look.result.split('next read is ')[1], clock(look.next, { day: true, now: T0 + 20 * HOUR }), 'the line gives the next read');
   assert.ok(look.next > T0 + 20 * HOUR && look.next <= T0 + 26 * HOUR);
   await w.pass(T0 + 26 * HOUR);
   assert.equal(w.calls.length, 2, 'a day later it is read again');

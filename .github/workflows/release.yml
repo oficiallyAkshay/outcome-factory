@@ -18,7 +18,7 @@ permissions:
   checks: read # the gate result of a commit (scripts/release-scope.mjs)
 env:
   RELEASE_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
-  RELEASE_PATHS: 'src/** bin/** adapters/** template/** schemas/** package.json scripts/next-version.mjs scripts/release-scope.mjs scripts/pr-kind.mjs scripts/release-notes.mjs scripts/app-tag.mjs scripts/plain-note.mjs scripts/leak-scan.mjs scripts/note-rewrites.json docs/design/illustrations/** docs/design/app-actions.json docs/design/app-controls.html cell/VERSION .github/workflows/release.yml' # a merge that changes none of these is not released
+  RELEASE_PATHS: 'src/** bin/** adapters/** template/** schemas/** package.json scripts/next-version.mjs scripts/release-scope.mjs scripts/pr-kind.mjs scripts/release-notes.mjs scripts/app-tag.mjs scripts/plain-note.mjs scripts/leak-scan.mjs scripts/note-rewrites.json docs/design/illustrations/** cell/VERSION .github/workflows/release.yml' # a merge that changes none of these is not released
 jobs:
   release:
     if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' # a red or cancelled gate skips the release
@@ -28,7 +28,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0 # zizmor: ignore[artipacked] the tag lookups below read the remote with the checkout's token
         with: { ref: '${{ env.RELEASE_SHA }}', fetch-depth: 0, fetch-tags: true } # all history and tags: the scope reads the newest release tag
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version: 22 }
       - name: Pick the commit to release, or stop when there is none
         id: scope

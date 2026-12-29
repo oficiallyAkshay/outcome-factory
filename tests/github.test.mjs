@@ -160,16 +160,17 @@ test('a run that still runs beats a finished run of its workflow that holds canc
   assert.deepEqual((await gh([['pr view', { state: 'OPEN', statusCheckRollup: alone }]]).g.pr(3)).checks, { failing: ['test 1/5', 'gate'], pending: [], cancelled: ['https://x/runs/2'], cut: [{ name: 'test 1/5' }] });
 });
 
-test('failed checks go back for a fix once every check has finished', async () => {
+test('a failed check goes back for a fix at once, also while another check still runs', async () => {
   const w = (failing, pending = []) => builtins({ github: fakeHub({ pr: async () => view({ checks: { failing, pending, cancelled: [] } }) }) }).waits['github.pr.merged'](ctx());
-  await assert.rejects(w(['gate'], ['shard 2']), e => e.landing === 'checks' && e.free && !e.checksFailed);
+  await assert.rejects(w([], ['shard 2']), e => e.landing === 'checks' && e.free && !e.checksFailed);
+  await assert.rejects(w(['gate'], ['shard 2']), e => e.checksFailed && /checks failed on pull request 9: gate/.test(e.message));
   await assert.rejects(w(['gate', 'shard 4']), e => e.checksFailed && /checks failed on pull request 9: gate, shard 4/.test(e.message));
 });
 
 test('one github.pr.merged check reads the pull request once', async () => {
   const f = fake([plenty, ['compare/abc...main', { files: [] }], ['pr view', JSON.stringify({ state: 'OPEN', mergeable: 'MERGEABLE', statusCheckRollup: [], headRefOid: 'abc', baseRefName: 'main', files: [] })]]);
   const hub = github({ repo: 'o/r', run: viaPrView(f.run) });
-  await assert.rejects(builtins({ github: hub }).waits['github.pr.merged'](ctx()), e => e.landing === 'green');
+  await assert.rejects(builtins({ github: hub }).waits['github.pr.merged'](ctx()), e => e.landing === 'checks');
   assert.equal(f.calls.filter(c => c.includes('commits/abc/check-runs')).length, 1, 'the checks of the head are read once');
 });
 
@@ -778,6 +779,22 @@ test('a ticket with its own open question about the budget joins the hold', asyn
   assert.ok(c);
 });
 
+test('a hold that joins while the pass waits on its rerun is not lost, and the round is not reset', async () => {
+  const db = open(':memory:');
+  let now = 1_000_000;
+  db.now = () => now;
+  const refused = builtins({ github: budgetHub() }).waits['github.pr.merged'];
+  await refused(budgetCtx(db, 'T-1'));
+  const round = budgetState(db).round;
+  assert.notEqual(round, null);
+  now += BUDGET_LOOK_MS;
+  await budgetPass(db, { rerun: async () => { await refused(budgetCtx(db, 'T-2')); }, view: async () => 'running' });
+  const s = budgetState(db);
+  assert.deepEqual(s.waiting.map(w => w.ticket).sort(), ['T-1', 'T-2'], 'the ticket that joined during the await stays');
+  assert.equal(s.round, round, 'the round is kept, so the money question is not raised again');
+  assert.equal(s.probe.ticket, 'T-1');
+});
+
 // OSS-4707 replay (pull request 876): the required check is the aggregate `gate` alone. A description edit seconds after a push cut the
 // first run off; its aggregate failed in 3 seconds with its test jobs cancelled, and the newer run had not shown a check yet. The
 // build was sent to a fix round for a failure no code caused, twice. The cut run is named so it runs again, and no fix round is sent.
@@ -817,11 +834,22 @@ test('a required aggregate with no entry while the other checks of the head stil
   const job = (name, status, conclusion) => ({ __typename: 'CheckRun', name, status, conclusion });
   const running = (await pr([job('scope', 'COMPLETED', 'SUCCESS'), job('test (ubuntu-latest, 24, 1/5)', 'IN_PROGRESS', null)])).checks;
   assert.equal('missing' in running, false);
-  assert.deepEqual(running.pending, ['gate']);
+  assert.deepEqual(running.pending, ['test (ubuntu-latest, 24, 1/5)', 'gate']);
   assert.deepEqual(running.running, ['test (ubuntu-latest, 24, 1/5)']);
   const none = (await pr([job('scope', 'COMPLETED', 'SUCCESS')])).checks;
   assert.deepEqual(none.missing, ['gate']);
   assert.deepEqual(none.pending, []);
+});
+
+// Only `gate` is required. A queued job that no rule requires used to be in neither list, so the pull request read as green and its agent was
+// started to merge, which GitHub refused while the job had not ended.
+test('a queued check of the newest commit that no rule requires keeps the pull request pending', async () => {
+  const pr = rollup => gh([['pr view', { state: 'OPEN', statusCheckRollup: rollup }]], { requiredCheck: 'gate' }).g.pr(3);
+  const job = (name, status, conclusion) => ({ __typename: 'CheckRun', name, status, conclusion });
+  const queued = (await pr([job('gate', 'COMPLETED', 'SUCCESS'), job('test (macos-latest, 24)', 'QUEUED', null)])).checks;
+  assert.deepEqual(queued.pending, ['test (macos-latest, 24)']);
+  assert.deepEqual(queued.failing, []);
+  assert.deepEqual((await pr([job('gate', 'COMPLETED', 'SUCCESS'), job('test (macos-latest, 24)', 'COMPLETED', 'SUCCESS')])).checks.pending, []);
 });
 
 // A push that cuts off a run starts a newer run of the same workflow. The cut run's aggregate still sits in the rollup with its failure; the
@@ -851,6 +879,18 @@ test('a pull request whose failed checks are all cancelled jobs carries the time
   const job = (name, conclusion, extra = {}) => ({ __typename: 'CheckRun', name, status: 'COMPLETED', conclusion, detailsUrl: 'https://x/runs/5/job/1', ...extra });
   const pr = rollup => gh([['pr view', { state: 'OPEN', statusCheckRollup: rollup }]]).g.pr(3);
   const cancelled = job('test (24)', 'CANCELLED', { startedAt: '2026-12-26T10:00:00Z', completedAt: '2026-12-26T10:15:30Z' });
-  assert.equal((await pr([cancelled, job('ci', 'FAILURE')])).checks.cancelledAt, Date.parse('2026-12-26T10:15:30Z'));
+  assert.equal((await pr([cancelled, job('gate', 'FAILURE')])).checks.cancelledAt, Date.parse('2026-12-26T10:15:30Z'));
+  // five failed test jobs, one cancelled job and a failed gate: a failure, so no rerun
+  const tests = [1, 2, 3, 4, 5].map(n => job(`test (${n})`, 'FAILURE'));
+  assert.equal((await pr([cancelled, ...tests, job('gate', 'FAILURE')])).checks.cancelledAt, undefined);
   assert.equal((await pr([cancelled, job('lint', 'FAILURE', { detailsUrl: 'https://x/runs/6/job/1' })])).checks.cancelledAt, undefined);
+});
+
+// A Mac job that was abandoned (its runner was lost) ends cancelled with no end time. The required check that sums the runs then fails
+// with "mac: abandoned". That is no verdict on the branch: the run goes again, and no fix round hunts a test that never ran.
+test('a cancelled job with no end time still marks the failed required check as a cancel to run again (abandoned Mac job)', async () => {
+  const job = (name, conclusion, extra = {}) => ({ __typename: 'CheckRun', name, status: 'COMPLETED', conclusion, detailsUrl: 'https://x/runs/9/job/1', ...extra });
+  const rollup = [job('linux', 'SUCCESS', { completedAt: '2026-12-27T10:10:00Z' }), job('mac', 'CANCELLED', { startedAt: '2026-12-27T10:00:00Z' }), job('ci', 'FAILURE', { completedAt: '2026-12-27T10:20:00Z' })];
+  const checks = (await gh([['pr view', { state: 'OPEN', statusCheckRollup: rollup }]], { requiredCheck: 'ci' }).g.pr(3)).checks;
+  assert.equal(checks.cancelledAt, Date.parse('2026-12-27T10:20:00Z'));
 });

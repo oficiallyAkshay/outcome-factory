@@ -14,11 +14,13 @@
 //             selectItems); for the reader too
 //   readOn:   'anywhere', or a machine from the engine's settings; a file or command source needs a machine
 //   check-in: { value: true | false | <number>, made, items?, itemsCut? } | { skipped: <reason>, made } | { unread: <reason>, made }
+//             | { unread: true, code: 'source-pending', notLanded: true, reason, made }: a wake read that found the data not landed yet
 //   state:    locked, waiting or met                                   (STATES)
 //   lock:     { locked, waitsFor, open }: waitsFor and open count the open build tickets under the line (lockOf), which hold its close;
 //             locked is true only while they stop the proof from being read (locksReads); a proof holds no tickets
 import { ticketOver } from './stage.mjs';
 import { waitsOn, baseline, stalled } from './proof-panel.mjs';
+import { clock } from './time.mjs';
 
 
 export const SELECT_HELP = 'give "select", a selector code can run: number (a command that prints one number), field:<path> (a JSON field; field:<path>=<text> is 1 when it equals the text), count:<path> (the length of a JSON list) or match:<regex> (the number of lines that match)';
@@ -264,7 +266,7 @@ export const valueOf = (target, v) => (target === 'yes' && typeof v === 'number'
 // job of NOT_BUILD (an outcome's review, a metrics watch, a report, a filing). It is open until its stage is done or stopped, or
 // its intent closed or cancelled. `except`: ids that never lock (the proof's own repair tickets). A line with no open build ticket
 // under it is unlocked; one filed under it later locks it again until it is done.
-export const NOT_BUILD = ['review', 'posthog-watch', 'report', 'filing'];
+export const NOT_BUILD = ['review', 'report', 'filing'];
 export function lockOf(children, line, except = new Set()) {
   const open = (children ?? []).filter(t => t && !except.has(t.id) && isBuild(t) && [t.line].flat().includes(line) && !ticketOver(t));
   return { locked: open.length > 0, waitsFor: open.length };
@@ -293,14 +295,30 @@ export function locksReads(proof) {
   return 'every' in t ? t.every * (MS[t.unit] ?? MS[`${t.unit}s`] ?? 0) < MS.days : false;
 }
 
+// When the count of line l restarted: its mark's time, and never before the last edit that gave its proof another source or machine. The
+// edits outlive the mark, which a reworded line loses: a reading of the old source (a 0 that meant "no") must never count for the new
+// one (a 0 that means "none left"). Null when nothing restarted it.
+export function restartOf(l) {
+  const at = [l.mark?.from, ...(l.edits ?? []).filter(e => e.changes?.some(c => c.field === 'source' || c.field === 'readOn')).map(e => e.at)].filter(Number.isFinite);
+  return at.length ? Math.max(...at) : null;
+}
+
 // The check-ins of line l (its proof and mark) that count, of its stored ones (db.checkIns, each with `got`: when it was last read).
-// One counts when what it shows was made after the count restarted (mark.from). A proof with no window asks whether the claim is true
+// One counts when what it shows was made after the count restarted (restartOf). A proof with no window asks whether the claim is true
 // now, so a pass also counts when it was read after the count began (mark.since: the lock opened, or the line opened again), however
 // old the fact it shows: a repository made private last week is still private. Such a pass must be of the proof's own source as it
 // is now, and no miss may be newer than it, by what it shows or by when it was read: a yes from before a no never counts. Its run must
 // have begun after the count did (`began`), and none counts on the pass where the lock opens, whose mark still holds the old count.
-export function countedOf(l, checkIns) {
-  const from = l.mark?.from ?? null, since = l.mark?.since ?? null;
+// A wake read that found the data not landed yet (src/proof-code-read.mjs readByCode): an unread check-in with the pending cause, its
+// reason written by the engine with NOT_LANDED first. The store keeps a check-in's code and reason, not other fields, so the reason
+// marks it; a `notLanded` field (a check-in not yet stored) marks it too.
+export const NOT_LANDED = 'not landed yet: ';
+export const notLanded = c => c?.notLanded === true || (c?.unread === true && c.code === 'source-pending' && String(c.reason ?? '').startsWith(NOT_LANDED));
+
+// A not-landed check-in is skipped as if it were not made: a pull request had merged and its field was not in the source yet, so that
+// read neither breaks nor starts an "N in a row" run.
+export function countedOf(l, all) {
+  const checkIns = all.filter(x => !notLanded(x)), from = restartOf(l), since = l.mark?.since ?? null;
   if (from == null) return checkIns;
   const isNow = !l.proof.window && since != null, source = isNow ? sourceText(l.proof) : null;
   const read = isNow ? checkIns.filter(x => !x.manual && x.source === source && checkInOf(x)?.kind === 'value') : [];
@@ -326,13 +344,14 @@ export function proofState(proof, checkIns, now, { locked = false } = {}) {
   for (const c of values) {
     if (!meets(proof.target, valueOf(proof.target, c.value))) { start = null; done = null; continue; }
     start ??= c;
-    if (!done && c.made - start.made >= span) done = { state: 'met', at: start.made, reason: span ? `held from ${iso(start.made)} to ${iso(c.made)}` : `met by the check-in made ${iso(c.made)}` };
+    if (!done && c.made - start.made >= span) done = { state: 'met', at: start.made, reason: span ? `held from ${iso(start.made, now)} to ${iso(c.made, now)}` : `met by the check-in made ${iso(c.made, now)}` };
   }
   if (done) return done;
-  if (span && start) return { state: 'waiting', at: start.made, reason: `held since ${iso(start.made)}, until ${iso(start.made + span)}`, waitsOn: 'window' };
+  if (span && start) return { state: 'waiting', at: start.made, reason: `held since ${iso(start.made, now)}, until ${iso(start.made + span, now)}`, waitsOn: 'window' };
   return values.length ? { state: 'waiting', reason: 'no check-in has met the target yet', waitsOn: 'target' } : { state: 'waiting', reason: 'no check-in yet', waitsOn: 'first-check' };
 }
-const iso = ms => new Date(ms).toISOString().slice(0, 16).replace('T', ' ');
+
+const iso = (ms, now) => clock(ms, { day: true, now });
 
 // How a prompt asks an agent for a proof (the planner, the review): one text, so each writes what proofFaults reads. Its standard
 // is that the cell counts what the goal names, cases are counted and not time, and a proof measures from its filing.
@@ -415,7 +434,7 @@ export function typedView(l, now) {
   const counted = new Set(countedOf(l, l.samples ?? [])), s = l.live ?? l.mark;
   const state = l.locked && l.state !== 'met' ? 'locked' : l.state === 'met' || s?.state === 'met' ? 'met' : 'waiting';
   const checkIns = (l.samples ?? []).map(r => ({ row: r, c: checkInOf(r) })).filter(x => x.c)
-    .map(({ row, c }) => ({ ...c, ...(row.source != null ? { source: row.source } : {}), ...(Number.isFinite(row.got) ? { got: row.got } : {}), ...(row.manual ? { manual: true } : {}),
+    .map(({ row, c }) => ({ ...c, ...(row.source != null ? { source: row.source } : {}), ...(Number.isFinite(row.got) ? { got: row.got } : {}), ...(row.manual ? { manual: true } : {}), ...(row.by === 'owner' ? { by: 'owner' } : {}),
       counts: !row.manual && counted.has(row) }));
   const source = sourceText(l.proof);
   const values = checkIns.filter(c => c.kind === 'value' && !c.manual && (c.source ?? source) === source && c.made <= now).sort((a, b) => a.made - b.made);

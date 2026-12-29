@@ -4,6 +4,7 @@
 //   owner: only the owner can clear it; `todo` says what he does.
 //   wait:  it ends by itself at a stated time (`until`).
 //   fix:   everything else, and every family not listed.
+import { sameClock } from './time.mjs';
 
 const owner = todo => ({ class: 'owner', todo });
 const WAIT = { class: 'wait' }, FIX = { class: 'fix' };
@@ -13,6 +14,7 @@ export const ALARM_CLASSES = {
   'engine:claude-login': owner('Sign in to Claude again: run outcome-factory claude login.'),
   'engine:claude-credit': owner('Add credit to the Anthropic account, or sign in with the Claude plan.'),
   'engine:restart': owner('Restart the engine so the changed setting takes effect.'),
+  'engine:sign-in-access': owner("Give the engine's program Full Disk Access in System Settings, Privacy and Security, so it can read the Chrome cookie file."),
   'engine:refused': owner('Give the engine the permission the refused call needs, or remove the call from the settings.'),
   'engine:config': owner('Correct or add the setting the alarm names.'),
   'slot-counts': owner('Set the count with outcome-factory slots set <name> <n>, or put the settings file back to the number the alarm names.'),
@@ -22,16 +24,18 @@ export const ALARM_CLASSES = {
   'engine:blob-lost': owner('Copy the named file back from the files folder of a snapshot, or of the second copy.'),
   'engine:phone-public': owner('Turn the public phone address off: tailscale funnel --https=<port> off.'),
   'budget': owner('Raise the GitHub Actions budget, or wait for the next billing month.'),
+  'pause': owner('Lift the pause when you are ready: starts stay held until then, or until the guard or the accounts clear it.'),
   'capacity': owner('Add an account or credit, or wait: new runs start again at the time the alarm names.'),
   'billing': owner('Fix the billing of the code host account, then answer its question.'),
   'burst:cost': owner('Start the burst again after you check what it cost.'),
+  'sheet-update': owner('Run the commands the alarm names on the other Mac, then wait one ask cycle for its new sheet.'),
   'homeless': owner('Give each named ticket a parent outcome in a work stream, or move it to Backlog.'),
-  'no-ability': owner('Add a machine that has the named ability, or take the ability out of the tickets that wait for it.'),
   'unknownrepo': owner('Add the repository to adapters.repos, or give the ticket another repo label.'),
   'alarm-unfiled': owner('Give the engine a tracker and an open outcome under filing.alarms, or fix the named cause yourself.'),
   'railway-only': owner('Set the Railway slots above 0, or take the repository out of remoteSlots.railwayOnly.'),
   'spillproof': owner('Remove the leak Spillproof found in the repository, then ask for the switch to public again.'),
   // wait: ends by itself at its `until`
+  'op-limit': WAIT, // 1Password's read limit: the hold in src/secrets.mjs ends by itself at the time the alarm names
   'engine:github-limit': WAIT,
   'engine:tracker-limit': WAIT,
   'engine:load': WAIT,
@@ -40,13 +44,13 @@ export const ALARM_CLASSES = {
   'burst:railway:failing': WAIT,
   // fix: listed so that a raise of a family nobody listed is a fault of the table, never a silent default
   'engine:stuck': FIX, 'engine:outage': FIX, 'engine:stalled': FIX, 'engine:remote-down': FIX, 'engine:receiver': FIX, 'engine:job-refused': FIX, 'engine:browser': FIX,
-  'engine:tick': FIX, 'engine:uncaught': FIX, 'engine:update': FIX, 'engine:snapshot': FIX, 'engine:command': FIX, 'engine:filing-hook': FIX,
+  'engine:tick': FIX, 'engine:sign-in': FIX, 'engine:uncaught': FIX, 'engine:front-dies': FIX, 'engine:update': FIX, 'engine:snapshot': FIX, 'engine:command': FIX, 'engine:filing-hook': FIX,
   'engine:github-poll': FIX, 'engine:webhook-door': FIX, 'hook-lost': FIX, 'engine:write-bypass': FIX, 'engine:alarm-fix': FIX, 'engine:fault': FIX, 'engine:step': FIX, 'engine:ask': FIX,
   'fix-release': FIX, 'burst': FIX, 'fault-record': FIX, 'proofs-stuck': FIX, 'ghpoll': FIX, 'report': FIX, 'base-moved': FIX,
   'trial': FIX, 'earlier-pr': FIX, 'tracker': FIX, 'saved': FIX, 'nolocal': FIX, 'handoff': FIX, 'handback': FIX, 'withdrawn': FIX, 'heat': FIX,
-  'event': FIX, 'stuck': FIX, 'start': FIX, 'line-links': FIX, 'keys': FIX, 'tick': FIX,
+  'slots': FIX, 'placefail': FIX, 'event': FIX, 'stuck': FIX, 'start': FIX, 'line-links': FIX, 'keys': FIX, 'tick': FIX,
   'done-write': FIX, 'clonometer': FIX, 'spillproof-pin': FIX, 'question': FIX,
-  'answer': FIX, 'qf': FIX, 'af': FIX, 'pf': FIX, 'owed': FIX, 'unfiled-named': FIX, 'engine-unfiled': FIX, 'off-tracker': FIX, 'start-ask': FIX, 'ring': FIX, 'release-read': FIX, 'unchanged': FIX, 'engine:stops-selftest': FIX, 'canceled-refused': FIX, 'sheet': FIX, 'sheet-names': FIX,'filing-owed': FIX, 'unserved': FIX, 'pull-unmatched': FIX,
+  'answer': FIX, 'qf': FIX, 'af': FIX, 'pf': FIX, 'owed': FIX, 'unfiled-named': FIX, 'engine-unfiled': FIX, 'off-tracker': FIX, 'start-ask': FIX, 'ring': FIX, 'release-read': FIX, 'unchanged': FIX, 'engine:stops-selftest': FIX, 'canceled-refused': FIX, 'sheet': FIX, 'sheet-names': FIX,'filing-owed': FIX, 'unserved': FIX, 'pull-unmatched': FIX, 'stale': FIX,
 };
 
 // The alarms of the merges an older engine made: nothing raises them now, so no pass counts, files or keeps one.
@@ -83,7 +87,7 @@ export function classOf(key, { short = false, refused = null, explicit = null } 
 
 // A cause holds no ticket, pull request, run, count or time: a word with a digit in it goes, and so does a `#` number.
 export function cleanCause(text) {
-  return String(text ?? '').replace(/#\d+/g, ' ').split(':')
+  return sameClock(text).replace(/#\d+/g, ' ').split(':')
     .map(seg => seg.split(/\s+/).filter(w => w && !/\d/.test(w)).join('-').toLowerCase().replace(/[^a-z-]+/g, '').replace(/-+/g, '-').replace(/^-|-$/g, ''))
     .filter(Boolean).join(':');
 }

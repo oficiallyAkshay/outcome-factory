@@ -70,7 +70,7 @@ export const isAgentTimeout = e => !!e?.agentTimeout || AGENT_TIMEOUT_TEXT.test(
 
 // A tracker's rate limit (adapters/tracker/core.mjs limitedClient: "<tracker>: rate limit, retry at ..."): it holds the steps
 // that wait on the tracker, never the machine (live, 2026-12-22: one review's Linear limit held every start for an hour).
-const TRACKER_LIMIT_TEXT = /^(linear|jira|github-issues): rate limit\b/i;
+const TRACKER_LIMIT_TEXT = /^[a-z][\w-]*: rate limit\b/i;
 export const isTrackerLimit = e => !!e?.tracker || TRACKER_LIMIT_TEXT.test(msg(e));
 
 // GitHub's rate limit (primary or secondary): like a tracker's, it holds the steps that wait on GitHub, never the machine
@@ -116,6 +116,10 @@ export function isStopFault(e, { named = false } = {}) {
 // limit. Any other short fault is the fault of its own run until the same one shows on two tickets (src/controller.mjs).
 // A git or gh command that hung until its limit: a stall of the network, which every run meets.
 const NET_TIMEOUT_TEXT = /^(?:\S*\/)?(?:git|gh) timed out after \d+ ms\b/;
+// The engine's own words when its GitHub socket does not answer (src/github-kernel-socket.mjs): a restart of the engine, no fault of
+// the machine, so it holds its own run and no other start.
+export const ENGINE_AWAY_TEXT = /^the engine does not answer for GitHub\b/;
+export const isNetStall = e => NET_TIMEOUT_TEXT.test(msg(e));
 export const isMachineFault = e => !!e && !GITHUB_CUT_TEXT.test(msg(e)) && !isMergeRefusal(e) && !isRepoFault(e)
   && (!!e.claudeAuth || !!e.claudeCredit || CLAUDE_AUTH_TEXT.test(msg(e)) || CLAUDE_CREDIT_TEXT.test(msg(e)) || isLocalFault(e) || isServerFault(e) || isRateFault(e) || NET_TIMEOUT_TEXT.test(msg(e)));
 
@@ -130,9 +134,11 @@ export const isServerFault = e => SERVER_TEXT.test(msg(e)) || isNetworkFault(e);
 
 // The error of a push that could not read the remote main. A network outage (the host does not resolve, the connection drops) is a
 // short fault the step waits out and tries again; any other failure to read it is a refusal that names the cause.
+// A fetch that finds no main ref on the remote (the host answered, the ref is not yet there): a passing fault, tried again.
+const MAIN_MISSING_TEXT = /couldn't find remote ref/i;
 export function mainUnread(branch, e) {
   const why = `push of ${branch} refused: the remote main cannot be read (${String(e?.message ?? e).slice(0, 200)}), so nothing was pushed`;
-  return isServerFault(e) ? Object.assign(new Error(why), { kind: 'transient' }) : Object.assign(new Error(why), { kind: 'refused', faultCause: 'remote-main-unread' });
+  return isServerFault(e) || MAIN_MISSING_TEXT.test(msg(e)) ? Object.assign(new Error(why), { kind: 'transient' }) : Object.assign(new Error(why), { kind: 'refused', faultCause: 'remote-main-unread' });
 }
 
 // The one list of error kinds, and the one ladder that sorts an error into them. A kind set on the error wins; the

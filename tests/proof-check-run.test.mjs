@@ -104,21 +104,20 @@ test('a paused work stream with slots still reads its proofs', async () => {
   assert.equal(w.db.checkIns('G', 2)[0].value, 0);
 });
 
-test('a check past the limit of side jobs waits, and it starts when one ends; the slots of its stream do not matter', async () => {
+test('due checks take the slots of their stream one at a time', async () => {
   const w = world({ ids: ['G', 'H', 'I'], slots: 1, hold: true, answer: read({ 1: 5, 2: 0 }) });
   await w.pass();
   w.clock.now = T0 + HOUR;
   await w.pass(2);
-  assert.equal(['G', 'H', 'I'].flatMap(id => checks(w.db, id)).length, 2, 'one slot, and two checks run: one less than sideJobs');
-  const queued = dueProofs(w.db).find(d => !d.run);
-  assert.ok(queued, 'the third check waits, not skipped');
-  assert.equal(w.db.checkIns(queued.outcome, 1).length, 0, 'no skipped check-in');
-  const release = async () => { while (!w.waiting.length) await new Promise(ok => setTimeout(ok, 1)); w.waiting.splice(0).forEach(ok => ok()); await w.c.settle(); };
-  await release();
-  await w.c.tick();
-  assert.equal(checks(w.db, queued.outcome).length, 1, 'the queued check starts in the freed place');
-  await release();
-  assert.equal(w.db.checkIns(queued.outcome, 1)[0].value, 5);
+  assert.equal(['G', 'H', 'I'].flatMap(id => checks(w.db, id)).length, 1, 'one slot, one check');
+  assert.equal(dueProofs(w.db).filter(d => !d.run).length, 2, 'two stay pending');
+  for (let n = 0; n < 3; n++) {
+    while (!w.waiting.length) await new Promise(ok => setTimeout(ok, 1));
+    w.waiting.splice(0).forEach(ok => ok());
+    await w.c.settle();
+    await w.c.tick();
+  }
+  assert.deepEqual(['G', 'H', 'I'].map(id => w.db.checkIns(id, 1)[0].value), [5, 5, 5]);
 });
 
 test('an open question on another line stops nothing; a question on the proof\'s own line holds only that proof', async () => {
@@ -235,7 +234,7 @@ test('a due command proof with a number target is run and read by code: no model
   await w.pass();
   w.clock.now = T0 + 5 * MIN;
   await w.pass();
-  assert.equal(checks(w.db).length, 1, 'one proof check run');
+  assert.equal(checks(w.db).length, 0, 'no proof check run: code reads both at once, with no slot');
   assert.deepEqual(w.calls, [], 'no model session read the proofs');
   assert.equal(w.db.checkIns('G', 1)[0].value, 42, 'the number the command printed, with its percent sign');
   assert.equal(w.db.checkIns('G', 2)[0].value, 3);

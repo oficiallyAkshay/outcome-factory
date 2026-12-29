@@ -5,12 +5,13 @@
 import { run as outboundRun, allowed } from '../adapters/outbound.mjs';
 import { time } from './until.mjs';
 import { isShortFault } from './error-kind.mjs';
+import { reEscape } from './text.mjs';
 
 export const RELEASE_READ_MINUTES = 5;
 const VERSION = /\bv?(\d+\.\d+\.\d+(?:-[\w.]+)?)\b/;
 // The question asks how a version gets onto a machine, not whether to make it (a question of money or security is always asked).
 const REACH = /\b(?:reach|arriv|install|updat|upgrad|land|deploy|roll|get|bring|put|ship)\w*/i;
-const esc = s => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const esc = reEscape;
 
 // The updater row and version a blocked question waits for, or null when it asks something else.
 export function releaseAsk(q, updaters = []) {

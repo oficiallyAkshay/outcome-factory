@@ -57,7 +57,14 @@ test('a look question with no brief is refused, and the refusal names the missin
   const { db, go, heard } = setup(full({ brief: [ok(none)] }));
   await go();
   assert.equal(db.openQuestion('D'), null);
-  assert.ok(heard.some(h => /did not show the owner your look question.*the brief lacks the design rules it read, the approved work it studied, the platform standard/.test(h)));
+  assert.ok(heard.some(h => /cannot show the owner a look: the brief lacks the design rules it read, the approved work it studied, the platform standard/.test(h)));
+});
+
+test('a look question whose brief step wrote no design goes back to the brief step, and is asked once the brief is written', async () => {
+  const { db, go, heard } = setup(full({ brief: [ok({ note: 'merged' }), ok(BRIEF)] }));
+  assert.equal((await go()).state, 'waiting');
+  assert.ok(heard.some(h => /Write the design brief again.*"design"/.test(h)), 'the brief agent is told what to write');
+  assert.equal(db.openQuestion('D').body.choices.length, 2);
 });
 
 test('a look question with no reference board is refused, and the refusal names it', async () => {
@@ -140,7 +147,7 @@ test('a board whose runbooks folder lacks the design file still loads the design
   const dir = mkdtempSync(join(tmpdir(), 'of-design-'));
   writeFileSync(join(dir, 'outcome-factory.json'), JSON.stringify({ runbooks: 'runbooks' }));
   const cfg = loadConfig(join(dir, 'outcome-factory.json'));
-  assert.deepEqual(cfg.runbooks.design.steps.map(s => s.id), ['brief', 'draw', 'review', 'seal', 'ask', 'report']);
+  assert.deepEqual(cfg.runbooks.design.steps.map(s => s.id), ['brief', 'draw', 'review', 'seal', 'ask', 'build', 'check', 'match', 'matched', 'look', 'land', 'landed', 'deployed', 'report']);
   const tpl = join(dirname(fileURLToPath(import.meta.url)), '..', 'template');
   assert.ok(cfg.runbooks.design.steps.find(s => s.id === 'brief').index.startsWith(tpl), 'the instruction file resolves under the engine template folder');
   assert.equal(designJobFor({ kind: 'linear' }, cfg.runbooks), 'design');
@@ -170,4 +177,64 @@ test('an audit set to Owner review: yes keeps the default job; a real look ticke
   assert.equal(lookJobOf(audit, { runbooks }), null);
   const look = { title: 'New logo mock-ups', job: 'build', body: 'Owner review: yes\nDraw three logo designs.' };
   assert.equal(lookJobOf(look, { runbooks }), 'design');
+});
+
+test('a ticket rule keeps an audit set to Owner review: yes on the default job; a real look ticket takes the design job', async () => {
+  const { ticketRules } = await import('../adapters/tracker/core.mjs');
+  const rules = ticketRules({ designJob: 'design' });
+  const audit = { title: 'Audit the board pages', body: 'Owner review: yes\nShow the pages and pictures and ask the owner to pick.' };
+  assert.equal(rules.jobOf([], audit), 'build');
+  const look = { title: 'New logo mock-ups', body: 'Owner review: yes\nDraw three logo designs.' };
+  assert.equal(rules.jobOf([], look), 'design');
+});
+
+test('the design runbook lands commits its run leaves off main, through the build landing steps', async () => {
+  const { landingWait, landerOf } = await import('../src/landing.mjs');
+  const ids = RUNBOOK.steps.map(s => s.id);
+  const build = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'template', 'runbooks', 'build.json'), 'utf8'));
+  const same = id => ({ ...build.steps.find(s => s.id === id) });
+  const mine = id => RUNBOOK.steps.find(s => s.id === id);
+  assert.ok(ids.indexOf('ask') < ids.indexOf('look') && ids.indexOf('look') < ids.indexOf('land') && ids.indexOf('land') < ids.indexOf('landed') && ids.indexOf('landed') < ids.indexOf('report'));
+  assert.equal(mine('look').run, same('look').run);
+  assert.equal(mine('land').when, 'github.unlanded');
+  assert.equal(mine('landed').until, same('landed').until);
+  assert.equal(landingWait(RUNBOOK)?.id, 'landed');
+  assert.equal(landerOf(RUNBOOK)?.id, 'land');
+});
+
+test('a brief step that asks a look question is told to write the brief and not ask, and the run ends with no question from it', async () => {
+  const { db, go, heard } = setup(full({ brief: [ASK, ok(BRIEF)] }));
+  const r = await go();
+  assert.notEqual(r.state, 'failed');
+  assert.ok(heard.some(h => /Do not ask a question in this step.*"design"/.test(h)), 'the brief agent is told to write the brief, not to ask');
+  const q = db.openQuestion('D').body;
+  assert.match(q.body, /Steps that ran: brief, draw, review, review sealed\./, 'the only question is the ask step\'s, after the whole method');
+});
+
+test('a crop of a reviewed picture is no change after the review: the look question is asked, and a crop of an unreviewed one is refused', () => {
+  const names = new Map([['c1', 'none-bg-crop.png'], ['c2', 'night-bg-crop.png'], ['c3', 'other-crop.png']]);
+  const seal = { pass: true, sealed: ['h1'], names: ['none-bg.png', 'night-bg.png'] };
+  assert.deepEqual(designFaults({ brief: ok(BRIEF), seal }, ['c1', 'c2'], names).filter(f => /changed or added/.test(f)), []);
+  assert.match(designFaults({ brief: ok(BRIEF), seal }, ['c1', 'c3'], names).join(), /changed or added after the review.*other-crop\.png/);
+});
+
+test('the ask step that crops the reviewed pictures is asked, not refused three times', async () => {
+  const crop = dir => { writeFileSync(join(dir, 'a-crop.png'), 'cut of a'); writeFileSync(join(dir, 'b-crop.png'), 'cut of b'); return Object.assign(new Error('blocked'), { blocked: true, question: { ...ASK.question, choices: [
+    { label: 'Quiet', description: 'A calm board with few lines.', image: 'a-crop.png' }, { label: 'Loud', description: 'A dense board with bold bands.', image: 'b-crop.png' }] } }); };
+  const { db, go } = setup(full({ ask: [crop] }));
+  await go();
+  assert.ok(db.openQuestion('D'), 'the owner is asked');
+});
+
+test('a replay of the real names: a crop named off the reviewed picture is refused with the exact name to use, and that name passes', () => {
+  const seal = { pass: true, sealed: ['h1'], names: ['none-desktop-controls.png', 'night-desktop-preview.png'] };
+  const refused = designFaults({ brief: ok(BRIEF), seal }, ['c1'], new Map([['c1', 'none-bg-crop.png']])).join();
+  assert.match(refused, /changed or added after the review.*none-bg-crop\.png/);
+  assert.match(refused, /none-desktop-controls-crop\.png/);
+  assert.deepEqual(designFaults({ brief: ok(BRIEF), seal }, ['c1', 'c2'], new Map([['c1', 'none-desktop-controls-crop.png'], ['c2', 'night-desktop-preview-crop.png']])).filter(f => /changed or added/.test(f)), []);
+});
+
+test('a picture from no reviewed picture is still refused, whatever its name ends in', () => {
+  const seal = { pass: true, sealed: ['h1'], names: ['none-desktop-controls.png'] };
+  assert.match(designFaults({ brief: ok(BRIEF), seal }, ['c9'], new Map([['c9', 'stranger-crop.png']])).join(), /changed or added after the review.*stranger-crop\.png/);
 });

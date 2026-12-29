@@ -32,7 +32,9 @@ export const hasStep = text => new RegExp(STEP.source, 'i').test(String(text));
 const why = e => String(e?.message ?? e ?? 'unknown').split('\n')[0].replace(/\s+/g, ' ').slice(0, 160);
 
 // One repository: opens the pin pull request when a workflow is behind. Returns 'current', 'opened', 'pending' (a fresh one is already there), 'open' (an old one is there), 'missing' (no step) or 'failed'.
-export async function pinOne(slug, rel, kernel, limiter, failed = () => {}) {
+export async function pinOne(slug, rel, kernel, limiter, fail = () => {}) {
+  let reported = false;
+  const failed = r => { reported = true; fail(r); };
   const gh = (args, o) => kernel.gh(args, { timeout: 60_000, own: true, ...o });
   // A write takes its turn from the limiter; the kernel refuses one that does not (src/github-write.mjs).
   const send = (args, key) => write(limiter, writeKind('gh', args), `spillproof-pin:${slug}:${key}`, () => gh(args), { paced: false });
@@ -55,10 +57,10 @@ export async function pinOne(slug, rel, kernel, limiter, failed = () => {}) {
   // Nothing else merges a pin pull request (the first ones sat 7 hours with green checks), so each is armed to merge itself once its checks pass.
   // The merge method is one the repository allows: rebase when it does (or says nothing), else squash, else a merge commit.
   const method = info.allow_rebase_merge === false ? (info.allow_squash_merge === false ? '--merge' : '--squash') : '--rebase';
-  const arm = async number => {
+  const arm = async (number, fresh = false) => {
     if (!Number.isInteger(number)) return;
     // A repository whose settings the token cannot read shows no allowed method: a refusal of the method names the next one to try.
-    const refused = e => /(rebase|squash) merges are not allowed|merge commits are not allowed/i.test(String(e?.message ?? e));
+    const refused = e => /(rebase|squash) merg(es|ing) (is|are) not allowed|merge commits? (is|are) not allowed|merge method (rebase|squash|merge)\b[^.]*not allowed/i.test(String(e?.message ?? e));
     const merge = async extra => {
       const order = [method, ...['--rebase', '--squash', '--merge'].filter(m => m !== method)];
       for (const [i, m] of order.entries()) {
@@ -72,18 +74,42 @@ export async function pinOne(slug, rel, kernel, limiter, failed = () => {}) {
       const clean = /clean status/i.test(String(e?.message ?? e)) || (await gh(['pr', 'view', String(number), '-R', slug, '--json', 'mergeStateStatus']).then(r => JSON.parse(r).mergeStateStatus === 'CLEAN', () => false));
       // A merge that fails is never silent: its reason goes to the caller, which words it in the alarm (a green pull request that stays open names why).
       if (clean) await merge([]).catch(e2 => failed(why(e2)));
-      else failed(`${why(e)}; GitHub does not read it as clean`);
+      // A pull request younger than the grace has its checks running (or its mergeability still computed): that is no fault, the next pass merges it.
+      else if (!fresh) failed(`${why(e)}; GitHub does not read it as clean`);
     }
   };
   if (had.length) {
-    await arm(had[0].number).catch(e => failed(why(e)));
+    const fresh = !had[0].created_at || Date.now() - Date.parse(had[0].created_at) <= PIN_GRACE_MS;
+    let told = false;
+    await arm(had[0].number, fresh).catch(e => failed(why(e)));
+    // An old pull request that armed without a refusal is still open: arming alone never moves it. Read why and act, so the alarm names the cause and a stuck one is repaired:
+    // behind its base is brought up to date, one that is clean merges now, one in conflict is closed (the next pass opens a fresh one), any other state is named.
+    if (!fresh && Number.isInteger(had[0].number) && !reported) {
+      const n = String(had[0].number);
+      const st = await gh(['pr', 'view', n, '-R', slug, '--json', 'mergeStateStatus']).then(r => JSON.parse(r).mergeStateStatus ?? 'UNKNOWN', () => 'UNKNOWN');
+      const act = async args => { try { await send(args, `${args[1]}:${n}`); return true; } catch (e) { failed(why(e)); return false; } };
+      if (st === 'BEHIND') { if (await act(['pr', 'update-branch', n, '-R', slug])) failed('it was behind its base; the branch is updated'); }
+      else if (st === 'DIRTY') { if (await act(['pr', 'close', n, '-R', slug, '--delete-branch'])) failed('it had a conflict and is closed; a fresh one opens next pass'); }
+      else if (st === 'CLEAN') { if (await act(['pr', 'merge', n, '-R', slug, method])) told = true; }
+      else {
+        // A required check that died before any step ran (a runner that could not download an action) never recovers by itself: the pull request stays BLOCKED for good.
+        // Each failed run of the pin branch is run again once (attempt 1 only), so a check that fails twice is named and a real fault is never retried every hour.
+        const runs = await gh(['run', 'list', '-R', slug, '--branch', branch, '--json', 'databaseId,conclusion,attempt', '--limit', '20']).then(r => JSON.parse(r), () => []);
+        const bad = (Array.isArray(runs) ? runs : []).filter(x => x.conclusion === 'failure' && Number(x.attempt ?? 1) === 1 && Number.isInteger(x.databaseId));
+        let again = 0;
+        for (const x of bad) { try { await send(['run', 'rerun', String(x.databaseId), '-R', slug, '--failed'], `rerun:${x.databaseId}`); again++; } catch (e) { failed(why(e)); } }
+        if (again) failed(`${again} failed check run${again === 1 ? ' is' : 's are'} run again`);
+        else if (!reported) failed(`GitHub reads it as ${st}: its checks are not passing or never reported`);
+      }
+    }
+    if (told) return 'pending';
     return had.some(x => !x.created_at || Date.now() - Date.parse(x.created_at) > PIN_GRACE_MS) ? 'open' : 'pending';
   }
   const tip = (await api(`repos/${slug}/git/ref/heads/${encodeURIComponent(base)}`)).object.sha;
   await send(['api', `repos/${slug}/git/refs`, '-f', `ref=refs/heads/${branch}`, '-f', `sha=${tip}`], 'ref').catch(e => { if (!/already exists|422/i.test(String(e?.message ?? e))) throw e; });
   for (const e of edits) await send(['api', '-X', 'PUT', `repos/${slug}/contents/${e.path}`, '-f', `message=Move the Spillproof step to ${rel.tag}`, '-f', `content=${Buffer.from(e.next).toString('base64')}`, '-f', `sha=${e.sha}`, '-f', `branch=${branch}`], `put:${e.path}`);
   const pr = await send(['api', `repos/${slug}/pulls`, '-f', `title=Move the Spillproof step to ${rel.tag}`, '-f', `head=${branch}`, '-f', `base=${base}`, '-f', `body=Pins the Spillproof step to the commit of its ${rel.tag} release.\n\nKind: fix`], 'pull');
-  await arm(Number(JSON.parse(pr || '{}').number)).catch(e => failed(why(e)));
+  await arm(Number(JSON.parse(pr || '{}').number), true).catch(e => failed(why(e)));
   return 'opened';
 }
 

@@ -1,0 +1,1 @@
+The route-order check no longer counts a start made while the Production Mac came before Railway, and it counts each run once. A new start that takes this Mac no longer leaves a second record as a go-on, which made one run count twice.

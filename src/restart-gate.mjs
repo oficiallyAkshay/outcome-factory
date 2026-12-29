@@ -51,13 +51,13 @@ export function restartCheck(db, t, { side = [], cap = null, placed = false, hol
   if (was.core !== is.core) return ok('a');
   const stop = db.entries(t.id, 'stopped').find(e => e.body.run === last.id)?.body ?? null;
   const by = kept ? 'kept' : last.withdrawn_by;
-  const hold = (cause, quiet = false) => ({ ok: false, cause, run: last.id, quiet });
+  const hold = (cause, quiet = false, on = []) => ({ ok: false, cause, run: last.id, quiet, on }); // on: the tickets it still waits for
   if (by === 'waits' || by === 'fix') {
     const named = stop?.on?.length ? stop.on : (db.runSteps(last.id).flatMap(s => s.output?.waitsOn ?? []));
-    if (named.length && named.every(id => closedAfter(db, id, last.ended ?? last.started))) return ok('b');
+    if (named.length && named.every(id => closedAfter(db, id, last.started))) return ok('b'); // closed after the run began: a close while the run was still going counts, or the ticket waits for ever on what already ended
     // A wait for a ticket that is still open names what it waits for: a wait, never a fault. Only a wait on tickets that were already closed is one.
-    const stillOpen = named.some(id => { const w = db.ticket(id); return w && !CLOSED_STAGE.includes(w.stage); });
-    return hold(`it waited for ${named.join(', ') || 'a ticket'}, and nothing it waited for ended after that run`, stillOpen);
+    const open = named.filter(id => { const w = db.ticket(id); return w && !CLOSED_STAGE.includes(w.stage); });
+    return hold(`it waited for ${named.join(', ') || 'a ticket'}, and nothing it waited for ended after that run`, open.length > 0, open);
   }
   if (by === 'order') {
     if (!stop) return ok('c');
@@ -80,7 +80,7 @@ export function restartCheck(db, t, { side = [], cap = null, placed = false, hol
 // holdReason's part: the hold, or null. A ticket with a run open, or a side job, is never held here.
 export function restartHold(db, t, o = {}) {
   const g = restartCheck(db, t, o);
-  return g.ok ? null : { text: `held: nothing changed since its last run ended (${g.cause})`, cause: g.cause, run: g.run, quiet: g.quiet };
+  return g.ok ? null : { text: `held: nothing changed since its last run ended (${g.cause})`, cause: g.cause, run: g.run, quiet: g.quiet, ...(g.on?.length && { on: g.on }) };
 }
 
 // When (b) to (f) first became true for a ticket the start plan has not placed yet: one record for each run it follows
@@ -100,10 +100,10 @@ export function noteClears(db, side = []) {
     let g; try { g = restartCheck(db, t, { side, hashes }); } catch { continue; }
     const clear = g.ok && /^[bcf]$/.test(g.rule);
     if (prior && JSON.parse(prior).run === last.id) {
-      if (!clear) { db.kvDelete(`${CLEARED}${t.id}`); db.kv(`${DROPPED}${t.id}`, JSON.stringify({ run: last.id, rule: JSON.parse(prior).rule, why: g.ok ? `rule ${g.rule} is no cause` : g.cause, at: now })); } // the entry is cleared and says why
+      if (!clear) { db.kvDelete(`${CLEARED}${t.id}`); db.kvJson(`${DROPPED}${t.id}`, { run: last.id, rule: JSON.parse(prior).rule, why: g.ok ? `rule ${g.rule} is no cause` : g.cause, at: now }); } // the entry is cleared and says why
       continue;
     } // a cause the rule no longer bears out is no cause: its entry would count the ticket as overdue for ever
-    if (clear) db.kv(`${CLEARED}${t.id}`, JSON.stringify({ run: last.id, rule: g.rule, at: now }));
+    if (clear) db.kvJson(`${CLEARED}${t.id}`, { run: last.id, rule: g.rule, at: now });
   }
 }
 

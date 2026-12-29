@@ -9,6 +9,7 @@
 // A class the failed step stored (src/runner.mjs failStep: classOf keeps only the install's own list, else 'other'): any class but 'other' is his.
 import { ticketOver } from './stage.mjs';
 import { OLD_MERGE_ALARM } from './alarm-classes.mjs';
+import { holdWait } from './until.mjs';
 export const ownerClass = cls => !!cls && cls !== 'other';
 // A step the owner refused with Stop on the outbound screen is not retried.
 export const OWNER_STOP = /^outbound screen refused: [\s\S]*the owner refused/;
@@ -29,6 +30,15 @@ export function lastPass(db, ticket, sid) {
 const mine = (db, prefix, ticket) => db.keyed(prefix).filter(e => e.ticket === ticket);
 export const failsSince = (db, ticket, sid) => { const p = lastPass(db, ticket, sid); return mine(db, failKey(ticket, sid), ticket).filter(e => (e.body?.at ?? 0) > p); };
 export const handledSince = (db, ticket, sid, how) => { const p = lastPass(db, ticket, sid); return mine(db, handledKey(ticket, sid), ticket).filter(e => (e.body?.at ?? 0) > p && (!how || e.body.how === how)); };
+
+// When the ticket's latest hold of this step ends (ms), or 0 when none holds it now. The hold is the ticket's and the step's, not a run's:
+// a new run (placed again, handed to another machine, or withdrawn) reads the same wait the retry rule wrote, and starts no sooner.
+// Only a hold that is the newest handling counts: a retry, a fix or a park after it ends it.
+export function heldUntil(db, ticket, sid, base) {
+  const last = handledSince(db, ticket, sid).at(-1);
+  if (last?.body?.how !== 'hold') return 0;
+  return (last.body.at ?? 0) + holdWait(last.body.n ?? 1, base);
+}
 
 // How many times the step failed with this same error since it last passed (the current failure counts: it is stored first).
 export const sameFails = (db, ticket, sid, error) => { const e = String(error ?? '').slice(0, 500); return failsSince(db, ticket, sid).filter(x => x.body?.error === e).length; };
@@ -74,7 +84,7 @@ export function parkIfStale(db, { ticket, sid, cause }, adapters = {}) {
 }
 
 // The alarm of a held step stays across runs until the step passes or the ticket ends.
-// A step no longer fails when it runs again or waits with no failure kept (a look-again, a question), whatever its state of passing.
+// A step no longer fails when it runs again or waits with no failure kept (a question, a quiet wait), whatever its state of passing.
 const failingNow = (db, ticket, sid, since) => {
   const mine = db.runsOf(ticket).flatMap(r => db.runSteps(r.id)).filter(s => s.id === sid && (s.at ?? 0) >= since);
   return !mine.some(s => s.state === 'running' || (s.state === 'waiting' && !s.output?.failure));
@@ -93,8 +103,8 @@ export function clearStuckAlarms(db) {
   }
 }
 
-// A step held for a look-again that named no thing, or a time already past, failed on a shape the engine now accepts (it sets the look
-// itself). Its hold ran up to a day and kept the alarm. The hold ends now, so the step runs again under the current code.
+// A step held for a look-again that named no thing, or a time already past, failed on a shape the engine now accepts (a look-again now
+// ends the step done, src/runner.mjs). Its hold ran up to a day and kept the alarm. The hold ends now, so the step runs again under the current code.
 const OLD_LOOK_SHAPE = /waits to look again and names no typed thing it watches: (?:it names no thing|the time to wait for has already passed)/;
 export function releaseOldLookHolds(db) {
   let n = 0;

@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { open } from '../src/db.mjs';
 import { createApi } from '../src/api.mjs';
-import { pressStart, pressEnd, readPresses, chatOpens, PLANTED_OPEN } from '../src/chat-presses.mjs';
+import { pressStart, pressEnd, readPresses, readAnyPresses, chatOpens, PLANTED_OPEN } from '../src/chat-presses.mjs';
 import { plantedPress, turnOf, plantUrl, browserDrive } from '../src/chat-plant.mjs';
 
 const board = () => { const db = open(':memory:'); db.upsertTicket({ id: 'A-1', source: 't' }); return db; };
@@ -92,9 +92,9 @@ test('the planted press sends no message and ends every press it starts', async 
   await plantedPress(db, async ctx => { seen.push([ctx.place, ctx.held]); ctx.start(); ctx.end('ready'); }, () => NOW);
   await plantedPress(db, async () => { throw new Error('no browser'); }, () => NOW + 10);
   const ps = readPresses(db);
-  assert.equal(ps.length, 2);
+  assert.equal(ps.length, 1); // the second press is on a proof: it is in the record of every kind only
   assert.ok(ps.every(p => p.planted && p.ticket === PLANTED_OPEN && p.end));
-  assert.deepEqual(ps.map(p => p.end.outcome), ['ready', 'failed']);
+  assert.deepEqual(readAnyPresses(db).map(p => [p.kind, p.end.outcome]), [['question', 'ready'], ['proof', 'failed']]);
   assert.equal(db.kvKeys('chat-').filter(k => /message/.test(k)).length, 0);
   assert.deepEqual(db.entries('A-1', 'note'), []);
   const turns = Array.from({ length: 8 }, (_, n) => turnOf(n));
@@ -134,7 +134,7 @@ test('an unreadable store exits with an error and prints no number; a readable o
   assert.equal(good.status, 0);
   assert.equal(good.stdout, '0\n');
   const why = run('--why');
-  assert.equal(why.stdout.split('\n').filter(l => l.startsWith('missing:')).length, 4);
+  assert.equal(why.stdout.split('\n').filter(l => l.startsWith('missing:')).length, 5); // four cases and the cause line: no planted press has run yet
 });
 
 test('the planted press opens the engine page server when chatPlant.url is not set', () => {
@@ -145,10 +145,63 @@ test('the planted press opens the engine page server when chatPlant.url is not s
 
 test('the hourly planted press is on with the default config, and a missing browser is a failed press that says why', async () => {
   const { plantHours } = await import('../src/chat-plant.mjs');
-  assert.equal(plantHours({}), 1);
+  assert.equal(plantHours({}), 0.25);
+  assert.equal(plantHours({ chatPlant: {} }), 0.25);
+  assert.equal(plantHours({ chatPlant: false }), 0);
   const db = board(); cases(db);
-  const out = await plantedPress(db, browserDrive({ url: 'http://127.0.0.1:1', load: async () => { throw new Error("Cannot find package 'puppeteer-core'"); } }), () => NOW);
+  const out = await plantedPress(db, browserDrive({ url: 'http://127.0.0.1:1', chrome: '/bin/chrome', load: async () => { throw new Error("Cannot find package 'puppeteer-core'"); } }), () => NOW);
   assert.match(out.error, /puppeteer-core/);
   const line = chatOpens(db, NOW + 60_000).why.find(l => /planted/.test(l) && /failed/.test(l));
-  assert.match(line, /the press failed: Cannot find package 'puppeteer-core'/);
+  assert.match(line, /the press failed: puppeteer-core is not installed beside the engine \(Cannot find package 'puppeteer-core'\)/);
+});
+
+test('a missing Chrome or puppeteer-core is named in the failed press', async () => {
+  const db = board(); cases(db);
+  const a = await plantedPress(db, browserDrive({ url: 'http://x', chrome: null, load: async () => ({}) }), () => NOW);
+  assert.match(a.error, /no Chrome found/);
+  const b = await plantedPress(db, browserDrive({ url: 'http://x', chrome: '/bin/chrome', load: async () => { throw new Error('nope'); } }), () => NOW);
+  assert.match(b.error, /puppeteer-core is not installed/);
+});
+
+test('--why names a missing browser as its own line', async () => {
+  const db = board();
+  await plantedPress(db, browserDrive({ url: 'http://x', chrome: '/bin/chrome', load: async () => { throw new Error('nope'); } }), () => NOW);
+  const why = chatOpens(db, NOW + 60_000).why;
+  assert.equal(why.filter(l => /^missing: the press browser/.test(l)).length, 1);
+  assert.match(why.find(l => /^missing: the press browser/.test(l)), /puppeteer-core is not installed/);
+  const db2 = board();
+  await plantedPress(db2, async () => { throw new Error('page timed out'); }, () => NOW);
+  assert.equal(chatOpens(db2, NOW + 60_000).why.some(l => /^missing: the press browser/.test(l)), false);
+});
+
+test('--why names the cause when no planted press exists and when the app does not answer', async () => {
+  const empty = chatOpens(board(), NOW).why;
+  assert.ok(empty.some(l => /^missing: no planted press has run yet/.test(l)));
+  const db = board();
+  await plantedPress(db, async () => { throw new Error('net::ERR_CONNECTION_REFUSED at http://127.0.0.1:7420'); }, () => NOW);
+  const why = chatOpens(db, NOW + 60_000).why;
+  assert.match(why.find(l => /did not answer/.test(l)), /^missing: the app did not answer the press: net::ERR_CONNECTION_REFUSED/);
+  assert.equal(why.some(l => /no planted press has run yet/.test(l)), false);
+});
+
+test('the engine queues the chatPlant job with no chatPlant.url: its hours do not read the setting', async () => {
+  const { readFileSync } = await import('node:fs');
+  const line = readFileSync(new URL('../bin/of.mjs', import.meta.url), 'utf8').split('\n').find(l => /^\s*chatPlant: \{ hours:/.test(l));
+  assert.ok(line, 'the periodic table holds a chatPlant job');
+  assert.match(line, /hours: \(\) => plantHours\(b\.cfg\),/);
+  assert.doesNotMatch(line.split('run:')[0], /chatPlant\??\.url/);
+  assert.match(line, /url: plantUrl\(b\.cfg\)/);
+});
+
+test('with an empty config the planted press leaves one start record and one end record', async () => {
+  const db = board(); cases(db);
+  const url = plantUrl({ port: 7420 });
+  let opened = null;
+  const out = await plantedPress(db, async d => { opened = url; d.start(); d.end('ready'); }, () => NOW);
+  assert.equal(opened, 'http://127.0.0.1:7420');
+  assert.ok(out.id);
+  const { readAnyPresses } = await import('../src/chat-presses.mjs');
+  const rows = readAnyPresses(db).filter(r => r.id === out.id);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].end?.outcome, 'ready');
 });

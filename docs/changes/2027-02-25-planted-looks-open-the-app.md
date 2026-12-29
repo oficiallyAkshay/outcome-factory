@@ -1,0 +1,1 @@
+The engine's 15-minute look at each app now opens the app. Before, it looked for a setting name that the settings file does not take, so it opened no page. The look now also records who owns each open tab and whether the worker's Chrome stayed hidden, and the checks at a browser start and at the end of a run go to the engine's own state folder.

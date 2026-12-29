@@ -31,10 +31,11 @@ import { join } from 'node:path';
 import { guardedReader, mask } from '../../src/secrets.mjs';
 import { runTree } from '../exec.mjs';
 import { openBurst, closeBurst, stopBurst, cellMajor, cellStarted, railwayHeld, CELL, WANT, LOST, JOB, COST, HELD } from '../../src/burst.mjs';
-import { burstCells, limitOf, jobLeft, backgroundOn, backgroundLost, cellSaving, CELLSAVE } from './cells.mjs';
+import { burstCells, limitOf, jobLeft, cellSaving, CELLSAVE } from './cells.mjs';
 import { PLACE } from './remote.mjs';
-import { sleep, HOUR, MINUTE } from '../../src/time.mjs';
+import { sleep, HOUR, MINUTE, clock } from '../../src/time.mjs';
 import { OPEN_RUN } from '../../src/stage.mjs';
+import { backoff } from '../../src/until.mjs';
 
 export const API = 'https://backboard.railway.com/graphql/v2';
 const SPEND = 'burst:spend:'; // burst:spend:<burst id> = { ms, at, from, hourMs }: the cell-time the burst ran so far, and in the hour that began at `from`
@@ -101,7 +102,7 @@ function waitOf(h) {
 export function railwayApi({ api = API, project, environment, service, token, fetch = globalThis.fetch, upload, image, was, run = runTree, wait = 2000, tries = 30, now = Date.now, log = () => {} }) {
   let heldUntil = 0, fetchedAt = -Infinity;
   const ask = async (query, variables) => {
-    if (now() < heldUntil) throw Object.assign(new Error(`Railway asked to wait until ${new Date(heldUntil).toISOString()} (too many calls): no call made`), { held: true });
+    if (now() < heldUntil) throw Object.assign(new Error(`Railway asked to wait until ${clock(heldUntil, { now: now() })} (too many calls): no call made`), { held: true });
     const t = await token();
     let res, body;
     try {
@@ -245,14 +246,14 @@ export function railwayCells({ settings, finish = [], vaults = [], reader, fetch
   return { api, paceMs, tick, stopNow: (db, why) => stopNow(db, { api, say }, why) };
 }
 
-const save = (db, c) => db.kv(`${CELL}${c.id}`, JSON.stringify(c));
-const json = (db, key, or) => { try { return JSON.parse(db.kv(key) ?? 'null') ?? or; } catch { return or; } };
+const save = (db, c) => db.kvJson(`${CELL}${c.id}`, c);
+const json = (db, key, or) => { try { return db.kvJson(key) ?? or; } catch { return or; } };
 
 // A start that failed: the 3rd in a row raises one alarm with the reason, and from then on the next start waits 1, 2, 4 ... minutes,
 // at most 15. A cell that comes up ends the count and clears the alarm.
 function startFailed(db, reason) {
   const n = json(db, FAILS, { n: 0 }).n + 1, wait = n >= 3 ? Math.min(15, 2 ** (n - 3)) * MINUTE : 0;
-  db.kv(FAILS, JSON.stringify({ n, reason, nextAt: db.now() + wait }));
+  db.kvJson(FAILS, { n, reason, nextAt: db.now() + wait });
   if (n >= 3 && !db.alarms().some(a => a.key === FAILING)) db.alarm({ key: FAILING, text: `${n} Railway cells in a row failed to start: ${reason}. The next start waits ${wait / MINUTE} minutes, and each failure after this one doubles the wait, up to 15 minutes; it clears when a cell is up.`, until: db.now() + wait, cause: 'start-failed' });
 }
 const startedUp = db => {
@@ -272,10 +273,10 @@ function gated(db, api, say) {
       return r;
     } catch (e) {
       if (!e.limited) throw e;
-      const was = (() => { try { return JSON.parse(db.kv(HELD) ?? 'null'); } catch { return null; } })(), n = (was?.n ?? 0) + 1;
-      const ms = e.afterMs ?? Math.min(HOUR, MINUTE * 2 ** (n - 1)), until = db.now() + ms;
-      const at = new Date(until).toISOString(), why = `Railway limits the engine's calls (429 Too Many Requests): ${e.afterMs == null ? `the next call goes at ${at}, after a wait of ${Math.round(ms / MINUTE)} minutes` : `Railway asked to wait until ${at}, and no call goes before then`}`;
-      db.kv(HELD, JSON.stringify({ until, n, why }));
+      const was = db.kvJson(HELD), n = (was?.n ?? 0) + 1;
+      const ms = e.afterMs ?? backoff(n, MINUTE, HOUR), until = db.now() + ms;
+      const at = clock(until, { now: db.now() }), why = `Railway limits the engine's calls (429 Too Many Requests): ${e.afterMs == null ? `the next call goes at ${at}, after a wait of ${Math.round(ms / MINUTE)} minutes` : `Railway asked to wait until ${at}, and no call goes before then`}`;
+      db.kvJson(HELD, { until, n, why });
       say(why);
       throw Object.assign(e, { held: true });
     }
@@ -298,7 +299,7 @@ async function sweep(db, api, say, all = false) {
     out.set(c.id, true);
   }
   const due = burstCells(db).filter(c => STOPS.has(c.state) && (all || ((c.nextAt ?? 0) <= now && !cellSaving(db, c.id))));
-  const lost = (() => { try { return JSON.parse(db.kv(PENDING) ?? 'null'); } catch { return null; } })();
+  const lost = db.kvJson(PENDING);
   const look = lost && (lost.nextAt ?? 0) <= now;
   if (!due.length && !look) return out;
   const asked = new Set();
@@ -310,7 +311,7 @@ async function sweep(db, api, say, all = false) {
       db.kvDelete(`${CELL}${c.id}`);
       db.kvDelete(`${JOB}${c.id}`);
       db.kvDelete(`${CELLSAVE}${c.id}`);
-      if (db.alarms().some(a => a.key === `${LEAK}${c.id}`)) db.clearAlarm(`${LEAK}${c.id}`);
+      if (db.alarms().some(a => a.key === `${LEAK}${c.id}`)) db.clearAlarm(`${LEAK}${c.id}`, { counted: false }); // Railway's own lag ended: the engine's retries worked, so no recovery for the repeat rule
       say(`burst cell ${c.id} stopped (${c.why})`);
       out.set(c.id, true);
       continue;
@@ -318,7 +319,7 @@ async function sweep(db, api, say, all = false) {
     // The lag of Railway's list counts from the first stop Railway answered, not from the mark: a stop held back for an hour (a 429 hold,
     // a failing call) is not an hour of lag. A cell whose stop never answered counts from its mark.
     const tries = (c.tries ?? 0) + 1, stopAt = c.stopAt ?? now, askedAt = c.askedAt ?? (asked.has(c.id) ? now : null); // a cell marked dead elsewhere (adapters/agent/cells.mjs) has no stopAt: its stop starts here
-    save(db, { ...c, state: 'leaked', tries, stopAt, ...(askedAt !== null && { askedAt }), nextAt: now + Math.min(HOUR, MINUTE * 2 ** (tries - 1)) });
+    save(db, { ...c, state: 'leaked', tries, stopAt, ...(askedAt !== null && { askedAt }), nextAt: now + backoff(tries, MINUTE, HOUR) });
     if (ids && tries >= 3 && now - (askedAt ?? stopAt) >= LEAK_GRACE && !db.alarms().some(a => a.key === `${LEAK}${c.id}`)) db.alarm({ key: `${LEAK}${c.id}`, text: `Railway did not confirm that the burst cell ${c.id} is gone after its stop (${c.why}). It may still cost money: the engine asks again after a growing wait, at most one hour; check the Railway project.` });
     out.set(c.id, false);
   }
@@ -327,7 +328,7 @@ async function sweep(db, api, say, all = false) {
     if (copies.length === 1) save(db, { id: copies[0], state: 'stopping', why: 'its start was cut off', stopAt: now, url: null, startedAt: lost.at, upAt: null, idleSince: null, run: null, tries: 0, nextAt: now });
     else if (copies.length > 1) say(`a burst cell start was cut off, and ${copies.length} services in the Railway project are new: none is stopped; check the project`);
     if (copies.length || now - lost.at >= 10 * MINUTE) db.kvDelete(PENDING);
-    else db.kv(PENDING, JSON.stringify({ ...lost, nextAt: now + MINUTE }));
+    else db.kvJson(PENDING, { ...lost, nextAt: now + MINUTE });
   }
   return out;
 }
@@ -345,7 +346,6 @@ export async function stopNow(db, { api, say = () => {} }, why = 'by hand') {
   for (const c of burstCells(db)) {
     const run = held.get(c.id);
     if (run) { db.kvDelete(`${PLACE}${run}`); db.kv(`${LOST}${run}`, c.id); }
-    for (const b of backgroundOn(db, c.id)) backgroundLost(db, b.run);
     mark(db, run ? { ...c, run: null } : c, why);
   }
   let gone = new Map();
@@ -370,7 +370,7 @@ function starved(db, burst) {
   const short = openBurst(db) && Number(db.kv(WANT) ?? 0) > ready && busy < Math.min(burst.maxCells, limitOf(db, 'burst', burst.cells));
   if (!short) {
     db.kvDelete(WAITED);
-    if (db.alarms().some(a => a.key === STARVED)) db.clearAlarm(STARVED);
+    if (db.alarms().some(a => a.key === STARVED)) db.clearAlarm(STARVED, { counted: false }); // the wait ended by itself: no recovery
     return;
   }
   const since = Number(db.kv(WAITED) ?? 0) || (db.kv(WAITED, now), now);
@@ -392,13 +392,13 @@ async function cellPass(db, burst, { api, say, finish, upMs }) {
   if (!b) return stopAll('the burst is closed');
   // The running cost: the cell-time of the cells that are starting or up, added on each tick, for the whole burst (ms) and for
   // the hour that runs now (hourMs). A new hour starts from $0: the cap is dollars in one hour, not dollars in the whole burst.
-  const spendKey = `${SPEND}${b.id}`, spend = JSON.parse(db.kv(spendKey) ?? `{"ms":0,"at":${now}}`);
+  const spendKey = `${SPEND}${b.id}`, spend = (db.kvJson(spendKey) ?? JSON.parse(`{"ms":0,"at":${now}}`));
   const added = Math.max(0, now - spend.at) * all().filter(c => c.state === 'up' || c.state === 'starting').length;
   if (spend.from === undefined || now - spend.from >= HOUR) { spend.from = now; spend.hourMs = 0; }
   else spend.hourMs += added;
   spend.ms += added;
   spend.at = now;
-  db.kv(spendKey, JSON.stringify(spend));
+  db.kvJson(spendKey, spend);
   const dollars = spend.hourMs / HOUR * burst.dollarsPerCellHour;
   if (now >= burst.endsAt) { closeBurst(db, 'endsAt'); await stopAll('endsAt'); return; }
   if (dollars > burst.maxDollarsPerHour) {
@@ -418,20 +418,19 @@ async function cellPass(db, burst, { api, say, finish, upMs }) {
         save(db, { ...c, state: 'up', url: h.url, upAt: now, idleSince: now, checkedAt: now });
         startedUp(db);
         db.kv('sheets:ask', '1'); // the new cell is asked for its own sheet (src/sheets.mjs)
-        if (c.ref) db.kv(IMAGE, JSON.stringify({ good: c.ref, bad: json(db, IMAGE, {}).bad === c.ref ? null : json(db, IMAGE, {}).bad }));
+        if (c.ref) db.kvJson(IMAGE, { good: c.ref, bad: json(db, IMAGE, {}).bad === c.ref ? null : json(db, IMAGE, {}).bad });
       } else if (h.state === 'down') {
         const why = `it did not start (${h.status}${h.error ? `: ${h.error}` : ''})`;
         halt(c, why);
         startFailed(db, why);
         // A build that failed on a new ref: new cells keep to the last ref that came up, until the ref moves on.
         const img = json(db, IMAGE, {});
-        if (c.ref && img.good && c.ref !== img.good) db.kv(IMAGE, JSON.stringify({ ...img, bad: c.ref }));
+        if (c.ref && img.good && c.ref !== img.good) db.kvJson(IMAGE, { ...img, bad: c.ref });
       } else if (now - c.startedAt >= upMs) halt(c, `not up in ${Math.round(upMs / 60_000)} minutes`);
       else save(db, { ...c, checkedAt: now });
     } else if (h.state !== 'up') {
       const run = runOn.get(c.id);
       if (run) { db.kvDelete(`${PLACE}${run}`); db.kv(`${LOST}${run}`, c.id); runOn.delete(c.id); }
-      for (const b of backgroundOn(db, c.id)) backgroundLost(db, b.run);
       save(db, { ...c, state: 'dead', run: null, why: `it went down${run ? ` while it held ${run}` : ''}`, tries: 0, nextAt: now });
     } else save(db, { ...c, checkedAt: now });
   }
@@ -483,13 +482,9 @@ async function cellPass(db, burst, { api, say, finish, upMs }) {
   // waiting run's place keeps nothing: its work is on its branch and it is placed again (./cells.mjs cellGone). Kept, such cells stood
   // free but unusable for as long as their runs waited, and no new cell could start in their room (live, 2026-12-25: 7 of 20).
   const kept = c => db.kvKeys(PLACE).some(k => db.kv(k) === `burst:${c.id}` && OPEN_RUN.includes(db.run(k.slice(PLACE.length))?.state) && !(c.older && db.run(k.slice(PLACE.length)).state === 'waiting'));
-  // A cell that holds the background work of a waiting run is in use until that run's look (at most 2 hours): no idle stop, no stop for
-  // the limit, and it counts against the limit on cells.
-  const held = id => backgroundOn(db, id).length > 0;
   // Idle cells stop; a cell that holds a run is not idle.
   for (const c of all().filter(c => c.state === 'up')) {
-    if (!runOn.has(c.id) && !held(c.id) && !kept(c) && c.behind) { halt(c, 'main has a newer change to the files it runs'); continue; }
-    if (!runOn.has(c.id) && held(c.id)) { if (c.idleSince !== null || c.run) save(db, { ...c, idleSince: null, run: null }); continue; }
+    if (!runOn.has(c.id) && !kept(c) && c.behind) { halt(c, 'main has a newer change to the files it runs'); continue; }
     if (runOn.has(c.id)) { if (c.idleSince !== null || c.run !== runOn.get(c.id)) save(db, { ...c, idleSince: null, run: runOn.get(c.id) }); continue; }
     const since = c.idleSince ?? now;
     if (c.idleSince === null || c.run) save(db, { ...c, idleSince: since, run: null });
@@ -499,7 +494,7 @@ async function cellPass(db, burst, { api, say, finish, upMs }) {
   // cells alive stops free cells only: running work finishes.
   const limit = Math.min(burst.maxCells, limitOf(db, 'burst', burst.cells));
   const live = all().filter(c => c.state === 'up' || c.state === 'starting');
-  const free = live.filter(c => !runOn.has(c.id) && !held(c.id));
+  const free = live.filter(c => !runOn.has(c.id));
   for (const c of free.slice(0, Math.max(0, live.length - limit))) halt(c, 'the cell limit is lower');
   // The stops of this pass go before its starts.
   await sweep(db, api, say);
@@ -507,7 +502,7 @@ async function cellPass(db, burst, { api, say, finish, upMs }) {
   // The other cells follow only once a cell came up on the wanted version. With enough cells for the waiting work none was ever asked for,
   // so every cell stayed on the old version (live, 2026-12-26: 12 cells for 30 minutes). So the first one starts without a waiting run.
   const first = !!api.takes && !!target && target !== img.good && seen.some(x => x.behind) && !seen.some(x => x.c.ref === target);
-  const asked = Number(db.kv(WANT) ?? 0) - all().filter(c => (c.state === 'up' || c.state === 'starting') && !runOn.has(c.id) && !held(c.id) && !c.older).length; // an older cell serves no wait
+  const asked = Number(db.kv(WANT) ?? 0) - all().filter(c => (c.state === 'up' || c.state === 'starting') && !runOn.has(c.id) && !c.older).length; // an older cell serves no wait
   const want = Math.max(asked, first ? 1 : 0);
   const room = Math.min(limit - all().filter(c => c.state === 'up' || c.state === 'starting').length, burst.maxCells - alive);
   const wait = json(db, FAILS, { nextAt: 0 }).nextAt;
@@ -518,11 +513,11 @@ async function cellPass(db, burst, { api, say, finish, upMs }) {
       const img = json(db, IMAGE, {});
       ref = await api.head(true);
       if (ref && img.good && ref === img.bad) ref = img.good;
-      const noted = before => db.kv(PENDING, JSON.stringify({ before, at: now }));
+      const noted = before => db.kvJson(PENDING, { before, at: now });
       try { id = await api.start(noted, ref ?? undefined); } catch (e) {
         if (!e.image || !img.good || ref === img.good) throw e;
         say(`burst cell: ${e.message}; the cell uses the last image that started`);
-        db.kv(IMAGE, JSON.stringify({ ...img, bad: ref }));
+        db.kvJson(IMAGE, { ...img, bad: ref });
         ref = img.good;
         id = await api.start(noted, ref);
       }

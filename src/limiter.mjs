@@ -28,7 +28,7 @@ export const SERVICES = {
     slow: { 'pr.new': { gap: 60_000, max: 4 * 60_000, carry: 3 * 60_000, min: 10_000 } },
     wait: { first: 5 * 60_000, max: 30 * 60_000 },
     // A job that has taken `after` turns in the hour goes behind the others: each turn past that waits `step` ms more, up to `max`.
-    // It is only later, never stopped, and a job's key is `job:<run>:<id>` (adapters/agent/gh-shim.mjs): the run is its crowd.
+    // It is only later, never stopped, and a job's key is `job:<run>:<id>` (cell/receiver/outgoing.mjs): the run is its crowd.
     crowd: { after: 20, step: 2_000, max: 60_000 },
     // When the hour is nearly used, the turns still ahead of the kinds with no pace of their own are given out by kind: a merge asks as
     // if it asked `late` ms earlier than a new pull request, and those than the rest. The rest is only ever
@@ -37,9 +37,11 @@ export const SERVICES = {
   },
 };
 
-import { MINUTE, HOUR } from './time.mjs';
+import { MINUTE, HOUR, clock } from './time.mjs';
 // A turn its run did not take in this time is given up (the run was stopped).
 const TURN_STALE = HOUR;
+// The limiter's tables keep rows this long (its readers look back days, never more).
+export const KEEP = 7 * 24 * HOUR;
 // One of a kind with no pace of its own is given up sooner, and its room goes back to the caps: its asker went another way (the pull
 // request merged, the checks ran again). In one busy hour 90 of the 399 turns the cap counted were of this sort (live, 2026-12-25).
 const TURN_LEFT = 5 * MINUTE;
@@ -55,10 +57,10 @@ const orderKey = t => (t.asked ?? t.at) + (t.rank === 'urgent' ? -URGENT_EARLY :
 const key = service => `limiter:${service}`;
 const row = (rows, service) => { const r = rows[service]; if (!r) throw new Error(`No limiter row for the service ${service}`); return r; };
 function read(db, service) {
-  let s; try { s = JSON.parse(db.kv(key(service))); } catch { /* none yet */ }
+  let s; try { s = db.kvJson(key(service)); } catch { /* none yet */ }
   return { wait: 0, until: 0, trial: null, gaps: {}, floor: {}, next: {}, last: {}, turns: {}, stamps: [], ...s };
 }
-const write = (db, service, s) => db.kv(key(service), JSON.stringify(s));
+const write = (db, service, s) => db.kvJson(key(service), s);
 const gapOf = (r, s, kind) => s.gaps[kind] ?? r.slow?.[kind]?.gap ?? 0;
 const record = (db, service, kind, event) => db.limitLog(service, kind, event);
 
@@ -112,6 +114,7 @@ const turn = (db, service, r, kind, run, rank = 'normal') => db.tx(() => {
     if (i >= 0) s.stamps.splice(i, 1);
   }
   s.stamps = s.stamps.filter(x => x > now - HOUR);
+  if (now - (s.pruned ?? 0) > HOUR) { s.pruned = now; db.limitPrune(now - KEEP); } // the tables only grow otherwise
   for (const [c, xs] of Object.entries(s.crowds ?? {})) if (!xs.some(x => x > now - HOUR)) delete s.crowds[c];
   if (r.apart?.includes(kind)) { delete s.turns[run]; write(db, service, s); record(db, service, kind, 'turn'); return null; }
   let at = s.turns[run]?.at;
@@ -147,16 +150,59 @@ const turn = (db, service, r, kind, run, rank = 'normal') => db.tx(() => {
   return go ? null : { kind: 'pace', at };
 });
 
+// The switch of the config, `limiter.enabled`, kept in the database so every process of the engine reads the same one: off takes no
+// paced turn. A wait the service itself asked for by refusing a write holds in both states.
+const SWITCH = 'limiter:enabled';
+// A switch that is off names who, why and, optionally, until when (`limiter.off` in the config), kept beside it. With an end named the
+// limiter comes on at that time. With none it stays off until the config says `true`: no timer, restart or update turns it on. An off
+// the owner ordered is no fault: it raises no alarm and files no ticket; offStatus shows who, why and since when.
+export const OFF = 'limiter:off', OFF_ALARM = 'limiter:off';
+const offOf = db => { try { return db.kvJson(OFF) ?? null; } catch { return null; } };
+export function isEnabled(db) {
+  try {
+    if (db.kvJson(SWITCH) !== false) return true;
+    const o = offOf(db);
+    return !!o && o.until != null && o.until <= db.now();
+  } catch { return true; }
+}
+export function setEnabled(db, on, off = {}) {
+  if (on !== false) { if (db.kvJson(SWITCH) === false || offOf(db)) { db.kvJson(SWITCH, true); db.kvJson(OFF, null); } watchSwitch(db); return; }
+  const now = db.now(), by = String(off.by ?? '').trim() || 'not named', why = String(off.why ?? '').trim() || 'not given';
+  const asked = Date.parse(off.until ?? '');
+  const sig = [by, why, off.until ?? ''].join('|'), o = offOf(db);
+  if (!(o && o.sig === sig)) { // a new line of the config: a new off record
+    db.kvJson(OFF, { by, why, sig, since: now, until: Number.isFinite(asked) ? asked : null });
+  }
+  if (db.kvJson(SWITCH) !== false) db.kvJson(SWITCH, false);
+  watchSwitch(db);
+}
+// What the status shows while the limiter is off: { by, why, since, until|null }; null when it is on.
+export function offStatus(db) {
+  if (isEnabled(db)) return null;
+  const o = offOf(db);
+  return { by: o?.by ?? 'not named', why: o?.why ?? 'not given', since: o?.since ?? null, until: o?.until ?? null };
+}
+// An off the owner ordered raises no alarm; this only clears an alarm an older engine left. Called when the switch moves and by each audit pass.
+export function watchSwitch(db) { db.clearAlarm?.(OFF_ALARM); }
+
 // Before the write: null when this run may go, else { kind: 'wait'|'pace', at, why? } (the caller words the hold).
 // paced: false is a write that takes no turn (an update of what is already there); a shared wait still holds it.
 export function hold(db, service, kind, run, { paced = true, rows = SERVICES, rank = 'normal' } = {}) {
-  const r = row(rows, service), s = read(db, service), now = db.now();
-  mend(r, s, now);
-  if (!s.wait) return paced ? turn(db, service, r, kind, run, rank) : null; // no refusal is on record
-  if (now < s.until) return { kind: 'wait', at: s.until };
-  if (s.trial && s.trial.run !== run && now - s.trial.at < TRIAL_STALE) return { kind: 'wait', at: now + LOOK, why: 'another run tries first' };
-  write(db, service, { ...s, trial: { run, at: now } });
-  return null;
+  const r = row(rows, service);
+  return db.tx(() => {
+    const s = read(db, service), now = db.now();
+    mend(r, s, now);
+    if (!s.wait) { // no refusal is on record
+      if (!paced) return null;
+      if (isEnabled(db)) return turn(db, service, r, kind, run, rank);
+      record(db, service, kind, 'turn'); // off: it goes at once, and is still counted
+      return null;
+    }
+    if (now < s.until) return { kind: 'wait', at: s.until };
+    if (s.trial && s.trial.run !== run && now - s.trial.at < TRIAL_STALE) return { kind: 'wait', at: now + LOOK, why: 'another run tries first' };
+    write(db, service, { ...s, trial: { run, at: now } });
+    return null;
+  });
 }
 
 // After the write, with its result: 'pass', 'refused' (the service's limit) or 'other' (any other fault: recorded with its kind and `cause`).
@@ -212,19 +258,26 @@ export function settle(db, service, kind, run, result, { rows = SERVICES, after 
 
 // A run that ends or is lost gives its turn back: its time goes from the caps and from the pace of its kind, so the runs behind it move up.
 // A turn the run already used (it went out) is spent and stays. Returns whether a turn was given back.
+// A turn is keyed by the run itself or, for a job's write, by `job:<run>:<id>`: both go back.
 export function release(db, service, run, { rows = SERVICES } = {}) {
   const r = row(rows, service);
+  const ofRun = k => k === run || k.startsWith(`job:${run}:`);
   return db.tx(() => {
-    const s = read(db, service), t = s.turns[run];
-    db.limitUnask(service, run); // an ask that never opened is no wait to count
-    if (!t) { if (s.trial?.run === run) write(db, service, { ...s, trial: null }); return false; }
-    delete s.turns[run];
-    const i = s.stamps.indexOf(t.at); if (i >= 0) s.stamps.splice(i, 1);
-    const same = Object.values(s.turns).filter(x => x.kind === t.kind);
-    if (same.length) s.next[t.kind] = Math.max(...same.map(x => x.at + gapOf(r, s, t.kind)));
-    else delete s.next[t.kind];
-    if (s.trial?.run === run) s.trial = null;
+    const s = read(db, service);
+    let gave = false;
+    for (const id of Object.keys(s.turns).filter(ofRun)) {
+      const t = s.turns[id];
+      db.limitUnask(service, id); // an ask that never opened is no wait to count
+      delete s.turns[id];
+      const i = s.stamps.indexOf(t.at); if (i >= 0) s.stamps.splice(i, 1);
+      const same = Object.values(s.turns).filter(x => x.kind === t.kind);
+      if (same.length) s.next[t.kind] = Math.max(...same.map(x => x.at + gapOf(r, s, t.kind)));
+      else delete s.next[t.kind];
+      gave = true;
+    }
+    db.limitUnask(service, run);
+    if (s.trial && ofRun(s.trial.run)) s.trial = null;
     write(db, service, s);
-    return true;
+    return gave;
   });
 }

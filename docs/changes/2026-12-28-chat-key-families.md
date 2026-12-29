@@ -1,0 +1,1 @@
+The hourly planted chat press records its press again: the intake check now knows the run counter, the every-chat press records and the chat answers check records, so none of them is refused as under no family.
