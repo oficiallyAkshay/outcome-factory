@@ -450,6 +450,11 @@ export function checkFamilies(list = INTAKE_FAMILIES) {
   return bad;
 }
 export const START_WHY = ['first', 'restart', 'resume', 'answer', 'send-back', 'retry', 'redo'];
+// The two reads of the run list: every running run (index runs_state, a few rows), then the newest others (index runs_newest, skipping the few running).
+export const RUN_PAGE_SQL = {
+  active: `SELECT * FROM runs WHERE state='running' ORDER BY started DESC, id`,
+  others: `SELECT * FROM runs WHERE state IS NOT 'running' ORDER BY started DESC, id LIMIT ? OFFSET ?`,
+};
 const RUN_SQL = 'SELECT * FROM runs WHERE id=?', RUNS_OF_SQL = 'SELECT * FROM runs WHERE ticket=? ORDER BY started, id';
 const marks = list => list.map(() => '?').join(',');
 const runsInSql = states => `SELECT * FROM runs WHERE state IN (${marks(states)})`;
@@ -1450,10 +1455,13 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     children: id => { const b = listed(); return b ? (b.kids.get(id) ?? []).map(thaw) : st('SELECT * FROM tickets WHERE parent=? ORDER BY rank DESC, id').all(id).map(row); },
     parentIds: () => { const b = listed(); return new Set(b ? b.kids.keys() : st('SELECT DISTINCT parent FROM tickets WHERE parent IS NOT NULL').all().map(r => r.parent)); },
     page(table, { limit, offset }) {
-      // Runs that are running come first, so a long-running one never falls past the page behind newer ended runs; then the newest.
-      const order = table === 'runs' ? `(state='running') DESC, started DESC, id` : 'rank DESC, id';
-      const rows = st(`SELECT * FROM ${table} ORDER BY ${order} LIMIT ? OFFSET ?`).all(limit, offset);
-      return { rows: table === 'tickets' ? rows.map(row) : rows, total: st(`SELECT count(*) n FROM ${table}`).get().n };
+      if (table !== 'runs') return { rows: st(`SELECT * FROM ${table} ORDER BY rank DESC, id LIMIT ? OFFSET ?`).all(limit, offset).map(table === 'tickets' ? row : r => r), total: st(`SELECT count(*) n FROM ${table}`).get().n };
+      // Runs that are running come first, so a long-running one never falls past the page behind newer ended runs; then the newest
+      // others. Each part is read in the order of its own index, never by a sort of every run (see RUN_PAGE_SQL).
+      const active = st(RUN_PAGE_SQL.active).all();
+      const head = active.slice(offset, offset + limit), room = limit - head.length;
+      const rest = room > 0 ? st(RUN_PAGE_SQL.others).all(room, Math.max(0, offset - active.length)) : [];
+      return { rows: head.concat(rest), total: st('SELECT count(*) n FROM runs').get().n };
     },
     changesAfter: (table, after) => st(`SELECT * FROM ${table} WHERE change > ? ORDER BY change`).all(after),
     topChange: table => st(`SELECT max(change) m FROM ${table}`).get().m ?? 0,
