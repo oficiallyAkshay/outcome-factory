@@ -23,7 +23,8 @@ const closedAfter = (db, id, at) => {
   const t = db.ticket(id);
   if (!t || !CLOSED_STAGE.includes(t.stage)) return false;
   const said = db.entries(id, 'stage').filter(e => CLOSED_STAGE.includes(e.body?.stage)).at(-1);
-  return (said?.at ?? t.updated ?? 0) > at;
+  // A fault fix holds past its close, until the running engine holds it (src/fault-watch.mjs): that time ends the wait too.
+  return (said?.at ?? t.updated ?? 0) > at || db.entries(id, 'note').some(e => e.at > at && e.key?.startsWith('faultheld:'));
 };
 
 // Why the ticket may or may not start now. { ok: true, rule } or { ok: false, cause, run } (the run whose end nothing has changed).

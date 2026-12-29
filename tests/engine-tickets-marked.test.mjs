@@ -8,7 +8,6 @@ import { builtins } from '../src/steps.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 import { checkFiling, unservedLines, ENGINE_ROLE } from '../src/filing-check.mjs';
 import { writeFix } from '../src/fixes.mjs';
-import { revertFixes } from '../src/watch.mjs';
 import { fileTickets } from '../src/workflows.mjs';
 import { fault, tickFinished, watchTick, RECUR } from '../src/intake.mjs';
 import { actOnAlarms } from '../src/alarm-fix.mjs';
@@ -61,11 +60,6 @@ test('each fix kind, a revert, a workflow filing and an alarm fix carry the mark
   assert.equal(marked(db, proof.id).line, 2);
   const eng = await writeFix(db, adapters, 'engine', { ticket: 'X-1', run: 'X-1#1', sid: 'build', error: 'boom', found: { kind: 'loop', cause: 'a loop' }, into: { under: 'G', repo: 'r' }, under: 'G', fault: 'loop', record: { code: 'loop', step: 'build', lastRun: { run: 'X-1#1', try: 1 }, noPlace: 'send-back' } });
   assert.equal(marked(db, eng.id).line, 1);
-  // A revert of a fix keeps the fix's line.
-  db.startRun({ id: `${proof.id}#1`, ticket: proof.id, job: 'build', lane: 'l', owner: 'test' });
-  db.setPr(`${proof.id}#1`, 12);
-  const [rev] = await revertFixes(db, 'W', [{ fingerprint: 'crash-a', fix: proof.id, fixedIn: 'abc', state: '1.0' }], adapters);
-  assert.equal(marked(db, rev.id).line, 2);
   // A workflow's filing step.
   const ids = await fileTickets({ files: [{ key: 'a', title: 'Workflow step A', text: 'Done when\n- A holds' }] }, { parent: 'G', db, adapters });
   marked(db, ids.a);

@@ -274,16 +274,15 @@ test('a pause or a stop takes the run of a landing agent away, so nothing of it 
   assert.deepEqual(w.engine, []);
 });
 
-test('an open pull request of a ticket that ended brings it back when it is of the last run; one of an earlier run is closed', async () => {
+test('an open pull request never opens a done ticket again; one of an earlier run is closed', async () => {
   const w = world({ prs: { 5: PR({ branch: 'of/older' }), 7: PR() } }), { db } = w;
   for (const [id, n] of [['r1', 5], ['r2', 7]]) { db.startRun({ id, ticket: 'A-1', job: 'build', runbook: SHIPPED }); db.setPr(id, n); db.moveRun(id, ['running'], 'done'); }
   w.hub.openPrs = async () => [{ number: 5, head: branchFor('A-1') }, { number: 7, head: branchFor('A-1') }];
   await settleStrays(db, [w.hub]);
   assert.deepEqual(w.closed.map(x => x[0]), [5]);
   assert.match(w.closed[0][1], /A-1.*The branch stays/);
-  const restarts = db.pendingEvents().filter(e => e.type === 'restart');
-  assert.equal(restarts.length, 1);
-  assert.match(restarts[0].payload.note, /Pull request 7/);
+  assert.equal(db.ticket('A-1').stage, 'done');
+  assert.equal(db.pendingEvents().filter(e => e.type === 'restart').length, 0);
 });
 
 test('a session that goes on is told to go on, not that its answer was refused', () => {
@@ -328,34 +327,61 @@ test('a read before a step that fails for good fails that step, and a step that 
   assert.equal(db.step('r1', 'build/land').output.asked, 1);
 });
 
-const faultFix = w => w.db.addEntry({ ticket: 'A-1', kind: 'made', key: 'diagnose:zz', body: { id: 'A-1' } });
-test('a fault fix with no test goes back to its session when its step ends, and not through the merge', async () => {
-  const w = world({ turns: [() => {}, () => ({ faultTest: { file: 'src/a.mjs', name: 'adds' } }), merges()] });
-  faultFix(w);
-  await w.job(SHIPPED);
-  assert.deepEqual(w.calls.slice(0, 3).map(c => c.step.id), ['make', 'make', 'land']);
-  assert.equal(w.calls[1].resume, 's1');
-  assert.match(w.calls[1].instructions.join('\n'), /faultTest: required/);
-  assert.equal(w.db.step('r1', 'build/landed').state, 'done', 'the test the build named stands for the landing step; the merged fault fix is held at once and ends');
-});
-test('a merged fault fix the engine does not hold yet ends at its merge, with the broken ticket still held', async () => {
-  const w = world({ ticket: { repo: null }, turns: [() => {}, () => ({ faultTest: { file: 'src/a.mjs', name: 'adds' } }), merges()] });
-  faultFix(w);
-  await w.job(SHIPPED);
-  assert.equal(w.db.step('r1', 'build/landed').state, 'done', 'the landing step passes: nothing waits on the merged pull request or on a time');
-  assert.equal(w.db.keyed('faultend:')[0]?.body.read.reason, 'merged');
-  assert.notEqual(w.db.kv('faultfree:' + w.db.keyed('faultend:')[0].ticket), '1', 'the broken ticket goes on only when the engine holds the merge');
+test('a ticket whose last pull request merged is done at once: no result, no test, no release holds it open', async () => {
+  const w = world({ turns: [waiting, merges()] });
+  w.db.addEntry({ ticket: 'A-1', kind: 'made', key: 'diagnose:zz', body: { id: 'A-1' } });
+  w.hub.mergeCommit = async () => 'abc';
+  w.db.startRun({ id: 'r1', ticket: 'A-1', job: 'build', runbook: SHIPPED });
+  w.prs[7] = PR({ state: 'merged' }); w.differs = false; w.db.setPr('r1', 7);
+  for (const id of ['make', 'check', 'pagereview', 'pagecheck', 'look']) w.db.setStep('r1', `build/${id}`, 'done', id === 'make' ? { status: 'done', result: 'the checks still run', landing: true } : true);
+  const r = await w.job(SHIPPED);
+  assert.equal(r.state, 'done', JSON.stringify([r, w.db.waitingStep('r1')?.output]));
+  w.db.moveRun('r1', ['running'], 'done');
+  assert.equal(w.db.ticket('A-1').stage, 'done', 'a ticket whose last pull request merged never stays open');
+  assert.equal(w.calls.length, 0, 'no agent is started for the missing result');
+  assert.match(w.comments.at(-1)[1], /^Done: the pull request merged: .*pull\/7/);
 });
 
-test('a merged fault fix whose test the merge does not hold reaches an agent again', async () => {
-  const bad = { faultTest: { file: 'src/b.mjs', name: 'adds' } };
-  const w = world({ turns: [(a, x) => { merges()(a, x); return bad; }, () => ({ faultTest: { file: 'src/a.mjs', name: 'adds' } })] });
-  w.hub.changedFiles = async () => { throw new Error('unread'); };
-  faultFix(w);
+test('an order the owner gave after the merge files one new ticket, and the merged one is done', async () => {
+  const w = world({ turns: [merges()] });
+  const made = [];
+  w.adapters.tracker.create = async ({ title, body, job, repo }) => { made.push({ body }); return { id: `A-${made.length + 1}`, source: 'linear', title, body, job, repo }; };
+  w.db.startRun({ id: 'r1', ticket: 'A-1', job: 'build', runbook: SHIPPED });
+  w.db.addEntry({ ticket: 'A-1', kind: 'question', round: 1, key: 'q:A-1:1', body: { text: 'Which colour?' } });
+  answer(w.db, 'A-1', { round: 1, text: 'Make it blue' });
+  w.db.setStep('r1', 'build/make', 'done', { status: 'done', result: 'built it' });
+  w.prs[7] = PR({ state: 'merged' }); w.differs = false; w.db.setPr('r1', 7);
+  for (const id of ['check', 'pagereview', 'pagecheck', 'look']) w.db.setStep('r1', `build/${id}`, 'done', true);
+  const r = await w.job(SHIPPED);
+  assert.equal(r.state, 'done', JSON.stringify(r));
+  assert.equal(made.length, 1);
+  assert.match(made[0].body, /Make it blue/);
+  assert.equal(w.calls.length, 0, 'the build does not run again');
+  w.db.setStep('r1', 'build/landed', 'redo');
   await w.job(SHIPPED);
-  assert.deepEqual(w.calls.map(c => c.step.id), ['make', 'land']);
-  assert.match(w.calls[1].instructions.join('\n'), /src\/b\.mjs is not a file this change holds/);
-  assert.equal(w.db.step('r1', 'build/landed').state, 'done', 'the merged fault fix is held at once and ends');
+  assert.equal(made.length, 1, 'a restart files nothing twice');
+});
+
+test('a done ticket never opens again: its open pull request starts no agent', async () => {
+  const w = world({ prs: { 7: PR({ checks: { failing: ['gate'], pending: [], cancelled: [] } }) } });
+  w.db.upsertTicket({ id: 'A-1', source: 'linear', intent: 'closed' });
+  w.db.startRun({ id: 'r1', ticket: 'A-1', job: 'build', runbook: SHIPPED });
+  w.db.setPr('r1', 7);
+  for (const id of ['make', 'check', 'pagereview', 'pagecheck', 'look']) w.db.setStep('r1', `build/${id}`, 'done', id === 'make' ? { status: 'done', result: 'built it' } : true);
+  const r = await w.job(SHIPPED);
+  assert.equal(r.state, 'done', JSON.stringify(r));
+  assert.equal(w.calls.length, 0);
+  assert.equal(w.db.ticket('A-1').intent, 'closed');
+  assert.equal(w.db.reopenDone('A-1'), false, 'only an outcome is taken back');
+  assert.equal(w.db.ticket('A-1').stage, 'done');
+});
+
+test('the check of the merge may not wait for time', async () => {
+  const w = world({ turns: [merges()] });
+  w.steps.waits['github.pr.merged'] = Object.assign(async ctx => { ctx.until = { kind: 'time', at: w.now() + 1000 }; return false; }, {});
+  const r = await w.job(SHIPPED);
+  assert.equal(r.state, 'failed');
+  assert.match(r.error, /may not wait for time/);
 });
 
 test('when the build ended while its checks ran, the landing step gives the result of the build', async () => {

@@ -18,7 +18,8 @@
 import { faultOf } from './stage.mjs';
 import { SEEN_ERROR, SEEN_TRIES } from './seen-build.mjs';
 import { isShapeFault } from '../adapters/agent/result.mjs';
-import { writeFix } from './fixes.mjs';
+import { writeFix, fixEnded } from './fixes.mjs';
+import { mergeOf } from './fault-watch.mjs';
 import { recordOf, RAISED } from './fault-record.mjs';
 import { planWait, applyMove } from './wait-link.mjs';
 import { inNoStream } from './router.mjs';
@@ -93,7 +94,7 @@ export function diagnose(db, { ticket, run, sid, error, kind, class: cls, failed
   }
   if (text.includes(SEEN_ERROR)) return { where: 'engine', kind: 'no-pictures', cause: `The build changes something the owner sees and gave no pictures after ${SEEN_TRIES} send-backs, the last a fresh try that only takes them: ${text.slice(0, 300)}. The runbook or the picture check does not get the build to its pictures.` };
   if (ARCHIVED_TEXT.test(text)) return { where: 'archived', kind: 'archived', cause: `${ARCHIVED_REASON} on GitHub, so it is read only: ${text.slice(0, 300)}` };
-  if (/^invalid result: \$\.(leftOut|faultTest)/.test(text)) return { where: 'engine', kind: 'result-field', cause: `The build's RESULT line left out a field the engine decides from, or gave it the wrong type, after every resend: ${text.slice(0, 300)}. The runbook or the result check does not get the build to give its leftOut list in the shape (part, state, repo).` };
+  if (/^invalid result: \$\.leftOut/.test(text)) return { where: 'engine', kind: 'result-field', cause: `The build's RESULT line left out a field the engine decides from, or gave it the wrong type, after every resend: ${text.slice(0, 300)}. The runbook or the result check does not get the build to give its leftOut list in the shape (part, state, repo).` };
   if (isShapeFault(text)) return { where: 'engine', kind: 'result-shape', cause: `The agent's RESULT line had the wrong shape after every resend: ${text.slice(0, 300)}. The runbook or the result check does not get the agent to a valid line.` };
   if (kind === 'checks-failed' || CHECKS_FAILED.test(text)) {
     const rounds = record(db, ticket, run, sid).redos.filter(r => r.landing === 'red').length;
@@ -114,8 +115,11 @@ export function diagnose(db, { ticket, run, sid, error, kind, class: cls, failed
 export async function fileFix(db, { ticket, run, sid, error, found, failed }, adapters = {}, rules = {}) {
   const tracker = adapters.tracker, into = rules.filing?.alarms, home = into?.under ?? null, parentJob = tracker?.parentJob ?? 'review';
   if (!tracker?.create || !home) return null;
-  // One fix ticket for a ticket and its step since the step last passed: a second failure is held, never filed again.
-  if (sid && handledSince(db, ticket, sid, 'fix').length) return null;
+  // One fix ticket for a ticket and its step since the step last passed: a second failure is held, never filed again. Once that fix
+  // merged, a fault that returns is new work: it files a new fix ticket.
+  const merged = id => fixEnded(db, id) && !!mergeOf(db, id);
+  const before = sid ? handledSince(db, ticket, sid, 'fix') : [];
+  if (before.some(h => !merged(h.body?.fix))) return null;
   // An engine fix that breaks never files a fix for itself, so it never waits on itself: it asks.
   if (db.keyed('diagnose:').some(e => e.kind === 'made' && e.body?.id === ticket)) return null;
   const broke = db.ticket(ticket);
@@ -125,7 +129,7 @@ export async function fileFix(db, { ticket, run, sid, error, found, failed }, ad
   if (!under) return null;
   const rec = recordOf(db, run, sid);
   let fix;
-  try { ({ id: fix } = await writeFix(db, adapters, found.kind === 'unfinished' ? 'unfinished' : 'engine', { ticket, run, sid, error, found, failed, into, repo: broke?.repo ?? null, under, line: own && own !== ticket ? broke.line ?? null : null, fault: faultOf(error), record: rec?.body ?? null })); } catch (err) {
+  try { ({ id: fix } = await writeFix(db, adapters, found.kind === 'unfinished' ? 'unfinished' : 'engine', { ticket, run, sid, error, found, failed, into, again: before.length, repo: broke?.repo ?? null, under, line: own && own !== ticket ? broke.line ?? null : null, fault: faultOf(error), record: rec?.body ?? null })); } catch (err) {
     if (!err?.noRecord) throw err;
     // A record that is missing or untyped is refused, never filed: one alarm says so, and the step asks the owner as it did before any fix.
     db.alarm({ key: 'fault-record', ticket, text: `no fix ticket filed for ${ticket} step ${sid}: ${String(err?.message ?? err).slice(0, 300)}` });

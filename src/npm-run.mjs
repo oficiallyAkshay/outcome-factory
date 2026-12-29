@@ -46,6 +46,14 @@ const matches = (t, f) => same(t.repo, f.repo) && same(t.workflow, f.workflow) &
 export const stepsOf = (db, pkg) => recordsOf(db, pkg).at(-1)?.steps ?? {};
 export const isActive = pkg => runActive(pkg);
 
+// The tickets that get the release run: the setup's own and each that asks. A done one reads no instruction (its new ticket asks in its
+// place), so it is left out while another is there.
+export function releaseTickets(db, pkg) {
+  const all = [...new Set([recordsOf(db, pkg).at(-1)?.ticket, ...askedOf(db, pkg).filter(a => a.state === 'asked').map(a => a.ticket)].filter(Boolean))];
+  const open = all.filter(t => db.ticket(t)?.stage !== 'done');
+  return open.length ? open : all;
+}
+
 // Run the setup of one package. Starts from the first step that is not done. Answers { busy } while one runs for the package, else
 // { ok: true } or { failed: { step, reason } } (also when stopped). deps: { npm, github(ticket), machines(), sleep, tmpRoot, log, wait }.
 export async function runSetup(db, pkg, deps) {
@@ -108,7 +116,7 @@ export async function runSetup(db, pkg, deps) {
     // The release: one run of the named workflow for each ticket that shares the card.
     { id: 'release', run: async () => {
       stopped();
-      const tickets = [...new Set([recordsOf(db, pkg).at(-1)?.ticket, ...askedOf(db, pkg).filter(a => a.state === 'asked').map(a => a.ticket)].filter(Boolean))];
+      const tickets = releaseTickets(db, pkg);
       const runs = { ...(stepsOf(db, pkg).release?.runs ?? {}) };
       for (const t of tickets.filter(t => !runs[t])) {
         const hub = deps.github(t), since = db.now() - 60_000;

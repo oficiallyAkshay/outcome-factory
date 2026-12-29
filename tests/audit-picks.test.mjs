@@ -124,21 +124,25 @@ async function finished() {
   return db;
 }
 
-test('a done ticket with findings is taken back: it opens its pick question and waits', async () => {
+const take = (db, id, more = {}) => reopenForPicks(db, id, { adapters: { tracker: local({ db }) }, ...more });
+
+test('a done ticket with findings stays done: one new linked ticket asks the pick question', async () => {
   const db = await finished();
-  const r = reopenForPicks(db, 'OSS-2');
+  const r = await take(db, 'OSS-2');
   assert.equal(r.added, true);
   assert.equal(r.findings, 4);
-  assert.equal(db.ticket('OSS-2').stage, 'waiting');
-  assert.equal(db.openQuestion('OSS-2').body.choices.length, 6);
+  assert.equal(db.ticket('OSS-2').stage, 'done');
+  assert.notEqual(r.ticket, 'OSS-2');
+  assert.equal(db.ticket(r.ticket).stage, 'waiting');
+  assert.equal(db.openQuestion(r.ticket).body.choices.length, 6);
 });
 
 test('taking a ticket back twice makes one question', async () => {
   const db = await finished();
-  assert.equal(reopenForPicks(db, 'OSS-2').added, true);
-  const again = reopenForPicks(db, 'OSS-2');
+  const r = await take(db, 'OSS-2');
+  const again = await take(db, 'OSS-2');
   assert.equal(again.added, false);
-  assert.equal(db.entries('OSS-2', 'question').length, 1);
+  assert.equal(db.entries(r.ticket, 'question').length, 1);
 });
 
 test('a done ticket with no findings is left done', async () => {
@@ -148,19 +152,19 @@ test('a done ticket with no findings is left done', async () => {
   db.setStep('OSS-3#1', 'build/make', 'done', { status: 'done', result: 'Built it' });
   db.moveRun('OSS-3#1', ['running'], 'done');
   db.upsertTicket({ id: 'OSS-3', source: 'test', intent: 'closed' });
-  assert.equal(reopenForPicks(db, 'OSS-3').added, false);
+  assert.equal((await take(db, 'OSS-3')).added, false);
   assert.equal(db.ticket('OSS-3').stage, 'done');
 });
 
-test('an answer to a taken-back ticket files its picks and the run ends done', async () => {
+test('an answer to a taken-up pick question files its picks and the run ends done', async () => {
   const db = await finished();
-  const r = reopenForPicks(db, 'OSS-2');
-  answer(db, 'OSS-2', { round: r.round, text: 'no-security-policy' });
+  const r = await take(db, 'OSS-2');
+  answer(db, r.ticket, { round: r.round, text: 'no-security-policy' });
   const adapters = { tracker: local({ db }) };
   const AUDIT_RB = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }, { id: 'report', kind: 'code', run: 'report' }] };
-  const res = await runJob(db, { run: r.run, runbook: AUDIT_RB, ticket: db.ticket('OSS-2'), adapters: { ...adapters, agent: { run: async () => { throw new Error('the agent must not run again'); } } }, code: { report: () => { throw new Error('the report must not run again'); } } });
-  assert.equal(res.state, 'done');
-  assert.deepEqual((await picked(db, 'OSS-1', 'OSS-2')).map(bare), ['No security policy']);
+  const res = await runJob(db, { run: r.run, runbook: AUDIT_RB, ticket: db.ticket(r.ticket), adapters: { ...adapters, agent: { run: async () => { throw new Error('the agent must not run again'); } } }, code: { report: () => { throw new Error('the report must not run again'); } } });
+  assert.equal(res.state, 'done', res.error);
+  assert.deepEqual((await picked(db, 'OSS-1', 'OSS-2')).map(bare).filter(x => x !== db.ticket(r.ticket).title), ['No security policy']);
 });
 
 test('free-form numbered lists in the words of a result are not read', () => {
@@ -175,10 +179,10 @@ test('findings given to the repair are used when the last run holds none', async
   db.setStep('OSS-9#1', 'build/make', 'done', { status: 'done', result: 'Audit done, see the report.' });
   db.moveRun('OSS-9#1', ['running'], 'done');
   db.upsertTicket({ id: 'OSS-9', source: 'test', intent: 'closed' });
-  assert.equal(reopenForPicks(db, 'OSS-9').added, false);
-  const r = reopenForPicks(db, 'OSS-9', { findings: [{ key: 'a-b', title: 'A', problem: 'It breaks' }] });
+  assert.equal((await take(db, 'OSS-9')).added, false);
+  const r = await take(db, 'OSS-9', { findings: [{ key: 'a-b', title: 'A', problem: 'It breaks' }] });
   assert.equal(r.added, true);
-  assert.equal(db.openQuestion('OSS-9').body.choices[0].label, 'A');
+  assert.equal(db.openQuestion(r.ticket).body.choices[0].label, 'A');
 });
 
 // The lost audits: the result held a numbered "1. Title. Current: ..." list after "Findings for the owner to pick:", the strict

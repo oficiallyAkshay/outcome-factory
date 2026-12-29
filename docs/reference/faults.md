@@ -39,31 +39,17 @@ The engine also names these kinds on the thrown error: `base-moved`, `head-moved
 
 Owner classes and archived repositories are no engine fault and stay outside. An error nobody has seen has no code yet: it stays `unknown` and is counted, never hidden under a catch-all code.
 
-## faults --closed-early
+## A fault fix is an ordinary ticket
 
-```bash
-outcome-factory faults --closed-early [--config <file>]
-```
+The merge of its pull request ends a fault fix, like any ticket that changes code. No watch, test or time holds it open after that, and the engine never reverts it by itself. A fault that returns files a new fix ticket.
 
-Prints one line for each wrongly ended fix, its id and a typed reason, then a final line with the count. The goal is 0. It reads the database and changes nothing.
+The ticket the fault stopped starts again only on an engine that holds the fix. Until then its card says "Waits for the engine version that has the fix" and the fix id. The engine looks every 10 minutes, starts a release when no release holds the merge, and raises one alarm after `fixReleaseHours`. A fix in another repository holds as soon as it is merged.
 
-| Reason | Adds a line for |
-| --- | --- |
-| `ended-before-merge` | A done fault fix with no merge on record, and no reason reverted, duplicate, cancelled-by-owner or unconfirmed. |
-| `opened-again` | A done fault fix that was opened again (it has a `faultreopen:` entry). The engine opens none. |
-| `dependent-still-waiting` | A fix merged and held by the running engine while a ticket still waits on it; the line names that ticket. |
-
-A fix that ended at its last merge is never listed, whether or not the running engine holds the merge yet.
-
-## A fix ends at its last merge
-
-A fault fix is an ordinary ticket: it is done at its last merge. Nothing holds it open for the deploy or the running engine, and the engine never reverts it or opens a done fix again. What waits is the broken ticket: the kv row `faultfree:<fix>` is 0 from the merge and becomes 1 when the running engine holds the merge (the release that holds the merge commit, or a later one; a fix in another repository holds at merge and deploy). Only then does the stopped ticket go on. A merge no release holds starts one, and one alarm is raised after `fixRelease` hours. With no pull request the fix ends unconfirmed (cancelled, never done), or as a duplicate when its result names the ticket that holds the change. A close reason is one of reverted, duplicate, cancelled-by-owner, unconfirmed; a fix that merged records the reason `merged`.
-
-The passes of a fix are still recorded, with no open ticket and no run, once an hour: a pass is a completed run of the broken step, on any ticket, on a version that holds the fix; each run counts once.
+A pass is a completed run of the broken step, on any ticket, on a version that holds the fix. The engine records passes once an hour, and each run counts once.
 
 ## faults --fixes-held
 
-`faults --fixes-held` prints one number and changes nothing: the fault fixes in a row, oldest first, whose broken step ran again on a version that holds the fix and whose fault did not return. A fix whose step has not run again is not counted and does not reset the count. A return of the fault sets the count to 0. The proof of the line "the fault stays gone" reads it; its target is 50.
+`faults --fixes-held` prints one number and changes nothing: the merged fixes the running engine holds, in a row, oldest first, whose broken step ran again on a version that holds the fix and whose fault did not return. A fix whose step has not run again is not counted and does not reset the count. A return of the fault sets the count to 0. The proof of the line "the fault stays gone" reads it; its target is 50.
 
 ## faults --reports
 
@@ -77,4 +63,20 @@ The passes of a fix are still recorded, with no open ticket and no run, once an 
 
 ## A fault that comes back after a fix
 
-The same fault on a version that holds an ended fix (a version of the release that holds the merge, or a later one) changes nothing about that fix: no revert, no reopen, no send-back, no owner question. The engine writes a return entry (`faultreturn:<fix>:<record>`), which sets `faults --fixes-held` back to 0, and files one new fix ticket through the normal fix writer. The new ticket names the earlier fix and its pull request, and its broken ticket waits on it. When the normal path already filed a fix for the record, that fix is named instead and nothing more is filed. A record on a version without the fix changes nothing.
+A fault that returns files a new fix ticket by the normal path. The done fix stays done and nothing is reverted. A revert ticket an older engine filed finishes as before: it merges without the owner's yes.
+
+## The PostHog record of an audit
+
+An audit that reads PostHog gives a `posthog` object in its done RESULT line. The engine keeps it whole as one entry on the audit ticket, keyed by ticket and run. An object with a missing or wrong-typed field goes back to the audit once with the fault, as a bad `parts` list does. The object holds counts, versions, fingerprints and ticket ids only.
+
+The first prompt of an audit of a repository that is on the list below, or that has a record, adds `PostHog from:` (the `to` of its newest complete record; before the first one, 2026-12-23T16:46:00Z for the two listed repositories) and one row for each done fault ticket of its records: id, fingerprints, merge commit. The audit reads fixes from those rows only. A record whose `from` is later than the `PostHog from` given is stored with `complete: false` and the gap "the read started late". An audit of a repository with an earlier record that gives no `posthog` object keeps a record with `complete: false` and the gap "the audit gave no read".
+
+The three counts each print one number and read the store only. They exit with an error when it cannot be read. The listed repositories are `oficiallyAkshay/outcome-factory` and `oficiallyAkshay/outcome-factory-mac` (one list, `COUNTED_REPOS` in `src/posthog-record.mjs`); records of any other repository are stored and not counted. A listed repository with no record counts 0.
+
+| Command | Prints |
+| --- | --- |
+| `faults --audit-reads` | The lowest, over the listed repositories, of the newest records in a row with `complete: true` and `from` not later than the `to` of the record before. With no record at all it prints 0. |
+| `faults --root-tickets` | The lowest, over the listed repositories, of the tickets its records list with the verdict `held` that the board holds and that are not cancelled. A ticket is found by the filing receipt of the audit's plan (plan key and ticket key). |
+| `faults --stayed-gone` | The newest good cases in a row. One case for each fault ticket, from the first record with `complete: true` whose `fixes` entry for it has `ran` of 1 or more. `returned` 0 is good, more is a miss. A fix with `ran` 0 in every record is no case. |
+
+The engine files that audit itself: each pass, a listed repository with no record, or a newest record older than 6 days, and no open audit of it, gets one audit ticket (`src/posthog-audit.mjs`).

@@ -40,14 +40,14 @@ export function ratesOf(runs, units, fixed = FIXED, days = 7) {
 // tickets: the board's rows. asking: ids with an open question. lanes: [{ id, slots, off }] (work streams, in the app's order). pools:
 // [{ id, slots }]. total: the machine's slots. route(t): the place (stream or pool) whose slots t takes, or null. streamOf(t): the
 // work stream that holds t. before(a, b): the scheduler's order. used: { place: slots in use }.
-export function plan(tickets, { asking = new Set(), lanes = [], pools = [], total = Infinity, route, streamOf, before, used = {}, hours = FIXED } = {}) {
+export function plan(tickets, { asking = new Set(), lanes = [], pools = [], total = Infinity, route, streamOf, before, used = {}, hours = FIXED, awaiting = new Set() } = {}) {
   const byId = new Map(tickets.map(t => [t.id, t])), kids = new Map(), stream = new Map(lanes.map(l => [l.id, l]));
   for (const t of tickets) if (t.parent) (kids.get(t.parent) ?? kids.set(t.parent, []).get(t.parent)).push(t);
   const cap = new Map([...lanes, ...pools].map(x => [x.id, x.slots]));
   const H = t => hours[t.job], WORK = t => hours[t.job] !== undefined;
   const shut = ticketOver;
   const work = tickets.filter(t => !shut(t) && t.intent === 'open' && WORK(t) && route(t) && stream.has(streamOf(t)));
-  const waits = t => (t.blockers ?? []).filter(b => !(t.closedBlockers ?? []).includes(b) && !shut(byId.get(b)));
+  const waits = t => (t.blockers ?? []).filter(b => awaiting.has(b) || (!(t.closedBlockers ?? []).includes(b) && !shut(byId.get(b)))); // awaiting: done fault fixes the running engine does not hold yet
   // Why a ticket holds for good, or null.
   const stuck = (t, off) => t.intent !== 'open' ? 'paused' : t.stage === 'stopped' ? 'stopped' : t.stage === 'new' ? 'not ready' : t.job === 'owner' ? 'owner step'
     : WORK(t) && !off && stream.get(streamOf(t))?.off ? 'workstream off' : null;
@@ -57,6 +57,7 @@ export function plan(tickets, { asking = new Set(), lanes = [], pools = [], tota
     if (memo.has(id)) { const m = memo.get(id); return m === RING ? 'ring' : m; }
     memo.set(id, RING); // a ring of tickets holds itself
     const t = byId.get(id), out = new Set(), fin = v => (memo.set(id, v), v);
+    if (awaiting.has(id)) return fin('not released');
     if (shut(t)) return fin(out);
     if (asking.has(id)) out.add(id); else { const why = stuck(t); if (why) return fin(why); }
     const before = [...waits(t), ...(WORK(t) || asking.has(id) ? [] : (kids.get(id) ?? []).filter(k => !shut(k)).map(k => k.id))];

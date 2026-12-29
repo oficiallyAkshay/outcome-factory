@@ -48,12 +48,14 @@ export async function landStale(db, hubs, { prefix = 'of/', afterMs = STALE_MS, 
       const tries = ready === 'dirty' && !retry
         ? db.entries(t.id, 'finding').filter(e => e.key?.startsWith(`stale:restart:${pr.number}:${p.head}:`)).length : 0;
       const stopped = t.stage === 'stopped' && ready === 'dirty' && !retry; // no agent will take it up: a restart of a stopped ticket starts no run
-      if ((unsaveable || stopped || tries >= RESTARTS) && hub.closePr && !needsLook(db, t)) {
-        const why = unsaveable ? 'GitHub refuses to merge it (a draft or blocked by a rule)' : stopped ? 'its ticket is stopped and the pull request is not ready to merge' : `its ticket was restarted twice on the same head and it is still not ready`;
+      // A done ticket never opens again: it is sent no restart, and a pull request no run can finish is closed.
+      const done = t.stage === 'done', dead = done && ready === 'dirty' && !retry;
+      if ((unsaveable || stopped || dead || tries >= RESTARTS) && hub.closePr && !needsLook(db, t)) {
+        const why = unsaveable ? 'GitHub refuses to merge it (a draft or blocked by a rule)' : done ? 'its ticket is done, so no run finishes it' : stopped ? 'its ticket is stopped and the pull request is not ready to merge' : `its ticket was restarted twice on the same head and it is still not ready`;
         if (!say(`stale:close:${pr.number}:${p?.head ?? pr.head}`, `pull request ${pr.number} is closed: ${why}`)) continue;
-        try { await hub.closePr(pr.number, `Closed by Outcome Factory: ${why}. The branch stays. A new pull request for the same branch finishes the work.`); }
+        try { await hub.closePr(pr.number, `Closed by Outcome Factory: ${why}. The branch stays.${done ? '' : ' A new pull request for the same branch finishes the work.'}`); }
         catch (e) { say(`stale:close:${pr.number}:${p?.head ?? pr.head}:refused:${window}`, `pull request ${pr.number} did not close: ${e?.message ?? e}`); continue; }
-        if (stopped) continue;
+        if (stopped || done) continue;
         db.addEvent({ key: `restart:${t.id}:${db.now()}`, source: 'stale-prs', type: 'restart', ticket: t.id,
           payload: { note: `Pull request ${pr.number} of this ticket was closed (${why}). The branch is kept. Open a new pull request for the same branch and finish the work.` } });
         continue;
@@ -73,6 +75,7 @@ export async function landStale(db, hubs, { prefix = 'of/', afterMs = STALE_MS, 
         catch (e) { say(`${key}:refused`, `pull request ${pr.number} has only cancelled checks but they did not start again: ${e?.message ?? e}`); }
         continue;
       }
+      if (done) continue;
       const spent = p.checks?.cancelledAt && !p.conflicting && !p.behind && hub.rerunFailed;
       if (!say(`stale:restart:${pr.number}:${p.head}:${window}`, spent ? `pull request ${pr.number} still has only cancelled checks (for example an abandoned Mac job) after ${reruns} reruns on this head: the ticket starts again` : `pull request ${pr.number} is not ready to merge and no run works on its ticket: the ticket starts again`)) continue;
       db.addEvent({ key: `restart:${t.id}:${db.now()}`, source: 'stale-prs', type: 'restart', ticket: t.id,

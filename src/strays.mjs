@@ -24,7 +24,9 @@ export async function settleStrays(db, hubs, { strays = 'close', prefix = 'of/',
         // A runbook with no check of the landing leaves its pull request open on purpose. One with it never ends with work left open: the
         // pull request of the last run brings its ticket back, to finish the landing; one of an earlier run is closed.
         if (!landingWait(db.runbookOf(last.id))) continue;
-        const mine = db.pr(last.id) === pr.number, say = error => db.addEntry({ ticket: t.id, kind: 'finding', body: { error }, key: `stray:${pr.head}:${pr.number}:done` });
+        const mine = db.pr(last.id) === pr.number;
+        if (mine && t.stage === 'done') continue; // a done ticket never opens again: src/stale-prs.mjs merges it or closes it
+        const say = error => db.addEntry({ ticket: t.id, kind: 'finding', body: { error }, key: `stray:${pr.head}:${pr.number}:done` });
         if (mine && !say(`pull request ${pr.number} is still open after its ticket ended`)) continue; // brought back once
         if (mine) db.addEvent({ key: `restart:${t.id}:${db.now()}`, source: 'strays', type: 'restart', ticket: t.id, payload: { note: `Pull request ${pr.number} of this ticket is still open. Finish it: merge it, or close it with the reason when main holds the work.` } });
         else { await hub.closePr(pr.number, `Closed by Outcome Factory: ticket ${t.id} ended with another pull request, and no live run holds this one. The branch stays.`); say(`closed pull request ${pr.number}: its ticket ended with another one`); }

@@ -2,7 +2,6 @@
 import { sized } from './attachment-sizes.mjs';
 import { farKey, cellsKey, countOf, limitedKeys } from '../adapters/hosts.mjs';
 import { pressStart, pressEnd, PressError, isPlanted, PLANTED_OPEN } from './chat-presses.mjs';
-import { watchingLabel } from './fault-watch.mjs';
 import { startPress, endPress, pressesOf, PLACE_HINT } from './page-press.mjs';
 import { PLANTED_TICKET } from './page-planted.mjs';
 import { pageOf, pageUrl, pageName, pageIdOf, namePages, rangeOf, typeOfPage } from './pages.mjs';
@@ -51,7 +50,7 @@ import { keepSpot } from './spot.mjs';
 import { tracked, doneWhenDetail, CANCEL_CAUSES, OPEN_RUN, CLOSED_STAGE } from './stage.mjs';
 import { coverFaults, writeProofs, writeReasons } from './proof-write.mjs';
 import { typedView, withEngine, fixesDone } from './proof-typed.mjs';
-import { isOutcome } from './board-facts.mjs';
+import { isOutcome, awaitsVersion } from './board-facts.mjs';
 import { goalDate } from './proof-panel.mjs';
 import { DAY, clock } from './time.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
@@ -169,7 +168,7 @@ function holderOf(db, label, r) {
 function nowOf(db, label) {
   const out = new Map();
   for (const r of db.activeSteps())
-    out.set(r.ticket, { run: r.run, step: r.step, label: (r.state === 'waiting' && watchingLabel(db, r.ticket)) || label(r.run, r.step), state: r.state, at: r.at, ...holderOf(db, label, r), ...(r.act && r.state === 'running' && r.act_at >= r.at ? { act: r.act } : {}) });
+    out.set(r.ticket, { run: r.run, step: r.step, label: label(r.run, r.step), state: r.state, at: r.at, ...holderOf(db, label, r), ...(r.act && r.state === 'running' && r.act_at >= r.at ? { act: r.act } : {}) });
   return out;
 }
 
@@ -331,6 +330,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
   const live = ['lanes', 'slots', 'pools', 'laneOrder', 'paused', 'agent', 'updates', 'machine', 'meters', 'configFile'].some(k => Object.hasOwn(given, k));
   const facts = () => readFacts(db);
   const tracker = trackerOpt ?? hookOpts?.tracker ?? null; // the tracker that owns the tickets: it writes the blocks the graph asks for
+  const filingDoor = { tracker, home: rules.filing?.alarms?.under ?? null }; // what a follow-up ticket is filed with (src/follow-up.mjs)
   const hooks = createHooks(db, hookOpts); // they carry their own signature, not the token
   push.keys(db); // the push keys are made here at first start, so no GET route ever writes
   const visibilities = new Map(); // a repository's visibility as GitHub gave it, kept an hour for the done reports (markPrivate)
@@ -1004,7 +1004,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       const b = await body(req);
       if (b.result !== undefined && typeof b.result !== 'string') throw httpError(400, 'result is the text of the findings');
       if (b.findings !== undefined && !(Array.isArray(b.findings) && b.findings.every(f => f && typeof f.key === 'string' && typeof f.problem === 'string'))) throw httpError(400, 'findings is a list of { key, title, problem, evidence }');
-      const r = reopenForPicks(db, params.id, { result: b.result ?? null, findings: b.findings ?? null, tracker: tracker?.name });
+      const r = await reopenForPicks(db, params.id, { result: b.result ?? null, findings: b.findings ?? null, adapters: filingDoor });
       json(res, r.added ? 201 : 200, r);
     } },
     // Set up npm on the quiet row: the package is no longer put off, its setup runs, and each ticket that ended for it opens again (src/npm-setup.mjs).
@@ -1013,7 +1013,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       const b = await body(req), pkg = typeof b.package === 'string' ? b.package.trim() : '';
       if (!pkg) throw httpError(400, 'package is the name on npm');
       if (!isOff(db, pkg) && !askedOf(db, pkg).some(x => x.state === 'ended')) throw httpError(404, 'that package is not put off');
-      json(res, 200, { package: pkg, opened: startSetup(db, pkg, { tracker: tracker?.name, fields: b.fields ?? null }) });
+      json(res, 200, { package: pkg, opened: await startSetup(db, pkg, { adapters: filingDoor, fields: b.fields ?? null }) });
     } },
     // What the owner put off with Not now: the thing, his choice, the date, the ticket and the button that starts it (src/not-now.mjs).
     { method: 'GET', path: '/api/not-now', handler: ({ res }) => json(res, 200, listOff(db)) },
@@ -1025,10 +1025,10 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       if (!key) throw httpError(400, 'key is the key of an entry of the list');
       if (key.startsWith('npm:')) {
         if (!listOff(db).some(x => x.key === key)) throw httpError(404, 'that is not put off');
-        json(res, 200, { key, opened: startSetup(db, key.slice(4), { tracker: tracker?.name }) });
+        json(res, 200, { key, opened: await startSetup(db, key.slice(4), { adapters: filingDoor }) });
         return;
       }
-      const r = startNotNow(db, key, { tracker: tracker?.name });
+      const r = await startNotNow(db, key, { adapters: filingDoor });
       if (!r) throw httpError(404, 'that is not put off');
       let round = null;
       if (r.question?.text && r.ticket) {
@@ -1112,7 +1112,8 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       if (!Number.isInteger(b.round)) throw httpError(400, 'round is the number of the question');
       json(res, 200, { round: b.round, stopped: stopCommandRun(db, params.id, b.round) });
     } },
-    // A done ticket goes back to work only with a note that says what is missing (the note is the first thing the new run reads).
+    // A done ticket takes a restart only with a note that says what is missing. It stays done and one new linked ticket carries the note;
+    // a done outcome opens again and reads it.
     { method: 'POST', path: '/api/tickets/:id/restart', handler: async ({ params, req, res }) => {
       const t = db.ticket(params.id);
       if (!t) throw httpError(404, 'no ticket');
@@ -1823,7 +1824,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       const route = t => B.route(t), streamOf = t => B.place.get(outcomeKey(t))?.lane ?? null;
       const before = startOrder(db, L); // the scheduler's own order (src/router.mjs)
       const lanes = listed(L.lanes, order).map(l => ({ id: l.id, name: nameOf(l), slots: l.slots, off: modeOf(l) === 'off' }));
-      const p = throughputPlan(all, { asking: new Set(db.openQuestionIds()), lanes, pools: L.pools, total: L.total, route, streamOf, before, used: usage(db, L, B), hours });
+      const p = throughputPlan(all, { asking: new Set(db.openQuestionIds()), lanes, pools: L.pools, total: L.total, route, streamOf, before, used: usage(db, L, B), hours, awaiting: new Set(all.filter(t => awaitsVersion(db, t)).map(t => t.id)) });
       const finished = new Map(db.raw.prepare(`SELECT ticket, job, max(ended) ended FROM runs WHERE state='done' AND ended IS NOT NULL GROUP BY ticket`).all().map(r => [r.ticket, r]));
       ctx.throughput = { p, rates, pace: throughputPace(all, finished, at, hours) };
     }

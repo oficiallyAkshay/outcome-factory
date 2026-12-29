@@ -19,6 +19,5 @@
       "description": "Runs when the run left commits that main does not hold: the agent pushes, opens the pull request, fixes red checks and conflicts, and merges, as the build job does." },
     { "id": "landed", "label": "Checking the merge", "kind": "wait", "until": "github.pr.merged", "onConflict": "land", "maxRedo": 2,
       "description": "Done only when the commits of the run are on main; else it goes back to the agent with what is missing." },
-    { "id": "deployed", "label": "Waiting for the deploy", "kind": "wait", "until": "github.deploy.done", "description": "Held until the deploy of the merged commit is done; met at once when the repository config names no deploy." },
     { "id": "report", "label": "Writing the report", "kind": "code", "run": "tracker.comment" }
   ] }

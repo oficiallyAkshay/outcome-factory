@@ -1224,11 +1224,11 @@
     },
     "/api/not-now/start": {
       "post": {
-        "summary": "Start an entry of the Not now list: it is cleared, its question is asked again on the ticket that asked, and a ticket that ended for it opens again. An npm setup entry starts its setup.",
+        "summary": "Start an entry of the Not now list: it is cleared, its question is asked again on the ticket that asked, and a ticket that ended for it is unparked, or, when it is done, one new linked ticket carries its work. An npm setup entry starts its setup.",
         "security": [{ "bearer": [] }],
         "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["key"], "additionalProperties": false, "properties": { "key": { "type": "string", "description": "The key of an entry of the list." } } } } } },
         "responses": {
-          "200": { "description": "Started: { key, opened, round? }, the tickets that opened again and the round of the question asked again.", "content": { "application/json": { "schema": { "type": "object", "required": ["key", "opened"], "properties": { "key": { "type": "string" }, "opened": { "type": "array", "items": { "type": "string" } }, "round": { "type": "number" } } } } } },
+          "200": { "description": "Started: { key, opened, round? }, the tickets that run the work and the round of the question asked again.", "content": { "application/json": { "schema": { "type": "object", "required": ["key", "opened"], "properties": { "key": { "type": "string" }, "opened": { "type": "array", "items": { "type": "string" } }, "round": { "type": "number" } } } } } },
           "400": { "description": "No key.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "401": { "description": "Missing or wrong token.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "403": { "description": "A build session sent it: only the owner starts it.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
@@ -1238,11 +1238,11 @@
     },
     "/api/npm-setup/start": {
       "post": {
-        "summary": "Set up npm on the quiet row: clears the put-off of a package, records its setup as running and opens again each ticket that ended because the package was put off, so its release runs after the setup.",
+        "summary": "Set up npm on the quiet row: clears the put-off of a package, records its setup as running and starts again the work of each ticket that ended because the package was put off (a done one gets one new linked ticket), so its release runs after the setup.",
         "security": [{ "bearer": [] }],
         "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["package"], "additionalProperties": false, "properties": { "package": { "type": "string", "description": "The package name on npm." } } } } } },
         "responses": {
-          "200": { "description": "The setup is started: { package, opened }, the tickets that opened again.", "content": { "application/json": { "schema": { "type": "object", "required": ["package", "opened"], "properties": { "package": { "type": "string" }, "opened": { "type": "array", "items": { "type": "string" } } } } } } },
+          "200": { "description": "The setup is started: { package, opened }, the tickets that run the work.", "content": { "application/json": { "schema": { "type": "object", "required": ["package", "opened"], "properties": { "package": { "type": "string" }, "opened": { "type": "array", "items": { "type": "string" } } } } } } },
           "400": { "description": "No package name.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "401": { "description": "Missing or wrong token.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "403": { "description": "A build session sent it: only the owner starts a setup.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
@@ -2322,7 +2322,7 @@
     },
     "/api/tickets/{id}/picks": {
       "post": {
-        "summary": "Take back a finished ticket whose audit findings never went to the owner. It opens again, asks the pick question (one choice per finding, 'None of these', 'Something else') and waits; the owner's answer files the picked findings as Backlog tickets under the conductor, then the ticket finishes. The findings are read from the ticket's last run, or from `result` (the findings text) when given. A repeat changes nothing: 200 with `added: false` and a `reason`.",
+        "summary": "Take up a finished ticket whose audit findings never went to the owner. A done ticket stays done and one new linked ticket asks the pick question (one choice per finding, 'None of these', 'Something else') and waits; the owner's answer files the picked findings as Backlog tickets under the conductor, then the ticket finishes. The findings are read from the ticket's last run, or from `result` (the findings text) when given. A repeat changes nothing: 200 with `added: false` and a `reason`.",
         "parameters": [
           {
             "name": "id",
@@ -2426,7 +2426,7 @@
     },
     "/api/tickets/{id}/restart": {
       "post": {
-        "summary": "Restart a stopped ticket: it becomes 'ready', so a new run can start. A ticket the tracker cancelled is open again. A repeat on an open ticket answers 200 with it; 409 when it is done.",
+        "summary": "Restart a stopped ticket: it becomes 'ready', so a new run can start. A ticket the tracker cancelled is open again. A repeat on an open ticket answers 200 with it. A done ticket stays done: with a note, one new linked ticket carries it; a done outcome opens again and reads the note; 409 with no note.",
         "parameters": [
           {
             "name": "id",
@@ -2444,7 +2444,7 @@
               "schema": {
                 "type": "object",
                 "properties": {
-                  "note": { "type": "string", "description": "What is missing. Required for a done ticket; at most 4000 characters are kept." }
+                  "note": { "type": "string", "description": "What is missing. Required for a done ticket, whose new linked ticket carries it; at most 4000 characters are kept." }
                 }
               }
             }
@@ -2457,7 +2457,7 @@
         ],
         "responses": {
           "200": {
-            "description": "The ticket, now ready.",
+            "description": "The ticket asked about (a done one stays done).",
             "content": {
               "application/json": {
                 "schema": {
