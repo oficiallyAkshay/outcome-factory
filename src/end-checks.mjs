@@ -23,7 +23,7 @@ import { isDesign } from './design-gate.mjs';
 import { seenAsk, seenFaults, hasMock, SEEN_BACK, SEEN_LAST, SEEN_TRIES, SEEN_ERROR } from './seen-build.mjs';
 import { askBuildFindings, gateFailed, GATE_BACK, GATE_AGREE, NEEDS_BACK, FINDINGS_BACK, questionFaults, QUESTION_BACK, rankFaults, RANK_BACK, needsOwner, undoneEntries, skipAnswer, skippedParts, answerMarks, recordSkips, UNDONE_BACK, ALONE_BACK, MARKS_BACK, sameLine, reviewed, buildFiles, recordMissing, missingPart, missingFinding, unaccountedLines, ACCOUNT_BACK } from './build-findings.mjs';
 import { landsLater, onlyLands } from './landing.mjs';
-import { isAudit, auditFaults } from './audit-shape.mjs';
+import { isAudit, auditTitle, auditFaults } from './audit-shape.mjs';
 import { posthogFaults, keepPosthog, repoOfTicket } from './posthog-record.mjs';
 import { planKey, roundOf, receiptText } from './filing-door.mjs';
 import { owesFiling, unservedLines } from './filing-check.mjs';
@@ -499,6 +499,39 @@ function pickedOnce(c) {
   return GO;
 }
 
+// A part an audit left open stays open until a later result says it ran it and names what was run (parts: { part, ran }). Leaving it out of
+// `leftOut` closes nothing, and a try that only resends a filing plan or the form of a result keeps the failed gate. A result whose
+// words say the skill's process did not run counts as one part not run, even with an empty `leftOut`. Open parts are kept as entries of
+// the ticket, from a result with a failed gate (notes keyed audit-open:, closed by notes keyed audit-closed:) and put back into `leftOut` of each later result.
+const SKILL_PART = "the full process of the audit's skill";
+const NOT_RUN_WORDS = /\b(?:hand[- ]?run|run by hand|not the (?:full|scripted) (?:pipeline|process)|(?:pipeline|process) (?:was|were|is|did) ?n[o']t run|did not run|was not run)\b/i;
+const partKey = p => String(p ?? '').toLowerCase().replace(/\s+/g, ' ').trim();
+function auditOpen(c) {
+  if (!doneAgent(c) || c.runbook.id === 'review' || onlyLands(c.step, c.outputs) || c.out?.prKind || c.out?.faultTest) return GO;
+  const ticket = nowTicket(c);
+  if (!isAudit(ticket, c.db.tickets?.(), c.runbook.id) && !auditTitle(ticket)) return GO;
+  const id = c.ticket.id, open = new Map();
+  for (const e of c.db.entries(id, 'note').filter(x => x.key?.startsWith('audit-open:') || x.key?.startsWith('audit-closed:'))) {
+    const part = String(e.body?.text ?? '').replace(/^Part (?:open|ran): /, ''), k = partKey(part);
+    if (e.key.startsWith('audit-open:')) open.set(k, part); else open.delete(k);
+  }
+  const ran = new Set((Array.isArray(c.out.parts) ? c.out.parts : []).filter(p => String(p?.ran ?? '').trim() && String(p?.part ?? '').trim()).map(p => partKey(p.part)));
+  const stamp = Date.now();
+  for (const [k, part] of [...open]) if (ran.has(k)) { open.delete(k); note(c, `audit-closed:${c.at}:${stamp}:${k.slice(0, 60)}`, `Part ran: ${part.slice(0, 200)}`); }
+  const fresh = [];
+  const add = part => { const k = partKey(part); if (k && !ran.has(k) && !open.has(k)) { open.set(k, part); fresh.push(part); } };
+  for (const p of Array.isArray(c.out.parts) ? c.out.parts : []) if (!String(p?.ran ?? '').trim()) add(p?.part);
+  if (gateFailed(c.out)) for (const e of undoneEntries(c.out)) if (e.state !== 'live') add(e.part);
+  if (NOT_RUN_WORDS.test(String(c.out.result ?? ''))) add(SKILL_PART);
+  for (const part of fresh) note(c, `audit-open:${c.at}:${stamp}:${partKey(part).slice(0, 60)}`, `Part open: ${part.slice(0, 200)}`);
+  if (!open.size) return GO;
+  const left = Array.isArray(c.out.leftOut) ? c.out.leftOut : [], named = new Set(left.map(e => partKey(e?.part)));
+  const back = [...open].filter(([k]) => !named.has(k)).map(([, part]) => ({ part, state: 'own' }));
+  c.out = { ...c.out, gate: 'fail', leftOut: [...left, ...back] };
+  if (back.length || fresh.length) note(c, `audit-stays:${c.at}:${stamp}`, `The audit stays open on: ${[...open.values()].map(p => p.slice(0, 120)).join('; ')}. A later result closes a part only when its "parts" list names it with what was run.`.slice(0, 1500));
+  return GO;
+}
+
 // A done audit lists each part its text names with what was run or what this machine lacks, and names the copy of its skill it read
 // (src/audit-shape.mjs, auditFaults). One without goes back once, a second fails the step. A part only another machine can run ends
 // the step blocked with that need, so a machine that has it runs the audit.
@@ -612,7 +645,7 @@ async function drawnKept(c) {
   return gone.length ? back(`drawn-missing:${c.run}:${c.sid}:${createHash('sha256').update([...new Set(gone)].sort().join('\n')).digest('hex').slice(0, 16)}`, DRAWN_BACK(gone)) : GO;
 }
 
-export const END_CHECKS = [news, proof, notMerged, noChangeCommits, noPictureFiles, noRunFolderFiles, drawnKept, liveDoing, seenRead, seenBuild, readFindings, cutFinding, noChange, heldList,
+export const END_CHECKS = [news, proof, notMerged, noChangeCommits, noPictureFiles, noRunFolderFiles, drawnKept, liveDoing, seenRead, seenBuild, readFindings, cutFinding, noChange, heldList, auditOpen,
   gateFailBack, gateAgree, gateOwner, requiredAsk, requiredEnd, gateNoFindings, noFindingsNote, undoneBack, undoneKeep,
   filePlan, filingOwed, capOut, noPickFindings, pickedOnce, auditWhole, auditPosthog, auditRanked, questionShape, pickPictures, askPick, findingsBack, buildFindings];
 
