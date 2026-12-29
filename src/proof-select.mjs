@@ -54,7 +54,10 @@ export function selectValue(select, text) {
     return v.length;
   }
   if (kind === 'field') {
-    const eq = arg.indexOf('='), path = (eq < 0 ? arg : arg.slice(0, eq)).trim(), v = pathOf(json, path);
+    const eq = arg.indexOf('='), path = (eq < 0 ? arg : arg.slice(0, eq)).trim();
+    // A ci-check source gives GitHub's run list ({ workflow_runs: [...] }): a path that starts at the run (`conclusion`) reads the newest run.
+    let v = pathOf(json, path);
+    if ((v === undefined || v === null) && Array.isArray(json?.workflow_runs)) v = pathOf(json.workflow_runs[0], path);
     if (v === undefined || v === null) throw new Error(`${select}: the source has no value at ${path}`);
     if (eq >= 0) return String(v) === arg.slice(eq + 1) ? 1 : 0;
     const n = toNumber(v);
