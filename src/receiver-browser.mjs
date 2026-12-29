@@ -8,6 +8,7 @@ import { browserLoad, browserReimport, browserGoogle } from './sign-in-live.mjs'
 import { appsOf, appsNote, cookieSource, writePolicy, startedEnv, noteRun, cleanupRun, healthTools } from './signed-in-browser.mjs';
 import { runHealth, healthLine } from './browser-health.mjs';
 import { importState } from './cookie-import.mjs';
+import { looksOfRun } from './browser-place.mjs';
 
 /** @public read by cell/receiver/sheet.mjs, which loads this file by the path in CELL_BROWSER_MODULE */
 export { browserReady } from './browser-ready.mjs';
@@ -41,8 +42,12 @@ export async function startBrowserJob({ browser, request, stateDir, deps = {} })
   const info = { run, ticket, apps: names };
   OPEN.add(run);
   (deps.noteRun ?? noteRun)(browser, info);
-  // keys: whether the job got keys (the receiver gives each job the keys of its own vault). Returns the lines written for the engine's Mac.
-  return { ok: true, env, note: appsNote(browser, body), finish: async ({ keys = false } = {}) => (deps.cleanupRun ?? cleanupRun)(browser, { ...info, machine, keys: !!keys }, { stateDir }).catch(() => []).finally(() => OPEN.delete(run)) };
+  // keys: whether the job got keys (the receiver gives each job the keys of its own vault). Returns the lines written for the engine's Mac: the run lines and the start looks of this job.
+  return { ok: true, env, note: appsNote(browser, body), finish: async ({ keys = false } = {}) => {
+    const lines = await (deps.cleanupRun ?? cleanupRun)(browser, { ...info, machine, keys: !!keys }, { stateDir }).catch(() => []);
+    OPEN.delete(run);
+    return [...lines, ...looksOfRun(stateDir, run)]; // the start lines of this job too, so the engine's file holds them
+  } };
 }
 
 // What a Mac with `browser` in its settings does by itself, so no one imports or checks by hand: at the start one import of the owner's cookies when none
