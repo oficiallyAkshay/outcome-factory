@@ -42,6 +42,25 @@ const lackOver = (db, { at: place, needs }, remote) => !!remote && place !== 'he
 export const LAUNCH_FAULT = /took no job|restarting|unreachable|ECONN(REFUSED|RESET)|temporarily unavailable/i;
 export const isLaunchFault = (f, why = f?.why) => (f?.at ?? 'other') !== 'here' && LAUNCH_FAULT.test(String(why ?? ''));
 export const LAUNCH_RETRY_MS = 30_000;
+// The case of each refusal that was lifted (src/place.mjs asks placesLeft): lifted:<run id>:<place> = { run, ticket, machine, needs, refusedAt,
+// liftedAt, ok }, written once when the place's report first holds the lack. ok: the run is offered that place now; false: the settings
+// still hold it back (no slots there). `outcome-factory place --lifted --json` counts the cases in a row (liftedCases).
+export const LIFTED = 'lifted:';
+function noteLifts(db, runId, remote) {
+  if (!remote || !runId) return;
+  const held = placesHeld(db, remote);
+  for (const f of failedAt(db, runId)) {
+    const key = `${LIFTED}${runId}:${f.at}`;
+    if (isLaunchFault(f) || !lackOver(db, f, remote) || db.kv(key) !== null) continue;
+    db.kvJson(key, { run: runId, ticket: db.run(runId)?.ticket ?? null, machine: f.at, needs: f.needs, refusedAt: f.when ?? null, liftedAt: db.now(), ok: held.includes(f.at) });
+  }
+}
+// The cases, newest first, and the newest ones in a row with ok true: a case with ok false ends the row.
+export function liftedCases(db) {
+  const cases = db.kvKeys(LIFTED).map(k => { try { return db.kvJson(k); } catch { return null; } }).filter(Boolean).sort((a, b) => b.liftedAt - a.liftedAt);
+  const i = cases.findIndex(c => !c.ok);
+  return { inARow: i < 0 ? cases.length : i, cases: cases.map(({ run, ticket, machine, needs, ok }) => ({ run, ticket, machine, needs, ok })) };
+}
 export const failedOn = (db, runId, remote) => new Set(failedAt(db, runId).filter(f => !isLaunchFault(f) && (!f['local'] || f.at === 'here' || f.n >= 2) && !lackOver(db, f, remote)).map(f => f.at));
 // The places the settings hold now: the other machine while its slots are above 0, Railway cells while a burst is open or a cell is up and
 // their limit is above 0, and this machine always. With no remote slots there is this machine alone.
@@ -61,6 +80,7 @@ function untried(db, runId, remote) {
 // and its retry came, it goes on at the last place, this machine, so a waiting run always has a place. Every question of where a waiting
 // run may go reads this; only moveOn asks whether a place is left after another failure (untried).
 export function placesLeft(db, runId, remote) {
+  noteLifts(db, runId, remote);
   const left = untried(db, runId, remote);
   return left.length ? left : ['here'];
 }
@@ -76,7 +96,7 @@ export const movedHere = (db, runId) => db.kv(`${MOVED}${runId}`) !== null;
 export function failPlace(db, runId, why, remote = undefined, { at = kindOf(placeOf(db, runId)), moved = false, needs = [] } = {}) {
   const all = failedAt(db, runId), was = all.filter(f => f.at !== at), local = runLocalFault(why);
   const n = local ? 1 + (all.find(f => f.at === at && f.local)?.n ?? 0) : 0;
-  db.kvJson(`${FAILED_AT}${runId}`, [...was, { at, why: String(why ?? 'no reason given').slice(0, 300), ...(needs.length ? { needs: needs.map(String) } : {}), ...(local ? { local: true, n } : {}) }]);
+  db.kvJson(`${FAILED_AT}${runId}`, [...was, { at, why: String(why ?? 'no reason given').slice(0, 300), ...(needs.length ? { needs: needs.map(String), when: db.now() } : {}), ...(local ? { local: true, n } : {}) }]);
   leaveFar(db, runId);
   if (moved) db.kv(`${MOVED}${runId}`, db.now());
   return remote === undefined ? ['here'] : untried(db, runId, remote);
