@@ -23,7 +23,8 @@ const TPL = join(dirname(fileURLToPath(import.meta.url)), '..', 'template');
 const RUNBOOK = JSON.parse(readFileSync(join(TPL, 'runbooks', 'design.json'), 'utf8'));
 const TODAY = [{ screen: 'front', page: 'today/front/index.html', picture: 'a.png' }];
 const brief = (path, more = {}) => ({ status: 'done', result: 'ok', design: { path, screens: [{ id: 'front', name: 'Front', what: 'the numbers' }],
-  brief: { rules: ['docs/design/rules.md'], approved: ['the v2 board look'], platform: 'web, 1500 and 390 px' }, board: [{ source: 'https://example.com/ref', note: 'quiet' }], ...more } });
+  brief: { rules: ['docs/design/rules.md'], approved: ['the v2 board look'], platform: 'web, 1500 and 390 px' }, board: [{ source: 'https://example.com/ref', note: 'quiet' }],
+  area: { product: [{ id: 'front', name: 'Front' }], changes: [{ screen: 'front', parts: [] }], affects: [], requirements: ['The numbers show'] }, ...more } });
 const FINDING = { key: 'header-cut', title: 'The header is cut', problem: 'The header is cut off on a phone.', detail: 'Seen at 390.', screen: 'Front', state: 'loaded', width: '390', right: 'The whole header shows.',
   images: [{ label: 'Before', image: 'a.png', shows: 'screen' }, { label: 'After', image: 'b.png', shows: 'screen' }], rank: 1, needsOwner: false };
 const AUDIT = { status: 'done', result: 'audited', skill: 'the design skill', parts: [{ part: 'Front', ran: 'opened it' }], findings: [FINDING], dropped: [] };
@@ -110,7 +111,7 @@ test('an audit finding with no screen, state, width, right or picture goes back 
 test("a change brief without today's page and picture goes back to the brief step before anything is drawn", async () => {
   const { go, ran, heard } = setup({ brief: [brief('change'), brief('change', { today: [{ screen: 'front', picture: 'a.png' }] }), brief('change', { today: TODAY })], draw: [{ status: 'done', result: 'ok', design: { direction: 'quiet', pictures: ['b.png'] } }] });
   await go();
-  assert.deepEqual(ran.slice(0, 3), ['brief', 'brief', 'draw'], 'sent back once, then the gate at the ask step holds it');
+  assert.deepEqual(ran, ['brief', 'brief'], 'sent back once, then the run stops: nothing is drawn from memory');
   assert.ok(heard.some(h => /saves each screen to change as it runs today\. Missing: front/.test(h)));
   assert.match(briefFaults({ brief: brief('change') })[0], /design\.today/);
   assert.deepEqual(briefFaults({ brief: brief('change') }, { page: true }), [], 'a page change in a build has no path');

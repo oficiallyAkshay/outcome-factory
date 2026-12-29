@@ -14,7 +14,8 @@ import { layoutOf } from '../src/lanes.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 
 const RUNBOOK = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'template', 'runbooks', 'design.json'), 'utf8'));
-const BRIEF = { design: { brief: { rules: ['rules.md'], approved: ['the last look'], platform: 'web' }, board: [{ source: 'https://example.com/ref', note: 'quiet' }] } };
+const BRIEF = { design: { brief: { rules: ['rules.md'], approved: ['the last look'], platform: 'web' }, board: [{ source: 'https://example.com/ref', note: 'quiet' }],
+  area: { product: [{ id: 'board', name: 'Board' }], changes: [], affects: [], requirements: ['The board stays calm'] } } };
 const ok = x => ({ status: 'done', result: 'ok', ...x });
 const look = () => Object.assign(new Error('blocked'), { blocked: true, question: { text: 'Which look do you pick?', suggestion: 'Build look A', evidence: ['review passed'], choices: [
   { label: 'Build look A', description: 'A calm board with few lines.', image: 'a.png' }, { label: 'Build look B', description: 'A dense board with bold bands.', image: 'b.png' }] } });
@@ -33,7 +34,7 @@ function setup({ reading = 'CHANGE', then = [], first = look() } = {}) {
     (heard[step.id] ??= []).push(instructions.join('\n'));
     if (step.id === 'brief') return ok(BRIEF);
     if (step.id === 'draw') return draw();
-    if (step.id === 'review' || step.id === 'final') return ok({ design: { pass: true, reviewed: ['a.png', 'b.png'] } });
+    if (step.id === 'review' || step.id === 'final') return ok({ design: { pass: true, checked: [{ requirement: 1, result: 'met' }], reviewed: ['a.png', 'b.png'] } });
     if (step.id === 'build') return ok(); // nothing left off main, so no check and no landing follows
     const t = asks[Math.min(asked++, asks.length - 1)];
     if (t instanceof Error) throw t;
@@ -121,7 +122,7 @@ function whole({ ask: turn = 'ask', during = null } = {}) {
     ran.push(step.id);
     if (step.id === 'brief') return ok(BRIEF);
     if (step.id === 'draw') return ok({ design: { direction: 'quiet', pictures: ['a.png', 'b.png'] } });
-    if (step.id === 'review' || step.id === 'final' || step.id === 'match') return ok({ design: { pass: true, reviewed: ['a.png', 'b.png'] } });
+    if (step.id === 'review' || step.id === 'final' || step.id === 'match') return ok({ design: { pass: true, checked: [{ requirement: 1, result: 'met' }], reviewed: ['a.png', 'b.png'] } });
     if (step.id === 'ask' && turn === 'ask' && ran.filter(s => s === 'ask').length === 1) throw look();
     if (step.id === 'build') { await during?.(db); return ok({ attachments: ['built.png'] }); }
     return ok();

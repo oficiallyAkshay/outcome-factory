@@ -8,8 +8,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { capture, findChrome, serve } from '../cell/receiver/capture.mjs';
-import { planFan } from '../src/design-fan.mjs';
+import { createHash } from 'node:crypto';
+import { capture, findChrome, serve, shotsOf, sourceOf } from '../cell/receiver/capture.mjs';
+import { drawNote } from '../src/design-fan.mjs';
 
 const SCRIPT = fileURLToPath(new URL('../cell/receiver/capture.mjs', import.meta.url));
 const skip = findChrome() ? false : 'no Chrome on this machine';
@@ -72,7 +73,7 @@ test('the command of a drawing prompt, run through sh with OF_CAPTURE, gives the
 		fs.mkdirSync(path.join(cwd, '.report', 'design', s.id), { recursive: true });
 		fs.writeFileSync(path.join(cwd, '.report', 'design', s.id, 'index.html'), CLEAN);
 	}
-	const { note } = planFan('design.draw', { outputs: { brief: { result: 'r', design: { screens } } } });
+	const note = drawNote({ outputs: { brief: { result: 'r', design: { screens } } }, helpers: true });
 	const command = note.split('\n').find(l => l.startsWith('echo '));
 	const stdout = await new Promise((ok, no) => execFile('sh', ['-c', command], { cwd, env: { ...process.env, OF_CAPTURE: SCRIPT } }, (e, out) => (e ? no(new Error(`${e.message} ${out}`)) : ok(out))));
 	const got = JSON.parse(stdout);
@@ -125,4 +126,156 @@ test('a state may have a space, and the page is opened with it', { skip }, async
 	const facts = JSON.parse(fs.readFileSync(path.join(cwd, got.screens[0].dir, 'facts.json'), 'utf8'));
 	assert.match(facts.states['no data'].widths['390'].text.value, /no data/);
 	assert.ok(Array.isArray(facts.faults));
+});
+
+const NOCHROME = { chrome: '/nonexistent/chrome' };
+const flags = got => Object.fromEntries(got.screens.map(s => [s.id, s.reused]));
+
+test('a second run opens no Chrome and returns the same pictures, marked reused', { skip }, async t => {
+	const cwd = tmp(t);
+	put(cwd, 'front', CLEAN);
+	put(cwd, 'back', CLEAN);
+	const first = await capture(spec(['front', 'back']), { cwd });
+	assert.deepEqual([first.taken, first.reused, flags(first)], [4, 0, { front: false, back: false }]);
+	const again = await capture(spec(['front', 'back']), { cwd, ...NOCHROME });
+	assert.equal(again.ok, true, JSON.stringify(again.failed));
+	assert.deepEqual([again.taken, again.reused, flags(again)], [0, 4, { front: true, back: true }]);
+	assert.deepEqual(again.screens.map(s => [s.id, s.dir, s.pictures, s.faults]), first.screens.map(s => [s.id, s.dir, s.pictures, s.faults]));
+	// A wider ask is not covered by the old pictures.
+	const wider = await capture(spec(['front'], { widths: [390, 1500, 768] }), { cwd, ...NOCHROME });
+	assert.equal(wider.ok, false);
+});
+
+test('only the screen whose page changed is taken again', { skip }, async t => {
+	const cwd = tmp(t);
+	put(cwd, 'front', CLEAN);
+	put(cwd, 'back', CLEAN);
+	await capture(spec(['front', 'back']), { cwd });
+	put(cwd, 'front', CLEAN.replace('All is well.', 'All is new.'));
+	const got = await capture(spec(['front', 'back']), { cwd });
+	assert.deepEqual([flags(got), got.taken, got.reused], [{ front: false, back: true }, 2, 2]);
+});
+
+test('a changed shared style takes every screen again', { skip }, async t => {
+	const cwd = tmp(t);
+	put(cwd, 'front', CLEAN);
+	put(cwd, 'back', CLEAN);
+	await capture(spec(['front', 'back']), { cwd });
+	fs.mkdirSync(path.join(cwd, 'design', 'shared'));
+	fs.writeFileSync(path.join(cwd, 'design', 'shared', 'base.css'), 'body{color:red}');
+	assert.deepEqual(flags(await capture(spec(['front', 'back']), { cwd })), { front: false, back: false });
+});
+
+test('a changed from screen takes the dependent screen again, and no other', { skip }, async t => {
+	const cwd = tmp(t);
+	for (const id of ['front', 'back', 'side']) put(cwd, id, CLEAN);
+	const two = () => spec([], { screens: [{ id: 'front', states: ['full'], from: ['back'] }, { id: 'back', states: ['full'] }, { id: 'side', states: ['full'] }] });
+	await capture(two(), { cwd });
+	put(cwd, 'back', CLEAN.replace('All is well.', 'All is new.'));
+	assert.deepEqual(flags(await capture(two(), { cwd })), { front: false, back: false, side: true });
+});
+
+test('an edited picture is not reused', { skip }, async t => {
+	const cwd = tmp(t);
+	put(cwd, 'front', CLEAN);
+	const first = await capture(spec(['front']), { cwd });
+	fs.appendFileSync(path.join(cwd, first.screens[0].pictures[0]), 'x');
+	assert.equal(shotsOf(path.join(cwd, 'design'), { id: 'front' }).current, false);
+	const got = await capture(spec(['front']), { cwd });
+	assert.deepEqual([flags(got), got.taken], [{ front: false }, 2]);
+});
+
+test('shotsOf finds the newest folder of exactly this screen and says if it is current', t => {
+	const root = tmp(t);
+	assert.equal(shotsOf(root, { id: 'front' }), null);
+	fs.mkdirSync(path.join(root, 'front'));
+	fs.writeFileSync(path.join(root, 'front', 'index.html'), 'a');
+	fs.mkdirSync(path.join(root, 'front-page'));
+	fs.writeFileSync(path.join(root, 'front-page', 'index.html'), 'p');
+	const plant = (id, source) => {
+		const dir = path.join(root, 'shots', 'tmp');
+		fs.rmSync(dir, { recursive: true, force: true });
+		fs.mkdirSync(dir, { recursive: true });
+		const facts = JSON.stringify({ id, source });
+		fs.writeFileSync(path.join(dir, 'facts.json'), facts);
+		const hash = createHash('sha256').update(`facts.json\0${facts.length}\0`).update(facts).digest('hex').slice(0, 12);
+		fs.renameSync(dir, path.join(root, 'shots', `${id}-${hash}`));
+		return `${id}-${hash}`;
+	};
+	const other = plant('front-page', 'x');
+	assert.equal(shotsOf(root, { id: 'front' }), null);
+	const source = sourceOf(root, { id: 'front' });
+	assert.match(source, /^[0-9a-f]{16}$/);
+	const name = plant('front', source);
+	const got = shotsOf(root, { id: 'front' });
+	assert.deepEqual(got, { dir: path.join(root, 'shots', name), name, source, current: true });
+	fs.writeFileSync(path.join(root, 'front', 'index.html'), 'b');
+	assert.equal(shotsOf(root, { id: 'front' }).current, false);
+	assert.equal(shotsOf(root, { id: 'front-page' }).name, other);
+	assert.notEqual(sourceOf(root, { id: 'front', from: ['front-page'] }), sourceOf(root, { id: 'front' }));
+	fs.mkdirSync(path.join(root, 'shared'));
+	const before = sourceOf(root, { id: 'front' });
+	fs.writeFileSync(path.join(root, 'shared', 'a.css'), 'x');
+	assert.notEqual(sourceOf(root, { id: 'front' }), before);
+});
+
+test('a from that is not a list of ids is a spec fault', async t => {
+	const cwd = tmp(t);
+	put(cwd, 'front', CLEAN);
+	for (const from of ['back', ['../x'], ['shots'], [3]]) assert.equal((await capture(spec([], { screens: [{ id: 'front', states: ['full'], from }] }), { cwd })).ok, false);
+});
+
+test('a page edited while its pictures are taken leaves them old, so the next run takes them again', { skip }, async t => {
+	const cwd = tmp(t);
+	put(cwd, 'front', CLEAN);
+	const run = capture(spec(['front']), { cwd });
+	// The capture has read the page's source and now waits for its server: Chrome opens the edited page.
+	put(cwd, 'front', CLEAN.replace('All is well.', 'All is new.'));
+	assert.equal((await run).ok, true);
+	assert.equal(shotsOf(path.join(cwd, 'design'), { id: 'front' }).current, false);
+	assert.deepEqual(flags(await capture(spec(['front']), { cwd })), { front: false });
+	assert.deepEqual(flags(await capture(spec(['front']), { cwd, ...NOCHROME })), { front: true });
+});
+
+test('a source holds what the page loads from outside its folders, and nothing it does not load', t => {
+	const root = tmp(t), write = (rel, body) => { fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true }); fs.writeFileSync(path.join(root, rel), body); };
+	const at = () => sourceOf(root, { id: 'front' });
+	const moves = (rel, body, say) => { const was = at(); write(rel, body); assert.notEqual(at(), was, say ?? rel); };
+	const stays = (rel, body, say) => { const was = at(); write(rel, body); assert.equal(at(), was, say ?? rel); };
+	write('front/index.html', `<link rel="stylesheet" href="../kit/a.css?v=1"><script src='/kit/a%20b.js'></script><img alt="" src=../kit/pic.png><img srcset="../kit/x1.png 1x, ../kit/x2.png 2x">
+<style>@import "../kit/in.css"; body{background:url(../kit/bg.png)}</style><a href="../back/index.html">Back</a><img src="../shots/front-0123456789ab/full-390.png"><img src="https://example.com/kit/far.png"><img src="../../out.png">`);
+	write('kit/a.css', '@import url("deep/b.css");');
+	write('kit/deep/b.css', '@import "../a.css"; .x{background:url("c.svg")}');
+	for (const f of ['kit/a b.js', 'kit/pic.png', 'kit/x1.png', 'kit/x2.png', 'kit/in.css', 'kit/bg.png', 'kit/deep/c.svg', 'loose.css']) moves(f, '1');
+	for (const f of ['kit/a b.js', 'kit/x2.png', 'kit/bg.png', 'kit/deep/c.svg', 'loose.css']) moves(f, '2', `${f} edited`);
+	for (const f of ['back/index.html', 'shots/front-0123456789ab/full-390.png', 'kit/far.png', 'kit/unused.css', 'front/.DS_Store', '.DS_Store']) stays(f, 'x');
+	// A loose page that shows other screens does not tie this screen to them.
+	moves('board.html', '<iframe src="back/index.html"></iframe>');
+	stays('back/index.html', 'y');
+	fs.cpSync(root, path.join(root, '..', `${path.basename(root)}-copy`), { recursive: true });
+	t.after(() => fs.rmSync(`${root}-copy`, { recursive: true, force: true }));
+	assert.equal(sourceOf(`${root}-copy`, { id: 'front' }), at());
+});
+
+test('a source holds what a link leads to inside the root, and ends at a loop', t => {
+	const cwd = tmp(t), root = path.join(cwd, 'design');
+	put(cwd, 'front', CLEAN);
+	fs.mkdirSync(path.join(root, 'kit'));
+	fs.mkdirSync(path.join(root, 'shots'));
+	for (const f of ['design/kit/a.css', 'design/kit/one.css', 'design/shots/s.css', 'out.css']) fs.writeFileSync(path.join(cwd, f), '1');
+	const at = () => sourceOf(root, { id: 'front' });
+	const none = at();
+	fs.symlinkSync('../../out.css', path.join(root, 'front', 'out.css'));
+	fs.symlinkSync('../shots', path.join(root, 'front', 'shots'));
+	fs.symlinkSync('../front', path.join(root, 'front', 'loop'));
+	assert.equal(at(), none, 'out of the root, into shots/ and a loop add nothing');
+	fs.symlinkSync('../kit/one.css', path.join(root, 'front', 'one.css'));
+	fs.symlinkSync('../kit', path.join(root, 'front', 'kit'));
+	const linked = at();
+	assert.notEqual(linked, none);
+	fs.writeFileSync(path.join(root, 'kit', 'one.css'), '2');
+	const edited = at();
+	assert.notEqual(edited, linked);
+	fs.writeFileSync(path.join(root, 'kit', 'a.css'), '2');
+	assert.notEqual(at(), edited);
 });

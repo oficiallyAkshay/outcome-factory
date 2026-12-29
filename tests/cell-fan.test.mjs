@@ -170,13 +170,13 @@ test('the service says it takes helpers, refuses a bad fan, and runs independent
 	assert.ok(json.steps.includes('helper a started'));
 });
 
-test('through the service the helpers and the main agent get the path of the capture, a job without helpers does not', async t => {
+test('through the service the helpers and the main agent get the path of the capture, and so does a job without helpers: a redraw has none', async t => {
 	const s = await start(t);
 	const want = `capture=${fileURLToPath(new URL('../cell/receiver/capture.mjs', import.meta.url))}`;
 	const helper = await s.job('join', { nodes: [{ id: 'a', prompt: 'env' }] });
 	assert.equal(helper.json.result, `join\n\nThe helpers the engine started for this step, and their answers:\n--- a\n${want}`);
 	assert.equal((await s.job('env', { nodes: [{ id: 'a', prompt: 'echo' }] })).json.result, want);
-	assert.equal((await s.job('env', undefined)).json.result, 'capture=undefined');
+	assert.equal((await s.job('env', undefined)).json.result, want);
 });
 
 test('through the service a required helper that failed keeps main from starting; a cancel ends the helpers', async t => {

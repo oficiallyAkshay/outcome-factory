@@ -4,24 +4,38 @@ How the design job starts many helpers at once. The engine and the job service s
 
 Built so far: the helpers of `draw` and `judged`, on every machine. One agent reviews all screens, and one more does the final pass.
 
-A failed review names each fault with its screen. Then only the faulty screens get a helper, all at once. A dropped direction draws every screen again. A fault with no known screen, or later words of the owner, leave the drawing to the step's own agent. A review or a final pass that lists a required check as not run (`design.notRun`) runs again and never passes.
+Helpers draw only the first drawing of two screens or more, and a dropped direction. A failed review names each fault with its screen. It goes back to the run's working session, which edits only the faulty screens in place. A review or a final pass that lists a required check as not run (`design.notRun`) runs again and never passes.
 
-On another machine, a helper that mends a screen first brings in its folder and the shared style from the run's ref. It uses `git archive`, so helpers side by side need no lock of the git index. The step's agent brings in every other file and leaves the mended folders as they are.
+## One working session
+
+One agent session writes the brief, draws, fixes, asks, builds and lands. So a fix reads nothing again. When that session cannot continue, for example on another machine, a new session starts with a short note of where the work stands.
+
+`review`, `final` and `match` judge the work. Each one is a fresh session every time.
 
 ## The steps
 
-1. `brief` agrees the direction and lists the screens: `design.screens`, each `{ id, name, what, states }`. It draws nothing.
-2. `draw` starts one helper for the shared style, then one helper for each screen, all together. The helpers take no pictures. Then one agent captures all screens, joins them and checks that they agree.
-3. `review` is one fresh agent over all screens. It opens the pictures of that capture.
-4. `judged` (code) sends each fault back to the helper that owns its screen. The other screens are not drawn again.
-5. `final` is one full pass by a fresh agent over all screens together, with the same pictures. It runs after the last fix, also when no fault was found. A fault there goes back as in step 4, and then `final` runs again.
+1. `brief` agrees the direction and sets the area: every screen of the product, the changed parts, the affected parts and the requirements. `design.screens` lists the changed and the affected screens, each `{ id, name, what, states }`. It draws nothing.
+2. `draw` starts one helper for the shared style, then one helper for each screen, all together. The helpers take no pictures. Then the working session captures all screens, joins them and checks that they agree.
+3. `review` is one fresh agent. The first review checks the whole change area against each requirement and lists every fault at once. A review after a fix looks only at the fix and what it affects. A picture that did not change since a review covered it needs no new look.
+4. `judged` (code) sends the faults back to the working session. The other screens are not drawn again.
+5. `final` is one full pass by a fresh agent over the whole change area, with every named picture. It runs after the last fix, also when no fault was found. A fault there goes back as in step 4, and then `final` runs again.
 6. `seal` and `ask` work as before: the owner's look question comes last.
 
-A brief that lists one screen gets one helper and the same capture, with no style helper. A brief that lists none is drawn by one agent.
+A brief that lists one screen gets one helper for its first drawing and the same capture, with no style helper. A brief that lists none is drawn by the working session alone.
+
+## No made-up content
+
+Pictures show the real running app, or its copied page, with real or test content. Before a review, the engine sends back a drawing with one of these:
+
+- a page of an existing screen that keeps under half of the structure of the saved page (a small page that a script builds is not judged);
+- a picture with no real source (the drawing names each source in `design.content`);
+- a made-up pattern as a background.
 
 ## One capture
 
 A screen is the page `.report/design/<id>/index.html`, and it answers `?state=<name>` for each listed state. The drawing helpers are told these names. The step's agent runs `node "$OF_CAPTURE"` once for all screens (`cell/receiver/capture.mjs`). It saves a picture of each state at 390 and 1500 wide under `.report/design/shots/`, with the faults a machine can measure. A newer capture of a screen replaces its older one.
+
+The capture retakes only what changed. A screen keeps its pictures when its folder, the shared folder, its saved page, the screens that affect it and every other file it loads did not change.
 
 A capture that cannot run, for example where there is no browser, loses nothing: the drawn pages stay, and the agent takes the pictures itself and says why.
 

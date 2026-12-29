@@ -279,6 +279,9 @@ export async function picturesCommit(git, dir, tip) {
 
 // Lifts the pictures commit `tip` (picturesCommit) off: its files go into the worktree `dir` at their paths, first added to the
 // worktree's ignore list so no `git add` takes them. The caller then follows `parent` in place of `tip`. Running it twice does no harm.
+// A folder of a drawing (.report/design/<screen>/ or the shared style) comes home whole: a file it holds here and not there was deleted
+// there, and goes. Left here it would count as a change of the page, and every new picture would look too old. A commit without the page
+// of a screen is no whole folder and removes nothing. The pictures (shots/) and today's screens (today/) are never touched.
 export async function liftPictures(git, dir, tip, { parent, paths }) {
   const set = String(await git(['-C', dir, 'config', '--worktree', '--path', '--get', 'core.excludesFile']).catch(() => '')).trim();
   const file = set || resolve(dir, String(await git(['-C', dir, 'rev-parse', '--git-path', 'info/exclude'])).trim());
@@ -286,6 +289,14 @@ export async function liftPictures(git, dir, tip, { parent, paths }) {
   const lines = paths.map(p => `/${p.replace(/[\\*?[!#]/g, c => `\\${c}`)}`).filter(l => !had.has(l));
   if (lines.length) { mkdirSync(dirname(file), { recursive: true }); appendFileSync(file, lines.map(l => `${l}\n`).join('')); }
   await git(['-C', dir, 'restore', `--source=${tip}`, '--worktree', '--', ...paths.map(p => `:(literal)${p}`)]);
+  const top = `${REPORT_FOLDER}/design/`, names = async a => String(await git(['-C', dir, ...a])).split('\0').filter(Boolean);
+  const drawn = [...new Set(paths.filter(p => p.startsWith(top)).map(p => p.slice(top.length).split('/')).filter(p => p.length > 1).map(p => p[0]))].filter(id => id !== 'shots' && id !== 'today');
+  for (const at of drawn.map(id => `${top}${id}/`)) {
+    const there = new Set(await names(['ls-tree', '-r', '-z', '--name-only', tip, '--', at]));
+    if (at !== `${top}shared/` && !there.has(`${at}index.html`)) continue;
+    // Untracked files only: git itself moves the others with the branch.
+    for (const p of await names(['ls-files', '-z', '--others', '--', `:(literal)${at}`])) if (!there.has(p) && !p.endsWith('/')) rmSync(join(dir, p), { force: true });
+  }
   return parent;
 }
 

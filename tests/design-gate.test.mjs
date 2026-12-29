@@ -13,10 +13,11 @@ import { answer } from '../src/questions.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
 
 const RUNBOOK = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'template', 'runbooks', 'design.json'), 'utf8'));
-const BRIEF = { design: { brief: { rules: ['docs/design/rules.md'], approved: ['the v2 board look'], platform: 'web, 1440 and 390 px' }, board: [{ source: 'https://example.com/ref', note: 'quiet density' }] } };
+const BRIEF = { design: { brief: { rules: ['docs/design/rules.md'], approved: ['the v2 board look'], platform: 'web, 1440 and 390 px' }, board: [{ source: 'https://example.com/ref', note: 'quiet density' }], area: { product: [{ id: 'board', name: 'Board' }], changes: [], affects: [], requirements: ['The board stays calm'] } } };
 const DRAW = { design: { direction: 'quiet', pictures: ['a.png', 'b.png'] } };
-const PASS = { design: { pass: true, reviewed: ['a.png', 'b.png'] } };
-const FAIL = { design: { pass: false, reviewed: ['a.png', 'b.png'], faults: ['the header is cut'] } };
+const CHECKED = [{ requirement: 1, result: 'met' }];
+const PASS = { design: { pass: true, checked: CHECKED, reviewed: ['a.png', 'b.png'] } };
+const FAIL = { design: { pass: false, checked: CHECKED, reviewed: ['a.png', 'b.png'], faults: ['the header is cut'] } };
 const ASK = Object.assign(new Error('blocked'), { blocked: true, question: { text: 'Which look do you pick?', suggestion: 'Quiet', evidence: ['review passed'], choices: [
   { label: 'Quiet', description: 'A calm board with few lines.', image: 'a.png' }, { label: 'Loud', description: 'A dense board with bold bands.', image: 'b.png' }] } });
 const ok = x => ({ status: 'done', result: 'ok', ...x });
@@ -63,7 +64,7 @@ test('a look question with no brief is refused, and the refusal names the missin
 });
 
 test('a look question whose brief step wrote no design goes back to the brief step, and is asked once the brief is written', async () => {
-  const { db, go, heard } = setup(full({ brief: [ok({ note: 'merged' }), ok(BRIEF)] }));
+  const { db, go, heard } = setup(full({ brief: [ok({ note: 'merged', design: { area: BRIEF.design.area } }), ok(BRIEF)] }));
   assert.equal((await go()).state, 'waiting');
   assert.ok(heard.some(h => /Write the design brief again.*"design"/.test(h)), 'the brief agent is told what to write');
   assert.equal(db.openQuestion('D').body.choices.length, 2);

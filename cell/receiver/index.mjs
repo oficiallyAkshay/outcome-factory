@@ -58,7 +58,7 @@ const GIT_MS = 120_000;
 // How often a running job's lent GitHub token is asked for again: Pool Shark gives the same one until 10 minutes before its end.
 const RENEW_MS = 5 * 60_000;
 const HOOK = fileURLToPath(new URL('./message-hook.mjs', import.meta.url));
-// The capture the agents of a job with helpers run by hand, as OF_CAPTURE.
+// The capture the agents of a job run by hand, as OF_CAPTURE: a redraw takes its pictures without helpers.
 const CAPTURE_SCRIPT = fileURLToPath(new URL('./capture.mjs', import.meta.url));
 const MODES = ['default', 'plan', 'acceptEdits', 'bypassPermissions'];
 const NAME_RE = /^[A-Za-z0-9._:/-]{1,80}$/;
@@ -403,7 +403,7 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 			}
 			job.secrets.push(...Object.values(given), ...(body.limiter?.token ? [body.limiter.token] : []), ...(engineEnv(env).OF_ENGINE_TOKEN ? [env.CELL_ENGINE_TOKEN] : []));
 			const childEnv = { ...jobEnv(env), ...given, ...(work?.env ?? {}), ...limiterEnv(body), ...engineEnv(env), ...(browserRun?.env ?? {}), CELL_SECRET_NAMES: Object.keys(given).join(' '), CELL_JOB_SETTINGS: settingsFile(job),
-				...(body.fan && { OF_CAPTURE: CAPTURE_SCRIPT }) };
+				OF_CAPTURE: CAPTURE_SCRIPT };
 			// A call builds nothing in the folder the repositories' builds share, and reads no instruction file of the machine.
 			if (!work) { delete childEnv.CARGO_TARGET_DIR; childEnv.CLAUDE_CODE_DISABLE_CLAUDE_MDS = '1'; }
 			const cwd = work?.dir ?? path.join(callsDir, id);
