@@ -1,6 +1,6 @@
 // What this cell can host, in the fields the engine reads (its checkSheet). cell/ is copied alone into the image, so nothing here
 // comes from the engine's source.
-import { accessSync, constants, existsSync } from 'node:fs';
+import { accessSync, constants, existsSync, readFileSync } from 'node:fs';
 import { execFile } from 'node:child_process';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -43,6 +43,11 @@ export async function macChecks({ env = process.env, deps = {} } = {}) {
 	return out;
 }
 
+// The version of the cell files this receiver runs from (../VERSION): a Mac's service sets no CELL_VERSION, and a sheet that said `dev`
+// there was read as stale for ever, whatever version was installed. `dev` only when the file is not there.
+export const ownVersion = (root = new URL('..', import.meta.url)) => { try { return readFileSync(new URL('VERSION', root), 'utf8').trim() || 'dev'; } catch { return 'dev'; } };
+
+const buildName = v => (v === 'dev' ? 'dev' : `cell-${v}`);
 // vault: asks the key provider whether the cell reads a vault (./keys.mjs readable): true when it is set to read one and a read works or
 // last worked. Never a flag of the owner.
 export async function sheet({ config, env = process.env, platform = process.platform, deps, vault = async () => false } = {}) {
@@ -68,6 +73,6 @@ export async function sheet({ config, env = process.env, platform = process.plat
 		vault: await Promise.resolve().then(vault).then(v => v === true, () => false),
 		...flags,
 		...checked,
-		build: String(env.RAILWAY_GIT_COMMIT_SHA || (env.CELL_VERSION ? `cell-${env.CELL_VERSION}` : 'dev')),
+		build: String(env.RAILWAY_GIT_COMMIT_SHA || buildName(env.CELL_VERSION || ownVersion())),
 	};
 }

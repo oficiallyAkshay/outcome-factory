@@ -571,3 +571,13 @@ test('a job that names the browser reads the apps its Mac holds, before its prom
 	assert.match(done.json.result, /shop is at http:\/\/127\.0\.0\.1:4100\/[\s\S]*input$/);
 	assert.deepEqual([asked, done.json.browserLines.map(l => l.run)], [['T-1#1'], ['T-1#1']]);
 });
+
+test('a receiver with no CELL_VERSION names its build from its own VERSION file, never dev', async () => {
+	const { ownVersion } = await import('../cell/receiver/sheet.mjs');
+	const own = fs.readFileSync(new URL('../cell/VERSION', import.meta.url), 'utf8').trim();
+	assert.equal(ownVersion(), own);
+	assert.equal((await sheet({ env: {}, platform: 'linux' })).build, `cell-${own}`);
+	assert.equal((await sheet({ env: { CELL_VERSION: '9.9.9' }, platform: 'linux' })).build, 'cell-9.9.9');
+	assert.equal((await sheet({ env: { RAILWAY_GIT_COMMIT_SHA: 'abc123' }, platform: 'linux' })).build, 'abc123');
+	assert.equal(ownVersion(new URL('file:///no/such/folder/')), 'dev');
+});
