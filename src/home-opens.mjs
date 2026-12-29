@@ -8,7 +8,7 @@ import { SECOND, MINUTE } from './time.mjs';
 
 export const KEEP = 500;
 export const LIMIT_MS = 30 * SECOND; // the time limit: the times of an open that failed or never drew
-export const SHOWN_MS = 1000, CURRENT_MS = 300; // the asks: every figure within 1 second; the figures of the current change within 0.3 seconds
+export const SHOWN_MS = 300, CURRENT_MS = 1000; // the asks: every figure from the kept answer within 0.3 seconds; the current figures within 1 second
 export const FIELDS = ['at', 'version', 'fresh', 'hot', 'shownMs', 'currentMs', 'minuteKb', 'minuteRequests', 'minuteEngineMs', 'minutePageMs', 'loadKb', 'loadEngineMs', 'githubCalls', 'jobs', 'listed', 'compared', 'wrong'];
 
 const num = (v, d = 0) => (Number.isFinite(v) && v >= 0 ? v : d);
@@ -30,12 +30,12 @@ export function rowOf({ at, version, fresh = false, hot = false, got = null, job
   return row;
 }
 
-// The times of a row against the asks: [] when met, else one line for each ask it misses. A fresh open is not asked for 0.3 seconds.
+// The times of a row against the asks: [] when met, else one line for each ask it misses. A fresh open has no kept answer, so it is not asked for 0.3 seconds.
 // The comparison counts (`compared` 0) read as not met until that comparison fills them.
 export function missed(r) {
   const out = [];
-  if (!(r.shownMs <= SHOWN_MS)) out.push(`every figure took ${r.shownMs} ms, over ${SHOWN_MS}`);
-  if (!r.fresh && !(r.currentMs <= CURRENT_MS)) out.push(`the current figures took ${r.currentMs} ms, over ${CURRENT_MS}`);
+  if (!r.fresh && !(r.shownMs <= SHOWN_MS)) out.push(`the figures of the kept answer took ${r.shownMs} ms, over ${SHOWN_MS}`);
+  if (!(r.currentMs <= CURRENT_MS)) out.push(`the current figures took ${r.currentMs} ms, over ${CURRENT_MS}`);
   if (!(r.compared > 0)) out.push('no figure was compared');
   else if (r.wrong > 0) out.push(`${r.wrong} figures were wrong`);
   return out;
@@ -61,13 +61,15 @@ export function record(file, row, { keep = KEEP } = {}) {
 
 // One open: `drive({ fresh, limitMs })` answers what it measured or throws; the row is written either way.
 // Calls to GitHub and running jobs are read through `github()` and `jobs()` (the count of calls so far; the jobs now).
-export async function openHome({ file, version, drive, github = () => 0, jobs = () => 0, hot = async () => false, fresh = false, now = Date.now, limitMs = LIMIT_MS, keep = KEEP }) {
-  const at = now(), before = num(github());
+export async function openHome({ file, version, drive, github = () => 0, jobs = () => 0, hot = async () => false, fresh = false, now = Date.now, limitMs = LIMIT_MS, keep = KEEP, log = m => console.error(`home open: ${m}`) }) {
+  const safe = (f, d = 0) => { try { return num(f(), d); } catch { return d; } }; // a count that cannot be read is 0, never a missing row
+  const at = now(), before = safe(github);
   let got = null, why = '';
   const isHot = !!(await Promise.resolve(hot()).catch(() => false));
   try { got = await drive({ fresh, limitMs }); } catch (e) { why = `the open failed: ${String(e?.message ?? e)}`; }
   if (got && (got.shownMs == null || got.shownMs >= limitMs)) why ||= 'the figures never all showed';
-  const row = rowOf({ at, version, fresh, hot: isHot, got, jobs: jobs(), githubCalls: Math.max(0, num(github()) - before), limitMs, why });
+  const row = rowOf({ at, version, fresh, hot: isHot, got, jobs: safe(jobs), githubCalls: Math.max(0, safe(github) - before), limitMs, why });
+  if (why) { try { log(why); } catch { /* logging never stops the row */ } }
   record(file, row, { keep });
   return row;
 }

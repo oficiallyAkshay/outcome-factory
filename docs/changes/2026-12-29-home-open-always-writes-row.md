@@ -1,0 +1,1 @@
+The hourly Home open now adds its row to the home-opens file even when a count cannot be read or Chrome is missing, and it logs why. The limits now read 0.3 seconds for the figures of the kept answer and 1 second for the current figures.
