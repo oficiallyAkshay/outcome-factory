@@ -63,11 +63,7 @@ export function designFaults(outputs, hashes, names = new Map()) {
   if (!seal?.pass || !Array.isArray(seal.sealed)) out.push('no passed review by a fresh agent that did not draw the pictures');
   else {
     const sealed = new Set(seal.sealed);
-    // A crop of a reviewed picture (the ask step cuts each option to the part that changes) has its own hash: it counts as reviewed
-    // when it is named `<reviewed name>-crop` or `<reviewed name>-<part>-crop`. Only names the seal kept are read.
-    const stems = (seal.names ?? []).map(n => String(n).replace(/\.\w+$/, ''));
-    const crop = h => { const base = (names.get(h) ?? '').replace(/\.\w+$/, ''); const m = /^(.+?)(?:-\d+)?-crop$/.exec(base); return !!m && stems.some(t => m[1] === t || m[1].startsWith(`${t}-`)); };
-    const loose = [...new Set(hashes)].filter(h => !sealed.has(h) && !crop(h));
+    const loose = [...new Set(hashes)].filter(h => !sealed.has(h));
     if (!hashes.length) out.push('the question shows none of the reviewed pictures');
     if (loose.length) out.push(`a picture was changed or added after the review and needs a new review: ${loose.map(h => names.get(h) ?? String(h).slice(0, 12)).join(', ')}`);
   }
@@ -231,7 +227,7 @@ export function sealReview(db, { dir, outputs, ticket, run }) {
   const uncovered = drawn.filter((_, i) => !drawnHash[i] || !reviewedHash.includes(drawnHash[i]));
   if (uncovered.length) return back(`the review did not cover: ${uncovered.join(', ')}`);
   const rounds = db.entries(ticket.id, 'note').filter(e => String(e.key).startsWith(`design-fail:${run}:`)).length + 1;
-  return { pass: true, sealed: [...new Set(reviewedHash)], names: [...new Set(reviewed.map(p => String(p).split(/[\\/]/).pop()))], direction, rounds };
+  return { pass: true, sealed: [...new Set(reviewedHash)], direction, rounds };
 }
 
 // A page changed inside a normal build: the build job gets the brief and the review as steps too. `pagebrief` runs
