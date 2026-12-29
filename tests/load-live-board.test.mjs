@@ -25,4 +25,10 @@ test(`the window of a ${OUTCOMES * (PER_OUTCOME + 1)}-ticket board with ${JOBS} 
     assert.ok(t.rows.some(x => x.route === route && x.n >= 1), `the client got answers on ${route}`);
   // A read that waits over the limit fails the gate. A save (POST) is printed, not enforced: the target is the reads.
   if (enforce) assert.deepEqual(slowReads(t), [], 'reads whose slowest 1 in 100 waited over the limit');
+  // Every save of the window is confirmed inside 1 s, also while the tracker takes 3 s and the engine is in the middle of a pass (the proof
+  // "Saves land at once" counts a save over 1 s as a miss). The limit is a fixed 1 s, not a count of loops.
+  const saves = r.samples.filter(([route]) => !route.startsWith('GET '));
+  for (const route of ['PUT /api/tickets/:id/sign', 'PUT /api/tickets/:id/blockers', 'PUT /api/outcomes/:id/place', 'PUT /api/tickets/:id/line'])
+    assert.ok(saves.some(([x]) => x === route), `the client made a save on ${route}`);
+  if (enforce) assert.deepEqual(saves.filter(([, , ms]) => ms > 1000).map(([route, , ms]) => `${route} ${ms} ms`), [], 'saves confirmed after 1 s');
 });
