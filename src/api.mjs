@@ -348,7 +348,7 @@ function parseUrl(target) {
 // window counts a save over 1 s as a miss. At 800 ms a live save with a slow tracker answered in 810 to 860 ms on the live-size board
 // with 8 jobs, and any stall of 150 ms in a pass pushed it over. A tracker that refuses inside this wait still answers 502.
 export const SAVE_WAIT_MS = 150;
-export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, pools = [], laneOrder = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], proxy = {}, tailscaleRun = null, pageServer = null, pushFetch = undefined, hooks: hookOpts, repos = null, agent = null, log = console.error, jobs = [], outcomeJob = undefined, tools = integrations(), stream = {}, changes = null, light = null, limits = {}, chatContract = () => null, paused = () => false, onSettings = () => {}, updates = null, githubFor = null, npmSetup = null, commandRun = null, proofCtx = {}, pressLimit = undefined, tracker: trackerOpt = null, rules = {}, browserApps = [], meters = {}, guard = {}, impactReaders = null, windowTimes = null, reportCommands = {}, caller = callerOf, machine = createMeters({ config: meters, guard, base: configFile ? dirname(resolve(configFile)) : process.cwd() }) } = {}) {
+export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, pools = [], laneOrder = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], proxy = {}, tailscaleRun = null, pageServer = null, pushFetch = undefined, hooks: hookOpts, repos = null, agent = null, log = console.error, jobs = [], outcomeJob = undefined, tools = integrations(), stream = {}, changes = null, light = null, limits = {}, chatContract = () => null, paused = () => false, onSettings = () => {}, updates = null, githubFor = null, npmSetup = null, commandRun = null, proofCtx = {}, pressLimit = undefined, tracker: trackerOpt = null, rules = {}, browserApps = [], meters = {}, guard = {}, impactReaders = null, windowTimes = null, reportCommands = {}, caller: callerRaw = callerOf, machine = createMeters({ config: meters, guard, base: configFile ? dirname(resolve(configFile)) : process.cwd() }) } = {}) {
   // An engine passes the memory it holds (the pause, the layout, the agent, the updater, the meters); a process with only the database passes none.
   // Either way every answer below reads these facts from the record (src/engine-facts.mjs): the engine writes the record before it answers.
   const given = arguments[1] ?? {};
@@ -407,6 +407,16 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
   // The free places a reason line counts with (src/place.mjs seats): a ticket passed over for a place says so, not "starts next".
   const seat = () => seats(db, { remote: facts().remote ?? null, total: L.total });
   // A write to the live limits from a build session is refused, and the refusal is kept beside the changes (src/caller.mjs).
+  // The process at the other end of a connection never changes, so the look for it (lsof, 5 s at worst, one run for each request before)
+  // is made once for each connection, and started when the connection opens, before its first save arrives. A request that names its run
+  // in a header is read as it is.
+  const peers = new WeakMap();
+  const caller = req => {
+    const s = req.socket;
+    if (!s || req.headers?.['x-of-run']) return callerRaw(req);
+    if (!peers.has(s)) peers.set(s, callerRaw({ headers: {}, socket: s }).catch(e => { peers.delete(s); throw e; }));
+    return peers.get(s);
+  };
   const fromApp = async (req, what, to) => {
     const c = await caller(req);
     if (!c) return;
@@ -423,7 +433,8 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
   const owners = new WeakSet(); // requests that carried the owner credential, not the file token
   const ownerOnly = async (req, what) => {
     if (token && !owners.has(req)) throw httpError(401, `only the owner ${what}: this token opens no owner route`, { code: 'owner_only' });
-    const c = await caller(req);
+    // The owner credential is proven above; the look at the process is a second guard and never holds the save past SAVE_WAIT_MS * 2.
+    const c = await Promise.race([caller(req), new Promise(r => setTimeout(() => r(null), SAVE_WAIT_MS * 2).unref())]);
     if (c) throw httpError(403, `only the owner ${what}: a build session may not (run ${c.run})`, { code: 'owner_only' });
   };
   const phoneCall = async fn => {
@@ -2046,6 +2057,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       fail(res, api ?? httpError(500, 'internal error'));
     }
   });
+  server.on('connection', socket => { caller({ headers: {}, socket }).catch(() => {}); }); // the look at the other end starts before its first request
   server.on('clientError', (_e, socket) => { if (socket.writable) socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n'); else socket.destroy(); });
   server.door = door; // the one ticket door for the engine's own runs: a build that gives a filing plan in its result (src/end-checks.mjs)
   server.publish = () => { passAt = Date.now(); return syncEngine(); }; // the engine calls it after each tick
