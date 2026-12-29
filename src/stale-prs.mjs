@@ -10,6 +10,7 @@ import { guarded, SKIPPED } from './refused-call.mjs';
 
 export const STALE_MS = 30 * 60_000;
 const RESTARTS = 2; // restarts on one head before its pull request is closed
+const RERUNS = 2; // reruns of cancelled checks on one head (the landing step's one included) before an agent takes the pull request up
 
 // What the pull request reads as: 'clean' (merge it), 'dirty' (red, conflicting or behind main) or null (checks still run, or GitHub has not said).
 export function readiness(p) {
@@ -38,7 +39,10 @@ export async function landStale(db, hubs, { prefix = 'of/', afterMs = STALE_MS, 
       const p = await hub.pr(pr.number), ready = readiness(p);
       const say = (key, error) => db.addEntry({ ticket: t.id, kind: 'finding', body: { error }, key });
       const unsaveable = p?.state === 'open' && (p.unknown || p.refused);
-      const tries = ready === 'dirty' && !(p.checks?.cancelledAt && !p.conflicting && !p.behind && hub.rerunFailed)
+      // Cancelled checks that keep ending cancelled (a lost runner) are no fault a rerun clears: after RERUNS tries on this head the agent takes over.
+      const reruns = db.entries(t.id, 'finding').filter(e => e.key && !e.key.endsWith(':refused') && (e.key.startsWith(`stale:rerun:${pr.number}:${p.head}:`) || (e.key.startsWith('cancel-rerun:') && e.key.endsWith(`:${p.head}`)))).length;
+      const retry = p.checks?.cancelledAt && !p.conflicting && !p.behind && hub.rerunFailed && reruns < RERUNS;
+      const tries = ready === 'dirty' && !retry
         ? db.entries(t.id, 'finding').filter(e => e.key?.startsWith(`stale:restart:${pr.number}:${p.head}:`)).length : 0;
       if ((unsaveable || tries >= RESTARTS) && hub.closePr && !needsLook(db, t)) {
         const why = unsaveable ? 'GitHub refuses to merge it (a draft or blocked by a rule)' : `its ticket was restarted twice on the same head and it is still not ready`;
@@ -57,16 +61,17 @@ export async function landStale(db, hubs, { prefix = 'of/', afterMs = STALE_MS, 
         continue;
       }
       // Only cancelled checks (a cut run, not a fault of the change), no conflict, not behind main: the checks run again, no agent is needed.
-      if (p.checks?.cancelledAt && !p.conflicting && !p.behind && hub.rerunFailed) {
+      if (retry) {
         const key = `stale:rerun:${pr.number}:${p.head}:${window}`;
         if (!say(key, `pull request ${pr.number} has only cancelled checks and no run works on its ticket: the checks run again`)) continue; // once a window
         try { await hub.rerunFailed(pr.number); }
         catch (e) { say(`${key}:refused`, `pull request ${pr.number} has only cancelled checks but they did not start again: ${e?.message ?? e}`); }
         continue;
       }
-      if (!say(`stale:restart:${pr.number}:${p.head}:${window}`, `pull request ${pr.number} is not ready to merge and no run works on its ticket: the ticket starts again`)) continue;
+      const spent = p.checks?.cancelledAt && !p.conflicting && !p.behind && hub.rerunFailed;
+      if (!say(`stale:restart:${pr.number}:${p.head}:${window}`, spent ? `pull request ${pr.number} still has only cancelled checks (for example an abandoned Mac job) after ${reruns} reruns on this head: the ticket starts again` : `pull request ${pr.number} is not ready to merge and no run works on its ticket: the ticket starts again`)) continue;
       db.addEvent({ key: `restart:${t.id}:${db.now()}`, source: 'stale-prs', type: 'restart', ticket: t.id,
-        payload: { note: `Pull request ${pr.number} of this ticket has been open for over 30 minutes and is not ready to merge (red checks, a conflict or behind main). Finish it: fix it and merge it, or close it with the reason when main holds the work.` } });
+        payload: { note: `Pull request ${pr.number} of this ticket has been open for over 30 minutes and is not ready to merge (${spent ? `its checks were cancelled again after ${reruns} reruns, for example a Mac job whose runner was lost` : 'red checks, a conflict or behind main'}). Finish it: fix it and merge it, or close it with the reason when main holds the work.` } });
     }
   }
 }
