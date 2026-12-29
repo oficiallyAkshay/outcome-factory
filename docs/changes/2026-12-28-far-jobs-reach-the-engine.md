@@ -1,0 +1,1 @@
+A job on a Mac whose settings hold the engine link now gets the live engine's address and its file token, so a step that reads live data through the engine's API runs there in place of the engine machine; the token is masked in all the job writes. The engine also keeps its file token across a restart, so that link no longer breaks when the engine starts again.
