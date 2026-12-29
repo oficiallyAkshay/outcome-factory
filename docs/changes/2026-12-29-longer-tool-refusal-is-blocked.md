@@ -1,1 +1,0 @@
-An agent that is refused a tool and explains it in up to 12 lines is now read as a blocked answer that waits and runs again. Before, only a refusal of 3 lines was read that way, so a longer one ended the step with "agent gave no RESULT line" and stopped the ticket.
