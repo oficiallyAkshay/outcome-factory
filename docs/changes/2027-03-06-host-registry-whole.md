@@ -1,0 +1,1 @@
+Each host in `adapters/hosts.mjs` now also says its route order, whether it works away, how a run takes its place there, how it holds the mark and how it leaves. The controller, the router and the place rule read those fields and name no host, so a host added to the list is placed, held and released with no other edit.
