@@ -64,7 +64,7 @@ const CHOICES = [
   { label: 'Skip this site', description: 'The tickets that need it stay held with that reason, and nothing asks again.' },
 ];
 // The question text of a cause. `waiting` is how many tickets wait.
-export function questionFor(cause, { waiting = 1, cannotShare = false, why = null } = {}) {
+export function questionFor(cause, { waiting = 1, cannotShare = false, why = null, pick = false } = {}) {
   if (String(cause.key).startsWith(GOOGLE_PREFIX)) {
     const mac = cause.key.slice(GOOGLE_PREFIX.length);
     return {
@@ -80,6 +80,12 @@ export function questionFor(cause, { waiting = 1, cannotShare = false, why = nul
     evidence: [`${waiting} ticket${waiting === 1 ? '' : 's'} wait for the engine to read the logins of your own Chrome; the keychain refused the read or its approval is missing`],
     choices: [{ label: 'I have approved it', description: 'The engine reads the logins again at once and every waiting ticket starts by itself.' }, CHOICES[1]],
   };
+  if (pick) return {
+    text: `Name the Google account for ${cause.key} in the settings`,
+    suggestion: 'I have named it',
+    evidence: [`${waiting} ticket${waiting === 1 ? '' : 's'} wait for ${cause.key}`, `Several Google accounts are signed in on the engine's Mac and the settings of ${cause.key} name none, so the engine will not guess one`, ...(why ? [`The engine tried Sign in with Google and stopped: ${why}`] : [])],
+    choices: [{ label: 'I have named it', description: 'The engine reads the settings again, tries Sign in with Google at once and every waiting ticket then starts by itself.' }, CHOICES[1]],
+  };
   return {
     text: `Sign in to ${cause.key} in your own Chrome`,
     suggestion: CHOICES[0].label,
@@ -92,8 +98,8 @@ export function questionFor(cause, { waiting = 1, cannotShare = false, why = nul
 
 // Raises the question of a cause for one ticket's waiting step, or joins the open one: the look and the ask are one transaction, so
 // 3 tickets that find the same app signed out make one question. { joins } | { asked } (the round of the new question).
-export function askSignIn(db, ticket, cause, { run, step, waiting = 1, cannotShare = false, why = null } = {}) {
-  const q = questionFor(cause, { waiting, cannotShare, why });
+export function askSignIn(db, ticket, cause, { run, step, waiting = 1, cannotShare = false, why = null, pick = false } = {}) {
+  const q = questionFor(cause, { waiting, cannotShare, why, pick });
   return db.tx(() => {
     const j = openCause(db, ticket, cause, { cls: 'other', labels: labelsOf(q.choices) });
     if (j) {
@@ -139,11 +145,11 @@ export function createGate({ apps = {}, load, reimport, raise = () => ({ joined:
 
   // Raise the question for every waiting ticket not yet raised: the first makes it, the others join it. A new question writes its line
   // in browser-runs.jsonl at once: the tickets wait while it is open, so no line of a run could show it.
-  function askAll(app, s, cause, { cannotShare = false, why = null } = {}) {
+  function askAll(app, s, cause, { cannotShare = false, why = null, pick = false } = {}) {
     const c = open(s), done = (s.asked ??= new Set());
     for (const ticket of s.waiting) {
       if (done.has(ticket)) continue;
-      const r = raise({ app, ticket, cause, waiting: s.waiting.size, cannotShare, why, planted: isPlanted(app) }) ?? {};
+      const r = raise({ app, ticket, cause, waiting: s.waiting.size, cannotShare, why, pick, planted: isPlanted(app) }) ?? {};
       done.add(ticket);
       if (!r.joined) { c.questions++; appendKept(runs(), { at: now(), run: null, ticket, app, opened: false, asked: true }); }
     }
@@ -198,7 +204,7 @@ export function createGate({ apps = {}, load, reimport, raise = () => ({ joined:
       return { go: true, repaired: true, via: 'google' };
     }
     if (g.why === 'google-signed-out') { s.googleOut = true; askAll(app, s, googleCause(mac), { why: g.reason }); return { go: false, why: 'asked' }; }
-    askAll(app, s, signInCause(app), { why: g.ok || g.why === 'none' ? null : g.reason });
+    askAll(app, s, signInCause(app), { why: g.ok || g.why === 'none' ? null : g.reason, pick: g.why === 'account' && !!g.pick });
     return { go: false, why: 'asked' };
   }
 

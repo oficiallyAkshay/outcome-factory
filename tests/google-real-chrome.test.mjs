@@ -90,7 +90,7 @@ test('a Google login that cannot be taken out ends the browser before the answer
   const r = await browserGoogle({ apps: { a: { address: 'https://app.example/', signedIn: 'MARK' } } }, 'a', {
     start: async () => ({ ok: true, cdpUrl: 'x' }), keeper: async () => ({}), order,
     read: async () => [{ name: 'SID', domain: '.google.com' }], drive: async () => ({ driver, close: async () => { ended.push('tab'); } }),
-    end: b => { ended.push('browser'); assert.ok(b.apps); },
+    end: b => { ended.push('browser'); assert.ok(b.apps); return true; }, waitMs: 0,
   });
   assert.equal(r.stuck, true);
   assert.deepEqual(ended, ['tab', 'browser']);
