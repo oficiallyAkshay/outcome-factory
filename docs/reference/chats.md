@@ -55,8 +55,9 @@ The question checks are unchanged: `outcome-factory questions check chat-opens` 
 
 `outcome-factory chats check cases [--why]` prints the number of listed cases with no test, a skipped test or a failed test in any place they must run. Each case and place that fails adds 1. `--why` names each one. Read only.
 
-- **The list** is `chat.cases.list`: `[{ "id": "<case>", "places": ["desktop", "phone"] }]`. The app repository is `chat.cases.repo`, the engine repository `chat.cases.engineRepo` (default: this one).
-- **The result file** is the artifact `chat-cases` (`chat-cases.json`) of the newest finished run of the workflow `chat.cases.workflow` (default `chat-cases.yml`) on main of the app's repository: `{ "app": "<commit>", "engine": "<commit>", "results": [{ "case": "<id>", "place": "<place>", "status": "passed|skipped|failed" }] }`. The two commits are the ones the run tested.
+- **The list** is the one the app keeps: each case key in the result file, with the places of its rows except `dom` (the in-process run the app adds to every case). A file with no case gives no number.
+- **The app repository** is `chat.cases.repo` (default: the engine repository's name with `-web`, under the same owner), the engine repository `chat.cases.engineRepo` (default: this one), the workflow `chat.cases.workflow` (default `chat-cases.yml`). No setting is needed.
+- **The result file** is the artifact `chat-results` (`chat-results.json`) of the newest finished run of that workflow on main of the app's repository: `{ "commits": { "app": "<commit>", "engine": "<commit>" }, "rows": [{ "key": "<case>", "place": "<place>", "result": "pass|skipped|fail" }] }`. The two commits are the ones the run tested.
 - **No number, exit code 1** when there is no run, the run is older than 2 days, the file cannot be read, the list is empty, or a file with chat in its path changed on main of the app or of the engine since the commit it tested.
 
 ## runs

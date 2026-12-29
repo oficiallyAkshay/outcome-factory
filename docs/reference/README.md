@@ -47,6 +47,7 @@ One page per command of the `outcome-factory` CLI.
 | [webhooks](webhooks.md) | Registers the Linear and GitHub webhooks that make the tracker pull a slow fallback. |
 | [releases](releases.md) | Prints one number: the engine changes that passed the gate on main and no release holds yet. |
 | [files](files.md) | Shows the stored files beside the work database; `files empty` drops their second copy from the database, `files keep` puts it back, `files shrink` returns the freed space to the disk. |
+| [test-engine](test-engine.md) | Starts an engine on a new empty board with a test reply agent, and prints its address, for the chat case runs. |
 | [update](update.md) | Checks for a newer release and installs it; `version` prints the installed one. |
 
 Back to the [README](../../README.md)
