@@ -252,3 +252,27 @@ test('a proof run is no start, and a session the same run began after the stop i
   db.raw.prepare("UPDATE entries SET at=at+5000 WHERE kind='session'").run(); // begun after the stop, by the start of the same run
   assert.equal(savedStarts(db, 24).find(s => s.key === 'saved:R-1:1').how, 'handover');
 });
+
+// The branch is gone from both sides (a merged pull request deletes it), but the commit still lies in the repository: it is no lost work.
+const dropBranches = r => { g(r.origin, 'branch', '-D', 'of/b-cd4a8a25abc2'); g(r.repo, 'branch', '-D', 'of/b-cd4a8a25abc2'); };
+
+test('a saved commit still in the repository on no branch comes back as the branch and raises no alarm', async () => {
+  const r = rig();
+  const saved = await stop(r, 'R-1', { 'work.txt': 'edit\n' });
+  dropBranches(r);
+  const got = await resumeStart({ db: r.db, wt: r.wt, run: 'R-2', ticket, recordFault });
+  assert.equal(readFileSync(join(got.path, 'work.txt'), 'utf8'), 'edit\n', 'the saved work is back');
+  assert.ok(await r.wt.ancestor('R-2', saved.head, 'HEAD'));
+  assert.equal(r.db.alarms().some(a => a.key.startsWith('saved:missing:')), false);
+  assert.equal(r.db.keyed('fault:R-2:').some(e => e.body?.code === 'saved-commit-missing'), false);
+});
+
+test('a saved commit whose change main already holds is landed work, not lost work', async () => {
+  const r = rig();
+  await stop(r, 'R-1', { 'work.txt': 'edit\n' });
+  moveMain(r, 'work.txt', 'edit\n'); // the pull request merged as one other commit
+  dropBranches(r);
+  const got = await resumeStart({ db: r.db, wt: r.wt, run: 'R-2', ticket, recordFault });
+  assert.ok(existsSync(got.path));
+  assert.equal(r.db.alarms().some(a => a.key.startsWith('saved:missing:')), false);
+});
