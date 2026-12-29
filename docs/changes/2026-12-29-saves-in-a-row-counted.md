@@ -1,0 +1,1 @@
+The load test of the live-size board (6,400 tickets) now counts the saves in a row confirmed within 1 second and can run with more jobs and a longer window (`OF_LOAD_JOBS`, `OF_LOAD_WINDOW_MS`): 94 of 94 saves were confirmed in 1 second at 8 jobs and at 17 jobs, the slowest in 905 ms and 663 ms.

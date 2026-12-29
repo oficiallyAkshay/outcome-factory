@@ -14,8 +14,8 @@ import { open } from '../../src/db.mjs';
 const ENGINE = fileURLToPath(new URL('./serve-idle.mjs', import.meta.url));
 const FRONT = fileURLToPath(new URL('../../src/front-main.mjs', import.meta.url));
 const CLIENT = fileURLToPath(new URL('./load-client.mjs', import.meta.url));
-export const OUTCOMES = 320, PER_OUTCOME = 19, JOBS = 8, QUESTIONS = 120, CLOSED_SHARE = 0.88;
-export const WINDOW_MS = 10_000;
+export const OUTCOMES = 320, PER_OUTCOME = 19, JOBS = Number(process.env.OF_LOAD_JOBS) || 8, QUESTIONS = 120, CLOSED_SHARE = 0.88;
+export const WINDOW_MS = Number(process.env.OF_LOAD_WINDOW_MS) || 10_000;
 const DAY = 86_400_000;
 // The loop is taken as at least this long, as in serve-idle.mjs: a quick CI runner earns no tighter yardstick.
 const CALIB_MIN_MS = 20;

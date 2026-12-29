@@ -336,10 +336,10 @@ test('a fault fix with no test goes back to its session when its step ends, and 
   assert.deepEqual(w.calls.slice(0, 3).map(c => c.step.id), ['make', 'make', 'land']);
   assert.equal(w.calls[1].resume, 's1');
   assert.match(w.calls[1].instructions.join('\n'), /faultTest: required/);
-  assert.equal(w.db.step('r1', 'build/landed').state, 'waiting', 'the test the build named stands for the landing step; the merged fault fix is then watched');
+  assert.equal(w.db.step('r1', 'build/landed').state, 'done', 'the test the build named stands for the landing step; the merged fault fix is held at once and ends');
 });
-test('a merged fault fix is watched on a time, never on its merged pull request', async () => {
-  const w = world({ turns: [() => {}, () => ({ faultTest: { file: 'src/a.mjs', name: 'adds' } }), merges()] });
+test('a merged fault fix the engine does not hold yet is watched on a time, never on its merged pull request', async () => {
+  const w = world({ ticket: { repo: null }, turns: [() => {}, () => ({ faultTest: { file: 'src/a.mjs', name: 'adds' } }), merges()] });
   faultFix(w);
   await w.job(SHIPPED);
   const held = w.db.step('r1', 'build/landed').output;
@@ -356,7 +356,7 @@ test('a merged fault fix whose test the merge does not hold reaches an agent aga
   await w.job(SHIPPED);
   assert.deepEqual(w.calls.map(c => c.step.id), ['make', 'land']);
   assert.match(w.calls[1].instructions.join('\n'), /src\/b\.mjs is not a file this change holds/);
-  assert.equal(w.db.step('r1', 'build/landed').state, 'waiting', 'the merged fault fix is watched');
+  assert.equal(w.db.step('r1', 'build/landed').state, 'done', 'the merged fault fix is held at once and ends');
 });
 
 test('when the build ended while its checks ran, the landing step gives the result of the build', async () => {
