@@ -91,6 +91,8 @@ An engine no webhook can reach reads GitHub every `githubPollSeconds` (30), only
 
 A proof sent to a work ticket (`PUT /api/tickets/<id>/lines/<n>/proof` or its `proof/trial` twin) is refused with 409 `not_an_outcome` and one sentence naming the outcome ticket to use; nothing is stored. Send it to the outcome ticket.
 
+Saving a command proof (`PUT /api/tickets/:id/lines/:line/proof`) runs the command once on the engine Mac and answers `firstRun`: its `value`, its `error`, or a `warning` for a command with no data yet or not built yet. The save is never refused for it.
+
 Every command except `proof scenarios` reads `--config <file>` (default `outcome-factory.json` in the current folder).
 
 Back to the [README](../../README.md) · [all commands](./)
