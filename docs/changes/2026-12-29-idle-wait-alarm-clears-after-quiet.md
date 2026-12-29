@@ -1,0 +1,1 @@
+The slots idle-wait alarm now clears, and counts a recovery, only after its list stays empty for 5 minutes, so a wait list that comes and goes within minutes no longer raises and recovers the alarm again and again.

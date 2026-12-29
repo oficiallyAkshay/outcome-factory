@@ -18,6 +18,7 @@ export const IDLE_ROWS = 'idlewait:rows'; // each wait beside a free slot, since
 export const IDLE_WAITS = 'idlewait:waits'; // each wait that passed the limit, logged once
 export const IDLE_WAIT_MS = DEFAULT_POLICY.idleWait;
 export const IDLE_START_MS = 120_000;
+export const IDLE_CLEAR_MS = 300_000; // the list must stay empty this long before the alarm clears: a list that comes and goes between ticks is one fault, not a recovery each time
 const KEEP_MS = 30 * 24 * 3600_000, KEEP_ROWS = 1000;
 const PLACE_WORDS = { local: 'this machine', remote: 'the other machine', burst: 'Railway' };
 // A run that keeps a place (the other machine, or a Railway cell) goes on there alone (src/place.mjs roomFar, roomHere): a free slot elsewhere is no slot for it.
@@ -88,11 +89,17 @@ export function watchIdleWaits(db, { free, limitMs = IDLE_WAIT_MS, state, now = 
   const got = starting ? { runs: [] } : idleWaits(db, { free, limitMs, now, remote, hot });
   if (!got.runs.length) {
     state.seen = 0;
+    if (!db.alarmed(IDLE_ALARM).count) { state.emptySince = null; return got; }
     // An alarm left from before the engine's start is cleared by the restart, not by the cause going away: no recovery (each deploy
     // used to count one, so the alarm pass saw a cause that "keeps coming back").
-    if (db.alarmed(IDLE_ALARM).count) { db.clearAlarm(IDLE_ALARM, { counted: !starting && !!state.raised }); state.raised = false; }
+    if (starting || !state.raised) { db.clearAlarm(IDLE_ALARM, { counted: false }); state.raised = false; state.emptySince = null; return got; }
+    // A wait that ends and another that starts a minute later is one fault: clear (a recovery) only after a quiet spell, so the alarm
+    // does not raise and recover again and again within minutes.
+    state.emptySince ??= now;
+    if (now - state.emptySince >= IDLE_CLEAR_MS) { db.clearAlarm(IDLE_ALARM, { counted: true }); state.raised = false; state.emptySince = null; }
     return got;
   }
+  state.emptySince = null;
   state.seen = (state.seen ?? 0) + 1;
   if (state.seen < 2) return got;
   if (db.alarmed(IDLE_ALARM).count) return got; // raised once: it stays as it was said until it clears

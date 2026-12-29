@@ -14,7 +14,7 @@ import { remoteOf, DOWN, PLACE } from '../adapters/agent/remote.mjs';
 import { FAILED_AT } from '../adapters/agent/cells.mjs';
 import { CELL } from '../src/burst.mjs';
 import { markSlotWait, clearHeldSlotWaits } from '../src/router.mjs';
-import { idleWaits, watchIdleWaits, idleRaises, IDLE_ALARM, IDLE_WAIT_MS, IDLE_START_MS } from '../src/idle-wait.mjs';
+import { idleWaits, watchIdleWaits, idleRaises, IDLE_ALARM, IDLE_WAIT_MS, IDLE_START_MS, IDLE_CLEAR_MS } from '../src/idle-wait.mjs';
 
 const MIN = 60_000;
 const at = () => { const c = { t: 1_000_000 }; c.now = () => c.t; return c; };
@@ -89,7 +89,10 @@ test('the alarm raises once after two ticks in a row, keeps one key, and clears 
   assert.equal(db.alarms().filter(x => x.key.startsWith('slots:')).length, 1, 'one key, not one for each run');
   assert.equal(idleRaises(db, { hours: 24 }), 1, 'raised once');
   watchIdleWaits(db, { free: { local: 0 }, state });
-  assert.equal(db.alarmed(IDLE_ALARM).count, 0, 'cleared when the list is empty');
+  assert.equal(db.alarmed(IDLE_ALARM).count, 1, 'an empty list for one tick does not clear it');
+  c.t += IDLE_CLEAR_MS;
+  watchIdleWaits(db, { free: { local: 0 }, state });
+  assert.equal(db.alarmed(IDLE_ALARM).count, 0, 'cleared once the list stayed empty for the quiet spell');
   watchIdleWaits(db, { free, state }); watchIdleWaits(db, { free, state });
   assert.equal(idleRaises(db, { hours: 24 }), 2, 'a new raise after a clear is logged again');
 });
@@ -270,4 +273,19 @@ test('an alarm left by an earlier engine process clears with no recovery, even w
   assert.equal(db.alarmed(IDLE_ALARM).count, 0);
   const row = db.alarmRows().find(x => x.key === IDLE_ALARM);
   assert.deepEqual(JSON.parse(row.recovered_at ?? '[]'), [], 'this process never raised it, so its clear is no recovery');
+});
+
+test('a list that comes and goes within minutes is one alarm and no recovery until it stays empty', () => {
+  const c = at(), db = open(':memory:', { now: c.now }), state = { bootAt: c.t };
+  waiting(db, 'a');
+  c.t += IDLE_START_MS + IDLE_WAIT_MS + 5 * MIN;
+  const on = { local: 1 }, off = { local: 0 };
+  for (let i = 0; i < 3; i++) {
+    watchIdleWaits(db, { free: on, state }); watchIdleWaits(db, { free: on, state });
+    c.t += 20_000; watchIdleWaits(db, { free: off, state }); c.t += 20_000;
+  }
+  assert.equal(db.alarmed(IDLE_ALARM).count, 1, 'still the one alarm');
+  assert.equal(idleRaises(db, { hours: 24 }), 1, 'raised once, not three times');
+  const row = db.alarmRows().find(x => x.key === IDLE_ALARM);
+  assert.deepEqual(JSON.parse(row.recovered_at ?? '[]'), [], 'no recovery while it flaps');
 });
