@@ -50,6 +50,7 @@ import { chatsOpens, opensJob } from '../src/chats-opens.mjs';
 import { casesCount, CHAT_CODE } from '../src/chats-cases.mjs';
 import { fileFiling } from '../src/filing-door.mjs';
 import { CHAT_CHECKS, CHAT_CHECK_MISSING } from '../src/chat-checks.mjs';
+import { runsCount } from '../src/chats-runs.mjs';
 import { answersCount, fingerprint, runAnswers, answersJob } from '../src/chat-answers.mjs';
 import { chatReplies } from '../src/chat-replies.mjs';
 import { plantedPress, browserDrive, plantUrl, plantHours } from '../src/chat-plant.mjs';
@@ -1271,6 +1272,20 @@ const commands = {
         const r = await casesCount({ list: c.list, deps });
         console.log(o.why ? [r.count, ...r.why].join('\n') : r.count);
       } catch (e) { console.error(`chats check cases: ${String(e?.message ?? e).split('\n')[0]}`); process.exitCode = 1; }
+      return;
+    }
+    // `chats check runs [--why]`: the newest complete runs in a row with no fault on the chat code released now (src/chats-runs.mjs).
+    if (what === 'runs') {
+      let db;
+      try {
+        const cfg = loadConfig(o.config), c = cfg.chat?.runs ?? {};
+        if (!Array.isArray(c.list) || !c.list.length) throw new Error('the list of cases is empty (chat.cases.list)');
+        if (!c.released?.app || !c.released?.engine) throw new Error('the released chat code is not set (chat.runs.released)');
+        if (!existsSync(cfg.db)) throw new Error(`no database at ${cfg.db}`);
+        db = open(cfg.db);
+        const r = runsCount(db, { list: c.list, released: c.released });
+        console.log(o.why ? [r.count, ...r.why].join('\n') : r.count);
+      } catch (e) { console.error(`chats check runs: ${String(e?.message ?? e).split('\n')[0]}`); process.exitCode = 1; } finally { db?.close(); }
       return;
     }
     console.error(`chats check ${what}: not built yet: ${CHAT_CHECK_MISSING[what]}`);
