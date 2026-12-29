@@ -359,8 +359,9 @@ export function goOn(db, run, at, go, away = false) {
     // The kind that took a local slot last: with one local slot the two kinds take turns (localKeep).
     if (!SIDE_JOBS.has(run.job) && !away && !isAway(db, run.id) && db.kv(HERE_LAST) !== (here ? 'here' : 'build')) db.kv(HERE_LAST, here ? 'here' : 'build');
     if (t) {
-      const placed = String(placeOf(db, run.id));
-      try { db.routeStart({ run: run.id, ticket: run.ticket, kind: 'go-on', took: away ? (placed.startsWith('burst:') ? 'burst' : 'remote') : 'local', could: JSON.stringify(could) }); } catch { /* the record never stops a run */ }
+      // The place the run holds, not the argument: a run that goes on in its own place (a resume on the Production Mac or on a cell) took no slot here.
+      const placed = String(placeOf(db, run.id) ?? '');
+      try { db.routeStart({ run: run.id, ticket: run.ticket, kind: 'go-on', took: placed.startsWith('burst:') ? 'burst' : placed === 'remote' ? 'remote' : 'local', could: JSON.stringify(could) }); } catch { /* the record never stops a run */ }
     }
     if (at.remote || here || SIDE_JOBS.has(run.job)) db.kv(`${GOES}${run.id}`, db.now());
     db.kvDelete(`${MOVED}${run.id}`);
