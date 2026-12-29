@@ -27,7 +27,7 @@ A brief that lists one screen, or none, is drawn by the working session alone.
 
 Pictures show the real running app, or its copied page, with real or test content. Before a review, the engine sends back a drawing with one of these:
 
-- a page of an existing screen that keeps under half of the structure of the saved page;
+- a page of an existing screen that keeps under half of the structure of the saved page (a small page that a script builds is not judged);
 - a picture with no real source (the drawing names each source in `design.content`);
 - a made-up pattern as a background.
 
@@ -35,7 +35,7 @@ Pictures show the real running app, or its copied page, with real or test conten
 
 A screen is the page `.report/design/<id>/index.html`, and it answers `?state=<name>` for each listed state. The drawing helpers are told these names. The step's agent runs `node "$OF_CAPTURE"` once for all screens (`cell/receiver/capture.mjs`). It saves a picture of each state at 390 and 1500 wide under `.report/design/shots/`, with the faults a machine can measure. A newer capture of a screen replaces its older one.
 
-The capture retakes only what changed. A screen keeps its pictures when its folder, the shared folder, its saved page and the screens that affect it did not change.
+The capture retakes only what changed. A screen keeps its pictures when its folder, the shared folder, its saved page, the screens that affect it and every other file it loads did not change.
 
 A capture that cannot run, for example where there is no browser, loses nothing: the drawn pages stay, and the agent takes the pictures itself and says why.
 

@@ -224,3 +224,58 @@ test('a from that is not a list of ids is a spec fault', async t => {
 	put(cwd, 'front', CLEAN);
 	for (const from of ['back', ['../x'], ['shots'], [3]]) assert.equal((await capture(spec([], { screens: [{ id: 'front', states: ['full'], from }] }), { cwd })).ok, false);
 });
+
+test('a page edited while its pictures are taken leaves them old, so the next run takes them again', { skip }, async t => {
+	const cwd = tmp(t);
+	put(cwd, 'front', CLEAN);
+	const run = capture(spec(['front']), { cwd });
+	// The capture has read the page's source and now waits for its server: Chrome opens the edited page.
+	put(cwd, 'front', CLEAN.replace('All is well.', 'All is new.'));
+	assert.equal((await run).ok, true);
+	assert.equal(shotsOf(path.join(cwd, 'design'), { id: 'front' }).current, false);
+	assert.deepEqual(flags(await capture(spec(['front']), { cwd })), { front: false });
+	assert.deepEqual(flags(await capture(spec(['front']), { cwd, ...NOCHROME })), { front: true });
+});
+
+test('a source holds what the page loads from outside its folders, and nothing it does not load', t => {
+	const root = tmp(t), write = (rel, body) => { fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true }); fs.writeFileSync(path.join(root, rel), body); };
+	const at = () => sourceOf(root, { id: 'front' });
+	const moves = (rel, body, say) => { const was = at(); write(rel, body); assert.notEqual(at(), was, say ?? rel); };
+	const stays = (rel, body, say) => { const was = at(); write(rel, body); assert.equal(at(), was, say ?? rel); };
+	write('front/index.html', `<link rel="stylesheet" href="../kit/a.css?v=1"><script src='/kit/a%20b.js'></script><img alt="" src=../kit/pic.png><img srcset="../kit/x1.png 1x, ../kit/x2.png 2x">
+<style>@import "../kit/in.css"; body{background:url(../kit/bg.png)}</style><a href="../back/index.html">Back</a><img src="../shots/front-0123456789ab/full-390.png"><img src="https://example.com/kit/far.png"><img src="../../out.png">`);
+	write('kit/a.css', '@import url("deep/b.css");');
+	write('kit/deep/b.css', '@import "../a.css"; .x{background:url("c.svg")}');
+	for (const f of ['kit/a b.js', 'kit/pic.png', 'kit/x1.png', 'kit/x2.png', 'kit/in.css', 'kit/bg.png', 'kit/deep/c.svg', 'loose.css']) moves(f, '1');
+	for (const f of ['kit/a b.js', 'kit/x2.png', 'kit/bg.png', 'kit/deep/c.svg', 'loose.css']) moves(f, '2', `${f} edited`);
+	for (const f of ['back/index.html', 'shots/front-0123456789ab/full-390.png', 'kit/far.png', 'kit/unused.css', 'front/.DS_Store', '.DS_Store']) stays(f, 'x');
+	// A loose page that shows other screens does not tie this screen to them.
+	moves('board.html', '<iframe src="back/index.html"></iframe>');
+	stays('back/index.html', 'y');
+	fs.cpSync(root, path.join(root, '..', `${path.basename(root)}-copy`), { recursive: true });
+	t.after(() => fs.rmSync(`${root}-copy`, { recursive: true, force: true }));
+	assert.equal(sourceOf(`${root}-copy`, { id: 'front' }), at());
+});
+
+test('a source holds what a link leads to inside the root, and ends at a loop', t => {
+	const cwd = tmp(t), root = path.join(cwd, 'design');
+	put(cwd, 'front', CLEAN);
+	fs.mkdirSync(path.join(root, 'kit'));
+	fs.mkdirSync(path.join(root, 'shots'));
+	for (const f of ['design/kit/a.css', 'design/kit/one.css', 'design/shots/s.css', 'out.css']) fs.writeFileSync(path.join(cwd, f), '1');
+	const at = () => sourceOf(root, { id: 'front' });
+	const none = at();
+	fs.symlinkSync('../../out.css', path.join(root, 'front', 'out.css'));
+	fs.symlinkSync('../shots', path.join(root, 'front', 'shots'));
+	fs.symlinkSync('../front', path.join(root, 'front', 'loop'));
+	assert.equal(at(), none, 'out of the root, into shots/ and a loop add nothing');
+	fs.symlinkSync('../kit/one.css', path.join(root, 'front', 'one.css'));
+	fs.symlinkSync('../kit', path.join(root, 'front', 'kit'));
+	const linked = at();
+	assert.notEqual(linked, none);
+	fs.writeFileSync(path.join(root, 'kit', 'one.css'), '2');
+	const edited = at();
+	assert.notEqual(edited, linked);
+	fs.writeFileSync(path.join(root, 'kit', 'a.css'), '2');
+	assert.notEqual(at(), edited);
+});

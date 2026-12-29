@@ -8,14 +8,14 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { open } from '../src/db.mjs';
 import { keep } from '../src/pictures.mjs';
-import { judgeReview, sealReview, roundWords, workHandover } from '../src/design-gate.mjs';
+import { judgeReview, sealReview, roundWords, stalePictures, workHandover } from '../src/design-gate.mjs';
 import { sourceOf } from '../cell/receiver/capture.mjs';
 
-const IDS = ['home', 'list', 'about'];
+const IDS = ['main', 'list', 'about'];
 const SCREENS = IDS.map(id => ({ id, name: id, what: `shows ${id}`, states: ['full'] }));
-const AREA = { product: IDS.map(id => ({ id })), changes: [{ screen: 'home' }], affects: [{ screen: 'list', because: 'home' }, { screen: 'about', because: 'home' }], requirements: ['the count is visible', 'no new colour'] };
-// `list` alone is affected by `home`; `about` is a second changed screen, so a fault of `list` leaves it alone.
-const SPLIT = { ...AREA, changes: [{ screen: 'home' }, { screen: 'about' }], affects: [{ screen: 'list', because: 'home' }] };
+const AREA = { product: IDS.map(id => ({ id })), changes: [{ screen: 'main' }], affects: [{ screen: 'list', because: 'main' }, { screen: 'about', because: 'main' }], requirements: ['the count is visible', 'no new colour'] };
+// `list` alone is affected by `main`; `about` is a second changed screen, so a fault of `list` leaves it alone.
+const SPLIT = { ...AREA, changes: [{ screen: 'main' }, { screen: 'about' }], affects: [{ screen: 'list', because: 'main' }] };
 const RUNBOOK = { steps: [{ id: 'review' }, { id: 'final' }] };
 
 function rig(area = SPLIT) {
@@ -54,20 +54,21 @@ const listFault = { screen: 'list', fault: 'the count is cut' };
 // Round 1 fails on `list`; round 2 redraws `list` alone.
 function twoRounds(w, fault = listFault) {
   const first = IDS.map(id => w.shoot(id, `${id} picture`));
-  const r1 = { brief: w.brief, draw: w.draw(first, { home: 'h1', list: 'l1', about: 'a1' }) };
+  const r1 = { brief: w.brief, draw: w.draw(first, { main: 'h1', list: 'l1', about: 'a1' }) };
   const msg = w.judge({ ...r1, review: failing(first, fault) });
   w.redo();
   w.put('list/index.html', 'list v2');
   const second = [first[0], w.shoot('list', 'list picture 2'), first[2]];
-  return { first, second, msg, r1, r2: { brief: w.brief, draw: w.draw(second, { home: 'h1', list: 'l2', about: 'a1' }) } };
+  return { first, second, msg, r1, r2: { brief: w.brief, draw: w.draw(second, { main: 'h1', list: 'l2', about: 'a1' }) } };
 }
 
-test('a send-back that names screens says to edit those alone, and keeps what was seen', () => {
+test('a send-back that names screens says to edit those alone, and keeps what was seen of the others', () => {
   const w = rig(), { first, msg, r1 } = twoRounds(w);
   assert.match(msg, /^The review failed \(list: the count is cut\)\./);
   assert.match(msg, /Edit only these screens: list\. Leave every other screen as it is, then run the capture command again: it retakes only what changed\./);
-  assert.deepEqual(w.notes()[0].seen, r1.draw.design.hashes);
-  assert.deepEqual(w.notes()[0].pages, { home: 'h1', list: 'l1', about: 'a1' });
+  const { [first[1]]: _, ...others } = r1.draw.design.hashes;
+  assert.deepEqual(w.notes()[0].seen, others);
+  assert.deepEqual(w.notes()[0].pages, { main: 'h1', list: 'l1', about: 'a1' });
   assert.doesNotMatch(w.judge({ ...r1, review: failing(first, 'flat all over') }), /Edit only/);
 });
 
@@ -76,8 +77,8 @@ test('a dropped direction is not told to edit screens, and what was seen before 
   w.judge({ ...r1, review: failing(first, listFault) });
   assert.doesNotMatch(w.judge({ ...r1, review: failing(first, listFault) }), /Edit only/);
   assert.equal(w.notes().at(-1).drop, true);
-  w.judge({ brief: w.brief, draw: r1.draw, review: failing([first[1]], listFault) });
-  assert.deepEqual(Object.keys(w.notes().at(-1).seen), [first[1]]);
+  w.judge({ brief: w.brief, draw: r1.draw, review: failing([first[2]], listFault) });
+  assert.deepEqual(Object.keys(w.notes().at(-1).seen), [first[2]]);
 });
 
 test('the second review opens only the faulty and affected pictures and says how many stand; the final pass is whole', () => {
@@ -90,7 +91,7 @@ test('the second review opens only the faulty and affected pictures and says how
   assert.match(review, /These 2 pictures did not change/);
   assert.match(review, /Earlier rounds named these faults[^\n]*\n- Design review 1[^\n]*list: the count is cut/);
   const final = roundWords(w.db, 'D#1', 'final', r2);
-  assert.match(final, /This is the last look[\s\S]*Changed screens: home; about\.[\s\S]*1\. the count is visible/);
+  assert.match(final, /This is the last look[\s\S]*Changed screens: main; about\.[\s\S]*1\. the count is visible/);
   assert.match(final, /Screens changed since the last failed review: list\./);
   assert.doesNotMatch(final, /Open these pictures/);
 });
@@ -114,7 +115,41 @@ test('an unmet requirement is a fault even when the reviewer passed', () => {
   assert.match(w.judge({ ...o, review: pass(pictures, { checked }) }), /requirement 2 is not met: no new colour/);
   assert.match(w.seal({ ...o, review: pass(pictures), final: pass(pictures, { checked }) }), /requirement 2 is not met/);
   w.judge({ ...o, review: pass(pictures, { checked, faults: [listFault] }) });
-  assert.deepEqual(w.notes().at(-1).faults, [{ screen: 'list', text: 'the count is cut' }]);
+  // It stands beside a fault the reviewer named, and the next review is whole.
+  assert.deepEqual(w.notes().at(-1).faults, [{ screen: 'list', text: 'the count is cut' }, { screen: null, text: 'requirement 2 is not met: no new colour' }]);
+  assert.equal(w.notes().at(-1).screens, undefined);
+  w.redo();
+  assert.match(roundWords(w.db, 'D#1', 'review', o), /Check the whole change area against each requirement/);
+});
+
+test('a faulty picture sent again unchanged needs a new review before it seals', () => {
+  const w = rig(), first = IDS.map(id => w.shoot(id, `${id} picture`)), o = { brief: w.brief, draw: w.draw(first) };
+  w.judge({ ...o, review: failing(first, listFault) });
+  assert.doesNotMatch(roundWords(w.db, 'D#1', 'final', o), /Screens changed since/);
+  assert.match(w.seal({ ...o, review: pass([first[0]]), final: pass([first[0]]) }), /did not cover: \S*list-[0-9a-f]{12}\/full-390\.png\)/);
+  // The engine sent that one back, so what the reviews covered stands.
+  assert.deepEqual(Object.keys(w.notes().at(-1).seen).sort(), [first[0], first[2]].sort());
+  assert.equal(w.seal({ ...o, review: pass([first[1]]), final: pass([first[1]]) }).pass, true);
+});
+
+test('a fault that names no screen leaves no picture covered, also none of an earlier round', () => {
+  const w = rig(), { second, r2 } = twoRounds(w);
+  assert.equal(Object.keys(w.notes()[0].seen).length, 2);
+  w.judge({ ...r2, review: failing([second[1]], listFault, 'flat all over') });
+  assert.deepEqual(w.notes()[1].seen, {});
+  assert.match(w.seal({ ...r2, review: pass([second[1]]), final: pass([second[1]]) }), /did not cover: .*main-.*about-/);
+});
+
+test('each named picture is judged by its own folder, so one in an older folder of a changed screen is stale', () => {
+  const w = rig(), old = w.shoot('list', 'before'), main = w.shoot('main', 'main');
+  w.put('list/index.html', 'list v2');
+  const now = w.shoot('list', 'after');
+  // The capture removes an older folder; a pictures commit from another machine brings the new one beside it.
+  assert.deepEqual(stalePictures(w.dir, { brief: w.brief }, [old, main, now]), [old]);
+  writeFileSync(join(w.dir, now), 'edited');
+  assert.deepEqual(stalePictures(w.dir, { brief: w.brief }, [main, now]), [now]);
+  w.put('shots/main-0123456789ab/facts.json', '{}');
+  assert.deepEqual(stalePictures(w.dir, { brief: w.brief }, ['.report/design/shots/main-0123456789ab/full-390.png', '.report/design/main/own.png']), []);
 });
 
 test('a reused picture seals on an earlier pass, and a picture no pass saw does not', () => {
@@ -151,7 +186,7 @@ test('a new session of a working step is told where the work stands', () => {
   assert.match(text, /- list: the count is cut/);
   assert.match(text, /Screens to edit: list\./);
   assert.match(text, /2 reviewed pictures stand\./);
-  assert.match(text, /Changed screens: home, about\.\nAffected screens: list\./);
+  assert.match(text, /Changed screens: main, about\.\nAffected screens: list\./);
   assert.ok(text.split('\n').length < 25);
   const built = workHandover(w.db, 'D#1', 'D', { brief: w.brief, seal: { pass: true, sealed: ['a', 'b', 'c'] } }, 'build');
   assert.doesNotMatch(built, /count is cut|Screens to edit/);

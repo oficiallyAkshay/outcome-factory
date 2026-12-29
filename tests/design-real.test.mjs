@@ -24,10 +24,101 @@ test('a. a hand-written mock of a saved page is refused', () => {
   assert.match(f[0].text, /^the page is a mock: it keeps \d+% of the running app's saved page saved\/main\.html\. Copy the saved page/);
 });
 
-test('a. a page rendered by a script is a mock too', () => {
+test('a. a small page that a script builds is not judged', () => {
   const d = dir0(); withSaved(d);
-  draw(d, 'main', '<body><div id="app"></div><script>document.body.innerHTML="<header class=\\"top nav\\"></header>"</script></body>');
+  for (const script of ['<script>document.body.innerHTML="<header></header>"</script>', '<script type="module" src="app.js"></script>']) {
+    draw(d, 'main', `<body><div id="app"></div>${script}</body>`);
+    assert.deepEqual(realFaults({ dir: d, screens: S, brief: change(), draw: {} }), [], script);
+  }
+  // a script that builds nothing does not excuse the mock
+  draw(d, 'main', '<body><div>hi</div><script>var a = 1;</script></body>');
   assert.match(realFaults({ dir: d, screens: S, brief: change(), draw: {} })[0].text, /is a mock/);
+});
+
+test('a. a copy whose class names all changed keeps its frame and passes', () => {
+  const d = dir0();
+  const many = SAVED.replace(/class="([^"]*)"/g, 'class="$1 p4 flex gap"');
+  withSaved(d, many);
+  draw(d, 'main', many.replace(/class="[^"]*"/g, 'class="h4sh"'));
+  assert.deepEqual(realFaults({ dir: d, screens: S, brief: change(), draw: {} }), []);
+});
+
+test('the path is read trimmed and in lower case', () => {
+  const d = dir0(); withSaved(d);
+  draw(d, 'main', '<body><div>hi</div></body>');
+  assert.match(realFaults({ dir: d, screens: S, brief: change({ path: ' Change\n' }), draw: {} })[0].text, /is a mock/);
+});
+
+test('the original case: a small hand-written mock with a generated checker and a picture with no source', () => {
+  const d = dir0(); withSaved(d);
+  put(d, '.report/design/main/avatar.png', big(40));
+  draw(d, 'main', '<style>.a{background:conic-gradient(#ccc 25%, #fff 0 50%, #ccc 0 75%, #fff 0) 0 0/20px 20px}</style><body><div class="a"><img src="avatar.png"></div></body>');
+  const f = realFaults({ dir: d, screens: S, brief: change(), draw: {} });
+  assert.equal(f.length, 3);
+  assert.match(f[0].text, /is a mock/);
+  assert.match(f[1].text, /^avatar\.png has no source/);
+  assert.match(f[2].text, /made-up pattern/);
+});
+
+test('b. a proven file is not refused for a word in its name or in its source', () => {
+  const d = dir0();
+  put(d, '.report/design/main/placeholder.png', big(40));
+  draw(d, 'main', '<body><img src="placeholder.png"></body>');
+  const ok = (from, tracked) => realFaults({ dir: d, screens: S, brief: { path: 'new' }, draw: { content: [{ file: 'placeholder.png', from }] }, tracked });
+  assert.deepEqual(ok('the placeholder of the app', () => true), []);
+  assert.deepEqual(ok('src/mock/placeholder.png'), []);
+  assert.deepEqual(ok('mock-avatar.png'), []);
+  assert.equal(ok('a placeholder').length, 1);
+  put(d, '.report/design/today/p.png', big(40));
+  assert.deepEqual(ok('mock'), []);
+});
+
+test('b. a reference the saved page or its css holds has a source', () => {
+  const d = dir0();
+  withSaved(d, `<link rel="stylesheet" href="main.css">${SAVED.replace('</main>', '<img src="/assets/logo.png?v=1"></main>')}`);
+  put(d, 'saved/main.css', '.h{background:url(hero.jpg)}');
+  draw(d, 'main', SAVED.replace('</main>', '<img src="assets/logo.png"><div style="background:url(hero.jpg)"></div></main>'));
+  assert.deepEqual(realFaults({ dir: d, screens: S, brief: change(), draw: {} }), []);
+});
+
+test('b. the label of an inlined picture is accepted as a content file', () => {
+  const d = dir0();
+  draw(d, 'main', `<body><img src="data:image/png;base64,${big(3000).toString('base64')}"></body>`);
+  const run = content => realFaults({ dir: d, screens: S, brief: { path: 'new' }, draw: { content } });
+  const label = /^(.*\(3000 bytes\)) has no source/.exec(run([])[0].text)[1];
+  assert.deepEqual(run([{ file: label, from: 'the running app' }]), []);
+});
+
+test('c. a gradient of any saved page or css under today/ is known', () => {
+  const d = dir0();
+  const a = 'repeating-linear-gradient(red 0 1px, blue 1px 2px)', b = 'repeating-radial-gradient(red 0 1px, blue 1px 2px)';
+  put(d, '.report/design/today/other/index.html', `<style>.a{background:${a}}</style>`);
+  put(d, '.report/design/today/other/app.css', `.b{background:${b}}`);
+  draw(d, 'main', `<style>.a{background:${a}}.b{background:${b}}</style><body></body>`);
+  assert.deepEqual(realFaults({ dir: d, screens: S, brief: { path: 'new' }, draw: {} }), []);
+});
+
+test('c. a css file that is tracked or copied from today/ is the app\'s own', () => {
+  const d = dir0();
+  const css = 'body{background:repeating-linear-gradient(red 0 1px, blue 1px 2px)}';
+  put(d, '.report/design/main/app.css', css);
+  draw(d, 'main', '<link rel="stylesheet" href="app.css"><body></body>');
+  const run = tracked => realFaults({ dir: d, screens: S, brief: { path: 'new' }, draw: {}, tracked });
+  assert.equal(run().length, 1);
+  assert.deepEqual(run(b => b.toString() === css), []);
+  put(d, '.report/design/today/app.bin', css);
+  assert.deepEqual(run(), []);
+});
+
+test('c. one conic gradient passes; a tiled one is refused and the refusal says how to declare the app\'s style', () => {
+  const d = dir0();
+  const run = css => { draw(d, 'main', `<style>${css}</style><body></body>`); return realFaults({ dir: d, screens: S, brief: { path: 'new' }, draw: {} }); };
+  const ring = 'background:conic-gradient(red 70%, #eee 0)';
+  assert.deepEqual(run(`.ring{${ring}}`), []);
+  assert.deepEqual(run(`.ring{${ring} center / 100% no-repeat; background-repeat: no-repeat; background-size: cover}`), []);
+  for (const tile of ['background-size: 20px 20px', 'background-repeat: repeat']) assert.equal(run(`.a{${ring}; ${tile}}`).length, 1, tile);
+  const [f] = run(`.a{${ring} 0 0 / 20px 20px}`);
+  assert.ok(f.text.endsWith('declared in design.content as {"file":"css","from":"<repository file>"}'));
 });
 
 test('a. a real page copied and changed a little passes', () => {
@@ -113,14 +204,14 @@ test('b. a data: picture over 1 KB needs a source; a small one and the saved pag
   assert.deepEqual(realFaults({ dir: d, screens: S, brief: change(), draw: {} }).filter(x => /source/.test(x.text)), []);
 });
 
-test('c. a conic or repeating gradient is refused on any path, and passes when the saved page has it or css is declared real', () => {
+test('c. a repeating gradient is refused on any path, and passes when the saved page has it or css is declared real', () => {
   const d = dir0();
   const css = 'background: repeating-linear-gradient(45deg, #ccc 0 10px, #fff 10px 20px)';
   draw(d, 'main', `<style>.a{${css}}</style><body></body>`);
   for (const path of ['new', 'audit', undefined]) {
     const f = realFaults({ dir: d, screens: S, brief: { path }, draw: {} });
     assert.equal(f.length, 1);
-    assert.match(f[0].text, /^a made-up pattern stands in as a background \(repeating-linear-gradient\(45deg, #ccc 0 10px, #fff 10px 20px\)\)\. Show the app's real or test content$/);
+    assert.match(f[0].text, /^a made-up pattern stands in as a background \(repeating-linear-gradient\(45deg, #ccc 0 10px, #fff 10px 20px\)\)\. Show the app's real or test content\./);
   }
   assert.deepEqual(realFaults({ dir: d, screens: S, brief: { path: 'new' }, draw: { content: [{ file: 'css', from: 'copied from the running app css' }] } }), []);
   assert.equal(realFaults({ dir: d, screens: S, brief: { path: 'new' }, draw: { content: [{ file: 'css', from: 'placeholder' }] } }).length, 1);
@@ -147,7 +238,7 @@ test('c. layered gradients are refused only for a change; a page of the app\'s o
 
 test('c. also reads the shared css', () => {
   const d = dir0();
-  put(d, '.report/design/shared/base.css', 'body{background:conic-gradient(red,blue)}');
+  put(d, '.report/design/shared/base.css', 'body{background:repeating-conic-gradient(red 0 10%,blue 0 20%)}');
   draw(d, 'main', '<body></body>');
   assert.match(realFaults({ dir: d, screens: S, brief: {}, draw: {} })[0].text, /made-up pattern/);
 });
@@ -162,7 +253,7 @@ test('a declared app render passes whole: copied page, today picture named in co
 
 test('faults come worst first per screen', () => {
   const d = dir0(); withSaved(d);
-  draw(d, 'main', '<style>.a{background:conic-gradient(red,blue)}</style><img src="x.png">');
+  draw(d, 'main', '<style>.a{background:repeating-conic-gradient(red 0 10%,blue 0 20%)}</style><img src="x.png">');
   const f = realFaults({ dir: d, screens: S, brief: change(), draw: {} });
   assert.deepEqual(f.map(x => /mock/.test(x.text) ? 'a' : /source/.test(x.text) ? 'b' : 'c'), ['a', 'b', 'c']);
 });

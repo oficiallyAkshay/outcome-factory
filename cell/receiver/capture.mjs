@@ -537,38 +537,77 @@ function folderHash(dir) {
 	return h.digest('hex').slice(0, 12);
 }
 
-// Everything that can change how a screen looks: its own folder, the shared one, its day's folder and the folders of the screens it names.
-// A folder that is missing adds nothing; a link is not followed.
-export function sourceOf(root, { id, from = [] }) {
-	const h = createHash('sha256');
-	const walk = (base, rel = '') => {
-		let found = [];
-		try {
-			for (const e of fs.readdirSync(path.join(base, rel), { withFileTypes: true })) {
-				const next = rel ? `${rel}/${e.name}` : e.name;
-				if (e.isDirectory()) found = found.concat(walk(base, next));
-				else if (e.isFile()) found.push(next);
-			}
-		} catch { /* a folder that is not there */ }
-		return found;
-	};
-	for (const label of new Set([id, 'shared', `today/${id}`, ...sorted(from)])) {
-		const base = path.join(root, label);
-		for (const name of sorted(walk(base))) {
-			const bytes = fs.readFileSync(path.join(base, name));
-			h.update(`${label}/${name}\0${bytes.length}\0`).update(bytes);
-		}
+// The addresses a page or a style names: what its tags load, and url() and @import of its css. A link to another page (<a>) loads nothing.
+const NAMES = /\.(?:html?|css|svg)$/i;
+function namedIn(text) {
+	const out = [], said = m => m.slice(1).find(v => v !== undefined) ?? '';
+	for (const [tag] of text.matchAll(/<(?:link|script|img|source|image|use|input|iframe|embed|video|audio)\s[^>]*>/gi)) {
+		for (const m of tag.matchAll(/\s(?:src|href|poster)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/gi)) out.push(said(m));
+		for (const m of tag.matchAll(/\ssrcset\s*=\s*(?:"([^"]*)"|'([^']*)')/gi)) out.push(...said(m).split(',').map(v => v.trim().split(/\s/)[0]));
 	}
-	return h.digest('hex').slice(0, 16);
+	for (const m of text.matchAll(/\burl\(\s*(?:"([^"]*)"|'([^']*)'|([^)\s"']*))\s*\)/gi)) out.push(said(m));
+	for (const m of text.matchAll(/@import\s*(?:"([^"]*)"|'([^']*)')/gi)) out.push(said(m));
+	return out.map(v => v.replaceAll('&amp;', '&'));
 }
 
-// The newest folder of a screen's pictures. `current`: its facts name this source and no picture was edited since it was written.
-export function shotsOf(root, { id, from = [] }) {
+// Everything that can change how a screen looks: its own folder, the shared one, its day's folder and the folders of the screens it names,
+// the loose files beside those folders, and each file elsewhere under `root` that a page or a style of those folders names, or one named
+// there. A link counts with what it leads to, as the server gives it. What is missing, leads out of `root` or lies in shots/ adds nothing.
+// Every name is relative to `root`, so another machine gets the same value.
+export function sourceOf(root, { id, from = [] }) {
+	const h = createHash('sha256'), done = new Set(), end = () => h.digest('hex').slice(0, 16);
+	let top;
+	try { top = fs.realpathSync(root); } catch { return end(); }
+	const shots = path.join(top, 'shots');
+	const real = rel => {
+		try { const at = fs.realpathSync(path.join(top, rel)); return inside(top, at) && at !== shots && !inside(shots, at) ? at : null; } catch { return null; }
+	};
+	const isFile = at => { try { return fs.statSync(at).isFile(); } catch { return false; } };
+	const list = dir => { try { return fs.readdirSync(dir).filter(n => n !== '.DS_Store'); } catch { return []; } };
+	// `up`: the folders above, so a link to one of them ends the walk.
+	const walk = (rel, up = []) => {
+		const at = real(rel);
+		if (!at || up.includes(at)) return [];
+		return isFile(at) ? [rel] : list(at).flatMap(n => walk(`${rel}/${n}`, [...up, at]));
+	};
+	const add = rel => {
+		if (done.has(rel)) return;
+		done.add(rel);
+		const bytes = fs.readFileSync(path.join(top, rel));
+		h.update(`${rel}\0${bytes.length}\0`).update(bytes);
+	};
+	const open = [...new Set([id, 'shared', `today/${id}`, ...sorted(from)])].flatMap(label => sorted(walk(label)));
+	open.forEach(add);
+	for (const name of sorted(list(top))) { const at = real(name); if (at && isFile(at)) add(name); }
+	// Each file is followed once from each folder it is named in: a loop of links ends.
+	const followed = new Set();
+	for (const rel of open) {
+		if (!NAMES.test(rel)) continue;
+		const key = `${real(rel)}\0${real(path.posix.dirname(rel))}`;
+		if (followed.has(key)) continue;
+		followed.add(key);
+		for (const name of namedIn(fs.readFileSync(path.join(top, rel), 'utf8'))) {
+			let to;
+			try {
+				const url = new URL(name, `http://root.invalid/${rel.split('/').map(encodeURIComponent).join('/')}`);
+				if (url.host !== 'root.invalid') continue;
+				to = decodeURIComponent(url.pathname).slice(1);
+			} catch { continue; /* no address */ }
+			const at = real(to);
+			if (at && isFile(at)) { add(to); open.push(to); }
+		}
+	}
+	return end();
+}
+
+// The newest folder of a screen's pictures, or the one called `want`. `current`: its facts name this source and no picture was edited
+// since it was written.
+export function shotsOf(root, { id, from = [] }, want = null) {
 	const shots = path.join(root, 'shots');
 	let names = [];
 	try { names = fs.readdirSync(shots).filter(n => n.startsWith(`${id}-`) && /^[0-9a-f]{12}$/.test(n.slice(id.length + 1))); } catch { /* no shots */ }
 	const mtime = n => { try { return fs.statSync(path.join(shots, n)).mtimeMs; } catch { return 0; } };
-	const name = names.sort((a, b) => mtime(b) - mtime(a) || (a < b ? 1 : -1))[0];
+	const name = want ?? names.sort((a, b) => mtime(b) - mtime(a) || (a < b ? 1 : -1))[0];
 	if (!name) return null;
 	const dir = path.resolve(shots, name);
 	let source = null, same = false;
@@ -622,10 +661,12 @@ export async function capture(spec, { cwd = process.cwd(), chrome, env = process
 	} catch { return none(spec.screens, `no folder at ${spec.root}`); }
 	const shots = path.join(root, 'shots');
 	try { if (!fs.lstatSync(shots).isDirectory()) return none(spec.screens, `${spec.root}/shots is not a folder`); } catch { /* made below */ }
-	const jobs = [], failed = [], reuse = new Map();
+	const jobs = [], failed = [], reuse = new Map(), sources = new Map();
 	for (const s of spec.screens) {
 		let there = false;
 		try { const real = fs.realpathSync(path.join(root, s.id, 'index.html')); there = inside(root, real) && fs.statSync(real).isFile(); } catch { /* no page */ }
+		// Read before the page loads: an edit while the pictures are taken makes them old.
+		if (there) sources.set(s.id, sourceOf(root, s));
 		// A screen whose source is unchanged keeps its pictures, when every asked one is there.
 		const old = there && shotsOf(root, s);
 		if (old?.current) {
@@ -697,7 +738,7 @@ export async function capture(spec, { cwd = process.cwd(), chrome, env = process
 		const measured = JSON.parse(JSON.stringify(states).replaceAll(origin, '').replaceAll(new URL(origin).host, 'local'));
 		// The faults are in the file too, so a reader of the folder alone has them.
 		const faults = faultsOf(measured);
-		const facts = JSON.stringify({ id: s.id, source: sourceOf(root, s), faults, states: measured }, null, 1);
+		const facts = JSON.stringify({ id: s.id, source: sources.get(s.id), faults, states: measured }, null, 1);
 		fs.mkdirSync(shots, { recursive: true });
 		const dir = path.posix.join(spec.root, 'shots', save(shots, s.id, [...files, ['facts.json', `${facts}\n`]]));
 		screens.push({ id: s.id, dir, pictures: files.map(([name]) => `${dir}/${name}`), faults, reused: false });

@@ -6,10 +6,12 @@
 //   draw   design.pictures [path], design.direction; the engine adds design.hashes { path: hash } and design.pages { screen: hash }
 //   review design.pass, design.reviewed [path], design.faults [{ screen, fault } or text], design.minor [text], design.notRun [name]
 //          (a fresh agent that did not draw; only a fault stops the pass, the build fixes the minor ones; a check that could not
-//          run stops it too), design.checked [{ requirement, met }]: an unmet requirement is a fault
+//          run stops it too), design.checked [{ requirement, result }]: an unmet requirement is always
+//          one more fault, and it names no screen, so the next review is whole
 //   judged a failed review goes back to the drawing, each fault to its screen (a code step, design.judged). Its `design-fail:`
-//          note keeps `seen` { path: hash }, the pictures covered since the last drop, and `pages`, so the next review opens only
-//          what a fault or a change touched
+//          note keeps `seen` { path: hash }, the pictures covered since the last drop, without those of a faulted screen (none
+//          when a fault names no screen: each needs a new review), and `pages`, so the next review opens only what a fault or a
+//          change touched
 //   final  one more full pass by a fresh agent over all screens, after the last fix; the same fields as review
 //   seal   the engine hashes the pictures the passes reviewed: an unchanged picture stays covered (a code step, src/steps.mjs design.seal)
 // A question about a look is refused unless the run holds the brief, the board and a seal whose hashes hold every picture of the
@@ -45,14 +47,20 @@ export const failedReviews = (db, run, ticket) => db.entries(ticket, 'note').fil
 export const carried = note => (note && !note.drop ? note.seen ?? {} : {});
 // The drawn screens and the change area the brief gave them.
 export const areaFor = outputs => { const screens = screensOf(outputs); return { screens, area: areaOf(outputs, screens) }; };
-// The named pictures whose page, style or source changed after they were taken: each needs a new picture. A picture the engine's capture
-// did not take has no source on record and is not judged here.
+// A picture of the capture: its folder and the screen in that folder's name.
+const SHOT = /(?:^|\/)shots\/(([^/]+)-[0-9a-f]{12})\//;
+const screenIn = p => SHOT.exec(String(p))?.[2] ?? /\.report\/design\/([^/]+)\//.exec(String(p))?.[1] ?? null;
+// The named pictures whose page, style or source changed after they were taken: each needs a new picture. Each is judged by the folder it
+// is in, so one in an older folder is found too. A picture the engine's capture did not take has no source on record and is not judged here.
 export function stalePictures(dir, outputs, pictures = []) {
   if (!dir) return [];
   const { screens, area } = areaFor(outputs), root = join(dir, '.report', 'design');
-  return sourcesFor(screens, area).flatMap(s => {
-    const shot = shotsOf(root, s);
-    return shot?.source && !shot.current ? pictures.filter(p => String(p).includes(`shots/${shot.name}/`)) : [];
+  const specs = new Map(sourcesFor(screens, area).map(s => [s.id, s])), old = new Map();
+  return pictures.filter(p => {
+    const [, name, id] = SHOT.exec(String(p)) ?? [];
+    if (!specs.has(id)) return false;
+    if (!old.has(name)) { const shot = shotsOf(root, specs.get(id), name); old.set(name, !!shot.source && !shot.current); }
+    return old.get(name);
   });
 }
 // A design runbook that builds the pick and checks it. An older one does neither.
@@ -302,10 +310,11 @@ export function ownerWords(db, ticket) {
 export function changedSince(outputs, note) {
   if (!note?.seen) return [];
   const draw = partOf(outputs, 'draw'), { screens } = areaFor(outputs);
-  // With no screen in scope, what reviewScope opens is the pictures that review did not see.
-  const fresh = reviewScope({ screens, drawn: draw.hashes ?? {}, before: note.seen, faulted: [] }).open;
+  // With no screen in scope, what reviewScope opens is the pictures that `seen` lacks. It lacks those of a faulted screen also when they
+  // are the same, so that screen is judged by its page alone.
+  const fresh = reviewScope({ screens, drawn: draw.hashes ?? {}, before: note.seen, faulted: [] }).open, had = new Set(Object.keys(note.seen).map(screenIn));
   return screens.map(s => s.id).filter(id => (note.pages?.[id] && draw.pages?.[id] !== note.pages[id])
-    || fresh.some(p => new RegExp(`(?:shots/${id}-[0-9a-f]{12}|\\.report/design/${id})/`).test(p)));
+    || ((had.has(id) || note.screens?.includes(id) === false) && fresh.some(p => screenIn(p) === id)));
 }
 
 // What a design step reads besides the ticket. The review and the final pass: what to open. The first review and the final pass take
@@ -327,9 +336,10 @@ export function roundWords(db, run, step, outputs = {}) {
   if ((step !== 'review' && step !== 'final') || !db?.entries) return '';
   const ticket = db.run(run)?.ticket, failed = failedReviews(db, run, ticket), newest = failed.at(-1);
   const { screens, area } = areaFor(outputs), hashes = partOf(outputs, 'draw').hashes ?? {};
-  // Only a redraw that the newest failed review alone sent back is scoped: a drop or the owner's later words open everything.
+  // Only a redraw that the newest failed review alone sent back, each fault with its screen, is scoped: a drop, a fault that names no
+  // screen or the owner's later words open everything.
   const sent = step === 'review' && Object.keys(hashes).length ? redrawOf(db, run, ticket) : null;
-  const scope = reviewScope({ area, screens, drawn: hashes, before: sent && !sent.drop ? sent.seen : null, faulted: sent?.screens ?? null });
+  const scope = reviewScope({ area, screens, drawn: hashes, before: sent?.screens && !sent.drop ? sent.seen : null, faulted: sent?.screens ?? null });
   const changed = changedSince(outputs, newest);
   const earlier = failed.slice(-EARLIER_MAX).map(e => e.text);
   return [
@@ -363,8 +373,8 @@ function coveredBy(db, { outputs, dir }, reviewed) {
 
 // A failed review goes back to the draw step, with a note that names the faults and their screens. After DROP_AFTER failed reviews
 // of one direction the send-back says to drop it, unless the owner has answered a look question of this ticket: then the layout he
-// saw stays.
-function sendBack(db, { outputs, ticket, run, dir }, why, faults = [], reviewed = []) {
+// saw stays. `held`: the pass itself found nothing, the engine sends the drawing back, so what was reviewed stays covered.
+function sendBack(db, { outputs, ticket, run, dir }, why, faults = [], reviewed = [], held = false) {
   const direction = String(partOf(outputs, 'draw').direction ?? partOf(outputs, 'review').direction ?? 'direction').slice(0, 60);
   const notes = () => failedReviews(db, run, ticket.id);
   const key = `design-fail:${run}:${direction}`;
@@ -372,7 +382,9 @@ function sendBack(db, { outputs, ticket, run, dir }, why, faults = [], reviewed 
   const last = lastLook(db, ticket.id), saw = !!last && !last.q.approval && last.a.body?.note !== DECIDED;
   const screens = faults.length && faults.every(f => f.screen) ? [...new Set(faults.map(f => f.screen))] : null;
   const drop = n >= DROP_AFTER && !saw;
-  const seen = { ...carried(notes().at(-1)), ...coveredBy(db, { outputs, dir }, reviewed) };
+  // A picture with a fault is not covered, though a pass saw it: sent again unchanged it needs a new review.
+  const clean = new Set(screensOf(outputs).map(s => s.id).filter(id => screens && !screens.includes(id)));
+  const seen = Object.fromEntries(Object.entries({ ...carried(notes().at(-1)), ...coveredBy(db, { outputs, dir }, reviewed) }).filter(([p]) => held || clean.has(screenIn(p))));
   db.addEntry({ ticket: ticket.id, kind: 'note', key: `${key}:${n}`, body: { text: `Design review ${n} of direction "${direction}" failed: ${why}`,
     direction, round: notes().length + 1, faults, ...(screens && { screens }), ...(drop && { drop: true }), seen, pages: { ...partOf(outputs, 'draw').pages } } });
   let msg = n < DROP_AFTER ? `The review failed (${why}). Fix every fault it names, draw again, and the review runs again on a fresh agent.`
@@ -386,11 +398,11 @@ function sendBack(db, { outputs, ticket, run, dir }, why, faults = [], reviewed 
 // The verdict of one pass: sent back to draw unless it passed and names a reviewed picture.
 function passOf(db, at, step) {
   const d = partOf(at.outputs, step), faults = faultsOf(d.faults, at.outputs);
-  // A requirement the reviewer found unmet is a fault, whatever it wrote in `pass`.
+  // A requirement the reviewer found unmet is a fault, whatever it wrote in `pass` and whatever else it named.
   const unmet = unmetOf(areaFor(at.outputs).area, d.checked);
-  if (!faults.length) faults.push(...unmet.map(r => ({ screen: null, text: `requirement ${r.n} is not met: ${r.text}` })));
+  faults.push(...unmet.map(r => ({ screen: null, text: `requirement ${r.n} is not met: ${r.text}` })));
   if (d.pass !== true || unmet.length) sendBack(db, at, faults.map(faultLine).join('; ') || 'it did not pass', faults, d.reviewed);
-  if (!list(d.reviewed).length) sendBack(db, at, 'it names no picture it reviewed');
+  if (!list(d.reviewed).length) sendBack(db, at, 'it names no picture it reviewed', [], [], true);
   return d;
 }
 
@@ -449,7 +461,7 @@ export function sealReview(db, { dir, outputs, ticket, run, runbook }) {
   const at = { outputs, ticket, run, dir }, rev = passOf(db, at, last);
   const draw = partOf(outputs, 'draw');
   const direction = String(draw.direction ?? rev.direction ?? 'direction').slice(0, 60);
-  const back = why => sendBack(db, at, why, [], rev.reviewed);
+  const back = why => sendBack(db, at, why, [], rev.reviewed, true);
   const drawn = list(draw.pictures), reviewed = list(rev.reviewed);
   const hash = p => keep(db, dir, p)?.hash ?? null;
   const reviewedHash = reviewed.map(hash), drawnHash = drawn.map(hash);
