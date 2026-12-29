@@ -82,6 +82,8 @@ export function noteProof(db, ticket, at, proof) {
 
 const doneAgent = c => c.step.kind === 'agent' && c.out?.status === 'done';
 const laterSteps = c => c.runbook.steps.slice(c.runbook.steps.findIndex(s => s.id === c.step.id) + 1);
+// A step of a design run that comes before its build (the audit step aside): it builds nothing, so nothing a build owes is asked of it.
+const beforeBuild = c => isDesign(c.runbook) && !auditStep(c.runbook, c.step) && laterSteps(c).some(x => x.id === 'build');
 // The step after which this step's work is on main, or null: what a build must bring is asked of it here. A step that only lands was asked before.
 const pushAfter = c => onlyLands(c.step, c.outputs) || auditStep(c.runbook, c.step) ? null : landsLater(c.runbook, c.step);
 // 'yes' or 'no' at the audit step of a design run (its findings go to the owner, or the run files them), null anywhere else.
@@ -165,7 +167,7 @@ async function seenRead(c) {
   const { db, run, step, out, ticket, adapters } = c;
   c.seen = null;
   // A design run builds after its pictures are approved: a step before the build has no built app to show, whatever the branch holds.
-  if (isDesign(c.runbook) && laterSteps(c).some(x => x.id === 'build')) return GO;
+  if (beforeBuild(c)) return GO;
   const gave = db.runInputs(run).some(i => i.step === step.id && i.role === 'screens');
   const pushAt = doneAgent(c) && out.noChange !== true && !Array.isArray(out.findings) ? pushAfter(c) : null;
   if (!pushAt) return GO;
@@ -357,7 +359,7 @@ function noFindingsNote(c) {
 // closes when its work merges, and the line's proof reads what is left (src/look-again.mjs). It is noted on the ticket, never sent back.
 async function undoneBack(c) {
   const reviews = laterSteps(c).some(x => x.run === 'outcome.apply');
-  const self = nowTicket(c), mine = c.step.kind === 'agent' && !c.required && !reviews;
+  const self = nowTicket(c), mine = c.step.kind === 'agent' && !c.required && !reviews && !beforeBuild(c);
   // A part marked skipped on an answer of the owner is no open part: a note is written, no ticket is filed (recordSkips).
   const skips = mine ? skippedParts(c.db, self, c.out) : [];
   // A last live check is no undone part: the proof check of this ticket makes it after the merge (src/live-check.mjs).
