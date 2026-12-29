@@ -1,0 +1,1 @@
+`outcome-factory chats check cases` now reads the artifact `chat-results` (`chat-results.json`) that the app's chat-cases workflow publishes, takes the case list from that file, and needs no setting: the app repository defaults to the engine repository's name with `-web`, under the same owner. `chat.cases.list` is no longer read.
