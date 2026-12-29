@@ -136,6 +136,15 @@ export function createSampler({ read, peek, now = Date.now, sleep = timeSleep, p
     s.behindSince = d > 0 && s.heldChange < full.change ? since : null; // equal rows are current, whatever the change number
     const r = judge({ differences: d, heldChange: s.heldChange, boardChange: full.change, behindSince: s.behindSince, now: now(), info: d > 0 ? describeDifferences(s.held, full.rows, isNewer(full)) : null });
     s.last = full.change;
+    // A first difference that stands while the held board is at the read's change number is healed, as a window heals itself: the held board is read again and the reading is kept as good,
+    // with its rows named. Killing the front process on one such difference is what kept the alarm coming back, each patch excusing one
+    // more kind of row. A real stream fault differs again in the next sample, with no clean one between, and that is the bad reading.
+    if (d === 0) s.healed = false;
+    else if (!s.healed && s.heldChange >= full.change) {
+      s.healed = true;
+      await s.fill();
+      return { ...r, ok: true, healed: true, detail: `healed: ${r.detail}` };
+    }
     return r;
   };
   return s;
