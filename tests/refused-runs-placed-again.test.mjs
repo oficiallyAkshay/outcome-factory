@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
-import { failPlace, placesLeft, placeAnew, failedAt } from '../adapters/agent/cells.mjs';
+import { failPlace, placesLeft, placeAnew, failedAt, liftedCases, LIFTED } from '../adapters/agent/cells.mjs';
 import { OTHER } from '../src/sheets.mjs';
 
 const far = { slots: 1, has: { here: ['engine', 'mac'], other: [], cells: [] } };
@@ -38,4 +38,40 @@ test('placeAnew clears the refusals of each waiting run of a ticket and no other
   assert.deepEqual(ids.sort(), waiting.sort());
   for (const id of ids) assert.deepEqual(failedAt(db, id), []);
   assert.deepEqual(placesLeft(db, 'T-1#1', far), ['other']);
+});
+
+const lifted = db => liftedCases(db);
+
+test('a lifted refusal writes one ok case, and the count in a row is 1', () => {
+  const db = rig();
+  failPlace(db, 'T-1#1', 'no browser', far, { at: 'other', needs: ['signed-in-browser'] });
+  placesLeft(db, 'T-1#1', far);
+  assert.deepEqual(lifted(db), { inARow: 0, cases: [] }, 'a report that lacks it lifts nothing');
+  sheet(db, { browser: true });
+  placesLeft(db, 'T-1#1', far); placesLeft(db, 'T-1#1', far);
+  assert.deepEqual(lifted(db), { inARow: 1, cases: [{ run: 'T-1#1', ticket: 'T-1', machine: 'other', needs: ['signed-in-browser'], ok: true }] });
+});
+
+test('a run still held from the machine writes ok false and ends the row', () => {
+  const db = rig();
+  failPlace(db, 'T-1#1', 'no browser', far, { at: 'other', needs: ['signed-in-browser'] });
+  sheet(db, { browser: true });
+  placesLeft(db, 'T-1#1', far);
+  db.startRun({ id: 'T-1#2', ticket: 'T-1', job: 'build', lane: 'x', owner: 'me' });
+  const held = { ...far, slots: 0 };
+  failPlace(db, 'T-1#2', 'no browser', held, { at: 'other', needs: ['signed-in-browser'] });
+  db.kvJson(`${LIFTED}T-1#1:other`, { ...db.kvJson(`${LIFTED}T-1#1:other`), liftedAt: 1 });
+  placesLeft(db, 'T-1#2', held);
+  const got = lifted(db);
+  assert.equal(got.cases[0].run, 'T-1#2');
+  assert.equal(got.cases[0].ok, false);
+  assert.equal(got.inARow, 0);
+});
+
+test('a refusal with no named lack writes no case', () => {
+  const db = rig();
+  failPlace(db, 'T-1#1', 'broke', far, { at: 'other' });
+  sheet(db, { browser: true });
+  placesLeft(db, 'T-1#1', far);
+  assert.deepEqual(lifted(db), { inARow: 0, cases: [] });
 });

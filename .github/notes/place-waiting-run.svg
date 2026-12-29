@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 384" width="640" height="384" role="img" aria-label="A waiting run goes to a machine again after one command">
+<title>A waiting run goes to a machine again after one command</title>
+<defs><pattern id="dots" width="16" height="16" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r="1" fill="rgba(255,255,255,.08)"/></pattern></defs>
+<rect width="640" height="384" fill="#0D1117"/><rect width="640" height="384" fill="url(#dots)"/>
+<g font-family="Inter, -apple-system, Segoe UI, sans-serif">
+<rect x="48.5" y="136.5" width="150" height="112" rx="10" fill="#18191b" stroke="#34343A"/>
+<text x="123" y="186" font-size="16" font-weight="600" fill="#e6e6e6" text-anchor="middle">Waiting run</text>
+<rect x="78" y="206" width="90" height="8" rx="4" fill="#2a2c31"/>
+<rect x="245.5" y="152.5" width="150" height="80" rx="10" fill="#18191b" stroke="#34343A"/>
+<text x="320" y="199" font-size="14" fill="#e6e6e6" text-anchor="middle">place T-1</text>
+<path d="M199 192 H245" stroke="#454850" stroke-width="2" fill="none"/>
+<path d="M396 192 H442" stroke="#E0A458" stroke-width="2" fill="none"/>
+<rect x="442.5" y="136.5" width="150" height="112" rx="10" fill="#18191b" stroke="#34343A"/>
+<text x="517" y="186" font-size="16" font-weight="600" fill="#e6e6e6" text-anchor="middle">Machine</text>
+<rect x="472" y="206" width="90" height="8" rx="4" fill="#E0A458"/>
+</g>
+</svg>
