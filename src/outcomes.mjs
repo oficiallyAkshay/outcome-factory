@@ -74,15 +74,18 @@ export function isOutcomeHead(t, runbooks = {}) {
 export function keyLines(db, opts = {}) {
   // It reads tickets and lines only (and its own keyed: marks), so a pass after one that wrote nothing, with neither table written
   // since, would write nothing too: the read view keeps that pass until one of them changes (each tick asks, a job's step writes neither).
-  return db.viewMemo ? db.viewMemo(`keyLines:${opts.parentJob ?? REVIEW_JOB}`, ['tickets', 'lines'], () => keyAll(db, opts)) : keyAll(db, opts);
+  // `limit` is the most writes one call makes: a call that reaches it answers 'more', and the caller lets the waiting requests run and
+  // calls again. Stamping a whole board at once held every save for about a second (6,400 tickets, 2026-12-28).
+  return db.viewMemo ? db.viewMemo(`keyLines:${opts.parentJob ?? REVIEW_JOB}:${opts.limit ?? 0}`, ['tickets', 'lines'], () => keyAll(db, opts)) : keyAll(db, opts);
 }
-function keyAll(db, { parentJob = REVIEW_JOB } = {}) {
+function keyAll(db, { parentJob = REVIEW_JOB, limit = Infinity } = {}) {
+  let writes = 0;
   const all = db.tickets(), parents = new Set(all.map(t => t.parent).filter(Boolean));
   for (const t of all) {
     if (settled(t) || isGate(t) || !(parents.has(t.id) || t.job === parentJob)) continue;
     if (!db.lines(t.id).length) continue;
     const body = stampKeys(t.body);
-    if (body !== t.body) db.rebody(t.id, body);
+    if (body !== t.body) { db.rebody(t.id, body); if (++writes >= limit) return 'more'; }
   }
   let v = db.board(); // the shared rows as of the last write, read again after each write here: read only
   for (const { id } of all) {
@@ -93,6 +96,7 @@ function keyAll(db, { parentJob = REVIEW_JOB } = {}) {
     db.retitle(id, withKey(t.title, key));
     db.kv(`keyed:${id}`, '1');
     v = db.board();
+    if (++writes >= limit) return 'more';
   }
   return true;
 }
