@@ -21,7 +21,7 @@ A brief that lists one screen, or none, is drawn by one agent, as before.
 
 ## One capture
 
-A screen is the page `.report/design/<id>/index.html`, and it answers `?state=<name>` for each listed state. The drawing helpers are told these names. The step's agent runs `node "$OF_CAPTURE"` once for all screens (`cell/receiver/capture.mjs`). It saves a picture of each state at 390, 768 and 1500 wide under `.report/design/shots/`, with the faults a machine can measure. A newer capture of a screen replaces its older one.
+A screen is the page `.report/design/<id>/index.html`, and it answers `?state=<name>` for each listed state. The drawing helpers are told these names. The step's agent runs `node "$OF_CAPTURE"` once for all screens (`cell/receiver/capture.mjs`). It saves a picture of each state at 390 and 1500 wide under `.report/design/shots/`, with the faults a machine can measure. A newer capture of a screen replaces its older one.
 
 A capture that cannot run, for example where there is no browser, loses nothing: the drawn pages stay, and the agent takes the pictures itself and says why.
 

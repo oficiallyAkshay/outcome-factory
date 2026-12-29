@@ -5,7 +5,7 @@ const SCREENS_MAX = 40;
 const DIR = '.report/design';
 const SHARED = `${DIR}/shared`;
 const STATES_MAX = 12;
-const WIDTHS = [390, 768, 1500];
+const WIDTHS = [390, 1500];
 
 const text = v => typeof v === 'string' && v.trim().length > 0;
 

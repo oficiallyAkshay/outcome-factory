@@ -24,7 +24,7 @@ const tmp = () => mkdtempSync(join(tmpdir(), 'of-fan-'));
 const screen = (id, name = id) => ({ id, name, what: `shows ${name}`, states: ['full', 'empty'] });
 const outputs = (screens = [screen('home', 'Home'), screen('list', 'List'), screen('set', 'Settings')]) => ({ brief: { result: 'a quiet board', design: { brief: { rules: ['r.md'] }, screens } } });
 const CAPTURE = join(ROOT, 'cell', 'receiver', 'capture.mjs');
-const commandOf = (...ids) => `echo '{"root":".report/design","screens":[${ids.map(id => `{"id":"${id}","states":["full","empty"]}`).join(',')}],"widths":[390,768,1500]}' | node "$OF_CAPTURE"`;
+const commandOf = (...ids) => `echo '{"root":".report/design","screens":[${ids.map(id => `{"id":"${id}","states":["full","empty"]}`).join(',')}],"widths":[390,1500]}' | node "$OF_CAPTURE"`;
 const DONE = 'RESULT: {"status":"done","result":"drew it","design":{"direction":"quiet","pictures":["a.png"]}}';
 
 test('planFan gives the style helper and one helper for each screen, each in its own folder', () => {
