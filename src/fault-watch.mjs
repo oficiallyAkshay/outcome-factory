@@ -306,6 +306,23 @@ export function sendFixBack(db, fix, { revert = null, record, text, then = null 
   });
 }
 
+// The first look at every fault fix still open that merged: one the running engine holds ends at once, whatever shape its record has
+// (a wait stored by an older rule is dropped: the fix ends, and the wait of its run passes at its next look). A fix not held yet is looked
+// at again each tick through `checkHeld`, and ends when the engine holds it.
+export async function endHeldFixes(db, adapters = {}, { policy = DEFAULT_POLICY, version = VERSION, holds = inCheckout } = {}) {
+  let n = 0;
+  for (const fix of faultFixes(db)) {
+    const t = db.ticket(fix);
+    if (!t || ended(t) || endOf(db, fix) || !mergeOf(db, fix)) continue;
+    const hub = adapters.githubFor?.(t) ?? adapters.github ?? null;
+    if (!await checkHeld(db, fix, { hub, version, holds, policy })) continue;
+    notePasses(db, fix, { version });
+    const c = confirmation(db, fix);
+    if (c.ok && await endFix(db, adapters.tracker, fix, 'confirmed', `Confirmed: the fix is merged and ${c.version ?? 'the running engine'} holds it. The proof watches that the fault stays gone.`)) n++;
+  }
+  return n;
+}
+
 // The passes of every fix the running engine holds, for open and closed fixes: a pass is a completed run of the broken step on any ticket
 // on a version that holds the fix. Looked at once an hour; each run is written once.
 export const PASS_LOOK_MS = 3_600_000;
