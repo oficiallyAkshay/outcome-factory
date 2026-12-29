@@ -12,6 +12,7 @@ import { isDesign, designFaults, briefFaults, boardFaults, hashesOf, stepsLine, 
 import { jobUntaken, UNTAKEN } from './router.mjs';
 import { layoutOf } from './lanes.mjs';
 import { readLook, routable } from './look-route.mjs';
+import { designAudit } from './audit-shape.mjs';
 import { changeFaults, ASK_CHANGES, keptChanges, pairsOf } from './page-changes.mjs';
 import { pictured, unpictured, unpaired, stitched, doubtful, dropCode, lookFaults, ASK_AGAIN, ASK_PAIR, ASK_SHOWS, ASK_SPLIT, ASK_ALIKE, ASK_ALIKE_ONE } from './pictures.mjs';
 import { findingsOf, pickQuestion, filePicks, picksOf, pickGated, pickRequired, declaresNoFindings, cutFindings, mendFindings, CUT_BACK, backList, heldWord, withdrawnOf, keepHeld, CHOICES } from './picks.mjs';
@@ -765,12 +766,13 @@ async function earlierOpen(db, { run, ticket, adapters }) {
 async function routeLook(db, { run, runbook, ticket, designJob, adapters, rules, policy, layout }) {
   const dflt = adapters.tracker?.defaultJob ?? 'build', sid = `${runbook.id}/route`;
   const cur = db.ticket(ticket.id) ?? ticket;
-  if (db.run(run)?.job !== dflt || cur.job !== dflt || designJob === dflt || !routable(cur)) return null;
+  if (db.run(run)?.job !== dflt || cur.job !== dflt || designJob === dflt || (!routable(cur) && !designAudit(cur, adapters.tracker?.designSkill))) return null;
   const prior = db.step(run, sid);
   if (prior?.state === 'done' || db.runSteps(run).some(s => s.id !== sid)) return null;
   const complete = adapters.agent?.complete;
-  let got = null;
-  try { got = await readLook(db, cur, complete && (p => complete.call(adapters.agent, p))); }
+  // A design audit by its title needs no model call.
+  let got = designAudit(cur, adapters.tracker?.designSkill) ? { look: true, why: 'it is a design audit' } : null;
+  try { got ??= await readLook(db, cur, complete && (p => complete.call(adapters.agent, p))); }
   catch (e) {
     if (isLocalFault(e)) throw e;
     if (transientLeft(prior, policy, e)) return holdTransient(db, { run, sid, prior, e, policy });

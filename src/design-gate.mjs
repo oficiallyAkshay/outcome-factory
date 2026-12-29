@@ -15,7 +15,7 @@ import { createHash } from 'node:crypto';
 import { keep } from './pictures.mjs';
 import { readWords, readKey, lastLook, refuses, looksOf, looksNamed, DECIDED, DECLINES, takeLabels, wordsOf, picturesOf } from './questions.mjs';
 import { asksLook, reviewLine, smallFix } from './roles.mjs';
-import { auditTitle } from './audit-shape.mjs';
+import { auditTitle, designAudit } from './audit-shape.mjs';
 import { screensOf } from './design-fan.mjs';
 
 export { asksLook };
@@ -45,10 +45,12 @@ export const designJobFor = (tracker, runbooks) => tracker?.designJob ?? (runboo
 // merged over the stored one, with the runs it has had. Null when it already has another job, a `job:` label, a run, or the board has
 // no design runbook. Pure.
 // `kept`: an earlier read said this ticket is look work (src/look-route.mjs), which holds after runs too.
-export function lookJobOf(t, { tracker, runbooks, runs = [], kept = false } = {}) {
+export function lookJobOf(t, { tracker, runbooks, runs = [], kept = false, kids = false } = {}) {
   const design = designJobFor(tracker, runbooks), dflt = tracker?.defaultJob ?? 'build';
   if (!design || t?.job !== dflt || (t.labels ?? []).some(l => String(l).startsWith('job:'))) return null;
-  // An audit keeps the default job whatever its `Owner review:` line says: its findings are the work, not a drawing.
+  // One audit of a design runs the design job's audit step. Any other audit keeps the default job whatever its `Owner review:` line
+  // says: its findings are the work, not a drawing.
+  if (!runs.length && !kids && designAudit(t, tracker?.designSkill)) return design;
   return (kept || (!runs.length && asksLook(t))) && !auditTitle(t) && !smallFix(t) ? design : null;
 }
 export const DROP_AFTER = 3; // failed reviews of one direction: it is dropped and a new idea is drawn

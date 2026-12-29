@@ -42,6 +42,14 @@ const FINDINGS_KEY = /\\?\[[\w.-]+-findings\\?\](?:\s*\\?\[[\w.-]+\\?\])*\s*$/i;
 // Is the ticket an audit or a round by its title (never a fix ticket)? The one rule of scheduledAudits and lookJobOf. Pure.
 // A title that ends in a findings line key ("[name-findings]") is a ticket filed from findings: a fix, never an audit.
 export const auditTitle = t => /\b(?:audit|round)\b/i.test(t?.title ?? '') && !/\bfix(?:es|ed|ing)?\b/i.test(t?.title ?? '') && !FINDINGS_KEY.test(t?.title ?? '');
+// One audit of a design, by its title: it says design, look, UI or the design skill's name (`skill`, the config's designSkill). A round,
+// a schedule, a parent and a ticket with a `job:` label are not one: they keep their job. Pure.
+export function designAudit(t, skill = null) {
+  const title = String(t?.title ?? '');
+  if (!auditTitle(t) || /\bround\b|^\s*Parent:/i.test(title) || SCHEDULE_PARENT.test(title) || /^Audit shape:/m.test(t?.body ?? '')) return false;
+  if ((t.labels ?? []).some(l => String(l).startsWith('job:'))) return false;
+  return /\b(?:design|look|ui)\b/i.test(title) || (!!skill && title.toLowerCase().includes(String(skill).split(':').pop().toLowerCase()));
+}
 const open = t => (t.intent ?? 'open') === 'open' || t.intent === 'held';
 // The open round and audit tickets under a schedule parent, at any depth: a title with "audit" or "round", never a fix ticket. A ticket
 // set to `Owner review: yes`, by its own text or that of a ticket above it, has the owner's pick on purpose and is left out. Pure.

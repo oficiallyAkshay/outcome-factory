@@ -12,6 +12,8 @@ import { createApi } from '../src/api.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 import { lookJobOf, briefFaults, designReview, currentDesign } from '../src/design-gate.mjs';
 import { planFan } from '../src/design-fan.mjs';
+import { ticketRules } from '../adapters/tracker/core.mjs';
+import { parseResult } from '../adapters/agent/result.mjs';
 import { restores } from '../src/roles.mjs';
 import { answer } from '../src/questions.mjs';
 import { needsLook } from '../src/landing.mjs';
@@ -159,4 +161,25 @@ test("the helpers of a change copy today's saved page and invent no style", () =
 
 test('the review of a change faults a drawing that is not the real screen', () => {
   assert.match(readFileSync(join(TPL, 'index', 'design-review.md'), 'utf8'), /not visibly the real screen with the change on it is a blocking fault/);
+});
+
+test('one design audit by its title takes the design job; a code audit, a round and a labelled ticket keep theirs', () => {
+  const opts = { tracker: { defaultJob: 'build', designSkill: 'taste' }, runbooks: { design: RUNBOOK } };
+  const t = title => ({ id: 'A', job: 'build', title, body: '' });
+  for (const title of ['Audit the design of the board', 'UI audit of the settings', 'Taste audit of the site']) {
+    assert.equal(lookJobOf(t(title), opts), 'design', title);
+    assert.equal(ticketRules({ designJob: 'design', designSkill: 'taste' }).jobOf([], t(title)), 'design', title);
+  }
+  assert.equal(designReview({ ticket: () => null }, t('Audit the design of the board')), 'yes');
+  for (const x of [t('Audit the code of the engine'), t('Design audit round 3'), { ...t('Design audit of the site'), body: 'Audit shape: find faults.' }, { ...t('Design audit of the site'), labels: ['job:build'] }]) {
+    assert.equal(lookJobOf(x, opts), null, x.title);
+  }
+  assert.equal(lookJobOf(t('Design audit of the site'), { ...opts, runs: [{ id: 'A#1' }] }), null, 'a run already going keeps its job');
+});
+
+test('the result reader keeps every new field of the brief and of a design finding', () => {
+  const sent = { status: 'done', result: 'ok', design: { path: 'change', today: [{ screen: 'front', page: 'p.html', picture: 'a.png', new: false }] },
+    findings: [{ key: 'header-cut', title: 'Cut', problem: 'Cut.', screen: 'Front', state: 'loaded', width: 390, right: 'Whole.', restores: 'the header' }] };
+  const got = parseResult(`RESULT: ${JSON.stringify(sent)}`);
+  assert.deepEqual([got.design, got.findings], [sent.design, sent.findings]);
 });

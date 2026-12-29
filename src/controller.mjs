@@ -285,7 +285,7 @@ export function createController(db0, cfg) {
       if (stays) { t.job = stays; if (t.signed) t.signed = false; }
       // A look ticket the tracker read as a plain build (a local board, or a feed made before the design job) takes the design job while no
       // run has started on it and no `job:` label names another (src/design-gate.mjs lookJobOf), so the method runs as its steps.
-      const look = !stays && lookJobOf({ ...prior, ...t }, { tracker: adapters.tracker, runbooks, runs: db.runsOf(p.id), kept: lookKept(db, p.id) });
+      const look = !stays && lookJobOf({ ...prior, ...t }, { tracker: adapters.tracker, runbooks, runs: db.runsOf(p.id), kept: lookKept(db, p.id), kids: !!db.children(p.id).length });
       if (look && jobUntaken(db, layoutOf(lanes, slots, pools), { ...prior, ...t }, look)) db.addEntry({ ticket: p.id, kind: 'note', key: `look-untaken:${p.id}`, body: { text: UNTAKEN(t.job, look) } });
       else if (look) t.job = look;
       if (isOutcomeHead({ ...db.ticket(p.id), ...t }, runbooks)) createOutcome(db, t, { job: adapters.tracker?.parentJob });
