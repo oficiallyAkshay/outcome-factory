@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
-import { watchFix, faultReturns, endOf, mergeOf, heldOf, reopenAgain, confirmation } from '../src/fault-watch.mjs';
+import { watchFix, faultReturns, endOf, mergeOf, heldOf, confirmation } from '../src/fault-watch.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 import { revertRepo } from '../src/watch.mjs';
 
@@ -86,21 +86,26 @@ test('with no pull request there is no revert and the note says so; the third re
   assert.equal(b.db.keyed('faultback:F:').length, 2, 'no third send-back');
 });
 
-test('a confirmed fix whose fault returns on a holding version opens again with no revert; the owner cancelling reopens nothing', async () => {
+test('a closed fix whose fault returns on a holding version is reverted and its ticket goes back to build; the owner cancelling reopens nothing', async () => {
   const b = board();
-  await b.look(); b.tick(HOUR);
-  b.db.setStep('F#1', 'build/deployed', 'done', {});
-  b.db.startRun({ id: 'B#2', ticket: 'B', job: 'build' }); b.db.setStep('B#2', 'build/merged', 'done', {});
-  await b.look(); b.tick(25 * HOUR); assert.equal(await b.look(), true);
+  assert.equal(await b.look(), true, 'held at the first look: the fix ends with no pass');
   assert.equal(endOf(b.db, 'F').body.read.reason, 'confirmed');
   b.db.setIntent('F', 'closed'); b.tick(HOUR);
+  assert.equal(b.db.ticket('F').stage, 'done');
   b.again(9);
-  assert.equal(await faultReturns(b.db, b.adapters), 0, 'no revert for a closed fix');
-  assert.equal(reopenAgain(b.db, null), 1);
-  assert.equal(endOf(b.db, 'F'), null);
-  assert.equal(b.db.keyed('faultback:F:').length, 0);
+  assert.equal(await faultReturns(b.db, b.adapters), 1);
+  assert.equal(endOf(b.db, 'F'), null, 'the end is voided');
+  assert.notEqual(b.db.ticket('F').stage, 'done', 'the same ticket is open again');
+  const back = b.db.keyed('faultback:F:');
+  assert.equal(back.length, 1);
+  assert.ok(back[0].body.read.revert, 'the fix is reverted');
+  assert.ok(b.db.ticket('F').blockers.includes(back[0].body.read.revert));
+  assert.match(b.db.entries('F', 'instruction').at(-1).body.text, /came back/);
+  assert.equal(await faultReturns(b.db, b.adapters), 0, 'each record is read once');
 
-  const c = board(); await c.look(); c.db.setIntent('F', 'cancelled'); c.tick(HOUR); c.again(2);
+  // the owner cancels a held fix the engine did not end: nothing is reverted or reopened
+  const c = board(); await c.look({ version: '1.0.0' });
+  c.db.addEntry({ ticket: 'F', kind: 'note', key: 'faultheld:F', body: { text: 'held', read: { version: '1.3.0' } } });
+  c.db.setIntent('F', 'cancelled'); c.tick(HOUR); c.again(2);
   assert.equal(await faultReturns(c.db, c.adapters), 0);
-  assert.equal(reopenAgain(c.db, null), 0);
 });
