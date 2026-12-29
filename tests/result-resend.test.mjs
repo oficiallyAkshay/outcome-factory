@@ -9,7 +9,7 @@ import { open } from '../src/db.mjs';
 import { askFailure } from '../src/failure.mjs';
 
 const said = result => `${JSON.stringify({ type: 'system', subtype: 'init', session_id: 's1' })}\n${result ? `${JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: result }] } })}\n` : ''}${JSON.stringify({ type: 'result', subtype: 'success', result, session_id: 's1', total_cost_usd: 0.01, usage: { input_tokens: 1, output_tokens: 1 } })}\n`;
-const BAD = 'RESULT: {"status":"blocked","result":{"title":"Which drafts?"},"suggestion":"all","evidence":["x"]}';
+const BAD = 'RESULT: {"status":"blocked","result":{"count":1},"suggestion":"all","evidence":["x"]}';
 const GOOD = 'RESULT: {"status":"done","result":"19 drafts are ready"}';
 
 function agent(replies) {
