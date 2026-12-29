@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 384" width="640" height="384" role="img" aria-label="A question with an npm setup card: the package, the repository and the workflow, then an Open npm button">
+<title>A question with an npm setup card: the package, the repository and the workflow, then an Open npm button</title>
+<defs><pattern id="dots" width="16" height="16" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r="1" fill="rgba(255,255,255,.08)"/></pattern></defs>
+<rect width="640" height="384" fill="#0D1117"/><rect width="640" height="384" fill="url(#dots)"/>
+<g font-family="Inter, -apple-system, Segoe UI, sans-serif">
+<rect x="120.5" y="56.5" width="400" height="272" rx="8" fill="#18191b" stroke="#34343A"/>
+<rect x="144" y="82" width="140" height="8" rx="4" fill="#454850"/><rect x="144" y="100" width="300" height="6" rx="3" fill="#2a2c31"/>
+<text x="144" y="142" font-size="12" fill="#8b8f98">Package</text><rect x="240" y="134" width="200" height="8" rx="4" fill="#454850"/>
+<text x="144" y="174" font-size="12" fill="#8b8f98">Repository</text><rect x="240" y="166" width="170" height="8" rx="4" fill="#454850"/>
+<text x="144" y="206" font-size="12" fill="#8b8f98">Workflow</text><rect x="240" y="198" width="120" height="8" rx="4" fill="#454850"/>
+<rect x="144" y="236" width="352" height="1" fill="#34343A"/>
+<rect x="144" y="264" width="150" height="36" rx="6" fill="#E0A458"/><text x="168" y="287" font-size="14" font-weight="600" fill="#0D1117">Open npm</text>
+<rect x="310.5" y="264.5" width="90" height="36" rx="6" fill="none" stroke="#34343A"/><text x="328" y="287" font-size="14" fill="#8b8f98">Not now</text>
+</g>
+</svg>

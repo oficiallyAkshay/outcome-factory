@@ -26,7 +26,7 @@ Run it again to pull the newest config. Add `--no-service` to skip the service f
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `paused` | `false` | When true, the engine reads and serves but starts no job and ends running sessions, so no agent merges. |
-| `cards` | `{}` | `npm`: show the npm setup card on a question. Off by default; a test copy of the board turns it on. Read live. |
+| `cards` | `{}` | `npm`: show the npm setup card on a question. On by default; `false` turns it off. Read live. |
 | `minFreeGb` | `5` | The free disk space in gigabytes under which the engine starts no new job. |
 | `classes` | the built-in list | The owner's classes a stop or a question may carry; a class outside the list becomes `other`. |
 | `port` | `7420` | The port of the API and the web view, on 127.0.0.1 only. |

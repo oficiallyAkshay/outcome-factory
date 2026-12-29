@@ -960,10 +960,10 @@ async function askBlocked(db, e, { run, sid, at, step, ticket, adapters, rules, 
   }
   // A question with the typed npm fields is read before anything is raised (src/npm-setup.mjs): fields or repository wrong, the setup finished
   // or put off, the registry unread, or another ticket's open card for the same package. Only a card that none of these settles goes on.
-  // The whole of it ships off behind `cards.npm`: while off, the typed fields are dropped and the question is raised and shown as before.
-  if (e.question.npm !== undefined && !(step.kind === 'agent' && rules.cards?.npm === true)) delete e.question.npm;
+  // The whole of it is on unless `cards.npm` is false: then the typed fields are dropped and the question is raised and shown as before.
+  if (e.question.npm !== undefined && !(step.kind === 'agent' && rules.cards?.npm !== false)) delete e.question.npm;
   // While the cards are on, a question about npm setup in the agent's own words skips every once-only check, so it goes back once for the typed fields.
-  if (step.kind === 'agent' && rules.cards?.npm === true && untypedNpmSetup(e.question)) {
+  if (step.kind === 'agent' && rules.cards?.npm !== false && untypedNpmSetup(e.question)) {
     const back = NPM_BACK(npmFaults(undefined));
     return refuse(`ask-npm-untyped:${at}`, back) ? AGAIN : failStep(db, run, sid, Object.assign(new Error(`the npm setup question was asked again with no typed fields: ${back.slice(0, 300)}`), { kind: 'fatal', shape: true }), rules.classes);
   }
