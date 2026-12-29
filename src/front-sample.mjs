@@ -80,7 +80,9 @@ export function createSampler({ read, peek, now = Date.now, sleep = timeSleep, p
       while (wanted) {
         wanted = false;
         await s.fill();
-        buffer = buffer.filter(m => Number(m[0]) >= s.heldChange); // equal: a clock-moved row keeps its number
+        // Newer numbers are kept. An equal number is a clock-moved row (it keeps its number), kept only when it arrived after this read began:
+        // one that arrived before it is older than what the read holds, and applying it would put an old row over a newer one.
+        buffer = buffer.filter(m => Number(m[0]) > s.heldChange || (Number(m[0]) === s.heldChange && m.at >= s.filledFrom));
       }
     } finally {
       const rest = buffer; buffer = []; running = null;
@@ -89,7 +91,7 @@ export function createSampler({ read, peek, now = Date.now, sleep = timeSleep, p
   };
   s.apply = (id, event, data) => {
     if (event === 'board' || event === 'reset') { wanted = true; running ??= settle(); }
-    else if (running) buffer.push([id, event, data]);
+    else if (running) { const m = [id, event, data]; m.at = now(); buffer.push(m); }
     else put(id, event, data);
     return running ?? Promise.resolve();
   };
