@@ -47,9 +47,10 @@ import { shipped as shippedCount, REPO as RELEASE_REPO } from '../src/releases-c
 import { watchClonometer } from '../src/clonometer-check.mjs';
 import { chatOpens } from '../src/chat-presses.mjs';
 import { chatsOpens, opensJob } from '../src/chats-opens.mjs';
-import { casesCount, CHAT_CODE } from '../src/chats-cases.mjs';
+import { casesCount, CHAT_CODE, defaultAppRepo } from '../src/chats-cases.mjs';
 import { fileFiling } from '../src/filing-door.mjs';
 import { CHAT_CHECKS, CHAT_CHECK_MISSING } from '../src/chat-checks.mjs';
+import { runsCount, runsJob } from '../src/chats-runs.mjs';
 import { answersCount, fingerprint, runAnswers, answersJob } from '../src/chat-answers.mjs';
 import { chatReplies } from '../src/chat-replies.mjs';
 import { plantedPress, browserDrive, plantUrl, plantHours } from '../src/chat-plant.mjs';
@@ -347,6 +348,7 @@ const FORMS = {
   install: ['install <git url or folder> [--dir d] [--no-service]'],
   doctor: ['doctor'],
   serve: ['serve [--port n]'],
+  'test-engine': ['test-engine [--port n]'],
   tick: ['tick'],
   pause: ['pause --why "<text>" [--by <name>]'],
   resume: ['resume'],
@@ -775,6 +777,8 @@ const commands = {
       } }); return true; })) },
       // The chat answers check (src/chat-answers.mjs): one reply each ten minutes, until 20 in a row or 60 replies; the contract and the reply code decide when it starts again.
       chatAnswers: { hours: () => 1 / 6, first: 150_000, run: work.track('chatAnswers', serial(e => console.error(`chat answers: ${e.message}`))(async () => { await answersJob(b); return true; })) },
+      // The agent's runs through the live chat (src/chats-runs.mjs): off until chat.runs names its outcome, cases and released code.
+      chatRuns: { hours: () => 1 / 6, first: 200_000, run: work.track('chatRuns', serial(e => console.error(`chat runs: ${e.message}`))(async () => { await runsJob(b); return true; })) },
       // The planted chat press (src/chat-plant.mjs): every 15 minutes, by turns on a question and a proof, on chatPlant.url or else the engine's own page server.
       chatPlant: { hours: () => plantHours(b.cfg), first: 90_000, run: work.track('chatPlant', serial(e => console.error(`planted chat press: ${e.message}`))(async () => { const r = await plantedPress(b.db, browserDrive({ pictures: join(dirname(resolve(b.cfg.db)), 'state', 'chat-press'), ...b.cfg.chatPlant, url: plantUrl(b.cfg) })); if (r.error) console.error(`planted chat press failed: ${r.error}`); await opensJob(b, { file: async plan => { const f = await fileFiling(b.db, b.adapters, plan); return f.receipt?.rows?.find(x => x.row === 'ticket')?.id ?? null; } }); return true; })) },
       // Each kept page with no record is loaded in a real headless Chrome and gets one (src/page-loads.mjs): at engine start, then each minute.
@@ -879,6 +883,12 @@ const commands = {
   },
   // The update check's read of a copy of the work database (src/update.mjs, probe): this code opens the copy and answers the board's
   // reads, with no controller and no tick, so nothing in the copy starts, stops or posts. Exit 1 names the first read that failed.
+  // An engine on a new empty board with the test reply agent (src/test-engine.mjs) for the chat case runs: prints its address and token.
+  async 'test-engine'() {
+    const { startTestEngine } = await import('../src/test-engine.mjs');
+    const e = await startTestEngine({ port: Number(o.port) || 0 });
+    console.log(JSON.stringify({ url: e.url, token: e.token }));
+  },
   async 'probe-db'([path]) {
     let code = 1;
     try {
@@ -1253,8 +1263,9 @@ const commands = {
     if (what === 'cases') {
       try {
         const cfg = loadConfig(o.config), c = cfg.chat?.cases ?? {};
-        if (!c.repo) throw new Error('no app repository is set (chat.cases.repo)');
-        const repos = { app: c.repo, engine: c.engineRepo ?? RELEASE_REPO };
+        const repos = { engine: c.engineRepo ?? RELEASE_REPO };
+        repos.app = c.repo ?? defaultAppRepo(repos.engine);
+        if (!repos.app) throw new Error('no app repository is set (chat.cases.repo) and the engine repository is not known');
         const hub = w => github({ repo: repos[w], readToken: cfg.adapters?.github?.readToken });
         const { kernel } = await buildEngine(cfg);
         const deps = {
@@ -1262,15 +1273,29 @@ const commands = {
           result: async run => {
             const dir = mkdtempSync(join(tmpdir(), 'chat-cases-'));
             try {
-              await kernel.gh(['run', 'download', String(run.id), '-R', repos.app, '-n', 'chat-cases', '-D', dir], { timeout: 120_000, own: true });
-              return readFileSync(join(dir, 'chat-cases.json'), 'utf8');
+              await kernel.gh(['run', 'download', String(run.id), '-R', repos.app, '-n', 'chat-results', '-D', dir], { timeout: 120_000, own: true });
+              return readFileSync(join(dir, 'chat-results.json'), 'utf8');
             } finally { rmSync(dir, { recursive: true, force: true }); }
           },
           changed: async (w, sha) => ((await hub(w).read(`repos/${repos[w]}/compare/${sha}...main`)).files ?? []).some(f => CHAT_CODE.test(f.filename)),
         };
-        const r = await casesCount({ list: c.list, deps });
+        const r = await casesCount({ deps });
         console.log(o.why ? [r.count, ...r.why].join('\n') : r.count);
       } catch (e) { console.error(`chats check cases: ${String(e?.message ?? e).split('\n')[0]}`); process.exitCode = 1; }
+      return;
+    }
+    // `chats check runs [--why]`: the newest complete runs in a row with no fault on the chat code released now (src/chats-runs.mjs).
+    if (what === 'runs') {
+      let db;
+      try {
+        const cfg = loadConfig(o.config), c = cfg.chat?.runs ?? {};
+        if (!Array.isArray(c.list) || !c.list.length) throw new Error('the list of cases is empty (chat.cases.list)');
+        if (!c.released?.app || !c.released?.engine) throw new Error('the released chat code is not set (chat.runs.released)');
+        if (!existsSync(cfg.db)) throw new Error(`no database at ${cfg.db}`);
+        db = open(cfg.db);
+        const r = runsCount(db, { list: c.list, released: c.released });
+        console.log(o.why ? [r.count, ...r.why].join('\n') : r.count);
+      } catch (e) { console.error(`chats check runs: ${String(e?.message ?? e).split('\n')[0]}`); process.exitCode = 1; } finally { db?.close(); }
       return;
     }
     console.error(`chats check ${what}: not built yet: ${CHAT_CHECK_MISSING[what]}`);

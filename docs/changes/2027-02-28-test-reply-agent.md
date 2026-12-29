@@ -1,0 +1,1 @@
+The new `test-engine` command starts an engine on a new empty board with a test reply agent and prints its address. On a test's order the agent answers, streams slowly, stops halfway, fails or sends no reply, so the chat case runs can use a real engine.
