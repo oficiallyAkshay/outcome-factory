@@ -1,0 +1,1 @@
+A running engine installs a release as soon as it is out: it looks every minute (was 5) and no longer keeps updates 10 minutes apart. The look reads the redirect of the release page, so it uses no GitHub API read until there is a newer release. `update.everyMinutes` now takes 1 or more, and `update.minMinutes` (0 by default) still sets a gap for a board that wants one.

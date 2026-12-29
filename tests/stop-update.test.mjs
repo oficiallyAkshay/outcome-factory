@@ -31,6 +31,7 @@ async function scene(t, { timer = false, drainMs = null } = {}) {
   writeFileSync(join(dir, 'mock.mjs'), `import { readFileSync } from 'node:fs'; const real = globalThis.fetch;
 globalThis.fetch = async (u, o) => { u = String(u);
   if (u.startsWith('https://api.github.com/')) return new Response(JSON.stringify({ tag_name: 'v99.0.0', assets: [{ name: 'outcome-factory-99.0.0.tgz', browser_download_url: 'https://dl.test/x.tgz' }] }));
+  if (u === 'https://github.com/o/r/releases/latest') return new Response(null, { status: 302, headers: { location: 'https://github.com/o/r/releases/tag/v99.0.0' } });
   if (u.startsWith('https://dl.test/')) return new Response(readFileSync(process.env.OF_TEST_TGZ));
   return real(u, o); };
 if (process.env.OF_TEST_TIMER) { // the timer's first update check is due 60 s after the timer starts: one second after the 30 s tick is set, the clock jumps past it and the tick runs at once
