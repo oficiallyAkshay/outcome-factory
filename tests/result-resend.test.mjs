@@ -318,3 +318,9 @@ test('a leftOut line below 1 goes back with the rule that items count from 1', a
   assert.match(calls[1].input, /counts from 1, never from 0/);
   assert.equal(r.leftOut[0].line, 1);
 });
+
+test('a build that answers in prose after every resend fails its try with its words, with no shape fault', async () => {
+  const { a, calls } = agent(['I changed nothing: this machine lacks the live board.']);
+  await assert.rejects(a.run({ step: { id: 'make' }, ticket: { id: 'T-1', title: 't' }, outputs: {} }), e => e.shape !== true && e.failed?.reason === 'I changed nothing: this machine lacks the live board.' && !e.blocked);
+  assert.equal(calls.length, 1 + RESULT_RESENDS);
+});
