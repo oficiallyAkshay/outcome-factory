@@ -236,14 +236,6 @@ test('a design step result with its design part and no leftOut is read as done',
   assert.throws(() => parseResult('RESULT: {"status":"done","result":"ok"}', { build: true }), /invalid result: \$\.leftOut/);
 });
 
-// A build (step build/make) ended on "agent gave no RESULT line" after every resend: its refusal named the tool and the
-// allowed-tools list in its own words, not the brief's exact words.
-test('a refusal that names the tool and the allowed-tools list in other words is a blocked answer, not a result-shape fault', () => {
-  const text = 'The probe command true was refused, so I stop. Tool I lack: Bash. The brief carried no allowed-tools entry for it.';
-  assert.equal(parseResult(text).status, 'blocked');
-  assert.throws(() => parseResult('I read the allowed-tools list and then ran out of time.\nNo more.\n' + 'x\n'.repeat(13)), /no RESULT line/);
-});
-
 // A build (OSS-7687, step build/make) ended on "agent gave no RESULT line" after every resend: its answer to a refused probe
 // used none of the brief's words or the earlier fixes' words. Each wording below is a blocked answer that waits, never a send-back.
 test('a refused probe told in any wording is a blocked answer that waits, with no resend and no owner question', async () => {
