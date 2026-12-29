@@ -41,7 +41,7 @@ import { MINUTE, HOUR, clock } from './time.mjs';
 // A turn its run did not take in this time is given up (the run was stopped).
 const TURN_STALE = HOUR;
 // The limiter's tables keep rows this long (its readers look back days, never more).
-export const KEEP = 7 * 24 * HOUR;
+export const KEEP = 30 * 24 * HOUR;
 // One of a kind with no pace of its own is given up sooner, and its room goes back to the caps: its asker went another way (the pull
 // request merged, the checks ran again). In one busy hour 90 of the 399 turns the cap counted were of this sort (live, 2026-12-25).
 const TURN_LEFT = 5 * MINUTE;
