@@ -83,6 +83,15 @@ function parseRaw(body) {
   try { return JSON.parse(out); } catch {}
 }
 
+// An audit whose last message is only its findings list (a JSON array of finding objects, perhaps in a fence or after a word) has finished.
+function findingsList(text) {
+  const from = text.indexOf('['), to = text.lastIndexOf(']');
+  if (from < 0 || to < from) return undefined;
+  let list; try { list = JSON.parse(text.slice(from, to + 1)); } catch { return undefined; }
+  const ok = Array.isArray(list) && list.length && list.every(f => f && typeof f === 'object' && typeof f.key === 'string' && typeof f.title === 'string');
+  return ok ? { status: 'done', result: '', findings: list } : undefined;
+}
+
 const BARE = new Set(['done', 'blocked', 'failed', 'waiting', 'moved']);
 
 // An audit that ends with its findings list as the bare object ({"findings":[...]}, the shape of the audit runbook's findings file) and
@@ -140,7 +149,7 @@ function parseLines(text, { build = false } = {}) {
   if (!ats.length) {
     // The last message is the bare result object (no RESULT: before it, perhaps in a code fence): AST-3469 (step build/make) gave "no RESULT line" after every resend.
     const bare = lines.map(l => l.trim()).filter(l => l.startsWith('{') && l.endsWith('}')).at(-1) ?? String(text).replace(/^\s*```\w*\s*|\s*```\s*$/g, '').trim();
-    const o = bare.startsWith('{') ? finished(parseObject(bare)) : undefined;
+    const o = bare.startsWith('{') ? finished(parseObject(bare)) : findingsList(String(text));
     if (!BARE.has(o?.status)) {
       // A brief that says "if the probe is refused, answer with one line" gets that line and no RESULT: it is a blocked answer, not a wrong shape.
       if (TOOL_REFUSAL.test(String(text)) && String(text).trim().split('\n').length <= 3) return { status: 'blocked', result: String(text).trim().slice(0, 500) };
