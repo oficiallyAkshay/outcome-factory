@@ -196,3 +196,25 @@ test('a step Railway or the Production Mac can host never starts or goes on this
     assert.notEqual(seat(db.ticket('q'), false, 0, 'q#1'), 'local', full ? 'the other machine is full: it waits' : 'it goes to a free place');
   }
 });
+
+test('a record made under the old order is never counted, and a run counts once', () => {
+  const db = open(':memory:', { now: clock() });
+  // Made while the Production Mac came before Railway: Railway was not yet first, so this is no skip.
+  recordRoute(db, { run: 'o1', ticket: 't1', kind: 'start', took: 'local', could: ['remote', 'burst', 'local'] });
+  assert.equal(routeSkips(db, 24), 0);
+  recordRoute(db, { run: 'n1', ticket: 't2', kind: 'start', took: 'local', could: ['burst', 'remote', 'local'] });
+  recordRoute(db, { run: 'n1', ticket: 't2', kind: 'go-on', took: 'local', could: ['burst', 'local'] });
+  assert.equal(routeSkips(db, 24), 1, 'one run, one count');
+  assert.equal(routeList(db, 24).length, 1);
+});
+
+test('a fresh start through goOn leaves its start record only, no second go-on record', () => {
+  const { db } = world();
+  const remote = remoteOf({ ...base, slots: 2 });
+  db.upsertTicket(ticket);
+  const run = { id: 't1#9', ticket: 't1', job: 'build', lane: 'x' };
+  failPlace(db, 't1#9', 'it cannot run there', remote, { at: 'other' });
+  failPlace(db, 't1#9', 'it cannot run there', remote, { at: 'cells' });
+  assert.ok(goOn(db, run, { remote, total: 4, localCap: Infinity, remoteCap: Infinity, held: null, L: null }, () => db.startRun({ ...run, owner: 'me' })));
+  assert.equal(db.routeRows(24).length, 0);
+});

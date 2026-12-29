@@ -353,7 +353,9 @@ export function goOn(db, run, at, go, away = false) {
     } else if (!away && !roomHere(db, run, at)) return false;
     if (!roomFar(db, run, at)) return false;
     // The places that could host the run, read before it takes its own: recorded with the one it takes (src/route-order.mjs).
-    const t = run.ticket && at.remote && !here && !SIDE_JOBS.has(run.job) ? db.ticket(run.ticket) : null;
+    // A fresh start (its run row is not there yet) leaves its own start record (src/controller.mjs): no second, go-on record.
+    const fresh = !db.runsOf(run.ticket).some(r => r.id === run.id);
+    const t = run.ticket && at.remote && !here && !fresh && !SIDE_JOBS.has(run.job) ? db.ticket(run.ticket) : null;
     const could = t ? seats(db, { remote: at.remote, total: at.total, held: at.held ?? null, caps: { local: at.localCap, remote: at.remoteCap } }).could(t, false, 0, run.id) : null;
     if (!go()) return false;
     // The kind that took a local slot last: with one local slot the two kinds take turns (localKeep).
