@@ -20,14 +20,14 @@ const call = (port, path, { method = 'GET', headers = {}, body } = {}) => new Pr
 });
 const auth = { authorization: `Bearer ${TOKEN}` };
 
-async function rig({ stall = false } = {}) {
+async function rig({ stall = false, silentMs, probeMs } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'of-front-')), socket = join(dir, 'engine.sock'), file = join(dir, 'board.db');
   const db = open(file);
   const api = createApi(db, { token: TOKEN });
   let hold = null; // the engine's thread held: a request waits until it is let go
   const wrapped = createServer((req, res) => { if (hold) hold.then(() => api.emit('request', req, res)); else api.emit('request', req, res); });
   await listen(wrapped, [socket]);
-  const front = createFront({ socket, token: TOKEN, db: file, everyMs: 20, minGapMs: 0, log: () => {} });
+  const front = createFront({ socket, token: TOKEN, db: file, everyMs: 20, minGapMs: 0, silentMs, probeMs, log: () => {} });
   await listen(front, [0, '127.0.0.1']);
   front.start();
   const port = front.address().port;
@@ -190,5 +190,28 @@ test('a reading with a difference stops the kept answers, and the next read puts
     r.front.reading({ ok: true, healed: true, detail: 'healed' });
     assert.equal(r.front.keptCount(), 0, 'a healed reading stops them too');
     r.front.reading({ ok: true, detail: '0' });
+  } finally { await r.stop(); }
+});
+
+test('an engine that hangs is noticed in seconds: reads keep answering, a save is refused at once, and the window goes on when the engine answers again', async () => {
+  const r = await rig({ silentMs: 300, probeMs: 50 });
+  try {
+    await call(r.port, '/api/tickets', { headers: auth });
+    const release = r.hold(); // the engine accepts a call and does not answer
+    const t = Date.now();
+    const one = await call(r.port, '/api/alive', { headers: auth });
+    assert.equal(one.status, 503, 'a call to a silent engine ends with the away answer, not a wait');
+    assert.equal(JSON.parse(one.body).engineAway, true);
+    assert.ok(Date.now() - t < 2000, `noticed in ${Date.now() - t} ms`);
+    const t2 = Date.now();
+    const save = await call(r.port, '/api/goals', { method: 'POST', headers: { ...auth, 'content-type': 'application/json' }, body: '{"text":"x"}' });
+    assert.equal(save.status, 503);
+    assert.equal(JSON.parse(save.body).engineAway, true);
+    assert.ok(Date.now() - t2 < 200, 'a save while the engine is away waits for nothing');
+    release();
+    let back;
+    for (let i = 0; i < 100; i++) { back = await call(r.port, '/api/alive', { headers: auth }); if (back.status === 200) break; await new Promise(ok => setTimeout(ok, 50)); }
+    assert.equal(back.status, 200, 'the same window reads again with no reload');
+    assert.equal(r.front.engineAway(), 0);
   } finally { await r.stop(); }
 });
