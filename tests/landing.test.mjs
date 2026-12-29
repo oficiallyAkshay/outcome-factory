@@ -274,16 +274,15 @@ test('a pause or a stop takes the run of a landing agent away, so nothing of it 
   assert.deepEqual(w.engine, []);
 });
 
-test('an open pull request of a ticket that ended brings it back when it is of the last run; one of an earlier run is closed', async () => {
+test('an open pull request never opens a done ticket again; one of an earlier run is closed', async () => {
   const w = world({ prs: { 5: PR({ branch: 'of/older' }), 7: PR() } }), { db } = w;
   for (const [id, n] of [['r1', 5], ['r2', 7]]) { db.startRun({ id, ticket: 'A-1', job: 'build', runbook: SHIPPED }); db.setPr(id, n); db.moveRun(id, ['running'], 'done'); }
   w.hub.openPrs = async () => [{ number: 5, head: branchFor('A-1') }, { number: 7, head: branchFor('A-1') }];
   await settleStrays(db, [w.hub]);
   assert.deepEqual(w.closed.map(x => x[0]), [5]);
   assert.match(w.closed[0][1], /A-1.*The branch stays/);
-  const restarts = db.pendingEvents().filter(e => e.type === 'restart');
-  assert.equal(restarts.length, 1);
-  assert.match(restarts[0].payload.note, /Pull request 7/);
+  assert.equal(db.ticket('A-1').stage, 'done');
+  assert.equal(db.pendingEvents().filter(e => e.type === 'restart').length, 0);
 });
 
 test('a session that goes on is told to go on, not that its answer was refused', () => {
