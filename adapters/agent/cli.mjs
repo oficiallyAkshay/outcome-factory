@@ -213,7 +213,9 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     await sweep({ db, repo, at, push: a => farPush(repo, ...a), open: id => OPEN_RUN.includes(db.run(id)?.state) }).catch(() => {});
     let was = null; try { was = db.kvJson(key); } catch {}
     const words = async () => (at === (remote ?? 'origin') && cfg.words ? cfg.words(pushRules?.repo) : []); // a private repository named by its address gets no word list
-    const r = await carry({ words, held: t => mask(t) !== t, git: (a, env) => run('git', a, { timeout: policy.pushTimeout, ...(env && { env }) }), push: a => farPush(dir, ...a), dir, ref, paths, at, last: was?.ref === ref ? was.tree : null });
+    // Only the repository's own remote gets main as the parent: another repository must never receive this one's history.
+    const own = remote ?? 'origin', main = at === own ? `refs/remotes/${at}/${String(base ?? 'HEAD').replace(/^refs\/heads\//, '').replace(new RegExp(`^${at}/`), '')}` : null;
+    const r = await carry({ main, words, held: t => mask(t) !== t, git: (a, env) => run('git', a, { timeout: policy.pushTimeout, ...(env && { env }) }), push: a => farPush(dir, ...a), dir, ref, paths, at, last: was?.ref === ref ? was.tree : null });
     if (r.ref) db.kvJson(key, { ref, tree: r.tree, repo, at });
     return r;
   };
@@ -675,8 +677,9 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
         ? [...hidden, ...(unsent.length ? [`${ATTACHED}/.gitignore`, ...attachmentsOf(db, ticket.id).map(f => `${ATTACHED}/${f.name}`)] : [])] : [];
       const carried = toCarry.length ? await takeAlong(db, runId, dir, wt.branch(runId, ticket?.id), toCarry, carryAt) : null;
       if (carried?.reason) { try { db.noteAct(runId, `Its files stay on this machine: ${carried.reason}`); } catch {} }
-      const shots = !canSend || pack?.reason || notes?.reason || carried?.ref ? null : hidden.length && !unsent.length ? `its pictures and pages (${some(hidden)}) are in this run's folder only and never reach the other machine`
-        : unsent.length ? `its attached files (${some(unsent)}) are on this machine only and never reach the other machine` : null;
+      const refused = carried?.reason ? ` (${carried.reason})` : ''; // the act line above is soon overwritten: the card and note keep it
+      const shots = !canSend || pack?.reason || notes?.reason || carried?.ref ? null : hidden.length && !unsent.length ? `its pictures and pages (${some(hidden)}) are in this run's folder only and never reach the other machine${refused}`
+        : unsent.length ? `its attached files (${some(unsent)}) are on this machine only and never reach the other machine${refused}` : null;
       if (shots) { const wait = local(shots); why(db, runId, ticket, shots); if (wait) throw wait; }
       const placed = canSend && !pack?.reason && !notes?.reason && !shots;
       // A burst cell (adapters/agent/railway.mjs): the same job runner sends the job to that cell's address (--host).

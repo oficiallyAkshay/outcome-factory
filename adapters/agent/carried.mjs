@@ -2,8 +2,10 @@
 // branch by ./remote.mjs liftPictures) and the files a person attached (.of-attachments/, src/attachment-files.mjs) sit in the run's
 // folder on the engine machine, hidden from git. A job on another machine works in a checkout of the branch, which never holds them,
 // so a step that reads them stayed on the engine machine: such runs held every local slot while the other places stood free.
-// Before the step is sent the engine puts those files in one commit with no parent and pushes it to a ref of the run outside
-// refs/heads/, so no branch, pull request or check ever sees it. The job's brief names the ref and the two commands that bring the
+// Before the step is sent the engine puts those files in one commit and pushes it to a ref of the run outside refs/heads/, so no
+// branch, pull request or check ever sees it. In the repository's own remote the commit sits on top of main: a push screen may
+// refuse, in a public repository, a commit whose history does not start where main's does. Another repository gets a commit with
+// no parent, so it never receives this one's history. The tree holds only the files in both cases. The job's brief names the ref and the two commands that bring the
 // files into the checkout at the same paths. The ticket branch is never touched: a job there cannot rewrite it, and a commit of
 // these files on it would reach the pull request. The ref is deleted when its run has ended (sweep).
 import { readFileSync, rmSync, statSync } from 'node:fs';
@@ -44,14 +46,23 @@ export const carriedNote = (ref, paths, at = 'origin') => `\nFiles of this run t
   `Before you read one of them, bring them into your working folder with these two commands, from its top folder: \`git fetch -q ${at} ${ref}\` and then \`git restore --overlay --source=FETCH_HEAD --worktree -- ${topFolders(paths).join(' ')}\`. ` +
   'They are not your work: never add one of them to a commit of your work.\n';
 
+// The line of a failed push that says why: git's first line only names the command.
+function faultLine(e) {
+  const message = String(e?.message ?? e), lines = [message, e?.stderr, e?.err].filter(Boolean).join('\n').split('\n');
+  if (lines[0].startsWith('Command failed')) lines.shift();
+  return lines.find(l => /refused|rejected|denied|error|fatal/i.test(l)) ?? message.split('\n')[0];
+}
+
 /**
- * Puts `paths` of the worktree `dir` in one commit with no parent and pushes it to `ref`. Nothing of the worktree, its index or its
+ * Puts `paths` of the worktree `dir` in one commit and pushes it to `ref`. Nothing of the worktree, its index or its
  * branch changes: the commit is built in an index file of its own. Returns { ref, tree, paths }, or { reason } when the files
  * cannot go (too large, a file is gone, git or the push refused).
  * git(args, env?): runs git with these arguments, with `env` added to its environment when given. push(args): a push, as the
- * caller makes every push (its write limiter and its hooks). last: the tree pushed for this run before, so the same files go once.
+ * caller makes every push (its write limiter and its hooks). main: a ref of the remote's main as this clone holds it, given only when
+ * the push goes to that remote. When it resolves, its commit is the one parent (a push screen refuses a public commit with another
+ * first commit); else the commit has no parent. last: the tree pushed for this run before, so the same files go once.
  */
-export async function carry({ git, push, dir, ref, paths, at = 'origin', last = null, max = CARRIED_MAX, words = async () => [], held = () => false }) {
+export async function carry({ git, push, dir, ref, paths, at = 'origin', main = null, last = null, max = CARRIED_MAX, words = async () => [], held = () => false }) {
   const list = [...new Set(paths)].sort();
   if (!list.length) return { reason: 'no file to take along' };
   let bytes = 0;
@@ -76,11 +87,13 @@ export async function carry({ git, push, dir, ref, paths, at = 'origin', last = 
     const tree = String(await git(['-C', dir, 'write-tree'], env)).trim();
     if (!tree) return { reason: 'git wrote no tree for its files' };
     if (last === tree) return { ref, tree, paths: list };
-    const commit = String(await git(['-C', dir, ...WHO, 'commit-tree', tree, '-m', CARRIED_MARK])).trim();
+    let parent = '';
+    if (main) { try { parent = String(await git(['-C', dir, 'rev-parse', '--verify', '-q', `${main}^{commit}`])).trim(); } catch {} }
+    const commit = String(await git(['-C', dir, ...WHO, 'commit-tree', tree, ...(parent ? ['-p', parent] : []), '-m', CARRIED_MARK])).trim();
     await push(['-q', '--force', at, `${commit}:${ref}`]);
     return { ref, tree, paths: list };
   } catch (e) {
-    return { reason: `its files could not be pushed to ${ref} (${String(e?.message ?? e).split('\n')[0].slice(0, 160)})` };
+    return { reason: `its files could not be pushed to ${ref} (${faultLine(e).slice(0, 160)})` };
   } finally { rmSync(index, { force: true }); rmSync(`${index}.lock`, { force: true }); }
 }
 

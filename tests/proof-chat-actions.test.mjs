@@ -14,11 +14,11 @@ const DISK = typedProof({ trigger: { type: 'clock', every: 5, unit: 'minutes' },
   target: { comparison: '>=', number: 10, unit: 'percent' } });
 const auth = { authorization: 'Bearer made-up', 'content-type': 'application/json' };
 
-async function world() {
+async function world(command = DISK.source.command) {
   const db = open(':memory:');
   db.upsertTicket({ id: 'O-1', source: 'local', title: 'Parent: disk stays free', body: '## Done when\n\n- Disk stays free [disk]\n      It stays over 10 percent.\n- Pages load [pages]\n      They load.\n', job: 'review', intent: 'open', labels: ['stream:of'], repo: 'r' });
   db.readLines('O-1', [{ text: 'Disk stays free', key: 'disk' }, { text: 'Pages load', key: 'pages' }]);
-  db.setTypedProof('O-1', 1, DISK);
+  db.setTypedProof('O-1', 1, { ...DISK, source: { ...DISK.source, command } });
   db.setTypedProof('O-1', 2, DISK);
   const srv = createApi(db, { tracker: local({ db }), lanes, repos: { r: {} }, token: 'made-up', log: () => {} }).listen(0, '127.0.0.1');
   await new Promise(r => srv.once('listening', r));
@@ -49,7 +49,7 @@ test('the proof contract lists its six actions, the first four quick, and the qu
 });
 
 test('Check now and Check and count: accepted, refused in plain words, and pressed twice', async t => {
-  const w = await world();
+  const w = await world('sleep 0.5; printf 42'); // slow enough that the second of two presses always meets the first one's read
   t.after(() => w.srv.close());
   assert.equal((await w.press('check')).status, 202, 'answered at once; the read runs in the background');
   await ended(w.db);

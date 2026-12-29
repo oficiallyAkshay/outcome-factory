@@ -79,7 +79,9 @@ test('a press the front process cuts leaves a lost record that resets both count
     assert.match(lost.end.reason, /front process/);
     assert.deepEqual(pressCounts(pressesOf(r.db)), { started: 0, ended: 0 }, 'a lost press resets');
     // the next good press counts again from 1
-    const good = await call(r.port, '/api/tickets/G/lines/1/check');
+    // the front refuses calls with 503 for a moment after a cut (its away state), so the press is tried again until it is let through
+    let good = await call(r.port, '/api/tickets/G/lines/1/check');
+    for (let n = 0; good.status === 503 && n < 100; n++) { await new Promise(ok => setTimeout(ok, 50)); good = await call(r.port, '/api/tickets/G/lines/1/check'); }
     assert.equal(good.status, 202);
     await until(() => pressesOf(r.db).every(p => p.end));
     assert.equal(pressCounts(pressesOf(r.db)).started, 1);

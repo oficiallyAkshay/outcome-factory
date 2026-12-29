@@ -20,21 +20,23 @@ const look = (more = [], undoable = false) => Object.assign(new Error('blocked')
 // The stub reader: a change when the words ask for blue, nothing for a skip, else agreement.
 const read = async p => { const w = p.split('Written by the owner:')[1].split('\n')[0]; return /blue/i.test(w) ? 'CHANGE' : /\bskip\b/i.test(w) ? 'NONE' : 'GO'; };
 
-function world({ roles = [], pick = true, during = null, note = null, quote = null, reader = read, more = [], undoable = false } = {}) {
+function world({ again = false, roles = [], pick = true, during = null, note = null, quote = null, reader = read, more = [], undoable = false } = {}) {
   const db = open(':memory:');
   db.upsertTicket({ id: 'D', source: 's', title: 'The board shows its numbers in a look you approve', body: 'Show me 2 looks to pick from, then build the pick.', job: 'design', intent: 'open', roles });
   db.startRun({ id: 'D#1', ticket: 'D', job: 'design' });
   const dir = mkdtempSync(join(tmpdir(), 'yes-'));
   writeFileSync(join(dir, 'built.png'), 'built');
   const ran = [];
-  let asked = false, drawn = 0;
+  let asked = false, drawn = 0, asks = 0;
   const agent = { dir: async () => dir, complete: reader, run: async ({ step, run }) => {
     ran.push(step.id);
     if (step.id === 'brief') return ok(BRIEF);
     if (step.id === 'draw') { drawn++; for (const f of ['a.png', 'b.png']) writeFileSync(join(dir, f), `${f} ${run} ${drawn}`); return ok({ design: { direction: 'quiet', pictures: ['a.png', 'b.png'] } }); }
     if (step.id === 'review' || step.id === 'match') return ok({ design: { pass: true, reviewed: ['a.png', 'b.png'] } });
     if (step.id === 'ask') {
+      asks++;
       if (pick && !asked) { asked = true; throw look(more, undoable); }
+      if (again && db.entries('D', 'instruction').some(x => x.key.startsWith('look-show:'))) { const e = look(more, undoable); e.question.text = 'Which changed look do you pick?'; e.question.choices = e.question.choices.map(c => ({ ...c, label: c.label.replace('Build', 'Build changed'), description: c.description + ' With a blue header.' })); e.question.suggestion = 'Build changed look A'; throw e; }
       return ok(quote ? { design: { pick: quote } } : {});
     }
     if (step.id === 'build') { await during?.(db); return ok({ attachments: ['built.png'] }); }
@@ -160,4 +162,28 @@ for (const [choice, text] of [['No, keep the list as it is'], [null, 'Skip'], [n
   assert.equal((await go()).state, 'done', ran.join());
   assert.ok(ran.includes('look') && ran.includes('land'), ran.join());
   assert.deepEqual(db.runSteps('D#1').filter(s => s.output?.skipped && ['look', 'land', 'landed'].some(x => s.id.endsWith(x))), []);
+});
+
+const spent = w => w.db.addEntry({ ticket: 'D', kind: 'instruction', key: 'look-change:D:1', body: { text: 'an earlier run sent the change back' } });
+const shows = db => db.entries('D', 'instruction').filter(x => x.key.startsWith('look-show:'));
+
+test('a change request whose send-back an earlier run used tells the ask step to show the sealed look, and the question reaches the owner', async () => {
+  const w = world({ again: true });
+  await picked(w); spent(w); await say(w.db, 'make the header blue');
+  await w.go();
+  assert.equal(shows(w.db).length, 1);
+  assert.match(shows(w.db)[0].body.text, /not seen the changed look.*End blocked/s);
+  assert.equal(w.ran.filter(s => s === 'draw').length, 1, 'the draw step does not run again');
+  assert.ok(w.db.openQuestion('D'), 'the owner is asked');
+  assert.ok(!w.ran.includes('build') && !w.ran.includes('land'));
+});
+
+test('an ask step that ends done again after that instruction fails with a cause naming it, and is not told twice for the same pictures', async () => {
+  const w = world();
+  await picked(w); spent(w); await say(w.db, 'make the header blue');
+  const r = await w.go();
+  assert.equal(shows(w.db).length, 1);
+  assert.equal(r.state, 'failed');
+  assert.match(JSON.stringify(w.db.runSteps('D#1')), /was told to show it \(look-show:/);
+  assert.ok(!w.ran.includes('build'));
 });
