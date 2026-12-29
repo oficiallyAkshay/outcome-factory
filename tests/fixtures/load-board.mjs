@@ -14,8 +14,8 @@ import { open } from '../../src/db.mjs';
 const ENGINE = fileURLToPath(new URL('./serve-idle.mjs', import.meta.url));
 const FRONT = fileURLToPath(new URL('../../src/front-main.mjs', import.meta.url));
 const CLIENT = fileURLToPath(new URL('./load-client.mjs', import.meta.url));
-export const OUTCOMES = 320, PER_OUTCOME = 19, JOBS = 8, QUESTIONS = 120, CLOSED_SHARE = 0.88;
-export const WINDOW_MS = 10_000;
+export const OUTCOMES = 320, PER_OUTCOME = 19, JOBS = Number(process.env.OF_LOAD_JOBS) || 8, QUESTIONS = 120, CLOSED_SHARE = 0.88;
+export const WINDOW_MS = Number(process.env.OF_LOAD_WINDOW_MS) || 10_000;
 const DAY = 86_400_000;
 // The loop is taken as at least this long, as in serve-idle.mjs: a quick CI runner earns no tighter yardstick.
 const CALIB_MIN_MS = 20;
@@ -92,8 +92,19 @@ export async function endAll() {
   await Promise.all(gone);
 }
 
-// Start the engine on the board, run the 8 jobs and the client for the window, and give back every request's wait.
+// A start step that does not answer within ms fails with a named, retryable error: a stuck start of the engine or the front (seen on CI
+// as a test that ended at its 240 s limit with no output, 3 times in 7 days, and passed on a rerun) never holds the whole test.
+export const within = (p, ms, what) => new Promise((ok, no) => {
+  const t = setTimeout(() => no(Object.assign(new Error(`${what} did not answer within ${ms / 1000} s`), { startStuck: true })), ms);
+  p.then(v => { clearTimeout(t); ok(v); }, e => { clearTimeout(t); no(e); });
+});
+// The window is run again once when its start was stuck; a slow read or a failed assert is never run again here.
 export async function run() {
+  try { return await runOnce(); } catch (e) { if (!e?.startStuck) throw e; console.log(`load window start stuck (${e.message}); it runs once more`); return runOnce(); }
+}
+
+// Start the engine on the board, run the 8 jobs and the client for the window, and give back every request's wait.
+async function runOnce() {
   const began = Date.now();
   const dir = mkdtempSync(join(tmpdir(), 'of-load-'));
   const path = join(dir, 'work.db');
@@ -106,12 +117,12 @@ export async function run() {
   const timers = [];
   let client, front = null;
   try {
-    const port = await new Promise((ok, no) => { child.once('message', m => ok(m.port)); child.once('exit', c => no(new Error(`the engine exited ${c}`))); });
+    const port = await within(new Promise((ok, no) => { child.once('message', m => ok(m.port)); child.once('exit', c => no(new Error(`the engine exited ${c}`))); }), 40_000, 'the engine');
     await new Promise(r => setTimeout(r, 1000)); // the engine's first tick has run before it names its port
     // The window reads through the front process, as the app does live: the real src/front-main.mjs on the engine's socket.
     front = track(fork(FRONT, [], { stdio: ['ignore', 'inherit', 'inherit', 'ipc'] }));
     front.on('error', () => {});
-    const frontPort = await new Promise((ok, no) => { front.once('message', m => (m.bound ? ok(m.bound) : no(new Error(m.failed ?? 'the front refused')))); front.once('exit', c => no(new Error(`the front exited ${c}`))); front.send({ socket: join(dir, 'engine.sock'), token: 't', db: path, web: null, port: 0 }); });
+    const frontPort = await within(new Promise((ok, no) => { front.once('message', m => (m.bound ? ok(m.bound) : no(new Error(m.failed ?? 'the front refused')))); front.once('exit', c => no(new Error(`the front exited ${c}`))); front.send({ socket: join(dir, 'engine.sock'), token: 't', db: path, web: null, port: 0 }); }), 40_000, 'the front');
     await new Promise(r => setTimeout(r, 1500)); // the front's first ready answers
     const calibBefore = calibrate();
     // Each job (this process, on its own connection, as a job process does) writes what its agent does after 2 to 8 s, a step every
@@ -127,7 +138,7 @@ export async function run() {
     client = track(spawn(process.execPath, [CLIENT, `http://127.0.0.1:${frontPort}`, String(WINDOW_MS), cards.join(',')], { stdio: ['ignore', 'pipe', 'inherit'] }));
     let out = '';
     client.stdout.on('data', d => { out += d; });
-    await new Promise((ok, no) => { client.once('exit', ok); client.once('error', no); });
+    await within(new Promise((ok, no) => { client.once('exit', ok); client.once('error', no); }), WINDOW_MS + 60_000, 'the client');
     const calibAfter = calibrate();
     return { samples: JSON.parse(out), calibMs: (calibBefore + calibAfter) / 2, built, jobs: running.length, cards: cards.length, tickets: OUTCOMES * (PER_OUTCOME + 1) };
   } finally {

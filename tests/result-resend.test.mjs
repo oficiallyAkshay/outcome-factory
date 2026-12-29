@@ -255,3 +255,24 @@ test('a refused probe told in any wording is a blocked answer that waits, with n
   }
   assert.throws(() => parseResult('I ran the tests and then the session ended.\nBash output was long.'), /no RESULT line/);
 });
+
+// A build (OSS-9439, step build/make) ended on "agent gave no RESULT line" after every resend: its one-line answer to a refused probe
+// named the command or the shell, and said it was blocked, rejected or could not run. Each wording is a blocked answer that waits.
+test('a refused probe told as a blocked, rejected or unrunnable command is a blocked answer that waits, with no resend', async () => {
+  const { isPassingFault } = await import('../src/error-kind.mjs');
+  const said = [
+    'The probe command was blocked, so I stopped and did no other work.',
+    'The shell rejected `true`. I have no way to run commands, so I stop here.',
+    'I cannot run any command in this session: the tool call was disallowed.',
+    'The harness forbids the shell tool here, so I did nothing.',
+  ];
+  for (const text of said) {
+    const r = parseResult(text);
+    assert.equal(r.status, 'blocked', text);
+    assert.equal(isPassingFault(r.result), true, text);
+    const { a, calls } = agent([text]);
+    await assert.rejects(a.run({ step: { id: 'make' }, ticket: { id: 'T-1', title: 't' }, outputs: {} }), e => /waits and runs again/.test(e.message) && !e.shape);
+    assert.equal(calls.length, 1, 'no resend');
+  }
+  assert.throws(() => parseResult('I ran the tests and then the session ended.\nThe command output was long and the shell stayed open.'), /no RESULT line/);
+});

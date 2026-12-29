@@ -1,0 +1,1 @@
+A fault fix already on the board moves to the new rule at the first look: one the running engine holds ends at once, one not yet held ends when the engine holds it, and a fix not merged yet ends by the same rule after its merge.
