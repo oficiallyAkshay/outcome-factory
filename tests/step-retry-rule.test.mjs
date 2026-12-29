@@ -16,7 +16,9 @@ const rules = { filing: { alarms: { under: 'FIXES', repo: 'engine' } } };
 const failedWith = (fields = {}, extra = {}) => Object.assign(new Error('agent failed: the API has no such endpoint'), { kind: 'fatal', failed: { reason: 'the API has no such endpoint', tried: 'the v1 and v2 routes', suggestion: 'use the export file', ...fields }, ...extra });
 
 function world(now) {
-  const db = open(':memory:', now ? { now } : {});
+  let t = Date.now();
+  const db = open(':memory:', { now: now ?? (() => t) });
+  db.tick = ms => { t += ms; }; // a new run of a held step starts no sooner than its hold ends: the tests move this clock
   db.upsertTicket({ id: 'FIXES', source: 'local', title: 'Engine fixes', job: 'review' });
   db.upsertTicket({ id: 'O-1', source: 'local', title: 'An outcome', job: 'review' });
   db.upsertTicket({ id: 'S-1', source: 'local', title: 'S-1', job: 'build', parent: 'O-1', outcome: 'O-1' });
@@ -32,6 +34,7 @@ const startRun = (db, ticket) => {
 const resume = (db, run) => db.moveRun(run, ['waiting'], 'running', { claimUntil: db.now() + 60_000 });
 const engineOf = (db, agent, withTracker = true) => ({ runbooks: { build }, rules: withTracker ? rules : {}, adapters: { ...(withTracker ? { tracker: local({ db }) } : {}), agent: { run: agent } } });
 const fixesOf = db => db.tickets().filter(t => t.parent === 'O-1' && /^Unblock /.test(t.title ?? ''));
+const heldOut = (db, res) => { if (res?.retryAt > db.now()) db.tick(res.retryAt - db.now() + 1); };
 const stuck = db => db.alarms().filter(a => a.key.startsWith('engine:stuck:'));
 
 test('an agent that ends failed twice and then passes asks no one, and the second try reads the first try\'s reason and what was tried', async () => {
@@ -104,6 +107,7 @@ test('a fix that failed releases the wait; the step runs again and, when it stil
     const res = await executeRun(db, run, engine);
     assert.equal(res.state, 'waiting');
     waits.push(res.retryAt - db.now());
+    heldOut(db, res);
   }
   assert.equal(fixesOf(db).length, 1, 'no second fix ticket');
   assert.equal(db.openQuestion('S-1'), null);
@@ -120,6 +124,7 @@ test('with no place to file, and for a fix ticket that breaks, no question is as
     const res = await executeRun(noPlace, run, engine);
     if (i >= 3) waits.push(res.retryAt - noPlace.now());
     else assert.equal(res.kind, 'retry');
+    heldOut(noPlace, res);
   }
   assert.equal(noPlace.entries('S-1', 'question').length, 0);
   assert.ok(waits.every((w, i) => !i || w > waits[i - 1]), `longer each time: ${waits.join(', ')}`);
@@ -132,7 +137,7 @@ test('with no place to file, and for a fix ticket that breaks, no question is as
   for (let i = 0; i < 4; i++) { await executeRun(db, run, files); resume(db, run); }
   const [fix] = db.tickets().filter(t => t.parent === 'O-1' && /^Fix the engine fault/.test(t.title ?? ''));
   assert.ok(fix, 'the fix of S-1 is filed');
-  for (let i = 0; i < 6; i++) { run = startRun(db, fix.id); await executeRun(db, run, files); }
+  for (let i = 0; i < 6; i++) { run = startRun(db, fix.id); heldOut(db, await executeRun(db, run, files)); }
   assert.equal(db.tickets().filter(t => /^Fix the engine fault/.test(t.title ?? '')).length, 1, 'a fix ticket never gets one of its own');
   assert.equal(db.entries(fix.id, 'question').length, 0);
   assert.ok(stuck(db).some(a => a.ticket === fix.id));
@@ -231,4 +236,19 @@ test('the alarm of a step whose ticket is stopped goes with no recovery counted'
   clearStuckAlarms(db);
   assert.equal(stuck(db).length, 0, 'the alarm is cleared');
   assert.equal(JSON.parse(db.alarmRows().find(r => r.key === key).recovered_at ?? '[]').length, 0, 'an ended ticket with a failing step is no recovery');
+});
+
+test('a new run of a held step waits out the hold the retry rule wrote and starts no agent before it ends', async () => {
+  const db = world();
+  let calls = 0, last;
+  const engine = engineOf(db, async () => { calls++; throw new Error('disk image is malformed in worktree'); }, false);
+  for (let i = 0; i < 6; i++) { if (i) heldOut(db, last); last = await executeRun(db, startRun(db, 'S-1'), engine); }
+  const held = handledSince(db, 'S-1', SID, 'hold').at(-1);
+  assert.ok(held, 'the step is held');
+  const before = calls;
+  // The run is placed again or handed over: a new run of the same step, before the hold ends.
+  const res = await executeRun(db, startRun(db, 'S-1'), engine);
+  assert.equal(calls, before, 'no agent session starts while the hold lasts');
+  assert.equal(res.state, 'waiting');
+  assert.ok(res.retryAt > db.now(), 'the new run waits until the hold ends');
 });
