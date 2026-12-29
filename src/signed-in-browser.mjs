@@ -375,6 +375,11 @@ function touch(file, now) { const r = readRecord(file); if (r) { try { writeFile
 // --- Cookies for a run, and a restart of the worker's browser ---------------------------------------------------------------------
 // The apps a ticket's browser block names, and the hosts the settings give them (`hosts`, else the host of `address`).
 export const appsOf = body => { const r = readBrowser(body); return r.found && !r.fault && Array.isArray(r.value?.apps) ? r.value.apps : []; };
+// What an agent with the browser is told of each app its ticket names: the name and the address, from the settings of the Mac it runs on.
+export const appsNote = (browser, body) => {
+  const lines = appsOf(body).filter(a => browser?.apps?.[a]?.address).map(a => `${a} is at ${browser.apps[a].address}`);
+  return lines.length ? `The apps of this ticket and where they are: ${lines.join('; ')}. Open each at its address; never ask the owner for it.\n` : '';
+};
 export const hostsOf = (apps, names) => [...new Set(names.flatMap(n => {
   const a = apps?.[n];
   if (!a) return [];
