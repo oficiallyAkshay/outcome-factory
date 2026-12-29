@@ -121,7 +121,7 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts, kernel, job
   onLimit(x => db?.alarm?.(x)); // one alarm when 1Password's read limit is used up (src/secrets.mjs)
   const designJob = designJobFor(a.tracker, cfg.runbooks); // a look ticket takes the design job when the install holds its runbook
   const adapters = {
-    tracker: trackerOf(a.tracker?.kind)?.make(a.tracker, { scope: a.repos ? { repos: names, repoInfo: repoMap } : {}, limiter: db && writeLimiter(db), designJob })
+    tracker: trackerOf(a.tracker?.kind)?.make({ ...a.tracker, ...(a.agent?.designSkill && { designSkill: a.agent.designSkill }) }, { scope: a.repos ? { repos: names, repoInfo: repoMap } : {}, limiter: db && writeLimiter(db), designJob })
       ?? ((!a.tracker || a.tracker.kind === 'local') && db ? local({ db, gateTitles: a.tracker?.gateTitles ?? [], ...(a.tracker?.parentJob && { parentJob: a.tracker.parentJob }), ...(a.tracker?.defaultJob && { defaultJob: a.tracker.defaultJob }) }) : null),
     github: github({ ...(a.github ?? {}), ...where, limits: lim }),
     npm: npmRead(),
@@ -137,6 +137,7 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts, kernel, job
     // The fix outcome, which never takes an outcome link (src/wait-link.mjs): every ticket filed through src/child.mjs reads it here.
     ...(cfg.filing?.alarms?.under && { home: cfg.filing.alarms.under }),
   };
+  if (adapters.tracker && a.agent?.designSkill) adapters.tracker.designSkill = a.agent.designSkill; // a design audit may name it (src/audit-shape.mjs)
   adapters.agent.setRunbooks?.(cfg.runbooks);
   db?.setTracker?.(adapters.tracker?.name ?? null); // with an outside tracker, the board holds only its tickets (src/db.mjs upsertTicket)
   const rules = {

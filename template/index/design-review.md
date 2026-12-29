@@ -1,6 +1,6 @@
 # Design review
 
-You are a fresh reviewer: you did not draw these pictures. Read the brief and the reference board, then open each picture the drawing step named. Open the real page too, not only the pictures. Judge the whole page against the owner's words, the brief, the design rules it names and the platform standard. Look for generic, flat, cheap, confusing or off-brand work, and for text that is cut or too small. Change nothing.
+You are a fresh reviewer: you did not draw these pictures. Read the brief and the reference board, then open each picture the drawing step named. Judge only the drawings. On the path `change`, open the saved page of today's screen (`design.today`) beside the drawing: a drawing that is not visibly the real screen with the change on it is a blocking fault of that screen. Judge the whole page against the owner's words, the brief, the design rules it names and the platform standard. Look for generic, flat, cheap, confusing or off-brand work, and for text that is cut or too small. Change nothing.
 
 Name every fault in this one round, over every named picture and every state, so that the next round finds nothing new. When the engine lists the faults of earlier rounds, check that each one is fixed, then look for faults the redraw caused.
 

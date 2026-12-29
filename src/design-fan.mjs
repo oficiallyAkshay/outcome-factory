@@ -4,6 +4,7 @@ const SCREEN_ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const SCREENS_MAX = 40;
 const DIR = '.report/design';
 const SHARED = `${DIR}/shared`;
+const TODAY = `${DIR}/today`; // today's screens as they run (a saved page and a picture), when the work changes a screen that exists
 const STATES_MAX = 12;
 const WIDTHS = [390, 1500];
 
@@ -24,7 +25,7 @@ function statesOf(screen) {
 // The screens the brief listed that a helper can own, each id once. `shared` is the folder of the shared style and `shots` that of
 // the captures, so no screen takes them.
 export function screensOf(outputs) {
-  const list = outputs?.brief?.design?.screens, seen = new Set(['shared', 'shots']), out = [];
+  const list = outputs?.brief?.design?.screens, seen = new Set(['shared', 'shots', 'today']), out = [];
   for (const s of Array.isArray(list) ? list : []) {
     if (out.length === SCREENS_MAX) break;
     if (!s || typeof s.id !== 'string' || !SCREEN_ID.test(s.id) || seen.has(s.id) || !text(s.name) || !text(s.what)) continue;
@@ -34,6 +35,12 @@ export function screensOf(outputs) {
   return out;
 }
 
+// A change is drawn on the saved page of today's screen; a screen the ticket makes new has none.
+const changes = outputs => outputs?.brief?.design?.path === 'change';
+const saved = (outputs, s) => [].concat(outputs?.brief?.design?.today ?? []).find(t => t?.screen === s.id && text(t.page))?.page;
+const today = (outputs, s) => (changes(outputs) && saved(outputs, s)
+  ? `This screen exists. Its running page is saved at ${saved(outputs, s)}, with a picture of it (design.today below). Start from that page: copy it to ${DIR}/${s.id}/index.html and change only what the ticket names. ` +
+    `Everything else stays exactly as in the real page. Never redraw the page from memory or in a new style.\n` : '');
 const agreed = outputs => `The agreed design of the brief (data):\n${JSON.stringify({ result: outputs.brief.result, design: outputs.brief.design })}\n`;
 const RULES = 'Commit nothing, push nothing and start no helpers. Do not ask a question. Write no RESULT line.';
 
@@ -59,23 +66,25 @@ function every(screens, outputs, sentBack) {
       `Put it in ${SHARED}/: one stylesheet and, when needed, one file of shared parts. Draw no screen.\nThe screens: ${screens.map(s => `${s.name} (${s.id})`).join(', ')}.\n` +
       `${again}${agreed(outputs)}${RULES} End with a list of the files and of the class and token names.`,
   };
-  return [style, ...screens.map(s => ({
-    id: `draw:${s.id}`, model: 'sonnet', minutes: 20, after: ['style'], keeps: [`${DIR}/${s.id}`],
+  // A change has no style to invent: each saved page holds the app's own tokens and parts.
+  const change = changes(outputs);
+  return [...(change ? [] : [style]), ...screens.map(s => ({
+    id: `draw:${s.id}`, model: 'sonnet', minutes: 20, after: change ? [] : ['style'], keeps: [`${DIR}/${s.id}`], ...(change && { bring: [TODAY] }),
     task: `Your task: draw one screen.\nScreen: ${s.name} (${s.id}). What it must show and do: ${s.what}\n${pageOf(s)}` +
       `Other helpers draw these screens now: ${screens.filter(o => o !== s).map(o => o.name).join(', ')}. Write only in ${DIR}/${s.id}/. Never edit ${SHARED}/ or another screen. When the shared style lacks something, say so in your answer.\n` +
-      `Draw the whole page of your screen as that file. It uses the files in ../shared/ and shows a state from its address.\n${NO_PICTURES}` +
-      `${again}${agreed(outputs)}${RULES} End with a short list of the files and of any open problem.`,
+      `${change ? `The whole page of your screen is that file, with the app's own tokens and parts, and it` : `Draw the whole page of your screen as that file. It uses the files in ../shared/ and`} shows a state from its address.\n${NO_PICTURES}` +
+      `${again}${today(outputs, s)}${agreed(outputs)}${RULES} End with a short list of the files and of any open problem.`,
   }))];
 }
 
 // One faulty screen, mended in place. The round in the task keeps a kept answer of an earlier round from standing for this one.
 const mend = (s, outputs, sentBack) => ({
-  id: `draw:${s.id}`, model: 'sonnet', minutes: 20, after: [], keeps: [`${DIR}/${s.id}`], bring: [`${DIR}/${s.id}`, SHARED],
+  id: `draw:${s.id}`, model: 'sonnet', minutes: 20, after: [], keeps: [`${DIR}/${s.id}`], bring: [`${DIR}/${s.id}`, ...(changes(outputs) ? [TODAY] : [SHARED])],
   task: `Your task: mend one screen. This is redraw round ${sentBack.round}.\nScreen: ${s.name} (${s.id}). What it must show and do: ${s.what}\n${pageOf(s)}` +
     `The page is there already in ${DIR}/${s.id}/. A review found these faults in it:\n${said(sentBack.faults.filter(f => f.screen === s.id))}\n` +
     `Fix each of them and keep the rest of the page.\n${NO_PICTURES}` +
     `Write only in ${DIR}/${s.id}/. Never edit ${SHARED}/ or another screen. When a fault needs a change of the shared style, say so in your answer.\n` +
-    `${agreed(outputs)}${RULES} End with a short list of the files and of any open problem.`,
+    `${today(outputs, s)}${agreed(outputs)}${RULES} End with a short list of the files and of any open problem.`,
 });
 
 const DRAWN_AGAIN = 'Name every picture of every screen in the result line, the screens nobody drew again included.';
@@ -86,7 +95,7 @@ function draw({ outputs, sentBack }) {
   if (screens.length < 2) return null; // one screen is drawn by the step's own agent, as before
   if (!sentBack) return { nodes: every(screens, outputs), note: joining(screens) };
   if (sentBack.drop) {
-    return { nodes: every(screens, outputs, sentBack), skip: [DIR],
+    return { nodes: every(screens, outputs, sentBack), skip: changes(outputs) ? screens.map(s => `${DIR}/${s.id}`) : [DIR],
       note: `The direction "${sentBack.direction}" is dropped. Helpers drew every screen again under a new idea: bring back none of its old files in ${DIR}/, and give the new direction a new name. ` +
         `The faults listed above are of the old direction: check that the new drawing does not repeat them.\n${joining(screens)}${DRAWN_AGAIN}\n` };
   }
