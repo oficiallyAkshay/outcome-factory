@@ -257,7 +257,9 @@ test('an old blocked pin pull request whose check died on first attempt has that
     const f = fake({ 'ci.yml': wf(OLD) }, { prs: [{ number: 6, created_at: new Date(Date.now() - 3 * 3_600_000).toISOString() }] }); const inner = f.kernel.gh;
     f.kernel.gh = async args => {
       if (args[0] === 'pr' && args[1] === 'view') return JSON.stringify({ mergeStateStatus: 'BLOCKED' });
-      if (args[0] === 'run' && args[1] === 'list') { f.calls.push(args); return JSON.stringify([{ databaseId: 55, conclusion: 'failure', attempt }, { databaseId: 56, conclusion: 'success', attempt: 1 }]); }
+      // The real `gh run list` refuses --json attempt; the run attempt comes from the Actions API.
+      if (args[0] === 'run' && args[1] === 'list') throw new Error('Unknown JSON field: "attempt"');
+      if (args[0] === 'api' && /\/actions\/runs\?branch=/.test(args[1])) { f.calls.push(args); return JSON.stringify({ workflow_runs: [{ id: 55, conclusion: 'failure', run_attempt: attempt }, { id: 56, conclusion: 'success', run_attempt: 1 }] }); }
       return inner(args);
     };
     const seen = []; const state = await pinOne('o/R', rel, f.kernel, undefined, r => seen.push(r));
