@@ -1,0 +1,1 @@
+A save sent while the engine restarts or is busy is refused within 1 second with its reason, so the window puts the old value back at once, and the engine waits 150 ms instead of 300 ms for the tracker before it confirms a save.
