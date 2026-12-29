@@ -1,0 +1,1 @@
+The reader sample now heals a first difference that stands at the read's change number by reading the board again, and keeps that reading with its rows named; only a difference again in the next sample restarts the front process.
