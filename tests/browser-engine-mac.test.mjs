@@ -24,9 +24,9 @@ async function engineMac(t) {
     startedEnv: async (_b, deps, opts) => { starts.push({ deps, opts }); return opts.need ? { OF_BROWSER_CDP: 'http://127.0.0.1:9444/key' } : {}; },
     lookAt: async () => ({}),
   };
-  const cfg = { db: join(state, 'engine.db'), adapters: { agent: { preset: 'codex', cmd: process.execPath, args: ['-e', show], browser, browserDeps } }, runbooks: {}, workflows: {}, base: process.cwd(), policy: resolvePolicy({ recheckMinutes: 1 }) };
+  const cfg = { db: join(state, 'engine.db'), adapters: { agent: { preset: 'codex', cmd: process.execPath, args: ['-e', show], browser } }, runbooks: {}, workflows: {}, base: process.cwd(), policy: resolvePolicy({ recheckMinutes: 1 }) };
   const db = open(':memory:');
-  const { adapters } = await buildEngine(cfg, { db });
+  const { adapters } = await buildEngine(cfg, { db, browserDeps });
   const go = (ticket, run) => adapters.agent.run({ db, run, step: { id: 'make' }, index: 'i.md', ticket: { title: 't', ...ticket }, outputs: {} }).then(r => JSON.parse(r.result));
   return { root, state, starts, go };
 }
