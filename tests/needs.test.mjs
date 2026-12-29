@@ -167,3 +167,11 @@ test('a block that is not valid JSON gives no need and one note on the ticket th
   assert.equal(notes.length, 1, 'once');
   assert.match(notes[0].body.text, /line 3/);
 });
+
+test('a far machine whose list holds the engine is told how to reach it; this machine and a machine without it are not', async () => {
+  const { needsNote, ENGINE_LINK } = await import('../adapters/agent/remote.mjs');
+  const has = { here: ['engine', 'board-data'], other: ['mac', 'engine'], cells: [] };
+  assert.ok(needsNote({ has }, 'other').endsWith(ENGINE_LINK));
+  assert.ok(!needsNote({ has }, 'cells').includes('OF_ENGINE_ADDRESS'));
+  assert.ok(!needsNote({ has }, 'here').includes('OF_ENGINE_ADDRESS'));
+});
