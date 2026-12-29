@@ -49,7 +49,8 @@ test('deaths a minute apart are not counted together, and an ending engine start
 
 test('a bad reading restarts the front process with one alarm and the next reading is clean', async () => {
   const kept = [], alarms = [];
-  const guard = { reading: (c, r) => kept.push({ c, ...r }) };
+  const offs = [];
+  const guard = { reading: (c, r) => kept.push({ c, ...r }), turnOff: c => offs.push(c) };
   let cur = fakeFront();
   const w = watchFront({ start: async () => { cur = fakeFront(); return cur; }, alarm: () => assert.fail('a restart is no death alarm'), now: () => 0, wait: async () => {} });
   w.watch(cur);
@@ -61,6 +62,7 @@ test('a bad reading restarts the front process with one alarm and the next readi
   assert.equal(alarms.length, 1);
   assert.notEqual(cur, old); // started again
   assert.equal(keepReading({ guard, alarm: () => assert.fail('clean'), kill: () => assert.fail('clean') }, { ok: true, detail: '0 difference(s)' }), false);
+  assert.deepEqual(offs, ['reader'], 'one difference switches the reader off');
   assert.deepEqual(kept.map(k => k.ok), [false, true]);
   assert.ok(kept.every(k => k.c === 'reader' && k.each));
 });

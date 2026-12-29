@@ -190,3 +190,24 @@ test('an isolated trial whose process gives no answer fails with the cause and n
     assert.equal(existsSync(`${db}.reader-trial.lock`), false);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('a passed record with the reader off switches it on at start; a difference keeps it off until a new trial; an owner off stays', async () => {
+  const { dir, db, g } = setup();
+  try {
+    g.register();
+    g.record('reader', { checks: 783, mismatches: 0 });
+    assert.equal(g.entry('reader').on, false);
+    const none = () => { throw new Error('no trial'); };
+    assert.equal(await readerTrialAtStart({ guard: g, dbFile: db, run: none }), 'new');
+    assert.equal(g.entry('reader').on, true);
+    g.reading('reader', { ok: false, detail: '1 difference(s)', each: true });
+    g.turnOff('reader');
+    let ran = 0;
+    const run = async ({ guard }) => { ran++; guard.record('reader', { checks: 5, mismatches: 0 }); guard.reading('reader', { ok: true, each: true }); guard.turnOn('reader'); };
+    assert.equal(await readerTrialAtStart({ guard: g, dbFile: db, run }), 'new');
+    assert.equal(ran, 1);
+    g.override('reader', 'off');
+    assert.equal(await readerTrialAtStart({ guard: g, dbFile: db, run: none }), 'old');
+    assert.equal(g.entry('reader').on, false);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
