@@ -294,3 +294,19 @@ test('ticks that keep failing keep one standing tick alarm that counts up, with 
   const a = db.alarms().find(x => x.key === 'engine:tick');
   assert.deepEqual([a.count, a.recovered_at], [6, null]);
 });
+
+test('a tick that ends while the database refuses the clock write still clears the stalled alarm and restarts the clock', () => {
+  let t = 1_000_000;
+  const db = open(':memory:', { now: () => t });
+  tickFinished(db);
+  t += 11 * 60_000;
+  watchTick(db, 10 * 60_000);
+  assert.deepEqual(reasons(db), ['engine:stalled']);
+  const meta = db.meta.bind(db);
+  db.meta = (k, v) => { if (v !== undefined) throw new Error('database is locked'); return meta(k); };
+  tickFinished(db);
+  assert.deepEqual(reasons(db), [], 'the alarm clears though the write failed');
+  t += 5 * 60_000;
+  watchTick(db, 10 * 60_000);
+  assert.deepEqual(reasons(db), [], 'the clock restarted at the tick end, not at the old mark');
+});

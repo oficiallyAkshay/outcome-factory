@@ -9,10 +9,10 @@ import { assertValid } from '../src/schema.mjs';
 const base = JSON.parse(readFileSync(new URL('../template/outcome-factory.json', import.meta.url), 'utf8'));
 const fileWith = extra => { const f = join(mkdtempSync(join(tmpdir(), 'of-cards-')), 'c.json'); writeFileSync(f, JSON.stringify({ ...base, ...extra })); return f; };
 
-test('cards.npm ships off and settings gives it to the app', () => {
+test('cards.npm is on by default and settings gives it to the app', () => {
   const f = fileWith({});
-  assert.equal(npmCardOn(f), false);
-  assert.deepEqual(settings(f).cards, { npm: false, commands: false, reviews: false });
+  assert.equal(npmCardOn(f), true);
+  assert.deepEqual(settings(f).cards, { npm: true, commands: false, reviews: false });
 });
 
 test('cards.npm is read live: on, then off, with no restart', () => {
@@ -24,10 +24,10 @@ test('cards.npm is read live: on, then off, with no restart', () => {
   assert.equal(JSON.parse(readFileSync(f, 'utf8')).adapters.tracker.kind, base.adapters.tracker.kind);
 });
 
-test('a test copy turns it on without touching another config', () => {
-  const live = fileWith({}), copy = fileWith({ cards: { npm: true } });
-  assert.equal(npmCardOn(copy), true);
-  assert.equal(npmCardOn(live), false);
+test('a config can turn it off without touching another config', () => {
+  const live = fileWith({}), copy = fileWith({ cards: { npm: false } });
+  assert.equal(npmCardOn(copy), false);
+  assert.equal(npmCardOn(live), true);
 });
 
 test('the schema refuses an unknown card and a non-boolean value', () => {
