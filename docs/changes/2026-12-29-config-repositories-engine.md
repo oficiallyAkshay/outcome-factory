@@ -1,0 +1,1 @@
+With `adapters.agent.configRepos` set, design steps get the text of `adapters.agent.designInstructions`, run only on a machine that is current on the repositories design needs, and a machine that holds the files itself is sent no pasted rules.

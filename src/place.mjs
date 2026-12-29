@@ -12,8 +12,8 @@ import { PLACE, DOWN, DOWN_WHY, DOWN_FULL, DIRECT } from '../adapters/agent/remo
 import { MOVED, FAILED_AT, PLACE_WORDS, burstCells, limitOf, placeOf, isAway, farLost, jobLeft, failedAt, placesLeft, mayHere, PUSHFAULTS } from '../adapters/agent/cells.mjs';
 import { HOSTS, freeSlots, routeOrder, kindsOf, keyHolding, homeKey, farKey, cellsKey, cellIdOf, cellMark, isHome, isAway as awayHost, markPlace as markOn, releasePlace, roomOn as roomOnHost } from '../adapters/hosts.mjs';
 import { openBurst, railwayHeld, noRoomHold, noRoomRecheck, CELL, SLOT } from './burst.mjs';
-import { SIDE_JOBS, HERE_JOBS, SKILLED_JOBS, SKILLS, SIDE_LIMIT, kindNeeds } from './job-kinds.mjs';
-import { farHas, farLacks } from './sheets.mjs';
+import { SIDE_JOBS, HERE_JOBS, SIDE_LIMIT, kindNeeds } from './job-kinds.mjs';
+import { farHas } from './sheets.mjs';
 import { busyReason } from '../adapters/platform/index.mjs';
 import { rewriteDue } from './rewrite-due.mjs';
 import { clock } from './time.mjs';
@@ -173,11 +173,6 @@ export function placesOf(db, ticket, remote, runId = null) {
   const job = ticket?.job;
   if (SIDE_JOBS.has(job) || !remote) return ['here'];
   const left = placesLeft(db, runId, remote);
-  if (SKILLED_JOBS.has(job)) {
-    // A design step goes to a place whose sheet does not say it lacks the skills; this machine has them, so it is always left.
-    const lacking = farLacks(db, remote), may = left.filter(p => p === 'here' || !(lacking[p] ?? []).includes(SKILLS));
-    return may.length ? may : ['here'];
-  }
   if (!HERE_JOBS.has(job)) return left;
   const has = farHas(db, remote), need = kindNeeds(job), may = left.filter(p => p === 'here' || need.every(n => (has[p] ?? []).includes(n)));
   return may.length ? may : ['here'];
