@@ -1,0 +1,1 @@
+`GET /api/throughput` now also gives `home`: the urgent tickets with their state, each busy slot's work stream, outcome title and minutes, the slot limits, each work stream's name, slots, questions, stop signs and ideas, the pause, and the units and credit left, in under 50 KB.

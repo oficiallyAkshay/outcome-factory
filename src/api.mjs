@@ -30,6 +30,7 @@ import { attach as attachFile, MAX_BYTES as ATTACH_BYTES } from './attachments.m
 import { plan as planOutcome, intake } from './planner.mjs';
 import { planGoal, fileGoal, REVIEW_JOB } from './outcomes.mjs';
 import { totals } from './totals.mjs';
+import { homeRead } from './home-read.mjs';
 import { plan as throughputPlan, pace as throughputPace, filedWhileJudging, finishedOutcomes, expectedExtra, ratesOf, unitsAhead, creditAhead, FIXED, UNITS_PER_HOUR } from './throughput.mjs';
 import { integrations, roles, choose } from './integrations.mjs';
 import { httpError } from './http-error.mjs';
@@ -1850,7 +1851,9 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     if (live) try { publish({ meters: await machine.read() }); } catch {}
     const m = facts().meters ?? {}, perHour = rates.unitsPerHour ?? UNITS_PER_HOUR;
     // turns: always empty. No ticket waits for a turn now, and an older page still reads the field.
-    return { at, paused: isPaused() || false, rates, streams, factory: { ...rest, turns: [], pace, selfFiled, finishedOutcomes: finishedFacts, units: unitsAhead(m.units, spans, perHour, at), credit: creditAhead(m.credit, at) } };
+    const { B, all } = placeCtx(), lanesNow = listed(L.lanes, order).map(l => ({ id: l.id, name: nameOf(l), slots: l.slots }));
+    const home = homeRead({ all, lanes: lanesNow, streamOf: t => B.place.get(outcomeKey(t))?.lane ?? null, asking: db.openQuestionIds(), runs: workingRuns(db), slots: slotsView(), paused: isPaused(), meters: m, now: at });
+    return { at, paused: isPaused() || false, rates, streams, home, factory: { ...rest, turns: [], pace, selfFiled, finishedOutcomes: finishedFacts, units: unitsAhead(m.units, spans, perHour, at), credit: creditAhead(m.credit, at) } };
   }
   function stats() {
     const stages = db.stageCounts();
