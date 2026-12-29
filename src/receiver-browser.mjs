@@ -5,7 +5,7 @@
 // refused, the run goes to the engine's Mac, and no one is asked. Cookies of this Mac never leave it.
 import { createGate } from './sign-in.mjs';
 import { browserLoad, browserReimport, browserGoogle } from './sign-in-live.mjs';
-import { appsOf, cookieSource, writePolicy, startedEnv, noteRun, cleanupRun, healthTools } from './signed-in-browser.mjs';
+import { appsOf, appsNote, cookieSource, writePolicy, startedEnv, noteRun, cleanupRun, healthTools } from './signed-in-browser.mjs';
 import { runHealth, healthLine } from './browser-health.mjs';
 import { importState } from './cookie-import.mjs';
 
@@ -42,7 +42,7 @@ export async function startBrowserJob({ browser, request, stateDir, deps = {} })
   OPEN.add(run);
   (deps.noteRun ?? noteRun)(browser, info);
   // keys: whether the job got keys (the receiver gives each job the keys of its own vault). Returns the lines written for the engine's Mac.
-  return { ok: true, env, finish: async ({ keys = false } = {}) => (deps.cleanupRun ?? cleanupRun)(browser, { ...info, machine, keys: !!keys }, { stateDir }).catch(() => []).finally(() => OPEN.delete(run)) };
+  return { ok: true, env, note: appsNote(browser, body), finish: async ({ keys = false } = {}) => (deps.cleanupRun ?? cleanupRun)(browser, { ...info, machine, keys: !!keys }, { stateDir }).catch(() => []).finally(() => OPEN.delete(run)) };
 }
 
 // What a Mac with `browser` in its settings does by itself, so no one imports or checks by hand: at the start one import of the owner's cookies when none

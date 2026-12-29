@@ -84,7 +84,8 @@ export const SETTLED = 5;
 export const NO_ROOM = /no lane with room|no account has room|has no headroom/i;
 export const resetOf = text => { const t = Date.parse(/resets? (?:at|on) (\d{4}-\d\d-\d\d[T ][0-9:.]+(?:Z|[+-]\d\d:?\d\d)?)/i.exec(String(text ?? ''))?.[1] ?? ''); return Number.isFinite(t) ? t : null; };
 const KEEP = 4 * 1024 * 1024;
-export const BROWSER_LINES = /^\[cell\] browser-lines (\[.*\])\s*$/;
+// The job command names itself before its lines ('[cell] ', '[poolshark] ', '[runner] ': STEP_LINE reads the same); any name is read.
+export const BROWSER_LINES = /^\[[^\]\s]+\] browser-lines (\[.*\])\s*$/;
 const JOB_LINE = /\bjob ([A-Za-z0-9_-]{6,64}) is (queued|running)\b/;
 const STEP_LINE = /^(?:\[[^\]\s]+\] )?step (\S.*)$/; // with --steps: what the agent there does now, after the command's own "[<name>] " when it writes one
 // A push the remote refused (not a fast-forward, a hook): the fault of that ticket's branch, never of either machine.

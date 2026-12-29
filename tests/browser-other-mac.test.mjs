@@ -9,6 +9,7 @@ import { open } from '../src/db.mjs';
 import { createGate } from '../src/sign-in.mjs';
 import { browserReady } from '../src/browser-ready.mjs';
 import { startBrowserJob } from '../src/receiver-browser.mjs';
+import { appsNote } from '../src/signed-in-browser.mjs';
 import { writeRunLines } from '../src/browser-cleanup.mjs';
 import { BROWSER_REFUSED, appendRunLines, browserJobVars } from '../src/browser-place.mjs';
 import { moveOn, placesLeft } from '../adapters/agent/cells.mjs';
@@ -202,4 +203,23 @@ test('a routine check that fails on that Mac makes its sheet say so with the rea
   const down = await sheet({ config: cfg, env: { ...mac, CELL_BOARD_DIR: join(m.base, 'board') }, platform: 'darwin', deps: { ...rest, ready: o => browserReady({ ...o, chrome }) } });
   assert.equal(down.browser, false);
   assert.match(down.lacks['signed-in-browser'], /did not pass: one-browser/);
+});
+
+const ADDRESS = 'http://127.0.0.1:4100/';
+test('a job on a Mac is told the name and the address of each app of its ticket, from the settings of that Mac', async () => {
+  const mine = { ...settings, apps: { shop: { signedIn: 'Welcome back', address: ADDRESS }, other: { signedIn: 'x', address: 'http://127.0.0.1:4200/' } } };
+  const { deps } = fakes();
+  const r = await startBrowserJob({ browser: mine, request: { run: 'r1', ticket: 'T-1', body, machine: 'other Mac' }, stateDir: dir(), deps });
+  assert.equal(r.note, `The apps of this ticket and where they are: shop is at ${ADDRESS}. Open each at its address; never ask the owner for it.\n`);
+  assert.equal(appsNote(settings, body), '', 'an app with no address in the settings adds nothing');
+});
+
+test('two jobs on the other Mac with the same step name keep their own run names, tabs and clean-up', async () => {
+  const seen = { started: [], cleaned: [] };
+  const deps = { ...fakes().deps, startedEnv: async (_b, o) => { seen.started.push(o.id); return { OF_BROWSER_CDP: 'http://127.0.0.1:9333' }; }, cleanupRun: async (_b, info) => { seen.cleaned.push(info.run); return []; } };
+  const one = await startBrowserJob({ browser: settings, request: { run: 'T-1#1', ticket: 'T-1', body, machine: 'other Mac' }, stateDir: dir(), deps });
+  const two = await startBrowserJob({ browser: settings, request: { run: 'T-2#1', ticket: 'T-2', body, machine: 'other Mac' }, stateDir: dir(), deps });
+  await one.finish({ keys: true });
+  assert.deepEqual([seen.started, seen.cleaned], [['T-1#1', 'T-2#1'], ['T-1#1']], 'the end of one job cleans only its own tabs');
+  await two.finish({ keys: true });
 });

@@ -69,6 +69,7 @@ if (e.FAKE_MODE === 'laneOnly') { process.stderr.write('[runner] lane=remote acc
 if (e.FAKE_MODE === 'rejected') { process.stderr.write('[runner] lane=remote account=service model=default cost=not reported\\n[runner] job failed: the job service rejected the job: repo must be one of alpha, beta, gamma\\n'); process.exit(1); }
 process.stderr.write('[runner] job abc12345 is queued on the job service\\n[runner] job abc12345 is running on the job service\\n');
 if (rest.includes('--steps')) process.stderr.write('[runner] step Reading src/app.mjs\\n[runner] step ' + (e.FAKE_STEP_TEXT ?? 'Running the tests') + '\\n');
+if (e.OF_BROWSER_JOB) { const b = JSON.parse(e.OF_BROWSER_JOB); log('browser ' + b.run); process.stderr.write('[runner] browser-lines ' + JSON.stringify([{ at: 5, run: b.run, ticket: b.ticket, app: 'shop', opened: true, asked: false, tabsLeft: 0, filesLeft: 0, end: 'end', machine: b.machine, keys: true }]) + '\\n'); }
 if (e.FAKE_NO_NEWLINE) process.stderr.write('[runner] step Last words');
 if (e.FAKE_MODE === 'fail') { process.stderr.write('the model call failed\\n'); process.exit(1); }
 if (e.FAKE_MODE === 'hang') setInterval(() => {}, 1000);
@@ -1810,4 +1811,46 @@ test('a step that needs an app its block lacks: the app is added and the step st
     assert.match(odd.e.question.text, /moon/);
     assert.equal(readBrowser(odd.rig.db.ticket('T-1').body).found, false, 'the text is unchanged');
   } finally { odd.rig.done(); }
+});
+
+// Chrome jobs on the other Mac (made-up app on 127.0.0.1): the job is named by its run, its run line comes back once, and the agent is told the address.
+const SHOP = 'http://127.0.0.1:4100/', SHOP_BODY = 'Open the shop.\n```browser\n{"apps":["shop"]}\n```\n';
+const chromeRig = (w, mode, { answer, place = 'remote', labels = ['needs:signed-in-browser'] } = {}) => {
+  const state = join(w.root, 'state');
+  const rig = agentRig(w, mode, answer, SHOP_BODY, {}, { db: join(state, 'engine.db'), browser: { apps: { shop: { address: SHOP } } } });
+  rig.db.upsertTicket({ id: 'T-1', source: 'test', job: 'build', repo: 'r', title: 'Add a file', body: SHOP_BODY, labels });
+  rig.db.kv(`${PLACE}T-1#1`, place);
+  const lines = () => { try { return readFileSync(join(state, 'browser-runs.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l)); } catch { return []; } };
+  return { ...rig, lines };
+};
+
+test('two jobs for the other Mac carry their own run names, though both steps are named alike', async () => {
+  const w = world(), rig = chromeRig(w, 'ok');
+  try {
+    await rig.go();
+    rig.again('T-1#2');
+    rig.db.kv(`${PLACE}T-1#2`, 'remote');
+    await rig.go('T-1#2');
+    assert.deepEqual(w.said().filter(l => l.startsWith('browser ')), ['browser T-1#1', 'browser T-1#2']);
+  } finally { rig.done(); }
+});
+
+for (const [end, mode, answer] of [['done', 'ok'], ['blocked', 'other'], ['failed', 'fail']]) {
+  test(`the run line of a job that ended ${end} on the other Mac is once in the engine's file`, async () => {
+    const w = world(), rig = chromeRig(w, mode);
+    try {
+      await rig.go().catch(() => {});
+      const mine = rig.lines().filter(l => l.run === 'T-1#1' && l.machine === 'other Mac');
+      assert.equal(mine.length, 1, JSON.stringify(rig.lines()));
+      assert.deepEqual([mine[0].keys, mine[0].app], [true, 'shop']);
+    } finally { rig.done(); }
+  });
+}
+
+test('a step on the engine Mac with the browser is told the name and the address of the app of its ticket', async () => {
+  const w = world(), rig = chromeRig(w, 'ok', { answer: 'RESULT: {"status":"done","result":"ran here"}\n', place: 'here' });
+  try {
+    await rig.go();
+    assert.match(rig.prompts[0], /shop is at http:\/\/127\.0\.0\.1:4100\//);
+  } finally { rig.done(); }
 });

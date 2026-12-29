@@ -325,7 +325,7 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 			try {
 				if (!work) stateFolder(cwd);
 				r = await exec(command[0], [...command.slice(1), ...runArgs(body, cwd)], {
-					env: childEnv, cwd, input: `${work?.brief ?? ''}${body.prompt}`, signal, killGraceMs,
+					env: childEnv, cwd, input: `${work?.brief ?? ''}${browserRun?.note ?? ''}${body.prompt}`, signal, killGraceMs,
 					timeoutMs: (body.timeoutMin ?? DEFAULT_TIMEOUT_MIN) * 60_000 + TIMEOUT_GRACE_MS,
 				});
 			} finally {
