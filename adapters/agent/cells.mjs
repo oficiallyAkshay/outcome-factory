@@ -96,7 +96,7 @@ export const movedHere = (db, runId) => db.kv(`${MOVED}${runId}`) !== null;
 export function failPlace(db, runId, why, remote = undefined, { at = kindOf(placeOf(db, runId)), moved = false, needs = [] } = {}) {
   const all = failedAt(db, runId), was = all.filter(f => f.at !== at), local = runLocalFault(why);
   const n = local ? 1 + (all.find(f => f.at === at && f.local)?.n ?? 0) : 0;
-  db.kvJson(`${FAILED_AT}${runId}`, [...was, { at, why: String(why ?? 'no reason given').slice(0, 300), when: db.now(), ...(needs.length ? { needs: needs.map(String) } : {}), ...(local ? { local: true, n } : {}) }]);
+  db.kvJson(`${FAILED_AT}${runId}`, [...was, { at, why: String(why ?? 'no reason given').slice(0, 300), ...(needs.length ? { needs: needs.map(String), when: db.now() } : {}), ...(local ? { local: true, n } : {}) }]);
   leaveFar(db, runId);
   if (moved) db.kv(`${MOVED}${runId}`, db.now());
   return remote === undefined ? ['here'] : untried(db, runId, remote);
