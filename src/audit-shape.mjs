@@ -70,8 +70,9 @@ export function fixShape(db) {
   return { fixed, titled };
 }
 
-// Is this ticket an audit? A scheduled round or audit ticket (scheduledAudits above), or a run of the audit runbook. Pure.
-export const isAudit = (ticket, tickets, runbookId) => runbookId === 'audit' || scheduledAudits(tickets ?? []).some(t => t.id === ticket?.id);
+// Is this ticket an audit? A scheduled round or audit ticket (scheduledAudits above), a run of the audit runbook, or the audit step of
+// the design runbook. Pure.
+export const isAudit = (ticket, tickets, runbookId, stepId = null) => runbookId === 'audit' || (runbookId === 'design' && stepId === 'audit') || scheduledAudits(tickets ?? []).some(t => t.id === ticket?.id);
 
 // The words of the first prompt of an audit, so its done result names the two fields the end check reads (auditFaults) the first time.
 export const AUDIT_RESULT = 'This ticket is an audit. Your done RESULT line also gives "skill": the path or pinned commit of the copy of the skill you read, and "parts": one entry for each part the ticket text names, { "part", "ran" } with what was run, or { "part", "notRun", "lacks" } with the thing this machine lacks. An audit result without both is sent back. When you read PostHog, also give "posthog": { repo, from, to, complete, gap (only when complete is false), reports, installs, bad, tickets: [{ key, faults, verdict }], fixes: [{ ticket, faults, version, ran, returned }] } (docs/reference/faults.md); a "posthog" object with a missing or wrong field is sent back.\n';

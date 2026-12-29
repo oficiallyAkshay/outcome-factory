@@ -8,7 +8,7 @@ import { DEFAULT_POLICY } from './policy.mjs';
 import { readFileSync } from 'node:fs';
 import { basename, dirname, extname } from 'node:path';
 import { methodOf, kindOf as workKind, pathOf, methodFaults, runBody, ASK_METHOD, filesCheck } from './design-method.mjs';
-import { isDesign, designFaults, briefFaults, boardFaults, hashesOf, stepsLine, ASK_DESIGN, ASK_EARLY, designJobFor, landsChecked, lookOwed, designYes, isMatchBack } from './design-gate.mjs';
+import { isDesign, designFaults, briefFaults, boardFaults, hashesOf, stepsLine, ASK_DESIGN, ASK_EARLY, designJobFor, currentDesign, designPath, lookOwed, designYes, isMatchBack } from './design-gate.mjs';
 import { jobUntaken, UNTAKEN } from './router.mjs';
 import { layoutOf } from './lanes.mjs';
 import { readLook, routable } from './look-route.mjs';
@@ -146,7 +146,7 @@ export async function withDeadline(call, limit, what, onLate, kind = 'transient'
 
 export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {}, waits = {}, adapters = {}, rules = {}, shouldStop = () => false, policy = {}, cap = policy.outputCap ?? DEFAULT_POLICY.outputCap, resumes = policy.resumes ?? DEFAULT_POLICY.resumes, scope = '', designJob = null, layout = null }) {
   // A stored run of an older design runbook goes on with the current one, so the pick is built and checked. Steps it did stay done.
-  if (isDesign(runbook) && !landsChecked(runbook) && landsChecked(runbooks.design)) runbook = runbooks.design;
+  if (isDesign(runbook) && !currentDesign(runbook) && currentDesign(runbooks.design)) runbook = runbooks.design;
   // `children` is the run's own copy of the runbooks it reaches (bundleOf), not a runbook field.
   assertValid('runbook', (({ children, ...rb }) => rb)(runbook));
   const outputs = {};
@@ -1143,7 +1143,7 @@ async function askBlocked(db, e, { run, sid, at, step, ticket, adapters, rules, 
   // A design run puts a look to the owner only after its method ran: the brief, the reference board and a passed review of exactly
   // these pictures (src/design-gate.mjs). The engine holds the gate; the refusal names what is missing. A picture changed after
   // the review has another hash, so the question is refused until a new review. The ask goes back twice; then the step fails.
-  if (step.kind === 'agent' && isDesign(runbook) && aboutLook({ ...q, choices: shown })) {
+  if (step.kind === 'agent' && isDesign(runbook) && designPath(outputs) !== 'audit' && aboutLook({ ...q, choices: shown })) {
     const names = new Map(attachments.map(a => [a.hash, a.name]));
     const missing = designFaults(outputs, hashesOf(byHash), names);
     if (missing.length) {
@@ -1162,7 +1162,7 @@ async function askBlocked(db, e, { run, sid, at, step, ticket, adapters, rules, 
   }
   // A board that requires a design method (config designMethod) shows no look until each required step reports a file that exists and
   // is not empty (src/design-method.mjs). The refusal names the step and writes nothing; a look let through is recorded just before it.
-  const method = step.kind === 'agent' ? methodOf(rules) : null;
+  const method = step.kind === 'agent' && !(isDesign(runbook) && designPath(outputs) === 'audit') ? methodOf(rules) : null;
   if (method && aboutLook({ ...q, choices: shown }) && (shown.some(c => c.image || c.images?.length) || attachments.some(a => String(a.type).startsWith('image/')) || kept_page || pageAsked || q.preview)) {
     const dir = await dirOf(), work = { kind: workKind(method, { text: `${ticket.title ?? ''}\n${ticket.body ?? ''}` }), path: pathOf() };
     const missing = methodFaults(method, outputs, work, filesCheck(dir));

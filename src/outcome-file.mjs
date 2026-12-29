@@ -11,6 +11,7 @@
 //  - the owner's answer that asked for it is kept as a 'need' entry on the source ticket: { kind, title, why, source, answer, outcome }.
 // A repeat of the same key files nothing more: the head is recorded as made on the parent, each child on the head.
 import { fileChild } from './child.mjs';
+import { attachShots, pickedShots } from './attachments.mjs';
 import { isGate } from './router.mjs';
 import { ended } from './board-facts.mjs';
 import { doneWhenDetail, stampKeys } from './stage.mjs';
@@ -139,6 +140,7 @@ export async function fileTree(db, adapters, rules, { key, parent, plan, source 
           blockers, job: c.job ?? adapters.tracker?.defaultJob ?? 'build', ...(c.roles?.length ? { roles: c.roles } : {}), session: true });
         all.push(ids[ck]);
         if (c.covers?.length) db.addEntry({ ticket: ids[ck], kind: 'covers', key: `covers:${ids[ck]}`, body: { keys: c.covers, source } }); // "these 3 picks became 1 ticket"
+        if (c.covers?.length) attachShots(db, ids[ck], pickedShots(db));
       }
       out.push(ids[ck]);
     }
@@ -184,6 +186,7 @@ export async function filePicksUnder(db, adapters, rules, holder, leaves, { key,
     const id = await fileChild(db, adapters, holder, { key: `${key}:${keyOf(c, i)}`, title: readable(c.title), body: `${text(c.body)}\n\n${doneSection(c.done)}`, ...(repo ? { repo } : {}), line: serve,
       blockers: [...new Set([...audits, ...same])], job: c.job ?? adapters.tracker?.defaultJob ?? 'build', ...(c.roles?.length ? { roles: c.roles } : {}), session: true });
     if (keys.length && !db.entries(id, 'covers').length) db.addEntry({ ticket: id, kind: 'covers', key: `covers:${id}`, body: { keys, source: audit ?? holder } });
+    attachShots(db, id, picks.flatMap(p => p.findings ?? []));
     filed.push(...keys.map(k => ({ key: k, source: audit ?? holder, id })));
     fixes.push({ id, repo, paths });
     out.push(id);

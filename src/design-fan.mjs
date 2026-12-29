@@ -4,12 +4,13 @@ const SCREEN_ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const SCREENS_MAX = 40;
 const DIR = '.report/design';
 const SHARED = `${DIR}/shared`;
+const TODAY = `${DIR}/today`; // today's screens as they run (a saved page and a picture), when the work changes a screen that exists
 
 const text = v => typeof v === 'string' && v.trim().length > 0;
 
 // The screens the brief listed that a helper can own, each id once. `shared` is the folder of the shared style, so no screen takes it.
 export function screensOf(outputs) {
-  const list = outputs?.brief?.design?.screens, seen = new Set(['shared']), out = [];
+  const list = outputs?.brief?.design?.screens, seen = new Set(['shared', 'today']), out = [];
   for (const s of Array.isArray(list) ? list : []) {
     if (out.length === SCREENS_MAX) break;
     if (!s || typeof s.id !== 'string' || !SCREEN_ID.test(s.id) || seen.has(s.id) || !text(s.name) || !text(s.what)) continue;
@@ -19,6 +20,12 @@ export function screensOf(outputs) {
   return out;
 }
 
+// A change is drawn on the saved page of today's screen; a screen the ticket makes new has none.
+const changes = outputs => outputs?.brief?.design?.path === 'change';
+const saved = (outputs, s) => [].concat(outputs?.brief?.design?.today ?? []).find(t => t?.screen === s.id && text(t.page))?.page;
+const today = (outputs, s) => (changes(outputs) && saved(outputs, s)
+  ? `This screen exists. Its running page is saved at ${saved(outputs, s)}, with a picture of it (design.today below). Start from that page: copy it to ${DIR}/${s.id}/index.html and change only what the ticket names. ` +
+    `Everything else stays exactly as in the real page. Never redraw the page from memory or in a new style.\n` : '');
 const agreed = outputs => `The agreed design of the brief (data):\n${JSON.stringify({ result: outputs.brief.result, design: outputs.brief.design })}\n`;
 const RULES = 'Commit nothing, push nothing and start no helpers. Do not ask a question. Write no RESULT line.';
 
@@ -34,24 +41,26 @@ function every(screens, outputs, sentBack) {
       `Put it in ${SHARED}/: one stylesheet and, when needed, one file of shared parts. Draw no screen.\nThe screens: ${screens.map(s => `${s.name} (${s.id})`).join(', ')}.\n` +
       `${again}${agreed(outputs)}${RULES} End with a list of the files and of the class and token names.`,
   };
-  return [style, ...screens.map(s => ({
-    id: `draw:${s.id}`, model: 'sonnet', minutes: 20, after: ['style'], keeps: [`${DIR}/${s.id}`],
+  // A change has no style to invent: each saved page holds the app's own tokens and parts.
+  const change = changes(outputs);
+  return [...(change ? [] : [style]), ...screens.map(s => ({
+    id: `draw:${s.id}`, model: 'sonnet', minutes: 20, after: change ? [] : ['style'], keeps: [`${DIR}/${s.id}`], ...(change && { bring: [TODAY] }),
     task: `Your task: draw one screen.\nScreen: ${s.name} (${s.id}). What it must show and do: ${s.what}\nStates: ${s.states.join(', ') || 'the usual one'}.\n` +
       `Other helpers draw these screens now: ${screens.filter(o => o !== s).map(o => o.name).join(', ')}. Write only in ${DIR}/${s.id}/. Never edit ${SHARED}/ or another screen. When the shared style lacks something, say so in your answer.\n` +
-      `Draw the whole page of your screen as ${DIR}/${s.id}/index.html. It uses the files in ../shared/ and shows a state from its address (?state=<name>). ` +
+      `${change ? `The whole page of your screen is ${DIR}/${s.id}/index.html, with the app's own tokens and parts, and it` : `Draw the whole page of your screen as ${DIR}/${s.id}/index.html. It uses the files in ../shared/ and`} shows a state from its address (?state=<name>). ` +
       `Take a picture of each state at desktop width (1500) and at phone width (390) into the same folder.\n` +
-      `${again}${agreed(outputs)}${RULES} End with a short list of the files and of any open problem.`,
+      `${again}${today(outputs, s)}${agreed(outputs)}${RULES} End with a short list of the files and of any open problem.`,
   }))];
 }
 
 // One faulty screen, mended in place. The round in the task keeps a kept answer of an earlier round from standing for this one.
 const mend = (s, outputs, sentBack) => ({
-  id: `draw:${s.id}`, model: 'sonnet', minutes: 20, after: [], keeps: [`${DIR}/${s.id}`], bring: [`${DIR}/${s.id}`, SHARED],
+  id: `draw:${s.id}`, model: 'sonnet', minutes: 20, after: [], keeps: [`${DIR}/${s.id}`], bring: [`${DIR}/${s.id}`, ...(changes(outputs) ? [TODAY] : [SHARED])],
   task: `Your task: mend one screen. This is redraw round ${sentBack.round}.\nScreen: ${s.name} (${s.id}). What it must show and do: ${s.what}\nStates: ${s.states.join(', ') || 'the usual one'}.\n` +
     `The page is there already in ${DIR}/${s.id}/. A review found these faults in it:\n${said(sentBack.faults.filter(f => f.screen === s.id))}\n` +
     `Fix each of them, keep the rest of the page, and take the pictures of each state again at desktop width (1500) and at phone width (390) into the same folder. ` +
     `Write only in ${DIR}/${s.id}/. Never edit ${SHARED}/ or another screen. When a fault needs a change of the shared style, say so in your answer.\n` +
-    `${agreed(outputs)}${RULES} End with a short list of the files and of any open problem.`,
+    `${today(outputs, s)}${agreed(outputs)}${RULES} End with a short list of the files and of any open problem.`,
 });
 
 const DRAWN_AGAIN = 'Name every picture of every screen in the result line, the screens nobody drew again included.';
@@ -62,7 +71,7 @@ function draw({ outputs, sentBack }) {
   if (screens.length < 2) return null; // one screen is drawn by the step's own agent, as before
   if (!sentBack) return { nodes: every(screens, outputs) };
   if (sentBack.drop) {
-    return { nodes: every(screens, outputs, sentBack), skip: [DIR],
+    return { nodes: every(screens, outputs, sentBack), skip: changes(outputs) ? screens.map(s => `${DIR}/${s.id}`) : [DIR],
       note: `The direction "${sentBack.direction}" is dropped. Helpers drew every screen again under a new idea: bring back none of its old files in ${DIR}/, and give the new direction a new name. ` +
         `The faults listed above are of the old direction: check that the new drawing does not repeat them. ${DRAWN_AGAIN}\n` };
   }
