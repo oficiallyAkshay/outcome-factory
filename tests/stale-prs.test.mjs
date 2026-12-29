@@ -132,3 +132,14 @@ test('checks cancelled again after two reruns on the same head (an abandoned Mac
   assert.match(events[0].payload.note, /cancelled again after 2 reruns/);
   assert.match(db.entries('T-2', 'finding').at(-1).body.error, /after 2 reruns on this head: the ticket starts again/);
 });
+
+test('a run that waited over 30 minutes for checks that GitHub shows ended is woken once per head and window; still-running checks wake nothing', async () => {
+  const db = board(), g = hub([pr(1), pr(2), pr(3)], { 1: RED, 2: { ...CLEAN, checks: { failing: [], pending: ['gate'] } }, 3: CLEAN });
+  for (const [id, r] of [['T-1', 'w1'], ['T-2', 'w2'], ['T-3', 'w3']]) { db.startRun({ id: r, ticket: id, job: 'build' }); db.meta(`landwait:${r}`, JSON.stringify({ began: NOW - 2 * H, since: NOW - 2 * H, next: null })); }
+  db.meta('landwait:w3', JSON.stringify({ began: NOW - 5 * 60_000, since: NOW, next: null }));
+  await pass(db, g);
+  await pass(db, g);
+  const ev = db.pendingEvents().filter(e => e.type === 'check.finished');
+  assert.deepEqual(ev.map(e => [e.ticket, e.payload.sha, e.payload.conclusion]), [['T-1', 'bbb', 'failure']]);
+  assert.deepEqual(g.merged, []);
+});

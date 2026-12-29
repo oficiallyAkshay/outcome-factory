@@ -5,7 +5,7 @@
 // or in conflict. Work that waits for the owner's look is left alone. One pass every 5 minutes.
 import { branchFor } from '../adapters/agent/worktree.mjs';
 import { recordedTicket } from './pull-record.mjs';
-import { needsLook } from './landing.mjs';
+import { needsLook, landWait } from './landing.mjs';
 import { guarded, SKIPPED } from './refused-call.mjs';
 
 export const STALE_MS = 30 * 60_000;
@@ -31,7 +31,8 @@ export async function landStale(db, hubs, { prefix = 'of/', afterMs = STALE_MS, 
       if (!pr.created || now() - pr.created < afterMs) continue;
       const id = recordedTicket(db, { repo: hub.slug, number: pr.number, branch: pr.head });
       const t = (id && db.ticket(id)) || byBranch.get(pr.head) || (pr.head.startsWith(prefix) ? db.ticket(pr.head.slice(prefix.length)) : null);
-      if (t ? open.has(t.id) : !pr.head.startsWith(prefix)) continue;
+      if (t && open.has(t.id)) { await wakeWaiting(db, hub, t, pr, afterMs, now); continue; }
+      if (!t && !pr.head.startsWith(prefix)) continue;
       const window = Math.floor(now() / afterMs);
       if (!t) { await answerOrphan(db, hub, pr, window); continue; }
       const last = db.runsOf(t.id).at(-1);
@@ -74,6 +75,20 @@ export async function landStale(db, hubs, { prefix = 'of/', afterMs = STALE_MS, 
         payload: { note: `Pull request ${pr.number} of this ticket has been open for over 30 minutes and is not ready to merge (${spent ? `its checks were cancelled again after ${reruns} reruns, for example a Mac job whose runner was lost` : 'red checks, a conflict or behind main'}). Finish it: fix it and merge it, or close it with the reason when main holds the work.` } });
     }
   }
+}
+
+// A run that has waited for the checks of its pull request for afterMs, while GitHub already shows them ended (red, or green and clean): the message
+// that would end its wait was missed (a dropped check.finished event), so one is stored for the head, once per head and window. The landing step then
+// reads the pull request itself: failed goes back to the agent with the log, green and clean is landed. Checks that still run wake nothing.
+async function wakeWaiting(db, hub, t, pr, afterMs, now) {
+  const run = db.openRuns().find(r => r.ticket === t.id && landWait(db, r.id));
+  const w = run && landWait(db, run.id);
+  if (!w || now() - Number(w.began ?? now()) < afterMs || needsLook(db, t)) return;
+  const p = await hub.pr(pr.number);
+  if (!readiness(p) || !p.head) return;
+  db.addEvent({ key: `stale:wake:${hub.slug ?? 'repository'}:${pr.number}:${p.head}:${Math.floor(now() / afterMs)}`, source: 'stale-prs', type: 'check.finished', ticket: t.id,
+    payload: { repo: hub.slug, sha: p.head, branch: pr.head, prs: [pr.number], conclusion: readiness(p) === 'clean' ? 'success' : 'failure' } });
+  db.addEntry({ ticket: t.id, kind: 'finding', key: `stale:wake:${pr.number}:${p.head}:${Math.floor(now() / afterMs)}`, body: { error: `pull request ${pr.number} has ended checks and its run still waits for them: the run is woken to read them` } });
 }
 
 // A stalled pull request no ticket holds: cancelled checks run again once a window; failed or in conflict, nothing can finish it, so it is closed.
