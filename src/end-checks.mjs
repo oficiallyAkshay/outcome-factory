@@ -603,7 +603,7 @@ async function buildFindings(c) {
 
 // The draw step of a design run names only pictures the engine can keep, read before any review runs: a missing one goes back to
 // the drawing at once, with no review and no failed round. Once for each set of missing files; the seal then refuses it as before.
-export const DRAWN_BACK = files => `design.pictures names files that are not kept: ${files.join(', ')}. Each must be a picture file (png, jpg, gif, webp or svg, at most 5 MB) that exists in your worktree; an HTML page is not kept, so save a picture of it. Save each one, then send the whole RESULT line again.`;
+export const DRAWN_BACK = files => `design.pictures names files that are not kept: ${files.join(', ')}. Each must be a picture file (png, jpg, gif, webp or svg, at most 5 MB) that exists in your worktree under .report/design/, the only folder whose pictures come back from another machine; an HTML page is not kept, so save a picture of it. Save each one there, name its new path, then send the whole RESULT line again.`;
 async function drawnKept(c) {
   if (!doneAgent(c) || !isDesign(c.runbook) || c.step.id !== 'draw') return GO;
   const named = Array.isArray(c.out.design?.pictures) ? c.out.design.pictures.filter(p => typeof p === 'string' && p.trim()) : [];
