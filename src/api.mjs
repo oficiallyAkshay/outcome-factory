@@ -49,7 +49,7 @@ import { rewriteQuestion, settleUnneeded, ask as askQuestion, post as postQuesti
 import { keepSpot } from './spot.mjs';
 import { tracked, doneWhenDetail, CANCEL_CAUSES, OPEN_RUN, CLOSED_STAGE } from './stage.mjs';
 import { coverFaults, writeProofs, writeReasons } from './proof-write.mjs';
-import { typedView, withEngine, fixesDone } from './proof-typed.mjs';
+import { typedView, withEngine, fixesDone, ENGINE_MACHINE } from './proof-typed.mjs';
 import { isOutcome, awaitsVersion } from './board-facts.mjs';
 import { goalDate } from './proof-panel.mjs';
 import { DAY, clock } from './time.mjs';
@@ -71,7 +71,6 @@ import { nextCheckOf, listReads, proofWaits } from './proof-schedule.mjs';
 import { lockOn, ticketsUnder } from './proof-look.mjs';
 import { removeLineProof } from './proof-remove.mjs';
 import { trialProof } from './proof-trial.mjs';
-import { firstRun } from './proof-first-run.mjs';
 import { picksOf, pickKey } from './proof-pick.mjs';
 import { checkPlan, checkNow, readPress } from './proof-read.mjs';
 import { openPress, answered, frontSent, lostPress, markQueued, endPress as endCheckPress } from './check-presses.mjs';
@@ -323,7 +322,7 @@ function parseUrl(target) {
 // window counts a save over 1 s as a miss. At 800 ms a live save with a slow tracker answered in 810 to 860 ms on the live-size board
 // with 8 jobs, and any stall of 150 ms in a pass pushed it over. A tracker that refuses inside this wait still answers 502.
 export const SAVE_WAIT_MS = 150;
-export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, pools = [], laneOrder = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], proxy = {}, tailscaleRun = null, pageServer = null, pushFetch = undefined, hooks: hookOpts, repos = null, agent = null, log = console.error, jobs = [], outcomeJob = undefined, tools = integrations(), stream = {}, changes = null, light = null, limits = {}, chatContract = () => null, paused = () => false, onSettings = () => {}, updates = null, githubFor = null, npmSetup = null, commandRun = null, proofRun = null, proofCtx = {}, pressLimit = undefined, tracker: trackerOpt = null, rules = {}, browserApps = [], meters = {}, guard = {}, impactReaders = null, windowTimes = null, reportCommands = {}, caller = callerOf, machine = createMeters({ config: meters, guard, base: configFile ? dirname(resolve(configFile)) : process.cwd() }) } = {}) {
+export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, pools = [], laneOrder = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], proxy = {}, tailscaleRun = null, pageServer = null, pushFetch = undefined, hooks: hookOpts, repos = null, agent = null, log = console.error, jobs = [], outcomeJob = undefined, tools = integrations(), stream = {}, changes = null, light = null, limits = {}, chatContract = () => null, paused = () => false, onSettings = () => {}, updates = null, githubFor = null, npmSetup = null, commandRun = null, proofCtx = {}, pressLimit = undefined, tracker: trackerOpt = null, rules = {}, browserApps = [], meters = {}, guard = {}, impactReaders = null, windowTimes = null, reportCommands = {}, caller = callerOf, machine = createMeters({ config: meters, guard, base: configFile ? dirname(resolve(configFile)) : process.cwd() }) } = {}) {
   // An engine passes the memory it holds (the pause, the layout, the agent, the updater, the meters); a process with only the database passes none.
   // Either way every answer below reads these facts from the record (src/engine-facts.mjs): the engine writes the record before it answers.
   const given = arguments[1] ?? {};
@@ -795,8 +794,20 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       catch (e) { if (e.faults) throw httpError(e.code === 'owner_only' ? 403 : 400, e.message, { code: e.code ?? 'proof_refused', details: e.faults }); throw e; }
       await proveLines(db, params.id);
       db.wake();
-      // A command proof runs once on save: its number or its error is shown, and a command not ready yet is a warning (the save stands).
-      const ran = await (proofRun ?? firstRun)(b.proof).catch(e => ({ ran: true, error: String(e?.message ?? e).slice(0, 300) }));
+      // A command proof is read once after the answer, as a check-now press does (the press shows its number or its error on the line):
+      // the save is answered as soon as it is stored, so a slow command never makes a stored save look failed. Only a command read on the
+      // engine Mac is read here; any other says why it was not.
+      const first = b.proof?.source?.type === 'command' ? (b.proof.readOn === ENGINE_MACHINE ? null : { ran: false, warning: `the command is read on ${b.proof.readOn}, so it was not run here` }) : undefined;
+      let ran = first ?? undefined;
+      if (first === null) {
+        const l2 = lineOf(params).l;
+        try {
+          const opts = { paused: isPaused(), ctx: { slug: n => repos?.[n]?.github, ...proofCtx }, count: false, adapters: { tracker }, rules };
+          const { press, joined } = openPress(db, params.id, l2, { held: false });
+          if (!joined) readPress(db, press, { ...opts, limit: pressLimit });
+          ran = { ran: true, pending: true, press: press.id };
+        } catch (e) { ran = { ran: true, warning: `the first read was not started: ${String(e?.message ?? e).slice(0, 200)}` }; }
+      }
       json(res, 200, { ...proofLine(params), ...(ran ? { firstRun: ran } : {}) });
     } },
     // The trial of a save: POST { proof, by } writes nothing and answers what PUT would: { ok, faults, loosens, restarts, kept,
@@ -1387,7 +1398,8 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       if (!configFile) throw httpError(409, 'no config file');
       tracker.setStates(saveStates(configFile, await body(req)));
       watcher.config();
-      json(res, 200, await statusesNow());
+      // The map is stored: the tracker's own read of its statuses never holds the save past SAVE_WAIT_MS ({ saved: true } stands for it).
+      json(res, 200, await Promise.race([statusesNow(), new Promise(r => setTimeout(() => r({ tracker: tracker.name, saved: true }), SAVE_WAIT_MS).unref())]));
     } },
     { method: 'GET', path: '/api/lanes', handler: ({ res }) => json(res, 200, laneView()) },
     // The cells runs take when remote slots are on (src/place.mjs): each local and remote cell, free or with its run and step.
@@ -1425,7 +1437,8 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
         watcher.config();
       }
       const far = agent.remoteSlots ?? null;
-      const held = far?.guard ? remoteHold(await machine.remote?.().catch(() => null), far.guard, db.now()) : null;
+      // The limits are stored: the other machine's reading never holds the save past SAVE_WAIT_MS (the hold shows on the next read).
+      const held = far?.guard ? remoteHold(await Promise.race([Promise.resolve(machine.remote?.()).catch(() => null), new Promise(r => setTimeout(() => r(null), SAVE_WAIT_MS).unref())]), far.guard, db.now()) : null;
       json(res, 200, { ...cellView(db, { remote: far, total: L.total, side: L.side, burst: agent.burst, held }), heat: heatView() });
     } },
     // The owner's off switch for a burst (`outcome-factory burst stop`): the open burst closes and every Railway cell stops now, each

@@ -1,0 +1,1 @@
+Saving a command proof now answers as soon as the proof is stored, so a slow command never makes a stored save look failed. The command is read once afterwards as a Check now press does, and the answer's `firstRun` gives `pending` and the press id. Saving the status map and the cell limits no longer wait on a slow tracker or machine read.
