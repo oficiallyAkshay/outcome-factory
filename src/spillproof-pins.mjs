@@ -106,6 +106,8 @@ export async function pinOne(slug, rel, kernel, limiter, fail = () => {}) {
         const stuck = [];
         if (!again) for (const x of (Array.isArray(runs) ? runs : []).filter(x => x.conclusion === 'failure' && Number(x.run_attempt ?? 1) > 1 && Number.isInteger(x.id))) if (await dead(x)) stuck.push(x.id);
         if (stuck.length) { if (await act(['pr', 'close', n, '-R', slug, '--delete-branch'])) failed('its check died before any step ran, again after a rerun; it is closed and a fresh one opens next pass'); }
+        // A pull request on which no check ever started (the branch has no run at all) stays BLOCKED for good: a required check never reports. It is closed with its branch so the next pass opens a fresh one whose checks start new.
+        else if (!again && Array.isArray(runs) && !runs.length) { if (await act(['pr', 'close', n, '-R', slug, '--delete-branch'])) failed('no check ever ran on it; it is closed and a fresh one opens next pass'); }
         else if (again) told = true;
         else if (!reported) failed(`GitHub reads it as ${st}: its checks are not passing or never reported`);
       }
