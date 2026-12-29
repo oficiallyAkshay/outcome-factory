@@ -1303,7 +1303,16 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
         // A timed job that pulls a moved base writes a merge commit: GitHub lists that commit's files against its first parent, so
         // the files the other side changed look like the job's own. A merge whose parents are all the start of the move or
         // commits of this same move adds nothing of its own: each parent is judged by itself.
-        if (parents?.length > 1 && !own.includes(sha) && parents.every(q => q?.sha === from || inRange.has(q?.sha))) return true;
+        // A parent older than the start of the move (a commit the base already held) is no push of this move either.
+        if (parents?.length > 1 && !own.includes(sha)) {
+          let all = true;
+          for (const q of parents) {
+            if (q?.sha === from || inRange.has(q?.sha)) continue;
+            const st = q?.sha ? (await compare(q.sha, from).catch(() => null))?.status : null;
+            if (st !== 'ahead' && st !== 'identical') { all = false; break; }
+          }
+          if (all) return true;
+        }
         // A commit's files that GitHub does not answer (a refused read, a spent limit) show nothing about it: like a failed read of
         // the base head, that checks nothing, so the commit is held once the pull request reads below also name none.
         let unread = false;

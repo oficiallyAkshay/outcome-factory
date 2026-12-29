@@ -1,0 +1,1 @@
+A run no longer stops with a base-moved fault when a timed job's merge takes in a commit the base already held before the move began. Before, such a merge showed the files of the other side and looked like a stray push. Now a parent that is an ancestor of the start of the move counts as held, and a parent outside the base history still stops the run.
