@@ -1,0 +1,1 @@
+A proof that a command or other code reads is now read at once, with no wait for a free slot, at most 2 reads at a time. Before, every due check waited for a slot, so a proof whose command had met its target stayed unread while the machine was full. A proof that an agent reads, and the why step of a red proof, still wait for a slot, and the value read is stored and shown first.
