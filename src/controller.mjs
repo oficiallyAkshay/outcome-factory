@@ -20,7 +20,7 @@ import { createHash } from 'node:crypto';
 import { recordStop as stopped, noteClears, restartCheck, RUNBOOK, THIS_MACHINE } from './restart-gate.mjs';
 import { SIDE_JOBS, HERE_JOBS, OWN_CLOCK, SIDE_LIMIT } from './job-kinds.mjs';
 import { markHereWait, clearHereWait, saveHereQueue, startOrder, HERE_LAST } from './here-wait.mjs';
-import { mayLand } from './landing.mjs';
+import { mayLand, mergeRecorded } from './landing.mjs';
 import { explainer, slotOrder, markSlotWait, clearHeldSlotWaits, SLOT_WAIT, FAR_HELD, schedule, scheduled, hereFirst, workingRuns, inMode as modeLayout, sideRoom, sideStart, idealPlan, board, usage, mayMove, holdReason, signOf, checkingRuns, fits, readyHold, resumesIntoWork, agentDone, markNoLine, markHeatWait, jobUntaken, UNTAKEN } from './router.mjs';
 import { markPlace, roomOn, awayHost, isHome, homeKey, farKey, cellsKey, placeRun, placeDecision, seats, roomHere, hereUse, hereWait, aboveCap, HERE_FULL, localFull, goOn, cells, onCells, freeCell, railwayFits, limitOf, longestAgentMs, remoteHold } from './place.mjs';
 import { HOSTS, keyHolding } from '../adapters/hosts.mjs';
@@ -842,7 +842,10 @@ export function createController(db0, cfg) {
   const mover = () => {
     const L = layoutOf(lanes, slots, pools), B = board(db, L);
     // A done report's run works on a closed outcome: it always goes on.
-    return r => { const t = db.ticket(r.ticket); return !!t && (r.job === REPORT_JOB || r.job === PROOF_JOB || mayMove(t, B, L) || (t.stage === 'done' && (r.state === 'waiting' || db.pr(r.id) !== null))); };
+    // A waiting run whose pull request is merged and whose step is no agent step (a merge or check wait) has only the engine's closing
+    // steps left: it starts no agent and takes no slot, so a stream that is off holds it no longer.
+    const closing = r => { if (r.state !== 'waiting' || db.pr(r.id) === null) return false; const h = db.waitingStep(r.id); return !!h && !resumesIntoWork(db, r, h) && mergeRecorded(db, r.id, r.ticket); };
+    return r => { const t = db.ticket(r.ticket); return !!t && (r.job === REPORT_JOB || r.job === PROOF_JOB || mayMove(t, B, L) || (t.stage === 'done' && (r.state === 'waiting' || db.pr(r.id) !== null)) || closing(r)); };
   };
   // Behind a stop sign nothing is read or asked: a note there stays unread until the sign is off.
   // Read from the tick's board view (db.board), one per board change; its stop-sign memo is shared until the board changes.
