@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { open } from '../src/db.mjs';
+import { open, openReader } from '../src/db.mjs';
 import { createApi } from '../src/api.mjs';
 import { keepPage } from '../src/pages.mjs';
 import { ask } from '../src/questions.mjs';
@@ -185,4 +185,18 @@ test('the end record holds the tab title, the tab address, the recorded address 
     const p = pressesOf(db).find(x => x.n === s.body.press);
     assert.deepEqual([p.result, p.tabTitle, p.tabUrl, p.recordedUrl === s.body.url, typeof p.ms], ['failed', 'Other', 'http://elsewhere/', true, 'number']);
   } finally { srv.close(); }
+});
+
+test('presses read through the read-only store the check opens, which has no key helpers', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-press-r-'));
+  const file = join(dir, 'w.db');
+  const db = open(file);
+  db.kvJson('press:000000002', { n: 2, started: 2, ended: 3, result: 'loaded', ms: 1 });
+  db.kvJson('press:000000001', { n: 1, started: 1, ended: 2, result: 'loaded', ms: 1 });
+  db.close();
+  const reader = openReader(file, 5000);
+  try {
+    assert.deepEqual(pressesOf(reader).map(p => p.n), [1, 2]);
+    assert.equal(pressReport(reader, 10).rows.length, 2);
+  } finally { reader.close(); }
 });

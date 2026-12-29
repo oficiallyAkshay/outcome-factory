@@ -17,9 +17,11 @@ export const REASONS = {
   stopping: 'The engine is stopping, so the page cannot open.',
 };
 
+// Every press, oldest first. Plain SQL on the intake table, so the read-only store of `questions check presses` (a bare handle with no
+// key helpers) reads it as well as the engine's own.
+export const pressesOf = db => (db.raw ?? db).prepare('SELECT value FROM intake WHERE substr(name,1,?)=? ORDER BY name').all(KEY.length, KEY)
+  .map(r => { try { return JSON.parse(r.value); } catch { return null; } }).filter(Boolean);
 const read = (db, k) => { try { return db.kvJson(k); } catch { return null; } };
-// Every press, oldest first.
-export const pressesOf = db => db.kvKeys(KEY).map(k => read(db, k)).filter(Boolean);
 const save = (db, p) => db.kvJson(keyOf(p.n), p);
 
 // One real request for the page's own host name, to the engine's own port: { ok, status } or { ok: false } when nothing answers.
