@@ -34,7 +34,7 @@ import { makeRunTmp, removeRunTmp, runTmpVars, sweepRunTmp } from './run-tmp.mjs
 import { checkRoots, oldHistoryLine } from '../../src/roots.mjs';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
-import { join, resolve, sep, basename, delimiter, dirname } from 'node:path';
+import { join, resolve, relative, sep, basename, delimiter, dirname } from 'node:path';
 import { homedir, hostname } from 'node:os';
 import { startCheck, REFUSED } from '../../src/start-check.mjs';
 import { isDocument } from '../../src/documents.mjs';
@@ -46,7 +46,7 @@ import { addressOf, takesAddress } from '../../src/burst.mjs';
 import { SIDE_JOBS, HERE_JOBS } from '../../src/job-kinds.mjs';
 import { farHas } from '../../src/sheets.mjs';
 import { rewriteDue } from '../../src/rewrite-due.mjs';
-import { burstCells, farLost, farUp, farFailed, farWorked, moveOn, failedAt, kindOf, PLACE_WORDS, leaveFar, cellJob, cellStopped, cellGone, configMoveOn, configRefusal } from './cells.mjs';
+import { burstCells, farLost, farUp, farFailed, farWorked, moveOn, failedAt, kindOf, PLACE_WORDS, leaveFar, cellJob, cellStopped, cellGone, configMoveOn, configRefusal, forgetConfig } from './cells.mjs';
 import { startedEnv, markUsed, lookAt, needsBrowser, needsBrowser as hasBrowserNeed, appsOf, cookieSource, writePolicy, takeRefusals, workerStamp, restarted, noteRun, cleanupRun, appsNote } from '../../src/signed-in-browser.mjs';
 import { askedApp, addApp } from '../../src/browser-field.mjs';
 import { BROWSER_REFUSED, ENGINE_MAC, browserJobVars, appendRunLines } from '../../src/browser-place.mjs';
@@ -192,16 +192,19 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
   // The config repositories (adapters.agent.configRepos, docs/reference/config-repos.md). cfg.configModule loads the code that keeps
   // them (cell/receiver/config-repos.mjs), set by the engine; tests pass a fake.
   const configNames = (cfg.configRepos ?? []).map(r => String(r.address).split('/').pop());
-  // A step this machine starts itself brings them to main first. Returns why design work cannot run on them now, or null.
+  // A step this machine starts itself brings them to main first. why: why design work cannot run on them now, or null; current(name):
+  // whether that repository is at main. No skills folder is given: the engine's machine links no skills, so nothing of the person's own
+  // skills is touched (a Linux cell alone links them).
   async function updateConfig() {
     let repos = {}, list = cfg.configRepos, said = null;
     try {
       const { parseList, updateAll } = await cfg.configModule();
       list = parseList(cfg.configRepos);
-      ({ repos } = await updateAll({ list, root: join(packHome(), 'pins'), skillsDir: join(homedir(), '.claude', 'skills'), env: process.env, log: t => console.log(t) }));
+      ({ repos } = await updateAll({ list, root: join(packHome(), 'pins'), env: process.env, log: t => console.log(t) }));
     } catch (e) { said = String(e?.message ?? e).split('\n')[0].slice(0, 200); console.error(`config repositories: ${said}`); }
     const behind = list.filter(r => r.needs?.includes('design')).map(r => String(r.address).split('/').pop()).filter(n => !repos[n]?.current);
-    return behind.length ? `config-behind: this machine is not current on ${behind.join(', ')}${said || repos[behind[0]]?.why ? ` (${said ?? repos[behind[0]].why})` : ''}` : null;
+    const why = behind.length ? `config-behind: this machine is not current on ${behind.join(', ')}${said || repos[behind[0]]?.why ? ` (${said ?? repos[behind[0]].why})` : ''}` : null;
+    return { why, behind, current: name => !!repos[name]?.current };
   }
 
   // Remote slots (./remote.mjs): the settings. The repository's name on the other machine is the last part of its remote's address.
@@ -626,10 +629,22 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       // A design step gets the owner's own words and the design skill, outside the budget: they are never cut.
       const designs = isDesign(runbook) || basename(index ?? '').startsWith('design-');
       // The design instructions file is read again for each step, so an edit counts at the next one.
-      let designText = '';
+      // A file in a config repository is read after the update, wherever the step runs: the prompt is written here. Old words of a
+      // repository design needs are never sent, and a file that did not come yet is waited for.
+      let designText = '', updated = null;
       if (designs && cfg.designInstructions) {
-        try { designText = `${readFileSync(resolve(home, String(cfg.designInstructions).replace(/^~(?=\/|$)/, homedir())), 'utf8').trimEnd()}\n`; }
-        catch (e) { throw Object.assign(new Error(`the design instructions file ${cfg.designInstructions} (adapters.agent.designInstructions) cannot be read: ${e.code ?? e.message}`), { kind: 'fatal' }); }
+        const file = resolve(home, String(cfg.designInstructions).replace(/^~(?=\/|$)/, homedir()));
+        const inPins = relative(join(packHome(), 'pins'), file).split(sep), repoName = configNames.includes(inPins[0]) ? inPins[0] : null;
+        if (repoName) {
+          updated = await updateConfig();
+          if (updated.behind.includes(repoName)) throw configMoveOn(db, runId, updated.why, far, { move: false });
+        }
+        try { designText = `${readFileSync(file, 'utf8').trimEnd()}\n`; }
+        catch (e) {
+          const why = `the design instructions file ${cfg.designInstructions} (adapters.agent.designInstructions) cannot be read: ${e.code ?? e.message}`;
+          if (repoName && !updated.current(repoName)) throw configMoveOn(db, runId, `config-behind: ${why}`, far, { move: false });
+          throw Object.assign(new Error(why), { kind: 'fatal' });
+        }
       }
       const design = !designs ? '' : (db?.entries && ticket?.id ? ownerWords(db, ticket.id) : '')
         + (isDesign(runbook) ? roundWords(db, runId, step.id, outputs) : '')
@@ -766,7 +781,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       // A step this machine starts itself brings the config repositories to main first. Design work that needs one which is not current
       // goes to another place; a step that can run nowhere else waits. Every other step goes on with the files it has.
       if (!away && configNames.length) {
-        const behind = await updateConfig();
+        const { why: behind } = updated ?? await updateConfig();
         if (behind && designs) {
           const job = db && runId ? db.run(runId)?.job : null;
           const move = !!far && !ownOnly && limitMs(step) <= far.timeoutMin * 60_000 && !SIDE_JOBS.has(job) && !HERE_JOBS.has(job);
@@ -1065,6 +1080,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
           r.branch = at;
         } else if (r.branch !== branchFor(ticket?.id, branchPrefix)) delete r.branch;
         if (Object.keys(cut).length) r.cut = cut;
+        if (db && runId) forgetConfig(db, runId); // the step a place was behind for has ended: later steps may go there again
         return proof ? { ...r, proof } : r; // the proof entry: the runner writes it, here and on a failed step (error.proof)
       };
       return env(inTry).then(out => (closeTry(db, tried, endOf(null)), out), e => { closeTry(db, tried, endOf(e, { aborted: !!signal?.aborted })); throw e; });

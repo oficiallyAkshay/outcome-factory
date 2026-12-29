@@ -132,8 +132,8 @@ export const CONFIG_BEHIND = /\bconfig-behind:/;
 export const CONFIG_RETRY_MS = 5 * 60_000;
 export const configRefusal = e => !!e?.remoteDown && CONFIG_BEHIND.test(String(e.reason ?? e.message ?? ''));
 const later = (db, message) => Object.assign(new Error(`${message}, so it is tried again in ${CONFIG_RETRY_MS / 60_000} minutes`), { kind: 'transient', remote: true, lacks: true, retryAt: (db?.now?.() ?? Date.now()) + CONFIG_RETRY_MS });
-// Takes the places failed for config off the run's list. False: there was none.
-function forgetConfig(db, runId) {
+// Takes the places failed for config off the run's list, once the step they were behind for ended or no place is left. False: there was none.
+export function forgetConfig(db, runId) {
   const all = failedAt(db, runId), rest = all.filter(f => !f.config);
   if (rest.length === all.length) return false;
   db.kvJson(`${FAILED_AT}${runId}`, rest);

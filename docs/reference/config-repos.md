@@ -13,7 +13,7 @@ Every machine that runs jobs keeps the latest main of each listed private reposi
 ```
 
 - `address`: the repository as `owner/name`.
-- `skills`: optional, folders in the repository that are linked as skills.
+- `skills`: optional, folders in the repository that a Linux cell links as skills. A Mac and the engine's machine link none.
 - `needs`: optional, the kinds of work that must not run unless this repository is current. The one kind is `design`.
 
 With the list unset or empty, nothing changes. A change to it needs a restart. A Mac receiver takes the same list as `configRepos` in its `config.json`, and a cell as the variable `CELL_CONFIG_REPOS`.
@@ -27,12 +27,13 @@ Work that needs a repository which is not current does not run on them:
 - A job service refuses a `--needs design` job before it takes it, with a text that starts `config-behind:`. That step goes to the next place. The machine is not marked down, the cell is not marked dead and no fault is counted.
 - A design step the engine would start itself goes to another place in the same way.
 - When no place can take it, or the step can run only on the engine's machine, it is tried again in 5 minutes.
+- A place left this way is left for that step only: once the step ends, later steps of the run may go there again.
 
 Every other work runs on the older files.
 
 ## Design steps
 
-`adapters.agent.designInstructions` is a text file (`~` is the home folder; a relative path starts at the install folder). Every design step gets its whole text in the prompt, before the design skill line. It is read again for each step, and a file that cannot be read fails the step with the reason. A design step sent to another machine or a cell carries `--needs design` while the list is set.
+`adapters.agent.designInstructions` is a text file (`~` is the home folder; a relative path starts at the install folder). Every design step gets its whole text in the prompt, before the design skill line. It is read again for each step, and a file that cannot be read fails the step with the reason. A file in a listed repository's folder under `pins` is read after an update: while that repository is not current and design needs it, or the file is not there yet, the step waits and is tried again in 5 minutes. A design step sent to another machine or a cell carries `--needs design` while the list is set.
 
 ## Pasted rules
 

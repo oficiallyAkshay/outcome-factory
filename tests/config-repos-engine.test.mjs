@@ -16,7 +16,7 @@ import { CELL } from '../src/burst.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
 import { FILLER_PATH } from '../adapters/agent/pack.mjs';
 import { PLACE, DOWN, RECEIVER_DOWN, DIRECT } from '../adapters/agent/remote.mjs';
-import { failedAt, failedOn, moveOn, configMoveOn, CONFIG_RETRY_MS } from '../adapters/agent/cells.mjs';
+import { failedAt, failedOn, moveOn, configMoveOn, placesLeft, CONFIG_RETRY_MS } from '../adapters/agent/cells.mjs';
 
 const tmp = () => mkdtempSync(join(tmpdir(), 'of-config-engine-'));
 const sh = (cwd, ...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', '-c', 'commit.gpgsign=false', ...a], { cwd, encoding: 'utf8' });
@@ -50,7 +50,7 @@ const HOME_WAS = process.env.OF_HOME;
 const restoreHome = () => { if (HOME_WAS === undefined) delete process.env.OF_HOME; else process.env.OF_HOME = HOME_WAS; };
 
 // cfg: more agent settings; place: the run's place mark (null: here); current: what the fake update says of each repository.
-function rig(t, { cfg = {}, place = 'remote', rules = 'Do the work.', remote = true, index = 'index.md', current = { rules: true, skillset: true }, w = world() } = {}) {
+function rig(t, { cfg = {}, place = 'remote', rules = 'Do the work.', remote = true, index = 'index.md', current = { rules: true, skillset: true }, onUpdate, w = world() } = {}) {
   const db = open(':memory:', { now: () => NOW });
   db.upsertTicket({ id: 'T-1', source: 'test', job: 'build', repo: 'r', title: 'Add a file', body: 'Add it' });
   assert.ok(db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build', lane: 'x', owner: 'me' }));
@@ -63,7 +63,7 @@ function rig(t, { cfg = {}, place = 'remote', rules = 'Do the work.', remote = t
   writeFileSync(join(w.root, index), `${rules}\n`);
   process.env.OF_HOME = w.home;
   t.after(restoreHome);
-  const configModule = async () => ({ parseList: list => list, updateAll: async o => { updates.push(o); return { repos: Object.fromEntries(Object.entries(current).map(([k, v]) => [k, { commit: v ? 'a'.repeat(40) : null, current: v, ...(!v && { why: 'no answer' }) }])) }; } });
+  const configModule = async () => ({ parseList: list => list, updateAll: async o => { updates.push(o); onUpdate?.(); return { repos: Object.fromEntries(Object.entries(current).map(([k, v]) => [k, { commit: v ? 'a'.repeat(40) : null, current: v, ...(!v && { why: 'no answer' }) }])) }; } });
   const agent = cliAgent({ repo: w.repo, worktrees: join(w.root, 'wt'), base: 'origin/main', run: local, git: local, output: 'text', permissionMode: 'bypassPermissions', timeout: 600, home: w.root, configModule,
     ...(remote && { remoteSlots: { cmd: [process.execPath, w.runner], slots: 1, repos: ['r'] } }), ...cfg });
   const go = (runbook = BUILD) => agent.run({ db, run: 'T-1#1', runbook, step: { id: 's1' }, index, ticket: db.ticket('T-1'), outputs: {} });
@@ -213,6 +213,7 @@ test('a step this machine starts itself brings the repositories to main first, f
   assert.equal(r.updates.length, 1);
   assert.equal(r.updates[0].root, join(r.w.home, 'pins'));
   assert.deepEqual(r.updates[0].list, LIST);
+  assert.ok(!('skillsDir' in r.updates[0]), 'the personal skills folder is never touched');
   const off = rig(t, { place: null });
   await off.go(BUILD);
   assert.deepEqual(off.updates, []);
@@ -238,4 +239,38 @@ test('design work with no other place waits and is tried again', async t => {
 test('the engine gives its agents the code that keeps the repositories', () => {
   const src = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'engine.mjs'), 'utf8');
   assert.match(src, /configModule: \(\) => import\('\.\.\/cell\/receiver\/config-repos\.mjs'\)/);
+});
+
+test('a refused place is offered again once the step it was behind for has ended', async t => {
+  const r = rig(t, { cfg: { configRepos: LIST } }), far = { slots: 1 };
+  writeFileSync(r.w.refuse, BEHIND);
+  await assert.rejects(r.go(DESIGN), e => /so the run goes to/.test(e.message));
+  assert.ok(!placesLeft(r.db, 'T-1#1', far).includes('other'));
+  assert.equal((await r.go(DESIGN)).status, 'done');
+  assert.deepEqual(failedAt(r.db, 'T-1#1'), []);
+  assert.ok(placesLeft(r.db, 'T-1#1', far).includes('other'));
+});
+
+test('design instructions in a config repository are read after the update, wherever the step runs', async t => {
+  for (const place of [null, 'remote']) {
+    const w = world(), file = join(w.home, 'pins', 'rules', 'design.md');
+    mkdirSync(dirname(file), { recursive: true });
+    if (place) writeFileSync(file, 'OLD-WORDS\n');
+    const r = rig(t, { w, place, cfg: { configRepos: LIST, designInstructions: file }, onUpdate: () => writeFileSync(file, 'NEW-WORDS\n') });
+    await r.go(DESIGN);
+    const prompt = place ? w.calls()[0].prompt : r.here[0];
+    assert.ok(prompt.includes('NEW-WORDS') && !prompt.includes('OLD-WORDS'));
+    assert.equal(r.updates.length, 1, 'one update for the step');
+  }
+});
+
+test('design instructions of a repository that is behind wait: old words are never sent and a missing file is not fatal', async t => {
+  for (const [place, there, list] of [['remote', true, LIST], [null, false, LIST], [null, false, [{ address: 'example/rules' }]]]) {
+    const w = world(), file = join(w.home, 'pins', 'rules', 'design.md');
+    mkdirSync(dirname(file), { recursive: true });
+    if (there) writeFileSync(file, 'OLD-WORDS\n');
+    const r = rig(t, { w, place, cfg: { configRepos: list, designInstructions: file }, current: { rules: false } });
+    await assert.rejects(r.go(DESIGN), e => e.kind === 'transient' && e.retryAt === NOW + CONFIG_RETRY_MS && /config-behind/.test(e.message));
+    assert.deepEqual([w.calls(), r.here, failedAt(r.db, 'T-1#1')], [[], [], []]);
+  }
 });
