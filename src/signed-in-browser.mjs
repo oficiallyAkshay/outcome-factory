@@ -17,7 +17,7 @@ import { keeperOrder, KEEPER_VERSION } from './keeper.mjs';
 import { importCookies } from './cookie-import.mjs';
 import { readBrowser } from './browser-field.mjs';
 import { alive } from './proc-start.mjs';
-import { cleanRun, startSweep, writeMarker, watchAnswer, removeInside } from './browser-cleanup.mjs';
+import { readMarkers, cleanRun, startSweep, writeMarker, watchAnswer, removeInside } from './browser-cleanup.mjs';
 
 const execFileP = promisify(execFileCb);
 export const expand = (p, home = homedir()) => resolve(String(p).replace(/^~(?=\/|$)/, home));
@@ -341,7 +341,7 @@ export async function ensureKeeper(browser, { home = homedir(), fetchImpl = fetc
   if (r.keeper && alive(r.keeper.pid) && isKeeper(r.keeper.pid, ps)) {
     // A keeper of another version (it outlasts an update restart of the engine) is replaced once no run uses it. It is ended with a kill, not
     // its stop order, because that ends the browser too; the browser and its tabs stay. One that cannot say it is free is kept.
-    if (r.keeper.version === version || !await isFree(r.keeper, order, fetchImpl)) return r.keeper;
+    if (r.keeper.version === version || !await isFree(r.keeper, order, fetchImpl, browserFolder(browser, home))) return r.keeper;
     try { kill(r.keeper.pid, 'SIGKILL'); } catch {}
     for (let t = 0; t < 3000 && alive(r.keeper.pid); t += stepMs) await sleep(stepMs);
     const { keeper: _old, ...rest } = readRecord(file) ?? r;
@@ -355,9 +355,14 @@ export async function ensureKeeper(browser, { home = homedir(), fetchImpl = fetc
   throw down('its keeper did not start');
 }
 // True when no run uses the keeper: it says so (`busy`), or an older one with no such order owns no tab.
-async function isFree(keeper, order, fetchImpl) {
+// The oldest keepers answer `owned` with `true`, not a list: such a keeper is free when no run has a note in the browser's `runs` folder.
+async function isFree(keeper, order, fetchImpl, folder) {
   try { return (await order(keeper, 'busy', {}, { fetchImpl })).runs === 0; } catch { /* an older keeper has no such order */ }
-  try { return (await order(keeper, 'owned', {}, { fetchImpl })).owned?.length === 0; } catch { return false; }
+  try {
+    const { owned } = await order(keeper, 'owned', {}, { fetchImpl });
+    if (Array.isArray(owned)) return owned.length === 0;
+    return readMarkers(folder).length === 0;
+  } catch { return false; }
 }
 // The route of the newest look that had one, so the next look takes the next route.
 const lastRoute = file => { try { return readFileSync(file, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l)).reverse().find(l => l.route)?.route ?? null; } catch { return null; } };
