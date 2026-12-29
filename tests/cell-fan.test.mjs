@@ -11,8 +11,6 @@ import { fileURLToPath } from 'node:url';
 import { createFan, fanFault } from '../cell/receiver/fan.mjs';
 import { createService } from '../cell/receiver/index.mjs';
 import { main } from '../cell/client.mjs';
-import { findChrome } from '../cell/receiver/capture.mjs';
-import { reviewPlan } from '../src/design-lanes.mjs';
 
 const tmp = t => { const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'of-fan-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true })); return dir; };
 const node = (id, more = {}) => ({ id, prompt: `do ${id}`, ...more });
@@ -28,7 +26,7 @@ test('a fan that cannot be run says why', () => {
 	const bad = [null, { nodes: [] }, { nodes: [node('main')] }, { nodes: [node('a'), node('a')] }, { nodes: [node('A b')] }, { nodes: [{ id: 'a', prompt: ' ' }] },
 		{ nodes: [node('a', { minutes: 121 })] }, { nodes: [node('a', { model: '-x' })] }, { nodes: [node('a')], at: 33 }, { nodes: [node('a', { after: ['b'] })] },
 		{ nodes: [node('a')], mainAfter: ['b'] }, { nodes: [node('a', { after: ['b'] }), node('b', { after: ['a'] })] }, { nodes: [node('a', { after: ['main'] })], mainAfter: ['a'] },
-		{ nodes: Array.from({ length: 601 }, (_, i) => node(`n${i}`)) }, ...['../x', '/x', '', '.', '.git', '.git/config', 'a/../../x'].map(k => ({ nodes: [node('a', { keeps: [k] })] }))];
+		{ nodes: Array.from({ length: 151 }, (_, i) => node(`n${i}`)) }, ...['../x', '/x', '', '.', '.git', '.git/config', 'a/../../x'].map(k => ({ nodes: [node('a', { keeps: [k] })] }))];
 	for (const fan of bad) assert.equal(typeof fanFault(fan), 'string', JSON.stringify(fan)?.slice(0, 80));
 	assert.equal(fanFault({ at: 2, scope: 'run', nodes: [node('draw:home', { keeps: ['.report/design/home'] }), node('j', { after: ['main'] })] }), null);
 });
@@ -134,7 +132,7 @@ if (word === 'meet') {
 else if (word === 'full') { process.stdout.write(JSON.stringify({ reason: 'no account has room' })); process.exitCode = 3; }
 else if (word === 'fail') { process.stdout.write(JSON.stringify({ reason: 'broke' })); process.exitCode = 1; }
 else if (word === 'draw') { fs.mkdirSync('.report/design', { recursive: true }); fs.writeFileSync('.report/design/' + arg + '.png', arg + Math.random()); done('drawn'); }
-else if (word === 'env') done('capture=' + process.env.OF_CAPTURE + ' since=' + (Number(process.env.OF_CAPTURE_SINCE) > 0));
+else if (word === 'env') done('capture=' + process.env.OF_CAPTURE);
 else if (word === 'sleep') setInterval(() => {}, 1000);
 else done(input);
 `;
@@ -174,11 +172,11 @@ test('the service says it takes helpers, refuses a bad fan, and runs independent
 
 test('through the service the helpers and the main agent get the path of the capture, a job without helpers does not', async t => {
 	const s = await start(t);
-	const want = `capture=${fileURLToPath(new URL('../cell/receiver/capture.mjs', import.meta.url))} since=true`;
+	const want = `capture=${fileURLToPath(new URL('../cell/receiver/capture.mjs', import.meta.url))}`;
 	const helper = await s.job('join', { nodes: [{ id: 'a', prompt: 'env' }] });
 	assert.equal(helper.json.result, `join\n\nThe helpers the engine started for this step, and their answers:\n--- a\n${want}`);
 	assert.equal((await s.job('env', { nodes: [{ id: 'a', prompt: 'echo' }] })).json.result, want);
-	assert.equal((await s.job('env', undefined)).json.result, 'capture=undefined since=false');
+	assert.equal((await s.job('env', undefined)).json.result, 'capture=undefined');
 });
 
 test('through the service a required helper that failed keeps main from starting; a cancel ends the helpers', async t => {
@@ -257,44 +255,4 @@ test('the client sends the helpers, says them in the answer, and refuses an olde
 	assert.equal((await run(path.join(dir, 'none'))).code, 2);
 	fs.writeFileSync(file, '{"nodes":[]}');
 	assert.equal((await run(file)).code, 2);
-});
-
-const shoot = (id, more = {}) => ({ id, capture: { screens: [{ id: 's', states: [] }], widths: [390] }, ...more });
-
-test('a capture is checked, has no prompt, runs three at a time and is never kept', async t => {
-	assert.equal(fanFault({ nodes: [shoot('a'), shoot('b', { capture: { screens: [{ id: 's', states: ['no data', 'x_1-2'] }], widths: [200, 4000] } })] }), null);
-	const bad = c => ({ nodes: [shoot('a', { capture: { screens: [{ id: 's' }], widths: [390], ...c } })] });
-	for (const fan of [bad({ screens: [] }), bad({ screens: [{ id: '../x' }] }), bad({ screens: [{ id: 'shots' }] }), bad({ screens: [{ id: 's' }, { id: 's' }] }), bad({ screens: [{ id: 's', states: ['a&b'] }] }),
-		bad({ screens: [{ id: 's', states: ['a', 'A'] }] }), bad({ screens: [{ id: 's', states: Array.from({ length: 13 }, (_, i) => `s${i}`) }] }), bad({ widths: [] }), bad({ widths: [199] }), bad({ widths: [1, 2, 3, 4, 5, 6, 7] }),
-		{ nodes: [shoot('a', { prompt: 'x' })] }, { nodes: [shoot('a', { model: 'sonnet' })] }]) assert.equal(typeof fanFault(fan), 'string', JSON.stringify(fan));
-	let now = 0, most = 0;
-	const store = tmp(t), fan = { at: 8, nodes: ['a', 'b', 'c', 'd', 'e'].map(id => shoot(id)) };
-	const does = async () => { most = Math.max(most, ++now); await wait(20); now--; return null; };
-	await fanOf(t, fan, does, { store }).before();
-	assert.equal(most, 3);
-	const again = fanOf(t, fan, does, { store });
-	await again.before();
-	assert.equal(again.calls.length, 5);
-	assert.deepEqual(fs.readdirSync(store), []);
-	assert.equal(again.calls[0].prompt, '');
-});
-
-test('captures run through the service in a real Chrome, two screens', { skip: findChrome() ? false : 'no Chrome on this machine' }, async t => {
-	const work = tmp(t), bin = tmp(t);
-	for (const id of ['home', 'more']) {
-		fs.mkdirSync(path.join(work, '.report', 'design', id), { recursive: true });
-		fs.writeFileSync(path.join(work, '.report', 'design', id, 'index.html'), `<!doctype html><title>${id}</title><h1>${id}</h1>`);
-	}
-	// The job gets PATH and no HOME of this machine, so Chrome is found by name there.
-	fs.writeFileSync(path.join(bin, 'chromium'), `#!/bin/sh\nexec "${findChrome()}" "$@"\n`, { mode: 0o755 });
-	const s = await start(t, { work, env: { PATH: `${bin}:${process.env.PATH}`, CHROME: path.join(bin, 'chromium') } });
-	const screens = ['home', 'more'].map(id => ({ id, name: id, what: id, states: [], kind: 'tool' }));
-	const { json } = await s.job('join', reviewPlan({ screens, brief: {} }));
-	assert.equal(json.exitCode, 0, json.reason);
-	assert.deepEqual([...new Set(json.helpers.map(h => h.state))], ['done']);
-	for (const id of ['home', 'more']) {
-		const [shot] = fs.readdirSync(path.join(work, '.report', 'design', 'shots')).filter(n => n.startsWith(`${id}-`));
-		assert.ok(json.result.includes(`"dir":".report/design/shots/${shot}"`), json.result.slice(0, 500));
-		assert.ok(fs.existsSync(path.join(work, '.report', 'design', 'shots', shot, 'full-1500.png')));
-	}
 });

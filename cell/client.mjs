@@ -212,8 +212,7 @@ export async function main(argv, { env = process.env, fetch = globalThis.fetch, 
   const v = await ask('GET', '/version', { auth: false });
   if (v.error) return end(EXIT.NOT_TAKEN, `the job service is unreachable (${codeOf(v.error)})`);
   const receiver = v.status === 200 && Number.isInteger(v.json?.cell);
-  // A service that starts helpers but no captures (`capture`) would refuse the plan after the send.
-  if (fan && (v.json?.fan !== true || (fan.nodes.some(n => n.capture) && v.json.capture !== true))) return end(EXIT.USAGE, 'this job service cannot start helpers yet: it needs an update');
+  if (fan && v.json?.fan !== true) return end(EXIT.USAGE, 'this job service cannot start helpers yet: it needs an update');
 
   let list = null;
   if (env.CELL_SPILLPROOF_LIST) {

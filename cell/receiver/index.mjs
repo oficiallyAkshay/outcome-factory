@@ -3,7 +3,7 @@
 //   GET  /health   no auth: { ok, draining, cell, version, poolshark?, spillproof?, config?, slots, callSlots }, the versions taken at start; 503 with `failed` when the cell cannot work
 //                  config, only with a list of configuration repositories (./config-repos.mjs): { "1": { commit, current } }, by place in the list and with no name
 //                  slots and callSlots: { limit, inUse }; callSlots is null when calls share the slots of the other jobs
-//   GET  /version  no auth: { cell, version, protocol, callOptions, waits: true, fan: true, capture: true }, callOptions the options of /run it honours for a call;
+//   GET  /version  no auth: { cell, version, protocol, callOptions, waits: true, fan: true }, callOptions the options of /run it honours for a call;
 //                  fan says that /run takes helpers
 //   POST /run      { jobId?, kind, prompt, model?, timeoutMin?, repo?, address?, branch?, permissionMode?, detach?, steps?, caller?, parent?, words?, maxTokens?, textOnly?, needs?, fan? }
 //                  address: the repository to clone, owner/name; without it `repo` is looked up in the machine's own list (CELL_REPOS)
@@ -35,7 +35,6 @@ import { retiring, endLeft, exec as defaultExec, stateFolder, writeState, KILL_G
 import { NEVER_A_KEY } from './keys.mjs';
 import { LIST_HEADER } from './screen.mjs';
 import { createFan, fanFault } from './fan.mjs';
-import { captureNode } from './capture.mjs';
 import { globalShapes } from '../../src/credential-shapes.mjs';
 import { runStep, argvOf, childEnv, pressFault, cleanText, IDLE_MS } from './command.mjs';
 import { validNeed, START_MS, UPDATE_LEAST_MS } from './config-repos.mjs';
@@ -327,12 +326,10 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 		return file;
 	}
 
-	// The job's helpers. Each is its own `poolshark run` in the same checkout, with its own mark for what it leaves running; a capture
-	// is a script instead (./capture.mjs), with no key of the job.
+	// The job's helpers. Each is its own `poolshark run` in the same checkout, with its own mark for what it leaves running.
 	function helpersOf(job, body, { cwd, env: helperEnv, brief, signal }) {
 		let count = 0;
 		const start = async (node, promptText, { signal: stop, minutes }) => {
-			if (node.capture) return captureNode(node, { cwd, env: helperEnv, signal: stop, minutes });
 			const dir = path.join(job.dir, `helper-${count++}`);
 			stateFolder(dir);
 			const own = { ...helperEnv, CELL_JOB_SETTINGS: settingsFile(job, dir) };
@@ -349,7 +346,7 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 			const out = readOutput(job.id, r, job);
 			return { ok: out.exitCode === 0, text: out.result, reason: out.reason, noRoom: out.exitCode === 3, timedOut: r.timedOut };
 		};
-		return createFan({ fan: body.fan, store: path.join(config.stateDir, 'fan'), cwd, env: helperEnv, start, signal, say: line => say(job, line), now });
+		return createFan({ fan: body.fan, store: path.join(config.stateDir, 'fan'), cwd, start, signal, say: line => say(job, line), now });
 	}
 
 	// The pictures the helpers and the agent drew come home as one commit on the branch (the engine lifts it off), with no agent
@@ -406,7 +403,7 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 			}
 			job.secrets.push(...Object.values(given), ...(body.limiter?.token ? [body.limiter.token] : []), ...(engineEnv(env).OF_ENGINE_TOKEN ? [env.CELL_ENGINE_TOKEN] : []));
 			const childEnv = { ...jobEnv(env), ...given, ...(work?.env ?? {}), ...limiterEnv(body), ...engineEnv(env), ...(browserRun?.env ?? {}), CELL_SECRET_NAMES: Object.keys(given).join(' '), CELL_JOB_SETTINGS: settingsFile(job),
-				...(body.fan && { OF_CAPTURE: CAPTURE_SCRIPT, OF_CAPTURE_SINCE: String(Date.now()) }) };
+				...(body.fan && { OF_CAPTURE: CAPTURE_SCRIPT }) };
 			// A call builds nothing in the folder the repositories' builds share, and reads no instruction file of the machine.
 			if (!work) { delete childEnv.CARGO_TARGET_DIR; childEnv.CLAUDE_CODE_DISABLE_CLAUDE_MDS = '1'; }
 			const cwd = work?.dir ?? path.join(callsDir, id);
@@ -705,7 +702,7 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 			const failed = await unhealthy();
 			return send({ status: failed.length ? 503 : 200, body: { ok: !failed.length, draining, cell: major, version: cellVersion, ...(poolshark ? { poolshark } : {}), ...(spillproof ? { spillproof } : {}), ...(pins ? { config: pins.health() } : {}), ...limits(), ...(failed.length ? { failed } : {}) } });
 		}
-		if (get && route === '/version') return send({ status: 200, body: { cell: major, version: cellVersion, protocol: PROTOCOL_VERSION, callOptions: CALL_OPTIONS, waits: true, fan: true, capture: true } });
+		if (get && route === '/version') return send({ status: 200, body: { cell: major, version: cellVersion, protocol: PROTOCOL_VERSION, callOptions: CALL_OPTIONS, waits: true, fan: true } });
 		if (!timingSafeEqual(sha256(req.headers.authorization ?? ''), want)) return send(refuse(401, 'unauthorized'));
 		const version = Number(req.headers['x-protocol-version'] ?? PROTOCOL_VERSION);
 		if (version !== PROTOCOL_VERSION) return send(refuse(426, `this service serves protocol ${PROTOCOL_VERSION}`));

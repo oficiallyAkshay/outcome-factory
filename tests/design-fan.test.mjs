@@ -29,8 +29,7 @@ const DONE = 'RESULT: {"status":"done","result":"drew it","design":{"direction":
 
 test('planFan gives the style helper and one helper for each screen, each in its own folder', () => {
   const { nodes } = planFan('design.draw', { outputs: outputs() });
-  const helpers = nodes.filter(n => n.task);
-  assert.deepEqual(helpers.map(n => [n.id, n.after, n.keeps, n.model, n.minutes]), [
+  assert.deepEqual(nodes.map(n => [n.id, n.after, n.keeps, n.model, n.minutes]), [
     ['style', [], ['.report/design/shared'], 'sonnet', 10],
     ['draw:home', ['style'], ['.report/design/home'], 'sonnet', 20],
     ['draw:list', ['style'], ['.report/design/list'], 'sonnet', 20],
@@ -56,22 +55,30 @@ test('the shipped design runbook starts the draw step with its helpers, in a ses
   assertValid('runbook', RUNBOOK);
 });
 
-test('a drawing prompt holds the exact capture command and no other order for pictures', () => {
-  const first = planFan('design.draw', { outputs: outputs() });
+test('the drawing helpers take no pictures; the step agent takes all of them with one capture command', () => {
   const faults = [{ screen: 'list', text: 'cut' }];
+  const first = planFan('design.draw', { outputs: outputs() });
   const mend = planFan('design.draw', { outputs: outputs(), sentBack: { round: 1, direction: 'quiet', faults, screens: ['list'] } });
   const drop = planFan('design.draw', { outputs: outputs(), sentBack: { round: 3, direction: 'quiet', faults, screens: ['list'], drop: true } });
-  const all = commandOf('home', 'list', 'set');
-  for (const [plan, ids] of [[first, ['home', 'list', 'set']], [mend, ['list']], [drop, ['home', 'list', 'set']]]) {
-    for (const id of ids) assert.ok(plan.nodes.find(n => n.id === `draw:${id}`).task.includes(`\n${commandOf(id)}\n`), id);
-    assert.ok(plan.note.includes(`\n${all}\n`));
-    assert.match(plan.note, /Redraw nothing that is right\./);
-    assert.match(plan.note, /Name in `pictures` the pictures that command printed\./);
-    for (const text of [plan.note, ...plan.nodes.filter(n => n.id.startsWith('draw:')).map(n => n.task)]) {
-      assert.match(text, /Write no picture script of your own and start no browser of your own\./);
-      assert.doesNotMatch(text, /desktop width|phone width|into the same folder|Take (a|the) pictures? of/);
+  for (const plan of [first, mend, drop]) {
+    assert.ok(plan.note.includes(`\n${commandOf('home', 'list', 'set')}\n`));
+    assert.match(plan.note, /Name in `pictures` the pictures it printed/);
+    for (const node of plan.nodes.filter(n => n.id.startsWith('draw:'))) {
+      assert.match(node.task, /Take no pictures and write no picture script/);
+      assert.match(node.task, /\?state=<name>[^\n]*full, empty\./);
+      assert.doesNotMatch(node.task, /OF_CAPTURE/);
     }
   }
+});
+
+test('the step agent gets the path of the capture', async () => {
+  const db = open(':memory:'), envs = [];
+  db.upsertTicket({ id: 'D', source: 's', title: 'Pick a look', job: 'design', intent: 'open' });
+  db.startRun({ id: 'D#1', ticket: 'D', job: 'design' });
+  const agent = cliAgent({ cmd: 'fake-agent', output: 'text', cwd: tmp(), run: async (cmd, args, o) => { envs.push(o.env); return DONE; } }, { stateDir: tmp() });
+  await agent.run({ db, run: 'D#1', runbook: RUNBOOK, step: DRAW, ticket: db.ticket('D'), outputs: outputs() });
+  assert.equal(envs.at(-1).OF_CAPTURE, CAPTURE);
+  accessSync(CAPTURE, constants.R_OK);
 });
 
 // A run of the draw step with a fake agent command. `answer(prompt)` gives each call's output.
@@ -110,21 +117,6 @@ test('the screen helpers start together, the step reads their answers and names 
   }
   assert.match(calls.find(p => kindOfCall(p) === 'Home'), /answer of style/);
   assert.deepEqual(out.helpers.map(h => [h.id, h.state]), [['style', 'done'], ['draw:home', 'done'], ['draw:list', 'done'], ['draw:set', 'done']]);
-});
-
-test('every helper, the step agent and the engine capture get the path of the capture', async () => {
-  const db = open(':memory:'), envs = [], shots = [];
-  db.upsertTicket({ id: 'D', source: 's', title: 'Pick a look', job: 'design', intent: 'open' });
-  db.startRun({ id: 'D#1', ticket: 'D', job: 'design' });
-  const agent = cliAgent({ cmd: 'fake-agent', output: 'text', cwd: tmp(), run: async (cmd, args, o) => { envs.push([kindOfCall(o.input), o.env]); return kindOfCall(o.input) === 'main' ? DONE : 'ok'; } },
-    { stateDir: tmp(), capture: async (node, o) => { shots.push(o.env); return { ok: false, reason: 'no browser here' }; } });
-  await agent.run({ db, run: 'D#1', runbook: RUNBOOK, step: DRAW, ticket: db.ticket('D'), outputs: outputs() });
-  assert.deepEqual(envs.map(([k]) => k).sort(), ['Home', 'List', 'Settings', 'main', 'style']);
-  assert.ok(shots.length);
-  const since = envs[0][1].OF_CAPTURE_SINCE;
-  assert.ok(Number(since) > 0);
-  for (const env of [...envs.map(([, e]) => e), ...shots]) assert.deepEqual([env.OF_CAPTURE, env.OF_CAPTURE_SINCE], [CAPTURE, since]);
-  accessSync(CAPTURE, constants.R_OK);
 });
 
 test('a second try of the step after its own agent failed does not start finished helpers again', async () => {
@@ -190,8 +182,7 @@ process.stdout.write(${JSON.stringify(`${DONE}\n`)});
   const out = await agent.run({ db, run: 'D#1', runbook: RUNBOOK, step: DRAW, ticket: db.ticket('D'), outputs: outputs() });
   const got = JSON.parse(readFileSync(log, 'utf8'));
   assert.equal(got.mode, 0o600);
-  assert.deepEqual(got.fan.nodes.filter(n => !n.optional).map(n => n.id), ['style', 'draw:home', 'draw:list', 'draw:set']);
-  assert.deepEqual(got.fan.mainAfter, ['style', 'draw:home', 'draw:list', 'draw:set']);
+  assert.deepEqual(got.fan.nodes.map(n => n.id), ['style', 'draw:home', 'draw:list', 'draw:set']);
   assert.equal(got.fan.scope, 'D#1');
   assert.match(got.fan.nodes[0].prompt, /one of several helpers[\s\S]*write the shared style/);
   assert.match(got.prompt, /brings the folder \.report\/design back by itself/);

@@ -1,1 +1,0 @@
-A design review now captures every screen and starts all its checks together, and the drawing is checked while it is drawn. The seal holds the pictures of one scripted capture, and a screen whose pictures did not change is not checked again. A check or a capture that could not run never passes.

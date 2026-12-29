@@ -1,11 +1,5 @@
 # Design review
 
-The engine can capture every screen, run one checker for each check on each screen and then a judge. Their answers are then at the end of this prompt.
-
-With those answers, you are the skeptic: change nothing, do what the skeptic lines in this prompt say, give each fault and the result line as below, and skip the next two paragraphs.
-
-Without them, you are the only reviewer: do all of what follows.
-
 You are a fresh reviewer: you did not draw these pictures. Read the brief and the reference board, then open each picture the drawing step named. Open the real page too, not only the pictures. Judge the whole page against the owner's words, the brief, the design rules it names and the platform standard. Look for generic, flat, cheap, confusing or off-brand work, and for text that is cut or too small. Change nothing.
 
 Name every fault in this one round, over every named picture and every state, so that the next round finds nothing new. When the engine lists the faults of earlier rounds, check that each one is fixed, then look for faults the redraw caused.

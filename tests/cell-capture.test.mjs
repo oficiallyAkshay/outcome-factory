@@ -8,12 +8,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { capture, captureNode, findChrome, serve } from '../cell/receiver/capture.mjs';
+import { capture, findChrome, serve } from '../cell/receiver/capture.mjs';
 import { planFan } from '../src/design-fan.mjs';
 
 const SCRIPT = fileURLToPath(new URL('../cell/receiver/capture.mjs', import.meta.url));
-// A run of this file inside a job must not inherit the job's start.
-delete process.env.OF_CAPTURE_SINCE;
 const skip = findChrome() ? false : 'no Chrome on this machine';
 const tmp = t => { const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'of-capture-test-'))); t.after(() => fs.rmSync(dir, { recursive: true, force: true })); return dir; };
 const page = (body, style = '') => `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Screen</title>
@@ -82,25 +80,6 @@ test('the command of a drawing prompt, run through sh with OF_CAPTURE, gives the
 	for (const p of got.screens.flatMap(s => s.pictures)) assert.ok(fs.existsSync(path.join(cwd, p)), p);
 });
 
-test('within one job a later capture keeps the older folders, also with two at once; the next job removes them', { skip }, async t => {
-	const cwd = tmp(t), shots = path.join(cwd, 'design', 'shots');
-	const job = () => ({ ...process.env, OF_CAPTURE_SINCE: String(Date.now() - 1000) });
-	const env = job();
-	const take = async (text, e = env) => { put(cwd, 'front', CLEAN.replace('All is well.', text)); const got = await capture(spec(['front'], { widths: [390] }), { cwd, env: e }); assert.equal(got.ok, true, JSON.stringify(got.failed)); return shot(got).front; };
-	const one = await take('one'), two = await take('two');
-	assert.deepEqual(fs.readdirSync(shots).sort(), [one, two].sort());
-	const both = await Promise.all([1, 2].map(() => capture(spec(['front'], { widths: [390] }), { cwd, env })));
-	assert.deepEqual(both.map(g => [g.ok, shot(g).front]), [[true, two], [true, two]]);
-	assert.deepEqual(fs.readdirSync(shots).sort(), [one, two].sort());
-	// The next job: what it takes again stays, the rest goes.
-	const past = new Date(Date.now() - 3_600_000);
-	for (const name of [one, two]) fs.utimesSync(path.join(shots, name), past, past);
-	const next = job();
-	assert.equal(await take('one', next), one);
-	const three = await take('three', next);
-	assert.deepEqual(fs.readdirSync(shots).sort(), [one, three].sort());
-});
-
 test('a missing page fails its screen and the exit code, and the other screen is written', { skip }, async t => {
 	const cwd = tmp(t);
 	put(cwd, 'front', CLEAN);
@@ -138,22 +117,12 @@ test('the server serves only files really under its root', async t => {
 	for (const p of ['/../secret.txt', '/front/../../secret.txt', '/%2e%2e/secret.txt', '/..%2fsecret.txt', '/front/out.txt', '/front', '/%00']) assert.equal(await status(p), 404, p);
 });
 
-test('two captures of different screens at once in one root keep their own folders; a state may have a space', { skip }, async t => {
+test('a state may have a space, and the page is opened with it', { skip }, async t => {
 	const cwd = tmp(t);
-	const root = path.join(cwd, '.report', 'design');
-	for (const id of ['front', 'front-page']) {
-		fs.mkdirSync(path.join(root, id), { recursive: true });
-		fs.writeFileSync(path.join(root, id, 'index.html'), page(`<h1>${id}</h1><p id="s"></p><script>s.textContent = new URLSearchParams(location.search).get('state');</script>`));
-	}
-	const node = id => ({ id: `capture:${id}`, capture: { screens: [{ id, states: ['no data'] }], widths: [390] } });
-	const env = { ...process.env, SECRET_TOKEN: 'x' };
-	const got = await Promise.all(['front', 'front-page'].map(id => captureNode(node(id), { cwd, env, minutes: 2 })));
-	const dirs = got.map(g => { assert.equal(g.ok, true, g.reason); return JSON.parse(g.text).screens[0].dir; });
-	assert.deepEqual(fs.readdirSync(path.join(root, 'shots')).sort(), dirs.map(d => path.basename(d)).sort());
-	const facts = JSON.parse(fs.readFileSync(path.join(cwd, dirs[0], 'facts.json'), 'utf8'));
+	put(cwd, 'front', page(`<h1>front</h1><p id="s"></p><script>s.textContent = new URLSearchParams(location.search).get('state');</script>`));
+	const got = await capture(spec(['front'], { screens: [{ id: 'front', states: ['no data'] }], widths: [390] }), { cwd });
+	assert.equal(got.ok, true, JSON.stringify(got.failed));
+	const facts = JSON.parse(fs.readFileSync(path.join(cwd, got.screens[0].dir, 'facts.json'), 'utf8'));
 	assert.match(facts.states['no data'].widths['390'].text.value, /no data/);
 	assert.ok(Array.isArray(facts.faults));
-	assert.equal((await captureNode(node('front'), { cwd, env, minutes: 2 })).text, got[0].text);
-	const gone = await captureNode(node('gone'), { cwd, env, minutes: 2 });
-	assert.deepEqual([gone.ok, /no page at/.test(gone.reason)], [false, true]);
 });

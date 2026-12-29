@@ -1,24 +1,20 @@
-// Every picture and measured fact the design checks read (docs/design/parallel-design-runs.md), taken once by code, so no check
-// opens a browser. `node capture.mjs` in the checkout with the spec as JSON on stdin. Node built-ins only: the cell image copies this folder alone.
+// Every picture and measured fact of the drawn screens (docs/design/parallel-design-runs.md), taken by one script, so no agent
+// writes its own. `node capture.mjs` in the checkout with the spec as JSON on stdin. Node built-ins only: the cell image copies this folder alone.
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-import { exec } from './lib.mjs';
+import { pathToFileURL } from 'node:url';
 
 const HEIGHT = 900, PHONE = 390, PHONE_HEIGHT = 844;
 const CUT_HEIGHT = 12_000;
 const LIST_MAX = 40, FAULTS_MAX = 30, TEXT_MAX = 6000, TABS_MAX = 60, HOVER_MAX = 20;
-const AT_DEFAULT = 4, AT_MAX = 16;
+const PAGES_AT_ONCE = 4;
 const RUN_MS = 300_000, PAGE_MS = 30_000, START_MS = 30_000;
 const ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
-export const STATE_RE = /^[A-Za-z0-9][A-Za-z0-9 _-]{0,39}$/;
-// What a helper's capture process gets of the environment: no key and no token.
-const CAPTURE_ENV = ['PATH', 'HOME', 'TMPDIR', 'LANG', 'CHROME', 'PLAYWRIGHT_BROWSERS_PATH', 'OF_CAPTURE_SINCE'];
-export const DESIGN_ROOT = '.report/design';
+const STATE_RE = /^[A-Za-z0-9][A-Za-z0-9 _-]{0,39}$/;
 const FONT_HOSTS = ['fonts.googleapis.com', 'fonts.bunny.net'];
 const TYPES = { html: 'text/html; charset=utf-8', css: 'text/css; charset=utf-8', js: 'text/javascript; charset=utf-8', mjs: 'text/javascript; charset=utf-8', json: 'application/json', svg: 'image/svg+xml', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', avif: 'image/avif', ico: 'image/x-icon', woff: 'font/woff', woff2: 'font/woff2', ttf: 'font/ttf', otf: 'font/otf', txt: 'text/plain; charset=utf-8' };
 // What the request filter below cannot see (frames, sockets, workers) is shut here.
@@ -541,39 +537,25 @@ function folderHash(dir) {
 	return h.digest('hex').slice(0, 12);
 }
 
-// `since` (OF_CAPTURE_SINCE, the start of the job): a folder of this screen made or taken again since then stays, as another
-// process of the job may be reading it. Without it every older folder goes.
-function save(shots, id, files, since = Infinity) {
-	const side = path.join(shots, `.${id}.${process.pid}.tmp`);
+// The folder of a screen replaces its older ones.
+function save(shots, id, files) {
+	const side = path.join(shots, `.${id}.tmp`);
 	fs.rmSync(side, { recursive: true, force: true });
 	fs.mkdirSync(side, { recursive: true });
 	for (const [name, bytes] of files) fs.writeFileSync(path.join(side, name), bytes);
-	const hash = folderHash(side), name = `${id}-${hash}`, to = path.join(shots, name);
-	const same = () => { try { return fs.lstatSync(to).isDirectory() && folderHash(to) === hash; } catch { return false; /* not there, or unwell */ } };
-	// Another process may make the same folder at the same moment: a folder with these bytes is never removed.
-	try {
-		if (!same()) fs.renameSync(side, to);
-	} catch {
-		if (!same()) {
-			fs.rmSync(to, { recursive: true, force: true });
-			fs.renameSync(side, to);
-		}
-	}
-	fs.rmSync(side, { recursive: true, force: true });
-	const now = new Date();
-	fs.utimesSync(to, now, now);
+	const name = `${id}-${folderHash(side)}`;
 	// This screen's older folders only: the id, then exactly 12 hex.
 	for (const old of fs.readdirSync(shots)) {
-		if (old === name || !old.startsWith(`${id}-`) || !/^[0-9a-f]{12}$/.test(old.slice(id.length + 1))) continue;
-		try { if (fs.lstatSync(path.join(shots, old)).mtimeMs < since) fs.rmSync(path.join(shots, old), { recursive: true, force: true }); } catch { /* gone already */ }
+		if (old.startsWith(`${id}-`) && /^[0-9a-f]{12}$/.test(old.slice(id.length + 1))) fs.rmSync(path.join(shots, old), { recursive: true, force: true });
 	}
+	fs.renameSync(side, path.join(shots, name));
 	return name;
 }
 
 // ---- The run.
 
 function specFault(spec) {
-	const { root, screens, widths, at } = spec ?? {};
+	const { root, screens, widths } = spec ?? {};
 	const list = (v, ok) => Array.isArray(v) && v.length > 0 && v.every(ok) && new Set(v).size === v.length;
 	if (typeof root !== 'string' || !root || path.isAbsolute(root) || root.split(/[/\\]/).includes('..')) return 'root must be a folder inside the checkout';
 	if (!Array.isArray(screens) || !screens.length) return 'screens must list at least one screen';
@@ -583,7 +565,6 @@ function specFault(spec) {
 	}
 	if (new Set(screens.map(s => s.id)).size !== screens.length) return 'two screens have one id';
 	if (!list(widths, w => Number.isInteger(w) && w >= 200 && w <= 4000)) return 'widths must be different whole numbers from 200 to 4000';
-	if (at !== undefined && !(Number.isInteger(at) && at >= 1 && at <= AT_MAX)) return `at must be a whole number from 1 to ${AT_MAX}`;
 	return null;
 }
 
@@ -624,7 +605,7 @@ export async function capture(spec, { cwd = process.cwd(), chrome, env = process
 			origin = server.origin;
 			try { browser = await openChrome(bin); } catch (e) { return none(spec.screens, `Chrome could not start (${bin}): ${line(e.message)}`); }
 			let next = 0;
-			await Promise.all(Array.from({ length: Math.min(spec.at ?? AT_DEFAULT, jobs.length) }, async () => {
+			await Promise.all(Array.from({ length: Math.min(PAGES_AT_ONCE, jobs.length) }, async () => {
 				while (next < jobs.length) {
 					const job = jobs[next++];
 					results.set(key(job), await load(browser, origin, job, end));
@@ -661,28 +642,10 @@ export async function capture(spec, { cwd = process.cwd(), chrome, env = process
 		const faults = faultsOf(measured);
 		const facts = JSON.stringify({ id: s.id, faults, states: measured }, null, 1);
 		fs.mkdirSync(shots, { recursive: true });
-		const dir = path.posix.join(spec.root, 'shots', save(shots, s.id, [...files, ['facts.json', `${facts}\n`]], Number(env.OF_CAPTURE_SINCE) || Infinity));
+		const dir = path.posix.join(spec.root, 'shots', save(shots, s.id, [...files, ['facts.json', `${facts}\n`]]));
 		screens.push({ id: s.id, dir, pictures: files.map(([name]) => `${dir}/${name}`), faults });
 	}
 	return { ok: failed.length === 0, screens, failed };
-}
-
-// A capture helper of a fan (./fan.mjs): this file as its own process in the checkout, ended with its Chrome on `signal` or at the
-// time limit. The answer holds no time, so the same pictures give the same text.
-export async function captureNode(node, { cwd, env = process.env, signal, minutes = 10 } = {}) {
-	const { screens, widths } = node.capture;
-	const spec = { root: DESIGN_ROOT, screens: screens.map(s => ({ id: s.id, states: s.states?.length ? s.states : ['full'] })), widths };
-	const r = await exec(process.execPath, [fileURLToPath(import.meta.url)], {
-		cwd, signal, input: JSON.stringify(spec), timeoutMs: minutes * 60_000,
-		env: Object.fromEntries(CAPTURE_ENV.filter(k => env[k] !== undefined).map(k => [k, env[k]])),
-	});
-	if (r.timedOut) return { ok: false, timedOut: true, reason: 'timed out' };
-	let out = null;
-	try { out = JSON.parse(r.stdout); } catch { /* it ended with no answer */ }
-	if (r.code === 0 && out?.ok) return { ok: true, text: JSON.stringify({ screens: out.screens.map(({ id, dir, pictures, faults }) => ({ id, dir, pictures, faults })) }) };
-	const f = out?.failed?.[0];
-	const why = f ? [f.id, f.state, f.width, f.why].filter(x => x !== null && x !== undefined).join(' ') : r.aborted ? 'aborted' : line(String(r.stderr).trim().split('\n').pop() || `it ended with ${r.code}`);
-	return { ok: false, reason: `the capture failed: ${why}` };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(fs.realpathSync(process.argv[1])).href) {
