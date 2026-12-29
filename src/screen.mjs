@@ -149,6 +149,7 @@ export function diffSplitter(limit, emit) {
 
 // texts: { name: text }; one private-words stop names the texts that hit.
 export function screenText(texts, words = []) {
+  words = patterns(words);
   const hit = Object.entries(texts).filter(([, t]) => t && (words.some(w => w.test(String(t))) || KEY_SHAPES.some(p => p.test(String(t))))).map(([name, t]) => ({ path: name, sign: 'text', text: KEY_SHAPES.some(p => p.test(String(t))) ? '(text that looks like a credential)' : String(t), found: found(words, String(t)) }));
   return hit.length ? [{ rule: 'private-words', lines: hit }] : [];
 }
@@ -201,6 +202,7 @@ export function screenState(screen = {}) {
 
 // Run before a repository goes public. With no word list it refuses: an empty answer would mean clean.
 export async function screenHistory(repo, words, run) {
+  words = patterns(words);
   if (!words.length) throw refusal('no private word list is set (screen.wordsFile)');
   const log = String(await run('git', ['-C', repo, ...logArgs(), '--all'], { whole: true }));
   const hit = s => words.some(w => w.test(s));
