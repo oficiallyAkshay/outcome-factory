@@ -123,3 +123,36 @@ test('a keeper of another version is replaced once no run uses it, and kept whil
     assert.ok(readFileSync(file, 'utf8').includes(KEEPER_VERSION));
   } finally { try { old.kill('SIGKILL'); } catch {} rmSync(home, { recursive: true, force: true }); }
 });
+
+// A response whose page moved on is cancelled by the browser: the guard must not end the browser for it, and a real fault still does.
+async function responseFault(message) {
+  const handlers = new Map(), faults = [];
+  const link = { on: (n, f) => handlers.set(n, f), send: async m => { if (m === 'Fetch.getResponseBody') throw new Error(message); return {}; } };
+  const { startGuard } = await import('../src/write-guard.mjs');
+  await startGuard(link, { policyFor: () => ({}), onFault: t => faults.push(t) });
+  await handlers.get('Fetch.requestPaused')({ requestId: 'r', resourceType: 'Document', responseStatusCode: 200, responseHeaders: [{ name: 'content-type', value: 'text/html' }], request: { url: 'http://127.0.0.1/', method: 'GET' } }, 's');
+  return faults;
+}
+test('a response of a page that moved on is no guard fault, and a real fault still is', async () => {
+  assert.deepEqual(await responseFault('Invalid InterceptionId.'), []);
+  assert.equal((await responseFault('boom')).length, 1);
+});
+
+test('a page that redirects at once does not end the real browser', real, async () => {
+  const c = await startChrome(chrome, port++), s = await startSites();
+  const ws = (await (await fetch(`${c.http}/json/version`)).json()).webSocketDebuggerUrl;
+  const keeper = await startKeeper({ ws, http: c.http, chromePid: c.pid, dir: c.dir });
+  const fast = createServer((q, res) => { if (q.url === '/') { res.writeHead(200, { 'content-type': 'text/html' }); res.end(`<body><script>location.replace('http://localhost:${s.appPort}/home')</script></body>`); } else { res.writeHead(302, { location: `http://localhost:${s.appPort}/home` }); res.end(); } });
+  await new Promise(ok => fast.listen(0, '127.0.0.1', ok));
+  try {
+    for (let i = 0; i < 5; i++) {
+      const { id } = await keeperOrder(keeper, 'register', { runId: `r${i}` }).then(() => ({ id: i }));
+      const tab = await tabDriver(`http://127.0.0.1:${keeper.relay}/${(await keeperOrder(keeper, 'register', { runId: `r${i}` })).key}`, { address: `http://127.0.0.1:${fast.address().port}/` }, { ms: 20_000 }).catch(() => null);
+      await tab?.driver.open(`http://127.0.0.1:${fast.address().port}/`).catch(() => {});
+      await tab?.close();
+      void id;
+    }
+    assert.equal((await keeperOrder(keeper, 'guard')).fault, null);
+    assert.ok((await fetch(`${c.http}/json/version`)).ok, 'the browser stays up');
+  } finally { fast.closeAllConnections?.(); fast.close(); s.close(); await keeper.stop(); await c.stop(); }
+});
