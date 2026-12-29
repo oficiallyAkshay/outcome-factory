@@ -308,7 +308,9 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
         }
       } catch { /* main is not under the branch, or the folder holds edits: the refusal stands */ }
     }
-    if (db.kv(mark) === key) throw Object.assign(new Error(stopReason(found)), { kind: 'fatal', final: true, faultCause: found.length ? 'push-screen-refused' : 'push-screen-main-text' });
+    // Text only main holds is not the agent's to change and stops nothing: the step runs here, with no brief, and the ticket goes on.
+    if (!found.length) return;
+    if (db.kv(mark) === key) throw Object.assign(new Error(stopReason(found)), { kind: 'fatal', final: true, faultCause: 'push-screen-refused' });
     db.kv(mark, key);
     db.kv(`${PUSHFAULTS}${id}`, refusedBrief(found, count));
   }
@@ -1187,6 +1189,8 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
           }
           catch (e) {
             const session = stream?.sessionId;
+            // Prose with no RESULT line and no object after every resend is a failed try with its words as the reason, never a shape fault that asks the owner.
+            if (resends >= RESULT_RESENDS && /^agent gave no RESULT line/.test(e.message) && String(text).trim() && !/[{}]/.test(text)) { r = { status: 'failed', result: String(text).trim().slice(0, 500) }; break; }
             if (resends >= RESULT_RESENDS || !spec.resume || !session) throw Object.assign(e, { kind: 'fatal', shape: true, ...(proof ? { proof } : {}) });
             said = await call(resendPrompt(e.message), { ...opts, resume: session });
           }

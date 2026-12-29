@@ -1,0 +1,1 @@
+A design of one screen now gets a drawing helper and the picture tool, like a design of many. Its pictures show each state at full length with measured contrast. Before, such a design often went back for cut pictures or missing states.

@@ -68,23 +68,25 @@ function every(screens, outputs, sentBack) {
       `Put it in ${SHARED}/: one stylesheet and, when needed, one file of shared parts. Draw no screen.\nThe screens: ${screens.map(s => `${s.name} (${s.id})`).join(', ')}.\n` +
       `${again}${agreed(outputs)}${RULES} End with a list of the files and of the class and token names.`,
   };
-  // A change has no style to invent: each saved page holds the app's own tokens and parts.
-  const change = changes(outputs);
-  return [...(change ? [] : [style]), ...screens.map(s => ({
-    id: `draw:${s.id}`, model: 'sonnet', minutes: 20, after: change ? [] : ['style'], keeps: [`${DIR}/${s.id}`], ...(change && { bring: [TODAY] }),
+  // A change has no style to invent: each saved page holds the app's own tokens and parts. One screen shares its style with none.
+  const change = changes(outputs), alone = screens.length < 2, own = change || alone;
+  return [...(own ? [] : [style]), ...screens.map(s => ({
+    id: `draw:${s.id}`, model: 'sonnet', minutes: 20, after: own ? [] : ['style'], keeps: [`${DIR}/${s.id}`], ...(change && { bring: [TODAY] }),
     task: `Your task: draw one screen.\nScreen: ${s.name} (${s.id}). What it must show and do: ${s.what}\n${pageOf(s)}` +
-      `Other helpers draw these screens now: ${screens.filter(o => o !== s).map(o => o.name).join(', ')}. Write only in ${DIR}/${s.id}/. Never edit ${SHARED}/ or another screen. When the shared style lacks something, say so in your answer.\n` +
-      `${change ? `The whole page of your screen is that file, with the app's own tokens and parts, and it` : `Draw the whole page of your screen as that file. It uses the files in ../shared/ and`} shows a state from its address.\n${NO_PICTURES}` +
+      `${alone ? `Write only in ${DIR}/${s.id}/.\n` : `Other helpers draw these screens now: ${screens.filter(o => o !== s).map(o => o.name).join(', ')}. Write only in ${DIR}/${s.id}/. Never edit ${SHARED}/ or another screen. When the shared style lacks something, say so in your answer.\n`}` +
+      `${change ? `The whole page of your screen is that file, with the app's own tokens and parts, and it` : alone ? `Draw the whole page of your screen as that file, with its styles beside it. It` : `Draw the whole page of your screen as that file. It uses the files in ../shared/ and`} shows a state from its address.\n${NO_PICTURES}` +
       `${again}${today(outputs, s)}${agreed(outputs)}${RULES} End with a short list of the files and of any open problem.`,
   }))];
 }
 
 // sentBack: the newest failed review of the drawing ({ screens?, faults, drop?, direction, round }), undefined for the first drawing
-// and null after the owner's later words. Helpers draw only where every screen is new: the first drawing of two screens or more, and
+// and null after the owner's later words. Helpers draw only where every screen is new: the first drawing, and
 // a dropped direction. Any other redraw is an edit by the step's own agent, which knows the pages (drawNote).
 function draw({ outputs, sentBack }) {
   const screens = screensOf(outputs);
-  if (screens.length < 2) return null; // one screen is drawn by the step's own agent
+  if (!screens.length) return null; // no screen list: the step's own agent draws
+  // One screen has a helper too: its page then stands where the capture finds it, which takes each state at full length and measures it
+  // (live, 2026-12-29: one screen went back three times for cut pictures and missing states).
   if (sentBack === undefined) return { nodes: every(screens, outputs) };
   if (!sentBack?.drop) return null;
   return { nodes: every(screens, outputs, sentBack), skip: changes(outputs) ? screens.map(s => `${DIR}/${s.id}`) : [DIR] };

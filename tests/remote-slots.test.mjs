@@ -1039,7 +1039,7 @@ test('the first refusal of the engine\'s push reaches the agent with the rule, f
   } finally { rig.done(); }
 });
 
-test('a push the screen refuses twice for text that only main holds stops the ticket with its own cause, push-screen-main-text', async () => {
+test('a push the screen refuses twice for text that only main holds goes on here with no fault and no question to the owner', async () => {
   const w = world(), rig = agentRig(w, 'ok');
   const refused = 'git exited 1: spillproof pre-push: refused: private-word x26\nerror: failed to push some refs';
   const agent = cliAgent({ repo: w.repo, worktrees: join(w.root, 'wt'), base: 'origin/main', output: 'text', permissionMode: 'bypassPermissions', timeout: 600, remoteSlots: { cmd: w.cmd, slots: 1, repos: ['r'] }, words: async () => [/zebra-[a-z]+-text/],
@@ -1060,9 +1060,9 @@ test('a push the screen refuses twice for text that only main holds stops the ti
     assert.notEqual(second.kind, 'fatal', 'a refusal after the branch was made flat is tried once more');
     rig.db.moveRun('T-1#2', ['running'], 'cancelled'); assert.ok(rig.db.startRun({ id: 'T-1#3', ticket: 'T-1', job: 'build', lane: 'x', owner: 'me' })); rig.db.kv(`${PLACE}T-1#3`, 'remote');
     const again = await go('T-1#3').catch(e => e);
-    assert.equal(again.kind, 'fatal');
-    assert.equal(again.faultCause, 'push-screen-main-text');
-    assert.equal(diagnose(rig.db, { ticket: 'T-1', run: 'T-1#3', sid: 'build/make', error: again.message, kind: again.kind, cause: again.faultCause }).kind, 'push-screen-main-text');
+    assert.notEqual(again.kind, 'fatal', 'text only main holds never stops the ticket');
+    assert.notEqual(again.faultCause, 'push-screen-main-text');
+    assert.equal(rig.db.kv('pushfaults:T-1'), null, 'the agent is told nothing it cannot change');
   } finally { rig.done(); }
 });
 

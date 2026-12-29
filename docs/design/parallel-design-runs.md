@@ -21,7 +21,7 @@ One agent session writes the brief, draws, fixes, asks, builds and lands. So a f
 5. `final` is one full pass by a fresh agent over the whole change area, with every named picture. It runs after the last fix, also when no fault was found. A fault there goes back as in step 4, and then `final` runs again.
 6. `seal` and `ask` work as before: the owner's look question comes last.
 
-A brief that lists one screen, or none, is drawn by the working session alone.
+A brief that lists one screen gets one helper for its first drawing and the same capture, with no style helper. A brief that lists none is drawn by the working session alone.
 
 ## No made-up content
 
