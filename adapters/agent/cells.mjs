@@ -175,6 +175,17 @@ export function pushCheckFaults(text) {
   return lines.slice(Math.max(from, 0)).join('\n').slice(0, 1200);
 }
 export const PUSHFAULTS = 'pushfaults:'; // pushfaults:<ticket id> = the faults the push check gave; the next try's brief holds them
+// refusedfiles:<ticket id> = { <file:line>: how often the push check refused it }, for the files of a design's screens. The push faults
+// hold only the last refusal; a screen refused two tries ago is known from here, so its first drawing is not taken again.
+export const REFUSEDFILES = 'refusedfiles:';
+export function keepPushFaults(db, id, faults) {
+  db.kv(`${PUSHFAULTS}${id}`, faults);
+  const files = new Set(String(faults ?? '').match(/\.report\/design\/[^\s:]+(?::\d+)?/g) ?? []);
+  if (!files.size) return;
+  const was = db.kvJson(`${REFUSEDFILES}${id}`) ?? {};
+  for (const f of files) was[f] = (was[f] ?? 0) + 1;
+  db.kvJson(`${REFUSEDFILES}${id}`, was);
+}
 
 // The counts in the slot count table (src/slot-counts.mjs), else the settings: remoteSlots.slots and burst.cells. Read on
 // every placement, so a change applies with no restart; a lower limit starts nothing new and lets running work finish.

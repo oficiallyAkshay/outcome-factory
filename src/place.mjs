@@ -9,7 +9,7 @@
 import { OPEN_RUN } from './stage.mjs';
 import { workingRuns, sideRuns, cancelled, usage, board, GOES } from './router.mjs';
 import { PLACE, DOWN, DOWN_WHY, DOWN_FULL, DIRECT } from '../adapters/agent/remote.mjs';
-import { MOVED, FAILED_AT, PLACE_WORDS, burstCells, limitOf, placeOf, isAway, farLost, jobLeft, failedAt, placesLeft, mayHere, PUSHFAULTS } from '../adapters/agent/cells.mjs';
+import { MOVED, FAILED_AT, PLACE_WORDS, burstCells, limitOf, placeOf, isAway, farLost, jobLeft, failedAt, placesLeft, mayHere, PUSHFAULTS, REFUSEDFILES } from '../adapters/agent/cells.mjs';
 import { HOSTS, freeSlots, routeOrder, kindsOf, keyHolding, homeKey, farKey, cellsKey, cellIdOf, cellMark, isHome, isAway as awayHost, markPlace as markOn, releasePlace, roomOn as roomOnHost } from '../adapters/hosts.mjs';
 import { openBurst, railwayHeld, noRoomHold, noRoomRecheck, CELL, SLOT } from './burst.mjs';
 import { SIDE_JOBS, HERE_JOBS, SIDE_LIMIT, kindNeeds } from './job-kinds.mjs';
@@ -25,7 +25,7 @@ const KEPT = OPEN_RUN; // a run in one of these may go on: its place stays
 // The push faults of a ticket that is done, cancelled or gone are dropped.
 function dropFinished(db) {
   const over = id => { const t = db.ticket(id); return !t || t.stage === 'done' || cancelled(t); };
-  for (const key of db.kvKeys(PUSHFAULTS)) if (over(key.slice(PUSHFAULTS.length))) db.kvDelete(key);
+  for (const p of [PUSHFAULTS, REFUSEDFILES]) for (const key of db.kvKeys(p)) if (over(key.slice(p.length))) db.kvDelete(key);
 }
 
 // The runs that hold a cell now: { remote: [run], burst: [run], local: [run] }. A place of a run that has ended is dropped, and
