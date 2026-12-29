@@ -1,0 +1,1 @@
+A ready ticket that waits beside a free slot is logged once for that wait, even when the list of free places changes or the row drops out and returns within 30 minutes, and a run whose work could not be saved on its branch is left out of the idle-wait list with the reason.
