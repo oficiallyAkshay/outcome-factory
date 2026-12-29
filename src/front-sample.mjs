@@ -44,12 +44,13 @@ export function countDifferences(held, rows, newer = () => false) {
 
 // A list read in pages, every page at one change number: a board that moves between two pages would shift rows from one page to the
 // next, and the read would hold a row twice or not at all. `page(offset)` gives { change, rows }. It reads again up to `tries` times
-// and then gives the last read as it is.
+// and then gives the last read as it is, with `steady` false: a read that never held one change is torn (a row moved from one page to the
+// next) and compared with the held board it shows differences that no stream fault made, so a caller that judges must not use it.
 export async function readConsistent(page, size = 1000, tries = 5) {
-  let rows, change;
+  let rows, change, steady = false;
   for (let t = 0; t < tries; t++) {
     rows = []; change = null;
-    let steady = true;
+    steady = true;
     for (;;) {
       const a = await page(rows.length);
       if (change !== null && a.change !== change) steady = false;
@@ -58,13 +59,13 @@ export async function readConsistent(page, size = 1000, tries = 5) {
     }
     if (steady) break;
   }
-  return { rows, change };
+  return { rows, change, steady };
 }
 
 // `read()` gives { rows, change } from a fresh connection; `peek()` gives the board's change number alone.
 export function createSampler({ read, peek, now = Date.now, sleep = timeSleep, pollMs = 100, settleMs = SETTLE_MS, settleStepMs = 1000 }) {
   const s = { held: new Map(), heldChange: 0, behindSince: null, last: null, movedAt: new Map(), filledAt: 0, movedClock: new Map(), filledFrom: 0 };
-  s.fill = async () => { const from = now(); const { rows, change } = await read(); s.held = new Map(rows.map(r => [r.id, r])); s.heldChange = change; s.filledAt = change; s.filledFrom = from; s.movedAt.clear(); s.movedClock.clear(); };
+  s.fill = async () => { const from = now(); let got = await read(); for (let t = 0; got.steady === false && t < 2; t++) got = await read(); const { rows, change } = got; s.held = new Map(rows.map(r => [r.id, r])); s.heldChange = change; s.filledAt = change; s.filledFrom = from; s.movedAt.clear(); s.movedClock.clear(); };
   // One stream message, as a window applies it: `ticket` sets a row; `board` and `reset` read the list again.
   // Messages are applied in the order they came. While the list is read (or a read is wanted), later messages wait in `buffer`, and
   // the read that ends applies the ones newer than itself: a read that began before a message must not overwrite it. Any number of
@@ -119,6 +120,7 @@ export function createSampler({ read, peek, now = Date.now, sleep = timeSleep, p
       for (let t = 0; t < 5; t++) {
         const at = now();
         full = { ...(await read()), at };
+        if (full.steady === false) continue; // a torn read: read again
         const json = new Map(full.rows.map(r => [r.id, JSON.stringify(r)]));
         if (s.readJson) full.moving = new Set([...json].filter(([id, j]) => s.readJson.get(id) !== j).map(([id]) => id));
         s.readJson = json;
@@ -126,9 +128,10 @@ export function createSampler({ read, peek, now = Date.now, sleep = timeSleep, p
         while (s.heldChange < full.change && now() - since <= BEHIND_MS && diff(full) > 0) { await sleep(pollMs); await (running ?? Promise.resolve()).catch(() => {}); }
         if (s.heldChange <= full.change || diff(full) === 0) break;
       }
-      return { full, since, d: diff(full) };
+      return { full, since, d: full.steady === false ? 0 : diff(full) };
     };
     let { full, since, d } = await once();
+    if (full.steady === false) return null; // every read was torn by the moving board: no reading this time, the next sample tries again
     // A row that differs while the held board stands at the read's change moved by a clock: the stream sends it at its next catch-up, so
     // the board is read again until the rows agree, for at most `settleMs`. A row still different after that is a bad reading.
     for (let waited = 0; d > 0 && s.heldChange >= full.change && waited < settleMs; waited += settleStepMs) {
