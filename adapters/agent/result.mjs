@@ -148,6 +148,9 @@ function parseLines(text, { build = false } = {}) {
     if (!BARE.has(o?.status)) {
       // A brief that says "if the probe is refused, answer with one line" gets that line and no RESULT: it is a blocked answer, not a wrong shape.
       if (TOOL_REFUSAL.test(String(text)) && String(text).trim().split('\n').length <= 3) return { status: 'blocked', result: String(text).trim().slice(0, 500) };
+      // An answer of a few lines that ends on a question and holds no RESULT line is that question put as words: a blocked answer, never a wrong shape.
+      const said = String(text).trim(), last = said.split('\n').filter(l => l.trim()).at(-1) ?? '';
+      if (said && said.split('\n').length <= 6 && /\?["')*`_]*$/.test(last.trim()) && !/[{}]/.test(said)) return { status: 'blocked', result: last.replace(/^[\s>*\-`#_]+|[*`_\s]+$/g, '').slice(0, 120) };
       throw new Error('agent gave no RESULT line');
     }
     return readAt([`RESULT: ${JSON.stringify(o)}`], 0, 1);

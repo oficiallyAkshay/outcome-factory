@@ -298,3 +298,13 @@ test('a refused probe told as a missing, disabled or ungranted tool is a blocked
   }
   assert.throws(() => parseResult('I ran the tests and then the session ended.\nThe shell stayed open and the output was long.'), /no RESULT line/);
 });
+
+// A design step (draw) ended on "agent gave no RESULT line" after every resend: its answer was its question in words.
+test('a short answer that ends on a question with no RESULT line is a blocked answer, with no resend', async () => {
+  const text = 'I read the questions and the mock.\nWhich look do you want for the card?';
+  assert.deepEqual(parseResult(text), { status: 'blocked', result: 'Which look do you want for the card?' });
+  assert.throws(() => parseResult('Done. Is it pushed? Yes.'), /no RESULT line/);
+  const { a, calls } = agent([text]);
+  await assert.rejects(a.run({ step: { id: 'draw' }, ticket: { id: 'T-1', title: 't' }, outputs: {} }), e => !e.shape && /agent blocked/.test(e.message));
+  assert.equal(calls.length, 1, 'no resend');
+});
