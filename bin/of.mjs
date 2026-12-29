@@ -347,6 +347,7 @@ const FORMS = {
   install: ['install <git url or folder> [--dir d] [--no-service]'],
   doctor: ['doctor'],
   serve: ['serve [--port n]'],
+  'test-engine': ['test-engine [--port n]'],
   tick: ['tick'],
   pause: ['pause --why "<text>" [--by <name>]'],
   resume: ['resume'],
@@ -879,6 +880,12 @@ const commands = {
   },
   // The update check's read of a copy of the work database (src/update.mjs, probe): this code opens the copy and answers the board's
   // reads, with no controller and no tick, so nothing in the copy starts, stops or posts. Exit 1 names the first read that failed.
+  // An engine on a new empty board with the test reply agent (src/test-engine.mjs) for the chat case runs: prints its address and token.
+  async 'test-engine'() {
+    const { startTestEngine } = await import('../src/test-engine.mjs');
+    const e = await startTestEngine({ port: Number(o.port) || 0 });
+    console.log(JSON.stringify({ url: e.url, token: e.token }));
+  },
   async 'probe-db'([path]) {
     let code = 1;
     try {
