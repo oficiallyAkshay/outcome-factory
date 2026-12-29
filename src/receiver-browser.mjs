@@ -5,7 +5,7 @@
 // refused, the run goes to the engine's Mac, and no one is asked. Cookies of this Mac never leave it.
 import { createGate } from './sign-in.mjs';
 import { browserLoad, browserReimport, browserGoogle } from './sign-in-live.mjs';
-import { appsOf, appsNote, cookieSource, writePolicy, startedEnv, noteRun, cleanupRun, healthTools } from './signed-in-browser.mjs';
+import { appsOf, appsNote, cookieSource, writePolicy, startedEnv, noteRun, cleanupRun, healthTools, lookAt } from './signed-in-browser.mjs';
 import { runHealth, healthLine } from './browser-health.mjs';
 import { importState } from './cookie-import.mjs';
 import { looksOfRun } from './browser-place.mjs';
@@ -44,6 +44,8 @@ export async function startBrowserJob({ browser, request, stateDir, deps = {} })
   (deps.noteRun ?? noteRun)(browser, info);
   // keys: whether the job got keys (the receiver gives each job the keys of its own vault). Returns the lines written for the engine's Mac: the run lines and the start looks of this job.
   return { ok: true, env, note: appsNote(browser, body), finish: async ({ keys = false } = {}) => {
+    // The run's one look with the quiet checks, before its tabs end: the keeper answers `end` once, so cleanupRun asks it (ends: false). A failed check is already in the line.
+    await (deps.lookAt ?? lookAt)(browser, 'run-end', { id: run, deps: { stateDir }, ends: false }).catch(() => {});
     const lines = await (deps.cleanupRun ?? cleanupRun)(browser, { ...info, machine, keys: !!keys }, { stateDir }).catch(() => []);
     OPEN.delete(run);
     return [...lines, ...looksOfRun(stateDir, run)]; // the start lines of this job too, so the engine's file holds them
