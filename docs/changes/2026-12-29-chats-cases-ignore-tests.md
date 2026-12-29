@@ -1,0 +1,1 @@
+`outcome-factory chats check cases` no longer refuses a number when only a test or a doc with "chat" in its path changed on main since the run. Only chat code counts, so the check reads the published result again.

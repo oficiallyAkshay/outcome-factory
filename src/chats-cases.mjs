@@ -5,7 +5,8 @@
 // No number (a thrown error, exit 1) when there is no run, the run is older than 2 days, the file cannot be read, the list is empty,
 // or the chat code of main of either repository changed since its tested commit.
 export const MAX_AGE_MS = 2 * 86_400_000;
-export const CHAT_CODE = /chat/i;
+// Chat code is a file with "chat" in its path that is not a test or a doc: those never change what the cases ran against.
+export const CHAT_CODE = /^(?!(tests?|docs)\/).*chat/i;
 // Where the app's chat-cases workflow runs when `chat.cases.repo` is not set: the engine's repository name with `-web`, under the same owner.
 export const defaultAppRepo = engineRepo => (/^[\w.-]+\/[\w.-]+$/.test(engineRepo ?? '') ? `${engineRepo}-web` : null);
 
