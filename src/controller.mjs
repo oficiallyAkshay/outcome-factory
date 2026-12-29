@@ -34,7 +34,7 @@ import { lookJobOf } from './design-gate.mjs';
 import { lookKept } from './look-route.mjs';
 import { watchDue, holdsWork, missedLooks, missedDue, sendDeadlines } from './watch.mjs';
 import { proofLooks, proveLines } from './proof-watch.mjs';
-import { unservedPass } from './filing-check.mjs';
+import { unservedWrites, unservedGoalsInTurns } from './filing-check.mjs';
 import { passGate } from './pass-gate.mjs';
 import { blockUnbuiltLeftovers } from './undone-blockers.mjs';
 import { isOpenOutcome } from './board-facts.mjs';
@@ -45,7 +45,7 @@ import { settleLoosens } from './proof-why.mjs';
 import { answerBuildFindings } from './build-findings.mjs';
 import { executeRun, backoff, bundleOf, cancelRun, withDeadline } from './runner.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
-import { wroteOn, takeNote, repost, answer, ask, settleUnneeded, trackerCause } from './questions.mjs';
+import { wroteOn, takeNote, repost, answer, ask, settleUnneededSteps, trackerCause } from './questions.mjs';
 import { parkInTracker } from './status-write.mjs';
 import { askFailure, holdFailure, heldFailure } from './failure.mjs';
 import { fileFix } from './diagnose.mjs';
@@ -998,8 +998,10 @@ export function createController(db0, cfg) {
   const COMMANDS = new Set(['cancel', 'restart', 'answer', 'goal', 'report']), DATA = 'ticket.upsert';
   const pausedReads = ev => ev.type === DATA || (COMMANDS.has(ev.type) && ev.source !== adapters.tracker?.name);
   let eventsReadAt = -Infinity; // the time the last tick read its pending events at (nextDue)
-  function readEvents(only = null) {
+  async function readEvents(only = null, turn = null) {
+    let from = performance.now();
     for (const ev of db.pendingEvents(eventsReadAt = db.now())) {
+      if (turn && performance.now() - from >= KEY_CHUNK_MS) { await turn(); from = performance.now(); } // a save waits for one stretch of events, not all that piled up
       if (chores.has(ev.key) || (only && !only(ev)) || (ev.type === 'note' && behindSign(ev.ticket))) continue;
       let reading;
       try { reading = handle(ev); } catch (e) { failed(ev, e); continue; }
@@ -1007,9 +1009,13 @@ export function createController(db0, cfg) {
       // Reading a note calls an agent: it runs beside the tick and is handled once read; the controller then wakes, as an answer
       // may resume a run. An engine that stops first reads it again on its next start.
       chores.set(ev.key, reading.then(() => db.markHandled(ev.key), e => failed(ev, e)).finally(() => { chores.delete(ev.key); db.wake(); }));
+      // A reading goes on in the microtask queue, which a request never gets a turn in: the next reading starts after the loop has been round once
+      // (live size, 400 notes: 3 s with no request answered).
+      if (turn) await new Promise(ok => setImmediate(ok));
     }
     // A question whose need is over (a ticket he moved to Done, Canceled or Backlog, a step passed, a blocker gone) closes, whether it was asked before or after his move was read.
-    settleUnneeded(db);
+    const it = settleUnneededSteps(db, null, KEY_CHUNK_MS); from = performance.now();
+    while (!it.next().done) if (turn && performance.now() - from >= KEY_CHUNK_MS) { await turn(); from = performance.now(); }
   }
 
   // The context of a read of one repository's main (src/main-red.mjs): the event of a finished run, a look at start, and the timed look (mainLooks).
@@ -1022,6 +1028,7 @@ export function createController(db0, cfg) {
   // lock is held here: each part writes in its own transaction and reads the board again after the gap, so a save that lands in a gap is
   // seen by the parts not yet run or by the next pass, never by half a part. `between` is true (the engine, bin/of.mjs), a function that is given
   // the name of the gap (the tests save in each one), or unset (none: a test that reads the board right after a tick sees no job go on).
+  const KEY_CHUNK_MS = 40; // and a chunk ends after 40 ms of writing, whatever the machine
   const KEY_CHUNK = 20; // line keys written in one go: a save waits for 20 writes at most (about 60 ms on a 6,400-ticket board)
   const START_TURN = 10; // many reviews or proof checks may start in one pass: other work gets a turn after each 10
   const gap = async name => { if (typeof between === 'function') await between(name); else if (between === true) await new Promise(ok => setImmediate(ok)); };
@@ -1035,7 +1042,7 @@ export function createController(db0, cfg) {
     // A full check also writes each met line's event again if it is not there (src/proof-schedule.mjs).
     if (fullCheck.begin(db.now(), reconfigured || (wasPaused && !paused))) forgetMet(db);
     reconfigured = false;
-    if (paused) { wasPaused = true; readEvents(pausedReads); await hold(); endCancels(); noAutoMerge(true); await sweep(); return 0; }
+    if (paused) { wasPaused = true; await readEvents(pausedReads); await hold(); endCancels(); noAutoMerge(true); await sweep(); return 0; }
     if (wasPaused) { wasPaused = false; resumed = db.now(); }
     for (const h of adapters.githubs ?? []) if (h?.slug && !looked.has(h.slug)) { looked.add(h.slug); await slow(`look ${h.slug}`, () => look(h, true)); await replayCulprits(mainCtx(h)).catch(e => log(`main of ${h.slug}: ${e.message ?? e}`)); }
     // Once an hour: the writes GitHub shows against the turns the limiter gave (src/write-audit.mjs). It reads every repository, so the
@@ -1044,7 +1051,7 @@ export function createController(db0, cfg) {
     slow('write-audit', () => auditWrites({ db: db0, hubs: adapters.githubs ?? [adapters.github], prefix: adapters.agent?.branchPrefix })).catch(e => log(`write audit: ${e.message ?? e}`));
     await gap('events');
     db.board(); // the tick's view of the board: its ticket, children and stop-sign lookups read it until a write changes the board
-    readEvents();
+    await readEvents(null, () => gap('events-chunk'));
     await gap('adopted');
     holdAdopted();
     await slow('meter', readFar); // the other machine's meter: its hot or cool verdict (checkHeat) and its load guard (farHeld)
@@ -1072,7 +1079,7 @@ export function createController(db0, cfg) {
     noAutoMerge(false);
     await gap('repost');
     await slow('repost', () => bound(repost(db, adapters, { ...rules, skip: behindSign }))).catch(e => log(`questions not reposted: ${e.message ?? e}`));
-    try { for (let more = true; more;) { more = keyLines(db, { parentJob: adapters.tracker?.parentJob, limit: KEY_CHUNK }) === 'more'; if (more) await gap('keys-chunk'); } await slow('keys', () => bound(sendKeys(db, adapters.tracker))); } catch (e) { log(`line keys not written: ${e.message ?? e}`); }
+    try { for (let more = true; more;) { more = keyLines(db, { parentJob: adapters.tracker?.parentJob, limit: KEY_CHUNK, budgetMs: KEY_CHUNK_MS }) === 'more'; if (more) await gap('keys-chunk'); } await slow('keys', () => bound(sendKeys(db, adapters.tracker, { turn: () => gap('keys-send') }))); } catch (e) { log(`line keys not written: ${e.message ?? e}`); }
     if (moved) {
       moved = false;
       try {
@@ -1216,7 +1223,7 @@ export function createController(db0, cfg) {
     // answers, each such step goes on at once, before its retry time (ended). The board names the limit and the top caller.
     trackerUp = await trackerTick();
     githubTick();
-    try { await fullCheck.run('unserved', ['tickets', 'lines', 'runs', 'entries', 'alarms'], () => unservedPass(db, { open: t => isOpenOutcome(db, t), asked: id => holdsWork(db, id) })); } catch (e) { log(`unserved goals: ${e.message ?? e}`); }
+    try { await fullCheck.run('unserved', ['tickets', 'lines', 'runs', 'entries', 'alarms'], async () => { const o = { open: t => isOpenOutcome(db, t), asked: id => holdsWork(db, id) }; const it = unservedWrites(db, { ...o, goals: await unservedGoalsInTurns(db, o, () => gap('unserved')) }); let from = performance.now(); while (!it.next().done) if (performance.now() - from >= KEY_CHUNK_MS) { await gap('unserved'); from = performance.now(); } }); } catch (e) { log(`unserved goals: ${e.message ?? e}`); }
     await gap('budget');
     await slow('budget', budgetTick);
     await slow('moot', mootTick);
