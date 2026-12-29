@@ -1,0 +1,1 @@
+The stream's `throughput` message now goes out only when the answer differs from the last one sent, at most once in 2 seconds, carries only the figures that changed (`figures`), and is neither worked out nor sent while no window is open. The time `at` is no figure.

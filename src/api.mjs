@@ -180,7 +180,7 @@ function nowOf(db, label) {
 // message for each row of the full list that moved (`changes.rows()`), and the catch-up read sends the rows a clock time moved. A
 // reconnect that missed a change or a clock time, the first one after a restart, and the moment the change turns on, get a `reset`: the
 // moved rows of a gap are not kept.
-export function createWatcher(db, { view = rows => rows, label = () => null, maxReplay = 5000, log = () => {}, changes = null, catchupMs = 10_000, checkMs = 0 } = {}) {
+export function createWatcher(db, { view = rows => rows, label = () => null, maxReplay = 5000, log = () => {}, changes = null, catchupMs = 10_000, checkMs = 0, answer = null, gapMs = 2000 } = {}) {
   const src = (table, shape, batch = null) => ({ table, shape, batch });
   const sources = {
     ticket: src('tickets', r => ({ ...r, blockers: JSON.parse(r.blockers) }), view),
@@ -203,8 +203,8 @@ export function createWatcher(db, { view = rows => rows, label = () => null, max
   const numberNow = change => Math.max(change, Number(db.meta('change') ?? 0));
   const hold = change => { held.reset(); list = null; sentAt = unsure = numberNow(change); };
   // The number is read first: a read that fails after moved() would lose rows it already counts as sent.
-  const movedText = change => { const n = numberNow(change), m = held.moved(); list = m.all; if (n <= sentAt && (m.rows.length || m.gone)) unsure = n; sentAt = n; return m.rows.map(t => frame(change, 'ticket', t)).join('') + (m.gone ? frame(change, 'board', { change }) : '') + (m.rows.length || m.gone ? frame(change, 'throughput', { change }) : ''); };
-  function replay(kinds, from, to = {}, on = false) {
+  const movedText = change => { const n = numberNow(change), m = held.moved(); list = m.all; if (n <= sentAt && (m.rows.length || m.gone)) unsure = n; sentAt = n; return m.rows.map(t => frame(change, 'ticket', t)).join('') + (m.gone ? frame(change, 'board', { change }) : '') + (m.rows.length || m.gone ? tpFrame(change) : ''); };
+  function replay(kinds, from, to = {}, on = false, live = false) {
     const out = [];
     for (const k of kinds) {
       if (on && k === 'ticket') continue; // the moved rows carry each changed ticket, as the full list gives it
@@ -216,8 +216,32 @@ export function createWatcher(db, { view = rows => rows, label = () => null, max
     out.sort((x, y) => x[0] - y[0]);
     const text = out.map(([c, k, d]) => frame(c, k, d));
     if (!on && out.some(([, k, d]) => moves(k, d))) text.push(frame(out.at(-1)[0], 'board', { change: out.at(-1)[0] }));
-    if (out.some(([, k, d]) => moves(k, d))) text.push(frame(out.at(-1)[0], 'throughput', { change: out.at(-1)[0] })); // the throughput read moves with the board
+    if (out.some(([, k, d]) => moves(k, d))) text.push(live ? tpFrame(out.at(-1)[0]) : frame(out.at(-1)[0], 'throughput', { change: out.at(-1)[0] })); // the throughput read moves with the board
     return text;
+  }
+  // The throughput message goes out only when the answer differs from the last one sent, at most once in `gapMs`, and carries only the
+  // figures that changed (with their values). The time `at` is no figure: times go as start times the page counts up itself. With no window
+  // open nothing is sent or worked out. Without an `answer` the message goes out at once, as before.
+  let tpTimer = null, tpBusy = false, tpAgain = false, tpAt = -Infinity, tpChange = 0, tpLast = null;
+  const tpFrame = change => {
+    if (!answer) return frame(change, 'throughput', { change });
+    tpChange = Math.max(tpChange, change);
+    if (!clients.size) return '';
+    if (tpBusy) { tpAgain = true; return ''; }
+    if (!tpTimer) { tpTimer = setTimeout(tpSend, Math.max(0, tpAt + gapMs - Date.now())); tpTimer.unref?.(); }
+    return '';
+  };
+  async function tpSend() {
+    tpTimer = null;
+    if (!clients.size) return;
+    tpBusy = true; tpAt = Date.now();
+    try {
+      const { at, ...cur } = await answer(), figures = {};
+      for (const k of Object.keys(cur)) if (!tpLast || JSON.stringify(cur[k]) !== JSON.stringify(tpLast[k])) figures[k] = cur[k];
+      tpLast = cur;
+      if (Object.keys(figures).length) { const t = frame(tpChange, 'throughput', { change: tpChange, figures }); for (const c of clients) send(c, t); }
+    } catch (e) { log(`throughput read failed: ${e?.message ?? e}`); tpLast = null; }
+    finally { tpBusy = false; if (tpAgain) { tpAgain = false; tpFrame(tpChange); } }
   }
   let mark = {};
   const top = () => Object.fromEntries(Object.entries(sources).map(([k, s]) => [k, db.topChange(s.table)]));
@@ -234,12 +258,12 @@ export function createWatcher(db, { view = rows => rows, label = () => null, max
     // arrived yet keeps its old mark, and a read that throws leaves its kinds dirty to be tried again.
     const on = isOn();
     if (held && !on) held.stop();
-    const texts = replay(kinds, from, now, on);
+    const texts = replay(kinds, from, now, on, true);
     if (on && !held.holding) { const c = Math.max(0, ...Object.values(now)); hold(c); texts.push(frame(c, 'reset', { change: c })); }
     else if (on) { const t = movedText(Math.max(0, ...Object.values(now))); if (t) texts.push(t); }
     // The gate (the guard reason, the capacity wait, the heat cap) moves the reason of every waiting row and no row of a table. With the
     // changes mode off no row message carries it, so a `board` signal does: a window, and the reader's held board, read the list again.
-    if (gated && !on && !texts.some(x => x.includes('event: board\n'))) { const c = Math.max(0, ...Object.values(now)); texts.push(frame(c, 'board', { change: c }), frame(c, 'throughput', { change: c })); }
+    if (gated && !on && !texts.some(x => x.includes('event: board\n'))) { const c = Math.max(0, ...Object.values(now)); texts.push(frame(c, 'board', { change: c }), tpFrame(c)); }
     gated = false;
     for (const text of texts) for (const c of clients) send(c, text);
     mark = { ...mark, ...Object.fromEntries(kinds.map(k => [k, now[k]])) };
@@ -286,7 +310,7 @@ export function createWatcher(db, { view = rows => rows, label = () => null, max
     // A read worked the whole list out again (a clock time fell due, a kept row aged): the rows it moved go to the windows now, not at the
     // next catch-up, so a full read made at once after it is no different from the rows the windows hold.
     built() { if (clients.size && held?.holding && isOn()) schedule(); },
-    config() { signal(change => frame(change, 'config', { change }) + (held?.holding && isOn() ? movedText(change) : frame(change, 'board', { change })) + frame(change, 'throughput', { change })); },
+    config() { signal(change => frame(change, 'config', { change }) + (held?.holding && isOn() ? movedText(change) : frame(change, 'board', { change })) + tpFrame(change)); },
     // A work stream's layout was written: send `layout` naming the stream, so a client reloads that stream's layout.
     layout(stream) { signal(change => frame(change, 'layout', { change, stream })); },
     add(res, from = null) {
@@ -375,7 +399,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
   const labelOf = labeler(db); // a step's runbook label
   const record = id => { const r = db.runRecord(id); return r && { ...r, steps: r.steps.map(x => ({ ...x, label: labelOf(x.run, x.id) })) }; };
   // `changes`: { on, fault, reading } of the `changes` memory change (bin/of.mjs passes its trial guard); off by default, as it ships.
-  const watcher = createWatcher(db, { ...stream, log, label: labelOf, view: rows => placed(rows.map(t => db.ticket(t.id) ?? t)), changes: changes && { ...changes, rows: () => placedAll() } });
+  const watcher = createWatcher(db, { answer: () => throughputNow(), ...stream, log, label: labelOf, view: rows => placed(rows.map(t => db.ticket(t.id) ?? t)), changes: changes && { ...changes, rows: () => placedAll() } });
   let root = null; // the real page folder, chosen on each page load: a new version installed meanwhile never mixes into one load
   const layout = (lanes, slots, pools, side, order) => ({ ...layoutOf(lanes, slots, pools, order), ...(side && { side }) });
   let L = layout(lanes, slots, pools, sideJobs, laneOrder);
