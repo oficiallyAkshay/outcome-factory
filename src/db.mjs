@@ -2335,8 +2335,13 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     limitLogs: ({ service, kind, event, since = 0 } = {}) => st(`SELECT service, kind, event, at FROM limiter_log WHERE at>=? ${service ? 'AND service=?' : ''} ${kind ? 'AND kind=?' : ''} ${event ? 'AND event=?' : ''} ORDER BY id`)
       .all(since, ...[service, kind, event].filter(Boolean)),
     // Rows of the limiter's three tables older than `before` go; an ask not yet opened is kept while it is still asked.
-    limitPrune: before => st('DELETE FROM limiter_log WHERE at<?').run(before).changes + st('DELETE FROM limiter_faults WHERE at<?').run(before).changes
-      + st('DELETE FROM limiter_asks WHERE asked<?').run(before).changes,
+    limitPrune: before => {
+      let n = 0;
+      n += st('DELETE FROM limiter_log WHERE at<?').run(before).changes;
+      n += st('DELETE FROM limiter_faults WHERE at<?').run(before).changes;
+      n += st('DELETE FROM limiter_asks WHERE opened<? OR (opened IS NULL AND asked<?)').run(before, before).changes;
+      return n;
+    },
     kv(name, value) {
       const sk = slotKey(name), row = sk && st('SELECT slot FROM runs WHERE id=?').get(sk[1]);
       if (row) {
