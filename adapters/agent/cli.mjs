@@ -145,6 +145,7 @@ export const FOLLOW_MODEL = 'default';
 // placeNeeds: { jobNeeds, repoNeeds } as placement reads them (src/engine.mjs), read at each step: the try of a step records them.
 export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretReader = opReader({ run: runTree, by: 'step-grants' }), packRun, keychainRun = runTree, address: cfgAddress, releaseNotes = true, needs: repoNeeds = [], placeNeeds = () => ({}), signIn } = {}) {
   const { preset = 'claude-code', cwd, run = runTree, repo, worktrees, base, remote, branchPrefix, git, env = go => go({}), home = process.cwd(), policy = DEFAULT_POLICY, completeTimeout = 180, guard: pushRules, denyOn, onDenyFault, limiter } = cfg; // denyOn: the jobs switch (src/trial.mjs), read at each start; none: always on // pushRules: set by the engine, no config key
+  const startBrowser = cfg.browserDeps?.startedEnv ?? startedEnv, lookBrowser = cfg.browserDeps?.lookAt ?? lookAt; // seams for a test: the real browser is the default
   useTicketBranches(cfg.branchNames === 'ticket'); // adapters.agent.branchNames: "ticket" brings the old branch names back
   // A run with no repository (an outcome review) gets a folder of its own, so the files it writes (a report) are its own.
   const keptOf = (ticket, runId) => (scratch && ticket && runId ? join(dirname(scratch), 'kept', String(ticket).replace(/[^\w.-]+/g, '-'), String(runId).replace(/[^\w.-]+/g, '-')) : null);
@@ -423,7 +424,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     return step.lands && own > 0 ? Math.max(own, Math.min(LAND_LIMIT_MS, far ? far.timeoutMin * 60_000 : Infinity)) : own;
   };
 
-  async function call(prompt, { dir, step = {}, vars, account, signal, purpose = 'build', images, onAct, onPool, onText, onInit, resume, away, db, ticketId, ticketBody } = {}) {
+  async function call(prompt, { dir, step = {}, vars, account, signal, purpose = 'build', images, onAct, onPool, onText, onInit, resume, away, db, ticketId, ticketBody, runId: runName, browserNeed = false } = {}) {
     const set = k => step[k] ?? cfg[k];
     const timeout = limitMs(step), silent = (set('silent') ?? 20 * 60) * 1000;
     prompt = landTo(prompt, { base, remote });
@@ -434,7 +435,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       const address = takesAddress(to.cmd) ? addressOf(cfgAddress) ?? undefined : undefined;
       const picking = !!onPool && isPoolShark(to.cmd);
       if (picking) onPool(true);
-      const text = await remoteCall({ onSession: picking ? () => onPool(false) : undefined, cmd: to.cmd, env: to.env, guarded: !!to.env.CELL_TOKEN && !!away.host, cwd: away.cwd ?? dir, repo: away.repo, address, branch: away.branch, prompt, model: model && model !== FOLLOW_MODEL ? model : undefined, timeoutMs: timeout, timeoutMin: far.timeoutMin, stopWaitMs: far.stopWaitMs, permissionMode: set('permissionMode'), caller: away.caller, host: away.host, steps: to.own ? cfg.remoteSlots?.steps !== false : far.steps, signal, onNote: onAct, vars: away.vars, onBrowserLines: lines => appendRunLines(cfg.db ? dirname(cfg.db) : undefined, lines) }).catch(e => { throw address && e ? Object.assign(e, { addressed: true }) : e; }).finally(() => { if (picking) onPool(false); });
+      const text = await remoteCall({ onSession: picking ? () => onPool(false) : undefined, cmd: to.cmd, env: to.env, guarded: !!to.env.CELL_TOKEN && !!away.host, cwd: away.cwd ?? dir, repo: away.repo, address, branch: away.branch, prompt, model: model && model !== FOLLOW_MODEL ? model : undefined, timeoutMs: timeout, timeoutMin: far.timeoutMin, stopWaitMs: far.stopWaitMs, permissionMode: set('permissionMode'), caller: away.caller, host: away.host, steps: to.own ? cfg.remoteSlots?.steps !== false : far.steps, signal, onNote: onAct, vars: away.vars, onBrowserLines: lines => appendRunLines(cfg.stateDir, lines) }).catch(e => { throw address && e ? Object.assign(e, { addressed: true }) : e; }).finally(() => { if (picking) onPool(false); });
       return { text, raw: text };
     }
     const deny = !denyOn || denyOn();
@@ -450,15 +451,17 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     const inherited = childEnv(spec, process.env);
     const keys = spec.cmd === 'claude' && !account ? await sideKeys({ env: inherited, run }) : {};
     // The engine starts the signed-in browser when the setting names its app (a fault that retries and raises engine:browser, never a question).
-    const needBrowser = needsBrowser([...repoNeeds, ...(step.needs ?? [])]);
+    // The need of the ticket (its browser block or its needs) counts as the repository's and the step's do: the run starts with the same ones its prompt was written with.
+    const needBrowser = browserNeed || needsBrowser([...repoNeeds, ...(step.needs ?? [])]);
+    const named = runName ?? step.id ?? null; // a run is named by its run id, never by its step (every build has the step `make`)
     // A run with the need gets the cookies of the apps its ticket's block names, loaded by the engine through the keeper before its first tab.
-    const cookies = needBrowser && cfg.browser?.app ? cookieSource(cfg.browser, appsOf(ticketBody), { stateDir: cfg.db ? dirname(cfg.db) : undefined }) : null;
+    const cookies = needBrowser && cfg.browser?.app ? cookieSource(cfg.browser, appsOf(ticketBody), { stateDir: cfg.stateDir }) : null;
     // The write block: the keeper's guard holds this run to the settings' apps and the ticket's named changes, and to nothing else live.
     const enginePort = Number(process.env.OF_PORT || 0);
     const blockPolicy = needBrowser && cfg.browser?.app ? writePolicy(cfg.browser, ticketBody, ticketId, { engine: enginePort ? ['127.0.0.1', 'localhost'].map(host => ({ host, port: enginePort })) : [] }) : null;
-    const browser = await startedEnv(cfg.browser, { id: step.id ?? null, stateDir: cfg.db ? dirname(cfg.db) : undefined, ...(cookies && { cookies }), ...(blockPolicy && { policy: blockPolicy }) }, { need: needBrowser });
+    const browser = await startBrowser(cfg.browser, { id: named, stateDir: cfg.stateDir, ...(cookies && { cookies }), ...(blockPolicy && { policy: blockPolicy }) }, { need: needBrowser });
     const began = needBrowser && cfg.browser?.app ? workerStamp(cfg.browser) : null;
-    const tidy = needBrowser && cfg.browser?.app && step.id ? { run: step.id, ticket: ticketId ?? null, apps: appsOf(ticketBody), machine: ENGINE_MAC, keys: Object.keys({ ...keys, ...vars }).some(k => /KEY|TOKEN|SECRET/.test(k)) } : null;
+    const tidy = needBrowser && cfg.browser?.app && named ? { run: named, ticket: ticketId ?? null, apps: appsOf(ticketBody), machine: ENGINE_MAC, keys: Object.keys({ ...keys, ...vars }).some(k => /KEY|TOKEN|SECRET/.test(k)) } : null;
     if (tidy) noteRun(cfg.browser, tidy);
     if (cfg.browser?.app && db) healed(db, 'browser');
     markUsed(cfg.browser);
@@ -471,15 +474,15 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       finally {
         clearInterval(keep); markUsed(cfg.browser);
         // A refusal of the write block is written once on the ticket (method and address, never a query, a body or a cookie).
-        if (needBrowser && cfg.browser?.app && db && ticketId) for (const text of await takeRefusals(cfg.browser, step.id ?? null).catch(() => [])) { try { db.addEntry({ ticket: ticketId, kind: 'note', key: `browser-refused:${createHash('sha1').update(text).digest('hex').slice(0, 12)}`, body: { text } }); } catch {} }
-        if (needBrowser && cfg.browser?.app) await lookAt(cfg.browser, 'run-end', { id: step.id ?? null, deps: { stateDir: cfg.db ? dirname(cfg.db) : undefined } }).catch(e => { if (e?.browserDown && db) fault(db, 'browser', e); });
+        if (needBrowser && cfg.browser?.app && db && ticketId) for (const text of await takeRefusals(cfg.browser, named).catch(() => [])) { try { db.addEntry({ ticket: ticketId, kind: 'note', key: `browser-refused:${createHash('sha1').update(text).digest('hex').slice(0, 12)}`, body: { text } }); } catch {} }
+        if (needBrowser && cfg.browser?.app) await lookBrowser(cfg.browser, 'run-end', { id: named, deps: { stateDir: cfg.stateDir } }).catch(e => { if (e?.browserDown && db) fault(db, 'browser', e); });
         // Whatever way the run ended (done, stopped, failed, cancelled): its tabs close, its downloads go, one line for each app says what is left.
-        if (tidy) await cleanupRun(cfg.browser, tidy, { stateDir: cfg.db ? dirname(cfg.db) : undefined }).catch(() => {});
+        if (tidy) await cleanupRun(cfg.browser, tidy, { stateDir: cfg.stateDir }).catch(() => {});
         // The worker's browser started again while this step ran: its tabs and logins are gone, so the step starts again (the start imports the
         // cookies again) with no failed try, and the ticket says why.
         if (restarted(began, workerStamp(cfg.browser))) {
           const why = 'the worker browser restarted while this step ran, so its tabs were lost: the step starts again with its logins loaded again';
-          if (db && ticketId) { try { db.addEntry({ ticket: ticketId, kind: 'note', key: `browser-restart:${step.id ?? began}:${began}`, body: { text: why } }); } catch {} }
+          if (db && ticketId) { try { db.addEntry({ ticket: ticketId, kind: 'note', key: `browser-restart:${named ?? began}:${began}`, body: { text: why } }); } catch {} }
           throw Object.assign(new Error(why), { kind: 'transient', retryAt: db?.now?.() });
         }
       }
@@ -523,7 +526,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       const held = ticket?.id && db?.kv ? await stopHold(db, ticket.id) : null; // throws while a stopped job may still run
       // A run whose ticket names an app asks the sign-in check first (src/sign-in-live.mjs): signed out, it waits on the one question of that app and
       // counts no failed try; an app that is down tries again later. A ticket that names no app never meets the check.
-      const checkIn = db?.kv && ticket?.id && runId && (signIn ?? (cfg.browser?.apps ? signInOf(db, { browser: () => cfg.browser, stateDir: cfg.db ? dirname(cfg.db) : undefined }) : null));
+      const checkIn = db?.kv && ticket?.id && runId && (signIn ?? (cfg.browser?.apps ? signInOf(db, { browser: () => cfg.browser, stateDir: cfg.stateDir }) : null));
       // A run placed on the other Mac meets the check there, with the cookies of that Mac (src/receiver-browser.mjs); this one would look with the engine Mac's.
       const placedOther = !!far && !!db?.kv && !!runId && db.kv(`${PLACE}${runId}`) === 'remote';
       if (checkIn && !placedOther) { const stop = await checkIn.start({ run: runId, step, ticket }); if (stop) throw stop; }
@@ -697,7 +700,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
         const temp = runId && !away ? runTmpVars({ dir: makeRunTmp(runId), folder: toolFolder }) : null;
         if (db && runId) { try { db.noteRun(runId, { agent: preset }); } catch {} } // the run keeps which agent holds its steps (the ticket's now.holder)
         const farBrowser = away && !away.via && !away.host ? browserJobVars({ at: 'remote', needs: needsBrowser, run: runId ?? step.id, ticket: ticket?.id, body: ticket?.body }) : {};
-        const opts = { dir: dir ?? own ?? undefined, step, vars: { ...vaultEnv, ...vars, ...temp, ...guard, ...(guard && { PATH: [guardBin(guard), temp?.PATH ?? process.env.PATH].join(delimiter) }), ...secrets, ...(runId && { [RUN_VAR]: String(runId) }) }, account, signal, db, ticketId: ticket?.id, ticketBody: ticket?.body, ...(away && { away: { ...away, ...(Object.keys({ ...farVars(db), ...farBrowser }).length && { vars: { ...farVars(db), ...farBrowser } }) } }), onAct: db && runId ? t => { try { if (away?.via) t = String(t).replace('on the other machine', 'in the job receiver of this machine'); db.noteAct(runId, mask(t)); if (away) { const l = (acts.get(runId) ?? []).concat(mask(t)).slice(-6); acts.set(runId, l); db.kv(`lastacts:${runId}`, l.join('; ')); } } catch {} } : undefined, onPool: db && runId ? on => { try { db.notePool(runId, on); } catch {} } : undefined, onText: db && runId ? t => { try { db.kv(`lastmsg:${runId}`, mask(t).slice(0, 1500)); } catch {} } : undefined,
+        const opts = { dir: dir ?? own ?? undefined, step, vars: { ...vaultEnv, ...vars, ...temp, ...guard, ...(guard && { PATH: [guardBin(guard), temp?.PATH ?? process.env.PATH].join(delimiter) }), ...secrets, ...(runId && { [RUN_VAR]: String(runId) }) }, account, signal, db, ticketId: ticket?.id, ticketBody: ticket?.body, runId, browserNeed: needsBrowser || hasBrowserNeed(repoNeeds), ...(away && { away: { ...away, ...(Object.keys({ ...farVars(db), ...farBrowser }).length && { vars: { ...farVars(db), ...farBrowser } }) } }), onAct: db && runId ? t => { try { if (away?.via) t = String(t).replace('on the other machine', 'in the job receiver of this machine'); db.noteAct(runId, mask(t)); if (away) { const l = (acts.get(runId) ?? []).concat(mask(t)).slice(-6); acts.set(runId, l); db.kv(`lastacts:${runId}`, l.join('; ')); } } catch {} } : undefined, onPool: db && runId ? on => { try { db.notePool(runId, on); } catch {} } : undefined, onText: db && runId ? t => { try { db.kv(`lastmsg:${runId}`, mask(t).slice(0, 1500)); } catch {} } : undefined,
           // The session's id is on record from its first line, so a session killed later can be continued (./resume.mjs cutSession).
           onInit: db && runId && ticket?.id && !away ? ({ sessionId }) => { try { recordSession(db, { ticket: ticket.id, run: runId, step: step.id ?? '', sessionId, machine: hostname(), account: account?.name ?? null, folder: dir ?? own ?? null }); } catch {} } : undefined };
         // An answer the engine refused goes back to the session that gave it (resume): only the reasons, nothing redone. A session
