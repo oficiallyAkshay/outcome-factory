@@ -303,9 +303,14 @@ export function createController(db0, cfg) {
     }
     if (ev.type === 'report') { const r = wantReport(db, ev.ticket, { preview: p?.preview === true }); if (r.error) throw new Error(r.error); }
     if (ev.type === 'restart') { // a tracker ticket's reopen is a status the push writes
-      // A done ticket never opens again: a restart with a note is new work, filed as one new linked ticket.
-      if (db.ticket(ev.ticket)?.stage === 'done' && p?.note) return fileFollowUp(db, adapters, ev.ticket, { key: `restart:${ev.key}`, text: p.note }).then(() => null);
-      db.reopen(ev.ticket, adapters.tracker?.name);
+      // A done ticket never opens again: a restart with a note is new work, filed as one new linked ticket. An outcome is no ticket that
+      // changes code: it opens again and reads the note.
+      const cur = db.ticket(ev.ticket), parentJob = adapters.tracker?.parentJob ?? 'review';
+      if (cur?.stage === 'done' && p?.note) {
+        if (cur.job !== parentJob) return fileFollowUp(db, adapters, ev.ticket, { key: `restart:${ev.key}`, text: p.note }).then(() => null);
+        db.reopenDone(ev.ticket, adapters.tracker?.name, { parentJob });
+        db.addEntry({ ticket: ev.ticket, kind: 'note', body: { text: p.note, read: null }, key: `n:${ev.ticket}:${ev.key}` });
+      } else db.reopen(ev.ticket, adapters.tracker?.name);
     }
     if (ev.type === 'answer' && answer(db, ev.ticket, p)) mapAnswered(ev.ticket, p.round);
     else if (ev.type === 'answer') db.addEntry({ ticket: ev.ticket, kind: 'note', body: { text: [p.choice, p.text].filter(Boolean).join(': '), read: null }, key: `n:${ev.ticket}:${ev.key}` });
@@ -1366,7 +1371,7 @@ export function createController(db0, cfg) {
       if (owed) await bound(owed);
     } catch (e) { log(`stuck work not checked: ${e.message ?? e}`); }
     // A merged fault fix holds the ticket it stopped until the running engine holds it (src/fault-watch.mjs).
-    try { await heldPass(db, adapters, { policy: rules.policy }); } catch (e) { log(`fix versions not read: ${e.message ?? e}`); }
+    try { await heldPass(db, adapters, { policy: rules.policy, into: rules.filing?.alarms }); } catch (e) { log(`fix versions not read: ${e.message ?? e}`); }
     try { notePassesAll(db); } catch (e) { log(`fault passes not recorded: ${e.message ?? e}`); }
     // When each ticket no work stream runs began to wait: the status lists one held more than a day (src/router.mjs noLineStatus).
     try { markNoLine(db, layoutOf(lanes, slots, pools)); } catch (e) { log(`no-line holds not marked: ${e.message ?? e}`); }

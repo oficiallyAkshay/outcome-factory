@@ -9,7 +9,7 @@
 import { fileChild, repoKeyOf } from './child.mjs';
 import { wordsOf, nearWords } from './instructions.mjs';
 import { OWED_INTENT, withKey } from './stage.mjs';
-import { ended as done } from './board-facts.mjs';
+import { ended as done, awaitsVersion } from './board-facts.mjs';
 import { lockOf } from './proof-typed.mjs';
 import { sameFault, evidenceLines, untypedRecord } from './fault-record.mjs';
 import { scrub } from './secrets.mjs';
@@ -41,7 +41,7 @@ function lineRepo(db, outcome, line) {
   return set.size === 1 ? [...set][0] : null;
 }
 
-// The open fix of the same fault under this outcome, or null. A fix found gets the new evidence as one comment, at most once a day.
+// The open fix of the same fault under this outcome, or a done one the running engine does not hold yet (its cause is fixed on main), or null. A fix found gets the new evidence as one comment, at most once a day.
 async function joinFault(db, adapters, f) {
   const now = faultRecord(f);
   let id = null;
@@ -49,7 +49,7 @@ async function joinFault(db, adapters, f) {
     const fix = r.kind === 'fault' && r.body?.fix;
     if (!fix || fix === id || !sameFault(r.body, now)) continue;
     const t = db.ticket(fix);
-    if (t && t.parent === f.under && !fixEnded(db, fix)) { id = fix; break; }
+    if (t && t.parent === f.under && (!fixEnded(db, fix) || awaitsVersion(db, t))) { id = fix; break; }
   }
   if (!id) return null;
   const last = Number(db.kv(`faultnote:${id}`) ?? 0);

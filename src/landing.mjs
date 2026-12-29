@@ -76,9 +76,6 @@ ${WAIT}
 Read GitHub only with the plain \`gh\` command, with no token of your own: it uses the shared read keys where the machine has them. When GitHub says its rate limit is spent, wait for the reset time it names and try again. When a check fails in seconds with a notice about the Actions budget, it ran no step: end blocked and name the notice.
 End with "done" only when the pull request says MERGED, when it is closed because main holds the work, or when there was nothing to change. ${LAND_END}`;
 
-// Asked once after auto-merge merged the work of an agent that had only ended its turn for the checks.
-export const MERGED_TEXT = n => `Pull request ${n} is merged: its checks passed and GitHub merged it. Your last turn ended before you gave the result of the work. Push nothing and open no pull request. Send only the whole RESULT line now, with "status":"done" and every field your instructions ask for.`;
-
 export const HOLD = why => `${HOLD_MARK}: ${why}. Commit on this branch and end with your RESULT line. Do not open a pull request and do not merge. Do not push, unless you run on another machine and are told to push your commits there. The engine starts an agent again to land the work.`;
 const LOOK_WHY = 'the owner must say yes to the look first', PAGE_WHY = 'a fresh agent reviews the page change first';
 const MATCH_WHY = 'a fresh agent checks the built page first';

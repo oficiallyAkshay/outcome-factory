@@ -383,9 +383,21 @@ export function builtins(adapters, rules = {}) {
     const owed = ordersOwed(db, ticket.id);
     if (!owed.length) return;
     const said = owed.map(o => db.entries(ticket.id, 'instruction').find(e => e.key === o.key)?.body?.text).filter(Boolean);
-    await fileFollowUp(db, adapters, ticket.id, { key: `owed:${ticket.id}:${owed.map(o => o.round).join('-')}`,
-      text: [`The owner answered after pull request ${n} merged, and the answer orders a change.`, ...said].join('\n\n') });
+    const text = [`The owner answered after pull request ${n} merged, and the answer orders a change.`, ...said].join('\n\n');
+    try { await fileFollowUp(db, adapters, ticket.id, { key: `owed:${ticket.id}:${owed.map(o => o.round).join('-')}`, text }); }
+    catch (e) {
+      // A refused filing never keeps a merged ticket open: the alarm holds the order, so it is not lost.
+      if (e?.kind !== 'refused') throw e;
+      db.alarm({ key: `owed:followup:${ticket.id}`, ticket: ticket.id, class: 'owner', text: `No ticket could be filed for work ordered on ${ticket.id}, so file it by hand. ${e.message}\n\n${text}` });
+    }
     giveInstructions(db, ticket.id, run, step.id, owed.map(o => o.key));
+  };
+  // An earlier run recorded a merge and ended before what the merge owes was done (a pause, a failed filing): it is done now.
+  const afterEarlierMerge = async ctx => {
+    const n = mergesOf(ctx.db, ctx.ticket.id).at(-1);
+    if (n === undefined) return;
+    await fileOwed(ctx, n);
+    await fixMerged(ctx, hub(ctx.ticket), n);
   };
   const waits = {
     // The check of the landing: is the work of this ticket on main? Merged: the merge is recorded and the run goes on. Nothing that main
@@ -414,12 +426,13 @@ export function builtins(adapters, rules = {}) {
       };
       // A done ticket stays done, whatever state its pull request is in: no agent starts for it.
       const done = isDone(ctx);
-      if (done && s.on !== 'merged') { endLandWait(db, run); return none(db, ticket); }
+      if (done && s.on !== 'merged') { endLandWait(db, run); await afterEarlierMerge(ctx); return none(db, ticket); }
       const earlier = async () => { if (done) return; const before = await openBefore({ ...ctx, adapters, pr: n }); if (before.length) throw back({ ...s, on: 'earlier', before }); };
       if (s.on === 'nothing') {
         await earlier();
         endLandWait(db, run);
         if (n !== null) await own.deleteBranch?.(s.p.branch ?? s.branch);
+        await afterEarlierMerge(ctx);
         return none(db, ticket);
       }
       // Main fails the same way: no agent and no slot until main passes. The repair of main itself never waits for it.

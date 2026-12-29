@@ -133,7 +133,6 @@ test('a pull request that somebody else merged ends the run with no agent', asyn
   w.event('pr.merged');
   await w.go(MIN);
   assert.equal(w.run().state, 'done');
-  console.log("CALLS", w.calls.map(c => c.instructions.join(" ").slice(0, 200)));
   assert.equal(w.calls.length, 1);
 });
 
@@ -176,7 +175,6 @@ test('checks that never end: the agent looks after 90 minutes, and the run stops
   const w = world({ turns: [push(), stay] });
   await w.go();
   for (let i = 0; i < 5; i++) await w.go(15 * MIN);
-  console.log("CALLS", w.calls.map(c => c.instructions.join(" ").slice(0, 200)));
   assert.equal(w.calls.length, 1);
   await w.go(15 * MIN);
   assert.equal(w.calls.length, 2);
@@ -190,7 +188,6 @@ test('checks that never end: the agent looks after 90 minutes, and the run stops
 test('checks that have not started yet are waited for, and a repository with none goes on after two minutes', async () => {
   const w = world({ turns: [push({ checks: checks({ missing: ['gate'] }) }), merge] });
   await w.go(); await w.go(5 * MIN);
-  console.log("CALLS", w.calls.map(c => c.instructions.join(" ").slice(0, 200)));
   assert.equal(w.calls.length, 1);
   const none = world({ turns: [push({ checks: checks({ none: true }) }), merge] });
   await none.go();
@@ -202,7 +199,6 @@ test('checks that have not started yet are waited for, and a repository with non
 test('a new head whose checks are not listed yet is waited for from the new head, never told to merge after an old wait', async () => {
   const w = world({ turns: [push(), stay, merge] });
   await w.go();
-  console.log("CALLS", w.calls.map(c => c.instructions.join(" ").slice(0, 200)));
   assert.equal(w.calls.length, 1);
   // The wait is long over when the agent pushes a newer commit (main merged in): GitHub lists no check of it yet.
   w.later(30 * MIN);
@@ -297,7 +293,6 @@ test('a check that only ended cancelled, with no newer run, runs again 20 minute
   let reruns = 0;
   w.hub.rerunFailed = async () => { reruns++; };
   await w.go();
-  console.log("CALLS", w.calls.map(c => c.instructions.join(" ").slice(0, 200)));
   assert.equal(w.calls.length, 1);
   w.prs[7].checks = RED;
   w.prs[7].checks = checks({ failing: ['ci'], cancelled: ['u'], cancelledAt: w.db.now() });
@@ -307,7 +302,6 @@ test('a check that only ended cancelled, with no newer run, runs again 20 minute
   assert.equal(w.calls.length, 1, 'no agent for a cancel');
   await w.go(16 * MIN);
   assert.equal(reruns, 1, 'run again once');
-  console.log("CALLS", w.calls.map(c => c.instructions.join(" ").slice(0, 200)));
   assert.equal(w.calls.length, 1);
   w.prs[7].checks = checks({ failing: ['ci'], cancelled: ['u'], cancelledAt: w.db.now() + 1 });
   w.later(MIN);
@@ -408,7 +402,6 @@ test('jobs that were only cancelled wait for the rest of their run', async () =>
   w.prs[7].checks = checks({ failing: ['gate'], pending: ['scan'], cancelledAt: 1 });
   w.event('check.finished', { conclusion: 'cancelled' });
   await w.go(MIN);
-  console.log("CALLS", w.calls.map(c => c.instructions.join(" ").slice(0, 200)));
   assert.equal(w.calls.length, 1);
   assert.equal(w.run().state, 'waiting');
 });

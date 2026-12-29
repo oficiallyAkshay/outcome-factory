@@ -24,7 +24,7 @@ import { sleep } from './time.mjs';
 import { previewLack } from './preview.mjs';
 import { isDocument, keepDocument, documentsOf, lostDocument, textOf } from './documents.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
-import { KEEP_ON_PR, landingText, landsLater, landerOf, holdLanding, endLandWait, landWait, onlyLands, MERGE_WAIT, LAND_MARK, SEEN_MERGED, AFTER_ROUNDS } from './landing.mjs';
+import { KEEP_ON_PR, landingText, landsLater, landerOf, holdLanding, endLandWait, landWait, onlyLands, MERGE_WAIT, LAND_MARK, SEEN_MERGED, AFTER_ROUNDS, mergesOf } from './landing.mjs';
 import { deleteLeftovers } from './leftover-branches.mjs';
 import { leavePlace, isAway, placeOf, movedHere } from '../adapters/agent/cells.mjs';
 import { REMOTE_GRACE, REWRITE_WHY } from '../adapters/agent/remote.mjs';
@@ -1349,6 +1349,9 @@ async function closedBase(hub) {
   finally { late.stop(); }
 }
 
+// Whether a step's result names work it finished: a Done-when item met, or an audit's or a plan's own output.
+const gaveWork = o => !!(o?.met?.length || o?.findings?.length || o?.parts?.length || o?.filing);
+
 // Move a run that is still live to its end state, and its ticket's stage with it in one transaction. Only a cancel ends as cancelled:
 // any other move applies to a running run in the same statement, so a cancel that lands after the last check is never turned back.
 export function finishRun(db, id, state, parked = false) {
@@ -1448,8 +1451,10 @@ export async function executeRun(db, runId, engine, { ttl = (engine.policy ?? DE
     res = { state: 'cancelled' };
   } else if (res.state === 'done') {
     // A review that wrote more work or asked keeps its outcome open (a keepOpen step output): it waits for its
-    // children or the answer. The derived stage reads that. Work the owner put off, with nothing merged, is parked and not done.
-    const parked = ![PROOF_JOB, REPORT_JOB, engine.adapters?.tracker?.parentJob ?? 'review'].includes(run.job) && db.pr(runId) === null && (putOff(db, ticket.id) || putOffTicket(db, ticket.id));
+    // children or the answer. The derived stage reads that. Work the owner put off is parked and not done: no pull request of the ticket
+    // ever merged, and the run gave no finished work (a "Not now" to a side question, with the rest done, ends done).
+    const parked = ![PROOF_JOB, REPORT_JOB, engine.adapters?.tracker?.parentJob ?? 'review'].includes(run.job) && db.pr(runId) === null && !mergesOf(db, ticket.id).length
+      && !db.runSteps(runId).some(s => gaveWork(s.output)) && (putOff(db, ticket.id) || putOffTicket(db, ticket.id));
     if (parked) park(db, ticket.id);
     finishRun(db, runId, 'done', parked);
   }

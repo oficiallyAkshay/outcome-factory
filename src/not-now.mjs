@@ -8,6 +8,7 @@
 
 import { createHash } from 'node:crypto';
 import { startAgain } from './follow-up.mjs';
+import { ENGINE_OPENED } from './inputs.mjs';
 
 // The commands of a question, as questions.mjs reads them (a leaf: this file imports nothing of the question code).
 const commandsOf = ({ commands = null } = {}) => (Array.isArray(commands) ? commands : []).map(c => String(c ?? '').replace(/\r/g, '').replace(/^\n+|\s+$/g, '')).filter(c => c.trim());
@@ -91,6 +92,9 @@ export function park(db, ticket) {
   db.tx(() => { db.setIntent(ticket, 'held', db.tracker?.() ?? null); db.setIntent(ticket, 'held'); });
 }
 
+// The owner's own start lifted this park (src/db.mjs lift marks a lift as the engine's), so the restart rule reads it as his input.
+export const ownerStarted = (db, ticket) => db.kvDelete(`${ENGINE_OPENED}${ticket}`);
+
 // Starting an entry clears it and starts the work of each ticket that ended for it. Returns { key, opened, ticket, question }: the caller
 // asks `question` again on `ticket` (src/api.mjs), or null when the key is not put off.
 export async function startNotNow(db, key, { adapters = {} } = {}) {
@@ -98,13 +102,19 @@ export async function startNotNow(db, key, { adapters = {} } = {}) {
   if (last?.off !== true) return null;
   const ended = askedOf(db, key).filter(a => a.state === 'ended').map(a => a.ticket);
   const first = last.ticket ?? ended[0], at = offRows(db, key).length;
+  const all = [...new Set([first, ...ended].filter(Boolean))];
+  const start = t => startAgain(db, t, adapters, { key: `not-now:${key}:${at}`, text: `The owner started what he had put off: ${last.thing ?? key}.` });
+  // The new ticket of a done one is filed first: a filing that fails leaves the entry as it was, so a second press files it.
+  const filed = new Map();
+  for (const t of all) if (db.ticket(t)?.stage === 'done') filed.set(t, await start(t));
   setOff(db, first, key, false);
   const opened = [];
   let ticket = first;
-  for (const t of new Set([first, ...ended].filter(Boolean))) {
+  for (const t of all) {
     markAsked(db, t, key, 'asked');
-    const id = await startAgain(db, t, adapters, { key: `not-now:${key}:${at}`, text: `The owner started what he had put off: ${last.thing ?? key}.` });
+    const id = filed.get(t) ?? await start(t);
     if (!id) continue;
+    if (id === t) ownerStarted(db, t);
     opened.push(id);
     if (t === first) ticket = id;
   }

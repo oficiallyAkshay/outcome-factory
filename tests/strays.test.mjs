@@ -2,6 +2,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { settleStrays } from '../src/strays.mjs';
+import { bundleOf } from '../src/runner.mjs';
+import { readFileSync } from 'node:fs';
+
+const SHIPPED = JSON.parse(readFileSync(new URL('../template/runbooks/build.json', import.meta.url), 'utf8'));
 
 // A fake GitHub adapter: the open pull requests, and what was closed.
 const hub = prs => ({ closed: [], async openPrs(prefix) { return prs.filter(p => p.head.startsWith(prefix)); },
@@ -68,4 +72,16 @@ test('a pull request on a branch named by its ticket id and a word after it reac
   await settleStrays(db, [g]);
   assert.equal(db.alarms?.().some(a => /pull-unmatched/.test(a.key)) ?? false, false);
   assert.match(db.entries('T-2', 'finding').at(-1).body.error, /closed pull request 11/);
+});
+
+test('a done ticket with an open pull request is sent no restart', async () => {
+  const db = open(':memory:'), g = hub([{ number: 7, head: 'of/T-1' }]);
+  db.upsertTicket({ id: 'T-1', source: 'tracker', job: 'build', intent: 'open' });
+  db.startRun({ id: 'r1', ticket: 'T-1', job: 'build', runbook: bundleOf({ build: SHIPPED }, 'build') });
+  db.setPr('r1', 7);
+  db.moveRun('r1', ['running'], 'done');
+  db.setIntent('T-1', 'closed');
+  await settleStrays(db, [g]);
+  assert.deepEqual(db.pendingEvents(), []);
+  assert.deepEqual(g.closed, []);
 });

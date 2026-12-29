@@ -1111,7 +1111,8 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       if (!Number.isInteger(b.round)) throw httpError(400, 'round is the number of the question');
       json(res, 200, { round: b.round, stopped: stopCommandRun(db, params.id, b.round) });
     } },
-    // A done ticket goes back to work only with a note that says what is missing (the note is the first thing the new run reads).
+    // A done ticket takes a restart only with a note that says what is missing. It stays done and one new linked ticket carries the note;
+    // a done outcome opens again and reads it.
     { method: 'POST', path: '/api/tickets/:id/restart', handler: async ({ params, req, res }) => {
       const t = db.ticket(params.id);
       if (!t) throw httpError(404, 'no ticket');

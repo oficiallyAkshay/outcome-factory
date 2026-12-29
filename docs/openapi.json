@@ -2426,7 +2426,7 @@
     },
     "/api/tickets/{id}/restart": {
       "post": {
-        "summary": "Restart a stopped ticket: it becomes 'ready', so a new run can start. A ticket the tracker cancelled is open again. A repeat on an open ticket answers 200 with it. A done ticket stays done: with a note, one new linked ticket carries it; 409 with no note.",
+        "summary": "Restart a stopped ticket: it becomes 'ready', so a new run can start. A ticket the tracker cancelled is open again. A repeat on an open ticket answers 200 with it. A done ticket stays done: with a note, one new linked ticket carries it; a done outcome opens again and reads the note; 409 with no note.",
         "parameters": [
           {
             "name": "id",

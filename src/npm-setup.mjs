@@ -12,7 +12,8 @@
 import { startAgain } from './follow-up.mjs';
 import { pickMachine } from './npm-machine.mjs';
 import { isTestTicket } from './test-ticket.mjs';
-import { isOff as offOf, setOff as putOff } from './not-now.mjs';
+import { isOff as offOf, setOff as putOff, ownerStarted } from './not-now.mjs';
+import { CLOSED_STAGE } from './stage.mjs';
 
 export const SET_UP = 'Set up npm', NOT_NOW = 'Not now';
 export const KIND = 'npm-setup';
@@ -56,7 +57,7 @@ export function npmCard(n, pick = null) {
       `${SET_UP} lets that workflow publish ${f.package}. ${NOT_NOW} holds every release of it until you start the setup from its row.`].join('\n'),
     choices: [
       { label: SET_UP, description: `Gives ${f.repo} the right to publish ${f.package}, then the release runs.` },
-      { label: NOT_NOW, description: `Ends this ticket without a release, and every later ticket for ${f.package} asks nothing.` }],
+      { label: NOT_NOW, description: `Parks this ticket with no release, and every later ticket for ${f.package} asks nothing.` }],
     suggestion: SET_UP,
     class: 'accounts',
     npm: f,
@@ -225,16 +226,27 @@ export async function startSetup(db, pkg, { adapters = {}, via = 'hand', fields 
   if (!isOff(db, pkg) && !ended.length) return [];
   const first = ended[0] ?? askedOf(db, pkg)[0]?.ticket;
   if (!first) return [];
-  const at = db.keyed(`not-now:off:${pkg}:`).length;
+  const at = db.keyed(`not-now:off:npm:${pkg}:`).length, all = [...new Set(ended)];
+  const start = t => startAgain(db, t, adapters, { key: `npm:${pkg}:${at}`, text: setUpText(pkg) });
+  // The new ticket of a done one is filed first: a filing that fails leaves the put-off and the records as they were.
+  const filed = new Map();
+  for (const t of all) if (db.ticket(t)?.stage === 'done') filed.set(t, await start(t));
   setOff(db, first, pkg, false);
-  if (!running(db, pkg)) record(db, first, pkg, { via, state: 'running', startedAt: db.now(), ...(fields ? { fields } : {}) });
   const opened = [];
-  for (const t of new Set(ended)) {
-    markAsked(db, t, pkg, 'asked');
-    const id = await startAgain(db, t, adapters, { key: `npm:${pkg}:${at}`, text: setUpText(pkg) });
+  for (const t of all) {
+    let id = filed.get(t);
+    if (id) { markAsked(db, t, pkg, 'asked'); noteAsked(db, id, pkg); } // the new ticket asks now: the release and its notice go to it
+    else {
+      markAsked(db, t, pkg, 'asked');
+      id = await start(t);
+      if (id === t) ownerStarted(db, t);
+      // A run that has not ended holds no park to lift: it gets the order all the same.
+      else if (!id && db.ticket(t) && !CLOSED_STAGE.includes(db.ticket(t).stage)) id = t;
+    }
     if (!id) continue;
     db.addEntry({ ticket: id, kind: 'instruction', key: `npm-start:${pkg}:${id}:${db.keyed(`npm-start:${pkg}:${id}:`).length + 1}`, body: { text: setUpText(pkg) } });
     opened.push(id);
   }
+  if (!running(db, pkg)) record(db, opened[0] ?? first, pkg, { via: isTestTicket(first) ? 'hand' : via, state: 'running', startedAt: db.now(), ...(fields ? { fields } : {}) });
   return opened;
 }

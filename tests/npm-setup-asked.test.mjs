@@ -106,7 +106,7 @@ test('after Not now a later ticket for the same package raises no card and files
   assert.equal(db.ticket('T-1').intent, 'held', 'work the owner put off is parked');
   assert.notEqual(db.ticket('T-1').stage, 'done');
   const opened = await startSetup(db, 'acme-widgets');
-  assert.deepEqual(opened, ['T-1']);
+  assert.deepEqual(opened, ['T-1', 'T-2'], 'the run of T-2 has not ended: it gets the order too');
   assert.equal(db.ticket('T-1').intent, 'open', 'the park is lifted');
   assert.equal(db.ticket('T-1').stage, 'ready');
   assert.ok(told(db, 'T-1', /started the npm setup for acme-widgets/), 'its release runs after the setup');

@@ -16,6 +16,8 @@ import { containsFix, roundKey } from './watch.mjs';
 import { sameFault } from './fault-record.mjs';
 import { ROOT } from './code-place.mjs';
 import { VERSION } from './update.mjs';
+import { engineRepo } from './fixes.mjs';
+import { branchFor } from '../adapters/agent/worktree.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 
 const K = { merged: 'faultmerged:', rel: 'faultrel:', held: 'faultheld:', pass: 'faultpass:', start: 'faultrelstart:', ret: 'faultreturn:' };
@@ -85,9 +87,13 @@ export async function checkHeld(db, fix, { hub = null, version = VERSION, holds 
     return true;
   }
   if (!v && commit) {
+    // No release holds it: one is started.
     if (!exact(db, `${K.start}${rk(db, fix)}`) && typeof hub?.startRelease === 'function') {
       try { await hub.startRelease(); put(db, `${K.start}${rk(db, fix)}`, fix, `The fix ${fix} merged and no release holds it: a release is started.`, {}); } catch { /* the next look tries again */ }
     }
+  }
+  // Also when the commit could not be read: the stopped ticket is held all the same, so something must say why.
+  if (!v) {
     if (now - m.at >= policy.fixRelease && put(db, `faultrelalarm:${rk(db, fix)}`, fix, `No release holds the fix ${fix}.`, {})) db.alarm({ key: `fix-release:${fix}`, ticket: fix, text: `The fix ${fix} merged, but no release holds it ${Math.round(policy.fixRelease / 3_600_000)} hours later.` });
   }
   return false;
@@ -136,13 +142,55 @@ export function notePassesAll(db, { version = VERSION } = {}) {
   return n;
 }
 
+// An older engine asked the owner what to do with a fix whose fault came back twice. Nothing reads his answer now, so the question closes.
+function settleOldAsks(db) {
+  for (const fix of faultFixes(db)) {
+    const q = db.openQuestion(fix);
+    if (!q?.body?.text?.endsWith('what now?') || !db.keyed(`${K.ret}${fix}:`).some(e => e.body?.read?.asked)) continue;
+    db.tx(() => {
+      db.addEntry({ ticket: fix, kind: 'note', round: q.round, key: `settled:${fix}:${q.round}`, body: { text: `Question ${q.round} is closed with no answer needed: the engine no longer sends a fix back.` } });
+      db.refreshStage(fix);
+    });
+  }
+}
+
+// The tracker can show a fix Done while its agent still writes its result: the run is withdrawn before the merge check, so no merge is
+// recorded and no flag holds the ticket it stopped. The merged pull request of its branch is looked up once for each such fix. Only a fix
+// that ended after the first pass of an engine with this rule: an older done fix holds nothing.
+async function findClosedEarly(db, adapters, { at, into, ...look }) {
+  const fixes = faultFixes(db);
+  if (!fixes.length) return;
+  if (!db.keyed('faultsince').length) put(db, 'faultsince', fixes[0], 'From here on, a fix that ends with no merge record is looked up once.', {});
+  const since = db.keyed('faultsince')[0].at, flags = db.kvPrefixed(freeKey(''));
+  for (const fix of fixes) {
+    const t = db.ticket(fix), key = `faultlooked:${fix}`;
+    if (t?.stage !== 'done' || flags.has(freeKey(fix)) || mergeOf(db, fix) || exact(db, key) || !db.runsOf(fix).length) continue;
+    if (!(db.entries(fix, 'stage').findLast(e => e.body?.stage === 'done')?.at > since)) continue;
+    const now = db.now();
+    if (now - (at.get(fix) ?? -Infinity) < HELD_LOOK_MS) continue;
+    at.set(fix, now);
+    const hub = adapters.githubFor?.(t) ?? adapters.github ?? null;
+    if (!hub?.branchFacts) continue;
+    let facts;
+    try { facts = await hub.branchFacts(branchFor(fix, adapters.agent?.branchPrefix)); } catch { continue; }
+    const pr = facts.prs.find(p => String(p.state).toLowerCase() === 'merged')?.number;
+    if (pr !== undefined) {
+      const engine = engineRepo(adapters, into);
+      await noteFixMerged(db, fix, { hub, pr, foreign: !!engine && !!t.repo && t.repo !== engine, ...look });
+      at.delete(fix); // the pass below looks at it now
+    }
+    put(db, key, fix, pr === undefined ? `No merged pull request of ${fix} was found.` : `Pull request ${pr} of ${fix} had merged.`, {});
+  }
+}
+
 // The fixes that ended and wait for the engine to hold them: each is looked at once in HELD_LOOK_MS, with the hub of its own ticket
 // (src/controller.mjs). A done fix at '0' with no merge record has nothing to wait for.
 export const HELD_LOOK_MS = 10 * 60_000;
 const looked = new WeakMap(); // by database, so a new engine looks at once
-export async function heldPass(db, adapters = {}, { policy = DEFAULT_POLICY, ...look } = {}) {
-  if (!looked.has(db)) looked.set(db, new Map());
+export async function heldPass(db, adapters = {}, { policy = DEFAULT_POLICY, into = null, ...look } = {}) {
+  if (!looked.has(db)) { looked.set(db, new Map()); settleOldAsks(db); }
   const at = looked.get(db);
+  await findClosedEarly(db, adapters, { at, into, policy, ...look });
   for (const [key, v] of db.kvPrefixed(freeKey(''))) {
     if (v !== '0') continue;
     const fix = key.slice(freeKey('').length), t = db.ticket(fix);

@@ -174,3 +174,12 @@ test('the pull request of a stopped ticket is closed with the reason and no rest
   assert.deepEqual(db.pendingEvents(), []);
   assert.match(db.entries('T-2', 'finding').at(-1).body.error, /pull request 2 is closed/);
 });
+
+test('a red pull request of a done ticket is closed and no restart is sent', async () => {
+  const db = board(), g = hub([pr(2)], { 2: RED });
+  db.setIntent('T-2', 'closed');
+  await pass(db, g);
+  await pass(db, g);
+  assert.deepEqual(db.pendingEvents(), []);
+  assert.equal(g.closed[0]?.[0], 2);
+});
