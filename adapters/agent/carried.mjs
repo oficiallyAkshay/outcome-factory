@@ -25,7 +25,7 @@ export const topFolders = paths => [...new Set(paths.map(p => String(p).split('/
 // (adapters.agent.carryRepo), by its address. A public repository never holds them, so with neither the files stay on the engine
 // machine. closed(slug): is that repository private, read now? Returns the remote to push to and to fetch from, or null.
 export async function carryTarget({ own, closed, carryRepo, at = 'origin' }) {
-  const yes = async slug => { try { return !!slug && await closed(slug) === true; } catch { return false; } };
+  const yes = async slug => { try { return await closed(slug) === true; } catch { return false; } };
   if (await yes(own)) return at;
   if (carryRepo && carryRepo !== own && await yes(carryRepo)) return `https://github.com/${carryRepo}.git`;
   return null;
