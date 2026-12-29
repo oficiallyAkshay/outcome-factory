@@ -29,6 +29,7 @@ One page per command of the `outcome-factory` CLI.
 | [slots holds](holds.md) | Lists the tickets that may not go to every machine, with each reason, and lets go of those with a given text in it. |
 | [start-checks](start-check.md) | Prints how many of the newest job starts in a row had a passing start check, and sets the optional check that must pass on a machine before a job starts there. |
 | [restart](restart.md) | Sends a stopped ticket back to ready. |
+| [place](place.md) | Places each waiting run of a ticket anew, with no refusal remembered. |
 | [answer](answer.md) | Sends the owner's answer to a ticket's open question, as he said it in a session. |
 | [report](report.md) | Writes the done report of one closed outcome again; lists and backfills the closed outcomes with no report. |
 | [instructions](instructions.md) | `instructions check` prints how many lines the agents of the last 24 hours lacked of the shipped and the local instructions; `0` is clean. |
