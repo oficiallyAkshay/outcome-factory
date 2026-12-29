@@ -9,7 +9,7 @@ import { open } from '../src/db.mjs';
 import { createGate } from '../src/sign-in.mjs';
 import { browserReady } from '../src/browser-ready.mjs';
 import { startBrowserJob } from '../src/receiver-browser.mjs';
-import { appsNote } from '../src/signed-in-browser.mjs';
+import { appsNote, logLook, startsFile } from '../src/signed-in-browser.mjs';
 import { writeRunLines } from '../src/browser-cleanup.mjs';
 import { BROWSER_REFUSED, appendRunLines, browserJobVars } from '../src/browser-place.mjs';
 import { moveOn, placesLeft } from '../adapters/agent/cells.mjs';
@@ -125,6 +125,22 @@ test('a run line carries machine and keys, and a line sent back from the other M
   appendRunLines(d, [{ at: 5, run: 'r2', ticket: 'T-2', app: 'shop', opened: true, asked: false, tabsLeft: 0, filesLeft: 0, end: 'end', machine: 'other Mac', keys: true, cookie: 'never kept' }]);
   const rows = readFileSync(file, 'utf8').trim().split('\n').map(x => JSON.parse(x));
   assert.deepEqual([rows[1].machine, rows[1].keys, rows[1].opened, 'cookie' in rows[1]], ['other Mac', true, true, false]);
+});
+
+test('the start line of a job on the other Mac reaches the engine\'s browser-starts file once', async () => {
+  const other = dir(), engine = dir();
+  const { deps } = fakes({ startedEnv: async () => {
+    logLook(startsFile({ stateDir: other }), { id: 'r9', when: 'start', quiet: true, why: 'ok', checks: [{ name: 'a', ok: true }], owned: 0, machine: 'mac-two' }, { now: () => 7 });
+    logLook(startsFile({ stateDir: other }), { id: 'rx', when: 'start', quiet: true, why: 'ok', machine: 'mac-two' }, { now: () => 8 });
+    return { OF_BROWSER_CDP: 'http://127.0.0.1:9333' };
+  } });
+  const r = await startBrowserJob({ browser: settings, request: { run: 'r9', ticket: 'T-9', body }, stateDir: other, deps });
+  const lines = await r.finish({ keys: false });
+  appendRunLines(engine, lines);
+  appendRunLines(engine, lines); // the answer read again
+  const rows = readFileSync(startsFile({ stateDir: engine }), 'utf8').trim().split('\n').map(x => JSON.parse(x));
+  assert.deepEqual(rows.map(x => [x.id, x.when, x.machine, x.at, x.checks.length]), [['r9', 'start', 'mac-two', 7, 1]]);
+  assert.equal(readFileSync(join(engine, 'browser-runs.jsonl'), 'utf8').trim().split('\n').length, 2, 'the run line is not a look');
 });
 
 test('only a run placed on the other Mac that needs the browser sends the browser variable, and its lines travel on stderr', () => {
