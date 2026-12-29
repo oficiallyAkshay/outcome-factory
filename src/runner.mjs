@@ -8,7 +8,7 @@ import { DEFAULT_POLICY } from './policy.mjs';
 import { readFileSync } from 'node:fs';
 import { basename, dirname, extname } from 'node:path';
 import { methodOf, kindOf as workKind, pathOf, methodFaults, runBody, ASK_METHOD, filesCheck } from './design-method.mjs';
-import { isDesign, designFaults, briefFaults, boardFaults, hashesOf, stepsLine, ASK_DESIGN, ASK_EARLY, designJobFor, landsChecked, lookOwed, designYes } from './design-gate.mjs';
+import { isDesign, designFaults, briefFaults, boardFaults, hashesOf, stepsLine, ASK_DESIGN, ASK_EARLY, designJobFor, landsChecked, lookOwed, designYes, isMatchBack } from './design-gate.mjs';
 import { jobUntaken, UNTAKEN } from './router.mjs';
 import { layoutOf } from './lanes.mjs';
 import { readLook, routable } from './look-route.mjs';
@@ -1427,7 +1427,7 @@ export async function executeRun(db, runId, engine, { ttl = (engine.policy ?? DE
       const again = found ? null : unknownFault(db, at, engine.policy ?? DEFAULT_POLICY);
       found ??= again?.found ?? null;
       // An answer of the wrong shape that failed the same way a third time on one step is an engine fault: it goes to the repair path, not to a hold that runs it again every ten minutes.
-      if (!found && at.shape && !ownerClass(at.class) && sameFails(db, ticket.id, sid, at.error) >= SAME_SHAPE_FAILS) found = { where: 'engine', kind: 'repeated-shape', cause: `The step ended with the same fault ${SAME_SHAPE_FAILS} times: ${String(at.error ?? '').slice(0, 300)}` };
+      if (!found && at.shape && !ownerClass(at.class) && !isMatchBack(at.error) && sameFails(db, ticket.id, sid, at.error) >= SAME_SHAPE_FAILS) found = { where: 'engine', kind: 'repeated-shape', cause: `The step ended with the same fault ${SAME_SHAPE_FAILS} times: ${String(at.error ?? '').slice(0, 300)}` };
       const handled = again?.res ?? (found && await actOn(db, { ...at, runbook, found }, adapters, engine.rules));
       if (handled) res = handled;
       else { if (ownerClass(at.class) || OWNER_STOP.test(String(at.error ?? ''))) recordHandled(db, at, 'ask'); res = await askFailure(db, { ...at, cause: found?.cause ?? shapeCause(db, at) }, adapters, engine.rules); }
