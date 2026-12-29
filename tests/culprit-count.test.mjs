@@ -94,3 +94,12 @@ test('failed commits from before the workflow first answered are not counted, an
   const after = stored({ red: [{ head_sha: A, created_at: at(5 * H) }, { head_sha: B, created_at: at(4.5 * H) }] });
   assert.equal(await countCulprits(after.read, NOW), 1, 'a failed commit after the first answer with no answer still counts');
 });
+
+test('an answer written before the clamp is read as before, and a run with no answer is flagged', async () => {
+  assert.equal(await count({}), 0, 'a written answer naming a commit of the range');
+  assert.equal(await count({ ok: [] }), 1, 'a failed run with no culprit run');
+  assert.equal(await count({ notes: {} }), 1, 'a culprit run that wrote no annotation');
+  // The answer the clamp gives: the oldest commit after the pass (here the only one), or the failed commit itself.
+  assert.equal(await count({ notes: note({ failed: A, culprit: A, pull: null, check: 'x' }), range: [{ sha: A }] }), 0);
+  assert.equal(await count({ notes: note({ failed: A, culprit: P, pull: null, check: 'x' }), range: [{ sha: A }] }), 1, 'the pass itself is outside the range');
+});

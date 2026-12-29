@@ -1,0 +1,1 @@
+The culprit workflow now names only a commit after the newest gate pass, so the count of unanswered red main runs accepts its answer: when the search reaches back past a pass that skipped its tests, it names the first commit after that pass, or the failed commit.
