@@ -91,7 +91,16 @@ export async function pinOne(slug, rel, kernel, limiter, fail = () => {}) {
       if (st === 'BEHIND') { if (await act(['pr', 'update-branch', n, '-R', slug])) failed('it was behind its base; the branch is updated'); }
       else if (st === 'DIRTY') { if (await act(['pr', 'close', n, '-R', slug, '--delete-branch'])) failed('it had a conflict and is closed; a fresh one opens next pass'); }
       else if (st === 'CLEAN') { if (await act(['pr', 'merge', n, '-R', slug, method])) told = true; }
-      else failed(`GitHub reads it as ${st}: its checks are not passing or never reported`);
+      else {
+        // A required check that died before any step ran (a runner that could not download an action) never recovers by itself: the pull request stays BLOCKED for good.
+        // Each failed run of the pin branch is run again once (attempt 1 only), so a check that fails twice is named and a real fault is never retried every hour.
+        const runs = await gh(['run', 'list', '-R', slug, '--branch', branch, '--json', 'databaseId,conclusion,attempt', '--limit', '20']).then(r => JSON.parse(r), () => []);
+        const bad = (Array.isArray(runs) ? runs : []).filter(x => x.conclusion === 'failure' && Number(x.attempt ?? 1) === 1 && Number.isInteger(x.databaseId));
+        let again = 0;
+        for (const x of bad) { try { await send(['run', 'rerun', String(x.databaseId), '-R', slug, '--failed'], `rerun:${x.databaseId}`); again++; } catch (e) { failed(why(e)); } }
+        if (again) failed(`${again} failed check run${again === 1 ? ' is' : 's are'} run again`);
+        else if (!reported) failed(`GitHub reads it as ${st}: its checks are not passing or never reported`);
+      }
     }
     if (told) return 'pending';
     return had.some(x => !x.created_at || Date.now() - Date.parse(x.created_at) > PIN_GRACE_MS) ? 'open' : 'pending';
