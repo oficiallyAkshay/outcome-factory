@@ -1127,6 +1127,39 @@ test('a push refused for text only main holds, after main moved past the branch,
   } finally { rig.done(); }
 });
 
+test('a push refused for text only main holds, while the folder holds an untracked picture, is made flat on top of the newest main and ends with no fault and no question', async () => {
+  const w = world(), rig = agentRig(w, 'ok');
+  const refused = 'git exited 1: spillproof pre-push: refused: private-word x26\nerror: failed to push some refs';
+  let moved = false;
+  const agent = cliAgent({ repo: w.repo, worktrees: join(w.root, 'wt'), base: 'origin/main', output: 'text', permissionMode: 'bypassPermissions', timeout: 600, remoteSlots: { cmd: w.cmd, slots: 1, repos: ['r'] }, words: async () => [/zebra-[a-z]+-text/],
+    run: async (cmd, args, o) => {
+      if (cmd !== 'git') { rig.here.push(cmd); rig.prompts.push(o?.input); return 'RESULT: {"status":"done","result":"ran here"}\n'; }
+      if (args.includes('push')) {
+        if (!moved) {
+          writeFileSync(join(args[args.indexOf('-C') + 1], 'shot.png'), 'x'); // main takes a new commit after the branch was cut, and the checkout fetches it
+          moved = true;
+          const other = join(w.root, 'other'); sh(w.root, 'clone', '-q', w.origin, other);
+          writeFileSync(join(other, 'b.txt'), 'b\n'); sh(other, 'add', '.'); sh(other, 'commit', '-q', '-m', 'main moves'); sh(other, 'push', '-q', 'origin', 'HEAD:main');
+          sh(w.root, '-C', args[args.indexOf('-C') + 1], 'fetch', '-q', 'origin', '+refs/heads/main:refs/remotes/origin/main');
+          throw Object.assign(new Error(refused), { code: 1, faultCause: 'push-screen-refused' });
+        }
+        return '';
+      }
+      if (args.includes('diff') && args.includes('-U0')) return '';
+      return execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd: o?.cwd, encoding: 'utf8' });
+    } });
+  try {
+    const go = run => agent.run({ db: rig.db, run, step: { id: 'make' }, ticket: rig.db.ticket('T-1'), outputs: {} });
+    await assert.rejects(go('T-1#1'), e => e.lacks === true);
+    const out = await go('T-1#1').catch(e => e);
+    assert.match(rig.db.kv('refused-push:T-1:flat'), /^[0-9a-f]{40}$/);
+    assert.equal(rig.db.kv('refused-push:T-1'), null, 'nothing was told to the agent');
+    assert.notEqual(out?.kind, 'fatal', String(out?.message));
+    const wt = readdirSync(join(w.root, 'wt')).map(d => join(w.root, 'wt', d));
+    assert.ok(wt.some(d => { try { return sh(d, 'merge-base', '--is-ancestor', 'origin/main', 'HEAD') === '' && Number(sh(d, 'rev-list', '--count', 'origin/main..HEAD')) <= 1 && sh(d, 'log', '-1', '--format=%s', 'origin/main').trim() === 'main moves'; } catch { return false; } }), 'the branch holds the newest main and at most one commit above it');
+  } finally { rig.done(); }
+});
+
 test('a remote run blocked on a missing signed-in browser fails there and runs again at the next place with no question, as its answer names the need', async () => {
   const w = world(), rig = agentRig(w, 'browser');
   try {
