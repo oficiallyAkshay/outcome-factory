@@ -35,7 +35,8 @@ async function rig({ command, silentMs, probeMs = 50, api = {} } = {}) {
   ticket(db, command);
   const real = createApi(db, { token: TOKEN, ...api });
   let hold = null; // a request the front cut reaches no one
-  const wrapped = createServer((req, res) => { if (hold) hold.then(() => { if (!req.socket.destroyed) real.emit('request', req, res); }); else real.emit('request', req, res); });
+  // a held request is dropped for good when let go: it must not reach the engine late and open a press newer than the lost record
+  const wrapped = createServer((req, res) => { if (hold) hold.then(() => req.socket.destroy()); else real.emit('request', req, res); });
   await listen(wrapped, [socket]);
   const front = createFront({ socket, token: TOKEN, db: file, everyMs: 20, minGapMs: 0, silentMs, probeMs, log: () => {} });
   await listen(front, [0, '127.0.0.1']);
@@ -64,10 +65,12 @@ test('through the front process, a source that takes 8 seconds is answered 202 i
 });
 
 test('a press the front process cuts leaves a lost record that resets both counts to 0', async () => {
-  const r = await rig({ command: 'printf 42', silentMs: 300 });
+  // silentMs is long enough that a slow runner never cuts the first press: a cut first press would be a lost record too, and its read would end later than the cut one
+  const r = await rig({ command: 'printf 42', silentMs: 1500 });
   try {
-    await call(r.port, '/api/tickets/G/lines/1/check');
-    await until(() => pressesOf(r.db).every(p => p.end && p.front.sent));
+    const first = await call(r.port, '/api/tickets/G/lines/1/check');
+    assert.equal(first.status, 202, 'the first press is answered, not cut');
+    await until(() => pressesOf(r.db).some(p => p.end?.kind === 'value' && p.front.sent));
     assert.deepEqual(pressCounts(pressesOf(r.db)), { started: 1, ended: 1 });
     const release = r.hold();
     const cut = await call(r.port, '/api/tickets/G/lines/1/check');

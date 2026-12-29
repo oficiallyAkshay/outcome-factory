@@ -1,0 +1,1 @@
+The route-order check no longer counts a go-on that holds a place on the Production Mac or a Railway cell as a skip. Only a run held on this Mac can move to an earlier place, so a run held elsewhere now records that one place as the only place it could take.

@@ -218,3 +218,16 @@ test('a fresh start through goOn leaves its start record only, no second go-on r
   assert.ok(goOn(db, run, { remote, total: 4, localCap: Infinity, remoteCap: Infinity, held: null, L: null }, () => db.startRun({ ...run, owner: 'me' })));
   assert.equal(db.routeRows(24).length, 0);
 });
+
+test('a go-on that holds a place on the Production Mac is no skip while a Railway cell is free: only a run held here can move', () => {
+  const { db } = world();
+  const remote = remoteOf({ ...base, slots: 2 });
+  up(db, 'svc-1');
+  hold(db, 'g1#1', 'remote');
+  const at = { remote, total: 4, localCap: Infinity, remoteCap: Infinity, held: null, L: null };
+  assert.ok(goOn(db, db.run('g1#1'), at, () => true));
+  const row = db.routeRows(24).find(r => r.run === 'g1#1');
+  assert.equal(row.took, 'remote');
+  assert.deepEqual(JSON.parse(row.could), ['remote'], 'the run holds the Production Mac, so that is the one place it can go on');
+  assert.equal(routeSkips(db, 24), 0);
+});
