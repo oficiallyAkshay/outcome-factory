@@ -17,6 +17,8 @@ export const RUNS_FILE = 'browser-runs.jsonl';
 export const SIGNOUTS_FILE = 'browser-signouts.jsonl';
 export const signInCause = app => ({ kind: 'sign-in', key: String(app) });
 export const KEYCHAIN_CAUSE = signInCause('keychain');
+export const googleCause = mac => signInCause(`google:${mac}`);
+const GOOGLE_PREFIX = 'google:';
 
 // What a page says about the login: 'in' (the mark is there), 'out', 'down' (it did not load, or the server failed: never a question),
 // or 'challenge' (a code, a captcha or a password page: the engine does nothing on it). res: { status, text } or { error }.
@@ -62,7 +64,16 @@ const CHOICES = [
   { label: 'Skip this site', description: 'The tickets that need it stay held with that reason, and nothing asks again.' },
 ];
 // The question text of a cause. `waiting` is how many tickets wait.
-export function questionFor(cause, { waiting = 1, cannotShare = false } = {}) {
+export function questionFor(cause, { waiting = 1, cannotShare = false, why = null } = {}) {
+  if (String(cause.key).startsWith(GOOGLE_PREFIX)) {
+    const mac = cause.key.slice(GOOGLE_PREFIX.length);
+    return {
+      text: `Sign in to Google in Chrome on ${mac}`,
+      suggestion: CHOICES[0].label,
+      evidence: [`${waiting} ticket${waiting === 1 ? '' : 's'} wait for an app that offers Sign in with Google; ${mac} is signed out of Google, so the engine cannot sign in for you`],
+      choices: CHOICES,
+    };
+  }
   if (cause.key === KEYCHAIN_CAUSE.key) return {
     text: 'Approve the keychain window, with Always Allow',
     suggestion: 'I have approved it',
@@ -74,15 +85,15 @@ export function questionFor(cause, { waiting = 1, cannotShare = false } = {}) {
     suggestion: CHOICES[0].label,
     evidence: [`${waiting} ticket${waiting === 1 ? '' : 's'} wait for ${cause.key}`, cannotShare
       ? `${cause.key} signed out again within an hour of each of the last ${CANNOT_SHARE_AFTER} imports, so its login cannot be shared with the worker browser; the engine stops importing it`
-      : `${cause.key} is signed out in the worker browser, and a new import from your own Chrome did not repair it`],
+      : `${cause.key} is signed out in the worker browser, and a new import from your own Chrome did not repair it`, ...(why ? [`The engine tried Sign in with Google and stopped: ${why}`] : [])],
     choices: CHOICES,
   };
 }
 
 // Raises the question of a cause for one ticket's waiting step, or joins the open one: the look and the ask are one transaction, so
 // 3 tickets that find the same app signed out make one question. { joins } | { asked } (the round of the new question).
-export function askSignIn(db, ticket, cause, { run, step, waiting = 1, cannotShare = false } = {}) {
-  const q = questionFor(cause, { waiting, cannotShare });
+export function askSignIn(db, ticket, cause, { run, step, waiting = 1, cannotShare = false, why = null } = {}) {
+  const q = questionFor(cause, { waiting, cannotShare, why });
   return db.tx(() => {
     const j = openCause(db, ticket, cause, { cls: 'other', labels: labelsOf(q.choices) });
     if (j) {
@@ -106,7 +117,7 @@ export const closeSignIn = (db, ticket, round) => answer(db, ticket, { round, te
 // waiting, cannotShare, planted }) -> { joined: boolean } makes or joins the question; close({ app, planted }) closes it; alarm(key, text).
 // `local`: the gate of a second Mac (src/receiver-browser.mjs). It asks nobody: a site still signed out after the new import, or a keychain that
 // refused, ends as { go: false, why: 'signed-out' | 'keychain' } and the run goes to the engine's Mac, which has its own cookies.
-export function createGate({ apps = {}, load, reimport, raise = () => ({ joined: false }), close = () => {}, alarm = () => {}, now = Date.now, dir, plant = null, local = false } = {}) {
+export function createGate({ apps = {}, load, reimport, raise = () => ({ joined: false }), close = () => {}, alarm = () => {}, now = Date.now, dir, plant = null, local = false, google = null, mac = 'this Mac' } = {}) {
   const state = new Map();
   const st = app => state.get(app) ?? state.set(app, { mode: 'ok', okAt: 0, waiting: new Set(), joining: new Set(), pending: null, imports: [], relapses: 0, cannot: false, lastLook: 0, case: null, round: null }).get(app);
   const runs = () => `${dir}/${RUNS_FILE}`, outs = () => `${dir}/${SIGNOUTS_FILE}`;
@@ -124,15 +135,27 @@ export function createGate({ apps = {}, load, reimport, raise = () => ({ joined:
 
   // Raise the question for every waiting ticket not yet raised: the first makes it, the others join it. A new question writes its line
   // in browser-runs.jsonl at once: the tickets wait while it is open, so no line of a run could show it.
-  function askAll(app, s, cause, { cannotShare = false } = {}) {
+  function askAll(app, s, cause, { cannotShare = false, why = null } = {}) {
     const c = open(s), done = (s.asked ??= new Set());
     for (const ticket of s.waiting) {
       if (done.has(ticket)) continue;
-      const r = raise({ app, ticket, cause, waiting: s.waiting.size, cannotShare, planted: isPlanted(app) }) ?? {};
+      const r = raise({ app, ticket, cause, waiting: s.waiting.size, cannotShare, why, planted: isPlanted(app) }) ?? {};
       done.add(ticket);
       if (!r.joined) { c.questions++; appendKept(runs(), { at: now(), run: null, ticket, app, opened: false, asked: true }); }
     }
     s.mode = 'asked'; s.keychain = cause.key === KEYCHAIN_CAUSE.key;
+  }
+
+  // After the new import did not help, before any question or refusal: the engine presses the app's Sign in with Google (src/google-sign-in.mjs).
+  // One line in browser-signouts.jsonl for each try. { ok } | { ok: false, why, reason }; a stuck Google login is an alarm.
+  async function viaGoogle(app) {
+    if (!google || isPlanted(app)) return { ok: false, why: 'none' };
+    let r;
+    try { r = await google(app); } catch (e) { r = { ok: false, why: 'failed', reason: String(e?.message ?? e).slice(0, 160) }; }
+    r = r ?? { ok: false, why: 'failed', reason: 'no answer' };
+    if (r.why !== 'none') appendKept(outs(), { at: now(), app, mac, google: true, result: r.ok ? 'signed-in' : 'stopped', reason: r.ok ? '' : String(r.reason ?? r.why).slice(0, 160) });
+    if (r.stuck) alarm(`engine:sign-in:${app}`, `The Google login of ${mac} could not be taken out of the worker browser after the sign-in of ${app}.`);
+    return r;
   }
 
   async function cycle(app, ticket) {
@@ -144,6 +167,8 @@ export function createGate({ apps = {}, load, reimport, raise = () => ({ joined:
     if (local) {
       try { await reimport(app); } catch (e) { return e?.refused ? { go: false, why: 'keychain' } : (importAlarm(alarm, app, e), { go: false, why: 'import-failed' }); }
       if (await looks(app) === 'in') { s.okAt = now(); return { go: true, repaired: true }; }
+      const g = await viaGoogle(app);
+      if (g.ok && await looks(app) === 'in') { s.okAt = now(); return { go: true, repaired: true, via: 'google' }; }
       return { go: false, why: 'signed-out' };
     }
     // Signed out. A relapse within an hour of the last good import counts.
@@ -162,7 +187,14 @@ export function createGate({ apps = {}, load, reimport, raise = () => ({ joined:
       const n = s.case.tickets.size; settle(app, s, { restarted: n }); s.waiting.clear();
       return { go: true, repaired: true };
     }
-    askAll(app, s, signInCause(app));
+    const g = await viaGoogle(app);
+    if (g.ok && await looks(app) === 'in') {
+      s.okAt = now(); s.mode = 'ok'; s.imports.push(now());
+      const n = s.case.tickets.size; settle(app, s, { restarted: n }); s.waiting.clear();
+      return { go: true, repaired: true, via: 'google' };
+    }
+    if (g.why === 'google-signed-out') { s.googleOut = true; askAll(app, s, googleCause(mac), { why: g.reason }); return { go: false, why: 'asked' }; }
+    askAll(app, s, signInCause(app), { why: g.ok || g.why === 'none' ? null : g.reason });
     return { go: false, why: 'asked' };
   }
 
@@ -172,7 +204,7 @@ export function createGate({ apps = {}, load, reimport, raise = () => ({ joined:
     if (s.mode === 'held') return { go: false, why: 'held' };
     if (s.pending) { s.joining.add(ticket); if (s.case) { s.waiting.add(ticket); s.case.tickets.add(ticket); } await s.pending; }
     if (s.mode === 'held') return { go: false, why: 'held' };
-    if (s.mode === 'asked') { s.waiting.add(ticket); open(s).tickets.add(ticket); askAll(app, s, s.cannot ? signInCause(app) : s.keychain ? KEYCHAIN_CAUSE : signInCause(app), { cannotShare: s.cannot }); return { go: false, why: 'asked' }; }
+    if (s.mode === 'asked') { s.waiting.add(ticket); open(s).tickets.add(ticket); askAll(app, s, s.cannot ? signInCause(app) : s.keychain ? KEYCHAIN_CAUSE : s.googleOut ? googleCause(mac) : signInCause(app), { cannotShare: s.cannot }); return { go: false, why: 'asked' }; }
     if (s.okAt && now() - s.okAt < FRESH_MS) return { go: true };
     const p = cycle(app, ticket).finally(() => { s.pending = null; s.joining.clear(); });
     s.pending = p.catch(() => {});
@@ -188,10 +220,13 @@ export function createGate({ apps = {}, load, reimport, raise = () => ({ joined:
     if (!force && now() - s.lastLook < HOUR_MS) return null;
     s.lastLook = now();
     if (!s.cannot) { try { await (isPlanted(app) ? plant.reimport() : reimport(app)); s.lastImport = now(); } catch (e) { if (e?.refused) return null; } }
-    if (await looks(app) !== 'in') return null;
+    if (await looks(app) !== 'in') {
+      if (s.cannot || s.keychain || (await viaGoogle(app)).ok === false || await looks(app) !== 'in') return null;
+      s.googleOut = false;
+    }
     const n = s.case?.tickets.size ?? s.waiting.size;
     close({ app, planted: isPlanted(app) });
-    settle(app, s, { restarted: n }); s.waiting.clear(); s.asked = null; s.okAt = now(); s.mode = 'ok';
+    settle(app, s, { restarted: n }); s.waiting.clear(); s.asked = null; s.okAt = now(); s.mode = 'ok'; s.googleOut = false;
     return { closed: n };
   }
 
@@ -206,10 +241,10 @@ export function createGate({ apps = {}, load, reimport, raise = () => ({ joined:
   }
 
   // An engine that started again with a question open: the app is asked again at once, so the wait and the hourly look go on.
-  function resume(app, { tickets = [], keychain = false } = {}) {
+  function resume(app, { tickets = [], keychain = false, googleOut = false } = {}) {
     const s = st(app);
     if (s.mode === 'asked') return false;
-    s.mode = 'asked'; s.keychain = keychain; s.lastLook = 0; s.asked = new Set(tickets);
+    s.mode = 'asked'; s.keychain = keychain; s.googleOut = googleOut; s.lastLook = 0; s.asked = new Set(tickets);
     for (const t of tickets) { s.waiting.add(t); open(s).tickets.add(t); }
     open(s).questions = Math.max(open(s).questions, 1);
     return true;

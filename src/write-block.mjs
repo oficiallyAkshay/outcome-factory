@@ -183,3 +183,17 @@ export function appBlocker(ticket, apps, holders = []) {
   return null;
 }
 export const appWhy = (blocker, apps) => `${blocker} holds changes for ${apps.join(', ')}; one ticket at a time may hold changes for an app`;
+
+// The requests a Sign in with Google needs, and only while it runs (src/google-sign-in.mjs): Google's sign-in host with its static files, and the
+// app's own hosts. A refused kind of site stays refused. `appHosts`: the hosts of the app. Pure.
+export const GOOGLE_SIGN_IN_HOSTS = ['accounts.google.com', 'ssl.gstatic.com', 'www.gstatic.com', 'fonts.gstatic.com', 'fonts.googleapis.com'];
+export function decideGoogleSignIn(req, { appHosts = [], refusedSites = [] } = {}) {
+  const u = parse(req.url);
+  if (!u) return { allow: false, why: 'its address does not read' };
+  if (['data:', 'blob:', 'about:'].includes(u.protocol)) return { allow: true, why: 'on this machine' };
+  if (u.protocol !== 'https:' && u.protocol !== 'http:') return { allow: false, why: 'not a web address' };
+  const kind = refusedKind(u, refusedSites);
+  if (kind) return { allow: false, kind, why: `a ${kind} site, never part of a sign-in` };
+  if (GOOGLE_SIGN_IN_HOSTS.some(h => hostMatches(h, u)) || appHosts.some(h => hostMatches(h, u))) return { allow: true, why: 'the sign-in with Google' };
+  return { allow: false, why: `${u.host}: not Google's sign-in host or the app` };
+}
