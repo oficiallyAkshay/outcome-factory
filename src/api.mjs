@@ -1,4 +1,5 @@
 // The API: reads the work database, takes events, and serves the app's page, so the app needs no server of its own.
+import { farKey, cellsKey, countOf, limitedKeys } from '../adapters/hosts.mjs';
 import { pressStart, pressEnd, PressError, isPlanted, PLANTED_OPEN } from './chat-presses.mjs';
 import { watchingLabel } from './fault-watch.mjs';
 import { startPress, endPress, pressesOf, PLACE_HINT } from './page-press.mjs';
@@ -408,7 +409,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
   // The heat of each machine (src/controller.mjs checkHeat): the machines that are hot, by the name a reason gives them, and the
   // Settings slots and the slots each machine may fill now, `local` for this machine and `remote` for the other one (with remote slots on).
   const heatView = () => {
-    const h = db.heat(), far = facts().remote ?? null, local = far ? Math.max(0, L.total - far.slots) : L.total, remote = far ? limitOf(db, 'remote', far.slots) : 0;
+    const h = db.heat(), far = facts().remote ?? null, local = far ? Math.max(0, L.total - far.slots) : L.total, remote = far ? limitOf(db, farKey(), far.slots) : 0;
     return { machines: h?.machines ?? [], slots: h?.slots ?? { local: { settings: local, total: local }, ...(far && { remote: { settings: remote, total: remote } }) } };
   };
   const laneView = () => {
@@ -1398,19 +1399,19 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     // go back to the settings (remoteSlots.slots, burst.cells). It applies on the next tick, with no restart; a lower limit lets
     // running work finish. The burst limit is never above burst.maxCells.
     { method: 'PUT', path: '/api/cells/limits', handler: async ({ req, res }) => {
-      if (!agent?.remoteSlots && inForce(db, 'production-mac') === null) throw httpError(409, 'remote slots are off'); // a count of 0 turns them off but they stay set
+      if (!agent?.remoteSlots && inForce(db, countOf(farKey())) === null) throw httpError(409, 'remote slots are off'); // a count of 0 turns them off but they stay set
       const b = await body(req);
       await fromApp(req, 'cell limits', b);
       for (const [k, v] of Object.entries(b ?? {})) {
-        if (!['remote', 'burst'].includes(k)) throw httpError(400, `unknown limit: ${k}`);
-        if (k === 'burst' && !agent.burst) throw httpError(409, 'there is no burst block');
+        if (!limitedKeys().includes(k)) throw httpError(400, `unknown limit: ${k}`);
+        if (k === cellsKey() && !agent.burst) throw httpError(409, 'there is no burst block');
         if (v !== null && !(Number.isInteger(v) && v >= 0)) throw httpError(400, `${k} must be a whole number of 0 or more, or null`);
-        if (k === 'burst' && v > agent.burst.maxCells) throw httpError(400, `burst is over maxCells (${agent.burst.maxCells})`);
+        if (k === cellsKey() && v > agent.burst.maxCells) throw httpError(400, `burst is over maxCells (${agent.burst.maxCells})`);
       }
       if (Object.keys(b ?? {}).length) {
-        const was = { remote: limitOf(db, 'remote', agent.remoteSlots?.slots ?? 0), burst: agent.burst ? limitOf(db, 'burst', agent.burst.cells) : null };
-        const r = setCounts(db, configFile, Object.fromEntries(Object.entries(b).map(([k, v]) => [k === 'remote' ? 'production-mac' : 'railway', v])), 'app or API', { log, raw: { slots: L.total, lanes, pools, adapters: { agent: { ...(agent.remoteSlots && { remoteSlots: { ...agent.remoteSlots } }), ...(agent.burst && { burst: { ...agent.burst } }) } } } });
-        for (const k of Object.keys(b)) noteRunnerChange(db, { what: `${k} cell limit`, by: 'the API', from: was[k], to: k === 'remote' ? r['production-mac'] : r.railway }, log);
+        const was = { [farKey()]: limitOf(db, farKey(), agent.remoteSlots?.slots ?? 0), [cellsKey()]: agent.burst ? limitOf(db, cellsKey(), agent.burst.cells) : null };
+        const r = setCounts(db, configFile, Object.fromEntries(Object.entries(b).map(([k, v]) => [countOf(k), v])), 'app or API', { log, raw: { slots: L.total, lanes, pools, adapters: { agent: { ...(agent.remoteSlots && { remoteSlots: { ...agent.remoteSlots } }), ...(agent.burst && { burst: { ...agent.burst } }) } } } });
+        for (const k of Object.keys(b)) noteRunnerChange(db, { what: `${k} cell limit`, by: 'the API', from: was[k], to: r[countOf(k)] }, log);
         agent.setRemote?.(r.remoteSlots); syncEngine();
         placeMemo = null;
         watcher.config();
@@ -1797,7 +1798,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
   // Railway's total is its limit while a burst is open, and never fewer than the cells that exist (src/place.mjs cellView).
   function slotsView() {
     const { local: here, remote: far, burst: onCells } = cells(db), burstOf = facts().burst, b = burstOf && openBurst(db), alive = burstCells(db).filter(c => c.state === 'up' || c.state === 'starting').length;
-    return { used: here.length + far.length, total: L.total, burst: { used: onCells.length, total: Math.max(alive, b ? Math.min(burstOf.maxCells, limitOf(db, 'burst', burstOf.cells)) : 0) } };
+    return { used: here.length + far.length, total: L.total, burst: { used: onCells.length, total: Math.max(alive, b ? Math.min(burstOf.maxCells, limitOf(db, cellsKey(), burstOf.cells)) : 0) } };
   }
   // The rates of the last 7 days of finished work, kept for a minute: each finished ticket's slot hours, by job.
   let ratesMemo = null;
