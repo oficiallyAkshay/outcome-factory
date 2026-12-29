@@ -2,6 +2,7 @@
 // A tick never waits on a job. Each job runs in its own process when `process` is set (in this process otherwise),
 // renews its claim with a heartbeat, and writes its own end state. A run whose job died resumes at its first
 // unfinished step: on the next tick when this controller saw the death, or when the claim runs out.
+import { backfillSizes } from './attachment-sizes.mjs';
 import { disarmEnded } from './auto-merge.mjs';
 import { unstick, unfiledPass } from './unstick.mjs';
 import { notePassesAll, faultReturns, landingFixReturns, endHeldFixes } from './fault-watch.mjs';
@@ -1044,6 +1045,8 @@ export function createController(db0, cfg) {
   const noAutoMerge = paused => { disarming ??= disarmEnded(db0, adapters, { paused, log }).catch(e => log(`auto-merge: ${e?.message ?? e}`)).finally(() => { disarming = null; }); };
   async function tick() {
     passes++;
+    // Once, in the background: the sizes of the files of the questions open before they were stored (src/attachment-sizes.mjs).
+    if (!db.meta('attachment_sizes')) { db.meta('attachment_sizes', '1'); backfillSizes(db, { log }).catch(() => {}); }
     mayAnswers.clear();
     sharedWatcher();
     // A full check also writes each met line's event again if it is not there (src/proof-schedule.mjs).
