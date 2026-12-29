@@ -23,7 +23,7 @@ import { githubRefused } from '../src/limit-refused.mjs';
 import { sweepCodePictures } from '../src/pictures.mjs';
 import { checkSheets } from '../src/sheets.mjs';
 import { checkUnnamed } from '../src/tries.mjs';
-import { burstCells } from '../adapters/agent/cells.mjs';
+import { burstCells, placeAnew } from '../adapters/agent/cells.mjs';
 import { slotHolds, slotHoldsText, releaseHolds } from '../src/slot-holds.mjs';
 import { checkOldMarks } from '../src/old-marks.mjs';
 import { macStartsSinceWait } from '../src/mac-starts.mjs';
@@ -354,6 +354,7 @@ const FORMS = {
   burst: ['burst stop|start'],
   phone: ['phone on|off|status [--https n] [--json]'],
   restart: ['restart <id>'],
+  place: ['place <id>'],
   answer: ['answer <ticket> [--choice "<label>"] [--text "<words>"] [--round n]'],
   report: ['report <id>', 'report missing|backfill [--since d] [--team T]'],
   questions: ['questions [--json]', 'questions count --duplicates|--retry [--terms]|--unneeded [--hours n]', 'questions check chat-opens [--why]', 'questions check chat-replies [--why] [--log <file>]', 'questions check pages [--why]', 'questions check presses [--why]'],
@@ -1103,6 +1104,18 @@ const commands = {
       db.addEvent({ key: `restart:${id}:${db.now()}`, source: 'cli', type: 'restart', ticket: id });
     } finally { db.close(); }
     console.log(`${id} is ready`);
+  },
+  // Places a waiting run anew: it forgets the places it failed on (docs/reference/place.md).
+  place([id]) {
+    if (!id) return usageError('usage: place <id>');
+    const db = open(loadConfig(o.config).db);
+    try {
+      if (!db.ticket(id)) { console.error(`no ticket ${id}`); process.exit(1); }
+      const ids = placeAnew(db, id);
+      if (!ids.length) { console.error(`${id} has no waiting run`); process.exit(1); }
+      db.addEvent({ key: `place:${id}:${db.now()}`, source: 'cli', type: 'restart', ticket: id });
+      console.log(`${ids.length === 1 ? '1 waiting run' : `${ids.length} waiting runs`} of ${id} will be placed anew`);
+    } finally { db.close(); }
   },
   // The owner's answer to a ticket's open question, given to a session in words (docs/reference/answer.md). The serving engine takes
   // it with the owner credential and stores `via: 'command'` beside `by: 'owner'`. A build session is refused here, before anything

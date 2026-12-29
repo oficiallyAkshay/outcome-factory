@@ -13,6 +13,7 @@ import { readBrowser } from './browser-field.mjs';
 
 export const PLACES = { here: 'this machine', other: 'the other machine', cells: 'a Railway cell' };
 const HAS = JSON.parse(readFileSync(new URL('./places.json', import.meta.url), 'utf8')); // what each place has by name: data, never a name in code
+export const BROWSER_NEED = HAS.sheet.browser; // the need a signed-in browser stands for
 const only = repos => (repos ?? []).map(r => `repo:${r}`);
 
 export const hasOf = (r = {}) => Object.fromEntries(Object.keys(PLACES).map(p => [p, [...HAS[p], ...(p === 'cells' ? only(r.railwayOnly) : [])]]));

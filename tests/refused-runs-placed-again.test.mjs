@@ -1,0 +1,41 @@
+// A run that a place refused for a lack is offered to that place again once its report holds the lack; one owner command places a waiting run anew.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { open } from '../src/db.mjs';
+import { failPlace, placesLeft, placeAnew, failedAt } from '../adapters/agent/cells.mjs';
+import { OTHER } from '../src/sheets.mjs';
+
+const far = { slots: 1, has: { here: ['engine', 'mac'], other: [], cells: [] } };
+const rig = () => { const db = open(':memory:'); db.upsertTicket({ id: 'T-1', source: 'test', job: 'build', title: 't' }); db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build', lane: 'x', owner: 'me' }); return db; };
+const sheet = (db, body) => db.sheetPut({ machine: OTHER, hash: String(Math.random()), body: JSON.stringify({ os: 'mac', repos: ['a'], minutes: 60, browser: false, board: false, rewrite: false, vault: false, build: 'cell-999.0.0', ...body }), sent: true });
+
+test('a place that refused for a lack is offered again once its report holds the lack', () => {
+  const db = rig();
+  failPlace(db, 'T-1#1', 'no browser', far, { at: 'other', needs: ['signed-in-browser'] });
+  assert.deepEqual(placesLeft(db, 'T-1#1', far), ['here'], 'refused: the run goes to this machine');
+  sheet(db, { browser: false });
+  assert.deepEqual(placesLeft(db, 'T-1#1', far), ['here'], 'a report that still lacks it changes nothing');
+  sheet(db, { browser: true });
+  assert.deepEqual(placesLeft(db, 'T-1#1', far), ['other'], 'the report holds the browser now');
+});
+
+test('a refusal with no named lack stays', () => {
+  const db = rig();
+  failPlace(db, 'T-1#1', 'broke', far, { at: 'other' });
+  sheet(db, { browser: true });
+  assert.deepEqual(placesLeft(db, 'T-1#1', far), ['here']);
+});
+
+test('placeAnew clears the refusals of each waiting run of a ticket and no other run', () => {
+  const db = rig();
+  db.startRun({ id: 'T-1#2', ticket: 'T-1', job: 'build', lane: 'x', owner: 'me' });
+  failPlace(db, 'T-1#1', 'no', far, { at: 'other' });
+  failPlace(db, 'T-1#2', 'no', far, { at: 'other' });
+  db.moveRun('T-1#1', ['running'], 'waiting'); db.moveRun('T-1#2', ['running'], 'waiting');
+  const waiting = db.runsOf('T-1').filter(r => r.state === 'waiting').map(r => r.id);
+  assert.ok(waiting.includes('T-1#1'));
+  const ids = placeAnew(db, 'T-1');
+  assert.deepEqual(ids.sort(), waiting.sort());
+  for (const id of ids) assert.deepEqual(failedAt(db, id), []);
+  assert.deepEqual(placesLeft(db, 'T-1#1', far), ['other']);
+});
