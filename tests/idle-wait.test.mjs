@@ -14,7 +14,7 @@ import { remoteOf, DOWN, PLACE } from '../adapters/agent/remote.mjs';
 import { FAILED_AT } from '../adapters/agent/cells.mjs';
 import { CELL } from '../src/burst.mjs';
 import { markSlotWait, clearHeldSlotWaits } from '../src/router.mjs';
-import { idleWaits, watchIdleWaits, idleRaises, IDLE_ALARM, IDLE_WAIT_MS, IDLE_START_MS, IDLE_CLEAR_MS } from '../src/idle-wait.mjs';
+import { idleWaitCauses, idleWaits, watchIdleWaits, idleRaises, IDLE_ALARM, IDLE_WAIT_MS, IDLE_START_MS, IDLE_CLEAR_MS } from '../src/idle-wait.mjs';
 
 const MIN = 60_000;
 const at = () => { const c = { t: 1_000_000 }; c.now = () => c.t; return c; };
@@ -369,4 +369,29 @@ test('cause: a run whose ticket may not move loses its old slot mark at the next
   await ctl.tick();
   assert.equal(db.kv(`slotwait:${run}`), null, 'a ticket the router may not move starts nothing, so it waits for no slot');
   await ctl.settle();
+});
+
+test('each counted wait keeps its step, cause, slot states and length; one cause group counts once and never beside a full, down, held or zero place', () => {
+  const c = at(), db = open(':memory:', { now: c.now });
+  const run = waiting(db, 'w');
+  const ready = [
+    { ticket: 'r1', places: ['remote'], rule: 'x', cause: 'not-picked', line: 'src/a.mjs' },
+    { ticket: 'r2', places: ['burst'], rule: 'x', cause: 'no-place', line: 'src/b.mjs' }, // full
+    { ticket: 'r3', places: ['local'], rule: 'x', cause: 'no-place', line: 'src/b.mjs' }, // held
+    { ticket: 'r4', places: ['remote'], rule: 'x', cause: 'no-place', line: 'src/b.mjs' }, // down
+    { ticket: 'w', places: ['remote'], rule: 'x', cause: 'not-picked', line: 'src/a.mjs' }, // a ticket with a waiting run: the run's wait only
+  ];
+  const free = { local: 0, remote: 2, burst: 0 }, states = { local: 'held', remote: 'free', burst: 'full' };
+  const tick = () => recordIdleWaits(db, { free, states, ready });
+  tick(); c.t += IDLE_WAIT_MS + 1; tick(); c.t += MIN; tick(); tick();
+  const got = idleWaitLog(db);
+  assert.deepEqual(got.map(w => w.ticket).sort(), ['r1', 'r4', 'w'].sort(), 'r2 (full) and r3 (held, 0 free) are never counted; each once');
+  const one = got.find(w => w.ticket === 'r1');
+  assert.equal(one.cause, 'not-picked'); assert.equal(one.line, 'src/a.mjs'); assert.ok(one.waitMs > IDLE_WAIT_MS);
+  assert.deepEqual(one.slots.remote, { free: 2, state: 'free', couldHost: true });
+  assert.deepEqual(one.slots.local, { free: 0, state: 'held', couldHost: false });
+  const wr = got.find(w => w.ticket === 'w');
+  assert.equal(wr.run, run); assert.equal(wr.cause, 'run-waits-for-slot'); assert.equal(wr.step, 'build/make');
+  assert.equal(idleWaitCauses(got).reduce((n, [, k]) => n + k, 0), 3);
+  assert.match(idleWaitLines(got)[0], /cause .* \| step .* \| waited \d+s \| slots .*held/);
 });
