@@ -147,14 +147,13 @@ export const engineActs = ({ choices = [] } = {}) => (choices ?? []).filter(engi
 // ticket again", "Retry the merge later"; the owner answered one: "This is a machine step, not a question for the owner"). The call is
 // the suggestion, or, with no suggestion, every choice. The runner ends such a question as a failed step (src/runner.mjs), which the
 // retry rule runs again and counts as a stepfail entry (src/step-fails.mjs).
-const AGAIN_WORD = '(?:run|runs|running|try|tries|retry|retries|rerun|re-run|reruns|restart|restarts|start|starts|check|checks|read|reads)';
+// The call must open with the run again, so "Set up the browser, then retry" (a different cause, src/ask-cause.mjs) is not read as one.
+const START = '^\\W*(?:(?:let|have|ask|wait\\s+for)\\s+the\\s+engine\\s+(?:to\\s+)?|can\\s+the\\s+engine\\s+)?';
 const MACHINE_STEP = [
-  /\bre-?runs?\b/i,
-  /\bretry(?:ing)?\b/i,
-  new RegExp(`\\b${AGAIN_WORD}\\b[^.;?]{0,60}?\\bagain\\b`, 'i'),
+  new RegExp(`${START}(?:re-?runs?|retry|retries)\\b`, 'i'),
+  new RegExp(`${START}(?:run|runs|try|start|restart|check|read)\\b[^.;?]{0,60}?\\bagain\\b`, 'i'),
   /\b(?:on|from|at|by)\s+the\s+engine(?:'s)?\s+(?:machine|mac|host)\b/i,
   /\bengine\s+machine\b/i,
-  /\b(?:let|have|ask|wait\s+for)\s+the\s+engine\s+(?:to\s+)?(?:run|retry|try|start|restart)\b/i,
 ];
 const callText = c => (typeof c === 'string' ? c : `${c?.label ?? ''}. ${c?.description ?? ''}`);
 export const machineStep = c => MACHINE_STEP.some(p => p.test(callText(c)));
