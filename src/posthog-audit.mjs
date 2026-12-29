@@ -36,7 +36,7 @@ export async function fileAudits(ctx) {
   for (const { key } of owed(db, repoInfo, db.now())) {
     const title = titleOf(key), body = bodyOf(key), roles = [ENGINE_ROLE];
     const { refused: _r, unmapped: _u, stage: _s, ...m } = await tracker.create({ title, body, parent: under, repo: key, job: 'audit', roles, key: `posthog-audit:${key}:${day}` });
-    if (!db.ticket(m.id)) db.upsertTicket({ title, body, parent: under, blockers: [], job: 'audit', ...m, roles, source: tracker.name ?? m.source ?? 'local' }, { by: 'engine' });
+    if (!db.ticket(m.id)) db.upsertTicket({ title, body, parent: under, blockers: [], job: 'audit', ...m, roles, source: tracker.name ?? m.source }, { by: 'engine' });
     made.push(m.id);
   }
   return made;
