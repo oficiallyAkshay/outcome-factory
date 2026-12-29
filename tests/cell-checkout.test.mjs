@@ -193,3 +193,34 @@ test('sweep removes what a dead process left', async () => {
 	assert.equal(existsSync(job.dir), false);
 	assert.deepEqual(readdirSync(join(base, 'state', 'hooks')), []);
 });
+
+test('a commit that the screen would refuse is stopped on the job machine, naming the file and never the word', async () => {
+	const taboo = 'zzprivate' + 'word';
+	const guard = join(base, 'taboo-screen.mjs');
+	// A made-up screen: it reads the files of the commit it is given and refuses one that holds the made-up word.
+	writeFileSync(guard, `import { execFileSync } from 'node:child_process';
+export const screen = async ({ lines }) => {
+	const sha = lines.split(' ')[1];
+	const tree = execFileSync('git', ['ls-tree', '-r', sha], { encoding: 'utf8' }).split('\\n').filter(Boolean);
+	const bad = tree.filter(l => execFileSync('git', ['cat-file', 'blob', l.split(/\\s+/)[2]], { encoding: 'utf8' }).includes(${JSON.stringify(taboo)}));
+	return bad.length ? { code: 1, why: 'refused: private-word x' + bad.length + ' ${taboo}' } : { code: 0 };
+};
+`);
+	const c = createCheckouts({ root: join(base, 'pc'), env, stateDir: join(base, 'pc-state'), screen: guard, urlFor: () => origin });
+	const job = await c.prepare({ jobId: 'c00000000000', address: 'acme/app', branch: 'work' });
+	const run = (...a) => spawnSync('git', ['-C', job.dir, ...a], { env: { ...env, ...job.env }, encoding: 'utf8' });
+	writeFileSync(join(job.dir, 'fine.md'), 'fine\n');
+	writeFileSync(join(job.dir, 'page.md'), `a page about ${taboo}\n`);
+	run('add', '-A');
+	const refused = run('commit', '-qm', 'page');
+	assert.notEqual(refused.status, 0);
+	assert.match(refused.stderr, /page\.md/);
+	assert.doesNotMatch(refused.stderr, /fine\.md/);
+	assert.ok(!(refused.stdout + refused.stderr).includes(taboo), 'the word is said nowhere');
+	// Taken out of the file, the same commit goes through, and its push passes.
+	writeFileSync(join(job.dir, 'page.md'), 'a page\n');
+	run('add', '-A');
+	assert.equal(run('commit', '-qm', 'page').status, 0);
+	assert.equal(push(job, 'origin', 'HEAD:work').status, 0);
+	await job.finish({});
+});
