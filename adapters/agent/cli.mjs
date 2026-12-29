@@ -52,7 +52,7 @@ import { BROWSER_REFUSED, ENGINE_MAC, browserJobVars, appendRunLines } from '../
 import { PROOF_ASK } from '../../src/proof-typed.mjs';
 import { composeIndex, raiseInstructionAlarms, sentCounts, shippedLines, reviewMode } from '../../src/instructions.mjs';
 import { buildPack, namesPins, PACK_MAX } from './pack.mjs';
-import { carry, sweep, carriedNote, carriedRef, CARRIED } from './carried.mjs';
+import { carry, sweep, carriedNote, carriedRef, carryAddress, CARRIED } from './carried.mjs';
 import { OPEN_RUN } from '../../src/stage.mjs';
 import { isDesign, ownerWords } from '../../src/design-gate.mjs';
 import { RUN_VAR } from '../../src/run-var.mjs';
@@ -200,13 +200,15 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
   const farPush = (dir, ...a) => write(limiter, 'git.push', `push:${dir}:${a.join(' ')}`, () => farGit(dir, 'push', ...a));
   // The run's files that git does not hold go to a ref of the run, for a job on another machine (./carried.mjs). The same files go
   // once: the tree pushed last is kept with the ref. The refs of this repository's ended runs are deleted first.
-  const takeAlong = async (db, runId, dir, branch, paths) => {
-    const at = remote ?? 'origin', key = `${CARRIED}${runId}`, ref = carriedRef(branch);
+  // via: the address of the private repository that carries them when the run's own is not private (remoteSlots.carry); the ref then
+  // names the run's repository too, since one repository carries for all.
+  const takeAlong = async (db, runId, dir, branch, paths, via = null) => {
+    const at = via ?? remote ?? 'origin', key = `${CARRIED}${runId}`, ref = carriedRef(via ? `${basename(repo)}/${branch}` : branch);
     await sweep({ db, repo, at, push: a => farPush(repo, ...a), open: id => OPEN_RUN.includes(db.run(id)?.state) }).catch(() => {});
     let was = null; try { was = db.kvJson(key); } catch {}
     const r = await carry({ git: (a, env) => run('git', a, { timeout: policy.pushTimeout, ...(env && { env }) }), push: a => farPush(dir, ...a), dir, ref, paths, at, last: was?.ref === ref ? was.tree : null });
-    if (r.ref) db.kvJson(key, { ref, tree: r.tree, repo });
-    return r;
+    if (r.ref) db.kvJson(key, { ref, tree: r.tree, repo, ...(via && { at: via }) });
+    return { ...r, at: via ?? 'origin' };
   };
   // The worktree and the ticket branch on the remote hold the same commit: what the other machine pushed comes in (fast-forward
   // only), and with `push` what only this machine has goes out. Histories that parted (an earlier run's branch left on the remote,
@@ -661,9 +663,17 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       const some = list => `${list.slice(0, 3).join(', ')}${list.length > 3 ? ', ...' : ''}`;
       // The pictures and the attached files go along in a ref of the run when its repository is private (./carried.mjs); only when
       // they cannot (a public repository, files too large, a refused push) does the step stay on this machine as before.
-      const toCarry = canSend && !pack?.reason && !notes?.reason && (hidden.length || unsent.length) && dir && wt && db?.kvKeys && runId && repo && cfg.closed && await Promise.resolve(cfg.closed(pushRules?.repo)).catch(() => false)
+      // Where they go: the run's own repository when it is private ('own'); else the private repository the settings name
+      // (remoteSlots.carry), by its address; else nowhere (null). Anyone could fetch a ref of a repository that is not private.
+      let carryVia = null;
+      const carrier = async () => {
+        const own = await Promise.resolve(cfg.closed(pushRules?.repo)).catch(() => false);
+        if (own) return 'own';
+        return far.carry && await Promise.resolve(cfg.closed(far.carry)).catch(() => false) ? carryAddress(far.carry) : null;
+      };
+      const toCarry = canSend && !pack?.reason && !notes?.reason && (hidden.length || unsent.length) && dir && wt && db?.kvKeys && runId && repo && cfg.closed && (carryVia = await carrier())
         ? [...hidden, ...(unsent.length ? [`${ATTACHED}/.gitignore`, ...attachmentsOf(db, ticket.id).map(f => `${ATTACHED}/${f.name}`)] : [])] : [];
-      const carried = toCarry.length ? await takeAlong(db, runId, dir, wt.branch(runId, ticket?.id), toCarry) : null;
+      const carried = toCarry.length ? await takeAlong(db, runId, dir, wt.branch(runId, ticket?.id), toCarry, carryVia === 'own' ? null : carryVia) : null;
       if (carried?.reason) { try { db.noteAct(runId, `Its files stay on this machine: ${carried.reason}`); } catch {} }
       const shots = !canSend || pack?.reason || notes?.reason || carried?.ref ? null : hidden.length ? `its pictures (${some(hidden)}) are in this run's folder only and never reach the other machine`
         : unsent.length ? `its attached files (${some(unsent)}) are on this machine only and never reach the other machine` : null;
@@ -777,7 +787,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
             // A job on a burst cell is open there until the call ends with the job over (./cells.mjs cellJob).
             if (away.host) cellJob(db, runId, true);
             const startedAt = db.now();
-            try { got = await call(`${sent}${pack?.text ?? ''}${notes?.how === 'in prompt' && away && !away.bare ? notes.text : ''}${carried?.ref && away && !away.bare ? carriedNote(carried.ref, carried.paths) : ''}${cfg.factsText?.(step.facts, { db, ticket: ticket?.id, settings: { remoteSlots: far, burst: cfg.burst, model: cfg.model, models: cfg.models, promptBudget: cfg.promptBudget } }) ?? ''}\nThis request: run ${runId}${lost?.n ? `, try ${lost.n + 1}` : ''}.${away.bare ? homeNote(needsNote(seen, kindAt)) : remoteNote(away.branch, jobMinutes(limitMs(step), far.timeoutMin), needsNote(seen, kindAt))}${again ? commitNote(away.branch) : ''}`, opts); if (away.via) { db.kvDelete(RECEIVER_DOWN); healed(db, 'receiver'); } else farWorked(db, runId); db.kvDelete(`${LEFT}${runId}`); db.kvDelete(noAnswer); if (ticket?.id && db?.kv) db.kvDelete(`${PUSHFAULTS}${ticket.id}`); if (away.host) cellJob(db, runId, false); else if (!away.via) farUp(db); }
+            try { got = await call(`${sent}${pack?.text ?? ''}${notes?.how === 'in prompt' && away && !away.bare ? notes.text : ''}${carried?.ref && away && !away.bare ? carriedNote(carried.ref, carried.paths, carried.at) : ''}${cfg.factsText?.(step.facts, { db, ticket: ticket?.id, settings: { remoteSlots: far, burst: cfg.burst, model: cfg.model, models: cfg.models, promptBudget: cfg.promptBudget } }) ?? ''}\nThis request: run ${runId}${lost?.n ? `, try ${lost.n + 1}` : ''}.${away.bare ? homeNote(needsNote(seen, kindAt)) : remoteNote(away.branch, jobMinutes(limitMs(step), far.timeoutMin), needsNote(seen, kindAt))}${again ? commitNote(away.branch) : ''}`, opts); if (away.via) { db.kvDelete(RECEIVER_DOWN); healed(db, 'receiver'); } else farWorked(db, runId); db.kvDelete(`${LEFT}${runId}`); db.kvDelete(noAnswer); if (ticket?.id && db?.kv) db.kvDelete(`${PUSHFAULTS}${ticket.id}`); if (away.host) cellJob(db, runId, false); else if (!away.via) farUp(db); }
             catch (e) {
               // The stop is recorded first: the entry of the stop, the hold of the ticket's next step and the cell's wait read it.
               if (e?.stopping && ticket?.id && db?.kv) remoteStopped(db, { run: runId, ticket: ticket.id, e, minutes: jobMinutes(limitMs(step), far.timeoutMin), startedAt, branch: away.branch, before, bare: !!away.bare, cell: away.via ?? (away.host ? at.slice('burst:'.length) : null) });

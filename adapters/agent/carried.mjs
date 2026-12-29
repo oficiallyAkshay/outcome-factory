@@ -15,6 +15,8 @@ export const CARRIED_MARK = 'of: carried files';
 export const CARRIED_MAX = 50 * 1024 * 1024; // bytes one step takes along; a larger set stays on the engine machine
 export const CARRIED = 'carried:'; // carried:<run id> = { ref, tree, repo }
 export const carriedRef = branch => `refs/of/carried/${branch}`;
+// The address of the repository that carries the files of runs of a repository that is not private (remoteSlots.carry, owner/name).
+export const carryAddress = slug => `https://github.com/${slug}.git`;
 const WHO = ['-c', 'user.name=Outcome Factory', '-c', 'user.email=noreply@outcome-factory.invalid', '-c', 'commit.gpgsign=false'];
 const literal = p => `:(literal)${p}`;
 
@@ -64,7 +66,7 @@ export async function sweep({ db, repo, push, open, at = 'origin' }) {
     let row = null; try { row = db.kvJson(key); } catch {}
     if (row && row.repo !== repo) continue;
     if (row && open(id)) continue;
-    if (row?.ref) { try { await push(['-q', at, `:${row.ref}`]); } catch (e) { if (!/remote ref does not exist|unable to delete/i.test(String(e?.message ?? e))) continue; } }
+    if (row?.ref) { try { await push(['-q', row.at ?? at, `:${row.ref}`]); } catch (e) { if (!/remote ref does not exist|unable to delete/i.test(String(e?.message ?? e))) continue; } }
     db.kvDelete(key);
   }
 }

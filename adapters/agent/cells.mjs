@@ -1,5 +1,7 @@
 // The cell records the adapters read and write: all kv rows, so an adapter needs no part of the scheduler. src/place.mjs places
 // runs on top of these.
+import { sheetNames } from '../../src/needs.mjs';
+import { OTHER } from '../../src/sheets.mjs';
 import { NO_ROOM, resetOf, PLACE, DOWN, DOWN_WHY, DOWN_FULL, FULL_SEC, AT_CAPACITY, FAILS, FAILS_IN_ROW } from './remote.mjs';
 import { CELL, LIMIT, LOST, SLOT, JOB, NOROOM, NOROOM_RECHECK_MS, openBurst } from '../../src/burst.mjs';
 import { fault, healed } from '../../src/engine-alarm.mjs';
@@ -33,7 +35,21 @@ export function failedAt(db, runId) {
 // nothing about whether the place can host the ticket, so a place that gave it counts as failed only from its second such fault (a run
 // that keeps failing the same way there is not sent back for ever).
 export const runLocalFault = why => /pictures?\b[^.]*\b(never reach|sit in|only in)|\b(attached )?files?\b[^.]*\b(sit|left|stay)\b[^.]*\b(run'?s? )?folder|\blive engine\b/i.test(String(why ?? ''));
-export const failedOn = (db, runId) => new Set(failedAt(db, runId).filter(f => !f.local || f.at === 'here' || f.n >= 2).map(f => f.at));
+// What a place says of itself now, as one short text: the build and the names of the newest sheet its machine sent (src/needs.mjs
+// sheetNames). null: this machine, or a place that sent no sheet. A failure holds the text of its time (failPlace).
+const SHEET_OF = { other: m => m === OTHER, cells: m => m.startsWith('cell:') };
+export function placeSays(db, at) {
+  if (!SHEET_OF[at]) return null;
+  try {
+    const r = db.sheetRows().find(x => x.sent && SHEET_OF[at](x.machine)); if (!r) return null;
+    const sheet = JSON.parse(r.body);
+    return `${sheet.build ?? ''}|${sheetNames(sheet).sort().join(',')}`;
+  } catch { return null; }
+}
+// A failure counts while the place still says what it said then. A place that has changed since (a newer build, a thing it now has or
+// lost) may be able to host the run now, so the run tries it once more; a failure there is stored with the new text and counts again.
+const stands = (db, f) => f.says == null || f.says === placeSays(db, f.at);
+export const failedOn = (db, runId) => new Set(failedAt(db, runId).filter(f => (!f["local"] || f.at === 'here' || f.n >= 2) && stands(db, f)).map(f => f.at));
 // The places the settings hold now: the other machine while its slots are above 0, Railway cells while a burst is open or a cell is up and
 // their limit is above 0, and this machine always. With no remote slots there is this machine alone.
 export function placesHeld(db, remote) {
@@ -67,7 +83,8 @@ export const movedHere = (db, runId) => db.kv(`${MOVED}${runId}`) !== null;
 export function failPlace(db, runId, why, remote = undefined, { at = kindOf(placeOf(db, runId)), moved = false } = {}) {
   const all = failedAt(db, runId), was = all.filter(f => f.at !== at), local = runLocalFault(why);
   const n = local ? 1 + (all.find(f => f.at === at && f.local)?.n ?? 0) : 0;
-  db.kvJson(`${FAILED_AT}${runId}`, [...was, { at, why: String(why ?? 'no reason given').slice(0, 300), ...(local ? { local: true, n } : {}) }]);
+  const says = placeSays(db, at);
+  db.kvJson(`${FAILED_AT}${runId}`, [...was, { at, why: String(why ?? 'no reason given').slice(0, 300), ...(local ? { local: true, n } : {}), ...(says != null ? { says } : {}) }]);
   leaveFar(db, runId);
   if (moved) db.kv(`${MOVED}${runId}`, db.now());
   return remote === undefined ? ['here'] : untried(db, runId, remote);

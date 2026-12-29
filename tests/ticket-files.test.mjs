@@ -161,3 +161,30 @@ test('a step placed on another machine takes the attached file along when the re
   assert.ok(brief.includes('git restore --overlay --source=FETCH_HEAD --worktree -- .of-attachments'), 'and the restore');
   assert.equal(sh(origin, {}, 'for-each-ref', '--format=%(refname)', 'refs/heads').includes('carried'), false);
 });
+
+// A repository that is not private: the files go to the private repository the settings name (remoteSlots.carry), never to a ref of the
+// run's own repository, which anyone could fetch (live, 2026-12-28: 9 of 13 held runs were screenshots of a public repository).
+test('in a repository that is not private the attached file goes along through the private carrier repository, and with none set the step stays here', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'of-files-via-')), origin = join(root, 'origin.git'), carrier = join(root, 'carrier.git'), repo = join(root, 'repo'), sent = join(root, 'sent');
+  const sh = (cwd, env, ...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', '-c', 'commit.gpgsign=false', '-c', `url.${carrier}.insteadOf=https://github.com/o/carrier.git`, ...a], { cwd, encoding: 'utf8', env: { ...process.env, ...env } });
+  sh(root, {}, 'init', '-q', '--bare', '-b', 'main', origin); sh(root, {}, 'init', '-q', '--bare', '-b', 'main', carrier);
+  sh(root, {}, 'clone', '-q', origin, repo);
+  writeFileSync(join(repo, 'a.txt'), 'a\n');
+  sh(repo, {}, 'add', '.'); sh(repo, {}, 'commit', '-q', '-m', 'first'); sh(repo, {}, 'push', '-q', 'origin', 'HEAD:main');
+  const runner = join(root, 'runner.mjs');
+  writeFileSync(runner, `import { writeFileSync, readFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(sent)}, readFileSync(0, 'utf8'));\nprocess.stdout.write(${JSON.stringify(RESULT)});`);
+  const local = async (cmd, args, o) => { if (cmd !== 'git') return RESULT; return sh(o?.cwd ?? repo, o?.env ?? {}, ...args); };
+  const { tracker } = fakeLinear({ description: `![shot.png](${UP}a)`, files: { [`${UP}a`]: { data: PNG, type: 'image/png' } } });
+  const make = (db, carry) => cliAgent({ repo, worktrees: join(root, carry ? 'wt' : 'wt2'), base: 'origin/main', run: local, git: local, output: 'text', permissionMode: 'bypassPermissions', timeout: 600, remoteSlots: { cmd: [process.execPath, runner], slots: 1, repos: ['r'], ...(carry && { carry }) }, ticketFiles: (d, t) => keepTicketFiles(d, tracker, t), closed: async slug => slug === 'o/carrier' });
+  const none = board(); none.kv(`${PLACE}ENG-1#1`, 'remote');
+  await assert.rejects(make(none, null).run({ db: none, run: 'ENG-1#1', step: { id: 's1' }, ticket: none.ticket('ENG-1'), outputs: {} }), e => e.lacks === true && /never reach the other machine/.test(e.message));
+  assert.equal(existsSync(sent), false, 'no carrier is set: no job');
+  const db = board(); db.kv(`${PLACE}ENG-1#1`, 'remote');
+  await make(db, 'o/carrier').run({ db, run: 'ENG-1#1', step: { id: 's1' }, ticket: db.ticket('ENG-1'), outputs: {} });
+  assert.deepEqual(failedAt(db, 'ENG-1#1'), []);
+  assert.equal(sh(origin, {}, 'for-each-ref', '--format=%(refname)', 'refs/of').trim(), '', 'nothing of it is in the run\'s own repository');
+  const ref = sh(carrier, {}, 'for-each-ref', '--format=%(refname)', 'refs/of').trim();
+  assert.match(ref, /^refs\/of\/carried\/repo\//);
+  assert.deepEqual(sh(carrier, {}, 'ls-tree', '-r', '--name-only', ref).trim().split('\n').sort(), ['.of-attachments/.gitignore', '.of-attachments/shot.png']);
+  assert.ok(readFileSync(sent, 'utf8').includes(`git fetch -q https://github.com/o/carrier.git ${ref}`), 'the brief names the carrier repository');
+});
