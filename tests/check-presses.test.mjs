@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createServer, request } from 'node:http';
 import { spawnSync } from 'node:child_process';
 import { open } from '../src/db.mjs';
@@ -16,7 +17,7 @@ import { pressesOf, pressCounts, lostPress, FRONT_MS } from '../src/check-presse
 import { typedProof } from './fixtures/proof.mjs';
 import { filed } from './fixtures/filed.mjs';
 
-const TOKEN = 'press-test-token', BIN = new URL('../bin/of.mjs', import.meta.url).pathname;
+const TOKEN = 'press-test-token', BIN = fileURLToPath(new URL('../bin/of.mjs', import.meta.url));
 const proofOf = command => typedProof({ target: { comparison: '>=', number: 10, unit: 'percent' }, trigger: { type: 'clock', every: 5, unit: 'minutes' },
   source: { type: 'command', command, read: 'the free disk percent', select: 'number' }, readOn: 'engine Mac' });
 const listen = (srv, where) => new Promise(ok => { srv.listen(...where, ok); });
