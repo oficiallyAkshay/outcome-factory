@@ -201,3 +201,12 @@ test('the design runbook lands commits its run leaves off main, through the buil
   assert.equal(landingWait(RUNBOOK)?.id, 'landed');
   assert.equal(landerOf(RUNBOOK)?.id, 'land');
 });
+
+test('a brief step that asks a look question is told to write the brief and not ask, and the run ends with no question from it', async () => {
+  const { db, go, heard } = setup(full({ brief: [ASK, ok(BRIEF)] }));
+  const r = await go();
+  assert.notEqual(r.state, 'failed');
+  assert.ok(heard.some(h => /Do not ask a question in this step.*"design"/.test(h)), 'the brief agent is told to write the brief, not to ask');
+  const q = db.openQuestion('D').body;
+  assert.match(q.body, /Steps that ran: brief, draw, review, review sealed\./, 'the only question is the ask step\'s, after the whole method');
+});
