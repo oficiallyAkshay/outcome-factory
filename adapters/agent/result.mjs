@@ -82,7 +82,7 @@ function parseRaw(body) {
   try { return JSON.parse(out); } catch {}
 }
 
-const TOOL_REFUSAL = /\bwithout an allowance for (it|them)\b|\(--allowed-tools\)/i;
+const TOOL_REFUSAL = /\bwithout an allowance for (it|them)\b|\(--allowed-tools\)|\bno allowed-tools entry\b/i;
 const BARE = new Set(['done', 'blocked', 'failed', 'waiting', 'moved']);
 
 // An audit that ends with its findings list as the bare object ({"findings":[...]}, the shape of the audit runbook's findings file) and
