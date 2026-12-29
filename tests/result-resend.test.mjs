@@ -308,3 +308,13 @@ test('a short answer that ends on a question with no RESULT line is a blocked an
   await assert.rejects(a.run({ step: { id: 'draw' }, ticket: { id: 'T-1', title: 't' }, outputs: {} }), e => !e.shape && /agent blocked/.test(e.message));
   assert.equal(calls.length, 1, 'no resend');
 });
+
+test('a leftOut line below 1 goes back with the rule that items count from 1', async () => {
+  const bad = 'RESULT: {"status":"done","result":"x","leftOut":[{"part":"p","state":"own","line":0}]}';
+  const { a, calls } = agent([bad, 'RESULT: {"status":"done","result":"x","leftOut":[{"part":"p","state":"own","line":1}]}']);
+  const r = await a.run({ step: { id: 'make' }, ticket: { id: 'T-1', title: 't' }, outputs: {} });
+  assert.equal(calls.length, 2);
+  assert.match(calls[1].input, /below 1/);
+  assert.match(calls[1].input, /counts from 1, never from 0/);
+  assert.equal(r.leftOut[0].line, 1);
+});
