@@ -212,7 +212,8 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     const key = `${CARRIED}${runId}`, ref = carriedRef(branch);
     await sweep({ db, repo, at, push: a => farPush(repo, ...a), open: id => OPEN_RUN.includes(db.run(id)?.state) }).catch(() => {});
     let was = null; try { was = db.kvJson(key); } catch {}
-    const r = await carry({ git: (a, env) => run('git', a, { timeout: policy.pushTimeout, ...(env && { env }) }), push: a => farPush(dir, ...a), dir, ref, paths, at, last: was?.ref === ref ? was.tree : null });
+    const words = async () => (at === (remote ?? 'origin') && cfg.words ? cfg.words(pushRules?.repo) : []); // a private repository named by its address gets no word list
+    const r = await carry({ words, held: t => mask(t) !== t, git: (a, env) => run('git', a, { timeout: policy.pushTimeout, ...(env && { env }) }), push: a => farPush(dir, ...a), dir, ref, paths, at, last: was?.ref === ref ? was.tree : null });
     if (r.ref) db.kvJson(key, { ref, tree: r.tree, repo, at });
     return r;
   };
@@ -636,7 +637,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       // it there. The engine starts the step itself when only it can: the ticket or the step needs a thing by name (the signed-in browser,
       // the board data), it runs only here (a side job, a proof check, a review), it goes on in a session on this machine, its branch must be rewritten, or the receiver failed it.
       const allNeeds = [...repoNeeds, ...needsOf(db ?? { kv: () => null }, ticket, far), ...[runbook, ...Object.values(runbook?.children ?? {})].flatMap(b => b?.steps ?? [step]).flatMap(x => x.needs ?? [])];
-      // Pictures of the run that only this machine holds (.report/, hidden from git): the step reads them here, never on another machine.
+      // Pictures and HTML pages of the run that only this machine holds (.report/, hidden from git): the step reads them here, never on another machine.
       const hidden = far && dir ? await hiddenPictures(farRun, dir) : [];
       // Files the person attached: the job command takes a prompt alone, so a file the prompt cannot hold whole stays here.
       const unsent = !far || !db || !ticket?.id ? [] : cut.attached ? attachmentsOf(db, ticket.id).map(f => f.name) : beyondPrompt(db, ticket.id);
@@ -674,7 +675,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
         ? [...hidden, ...(unsent.length ? [`${ATTACHED}/.gitignore`, ...attachmentsOf(db, ticket.id).map(f => `${ATTACHED}/${f.name}`)] : [])] : [];
       const carried = toCarry.length ? await takeAlong(db, runId, dir, wt.branch(runId, ticket?.id), toCarry, carryAt) : null;
       if (carried?.reason) { try { db.noteAct(runId, `Its files stay on this machine: ${carried.reason}`); } catch {} }
-      const shots = !canSend || pack?.reason || notes?.reason || carried?.ref ? null : hidden.length && !unsent.length ? `its pictures (${some(hidden)}) are in this run's folder only and never reach the other machine`
+      const shots = !canSend || pack?.reason || notes?.reason || carried?.ref ? null : hidden.length && !unsent.length ? `its pictures and pages (${some(hidden)}) are in this run's folder only and never reach the other machine`
         : unsent.length ? `its attached files (${some(unsent)}) are on this machine only and never reach the other machine` : null;
       if (shots) { const wait = local(shots); why(db, runId, ticket, shots); if (wait) throw wait; }
       const placed = canSend && !pack?.reason && !notes?.reason && !shots;
