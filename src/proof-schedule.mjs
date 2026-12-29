@@ -419,6 +419,13 @@ export function dueProofs(db) {
   return db.kvKeys(PENDING).map(k => ({ outcome: k.slice(PENDING.length), ...db.kvJson(k) })).sort((a, b) => a.at - b.at);
 }
 
+// The pending check of an outcome keeps only `lines` (what code read at once is taken out of it), with `more` set on it; no run holds it.
+// `carry`: the red proofs code read already, for the run that reads the rest (src/proof-read.mjs readCodeNow).
+export function narrowCheck(db, d, lines, more = {}) {
+  const { outcome, run, started, ...keep } = d;
+  db.kvJson(PENDING + outcome, { ...keep, lines, ...more });
+}
+
 // The check of an outcome ended: its proofs may fall due again.
 export const checkEnded = (db, outcome) => { db.kvDelete(PENDING + outcome); db.kvDelete(HELD_ON + outcome); };
 

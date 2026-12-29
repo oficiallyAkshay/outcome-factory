@@ -39,7 +39,7 @@ import { passGate } from './pass-gate.mjs';
 import { blockUnbuiltLeftovers } from './undone-blockers.mjs';
 import { isOpenOutcome } from './board-facts.mjs';
 import { HELD_ON, proofWaited, scheduleProofs, proofClockDue, dueProofs, checkEnded, checkFailed, forgetMet } from './proof-schedule.mjs';
-import { PROOF_JOB, checkStarted, skipCheck, manualEnded } from './proof-read.mjs';
+import { PROOF_JOB, checkStarted, skipCheck, manualEnded, hasCode, readCodeNow } from './proof-read.mjs';
 import { settleLoosens } from './proof-why.mjs';
 import { answerBuildFindings } from './build-findings.mjs';
 import { executeRun, backoff, bundleOf, cancelRun, withDeadline } from './runner.mjs';
@@ -1544,7 +1544,7 @@ export function createController(db0, cfg) {
     return n;
   }
 
-  // The proof check (src/proof-read.mjs): one run for each outcome the scheduler named, oldest first. It takes one slot of this machine
+  // The proof check (src/proof-read.mjs): one run for each outcome the scheduler named, oldest first. A proof code reads takes no slot (below). It takes one slot of this machine
   // and one of its work stream (src/place.mjs hereWait), and stays pending while either has none: its card says which. With no limit,
   // 134 checks due after a long pause started within a minute and the engine froze. What stops every start (`stopped`: a busy machine,
   // a full disk or an outage) keeps one pending too. A stream that has 0 slots reads nothing, and each due proof gets the check-in
@@ -1554,6 +1554,9 @@ export function createController(db0, cfg) {
 // a review waits for a slot of this machine alone and none works here, a check leaves one local slot free (src/place.mjs reviewKeep);
 // a check the owner asked for may still take it. With heat lowering the local slots, one check or review may start above that limit while
 // none works here (src/place.mjs aboveCap): the review goes first.
+  // A due check in which code reads a proof reads it at once, with no slot (src/proof-read.mjs readCodeNow): at most MAX_CODE_READS at a
+  // time, so a hot Mac is not loaded. Only a proof an agent reads, and the why step of a red one, wait for a slot below.
+  const MAX_CODE_READS = 2, codeReads = new Set();
   async function startProofChecks(stopped) {
     if (!runbooks[PROOF_JOB]) return 0;
     let n = 0, paused, B, full, use = null; // use: the slots in use, read again after each start
@@ -1573,6 +1576,14 @@ export function createController(db0, cfg) {
       const lane = B.route(t) ?? t.lane ?? null, cap = [...full.lanes, ...full.pools].find(x => x.id === lane)?.slots;
       // A check the owner asked for (d.manual, or d.asked when it counts: src/proof-read.mjs checkNow) starts in a paused stream too.
       if (lane != null && cap === 0 && !d.manual && !d.asked) { skipCheck(db, d); log(`${d.outcome} proof check skipped: its work stream is paused`); continue; }
+      if (codeReads.has(d.outcome)) continue;
+      if (hasCode(db, d)) {
+        if (codeReads.size >= MAX_CODE_READS) continue;
+        codeReads.add(d.outcome);
+        log(`${d.outcome} proof check read by code with no slot: line${d.lines.length > 1 ? 's' : ''} ${d.lines.join(', ')}`);
+        readCodeNow(db, d, { adapters, rules, quiet }).catch(e => log(`${d.outcome} proof check read by code failed: ${e.message ?? e}`)).finally(() => { codeReads.delete(d.outcome); db.wake?.(); });
+        continue;
+      }
       use ??= hereUse(db, cellsOf());
       const wait = hereWait(use, lane, { anyStream: cap === 0, check: !(d.manual || d.asked) });
       if (wait) {
