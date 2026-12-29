@@ -144,9 +144,9 @@ test('the start line of a job on the other Mac reaches the engine\'s browser-sta
 });
 
 test('only a run placed on the other Mac that needs the browser sends the browser variable, and its lines travel on stderr', () => {
-  assert.deepEqual(browserJobVars({ at: 'here', needs: true, run: 'r' }), {});
-  assert.deepEqual(browserJobVars({ at: 'remote', needs: false, run: 'r' }), {});
-  const v = JSON.parse(browserJobVars({ at: 'remote', needs: true, run: 'r1', ticket: 'T-1', body: 'x' }).OF_BROWSER_JOB);
+  assert.deepEqual(browserJobVars({ far: false, needs: true, run: 'r' }), {});
+  assert.deepEqual(browserJobVars({ far: true, needs: false, run: 'r' }), {});
+  const v = JSON.parse(browserJobVars({ far: true, needs: true, run: 'r1', ticket: 'T-1', body: 'x' }).OF_BROWSER_JOB);
   assert.deepEqual([v.run, v.machine], ['r1', 'other Mac']);
   assert.deepEqual(JSON.parse(BROWSER_LINES.exec('[cell] browser-lines [{"run":"r1"}]')[1]), [{ run: 'r1' }]);
 });
