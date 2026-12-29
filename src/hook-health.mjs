@@ -7,8 +7,11 @@ export const HEARD_KEY = 'hook:heard:', ALARM_KEY = 'hook-lost:';
 export const LATE_MS = 60_000;
 const KEEP_MS = 60_000, KEYS_MS = 24 * 3_600_000, KEYS_MAX = 2000; // the events messages told of are remembered this long, at most this many // the time of the last message is stored at most this often
 
-export function hookHealth(db, { now = () => db.now(), log = () => {} } = {}) {
-  const started = now(), repos = new Map();
+// doorShut: the engine's door for the messages is not listening yet. GitHub does not send a message again that nobody took, so an event
+// that ends before the door listens (opened) can never bring one, and the poll finding it is no lost message.
+export function hookHealth(db, { now = () => db.now(), log = () => {}, doorShut = false } = {}) {
+  let from = doorShut ? Infinity : now();
+  const repos = new Map();
   const slug = r => String(r ?? '').toLowerCase();
   // last: the newest message; since: live from then on; lost: no trust until a message comes.
   function of(repo) {
@@ -16,7 +19,7 @@ export function hookHealth(db, { now = () => db.now(), log = () => {} } = {}) {
     let r = repos.get(key);
     if (!r) {
       const kept = Number(db.kv(HEARD_KEY + key) ?? NaN), lost = db.alarmed(ALARM_KEY + key).count > 0;
-      repos.set(key, r = { last: Number.isFinite(kept) ? kept : null, saved: Number.isFinite(kept) ? kept : -Infinity, since: started, lost, main: false, keys: new Map() });
+      repos.set(key, r = { last: Number.isFinite(kept) ? kept : null, saved: Number.isFinite(kept) ? kept : -Infinity, since: from, lost, main: false, keys: new Map() });
     }
     return r;
   }
@@ -26,6 +29,8 @@ export function hookHealth(db, { now = () => db.now(), log = () => {} } = {}) {
     db.alarm({ key: `hook-lost:${slug(repo)}`, text: `GitHub sent no message about ${what} in ${repo}: the engine reads this repository at full speed again until a message comes` });
   }
   return {
+    // The door listens from now on: only events from here on are judged by their messages.
+    opened(at = now()) { from = at; for (const r of repos.values()) r.since = Math.max(r.since, at); },
     // A signed message. told: { repo, main } (adapters/github.mjs hookTold). Wakes the engine for one about main.
     heard(told) {
       if (!told?.repo) return;

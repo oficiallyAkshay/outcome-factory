@@ -213,7 +213,7 @@ async function bootOne(cfg, check) {
     remoteMeter: () => b.machine.remote(), // the other machine's meter, shared with GET /api/meters (remoteSlots.guard)
     awake: platform.awake, log: m => console.log(new Date().toISOString(), m) });
   const hooks = secrets(cfg); // webhook secrets from `webhooks register`; with the tracker's set, its pull is a slow fallback
-  if (hooks?.github) adapters.heard = hookHealth(db, { log: m => console.log(new Date().toISOString(), m) }); // what GitHub's messages tell the look at main and the poll
+  if (hooks?.github) adapters.heard = hookHealth(db, { doorShut: !!cfg.webhooks?.port, log: m => console.log(new Date().toISOString(), m) }); // what GitHub's messages tell the look at main and the poll
   const machine = createMeters({ config: cfg.meters, guard: cfg.guard, base: dirname(resolve(o.config)) }); // one meter reader for the API and the controller
   b = { cfg, pinned: cfg, booted: cfg, code, waits, db, adapters, rules, ctl, proc, hooks, hooked: !!hooks?.linear, repos, setRepos, lend, kernel, machine };
   restartNeeded(db, []); // a start applies every key
@@ -746,7 +746,7 @@ const commands = {
     if (b.cfg.webhooks?.port && b.hooks?.github) {
       const door = hookDoor(createHooks(b.db, hookOpts));
       door.on('error', e => fault(b.db, 'webhook-door', e));
-      door.listen(b.cfg.webhooks.port, '127.0.0.1', () => healed(b.db, 'webhook-door'));
+      door.listen(b.cfg.webhooks.port, '127.0.0.1', () => { b.adapters.heard?.opened(); healed(b.db, 'webhook-door'); });
       door.unref();
     }
     const pollOne = serial(e => console.error(`github poll: ${e.message}`))(work.track('github-poll', async () => {
