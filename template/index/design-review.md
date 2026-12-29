@@ -6,5 +6,9 @@ Name every fault in this one round, over every named picture and every state, so
 
 Put each fault in one of two lists. `faults` blocks: the owner cannot judge the look, his words are not followed, text cannot be read, a control is missing or cannot be used, a required state is missing, or an accessibility failure. `minor` does not stop the owner from judging the look: spacing, wrapping, wording, an extra state picture.
 
+Give each fault as `{"screen":"<id>","fault":"<what is wrong>"}`, with the `id` of its screen in the brief. A fault of more than one screen is one entry for each screen.
+
+List in `notRun` each required check that could not run (a tool was missing, timed out or failed), such as a page you could not open. Do not count it as a fault. Leave out a check that does not apply.
+
 End with one line. `pass` is true when `faults` is empty, also when `minor` is not; `reviewed` names every picture you opened, exactly as the drawing step named it.
-RESULT: {"status":"done","result":"<verdict in one line>","design":{"pass":true,"reviewed":["<path>"],"faults":["<each blocking fault, when pass is false>"],"minor":["<each minor fault>"]}}
+RESULT: {"status":"done","result":"<verdict in one line>","design":{"pass":true,"reviewed":["<path>"],"faults":[{"screen":"<id>","fault":"<each blocking fault, when pass is false>"}],"minor":["<each minor fault>"],"notRun":["<each required check that could not run>"]}}

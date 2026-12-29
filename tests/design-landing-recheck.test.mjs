@@ -33,7 +33,7 @@ function world({ changed, matches = [PASS] }) {
     return { status: 'done', result: 'ok', ...list[Math.min(i, list.length - 1)] };
   } };
   const adapters = { agent, github: hub, tracker: local({ db }) }, steps = builtins(adapters);
-  const code = { ...steps.code, 'github.unlanded': () => true, 'design.seal': () => ({ pass: true }), 'github.look': () => 'ok', 'tracker.comment': () => null };
+  const code = { ...steps.code, 'github.unlanded': () => true, 'design.judged': () => 'ok', 'design.seal': () => ({ pass: true }), 'github.look': () => 'ok', 'tracker.comment': () => null };
   w.go = async () => { let r; for (let i = 0; i < 14; i++) { r = await runJob(db, { run: 'P#1', runbook: DESIGN, ticket: db.ticket('P'), adapters, code, waits: steps.waits }); if (r.state !== 'waiting' || db.openQuestion('P')) break; } return r; };
   return w;
 }

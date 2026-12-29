@@ -3,9 +3,12 @@
 // a `design` field of the RESULT line; the engine, not the agent, holds the gate in askBlocked (src/runner.mjs):
 //   brief  design.brief { rules, approved, platform } and design.board [{ source, note }] (the reference board)
 //   draw   design.pictures [path], design.direction
-//   review design.pass, design.reviewed [path], design.faults [text], design.minor [text]  (a fresh agent
-//          that did not draw; only a fault stops the pass, the build fixes the minor ones)
-//   seal   the engine hashes the reviewed pictures when the review passed (a code step, src/steps.mjs design.seal)
+//   review design.pass, design.reviewed [path], design.faults [{ screen, fault } or text], design.minor [text], design.notRun [name]
+//          (a fresh agent that did not draw; only a fault stops the pass, the build fixes the minor ones; a check that could not
+//          run stops it too)
+//   judged a failed review goes back to the drawing, each fault to its screen (a code step, design.judged)
+//   final  one more full pass by a fresh agent over all screens, after the last fix; the same fields as review
+//   seal   the engine hashes the pictures the last pass reviewed (a code step, src/steps.mjs design.seal)
 // A question about a look is refused unless the run holds the brief, the board and a seal whose hashes hold every picture of the
 // question. A picture changed after the review has another hash, so it needs a new review. Pure, except sealReview (it keeps files).
 import { createHash } from 'node:crypto';
@@ -13,6 +16,7 @@ import { keep } from './pictures.mjs';
 import { readWords, readKey, lastLook, refuses, looksOf, looksNamed, DECIDED, DECLINES, takeLabels, wordsOf, picturesOf } from './questions.mjs';
 import { asksLook } from './roles.mjs';
 import { auditTitle } from './audit-shape.mjs';
+import { screensOf } from './design-fan.mjs';
 
 export { asksLook };
 
@@ -38,6 +42,18 @@ export const DROP_AFTER = 3; // failed reviews of one direction: it is dropped a
 const text = v => typeof v === 'string' && v.trim().length > 0;
 const list = v => (Array.isArray(v) ? v.filter(text) : []);
 const partOf = (outputs, step) => (outputs?.[step]?.design && typeof outputs[step].design === 'object' ? outputs[step].design : {});
+
+// A reviewer's faults as [{ screen, text }]. It gives each as text or as { screen, fault }; a screen counts only when the brief
+// listed it, else it is null.
+export function faultsOf(value, outputs) {
+  const ids = new Set(screensOf(outputs).map(s => s.id));
+  return (Array.isArray(value) ? value : []).flatMap(f => {
+    if (text(f)) return [{ screen: null, text: f }];
+    if (!f || typeof f !== 'object') return [];
+    return [{ screen: ids.has(f.screen) ? f.screen : null, text: text(f.fault) ? f.fault : JSON.stringify(f) }];
+  });
+}
+const faultLines = (value, outputs) => faultsOf(value, outputs).map(f => (f.screen ? `${f.screen}: ${f.text}` : f.text));
 
 // What the brief step must hold, each part named when it is missing.
 export function briefFaults(outputs) {
@@ -88,11 +104,11 @@ export const ASK_DESIGN = (faults, q = '') => `The engine did not show the owner
 
 // The one line the owner reads under a look question: which steps ran and which did not, with the reason.
 export function stepsLine(outputs = {}, runbook = null) {
-  const ids = (runbook?.steps ?? []).map(s => s.id).filter(id => !['ask', 'report', 'look', 'land', 'landed', 'build', 'check', 'match', 'matched', 'deployed'].includes(id));
+  const ids = (runbook?.steps ?? []).map(s => s.id).filter(id => !['judged', 'ask', 'report', 'look', 'land', 'landed', 'build', 'check', 'match', 'matched', 'deployed'].includes(id));
   const ran = ids.filter(id => outputs[id] && !outputs[id].skipped);
   const miss = ids.filter(id => !ran.includes(id));
   const reviews = outputs.seal?.rounds ?? 1;
-  const ranTxt = ran.map(id => (id === 'review' && reviews > 1 ? `review (passed after ${reviews})` : id === 'seal' ? 'review sealed' : id)).join(', ');
+  const ranTxt = ran.map(id => (id === 'review' && reviews > 1 ? `review (passed after ${reviews})` : id === 'seal' ? 'review sealed' : id === 'final' ? 'final pass' : id)).join(', ');
   return `Steps that ran: ${ranTxt || 'none'}. Not run: ${miss.length ? miss.map(id => `${id} (not reached)`).join(', ') : 'none'}.`;
 }
 
@@ -100,7 +116,7 @@ export function stepsLine(outputs = {}, runbook = null) {
 export function matchFaults(outputs) {
   if (!outputs?.match || outputs.match.skipped) return ['no fresh reviewer checked the finished page'];
   const d = partOf(outputs, 'match');
-  if (d.pass !== true) return list(d.faults).length ? list(d.faults) : ['the check did not pass'];
+  if (d.pass !== true) return faultLines(d.faults, outputs).length ? faultLines(d.faults, outputs) : ['the check did not pass'];
   return list(d.reviewed).length ? [] : ['the check names no picture it reviewed'];
 }
 export const MATCH_BACK = faults => `The finished page does not match what the owner picked:\n${faults.map(f => `- ${f}`).join('\n')}\nFix every fault and commit. A fresh reviewer checks it again.`;
@@ -211,7 +227,7 @@ export function ownerWords(db, ticket) {
   return `The owner's own words on this ticket, oldest first:\n${left ? `(${left} older left out)\n` : ''}${kept.join('\n\n')}\n`;
 }
 
-// What a design step reads besides the ticket. The review, from the second round of the run: the faults the newest earlier rounds
+// What a design step reads besides the ticket. The review and the final pass, from the second round of the run: the faults the newest earlier rounds
 // named, read from the stored `design-fail:` notes, whatever their direction was called (live, 2026-12-29: a drawing got a new
 // direction name nearly every round though its layout stayed). The build: the minor faults of the review that passed.
 const EARLIER_MAX = 5;
@@ -220,30 +236,81 @@ export function roundWords(db, run, step, outputs = {}) {
     const minor = list(outputs.seal?.minor);
     return minor.length ? `The review passed with minor faults, fix these while you build:\n${minor.map(m => `- ${m}`).join('\n')}\n` : '';
   }
-  if (step !== 'review' || !db?.entries) return '';
+  if ((step !== 'review' && step !== 'final') || !db?.entries) return '';
   const earlier = db.entries(db.run(run)?.ticket, 'note').filter(e => String(e.key).startsWith(`design-fail:${run}:`)).slice(-EARLIER_MAX).map(e => e.body.text);
   return earlier.length ? `Earlier rounds named these faults. Check that each one that still applies to this drawing is fixed, then look for faults the redraw caused:\n${earlier.map(t => `- ${t}`).join('\n')}\n` : '';
 }
 
-// The seal: after a review, the engine hashes the pictures the review covers. A review that did not pass, or that did not cover each
-// picture the draw step made, goes back to the draw step; after DROP_AFTER failed reviews of one direction the send-back says to drop it, unless the owner
-// has answered a look question of this ticket: then the layout he saw stays.
-export function sealReview(db, { dir, outputs, ticket, run }) {
-  const draw = partOf(outputs, 'draw'), rev = partOf(outputs, 'review');
+// A required check that could not run stops the pass and is no fault of the drawing: the error is final, so nothing goes back to
+// the draw step. The agent adapter already runs such a step again (adapters/agent/cli.mjs), so this holds for what got past it.
+export function refuseNotRun(outputs, steps) {
+  const lack = steps.flatMap(step => {
+    const named = partOf(outputs, step).notRun;
+    const helpers = Array.isArray(outputs?.[step]?.helpers) ? outputs[step].helpers : [];
+    return [...(Array.isArray(named) ? named : named ? [named] : []).map(n => `${step}: ${String(n)}`),
+      ...helpers.filter(h => !h?.optional && h?.state !== 'done' && h?.state !== 'kept').map(h => `${step}: ${h?.id} (${h?.state})`)];
+  });
+  if (lack.length) throw refusal(`required check not run: ${lack.join(', ')}`);
+}
+const refusal = message => Object.assign(new Error(message), { kind: 'fatal', final: true });
+
+// A failed review goes back to the draw step, with a note that names the faults and their screens. After DROP_AFTER failed reviews
+// of one direction the send-back says to drop it, unless the owner has answered a look question of this ticket: then the layout he
+// saw stays.
+function sendBack(db, { outputs, ticket, run }, why, faults = []) {
+  const direction = String(partOf(outputs, 'draw').direction ?? partOf(outputs, 'review').direction ?? 'direction').slice(0, 60);
+  const notes = () => db.entries(ticket.id, 'note').filter(e => String(e.key).startsWith(`design-fail:${run}:`));
+  const key = `design-fail:${run}:${direction}`;
+  const n = notes().filter(e => String(e.key).startsWith(`${key}:`)).length + 1;
+  const last = lastLook(db, ticket.id), saw = !!last && !last.q.approval && last.a.body?.note !== DECIDED;
+  const screens = faults.length && faults.every(f => f.screen) ? [...new Set(faults.map(f => f.screen))] : null;
+  db.addEntry({ ticket: ticket.id, kind: 'note', key: `${key}:${n}`, body: { text: `Design review ${n} of direction "${direction}" failed: ${why}`,
+    direction, round: notes().length + 1, faults, ...(screens && { screens }), ...(n >= DROP_AFTER && !saw && { drop: true }) } });
+  const msg = n < DROP_AFTER ? `The review failed (${why}). Fix every fault it names, draw again, and the review runs again on a fresh agent.`
+    : saw ? `The review failed ${n} times for the direction "${direction}": ${why}. Fix every fault it names and keep the layout the owner saw, then the review runs again on a fresh agent.`
+      : `The review failed ${n} times for the direction "${direction}": ${why}. Drop this direction. Draw a new idea under a new direction name, then the review runs again on a fresh agent.`;
+  throw Object.assign(new Error(msg), { reask: msg });
+}
+
+// The verdict of one pass: sent back to draw unless it passed and names a reviewed picture.
+function passOf(db, at, step) {
+  const d = partOf(at.outputs, step), faults = faultsOf(d.faults, at.outputs);
+  if (d.pass !== true) sendBack(db, at, faultLines(d.faults, at.outputs).join('; ') || 'it did not pass', faults);
+  if (!list(d.reviewed).length) sendBack(db, at, 'it names no picture it reviewed');
+  return d;
+}
+
+export function judgeReview(db, { outputs, ticket, run }) {
+  refuseNotRun(outputs, ['review']);
+  passOf(db, { outputs, ticket, run }, 'review');
+  return 'the review passed';
+}
+
+// What sent the drawing back, for its helpers: undefined when nothing did (the first drawing), the newest failed review's note body
+// when that review is the newest send-back, and null when something else is (the owner's later words): then every screen is open to
+// change and the step's own agent does it alone.
+export function redrawOf(db, run, ticket) {
+  const notes = db.entries(ticket, 'note').filter(e => String(e.key).startsWith(`design-fail:${run}:`));
+  const owner = [`n:${ticket}:`, `look-change:${ticket}:`, `answer:${ticket}:`, `changed:${run}:`], redo = `redo:${run}:`;
+  const sent = db.entries(ticket, 'instruction').filter(e => [redo, ...owner].some(p => String(e.key).startsWith(p)));
+  if (!notes.length) return sent.some(e => String(e.key).startsWith(`look-change:`) && e.at >= (db.run(run)?.started ?? 0)) ? null : undefined;
+  const last = sent.map(e => ({ e, seq: db.entrySeq(e.key) })).sort((a, b) => a.seq - b.seq).at(-1)?.e;
+  const step = String(last?.key).startsWith(redo) ? String(last.key).slice(redo.length).split(':')[0].split('/').pop() : null;
+  return step === 'judged' || step === 'seal' ? notes.at(-1).body : null;
+}
+
+// The seal: the engine hashes the pictures the last pass covers, the final pass where the runbook has one. A pass that failed, or
+// that did not cover each picture the draw step made, goes back to the draw step.
+export function sealReview(db, { dir, outputs, ticket, run, runbook }) {
+  const last = runbook?.steps?.some(s => s.id === 'final') ? 'final' : 'review';
+  if (last === 'final' && (!outputs?.final || outputs.final.skipped)) throw refusal('the final pass over all screens did not run, so nothing is sealed');
+  const passes = [...new Set(['review', last])];
+  refuseNotRun(outputs, passes);
+  const at = { outputs, ticket, run }, rev = passOf(db, at, last);
+  const draw = partOf(outputs, 'draw');
   const direction = String(draw.direction ?? rev.direction ?? 'direction').slice(0, 60);
-  const back = why => {
-    const key = `design-fail:${run}:${direction}`;
-    const n = db.entries(ticket.id, 'note').filter(e => String(e.key).startsWith(`${key}:`)).length + 1;
-    db.addEntry({ ticket: ticket.id, kind: 'note', key: `${key}:${n}`, body: { text: `Design review ${n} of direction "${direction}" failed: ${why}` } });
-    const last = lastLook(db, ticket.id), saw = !!last && !last.q.approval && last.a.body?.note !== DECIDED;
-    const msg = n < DROP_AFTER ? `The review failed (${why}). Fix every fault it names, draw again, and the review runs again on a fresh agent.`
-      : saw ? `The review failed ${n} times for the direction "${direction}": ${why}. Fix every fault it names and keep the layout the owner saw, then the review runs again on a fresh agent.`
-        : `The review failed ${n} times for the direction "${direction}": ${why}. Drop this direction. Draw a new idea under a new direction name, then the review runs again on a fresh agent.`;
-    throw Object.assign(new Error(msg), { reask: msg });
-  };
-  if (rev.pass !== true) return back(list(rev.faults).join('; ') || 'it did not pass');
+  const back = why => sendBack(db, at, why);
   const drawn = list(draw.pictures), reviewed = list(rev.reviewed);
-  if (!reviewed.length) return back('it names no picture it reviewed');
   const hash = p => keep(db, dir, p)?.hash ?? null;
   const reviewedHash = reviewed.map(hash), drawnHash = drawn.map(hash);
   const gone = reviewed.filter((_, i) => !reviewedHash[i]);
@@ -251,7 +318,8 @@ export function sealReview(db, { dir, outputs, ticket, run }) {
   const uncovered = drawn.filter((_, i) => !drawnHash[i] || !reviewedHash.includes(drawnHash[i]));
   if (uncovered.length) return back(`the review did not cover: ${uncovered.join(', ')}`);
   const rounds = db.entries(ticket.id, 'note').filter(e => String(e.key).startsWith(`design-fail:${run}:`)).length + 1;
-  return { pass: true, sealed: [...new Set(reviewedHash)], names: [...new Set(reviewed.map(p => String(p).split(/[\\/]/).pop()))], direction, rounds, minor: list(rev.minor) };
+  const minor = [...new Set(passes.flatMap(s => faultLines(partOf(outputs, s).minor, outputs)))];
+  return { pass: true, sealed: [...new Set(reviewedHash)], names: [...new Set(reviewed.map(p => String(p).split(/[\\/]/).pop()))], direction, rounds, minor };
 }
 
 // A page changed inside a normal build: the build job gets the brief and the review as steps too. `pagebrief` runs
@@ -268,7 +336,8 @@ export function pageFaults(outputs) {
   // The brief may come from the brief step or, when the ticket text named no page, from the reviewer.
   const o = { ...outputs, brief: outputs?.pagebrief?.design ? outputs.pagebrief : outputs?.pagereview };
   const out = [...briefFaults(o), ...boardFaults(o)];
-  if (rev.pass !== true) out.push(`the review by a fresh agent did not pass${list(rev.faults).length ? `: ${list(rev.faults).join('; ')}` : ''}`);
+  const faults = faultLines(rev.faults, o);
+  if (rev.pass !== true) out.push(`the review by a fresh agent did not pass${faults.length ? `: ${faults.join('; ')}` : ''}`);
   return out;
 }
 export const PAGE_METHOD_BACK = faults => `The build changes a page, and the design method did not hold: ${faults.join('; ')}. Fix every fault, then the review runs again on a fresh agent.`;
