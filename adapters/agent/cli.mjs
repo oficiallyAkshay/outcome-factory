@@ -269,8 +269,12 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     const key = keyOf(found, count), mark = `refused-push:${id}`;
     // Findings that no line of the branch holds come from the commits main brought in (a merge of main): the agent cannot change them. The
     // branch is made one commit of the same tree on top of the newest main, once, so no earlier commit holds that text, and the push goes again.
-    if (!found.length && count && !db.kv(`${mark}:flat`)) {
-      db.kv(`${mark}:flat`, '1');
+    // The newest main is read first: a flat commit on a stale main would still hold text the remote main has since changed. The flatten
+    // goes again when main moved since the last one, and the refusal stands only when a flatten on this very main was refused already.
+    if (!found.length && count) await farGit(dir, 'fetch', '-q', at, `+${main === 'HEAD' ? 'HEAD' : `refs/heads/${main}`}:refs/remotes/${at}/${main}`).catch(() => {});
+    const mainSha = found.length || !count ? '' : String(await farGit(dir, 'rev-parse', `refs/remotes/${at}/${main}`).catch(() => '')).trim() || '1';
+    if (!found.length && count && db.kv(`${mark}:flat`) !== mainSha) {
+      db.kv(`${mark}:flat`, mainSha);
       const upto = `refs/remotes/${at}/${main}`;
       try {
         if (!String(await farGit(dir, 'status', '--porcelain')).trim()) {
