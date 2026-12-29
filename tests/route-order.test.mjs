@@ -4,12 +4,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
-import { seats, placeDecision } from '../src/place.mjs';
+import { seats, placeDecision, goOn } from '../src/place.mjs';
 import { remoteOf, DOWN, PLACE } from '../adapters/agent/remote.mjs';
 import { failPlace } from '../adapters/agent/cells.mjs';
 import { CELL } from '../src/burst.mjs';
 import { world } from './fixtures/railway-stand-in.mjs';
-import { recordRoute, routeSkips, hereSkips } from '../src/route-order.mjs';
+import { recordRoute, routeSkips, hereSkips, routeList } from '../src/route-order.mjs';
 import { whyView } from '../src/slot-reasons.mjs';
 
 const clock = () => { let t = 1000; return () => ++t; };
@@ -107,4 +107,45 @@ test('the here-only check counts only starts on this Mac that an earlier place c
   recordRoute(db, { run: 'h3', ticket: 't3', kind: 'start', took: 'local', could: ['burst', 'local'] });
   assert.equal(hereSkips(db, 24), 1);
   assert.equal(routeSkips(db, 24), 2);
+});
+
+test('a launch fault on the Production Mac and on Railway pins no run to this Mac; a pin from a real refusal still holds', () => {
+  const { db } = world();
+  const remote = remoteOf({ ...base, slots: 2 });
+  up(db, 'svc-1'); db.upsertTicket(ticket);
+  assert.ok(db.startRun({ id: 't1#1', ticket: 't1', job: 'build', lane: 'x', owner: 'me' }));
+  failPlace(db, 't1#1', 'the other machine took no job, so it runs here: job service is restarting', remote, { at: 'other' });
+  failPlace(db, 't1#1', '[cell] job service is unreachable (ECONNREFUSED)', remote, { at: 'cells' });
+  const got = placeDecision(db, db.ticket('t1'), { remote, total: 4, run: 't1#1' });
+  assert.equal(got.where, 'remote', 'the run is offered the Production Mac again');
+  assert.deepEqual(got.could, ['remote', 'burst']);
+  failPlace(db, 't1#1', 'it cannot run there', remote, { at: 'other' });
+  assert.equal(placeDecision(db, db.ticket('t1'), { remote, total: 4, run: 't1#1' }).where, 'burst', 'a refusal still sends it on');
+});
+
+test('a go-on reads the places the run failed on, like the router: no skip is counted for a place that cannot host it', () => {
+  const { db } = world();
+  const remote = remoteOf({ ...base, slots: 2 });
+  db.upsertTicket(ticket);
+  assert.ok(db.startRun({ id: 't1#1', ticket: 't1', job: 'build', lane: 'x', owner: 'me' }));
+  failPlace(db, 't1#1', 'it cannot run there', remote, { at: 'other' });
+  failPlace(db, 't1#1', 'it cannot run there', remote, { at: 'cells' });
+  const run = db.run('t1#1');
+  assert.ok(goOn(db, run, { remote, total: 4, localCap: Infinity, remoteCap: Infinity, held: null, L: null }, () => true));
+  assert.deepEqual(JSON.parse(db.routeRows(24)[0].could), ['local']);
+  assert.equal(routeSkips(db, 24), 0);
+});
+
+test('the route-order check lists each skipped run with its cause', () => {
+  const { db } = world();
+  const remote = remoteOf({ ...base, slots: 2 });
+  recordRoute(db, { run: 'a#1', ticket: 'a', kind: 'start', took: 'local', could: ['remote', 'local'] });
+  recordRoute(db, { run: 'b#1', ticket: 'b', kind: 'go-on', took: 'burst', could: ['remote', 'burst'] });
+  db.upsertTicket({ ...ticket, id: 'b' });
+  assert.ok(db.startRun({ id: 'b#1', ticket: 'b', job: 'build', lane: 'x', owner: 'me' }));
+  failPlace(db, 'b#1', 'the other machine took no job: job service is restarting', remote, { at: 'other' });
+  const list = routeList(db, 24);
+  assert.deepEqual(list.map(x => [x.run, x.cause]), [['a#1', 'stale-free-slot'], ['b#1', 'launch-fault']]);
+  db.kv(DOWN, db.now() + 60_000);
+  assert.equal(routeList(db, 24)[0].cause, 'held-read-as-free');
 });
