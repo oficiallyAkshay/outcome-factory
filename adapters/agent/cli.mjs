@@ -491,7 +491,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
         clearInterval(keep); markUsed(cfg.browser);
         // A refusal of the write block is written once on the ticket (method and address, never a query, a body or a cookie).
         if (needBrowser && cfg.browser?.app && db && ticketId) for (const text of await takeRefusals(cfg.browser, named).catch(() => [])) { try { db.addEntry({ ticket: ticketId, kind: 'note', key: `browser-refused:${createHash('sha1').update(text).digest('hex').slice(0, 12)}`, body: { text } }); } catch {} }
-        if (needBrowser && cfg.browser?.app) await lookBrowser(cfg.browser, 'run-end', { id: named, deps: { stateDir: stateDir } }).catch(e => { if (e?.browserDown && db) fault(db, 'browser', e); });
+        if (needBrowser && cfg.browser?.app) await lookBrowser(cfg.browser, 'run-end', { id: named, deps: { stateDir: stateDir }, ends: !tidy }).catch(e => { if (e?.browserDown && db) fault(db, 'browser', e); });
         // Whatever way the run ended (done, stopped, failed, cancelled): its tabs close, its downloads go, one line for each app says what is left.
         if (tidy) await cleanupRun(cfg.browser, tidy, { stateDir: stateDir }).catch(() => {});
         // The worker's browser started again while this step ran: its tabs and logins are gone, so the step starts again (the start imports the

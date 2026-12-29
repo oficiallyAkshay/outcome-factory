@@ -217,7 +217,8 @@ export function logLook(file, line, { now = Date.now, keep = 1000 } = {}) {
   } catch {}
 }
 // A look at the running worker browser (end of a run that had a tab, or the hourly check): the quiet checks, a line, and an end when one fails.
-export async function lookAt(browser, when, { id = null, deps = {} } = {}) {
+// `ends: false` leaves the run's end to the caller: the keeper answers an `end` once and forgets the pages, so the caller that makes the run's record asks it itself.
+export async function lookAt(browser, when, { id = null, deps = {}, ends = true } = {}) {
   const { home = homedir(), ps = psSync, kill = process.kill.bind(process) } = deps;
   if (!browser?.app || !browser.profileDir || !Number.isInteger(browser.port)) return null;
   const w = workerOf(browser, home), r = readRecord(recordFile(browser, home));
@@ -231,7 +232,7 @@ export async function lookAt(browser, when, { id = null, deps = {} } = {}) {
     const g = await plantLook(browser, r.keeper, 'hour-plant', id, deps);
     if (g.guard !== 'ok') { endWorker(browser, { ...deps, kill }); throw Object.assign(down(`the write block let a planted change through (route ${g.route ?? 'none'})`), { check: 'write-block' }); }
   }
-  if (when === 'run-end' && id) await keeperOrder(r.keeper, 'end', { runId: id }, deps).catch(() => {});
+  if (when === 'run-end' && id && ends) await keeperOrder(r.keeper, 'end', { runId: id }, deps).catch(() => {});
   if (!q.quiet) { endWorker(browser, { ...deps, kill }); throw Object.assign(down(`quiet check failed: ${q.why}`), { check: q.why }); }
   return q;
 }
