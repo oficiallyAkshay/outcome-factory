@@ -9,7 +9,7 @@
  "class":{"type":"string","minLength":1},
  "evidence":{"anyOf":[{"type":"string"},{"type":"array","items":{"type":"string"}}]},
  "attachments":{"type":"array","items":{"type":"object","required":["hash","name","type"],"properties":{"hash":{"type":"string","minLength":1},"name":{"type":"string"},"type":{"type":"string"},"title":{"type":"string"}}}},
- "asked":{"type":"string"},
+ "look":{"type":"boolean","description":"True on a question that shows a design, as a picture or a link."},"asked":{"type":"string"},
  "need":{"type":"object","required":["kind"],"additionalProperties":false,"properties":{"kind":{"enum":["step","blocker","parked","repository","stream","budget","billing","ticket"]},"step":{"type":"string"},"blocker":{"type":"string"},"tickets":{"type":"array","items":{"type":"string"}},"repo":{"type":["string","null"]}}},
  "cause":{"type":"object","additionalProperties":false,"required":["kind","key"],"properties":{"kind":{"enum":["break","hand step","browser","blocker","billing","sign-in"]},"key":{"type":"string","minLength":1}}},
  "body":{"type":"string","maxLength":4000},

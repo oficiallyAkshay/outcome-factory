@@ -11,7 +11,7 @@ import { npmRead } from '../adapters/npm.mjs';
 
 const build = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'build.md' }] };
 const rules = { classes: ['accounts', 'other'], cards: { npm: true } };
-const off = { classes: ['accounts', 'other'] };
+const off = { classes: ['accounts', 'other'], cards: { npm: false } };
 const FIELDS = { package: 'acme-widgets', repo: 'acme/widgets', workflow: 'release.yml', environment: '' };
 const FILES = { '.github/workflows/release.yml': 'name: release', 'package.json': JSON.stringify({ name: 'acme-widgets' }) };
 const asked = (npm = FIELDS) => Object.assign(new Error('agent blocked'), { kind: 'fatal', blocked: true, question: { text: 'Can the release publish to npm?', choices: [], suggestion: 'Ask', evidence: ['the release checks passed'], files: [], lost: [], ...(npm === undefined ? {} : { npm }) } });
@@ -180,4 +180,10 @@ test('a question that says "npm": false is raised as asked, with no npm check an
   const q = db.openQuestion('T-1');
   assert.ok(q, JSON.stringify(r) + JSON.stringify(db.entries('T-1', 'instruction')));
   assert.equal(JSON.stringify(q).includes('"npm"'), false, 'the field is dropped');
+});
+
+test('a config with no cards setting treats the npm card as on', async () => {
+  const db = board();
+  await go(db, 'T-1', plain(), world(), { classes: ['accounts', 'other'] });
+  assert.equal(db.openQuestion('T-1'), null, 'the untyped npm question goes back, so the card is on');
 });

@@ -76,3 +76,14 @@ test('a first start that fails ends the engine at once, and a later one is tried
   w2.watch(fakeFront());
   assert.ok(n === 0);
 });
+
+test('a difference is no fault of the reader while the stream does not carry each moved row', () => {
+  const kept = [], offs = [];
+  const guard = { reading: (c, r) => kept.push({ c, ...r }), turnOff: c => offs.push(c) };
+  const r = keepReading({ guard, alarm: () => assert.fail('no alarm'), kill: () => assert.fail('no restart'), judged: () => false }, { ok: false, detail: '41 difference(s)' });
+  assert.equal(r, false);
+  assert.deepEqual(offs, []);
+  assert.equal(kept.length, 1);
+  assert.equal(kept[0].ok, true);
+  assert.match(kept[0].detail, /not judged/);
+});

@@ -143,7 +143,8 @@ function parseLines(text, { build = false } = {}) {
     const o = bare.startsWith('{') ? finished(parseObject(bare)) : undefined;
     if (!BARE.has(o?.status)) {
       // A brief that says "if the probe is refused, answer with one line" gets that line and no RESULT: it is a blocked answer, not a wrong shape.
-      if (TOOL_REFUSAL.test(String(text)) && String(text).trim().split('\n').length <= 3) return { status: 'blocked', result: String(text).trim().slice(0, 500) };
+      // An agent often adds a few lines of explanation to it: a short refusal of up to 12 lines is still that answer.
+      if (TOOL_REFUSAL.test(String(text)) && String(text).trim().split('\n').length <= 12) return { status: 'blocked', result: String(text).trim().slice(0, 500) };
       throw new Error('agent gave no RESULT line');
     }
     return readAt([`RESULT: ${JSON.stringify(o)}`], 0, 1);
@@ -173,6 +174,12 @@ function readAt(lines, at, end) {
   for (const [k, v] of Object.entries(kept)) {
     const p = SCHEMAS.result.properties[k];
     if (typeof v === 'string' && p?.type === 'array' && p.items?.type === 'string') kept[k] = v.trim() ? [v] : [];
+  }
+  // A result given as an object is its text: a design step was stopped by "$.result: expected string, got object" after every resend.
+  if (kept.result && typeof kept.result === 'object' && !Array.isArray(kept.result)) {
+    const o = kept.result, key = ['text', 'title', 'line', 'what', 'summary'].find(k => typeof o[k] === 'string' && o[k].trim());
+    const all = Object.values(o).filter(v => typeof v === 'string' && v.trim());
+    if (key) kept.result = o[key]; else if (all.length) kept.result = all.join(': ');
   }
   // A field given as null where the schema takes an object is a field not given: a build that fixes no fault gave "faultTest": null and was
   // stopped by "$.faultTest: expected object, got null" after every resend. The faultTest check then names it in its own words.

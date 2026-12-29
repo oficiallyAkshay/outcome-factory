@@ -66,6 +66,7 @@ A private-network proxy such as Tailscale Serve may forward to the engine. Set `
 
 Lists take `?limit=` (1 to 1000) and `?offset=` (0 or more). The body stays a plain array;
 the `x-total-count` header gives the count before paging. Without `limit`, tickets return at most 100 and runs 200.
+`GET /api/tickets?all=1` gives the whole list in one response, from one list at one change number, whatever `limit` says. A read made of pages is torn by a board that moves between two requests; the front process compares its held board with this read.
 
 `GET /api/tickets?closed=short` gives each closed ticket (stage `done` or `stopped`) as a short row: `id`, `title`, `stage`, `intent`,
 `parent`, `line`, `created`, `opened`, `updated`, `blockers` (the ids it waited on) and `short: true`. Every ticket stays in the list at the same place, so the count,

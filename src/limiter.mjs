@@ -41,7 +41,7 @@ import { MINUTE, HOUR, clock } from './time.mjs';
 // A turn its run did not take in this time is given up (the run was stopped).
 const TURN_STALE = HOUR;
 // The limiter's tables keep rows this long (its readers look back days, never more).
-export const KEEP = 7 * 24 * HOUR;
+export const KEEP = 30 * 24 * HOUR;
 // One of a kind with no pace of its own is given up sooner, and its room goes back to the caps: its asker went another way (the pull
 // request merged, the checks ran again). In one busy hour 90 of the 399 turns the cap counted were of this sort (live, 2026-12-25).
 const TURN_LEFT = 5 * MINUTE;
@@ -104,6 +104,14 @@ function byKind(r, s, run, at, now) {
   return s.turns[run]?.at ?? at;
 }
 
+// The hourly prune of the three tables, in every state of the limiter (on, off, or holding a wait): they only grow otherwise.
+function prune(db, service, now) {
+  const s = read(db, service);
+  if (now - (s.pruned ?? 0) <= HOUR) return;
+  db.limitPrune(now - KEEP);
+  write(db, service, { ...s, pruned: now });
+}
+
 const turn = (db, service, r, kind, run, rank = 'normal') => db.tx(() => {
   const s = read(db, service), now = db.now(), slow = r.slow?.[kind];
   mend(r, s, now);
@@ -114,7 +122,6 @@ const turn = (db, service, r, kind, run, rank = 'normal') => db.tx(() => {
     if (i >= 0) s.stamps.splice(i, 1);
   }
   s.stamps = s.stamps.filter(x => x > now - HOUR);
-  if (now - (s.pruned ?? 0) > HOUR) { s.pruned = now; db.limitPrune(now - KEEP); } // the tables only grow otherwise
   for (const [c, xs] of Object.entries(s.crowds ?? {})) if (!xs.some(x => x > now - HOUR)) delete s.crowds[c];
   if (r.apart?.includes(kind)) { delete s.turns[run]; write(db, service, s); record(db, service, kind, 'turn'); return null; }
   let at = s.turns[run]?.at;
@@ -190,6 +197,7 @@ export function watchSwitch(db) { db.clearAlarm?.(OFF_ALARM); }
 export function hold(db, service, kind, run, { paced = true, rows = SERVICES, rank = 'normal' } = {}) {
   const r = row(rows, service);
   return db.tx(() => {
+    prune(db, service, db.now());
     const s = read(db, service), now = db.now();
     mend(r, s, now);
     if (!s.wait) { // no refusal is on record

@@ -226,7 +226,8 @@ export function linkCommand(home, dir = commandDir()) {
   let was = null;
   try { was = lstatSync(link).isSymbolicLink() ? readlinkSync(link) : ''; } catch {}
   if (was === target) return null;
-  if (was !== null && !was.startsWith(home + sep)) return `${link} is another program's command: left as it is`;
+  const dead = was && !existsSync(link); // a link whose target is gone (a deleted temp engine home) is no program's command: it is replaced
+  if (was !== null && !dead && !was.startsWith(home + sep)) return `${link} is another program's command: left as it is`;
   try {
     mkdirSync(dir, { recursive: true });
     const next = join(dir, '.outcome-factory.next'); rmSync(next, { force: true }); symlinkSync(target, next); renameSync(next, link);

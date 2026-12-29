@@ -9,7 +9,7 @@ import { open } from '../src/db.mjs';
 import { askFailure } from '../src/failure.mjs';
 
 const said = result => `${JSON.stringify({ type: 'system', subtype: 'init', session_id: 's1' })}\n${result ? `${JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: result }] } })}\n` : ''}${JSON.stringify({ type: 'result', subtype: 'success', result, session_id: 's1', total_cost_usd: 0.01, usage: { input_tokens: 1, output_tokens: 1 } })}\n`;
-const BAD = 'RESULT: {"status":"blocked","result":{"title":"Which drafts?"},"suggestion":"all","evidence":["x"]}';
+const BAD = 'RESULT: {"status":"blocked","result":{"count":1},"suggestion":"all","evidence":["x"]}';
 const GOOD = 'RESULT: {"status":"done","result":"19 drafts are ready"}';
 
 function agent(replies) {
@@ -212,6 +212,16 @@ test('a one-line refusal for a tool the brief did not allow is a blocked answer 
   assert.equal(r.status, 'blocked');
   assert.equal(isPassingFault(r.result), true);
   assert.throws(() => parseResult('Done. Everything is pushed.'), /no RESULT line/);
+});
+
+// A build ended on "agent gave no RESULT line" after every resend: the refusal it gave was a few lines long.
+test('a refusal of several lines for a tool the brief did not allow is a blocked answer, not a result-shape fault', async () => {
+  const text = ['The probe command was refused.', '', 'I lack the Bash tool: the brief was sent without an allowance for it (--allowed-tools).', 'I did no other work.'].join('\n');
+  assert.equal(parseResult(text).status, 'blocked');
+  const { a, calls } = agent([text]);
+  await assert.rejects(a.run({ step: { id: 'make' }, ticket: { id: 'T-1', title: 't' }, outputs: {} }), e => /waits and runs again/.test(e.message) && !e.shape);
+  assert.equal(calls.length, 1, 'no resend');
+  assert.throws(() => parseResult(`${text}\n${'more\n'.repeat(12)}`), /no RESULT line/);
 });
 
 // A build (step build/make) ended on "agent gave no RESULT line" after 4 attempts: its final answer was one line of commentary on a

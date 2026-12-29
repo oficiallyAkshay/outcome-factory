@@ -114,7 +114,17 @@ fragment past on Commit{history(first:${LOOK_BACK}){nodes{oid statusCheckRollup{
 export function readHistory(side) {
   const nodes = side?.history?.nodes ?? [], low = (v) => (v == null ? null : String(v).toLowerCase());
   const rows = (n) => (n.statusCheckRollup?.contexts?.nodes ?? []).filter((c) => c?.name).map((c) => ({ id: c.databaseId, name: c.name, status: low(c.status), conclusion: low(c.conclusion) }));
-  return { commits: nodes.map((n) => n.oid), tested: nodes.filter((n) => gateOf(rows(n)) === 'success').map((n) => n.oid) };
+  const gate = (n) => gateOf(rows(n));
+  // `green`: the gate run passed, tests skipped or not. The count of unanswered red runs (src/culprit-count.mjs) ends its range at such a pass.
+  return { commits: nodes.map((n) => n.oid), tested: nodes.filter((n) => gate(n) === 'success').map((n) => n.oid), green: nodes.filter((n) => ['success', 'skipped'].includes(gate(n))).map((n) => n.oid) };
+}
+
+// The culprit the answer may name. The search reaches back past gate passes that skipped their tests, but the count of answers accepts only a
+// commit after the newest gate pass. A named commit before that is replaced by the oldest commit after it (the first one the gate accepted
+// after the break), or the failed commit when none stands between. `inRange` is the commits after the pass, oldest first.
+export function clampCulprit(culprit, failed, inRange) {
+  if (!/^[0-9a-f]{40}$/.test(culprit) || culprit === failed || inRange.includes(culprit)) return culprit;
+  return inRange[0] ?? failed;
 }
 
 export const label = (c) => [c.job, c.os, `node ${c.node}`, c.job === 'pack' ? (c.step === 'leak' ? 'leak scan' : 'npm pack') : c.tests.join('; ') || `shard ${c.shard}`].join(', ');
@@ -223,6 +233,7 @@ const commands = {
     tooMany(checks.length, 'checks');
     out('checks', checks);
     out('order', order);
+    out('inrange', pickRange(back.commits, back.green));
     out('again', checks.map((c, i) => ({ i, job: c.job, os: c.os, node: c.node, sha: failed, check: JSON.stringify(c) })));
   },
   // exec <result file>: runs one check in the current folder (the checkout under test). Env: CHECK, SHA, ENTRY.
@@ -268,7 +279,8 @@ const commands = {
       return;
     }
     const failed = process.env.FAILED_SHA, checks = JSON.parse(process.env.CHECKS), order = JSON.parse(process.env.ORDER || '[]'), repeated = JSON.parse(process.env.REPEATED || '[]');
-    const culprit = repeated.length ? findCulprit({ failed, order, checks: repeated, results: readResults(rangeDir) }) : 'did not repeat';
+    const found = repeated.length ? findCulprit({ failed, order, checks: repeated, results: readResults(rangeDir) }) : 'did not repeat';
+    const culprit = clampCulprit(found, failed, JSON.parse(process.env.INRANGE || '[]'));
     const sha = /^[0-9a-f]{40}$/.test(culprit) ? culprit : failed;
     let pull = null;
     try { pull = JSON.parse(await gh('api', `repos/${process.env.GITHUB_REPOSITORY}/commits/${sha}/pulls`, '--jq', '.[0].number // null')) ?? null; } catch { /* no pull request found */ }

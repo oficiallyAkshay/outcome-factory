@@ -79,7 +79,8 @@ const fresh = path => new Promise((ok, no) => {
   req.on('error', no);
   req.end();
 });
-const readAll = () => readConsistent(async offset => { const a = await fresh(`/api/tickets?limit=1000&offset=${offset}`); return { change: a.change, rows: JSON.parse(a.body) }; });
+// One response for the whole list (`all=1`): a read made of pages is torn by a board that moves between two requests.
+const readAll = () => readConsistent(async () => { const a = await fresh('/api/tickets?all=1'); return { change: a.change, rows: JSON.parse(a.body) }; }, Infinity);
 if (sampleMs > 0) {
   const sampler = createSampler({ read: readAll, peek: async () => (await fresh('/api/tickets?limit=1')).change });
   const listen = () => {

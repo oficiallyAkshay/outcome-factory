@@ -1,0 +1,1 @@
+The load test of the live-size board (6,400 tickets, 8 jobs) was run again with its limit enforced: 80 saves in the gaps of a pass were confirmed, the slowest in 38 ms and no stretch of the pass over 72 ms.

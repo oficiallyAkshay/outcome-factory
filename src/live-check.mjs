@@ -9,7 +9,11 @@ const PENDING = 'proofsched:pending:'; // src/proof-schedule.mjs
 const ANSWER = 'livecheck:'; // livecheck:<run>:<round> = [{ part, seen, saw }]
 
 // The live checks a done result hands over.
-export const liveParts = out => (out?.status === 'done' && Array.isArray(out.leftOut) ? [...new Set(out.leftOut.filter(e => e?.state === 'live' && !e.ticket).map(e => String(e.part ?? '').replace(/\s+/g, ' ').trim()).filter(Boolean))] : []);
+// A part that states what is true (no question mark, and it opens with no verb that asks for a step) is the same check put as a statement:
+// it is read as the question "Is this true now: ...?". A part that opens with a step verb stays as it is and goes back (liveDoes).
+const STEP = /^(run|set|restart|start|stop|deploy|clear|remove|delete|add|send|open|take|read|check|install|push|merge|file|close|write|make|build|fix|enable|disable|turn|wait|do|ask|give|screenshot|capture)\b/i;
+export const asQuestion = p => (/\?$/.test(p) || STEP.test(p) ? p : `Is this true now: ${p.replace(/[.\s]+$/, '')}?`);
+export const liveParts = out => (out?.status === 'done' && Array.isArray(out.leftOut) ? [...new Set(out.leftOut.filter(e => e?.state === 'live' && !e.ticket).map(e => asQuestion(String(e.part ?? '').replace(/\s+/g, ' ').trim())).filter(Boolean))] : []);
 
 // A live part is one yes or no question about what is already true, so its text is a question. A part that is not one asks someone to
 // DO a step (set a flag, run a probe): the proof check only looks, so it would answer "not yet" at every look and nothing would ever do

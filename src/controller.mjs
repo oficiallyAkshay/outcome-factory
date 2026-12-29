@@ -87,9 +87,11 @@ import { readMain, lookMain, replayCulprits, nextMainLook, offRepos, isRepair, L
 import { urgentTicket as urgentByTree } from './board-facts.mjs';
 import { spreadAt, SPREAD_MS } from './spread.mjs';
 import { auditWrites } from './write-audit.mjs';
+import { fileAudits } from './posthog-audit.mjs';
 import { watchSwitch } from './limiter.mjs';
 import { sleep, clock, sameClock } from './time.mjs';
 import { watchIdleWaits } from './idle-wait.mjs';
+import { touchTick } from './tick-mark.mjs';
 // A run that only looks at its wait again holds no slot, but each look is a job process of about 60 MB. After an engine start, or when main
 // moved, every waiting run is due at once: 38 looks started in 20 seconds took a Mac to load 73, and the engine gave no answer for 25
 // seconds (live, 2026-12-25). So this many looks go at once, and the others follow as each ends. A look older than LOOK_LONG_MS
@@ -161,7 +163,7 @@ export function createController(db0, cfg) {
     minFreeGb = 5, workDir = '.', disk = () => freeBytes(workDir), heatFile = null, heatRiseMs = HEAT_RISE_MS, heatStopMs = HEAT_STOP_MS, remoteMeter = null, withdrawnAlarm = WITHDRAWN_ALARM } = cfg;
   const pol = k => policy[k] ?? DEFAULT_POLICY[k]; // the one policy: a key the caller leaves out reads the engine default
   // A bounded call that ended, finished or timed out, is progress: the stalled-tick clock (src/intake.mjs tickProgress) restarts, so a tick of many calls is no hung tick.
-  const bound = async p => { try { return await withDeadline(() => p, pol('callTimeout'), 'call', undefined, 'transient', { late: true }); } finally { try { const at = Number(db.meta('tick') ?? 0); if (!at || db.now() - at > 30_000) db.meta('tick', db.now()); } catch { /* the clock is a courtesy */ } } }; // a fresh mark is left alone, so a quiet tick writes nothing
+  const bound = async p => { try { return await withDeadline(() => p, pol('callTimeout'), 'call', undefined, 'transient', { late: true }); } finally { touchTick(db); } }; // a fresh mark is left alone, so a quiet tick writes nothing
   const configure = next => { ({ lanes = lanes, slots = slots, sideJobs = sideJobs, pools = pools, paused = paused, runbooks = runbooks } = next); reconfigured = true; db.wake(); };
   const proc = cfg.process ?? null;
   // The shared watcher: started on the first job and on each tick while the switch is on, so one that died is started again.
@@ -766,7 +768,7 @@ export function createController(db0, cfg) {
     const t = db.ticket(r.ticket) ?? { id: r.ticket };
     const where = placeRun(db, t, { remote: far, total: at.total, held: farWas, caps: caps(), run: r.id });
     if (!awayHost(where)) return 'kept';
-    const key = `handoff:${r.id}`;
+    const key = `handoff:${r.id}`, oldFailure = db.alarmed(key).count > 0; // an alarm from an earlier failed save: the run was pinned here already
     try { await adapters.agent.handOff({ run: r.id, ticket: db0.ticket(r.ticket) ?? { id: r.ticket }, db: db0 }); }
     catch (e) {
       if (e?.stays) { if (db.alarmed(key).count) db.clearAlarm(key); log(`${r.id} stays: ${e.message}`); return 'kept'; }
@@ -779,7 +781,11 @@ export function createController(db0, cfg) {
       // A failed save pins no run here while another place is free: it waits and the save is tried again; after 3 failed saves it goes on here, so a broken save never strands it.
       const tries = Number(db.kv(`${SAVE_TRIES}${r.id}`) ?? 0) + 1;
       db.kv(`${SAVE_TRIES}${r.id}`, tries);
-      return tries < 3 ? null : 'kept';
+      if (tries < 3 && !oldFailure) return null;
+      // A save that failed 3 times, or once more after an old failure, never pins the run here: its worktree goes and it starts again from the remote branch or main on the free place.
+      const gone = typeof adapters.agent?.restartFromMain === 'function' ? await adapters.agent.restartFromMain({ run: r.id, ticket: db0.ticket(r.ticket) ?? { id: r.ticket } }).then(() => true, () => false) : false;
+      if (!gone) return 'kept';
+      log(`${r.id} starts again from the remote main on ${where}: its work could not be saved`);
     }
     if (db.alarmed(key).count) db.clearAlarm(key);
     db.kvDelete(`${SAVE_TRIES}${r.id}`);
@@ -1050,6 +1056,8 @@ export function createController(db0, cfg) {
     // tick never waits for it: awaited here it held every start and resume for 2 minutes in each hour (live, 2026-12-25).
     try { watchSwitch(db0); } catch (e) { log(`limiter switch: ${e.message ?? e}`); } // an off switch that has reached its end clears its alarm
     slow('write-audit', () => auditWrites({ db: db0, hubs: adapters.githubs ?? [adapters.github], prefix: adapters.agent?.branchPrefix })).catch(e => log(`write audit: ${e.message ?? e}`));
+    // The audit that stores the PostHog record of the engine and the Mac app: filed when a counted repository has none (src/posthog-audit.mjs).
+    slow('posthog-audit', () => fileAudits({ db, tracker: adapters.tracker, repoInfo: rules.repoInfo, into: rules.filing?.alarms })).catch(e => log(`posthog audit: ${e.message ?? e}`));
     await gap('events');
     db.board(); // the tick's view of the board: its ticket, children and stop-sign lookups read it until a write changes the board
     await readEvents(null, () => gap('events-chunk'));

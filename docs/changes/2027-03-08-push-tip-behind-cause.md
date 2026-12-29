@@ -1,0 +1,1 @@
+A job on the other machine whose push git refuses with "a pushed branch tip is behind its remote counterpart" is now read as a moved branch, not as a push-check fault, and ends with its own cause, `push-tip-behind`, instead of unknown.

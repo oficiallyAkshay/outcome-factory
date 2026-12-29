@@ -94,11 +94,18 @@ export async function pinOne(slug, rel, kernel, limiter, fail = () => {}) {
       else {
         // A required check that died before any step ran (a runner that could not download an action) never recovers by itself: the pull request stays BLOCKED for good.
         // Each failed run of the pin branch is run again once (attempt 1 only), so a check that fails twice is named and a real fault is never retried every hour.
-        const runs = await gh(['run', 'list', '-R', slug, '--branch', branch, '--json', 'databaseId,conclusion,attempt', '--limit', '20']).then(r => JSON.parse(r), () => []);
-        const bad = (Array.isArray(runs) ? runs : []).filter(x => x.conclusion === 'failure' && Number(x.attempt ?? 1) === 1 && Number.isInteger(x.databaseId));
+        // The attempt number is not a field of `gh run list`: the Actions API gives it as run_attempt (a refused field once hid every rerun behind the catch).
+        const runs = await gh(['api', `repos/${slug}/actions/runs?branch=${encodeURIComponent(branch)}&per_page=20`]).then(r => JSON.parse(r)?.workflow_runs, () => []);
+        const bad = (Array.isArray(runs) ? runs : []).filter(x => x.conclusion === 'failure' && Number(x.run_attempt ?? 1) === 1 && Number.isInteger(x.id));
         let again = 0;
-        for (const x of bad) { try { await send(['run', 'rerun', String(x.databaseId), '-R', slug, '--failed'], `rerun:${x.databaseId}`); again++; } catch (e) { failed(why(e)); } }
-        if (again) failed(`${again} failed check run${again === 1 ? ' is' : 's are'} run again`);
+        for (const x of bad) { try { await send(['run', 'rerun', String(x.id), '-R', slug, '--failed'], `rerun:${x.id}`); again++; } catch (e) { failed(why(e)); } }
+        // A rerun that dies at "Set up job" again (an action that cannot be downloaded) leaves the pull request blocked for good: no check ever ran on it, and a rerun cannot change that.
+        // Such a pull request is closed with its branch, so the next pass opens a fresh one whose checks start new. A check that failed inside a step is a real fault and is only named.
+        const dead = async x => (await gh(['api', `repos/${slug}/actions/runs/${x.id}/jobs`]).then(r => JSON.parse(r)?.jobs, () => []) ?? []).some(j => j.conclusion === 'failure' && (j.steps ?? []).find(t => t.conclusion === 'failure')?.name === 'Set up job');
+        const stuck = [];
+        if (!again) for (const x of (Array.isArray(runs) ? runs : []).filter(x => x.conclusion === 'failure' && Number(x.run_attempt ?? 1) > 1 && Number.isInteger(x.id))) if (await dead(x)) stuck.push(x.id);
+        if (stuck.length) { if (await act(['pr', 'close', n, '-R', slug, '--delete-branch'])) failed('its check died before any step ran, again after a rerun; it is closed and a fresh one opens next pass'); }
+        else if (again) failed(`${again} failed check run${again === 1 ? ' is' : 's are'} run again`);
         else if (!reported) failed(`GitHub reads it as ${st}: its checks are not passing or never reported`);
       }
     }
