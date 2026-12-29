@@ -69,6 +69,9 @@ test('a suggestion that cannot be undone gives way to the first choice that can'
   assert.equal(pick.choice, 'Keep the old name');
   assert.match(pick.why, /Drop the table/);
   assert.equal(settleChoice({ class: 'other', suggestion: 'Rename it', choices: [{ label: 'Rename it', undoable: true, needsOwner: true }] }), null, 'a choice that needs the owner is never taken');
+  const look = { class: 'other', suggestion: 'Rename it', choices: CHOICES, look: true };
+  assert.equal(settleChoice({ ...look, need: { kind: 'step', step: 'design/ask' } }), null, 'the look of a design run is his');
+  assert.equal(settleChoice({ ...look, need: { kind: 'step', step: 'build/work' } }).choice, 'Rename it');
   assert.equal(settleChoice({ class: 'other', suggestion: 'x', choices: ['x', 'y'] }), null, 'no choice marked undoable: the owner is asked');
   assert.equal(settleChoice({ class: 'other', suggestion: 'Rename it', choices: CHOICES, commands: ['turn on Remote Login'] }), null, 'a hand step is his');
   assert.equal(settleChoice({ class: 'other', suggestion: 'Rename it', choices: CHOICES, attachments: [{ name: 'plan.md', hash: 'h', type: 'text/markdown' }] }), null, 'a report or plan is his');

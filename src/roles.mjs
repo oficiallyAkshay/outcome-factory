@@ -66,6 +66,16 @@ const NO_PICK = [
 ];
 // The line `Owner review: yes` outranks every sentence beside it: it is the one setting of who picks.
 export const reviewYes = t => /^\s*Owner review:\s*yes\b/im.test(unquoted(t?.body));
+// The ticket's own `Owner review:` line, 'yes' or 'no'; null with none.
+export const reviewLine = t => /^\s*Owner review:\s*(yes|no)\b/im.exec(unquoted(t?.body))?.[1].toLowerCase() ?? null;
+// A line `Restores: <the approved look or rule>` marks a small fix: it puts back a look the owner already approved, so it stays on the
+// build job and merges with no question about its look. One that names nothing does not count, and `Owner review: yes` outranks it. Pure.
+const NOTHING = /^(?:none|nothing|no|n\/a|na|tbd|-+|\?+|<[^>]*>)[.!]?$/i;
+export const restores = t => {
+  const named = /^\s*Restores:[ \t]*(.*)$/im.exec(String(t?.body ?? '').replace(/^\s*>.*$/gm, ''))?.[1].trim();
+  return !!named && /\p{L}/u.test(named) && !NOTHING.test(named);
+};
+export const smallFix = t => restores(t) && !reviewYes(t);
 export const rulesNoPick = t => { const s = unquoted(`${t?.title ?? ''}\n${t?.body ?? ''}`); return !reviewYes(t) && /\baudit/i.test(s) && NO_PICK.some(re => re.test(s)); };
 // Is this ticket kept from the owner-review role? Its own text rules no pick, or its parent's does (a schedule files the next round
 // of an audit from its parent) and its own text does not ask the owner.

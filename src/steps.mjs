@@ -22,7 +22,7 @@ import { withKey, withAfterRow, withoutLine, stampKeys, doneWhenDetail, tracked,
 import { coveredBy, linkLine, engineRepo } from './fixes.mjs';
 import { ENGINE_LINE_TICKET, unservedLines } from './filing-check.mjs';
 import { methodOf, kindOf, pathOf, methodFaults, runBody, ASK_METHOD, filesCheck } from './design-method.mjs';
-import { sealReview, judgeReview, pageTicket, pageFiles, pageFaults, PAGE_METHOD_BACK, matchFaults, MATCH_BACK, RELOOK_BACK, designYes, saidAfter, readSaid } from './design-gate.mjs';
+import { sealReview, judgeReview, pageTicket, pageFiles, pageFaults, PAGE_METHOD_BACK, matchFaults, MATCH_BACK, RELOOK_BACK, designYes, saidAfter, readSaid, designPath } from './design-gate.mjs';
 import { SCREEN } from './seen-build.mjs';
 import { screenLines, mockLines, hasMock } from './seen-build.mjs';
 import { seenLineFaults, settleSeen, SEEN_LINE_BACK } from './seen-review.mjs';
@@ -119,7 +119,7 @@ async function ownerYes(db, run, ticket, outputs, adapters, design, rules = {}) 
   if (design) {
     // Only a yes to a look this run shows, for a page a fresh reviewer passed (src/design-gate.mjs designYes).
     const yes = !again && (outputs.match.skipped || !matchFaults(outputs).length)
-      && await designYes(db, run, ticket.id, { sealed: outputs.seal.sealed, out: outputs.ask, complete });
+      && await designYes(db, run, ticket.id, { seal: outputs.seal, out: outputs.ask, complete });
     if (yes) {
       recordRun();
       await note(`look-yes:${ticket.id}:${id}`, `No merge question: you approved this look${yes.round ? ` on question ${yes.round}` : ''} (${yes.picked}), and nothing you wrote since asks for a change. ${what} merges.`);
@@ -167,7 +167,8 @@ export function builtins(adapters, rules = {}) {
   // A done ticket starts no agent: it never opens again (owner).
   const isDone = ({ db, ticket }) => db.ticket(ticket.id)?.stage === 'done';
   const unlanded = async ctx => {
-    if (isDone(ctx)) return false;
+    // A design audit changes no code: nothing it left is ever landed or checked.
+    if (isDone(ctx) || designPath(ctx.outputs) === 'audit') return false;
     if (landWait(ctx.db, ctx.run)) return true; // its agent just said that its checks run: nothing to ask GitHub
     const s = await stateOf(ctx);
     return !['merged', 'nothing'].includes(s.on) || (await openBefore({ ...ctx, adapters, pr: s.pr ?? null })).length > 0;
@@ -234,6 +235,8 @@ export function builtins(adapters, rules = {}) {
       const cwd = step.cwd ?? (await adapters.agent?.dir?.({ run, ticket }));
       return (await exec('sh', ['-c', step.command ?? 'true'], { cwd: cwd ?? undefined, env: { OF_TICKET: ticket.id }, timeout: timeoutOf(step) }).catch(content)).trim().slice(-2000);
     },
+    'design.audits': ({ outputs }) => designPath(outputs) === 'audit',
+    'design.draws': ({ outputs }) => designPath(outputs) !== 'audit',
     'design.pageTicket': ({ ticket }) => pageTicket(ticket),
     'design.pageChanged': async ctx => {
       const { run, ticket } = ctx;

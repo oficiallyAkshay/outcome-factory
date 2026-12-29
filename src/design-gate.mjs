@@ -14,8 +14,8 @@
 import { createHash } from 'node:crypto';
 import { keep } from './pictures.mjs';
 import { readWords, readKey, lastLook, refuses, looksOf, looksNamed, DECIDED, DECLINES, takeLabels, wordsOf, picturesOf } from './questions.mjs';
-import { asksLook } from './roles.mjs';
-import { auditTitle } from './audit-shape.mjs';
+import { asksLook, reviewLine, smallFix } from './roles.mjs';
+import { auditTitle, designAudit } from './audit-shape.mjs';
 import { screensOf } from './design-fan.mjs';
 
 export { asksLook };
@@ -24,6 +24,20 @@ export const DESIGN = 'design';
 export const isDesign = runbook => runbook?.id === DESIGN;
 // A design runbook that builds the pick and checks it. An older one does neither.
 export const landsChecked = runbook => !!runbook?.steps?.some(s => s.run === 'design.matched');
+// A design runbook as it ships now: it checks what it builds and it has the audit path. An older copy is replaced by the engine's.
+export const currentDesign = runbook => landsChecked(runbook) && runbook.steps.some(s => s.when === 'design.audits');
+// The path the brief picked: 'audit', 'change' or 'new'. Null for a brief with none (an older run), which draws as before.
+export const designPath = outputs => {
+  const p = String(outputs?.brief?.design?.path ?? '').trim().toLowerCase();
+  return ['audit', 'change', 'new'].includes(p) ? p : null;
+};
+export const auditStep = (runbook, step) => isDesign(runbook) && step?.id === 'audit';
+// Does a design audit's findings go to the owner as a pick? The nearest explicit `Owner review:` line, on the ticket or above it, says;
+// with none it is yes.
+export function designReview(db, ticket) {
+  for (let t = ticket, n = 0; t && n < 20; t = t.parent ? db.ticket(t.parent) : null, n++) { const line = reviewLine(t); if (line) return line; }
+  return 'yes';
+}
 // The job a look ticket takes: the config's `designJob`, else the design job whenever the install holds its runbook, so a board
 // that never set the key still runs the method (the live board ran none of it while the key stayed unset). Pure.
 export const designJobFor = (tracker, runbooks) => tracker?.designJob ?? (runbooks?.[DESIGN] ? DESIGN : null);
@@ -31,11 +45,13 @@ export const designJobFor = (tracker, runbooks) => tracker?.designJob ?? (runboo
 // merged over the stored one, with the runs it has had. Null when it already has another job, a `job:` label, a run, or the board has
 // no design runbook. Pure.
 // `kept`: an earlier read said this ticket is look work (src/look-route.mjs), which holds after runs too.
-export function lookJobOf(t, { tracker, runbooks, runs = [], kept = false } = {}) {
+export function lookJobOf(t, { tracker, runbooks, runs = [], kept = false, kids = () => false } = {}) {
   const design = designJobFor(tracker, runbooks), dflt = tracker?.defaultJob ?? 'build';
   if (!design || t?.job !== dflt || (t.labels ?? []).some(l => String(l).startsWith('job:'))) return null;
-  // An audit keeps the default job whatever its `Owner review:` line says: its findings are the work, not a drawing.
-  return (kept || (!runs.length && asksLook(t))) && !auditTitle(t) ? design : null;
+  // One audit of a design runs the design job's audit step. Any other audit keeps the default job whatever its `Owner review:` line
+  // says: its findings are the work, not a drawing.
+  if (!runs.length && designAudit(t, tracker?.designSkill) && !kids()) return design;
+  return (kept || (!runs.length && asksLook(t))) && !auditTitle(t) && !smallFix(t) ? design : null;
 }
 export const DROP_AFTER = 3; // failed reviews of one direction: it is dropped and a new idea is drawn
 
@@ -56,9 +72,21 @@ export function faultsOf(value, outputs) {
 const faultLines = (value, outputs) => faultsOf(value, outputs).map(f => (f.screen ? `${f.screen}: ${f.text}` : f.text));
 
 // What the brief step must hold, each part named when it is missing.
-export function briefFaults(outputs) {
-  const d = partOf(outputs, 'brief'), b = d.brief && typeof d.brief === 'object' ? d.brief : {};
-  const lack = [!list(b.rules).length && 'the design rules it read', !list(b.approved).length && 'the approved work it studied', !text(b.platform) && 'the platform standard'].filter(Boolean);
+// The screens of a change that lack today's saved page or its picture. A screen the ticket makes new says `new` and needs neither.
+export function todayGaps(outputs) {
+  const today = [].concat(partOf(outputs, 'brief').today ?? []).filter(t => t && typeof t === 'object');
+  const done = t => t.new === true || (text(t.page) && text(t.picture));
+  const screens = screensOf(outputs);
+  if (!screens.length) return today.length && today.every(done) ? [] : ['each screen to change'];
+  return screens.filter(s => !today.some(t => t.screen === s.id && done(t))).map(s => s.id);
+}
+// `page`: the brief of a page change inside a build, which has no path. An audit draws nothing, so it needs no approved work, but it
+// needs the screens it opens; a change of a screen needs the pictures of today's screen.
+export function briefFaults(outputs, { page = false } = {}) {
+  const d = partOf(outputs, 'brief'), b = d.brief && typeof d.brief === 'object' ? d.brief : {}, path = page ? null : designPath(outputs);
+  const lack = [!list(b.rules).length && 'the design rules it read', path !== 'audit' && !list(b.approved).length && 'the approved work it studied', !text(b.platform) && 'the platform standard',
+    path === 'audit' && !screensOf(outputs).length && 'the list of screens',
+    path === 'change' && todayGaps(outputs).length && `the saved page and picture of today's screen (design.today) for ${todayGaps(outputs).join(', ')}`].filter(Boolean);
   return lack.length ? [`the brief lacks ${lack.join(', ')}`] : [];
 }
 
@@ -72,6 +100,15 @@ export function boardFaults(outputs) {
 // The picture hashes a question names, from its choices (a choice may carry several screens).
 export const hashesOf = (choices = []) => (choices ?? []).flatMap(c => [c?.image, ...(c?.images ?? []).map(x => x?.image)]).filter(Boolean);
 
+// A crop of a reviewed picture (the ask step cuts each option to the part that changes) has its own hash: it counts as reviewed
+// when it is named `<reviewed name>-crop` or `<reviewed name>-<part>-crop`. Only names the seal kept are read. The question and the
+// owner's yes to it (designYes) read this one rule, so a yes to a question the engine let through always counts.
+const stemsOf = seal => (seal?.names ?? []).map(n => String(n).replace(/\.\w+$/, ''));
+function cropOf(seal, name) {
+  const m = /^(.+?)-crop$/.exec(String(name ?? '').replace(/\.\w+$/, '')), bare = m && m[1].replace(/-\d+$/, '');
+  return !!m && stemsOf(seal).some(t => [m[1], bare].some(x => x === t || x.startsWith(`${t}-`)));
+}
+
 // The faults that keep a look question from the owner: [] when the run holds the brief, the board and a passed review of exactly
 // these pictures. `names`: picture hash -> file name, for the message.
 export function designFaults(outputs, hashes, names = new Map()) {
@@ -80,10 +117,7 @@ export function designFaults(outputs, hashes, names = new Map()) {
   if (!seal?.pass || !Array.isArray(seal.sealed)) out.push('no passed review by a fresh agent that did not draw the pictures');
   else {
     const sealed = new Set(seal.sealed);
-    // A crop of a reviewed picture (the ask step cuts each option to the part that changes) has its own hash: it counts as reviewed
-    // when it is named `<reviewed name>-crop` or `<reviewed name>-<part>-crop`. Only names the seal kept are read.
-    const stems = (seal.names ?? []).map(n => String(n).replace(/\.\w+$/, ''));
-    const crop = h => { const base = (names.get(h) ?? '').replace(/\.\w+$/, ''); const m = /^(.+?)-crop$/.exec(base); const bare = m && m[1].replace(/-\d+$/, ''); return !!m && stems.some(t => [m[1], bare].some(x => x === t || x.startsWith(`${t}-`))); };
+    const stems = stemsOf(seal), crop = h => cropOf(seal, names.get(h));
     const loose = [...new Set(hashes)].filter(h => !sealed.has(h) && !crop(h));
     if (!hashes.length) out.push('the question shows none of the reviewed pictures');
     if (loose.length) {
@@ -104,7 +138,7 @@ export const ASK_DESIGN = (faults, q = '') => `The engine did not show the owner
 
 // The one line the owner reads under a look question: which steps ran and which did not, with the reason.
 export function stepsLine(outputs = {}, runbook = null) {
-  const ids = (runbook?.steps ?? []).map(s => s.id).filter(id => !['judged', 'ask', 'report', 'look', 'land', 'landed', 'build', 'check', 'match', 'matched', 'deployed'].includes(id));
+  const ids = (runbook?.steps ?? []).map(s => s.id).filter(id => !['audit', 'judged', 'ask', 'report', 'look', 'land', 'landed', 'build', 'check', 'match', 'matched', 'deployed'].includes(id));
   const ran = ids.filter(id => outputs[id] && !outputs[id].skipped);
   const miss = ids.filter(id => !ran.includes(id));
   const reviews = outputs.seal?.rounds ?? 1;
@@ -193,13 +227,14 @@ function quotedPick(said, out) {
 }
 
 // Did the owner say yes to a look this run shows? { round, picked }, or null. The one answer for a design run. His yes is an answer to
-// a look question whose pictures this run's review sealed (`sealed`), or his own words that the ask step quotes (`out`). Either way
+// a look question whose pictures this run's review sealed (`seal`) or crops of them, or his own words that the ask step quotes (`out`). Either way
 // all he wrote after it is read, and only GO keeps it.
-export async function designYes(db, run, ticket, { sealed, out, complete }) {
+export async function designYes(db, run, ticket, { seal, out, complete }) {
   const v = await lookVerdict(db, ticket, complete);
   if (v?.verdict === 'go') {
     const shown = picturesOf(v.q).slice(0, hashesOf(v.q.choices).length).map(p => p.image);
-    if (shown.length && shown.every(h => sealed?.includes(h))) return { round: v.round, picked: v.picked || v.words.slice(0, 200) };
+    const names = new Map((v.q.attachments ?? []).map(a => [a.hash, a.name]));
+    if (shown.length && shown.every(h => seal?.sealed?.includes(h) || cropOf(seal, names.get(h)))) return { round: v.round, picked: v.picked || v.words.slice(0, 200) };
   }
   const said = ownerSaid(db, ticket), quoted = quotedPick(said, out);
   if (!quoted || (v && quoted.at < v.at)) return null;
@@ -337,7 +372,7 @@ export function pageFaults(outputs) {
   const rev = partOf(outputs, 'pagereview');
   // The brief may come from the brief step or, when the ticket text named no page, from the reviewer.
   const o = { ...outputs, brief: outputs?.pagebrief?.design ? outputs.pagebrief : outputs?.pagereview };
-  const out = [...briefFaults(o), ...boardFaults(o)];
+  const out = [...briefFaults(o, { page: true }), ...boardFaults(o)];
   const faults = faultLines(rev.faults, o);
   if (rev.pass !== true) out.push(`the review by a fresh agent did not pass${faults.length ? `: ${faults.join('; ')}` : ''}`);
   return out;

@@ -94,11 +94,12 @@ for (const [text, more] of [['Skip', []], [null, [{ label: 'No, keep the current
   assert.ok(w.ran.includes('land'), w.ran.join());
 });
 
-test('a look the engine picked for the owner is no yes: the merge is asked', async () => {
+test('the engine never picks a look for the owner: an undoable one still waits for him, and nothing is built', async () => {
   const w = world({ undoable: true });
   await w.go();
-  assert.equal(merges(w.db), 1);
-  assert.ok(!w.ran.includes('land'));
+  assert.equal(w.db.openQuestion('D')?.round, 1);
+  assert.equal(w.db.entries('D', 'decision').length, 0);
+  assert.ok(!w.ran.includes('build') && !w.ran.includes('land'), w.ran.join());
 });
 
 test('words the agent quotes are no yes once the owner asked for a change after them', async () => {

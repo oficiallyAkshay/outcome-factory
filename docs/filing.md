@@ -318,6 +318,16 @@ one the tracker refuses raises one alarm that names it and the reason, and is tr
 
 A ticket takes the default job unless a `job:` label names another. A ticket whose text asks a person to pick or approve a look takes the design job. So does any other ticket of the default job whose text names a page, when the engine reads that it changes what a person sees: it reads the title and body once, before the first step. Write a `job:` label to keep such a ticket on the job it names ([the design runbook](reference/runbook.md#the-design-runbook)).
 
+A ticket with a line `Restores: <the approved look or rule>` is a small fix. It stays on the default job and merges with no question about its look, unless it says `Owner review: yes`. A new look is a design ticket.
+
+## Findings of a design audit
+
+- One ticket for each root cause. File the fewest tickets, with no duplicates.
+- A shared part that is wrong on many screens is one ticket that lists every screen.
+- Several faults on one screen are one ticket for that screen.
+- Small leftovers are one ticket for each audit.
+- Every ticket has a picture and the lines `Screen:`, `State:`, `Width:` and `Right:` (what right looks like).
+
 ## A ticket's priority
 
 A plan ticket may carry `"priority"`: `urgent`, `high`, `medium` or `low`. The door sets it in the write that makes the ticket, so an

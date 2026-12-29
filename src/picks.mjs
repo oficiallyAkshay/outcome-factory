@@ -10,6 +10,8 @@ import { doneWhenDetail } from './stage.mjs';
 import { ask } from './questions.mjs';
 import { isRef, seen, paired, ASK_PAIR } from './pictures.mjs';
 import { isPickGated } from './roles.mjs';
+import { attachShots, shotsFor } from './attachments.mjs';
+import { DESIGN } from './design-gate.mjs';
 import { NO_CHANGE } from '../adapters/github.mjs';
 import { documentsOf, textOf } from './documents.mjs';
 import { question } from './until.mjs';
@@ -38,6 +40,8 @@ const doneOf = d => (Array.isArray(d) ? d : typeof d === 'string' ? [d] : []).ma
 // each choice changes for him. A part left out stays out.
 const askFieldsOf = f => Object.fromEntries(['question', 'decides', 'ifFix', 'ifKeep', 'suggestion'].filter(k => typeof f[k] === 'string' && f[k].trim()).map(k => [k, f[k].trim()]));
 
+// The fields of a design finding, and the line of each in its ticket. The first four are required of a design audit.
+export const LOOK_FIELDS = [['screen', 'Screen'], ['state', 'State'], ['width', 'Width'], ['right', 'Right'], ['restores', 'Restores']];
 // The findings of a result: its `findings` list, and nothing in its prose.
 export function findingsOf(out) {
   if (Array.isArray(out?.findings)) {
@@ -47,7 +51,10 @@ export function findingsOf(out) {
       ...(typeof f.image === 'string' && f.image.trim() ? { image: f.image.trim() } : {}), ...(shotsOf(f).length ? { images: shotsOf(f) } : {}), ...(typeof f.visible === 'boolean' ? { visible: f.visible } : {}), ...(typeof f.needsOwner === 'boolean' ? { needsOwner: f.needsOwner } : {}), ...(typeof f.shows === 'string' && f.shows.trim() ? { shows: f.shows.trim() } : {}), ...(Number.isInteger(f.rank) ? { rank: f.rank } : {}),
       ...askFieldsOf(f),
       ...(f.problem ? { plain: String(f.problem).trim() } : {}), ...((f.detail ?? f.evidence) ? { detail: String(f.detail ?? f.evidence).trim() } : {}),
-      text: [f.problem, (f.detail ?? f.evidence) && `Evidence: ${f.detail ?? f.evidence}`].filter(Boolean).join(' ').trim() || String(f.title ?? '').trim() })).filter(f => f.key);
+      ...Object.fromEntries(LOOK_FIELDS.filter(([k]) => String(f[k] ?? '').trim()).map(([k]) => [k, String(f[k]).trim()])),
+      // A design finding's screen, state, width and what right looks like go into its text, so they reach the filed ticket.
+      text: [[f.problem, (f.detail ?? f.evidence) && `Evidence: ${f.detail ?? f.evidence}`].filter(Boolean).join(' ').trim() || String(f.title ?? '').trim(),
+        ...LOOK_FIELDS.filter(([k]) => String(f[k] ?? '').trim()).map(([k, name]) => `${name}: ${String(f[k]).trim()}`)].join('\n') })).filter(f => f.key);
   }
   return [];
 }
@@ -281,7 +288,8 @@ export async function filePicks(db, adapters, rules, ticket, round, question, a,
   const children = keys.map(k => by.get(k)).filter(Boolean).map(p => {
     const repo = chosen[p.key] ?? p.repo ?? ticket.repo ?? null; // the owner's answer, else the finding's own repository, else the ticket's
     if (known && p.repo && !chosen[p.key] && !known.includes(p.repo)) throw Object.assign(new Error(`file under which repository? ${p.repo} is not in the config`), { needRepo: { key: p.key, title: p.title || p.key, repo: p.repo, known } });
-    return { key: p.key, title: p.title || p.key, body: p.text, done: p.done, repo, ...(Number.isInteger(p.line) ? { line: p.line } : {}) };
+    const shots = ticket.job === DESIGN ? shotsFor(p) : [];
+    return { key: p.key, title: p.title || p.key, body: p.text, done: p.done, repo, ...(Number.isInteger(p.line) ? { line: p.line } : {}), ...(shots.length ? { shots } : {}) };
   });
   if (other) children.push({ key: 'else', title: clip(other.split('\n')[0], 100), body: other, repo: ticket.repo ?? null });
   if (!children.length) return [];
@@ -295,6 +303,7 @@ export async function filePicks(db, adapters, rules, ticket, round, question, a,
   }
   const r = await fileTree(db, adapters, rules, { key: `pick:${ticket.id}:${round}`, parent, line, source: ticket.id, answer: answerText,
     approved: true, plan: picksPlan({ auditTitle: ticket.title ?? ticket.id, findings: children, prefs: preferencesFor(rules, db, ticket, ['audit-pick']) }) });
+  for (const id of r.all) attachShots(db, id, children);
   return r.children;
 }
 
