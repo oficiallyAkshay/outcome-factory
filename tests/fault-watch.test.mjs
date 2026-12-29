@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { holdReason } from '../src/router.mjs';
-import { watchFix, endFix, earlyReason, confirmation, closedEarly, closedEarlyList, landingFixReturns, LANDING_LOOK_MS, endOf, closeReason, mergeOf, freeKey, reopenAgain } from '../src/fault-watch.mjs';
+import { watchingLabel, watchFix, endFix, earlyReason, confirmation, closedEarly, closedEarlyList, landingFixReturns, endHeldFixes, LANDING_LOOK_MS, endOf, closeReason, mergeOf, freeKey, notePassesAll, fixesStayedGone } from '../src/fault-watch.mjs';
 import { faultTestFault, parseResult } from '../adapters/agent/result.mjs';
 import { DEFAULT_POLICY } from '../src/policy.mjs';
 
@@ -36,7 +36,7 @@ test('a merged fix stays open and its broken ticket waits until the engine holds
   assert.ok(mergeOf(b.db, 'F'));
   assert.equal(b.hub.started ?? 0, 0, 'a release holds the commit: none is started');
   assert.deepEqual(holdReason(b.db, b.db.ticket('B'))?.open, ['F'], 'the engine 1.2.0 is older than the release 1.3.0');
-  assert.equal(await b.look({ version: '1.3.0' }), false, 'still watching');
+  assert.equal(await b.look({ version: '1.3.0' }), true, 'held: the fix ends at once, with no pass and no wait');
   assert.equal(b.db.kv(freeKey('F')), '1');
   assert.equal(holdReason(b.db, b.db.ticket('B')), null, 'free right after');
 });
@@ -61,51 +61,35 @@ test('a fix in another repository holds once merged and deployed, and a checkout
   assert.equal(c.db.kv(freeKey('F')), '1');
 });
 
-test('confirmed only after a pass plus the quiet hours with the named test among the merged files', async () => {
-  // quiet alone: no pass
-  let b = board(); await b.look({ foreign: true }); b.tick(30 * HOUR);
-  assert.equal(await b.look({ foreign: true }), false); assert.ok(confirmation(b.db, 'F', { now: b.at() }).miss.includes('no pass of the broken step'));
-  // a pass alone: no quiet time
-  b = board(); await b.look({ foreign: true }); b.tick(HOUR); pass(b);
-  assert.equal(await b.look({ foreign: true }), false); assert.ok(confirmation(b.db, 'F', { now: b.at() }).miss.includes('the quiet time has not passed'));
-  // a pass and quiet, but the test is not among the merged files
-  b = board({ files: ['src/other.mjs'] }); await b.look({ foreign: true }); b.tick(HOUR); pass(b); await b.look({ foreign: true }); b.tick(25 * HOUR);
-  assert.equal(await b.look({ foreign: true }), false); assert.ok(confirmation(b.db, 'F', { now: b.at() }).miss.includes('the named test is not among the merged files'));
-  // a pass, the quiet hours and the test: confirmed, one comment
-  b = board(); await b.look({ foreign: true }); b.tick(HOUR); pass(b); await b.look({ foreign: true }); b.tick(25 * HOUR);
+test('a fix the running engine holds ends confirmed at the next look with no pass and no wait, when the named test is among the merged files', async () => {
+  // the test is not among the merged files: held, but not confirmed
+  let b = board({ files: ['src/other.mjs'] });
+  assert.equal(await b.look({ foreign: true }), false); assert.ok(confirmation(b.db, 'F').miss.includes('the named test is not among the merged files'));
+  // merged and held, no pass, no time passed: confirmed at the first look, with one comment
+  b = board();
   assert.equal(await b.look({ foreign: true }), true);
   assert.equal(endOf(b.db, 'F').body.read.reason, 'confirmed');
-  assert.equal(b.comments.length, 1); assert.match(b.comments[0][1], /Confirmed.*25 hours.*1 pass/);
+  assert.equal(b.comments.length, 1); assert.match(b.comments[0][1], /Confirmed.*holds it/);
+  assert.equal(b.db.kv(freeKey('F')), '1', 'the broken ticket and the outcome are free the same moment');
+  // not held yet: the card says what it waits for
+  b = board({ release: '1.3.0' });
+  assert.equal(await b.look(), false); assert.equal(watchingLabel(b.db, 'F'), 'Waiting for the running engine to hold the fix');
+  assert.equal(await b.look({ version: '1.3.0' }), true); assert.equal(watchingLabel(b.db, 'F'), null);
 });
 
-test('the same fault on a holding version blocks confirming; on a version without the fix it changes nothing', async () => {
-  const b = board(); await b.look({ foreign: true }); b.tick(HOUR); pass(b); await b.look({ foreign: true });
-  const before = b.at(); b.tick(2 * HOUR);
-  // a record from before the engine held the fix is no matter; this one is after
+test('the fix of a fault ends once it is live, so the outcome that hit the fault can finish', async () => {
+  const b = board();
+  b.db.lines('O');
+  assert.equal(await b.look({ foreign: true }), true, 'the deploy wait of the fix ends');
+  assert.equal(endOf(b.db, 'F').body.read.reason, 'confirmed');
+  assert.equal(holdReason(b.db, b.db.ticket('B')), null, 'the broken ticket no longer waits on the fix');
+});
+
+test('the same fault on a version that holds the fix is a miss of the confirmation and an early close', async () => {
+  const b = board(); await b.look({ foreign: true }); b.tick(HOUR);
   b.db.addEntry({ ticket: 'B', kind: 'fault', key: 'fault:B#3:build/merged:0', body: { ...REC, ticket: 'B', run: 'B#3' } });
-  b.tick(25 * HOUR);
-  assert.equal(await b.look({ foreign: true }), false);
-  assert.ok(before < b.at());
-  assert.ok(confirmation(b.db, 'F', { now: b.at() }).miss.some(m => /same fault came again/.test(m)));
-});
-
-test('no pass for 7 days: unconfirmed, cancelled and never done; a later same fault opens it again; the owner reopens nothing', async () => {
-  const b = board(); await b.look({ foreign: true });
-  b.tick(6 * DAY); assert.equal(await b.look({ foreign: true }), false);
-  b.tick(2 * DAY); assert.equal(await b.look({ foreign: true }), true);
-  assert.equal(closeReason(b.db, 'F'), 'unconfirmed');
-  assert.equal(b.db.ticket('F').intent, 'cancelled');
-  assert.notEqual(b.db.ticket('F').stage, 'done');
-  assert.match(b.comments.at(-1)[1], /Unconfirmed: the broken step did not run/);
-  b.tick(HOUR); b.db.addEntry({ ticket: 'B', kind: 'fault', key: 'fault:B#9:build/merged:0', body: { ...REC, ticket: 'B', run: 'B#9' } });
-  assert.equal(reopenAgain(b.db, null), 1);
-  assert.equal(b.db.ticket('F').intent, 'open');
-  assert.equal(endOf(b.db, 'F'), null);
-  // the owner's cancel: no engine reason, nothing reopened
-  const c = board(); await c.look({ foreign: true }); c.db.setIntent('F', 'cancelled');
-  assert.equal(closeReason(c.db, 'F'), 'cancelled-by-owner');
-  c.tick(HOUR); c.db.addEntry({ ticket: 'B', kind: 'fault', key: 'fault:B#9:build/merged:0', body: { ...REC, ticket: 'B', run: 'B#9' } });
-  assert.equal(reopenAgain(c.db, null), 0);
+  assert.ok(confirmation(b.db, 'F').miss.some(m => /same fault came again/.test(m)));
+  assert.equal(earlyReason(b.db, 'F'), 'fault-returned');
 });
 
 test('a fix with no pull request closes as duplicate when its result names the ticket that holds the change, else unconfirmed at once', async () => {
@@ -119,53 +103,34 @@ test('a fix with no pull request closes as duplicate when its result names the t
   assert.equal(u.db.ticket('F').intent, 'cancelled');
 });
 
-test('--closed-early reads 1 for each of its four parts', async () => {
-  const confirmedFix = async b => { await b.look({ foreign: true }); b.tick(HOUR); pass(b); await b.look({ foreign: true }); b.tick(25 * HOUR); assert.equal(await b.look({ foreign: true }), true); b.db.setIntent('F', 'closed'); };
-  // no fix confirmed yet is no wrongly closed fix
-  assert.equal(closedEarly(board().db), 0);
-  // 1: done since the first confirmed one, but not confirmed and with no typed reason
-  let b = board(); await confirmedFix(b);
-  b.db.upsertTicket({ id: 'H', source: 's', job: 'build', intent: 'closed', parent: 'O', title: 'Fix 2' });
-  b.db.addEntry({ ticket: 'O', kind: 'made', key: 'diagnose:B-3:x', body: { id: 'H' } });
-  assert.equal(closedEarly(b.db, { now: b.at() }), 1);
-  // 2: a confirmed fix whose same fault came again on a holding version and is not open again
-  b = board(); await confirmedFix(b); b.tick(HOUR);
+test('--closed-early lists a fix whose fault came again and a ticket that still waits, and not a fix with no pass', async () => {
+  const closedFix = async b => { await b.look({ foreign: true }); b.db.setIntent('F', 'closed'); };
+  // no pass, no quiet time: not listed
+  let b = board(); await closedFix(b);
+  assert.deepEqual(closedEarlyList(b.db), []);
+  // a fix that merged with no named test among its files is closed wrongly
+  b = board({ files: ['src/other.mjs'] }); await b.look({ foreign: true }); b.db.setIntent('F', 'closed');
+  assert.deepEqual(closedEarlyList(b.db), [{ id: 'F', reason: 'not-confirmed' }]);
+  // a closed fix whose same fault came again and is not open again
+  b = board(); await closedFix(b); b.tick(HOUR);
   b.db.addEntry({ ticket: 'B', kind: 'fault', key: 'fault:B#7:build/merged:0', body: { ...REC, ticket: 'B', run: 'B#7' } });
-  assert.equal(closedEarly(b.db, { now: b.at() }), 1);
-  // 3: an unconfirmed fix that has a pass entry
-  b = board(); await confirmedFix(b);
-  b.db.upsertTicket({ id: 'U', source: 's', job: 'build', intent: 'cancelled', parent: 'O', title: 'Fix 3' });
-  b.db.addEntry({ ticket: 'O', kind: 'made', key: 'diagnose:B-4:x', body: { id: 'U' } });
-  b.db.addEntry({ ticket: 'U', kind: 'note', key: 'faultend:U', body: { text: 'u', read: { reason: 'unconfirmed', at: b.at() } } });
-  b.db.addEntry({ ticket: 'U', kind: 'note', key: 'faultpass:U:r1', body: { text: 'p', read: { at: b.at() } } });
-  assert.equal(closedEarly(b.db, { now: b.at() }), 1);
-  // 4: a ticket still waiting on a fix the running engine holds 
-  b = board(); await confirmedFix(b);
+  assert.deepEqual(closedEarlyList(b.db), [{ id: 'F', reason: 'fault-returned' }]);
+  // a ticket still waiting on a fix the running engine holds
+  b = board(); await closedFix(b);
   b.db.upsertTicket({ id: 'W', source: 's', job: 'build', intent: 'open', parent: 'O', title: 'Fix 4' });
   b.db.addEntry({ ticket: 'O', kind: 'made', key: 'diagnose:B-5:x', body: { id: 'W' } });
-  // the running engine holds W (its entry), but the flag the router reads is not set: the ticket C still waits on it
   b.db.addEntry({ ticket: 'W', kind: 'note', key: 'faultheld:W', body: { text: 'held', read: { version: '1.2.0' } } });
   b.db.upsertTicket({ id: 'C', source: 's', job: 'build', intent: 'open', parent: 'O', title: 'Waits', blockers: ['W'] });
-  assert.equal(closedEarly(b.db, { now: b.at() }), 1);
+  assert.equal(closedEarly(b.db), 1);
   b.db.kv(freeKey('W'), '1');
-  assert.equal(closedEarly(b.db, { now: b.at() }), 0, 'with the flag the router frees the ticket');
+  assert.equal(closedEarly(b.db), 0, 'with the flag the router frees the ticket');
 });
 
-test('a fix closed before 24 hours after the pass, or before its step ran, is refused and listed with its typed reason', async () => {
-  // the step never ran: confirming is refused, the fix stays open
-  let b = board(); await b.look({ foreign: true }); b.tick(30 * HOUR);
-  assert.equal(await endFix(b.db, null, 'F', 'confirmed', 'x', { now: b.at() }), false);
+test('a fix is refused as confirmed before the running engine holds it', async () => {
+  const b = board(); await b.look();
+  assert.equal(await endFix(b.db, null, 'F', 'confirmed', 'x'), false);
   assert.equal(endOf(b.db, 'F'), null);
-  assert.equal(earlyReason(b.db, 'F', { now: b.at() }), 'step-never-ran');
-  // a pass but under the quiet hours
-  b = board(); await b.look({ foreign: true }); b.tick(HOUR); pass(b); await b.look({ foreign: true }); b.tick(2 * HOUR);
-  assert.equal(await endFix(b.db, null, 'F', 'confirmed', 'x', { now: b.at() }), false);
-  assert.equal(earlyReason(b.db, 'F', { now: b.at() }), 'under-quiet-hours');
-  // a fix done anyway after one confirmed fix is listed with its id and reason
-  const ok = board(); await ok.look({ foreign: true }); ok.tick(HOUR); pass(ok); await ok.look({ foreign: true }); ok.tick(25 * HOUR); await ok.look({ foreign: true }); ok.db.setIntent('F', 'closed');
-  ok.db.upsertTicket({ id: 'H', source: 's', job: 'build', intent: 'closed', parent: 'O', title: 'Fix 2' });
-  ok.db.addEntry({ ticket: 'O', kind: 'made', key: 'diagnose:B-3:x', body: { id: 'H' } });
-  assert.deepEqual(closedEarlyList(ok.db, { now: ok.at() }), [{ id: 'H', reason: 'step-never-ran' }]);
+  assert.equal(earlyReason(b.db, 'F'), 'not-confirmed');
 });
 
 test('the result of a fault fix gives faultTest, in a file the change holds', () => {
@@ -231,5 +196,80 @@ test('--closed-early counts done fault fixes with no end record also when no fix
   const b = board();
   b.db.setIntent('F', 'closed');
   assert.equal(b.db.ticket('F').stage, 'done');
-  assert.deepEqual(closedEarlyList(b.db, { now: b.at() }), [{ id: 'F', reason: 'step-never-ran' }]);
+  assert.deepEqual(closedEarlyList(b.db), [{ id: 'F', reason: 'not-confirmed' }]);
+});
+
+// Passes on other tickets: a run of any ticket that completed the broken step after the engine held the fix counts once.
+const other = (b, n) => { for (let i = 0; i < n; i++) { const id = `X${i}`; if (!b.db.ticket(id)) b.db.upsertTicket({ id, source: 's', job: 'build', intent: 'open', parent: 'O', title: id }); pass2(b, id, `${id}#r`); b.tick(1000); } };
+const pass2 = (b, ticket, run) => { b.db.startRun({ id: run, ticket, job: 'build' }); b.db.setStep(run, 'build/merged', 'done', {}); };
+
+test('passes of a closed fix are recorded with no open ticket and no run, on any ticket', async () => {
+  const b = board(); await b.look({ foreign: true }); b.tick(HOUR);
+  assert.equal(endOf(b.db, 'F').body.read.reason, 'confirmed');
+  other(b, 3);
+  assert.equal(notePassesAll(b.db), 3);
+  assert.equal(b.db.keyed('faultpass:F:').length, 3);
+  assert.equal(notePassesAll(b.db), 0, 'looked at once an hour');
+  b.tick(2 * HOUR); other(b, 1);
+  assert.equal(notePassesAll(b.db), 0, 'a run already written is written once');
+});
+
+// The proof of the line: closed fixes in a row whose broken step ran again with no return of the fault.
+function fixTicket(b, id, { pass = true, closed = true } = {}) {
+  b.db.upsertTicket({ id, source: 's', job: 'build', intent: 'open', parent: 'O', title: id });
+  b.db.addEntry({ ticket: 'O', kind: 'made', key: `diagnose:${id}:x`, body: { id } });
+  b.db.addEntry({ ticket: 'B', kind: 'fault', key: `fault:${id}:1`, body: { ...REC, ticket: 'B', fix: id, code: `c-${id}`, place: { file: `src/${id}.mjs`, function: 'x' } } });
+  b.db.addEntry({ ticket: id, kind: 'note', key: `faultmerged:${id}`, body: { text: 'm', read: { commit: 'c', files: [], foreign: true, at: b.at() } } });
+  b.db.addEntry({ ticket: id, kind: 'note', key: `faultheld:${id}`, body: { text: 'h', read: { version: '1.2.0' } } });
+  if (closed) b.db.addEntry({ ticket: id, kind: 'note', key: `faultend:${id}`, body: { text: 'e', read: { reason: 'confirmed', at: b.at() } } });
+  if (pass) b.db.addEntry({ ticket: id, kind: 'note', key: `faultpass:${id}:r`, body: { text: 'p', read: { at: b.at() + 1 } } });
+  b.tick(10);
+}
+test('the proof counts only closed fixes whose broken step ran again with no return, ignores untested ones and goes to 0 on a return', () => {
+  const b = board();
+  b.db.addEntry({ ticket: 'F', kind: 'note', key: 'faultmerged:F', body: { text: 'm', read: { commit: 'c', files: [], at: b.at() } } });
+  assert.equal(fixesStayedGone(b.db), 0, 'a fix that is not closed and has no pass counts nothing');
+  fixTicket(b, 'G1'); fixTicket(b, 'G2');
+  assert.equal(fixesStayedGone(b.db), 2);
+  fixTicket(b, 'G3', { pass: false });
+  assert.equal(fixesStayedGone(b.db), 2, 'a fix whose step has not run again is not counted and does not reset');
+  fixTicket(b, 'G4');
+  assert.equal(fixesStayedGone(b.db), 3);
+  b.tick(HOUR);
+  b.db.addEntry({ ticket: 'B', kind: 'fault', key: 'fault:B#9:build/merged:0', body: { ...REC, ticket: 'B', run: 'B#9', code: 'c-G2', place: { file: 'src/G2.mjs', function: 'x' } } });
+  assert.equal(fixesStayedGone(b.db), 0, 'a return of the fault sets the count to 0');
+  fixTicket(b, 'G5');
+  assert.equal(fixesStayedGone(b.db), 1, 'it counts again from the next fix');
+});
+
+// A fix stored in the old shape (the rule that closed after clean passes or quiet hours): merged, maybe held, with the test named, and no end.
+const oldShape = (b, { held = false, release = null } = {}) => {
+  b.db.addEntry({ ticket: 'F', kind: 'note', key: 'faultmerged:F', body: { text: 'm', read: { commit: 'abc123', files: [TEST.file], foreign: false, at: b.at() } } });
+  b.db.addEntry({ ticket: 'F', kind: 'note', key: 'faulttest:F', body: { text: 't', read: TEST } });
+  if (release) b.db.addEntry({ ticket: 'F', kind: 'note', key: 'faultrel:F', body: { text: 'r', read: { version: release } } });
+  if (held) b.db.addEntry({ ticket: 'F', kind: 'note', key: 'faultheld:F', body: { text: 'h', read: { version: '1.2.0' } } });
+  b.tick(10);
+};
+const sweep = (b, extra = {}) => endHeldFixes(b.db, { tracker: b.tracker, github: b.hub }, { version: '1.2.0', holds: async () => false, ...extra });
+
+test('a fix stored in the old shape moves to the new one at the first look, in each of the four states', async () => {
+  // merged and held: ends at the first look, with no pass and no wait
+  let b = board(); oldShape(b, { held: true });
+  assert.equal(await sweep(b), 1); assert.equal(endOf(b.db, 'F').body.read.reason, 'confirmed'); assert.equal(b.db.kv(freeKey('F')), '1');
+  assert.equal(await sweep(b), 0, 'ends once');
+  // merged, not yet held: waits, then ends once the engine holds it
+  b = board({ release: '1.3.0' }); oldShape(b);
+  assert.equal(await sweep(b), 0); assert.equal(endOf(b.db, 'F'), null);
+  assert.equal(await sweep(b, { version: '1.3.0' }), 1); assert.equal(endOf(b.db, 'F').body.read.reason, 'confirmed');
+  // not merged yet: keeps its work, nothing ends
+  b = board();
+  assert.equal(await sweep(b), 0); assert.equal(endOf(b.db, 'F'), null); assert.equal(b.db.ticket('F').stage === 'done', false);
+  assert.equal(await b.look({ foreign: true }), true, 'it ends by the new rule after its merge');
+  // closed earlier under the old rule: records kept, the proof counts it, a return reverts it
+  b = board(); fixTicket(b, 'G1');
+  assert.equal(fixesStayedGone(b.db), 1);
+  assert.equal(await sweep(b), 0, 'a closed fix is not written again');
+  b.tick(HOUR);
+  b.db.addEntry({ ticket: 'B', kind: 'fault', key: 'fault:B#9:build/merged:0', body: { ...REC, ticket: 'B', run: 'B#9', code: 'c-G1', place: { file: 'src/G1.mjs', function: 'x' } } });
+  assert.equal(fixesStayedGone(b.db), 0, 'its return sets the count to 0');
 });
