@@ -1,0 +1,1 @@
+The planted press starts its Chrome again once, on a fresh profile, when the first start dies or writes no port, and waits up to 15 seconds for each start, so a slow runner no longer fails the press with "Chrome did not start".
