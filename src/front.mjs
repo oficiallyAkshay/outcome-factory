@@ -41,9 +41,9 @@ export function createFront({ socket, token, db = null, web = null, everyMs = 25
   // The engine's answer must start within silentMs. An engine that hangs (its one thread busy) accepts a call and never answers: without this the call waits for the window's own limit (300 s).
   // A save (PUT, PATCH, DELETE) is held for saveMs only: an engine that is restarting or busy accepts it and says nothing, and a window that waits
   // tens of seconds cannot put the old value back. Past saveMs the save is refused with its reason (503, `saveRefused`); the window sends it again.
-  // A POST that saves a value (an answer, a note, a pick, a stream's mode, slots or name) is held the same way; each of these is replay-safe
+  // A POST that saves a value (an answer, a note, a pick, a stream's mode, slots or name, a setting, a role's tool) is held the same way; each of these is replay-safe
   // (the answer is one event per round, a note carries its key, a stream setting is a set), so a window that sends it again changes nothing twice.
-  const SAVE = new Set(['PUT', 'PATCH', 'DELETE']), POST_SAVE = /^\/api\/(tickets\/[^/]+\/(answer|notes|picks)|lanes\/[^/]+)$/;
+  const SAVE = new Set(['PUT', 'PATCH', 'DELETE']), POST_SAVE = /^\/api\/(tickets\/[^/]+\/(answer|notes|picks)|lanes\/[^/]+|config|roles\/[^/]+)$/;
   const isSave = req => SAVE.has(req.method) || (req.method === 'POST' && POST_SAVE.test(new URL(req.url, 'http://x').pathname));
   const guardSilence = (up, res, req) => {
     if (req && isSave(req)) {

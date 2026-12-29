@@ -279,7 +279,7 @@ test('a save sent by POST (an answer, a note, a stream setting) to an engine tha
   const r = await rig({ silentMs: 20_000, probeMs: 60_000 });
   const release = r.hold();
   try {
-    for (const path of ['/api/tickets/A-1/answer', '/api/tickets/A-1/notes', '/api/lanes/m', '/api/tickets/A-1/picks']) {
+    for (const path of ['/api/tickets/A-1/answer', '/api/tickets/A-1/notes', '/api/lanes/m', '/api/tickets/A-1/picks', '/api/config', '/api/roles/build']) {
       const t = Date.now();
       const save = await call(r.port, path, { method: 'POST', headers: { ...auth, 'content-type': 'application/json' }, body: '{}' });
       assert.equal(save.status, 503, path);
