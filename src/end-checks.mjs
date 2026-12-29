@@ -502,7 +502,7 @@ function pickedOnce(c) {
 // A part an audit left open stays open until a later result says it ran it and names what was run (parts: { part, ran }). Leaving it out of
 // `leftOut` closes nothing, and a try that only resends a filing plan or the form of a result keeps the failed gate. A result whose
 // words say the skill's process did not run counts as one part not run, even with an empty `leftOut`. Open parts are kept as entries of
-// the ticket (notes keyed audit-open:, closed by notes keyed audit-closed:) and put back into `leftOut` of each later result.
+// the ticket, from a result with a failed gate (notes keyed audit-open:, closed by notes keyed audit-closed:) and put back into `leftOut` of each later result.
 const SKILL_PART = "the full process of the audit's skill";
 const NOT_RUN_WORDS = /\b(?:hand[- ]?run|run by hand|not the (?:full|scripted) (?:pipeline|process)|(?:pipeline|process) (?:was|were|is|did) ?n[o']t run|did not run|was not run)\b/i;
 const partKey = p => String(p ?? '').toLowerCase().replace(/\s+/g, ' ').trim();
@@ -521,7 +521,7 @@ function auditOpen(c) {
   const fresh = [];
   const add = part => { const k = partKey(part); if (k && !ran.has(k) && !open.has(k)) { open.set(k, part); fresh.push(part); } };
   for (const p of Array.isArray(c.out.parts) ? c.out.parts : []) if (!String(p?.ran ?? '').trim()) add(p?.part);
-  for (const e of undoneEntries(c.out)) if (e.state !== 'live') add(e.part);
+  if (gateFailed(c.out)) for (const e of undoneEntries(c.out)) if (e.state !== 'live') add(e.part);
   if (NOT_RUN_WORDS.test(String(c.out.result ?? ''))) add(SKILL_PART);
   for (const part of fresh) note(c, `audit-open:${c.at}:${stamp}:${partKey(part).slice(0, 60)}`, `Part open: ${part.slice(0, 200)}`);
   if (!open.size) return GO;
