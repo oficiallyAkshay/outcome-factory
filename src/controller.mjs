@@ -59,7 +59,7 @@ import { lineLinksStep, LINKS_KEY } from './line-links.mjs';
 import { faultOf, intentOfStage, OPEN_RUN, ENDED_RUN, churned, CLOSED_STAGE, ticketOver } from './stage.mjs';
 import { FILING_JOB, pendingByHolder } from './filing.mjs';
 import { REPORT_JOB, reportsDue, reportStarted, wantReport, askConstraints } from './report.mjs';
-import { CLAUDE_AUTH_TEXT, CLAUDE_CREDIT_TEXT, ENGINE_AWAY_TEXT, isGithubLimit, isMachineFault, isNetStall, isPrPace, prTurnCause, isRepoFault, isShortFault, isTrackerLimit, POOL_FAULT_TEXT } from './error-kind.mjs';
+import { CLAUDE_AUTH_TEXT, CLAUDE_CREDIT_TEXT, ENGINE_AWAY_TEXT, isGithubLimit, isMachineFault, isVerdict, isNetStall, isPrPace, prTurnCause, isRepoFault, isShortFault, isTrackerLimit, POOL_FAULT_TEXT } from './error-kind.mjs';
 import { withEngine } from './proof-typed.mjs';
 import { time, holdWait, mendWaits, endOldHolds } from './until.mjs';
 import { mootCheck, typeWaits, readersOf } from './moot.mjs';
@@ -1220,8 +1220,8 @@ export function createController(db0, cfg) {
     const waits = db.runsIn('waiting').map(r => db.waitingStep(r.id)?.output);
     // A lost Claude login is no outage that clears itself: it is said at once, in words a person can act on. The agent's typed
     // report (output.auth, from its api_error or a 401) counts as much as its words. An empty credit balance is the same kind.
-    const lost = o => !!o?.auth || CLAUDE_AUTH_TEXT.test(String(o?.error ?? ''));
-    const broke = o => !!o?.credit || CLAUDE_CREDIT_TEXT.test(String(o?.error ?? ''));
+    const lost = o => !!o?.auth || (!isVerdict(String(o?.error ?? '')) && CLAUDE_AUTH_TEXT.test(String(o?.error ?? '')));
+    const broke = o => !!o?.credit || (!isVerdict(String(o?.error ?? '')) && CLAUDE_CREDIT_TEXT.test(String(o?.error ?? '')));
     const login = db.alarms().find(a => a.key === CLAUDE_LOGIN_KEY), credit = db.alarms().find(a => a.key === CLAUDE_CREDIT_KEY);
     if (waits.some(lost) && !login) db.alarm({ key: CLAUDE_LOGIN_KEY, text: CLAUDE_LOGIN_ALARM, cause: 'signed-out' });
     else if (!waits.some(lost) && login) db.clearAlarm(CLAUDE_LOGIN_KEY);
@@ -1845,7 +1845,8 @@ export function createController(db0, cfg) {
   // A step held by a tracker's rate limit (src/error-kind.mjs isTrackerLimit): an older step's words say it too.
   // The words of a fault with ids and numbers taken out, so the same fault on two tickets reads the same.
   const faultKey = o => faultOf(o.error);
-  const outageOf = (runs, now) => {
+  const outageOf = (all, now) => {
+    const runs = all.filter(f => !isVerdict(String(f.output?.error ?? ''))); // a reviewer's verdict holds only its own run
     const wide = runs.find(f => isMachineFault({ ...f.output, message: String(f.output.error ?? ''), claudeAuth: f.output.auth, claudeCredit: f.output.credit }));
     if (wide) return `held: ${wide.ticket} waits out a fault of the whole machine (${String(wide.output.error ?? 'no words').slice(0, 120)}), so no new run starts`;
     const recent = runs.filter(f => f.at >= now - OUTAGE_WINDOW_MS);
