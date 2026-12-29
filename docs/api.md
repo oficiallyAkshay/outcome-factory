@@ -892,6 +892,7 @@ a row a clock time moved, any number from before a restart, and the moment the c
 Settings that are no row also send a message: after `POST /api/config` (pause), `PUT /api/lanes`, `POST /api/lanes/:id` or a
 config reload, the stream sends `config` (its `id:` is a new number from the same counter) and then `board`. Reload
 `/api/config`, `/api/lanes` and `/api/stats` on `config`; `GET /api/throughput` also on `throughput`. It is not replayed after a gap; a client that reconnects reloads them.
+A change of the gate (the guard reason or the capacity wait, which move the reason of every waiting row and no row of a table) sends `board` and `throughput` when the changes memory change is off; with it on, the `ticket` messages carry the moved rows.
 An accepted `PUT` or `DELETE` on `/api/streams/:id/layout/:kind/:item` sends `layout` (`{ change, stream }`, its `id:` a new number
 from the same counter, with no `board` signal): reload `GET /api/streams/:stream/layout`. A refused write sends none. It is not
 replayed after a gap; a client that reconnects reloads the layout it shows.
