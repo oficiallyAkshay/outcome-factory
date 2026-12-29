@@ -1347,6 +1347,11 @@ export function createController(db0, cfg) {
     clearOldMergeAlarms(db);
     // A run that ended asks nothing more: the alarm that its failure could not be asked goes.
     for (const a of db.alarms().filter(x => x.key.startsWith('engine:ask:'))) if (!OPEN_RUN.includes(db.run(a.key.slice('engine:ask:'.length))?.state)) db.clearAlarm(a.key);
+    // A run that ended is pinned nowhere: the alarm of its failed handoff save (and the count of its save tries) goes with it.
+    for (const a of db.alarms().filter(x => x.key.startsWith('handoff:'))) {
+      const id = a.key.slice('handoff:'.length);
+      if (!OPEN_RUN.includes(db.run(id)?.state)) { db.clearAlarm(a.key); db.kvDelete(`${SAVE_TRIES}${id}`); }
+    }
     // A busy machine starts no new slots this tick. A guard that hangs or fails reads as not busy: one stuck read must not stall the tick chain.
     const load = guard ? await bound(Promise.resolve().then(guard)).catch(e => { log(`load guard not read, taken as not busy: ${e.message ?? e}`); return null; }) : null;
     if (load?.busy) log(`busy, no new slots: ${load.reason}`);

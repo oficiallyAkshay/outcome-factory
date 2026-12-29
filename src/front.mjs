@@ -31,7 +31,7 @@ const MAX_KEPT = 24, KEEP_UNUSED_MS = 10 * 60_000;
 const clean = h => Object.fromEntries(Object.entries(h).filter(([k]) => !HOP.has(k) && k !== 'content-length'));
 const same = (a, b) => { const x = Buffer.from(a), y = Buffer.from(b); return x.length === y.length && timingSafeEqual(x, y); };
 
-export function createFront({ socket, token, db = null, web = null, everyMs = 250, minGapMs = 250, sampleMs = 60_000, slowGapMs = 5000, silentMs = 5000, probeMs = 1000, onReading = () => {}, log = console.error } = {}) {
+export function createFront({ socket, token, db = null, web = null, everyMs = 250, minGapMs = 250, sampleMs = 60_000, slowGapMs = 5000, silentMs = 5000, saveMs = 1000, probeMs = 1000, onReading = () => {}, log = console.error } = {}) {
   const kept = new Map(); // key -> { path, status, headers, body, change, used } (ready answers, swapped in whole)
   let helper = null, saved = 0, root = null, away = 0, lastFail = 0; // away: since when the engine has not answered (0: it answers)
   let helperGone = Promise.resolve(); // settles when the helper thread has ended (and its message port with it)
@@ -39,7 +39,23 @@ export function createFront({ socket, token, db = null, web = null, everyMs = 25
   const gone = e => { lastFail = Date.now(); if (!away) away = lastFail; return e; };
   const down = () => away && Date.now() - lastFail < Math.max(1000, probeMs * 3); // the engine failed lately: a call that needs it is refused at once
   // The engine's answer must start within silentMs. An engine that hangs (its one thread busy) accepts a call and never answers: without this the call waits for the window's own limit (300 s).
+  // A save (PUT, PATCH, DELETE) is held for saveMs only: an engine that is restarting or busy accepts it and says nothing, and a window that waits
+  // tens of seconds cannot put the old value back. Past saveMs the save is refused with its reason (503, `saveRefused`); the window sends it again.
+  const SAVE = new Set(['PUT', 'PATCH', 'DELETE']);
   const guardSilence = (up, res, req) => {
+    if (req && SAVE.has(req.method)) {
+      const s = setTimeout(() => {
+        if (res.headersSent) return;
+        up.destroy(new Error('engine silent'));
+        const body = Buffer.from(JSON.stringify({ error: `the engine did not confirm the save within ${saveMs / 1000} s (it is restarting or busy): the old value is kept, send it again`, saveRefused: true }));
+        res.writeHead(503, { 'content-type': 'application/json', 'content-length': body.length, 'retry-after': '1' });
+        res.end(body);
+      }, saveMs);
+      s.unref?.();
+      up.on('response', () => clearTimeout(s));
+      up.on('close', () => clearTimeout(s));
+      res.on('close', () => clearTimeout(s));
+    }
     const t = setTimeout(() => { if (req.method === 'POST' && CHECK.test(new URL(req.url, 'http://x').pathname) && !req.checkNoted) { req.checkNoted = true; noteLost(req, req.frontAt ?? Date.now(), 'the front process cut the check request: no answer in time'); } up.destroy(new Error('engine silent')); }, silentMs);
     t.unref?.();
     up.on('response', () => clearTimeout(t));
