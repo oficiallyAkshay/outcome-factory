@@ -22,7 +22,7 @@ export const LOOPBACK_HOST = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
 // A header only a proxy adds: a request that carries one, or names another Host, came through a proxy.
 export const PROXY_HEADER = /^(forwarded|via|x-real-ip|x-forwarded-.+|tailscale-.+)$/;
 // The reads the front keeps: lists. A route with an :id in it is a read of one thing and is never kept.
-const KEPT = /^\/api\/(tickets|questions|runs|lanes|next|stats|throughput|meters|cells|config)$/;
+const KEPT = /^\/api\/(tickets|questions|runs|lanes|next|stats|throughput|meters|cells)$/;
 // Open routes: no token needed (the engine decides the rest).
 const OPEN = /^\/api\/(version|blobs\/[^/]+|notes\/pictures\/[^/]+\/[^/]+)$/;
 const HOP = new Set(['connection', 'keep-alive', 'transfer-encoding', 'upgrade', 'proxy-connection', 'te', 'trailer']);

@@ -13,7 +13,7 @@ import { createSampler, readConsistent, streamParser } from './front-sample.mjs'
 
 const { db: dbPath, socket, token, everyMs = 250, minGapMs = 250, sampleMs = 60_000, slowGapMs = 5000 } = workerData;
 // A kept read that no change moves (a clock, a meter) is asked again at least every TIMED_MS.
-const TIMED_MS = 10_000, SLOW = /^\/api\/(meters|cells|stats|throughput|config)(\?|$)/, asked = new Map();
+const TIMED_MS = 10_000, SLOW = /^\/api\/(meters|cells)(\?|$)/, asked = new Map();
 let db = null, version = null, wanted = new Map(), running = false, again = false, timer = null, lastRound = 0;
 
 const version$ = () => {
