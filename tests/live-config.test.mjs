@@ -126,6 +126,7 @@ function edits(work) {
     learn: () => ({ everyHours: 400 }),
     screen: () => ({ maxDeletions: 500 }),
     spillproof: () => ({ enabled: false }),
+    designMethod: () => ({ version: '2' }),
     cards: () => ({ reviews: true, commands: true }),
     classes: () => ['security'],
     cors: () => ['http://localhost:3000'],

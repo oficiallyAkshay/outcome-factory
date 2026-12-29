@@ -5,7 +5,8 @@ import { recordStop } from './restart-gate.mjs';
 import { assertValid } from './schema.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { readFileSync } from 'node:fs';
-import { basename, dirname } from 'node:path';
+import { basename, dirname, extname } from 'node:path';
+import { methodOf, kindOf as workKind, pathOf, methodFaults, runBody, ASK_METHOD, filesCheck } from './design-method.mjs';
 import { isDesign, designFaults, briefFaults, boardFaults, hashesOf, stepsLine, ASK_DESIGN, ASK_EARLY, designJobFor, landsChecked, lookOwed, designYes } from './design-gate.mjs';
 import { jobUntaken, UNTAKEN } from './router.mjs';
 import { layoutOf } from './lanes.mjs';
@@ -1152,6 +1153,19 @@ async function askBlocked(db, e, { run, sid, at, step, ticket, adapters, rules, 
       return failStep(db, run, sid, Object.assign(new Error(`the design question was refused: ${missing.join('; ')}`), { kind: 'fatal', shape: true }), rules.classes);
     }
     q.body = [q.body, stepsLine(outputs, runbook)].filter(Boolean).join('\n');
+  }
+  // A board that requires a design method (config designMethod) shows no look until each required step reports a file that exists and
+  // is not empty (src/design-method.mjs). The refusal names the step and writes nothing; a look let through is recorded just before it.
+  const method = step.kind === 'agent' ? methodOf(rules) : null;
+  if (method && aboutLook({ ...q, choices: shown }) && (shown.some(c => c.image || c.images?.length) || attachments.some(a => String(a.type).startsWith('image/')) || kept_page || pageAsked || q.preview)) {
+    const dir = await dirOf(), work = { kind: workKind(method, { text: `${ticket.title ?? ''}\n${ticket.body ?? ''}` }), path: pathOf() };
+    const missing = methodFaults(method, outputs, work, filesCheck(dir));
+    if (missing.length) {
+      const sent = db.entries(ticket.id, 'instruction').filter(x => x.key?.startsWith(`ask-method:${at}:`)).length;
+      if (sent < 2 && refuse(`ask-method:${at}:${sent}`, ASK_METHOD(missing, q.text))) return AGAIN;
+      return failStep(db, run, sid, Object.assign(new Error(`the look was refused: ${missing.join('; ')}`), { kind: 'fatal', shape: true }), rules.classes);
+    }
+    db.addEntry({ ticket: ticket.id, kind: 'design-run', key: `design-run:${ticket.id}:${db.entries(ticket.id, 'question').length + 1}`, body: runBody(method, outputs, work, rules.machine) });
   }
   const loose = step.kind === 'agent' ? pairFaults(q, attachments.map(a => a.name)) : [];
   const bare = q.multi ? unpictured(shown.filter(isThing)) : [];
