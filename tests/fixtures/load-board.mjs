@@ -88,7 +88,7 @@ export async function run() {
   const { db: made, cards, running } = board(path);
   made.close();
   const built = Date.now() - began;
-  const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', ENGINE], { env: { ...process.env, OF_REPLAY_ENGINE: path, OF_REPLAY_JOBS: String(JOBS), OF_REPLAY_SOCKET: join(dir, 'engine.sock') }, stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
+  const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', ENGINE], { env: { ...process.env, OF_REPLAY_ENGINE: path, OF_REPLAY_JOBS: String(JOBS), OF_REPLAY_SLOW_TRACKER: '3000', OF_REPLAY_SOCKET: join(dir, 'engine.sock') }, stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
   child.on('error', () => {});
   const job = open(path, { log: () => {} });
   const timers = [];

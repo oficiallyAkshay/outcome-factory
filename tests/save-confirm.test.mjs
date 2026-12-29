@@ -5,7 +5,7 @@ import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { open } from '../src/db.mjs';
-import { createApi } from '../src/api.mjs';
+import { createApi, SAVE_WAIT_MS } from '../src/api.mjs';
 import { record } from '../src/window-times.mjs';
 
 const lines = f => readFileSync(f, 'utf8').trim().split('\n').map(l => JSON.parse(l));
@@ -15,6 +15,15 @@ async function serve(db, tracker) {
   return { srv, put: (id, b) => fetch(`http://127.0.0.1:${srv.address().port}/api/tickets/${id}/sign`, { method: 'PUT', body: JSON.stringify(b) }) };
 }
 const outcome = db => { db.upsertTicket({ id: 'O-1', source: 'linear', job: 'review', intent: 'open' }); db.upsertTicket({ id: 'O-2', source: 'linear', job: 'build', parent: 'O-1', outcome: 'O-1' }); };
+
+test('a save made while the tracker is slow is confirmed with room to spare under 1 s', async () => {
+  const db = open(':memory:'); outcome(db);
+  const { srv, put } = await serve(db, { name: 'linear', moveTo: () => new Promise(() => {}) });
+  try {
+    const t0 = Date.now(), r = await put('O-1', { signed: true });
+    assert.equal(r.status, 200); assert.ok(SAVE_WAIT_MS <= 300 && Date.now() - t0 < 600, `confirmed in ${Date.now() - t0} ms, the wait is ${SAVE_WAIT_MS} ms`);
+  } finally { srv.close(); }
+});
 
 test('a save made while the tracker is slow is confirmed within 1 s, and a refusal after that puts the old sign back', async () => {
   const db = open(':memory:'); outcome(db);
