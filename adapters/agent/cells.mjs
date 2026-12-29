@@ -5,6 +5,7 @@ import { CELL, LIMIT, LOST, SLOT, JOB, NOROOM, NOROOM_RECHECK_MS, openBurst } fr
 import { fault, healed } from '../../src/engine-alarm.mjs';
 import { REFUSED } from '../../src/start-check.mjs';
 import { farHas } from '../../src/sheets.mjs';
+import { hostOf, keptHost, homeKey, countOf, farKey, cellsKey, cellIdOf, cellMark } from '../hosts.mjs';
 
 export const placeOf = (db, id) => db.kv(`${PLACE}${id}`);
 // Is the run placed on the other machine or a burst cell now? A run on this machine has no place.
@@ -25,7 +26,7 @@ export function leaveFar(db, runId) {
 export const PLACES = ['cells', 'other', 'here'];
 export const PLACE_WORDS = { other: 'the other machine', cells: 'a Railway cell', here: 'this machine' };
 export const FAILED_AT = 'failedat:';
-export const kindOf = at => (at === 'remote' ? 'other' : String(at ?? '').startsWith('burst:') ? 'cells' : 'here');
+export const kindOf = at => hostOf(keptHost(at) ?? homeKey())?.place;
 export function failedAt(db, runId) {
   if (!runId) return [];
   try { const v = db.kvJson(`${FAILED_AT}${runId}`); return Array.isArray(v) ? v : []; } catch { return []; }
@@ -66,7 +67,7 @@ export const failedOn = (db, runId, remote) => new Set(failedAt(db, runId).filte
 // the other machine while its slots are above 0, and this machine always. With no remote slots there is this machine alone.
 export function placesHeld(db, remote) {
   if (!remote) return ['here'];
-  const other = limitOf(db, 'remote', remote.slots) > 0, cellsOn = !!(openBurst(db) || burstCells(db).length) && limitOf(db, 'burst', 1) > 0;
+  const other = limitOf(db, farKey(), remote.slots) > 0, cellsOn = !!(openBurst(db) || burstCells(db).length) && limitOf(db, cellsKey(), 1) > 0;
   return PLACES.filter(p => ({ cells: cellsOn, other, here: true })[p]);
 }
 // The places this run has not failed on, in the order of the rule: the other places it has not failed on, else this machine unless it
@@ -151,7 +152,7 @@ export const PUSHFAULTS = 'pushfaults:'; // pushfaults:<ticket id> = the faults 
 // The counts in the slot count table (src/slot-counts.mjs), else the settings: remoteSlots.slots and burst.cells. Read on
 // every placement, so a change applies with no restart; a lower limit starts nothing new and lets running work finish.
 export const limitOf = (db, kind, fallback) => {
-  const v = db.slotCount?.(kind === 'remote' ? 'production-mac' : 'railway') ?? db.kv(`${LIMIT}${kind}`); // the slot count table; a row of an earlier version until the first start folds it in
+  const v = db.slotCount?.(countOf(kind)) ?? db.kv(`${LIMIT}${kind}`); // the slot count table; a row of an earlier version until the first start folds it in
   return v === null ? fallback : Number(v);
 };
 
@@ -163,7 +164,7 @@ export const burstCells = db => db.kvKeys(CELL).map(k => { try { return db.kvJso
 // limit) or one whose job process was killed keeps running on its cell, and the cell takes no other job (live, 2026-12-22: the next
 // job there was refused "at capacity", read as a cell that did not take the job). So such a cell takes no new run (src/place.mjs
 // freeCell) and stops on the next tick (adapters/agent/railway.mjs): Railway's removal ends the job. A new cell starts on demand.
-const cellAt = (db, runId) => { const at = String(placeOf(db, runId) ?? ''); return at.startsWith('burst:') ? at.slice('burst:'.length) : null; };
+const cellAt = (db, runId) => cellIdOf(placeOf(db, runId));
 // A job that ended closes the mark of every cell it holds, by the run and not by its place: a run that lost its place while its job
 // ran (it stays here now, or was placed again) left the mark open, and the free cell stopped as busy for good.
 export function cellJob(db, runId, open) {
@@ -185,7 +186,7 @@ export function cellStopped(db, runId, why) {
   return true;
 }
 // The keys of the runs placed on a burst cell, from one read of every place.
-const placedOn = (db, cellId) => [...db.kvPrefixed(PLACE)].filter(([, at]) => at === `burst:${cellId}`).map(([k]) => k).sort();
+const placedOn = (db, cellId) => [...db.kvPrefixed(PLACE)].filter(([, at]) => at === cellMark(cellId)).map(([k]) => k).sort();
 // Is the cell's job still open with no running run to wait for it? Then the cell is busy for good.
 export const jobLeft = (db, id, holder) => { const r = db.kvJson(`${JOB}${id}`); return r !== null && r !== holder; };
 
@@ -218,13 +219,13 @@ export function farLost(db, runId, e, downSec, { remote } = {}) {
   if (sc) {
     fault(db, `start-check:${sc[1].trim()}`, String(e.reason ?? e.message).replace(/^[^:]*cannot take a job: /, '').slice(0, 500));
     leaveFar(db, runId);
-    if (!at.startsWith('burst:')) farHold(db, downSec, e.reason ?? e.message, true);
+    if (cellIdOf(at) === null) farHold(db, downSec, e.reason ?? e.message, true);
     return Object.assign(new Error(e.message), { kind: 'transient', remote: true, retryAt: db.now() });
   }
   db.kv('sheets:ask', '1'); // a remote step call failed: the machines are asked for their sheets again (src/sheets.mjs)
   // A burst cell that got no address and answers from its own list runs an older job service: the cell is the fault, so it takes no new run
   // and stops once idle (older, behind), and the ticket is placed again (live, 2026-12-23: two tickets kept for one old cell).
-  const refused = lost === null && e?.refused, listed = refused && at.startsWith('burst:') && !e.addressed && /repo must be one of/i.test(String(e.refused));
+  const refused = lost === null && e?.refused, listed = refused && cellIdOf(at) !== null && !e.addressed && /repo must be one of/i.test(String(e.refused));
   if (refused && !listed) {
     noteRefusal(db, runId, String(e.refused));
     return moveOn(db, runId, `its job was refused: ${e.refused}`, remote);
@@ -233,14 +234,14 @@ export function farLost(db, runId, e, downSec, { remote } = {}) {
   db.kvDelete(`${LOST}${runId}`);
   // The logins have no room: every Railway cell is on hold, not this one (src/burst.mjs noRoomHold). The cell is sound, so it is not
   // marked dead, and no job goes to Railway nor a new cell starts until the hold ends.
-  const noRoom = lost === null && at.startsWith('burst:') && (e?.noRoom || NO_ROOM.test(String(e?.reason ?? e?.message ?? ''))) && !e?.refused;
-  const oldCell = listed ? burstCells(db).find(x => x.id === at.slice('burst:'.length)) : null;
+  const noRoom = lost === null && cellIdOf(at) !== null && (e?.noRoom || NO_ROOM.test(String(e?.reason ?? e?.message ?? ''))) && !e?.refused;
+  const oldCell = listed ? burstCells(db).find(x => x.id === cellIdOf(at)) : null;
   if (noRoom) {
     const reset = resetOf(e.reason ?? e.message), now = db.now();
     db.kvJson(NOROOM, { until: reset && reset > now ? reset : now + NOROOM_RECHECK_MS, ...(reset && reset > now && { reset: true }), why: String(e.reason ?? e.message).slice(0, 400) });
   } else if (oldCell) db.kvJson(`${CELL}${oldCell.id}`, { ...oldCell, run: null, older: true, behind: true });
-  else if (at.startsWith('burst:')) {
-    const c = burstCells(db).find(x => x.id === at.slice('burst:'.length));
+  else if (cellIdOf(at) !== null) {
+    const c = burstCells(db).find(x => x.id === cellIdOf(at));
     if (c) db.kvJson(`${CELL}${c.id}`, { ...c, state: 'dead', run: null, why: 'it did not take the job' });
   } else if (lost === null) {
     const why = e.reason ?? e.message;
@@ -291,7 +292,7 @@ function fullWords(db, said) {
   const m = FULL_SAID.exec(said);
   if (!m) return 'the job service is at capacity';
   const counted = new Map(), holders = [], uncounted = new Set();
-  for (const r of db.runsIn('running')) if (placeOf(db, r.id) === 'remote') counted.set(r.ticket, (counted.get(r.ticket) ?? 0) + 1);
+  for (const r of db.runsIn('running')) if (keptHost(placeOf(db, r.id)) === farKey()) counted.set(r.ticket, (counted.get(r.ticket) ?? 0) + 1);
   for (const part of (m[3] ?? '').split(', ')) {
     const [, caller, sec, stopping] = /^(\S+) (\d+)s( stopping)?$/.exec(part) ?? [];
     if (!caller) continue;
@@ -329,7 +330,7 @@ export const REPLAYED = /an identical request settled/i;
 export function farFailed(db, runId, e, downSec, branch = null) {
   if (e?.remote) db.kv('sheets:ask', '1'); // a remote step call failed: the machines are asked for their sheets again (src/sheets.mjs)
   // An answer the job runner gave again from its store (the same request, sent again) says nothing of the machine or the link.
-  if (!e?.remote || e.pushRefused || e.limitHit || REPLAYED.test(String(e.message ?? '')) || String(placeOf(db, runId) ?? '').startsWith('burst:')) return;
+  if (!e?.remote || e.pushRefused || e.limitHit || REPLAYED.test(String(e.message ?? '')) || cellIdOf(placeOf(db, runId)) !== null) return;
   const words = (branch ? String(e.message ?? e).split(branch).join('') : String(e.message ?? e)).replace(/\b[0-9a-f]{7,64}\b|\d+/gi, '#').slice(0, 300);
   const was = db.kvJson(FAILS);
   const n = was?.words === words ? was.n + 1 : 1;
@@ -340,4 +341,4 @@ export function farFailed(db, runId, e, downSec, branch = null) {
 }
 
 // A job there that answered ends the row of failures.
-export const farWorked = (db, runId) => { if (db.kv(REFUSALS) !== null) { const all = refusalsOf(db); if (!all.length) { healed(db, 'job-refused'); db.kvDelete(REFUSALS); } } if (String(placeOf(db, runId) ?? '').startsWith('burst:')) db.kvDelete(NOROOM); else db.kvDelete(FAILS); };
+export const farWorked = (db, runId) => { if (db.kv(REFUSALS) !== null) { const all = refusalsOf(db); if (!all.length) { healed(db, 'job-refused'); db.kvDelete(REFUSALS); } } if (cellIdOf(placeOf(db, runId)) !== null) db.kvDelete(NOROOM); else db.kvDelete(FAILS); };

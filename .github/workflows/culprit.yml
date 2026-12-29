@@ -29,6 +29,7 @@ jobs:
     outputs:
       checks: ${{ steps.plan.outputs.checks }}
       order: ${{ steps.plan.outputs.order }}
+      inrange: ${{ steps.plan.outputs.inrange }}
       again: ${{ steps.plan.outputs.again }}
       green: ${{ steps.plan.outputs.green }}
       unrunnable: ${{ steps.plan.outputs.unrunnable }}
@@ -145,6 +146,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CHECKS: ${{ needs.plan.outputs.checks }}
           ORDER: ${{ needs.plan.outputs.order }}
+          INRANGE: ${{ needs.plan.outputs.inrange }}
           REPEATED: ${{ needs.decide.outputs.repeated }}
           REPAIRED_BY: ${{ needs.plan.outputs.green }}
           UNRUNNABLE: ${{ needs.plan.outputs.unrunnable }}
