@@ -90,6 +90,23 @@ test('each frame-rule break is refused with the stored layout, and nothing is wr
   } finally { srv.close(); }
 });
 
+test('a header note (stream:<n>) holds 4,000 characters with new lines, a card note stays at 80', async () => {
+  const db = open();
+  const { srv, base } = await serve(db);
+  try {
+    const text = ('line one\n\n# two **bold**\n'.repeat(400)).slice(0, 4000);
+    assert.equal([...text].length, 4000);
+    assert.equal((await send(base, 'PUT', '/notes/stream:main', { ...NOTE, text })).status, 200, 'a header note of 4000 characters is kept');
+    assert.equal((await read(base)).notes['stream:main'].text, text, 'it reads back unchanged, new lines kept');
+    const r = await send(base, 'PUT', '/notes/stream:main', { ...NOTE, text: text + 'x' });
+    assert.equal(r.status, 409);
+    assert.match((await r.json()).error, /4001 characters; at most 4000/);
+    const c = await send(base, 'PUT', '/notes/G-1', { ...NOTE, text: 'x'.repeat(81) });
+    assert.equal(c.status, 409);
+    assert.match((await c.json()).error, /at most 80/);
+  } finally { srv.close(); }
+});
+
 test('an open stream gets a layout event naming the work stream within 2 seconds of each accepted write or delete, and none for a refused one', async () => {
   const db = open();
   const { srv, base } = await serve(db);

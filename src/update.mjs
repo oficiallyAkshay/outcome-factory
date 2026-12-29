@@ -22,9 +22,10 @@ export const VERSION = pkg.version;
 // (owner/name of the repository it ran in). A copy from git has neither and does not look for updates.
 const stamped = (() => { try { return JSON.parse(readFileSync(join(ROOT, 'release.json'), 'utf8')).repo ?? null; } catch { return null; } })();
 export const REPO = process.env.OF_RELEASE_REPO || stamped;
-// How often serve checks for a release, in hours: "everyHours" when an existing config sets it, else "everyMinutes", else 5 minutes.
-// Every merge is released, so a fix reaches a running engine within 5 minutes; 12 reads an hour sits far inside GitHub's 60 for an address.
-export const updateHours = (u = {}) => u.everyHours ?? (u.everyMinutes ?? 5) / 60;
+// How often serve checks for a release, in hours: "everyHours" when an existing config sets it, else "everyMinutes", else 1 minute.
+// Every merge is released, so a fix reaches a running engine as soon as it is out. The look reads one redirect (`newestVersion`), which GitHub
+// does not count against the 60 API reads an hour of an address.
+export const updateHours = (u = {}) => u.everyHours ?? (u.everyMinutes ?? 1) / 60;
 
 export function compare(a, b) {
   const p = v => String(v).replace(/^v/, '').split('-');
@@ -43,14 +44,23 @@ const limitSign = res => res.headers?.get?.('x-ratelimit-remaining') === '0' || 
 // A release whose note has the line "Urgent: yes" repairs a fault that holds merges or starts: it is never held back (see `pace`).
 export const urgentNote = body => /^\s*urgent:\s*yes\b/im.test(String(body ?? ''));
 
-// How often an engine updates (OSS-4916). Releases come in bursts (every merge is released), and each update restarts the engine.
-// A release that comes within MIN_GAP of the last update waits for it: the check that follows takes the newest release once, so the wait
-// is at most MIN_GAP, and updates are at least MIN_GAP apart (five releases in ten minutes give two updates at most). An urgent release
-// (its note says so, or a fault that holds merges or starts is open) goes at once. Returns the ms to wait, or 0 to update now.
-export const MIN_GAP_MS = 10 * 60_000;
+// A release is installed as soon as it is seen: there is no gap between updates unless "minMinutes" sets one. With a gap, a release that comes
+// within it waits, and the check that follows takes the newest release once. An urgent release (its note says so, or a fault that holds
+// merges or starts is open) goes at once. Returns the ms to wait, or 0 to update now.
+export const MIN_GAP_MS = 0;
 export function pace({ now = Date.now(), lastAt = null, urgent = false, minGapMs = MIN_GAP_MS } = {}) {
   if (urgent || lastAt == null || !(minGapMs > 0)) return 0;
   return Math.max(0, lastAt + minGapMs - now);
+}
+
+// The version of the newest release, from the redirect of its page; null with no release.
+export async function newestVersion({ repo = REPO, fetchImpl = outFetch } = {}) {
+  if (!repo) return null;
+  const res = await fetchImpl(`https://github.com/${repo}/releases/latest`, { method: 'HEAD', redirect: 'manual', headers: { 'user-agent': 'outcome-factory' }, signal: AbortSignal.timeout(30_000) });
+  if (res.status === 404) return null;
+  const to = res.headers?.get?.('location');
+  if (!to) throw Object.assign(new Error(`the release page answered ${res.status}`), { status: res.status, ...(limitSign(res) && { limited: true }) });
+  return /\/releases\/tag\/v?([^/?#]+)$/.exec(to)?.[1] ?? null;
 }
 
 export async function latest({ repo = REPO, fetchImpl = outFetch } = {}) {
@@ -89,6 +99,26 @@ export async function notePicture(tag, name, { repo = REPO, fetchImpl = outFetch
   if (data.length > PICTURE_MAX) throw Object.assign(new Error('the picture is larger than 512 KB'), { status: 502 });
   if (!SVG_START.test(data.toString('utf8', 0, 4096))) throw Object.assign(new Error('the picture is no svg'), { status: 502 });
   return data;
+}
+
+// The notes the installed package holds (notes/notes.json and notes/pictures/<tag>/<name>, made by scripts/release-notes.mjs before
+// the package is packed): only the entries up to the installed version, each with `svg`, the text of its picture. Read from disk with
+// no network. Null when the package holds no feed (a checkout, or a version released before the notes were packed).
+export function packedNotes({ root = ROOT, version = VERSION } = {}) {
+  let feed;
+  try { feed = JSON.parse(readFileSync(join(root, 'notes', 'notes.json'), 'utf8')); } catch { return null; }
+  if (validate('notes', feed).length) return null;
+  const entries = feed.entries.filter(e => compare(e.version, version) <= 0).map(e => {
+    const m = typeof e.picture === 'string' ? e.picture.match(/\/releases\/download\/([^/]+)\/([^/]+)$/) : null;
+    if (!m || !/^[\w.-]{1,64}$/.test(m[1]) || !/^[\w.-]{1,200}\.svg$/.test(m[2]) || /^\.+$/.test(m[1])) return e;
+    try { return { ...e, svg: readFileSync(join(root, 'notes', 'pictures', m[1], m[2]), 'utf8') }; } catch { return e; }
+  });
+  return { entries };
+}
+// A packed picture by release tag and file name, as bytes; null when the package holds none.
+export function packedPicture(tag, name, { root = ROOT } = {}) {
+  if (!/^[\w.-]{1,64}$/.test(tag) || /^\.+$/.test(tag) || !/^[\w.-]{1,200}\.svg$/.test(name)) return null;
+  try { return readFileSync(join(root, 'notes', 'pictures', tag, name)); } catch { return null; }
 }
 
 // The entries of a feed newer than a version (all when since is null), newest first.
@@ -236,10 +266,14 @@ export function linkCommand(home, dir = commandDir()) {
 }
 
 // Either way the new code passes `check` before it replaces the running copy: a failed check changes nothing.
+// `peek` (the timed check) reads the cheap redirect first and asks the API only when it names a newer release.
 // `db` is the live work database: the check opens a copy of it with the new code; `config` is the live settings file, which it loads with the new code. `bin` (app-managed only): link the command there.
-export async function update({ current = VERSION, install = true, managed = process.env.OF_ENGINE_HOME || null, bin = null, exec = run, fetchImpl = outFetch, repo = REPO, isGlobal = () => globalInstall({ exec }), check = probe, db = null, config = null, hold = null, downloadMs } = {}) {
+export async function update({ current = VERSION, install = true, peek = false, managed = process.env.OF_ENGINE_HOME || null, bin = null, exec = run, fetchImpl = outFetch, repo = REPO, isGlobal = () => globalInstall({ exec }), check = probe, db = null, config = null, hold = null, downloadMs } = {}) {
   let rel;
-  try { rel = await latest({ repo, fetchImpl }); } catch (e) { return { state: 'failed', error: `check: ${e.message ?? e}`, ...(e.status && { status: e.status, ...(e.limited && { limited: true }) }) }; }
+  try {
+    if (peek) { const v = await newestVersion({ repo, fetchImpl }); if (!v || compare(v, current) <= 0) return { state: 'current', version: current }; }
+    rel = await latest({ repo, fetchImpl });
+  } catch (e) { return { state: 'failed', error: `check: ${e.message ?? e}`, ...(e.status && { status: e.status, ...(e.limited && { limited: true }) }) }; }
   if (!rel || compare(rel.version, current) <= 0) return { state: 'current', version: current };
   const wait = install && hold ? hold(rel) : 0; // hold: the ms this release waits (see pace); the next check takes the newest one
   if (wait > 0) return { state: 'held', version: rel.version, waitMs: wait };

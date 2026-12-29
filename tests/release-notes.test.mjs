@@ -433,3 +433,21 @@ test('a Linear key refused for every outcome exits non-zero after the files are 
     assert.equal(await writeRelease({ ...input, pulls: [] }, { fetch }), 0);
   } finally { process.chdir(here); console.error = quiet; }
 });
+
+test('a release packs the svg of every entry, and a picture that cannot be read stops it naming the note', async () => {
+  const { packedPictures, pictureAt } = await import('../scripts/release-notes.mjs');
+  const link = (tag, n) => `https://github.com/o/r/releases/download/${tag}/${n}`;
+  const entries = [
+    { version: '0.5.0', date: '2026-12-11', title: 'Export a board', sentence: 's', picture: link('v0.5.0', 'note-190-export.svg') },
+    { version: '0.4.0', date: '2026-12-09', title: 'Use older power', sentence: 't', picture: link('v0.4.0', 'old.svg') }];
+  const assets = [{ path: '.github/notes/export.svg', name: 'note-190-export.svg' }];
+  const asked = [];
+  const got = packedPictures(entries, { repo: 'o/r', version: '0.5.0', assets, readLocal: p => `<svg data-from="${p}"/>`, readLink: (t, n) => (asked.push(`${t}/${n}`), '<svg id="old"/>') });
+  assert.deepEqual(got.map(p => `${p.tag}/${p.name}`), ['v0.5.0/note-190-export.svg', 'v0.4.0/old.svg']);
+  assert.deepEqual(asked, ['v0.4.0/old.svg'], 'this release\'s own picture comes from the checkout, a carried one from its link');
+  const fail = readLink => () => packedPictures(entries, { repo: 'o/r', version: '0.5.0', assets, readLocal: () => '<svg/>', readLink });
+  assert.throws(fail(() => { throw new Error('HTTP 404'); }), /Use older power.*v0\.4\.0.*old\.svg.*HTTP 404/);
+  assert.throws(fail(() => '<html/>'), /Use older power.*is no svg/);
+  assert.throws(() => packedPictures([{ ...entries[0], picture: undefined }], { repo: 'o/r', version: '0.5.0', readLink: () => '' }), /Export a board.*no picture/);
+  assert.equal(pictureAt('https://example.com/a.svg', 'o/r'), null);
+});

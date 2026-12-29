@@ -503,10 +503,10 @@ A note may also carry `spot`: `{ picture, x, y, w, h }`, a picture of the open q
 notes, newest first, with only the entries of versions newer than `since`. Without `since`, every entry. No entry has an
 audience: an older feed's `audience` is dropped when the engine reads it. Each entry holds `version`,
 `date`, `title` (2 to 6 words on what the user can now do; every entry has one), `sentence` (the note, one sentence), `picture` (an https link to its drawn
-picture, which never moves; absent when it has none) and `steps` (an older entry's in-app walkthrough: a list of `{ target, text, until? }`; a new
+picture, which never moves; absent when it has none), `svg` (the text of that svg file, from the installed package; absent when the package holds none) and `steps` (an older entry's in-app walkthrough: a list of `{ target, text, until? }`; a new
 entry has none). An older feed is read in this shape: its `line` is the
 sentence, a still is the picture, and a motion is dropped.
-The app keeps the version it last showed and sends it as `since`, so it shows what is new since it was last opened. The engine reads
+The app keeps the version it last showed and sends it as `since`, so it shows what is new since it was last opened. The release packs the feed and the svg of every entry into the package (`notes/`), so a fresh install answers from disk with no network, and only entries up to the installed version. A checkout or an older install reads
 the feed from `releases/latest/download/notes.json` of the repository it updates from and keeps a good read 5 minutes. No release
 or no feed answers an empty list; a `since` that is not a version is `400`, a failed read `502`, an engine with no updater `409`.
 
@@ -585,7 +585,7 @@ title or the note, one of `S`, `M`, `L` or `XL`; a write may leave it out, and a
 writes one item (`kind` is `cards`, `frames` or `notes`) and `DELETE` on the same path takes it away; both answer the whole layout.
 The last write of an item wins, and writes to other items are kept. A write that breaks a frame rule is refused with `409`
 `layout_refused` and nothing is written: two frames overlap, a card is in two frames, a frame is narrower or lower than its cards
-take together, or a note is over 80 characters. Its `details` holds `problems` (`{ rule, item, message }`, `rule` being `overlap`,
+take together, or a note is over 80 characters (the header note of the graph, whose item id starts with `stream:`, may hold 4,000 characters, new lines kept as sent; the message names the limit that applies). Its `details` holds `problems` (`{ rule, item, message }`, `rule` being `overlap`,
 `two_frames`, `too_small` or `note_too_long`) and `layout`, the stored layout, which the client loads in place of its own. An
 unknown work stream is `404`; an unknown kind, a wrong field or a size outside `S`, `M`, `L` and `XL` is `400`.
 Each accepted write or delete sends a `layout` event on `GET /api/stream` that names the work stream; a refused write sends none.
