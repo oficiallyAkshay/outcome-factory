@@ -1,4 +1,5 @@
-// The names of what a job needs and what a place has. They place nothing: where a run goes is one rule that reads no need
+// The names of what a job needs and what a place has. They place nothing but a proof check and a review, which go only to a place whose
+// sheet says it has what their kind needs (src/place.mjs placesOf): where any other run goes is one rule that reads no need
 // (adapters/agent/cells.mjs placesLeft), and a place that cannot do the work fails the run there. The names tell the agent of a step what
 // it may say it lacks (adapters/agent/remote.mjs needsNote), and a try records them (src/tries.mjs). A name is only text here: no code knows one.
 //   has: what each place has by name. The engine machine has the signed-in browser, the board data, the live engine, a Mac, its desktop apps and time for a long run; the other machine is a Mac too (its sheet says so);
@@ -12,6 +13,7 @@ import { readBrowser } from './browser-field.mjs';
 
 export const PLACES = { here: 'this machine', other: 'the other machine', cells: 'a Railway cell' };
 const HAS = JSON.parse(readFileSync(new URL('./places.json', import.meta.url), 'utf8')); // what each place has by name: data, never a name in code
+export const BROWSER_NEED = HAS.sheet.browser; // the need a signed-in browser stands for
 const only = repos => (repos ?? []).map(r => `repo:${r}`);
 
 export const hasOf = (r = {}) => Object.fromEntries(Object.keys(PLACES).map(p => [p, [...HAS[p], ...(p === 'cells' ? only(r.railwayOnly) : [])]]));
@@ -63,6 +65,11 @@ export const listedNeeds = remote => new Set(Object.values(remote?.has ?? {}).fl
 const KNOWN = new Set([...HAS.here, ...HAS.other, ...HAS.cells, ...Object.values(HAS.sheet)]);
 export const knownNeed = n => KNOWN.has(n) || String(n).startsWith('repo:');
 export const lacking = (remote, place, needs) => needs.filter(n => !(remote?.has?.[place] ?? []).includes(n));
+// What a machine's own sheet adds to the names its place has: a flag that is true gives the name places.json ties to it, a Mac gives
+// `mac`, and no time limit gives the long run. The sheet is the machine's word on itself, so it stands over the fixed list.
+export const sheetNames = sheet => (!sheet ? [] : [
+  ...Object.entries(HAS.sheet).filter(([flag]) => sheet[flag] === true).map(([, name]) => name),
+  ...(sheet.os === 'mac' ? [HAS.sheet.mac] : []), ...(sheet.minutes === null ? [HAS.sheet.long] : [])]);
 // ---- The check of a sheet: what one machine says it can host (src/sheets.mjs). A sheet places nothing.
 export const SHEET_FIELDS = ['os', 'repos', 'minutes', 'browser', 'board', 'rewrite', 'vault', 'build'];
 // Fields a sheet may add: `engine` and `app` (true or false: the live engine can be reached; the desktop app is installed) and `lacks`

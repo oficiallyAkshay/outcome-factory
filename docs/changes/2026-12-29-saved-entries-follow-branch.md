@@ -1,0 +1,1 @@
+A saved commit now stays found when the engine writes its ticket branch again: after a rebase at a start or after it takes a saver commit off the branch, every saved entry of the ticket takes the new commit ids, so an older entry is still a way back and the lost-saved-commit alarm stops returning.

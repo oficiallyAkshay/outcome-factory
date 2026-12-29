@@ -153,6 +153,12 @@ export const mergesOf = (db, id) => db.runsOf(id).flatMap(r => db.eventsKeyed(`e
 // A merged pull request stays merged, and its head and branch stay: once a run has seen one, no later read of the run asks for it again.
 export const SEEN_MERGED = 'seenmerged:';
 
+// git's words for two histories with no commit in common.
+const NO_BASE = /no merge base/i;
+// Does the record of the run say its pull request merged: the engine noted the merge, a look saw it merged, or GitHub told of its merge?
+const mergeRecorded = (db, run, ticket) => db.eventsKeyed(`engine:merged:${run}:`).length > 0 || db.meta(`${SEEN_MERGED}${run}`) !== null
+  || db.eventsOf([ticket], 0).some(e => e.type === 'pr.merged' && db.pr(run) !== null && e.payload?.number === db.pr(run));
+
 // Where the work of a run is: { on, pr?, p?, branch }.
 //   merged   its pull request is merged and the branch holds nothing newer
 //   nothing  no pull request is open and the branch adds nothing to main
@@ -165,7 +171,15 @@ export async function landingState({ db, run, ticket, outputs, step, adapters, c
   const branch = branchOf(ticket, outputs, step, adapters.agent?.branchPrefix), had = db.pr(run);
   if (adapters.githubFor && !ticket.repo && had === null) return { on: 'nothing', branch };
   const hub = hubFor(adapters, ticket), at = { branch, base: step?.base, cwd: step?.cwd, ticket: ticket.id };
-  const differs = async () => (await hub?.changed?.(at)) !== false;
+  // A branch that shares no history with main (the repository was replaced by a new one of the same name) cannot be compared. When the run's
+  // record says its pull request merged, main holds the work: nothing differs. Otherwise no try can clear it: the step ends with its cause.
+  const differs = async () => {
+    try { return (await hub?.changed?.(at)) !== false; } catch (e) {
+      if (!NO_BASE.test([e?.message, e?.stderr, e?.err].join('\n'))) throw e;
+      if (mergeRecorded(db, run, ticket.id)) return false;
+      throw Object.assign(new Error(`the branch ${branch} shares no history with main of ${hub?.slug ?? 'the repository'}: the repository was replaced by a new one of the same name, and no pull request of this run is recorded as merged, so the landing cannot be read`), { kind: 'fatal', final: true, faultCause: 'replaced-repo' });
+    }
+  };
   const read = async n => {
     const from = n === had ? hubFor(adapters, ticket, run) : hub, slug = from.slug ?? null;
     const seen = JSON.parse(db.meta(`${SEEN_MERGED}${run}`) ?? 'null');

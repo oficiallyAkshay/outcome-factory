@@ -11,7 +11,7 @@ import { builtins } from '../src/steps.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
 import { LAND, landWait, MERGE_WAIT, KEEP_ON_PR } from '../src/landing.mjs';
-import { takeInstructions, giveInstructions } from '../src/questions.mjs';
+import { takeInstructions, giveInstructions, ask, answer } from '../src/questions.mjs';
 import { recordHandled } from '../src/step-fails.mjs';
 
 const SHIPPED = JSON.parse(readFileSync(new URL('../template/runbooks/build.json', import.meta.url), 'utf8'));
@@ -133,6 +133,7 @@ test('a pull request that somebody else merged ends the run with no agent', asyn
   w.event('pr.merged');
   await w.go(MIN);
   assert.equal(w.run().state, 'done');
+  console.log("CALLS", w.calls.map(c => c.instructions.join(" ").slice(0, 200)));
   assert.equal(w.calls.length, 1);
 });
 
@@ -175,6 +176,7 @@ test('checks that never end: the agent looks after 90 minutes, and the run stops
   const w = world({ turns: [push(), stay] });
   await w.go();
   for (let i = 0; i < 5; i++) await w.go(15 * MIN);
+  console.log("CALLS", w.calls.map(c => c.instructions.join(" ").slice(0, 200)));
   assert.equal(w.calls.length, 1);
   await w.go(15 * MIN);
   assert.equal(w.calls.length, 2);
@@ -188,6 +190,7 @@ test('checks that never end: the agent looks after 90 minutes, and the run stops
 test('checks that have not started yet are waited for, and a repository with none goes on after two minutes', async () => {
   const w = world({ turns: [push({ checks: checks({ missing: ['gate'] }) }), merge] });
   await w.go(); await w.go(5 * MIN);
+  console.log("CALLS", w.calls.map(c => c.instructions.join(" ").slice(0, 200)));
   assert.equal(w.calls.length, 1);
   const none = world({ turns: [push({ checks: checks({ none: true }) }), merge] });
   await none.go();
@@ -199,6 +202,7 @@ test('checks that have not started yet are waited for, and a repository with non
 test('a new head whose checks are not listed yet is waited for from the new head, never told to merge after an old wait', async () => {
   const w = world({ turns: [push(), stay, merge] });
   await w.go();
+  console.log("CALLS", w.calls.map(c => c.instructions.join(" ").slice(0, 200)));
   assert.equal(w.calls.length, 1);
   // The wait is long over when the agent pushes a newer commit (main merged in): GitHub lists no check of it yet.
   w.later(30 * MIN);
@@ -293,6 +297,7 @@ test('a check that only ended cancelled, with no newer run, runs again 20 minute
   let reruns = 0;
   w.hub.rerunFailed = async () => { reruns++; };
   await w.go();
+  console.log("CALLS", w.calls.map(c => c.instructions.join(" ").slice(0, 200)));
   assert.equal(w.calls.length, 1);
   w.prs[7].checks = RED;
   w.prs[7].checks = checks({ failing: ['ci'], cancelled: ['u'], cancelledAt: w.db.now() });
@@ -302,6 +307,7 @@ test('a check that only ended cancelled, with no newer run, runs again 20 minute
   assert.equal(w.calls.length, 1, 'no agent for a cancel');
   await w.go(16 * MIN);
   assert.equal(reruns, 1, 'run again once');
+  console.log("CALLS", w.calls.map(c => c.instructions.join(" ").slice(0, 200)));
   assert.equal(w.calls.length, 1);
   w.prs[7].checks = checks({ failing: ['ci'], cancelled: ['u'], cancelledAt: w.db.now() + 1 });
   w.later(MIN);
@@ -402,6 +408,7 @@ test('jobs that were only cancelled wait for the rest of their run', async () =>
   w.prs[7].checks = checks({ failing: ['gate'], pending: ['scan'], cancelledAt: 1 });
   w.event('check.finished', { conclusion: 'cancelled' });
   await w.go(MIN);
+  console.log("CALLS", w.calls.map(c => c.instructions.join(" ").slice(0, 200)));
   assert.equal(w.calls.length, 1);
   assert.equal(w.run().state, 'waiting');
 });
@@ -438,4 +445,27 @@ test('a done ticket whose open pull request fails its checks gets its agent agai
   c.event('pr.closed');
   await c.go(MIN);
   assert.equal(c.calls.length, 1, 'no run starts for a pull request that closed');
+});
+
+// An answer given after the work merged: the build step reads it before the ticket closes (or closes with no second build when it orders nothing).
+async function answeredAfterMerge(label, words) {
+  const w = world({ turns: [push(), () => 'done', () => 'done'] });
+  await w.go();
+  w.prs[7].state = 'merged'; w.prs[7].checks = checks();
+  ask(w.db, 'A-1', { need: { kind: 'step', step: 'build/make' }, text: 'Add a second field too?', suggestion: 'Yes, add it', evidence: ['the ticket'], choices: [{ label: 'Yes, add it', description: 'one more field' }, { label: 'No, leave it', description: 'nothing changes' }] });
+  answer(w.db, 'A-1', { round: 1, choice: label, text: words });
+  w.event('pr.merged');
+  await w.go(MIN);
+  return w;
+}
+test('an answer that orders a change after the merge runs the build step again with it', async () => {
+  const w = await answeredAfterMerge('Yes, add it', 'add the field price');
+  assert.ok(w.calls.length >= 2, 'the agent started again');
+  assert.match(w.told(1), /add the field price/);
+  assert.match(w.told(1), /orders a change/);
+});
+test('an answer that orders no new work lets the ticket close with no second build for it', async () => {
+  const w = await answeredAfterMerge('No, leave it', '');
+  assert.ok(!w.calls.some(c => /orders a change|leave it/.test(c.instructions.join('\n'))), 'no build with the answer');
+  assert.equal(w.run().state, 'done');
 });

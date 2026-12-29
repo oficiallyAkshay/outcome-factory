@@ -2,6 +2,7 @@
 // from ./worktree.mjs open (local and remote copies, main taken in); this file puts the kept files back, builds the handover the prompt
 // holds with no model call, and writes the `resumed:<run>:<n>` entry. The daily test stop (src/stops-unsaved.mjs) runs the same path.
 import { fenced } from './fence.mjs';
+import { recordMoved } from './fold-saved.mjs';
 import { copyFileSync, existsSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { RUN_FOLDERS } from '../../src/documents.mjs';
@@ -133,14 +134,11 @@ export async function resumeStart({ db, wt, run, ticket, note, saved = db ? newe
   if (info.rewritten && db?.rewriteEntry) {
     const map = new Map(info.rewritten.from.length === info.rewritten.to.length ? info.rewritten.from.map((c, i) => [c, info.rewritten.to[i]]) : []);
     const tip = info.rewritten.from.at(-1);
+    const now = c => map.get(c) ?? (c === tip ? info.rewritten.to.at(-1) : c);
+    // Every saved entry of the ticket follows, not only the newest: an older entry is the way back when the newest one is lost.
+    recordMoved(db, ticket.id, now);
     const row = db.entries(ticket.id, 'saved').find(e => e.key === saved.key);
-    if (row) {
-      const body = { ...row.body };
-      body.commits = (body.commits ?? []).map(c => map.get(c) ?? c);
-      if (body.head && (map.has(body.head) || body.head === tip)) body.head = map.get(body.head) ?? info.rewritten.to.at(-1);
-      db.rewriteEntry(saved.key, body);
-      saved = { ...saved, commits: body.commits, head: body.head };
-    }
+    if (row) saved = { ...saved, commits: row.body.commits, head: row.body.head };
   }
   const restored = restoreKept(path, saved, copy ? { copy } : {});
   const before = db?.entries?.(ticket.id, 'resumed').filter(e => e.body.run === run) ?? [];

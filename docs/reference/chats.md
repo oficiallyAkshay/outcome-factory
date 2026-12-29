@@ -7,14 +7,14 @@ outcome-factory chats check cases [--why] [--config <file>]
 outcome-factory chats check runs [--why] [--config <file>]
 ```
 
-The checks of the one chat that every object with a contract has (a question, a proof). Each check is filled in by its own ticket. Until then it prints no number, says on the error line what is missing, and exits with code 1. `opens`, `answers` and `cases` are filled in. A number that nothing measures would read as a pass. `--why` gives the reply and the reason of each miss of `answers`; the other checks take it and change nothing.
+The checks of the one chat that every object with a contract has (a question, a proof). Each check is filled in by its own ticket. Until then it prints no number, says on the error line what is missing, and exits with code 1. `opens`, `answers`, `cases` and `runs` are filled in. A number that nothing measures would read as a pass. `--why` gives the reply and the reason of each miss of `answers`; the other checks take it and change nothing.
 
 | Check | Will count |
 | --- | --- |
 | `opens` | The presses of every kind that kept their start and their end. Filled in. |
 | `answers` | The replies of every kind that came whole. |
 | `cases` | The listed cases with no passing test in a place they must run. Filled in. |
-| `runs` | The runs of the chat check on every kind. |
+| `runs` | The newest complete runs in a row with no fault on the chat code released now. Filled in. |
 
 The question checks are unchanged: `outcome-factory questions check chat-opens` and `questions check chat-replies` give the same numbers on the same records ([questions](questions.md)).
 
@@ -55,6 +55,20 @@ The question checks are unchanged: `outcome-factory questions check chat-opens` 
 
 `outcome-factory chats check cases [--why]` prints the number of listed cases with no test, a skipped test or a failed test in any place they must run. Each case and place that fails adds 1. `--why` names each one. Read only.
 
-- **The list** is `chat.cases.list`: `[{ "id": "<case>", "places": ["desktop", "phone"] }]`. The app repository is `chat.cases.repo`, the engine repository `chat.cases.engineRepo` (default: this one).
-- **The result file** is the artifact `chat-cases` (`chat-cases.json`) of the newest finished run of the workflow `chat.cases.workflow` (default `chat-cases.yml`) on main of the app's repository: `{ "app": "<commit>", "engine": "<commit>", "results": [{ "case": "<id>", "place": "<place>", "status": "passed|skipped|failed" }] }`. The two commits are the ones the run tested.
+- **The list** is the one the app keeps: each case key in the result file, with the places of its rows except `dom` (the in-process run the app adds to every case). A file with no case gives no number.
+- **The app repository** is `chat.cases.repo` (default: the engine repository's name with `-web`, under the same owner), the engine repository `chat.cases.engineRepo` (default: this one), the workflow `chat.cases.workflow` (default `chat-cases.yml`). No setting is needed.
+- **The result file** is the artifact `chat-results` (`chat-results.json`) of the newest finished run of that workflow on main of the app's repository: `{ "commits": { "app": "<commit>", "engine": "<commit>" }, "rows": [{ "key": "<case>", "place": "<place>", "result": "pass|skipped|fail" }] }`. The two commits are the ones the run tested.
 - **No number, exit code 1** when there is no run, the run is older than 2 days, the file cannot be read, the list is empty, or a file with chat in its path changed on main of the app or of the engine since the commit it tested.
+
+## runs
+
+`outcome-factory chats check runs [--why]` prints the newest complete runs in a row with no fault on the chat code that is released now. Read only. `--why` names the faults and the cases a run did not reach.
+
+- **The run.** An agent uses the released app in Chrome, in WebKit and in the Mac app, on a test proof and a test question that are in no list of yours. It walks every listed case, keeps a picture of each, then looks for other faults for at least 30 minutes: odd order, fast presses, long text, narrow windows, two windows, a slow engine and stray keys. Its sessions carry the test mark (`session: run` or `review`), so their presses are stored as test presses and no list of yours shows a test object.
+- **Where cases run.** A case that stops, restarts or breaks the engine, or forces a failed reply, runs against a second engine of the released version with its own empty board. All other cases run on the live engine. A run never stops or restarts the live engine.
+- **The record** (`chats-run:<id>`): the chat code version in the app and in the engine, each case with its place and picture, each fault with the steps that repeat it, the free look, and the start and the end. Code decides if it is complete; a run with no end, a missing version, a case not reached, a case with no picture or a look under 30 minutes is not.
+- **The number.** A complete run with no fault on the released chat code adds 1. A fault ends the row, also in an incomplete run. An incomplete run with no fault adds nothing and ends nothing. A run on older chat code counts nothing, so a change to the chat code gives 0.
+- **Faults.** Each goes once to the ticket door, in the repository that holds it, with its steps, its picture and the order to write the failing test first and add the case to the list. A fault an open ticket covers joins that ticket. The ticket is named in the record.
+- **The loop.** The next run starts when those tickets are done and released. Runs stop after two clean ones on the same chat code. After 10 runs with no two clean in a row it asks you one question: a yes gives 10 more. A change to the chat code starts the runs again, with its own limit of 10.
+- **The job.** Every 10 minutes the engine files each new fault once, waits while a filed fault ticket is open, asks the one question after 10 runs, and otherwise starts the agent with a brief that carries the cases and the test mark. The agent ends with one line `RUN: {record}`; code saves it and decides if it is complete. It is off until `chat.runs.outcome` (the outcome whose line the fault tickets are filed under) is set; `chat.runs.repo` and `chat.runs.line` are optional.
+- **Settings.** `chat.runs.released` is `{ "app": "<commit>", "engine": "<commit>" }` and `chat.runs.list` the cases `[{ "id": "<case>", "places": ["chrome", "webkit", "mac"] }]`. With either missing it prints nothing and exits with code 1.

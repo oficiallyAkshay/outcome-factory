@@ -6,7 +6,7 @@
 // The tick (src/controller.mjs) raises one alarm when the list holds for two ticks in a row, never in the first 2 minutes after an
 // engine start, and clears it when the list is empty. Each raise is logged with its time; `outcome-factory slots check --idle-waits
 // [--hours n]` prints how many fall in the window.
-import { SLOT_WAIT, resumesIntoWork } from './router.mjs';
+import { SLOT_WAIT, resumesIntoWork, readyHold } from './router.mjs';
 import { SIDE_JOBS, HERE_JOBS } from './job-kinds.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { mayHere, failedOn } from '../adapters/agent/cells.mjs';
@@ -16,8 +16,11 @@ export const IDLE_ALARM = 'slots:idle-wait';
 export const IDLE_LOG = 'idlewait:raises';
 export const IDLE_ROWS = 'idlewait:rows'; // each wait beside a free slot, since when (one row for each run or ready ticket)
 export const IDLE_WAITS = 'idlewait:waits'; // each wait that passed the limit, logged once
+export const IDLE_SEEN = 'idlewait:seen'; // each row already logged, with when it was last seen: a row that drops out and returns is the same wait
+export const IDLE_GRACE_MS = 30 * 60_000;
 export const IDLE_WAIT_MS = DEFAULT_POLICY.idleWait;
 export const IDLE_START_MS = 120_000;
+export const IDLE_CLEAR_MS = 300_000; // the list must stay empty this long before the alarm clears: a list that comes and goes between ticks is one fault, not a recovery each time
 const KEEP_MS = 30 * 24 * 3600_000, KEEP_ROWS = 1000;
 const PLACE_WORDS = { local: 'this machine', remote: 'the other machine', burst: 'Railway' };
 // A run that keeps a place (the other machine, or a Railway cell) goes on there alone (src/place.mjs roomFar, roomHere): a free slot elsewhere is no slot for it.
@@ -35,20 +38,27 @@ const due = (u, now) => !u || (u.kind === 'time' ? !(Number(u.at) > now) : u.kin
 export function idleWaits(db, { free = {}, limitMs = IDLE_WAIT_MS, now = db.now(), remote = null, hot = false } = {}) {
   const open = Object.keys(PLACE_WORDS).filter(k => Number(free[k]) > 0), hotHere = hot && !open.includes('local');
   if (!open.length && !hotHere) return { runs: [], places: [], oldestMs: 0 };
-  const runs = [], used = new Set();
+  const runs = [], used = new Set(), held = [];
   for (const r of db.runsIn('waiting')) {
     if (SIDE_JOBS.has(r.job)) continue;
     const since = Number(db.kv(`${SLOT_WAIT}${r.id}`) ?? NaN);
     if (!Number.isFinite(since) || now - since <= limitMs) continue;
     const step = db.waitingStep(r.id);
     if (step && (!resumesIntoWork(db, r, step) || !due(step.output?.until, now))) continue;
+    if (!step && db.pr(r.id) !== null) continue; // a pull request is open and no step is held: its next step waits for checks or a merge, not for a slot
+    // The work of a run on this machine could not be saved on its branch (src/controller.mjs placedAway): it cannot move to the free slot.
+    if (db.alarmed(`handoff:${r.id}`).count) { held.push({ run: r.id, ticket: r.ticket, why: 'its work could not be saved on its branch, so it cannot move to the free slot' }); continue; }
+    // A ticket the router holds (a blocker, a stream that is off, a gate) starts nothing, so its old slot mark is no wait for a free slot (src/controller.mjs mayGo).
+    // A filing job and a proof check ask no hold of their ticket.
+    const hold = r.job === 'filing' || r.job === 'proof-check' || !step || !resumesIntoWork(db, r, step) ? null : readyHold(db, db.ticket(r.ticket) ?? { id: r.ticket });
+    if (hold) { held.push({ run: r.id, ticket: r.ticket, why: hold.text }); continue; }
     const failed = failedOn(db, r.id), kept = KEPT_PLACE(db.kv(`${PLACE}${r.id}`)), its = (hotHere && HERE_JOBS.has(r.job) ? ['local', ...open] : open).filter(p => kept ? p === kept : (HERE_JOBS.has(r.job) ? p === 'local' : p === 'local' ? mayHere(db, r.id, remote) : !failed.has(RULE_PLACE[p])));
     if (!its.length) continue;
     its.forEach(p => used.add(p));
     runs.push({ run: r.id, ticket: r.ticket, since, places: its });
   }
   runs.sort((a, b) => a.since - b.since);
-  return runs.length ? { runs, places: [...open, ...(hotHere ? ['local'] : [])].filter(p => used.has(p)), oldestMs: now - runs[0].since, ...(hotHere && used.has('local') && { hot: true }) } : { runs: [], places: [], oldestMs: 0 };
+  return runs.length ? { runs, ...(held.length && { held }), places: [...open, ...(hotHere ? ['local'] : [])].filter(p => used.has(p)), oldestMs: now - runs[0].since, ...(hotHere && used.has('local') && { hot: true }) } : { runs: [], places: [], oldestMs: 0, held };
 }
 
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
@@ -59,10 +69,15 @@ export const idleText = ({ runs, places, oldestMs, hot }, free) => `${plural(run
 // next step a free place can host: a ticket whose stream is full or off, or that waits for a blocker, a merge or an answer, is not given).
 // A row that passes the limit is logged once in IDLE_WAITS with its ticket, the free places and the rule that kept it out.
 export function recordIdleWaits(db, { free = {}, ready = [], limitMs = IDLE_WAIT_MS, now = db.now(), remote = null, hot = false } = {}) {
-  const old = db.kvJson(IDLE_ROWS) ?? {}, rows = {};
+  const old = db.kvJson(IDLE_ROWS) ?? {}, rows = {}, seen = db.kvJson(IDLE_SEEN) ?? {};
   const add = (key, ticket, run, since, places, rule) => {
-    const was = old[key];
-    rows[key] = { ticket, run, since: was?.since ?? since, places, rule, counted: was?.counted ?? false };
+    // A counted row that dropped out (its free places changed) and returned within the grace is the same wait, keyed by its first time seen.
+    const back = seen[key] && now - seen[key].at < IDLE_GRACE_MS ? seen[key] : null;
+    const was = old[key] ?? (back && { since: back.since, counted: true }), began = run ? Number(db.kv(`${SLOT_WAIT}${run}`) ?? NaN) : NaN;
+    // A run is logged once for each wait, keyed by the run and the time it began to wait: a row that drops out when the free places
+    // change and comes back is the same wait.
+    const logged = Number.isFinite(began) && (db.kvJson(IDLE_WAITS) ?? []).some(w => w.run === run && w.began === began);
+    rows[key] = { ticket, run, since: was?.since ?? since, places, rule, counted: (was?.counted ?? false) || logged, ...(Number.isFinite(began) && { began }) };
   };
   for (const r of idleWaits(db, { free, limitMs: -1, now, remote, hot }).runs)
     add(`run:${r.run}`, r.ticket, r.run, now, r.places, `the run waits for a slot though ${r.places.map(p => PLACE_WORDS[p]).join(' and ')} could host it`);
@@ -71,8 +86,12 @@ export function recordIdleWaits(db, { free = {}, ready = [], limitMs = IDLE_WAIT
     if (places.length) add(`ticket:${t.ticket}`, t.ticket, null, now, places, t.rule ?? 'the ticket is ready and its turn has not come');
   }
   const passed = [];
-  for (const row of Object.values(rows)) if (!row.counted && now - row.since > limitMs) { row.counted = true; passed.push({ ticket: row.ticket, run: row.run, since: row.since, at: now, places: row.places, rule: row.rule }); }
+  for (const row of Object.values(rows)) if (!row.counted && now - row.since > limitMs) { row.counted = true; passed.push({ ticket: row.ticket, run: row.run, began: row.began, since: row.since, at: now, places: row.places, rule: row.rule }); }
   if (JSON.stringify(rows) !== JSON.stringify(old)) db.kvJson(IDLE_ROWS, rows);
+  const kept = {};
+  for (const [k, v] of Object.entries(seen)) if (now - v.at < IDLE_GRACE_MS) kept[k] = v;
+  for (const [k, row] of Object.entries(rows)) if (row.counted) kept[k] = { since: row.since, at: now };
+  if (JSON.stringify(kept) !== JSON.stringify(seen)) db.kvJson(IDLE_SEEN, kept);
   if (passed.length) db.kvJson(IDLE_WAITS, [...(db.kvJson(IDLE_WAITS) ?? []).filter(w => now - w.at < KEEP_MS), ...passed].slice(-KEEP_ROWS));
   return Object.values(rows);
 }
@@ -88,11 +107,17 @@ export function watchIdleWaits(db, { free, limitMs = IDLE_WAIT_MS, state, now = 
   const got = starting ? { runs: [] } : idleWaits(db, { free, limitMs, now, remote, hot });
   if (!got.runs.length) {
     state.seen = 0;
+    if (!db.alarmed(IDLE_ALARM).count) { state.emptySince = null; return got; }
     // An alarm left from before the engine's start is cleared by the restart, not by the cause going away: no recovery (each deploy
     // used to count one, so the alarm pass saw a cause that "keeps coming back").
-    if (db.alarmed(IDLE_ALARM).count) { db.clearAlarm(IDLE_ALARM, { counted: !starting && !!state.raised }); state.raised = false; }
+    if (starting || !state.raised) { db.clearAlarm(IDLE_ALARM, { counted: false }); state.raised = false; state.emptySince = null; return got; }
+    // A wait that ends and another that starts a minute later is one fault: clear (a recovery) only after a quiet spell, so the alarm
+    // does not raise and recover again and again within minutes.
+    state.emptySince ??= now;
+    if (now - state.emptySince >= IDLE_CLEAR_MS) { db.clearAlarm(IDLE_ALARM, { counted: true }); state.raised = false; state.emptySince = null; }
     return got;
   }
+  state.emptySince = null;
   state.seen = (state.seen ?? 0) + 1;
   if (state.seen < 2) return got;
   if (db.alarmed(IDLE_ALARM).count) return got; // raised once: it stays as it was said until it clears

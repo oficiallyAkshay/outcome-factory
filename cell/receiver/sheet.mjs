@@ -9,10 +9,12 @@ import { REMOTE_MAX_TIMEOUT_MINUTES, repoList } from './lib.mjs';
 
 const APP = '/Applications/Outcome Factory.app/Contents/Info.plist';
 const WAIT_MS = 3000;
+// The engine answers its cell list in up to a few seconds while it starts runs; a wait of 3 seconds read a busy engine as no engine.
+export const ENGINE_WAIT_MS = 15_000;
 const NAMES = { browser: 'signed-in-browser', board: 'board-data', engine: 'engine', app: 'desktop-app', long: 'long-run' }; // the names `lacks` uses (src/places.json, sheet)
 
-const fetchOk = async (url, headers, text) => {
-	const r = await fetch(url, { headers, signal: AbortSignal.timeout(WAIT_MS) });
+const fetchOk = async (url, headers, text, waitMs = WAIT_MS) => {
+	const r = await fetch(url, { headers, signal: AbortSignal.timeout(waitMs) });
 	if (!r.ok) throw new Error(`answered ${r.status}`);
 	return text ? (await r.text()).includes(text) : true;
 };
@@ -33,7 +35,7 @@ export async function macChecks({ env = process.env, deps = {} } = {}) {
 		board: async () => { d.readable(board); },
 		engine: async () => {
 			if (!env.CELL_ENGINE_ADDRESS) throw new Error('no engine address is set');
-			if (!await d.fetchOk(`${env.CELL_ENGINE_ADDRESS}/api/cells`, env.CELL_ENGINE_TOKEN ? { Authorization: `Bearer ${env.CELL_ENGINE_TOKEN}` } : {}, 'keptHere')) throw new Error('the answer has no keptHere');
+			if (!await d.fetchOk(`${env.CELL_ENGINE_ADDRESS}/api/cells`, env.CELL_ENGINE_TOKEN ? { Authorization: `Bearer ${env.CELL_ENGINE_TOKEN}` } : {}, 'keptHere', ENGINE_WAIT_MS)) throw new Error('the answer has no keptHere');
 		},
 		app: async () => { if (!d.exists(APP)) throw new Error('Outcome Factory.app is not in /Applications'); },
 		long: async () => { if (!/SleepDisabled\s+1/.test(await d.pmset())) throw new Error('sleep is not disabled'); },

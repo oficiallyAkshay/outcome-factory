@@ -120,3 +120,57 @@ test('a pull request that waits for the owner look is left alone when unsaveable
   assert.deepEqual(g.closed, []);
   assert.deepEqual(db.pendingEvents().filter(e => e.ticket === 'T-5'), []);
 });
+
+test('checks cancelled again after two reruns on the same head (an abandoned Mac job) put the agent back on the pull request and say why', async () => {
+  const db = board(), CUT = { state: 'open', head: 'eee', checks: { failing: ['ci'], pending: [], cancelledAt: 1 } };
+  const g = hub([pr(2, { created: NOW - 31 * 60_000 })], { 2: CUT });
+  let t = NOW;
+  for (let i = 0; i < 3; i++) { await landStale(db, [g], { now: () => t }); t += 31 * 60_000; }
+  assert.deepEqual(g.reran, [2, 2]);
+  const events = db.pendingEvents();
+  assert.deepEqual(events.map(e => [e.type, e.ticket]), [['restart', 'T-2']]);
+  assert.match(events[0].payload.note, /cancelled again after 2 reruns/);
+  assert.match(db.entries('T-2', 'finding').at(-1).body.error, /after 2 reruns on this head: the ticket starts again/);
+});
+
+test('a run that waited over 30 minutes for checks that GitHub shows ended is woken once per head and window; still-running checks wake nothing', async () => {
+  const db = board(), g = hub([pr(1), pr(2), pr(3)], { 1: RED, 2: { ...CLEAN, checks: { failing: [], pending: ['gate'] } }, 3: CLEAN });
+  for (const [id, r] of [['T-1', 'w1'], ['T-2', 'w2'], ['T-3', 'w3']]) { db.startRun({ id: r, ticket: id, job: 'build' }); db.meta(`landwait:${r}`, JSON.stringify({ began: NOW - 2 * H, since: NOW - 2 * H, next: null })); }
+  db.meta('landwait:w3', JSON.stringify({ began: NOW - 5 * 60_000, since: NOW, next: null }));
+  await pass(db, g);
+  await pass(db, g);
+  const ev = db.pendingEvents().filter(e => e.type === 'check.finished');
+  assert.deepEqual(ev.map(e => [e.ticket, e.payload.sha, e.payload.conclusion]), [['T-1', 'bbb', 'failure']]);
+  assert.deepEqual(g.merged, []);
+});
+
+const MISSING = { state: 'open', head: 'eee', checks: { failing: [], pending: [], missing: ['ci'] } };
+
+test('readiness: a required check still missing after the wait reads dirty, unless a check still runs', () => {
+  assert.equal(readiness({ state: 'open', checks: { missing: ['ci'] } }), null);
+  assert.equal(readiness({ state: 'open', checks: { missing: ['ci'] } }, { aged: true }), 'dirty');
+  assert.equal(readiness({ state: 'open', checks: { missing: ['ci'], pending: ['gate'] } }, { aged: true }), null);
+});
+
+test('a pull request whose required check never reports starts its ticket again, then is closed after two restarts on the same head', async () => {
+  const db = board(), g = hub([pr(2)], { 2: MISSING });
+  await pass(db, g);
+  assert.deepEqual(db.pendingEvents().map(e => [e.type, e.ticket]), [['restart', 'T-2']]);
+  const k = n => db.addEntry({ ticket: 'T-2', kind: 'finding', body: { error: 'x' }, key: `stale:restart:2:eee:${n}` });
+  k(1); k(2);
+  await pass(db, g);
+  assert.equal(g.closed.length, 1);
+  assert.match(g.closed[0][1], /restarted twice/);
+});
+
+test('the pull request of a stopped ticket is closed with the reason and no restart is stored', async () => {
+  const db = board(), g = hub([pr(2)], { 2: MISSING });
+  db.upsertTicket({ id: 'T-2', source: 'tracker', job: 'build', intent: 'cancelled' });
+  db.refreshStage('T-2');
+  assert.equal(db.ticket('T-2').stage, 'stopped');
+  await pass(db, g);
+  assert.equal(g.closed.length, 1);
+  assert.match(g.closed[0][1], /stopped/);
+  assert.deepEqual(db.pendingEvents(), []);
+  assert.match(db.entries('T-2', 'finding').at(-1).body.error, /pull request 2 is closed/);
+});

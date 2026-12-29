@@ -1,0 +1,1 @@
+`slots check --here-only` now prints one line for each counted run, with its ticket, step, start time and the places that could have hosted it, before the count. Before, it printed only the count, so the cause could not be read from it.

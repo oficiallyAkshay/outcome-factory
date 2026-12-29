@@ -21,23 +21,35 @@ export function envKeys(env = process.env) {
 	return { kind: 'env', ping: async () => true, load: async names => Object.fromEntries(names.filter(n => env[n] !== undefined && env[n] !== '').map(n => [n, env[n]])), all: async () => ({}), readable: async () => false };
 }
 
-export function connectKeys({ host, token, vault, item: shared, skip = {}, fetchImpl = fetch, timeoutMs = 10_000 }) {
+// The HTTP calls to a 1Password Connect server, one set for the cell's key reader (connectKeys) and the engine's reader
+// (src/secrets.mjs connectReader). host: its address; token: its bearer token, never logged. A call that fails throws a plain
+// sentence that names the status, never the token or a value.
+export function connectApi({ host, token, fetchImpl = fetch, timeoutMs = 10_000 }) {
 	const call = async path => {
 		const r = await fetchImpl(`${host.replace(/\/$/, '')}${path}`, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(timeoutMs) });
 		if (!r.ok) throw new Error(`the key server answered ${r.status}`);
 		return r.json();
 	};
-	let id = /^[a-z0-9]{26}$/.test(vault) ? vault : null;
-	const vaultId = async () => {
-		if (!id) id = (await call(`/v1/vaults?filter=${encodeURIComponent(`name eq "${vault.replace(/"/g, '')}"`)}`))[0]?.id ?? vault;
-		return id;
+	const ids = new Map(); // vault name -> id
+	const vaultId = async vault => {
+		if (/^[a-z0-9]{26}$/.test(vault)) return vault;
+		if (!ids.has(vault)) ids.set(vault, (await call(`/v1/vaults?filter=${encodeURIComponent(`name eq "${vault.replace(/"/g, '')}"`)}`))[0]?.id ?? vault);
+		return ids.get(vault);
 	};
-	const items = async () => `/v1/vaults/${encodeURIComponent(await vaultId())}/items`;
-	const named = async title => {
-		const at = await items();
+	const items = async vault => `/v1/vaults/${encodeURIComponent(await vaultId(vault))}/items`;
+	// The full item of that title in the vault, or null.
+	const named = async (vault, title) => {
+		const at = await items(vault);
 		const found = await call(`${at}?filter=${encodeURIComponent(`title eq "${title.replace(/"/g, '')}"`)}`);
 		return found.length ? call(`${at}/${found[0].id}`) : null;
 	};
+	return { call, items, named, health: () => call('/health') };
+}
+
+export function connectKeys({ host, token, vault, item: shared, skip = {}, fetchImpl = fetch, timeoutMs = 10_000 }) {
+	const api = connectApi({ host, token, fetchImpl, timeoutMs }), { call } = api;
+	const items = () => api.items(vault);
+	const named = title => api.named(vault, title);
 	const valueOf = keyValue;
 	const titles = new Set(skip.titles ?? []), values = new Set((skip.values ?? []).filter(Boolean));
 	let lastOk = null; // the last read of the vault: true it worked, false it failed, null none yet

@@ -14,7 +14,7 @@ import { remoteOf, DOWN, PLACE } from '../adapters/agent/remote.mjs';
 import { FAILED_AT } from '../adapters/agent/cells.mjs';
 import { CELL } from '../src/burst.mjs';
 import { markSlotWait, clearHeldSlotWaits } from '../src/router.mjs';
-import { idleWaits, watchIdleWaits, idleRaises, IDLE_ALARM, IDLE_WAIT_MS, IDLE_START_MS } from '../src/idle-wait.mjs';
+import { idleWaits, watchIdleWaits, idleRaises, IDLE_ALARM, IDLE_WAIT_MS, IDLE_START_MS, IDLE_CLEAR_MS } from '../src/idle-wait.mjs';
 
 const MIN = 60_000;
 const at = () => { const c = { t: 1_000_000 }; c.now = () => c.t; return c; };
@@ -89,7 +89,10 @@ test('the alarm raises once after two ticks in a row, keeps one key, and clears 
   assert.equal(db.alarms().filter(x => x.key.startsWith('slots:')).length, 1, 'one key, not one for each run');
   assert.equal(idleRaises(db, { hours: 24 }), 1, 'raised once');
   watchIdleWaits(db, { free: { local: 0 }, state });
-  assert.equal(db.alarmed(IDLE_ALARM).count, 0, 'cleared when the list is empty');
+  assert.equal(db.alarmed(IDLE_ALARM).count, 1, 'an empty list for one tick does not clear it');
+  c.t += IDLE_CLEAR_MS;
+  watchIdleWaits(db, { free: { local: 0 }, state });
+  assert.equal(db.alarmed(IDLE_ALARM).count, 0, 'cleared once the list stayed empty for the quiet spell');
   watchIdleWaits(db, { free, state }); watchIdleWaits(db, { free, state });
   assert.equal(idleRaises(db, { hours: 24 }), 2, 'a new raise after a clear is logged again');
 });
@@ -270,4 +273,81 @@ test('an alarm left by an earlier engine process clears with no recovery, even w
   assert.equal(db.alarmed(IDLE_ALARM).count, 0);
   const row = db.alarmRows().find(x => x.key === IDLE_ALARM);
   assert.deepEqual(JSON.parse(row.recovered_at ?? '[]'), [], 'this process never raised it, so its clear is no recovery');
+});
+
+test('a list that comes and goes within minutes is one alarm and no recovery until it stays empty', () => {
+  const c = at(), db = open(':memory:', { now: c.now }), state = { bootAt: c.t };
+  waiting(db, 'a');
+  c.t += IDLE_START_MS + IDLE_WAIT_MS + 5 * MIN;
+  const on = { local: 1 }, off = { local: 0 };
+  for (let i = 0; i < 3; i++) {
+    watchIdleWaits(db, { free: on, state }); watchIdleWaits(db, { free: on, state });
+    c.t += 20_000; watchIdleWaits(db, { free: off, state }); c.t += 20_000;
+  }
+  assert.equal(db.alarmed(IDLE_ALARM).count, 1, 'still the one alarm');
+  assert.equal(idleRaises(db, { hours: 24 }), 1, 'raised once, not three times');
+  const row = db.alarmRows().find(x => x.key === IDLE_ALARM);
+  assert.deepEqual(JSON.parse(row.recovered_at ?? '[]'), [], 'no recovery while it flaps');
+});
+
+test('a run whose free places change while it waits is logged once for that wait', () => {
+  const c = at(), db = open(':memory:', { now: c.now });
+  const run = waiting(db, 'a');
+  c.t += IDLE_WAIT_MS + 1;
+  recordIdleWaits(db, { free: { remote: 1, burst: 1 } }); // first seen
+  c.t += IDLE_WAIT_MS + 1;
+  recordIdleWaits(db, { free: { remote: 1, burst: 1 } });
+  assert.equal(idleWaitLog(db).length, 1);
+  c.t += MIN; recordIdleWaits(db, { free: {} }); // the places go: the row drops out
+  c.t += MIN; recordIdleWaits(db, { free: { burst: 1 } }); // and comes back as a new row
+  c.t += MIN; recordIdleWaits(db, { free: { remote: 1 } });
+  c.t += IDLE_WAIT_MS + 1; recordIdleWaits(db, { free: { remote: 1 } });
+  assert.equal(idleWaitLog(db).length, 1, 'the same wait is not logged again');
+  assert.equal(idleWaitLog(db)[0].run, run);
+});
+
+test('a waiting run with a pull request open and no step to start is not logged as waiting for a slot', () => {
+  const c = at(), db = open(':memory:', { now: c.now });
+  const run = waiting(db, 'p');
+  db.raw.prepare(`UPDATE steps SET state='done' WHERE run=?`).run(run); // no waiting step is held
+  db.setPr(run, 295);
+  c.t += IDLE_WAIT_MS + 1;
+  assert.equal(idleWaits(db, { free: { remote: 1 } }).runs.length, 0);
+  recordIdleWaits(db, { free: { remote: 1 } });
+  assert.equal(idleWaitLog(db).length, 0);
+});
+
+test('a ready ticket whose free places change between ticks is logged once for that wait', () => {
+  const c = at(), db = open(':memory:', { now: c.now });
+  const one = places => [{ ticket: 'r1', places, rule: 'its turn has not come' }];
+  recordIdleWaits(db, { free: { remote: 1, burst: 1 }, ready: one(['remote', 'burst']) });
+  c.t += IDLE_WAIT_MS + 1;
+  recordIdleWaits(db, { free: { remote: 1, burst: 1 }, ready: one(['remote', 'burst']) });
+  assert.equal(idleWaitLog(db).length, 1);
+  c.t += MIN; recordIdleWaits(db, { free: { remote: 0, burst: 0 }, ready: [] }); // no place is free: the row drops out
+  c.t += MIN; recordIdleWaits(db, { free: { burst: 1 }, ready: one(['burst']) }); // it returns with another list of places
+  c.t += IDLE_WAIT_MS + 1; recordIdleWaits(db, { free: { burst: 1 }, ready: one(['burst']) });
+  assert.equal(idleWaitLog(db).length, 1, 'the same wait is not logged again');
+});
+
+test('a run whose work could not be saved to move is no idle wait, and the list says why', () => {
+  const c = at(), db = open(':memory:', { now: c.now });
+  const run = waiting(db, 'h');
+  db.alarm({ key: `handoff:${run}`, ticket: 'h', text: 'cannot move' });
+  c.t += IDLE_WAIT_MS + 1;
+  const got = idleWaits(db, { free: { burst: 1 } });
+  assert.equal(got.runs.length, 0);
+  assert.match(got.held[0].why, /could not be saved/);
+});
+
+test('a run whose ticket is held by a blocker keeps no idle wait, and the list says why', () => {
+  const c = at(), db = open(':memory:', { now: c.now });
+  const run = waiting(db, 'k');
+  db.upsertTicket({ id: 'other', source: 'test', job: 'build', repo: 'x', outcome: 'o' });
+  db.upsertTicket({ id: 'k', source: 'test', job: 'build', repo: 'x', outcome: 'o', blockers: ['other'] });
+  c.t += IDLE_WAIT_MS + 1;
+  const got = idleWaits(db, { free: { burst: 5 } });
+  assert.equal(got.runs.length, 0, 'the router starts nothing for a held ticket, so no free slot is idle for it');
+  assert.equal(got.held[0].run, run);
+  assert.match(got.held[0].why, /Blocked by other/);
 });

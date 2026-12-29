@@ -1,0 +1,1 @@
+The worker browser now replaces a keeper from before the `busy` order once no run has a note in its `runs` folder. Before, such a keeper answered `owned` with a bare true and was never replaced after an update.

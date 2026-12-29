@@ -7,7 +7,7 @@ import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { open } from '../src/db.mjs';
-import { createGate, SIGNOUTS_FILE } from '../src/sign-in.mjs';
+import { createGate, SIGNOUTS_FILE, questionFor } from '../src/sign-in.mjs';
 import { liveSignIn, browserGoogle } from '../src/sign-in-live.mjs';
 import { signInWithGoogle } from '../src/google-sign-in.mjs';
 import { decideGoogleSignIn } from '../src/write-block.mjs';
@@ -66,18 +66,18 @@ test('an app with no Sign in with Google button gives why none', async () => {
 
 test('browserGoogle loads the Google cookies, then the worker browser holds none of them before any tab of a run', async t => {
   const held = [], orders = [];
-  const order = async (_k, name, body) => { orders.push(name); if (name === 'cookies') held.push(...body.cookies); else { const left = held.filter(c => body.sites.some(s => c.domain.endsWith(s))).length; held.length = 0; return { left: 0 + 0 * left }; } return {}; };
+  const order = async (_k, name, body) => { orders.push(name); if (name === 'cookies') held.push(...body.cookies); else { const left = held.filter(c => body.sites.some(s => c.domain.endsWith(s))).length; held.length = 0; return { left: 0, dropped: left }; } return {}; };
   const read = async () => [{ name: 'SID', value: 'v', domain: '.google.com', path: '/' }, { name: 'other', value: 'v', domain: '.bank.example', path: '/' }];
   const drive = async () => ({ driver: driver([IN]), close: async () => {} });
   const r = await browserGoogle({ apps: { example: APP }, profileDir: '~/x/profile' }, 'example', { stateDir: tmpdir(), start: async () => ({ ok: true, cdpUrl: 'http://127.0.0.1:1' }), keeper: async () => ({}), order, read, drive });
   assert.equal(r.ok, true);
-  assert.deepEqual(orders, ['cookies', 'dropCookies']);
+  assert.deepEqual(orders, ['cookies', 'dropCookies', 'cookies', 'dropCookies'], 'the probe cookie is set and taken out first, then the login');
   assert.equal(held.length, 0, 'no Google cookie is left');
   assert.ok(t);
 });
 
 test('a profile with no Google login gives google-signed-out', async () => {
-  const r = await browserGoogle({ apps: { example: APP }, profileDir: '~/x/profile' }, 'example', { stateDir: tmpdir(), start: async () => ({ ok: true, cdpUrl: 'x' }), keeper: async () => ({}), order: async () => ({ left: 0 }), read: async () => [], drive: async () => ({ driver: driver([IN]), close: async () => {} }) });
+  const r = await browserGoogle({ apps: { example: APP }, profileDir: '~/x/profile' }, 'example', { stateDir: tmpdir(), start: async () => ({ ok: true, cdpUrl: 'x' }), keeper: async () => ({}), order: async () => ({ left: 0, dropped: 1 }), read: async () => [], drive: async () => ({ driver: driver([IN]), close: async () => {} }) });
   assert.equal(r.why, 'google-signed-out');
 });
 
@@ -134,4 +134,63 @@ test('the write block lets out only Google sign-in hosts and the app, and keeps 
   for (const u of ['https://accounts.google.com/o/oauth2/auth', 'https://app.example/login', 'https://ssl.gstatic.com/a.js']) assert.equal(decideGoogleSignIn({ method: 'POST', url: u }, p).allow, true, u);
   for (const u of ['https://mail.google.com/', 'https://other.example/', 'https://paypal.com/x']) assert.equal(decideGoogleSignIn({ method: 'GET', url: u }, p).allow, false, u);
   assert.equal(decideGoogleSignIn({ method: 'GET', url: 'https://bank.example/' }, { appHosts: ['bank.example'], refusedSites: ['bank.example'] }).allow, false);
+});
+
+test('a settings file with google on an app loads', async () => {
+  const { validate } = await import('../src/schema.mjs');
+  const cfg = { adapters: { agent: { browser: { port: 9333, profileDir: '/tmp/x', apps: { demo: { address: 'http://127.0.0.1:1', signedIn: 'Hello', google: 'someone' } } } } } };
+  assert.deepEqual(validate('config', cfg), []);
+});
+
+// ---- faults of the first real runs ----
+const OUT = { url: 'https://app.example/login', text: 'Sign in please', accounts: [], permissions: [] };
+
+test('the tab is closed before the Google login is taken out, so the page cannot set a Google cookie after the removal', async () => {
+  let tabOpen = true, left = 0;
+  const g = { load: async () => {}, remove: async () => { if (tabOpen) left = 2; if (left) throw new Error('left'); } };
+  const r = await signInWithGoogle({ app: 'example', settings: APP, driver: driver([IN]), google: g, signedIn: s => s.text.includes('MARK-IN'), closeTab: async () => { tabOpen = false; } });
+  assert.equal(r.ok, true); assert.equal(left, 0);
+});
+
+test('a removal that fails once is tried again before the login counts as stuck', async () => {
+  let n = 0;
+  const g = { load: async () => {}, remove: async () => { if (++n < 3) throw new Error('left'); } };
+  const r = await signInWithGoogle({ app: 'example', settings: APP, driver: driver([IN]), google: g, signedIn: s => s.text.includes('MARK-IN'), waitMs: 0 });
+  assert.equal(r.ok, true); assert.equal(n, 3);
+});
+
+test('a removal that always fails ends the worker browser, by force when the first end did nothing', async () => {
+  const ends = [];
+  let probes = 0;
+  const order = async (_k, name) => { if (name !== 'dropCookies') return {}; return probes++ === 0 ? { left: 0, dropped: 1 } : { left: 2, dropped: 0 }; };
+  const r = await browserGoogle({ apps: { example: APP }, profileDir: '~/x/profile' }, 'example', { stateDir: tmpdir(), start: async () => ({ ok: true, cdpUrl: 'x' }), keeper: async () => ({}), order,
+    read: async () => [{ name: 'SID', value: 'v', domain: '.google.com', path: '/' }], drive: async () => ({ driver: driver([IN]), close: async () => {} }),
+    end: (_b, o) => { ends.push(o.signal ?? 'SIGTERM'); return o.signal === 'SIGKILL'; }, waitMs: 0 });
+  assert.equal(r.stuck, true);
+  assert.deepEqual(ends, ['SIGTERM', 'SIGKILL']);
+  assert.equal(r.ended, true);
+});
+
+test('3 accounts and no setting stop with why account and one question that asks to name the account', async t => {
+  const { r } = await run([chooser(3)]);
+  assert.equal(r.why, 'account'); assert.match(r.reason, /3 Google accounts/);
+  const raised = [];
+  const dir = mkdtempSync(join(tmpdir(), 'google-pick-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const gate = createGate({ apps: { example: APP }, dir, mac: 'Desk Mac', load: async () => ({ status: 200, text: 'Sign in please' }), reimport: async () => {}, google: async () => r, raise: o => { raised.push(o); return { joined: false }; } });
+  await gate.before('example', 'T-1');
+  assert.equal(raised.length, 1); assert.equal(raised[0].pick, true);
+  assert.match(questionFor(raised[0].cause, { pick: true, why: r.reason }).text, /Name the Google account for example/);
+});
+
+test('a Google sign-in that returns to the app signed out names where it stopped', async () => {
+  const { r } = await run([chooser(1), OUT, OUT, OUT]);
+  assert.equal(r.ok, false); assert.equal(r.why, 'failed');
+  assert.match(r.reason, /did not show its signed-in mark/);
+  assert.match(r.reason, /returned to the app signed out/);
+  assert.match(r.reason, /pressed: google, account/);
+});
+
+test('a Google sign-in that stays on a Google page names its kind', async () => {
+  const { r } = await run([page('Something else here')]);
+  assert.match(r.reason, /stayed on a Google page \(other\)/);
 });

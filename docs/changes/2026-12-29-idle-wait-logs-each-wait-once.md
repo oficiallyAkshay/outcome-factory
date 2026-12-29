@@ -1,0 +1,1 @@
+The idle-wait record now logs a waiting run once for each wait, even when the free places change, and no longer counts a run whose pull request is open and whose next step waits for checks or a merge.

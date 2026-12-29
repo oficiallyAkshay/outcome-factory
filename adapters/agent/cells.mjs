@@ -4,6 +4,7 @@ import { NO_ROOM, resetOf, PLACE, DOWN, DOWN_WHY, DOWN_FULL, FULL_SEC, AT_CAPACI
 import { CELL, LIMIT, LOST, SLOT, JOB, NOROOM, NOROOM_RECHECK_MS, openBurst } from '../../src/burst.mjs';
 import { fault, healed } from '../../src/engine-alarm.mjs';
 import { REFUSED } from '../../src/start-check.mjs';
+import { farHas } from '../../src/sheets.mjs';
 
 export const placeOf = (db, id) => db.kv(`${PLACE}${id}`);
 // Is the run placed on the other machine or a burst cell now? A run on this machine has no place.
@@ -21,7 +22,7 @@ export function leaveFar(db, runId) {
 // the run goes to the next place. A place that is full or down is no failure: the run waits for it.
 // failedat:<run id> = [{ at, why }]: the places this run failed on, in order. It dies with the run (src/place.mjs cells). Nothing is
 // kept on the ticket, so the ticket's next run is placed from the start.
-export const PLACES = ['other', 'cells', 'here'];
+export const PLACES = ['cells', 'other', 'here'];
 export const PLACE_WORDS = { other: 'the other machine', cells: 'a Railway cell', here: 'this machine' };
 export const FAILED_AT = 'failedat:';
 export const kindOf = at => (at === 'remote' ? 'other' : String(at ?? '').startsWith('burst:') ? 'cells' : 'here');
@@ -33,25 +34,53 @@ export function failedAt(db, runId) {
 // nothing about whether the place can host the ticket, so a place that gave it counts as failed only from its second such fault (a run
 // that keeps failing the same way there is not sent back for ever).
 export const runLocalFault = why => /pictures?\b[^.]*\b(never reach|sit in|only in)|\b(attached )?files?\b[^.]*\b(sit|left|stay)\b[^.]*\b(run'?s? )?folder|\blive engine\b/i.test(String(why ?? ''));
-export const failedOn = (db, runId) => new Set(failedAt(db, runId).filter(f => !f.local || f.at === 'here' || f.n >= 2).map(f => f.at));
-// The places the settings hold now: the other machine while its slots are above 0, Railway cells while a burst is open or a cell is up and
-// their limit is above 0, and this machine always. With no remote slots there is this machine alone.
+// A refusal that named a lack (`needs`) ends once the report of that place holds every name (farHas in the sheets module: the newest
+// sheet and the settings, a stale build left out): the run is offered to the place again. No remote given: the report is not known here.
+const lackOver = (db, { at: place, needs }, remote) => !!remote && place !== 'here' && Array.isArray(needs) && needs.length > 0 && needs.every(n => (farHas(db, remote)[place] ?? []).includes(n));
+// A launch fault: the place took no job (its job service was restarting, unreachable or full). It says nothing about whether the place can
+// host the step, so it never pins a run away from that place: the run is offered the place again after a short wait.
+export const LAUNCH_FAULT = /took no job|restarting|unreachable|ECONN(REFUSED|RESET)|temporarily unavailable/i;
+export const isLaunchFault = (f, why = f?.why) => (f?.at ?? 'other') !== 'here' && LAUNCH_FAULT.test(String(why ?? ''));
+export const LAUNCH_RETRY_MS = 30_000;
+// The case of each refusal that was lifted (src/place.mjs asks placesLeft): lifted:<run id>:<place> = { run, ticket, machine, needs, refusedAt,
+// liftedAt, ok }, written once when the place's report first holds the lack. ok: the run is offered that place now; false: the settings
+// still hold it back (no slots there). `outcome-factory place --lifted --json` counts the cases in a row (liftedCases).
+export const LIFTED = 'lifted:';
+function noteLifts(db, runId, remote) {
+  if (!remote || !runId) return;
+  const held = placesHeld(db, remote);
+  for (const f of failedAt(db, runId)) {
+    const key = `${LIFTED}${runId}:${f.at}`;
+    if (isLaunchFault(f) || !lackOver(db, f, remote) || db.kv(key) !== null) continue;
+    db.kvJson(key, { run: runId, ticket: db.run(runId)?.ticket ?? null, machine: f.at, needs: f.needs, refusedAt: f.when ?? null, liftedAt: db.now(), ok: held.includes(f.at) });
+  }
+}
+// The cases, newest first, and the newest ones in a row with ok true: a case with ok false ends the row.
+export function liftedCases(db) {
+  const cases = db.kvKeys(LIFTED).map(k => { try { return db.kvJson(k); } catch { return null; } }).filter(Boolean).sort((a, b) => b.liftedAt - a.liftedAt);
+  const i = cases.findIndex(c => !c.ok);
+  return { inARow: i < 0 ? cases.length : i, cases: cases.map(({ run, ticket, machine, needs, ok }) => ({ run, ticket, machine, needs, ok })) };
+}
+export const failedOn = (db, runId, remote) => new Set(failedAt(db, runId).filter(f => !isLaunchFault(f) && (!f['local'] || f.at === 'here' || f.n >= 2) && !lackOver(db, f, remote)).map(f => f.at));
+// The places the settings hold now, in the order of PLACES: Railway cells while a burst is open or a cell is up and their limit is above 0,
+// the other machine while its slots are above 0, and this machine always. With no remote slots there is this machine alone.
 export function placesHeld(db, remote) {
   if (!remote) return ['here'];
   const other = limitOf(db, 'remote', remote.slots) > 0, cellsOn = !!(openBurst(db) || burstCells(db).length) && limitOf(db, 'burst', 1) > 0;
-  return [other && 'other', cellsOn && 'cells', 'here'].filter(Boolean);
+  return PLACES.filter(p => ({ cells: cellsOn, other, here: true })[p]);
 }
 // The places this run has not failed on, in the order of the rule: the other places it has not failed on, else this machine unless it
 // failed here too. [] once it failed on every place the settings hold: the run that fails again then has no place left (moveOn). runId
 // null: a new pick, which failed nowhere.
 function untried(db, runId, remote) {
-  const failed = failedOn(db, runId), away = placesHeld(db, remote).filter(p => p !== 'here' && !failed.has(p));
+  const failed = failedOn(db, runId, remote), away = placesHeld(db, remote).filter(p => p !== 'here' && !failed.has(p));
   return away.length ? away : failed.has('here') ? [] : ['here'];
 }
 // Where this run may go now, in the order of the rule: the places it has not failed on. Once it failed on every place the settings hold
 // and its retry came, it goes on at the last place, this machine, so a waiting run always has a place. Every question of where a waiting
 // run may go reads this; only moveOn asks whether a place is left after another failure (untried).
 export function placesLeft(db, runId, remote) {
+  noteLifts(db, runId, remote);
   const left = untried(db, runId, remote);
   return left.length ? left : ['here'];
 }
@@ -64,10 +93,10 @@ export const mayHere = (db, runId, remote) => placesLeft(db, runId, remote)[0] =
 // until the controller places it again (src/place.mjs goOn).
 export const MOVED = 'cell:moved:'; // cell:moved:<run id> = the run left its place and has not been placed again
 export const movedHere = (db, runId) => db.kv(`${MOVED}${runId}`) !== null;
-export function failPlace(db, runId, why, remote = undefined, { at = kindOf(placeOf(db, runId)), moved = false } = {}) {
+export function failPlace(db, runId, why, remote = undefined, { at = kindOf(placeOf(db, runId)), moved = false, needs = [] } = {}) {
   const all = failedAt(db, runId), was = all.filter(f => f.at !== at), local = runLocalFault(why);
   const n = local ? 1 + (all.find(f => f.at === at && f.local)?.n ?? 0) : 0;
-  db.kvJson(`${FAILED_AT}${runId}`, [...was, { at, why: String(why ?? 'no reason given').slice(0, 300), ...(local ? { local: true, n } : {}) }]);
+  db.kvJson(`${FAILED_AT}${runId}`, [...was, { at, why: String(why ?? 'no reason given').slice(0, 300), ...(needs.length ? { needs: needs.map(String), when: db.now() } : {}), ...(local ? { local: true, n } : {}) }]);
   leaveFar(db, runId);
   if (moved) db.kv(`${MOVED}${runId}`, db.now());
   return remote === undefined ? ['here'] : untried(db, runId, remote);
@@ -82,14 +111,23 @@ export function leavePlace(db, runId, why) {
 // The error a step throws when its run failed on its place: the run is placed again by the rule, at once, and no try is charged (retryAt,
 // lacks). Once it failed on every place the settings hold it ends as a failed step does, with one alarm that names the run and the reason.
 export function moveOn(db, runId, why, remote, opts = {}) {
-  const at = opts.at ?? kindOf(placeOf(db, runId)), left = failPlace(db, runId, why, remote, { at });
+  const at = opts.at ?? kindOf(placeOf(db, runId)), left = failPlace(db, runId, why, remote, { at, needs: opts.needs ?? [] });
   const text = String(why ?? 'no reason given').slice(0, 300);
   if (!left.length) {
     const ticket = db.run(runId)?.ticket ?? null;
     try { db.alarm({ key: `placefail:${runId}`, ticket, text: `The run ${runId} failed on every place it may go. The last, ${PLACE_WORDS[at]}: ${text}` }); } catch {}
     return Object.assign(new Error(`the run failed on every place it may go; the last, ${PLACE_WORDS[at]}: ${text}`), { kind: 'fatal' });
   }
-  return Object.assign(new Error(`${PLACE_WORDS[at]} could not run this step (${text}), so the run goes to ${left.map(p => PLACE_WORDS[p]).join(' or ')}`), { kind: 'transient', remote: true, lacks: true, retryAt: db.now() });
+  return Object.assign(new Error(`${PLACE_WORDS[at]} could not run this step (${text}), so the run goes to ${left.map(p => PLACE_WORDS[p]).join(' or ')}`), { kind: 'transient', remote: true, lacks: true, retryAt: db.now() + (LAUNCH_FAULT.test(text) && at !== 'here' ? LAUNCH_RETRY_MS : 0) });
+}
+
+// The owner's command (outcome-factory place <id>): each waiting run of the ticket forgets every place it failed on and the mark that holds it,
+// so the rule places it from the start. Returns the ids of the runs placed anew.
+export function placeAnew(db, ticketId) {
+  const runs = db.runsOf(ticketId).filter(r => r.state === 'waiting');
+  const ids = runs.map(({ id }) => id);
+  for (const id of ids) { db.kvDelete(`${FAILED_AT}${id}`); db.kvDelete(`${MOVED}${id}`); }
+  return ids;
 }
 
 // Does a "blocked, with needs" answer fail the run on the place it came from? On this machine, the last place, it does only when the

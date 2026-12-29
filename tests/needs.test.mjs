@@ -66,7 +66,7 @@ test('an outcome review and a proof check need the live board, by their kind alo
   const db = board(), t = ticket(db, { job: 'review' });
   cell(db);
   assert.equal(placeRun(db, t, { remote: agent.remoteSlots, total }), 'local', 'free places elsewhere take no review');
-  assert.equal(placeRun(db, ticket(db), { remote: agent.remoteSlots, total }), 'remote', 'a build goes to the other machine first');
+  assert.equal(placeRun(db, ticket(db), { remote: agent.remoteSlots, total }), 'burst', 'a build takes the free cell first');
 });
 
 test('a step that says it cannot run on its place moves the run on: the card names the next places and the reason, and it takes no local slot', () => {
@@ -166,4 +166,12 @@ test('a block that is not valid JSON gives no need and one note on the ticket th
   const notes = db.entries('T-1', 'note').filter(n => /browser block/.test(n.body.text));
   assert.equal(notes.length, 1, 'once');
   assert.match(notes[0].body.text, /line 3/);
+});
+
+test('a far machine whose list holds the engine is told how to reach it; this machine and a machine without it are not', async () => {
+  const { needsNote, ENGINE_LINK } = await import('../adapters/agent/remote.mjs');
+  const has = { here: ['engine', 'board-data'], other: ['mac', 'engine'], cells: [] };
+  assert.ok(needsNote({ has }, 'other').endsWith(ENGINE_LINK));
+  assert.ok(!needsNote({ has }, 'cells').includes('OF_ENGINE_ADDRESS'));
+  assert.ok(!needsNote({ has }, 'here').includes('OF_ENGINE_ADDRESS'));
 });

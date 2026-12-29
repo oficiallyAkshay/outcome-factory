@@ -1,0 +1,1 @@
+When a machine's report holds a lack that refused a run, the engine records that case, and `outcome-factory place --lifted --json` prints the newest cases and how many in a row were offered the machine again.

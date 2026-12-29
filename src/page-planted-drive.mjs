@@ -13,10 +13,15 @@ export const PLACE_PATHS = { needs: '/#/needs', graph: '/#/graph', sheet: '/#/ti
 
 export async function driveBrowser({ place, ticket, ended = null }, { appUrl, token, places = PLACE_PATHS, timeoutMs = 30_000, endMs = 20_000, chrome = chromePath() } = {}) {
   if (!chrome) throw new Error('no Chrome for Testing on this machine');
-  const dir = mkdtempSync(join(tmpdir(), 'of-press-chrome-'));
-  const child = launchChrome(chrome, ['--no-sandbox', '--no-first-run', `--user-data-dir=${dir}`, 'about:blank']);
+  // A Chrome that dies at its first start, or never writes its port on a loaded machine, is started once more on a fresh profile.
+  let dir, child, port = 0;
+  for (let attempt = 0; attempt < 2 && !port; attempt++) {
+    if (child) await stopChrome(child, dir);
+    dir = mkdtempSync(join(tmpdir(), 'of-press-chrome-'));
+    child = launchChrome(chrome, ['--no-sandbox', '--no-first-run', `--user-data-dir=${dir}`, 'about:blank']);
+    port = await chromePort(dir, { tries: 150, stop: () => child.exitCode !== null || !!child.signalCode });
+  }
   try {
-    const port = await chromePort(dir);
     if (!port) throw new Error('Chrome did not start');
     const link = await pageLink(port);
     const send = (method, params) => link.send(method, params);
@@ -35,10 +40,14 @@ export async function driveBrowser({ place, ticket, ended = null }, { appUrl, to
     }
     throw new Error(`no Open page control on the planted card at ${place}`);
   } finally {
-    child.kill('SIGKILL');
-    await new Promise(r => { if (child.exitCode !== null || child.signalCode) r(); else child.once('exit', r); });
-    // A helper process of Chrome may still write into the profile folder: a folder left behind never fails a press that ended.
-    try { rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch { /* left for the system's temp clean-up */ }
+    await stopChrome(child, dir);
     void token;
   }
+}
+
+async function stopChrome(child, dir) {
+  child.kill('SIGKILL');
+  await new Promise(r => { if (child.exitCode !== null || child.signalCode) r(); else child.once('exit', r); });
+  // A helper process of Chrome may still write into the profile folder: a folder left behind never fails a press that ended.
+  try { rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch { /* left for the system's temp clean-up */ }
 }

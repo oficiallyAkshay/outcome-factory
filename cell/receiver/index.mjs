@@ -64,6 +64,9 @@ export const jobEnv = env => Object.fromEntries(Object.entries(env).filter(([k])
 // The engine's config `limiter.enabled` false, sent with the job as limiter.off (an older engine sends none: on).
 export const limiterOff = b => b?.limiter?.off === true;
 export const limiterEnv = b => (typeof b?.limiter?.url === 'string' && /^https?:\/\//.test(b.limiter.url) && typeof b.limiter.token === 'string' && b.limiter.token ? { OF_LIMITER_URL: b.limiter.url, OF_LIMITER_TOKEN: b.limiter.token } : {});
+// The live engine, for a job on a Mac whose settings hold the engine link (cell/mac.mjs `engine`): its address and the file token, which
+// opens every route but the owner-only ones. A machine with no link gives neither, and the token is masked in all the job writes.
+export const engineEnv = env => (env?.CELL_ENGINE_ADDRESS && env?.CELL_ENGINE_TOKEN ? { OF_ENGINE_ADDRESS: env.CELL_ENGINE_ADDRESS, OF_ENGINE_TOKEN: env.CELL_ENGINE_TOKEN } : {});
 export const jobKeys = given => Object.fromEntries(Object.entries(given ?? {}).filter(([n]) => !NEVER_A_KEY.test(n)));
 
 const SHAPES = globalShapes();
@@ -88,8 +91,11 @@ const keptOf = body => (body && 'saved' in body ? { saved: body.saved, ...(body.
 const sha256 = text => createHash('sha256').update(String(text)).digest();
 const refuse = (status, error, extra = {}, headers = {}) => ({ status, body: { ok: false, error, ...extra }, headers });
 
+// main and master are taken too: a job on one of them reads only, since its checkout names the branch read-only and the push check
+// refuses every push to it (./checkout.mjs, ./prepush.mjs). A job that pushes nothing (the engine's receiver update, a ticket with no
+// repository) works in the default branch, and refusing that name here sent each of them back to the engine's machine.
 export function validBranch(b) {
-	return typeof b === 'string' && BRANCH_RE.test(b) && !b.includes('..') && !b.includes('//') && !b.endsWith('/') && !b.endsWith('.') && !b.endsWith('.lock') && !['main', 'master'].includes(b);
+	return typeof b === 'string' && BRANCH_RE.test(b) && !b.includes('..') && !b.includes('//') && !b.endsWith('/') && !b.endsWith('.') && !b.endsWith('.lock');
 }
 
 // Why a /run body cannot be taken, or null. repos: the machine's own list, { short name: owner/name }.
@@ -115,7 +121,7 @@ export function bodyError(body, repos) {
 		if (!names.includes(repo)) return refuse(400, `repo must be one of ${names.join(', ') || '(none): this machine has no list, so the job must give the address'}`, { code: 'repo-not-listed' });
 		if (!validAddress(repos[repo])) return refuse(400, `this machine's list does not give ${repo} as owner/name`, { code: 'bad-address' });
 	}
-	if (branch !== undefined && !validBranch(branch)) return refuse(400, 'branch is not a valid branch name other than main or master');
+	if (branch !== undefined && !validBranch(branch)) return refuse(400, 'branch is not a valid branch name');
 	if (permissionMode !== undefined && !(repo !== undefined && MODES.includes(permissionMode))) return refuse(400, `permissionMode needs repo and branch, and is one of ${MODES.join(', ')}`);
 	return null;
 }
@@ -312,8 +318,8 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 				browserRun = await browserJob({ request: body.browser });
 				if (!browserRun.ok) return fail(`${browserRun.code}: ${browserRun.reason}`);
 			}
-			job.secrets.push(...Object.values(given), ...(body.limiter?.token ? [body.limiter.token] : []));
-			const childEnv = { ...jobEnv(env), ...given, ...(work?.env ?? {}), ...limiterEnv(body), ...(browserRun?.env ?? {}), CELL_SECRET_NAMES: Object.keys(given).join(' '), CELL_JOB_SETTINGS: settingsFile(job) };
+			job.secrets.push(...Object.values(given), ...(body.limiter?.token ? [body.limiter.token] : []), ...(engineEnv(env).OF_ENGINE_TOKEN ? [env.CELL_ENGINE_TOKEN] : []));
+			const childEnv = { ...jobEnv(env), ...given, ...(work?.env ?? {}), ...limiterEnv(body), ...engineEnv(env), ...(browserRun?.env ?? {}), CELL_SECRET_NAMES: Object.keys(given).join(' '), CELL_JOB_SETTINGS: settingsFile(job) };
 			// A call builds nothing in the folder the repositories' builds share, and reads no instruction file of the machine.
 			if (!work) { delete childEnv.CARGO_TARGET_DIR; childEnv.CLAUDE_CODE_DISABLE_CLAUDE_MDS = '1'; }
 			const cwd = work?.dir ?? path.join(callsDir, id);

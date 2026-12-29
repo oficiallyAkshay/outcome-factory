@@ -1,5 +1,5 @@
-// remoteSlots.railwayOnly loads, and the sheets read it, but it places nothing: a run of a named repository goes by the one rule (the
-// other machine, a Railway cell, this machine), and capability is found by trying. A repository not named is placed the same way.
+// remoteSlots.railwayOnly loads, and the sheets read it, but it places nothing: a run of a named repository goes by the one rule (a
+// Railway cell, the other machine, this machine), and capability is found by trying. A repository not named is placed the same way.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
@@ -17,12 +17,12 @@ const ticket = (db, id, repo) => { db.upsertTicket({ id, source: 'test', job: 'b
 const run = (db, id) => { assert.ok(db.startRun({ id: `${id}#1`, ticket: id, job: 'build', lane: 'x', ttl: 600_000, runbook: build })); return db.run(`${id}#1`); };
 const cell = (db, up = true) => db.kv(`${CELL}svc-1`, JSON.stringify({ id: 'svc-1', state: up ? 'up' : 'starting', url: 'svc-1.example.invalid', startedAt: db.now(), upAt: db.now(), idleSince: db.now(), run: null }));
 
-test('a new pick of a Railway-only repository goes to the other machine first, as any pick', () => {
+test('a new pick of a Railway-only repository takes a free Railway cell first, as any pick', () => {
   const db = open(':memory:'), t = ticket(db, 'B1', 'bench');
   assert.equal(seats(db, { remote, total })(t), 'remote');
   assert.equal(seats(db, { remote, total }).only(t), false);
   cell(db);
-  assert.equal(seats(db, { remote, total })(t), 'remote');
+  assert.equal(seats(db, { remote, total })(t), 'burst');
 });
 
 test('a repository that is not named, or not listed, is placed the same way', () => {
@@ -33,13 +33,13 @@ test('a repository that is not named, or not listed, is placed the same way', ()
   assert.equal(seats(db, { remote, total })(own), 'remote');
 });
 
-test('old marks place nothing: the picks fill the other machine, then the Railway cell, and never this machine', () => {
+test('old marks place nothing: the picks fill the Railway cell, then the other machine, and never this machine', () => {
   const db = open(':memory:'), t = ticket(db, 'B1', 'bench');
   db.kv('here:B1', 'its job runner refused the step (x)');
   db.kv('nocell:B1', 'the cell refused the job');
   cell(db);
   const seat = seats(db, { remote, total });
-  assert.deepEqual([seat(t), seat(ticket(db, 'P1', 'plain')), seat(ticket(db, 'P2', 'plain')), seat(ticket(db, 'P3', 'plain'))], ['remote', 'remote', 'burst', null]);
+  assert.deepEqual([seat(t), seat(ticket(db, 'P1', 'plain')), seat(ticket(db, 'P2', 'plain')), seat(ticket(db, 'P3', 'plain'))], ['burst', 'remote', 'remote', null]);
 });
 
 test('a resume, a hand back and a lost cell: a run takes a local cell only once the rule leaves it this machine', () => {

@@ -1,6 +1,6 @@
 // Where a run's agent steps go when remote slots are on (adapters.agent.remoteSlots, adapters/agent/remote.mjs), by one rule
-// (adapters/agent/cells.mjs placesLeft): the first place, in this order, that has a free slot and that this run has not failed on: the
-// other machine, a Railway cell (adapters/agent/railway.mjs), this machine. This machine takes a run only after it failed on both other
+// (adapters/agent/cells.mjs placesLeft): the first place, in this order, that has a free slot and that this run has not failed on: a
+// Railway cell (adapters/agent/railway.mjs), the other machine, this machine. This machine takes a run only after it failed on both other
 // places, or when the settings hold neither. A place that is down, held or full is waited for. With remote slots off every run is local
 // and nothing here limits it.
 // A proof check and an outcome's review (src/job-kinds.json here) run on this machine alone, whatever the rule says, and each holds
@@ -12,7 +12,8 @@ import { PLACE, DOWN, DOWN_WHY, DOWN_FULL, DIRECT } from '../adapters/agent/remo
 import { MOVED, FAILED_AT, PLACE_WORDS, burstCells, limitOf, placeOf, isAway, farLost, jobLeft, failedAt, placesLeft, mayHere, PUSHFAULTS } from '../adapters/agent/cells.mjs';
 import { freeSlots } from '../adapters/hosts.mjs';
 import { openBurst, railwayHeld, noRoomHold, noRoomRecheck, CELL, SLOT } from './burst.mjs';
-import { SIDE_JOBS, HERE_JOBS, SIDE_LIMIT } from './job-kinds.mjs';
+import { SIDE_JOBS, HERE_JOBS, SIDE_LIMIT, kindNeeds } from './job-kinds.mjs';
+import { farHas } from './sheets.mjs';
 import { busyReason } from '../adapters/platform/index.mjs';
 import { rewriteDue } from './rewrite-due.mjs';
 import { clock } from './time.mjs';
@@ -165,13 +166,24 @@ export function remoteHold(meter, guard, now) {
 }
 
 // May the ticket's run take a Railway cell now: it is no side job, the logins have room, and a cell is among the places left to it.
-const onlyThisMachine = job => SIDE_JOBS.has(job) || HERE_JOBS.has(job);
-export const railwayFits = (db, ticket, remote, _longestMs = 0, runId = null) => !!remote && !onlyThisMachine(ticket?.job) && !noRoomHold(db) && placesLeft(db, runId, remote).includes('cells');
+// The places left to a run by its kind of job. A side job runs here. A proof check and a review (HERE_JOBS) read the board data: they go
+// by the one rule to a place whose own sheet says it has what the kind needs (src/sheets.mjs farHas), and to this machine when none
+// says so. Every other job goes by the rule alone.
+export function placesOf(db, ticket, remote, runId = null) {
+  const job = ticket?.job;
+  if (SIDE_JOBS.has(job) || !remote) return ['here'];
+  const left = placesLeft(db, runId, remote);
+  if (!HERE_JOBS.has(job)) return left;
+  const has = farHas(db, remote), need = kindNeeds(job), may = left.filter(p => p === 'here' || need.every(n => (has[p] ?? []).includes(n)));
+  return may.length ? may : ['here'];
+}
+const onlyThisMachine = (db, ticket, remote, runId) => placesOf(db, ticket, remote, runId).every(p => p === 'here');
+export const railwayFits = (db, ticket, remote, _longestMs = 0, runId = null) => !!remote && !noRoomHold(db) && placesOf(db, ticket, remote, runId).includes('cells');
 // The words of a run that waits for a place, from the same rule: the places left to it, and why the last place failed. null: it failed nowhere.
 export function placeWhy(db, ticket, remote, runId = null) {
   const last = failedAt(db, runId).at(-1);
-  if (!remote || !last || onlyThisMachine(ticket?.job)) return null;
-  return `waits for a free slot on ${placesLeft(db, runId, remote).map(p => PLACE_WORDS[p]).join(' or ')}: ${PLACE_WORDS[last.at]} could not run it (${last.why})`;
+  if (!remote || !last || SIDE_JOBS.has(ticket?.job) || (HERE_JOBS.has(ticket?.job) && onlyThisMachine(db, ticket, remote, runId) && !failedAt(db, runId).some(f => f.at !== 'here'))) return null;
+  return `waits for a free slot on ${placesOf(db, ticket, remote, runId).map(p => PLACE_WORDS[p]).join(' or ')}: ${PLACE_WORDS[last.at]} could not run it (${last.why})`;
 }
 
 // The burst cells that are up and hold no run. A cell whose last job is still open there (its run ended with the job running,
@@ -216,15 +228,15 @@ export function onCells(db) {
 // when no place the rule leaves to this run is up with a free slot, and each place it gives is taken, so the next ticket asked sees one fewer.
 // The start plan asks it for every ticket before it gives the ticket a slot (src/router.mjs planState, L.seat): a ticket with no
 // place uses no slot of the plan, and the next ticket that has a place is picked.
-// The rule (adapters/agent/cells.mjs placesLeft): the other machine, then a Railway cell, then this machine only once the run failed on
+// The rule (adapters/agent/cells.mjs placesLeft): a Railway cell, then the other machine, then this machine only once the run failed on
 // both or the settings hold neither. Up: the other machine is not down and not over its guard (`held`, remoteHold); a Railway cell is
 // free only while the logins have room and the cell is of the current build (freeCells). A side job runs here beside the slots and uses
 // none. full: the machine total has no slot left for this run (the planner's `over` pick), so only a burst cell takes it.
 // caps: { local, remote }, the slots each machine may fill while heat cuts them (src/controller.mjs checkHeat).
 // Each function takes the ticket and, for a run placed again, its run id last: a new pick has failed nowhere.
 // seat.far(ticket): may it go to the other machine now. seat.wanted: the tickets it gave no place that may take a burst cell.
-// The order a new start and a go-on try the places: the Production Mac ('remote'), Railway ('burst'), this Mac ('local').
-export const ROUTE_ORDER = ['remote', 'burst', 'local'];
+// The order a new start and a go-on try the places: Railway ('burst'), the Production Mac ('remote'), this Mac ('local').
+export const ROUTE_ORDER = ['burst', 'remote', 'local'];
 export function seats(db, { remote, total, held = null, caps = {}, onNone = null }) {
   const localLimit = Math.max(0, Math.min(total - (remote?.slots ?? 0), caps["local"] ?? Infinity)), kept = localKeep(db, localLimit);
   // The slots kept for the other kind of run (localKeep): a build or design leaves `kept.build`, a check or review `kept.here`.
@@ -247,7 +259,7 @@ export function seats(db, { remote, total, held = null, caps = {}, onNone = null
   const used = cells(db), open = !held && !(Number(db.kv(DOWN) ?? 0) > db.now());
   const free = freeSlots({ remote, total, used, caps, limit: (key, n) => limitOf(db, key, n), freeCells: () => freeCells(db) });
   const KIND = { other: 'remote', cells: 'burst', here: 'local' };
-  const left = (ticket, runId) => (onlyThisMachine(ticket?.job) ? ['here'] : placesLeft(db, runId, remote));
+  const left = (ticket, runId) => placesOf(db, ticket, remote, runId);
   // The card asks by ticket: with no run id given, the ticket's open run counts, so its failed places are this run's. A pick with no
   // run id is a new run, which has failed nowhere.
   const runOf = ticket => (ticket?.id ? db.runsOf(ticket.id).find(r => ['waiting', 'interrupted', 'running'].includes(r.state))?.id ?? null : null);
@@ -342,13 +354,15 @@ export function goOn(db, run, at, go, away = false) {
     if (!roomFar(db, run, at)) return false;
     // The places that could host the run, read before it takes its own: recorded with the one it takes (src/route-order.mjs).
     const t = run.ticket && at.remote && !here && !SIDE_JOBS.has(run.job) ? db.ticket(run.ticket) : null;
-    const could = t ? seats(db, { remote: at.remote, total: at.total, held: at.held ?? null, caps: { local: at.localCap, remote: at.remoteCap } }).could(t) : null;
+    const could = t ? seats(db, { remote: at.remote, total: at.total, held: at.held ?? null, caps: { local: at.localCap, remote: at.remoteCap } }).could(t, false, 0, run.id) : null;
     if (!go()) return false;
     // The kind that took a local slot last: with one local slot the two kinds take turns (localKeep).
     if (!SIDE_JOBS.has(run.job) && !away && !isAway(db, run.id) && db.kv(HERE_LAST) !== (here ? 'here' : 'build')) db.kv(HERE_LAST, here ? 'here' : 'build');
     if (t) {
-      const placed = String(placeOf(db, run.id));
-      try { db.routeStart({ run: run.id, ticket: run.ticket, kind: 'go-on', took: away ? (placed.startsWith('burst:') ? 'burst' : 'remote') : 'local', could: JSON.stringify(could) }); } catch { /* the record never stops a run */ }
+      // The place the run holds, not the argument: a run that goes on in its own place (a resume on the Production Mac or on a cell) took no slot here.
+      // A run placed away in this pass has its place written only after this move: `away` names it ('remote' or 'burst'), so the record is no false skip.
+      const placed = String(away === 'remote' || away === 'burst' ? away : placeOf(db, run.id) ?? '');
+      try { db.routeStart({ run: run.id, ticket: run.ticket, kind: 'go-on', took: placed.startsWith('burst') ? 'burst' : placed === 'remote' ? 'remote' : 'local', could: JSON.stringify(could) }); } catch { /* the record never stops a run */ }
     }
     if (at.remote || here || SIDE_JOBS.has(run.job)) db.kv(`${GOES}${run.id}`, db.now());
     db.kvDelete(`${MOVED}${run.id}`);

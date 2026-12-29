@@ -1,0 +1,1 @@
+The engine now runs the agent's passes through the live chat by itself. It starts a run with the cases and the test mark, saves the record, files each fault once, waits for those tickets, and asks you once after 10 runs with no two clean in a row. It stays off until `chat.runs.outcome` is set.

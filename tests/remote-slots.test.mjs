@@ -401,7 +401,10 @@ function agentRig(w, mode, answer = 'RESULT: {"status":"done","result":"ran here
   };
   const saved = { ...process.env };
   Object.assign(process.env, w.env(mode));
-  const agent = cliAgent({ repo: w.repo, worktrees: join(w.root, 'wt'), base: 'origin/main', run: local, git: local, output: 'text', permissionMode: 'bypassPermissions', timeout: 600, remoteSlots: { cmd: w.cmd, slots: 1, repos: ['r'], ...remote }, ...extra });
+  const settings = { repo: w.repo, worktrees: join(w.root, 'wt'), base: 'origin/main', run: local, git: local, output: 'text', permissionMode: 'bypassPermissions', timeout: 600, remoteSlots: { cmd: w.cmd, slots: 1, repos: ['r'], ...remote }, ...extra };
+  // With a state file in the settings, the agent is the one the engine's own settings builder makes (src/engine.mjs): a hand-made agent hid that it never got the state folder.
+  const built = extra.db ? import('../src/engine.mjs').then(m => m.buildEngine({ db: extra.db, adapters: { agent: settings }, runbooks: {}, workflows: {}, base: process.cwd() }, { db })).then(b => b.adapters.agent) : null;
+  const agent = built ? { run: async (...a) => (await built).run(...a), dir: (...a) => cliAgent(settings).dir(...a) } : cliAgent(settings);
   const done = () => { for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k]; Object.assign(process.env, saved); };
   const go = (run = 'T-1#1') => agent.run({ db, run, step: { id: 's1' }, ticket: db.ticket('T-1'), outputs: {} });
   const again = run => { db.moveRun('T-1#1', ['running'], 'cancelled'); assert.ok(db.startRun({ id: run, ticket: 'T-1', job: 'build', lane: 'x', owner: 'me' })); db.kv(`${PLACE}${run}`, 'remote'); };
@@ -1063,11 +1066,11 @@ test('the words and the need labels of a ticket place nothing', () => {
   const t = (body, labels = []) => ({ id: 'T-9', repo: 'r', job: 'build', body, labels });
   db.kv(`${CELL}c1`, JSON.stringify({ id: 'c1', state: 'up', url: 'https://c1.example.invalid', startedAt: 1, upAt: 1, idleSince: 1, run: null }));
   for (const body of ['Check the page signed in to the app.', 'Open the page with OF_BROWSER_CDP.', "Read the board's database for the held rows.", 'Build the Mac app and take a screenshot of the Mac app window.', 'Fix the footer text.']) {
-    assert.equal(seats(db, { remote, total: 3 })(t(body)), 'remote', body);
+    assert.equal(seats(db, { remote, total: 3 })(t(body)), 'burst', body);
     assert.equal(railwayFits(db, t(body), remote), true, body);
   }
   const named = t('Fix the footer text.', ['needs:signed-in-browser']);
-  assert.equal(seats(db, { remote, total: 3 })(named), 'remote');
+  assert.equal(seats(db, { remote, total: 3 })(named), 'burst');
   assert.equal(railwayFits(db, named, remote), true);
 });
 

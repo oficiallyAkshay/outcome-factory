@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { createService, jobKeys, redact } from '../cell/receiver/index.mjs';
+import { createService, jobKeys, redact, bodyError, validBranch } from '../cell/receiver/index.mjs';
 import { poolConfig, slotLimits } from '../cell/receiver/main.mjs';
 import { exec, repoList, validAddress } from '../cell/receiver/lib.mjs';
 import { sheet } from '../cell/receiver/sheet.mjs';
@@ -580,4 +580,29 @@ test('a receiver with no CELL_VERSION names its build from its own VERSION file,
 	assert.equal((await sheet({ env: { CELL_VERSION: '9.9.9' }, platform: 'linux' })).build, 'cell-9.9.9');
 	assert.equal((await sheet({ env: { RAILWAY_GIT_COMMIT_SHA: 'abc123' }, platform: 'linux' })).build, 'abc123');
 	assert.equal(ownVersion(new URL('file:///no/such/folder/')), 'dev');
+});
+
+// Live, 2026-12-28: a job that pushes nothing works in the default branch, and the service refused that name before the checkout that
+// makes it read-only was ever asked (27 refusals in 3 days, and every receiver update the engine sent).
+test('a job may name main or master: its checkout is read-only; a name git refuses is still refused', () => {
+	const body = branch => ({ kind: 'judgment', prompt: 'x', repo: 'app', branch });
+	for (const b of ['main', 'master', 'work', 'of/b-1']) { assert.equal(validBranch(b), true, b); assert.equal(bodyError(body(b), { app: 'acme/app' }), null, b); }
+	for (const b of ['origin/main..x', 'a//b', 'x.lock', 'x/', '']) assert.equal(validBranch(b), false, b);
+	assert.match(bodyError(body('a..b'), { app: 'acme/app' }).body.error, /branch is not a valid branch name/);
+});
+
+test('a Mac whose sleep is disabled and that sets no limit sends minutes null; a limit it sets, or sleep it allows, sends a number', async () => {
+	const deps = pm => ({ ready: async () => ({ ok: true }), fetchOk: async () => true, readable: () => true, exists: () => true, pmset: async () => pm });
+	const env = { CELL_BROWSER: '1', CELL_BROWSER_MODULE: '/x', CELL_ENGINE_ADDRESS: 'https://e.example' };
+	const mac = (pm, own) => sheet({ env: { ...env, ...(own ? { CELL_SHEET: JSON.stringify(own) } : {}) }, platform: 'darwin', deps: deps(pm) });
+	assert.equal((await mac(' SleepDisabled\t\t1')).minutes, null, 'long run passes, no limit set');
+	assert.equal((await mac(' SleepDisabled\t\t1', { minutes: 90 })).minutes, 90, 'long run passes, a limit set');
+	assert.equal((await mac(' SleepDisabled\t\t0')).minutes, 120, 'sleep allowed: the 120 cap');
+});
+
+test('a job gets the engine link only when the receiver holds both the address and the token', async () => {
+	const { engineEnv } = await import('../cell/receiver/index.mjs');
+	assert.deepEqual(engineEnv({ CELL_ENGINE_ADDRESS: 'https://engine.example:8443', CELL_ENGINE_TOKEN: 'tok-value' }), { OF_ENGINE_ADDRESS: 'https://engine.example:8443', OF_ENGINE_TOKEN: 'tok-value' });
+	assert.deepEqual(engineEnv({ CELL_ENGINE_ADDRESS: 'https://engine.example:8443' }), {});
+	assert.deepEqual(engineEnv({}), {});
 });

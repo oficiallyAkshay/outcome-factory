@@ -1,0 +1,1 @@
+A new start and a run that goes on now take a free Railway cell first, then a free Production Mac slot, then this Mac. `slots check --route-order` judges a start made before this change by the order of its day.

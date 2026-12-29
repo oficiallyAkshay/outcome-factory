@@ -1,4 +1,4 @@
-// The second place, `burst` (src/place.mjs): a run takes a free burst cell when the other machine has no free slot, before this
+// The first place, `burst` (src/place.mjs): a run takes a free burst cell before a slot of the other machine and before this
 // machine, never a side job; with no free slot on either it waits. The owner's limit for each source applies at once.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -24,13 +24,17 @@ function hold(db, id, ticket, where, job = 'build') {
   if (where === 'burst') assert.ok(takeCell(db, id));
 }
 
-test('placeRun gives a production remote slot first, then a free burst cell, never to a side job', () => {
+test('placeRun gives a free burst cell first, then a production remote slot, never to a side job', () => {
   const { db, burst } = world();
   up(db, 'svc-1');
   db.upsertTicket({ id: 'T1', source: 'test', job: 'build', repo: 'priv' });
-  assert.equal(placeRun(db, db.ticket('T1'), { remote, total }), 'remote', 'the other machine comes first');
+  assert.equal(placeRun(db, db.ticket('T1'), { remote, total }), 'burst', 'the free cell comes first');
   db.upsertTicket({ id: 'M1', source: 'test', job: 'build', repo: 'priv', labels: ['needs:mac'] });
-  assert.equal(placeRun(db, db.ticket('M1'), { remote, total }), 'remote', 'a need label changes nothing');
+  assert.equal(placeRun(db, db.ticket('M1'), { remote, total }), 'burst', 'a need label changes nothing');
+  hold(db, 'B0#1', 'B0', 'burst');
+  assert.equal(placeRun(db, db.ticket('T1'), { remote, total }), 'remote', 'the cell is taken: the other machine, never the local slot');
+  db.moveRun('B0#1', ['running'], 'done');
+  up(db, 'svc-1');
   hold(db, 'R1#1', 'R1', 'remote');
   assert.equal(placeRun(db, db.ticket('T1'), { remote, total }), 'burst', 'the remote slot is full: a cell, never the local slot');
   hold(db, 'T1#1', 'T1', 'burst');
@@ -122,8 +126,8 @@ test('the controller counts the tickets that wait for a cell, ticks the cells, a
   const BUILD = { id: 'build', steps: [{ id: 'work', kind: 'agent', index: '/build.md' }] };
   const adapters = { tracker: local({ db }), agent: { remoteSlots: remote, burst, cells: cellsFake, run: () => new Promise(() => {}) } };
   const { code, waits } = builtins(adapters);
-  // A stream by label shares the machine total (2): a new pick goes to the other machine, then to a burst cell, which the open burst
-  // adds; the local slot is for a run that failed there, so the other two wait for a cell.
+  // A stream by label shares the machine total (2): a new pick goes to a burst cell, which the open burst adds, then to the other
+  // machine; the local slot is for a run that failed there, so the other two wait for a cell.
   const c = createController(db, { lanes: [{ id: 'side', slots: 9 }, { id: 'rest', catchAll: true, slots: 0 }], slots: total, runbooks: { build: BUILD }, code, waits, adapters });
   db.upsertTicket({ id: 'H', source: 'local', title: 'Outcome H', job: 'review', intent: 'open', blockers: [], labels: ['stream:side'] });
   for (const id of ['T1', 'T2', 'T3']) db.upsertTicket({ id, source: 'local', title: id, job: 'build', intent: 'open', parent: 'H', outcome: 'H', blockers: [], repo: 'priv' });

@@ -29,6 +29,7 @@ One page per command of the `outcome-factory` CLI.
 | [slots holds](holds.md) | Lists the tickets that may not go to every machine, with each reason, and lets go of those with a given text in it. |
 | [start-checks](start-check.md) | Prints how many of the newest job starts in a row had a passing start check, and sets the optional check that must pass on a machine before a job starts there. |
 | [restart](restart.md) | Sends a stopped ticket back to ready. |
+| [place](place.md) | Places each waiting run of a ticket anew, with no refusal remembered. |
 | [answer](answer.md) | Sends the owner's answer to a ticket's open question, as he said it in a session. |
 | [report](report.md) | Writes the done report of one closed outcome again; lists and backfills the closed outcomes with no report. |
 | [instructions](instructions.md) | `instructions check` prints how many lines the agents of the last 24 hours lacked of the shipped and the local instructions; `0` is clean. |
@@ -38,7 +39,7 @@ One page per command of the `outcome-factory` CLI.
 | [chats](chats.md) | Checks of the one chat of every object with a contract; each prints no number and exits 1 until its own ticket fills it in. |
 | [releases](releases.md) | Prints one number: the failed gate runs of main with no right culprit answer. |
 | [stops](stops.md) | Prints one number: with `--repeats`, how often a ticket started again with nothing changed; with `--unsaved`, the stops whose work is not known to be kept, plus 1 when the daily test stop has not saved whole; with `--no-cause`, the stops that name no cause. |
-| [proof](proof.md) | Checks every proof of every open outcome and prints one line for each fault, with the fault count last; `proof agent-reads` counts the agent's reads of proofs. |
+| [proof](proof.md) | Checks every proof of every open outcome and prints one line for each fault, with the fault count last; `proof agent-reads` counts the agent's reads of proofs; `proof presses` counts the presses of Check now. |
 | [learn](learn.md) | Runs one learning pass now: reads the runs finished since the last pass and proposes lessons. |
 | [screen](screen.md) | Names each commit of a repository that holds a private word, before the repository goes public. |
 | [browser](browser.md) | Prints the worker browser's debugging address, or why a session may not attach. |
@@ -46,6 +47,7 @@ One page per command of the `outcome-factory` CLI.
 | [webhooks](webhooks.md) | Registers the Linear and GitHub webhooks that make the tracker pull a slow fallback. |
 | [releases](releases.md) | Prints one number: the engine changes that passed the gate on main and no release holds yet. |
 | [files](files.md) | Shows the stored files beside the work database; `files empty` drops their second copy from the database, `files keep` puts it back, `files shrink` returns the freed space to the disk. |
+| [test-engine](test-engine.md) | Starts an engine on a new empty board with a test reply agent, and prints its address, for the chat case runs. |
 | [update](update.md) | Checks for a newer release and installs it; `version` prints the installed one. |
 
 Back to the [README](../../README.md)

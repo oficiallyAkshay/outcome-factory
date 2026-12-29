@@ -1,0 +1,1 @@
+A landing check that finds a branch sharing no history with main now goes on as landed when the run recorded its pull request as merged, and otherwise ends with the cause `replaced-repo` in place of waiting and trying again.

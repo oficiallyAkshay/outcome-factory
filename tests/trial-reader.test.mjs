@@ -137,6 +137,8 @@ test('a planted wrong row gives a bad reading', async () => {
   await s.fill(); s.heldChange = 7;
   assert.equal((await s.sample()).ok, true);
   state.change = 8; s.heldChange = 8; s.held.set('T-1', { id: 'T-1', title: 'wrong' });
+  assert.equal((await s.sample()).healed, true, 'a first standing difference is healed');
+  state.change = 9; s.heldChange = 9; s.held.set('T-1', { id: 'T-1', title: 'wrong again' });
   const r = await s.sample();
   assert.equal(r.ok, false); assert.equal(r.differences, 1);
 });
@@ -163,5 +165,49 @@ test('a start with no record runs the reader trial, switches it on and keeps a r
       const e = o.g.entry('reader');
       assert.equal(e.record.result, 'failed'); assert.match(e.record.error, /locked/); assert.equal(e.readings.at(-1).ok, false);
     } finally { rmSync(o.dir, { recursive: true, force: true }); }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('an isolated trial counts only its own memory: a caller that holds more than the limit still passes', async () => {
+  const { dir, db, g } = setup();
+  const ballast = Buffer.alloc(700 * 1024 * 1024, 1); // the caller (the engine) holds this, over the limit below
+  try {
+    assert.ok(process.memoryUsage().rss > 600 * 1024 * 1024);
+    const { record, on } = await runReaderTrial({ guard: g, dbFile: db, replay: 12, isolate: true, maxRss: 500 * 1024 * 1024 });
+    assert.equal(record.result, 'passed', JSON.stringify(record));
+    assert.equal(record.checks, 12); assert.equal(record.mismatches, 0); assert.equal(on, true);
+    assert.ok(record.peakRssBytes > 0 && record.peakRssBytes < 500 * 1024 * 1024, `peak ${record.peakRssBytes}`);
+    assert.equal(existsSync(`${db}.reader-trial.lock`), false);
+  } finally { rmSync(dir, { recursive: true, force: true }); ballast.fill(0); }
+});
+
+test('an isolated trial whose process gives no answer fails with the cause and no pass', async () => {
+  const { dir, db, g } = setup();
+  try {
+    const replayChild = async () => { throw new Error('the reader trial process ended with code 1 and no answer'); };
+    await assert.rejects(runReaderTrial({ guard: g, dbFile: db, isolate: true, replayChild }), /no answer/);
+    assert.equal(g.active('reader'), false);
+    assert.equal(existsSync(`${db}.reader-trial.lock`), false);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a passed record with the reader off switches it on at start; a difference keeps it off until a new trial; an owner off stays', async () => {
+  const { dir, db, g } = setup();
+  try {
+    g.register();
+    g.record('reader', { checks: 783, mismatches: 0 });
+    assert.equal(g.entry('reader').on, false);
+    const none = () => { throw new Error('no trial'); };
+    assert.equal(await readerTrialAtStart({ guard: g, dbFile: db, run: none }), 'new');
+    assert.equal(g.entry('reader').on, true);
+    g.reading('reader', { ok: false, detail: '1 difference(s)', each: true });
+    g.turnOff('reader');
+    let ran = 0;
+    const run = async ({ guard }) => { ran++; guard.record('reader', { checks: 5, mismatches: 0 }); guard.reading('reader', { ok: true, each: true }); guard.turnOn('reader'); };
+    assert.equal(await readerTrialAtStart({ guard: g, dbFile: db, run }), 'new');
+    assert.equal(ran, 1);
+    g.override('reader', 'off');
+    assert.equal(await readerTrialAtStart({ guard: g, dbFile: db, run: none }), 'old');
+    assert.equal(g.entry('reader').on, false);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

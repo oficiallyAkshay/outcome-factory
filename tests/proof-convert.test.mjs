@@ -54,7 +54,9 @@ test('where code cannot read, or no selector gives the agent number, the line re
   let r = await convertOldProofs(db, { apply: true, ctx: bad, sync: async () => null, run: shell('1\n') });
   assert.equal(r.reasoned, 3);
   assert.equal(judgedNumbers(db).total, 0, 'each reason is an exception');
-  const same = await convertOldProofs(board([gh()]), { ctx: ctx('[1]') });
+  const agreeing = board([gh()]);
+  agreeing.addCheckIns('G', 1, [{ value: 1, made: 1000, saw: 'one' }]);
+  const same = await convertOldProofs(agreeing, { ctx: ctx('[1]') });
   assert.equal(same.stored, 1);
   assert.match(r.lines[2].what, /command/);
 });

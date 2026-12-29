@@ -21,6 +21,7 @@
 //     the verb exits with another code than 0 or prints no JSON line: the engine then composes a sheet (src/sheets.mjs).
 // The engine keeps the ticket's branch on the remote before the step and fast-forwards its own worktree after it, so every later
 // step (the checks, the push, the pull request) reads the work as if the agent had run here.
+import { PAGE } from './carried.mjs';
 import { write } from '../../src/github-write.mjs';
 import { spawn } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -160,6 +161,8 @@ function guardOf(g = LOAD_GUARD) {
 
 // How the agent of a step says what this place lacks: the engine then runs the step at a place that has it and asks nobody. The names are
 // those of the settings; '' for a step on this machine when no other place has more.
+// A machine whose sheet says it reaches the live engine: its jobs hold the address and a token (cell/receiver/index.mjs engineEnv).
+export const ENGINE_LINK = 'This machine reaches the live engine: its address is in $OF_ENGINE_ADDRESS and every call takes the header "Authorization: Bearer $OF_ENGINE_TOKEN" (the routes are in docs/api.md of the engine repository). A read of live data through it is no need of another machine. Never print the token.\n';
 export function needsNote(far, place) {
   const has = far?.has ?? hasOf(), more = [...new Set(Object.keys(PLACES).filter(p => p !== place).flatMap(p => has[p]))].filter(n => lacking({ has }, place, [n]).length && !n.startsWith('repo:'));
   if (place === 'here' && !more.length) return '';
@@ -168,7 +171,8 @@ export function needsNote(far, place) {
     'Name a need only from that list: "engine" is the live engine, "desktop-app" an app to build or open, "long-run" more time than the limit. Never make up a name; a name off the list is refused. ' +
     'A passing fault is no need of a machine: when the push screen does not answer, GitHub or the network refuses for a while (a rate limit, a network fault) or a sign-in lapses, end blocked with no "needs" and say the fault in "result": the step then waits and runs again. ' +
     'The last look of a build at the live system is no such need: end done and give it in "leftOut" with the state "live", and the engine makes it on its own machine after the merge. ' +
-    'A headless browser is no such thing: a step that needs no sign-in uses one here.\n';
+    'A headless browser is no such thing: a step that needs no sign-in uses one here.\n' +
+    (place !== 'here' && has[place].includes('engine') ? ENGINE_LINK : '');
 }
 
 // A run with no repository of its own pushes nothing, so no picture comes back from it.
@@ -279,13 +283,14 @@ export async function liftPictures(git, dir, tip, { parent, paths }) {
   return parent;
 }
 
-// The pictures of .report/ that the worktree holds hidden from git (a pictures commit lifted off the branch by liftPictures, or a
-// picture a step there brought home). No job there gets them: its checkout is the branch, and the branch never holds them. A step that
-// must read them (a review of the draw step's pictures) runs on this machine. Returns the paths, [] for none.
+// The pictures and HTML pages of .report/ that the worktree holds hidden from git (a pictures commit lifted off the branch by
+// liftPictures, or a file a step there brought home). A job on another machine checks out the branch, which never holds them, so
+// they go along in a ref of the run (./carried.mjs), or the step that reads them (a review of the draw step's mocks) runs on this
+// machine. Returns the paths, [] for none.
 export async function hiddenPictures(git, dir) {
   if (!dir) return [];
   const out = String(await git(['-C', dir, 'ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--', REPORT_FOLDER]).catch(() => ''));
-  return out.split('\0').filter(p => p && PICTURE.test(p));
+  return out.split('\0').filter(p => p && (PICTURE.test(p) || PAGE.test(p)));
 }
 
 // A process outside the job's group and without its tag: when the job's process is gone (a cancel ends it with a kill that cannot

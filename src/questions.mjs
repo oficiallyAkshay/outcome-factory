@@ -623,7 +623,7 @@ export function needEnded(db, ticket, q = db.openQuestion(ticket), need = q && n
 }
 
 const TICK_MS = 60_000;
-export const UNNEEDED_FIRST = 'unneeded:first', UNNEEDED_LAST = 'unneeded:last';
+export const UNNEEDED_FIRST = 'unneeded:first', UNNEEDED_LAST = 'unneeded:last', UNNEEDED_GIVEN = 'unneeded:given';
 // The pass last run for each database, with the read view it saw (values that are new objects when a ticket, a run, a question or a
 // stored value changes, and when a step is written). A step a job writes changes no ticket, run or question, and can end only the
 // question of a ticket that has a run: such a write makes the pass read those tickets only, until the next minute.
@@ -643,7 +643,8 @@ function scope(db, now) {
 // tick and every start; a repeat writes no entry. ids: only these tickets' questions. Returns how many closed.
 export function settleUnneeded(db, ids = null) {
   const now = db.now();
-  if (db.kv(UNNEEDED_FIRST) === null) { giveNeeds(db); db.kv(UNNEEDED_FIRST, String(now)); }
+  if (db.kv(UNNEEDED_FIRST) === null) db.kv(UNNEEDED_FIRST, String(now));
+  if (db.kv(UNNEEDED_GIVEN) === null) { giveNeeds(db); db.kv(UNNEEDED_GIVEN, String(now)); } // once per database, also where an older start set the first time
   const last = db.kv(UNNEEDED_LAST);
   if (!ids && (last === null || now - Number(last) >= TICK_MS)) db.kv(UNNEEDED_LAST, String(now));
   const only = ids ?? scope(db, now);
@@ -825,6 +826,21 @@ export const answerInstruction = (question, choice, text, db = null, chatTicket 
   `You asked: ${question ?? ''}\nThe owner answered: ${[choice, text].filter(Boolean).join(': ')}` +
   (own(choice, text) ? `\nHe pressed "${choice}" and wrote words of his own. Where his words ask for something other than that choice (a redo, a change, new pictures), do what his words say, not the button. His words are the main instruction and the button is not his approval: a change to a look is shown to him again before anything merges or closes.` : '') +
   (db && chatTicket ? chatLines(db, chatTicket) : '');
+
+// An answer to an agent's own question that no agent step has read yet and that orders a change: its words, or a choice that is no refusal.
+// The engine's own questions (a screen stop, a merge approval, a cap, a watch, a status, a billing or npm card, picks, a look) are not these.
+// A run whose work is merged already must build it before the ticket closes (src/steps.mjs, the check of the landing).
+const OWN_ASKS = ['screen', 'approval', 'cap', 'watch', 'status', 'cause', 'npm', 'picks', 'changes'];
+export function ordersOwed(db, ticket) {
+  const given = new Set(db.entries(ticket, 'instruction').map(e => e.body?.given).filter(Boolean));
+  return db.entries(ticket, 'answer').flatMap(a => {
+    const key = `answer:${ticket}:${a.round}`;
+    const q = db.entries(ticket, 'question').find(x => x.round === a.round);
+    if (!q || given.has(key) || OWN_ASKS.some(f => q.body?.[f]) || ['billing', 'budget'].includes(q.body?.need?.kind) || !db.entries(ticket, 'instruction').some(e => e.key === key)) return [];
+    const choice = a.body?.choice ?? null, words = wordsOf(q.body, a.body);
+    return words || (choice && !refuses(q.body, choice, DECLINES) && !refuses(q.body, choice)) ? [{ round: a.round, key }] : [];
+  });
+}
 
 // The [real-reviews-used] count reads two fields of an answer: `by` ("owner") and `card` ("page" or "file"). Only the owner's own press
 // of a real question keeps them: never an answer by the supervisor or a build, and never one to a planted test question.
