@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
-import { slotNamedBy, keptHost, limitedKeys, countOf } from '../adapters/hosts.mjs';
+import { slotNamedBy, keptHost, limitedKeys, countOf, cellIdOf, cellMark } from '../adapters/hosts.mjs';
 import { idleText } from '../src/idle-wait.mjs';
 import { whyView } from '../src/slot-reasons.mjs';
 import { open } from '../src/db.mjs';
@@ -38,18 +38,31 @@ test('a host added to the registry is placed, held and released with no other fi
 // 'remote' op, the meter source 'remote' and the slot table's stored word 'local'.
 const OTHER_MEANING = {
   'alarm-classes.mjs': /'burst'/, 'api.mjs': /source: 'local'|'cli', 'local'/, 'child.mjs': /'local'/, 'command-place.mjs': /'remote'/, 'config.mjs': /kind === 'local'/,
-  'db.mjs': /place === 'local'|\|\| 'local'|name !== 'local'|s === 'local'/, 'engine.mjs': /kind === 'local'/, 'faults.mjs': /local: 'local'/, 'github-kernel.mjs': /\?\? 'local'/,
+  'db.mjs': /F\('burst:'|place === 'local'|\|\| 'local'|name !== 'local'|s === 'local'/, 'engine.mjs': /kind === 'local'/, 'faults.mjs': /local: 'local'/, 'github-kernel.mjs': /\?\? 'local'/,
   'job-watcher.mjs': /op === 'remote'/, 'main-red.mjs': /'local'/, 'meters.mjs': /'remote'/, 'off-tracker.mjs': /'local'/, 'outcomes.mjs': /'local'/, 'runner.mjs': /'local'/,
   'setup.mjs': /'local'|'remote'/, 'spillproof.mjs': /'remote'/, 'stage.mjs': /'local'/, 'status-write.mjs': /'local'/, 'unstick.mjs': /'local'/,
 };
-test('no src file names a host, but for the words that mean something else', () => {
+// adapters/agent: 'remote' there is a git remote or a job op, never a host.
+const GIT_REMOTE = /'remote', 'get-url'/;
+const AGENT_OTHER_MEANING = { 'cli.mjs': GIT_REMOTE, 'push-guard.mjs': GIT_REMOTE, 'worktree.mjs': GIT_REMOTE, 'cells.mjs': /f\['local'\]/ };
+test('no src or adapters/agent file names a host, but for the words that mean something else', () => {
   const bad = [];
-  for (const f of readdirSync(new URL('../src/', import.meta.url)).filter(f => f.endsWith('.mjs'))) {
-    readFileSync(new URL(`../src/${f}`, import.meta.url), 'utf8').split('\n').forEach((l, i) => {
-      if (/'(local|remote|burst)'/.test(l) && !(OTHER_MEANING[f] && OTHER_MEANING[f].test(l))) bad.push(`${f}:${i + 1}`);
-    });
-  }
+  const scan = (dir, meaning) => {
+    for (const f of readdirSync(new URL(dir, import.meta.url)).filter(f => f.endsWith('.mjs'))) {
+      readFileSync(new URL(`${dir}${f}`, import.meta.url), 'utf8').split('\n').forEach((l, i) => {
+        if ((/'(local|remote|burst)'/.test(l) || /'burst:'/.test(l)) && !(meaning[f] && meaning[f].test(l))) bad.push(`${dir}${f}:${i + 1}`);
+      });
+    }
+  };
+  scan('../src/', OTHER_MEANING);
+  scan('../adapters/agent/', AGENT_OTHER_MEANING);
   assert.deepEqual(bad, []);
+});
+
+test('a cell mark turns into its cell id and back', () => {
+  assert.equal(cellIdOf(cellMark('c-1')), 'c-1');
+  assert.equal(cellIdOf('remote'), null);
+  assert.equal(cellIdOf(null), null);
 });
 
 test('a test host is read as a named slot, counted in the wait text, given a limit and a reason', () => {

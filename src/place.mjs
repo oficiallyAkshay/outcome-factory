@@ -10,7 +10,7 @@ import { OPEN_RUN } from './stage.mjs';
 import { workingRuns, sideRuns, cancelled, usage, board, GOES } from './router.mjs';
 import { PLACE, DOWN, DOWN_WHY, DOWN_FULL, DIRECT } from '../adapters/agent/remote.mjs';
 import { MOVED, FAILED_AT, PLACE_WORDS, burstCells, limitOf, placeOf, isAway, farLost, jobLeft, failedAt, placesLeft, mayHere, PUSHFAULTS } from '../adapters/agent/cells.mjs';
-import { HOSTS, freeSlots, routeOrder, kindsOf, keyHolding, homeKey, farKey, cellsKey, isHome, isAway as awayHost, markPlace as markOn, releasePlace, roomOn as roomOnHost } from '../adapters/hosts.mjs';
+import { HOSTS, freeSlots, routeOrder, kindsOf, keyHolding, homeKey, farKey, cellsKey, cellIdOf, cellMark, isHome, isAway as awayHost, markPlace as markOn, releasePlace, roomOn as roomOnHost } from '../adapters/hosts.mjs';
 import { openBurst, railwayHeld, noRoomHold, noRoomRecheck, CELL, SLOT } from './burst.mjs';
 import { SIDE_JOBS, HERE_JOBS, SIDE_LIMIT, kindNeeds } from './job-kinds.mjs';
 import { farHas } from './sheets.mjs';
@@ -194,10 +194,10 @@ function freeCells(db) {
   return freeCellsAll(db);
 }
 function freeCellsAll(db) {
-  const held = new Set(cells(db).burst.map(r => String(placeOf(db, r.id)).slice('burst:'.length)));
+  const held = new Set(cells(db).burst.map(r => cellIdOf(placeOf(db, r.id))));
   const free = burstCells(db).filter(c => c.state === 'up' && !c.older && !held.has(c.id) && !jobLeft(db, c.id, null));
   // The cell of a run that waits is given last, so that run finds its own cell again when another one is free.
-  const kept = new Set(db.kvKeys(PLACE).filter(k => KEPT.includes(db.run(k.slice(PLACE.length))?.state)).map(k => String(db.kv(k)).replace(/^burst:/, '')));
+  const kept = new Set(db.kvKeys(PLACE).filter(k => KEPT.includes(db.run(k.slice(PLACE.length))?.state)).map(k => cellIdOf(db.kv(k)) ?? String(db.kv(k))));
   return [...free.filter(c => !kept.has(c.id)), ...free.filter(c => kept.has(c.id))];
 }
 export const freeCell = db => freeCells(db)[0] ?? null;
@@ -206,7 +206,7 @@ export const freeCell = db => freeCells(db)[0] ?? null;
 export function takeCell(db, runId) {
   const c = freeCell(db);
   if (!c) return false;
-  db.kv(`${PLACE}${runId}`, `burst:${c.id}`);
+  db.kv(`${PLACE}${runId}`, cellMark(c.id));
   db.kv(`${SLOT}${runId}`, c.id);
   db.kvJson(`${CELL}${c.id}`, { ...c, run: runId, idleSince: null });
   return true;
@@ -217,7 +217,7 @@ export function takeCell(db, runId) {
 export function onCells(db) {
   const out = new Set();
   for (const key of db.kvKeys(PLACE)) {
-    if (!String(db.kv(key)).startsWith('burst:')) continue;
+    if (cellIdOf(db.kv(key)) === null) continue;
     const r = db.run(key.slice(PLACE.length));
     if (r && KEPT.includes(r.state)) out.add(r.ticket);
   }
@@ -390,7 +390,7 @@ export function cellView(db, { remote, total, side = SIDE_LIMIT, burst = null, h
   const row = (runs, n) => [...runs.map(one), ...Array.from({ length: Math.max(0, n - runs.length) }, () => null)];
   const downUntil = Number(db.kv(DOWN) ?? 0), full = db.kvJson(DOWN_FULL);
   const slots = remote ? limitOf(db, farKey(), remote.slots) : 0;
-  const byId = new Map(used.burst.map(r => [String(placeOf(db, r.id)).slice('burst:'.length), r]));
+  const byId = new Map(used.burst.map(r => [cellIdOf(placeOf(db, r.id)), r]));
   const third = () => burstCells(db).filter(c => c.state === 'up' || c.state === 'starting').map(c => ({ cell: c.id, state: c.state, commit: c.ref ?? null, latest: c.ref ? !c.older && !c.behind : null, run: byId.has(c.id) ? one(byId.get(c.id)) : null }));
   // keptHere and pinned stay, always empty: nothing pins a ticket to this machine, and a Mac cell's start check reads that the field is there.
   return { keptHere: {}, pinned: {}, side: { limit: side, runs: sideRuns(db).map(r => ({ ...one(r), job: r.job })) }, local: row(used["local"], remote ? Math.max(0, total - remote.slots) : total), remote: remote ? row(used.remote, Math.max(slots, used.remote.length)) : [], ...(remote && downUntil > db.now() ? { remoteDownUntil: downUntil, remoteDownReason: db.kv(DOWN_WHY), ...(full?.until === downUntil && { remoteFull: full.words }) } : {}), ...(remote && held && { remoteHeldFor: held }),
