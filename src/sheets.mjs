@@ -32,7 +32,7 @@ export const staleWhy = build => `stale sheet: build ${build} is older than ${MI
 export const alarmKey = machine => `sheet:${machine}`;
 export const REPOS_ALARM = 'sheet:repos';
 
-export const hashOf = s => createHash('sha1').update(JSON.stringify({ os: s.os, repos: [...s.repos].sort(), minutes: s.minutes, browser: s.browser, board: s.board, rewrite: s.rewrite, vault: s.vault, build: s.build, engine: s.engine, app: s.app, lacks: s.lacks })).digest('hex').slice(0, 16);
+export const hashOf = s => createHash('sha1').update(JSON.stringify({ os: s.os, repos: [...s.repos].sort(), minutes: s.minutes, browser: s.browser, board: s.board, rewrite: s.rewrite, vault: s.vault, build: s.build, engine: s.engine, app: s.app, lacks: s.lacks, config: s.config })).digest('hex').slice(0, 16);
 const keysOf = ctx => [...(ctx.repoKeys ?? []), 'none'];
 
 // The names a job runner may use for a repository key: the key, the last part of its remote address and of its folder.
@@ -115,6 +115,21 @@ export function farHas(db, remote, now = db?.now?.() ?? Date.now()) {
   const counts = r => r && r.sent && now - r.at <= FRESH_MS ? (() => { try { const s = JSON.parse(r.body); return staleBuild(s.build) ? null : s; } catch { return null; } })() : null;
   const add = (list, sheet) => [...new Set([...(list ?? []), ...sheetNames(sheet)])];
   return { ...has, other: add(has.other, counts(newest(rows, r => r.machine === OTHER))), cells: add(has.cells, counts(newest(rows, r => r.machine.startsWith('cell:')))) };
+}
+
+// Does the place hold the files of every one of these config repositories (by name), by a sheet it sent that still counts? A step
+// there then fills its rule pack itself, so none is sent with it. machine: OTHER or a cell's name; null when the cell the step goes to
+// is not known: then every cell sheet that counts must say so, and at least one must.
+export function configReady(db, machine, names, now = db?.now?.() ?? Date.now()) {
+  if (!db?.sheetRows || !names.length) return false;
+  const latest = new Map();
+  for (const r of db.sheetRows()) {
+    if (!r.sent || now - r.at > FRESH_MS || !(machine === null ? r.machine.startsWith('cell:') : r.machine === machine)) continue;
+    if (!latest.has(r.machine) || latest.get(r.machine).at < r.at) latest.set(r.machine, r);
+  }
+  return latest.size > 0 && [...latest.values()].every(r => {
+    try { const s = JSON.parse(r.body); return !staleBuild(s.build) && names.every(n => !!s.config?.[n]?.commit); } catch { return false; }
+  });
 }
 
 // A repository key of remoteSlots.repos that names no repository (adapters.repos).

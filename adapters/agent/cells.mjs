@@ -62,7 +62,7 @@ export function liftedCases(db) {
   const i = cases.findIndex(c => !c.ok);
   return { inARow: i < 0 ? cases.length : i, cases: cases.map(({ run, ticket, machine, needs, ok }) => ({ run, ticket, machine, needs, ok })) };
 }
-export const failedOn = (db, runId, remote) => new Set(failedAt(db, runId).filter(f => !isLaunchFault(f) && (!f['local'] || f.at === 'here' || f.n >= 2) && !lackOver(db, f, remote)).map(f => f.at));
+export const failedOn = (db, runId, remote) => new Set(failedAt(db, runId).filter(f => (f.config || !isLaunchFault(f)) && (!f['local'] || f.at === 'here' || f.n >= 2) && !lackOver(db, f, remote)).map(f => f.at));
 // The places the settings hold now, in the order of PLACES: Railway cells while a burst is open or a cell is up and their limit is above 0,
 // the other machine while its slots are above 0, and this machine always. With no remote slots there is this machine alone.
 export function placesHeld(db, remote) {
@@ -94,10 +94,10 @@ export const mayHere = (db, runId, remote) => placesLeft(db, runId, remote)[0] =
 // until the controller places it again (src/place.mjs goOn).
 export const MOVED = 'cell:moved:'; // cell:moved:<run id> = the run left its place and has not been placed again
 export const movedHere = (db, runId) => db.kv(`${MOVED}${runId}`) !== null;
-export function failPlace(db, runId, why, remote = undefined, { at = kindOf(placeOf(db, runId)), moved = false, needs = [] } = {}) {
-  const all = failedAt(db, runId), was = all.filter(f => f.at !== at), local = runLocalFault(why);
+export function failPlace(db, runId, why, remote = undefined, { at = kindOf(placeOf(db, runId)), moved = false, needs = [], config = false } = {}) {
+  const all = failedAt(db, runId), was = all.filter(f => f.at !== at), local = !config && runLocalFault(why);
   const n = local ? 1 + (all.find(f => f.at === at && f.local)?.n ?? 0) : 0;
-  db.kvJson(`${FAILED_AT}${runId}`, [...was, { at, why: String(why ?? 'no reason given').slice(0, 300), ...(needs.length ? { needs: needs.map(String), when: db.now() } : {}), ...(local ? { local: true, n } : {}) }]);
+  db.kvJson(`${FAILED_AT}${runId}`, [...was, { at, why: String(why ?? 'no reason given').slice(0, 300), ...(needs.length ? { needs: needs.map(String), when: db.now() } : {}), ...(local ? { local: true, n } : {}), ...(config ? { config: true } : {}) }]);
   leaveFar(db, runId);
   if (moved) db.kv(`${MOVED}${runId}`, db.now());
   return remote === undefined ? ['here'] : untried(db, runId, remote);
@@ -114,12 +114,39 @@ export function leavePlace(db, runId, why) {
 export function moveOn(db, runId, why, remote, opts = {}) {
   const at = opts.at ?? kindOf(placeOf(db, runId)), left = failPlace(db, runId, why, remote, { at, needs: opts.needs ?? [] });
   const text = String(why ?? 'no reason given').slice(0, 300);
+  // A place that was only behind on config is no failed place for good: it is tried again once its files may have come.
+  if (!left.length && forgetConfig(db, runId)) return later(db, `${PLACE_WORDS[at]} could not run this step (${text})`);
   if (!left.length) {
     const ticket = db.run(runId)?.ticket ?? null;
     try { db.alarm({ key: `placefail:${runId}`, ticket, text: `The run ${runId} failed on every place it may go. The last, ${PLACE_WORDS[at]}: ${text}` }); } catch {}
     return Object.assign(new Error(`the run failed on every place it may go; the last, ${PLACE_WORDS[at]}: ${text}`), { kind: 'fatal' });
   }
   return Object.assign(new Error(`${PLACE_WORDS[at]} could not run this step (${text}), so the run goes to ${left.map(p => PLACE_WORDS[p]).join(' or ')}`), { kind: 'transient', remote: true, lacks: true, retryAt: db.now() + (LAUNCH_FAULT.test(text) && at !== 'here' ? LAUNCH_RETRY_MS : 0) });
+}
+
+// ---- A place that is behind on the config repositories (adapters.agent.configRepos) cannot take the work that needs them: its job
+// service refuses the job before it takes it, with a text that starts "config-behind:", and the engine's own machine finds it in its own
+// update. Such a place is left for this run only: no machine or cell is marked down, nothing counts as a fault, and a run with no place
+// left waits and then is placed from the start.
+export const CONFIG_BEHIND = /\bconfig-behind:/;
+export const CONFIG_RETRY_MS = 5 * 60_000;
+export const configRefusal = e => !!e?.remoteDown && CONFIG_BEHIND.test(String(e.reason ?? e.message ?? ''));
+const later = (db, message) => Object.assign(new Error(`${message}, so it is tried again in ${CONFIG_RETRY_MS / 60_000} minutes`), { kind: 'transient', remote: true, lacks: true, retryAt: (db?.now?.() ?? Date.now()) + CONFIG_RETRY_MS });
+// Takes the places failed for config off the run's list. False: there was none.
+function forgetConfig(db, runId) {
+  const all = failedAt(db, runId), rest = all.filter(f => !f.config);
+  if (rest.length === all.length) return false;
+  db.kvJson(`${FAILED_AT}${runId}`, rest);
+  return true;
+}
+// The error of such a step. move false: the step can run nowhere else (or there is no run to place), so it only waits.
+export function configMoveOn(db, runId, why, remote, { at, move = true } = {}) {
+  const text = String(why).slice(0, 300);
+  if (!move || !db || !runId) return later(db, text);
+  const place = at ?? kindOf(placeOf(db, runId)), left = failPlace(db, runId, text, remote, { at: place, config: true });
+  if (left.length) return Object.assign(new Error(`${PLACE_WORDS[place]} could not run this step (${text}), so the run goes to ${left.map(p => PLACE_WORDS[p]).join(' or ')}`), { kind: 'transient', remote: true, lacks: true, retryAt: db.now() });
+  forgetConfig(db, runId);
+  return later(db, `no place can run this step now (${text})`);
 }
 
 // The owner's command (outcome-factory place <id>): each waiting run of the ticket forgets every place it failed on and the mark that holds it,
