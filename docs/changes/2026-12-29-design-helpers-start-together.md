@@ -1,0 +1,1 @@
+The design job draws the screens of a look at the same time. The brief lists the screens, then the engine starts one helper for the shared style and one helper for each screen. The drawing agent then joins the screens and checks that they agree.

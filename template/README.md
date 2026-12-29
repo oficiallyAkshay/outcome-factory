@@ -211,6 +211,7 @@ says `kind: "gate"`.
 | `silent` | For `agent`: seconds without output before the step fails. |
 | `promptBudget` | For `agent`: the most characters of input to send; the largest inputs are cut first. The instruction text counts but is never cut, and neither are the earlier step outputs. |
 | `session` | For `agent`: the id of an earlier agent step of the run. This step goes on in that step's session, with its context. |
+| `fan` | For `agent`: the name of a helper plan in code (`design.draw`). The engine starts the step's helpers, then its agent, which reads their answers. Such a step starts in a new session. |
 | `purpose` | For `agent`: `check` is a proof check's read step. It runs on `models.check` (Claude's small model when none is set), or on `models.judge` when a judged-text proof is due. |
 | `secrets` | For `agent`: the 1Password items the run reads, each `{ "env", "vault", "item", "field" }`. The run gets each value as the variable `env`. It reads only these items, only from `agent.secretVaults`, with the service account token `OP_SERVICE_ACCOUNT_TOKEN` and no prompt. The engine masks each value in logs, comments, questions and pull requests, and refuses a push that holds one. |
 | `needs` | For `agent`: what the step needs of the machine it runs on, by name, such as `["signed-in-browser"]`. The run goes only where the sheet of the machine says it has every name. |

@@ -156,9 +156,9 @@ test('the brief step holds the earlier answers, and each design step loads the d
   }
 });
 
-test('draw goes on in the brief session, and the reviewers are fresh', () => {
+test('draw starts in a session of its own, the steps after it go on in it, and the reviewers are fresh', () => {
   const of = id => DESIGN.steps.find(s => s.id === id).session;
-  assert.deepEqual(['draw', 'ask', 'build', 'land', 'review', 'match'].map(of), ['brief', 'draw', 'draw', 'build', undefined, undefined]);
+  assert.deepEqual(['draw', 'ask', 'build', 'land', 'review', 'match'].map(of), [undefined, 'draw', 'draw', 'build', undefined, undefined]);
   assert.doesNotMatch(stepsLine({}, DESIGN), /build|match/);
 });
 
