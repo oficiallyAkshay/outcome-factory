@@ -1,0 +1,1 @@
+`slots check --idle-waits --why` now prints, for each counted wait, its step, cause, wait length, the free slots and state of every place and the line of code that left it waiting, then the count of each cause. A ticket with a waiting run no longer counts a second wait beside that run.

@@ -178,6 +178,7 @@ export function createController(db0, cfg) {
   const PICK_WAIT = 'pickwait:'; // ticket -> when a pick first left a slot to waiting runs: its own wait, so older waits go first
   const slotHeld = new Set(); // tickets the last plan pass found without a free slot: only a mark of that pass says a look waits for a slot
   let heatSeen; // the heat verdict the restart marks last read (a value in meta: no table token shows it)
+  const leftBy = new Map(); // ticket -> { cause, line }: why the last start pass left a picked ticket waiting (read by the idle-wait record)
   const leftSaid = new Map(); // ticket -> the last 'leaves a free slot' state said for it, so the line comes once for each ticket and state
   let engineAt = 0, sheetAt = 0, sheetBusy = false, sheetSig = null, runnerVer = null; // the last ask of the sheets (src/sheets.mjs), whether one runs now, the remote settings it saw, the job runner's version
   let runnerAt = 0; // when the job runner's version was last read: every 10 minutes (src/sheets.mjs runnerVersion)
@@ -1443,19 +1444,20 @@ export function createController(db0, cfg) {
     const laneSlots = id => [...layoutOf(lanes, slots, pools).lanes, ...layoutOf(lanes, slots, pools).pools].find(x => x.id === id)?.slots ?? null;
     wanted += seat.wanted;
     let sideStarts = 0;
+    leftBy.clear();
     for (const { ticket, lane, over, side } of picks) {
       // With remote slots on, the run takes a cell: on the other machine, or here. The plan saw a free cell of its kind; when that
       // cell is gone by now, the run waits (src/place.mjs).
       const longestMs = longestFor(ticket);
       // A slot that came free after the walk is left to a run that can now go on to land its finished change: it takes it on the next pass.
       const lander = !side && landers.find(x => mayGo(x.r, x.held) === true);
-      if (lander) { saidLeft(ticket.id, `land:${lander.r.id}`, `${ticket.id} leaves a free slot to ${lander.r.ticket}, which lands its change`); db.wakeSoon?.(); continue; }
+      if (lander) { leftBy.set(ticket.id, { cause: 'left-to-lander', line: 'src/controller.mjs start pass: a free slot is left to a run that lands its change' }); saidLeft(ticket.id, `land:${lander.r.id}`, `${ticket.id} leaves a free slot to ${lander.r.ticket}, which lands its change`); db.wakeSoon?.(); continue; }
       const markPick = () => { slotHeld.add(ticket.id); if (db.kv(`${PICK_WAIT}${ticket.id}`) === null) db.kv(`${PICK_WAIT}${ticket.id}`, db.now()); };
       // A pick's wait begins when it is first picked, also when no cell is free: runs that come to wait after it go behind it.
       if (!side) markPick();
       const decided = placeDecision(db, ticket, { remote: far, total: layoutOf(lanes, slots, pools).total, longestMs, held: farHeld, caps: caps(), full: !!over });
       let where = decided.where;
-      if (!where) { if (railwayFits(db, ticket, adapters.agent?.remoteSlots, longestMs)) wanted++; continue; }
+      if (!where) { leftBy.set(ticket.id, { cause: 'no-place', line: 'src/controller.mjs start pass: placeDecision gave no place' }); if (railwayFits(db, ticket, adapters.agent?.remoteSlots, longestMs)) wanted++; continue; }
       // A cell that frees up after the walk goes to a run that waits for one, unless this ticket is Urgent and that run is not.
       // A remote slot is kept only for a waiting run that may take one now: a run kept for this machine holds none of them.
       // One order for a free slot, by the age of the wait: a pick that has waited longer than a waiting run goes
@@ -1470,10 +1472,10 @@ export function createController(db0, cfg) {
       // A waiting run that may use a free Railway cell goes there: it keeps no remote slot from a ticket that cannot use Railway.
       const onRailway = x => !!freeCell(db) && railwayFits(db, db.ticket(x.r.ticket), far, 0, x.r.id);
       const keep = isHome(where) ? ahead.filter(x => hereOk(x.r)).length : where === farKey() ? ahead.filter(x => x.at === 'any' && x.far && !(!railwayFits(db, ticket, far, longestMs) && onRailway(x))).length : 0;
-      if (keep && isHome(where) && cells(db)[homeKey()].length + keep >= Math.min(Math.max(0, layoutOf(lanes, slots, pools).total - (far?.slots ?? 0)), caps()[homeKey()])) { markPick(); saidLeft(ticket.id, `local:${ahead.length}`, `${ticket.id} leaves a free local slot to ${ahead.length} waiting run${ahead.length === 1 ? '' : 's'}`); continue; }
+      if (keep && isHome(where) && cells(db)[homeKey()].length + keep >= Math.min(Math.max(0, layoutOf(lanes, slots, pools).total - (far?.slots ?? 0)), caps()[homeKey()])) { markPick(); leftBy.set(ticket.id, { cause: 'left-to-waiting-run-local', line: 'src/controller.mjs start pass: a free local slot is left to waiting runs' }); saidLeft(ticket.id, `local:${ahead.length}`, `${ticket.id} leaves a free local slot to ${ahead.length} waiting run${ahead.length === 1 ? '' : 's'}`); continue; }
       if (keep && where === farKey() && seats(db, { remote: far, total: layoutOf(lanes, slots, pools).total, held: farHeld, caps: caps() }).free[farKey()] <= keep) {
         // The slot stays for the waiting run; a new build that may use a free Railway cell takes that cell.
-        if (!(freeCell(db) && railwayFits(db, ticket, far, longestMs))) { markPick(); saidLeft(ticket.id, `remote:${keep}`, `${ticket.id} leaves a free remote slot to ${keep} waiting run${keep === 1 ? '' : 's'}`); continue; }
+        if (!(freeCell(db) && railwayFits(db, ticket, far, longestMs))) { markPick(); leftBy.set(ticket.id, { cause: 'left-to-waiting-run-remote', line: 'src/controller.mjs start pass: a free remote slot is left to waiting runs' }); saidLeft(ticket.id, `remote:${keep}`, `${ticket.id} leaves a free remote slot to ${keep} waiting run${keep === 1 ? '' : 's'}`); continue; }
         where = cellsKey();
       }
       leftSaid.delete(ticket.id); slotHeld.delete(ticket.id); db.kvDelete(`${PICK_WAIT}${ticket.id}`);
@@ -1491,7 +1493,7 @@ export function createController(db0, cfg) {
         try { recordMacStart(db, { run: runId, ticket, where }, far); } catch (e) { log(`mac start not recorded: ${e.message ?? e}`); }
         return true;
       });
-      if (!began) continue;
+      if (!began) { leftBy.set(ticket.id, { cause: 'start-refused', line: 'src/controller.mjs start pass: restartCheck or the cell take refused the start' }); continue; }
       launch(runId); started++;
       if (side && ++sideStarts % START_TURN === 0) await gap('side-starts');
     }
@@ -1510,11 +1512,13 @@ export function createController(db0, cfg) {
       if (Object.values(free).some(n => Number(n) > 0)) try {
         const explain = explainer(db, layoutOf(lanes, slots, pools), { paused: false, seat: () => s, remote: far }).explain;
         ready = db.tickets().filter(t => t.stage === 'ready' && !db.runsOf(t.id).some(r => r.state === 'running')).map(t => ({ t, w: explain(t) })).filter(x => x.w.code === 'line')
-          .map(x => ({ ticket: x.t.id, places: s.could(x.t, false, 0, null), rule: x.w.text }));
+          .map(x => ({ ticket: x.t.id, places: s.could(x.t, false, 0, null), rule: x.w.text, ...(leftBy.get(x.t.id) ?? { cause: 'not-picked', line: 'src/controller.mjs plan pass: the ticket was not among the picks' }) }));
       } catch (e) { log(`ready waits not read: ${e.message ?? e}`); }
       // Heat leaves no free slot here, but one proof check or review may start above the heat limit (src/place.mjs aboveCap).
       const hot = !outage && !load?.busy && !(Number(free["local"]) > 0) && aboveCap(db, { total, remote: far, localCap: caps().local });
-      watchIdleWaits(db, { free, limitMs: pol('idleWait'), state: idleState, remote: adapters.agent?.remoteSlots ?? null, ready, hot });
+      // What each place is, beside its free slots, so a counted wait keeps why a place had none.
+      const states = {}; for (const k of Object.keys(free)) states[k] = outage ? 'down' : (k === homeKey() && load?.busy) || (k === farKey() && farHeld) ? 'held' : (k === farKey() && Number(db.kv(DOWN) ?? 0) > db.now()) ? 'down' : Number(free[k]) > 0 ? 'free' : 'full';
+      watchIdleWaits(db, { states, free, limitMs: pol('idleWait'), state: idleState, remote: adapters.agent?.remoteSlots ?? null, ready, hot });
     } catch (e) { log(`idle waits not checked: ${e.message ?? e}`); }
     // The daily test stop (src/stops-unsaved.mjs): a throwaway repository, no agent and no run slot. Off unless the config of the engine asks (cfg.selfTest).
     if (cfg.selfTest && !chores.has('stops:selftest') && selfTestDue(db))
