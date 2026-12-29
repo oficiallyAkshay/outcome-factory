@@ -17,7 +17,7 @@ On another machine, a helper that mends a screen first brings in its folder and 
 5. `final` is one full pass by a fresh agent over all screens together, with the same pictures. It runs after the last fix, also when no fault was found. A fault there goes back as in step 4, and then `final` runs again.
 6. `seal` and `ask` work as before: the owner's look question comes last.
 
-A brief that lists one screen, or none, is drawn by one agent, as before.
+A brief that lists one screen gets one helper and the same capture, with no style helper. A brief that lists none is drawn by one agent.
 
 ## One capture
 

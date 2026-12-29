@@ -41,13 +41,21 @@ test('planFan gives the style helper and one helper for each screen, each in its
   assert.match(nodes[1].task, /"result":"a quiet board"/);
 });
 
-test('one screen or none needs no helpers, a bad or repeated id is dropped, and an unknown plan is an error', () => {
-  assert.equal(planFan('design.draw', { outputs: outputs([screen('home')]) }), null);
+test('no screen list needs no helpers, a bad or repeated id is dropped, and an unknown plan is an error', () => {
   assert.equal(planFan('design.draw', { outputs: {} }), null);
   const bad = [screen('home'), screen('Home'), screen('../x'), screen('shared'), screen('home'), { id: 'nameless' }, screen('list')];
   assert.deepEqual(screensOf(outputs(bad)).map(s => s.id), ['home', 'list']);
   assert.equal(screensOf(outputs(Array.from({ length: 50 }, (_, i) => screen(`s${i}`)))).length, 40);
   assert.throws(() => planFan('design.nothing', { outputs: {} }), /unknown helper plan: design\.nothing/);
+});
+
+test('one screen has one helper, no style helper, and the capture takes its pictures', () => {
+  const { nodes, note } = planFan('design.draw', { outputs: outputs([screen('home')]) });
+  assert.deepEqual(nodes.map(n => [n.id, n.after]), [['draw:home', []]]);
+  assert.doesNotMatch(nodes[0].task, /Other helpers|shared/);
+  assert.match(note, /OF_CAPTURE/);
+  const again = planFan('design.draw', { outputs: outputs([screen('home')]), sentBack: { round: 1, direction: 'quiet', faults: [{ screen: 'home', text: 'cut' }], screens: ['home'] } });
+  assert.deepEqual(again.nodes.map(n => n.id), ['draw:home']);
 });
 
 test('the shipped design runbook starts the draw step with its helpers, in a session of its own', () => {
