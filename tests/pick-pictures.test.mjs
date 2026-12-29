@@ -169,6 +169,8 @@ test('the pictures of the 2026-12-20 layout question: rounds 1 and 2 are refused
 test('a choice that turns the look down is compared with nothing, and two designs still are', () => {
   const pair = (a, b) => lookFaults([{ label: a, image: 'x.png' }, { label: b, image: 'x.png' }], () => null).length;
   for (const no of ['Send back for another look', 'Change the look', 'Not yet', 'Redraw']) assert.equal(pair('Approve held boxes', no), 0, no);
+  assert.equal(pair('Approve this look', 'Change the look first'), 0, 'one choice approves, so the other is the no');
+  assert.equal(pair('Approve the left row', 'Approve the right row'), 1, 'two designs to approve');
   for (const design of ['Change the header to blue', 'No border', 'Keep the tile']) assert.equal(pair('Held boxes', design), 1, design);
 });
 
