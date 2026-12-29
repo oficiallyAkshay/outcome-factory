@@ -50,4 +50,6 @@ One page per command of the `outcome-factory` CLI.
 | [test-engine](test-engine.md) | Starts an engine on a new empty board with a test reply agent, and prints its address, for the chat case runs. |
 | [update](update.md) | Checks for a newer release and installs it; `version` prints the installed one. |
 
+Also: [config repositories](config-repos.md), the private rules and skills every machine keeps current.
+
 Back to the [README](../../README.md)

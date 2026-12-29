@@ -3,8 +3,7 @@
 // A cell has no private name: the repositories, the token and the keys' names are all variables.
 //   CELL_TOKEN  CELL_LOGIN_ITEMS, CELL_CLAUDE_TOKENS or CELL_ACCOUNT_EXPORT  CELL_REPOS  CELL_SPILLPROOF_LIST_COMMAND  CELL_SPILLPROOF_HASHES
 //   OP_CONNECT_HOST  OP_CONNECT_TOKEN  OP_VAULT  OP_ITEM (the one vault; every job gets every key of it: ./keys.mjs)
-//   CELL_SKILLS_REPOS  CELL_SKILLS (the skills repositories to clone and the skills to link, skills.mjs)
-//   CELL_GH_READ_APPS (optional, gh-lend.mjs)
+//   CELL_GH_READ_APPS (optional, gh-lend.mjs)  CELL_CONFIG_REPOS (optional: the configuration repositories, config-repos.mjs)
 //   CELL_START_CHECK  CELL_MACHINE (optional: a command that must pass before each job, and the name its records give the machine)
 //   CELL_SLOTS  CELL_CALL_SLOTS  CELL_SCRATCH  CELL_HOST  PORT  CELL_LOGIN_POOL  CELL_POOLSHARK_REPO  CELL_SPILLPROOF_REPO (the image sets both)
 import fs from 'node:fs';
@@ -18,9 +17,9 @@ import { sheet } from './sheet.mjs';
 import { cellVersion, toolList, toolFailures, loginFailures, keyFailures, diskFailures } from './checks.mjs';
 import { keyProvider } from './keys.mjs';
 import { writeList } from './screen.mjs';
+import { receiverRepos } from './config-repos.mjs';
 import { installPoolshark } from './poolshark.mjs';
 import { ROOT, settleInstalled, spillproofResult } from './spillproof.mjs';
-import { skillsResult, skillsHealth } from './skills.mjs';
 import os from 'node:os';
 import { startCheck } from '../../src/start-check.mjs';
 import { browserStateDir } from './sheet.mjs';
@@ -84,9 +83,6 @@ async function main(env = process.env) {
 	// A Mac has its pinned copies already (mac-tools.mjs). npm and the check get a job's environment without the GitHub token. The clone
 	// of Spillproof runs beside this process (start.sh); here the receiver only waits for its answer.
 	const { GH_TOKEN, ...installEnv } = jobEnv(env);
-	// A Mac has its own skills (it is not this step's); a Linux cell waits for the root step's clones.
-	const skills = machine ? null : await skillsResult({ repos: env.CELL_SKILLS_REPOS });
-	if (skills?.failed?.length) log(`skills: ${skills.failed.join('; ')}`);
 	const [poolshark, spillproof] = machine ? [{}, await settleInstalled({ cli: env.SPILLPROOF_CLI, command, hashes, env: jobEnv(env), log })] : await Promise.all([
 		installPoolshark({ root: path.join(stateDir, 'poolshark-release'), repo: env.CELL_POOLSHARK_REPO, major: tools.poolshark?.major, env: installEnv, log }),
 		spillproofResult({ repo: env.CELL_SPILLPROOF_REPO }),
@@ -124,7 +120,11 @@ async function main(env = process.env) {
 	};
 	const health = async () => [...await preflight(), ...await keyFailures({ provider })];
 
-	const service = createService({ config, token: env.CELL_TOKEN, checkouts, keys: provider, env, cellVersion: cellVersion(), poolshark: poolshark.version, spillproof: spillproof.version, health, preflight: jobPreflight, skills: skills && skillsHealth(skills), sheet: () => sheet({ config, env, vault: () => provider.readable(), skills }), browserJob: browserJobOf(env), secrets: login.secrets, lender, log });
+	// A Mac updates its copies itself; a Linux cell asks the root step that start.sh runs beside this process, and waits for its first ones.
+	const pins = receiverRepos({ text: env.CELL_CONFIG_REPOS, mac: machine, env: jobEnv(env), log });
+	await pins?.start();
+
+	const service = createService({ config, token: env.CELL_TOKEN, checkouts, keys: provider, env, cellVersion: cellVersion(), poolshark: poolshark.version, spillproof: spillproof.version, health, preflight: jobPreflight, sheet: () => sheet({ config, env, vault: () => provider.readable() }), browserJob: browserJobOf(env), secrets: login.secrets, lender, pins, log });
 	const port = Number(env.PORT ?? 8000);
 	await new Promise((resolve, reject) => service.server.once('error', reject).listen(port, env.CELL_HOST || undefined, resolve));
 	const keeper = await keepBrowserOf(env, log);
@@ -139,6 +139,7 @@ async function main(env = process.env) {
 		process.on('SIGINT', stop);
 	});
 	keeper?.stop();
+	pins?.stop();
 	await service.close();
 	return 0;
 }

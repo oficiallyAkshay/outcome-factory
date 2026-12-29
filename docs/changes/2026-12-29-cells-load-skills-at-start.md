@@ -1,1 +1,0 @@
-Each Railway cell now clones the skills repositories its settings name when it starts and links the listed skills for the job's Claude; a cell that fails to do so reports it on its health and its sheet, and no design step is placed there.

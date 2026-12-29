@@ -1541,9 +1541,14 @@ export const HOOK_EVENTS = ['check_run', 'pull_request', 'push', 'release', 'sta
 export function hookTold(kind, body) {
   const repo = body?.repository?.full_name, base = body?.repository?.default_branch;
   if (!repo) return null;
-  const say = more => ({ repo, main: false, ...more });
+  const none = () => null, say = more => ({ repo, main: false, ...more });
+  // key: the stored event this message is about, whether or not the door keeps it, so the poll finding that event is no lost message.
+  const keyed = (build, o) => { try { return build(repo, o, none).key; } catch { return undefined; } };
+  if (kind === 'pull_request' && body.action === 'closed' && body.pull_request) return say({ key: keyed(body.pull_request.merged ? prEvent : closedEvent, body.pull_request) });
+  if (kind === 'release' && body.action === 'published') return say({ key: keyed(releaseEvent, body.release ?? {}) });
   if (kind === 'push') return say({ main: !!base && body.ref === `refs/heads/${base}` });
-  if (kind === 'workflow_run') return say({ main: ['completed', 'requested'].includes(body.action) && !!base && body.workflow_run?.head_branch === base });
+  if (kind === 'workflow_run') return say({ main: ['completed', 'requested'].includes(body.action) && !!base && body.workflow_run?.head_branch === base,
+    ...(body.action === 'completed' && { key: keyed(runEvent, { repository: body.repository, ...body.workflow_run }) }) });
   return say();
 }
 
