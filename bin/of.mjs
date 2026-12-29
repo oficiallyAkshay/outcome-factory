@@ -27,7 +27,7 @@ import { burstCells, placeAnew, liftedCases } from '../adapters/agent/cells.mjs'
 import { slotHolds, slotHoldsText, releaseHolds } from '../src/slot-holds.mjs';
 import { checkOldMarks } from '../src/old-marks.mjs';
 import { macStartsSinceWait } from '../src/mac-starts.mjs';
-import { routeSkips, hereSkips, routeList } from '../src/route-order.mjs';
+import { routeSkips, hereSkips, routeList, hereList, hereLine } from '../src/route-order.mjs';
 import { idleWaitLog, idleWaitLines } from '../src/idle-wait.mjs';
 import { whyText } from '../src/slot-reasons.mjs';
 import { applyCounts, checkThreeCounts, setCounts, commandRefused, NAMES } from '../src/slot-counts.mjs';
@@ -1542,7 +1542,7 @@ const commands = {
     if (sub === 'check' && o['old-marks']) { const cfg = loadConfig(o.config), far = cfg.adapters?.agent?.remoteSlots, db = open(cfg.db); try { console.log(checkOldMarks(db, { settings: { railwayOnly: far?.railwayOnly ?? [], runbooks: cfg.runbooks, repoNeeds: Object.fromEntries(Object.entries(cfg.adapters?.repos ?? {}).filter(([, x]) => x?.needs?.length).map(([k, x]) => [k, x.needs])) } })); } finally { db.close(); } return; } // src/old-marks.mjs
     if (sub === 'check' && o['idle-waits']) { const db = open(loadConfig(o.config).db); try { const got = idleWaitLog(db, { hours: o.hours === undefined ? 24 : Number(o.hours) }); console.log(o.why ? [...idleWaitLines(got), got.length].join('\n') : got.length); } finally { db.close(); } return; } // src/idle-wait.mjs
     if (sub === 'check' && o['mac-starts']) { const db = open(loadConfig(o.config).db); try { console.log(macStartsSinceWait(db)); } finally { db.close(); } return; } // src/mac-starts.mjs
-    if (sub === 'check' && o['here-only']) { const hours = Number(o.hours ?? 24); if (!(hours > 0)) return usageError(usageOf(['slots'])); const db = open(loadConfig(o.config).db); try { console.log(hereSkips(db, hours)); } finally { db.close(); } return; } // src/route-order.mjs
+    if (sub === 'check' && o['here-only']) { const hours = Number(o.hours ?? 24); if (!(hours > 0)) return usageError(usageOf(['slots'])); const db = open(loadConfig(o.config).db); try { for (const x of hereList(db, hours)) console.log(hereLine(x)); console.log(hereSkips(db, hours)); } finally { db.close(); } return; } // src/route-order.mjs
     if (sub === 'check' && o['route-order']) { const hours = Number(o.hours ?? 24); if (!(hours > 0)) return usageError(usageOf(['slots'])); const db = open(loadConfig(o.config).db); try { if (o.list) for (const x of routeList(db, hours)) console.log(`${x.run} ${x.kind} took ${x.took}, could ${x.could.join(',')}: ${x.cause}`); console.log(routeSkips(db, hours)); } finally { db.close(); } return; } // src/route-order.mjs
     if (sub === 'check' && o.unnamed) { const db = open(loadConfig(o.config).db); try { console.log(checkUnnamed(db, { cells: burstCells(db) })); } finally { db.close(); } return; } // src/tries.mjs
     if (sub !== 'check' || !(o['three-counts'] || o.counts)) return usageError(usageOf(['slots']));
