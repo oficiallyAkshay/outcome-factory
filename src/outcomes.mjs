@@ -78,14 +78,15 @@ export function keyLines(db, opts = {}) {
   // calls again. Stamping a whole board at once held every save for about a second (6,400 tickets, 2026-12-28).
   return db.viewMemo ? db.viewMemo(`keyLines:${opts.parentJob ?? REVIEW_JOB}:${opts.limit ?? 0}`, ['tickets', 'lines'], () => keyAll(db, opts)) : keyAll(db, opts);
 }
-function keyAll(db, { parentJob = REVIEW_JOB, limit = Infinity } = {}) {
+function keyAll(db, { parentJob = REVIEW_JOB, limit = Infinity, budgetMs = Infinity } = {}) {
   let writes = 0;
+  const from = performance.now(), full = () => ++writes >= limit || performance.now() - from >= budgetMs; // a write costs what the machine makes it cost: the stretch is held by time too
   const all = db.tickets(), parents = new Set(all.map(t => t.parent).filter(Boolean));
   for (const t of all) {
     if (settled(t) || isGate(t) || !(parents.has(t.id) || t.job === parentJob)) continue;
     if (!db.lines(t.id).length) continue;
     const body = stampKeys(t.body);
-    if (body !== t.body) { db.rebody(t.id, body); if (++writes >= limit) return 'more'; }
+    if (body !== t.body) { db.rebody(t.id, body); if (full()) return 'more'; }
   }
   let v = db.board(); // the shared rows as of the last write, read again after each write here: read only
   for (const { id } of all) {
@@ -96,7 +97,7 @@ function keyAll(db, { parentJob = REVIEW_JOB, limit = Infinity } = {}) {
     db.retitle(id, withKey(t.title, key));
     db.kv(`keyed:${id}`, '1');
     v = db.board();
-    if (++writes >= limit) return 'more';
+    if (full()) return 'more';
   }
   return true;
 }
@@ -104,8 +105,10 @@ function keyAll(db, { parentJob = REVIEW_JOB, limit = Infinity } = {}) {
 // The titles and texts the engine changed, sent to the tracker. A ticket the tracker does not own (the app's) needs no send.
 // A send that fails is an alarm and is tried again on the next tick. A tracker that can read is read first: a title or text
 // changed there since the engine's copy (an edit between two ticks) is pulled and not written over; the next keyLines keys it.
-export async function sendKeys(db, tracker) {
+export async function sendKeys(db, tracker, { turn = null, stretchMs = 40 } = {}) {
+  let from = performance.now();
   for (const name of db.kvKeys('send:')) {
+    if (turn && performance.now() - from >= stretchMs) { await turn(); from = performance.now(); } // a save waits for one stretch of sends, not all of them
     const [, what, id] = name.match(/^send:(title|body):(.+)$/) ?? [];
     const t = id ? db.ticket(id) : null, fn = tracker?.[what === 'title' ? 'setTitle' : 'updateBody'];
     if (t && fn && t.source === tracker.name) {

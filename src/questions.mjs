@@ -482,6 +482,10 @@ export function settleRepicks(db) {
   }
   return settled;
 }
+export function settleUnneeded(db, ids = null) {
+  const it = settleUnneededSteps(db, ids);
+  for (let r = it.next(); ; r = it.next()) if (r.done) return r.value;
+}
 
 // The owner closed, cancelled or parked a ticket in the tracker: its open question closes with a note (no answer is written in his
 // name) and the stage is read again, whatever the order of the ask and his move. A parked ticket's waiting run is withdrawn and the
@@ -641,15 +645,17 @@ function scope(db, now) {
 }
 // One pass over the open questions: each whose need is over closes with `settled:<ticket>:<round>` and its reason. Safe at every
 // tick and every start; a repeat writes no entry. ids: only these tickets' questions. Returns how many closed.
-export function settleUnneeded(db, ids = null) {
+// A generator: it stops after each question it looked at, so the engine can let a save run between two (settleUnneeded drains it).
+export function* settleUnneededSteps(db, ids = null, stretchMs = Infinity) {
   const now = db.now();
   if (db.kv(UNNEEDED_FIRST) === null) db.kv(UNNEEDED_FIRST, String(now));
-  if (db.kv(UNNEEDED_GIVEN) === null) { giveNeeds(db); db.kv(UNNEEDED_GIVEN, String(now)); } // once per database, also where an older start set the first time
+  if (db.kv(UNNEEDED_GIVEN) === null && giveNeeds(db, stretchMs)) db.kv(UNNEEDED_GIVEN, String(now)); // once per database, also where an older start set the first time; a long list takes several calls, as a question with no need yet is never closed
   const last = db.kv(UNNEEDED_LAST);
   if (!ids && (last === null || now - Number(last) >= TICK_MS)) db.kv(UNNEEDED_LAST, String(now));
   const only = ids ?? scope(db, now);
   let settled = 0;
   for (const ticket of only ?? db.openQuestionIds()) {
+    yield;
     const q = db.openQuestion(ticket), why = q && needEnded(db, ticket, q);
     if (!why) continue;
     const t = db.board().byId.get(ticket), premise = premiseEnded(db, ticket, q);
@@ -687,6 +693,7 @@ function giveNeeds(db) {
     }
     db.addEntry({ ticket, kind: 'qneed', key: NEED_KEY(ticket, q.round), body: needOf(need ?? { kind: 'ticket' }) });
   }
+  return true;
 }
 
 // ---- His pick is his yes -------------------------------------------------------------------------
