@@ -1,0 +1,1 @@
+A run no longer stops with a base-moved fault when a timed job merges a moved base into its own commit on a base that allows direct pushes under set paths. Before, the merge commit showed the files of the other side and looked like a stray push. Now such a merge is judged by its parents, and a merge of a commit outside the move still stops the run.
