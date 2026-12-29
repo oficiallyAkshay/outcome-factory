@@ -374,7 +374,10 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
       }
       db.setStep(run, sid, 'running');
       db.startedStep(run, sid, why);
-      const anew = why === 'first' || why === 'redo'; // not a part-way start: earlier steps worked since this one did
+      // Part-way: the step answered and waited for news, or its answer was sent back. After any other start (a restart or a fault may have
+      // cut it before its prompt was sent) earlier steps may have worked since, so the session needs the whole prompt.
+      const waited = prior?.output?.asked || prior?.output?.joins || prior?.output?.quiet || prior?.output?.release;
+      const anew = !(why === 'send-back' || (why === 'answer' && waited));
       why = 'send-back';
       try {
         let out, live = null, since = null, landing = null;

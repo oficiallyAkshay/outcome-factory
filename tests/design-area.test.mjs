@@ -127,7 +127,7 @@ test('scopeWords: a narrow round lists open pictures and omits empty lists', () 
 
 test('requirementGaps and unmetOf read design.checked', () => {
   const area = { requirements: ['one', 'two', 'three'] };
-  const checked = [{ requirement: 1, met: true }, { requirement: 2, met: 'yes' }, { requirement: 3, met: false }];
+  const checked = [{ requirement: 1, result: 'met' }, { requirement: 2, result: 'yes' }, { requirement: 3, result: 'not met' }];
   assert.deepEqual(requirementGaps(area, checked), [2]);
   assert.deepEqual(unmetOf(area, checked), [{ n: 3, text: 'three' }]);
   assert.deepEqual(requirementGaps(area, null), [1, 2, 3]);

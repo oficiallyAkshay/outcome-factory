@@ -131,7 +131,7 @@ test('areaKept sets the area once for a run', () => {
 
 test('requirementsKept asks a whole pass once for the requirements it left out', async () => {
   for (const step of ['review', 'final']) {
-    const w = mk(step, { checked: [{ requirement: 1, met: true }] });
+    const w = mk(step, { checked: [{ requirement: 1, result: 'met' }] });
     assert.match(entry('requirementsKept')(w.c).back?.text ?? '', /requirements: 2\./, step);
     assert.deepEqual(await walkEndChecks(w.c, [entry('requirementsKept')]), { again: true });
     assert.deepEqual(await walkEndChecks(w.c, [entry('requirementsKept')]), { done: true });

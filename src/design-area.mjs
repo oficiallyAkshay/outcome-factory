@@ -133,7 +133,7 @@ export function scopeWords({ area, scope, last = false } = {}) {
     if (af.length) out.push(`Affected screens: ${af.join('; ')}.`);
     if (reqs.length) out.push(`Requirements:\n${reqs.map((r, i) => `${i + 1}. ${r}`).join('\n')}`);
     out.push('Check the whole change area against each requirement and the owner\'s words. List every fault at once, so the next round finds nothing new.');
-    if (reqs.length) out.push('Answer each requirement in `design.checked`, for example [{"requirement":1,"met":true}].');
+    if (reqs.length) out.push('Answer each requirement in `design.checked`, for example [{"requirement":1,"result":"met"}].');
   } else {
     out.push('Check only that the named faults are fixed, and what the fixes affect.');
     if (scope?.screens?.length) out.push(`Screens in scope: ${scope.screens.join(', ')}.`);
@@ -144,7 +144,7 @@ export function scopeWords({ area, scope, last = false } = {}) {
   return out.join('\n');
 }
 
-const answered = checked => new Map(list(checked).filter(c => c && Number.isInteger(c.requirement) && typeof c.met === 'boolean').map(c => [c.requirement, c.met]));
+const answered = checked => new Map(list(checked).filter(c => c && Number.isInteger(c.requirement) && ['met', 'not met'].includes(c.result)).map(c => [c.requirement, c.result === 'met']));
 
 export function requirementGaps(area, checked) {
   const a = answered(checked);

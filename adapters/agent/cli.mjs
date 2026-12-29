@@ -150,7 +150,8 @@ const refusedPrompt = told => (told.some(t => String(t).includes(LAND_MARK)) ? '
 function newestWork(db, run, ticket, runbook, judges) {
   const of = (kind, test) => db.entries(ticket, kind).filter(test).map(e => db.entrySeq(e.key));
   return Math.max(0, ...of('proof', e => e.body?.run === run && e.body.sessionId && worksOn(runbook, e.body.step)),
-    ...(judges ? [...of('note', e => e.key.startsWith(`design-fail:${run}:`)), ...of('instruction', e => e.key.startsWith(`redo:${run}:`) || e.key.startsWith(`look-change:${ticket}:`))] : []));
+    ...(judges ? [...of('note', e => e.key.startsWith(`design-fail:${run}:`)), ...of('instruction', e => e.key.startsWith(`redo:${run}:`) || e.key.startsWith(`look-change:${ticket}:`)
+      || (e.body?.given && e.body.run === run && worksOn(runbook, String(e.body.step).split('/').pop())))] : []));
 }
 
 // The settings' own variables (adapters.agent.environment) as the child gets them: a leading ~/ is the home folder, and ${NAME}
@@ -1071,12 +1072,14 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
         const to = works && cutAt ? null : resume ?? follows ?? null;
         let r, proof, said = null, gone = null; // gone: why the working session did not go on
         // A lost login or a rate limit says nothing of the session: a design step fails with it, and its next try goes on there.
-        const held = got => works && (!!got.stream.apiStatus || LOST_API_ERROR.test(got.stream.apiError ?? '') || [CLAUDE_AUTH_TEXT, CLAUDE_CREDIT_TEXT, LIMIT_TEXT].some(x => x.test(String(got.stream.result))));
+        const held = got => works && ([401, 403, 429].includes(got.stream.apiStatus) || got.stream.apiStatus >= 500 || LOST_API_ERROR.test(got.stream.apiError ?? '') || [CLAUDE_AUTH_TEXT, CLAUDE_CREDIT_TEXT, LIMIT_TEXT].some(x => x.test(String(got.stream.result))));
         const goOn = async text => {
           let began = false; // its init line came: a cut now is a cut, not a session that would not start
           try {
             const got = await call(text, { ...opts, resume: to, onInit: s => { began = true; opts.onInit?.(s); } });
-            if (!works || !notBegun(got) || held(got)) return got;
+            // A session the model refuses for good (too long, a picture it cannot read) never goes on again, however far it got.
+            const spent = !!got.stream?.isError && [400, 413].includes(got.stream.apiStatus) && !held(got);
+            if (!works || !(notBegun(got) || spent) || held(got)) return got;
             gone = String(got.stream.result || got.stream.subtype || 'error');
           } catch (e) {
             if (!works || began || signal?.aborted || e?.aborted || e?.timedOut || e?.silent || e?.claudeAuth || isRateFault(e)) throw e;
@@ -1094,7 +1097,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
             : `${sent}${placeNote}${made}${again ? '\nYou began this step in this session before. Keep what is right and go on from there.' : ''}`);
         }
         // A working step that starts a new session after all is told where the work stands, and a `resumed` entry says why it is new.
-        const anew = works && (step.id !== 'brief' || !!to || !!cutAt), standing = anew ? `\n${workHandover(db, runId, ticket.id, outputs, step.id)}`.trimEnd() : '';
+        const anew = works && !!db?.entries && !!runId && !!ticket?.id && (step.id !== 'brief' || !!to || !!cutAt), standing = anew ? `\n${workHandover(db, runId, ticket.id, outputs, step.id)}`.trimEnd() : '';
         let noted = false; // this start has its entry
         const freshStart = () => {
           if (noted || !anew || !db || !runId || !ticket?.id) return;

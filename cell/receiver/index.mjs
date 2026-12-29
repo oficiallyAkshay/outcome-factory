@@ -58,7 +58,7 @@ const GIT_MS = 120_000;
 // How often a running job's lent GitHub token is asked for again: Pool Shark gives the same one until 10 minutes before its end.
 const RENEW_MS = 5 * 60_000;
 const HOOK = fileURLToPath(new URL('./message-hook.mjs', import.meta.url));
-// The capture the agents of a job with helpers run by hand, as OF_CAPTURE.
+// The capture the agents of a job run by hand, as OF_CAPTURE: a redraw takes its pictures without helpers.
 const CAPTURE_SCRIPT = fileURLToPath(new URL('./capture.mjs', import.meta.url));
 const MODES = ['default', 'plan', 'acceptEdits', 'bypassPermissions'];
 const NAME_RE = /^[A-Za-z0-9._:/-]{1,80}$/;

@@ -27,7 +27,7 @@ const SCREENS = IDS.map(id => ({ id, name: id, what: `shows ${id}`, states: ['fu
 const AREA = { product: SCREENS.map(({ id, name }) => ({ id, name })), changes: IDS.map(screen => ({ screen, parts: ['page'] })), affects: [], requirements: ['The count is whole.'] };
 const BRIEF = { brief: { rules: ['r.md'], approved: ['the last look'], platform: 'web' }, board: [{ source: 'https://example.com/a', note: 'quiet' }], screens: SCREENS, area: AREA };
 const DRAW = { direction: 'quiet', pictures: ['a.png', 'b.png'] };
-const PASS = { pass: true, reviewed: ['a.png', 'b.png'], checked: [{ requirement: 1, met: true }] };
+const PASS = { pass: true, reviewed: ['a.png', 'b.png'], checked: [{ requirement: 1, result: 'met' }] };
 const FAIL = { ...PASS, pass: false, faults: [{ screen: 'list', fault: 'the count is cut' }] };
 const line = design => `RESULT: ${JSON.stringify({ status: 'done', result: 'ok', design })}`;
 const ASK = `RESULT: ${JSON.stringify({ status: 'blocked', result: 'Which look do you pick?', suggestion: 'Quiet', evidence: ['review passed'], choices: [
@@ -60,6 +60,7 @@ function rig({ reviews = [PASS], on = () => {}, ask = () => ASK } = {}) {
     const result = x => `${JSON.stringify({ type: 'result', subtype: 'success', is_error: false, num_turns: 3, session_id: session, usage: {}, ...x })}\n`;
     if (how === 'gone') return result({ subtype: 'error_during_execution', is_error: true, num_turns: 0, result: 'No conversation found with this session' });
     if (how === 'limit') return result({ is_error: true, num_turns: 0, api_error_status: 429, result: 'API Error: 429 rate limited' });
+    if (how === 'spent') return result({ is_error: true, num_turns: 2, api_error_status: 400, result: 'Prompt is too long' });
     if (how === 'plain') throw new Error('claude exited 1');
     o.onStdout?.(`${JSON.stringify({ type: 'system', subtype: 'init', session_id: session, model: 'm' })}\n`);
     if (how === 'cut') throw new Error('claude was killed');
@@ -74,7 +75,7 @@ function rig({ reviews = [PASS], on = () => {}, ask = () => ASK } = {}) {
   const go = async () => { let r; for (let i = 0; i < 12; i++) { r = await once(); if (db.openQuestion('D') || r.state !== 'waiting') break; } return r; };
   const of = kind => calls.filter(c => c.kind === kind);
   const why = () => db.entries('D', 'resumed').map(e => e.body);
-  return { db, says, agent, go, calls, of, why };
+  return { db, says, agent, adapters, go, calls, of, why };
 }
 const helpers = w => w.calls.filter(c => c.kind === 'style' || c.kind.startsWith('helper:'));
 const cutOnce = kind => { let left = 1; return c => (c.kind === kind && left-- > 0 ? 'cut' : undefined); };
@@ -128,7 +129,7 @@ test('an owner answer goes to the working session as its words alone', async () 
 
 test('a look change goes back to the working session, with no helper', async () => {
   // A note comes before the ask step starts again: with other steps' work in between, that line alone would not say what to do.
-  const w = rig({ on: (c, calls) => { if (c.kind === 'final' && calls.filter(x => x.kind === 'final').length === 2) w.db.addEntry({ ticket: 'D', kind: 'instruction', key: 'n:D:7', body: { text: 'Thanks for the quick turn.' } }); } });
+  const w = rig({ on: (c, calls) => { if (c.kind === 'final' && calls.filter(x => x.kind === 'final').length === 2) w.db.addEntry({ ticket: 'D', kind: 'instruction', key: 'late:D', body: { text: 'Name the font.' } }); } });
   await w.go();
   answer(w.db, 'D', { round: 1, text: 'make the header blue' });
   await w.go();
@@ -140,7 +141,7 @@ test('a look change goes back to the working session, with no helper', async () 
   // The ask step starts again after other steps worked: it gets its whole prompt, in the same session.
   assert.equal(w.of('ask')[1].resume, work);
   assert.match(w.of('ask')[1].prompt, WHOLE);
-  assert.match(w.of('ask')[1].prompt, /Thanks for the quick turn/);
+  assert.match(w.of('ask')[1].prompt, /Name the font/);
 });
 
 test('a changed ticket text sends the whole prompt in the working session', async () => {
@@ -288,4 +289,56 @@ test('a working step of a design run stays out of the job receiver of this machi
   await other.go('brief', { id: 'other', steps: [{ id: 'brief', kind: 'agent' }] });
   assert.equal(other.here.length, 0);
   assert.notEqual(other.sent(), '');
+});
+
+const THANKS = { ticket: 'D', kind: 'instruction', key: 'n:D:7', body: { text: 'Thanks for the quick turn.' } };
+const secondFinal = (c, calls) => c.kind === 'final' && calls.filter(x => x.kind === 'final').length === 2;
+
+test('a session the model refuses for good is left once, for a new one that knows where the work stands', async () => {
+  const w = rig({ reviews: [FAIL, PASS], on: (c, calls) => (c.resume === calls[0].session && calls.some(x => x.kind === 'review') ? 'spent' : undefined) });
+  await w.go();
+  assert.ok(w.db.openQuestion('D'));
+  const old = w.of('brief')[0].session, late = w.calls.filter(c => c.kind === 'draw').slice(1);
+  assert.deepEqual(late.map(c => c.resume), [old, null]);
+  assert.equal(w.of('ask')[0].resume, late[1].session);
+  assert.match(w.why()[0].why, /the session did not start: Prompt is too long/);
+});
+
+test('a note that comes while a judge works goes to that judge, never to the judge of an earlier round', async () => {
+  const w = rig({ on: (c, calls) => { if (secondFinal(c, calls)) w.db.addEntry(THANKS); } });
+  await w.go();
+  answer(w.db, 'D', { round: 1, text: 'make the header blue' });
+  await w.go();
+  const back = w.of('refused').find(c => /Thanks for the quick turn/.test(c.prompt));
+  assert.equal(back.resume, w.of('final')[1].session);
+});
+
+test('a step that a fault stopped before its prompt was sent gets the whole prompt at the next start, a note or not', async () => {
+  const w = rig();
+  await w.go();
+  answer(w.db, 'D', { round: 1, text: 'make the header blue' });
+  const run = w.agent.run.bind(w.agent);
+  let left = 1;
+  w.adapters.agent.run = a => {
+    if (a.step.id !== 'ask' || left-- < 1) return run(a);
+    w.db.addEntry(THANKS);
+    throw Object.assign(new Error('the stopped job may still run'), { kind: 'transient' });
+  };
+  await w.go(); await w.go();
+  const again = w.of('ask')[1];
+  assert.equal(again.resume, w.of('brief')[0].session);
+  assert.match(again.prompt, WHOLE);
+  assert.match(again.prompt, /Thanks for the quick turn/);
+});
+
+test('a judge cut by a limit is not taken up again after the work was sent back, whatever the send-back was called', async () => {
+  const w = rig(), { db } = w, add = (kind, key, body) => db.addEntry({ ticket: 'D', kind, key, body: { run: 'D#1', ...body } });
+  add('session', 'session:D#1:build:1', { step: 'build', sessionId: 'W1', machine: hostname() });
+  add('proof', 'proof:D#1:build:W1', { step: 'build', sessionId: 'W1', isError: false });
+  add('session', 'session:D#1:match:1', { step: 'match', sessionId: 'M1', machine: hostname() });
+  add('proof', 'proof:D#1:match:M1', { step: 'match', sessionId: 'M1', isError: true, subtype: 'success' });
+  db.addEntry({ ticket: 'D', kind: 'instruction', key: 'taken-out:D:1', body: { text: 'Take the line out.' } });
+  add('instruction', 'g:taken-out:D:1', { given: 'taken-out:D:1', step: 'design/build' });
+  await w.agent.run({ db, run: 'D#1', runbook: RUNBOOK, step: RUNBOOK.steps.find(s => s.id === 'match'), index: 'index/design-match.md', ticket: db.ticket('D'), outputs: { brief: { design: BRIEF }, draw: { design: DRAW } } }).catch(() => {});
+  assert.equal(w.calls[0].resume, null);
 });

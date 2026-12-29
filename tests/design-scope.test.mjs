@@ -110,7 +110,7 @@ test('a first review, a drop and the owner’s later words are whole', () => {
 
 test('an unmet requirement is a fault even when the reviewer passed', () => {
   const w = rig(), pictures = IDS.map(id => w.shoot(id, id)), o = { brief: w.brief, draw: w.draw(pictures) };
-  const checked = [{ requirement: 1, met: true }, { requirement: 2, met: false }];
+  const checked = [{ requirement: 1, result: 'met' }, { requirement: 2, result: 'not met' }];
   assert.match(w.judge({ ...o, review: pass(pictures, { checked }) }), /requirement 2 is not met: no new colour/);
   assert.match(w.seal({ ...o, review: pass(pictures), final: pass(pictures, { checked }) }), /requirement 2 is not met/);
   w.judge({ ...o, review: pass(pictures, { checked, faults: [listFault] }) });

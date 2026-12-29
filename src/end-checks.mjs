@@ -112,6 +112,9 @@ async function hold(c, list = c.found) {
 async function news(c) {
   const found = doneAgent(c) ? await newsOf(c.db, c.adapters, c.live, c.since, `${c.run}:${c.sid}`) : null;
   if (!found) return GO;
+  // A design step names its session before it is sent back, else the send-back would name the session of its earlier round: for a judge,
+  // the one that judged an older drawing.
+  if (isDesign(c.runbook)) proof(c);
   // A send-back for pictures that came before is carried: the next answer is read for them again.
   const asked = seenKeys(c).at(-1);
   if (asked) found.text += `\n\nThe earlier request still stands: ${asked.body.text}`;
@@ -774,7 +777,7 @@ function areaKept(c) {
 
 // A pass over the whole change area answers each requirement: the missing numbers are asked of the same judge once. A review of
 // named faults only is not asked.
-export const CHECKED_BACK = missing => `Your result answers no "met" for these requirements: ${missing.join(', ')}. Check each and answer it in "design.checked", for example [{"requirement":1,"met":true}], with your other answers kept. Then send the whole RESULT line again.`;
+export const CHECKED_BACK = missing => `Your result gives no "result" for these requirements: ${missing.join(', ')}. Check each and answer it in "design.checked", for example [{"requirement":1,"result":"met"}], with your other answers kept. Then send the whole RESULT line again.`;
 function requirementsKept(c) {
   if (!doneAgent(c) || !isDesign(c.runbook) || !['review', 'final'].includes(c.step.id)) return GO;
   const sent = c.step.id === 'review' ? redrawOf(c.db, c.run, c.ticket.id) : null;

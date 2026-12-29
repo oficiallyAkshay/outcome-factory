@@ -15,7 +15,7 @@ import { cliAgent } from '../adapters/agent/cli.mjs';
 const RUNBOOK = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'template', 'runbooks', 'design.json'), 'utf8'));
 const BRIEF = { design: { brief: { rules: ['docs/design/rules.md'], approved: ['the v2 board look'], platform: 'web, 1440 and 390 px' }, board: [{ source: 'https://example.com/ref', note: 'quiet density' }], area: { product: [{ id: 'board', name: 'Board' }], changes: [], affects: [], requirements: ['The board stays calm'] } } };
 const DRAW = { design: { direction: 'quiet', pictures: ['a.png', 'b.png'] } };
-const CHECKED = [{ requirement: 1, met: true }];
+const CHECKED = [{ requirement: 1, result: 'met' }];
 const PASS = { design: { pass: true, checked: CHECKED, reviewed: ['a.png', 'b.png'] } };
 const FAIL = { design: { pass: false, checked: CHECKED, reviewed: ['a.png', 'b.png'], faults: ['the header is cut'] } };
 const ASK = Object.assign(new Error('blocked'), { blocked: true, question: { text: 'Which look do you pick?', suggestion: 'Quiet', evidence: ['review passed'], choices: [
