@@ -1,0 +1,1 @@
+`GET /api/throughput` now counts the work still expected, each line's proof and what waits on the blockers of a whole outcome, so its hours without you, agent-hours queued, hours your answers would free and usage units ahead are the figures Home shows. It adds `dry`, `freedMore` and `holdLines` to the factory, and `peak`, `filed`, `soon`, `more` and `lines` to each work stream.

@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { createApi } from '../src/api.mjs';
-import { plan, pace, ratesOf, creditAhead, unitsAhead, FIXED } from '../src/throughput.mjs';
+import { plan, pace, ratesOf, creditAhead, unitsAhead, expectedExtra, FIXED } from '../src/throughput.mjs';
 
 const lanes = [{ id: 'a', slots: 1, off: false }, { id: 'b', slots: 1, off: false }];
 const T = (id, o = {}) => ({ id, job: 'build', intent: 'open', stage: 'ready', blockers: [], rank: 0, ...o });
@@ -33,7 +33,7 @@ test('a paused workstream shows what it would run on its own slots, and its work
   assert.equal(a.off, true);
   assert.equal(a.n, 2);
   assert.equal(a.hours, 0.68);
-  assert.deepEqual(p.parked, { n: 2, hours: 0.68 });
+  assert.deepEqual(p.parked, { n: 2, hours: 0.68, paused: 0.68, stopped: 0 });
   assert.equal(p.n, 1, 'the paused work is not in the factory hours');
 });
 
@@ -135,4 +135,38 @@ test('filedWhileJudging counts a fix filed under a review run, and finishedOutco
   assert.deepEqual(out, { review: 0.34, proof: 0, open: 0.34, n: 1, hours: 168 });
   const f = finishedOutcomes(tickets, now, id => (id === 'O' ? 777 : null), () => 3);
   assert.deepEqual(f, [{ id: 'O', lines: 3, ended: 777 }]);
+});
+
+// The Home page's own plan (its homePlan, run on this same board) gave these figures: the engine's plan holds the same ones.
+test('expected work, a proof and an outcome that waits on another give the figures the page plays', () => {
+  const now = Date.UTC(2026, 11, 29, 12), ln = (line, o = {}) => ({ line, state: 'open', text: `line ${line}`, ...o });
+  const event = { trigger: { type: 'event' }, window: { count: 3, unit: 'hours' } }, clock = { type: 'clock', every: 2, unit: 'hours' };
+  const head = (id, o) => T(id, { job: 'review', created: 1, title: id, ...o });
+  const rows = [
+    head('O3', { lane: 'a', rank: 5, lines: [ln(1, { proof: clock, at: now - 36e5 }), ln(2, { proof: event, mark: { state: 'waiting' } })] }),
+    T('K9', { lane: 'a', parent: 'O3', stage: 'done', line: 1, rank: 5, created: 2 }),
+    head('O4', { lane: 'b', rank: 4, blockers: ['O3'], lines: [ln(1)] }), // an outcome that waits on another outcome
+    T('K4', { lane: 'b', parent: 'O4', line: 1, rank: 4, created: 4 }),
+    T('Q', { lane: 'b', parent: 'O4', job: 'owner', rank: 4, created: 4 }),
+    T('K5', { lane: 'b', parent: 'O4', line: 1, rank: 3, blockers: ['Q'], created: 5 }),
+  ];
+  const p = run(rows, { asking: new Set(['Q']), each: 0.5, now });
+  const [a, b] = p.streams;
+  assert.deepEqual([p.hours, p.dry, p.work, p.freed, p.freedMore, p.n, p.open], [3.34, 0, 0.34, 0.57, 0.5, 1, 3]);
+  assert.deepEqual(p.spans, [[0, 0.5], [0.5, 1], [3, 3.34]], 'the expected work of both lines of the first outcome runs first');
+  assert.deepEqual([a.more, a.lines, a.run, a.soon], [1, 2, [[0, 1]], [[0, 1, 1]]], 'its stretch is expected work');
+  assert.deepEqual(a.waits.map(w => [w.from, w.to, w.proof.id, w.proof.line]), [[1, 3, 'O3', 'line 2']], 'a wait for the proof of a line');
+  assert.deepEqual(b.waits.map(w => [w.from, w.to, w.proof.id]), [[0, 3, 'O3']], 'the held outcome waits for the proof of the outcome it waits on');
+  assert.deepEqual([b.n, b.work, b.hours, b.add, b.filed], [1, 0.34, 3.34, 1.07, [[3, 3.34, 1, 0.34]]]);
+  assert.deepEqual(b.holds, [{ from: 'b', work: 1.07, hours: 1.07 }], 'the answer frees the held ticket and its expected line');
+  assert.equal(run(rows, { asking: new Set(['Q']), each: 0, now }).queued, 0.91, 'with no expected work only the filed tickets count');
+  assert.equal(p.queued, 2.41, 'queued counts filed and expected work');
+});
+
+test('the expected work of a line is the later tickets of the outcomes finished, per line', () => {
+  const now = 1e10, done = (i, extra) => [{ id: `D${i}`, stage: 'done', intent: 'open', job: 'review' },
+    { id: `D${i}a`, parent: `D${i}`, job: 'build', created: 1 }, ...extra.map(j => ({ id: `D${i}x${j}`, parent: `D${i}`, job: 'build', created: 1 + 2 * 36e5 + j })), { id: `D${i}c`, parent: `D${i}`, job: 'build', created: 1 + 2 * 36e5, intent: 'cancelled' }];
+  const tickets = [...Array(10).keys()].flatMap(i => done(i, [1, 2])), facts = new Map([...Array(10).keys()].map(i => [`D${i}`, { lines: 2, ended: now }]));
+  assert.deepEqual(expectedExtra(tickets, facts, now, { ticketHours: 0.34 }), { perLine: 1, outcomes: 10 });
+  assert.equal(expectedExtra(tickets.slice(0, 20), facts, now, { ticketHours: 0.34 }), null, 'too few outcomes: no estimate');
 });

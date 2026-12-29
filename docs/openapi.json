@@ -4944,7 +4944,7 @@
                         "finishedOutcomes": { "type": "array", "description": "The outcomes finished over the last 7 days: its count of Done-when lines and the end of its last run in ms. Enough to work out the work still expected.", "items": { "type": "object", "properties": { "id": { "type": "string" }, "lines": { "type": "integer" }, "ended": { "type": "integer" } } } },
                         "turns": { "type": "array", "description": "Each ticket that waits for a turn: its `ticket` id and the fields of a ticket's `wait`.", "items": { "type": "object", "required": ["ticket"], "properties": { "ticket": { "type": "string" } }, "additionalProperties": true } }
                       },
-                      "description": "hours (without the owner), add (the hours his answers add), work, freed, n, open, held, queued (agent-hours), parked { n, hours }, heldBy (agent-hours by reason), pace { added, done, addedN, doneN, hours, ratio }, units and credit (each null with no meter source): points, refills, expires (credit; each with told), uses, out."
+                      "description": "hours (without the owner), dry (the first hour nothing runs), add (the hours his answers add), work, freed, freedMore (expected work his answers free), n, open, held, queued (agent-hours, filed and expected), holdLines (an outcome that waits on an outcome of another work stream), parked { n, hours, paused, stopped }, heldBy (agent-hours by reason), pace { added, done, addedN, doneN, hours, ratio }, units and credit (each null with no meter source): points, refills, expires (credit; each with told), uses, out."
                     }
                   }
                 }
