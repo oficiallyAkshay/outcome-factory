@@ -21,6 +21,7 @@
 //     the verb exits with another code than 0 or prints no JSON line: the engine then composes a sheet (src/sheets.mjs).
 // The engine keeps the ticket's branch on the remote before the step and fast-forwards its own worktree after it, so every later
 // step (the checks, the push, the pull request) reads the work as if the agent had run here.
+import { PAGE } from './carried.mjs';
 import { write } from '../../src/github-write.mjs';
 import { spawn } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -282,13 +283,14 @@ export async function liftPictures(git, dir, tip, { parent, paths }) {
   return parent;
 }
 
-// The pictures of .report/ that the worktree holds hidden from git (a pictures commit lifted off the branch by liftPictures, or a
-// picture a step there brought home). No job there gets them: its checkout is the branch, and the branch never holds them. A step that
-// must read them (a review of the draw step's pictures) runs on this machine. Returns the paths, [] for none.
+// The pictures and HTML pages of .report/ that the worktree holds hidden from git (a pictures commit lifted off the branch by
+// liftPictures, or a file a step there brought home). A job on another machine checks out the branch, which never holds them, so
+// they go along in a ref of the run (./carried.mjs), or the step that reads them (a review of the draw step's mocks) runs on this
+// machine. Returns the paths, [] for none.
 export async function hiddenPictures(git, dir) {
   if (!dir) return [];
   const out = String(await git(['-C', dir, 'ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--', REPORT_FOLDER]).catch(() => ''));
-  return out.split('\0').filter(p => p && PICTURE.test(p));
+  return out.split('\0').filter(p => p && (PICTURE.test(p) || PAGE.test(p)));
 }
 
 // A process outside the job's group and without its tag: when the job's process is gone (a cancel ends it with a kill that cannot

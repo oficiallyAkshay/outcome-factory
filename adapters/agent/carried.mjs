@@ -6,10 +6,11 @@
 // refs/heads/, so no branch, pull request or check ever sees it. The job's brief names the ref and the two commands that bring the
 // files into the checkout at the same paths. The ticket branch is never touched: a job there cannot rewrite it, and a commit of
 // these files on it would reach the pull request. The ref is deleted when its run has ended (sweep).
-import { rmSync, statSync } from 'node:fs';
+import { readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
+import { patterns, screenText } from '../../src/screen.mjs';
 
 export const CARRIED_MARK = 'of: carried files';
 export const CARRIED_MAX = 50 * 1024 * 1024; // bytes one step takes along; a larger set stays on the engine machine
@@ -17,6 +18,11 @@ export const CARRIED = 'carried:'; // carried:<run id> = { ref, tree, repo, at }
 export const carriedRef = branch => `refs/of/carried/${branch}`;
 const WHO = ['-c', 'user.name=Outcome Factory', '-c', 'user.email=noreply@outcome-factory.invalid', '-c', 'commit.gpgsign=false'];
 const literal = p => `:(literal)${p}`;
+
+// An HTML page of .report/ is text, so it is screened before it goes: a credential shape, a secret value read for a run (`held`)
+// and, for a public place, a private word (`words`) stop it. A picture or a font inside the page is not read, as no picture file is.
+export const PAGE = /\.html$/i;
+const INLINE = /data:(?:image|font)\/[\w.+-]+;base64,[A-Za-z0-9+/=]+/g;
 
 // The top folders of the paths, for the brief: the commit holds nothing else, so a folder names exactly its carried files.
 export const topFolders = paths => [...new Set(paths.map(p => String(p).split('/')[0]))].sort();
@@ -45,12 +51,24 @@ export const carriedNote = (ref, paths, at = 'origin') => `\nFiles of this run t
  * git(args, env?): runs git with these arguments, with `env` added to its environment when given. push(args): a push, as the
  * caller makes every push (its write limiter and its hooks). last: the tree pushed for this run before, so the same files go once.
  */
-export async function carry({ git, push, dir, ref, paths, at = 'origin', last = null, max = CARRIED_MAX }) {
+export async function carry({ git, push, dir, ref, paths, at = 'origin', last = null, max = CARRIED_MAX, words = async () => [], held = () => false }) {
   const list = [...new Set(paths)].sort();
   if (!list.length) return { reason: 'no file to take along' };
   let bytes = 0;
   for (const p of list) { try { bytes += statSync(join(dir, p)).size; } catch { return { reason: `the file ${p} is not in the run's folder` }; } }
   if (bytes > max) return { reason: `its files are ${Math.ceil(bytes / 1024 / 1024)} MB, over the ${Math.floor(max / 1024 / 1024)} MB one step takes along` };
+  // One stopped page keeps the whole set here: the step then reads every file, and none is left out without a word.
+  const pages = list.filter(p => PAGE.test(p)), stopped = [];
+  if (pages.length) {
+    try {
+      const list = patterns(await words());
+      for (const p of pages) {
+        const text = `${p}\n${readFileSync(join(dir, p), 'utf8').replace(INLINE, '')}`;
+        if (held(text) || screenText({ [p]: text }, list).length) stopped.push(p);
+      }
+    } catch (e) { return { reason: `the outbound screen could not read its pages (${String(e?.message ?? e).split('\n')[0].slice(0, 160)})` }; }
+  }
+  if (stopped.length) return { reason: `the outbound screen stopped ${stopped.slice(0, 3).join(', ')}${stopped.length > 3 ? ` and ${stopped.length - 3} more` : ''}` };
   const index = join(tmpdir(), `of-carried-${randomBytes(6).toString('hex')}.index`), env = { GIT_INDEX_FILE: index };
   try {
     await git(['-C', dir, 'read-tree', '--empty'], env);
