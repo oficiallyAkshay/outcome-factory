@@ -277,7 +277,8 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       db.kv(`${mark}:flat`, mainSha);
       const upto = `refs/remotes/${at}/${main}`;
       try {
-        if (!String(await farGit(dir, 'status', '--porcelain')).trim()) {
+        // Untracked files (the pictures of a design step) stay: a soft reset leaves the folder as it is.
+        if (!String(await farGit(dir, 'status', '--porcelain', '--untracked-files=no')).trim()) {
           // Main moved past the branch: bring the newest main in first, so the flat commit sits on top of it.
           if (!await farGit(dir, 'merge-base', '--is-ancestor', upto, 'HEAD').then(() => true, () => false)) {
             try { await farGit(dir, '-c', 'user.name=Outcome Factory', '-c', 'user.email=noreply@outcome-factory.invalid', 'merge', '-q', '--no-edit', upto); }
@@ -402,7 +403,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
   }
   // May this step go to the other machine? Not with edits that no commit holds: they exist only here.
   async function farReady(dir, branch, who) {
-    if (String(await farGit(dir, 'status', '--porcelain')).trim()) return false;
+    if (String(await farGit(dir, 'status', '--porcelain', '--untracked-files=no')).trim()) return false;
     await farSync(dir, branch, { push: true, ...who });
     return true;
   }
