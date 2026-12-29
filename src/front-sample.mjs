@@ -20,18 +20,22 @@ export function judge({ differences, heldChange, boardChange, behindSince, now, 
 // it a bad reading says only a count, and each patch that excused one more kind of row had to guess the kind.
 export function describeDifferences(held, rows, newer = () => false, show = 5) {
   const ids = new Set(rows.map(r => r.id)), fields = new Map(), changed = [];
-  let onlyRead = 0;
+  let onlyRead = 0, first = '';
   for (const r of rows) {
     if (newer(r.id)) continue;
     const h = held.get(r.id);
     if (!h) { onlyRead++; continue; }
     if (JSON.stringify(r) === JSON.stringify(h)) continue;
     changed.push(r.id);
-    for (const k of new Set([...Object.keys(r), ...Object.keys(h)])) if (JSON.stringify(r[k]) !== JSON.stringify(h[k])) fields.set(k, (fields.get(k) ?? 0) + 1);
+    for (const k of new Set([...Object.keys(r), ...Object.keys(h)])) if (JSON.stringify(r[k]) !== JSON.stringify(h[k])) {
+      fields.set(k, (fields.get(k) ?? 0) + 1);
+      // The first differing field of the first differing row, both values: it names the kind of change the stream did not carry.
+      first ||= `; first: ${r.id} ${k} held ${JSON.stringify(h[k])?.slice(0, 80)} read ${JSON.stringify(r[k])?.slice(0, 80)}`;
+    }
   }
   const onlyHeld = [...held.keys()].filter(id => !ids.has(id) && !newer(id)).length;
   const top = [...fields].sort((x, y) => y[1] - x[1]).slice(0, show).map(([k, n]) => `${k} x${n}`);
-  return `${changed.length} row(s) differ${top.length ? ` in ${top.join(', ')}` : ''}${changed.length ? ` (${changed.slice(0, show).join(', ')}${changed.length > show ? ', ...' : ''})` : ''}, ${onlyRead} only in the read, ${onlyHeld} only held`;
+  return `${changed.length} row(s) differ${top.length ? ` in ${top.join(', ')}` : ''}${changed.length ? ` (${changed.slice(0, show).join(', ')}${changed.length > show ? ', ...' : ''})` : ''}, ${onlyRead} only in the read, ${onlyHeld} only held${first}`;
 }
 
 // How many rows differ between the held map and the rows of a full read (a row missing on either side counts).

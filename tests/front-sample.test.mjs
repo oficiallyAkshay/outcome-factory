@@ -218,7 +218,7 @@ test('a bad reading names the rows and fields that differ, so the alarm shows th
   s.held = new Map([['A', { id: 'A', stage: 'done', text: 'y' }], ['B', { id: 'B', stage: 'ready' }], ['Z', { id: 'Z' }]]); s.heldChange = 5; s.filledAt = 5;
   const r = await s.sample();
   assert.equal(r.healed, true);
-  assert.match(r.detail, /^healed: 3 difference\(s\) between the held board and a full read, 0 ms behind the board; 1 row\(s\) differ in text x1 \(A\), 1 only in the read, 1 only held$/);
+  assert.match(r.detail, /^healed: 3 difference\(s\) between the held board and a full read, 0 ms behind the board; 1 row\(s\) differ in text x1 \(A\), 1 only in the read, 1 only held; first: A text held "y" read "x"$/);
 });
 
 test('a good reading keeps the plain detail', () => {
@@ -279,4 +279,12 @@ test('readConsistent says whether a pass held one change across its pages', asyn
   assert.equal(torn.steady, false);
   const calm = await readConsistent(async offset => (offset === 0 ? { change: 4, rows: [row('A', 1), row('B', 1)] } : { change: 4, rows: [row('C', 1)] }), 2, 3);
   assert.equal(calm.steady, true);
+});
+
+test('a difference names its first row, field and both values, so the kind of change that caused it can be read', async () => {
+  const { describeDifferences } = await import('../src/front-sample.mjs');
+  const held = new Map([['A', { id: 'A', stage: 'running', act: 'one' }], ['B', { id: 'B', stage: 'ready' }]]);
+  const text = describeDifferences(held, [{ id: 'A', stage: 'done', act: 'one' }, { id: 'B', stage: 'ready' }]);
+  assert.match(text, /first: A stage held "running" read "done"/);
+  assert.doesNotMatch(describeDifferences(held, [{ id: 'A', stage: 'running', act: 'one' }, { id: 'B', stage: 'ready' }]), /first:/);
 });
