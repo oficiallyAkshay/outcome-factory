@@ -5,6 +5,7 @@
 import { tracked } from './stage.mjs';
 import { httpError } from './http-error.mjs';
 import { safeName } from './attachment-files.mjs';
+import { sizeFields } from './image-size.mjs';
 
 export { safeName, attachmentsOf, agentFiles } from './attachment-files.mjs';
 export const MAX_BYTES = 20 * 1024 * 1024; // one file
@@ -19,7 +20,7 @@ export async function attach(db, tracker, ticket, { name, type, data }) {
     catch (e) { throw httpError(502, `the tracker did not take the file: ${String(e.message ?? e).slice(0, 160)}`); }
   }
   const hash = db.putBlob(data, type);
-  const body = { name, type, size: data.length, hash, url };
+  const body = { name, type, size: data.length, hash, url, ...sizeFields(data) };
   db.addEntry({ ticket: ticket.id, kind: 'attachment', key: `attachment:${ticket.id}:${hash}:${name}`, body });
   return body;
 }

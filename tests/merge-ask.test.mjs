@@ -1,15 +1,18 @@
 // "Merge it?" is asked only for a new look he has not approved, and its body says what he decides (OSS-5837).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { open } from '../src/db.mjs';
 import { builtins } from '../src/steps.mjs';
 import { ask, answer, approvedLook } from '../src/questions.mjs';
 import { mergeBody } from '../src/merge-ask.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 
-const PIC = { name: 'refs.png', hash: 'a'.repeat(64), type: 'image/png' };
+const PIC_BYTES = Buffer.from('refs picture bytes');
+const PIC = { name: 'refs.png', hash: createHash('sha256').update(PIC_BYTES).digest('hex'), type: 'image/png' }; // stored in each world: a question names only a file the engine holds
 const world = ({ roles = ['owner-review'], files = ['web/cards.html', 'src/engine.mjs'] } = {}) => {
   const db = open(':memory:');
+  db.putBlob(PIC_BYTES, 'image/png');
   db.upsertTicket({ id: 'T', source: 's', title: 'Are these good references to learn from?', intent: 'open', roles });
   db.startRun({ id: 'r', ticket: 'T', job: 'build' });
   db.setPr('r', 7);

@@ -32,7 +32,7 @@ test('a file sent to a ticket is kept on it with its name, type, size and bytes'
     const r = await send(base, 'T-1', 'shot.png', 'image/png', PNG);
     assert.equal(r.status, 201);
     const b = await r.json();
-    assert.deepEqual({ ...b, hash: undefined }, { name: 'shot.png', type: 'image/png', size: 8, hash: undefined, url: null });
+    assert.deepEqual({ ...b, hash: undefined }, { name: 'shot.png', type: 'image/png', size: 8, hash: undefined, url: null, bytes: 8 });
     assert.deepEqual(Buffer.from(db.blob(b.hash).data), PNG);
     assert.deepEqual(attachmentsOf(db, 'T-1').map(f => f.name), ['shot.png']);
     assert.equal((await send(base, 'NOPE', 'a.png', 'image/png', PNG)).status, 404);
