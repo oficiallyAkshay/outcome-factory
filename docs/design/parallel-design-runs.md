@@ -57,7 +57,7 @@ A required helper that failed, ran out of time or could not start is "not run". 
 - **Accounts.** The job service starts each helper with `poolshark run`, as it starts a step, so Pool Shark picks an account for each one. When it says that no account has room (exit 3), the helper waits and asks again; that is no failed try. A step that the engine starts itself uses one account for all its helpers.
 - **Slots.** One job, one slot.
 - **Helpers at once.** `at`, 8 when left out.
-- **Browsers.** Helpers do not get the signed-in browser. Pictures come from one scripted capture.
+- **Browsers.** Helpers do not get the signed-in browser. Pictures come from one scripted capture, which the drawing helpers and the step's agent run too (`node "$OF_CAPTURE"`); older picture folders stay until the job ends.
 - **Nothing extra to install.** A helper needs what a step needs. No helper command of the owner's own setup is used.
 
 ## Restarts

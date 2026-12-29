@@ -1,6 +1,6 @@
 // The helper plans of agent steps (a runbook step's `fan`): what each helper is told, its model, its time and the folder it keeps.
 // The engine and the job service start them in code (cell/receiver/fan.mjs, docs/design/parallel-design-runs.md). Pure.
-import { KINDS, statesOf, sharedBrief, earlyNodes, reviewPlan, finalPlan } from './design-lanes.mjs';
+import { KINDS, WIDTHS, statesOf, sharedBrief, earlyNodes, reviewPlan, finalPlan } from './design-lanes.mjs';
 
 const SCREEN_ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const SCREENS_MAX = 40;
@@ -28,6 +28,16 @@ const RULES = 'Commit nothing, push nothing and start no helpers. Do not ask a q
 const said = faults => faults.map(f => `- ${f.text}`).join('\n');
 const pageOf = s => `The page of your screen is ${DIR}/${s.id}/index.html. It must answer each of these states by exactly this name, as ?state=<name> ` +
   `(a space arrives as %20): ${s.states.join(', ')}. The capture opens those names and no other.\n`;
+// The one way an agent takes pictures: the engine's capture, whose path is OF_CAPTURE in its environment. Ids and state names
+// hold no quote (SCREEN_ID, statesOf), so the single quotes hold.
+const captureOf = screens => `echo '${JSON.stringify({ root: DIR, screens: screens.map(s => ({ id: s.id, states: s.states })), widths: WIDTHS })}' | node "$OF_CAPTURE"`;
+const OWN_NONE = 'Write no picture script of your own and start no browser of your own.';
+const shootOne = s => `For the pictures and the measured faults, run this from the top folder of the repository:\n${captureOf([s])}\n` +
+  `Read the pictures and the faults it prints, fix what is wrong, and run it again after a fix. ${OWN_NONE}\n`;
+// What the step's own agent is told after helpers drew.
+const joining = screens => `The helpers drew the screens, and the engine captures and checks each one. Run this once for all screens, from the top folder of the repository:\n${captureOf(screens)}\n` +
+  `Look only at whether the screens agree with each other and with the shared style, and fix only that. Redraw nothing that is right. ` +
+  `Run the same command again after a fix. ${OWN_NONE} Name in \`pictures\` the pictures that command printed.\n`;
 const briefOf = outputs => outputs?.brief?.design ?? null;
 // A plan that draws: its helpers, and for each drawn screen the early capture and checks, which block nothing. The step's agent
 // waits for the drawing helpers alone.
@@ -47,8 +57,7 @@ function every(screens, outputs, sentBack) {
     id: `draw:${s.id}`, model: 'sonnet', minutes: 20, after: ['style'], keeps: [`${DIR}/${s.id}`],
     task: `Your task: draw one screen.\nScreen: ${s.name} (${s.id}). What it must show and do: ${s.what}\n${pageOf(s)}` +
       `Other helpers draw these screens now: ${screens.filter(o => o !== s).map(o => o.name).join(', ')}. Write only in ${DIR}/${s.id}/. Never edit ${SHARED}/ or another screen. When the shared style lacks something, say so in your answer.\n` +
-      `Draw the whole page of your screen as that file. It uses the files in ../shared/ and shows a state from its address. ` +
-      `Take a picture of each state at desktop width (1500) and at phone width (390) into the same folder.\n` +
+      `Draw the whole page of your screen as that file. It uses the files in ../shared/ and shows a state from its address.\n${shootOne(s)}` +
       `${again}${agreed(outputs)}${RULES} End with a short list of the files and of any open problem.`,
   }))];
 }
@@ -58,7 +67,7 @@ const mend = (s, outputs, sentBack) => ({
   id: `draw:${s.id}`, model: 'sonnet', minutes: 20, after: [], keeps: [`${DIR}/${s.id}`], bring: [`${DIR}/${s.id}`, SHARED],
   task: `Your task: mend one screen. This is redraw round ${sentBack.round}.\nScreen: ${s.name} (${s.id}). What it must show and do: ${s.what}\n${pageOf(s)}` +
     `The page is there already in ${DIR}/${s.id}/. A review found these faults in it:\n${said(sentBack.faults.filter(f => f.screen === s.id))}\n` +
-    `Fix each of them, keep the rest of the page, and take the pictures of each state again at desktop width (1500) and at phone width (390) into the same folder. ` +
+    `Fix each of them and keep the rest of the page.\n${shootOne(s)}` +
     `Write only in ${DIR}/${s.id}/. Never edit ${SHARED}/ or another screen. When a fault needs a change of the shared style, say so in your answer.\n` +
     `${agreed(outputs)}${RULES} End with a short list of the files and of any open problem.`,
 });
@@ -70,18 +79,18 @@ const DRAWN_AGAIN = 'Name every picture of every screen in the result line, the 
 function draw({ outputs, sentBack }) {
   const screens = screensOf(outputs);
   if (screens.length < 2 || sentBack === null) return null; // one screen is drawn by the step's own agent, as before
-  if (!sentBack) return drawing(every(screens, outputs), screens, outputs);
+  if (!sentBack) return { ...drawing(every(screens, outputs), screens, outputs), note: joining(screens) };
   if (sentBack.drop) {
     return { ...drawing(every(screens, outputs, sentBack), screens, outputs), skip: [DIR],
       note: `The direction "${sentBack.direction}" is dropped. Helpers drew every screen again under a new idea: bring back none of its old files in ${DIR}/, and give the new direction a new name. ` +
-        `The faults listed above are of the old direction: check that the new drawing does not repeat them. ${DRAWN_AGAIN}\n` };
+        `The faults listed above are of the old direction: check that the new drawing does not repeat them.\n${joining(screens)}${DRAWN_AGAIN}\n` };
   }
   const faulty = screens.filter(s => sentBack.screens?.includes(s.id));
   if (!faulty.length) return null; // a fault with no known screen: the step's own agent mends the drawing
   return { ...drawing(faulty.map(s => mend(s, outputs, sentBack)), faulty, outputs), skip: faulty.map(s => `${DIR}/${s.id}`),
     note: `The engine drew these screens again, each with a helper that was told its faults: ${faulty.map(s => `${s.name} (${s.id})`).join(', ')}. ` +
-      `The instructions above list every fault: check that each is fixed and finish only what a helper left. Change no other screen, except what the shared style forces. ` +
-      `Take the pictures of each screen you change again. ${DRAWN_AGAIN}\n` };
+      `The instructions above list every fault: finish only one that a helper left. Change no other screen, except what the shared style forces.\n` +
+      `${joining(screens)}${DRAWN_AGAIN}\n` };
 }
 
 // The review and the final pass read the drawn screens; with no screen listed the step's own agent does it alone, as before.

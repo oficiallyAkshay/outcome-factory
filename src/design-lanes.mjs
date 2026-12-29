@@ -4,7 +4,7 @@
 // checked twice. Pure.
 
 export const KINDS = ['page', 'status', 'tool', 'world', 'flow'];
-const WIDTHS = [390, 768, 1500];
+export const WIDTHS = [390, 768, 1500];
 const STATES_MAX = 12;
 const JUDGE = 'judge';
 

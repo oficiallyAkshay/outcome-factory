@@ -17,7 +17,7 @@ const RUN_MS = 300_000, PAGE_MS = 30_000, START_MS = 30_000;
 const ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 export const STATE_RE = /^[A-Za-z0-9][A-Za-z0-9 _-]{0,39}$/;
 // What a helper's capture process gets of the environment: no key and no token.
-const CAPTURE_ENV = ['PATH', 'HOME', 'TMPDIR', 'LANG', 'CHROME', 'PLAYWRIGHT_BROWSERS_PATH'];
+const CAPTURE_ENV = ['PATH', 'HOME', 'TMPDIR', 'LANG', 'CHROME', 'PLAYWRIGHT_BROWSERS_PATH', 'OF_CAPTURE_SINCE'];
 export const DESIGN_ROOT = '.report/design';
 const FONT_HOSTS = ['fonts.googleapis.com', 'fonts.bunny.net'];
 const TYPES = { html: 'text/html; charset=utf-8', css: 'text/css; charset=utf-8', js: 'text/javascript; charset=utf-8', mjs: 'text/javascript; charset=utf-8', json: 'application/json', svg: 'image/svg+xml', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', avif: 'image/avif', ico: 'image/x-icon', woff: 'font/woff', woff2: 'font/woff2', ttf: 'font/ttf', otf: 'font/otf', txt: 'text/plain; charset=utf-8' };
@@ -541,21 +541,32 @@ function folderHash(dir) {
 	return h.digest('hex').slice(0, 12);
 }
 
-function save(shots, id, files) {
-	const side = path.join(shots, `.${id}.tmp`);
+// `since` (OF_CAPTURE_SINCE, the start of the job): a folder of this screen made or taken again since then stays, as another
+// process of the job may be reading it. Without it every older folder goes.
+function save(shots, id, files, since = Infinity) {
+	const side = path.join(shots, `.${id}.${process.pid}.tmp`);
 	fs.rmSync(side, { recursive: true, force: true });
 	fs.mkdirSync(side, { recursive: true });
 	for (const [name, bytes] of files) fs.writeFileSync(path.join(side, name), bytes);
 	const hash = folderHash(side), name = `${id}-${hash}`, to = path.join(shots, name);
-	let same = false;
-	try { same = fs.lstatSync(to).isDirectory() && folderHash(to) === hash; } catch { /* not there, or unwell */ }
-	if (same) fs.rmSync(side, { recursive: true, force: true });
-	else {
-		fs.rmSync(to, { recursive: true, force: true });
-		fs.renameSync(side, to);
+	const same = () => { try { return fs.lstatSync(to).isDirectory() && folderHash(to) === hash; } catch { return false; /* not there, or unwell */ } };
+	// Another process may make the same folder at the same moment: a folder with these bytes is never removed.
+	try {
+		if (!same()) fs.renameSync(side, to);
+	} catch {
+		if (!same()) {
+			fs.rmSync(to, { recursive: true, force: true });
+			fs.renameSync(side, to);
+		}
 	}
+	fs.rmSync(side, { recursive: true, force: true });
+	const now = new Date();
+	fs.utimesSync(to, now, now);
 	// This screen's older folders only: the id, then exactly 12 hex.
-	for (const old of fs.readdirSync(shots)) if (old !== name && old.startsWith(`${id}-`) && /^[0-9a-f]{12}$/.test(old.slice(id.length + 1))) fs.rmSync(path.join(shots, old), { recursive: true, force: true });
+	for (const old of fs.readdirSync(shots)) {
+		if (old === name || !old.startsWith(`${id}-`) || !/^[0-9a-f]{12}$/.test(old.slice(id.length + 1))) continue;
+		try { if (fs.lstatSync(path.join(shots, old)).mtimeMs < since) fs.rmSync(path.join(shots, old), { recursive: true, force: true }); } catch { /* gone already */ }
+	}
 	return name;
 }
 
@@ -650,7 +661,7 @@ export async function capture(spec, { cwd = process.cwd(), chrome, env = process
 		const faults = faultsOf(measured);
 		const facts = JSON.stringify({ id: s.id, faults, states: measured }, null, 1);
 		fs.mkdirSync(shots, { recursive: true });
-		const dir = path.posix.join(spec.root, 'shots', save(shots, s.id, [...files, ['facts.json', `${facts}\n`]]));
+		const dir = path.posix.join(spec.root, 'shots', save(shots, s.id, [...files, ['facts.json', `${facts}\n`]], Number(env.OF_CAPTURE_SINCE) || Infinity));
 		screens.push({ id: s.id, dir, pictures: files.map(([name]) => `${dir}/${name}`), faults });
 	}
 	return { ok: failed.length === 0, screens, failed };

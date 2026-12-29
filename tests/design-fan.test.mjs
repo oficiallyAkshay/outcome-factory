@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, accessSync, constants } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -23,6 +23,8 @@ const DRAW = RUNBOOK.steps.find(s => s.id === 'draw');
 const tmp = () => mkdtempSync(join(tmpdir(), 'of-fan-'));
 const screen = (id, name = id) => ({ id, name, what: `shows ${name}`, states: ['full', 'empty'] });
 const outputs = (screens = [screen('home', 'Home'), screen('list', 'List'), screen('set', 'Settings')]) => ({ brief: { result: 'a quiet board', design: { brief: { rules: ['r.md'] }, screens } } });
+const CAPTURE = join(ROOT, 'cell', 'receiver', 'capture.mjs');
+const commandOf = (...ids) => `echo '{"root":".report/design","screens":[${ids.map(id => `{"id":"${id}","states":["full","empty"]}`).join(',')}],"widths":[390,768,1500]}' | node "$OF_CAPTURE"`;
 const DONE = 'RESULT: {"status":"done","result":"drew it","design":{"direction":"quiet","pictures":["a.png"]}}';
 
 test('planFan gives the style helper and one helper for each screen, each in its own folder', () => {
@@ -52,6 +54,24 @@ test('the shipped design runbook starts the draw step with its helpers, in a ses
   assert.equal(DRAW.fan, 'design.draw');
   assert.equal(DRAW.session, undefined);
   assertValid('runbook', RUNBOOK);
+});
+
+test('a drawing prompt holds the exact capture command and no other order for pictures', () => {
+  const first = planFan('design.draw', { outputs: outputs() });
+  const faults = [{ screen: 'list', text: 'cut' }];
+  const mend = planFan('design.draw', { outputs: outputs(), sentBack: { round: 1, direction: 'quiet', faults, screens: ['list'] } });
+  const drop = planFan('design.draw', { outputs: outputs(), sentBack: { round: 3, direction: 'quiet', faults, screens: ['list'], drop: true } });
+  const all = commandOf('home', 'list', 'set');
+  for (const [plan, ids] of [[first, ['home', 'list', 'set']], [mend, ['list']], [drop, ['home', 'list', 'set']]]) {
+    for (const id of ids) assert.ok(plan.nodes.find(n => n.id === `draw:${id}`).task.includes(`\n${commandOf(id)}\n`), id);
+    assert.ok(plan.note.includes(`\n${all}\n`));
+    assert.match(plan.note, /Redraw nothing that is right\./);
+    assert.match(plan.note, /Name in `pictures` the pictures that command printed\./);
+    for (const text of [plan.note, ...plan.nodes.filter(n => n.id.startsWith('draw:')).map(n => n.task)]) {
+      assert.match(text, /Write no picture script of your own and start no browser of your own\./);
+      assert.doesNotMatch(text, /desktop width|phone width|into the same folder|Take (a|the) pictures? of/);
+    }
+  }
 });
 
 // A run of the draw step with a fake agent command. `answer(prompt)` gives each call's output.
@@ -90,6 +110,21 @@ test('the screen helpers start together, the step reads their answers and names 
   }
   assert.match(calls.find(p => kindOfCall(p) === 'Home'), /answer of style/);
   assert.deepEqual(out.helpers.map(h => [h.id, h.state]), [['style', 'done'], ['draw:home', 'done'], ['draw:list', 'done'], ['draw:set', 'done']]);
+});
+
+test('every helper, the step agent and the engine capture get the path of the capture', async () => {
+  const db = open(':memory:'), envs = [], shots = [];
+  db.upsertTicket({ id: 'D', source: 's', title: 'Pick a look', job: 'design', intent: 'open' });
+  db.startRun({ id: 'D#1', ticket: 'D', job: 'design' });
+  const agent = cliAgent({ cmd: 'fake-agent', output: 'text', cwd: tmp(), run: async (cmd, args, o) => { envs.push([kindOfCall(o.input), o.env]); return kindOfCall(o.input) === 'main' ? DONE : 'ok'; } },
+    { stateDir: tmp(), capture: async (node, o) => { shots.push(o.env); return { ok: false, reason: 'no browser here' }; } });
+  await agent.run({ db, run: 'D#1', runbook: RUNBOOK, step: DRAW, ticket: db.ticket('D'), outputs: outputs() });
+  assert.deepEqual(envs.map(([k]) => k).sort(), ['Home', 'List', 'Settings', 'main', 'style']);
+  assert.ok(shots.length);
+  const since = envs[0][1].OF_CAPTURE_SINCE;
+  assert.ok(Number(since) > 0);
+  for (const env of [...envs.map(([, e]) => e), ...shots]) assert.deepEqual([env.OF_CAPTURE, env.OF_CAPTURE_SINCE], [CAPTURE, since]);
+  accessSync(CAPTURE, constants.R_OK);
 });
 
 test('a second try of the step after its own agent failed does not start finished helpers again', async () => {

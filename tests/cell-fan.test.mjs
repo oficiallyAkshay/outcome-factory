@@ -7,6 +7,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { createFan, fanFault } from '../cell/receiver/fan.mjs';
 import { createService } from '../cell/receiver/index.mjs';
 import { main } from '../cell/client.mjs';
@@ -133,6 +134,7 @@ if (word === 'meet') {
 else if (word === 'full') { process.stdout.write(JSON.stringify({ reason: 'no account has room' })); process.exitCode = 3; }
 else if (word === 'fail') { process.stdout.write(JSON.stringify({ reason: 'broke' })); process.exitCode = 1; }
 else if (word === 'draw') { fs.mkdirSync('.report/design', { recursive: true }); fs.writeFileSync('.report/design/' + arg + '.png', arg + Math.random()); done('drawn'); }
+else if (word === 'env') done('capture=' + process.env.OF_CAPTURE + ' since=' + (Number(process.env.OF_CAPTURE_SINCE) > 0));
 else if (word === 'sleep') setInterval(() => {}, 1000);
 else done(input);
 `;
@@ -168,6 +170,15 @@ test('the service says it takes helpers, refuses a bad fan, and runs independent
 	assert.equal(json.result, 'join\n\nThe helpers the engine started for this step, and their answers:\n--- a\nmet\n--- b\nmet\n--- c\nmet');
 	assert.deepEqual(json.helpers.map(h => [h.id, h.state]), [['a', 'done'], ['b', 'done'], ['c', 'done'], ['z', 'done']]);
 	assert.ok(json.steps.includes('helper a started'));
+});
+
+test('through the service the helpers and the main agent get the path of the capture, a job without helpers does not', async t => {
+	const s = await start(t);
+	const want = `capture=${fileURLToPath(new URL('../cell/receiver/capture.mjs', import.meta.url))} since=true`;
+	const helper = await s.job('join', { nodes: [{ id: 'a', prompt: 'env' }] });
+	assert.equal(helper.json.result, `join\n\nThe helpers the engine started for this step, and their answers:\n--- a\n${want}`);
+	assert.equal((await s.job('env', { nodes: [{ id: 'a', prompt: 'echo' }] })).json.result, want);
+	assert.equal((await s.job('env', undefined)).json.result, 'capture=undefined since=false');
 });
 
 test('through the service a required helper that failed keeps main from starting; a cancel ends the helpers', async t => {

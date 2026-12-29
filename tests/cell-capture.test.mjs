@@ -9,8 +9,11 @@ import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { capture, captureNode, findChrome, serve } from '../cell/receiver/capture.mjs';
+import { planFan } from '../src/design-fan.mjs';
 
 const SCRIPT = fileURLToPath(new URL('../cell/receiver/capture.mjs', import.meta.url));
+// A run of this file inside a job must not inherit the job's start.
+delete process.env.OF_CAPTURE_SINCE;
 const skip = findChrome() ? false : 'no Chrome on this machine';
 const tmp = t => { const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'of-capture-test-'))); t.after(() => fs.rmSync(dir, { recursive: true, force: true })); return dir; };
 const page = (body, style = '') => `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Screen</title>
@@ -62,6 +65,40 @@ test('planted faults are found, a clean screen has none, and a folder is named b
 	const changed = await capture(spec(['front']), { cwd });
 	assert.notEqual(shot(changed).front, shot(first).front);
 	assert.deepEqual(fs.readdirSync(path.join(cwd, 'design', 'shots')).sort(), [shot(changed).front, shot(first)['front-page']].sort());
+});
+
+test('the command of a drawing prompt, run through sh with OF_CAPTURE, gives the pictures', { skip }, async t => {
+	const cwd = tmp(t);
+	const screens = ['front', 'back'].map(id => ({ id, name: id, what: id, states: ['full', 'no data'] }));
+	for (const s of screens) {
+		fs.mkdirSync(path.join(cwd, '.report', 'design', s.id), { recursive: true });
+		fs.writeFileSync(path.join(cwd, '.report', 'design', s.id, 'index.html'), CLEAN);
+	}
+	const { note } = planFan('design.draw', { outputs: { brief: { result: 'r', design: { screens } } } });
+	const command = note.split('\n').find(l => l.startsWith('echo '));
+	const stdout = await new Promise((ok, no) => execFile('sh', ['-c', command], { cwd, env: { ...process.env, OF_CAPTURE: SCRIPT } }, (e, out) => (e ? no(new Error(`${e.message} ${out}`)) : ok(out))));
+	const got = JSON.parse(stdout);
+	assert.deepEqual(got.screens.map(s => [s.id, s.pictures.length]), [['front', 6], ['back', 6]]);
+	for (const p of got.screens.flatMap(s => s.pictures)) assert.ok(fs.existsSync(path.join(cwd, p)), p);
+});
+
+test('within one job a later capture keeps the older folders, also with two at once; the next job removes them', { skip }, async t => {
+	const cwd = tmp(t), shots = path.join(cwd, 'design', 'shots');
+	const job = () => ({ ...process.env, OF_CAPTURE_SINCE: String(Date.now() - 1000) });
+	const env = job();
+	const take = async (text, e = env) => { put(cwd, 'front', CLEAN.replace('All is well.', text)); const got = await capture(spec(['front'], { widths: [390] }), { cwd, env: e }); assert.equal(got.ok, true, JSON.stringify(got.failed)); return shot(got).front; };
+	const one = await take('one'), two = await take('two');
+	assert.deepEqual(fs.readdirSync(shots).sort(), [one, two].sort());
+	const both = await Promise.all([1, 2].map(() => capture(spec(['front'], { widths: [390] }), { cwd, env })));
+	assert.deepEqual(both.map(g => [g.ok, shot(g).front]), [[true, two], [true, two]]);
+	assert.deepEqual(fs.readdirSync(shots).sort(), [one, two].sort());
+	// The next job: what it takes again stays, the rest goes.
+	const past = new Date(Date.now() - 3_600_000);
+	for (const name of [one, two]) fs.utimesSync(path.join(shots, name), past, past);
+	const next = job();
+	assert.equal(await take('one', next), one);
+	const three = await take('three', next);
+	assert.deepEqual(fs.readdirSync(shots).sort(), [one, three].sort());
 });
 
 test('a missing page fails its screen and the exit code, and the other screen is written', { skip }, async t => {
