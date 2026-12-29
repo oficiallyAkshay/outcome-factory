@@ -1,0 +1,1 @@
+A run whose saved commits cannot be folded before a hand-off no longer stays on this Mac beside free slots. Its worktree is closed and another place takes the run, which starts again from the remote branch or main.

@@ -1045,7 +1045,8 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       // starts again from the remote main (restartFromMain). It stays here for that, which is no fault to raise.
       try { await farSync(dir, branch, { push: true, db, ticket }); }
       catch (e) {
-        if (!e?.oldHistory) throw e;
+        // A fold that fails (keepHere) is no reason to pin the run here either: it starts again from the remote branch or main.
+        if (!e?.oldHistory && !e?.keepHere) throw e;
         const moved = await this.restartFromMain({ run: runId, ticket }).catch(() => null);
         if (moved === null) throw e;
         // The old branch is moved aside and the worktree is gone: nothing of this run is only here, so another place may take it. It starts
