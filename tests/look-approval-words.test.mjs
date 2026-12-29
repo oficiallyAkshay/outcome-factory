@@ -59,6 +59,16 @@ for (const [name, a] of [
   assert.match(w.heard.draw.at(-1), /Context only, not approval: the owner picked "Build look A"/);
 });
 
+test('a change he asked for goes to the draw step at once: the ask step, which can draw nothing, is not started on it', async () => {
+  const w = setup({ then: [look()] });
+  const r = await reply(w, { text: 'these pages are made up, show me the real screens' });
+  assert.equal(r.state, 'waiting');
+  assert.equal(w.heard.draw.length, 2);
+  assert.match(w.heard.draw[1], /main instruction: these pages are made up/);
+  assert.equal(w.heard.ask.length, 2, 'one ask for each drawing');
+  assert.equal(w.db.openQuestion('D').round, 2);
+});
+
 test('an unreadable reply approves nothing, and a second end with no new look fails the step instead of done', async () => {
   const w = setup({ reading: 'maybe', then: [ok()] });
   const r = await reply(w, { choice: 'Build look A', text: 'looks good, go' });
