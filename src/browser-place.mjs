@@ -1,7 +1,9 @@
 // A run that needs the signed-in browser and is placed on the other Mac gets its tab from the worker browser of that Mac, by the same code
 // (src/receiver-browser.mjs). The engine only says which run it is, and takes back the lines that run wrote. The cookies of one Mac never go to the other.
 import { runsFile } from './browser-cleanup.mjs';
+import { readFileSync } from 'node:fs';
 import { appendKept } from './sign-in.mjs';
+import { startsFile } from './signed-in-browser.mjs';
 
 export const ENGINE_MAC = 'engine Mac', OTHER_MAC = 'other Mac'; // the names the engine gives the two places (src/sheets.mjs)
 // The refusal of the receiver's browser (cell/receiver/index.mjs): a site signed out there, a keychain approval missing, the browser down.
@@ -16,5 +18,23 @@ export const browserJobVars = ({ at, needs, run, ticket, body }) =>
 const FIELDS = ['at', 'run', 'ticket', 'app', 'opened', 'asked', 'tabsLeft', 'filesLeft', 'end', 'machine', 'keys'];
 export function appendRunLines(stateDir, lines) {
   if (!stateDir || !Array.isArray(lines)) return;
-  for (const l of lines) if (l && typeof l === 'object') appendKept(runsFile(stateDir), Object.fromEntries(FIELDS.filter(k => k in l).map(k => [k, l[k]])), 5000);
+  for (const l of lines) {
+    if (!l || typeof l !== 'object') continue;
+    if (l.look) appendLook(stateDir, l);
+    else appendKept(runsFile(stateDir), Object.fromEntries(FIELDS.filter(k => k in l).map(k => [k, l[k]])), 5000);
+  }
+}
+
+// The start lines (and the run-end looks) a job wrote in the other Mac's browser-starts.jsonl, marked `look: true`, with the id of the run.
+const LOOK_FIELDS = ['at', 'machine', 'id', 'when', 'quiet', 'why', 'checks', 'guard', 'route', 'owned'];
+export function looksOfRun(stateDir, run) {
+  try {
+    return readFileSync(startsFile({ stateDir }), 'utf8').split('\n').filter(Boolean).map(x => JSON.parse(x)).filter(l => l && l.id === run).map(l => ({ ...l, look: true }));
+  } catch { return []; }
+}
+// A line is written once: a job answer that is read again never doubles it (same time, machine, run and kind of look).
+function appendLook(stateDir, l) {
+  const file = startsFile({ stateDir }), same = x => x.at === l.at && x.machine === l.machine && x.id === l.id && x.when === l.when;
+  try { if (readFileSync(file, 'utf8').split('\n').filter(Boolean).some(x => { try { return same(JSON.parse(x)); } catch { return false; } })) return; } catch { /* no file yet */ }
+  appendKept(file, Object.fromEntries(LOOK_FIELDS.filter(k => k in l).map(k => [k, l[k]])), 1000);
 }
