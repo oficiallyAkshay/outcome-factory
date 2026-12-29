@@ -9,6 +9,8 @@ import { sleep } from './time.mjs';
 // Every request is held at the request stage.
 // A document's response is held as well: the web socket script is put into it before it is made (see src/write-block.mjs).
 const PAUSE_ALL = [{ urlPattern: '*' }, { urlPattern: '*', resourceType: 'Document', requestStage: 'Response' }];
+// A target that closed while the guard was being set on it (a run's end or a sweep closes tabs while a pop-up starts) is gone, not unguarded.
+const goneTarget = e => /Session with given id not found|No session with given id|No target with given id|Target closed|Session closed|Inspected target navigated or closed/i.test(String(e?.message ?? e));
 const b64 = text => Buffer.from(text).toString('base64');
 
 // `link`: the keeper's connection (src/cdp-link.mjs). `policyFor(runId)`: the rules of that run (a tab with no run gets `policyFor(null)`).
@@ -44,6 +46,7 @@ export async function startGuard(link, { policyFor, runOf = () => null, onRefuse
       await resumed;
       await Promise.all(rest);
     } catch (e) {
+      if (goneTarget(e)) return;
       onFault(`the guard could not be set on ${info?.type ?? 'a target'}: ${String(e?.message ?? e)}`);
       try { await link.send('Target.closeTarget', { targetId: info?.targetId }); } catch {}
     } finally { finish?.(); }
@@ -75,7 +78,7 @@ export async function startGuard(link, { policyFor, runOf = () => null, onRefuse
       await link.send('Fetch.fulfillRequest', { requestId: p.requestId, responseCode: p.responseStatusCode, responseHeaders: kept, body: Buffer.from(out).toString('base64') }, sid);
     } catch (e) {
       // A page that moved on before its response was rewritten cancels that response: it is gone and is never shown, so it is no fault.
-      if (/Invalid InterceptionId/i.test(String(e?.message ?? e))) return;
+      if (/Invalid InterceptionId/i.test(String(e?.message ?? e)) || goneTarget(e)) return;
       // A page that cannot carry the guard is not shown: its response is failed, never passed on without it.
       onFault(`the guard could not be put into a ${type}: ${String(e?.message ?? e)}`);
       try { await link.send('Fetch.failRequest', { requestId: p.requestId, errorReason: 'BlockedByClient' }, sid); } catch {}
