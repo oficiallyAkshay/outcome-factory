@@ -1,0 +1,1 @@
+The limiter tables are pruned while the limiter is off. The hourly prune of `limiter_log`, `limiter_faults` and `limiter_asks` ran only inside a paced turn, so with the limiter off every write was still logged and nothing removed old rows. It now runs at the start of every `hold`, on or off. Rows are still kept 30 days.
