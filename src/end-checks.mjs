@@ -188,7 +188,7 @@ async function seenRead(c) {
 // A live part that asks for a step to do is no live check: it goes back once to do the step in this run, then the run ends blocked.
 const liveDoing = c => {
   const parts = doneAgent(c) ? liveDoes(c.out) : [];
-  return parts.length ? back(`live-does:${c.at}`, DOES_BACK(parts), { otherwise: fatal(`blocked: the result hands over a step to do as a live check: ${parts.join('; ').slice(0, 300)}`) }) : GO;
+  return parts.length ? back(`live-does:${c.at}`, DOES_BACK(parts), { otherwise: fatal(`blocked: the result hands over a step to do as a live check: ${parts.join('; ').slice(0, 300)}`, { faultCause: 'live-step-handed' }) }) : GO;
 };
 // Pictures handed over as a live check are taken on the engine machine after the merge (src/live-check.mjs).
 const seenLacks = c => !!c.seen && c.seen.lacks.length > 0 && !c.seen.gave && !liveParts(c.out).length;
