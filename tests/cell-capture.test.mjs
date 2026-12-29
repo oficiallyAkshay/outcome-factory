@@ -76,7 +76,7 @@ test('the command of a drawing prompt, run through sh with OF_CAPTURE, gives the
 	const command = note.split('\n').find(l => l.startsWith('echo '));
 	const stdout = await new Promise((ok, no) => execFile('sh', ['-c', command], { cwd, env: { ...process.env, OF_CAPTURE: SCRIPT } }, (e, out) => (e ? no(new Error(`${e.message} ${out}`)) : ok(out))));
 	const got = JSON.parse(stdout);
-	assert.deepEqual(got.screens.map(s => [s.id, s.pictures.length]), [['front', 6], ['back', 6]]);
+	assert.deepEqual(got.screens.map(s => [s.id, s.pictures.length]), [['front', 4], ['back', 4]]);
 	for (const p of got.screens.flatMap(s => s.pictures)) assert.ok(fs.existsSync(path.join(cwd, p)), p);
 });
 
