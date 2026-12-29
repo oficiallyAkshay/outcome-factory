@@ -1039,7 +1039,9 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
         if (!e?.oldHistory) throw e;
         const moved = await this.restartFromMain({ run: runId, ticket }).catch(() => null);
         if (moved === null) throw e;
-        throw Object.assign(new Error(`its branch holds old history of the repository, so it starts again from the remote main on this machine${moved.length ? ` (${moved.length} old branch${moved.length > 1 ? 'es' : ''} moved aside)` : ''}`), { stays: true });
+        // The old branch is moved aside and the worktree is gone: nothing of this run is only here, so another place may take it. It starts
+        // again from the remote main there (a run that stayed here waited for a local slot beside free slots of the other places).
+        return true;
       }
       return true;
     },

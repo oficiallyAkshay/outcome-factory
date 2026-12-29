@@ -1,0 +1,1 @@
+A run whose branch held old history, so its work was moved aside, now moves to a free place on another machine and starts again from the remote main. Before, it stayed on this Mac and waited for a local slot beside free slots.
