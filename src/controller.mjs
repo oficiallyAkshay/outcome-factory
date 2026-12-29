@@ -1692,6 +1692,7 @@ export function createController(db0, cfg) {
       return true;
     }
     if (held || db.children(r.ticket).length > 0) return true;
+    db.kvDelete(`${SLOT_WAIT}${r.id}`); // a held ticket waits for its hold, not for a slot: an old mark would count as an idle wait for good
     if (why.code === 'nojob' || why.code === 'unknownrepo' || why.code === 'tworepos' || why.code === 'gate') dead?.set(r.id, [r.ticket, why.text]);
     return false;
   }

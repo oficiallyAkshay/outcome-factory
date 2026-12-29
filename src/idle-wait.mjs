@@ -6,7 +6,7 @@
 // The tick (src/controller.mjs) raises one alarm when the list holds for two ticks in a row, never in the first 2 minutes after an
 // engine start, and clears it when the list is empty. Each raise is logged with its time; `outcome-factory slots check --idle-waits
 // [--hours n]` prints how many fall in the window.
-import { SLOT_WAIT, resumesIntoWork } from './router.mjs';
+import { SLOT_WAIT, resumesIntoWork, readyHold } from './router.mjs';
 import { SIDE_JOBS, HERE_JOBS } from './job-kinds.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { mayHere, failedOn } from '../adapters/agent/cells.mjs';
@@ -48,6 +48,10 @@ export function idleWaits(db, { free = {}, limitMs = IDLE_WAIT_MS, now = db.now(
     if (!step && db.pr(r.id) !== null) continue; // a pull request is open and no step is held: its next step waits for checks or a merge, not for a slot
     // The work of a run on this machine could not be saved on its branch (src/controller.mjs placedAway): it cannot move to the free slot.
     if (db.alarmed(`handoff:${r.id}`).count) { held.push({ run: r.id, ticket: r.ticket, why: 'its work could not be saved on its branch, so it cannot move to the free slot' }); continue; }
+    // A ticket the router holds (a blocker, a stream that is off, a gate) starts nothing, so its old slot mark is no wait for a free slot (src/controller.mjs mayGo).
+    // A filing job and a proof check ask no hold of their ticket.
+    const hold = r.job === 'filing' || r.job === 'proof-check' || !step || !resumesIntoWork(db, r, step) ? null : readyHold(db, db.ticket(r.ticket) ?? { id: r.ticket });
+    if (hold) { held.push({ run: r.id, ticket: r.ticket, why: hold.text }); continue; }
     const failed = failedOn(db, r.id), kept = KEPT_PLACE(db.kv(`${PLACE}${r.id}`)), its = (hotHere && HERE_JOBS.has(r.job) ? ['local', ...open] : open).filter(p => kept ? p === kept : (HERE_JOBS.has(r.job) ? p === 'local' : p === 'local' ? mayHere(db, r.id, remote) : !failed.has(RULE_PLACE[p])));
     if (!its.length) continue;
     its.forEach(p => used.add(p));
