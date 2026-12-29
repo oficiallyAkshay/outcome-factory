@@ -1039,6 +1039,28 @@ test('the first refusal of the engine\'s push reaches the agent with the rule, f
   } finally { rig.done(); }
 });
 
+test('a push the screen refuses twice for text that only main holds stops the ticket with its own cause, push-screen-main-text', async () => {
+  const w = world(), rig = agentRig(w, 'ok');
+  const refused = 'git exited 1: spillproof pre-push: refused: private-word x26\nerror: failed to push some refs';
+  const agent = cliAgent({ repo: w.repo, worktrees: join(w.root, 'wt'), base: 'origin/main', output: 'text', permissionMode: 'bypassPermissions', timeout: 600, remoteSlots: { cmd: w.cmd, slots: 1, repos: ['r'] }, words: async () => [/zebra-[a-z]+-text/],
+    run: async (cmd, args, o) => {
+      if (cmd !== 'git') { rig.here.push(cmd); rig.prompts.push(o?.input); return 'RESULT: {"status":"done","result":"ran here"}\n'; }
+      if (args.includes('push')) throw Object.assign(new Error(refused), { code: 1, faultCause: 'push-screen-refused' });
+      if (args.includes('diff') && args.includes('-U0')) return '';
+      return execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd: o?.cwd, encoding: 'utf8' });
+    } });
+  try {
+    const go = run => agent.run({ db: rig.db, run, step: { id: 'make' }, ticket: rig.db.ticket('T-1'), outputs: {} });
+    await assert.rejects(go('T-1#1'), e => e.lacks === true);
+    await go('T-1#1');
+    rig.db.moveRun('T-1#1', ['running'], 'cancelled'); assert.ok(rig.db.startRun({ id: 'T-1#2', ticket: 'T-1', job: 'build', lane: 'x', owner: 'me' })); rig.db.kv(`${PLACE}T-1#2`, 'remote');
+    const again = await go('T-1#2').catch(e => e);
+    assert.equal(again.kind, 'fatal');
+    assert.equal(again.faultCause, 'push-screen-main-text');
+    assert.equal(diagnose(rig.db, { ticket: 'T-1', run: 'T-1#2', sid: 'build/make', error: again.message, kind: again.kind, cause: again.faultCause }).kind, 'push-screen-main-text');
+  } finally { rig.done(); }
+});
+
 test('a remote run blocked on a missing signed-in browser fails there and runs again at the next place with no question, as its answer names the need', async () => {
   const w = world(), rig = agentRig(w, 'browser');
   try {
