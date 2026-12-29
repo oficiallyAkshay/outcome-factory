@@ -47,6 +47,11 @@ test('a save in any gap of a pass on the live-size board is confirmed within 1 s
     console.log(`saves in the gaps of a pass: ${saves.length} saves, slowest ${slowest.toFixed(0)} ms, ${enforce ? 'enforced' : 'reports only'}\n${'longest stretch between two gaps'.padEnd(44)} ms\n${worst.map(([k, ms]) => `${k.padEnd(44)} ${ms.toFixed(0).padStart(4)}`).join('\n')}`);
     assert.ok(saves.length > 10, 'the pass has gaps');
     assert.ok(saves.every(s => s[1] < 300), 'every save in a gap was answered');
+    // A save in a gap never lets a run start twice: no ticket holds two runs of one job, and none holds two open runs.
+    const runs = db.runsIn('running', 'queued', 'done', 'failed', 'cancelled', 'waiting', 'ended'), seen = new Map();
+    for (const r of runs) seen.set(`${r.ticket}/${r.job}`, (seen.get(`${r.ticket}/${r.job}`) ?? 0) + 1);
+    console.log(`runs after the passes: ${runs.length}, most of one job on one ticket ${Math.max(0, ...seen.values())}`);
+    assert.ok([...seen.values()].every(n => n === 1), 'no run started twice');
     if (enforce) {
       assert.ok(slowest < LIMIT_MS, `a save took ${slowest.toFixed(0)} ms`);
       assert.deepEqual(worst.filter(w => w[1] >= STRETCH_MS).map(w => w[0]), [], 'stretches of the pass that hold a save for half a second or more');
