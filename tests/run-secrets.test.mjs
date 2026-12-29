@@ -143,6 +143,7 @@ test('after a refusal for the read limit, ten more reads make no call to 1Passwo
   assert.equal(calls.length, 1);
   assert.equal(alarms.length, 1);
   assert.match(alarms[0].text, new RegExp(`is tried before ${said(until)};`));
+  assert.equal(alarms[0].until, until, 'the alarm carries the end of the hold');
   assert.ok(limitHeld(t));
   t += 2 * 3600_000; // after the end, one read is tried again
   await assert.rejects(read(ref), e => e.limited);

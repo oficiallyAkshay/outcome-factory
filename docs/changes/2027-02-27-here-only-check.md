@@ -1,0 +1,1 @@
+`slots check --here-only` now prints how many runs of the last day took this Mac while another place could have hosted them. Before, the command was unknown, so the check of this Mac running only what must could not be read.

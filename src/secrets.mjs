@@ -79,7 +79,7 @@ function holdLimit(message, now) {
   limitHold = { until };
   const text = `1Password's read limit is used up: no 1Password read is tried before ${clock(until)}; steps that need an item wait for it`;
   console.log(text);
-  limitAlarm?.({ key: 'op-limit', text });
+  limitAlarm?.({ key: 'op-limit', text, until });
   return until;
 }
 
