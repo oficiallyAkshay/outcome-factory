@@ -276,3 +276,25 @@ test('a refused probe told as a blocked, rejected or unrunnable command is a blo
   }
   assert.throws(() => parseResult('I ran the tests and then the session ended.\nThe command output was long and the shell stayed open.'), /no RESULT line/);
 });
+
+// A build (step build/make) ended on "agent gave no RESULT line" after every resend: its answer to a refused probe said the tool was missing,
+// off, not granted or not run. Each wording is a blocked answer that waits, never a send-back.
+test('a refused probe told as a missing, disabled or ungranted tool is a blocked answer that waits, with no resend', async () => {
+  const { isPassingFault } = await import('../src/error-kind.mjs');
+  const said = [
+    'The Bash tool is missing, so I stopped.',
+    'The probe command was not run: tool use is off for this session.',
+    'I do not have a shell, so the probe cannot execute.',
+    'Stopping: the permission prompt for the probe was declined.',
+    'Bash was not granted to this session.',
+  ];
+  for (const text of said) {
+    const r = parseResult(text);
+    assert.equal(r.status, 'blocked', text);
+    assert.equal(isPassingFault(r.result), true, text);
+    const { a, calls } = agent([text]);
+    await assert.rejects(a.run({ step: { id: 'make' }, ticket: { id: 'T-1', title: 't' }, outputs: {} }), e => /waits and runs again/.test(e.message) && !e.shape);
+    assert.equal(calls.length, 1, 'no resend');
+  }
+  assert.throws(() => parseResult('I ran the tests and then the session ended.\nThe shell stayed open and the output was long.'), /no RESULT line/);
+});

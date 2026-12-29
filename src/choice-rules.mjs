@@ -106,6 +106,7 @@ const OWNED = [
 // A choice without its number ("Finding 1: x", "Fix 1: x" and "1. x" are one thing).
 const thing = c => String((typeof c === 'string' ? c : c?.label) ?? '').toLowerCase().replace(/^\s*(?:(?:finding|fix|option|change|item)\s*)?#?\d+\s*[.):-]\s*/, '').replace(/[^a-z0-9]+/g, ' ').trim();
 const thingsOf = choices => (choices ?? []).map(c => (typeof c === 'string' ? { label: c } : c)).filter(c => c?.label && isThing(c)).map(thing);
+const choiceLabels = choices => (choices ?? []).map(c => plainText(typeof c === 'string' ? c : c?.label)).filter(Boolean);
 const plainText = t => String(t ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 
 // Why an agent's question is settled before it is asked, as sentences the agent can act on; [] when it may be asked. answered: the
@@ -117,10 +118,16 @@ export function settledFaults({ text, choices = [], multi = false, commands = nu
     if (p.words) return false;
     const had = thingsOf(p.choices);
     if (multi && p.multi && asked.length >= 2 && asked.every(t => had.includes(t))) return true;
-    return p.texts.some(t => plainText(t) === plainText(text)) && asked.every(t => had.includes(t));
+    if (p.texts.some(t => plainText(t) === plainText(text)) && asked.every(t => had.includes(t))) return true;
+    // The same call asked in new words: his answer already holds one of the choices, whole (live, 2026-12-29: a question about a
+    // picture offered "Retry the screenshot" and "Say in the pull request ...", and he had answered with those words).
+    const said = plainText(p.said);
+    return !p.multi && !multi && choiceLabels(choices).length >= 2 && choiceLabels(choices).some(l => l.length >= 12 && said.includes(l));
   });
   const faults = same ? [`the owner already answered this in round ${same.round}: ${same.said}`] : [];
-  if ([text, ...(commands ?? [])].some(t => OWNED.some(p => p.test(String(t ?? '')))))
+  // A question that offers two real calls is no bare leave to push: a push named inside it does not settle it.
+  const real = choiceLabels(choices).length >= 2 && (choices ?? []).some(c => !OWNED.some(p => p.test(typeof c === 'string' ? c : `${c?.label ?? ''}. ${c?.description ?? ''}`)));
+  if (!real && [text, ...(commands ?? [])].some(t => OWNED.some(p => p.test(String(t ?? '')))))
     faults.push(`it asks leave to push, post, open a pull request or merge, which no answer changes${answered.length ? ` (the owner's last answer: ${answered.at(-1).said})` : ''}`);
   return faults;
 }
