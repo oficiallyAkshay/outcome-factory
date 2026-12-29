@@ -104,7 +104,7 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts, kernel, job
   const linearFor = async name => !!(await (name && adapters.githubFor ? adapters.githubFor({ repo: name }) : adapters.github)?.rebaseOnly?.());
   // The engine's state folder goes to the agent beside its settings (a key of the settings file would be one more to document): its Chrome job records are written there.
   const stateDir = cfg.db ? dirname(resolve(cfg.db)) : undefined;
-  const agentCfg = { recordFault, ...(db && { limiter: writeLimiter(db) }), spillproof: cfg.spillproof, factsText, guard, policy: pol, linearFor, linear: () => linearFor(), ticketFiles: (d, t) => keepTicketFiles(d, adapters.tracker, t), words: agentWords(cfg.screen ?? {}, () => [adapters.github, ...(adapters.githubs ?? [])], openNames), closed: agentClosed(() => [adapters.github, ...(adapters.githubs ?? [])]), completeTimeout: Math.max(1, (cfg.apiLimits?.model ?? MODEL_MS) / 1000 - 20), ...(cfg.db && { worktrees: join(dirname(cfg.db), 'worktrees.noindex'), limiterFile: limiterFile(cfg.db) }), ...(a.agent ?? {}), ...(cfg.db && jobsSwitch(cfg.db, db)), abilities: Object.fromEntries((cfg.lanes ?? []).filter(l => l.abilities).map(l => [l.id, l.abilities])), env: async go => { const p = await poolOf(); return p ? p.env(go) : go({}); } };
+  const agentCfg = { recordFault, ...(db && { limiter: writeLimiter(db) }), spillproof: cfg.spillproof, factsText, guard, policy: pol, linearFor, linear: () => linearFor(), ticketFiles: (d, t) => keepTicketFiles(d, adapters.tracker, t), words: agentWords(cfg.screen ?? {}, () => [adapters.github, ...(adapters.githubs ?? [])], openNames), closed: agentClosed(() => [adapters.github, ...(adapters.githubs ?? [])], slug => visibilities([slug], { kernel }).then(m => m.get(slug))), completeTimeout: Math.max(1, (cfg.apiLimits?.model ?? MODEL_MS) / 1000 - 20), ...(cfg.db && { worktrees: join(dirname(cfg.db), 'worktrees.noindex'), limiterFile: limiterFile(cfg.db) }), ...(a.agent ?? {}), ...(cfg.db && jobsSwitch(cfg.db, db)), abilities: Object.fromEntries((cfg.lanes ?? []).filter(l => l.abilities).map(l => [l.id, l.abilities])), env: async go => { const p = await poolOf(); return p ? p.env(go) : go({}); } };
   // adapters.github.readToken: a pool lends the token the REST reads go with (adapters/github.mjs lender); one for this process.
   const lend = a.github?.readToken ? lender(a.github.readToken) : null;
   const keepDir = cfg.db ? join(dirname(resolve(cfg.db)), 'github-reads') : null;
@@ -213,9 +213,12 @@ export function agentWords(screen, ghs, shared) {
 
 // Is the repository `slug` private, read now? Only then do a run's pictures and attached files go to a ref of it for a job on another
 // machine (adapters/agent/carried.mjs). A public repository, or one whose visibility cannot be read, is not: anyone could fetch them.
-export function agentClosed(ghs) {
+export function agentClosed(ghs, read = null) {
   return async slug => {
-    try { return (await ghs().find(g => g?.slug && g.slug === slug)?.visibility?.()) === 'private'; } catch { return false; }
+    try {
+      const own = ghs().find(g => g?.slug && g.slug === slug);
+      return (own ? await own.visibility?.() : await read?.(slug)) === 'private'; // a repository the engine has no adapter for (the carry repository) is read by its name
+    } catch { return false; }
   };
 }
 
