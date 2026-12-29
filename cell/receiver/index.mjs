@@ -34,7 +34,7 @@ import { NEVER_A_KEY } from './keys.mjs';
 import { LIST_HEADER } from './screen.mjs';
 import { globalShapes } from '../../src/credential-shapes.mjs';
 import { runStep, argvOf, childEnv, pressFault, cleanText, IDLE_MS } from './command.mjs';
-import { validNeed } from './config-repos.mjs';
+import { validNeed, START_MS, UPDATE_LEAST_MS } from './config-repos.mjs';
 
 export const MAX_BODY_BYTES = 2 * 1024 * 1024;
 export const RETRY_AFTER_S = 30;
@@ -150,7 +150,7 @@ export function runArgs(body, dir) {
  * receiverRepos, or none.
  */
 export function createService({ config, token, checkouts, keys, command = ['poolshark'], env = process.env, exec = defaultExec, now = Date.now, cellVersion = '0.0.0', poolshark, spillproof,
-	health = async () => [], preflight = health, sheet = () => null, holdMs = HOLD_MAX_MS, killGraceMs = KILL_GRACE_MS, healthTtlMs = 15_000, secrets = [], lender = null, renewMs = RENEW_MS, browserJob = null, pins = null, log: logTo = () => {} }) {
+	health = async () => [], preflight = health, sheet = () => null, holdMs = HOLD_MAX_MS, killGraceMs = KILL_GRACE_MS, healthTtlMs = 15_000, secrets = [], lender = null, renewMs = RENEW_MS, browserJob = null, pins = null, startMs = START_MS, updateLeastMs = UPDATE_LEAST_MS, log: logTo = () => {} }) {
 	const major = Number.parseInt(cellVersion, 10); // `cell` stays a whole number: a client from before 5.1.0 knows a receiver by it
 	if (!token) throw new Error('the service needs a token');
 	const log = text => logTo(mask(text, secrets));
@@ -441,6 +441,7 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 	};
 
 	async function postRun(req, res, send) {
+		const arrived = Date.now();
 		const raw = await readBody(req);
 		if (raw === null) return send(refuse(413, `the body is over ${MAX_BODY_BYTES} bytes`));
 		let body;
@@ -466,13 +467,17 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 		const not = res.destroyed ? () => {} : draining ? () => send(drainingAnswer()) : !got ? () => send(refuse(429, fullWords(slots))) : seen() ? () => send(seen()) : null;
 		if (not) { if (got) freeSlot(slots); return not(); }
 		if (!pins) return take(body, slots, res, send);
-		const done = await startTurn();
+		// The wait for the copies ends here, whatever GitHub does. Then a job with no need starts on the files as they are.
+		const deadline = Math.max(arrived + startMs, Date.now() + updateLeastMs);
+		// Turns only where a swap must not reach a running job (a Linux cell). On a Mac, starts that arrive together share one update.
+		const done = pins.swapsUnderJobs ? () => {} : await startTurn();
 		let taken;
 		try {
 			let refusal = null;
 			if (!res.destroyed && !draining && !seen()) {
 				try {
-					const behind = pins.behind(body.needs, await pins.before(live.size > 0));
+					const ms = deadline - Date.now();
+					const behind = pins.behind(body.needs, ms > 0 ? await pins.before(live.size > 0, ms) : {});
 					if (behind.length) refusal = () => send(refuse(503, `config-behind: this ${body.needs} job needs the latest ${behind.join(', ')}, and this machine does not have it`, { code: 'config-behind' }));
 				} catch (e) { freeSlot(slots); throw e; }
 			}

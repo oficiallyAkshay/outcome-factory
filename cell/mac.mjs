@@ -41,6 +41,8 @@ export function checkSettings(config) {
 	if (!out.keychainService === !out.connectTokenFile) throw new Error('the settings name keychainService or connectTokenFile, one of the two');
 	const check = out.startCheck;
 	if (check !== undefined && !(typeof check?.command === 'string' && check.command.trim() && (check.machine === undefined || (typeof check.machine === 'string' && check.machine.trim())) && Object.keys(check).every(k => ['command', 'machine'].includes(k)))) throw new Error('startCheck must be { "command": "..." }, with an optional "machine" name');
+	// An array only: serviceEnv would make a string of JSON a quoted string, which the receiver cannot read.
+	if (out.configRepos !== undefined && !Array.isArray(out.configRepos)) throw new Error('configRepos must be a list');
 	if (out.configRepos !== undefined) parseList(out.configRepos);
 	if (!/^[A-Za-z0-9.-]+$/.test(out.label)) throw new Error('label must be a launchd label');
 	return out;

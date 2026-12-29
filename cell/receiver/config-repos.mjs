@@ -13,7 +13,6 @@ import { exec, validAddress } from './lib.mjs';
 export const ROOT = '/home/node/.outcome-factory/pins';
 export const SOCKET = '/run/of-config-repos.sock';
 const SKILLS_DIR = '/home/node/.claude/skills';
-const CELL_USER = { uid: 1000, gid: 1000 }; // `node` in the image
 const ASK_REMOTE_MS = 15_000;
 const CLONE_MS = 120_000;
 const CHECK_MS = 30_000;
@@ -22,6 +21,10 @@ const LOCK_POLL_MS = 100;
 export const ASK_MS = 60_000;
 export const START_WAIT_MS = 120_000;
 export const EVERY_MS = 30 * 60_000;
+// A job start waits this long for the copies, from the arrival of its request with the wait for a slot counted, and a start that got its
+// slot late still has UPDATE_LEAST_MS. The client gives up after 30 seconds (cell/client.mjs REQUEST_MS).
+export const START_MS = 20_000;
+export const UPDATE_LEAST_MS = 3000;
 // Names a Mac's folder of copies already holds for other things.
 const RESERVED = ['bin', 'logs', 'pins.json'];
 const NEED_RE = /^[a-z][a-z0-9-]{0,39}$/;
@@ -29,6 +32,10 @@ export const validNeed = n => typeof n === 'string' && NEED_RE.test(n);
 
 const nameOf = address => address.split('/')[1];
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+const within = (promise, ms) => new Promise((resolve, reject) => {
+	const timer = setTimeout(() => reject(new Error('the update did not finish in time')), ms);
+	promise.then(resolve, reject).finally(() => clearTimeout(timer));
+});
 
 /** The list, from its JSON text or as an array, checked: [{ address, name, skills, needs }]. Unset or empty: []. */
 export function parseList(input) {
@@ -107,10 +114,10 @@ const HEX = /^[0-9a-f]{40}$/;
 
 /**
  * Brings every listed repository under `root` to its main, and links its skills into `skillsDir` (none: no links). token goes to git
- * in its environment only. owner: { uid, gid } of the job's user, when this runs as root. checkOnly: only asks whether main has moved,
+ * in its environment only. checkOnly: only asks whether main has moved,
  * and writes nothing. maySwap: asked before a folder is swapped. Resolves with { repos: { <name>: { commit, current, why? } } }.
  */
-export async function updateAll({ list, root, skillsDir, env = process.env, token, run = exec, urlFor = a => `https://github.com/${a}.git`, retryMs = 3000, readOnly = true, owner, log = () => {}, checkOnly = false, maySwap = () => true, lockMs = LOCK_MS }) {
+export async function updateAll({ list, root, skillsDir, env = process.env, token, run = exec, urlFor = a => `https://github.com/${a}.git`, retryMs = 3000, readOnly = true, log = () => {}, checkOnly = false, maySwap = () => true, lockMs = LOCK_MS }) {
 	const entries = parseList(list);
 	const repos = {};
 	const gitEnv = { ...env, ...(token ? { GH_TOKEN: token } : {}), GIT_TERMINAL_PROMPT: '0' };
@@ -125,20 +132,26 @@ export async function updateAll({ list, root, skillsDir, env = process.env, toke
 		return HEX.test(head) ? head : null;
 	};
 
+	// A download that is checked and complete is kept as .<name>.ready until it is swapped in: an asker that stopped waiting costs no
+	// second download. .<name>.new is one that was cut off and is never used.
 	async function fetchInto(entry, want) {
 		const target = path.join(root, entry.name);
-		const side = path.join(root, `.${entry.name}.new`), old = path.join(root, `.${entry.name}.old`);
+		const side = path.join(root, `.${entry.name}.new`), ready = path.join(root, `.${entry.name}.ready`), old = path.join(root, `.${entry.name}.old`);
 		remove(side);
-		try {
-			await git('clone', ['clone', '--quiet', '--depth', '1', '--single-branch', '--no-tags', '--branch', 'main', urlFor(entry.address), side], CLONE_MS);
-			if (await git('rev-parse', ['-C', side, 'rev-parse', 'HEAD']) !== want) throw new Error('main moved while it was read');
-			await git('remote remove', ['-C', side, 'remote', 'remove', 'origin']);
-			if (readOnly) writable(side, false);
-			if (!maySwap()) throw new Error('the caller no longer waits, so nothing was swapped');
-			remove(old);
-			if (lstat(target)) move(target, old);
-			move(side, target);
-		} finally { remove(side); }
+		if (await localCommit(ready) !== want) {
+			remove(ready);
+			try {
+				await git('clone', ['clone', '--quiet', '--depth', '1', '--single-branch', '--no-tags', '--branch', 'main', urlFor(entry.address), side], CLONE_MS);
+				if (await git('rev-parse', ['-C', side, 'rev-parse', 'HEAD']) !== want) throw new Error('main moved while it was read');
+				await git('remote remove', ['-C', side, 'remote', 'remove', 'origin']);
+				if (readOnly) writable(side, false);
+				move(side, ready);
+			} finally { remove(side); }
+		}
+		if (!maySwap()) throw new Error('the caller no longer waits, so nothing was swapped');
+		remove(old);
+		if (lstat(target)) move(target, old);
+		move(ready, target);
 		remove(old);
 	}
 
@@ -176,25 +189,16 @@ export async function updateAll({ list, root, skillsDir, env = process.env, toke
 				let now = null;
 				try { now = fs.readlinkSync(to); } catch { /* not a link */ }
 				if (now === target) continue;
-				remove(to);
+				// Root runs this where a job can write: what a job left at this name is set aside whole, never opened or followed.
+				const there = lstat(to);
+				if (there?.isSymbolicLink()) fs.unlinkSync(to);
+				else if (there) fs.renameSync(to, path.join(skillsDir, `.${path.basename(to)}.aside-${Date.now()}`));
 				fs.symlinkSync(target, to);
 			} catch {
 				Object.assign(got, { current: false, why: `the skill ${skill} could not be linked` });
 				log(`configuration repository ${entry.name}: ${got.why}`);
 			}
 		}
-	}
-
-	// The skills folder stays one the job's user can write to; root's links in it are not the user's to remove.
-	function prepareSkills() {
-		const parent = path.dirname(skillsDir);
-		if (lstat(skillsDir)?.isSymbolicLink() || lstat(parent)?.isSymbolicLink()) throw new Error('the skills folder is a link');
-		const made = !lstat(parent);
-		fs.mkdirSync(skillsDir, { recursive: true });
-		if (!owner || process.getuid?.() !== 0) return;
-		if (made) fs.chownSync(parent, owner.uid, owner.gid);
-		fs.chownSync(skillsDir, 0, owner.gid);
-		fs.chmodSync(skillsDir, 0o1775);
 	}
 
 	let unlock = null;
@@ -210,7 +214,8 @@ export async function updateAll({ list, root, skillsDir, env = process.env, toke
 		}
 		await Promise.all(entries.map(async entry => { repos[entry.name] = await one(entry); }));
 		if (skillsDir && !checkOnly && entries.some(e => e.skills.length)) {
-			prepareSkills();
+			// The image has made it, root's, in a folder that is root's too: no job can put a link in its place, and no mode is changed here.
+			fs.mkdirSync(skillsDir, { recursive: true });
 			entries.forEach(link);
 		}
 	} catch (e) {
@@ -283,8 +288,8 @@ function shared(run) {
 }
 
 /**
- * What the receiver holds of the list: null when none is set (the feature is off). before(busy) runs before a job starts and resolves
- * with the state of each repository; busy says that other jobs run or start. behind(need, state) names what a job with that need lacks.
+ * What the receiver holds of the list: null when none is set (the feature is off). before(busy, ms) runs before a job starts and resolves
+ * with the state of each repository, within ms; busy says that other jobs run or start. behind(need, state) names what a job with that need lacks.
  * A Mac updates itself, also under running jobs; a Linux cell asks its root helper, and only when it is not busy.
  */
 export function receiverRepos({ text, mac, env, root, socketPath, askMs, update = updateAll, urlFor, retryMs, log = () => {} }) {
@@ -300,16 +305,25 @@ export function receiverRepos({ text, mac, env, root, socketPath, askMs, update 
 	const common = { list: entries, root: dir, env, log, ...(urlFor && { urlFor }), ...(retryMs !== undefined && { retryMs }) };
 	let updated = {}, shown = {}, timer = null;
 	const failed = why => Object.fromEntries(entries.map(e => [e.name, { commit: shown[e.name]?.commit ?? null, current: false, why }]));
-	const ask = mac ? shared(() => update(common)) : connectWaitMs => askHelper({ socketPath, askMs, connectWaitMs });
-	const refresh = async connectWaitMs => {
-		try { updated = shown = (await ask(connectWaitMs)).repos; }
+	// A helper ask that is given up closes its connection, so that update swaps nothing afterwards.
+	const ask = mac ? shared(() => update(common)) : (connectWaitMs, ms = Infinity) => askHelper({ socketPath, askMs: Math.min(askMs ?? ASK_MS, ms), connectWaitMs });
+	const refresh = async (connectWaitMs, ms) => {
+		try { updated = shown = (await ask(connectWaitMs, ms)).repos; }
 		catch (e) { log(`configuration repositories: ${e.message}`); updated = shown = failed(e.message); }
 		return shown;
 	};
-	const before = async busy => {
-		if (mac || !busy) return refresh();
-		// Running jobs keep their files: nothing is swapped, and a copy is current only if the last update said so and main has not moved.
-		const { repos } = await update({ ...common, checkOnly: true });
+	const before = async (busy, ms = ASK_MS) => {
+		if (!mac && !busy) return refresh(undefined, ms);
+		let repos;
+		try {
+			// A Mac's update goes on after this start: it may swap under running jobs.
+			if (mac) return await within(refresh(), ms);
+			// Running jobs keep their files: nothing is swapped, and a copy is current only if the last update said so and main has not moved.
+			({ repos } = await within(update({ ...common, checkOnly: true }), ms));
+		} catch (e) {
+			log(`configuration repositories: ${e.message}`);
+			return failed(e.message);
+		}
 		shown = Object.fromEntries(entries.map(({ name }) => [name, { ...repos[name], current: !!repos[name]?.current && !!updated[name]?.current }]));
 		return shown;
 	};
@@ -323,6 +337,7 @@ export function receiverRepos({ text, mac, env, root, socketPath, askMs, update 
 			timer.unref();
 		},
 		before,
+		swapsUnderJobs: mac,
 		behind: (need, state) => (need ? entries.filter(e => e.needs.includes(need) && !state[e.name]?.current).map(e => e.name) : []),
 		health: () => each((name, i) => String(i + 1)),
 		sheet: () => each(name => name),
@@ -338,7 +353,7 @@ if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import
 	try {
 		const list = parseList(text);
 		if (list.length) {
-			const helper = serveHelper({ log, update: maySwap => updateAll({ list, root: ROOT, skillsDir: SKILLS_DIR, env, token, owner: CELL_USER, maySwap, log }) });
+			const helper = serveHelper({ log, update: maySwap => updateAll({ list, root: ROOT, skillsDir: SKILLS_DIR, env, token, maySwap, log }) });
 			await helper.listening;
 			fs.chmodSync(SOCKET, 0o666); // the cell's user connects; the socket takes no path, address or command
 		}

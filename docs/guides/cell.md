@@ -106,10 +106,11 @@ The list is a JSON array, one entry for each repository:
 
 On a Linux cell the list is the variable `CELL_CONFIG_REPOS`. On a Mac it is the setting `configRepos` of `config.json`.
 
-- Each copy is a real folder, has no git remote and is read only. A new commit is fetched beside it and swapped in whole.
+- Each copy is a real folder, has no git remote and is read only. A new commit is fetched beside it and swapped in whole. A download that no one waits for any more is kept beside it and swapped in at a later update.
 - A failure is tried once more after 3 seconds. A second failure keeps the older files, and the next update tries again. Nothing is counted.
-- A Linux cell runs a small root step for it (`receiver/start.sh` runs `receiver/config-repos.mjs`). The copies are root's, so a job reads them and cannot change them. The step installs them at the start, then updates when the receiver asks over a socket. The receiver asks before a job starts when no other job runs; with jobs running nothing is swapped, and the receiver only checks that main has not moved. A step that is gone or silent for 60 seconds counts as a failed update.
+- A Linux cell runs a small root step for it (`receiver/start.sh` runs `receiver/config-repos.mjs`). The copies are root's, so a job reads them and cannot change them. The step installs them at the start, then updates when the receiver asks over a socket. The receiver asks before a job starts when no other job runs; with jobs running nothing is swapped, and the receiver only checks that main has not moved. A step that is gone or silent counts as a failed update. A skill name a job made itself is set aside under a hidden name.
 - A Mac updates in the receiver itself, before each job and every 30 minutes, also while jobs run. It touches only the listed folders. It links no skills.
+- A job waits for an update at most 20 seconds from the arrival of its request, the wait for a slot counted (a start that got its slot late still has 3 seconds), because the client gives up after 30. Then a job with no `needs` starts on the files as they are, and a job with `needs` is refused.
 - A job sent with `needs` (client flag `--needs design`) is refused with status 503 and code `config-behind` when a listed repository for that need is not current. Every other job runs on the older files.
 - `/health` shows `config` as `{ "1": { "commit", "current" } }`, by place in the list, because it needs no token. The sheet shows the same by repository name. A fault here never makes `/health` answer 503.
 

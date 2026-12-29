@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
-import { parseList, updateAll, serveHelper, askHelper, receiverRepos } from '../cell/receiver/config-repos.mjs';
+import { parseList, updateAll, serveHelper, askHelper, receiverRepos, START_MS, UPDATE_LEAST_MS } from '../cell/receiver/config-repos.mjs';
 import { createService } from '../cell/receiver/index.mjs';
 import { exec } from '../cell/receiver/lib.mjs';
 import { checkSettings, serviceEnv } from '../cell/mac.mjs';
@@ -193,13 +193,18 @@ test('nothing is swapped for an asker that has gone', async t => {
 });
 
 // The receiver with a Linux cell's helper, and a stand-in for `poolshark run` that gives back the file a job reads.
-async function cell(t, { mac = false } = {}) {
+async function cell(t, { mac = false, startMs } = {}) {
 	const w = world(t, ['rules', 'skillset']);
 	const list = [{ address: 'example/rules' }, { address: 'example/skillset', needs: ['design'] }];
 	const text = JSON.stringify(list);
 	const socketPath = socketIn(t);
-	const down = { on: false };
-	const update = o => updateAll({ ...o, urlFor: w.urlFor, retryMs: 1, run: down.on ? (cmd, args, opts) => (args.includes('clone') && args.some(a => a.endsWith('/skillset')) ? Promise.resolve({ code: 128, stdout: '', stderr: '' }) : exec(cmd, args, opts)) : exec });
+	const down = { on: false, hang: false };
+	const hung = [];
+	t.after(() => hung.forEach(release => release({ code: 128, stdout: '', stderr: '' })));
+	const update = o => updateAll({ ...o, urlFor: w.urlFor, retryMs: 1, run: (cmd, args, opts) => {
+		if (down.hang && args.includes('ls-remote')) return new Promise(release => hung.push(release));
+		return down.on && args.includes('clone') && args.some(a => a.endsWith('/skillset')) ? Promise.resolve({ code: 128, stdout: '', stderr: '' }) : exec(cmd, args, opts);
+	} });
 	if (!mac) {
 		const helper = serveHelper({ socketPath, update: maySwap => update({ list, root: w.root, env, maySwap }) });
 		t.after(() => helper.close());
@@ -213,7 +218,7 @@ async function cell(t, { mac = false } = {}) {
 	fs.writeFileSync(fake, `const fs = require('fs'); const prompt = fs.readFileSync(0, 'utf8');
 const read = () => process.stdout.write(JSON.stringify({ result: fs.readFileSync(${JSON.stringify(path.join(w.root, 'rules', 'craft', 'lettering', 'SKILL.md'))}, 'utf8') }));
 if (prompt !== 'hold') read(); else { const wait = setInterval(() => { if (fs.existsSync(${JSON.stringify(path.join(w.base, 'go'))})) { clearInterval(wait); read(); } }, 20); }`);
-	const service = createService({ config: { stateDir: path.join(w.base, 'state'), scratch: path.join(w.base, 'scratch'), slots: 4 }, token: 'service-token', env, command: [process.execPath, fake], pins, holdMs: 2000, killGraceMs: 200, sheet: () => ({ os: 'linux' }) });
+	const service = createService({ config: { stateDir: path.join(w.base, 'state'), scratch: path.join(w.base, 'scratch'), slots: 4 }, token: 'service-token', env, command: [process.execPath, fake], pins, holdMs: 2000, killGraceMs: 200, ...(startMs && { startMs, updateLeastMs: 100 }), sheet: () => ({ os: 'linux' }) });
 	await new Promise(r => service.server.listen(0, '127.0.0.1', r));
 	const url = `http://127.0.0.1:${service.server.address().port}`;
 	t.after(async () => { service.stopAll(); await service.drain(); await service.close(); });
@@ -320,6 +325,7 @@ test('the client sends --needs in the body and its sheet shows config', async ()
 test('a Mac\'s setting configRepos is checked and reaches the service as CELL_CONFIG_REPOS', async t => {
 	const base = { connectHost: 'http://keys.invalid', vault: 'v' };
 	assert.throws(() => checkSettings({ ...base, keychainService: 'k', configRepos: [{ address: 'x' }] }), /owner\/name/);
+	assert.throws(() => checkSettings({ ...base, keychainService: 'k', configRepos: '[{"address":"example/rules"}]' }), /must be a list/);
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cr-mac-'));
 	t.after(() => fs.rmSync(root, { recursive: true, force: true }));
 	const configRepos = [{ address: 'example/rules' }];
@@ -337,7 +343,9 @@ test('the root step starts only with a list, takes the token on its input, and t
 	assert.equal((step.match(/GH_TOKEN/g) ?? []).length, 1);
 	assert.ok(start.indexOf(step) < start.findIndex(l => l.startsWith('exec setpriv')));
 	const docker = fs.readFileSync(new URL('../cell/Dockerfile', import.meta.url), 'utf8');
-	assert.match(docker, /chown root:node \/home\/node\/\.outcome-factory \/home\/node\/\.claude\/skills && chmod 1775/);
+	// ~/.claude is root's and sticky like the skills folder in it, so a job cannot rename either.
+	assert.match(docker, /chown root:node \/home\/node\/\.outcome-factory \/home\/node\/\.claude \/home\/node\/\.claude\/skills && chmod 1775 \/home\/node\/\.outcome-factory \/home\/node\/\.claude \/home\/node\/\.claude\/skills/);
+	assert.doesNotMatch(docker, /chown node:node \/home\/node\/\.claude/);
 	assert.match(docker, /git config --system --add safe\.directory '\/home\/node\/\.outcome-factory\/pins\/\*'/);
 });
 
@@ -352,3 +360,59 @@ test('two jobs that arrive at once take turns, so only the first is idle and may
 	await Promise.all([run(), run()]);
 	assert.deepEqual(busy, [false, true]);
 });
+
+test('what a job left at a skill name is set aside and not opened', async t => {
+	const w = world(t, ['rules']);
+	w.list[0].skills = ['craft/lettering'];
+	const left = path.join(w.skillsDir, 'lettering', 'f');
+	fs.mkdirSync(path.dirname(left), { recursive: true });
+	fs.writeFileSync(left, 'left', { mode: 0o444 });
+	assert.equal((await w.update()).repos.rules.current, true);
+	assert.equal(fs.readlinkSync(path.join(w.skillsDir, 'lettering')), path.join(w.root, 'rules', 'craft', 'lettering'));
+	const aside = fs.readdirSync(w.skillsDir).find(n => n.startsWith('.lettering.aside-'));
+	assert.equal(fs.statSync(path.join(w.skillsDir, aside, 'f')).mode & 0o222, 0, 'its mode was not changed');
+});
+
+test('a download slower than the ask waits is kept, and a later ask installs it without a second one', async t => {
+	const w = world(t, ['rules']);
+	await w.update();
+	const next = w.commit('rules', 'rules two\n');
+	let clones = 0, done;
+	const run = async (cmd, args, opts) => {
+		if (args.includes('clone')) { clones++; await new Promise(r => setTimeout(r, 500)); }
+		return exec(cmd, args, opts);
+	};
+	const socketPath = socketIn(t);
+	// The first update at the helper's start does nothing here: the asks are the ones under test.
+	let first = true;
+	const helper = serveHelper({ socketPath, update: maySwap => (first ? ((first = false), {}) : (done = w.update({ maySwap, run }))) });
+	t.after(() => helper.close());
+	await helper.listening; await helper.first;
+	await assert.rejects(askHelper({ socketPath, askMs: 150 }), /in time/);
+	await done;
+	assert.equal(w.read('rules'), 'rules one\n', 'nothing is swapped for the asker that left');
+	assert.deepEqual((await askHelper({ socketPath, askMs: 400 })).repos.rules, { commit: next, current: true });
+	assert.equal(clones, 1);
+});
+
+test('a start waits for the copies less than the client waits for an answer', () => {
+	const src = f => fs.readFileSync(new URL(`../cell/${f}`, import.meta.url), 'utf8');
+	const client_ = Number(/REQUEST_MS = ([\d_]+)/.exec(src('client.mjs'))[1].replace(/_/g, ''));
+	const slot = Number(/HOLD_MAX_MS = ([\d_]+)/.exec(src('receiver/index.mjs'))?.[1].replace(/_/g, ''));
+	assert.ok(START_MS < client_ && slot + UPDATE_LEAST_MS < client_);
+});
+
+for (const mac of [false, true]) {
+	test(`when git hangs, a plain job is still taken in time and a design job is refused (${mac ? 'Mac' : 'Linux cell'})`, async t => {
+		const s = await cell(t, { mac, startMs: 400 });
+		if (mac) await s.result((await s.run('now')).json.jobId);
+		s.down.hang = true;
+		const began = Date.now();
+		const [a, b, design] = await Promise.all([s.run('now'), s.run('now'), s.run('now', { needs: 'design' })]);
+		assert.ok(Date.now() - began < 3000);
+		assert.deepEqual([a.status, b.status], [202, 202]);
+		assert.equal(design.json.code, 'config-behind');
+		assert.equal(await s.result(a.json.jobId), 'rules one\n');
+		await s.result(b.json.jobId);
+	});
+}
