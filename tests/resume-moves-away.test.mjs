@@ -144,3 +144,29 @@ test('a network outage while saving keeps the run here with no alarm, in any of 
     assert.equal(db.alarms().find(a => a.key === `handoff:${r}`), undefined, words);
   }
 });
+
+test('a run kept on this Mac with a free local slot goes to a free Production Mac slot, its work saved first, and the route record is no skip', async () => {
+  const db = open(':memory:', { now: clock() });
+  const w = rig(db, () => true, 4); // 2 local slots free, 2 on the other machine free
+  const r = w.waiting('f1');
+  await w.ctl.tick();
+  assert.deepEqual(w.saved, [r], 'its work was saved before the move');
+  assert.equal(db.kv(`${PLACE}${r}`), 'remote');
+  assert.equal(db.routeRows(24).filter(x => x.took === 'local').length, 0, 'no go-on took this Mac');
+  await w.ctl.settle();
+});
+
+test('a failed save does not send a run on here while another place has a free slot: it waits and the save is tried again', async () => {
+  const db = open(':memory:', { now: clock() });
+  let fail = true;
+  const w = rig(db, () => { if (fail) throw new Error('push refused: the branch is protected'); return true; }, 4);
+  const r = w.waiting('g1');
+  await w.ctl.tick();
+  assert.equal(db.run(r).state, 'waiting', 'it did not go on here');
+  assert.equal(db.routeRows(24).filter(x => x.took === 'local').length, 0);
+  fail = false;
+  for (let i = 0; i < 3; i++) await w.ctl.tick();
+  assert.ok(w.logs.some(l => l.startsWith(`${r} has no local cell: its work is on its branch and it goes remote`)), 'the next try moved it');
+  assert.equal(db.routeRows(24).filter(x => x.took === 'local').length, 0);
+  await w.ctl.settle();
+});
