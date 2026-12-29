@@ -180,7 +180,7 @@ function nowOf(db, label) {
 // message for each row of the full list that moved (`changes.rows()`), and the catch-up read sends the rows a clock time moved. A
 // reconnect that missed a change or a clock time, the first one after a restart, and the moment the change turns on, get a `reset`: the
 // moved rows of a gap are not kept.
-export function createWatcher(db, { view = rows => rows, label = () => null, maxReplay = 5000, log = () => {}, changes = null, catchupMs = 10_000, checkMs = 0, answer = null, gapMs = 2000 } = {}) {
+export function createWatcher(db, { view = rows => rows, label = () => null, maxReplay = 5000, log = () => {}, changes = null, catchupMs = 10_000, checkMs = 0, answer = null, gapMs = 4000 } = {}) {
   const src = (table, shape, batch = null) => ({ table, shape, batch });
   const sources = {
     ticket: src('tickets', r => ({ ...r, blockers: JSON.parse(r.blockers) }), view),
@@ -219,7 +219,7 @@ export function createWatcher(db, { view = rows => rows, label = () => null, max
     if (out.some(([, k, d]) => moves(k, d))) text.push(live ? tpFrame(out.at(-1)[0]) : frame(out.at(-1)[0], 'throughput', { change: out.at(-1)[0] })); // the throughput read moves with the board
     return text;
   }
-  // The throughput message goes out only when the answer differs from the last one sent, at most once in `gapMs`, and carries only the
+  // The throughput message goes out only when the answer differs from the last one sent, at most once in `gapMs` (the first one a gap after the first window opens), and carries only the
   // figures that changed (with their values). The time `at` is no figure: times go as start times the page counts up itself. With no window
   // open nothing is sent or worked out. Without an `answer` the message goes out at once, as before.
   let tpShut = false, tpTimer = null, tpBusy = false, tpAgain = false, tpAt = -Infinity, tpChange = 0, tpLast = null;
@@ -315,6 +315,7 @@ export function createWatcher(db, { view = rows => rows, label = () => null, max
     layout(stream) { signal(change => frame(change, 'layout', { change, stream })); },
     add(res, from = null) {
       if (!clients.size) {
+        tpAt = Date.now(); tpLast = null;
         mark = top(); db.on('change', onChange);
         catchup = setInterval(() => onChange(), catchupMs); catchup.unref();
         if (held) { held.stop(); if (isOn()) hold(Math.max(0, ...Object.values(mark))); }
