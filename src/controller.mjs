@@ -40,7 +40,7 @@ import { blockUnbuiltLeftovers } from './undone-blockers.mjs';
 import { isOpenOutcome } from './board-facts.mjs';
 import { HELD_ON, proofWaited, scheduleProofs, proofClockDue, dueProofs, checkEnded, checkFailed, forgetMet } from './proof-schedule.mjs';
 import { PROOF_JOB, checkStarted, skipCheck, manualEnded, hasCode, readCodeNow, readPress, readContext } from './proof-read.mjs';
-import { resumePresses } from './check-presses.mjs';
+import { resumePresses, pressesOf, markWaits, clearWaits, endUnread, ACCOUNT_WAIT_MS } from './check-presses.mjs';
 import { settleLoosens } from './proof-why.mjs';
 import { answerBuildFindings } from './build-findings.mjs';
 import { executeRun, backoff, bundleOf, cancelRun, withDeadline } from './runner.mjs';
@@ -1571,7 +1571,17 @@ export function createController(db0, cfg) {
     if (!runbooks[PROOF_JOB]) return 0;
     let n = 0, paused, B, full, use = null; // use: the slots in use, read again after each start
     const heldOnSlot = (d, why) => { if (db.kv(`${HELD_ON}${d.outcome}`) !== why) db.kv(`${HELD_ON}${d.outcome}`, why); };
-    for (const d of dueProofs(db)) {
+    // A pressed proof goes ahead of every scheduled check (a press on an agent read is `queued` in its record), the oldest press first.
+    const pressed = new Set(pressesOf(db).filter(r => !r.end && r.queued === true).map(r => r.outcome));
+    const first = d => (pressed.has(d.outcome) || d.manual || d.asked ? 0 : 1);
+    // A pressed read that finds no start now says what it waits for; after ACCOUNT_WAIT_MS with none it ends as unread (no count, no reset).
+    const waiting = (d, waits, why) => {
+      if (!pressed.has(d.outcome)) return;
+      const gone = endUnread(db, d.outcome, 'no account was free for 50 minutes', { before: db.now() - ACCOUNT_WAIT_MS });
+      if (gone && (d.manual || d.asked)) checkEnded(db, d.outcome);
+      else markWaits(db, d.outcome, waits, why);
+    };
+    for (const d of dueProofs(db).sort((a, b) => first(a) - first(b))) {
       const t = db.ticket(d.outcome);
       // A build's live check asked before the update (src/live-check.mjs): no run waits for it now, and the line's proof reads the
       // live parts after the close. One already running ends on its own; one not started yet is dropped.
@@ -1581,10 +1591,12 @@ export function createController(db0, cfg) {
       // A paused stream still has its proofs read, quietly: no why step runs, so nothing is filed for it.
       // Only a stream with no slot at all reads nothing.
       const quiet = (paused ??= pausedLanes())(t);
-      if (stopped) { db.kv(`${HELD_ON}${d.outcome}`, String(stopped)); continue; }
+      if (stopped) { waiting(d, 'an account', String(stopped)); db.kv(`${HELD_ON}${d.outcome}`, String(stopped)); continue; }
       full ??= layoutOf(lanes, slots, pools); B ??= board(db, full);
       const lane = B.route(t) ?? t.lane ?? null, cap = [...full.lanes, ...full.pools].find(x => x.id === lane)?.slots;
       // A check the owner asked for (d.manual, or d.asked when it counts: src/proof-read.mjs checkNow) starts in a paused stream too.
+      // A paused work stream holds the agent read of a press too: it ends at once as unread with that reason (the count stays as it was).
+      if (quiet && pressed.has(d.outcome) && !hasCode(db, d)) { endUnread(db, d.outcome, 'the owner paused this work stream, so no agent reads this proof'); if (d.manual || d.asked) checkEnded(db, d.outcome); continue; }
       if (lane != null && cap === 0 && !d.manual && !d.asked) { skipCheck(db, d); log(`${d.outcome} proof check skipped: its work stream is paused`); continue; }
       if (codeReads.has(d.outcome)) continue;
       if (hasCode(db, d)) {
@@ -1600,9 +1612,10 @@ export function createController(db0, cfg) {
       const away = far && !String(stream ?? '').startsWith('no free slot in the work stream')
         ? placeDecision(db, { ...(t ?? { id: d.outcome }), job: PROOF_JOB }, { remote: far, total: layoutOf(lanes, slots, pools).total, held: far.guard && farMeter ? remoteHold(farMeter, far.guard, db.now()) : null, caps: caps() }).where : null;
       const goesFar = away === 'remote' || (away === 'burst' && !!freeCell(db));
-      const wait = goesFar ? null : hereWait(use, lane, { anyStream: cap === 0, check: !(d.manual || d.asked) });
+      const wait = goesFar ? null : hereWait(use, lane, { anyStream: cap === 0, check: !(d.manual || d.asked || pressed.has(d.outcome)) });
       if (wait) {
         heldOnSlot(d, wait);
+        waiting(d, 'an account', wait);
         if (lane != null && cap > 0 && use.limit > 0) waitingHere.add(lane);
         if (use.limit > 0) checkQueue.push({ id: d.outcome, job: PROOF_JOB, lane });
         // Only a wait for a full machine keeps a slot: one held by its stream, or by a slot kept for a build or a review, does not.
@@ -1621,6 +1634,7 @@ export function createController(db0, cfg) {
         return true;
       });
       if (!began) continue;
+      clearWaits(db, d.outcome);
       use = null;
       if (!goesFar && db.kv(HERE_LAST) !== 'here') db.kv(HERE_LAST, 'here');
       log(`${d.outcome} ${d.manual ? 'manual ' : d.asked ? 'counted ' : ''}proof check ${runId}: line${d.lines.length > 1 ? 's' : ''} ${d.lines.join(', ')}`);

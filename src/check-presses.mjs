@@ -9,7 +9,11 @@ import { httpError } from './http-error.mjs';
 export const PRESS = 'checkpress:';
 export const FRONT_MS = 5000; // a press is answered inside this time, measured from the front process's times
 export const READ_LIMIT = 5 * 60_000; // the most a background read may take
+export const MAX_PRESS_READS = 4; // pressed reads that run at once; a fifth waits for a free place
+export const ACCOUNT_WAIT_MS = 50 * 60_000; // a pressed agent read with no free account this long ends as unread
 const KEEP_MS = 30 * 86_400_000;
+const gates = new WeakMap(); // the store -> { active, line: the resolvers of the reads that wait for a free place }
+const gate = db => gates.get(db) ?? gates.set(db, { active: 0, line: [] }).get(db);
 const running = new WeakMap(); // the store -> the ids of the presses whose read runs in this process now
 const ran = db => running.get(db) ?? running.set(db, new Set()).get(db);
 
@@ -20,7 +24,7 @@ export const pressesOf = db => sorted([...db.kvPrefixed(PRESS)].map(([, v]) => p
 // The same, from a bare read-only connection (openReader in src/db.mjs), for `proof presses`.
 export const storedPresses = raw => sorted(raw.prepare('SELECT value FROM intake WHERE name LIKE ?').all(`${PRESS}%`).map(r => parse(r.value)));
 const save = (db, r) => db.kvJson(`${PRESS}${r.id}`, r);
-const change = (db, id, fn) => { const r = db.kvJson(`${PRESS}${id}`); if (r) save(db, fn(r)); return r; };
+export const change = (db, id, fn) => { const r = db.kvJson(`${PRESS}${id}`); if (r) save(db, fn(r)); return r; };
 
 // A press on a line whose earlier press has not ended joins it: { press, joined: true } and no second read. A press that counts never
 // joins one that does not (409 busy: its reading would be shown only).
@@ -63,7 +67,14 @@ export async function runPress(db, id, read, { limit = READ_LIMIT } = {}) {
   const set = ran(db);
   if (set.has(id)) return;
   set.add(id);
-  change(db, id, r => ({ ...r, read: { ...r.read, start: db.now() } }));
+  // At most MAX_PRESS_READS pressed reads run at once, outside the limit of the scheduled reads. The next waits, and its record says so.
+  const g = gate(db);
+  if (g.active < MAX_PRESS_READS) g.active += 1;
+  else {
+    change(db, id, r => ({ ...r, waits: 'a free place' }));
+    await new Promise(ok => g.line.push(ok)); // the place is handed over: `active` stays as it was
+  }
+  change(db, id, r => { const { waits, ...rest } = r; return { ...rest, read: { ...rest.read, start: db.now() } }; });
   let timer;
   try {
     const got = await Promise.race([read(), new Promise((_, no) => { timer = setTimeout(() => no(new Error(`the read took longer than ${Math.round(limit / 1000)} seconds and was stopped`)), limit); timer.unref?.(); })]);
@@ -71,7 +82,25 @@ export async function runPress(db, id, read, { limit = READ_LIMIT } = {}) {
   } catch (e) {
     // A store that is closed (the engine is stopping) keeps the press open: the next start reads it again.
     try { endPress(db, id, { kind: 'unread', reason: `the read failed: ${String(e?.message ?? e).slice(0, 300)}` }); } catch {}
-  } finally { clearTimeout(timer); set.delete(id); }
+  } finally {
+    clearTimeout(timer); set.delete(id);
+    const next = g.line.shift();
+    if (next) next(); else g.active -= 1;
+  }
+}
+
+// A press that waits for the agent's run says what it waits for (`waits`: "an account", or why nothing starts, in `why`). Cleared when the run starts.
+export function markWaits(db, outcome, waits, why = null) {
+  for (const r of pressesOf(db)) if (r.outcome === outcome && !r.end && r.queued === true && (r.waits !== waits || (r.why ?? null) !== why)) change(db, r.id, x => ({ ...x, waits, ...(why ? { why } : {}) }));
+}
+export function clearWaits(db, outcome) {
+  for (const r of pressesOf(db)) if (r.outcome === outcome && !r.end && r.waits) change(db, r.id, x => { const { waits, why, ...rest } = x; return rest; });
+}
+// An open pressed agent read that ends as unread with its reason. It adds nothing to the count of `--ended` and resets nothing (pressCounts).
+export function endUnread(db, outcome, reason, { before = Infinity } = {}) {
+  let n = 0;
+  for (const r of pressesOf(db)) if (r.outcome === outcome && !r.end && r.queued === true && r.at < before && endPress(db, r.id, { kind: 'unread', reason, uncounted: true })) n += 1;
+  return n;
 }
 
 // A press whose read an agent run makes (a queued check) ends with the newest check-in stored since the press. Called when a check ends.
@@ -103,7 +132,7 @@ export function pressCounts(list) {
   for (const r of [...list].reverse()) {
     if (missed(r)) break;
     started += 1;
-    if (r.end) ended += 1;
+    if (r.end && !r.end.uncounted) ended += 1; // an unread end the owner's pause or a missing account caused counts for nothing
   }
   return { started, ended };
 }
