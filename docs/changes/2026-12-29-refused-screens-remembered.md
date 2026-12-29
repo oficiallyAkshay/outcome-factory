@@ -1,0 +1,1 @@
+A screen the push check refused is remembered for the whole ticket. Before, only the last refusal was known, so when the next try was refused for another file, the first refused drawing was used again.

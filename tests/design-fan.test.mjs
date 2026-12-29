@@ -11,6 +11,7 @@ import { open } from '../src/db.mjs';
 import { assertValid } from '../src/schema.mjs';
 import { planFan, screensOf } from '../src/design-fan.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
+import { keepPushFaults } from '../adapters/agent/cells.mjs';
 import { hiddenPictures, PLACE } from '../adapters/agent/remote.mjs';
 import { carry, chooseCarried } from '../adapters/agent/carried.mjs';
 import { noHooks } from './fixtures/no-hooks.mjs';
@@ -134,12 +135,24 @@ test('only the helper whose file the push check refused draws again, and it is t
   const { db, calls, go } = rig(async p => kindOfCall(p) !== 'main' ? 'ok' : DONE);
   await go();
   const first = calls.length;
-  db.kv('pushfaults:D', 'push refused: at private-word history:0123abcd:.report/design/list/index.html:40');
+  keepPushFaults(db, 'D', 'push refused: at private-word history:0123abcd:.report/design/list/index.html:40');
   const out = await go();
   const again = calls.slice(first).filter(p => kindOfCall(p) !== 'main');
   assert.deepEqual(again.map(kindOfCall), ['List']);
   assert.match(again[0], /design\/list\/index\.html:40/);
   assert.deepEqual(out.helpers.map(h => [h.id, h.state]), [['style', 'kept'], ['draw:home', 'kept'], ['draw:list', 'done'], ['draw:set', 'kept']]);
+  // The next refusal names another file: the list's first, refused drawing does not come back.
+  keepPushFaults(db, 'D', 'push refused: private-path history:4567abcd:(file name)');
+  const next = calls.length;
+  await go();
+  assert.deepEqual(calls.slice(next).map(kindOfCall), ['main']);
+  assert.match(calls.at(-1), /ok/);
+  // The same line refused again: its second drawing is no use either.
+  keepPushFaults(db, 'D', 'push refused: at private-word history:89abcdef:.report/design/list/index.html:40');
+  const last = calls.length;
+  await go();
+  assert.deepEqual(calls.slice(last).map(kindOfCall), ['List', 'main']);
+  assert.match(calls[last], /refused 2 times/);
 });
 
 test('a helper that fails twice fails the step with its name, and the step agent never starts', async () => {
