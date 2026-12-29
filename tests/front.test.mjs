@@ -274,3 +274,17 @@ test('a save sent to an engine that says nothing is refused within 1 s with a re
     assert.ok(Date.now() - t < 1500, `refused in ${Date.now() - t} ms`);
   } finally { release(); await r.stop(); }
 });
+
+test('a save sent by POST (an answer, a note, a stream setting) to an engine that says nothing is refused within 1 s, with its reason', async () => {
+  const r = await rig({ silentMs: 20_000, probeMs: 60_000 });
+  const release = r.hold();
+  try {
+    for (const path of ['/api/tickets/A-1/answer', '/api/tickets/A-1/notes', '/api/lanes/m', '/api/tickets/A-1/picks']) {
+      const t = Date.now();
+      const save = await call(r.port, path, { method: 'POST', headers: { ...auth, 'content-type': 'application/json' }, body: '{}' });
+      assert.equal(save.status, 503, path);
+      if (path.endsWith('/answer')) assert.equal(JSON.parse(save.body).saveRefused, true, path); // later saves meet the away answer at once
+      assert.ok(Date.now() - t < 1500, `${path} refused in ${Date.now() - t} ms`);
+    }
+  } finally { release(); await r.stop(); }
+});

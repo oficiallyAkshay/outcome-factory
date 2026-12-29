@@ -1,0 +1,1 @@
+A save sent by POST (an answer, a note, a pick, a stream setting) to a busy or restarting engine is now refused within 1 second with its reason, like the other saves, instead of waiting up to 31 seconds.
