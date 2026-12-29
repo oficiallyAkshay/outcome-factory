@@ -289,3 +289,20 @@ test('an old blocked pin pull request whose rerun died before any step ran is cl
   r = await run('Run tests');
   assert.ok(!r.f.calls.some(a => a[1] === 'close')); assert.match(r.seen[0], /BLOCKED/);
 });
+
+test('an old blocked pin pull request on which no check ever ran is closed so a fresh one opens', async () => {
+  const run = async runs => {
+    const f = fake({ 'ci.yml': wf(OLD) }, { prs: [{ number: 6, created_at: new Date(Date.now() - 3 * 3_600_000).toISOString() }] }); const inner = f.kernel.gh;
+    f.kernel.gh = async args => {
+      if (args[0] === 'pr' && args[1] === 'view') return JSON.stringify({ mergeStateStatus: 'BLOCKED' });
+      if (args[0] === 'api' && /\/actions\/runs\?branch=/.test(args[1])) return JSON.stringify({ workflow_runs: runs });
+      return inner(args);
+    };
+    const seen = []; await pinOne('o/R', rel, f.kernel, undefined, r => seen.push(r));
+    return { f, seen };
+  };
+  let r = await run([]);
+  assert.ok(r.f.calls.some(a => a[1] === 'close' && a.includes('--delete-branch'))); assert.match(r.seen[0], /no check ever ran/);
+  r = await run([{ id: 56, conclusion: 'success', run_attempt: 1 }]);
+  assert.ok(!r.f.calls.some(a => a[1] === 'close')); assert.match(r.seen[0], /BLOCKED/);
+});

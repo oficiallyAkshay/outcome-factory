@@ -1,0 +1,1 @@
+A Spillproof pin pull request on which no check ever started is now closed with its branch, so the next hourly pass opens a fresh one whose checks start, instead of leaving it blocked and raising the same alarm every hour.
