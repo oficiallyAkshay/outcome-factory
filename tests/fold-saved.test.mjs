@@ -171,3 +171,17 @@ test('foldSaved: a saved commit in the middle goes into the next one, the tip is
   assert.equal(f.stands[tip], f.tip);
   assert.equal(await foldSaved({ git: async a => sh(root, ...a), tip: f.tip, main: 'main', title: 'x' }), null, 'a second fold finds nothing');
 });
+
+test('a branch written again moves every saved entry of the ticket, the older ones too', async () => {
+  const { recordMoved } = await import('../adapters/agent/fold-saved.mjs');
+  const { open } = await import('../src/db.mjs');
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'T-1', source: 's', job: 'review', intent: 'open', title: 'Goal', body: 'x' });
+  const add = (key, head, commits) => db.addEntry({ ticket: 'T-1', kind: 'saved', key, body: { run: key, cause: 'heat', head, files: [], leftOut: [], kept: null, commits, machine: 'm', whole: true } });
+  add('saved:R-1:1', 'a'.repeat(40), ['a'.repeat(40)]);
+  add('saved:R-2:1', 'b'.repeat(40), ['b'.repeat(40)]);
+  const moved = { ['a'.repeat(40)]: 'c'.repeat(40), ['b'.repeat(40)]: 'd'.repeat(40) };
+  assert.equal(recordMoved(db, 'T-1', id => moved[id] ?? id), 2);
+  assert.deepEqual(db.entries('T-1', 'saved').map(e => e.body.head), ['c'.repeat(40), 'd'.repeat(40)]);
+  assert.equal(recordMoved(db, 'T-1', id => id), 0);
+});
