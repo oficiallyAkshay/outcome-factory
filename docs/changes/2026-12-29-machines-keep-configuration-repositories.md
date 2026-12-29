@@ -1,0 +1,1 @@
+A cell or a Mac receiver with a list of configuration repositories now keeps the latest main of each as a read-only folder and updates it before a job starts; a job that needs one that is not current is refused with `config-behind`, and `/health` and the sheet show the commit of each.

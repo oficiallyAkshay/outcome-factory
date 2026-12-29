@@ -126,6 +126,18 @@ function clone() {
   return { root, origin, dir };
 }
 
+test('every helper gets the design instructions, as the step agent does', async () => {
+  const { root, dir } = clone(), file = join(root, 'design.md'), calls = [];
+  writeFileSync(file, 'READ-THE-RULES-FIRST\n');
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'D', source: 's', title: 'Pick a look', job: 'design', intent: 'open' });
+  db.startRun({ id: 'D#1', ticket: 'D', job: 'design' });
+  const agent = cliAgent({ cmd: 'fake-agent', output: 'text', cwd: dir, stateDir: join(root, 'state'), designInstructions: file, run: async (cmd, args, o) => { calls.push(o.input); return kindOfCall(o.input) === 'main' ? DONE : 'ok'; } });
+  await agent.run({ db, run: 'D#1', runbook: RUNBOOK, step: DRAW, ticket: db.ticket('D'), outputs: outputs() });
+  assert.ok(calls.length > 3);
+  for (const p of calls) assert.match(p, /READ-THE-RULES-FIRST/);
+});
+
 test('a step sent elsewhere passes its helpers in a file and returns the list the job says', async () => {
   const { root, dir } = clone(), log = join(root, 'log.json'), runner = join(root, 'runner.mjs');
   writeFileSync(runner, `import { readFileSync, writeFileSync, statSync } from 'node:fs';
