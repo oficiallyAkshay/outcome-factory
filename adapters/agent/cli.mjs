@@ -273,8 +273,12 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       db.kv(`${mark}:flat`, '1');
       const upto = `refs/remotes/${at}/${main}`;
       try {
-        await farGit(dir, 'merge-base', '--is-ancestor', upto, 'HEAD');
         if (!String(await farGit(dir, 'status', '--porcelain')).trim()) {
+          // Main moved past the branch: bring the newest main in first, so the flat commit sits on top of it.
+          if (!await farGit(dir, 'merge-base', '--is-ancestor', upto, 'HEAD').then(() => true, () => false)) {
+            try { await farGit(dir, '-c', 'user.name=Outcome Factory', '-c', 'user.email=noreply@outcome-factory.invalid', 'merge', '-q', '--no-edit', upto); }
+            catch (m) { await farGit(dir, 'merge', '--abort').catch(() => {}); throw m; }
+          }
           await farGit(dir, 'reset', '-q', '--soft', upto);
           if ((await farGit(dir, 'diff', '--cached', '--name-only')).trim()) await farGit(dir, '-c', 'user.name=Outcome Factory', '-c', 'user.email=noreply@outcome-factory.invalid', 'commit', '-q', '--no-verify', '-m', `Work of ${id}`);
           return;
