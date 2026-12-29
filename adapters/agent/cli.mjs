@@ -15,7 +15,7 @@ import { signInOf } from '../../src/sign-in-live.mjs';
 import { DEFAULT_POLICY } from '../../src/policy.mjs';
 import { worktrees as makeWorktrees, branchFor, ticketBranch, useTicketBranches } from './worktree.mjs';
 import { keepFolder, dropKept, dropEndedKept } from './save-work.mjs';
-import { privateWords, screenDiff, logArgs, pictureFolders } from '../../src/screen.mjs';
+import { privateWords, screenDiff, patterns, logArgs, pictureFolders } from '../../src/screen.mjs';
 import { foldSaved, recordFolded } from './fold-saved.mjs';
 import { keptNotes } from './notes.mjs';
 import { needsOf, BROWSER_NEED } from '../../src/needs.mjs';
@@ -231,7 +231,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     const at = remote ?? 'origin', main = String(base ?? 'HEAD').replace(/^refs\/heads\//, '').replace(new RegExp(`^${at}/`), '');
     const told = `${e?.message ?? ''}\n${e?.err ?? ''}`, count = countOf(told);
     let found = [];
-    try { found = findingsOf(String(await farGit(dir, 'diff', '-U0', '--no-color', '--no-ext-diff', `refs/remotes/${at}/${main}...HEAD`)), { words: cfg.words ? await cfg.words(pushRules?.repo) : [], held: t => mask(t) !== t }); } catch { /* the lines stay unnamed: the count says how many */ }
+    try { found = findingsOf(String(await farGit(dir, 'diff', '-U0', '--no-color', '--no-ext-diff', `refs/remotes/${at}/${main}...HEAD`)), { words: patterns(cfg.words ? await cfg.words(pushRules?.repo) : []), held: t => mask(t) !== t }); } catch { /* the lines stay unnamed: the count says how many */ }
     const key = keyOf(found, count), mark = `refused-push:${id}`;
     if (db.kv(mark) === key) throw Object.assign(new Error(stopReason(found)), { kind: 'fatal', final: true });
     db.kv(mark, key);
@@ -247,7 +247,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       const f = await foldSaved({ git: a => farGit(dir, ...a), tip: head, main: mainRef, remoteTip, title });
       if (!f) return null;
       const text = String(await farGit(dir, ...logArgs(), '--reverse', '-M', `${mainRef}..${f.tip}`, ...(remoteTip ? ['--not', remoteTip] : [])));
-      const words = cfg.words ? await cfg.words(pushRules?.repo) : [];
+      const words = patterns(cfg.words ? await cfg.words(pushRules?.repo) : []);
       const stops = await screenDiff(text, { ...pushRules?.screen, words, held: t => mask(t) !== t, pictures: pictureFolders(pushRules?.screen, pushRules?.repo) });
       if (stops.length) throw stay(`the outbound screen stopped the saved work (${[...new Set(stops.map(x => x.rule))].join(', ')}), so the branch was not pushed`);
       await farGit(dir, 'reset', '-q', '--hard', f.tip);
