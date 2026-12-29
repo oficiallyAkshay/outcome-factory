@@ -58,7 +58,6 @@ const origin = (host, https) => `https://${host}${https === 443 ? '' : `:${https
 export const publicPorts = (t, enginePort) => [...t.funnel].filter(p => (t.entries.get(p)?.targets ?? []).some(x => isEngine(x, enginePort)));
 
 function readConfig(file) { return JSON.parse(readFileSync(resolve(file), 'utf8')); }
-function writeConfig(file, raw) { editConfig(file, () => raw); } // checked against the schema before the rename
 
 /** What the phone address is now: { open, address, port, logins, public, say[] } or { fault }. */
 export async function status({ run, file, enginePort }) {
@@ -94,7 +93,7 @@ export async function on({ run, file, enginePort, port }) {
   const logins = had ? p.logins : [...(p.logins ?? []), t.login];
   const added = had ? p.phone?.added === true && p.phone?.login === t.login : true;
   now.proxy = { ...p, logins, origin: origin(t.host, use), phone: { port: use, login: t.login, added } };
-  writeConfig(file, now);
+  editConfig(file, () => now);
   return { address: origin(t.host, use), port: use, login: t.login, restart: true };
 }
 
@@ -116,7 +115,7 @@ export async function off({ run, file, enginePort }) {
   raw.proxy = { ...rest, logins };
   if (!logins.length) delete raw.proxy.logins;
   if (!Object.keys(raw.proxy).length) delete raw.proxy;
-  writeConfig(file, raw);
+  editConfig(file, () => raw);
   return { closed: true, say, restart: true };
 }
 

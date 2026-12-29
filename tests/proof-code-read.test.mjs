@@ -495,3 +495,12 @@ test('a number command that searches or tests and exits 1 with nothing printed r
   assert.equal((await readByCode(src('test 1 -eq 2'), ctx)).value, 0);
   assert.match((await readByCode(src('exit 1'), ctx)).reason, /exited 1 with no output and no error text/);
 });
+
+test('a run-list selector that names the run field alone reads the newest run', () => {
+  const list = JSON.stringify({ total_count: 1, workflow_runs: [{ conclusion: 'success' }, { conclusion: 'failure' }] });
+  assert.equal(selectValue('field:conclusion=success', list), 1);
+  assert.equal(selectValue('field:conclusion=failure', list), 0);
+  assert.equal(selectValue('field:workflow_runs.1.conclusion=failure', list), 1);
+  assert.throws(() => selectValue('field:nothing=x', list), /has no value at nothing/);
+  assert.throws(() => selectValue('field:conclusion=success', '{"workflow_runs":[]}'), /has no value at conclusion/);
+});

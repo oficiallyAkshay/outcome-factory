@@ -692,7 +692,16 @@ async function unapproved(db, { run, runbook, ticket, step, sid, scope, adapters
   }
   const text = `The owner asked for a change. This is your main instruction: ${words}\nContext only, not approval: ${picked ? `the owner picked "${picked}" on` : 'this answers'} "${asked}". Make the change, then show the new look again (end blocked with new pictures) before anything merges or closes.`;
   const back = redo(db, { run, runbook, ticket, step, sid, scope, to: 'draw', text, owner: `look-change:${ticket.id}:${round}` });
-  return back ?? { fail: Object.assign(new Error(`the owner asked for a change on question ${round} and the step ended done without showing it again`), { kind: 'fatal', shape: true }) };
+  if (back) return back;
+  // The send-back to the draw step is spent (an earlier run used it) and the change is drawn and reviewed: the ask step itself is told, once
+  // for each set of sealed pictures, to show it. A step that ends done again after that fails with this cause, and a later redraw gets it again.
+  if (sealed?.length) {
+    const key = `look-show:${ticket.id}:${createHash('sha256').update([...sealed].sort().join(',')).digest('hex').slice(0, 16)}`;
+    const shown = `The owner has not seen the changed look. His words on question ${round} are a change request and no yes: ${words}\nEnd blocked with a look question that shows the pictures the review sealed. Do not end done.`;
+    if (refuse(key, shown)) return { again: true };
+    return { fail: Object.assign(new Error(`the owner asked for a change on question ${round}, the changed look is drawn and reviewed, the ask step was told to show it (${key}) and ended done again without showing it`), { kind: 'fatal', shape: true }) };
+  }
+  return { fail: Object.assign(new Error(`the owner asked for a change on question ${round} and the step ended done without showing it again`), { kind: 'fatal', shape: true }) };
 }
 
 const NO_YES = 'Nothing is approved: no answer of the owner approves a look of this ticket. Ask which look to take (end blocked with the pictures). Only when the owner\'s own words already pick it, end done and copy those words exactly into design.pick.';
