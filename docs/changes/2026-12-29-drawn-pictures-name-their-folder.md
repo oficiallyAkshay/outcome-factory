@@ -1,0 +1,1 @@
+A design drawing sent back for pictures that were not kept is now told the one folder to save them in, and a reviewer names a missing picture as a fault of its screen, so the drawing is made again instead of the review stopping.
