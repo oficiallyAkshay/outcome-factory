@@ -180,12 +180,13 @@ test('a check that needs a run ends unread at once, with the reason, while the c
   w.db.setCapacityUntil(T0 + HOUR);
   let r = await w.check('reads');
   assert.equal(r.status, 202, JSON.stringify(r.body));
-  assert.equal(pressesOf(w.db).at(-1).end.kind, 'unread');
-  assert.match(pressesOf(w.db).at(-1).end.reason, /capacity/);
+  const pressOf = res => pressesOf(w.db).find(p => p.id === res.body.press); // two presses can share one millisecond: pick by id, never by order
+  assert.equal(pressOf(r).end.kind, 'unread');
+  assert.match(pressOf(r).end.reason, /capacity/);
   w.db.setCapacityUntil(null);
   w.db.setGuardReason('the guard holds new starts');
   r = await w.check('reads');
-  assert.match(pressesOf(w.db).at(-1).end.reason, /the guard holds new starts/);
+  assert.match(pressOf(r).end.reason, /the guard holds new starts/);
   assert.equal(w.db.kv('proofsched:asked:G'), null, 'nothing is queued');
   assert.equal(runs(w.db).length, 0);
 });
