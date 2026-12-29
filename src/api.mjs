@@ -222,11 +222,11 @@ export function createWatcher(db, { view = rows => rows, label = () => null, max
   // The throughput message goes out only when the answer differs from the last one sent, at most once in `gapMs`, and carries only the
   // figures that changed (with their values). The time `at` is no figure: times go as start times the page counts up itself. With no window
   // open nothing is sent or worked out. Without an `answer` the message goes out at once, as before.
-  let tpTimer = null, tpBusy = false, tpAgain = false, tpAt = -Infinity, tpChange = 0, tpLast = null;
+  let tpShut = false, tpTimer = null, tpBusy = false, tpAgain = false, tpAt = -Infinity, tpChange = 0, tpLast = null;
   const tpFrame = change => {
     if (!answer) return frame(change, 'throughput', { change });
     tpChange = Math.max(tpChange, change);
-    if (!clients.size) return '';
+    if (!clients.size || tpShut) return '';
     if (tpBusy) { tpAgain = true; return ''; }
     if (!tpTimer) { tpTimer = setTimeout(tpSend, Math.max(0, tpAt + gapMs - Date.now())); tpTimer.unref?.(); }
     return '';
@@ -334,7 +334,7 @@ export function createWatcher(db, { view = rows => rows, label = () => null, max
         if (!clients.size) { db.off('change', onChange); clearInterval(catchup); clearTimeout(tpTimer); tpTimer = null; }
       });
     },
-    close() { clearTimeout(tpTimer); tpTimer = null; for (const c of clients) c.end(); },
+    close() { tpShut = true; clearTimeout(tpTimer); tpTimer = null; for (const c of clients) c.end(); },
   };
 }
 
