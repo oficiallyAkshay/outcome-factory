@@ -295,7 +295,7 @@ export async function liftPictures(git, dir, tip, { parent, paths }) {
 // machine. Returns the paths, [] for none.
 export async function hiddenPictures(git, dir) {
   if (!dir) return [];
-  const out = String(await git(['-C', dir, 'ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--', '.', ':(exclude)node_modules', ':(exclude)**/node_modules']).catch(() => ''));
+  const out = String(await git(['-C', dir, 'ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--', '.', ':(exclude)node_modules', ':(exclude)**/node_modules', ':(exclude).proof']).catch(() => ''));
   // Every file of .report/design/ goes, so the next step has the whole drawing with its stylesheets and scripts. A picture lifted
   // to another folder (a draw step's .shots/) goes too: the ask step on another machine reads the sealed pictures there.
   return out.split('\0').filter(p => p && (PICTURE.test(p) || (p.startsWith(`${REPORT_FOLDER}/`) && (PAGE.test(p) || p.startsWith(`${REPORT_FOLDER}/design/`)))));

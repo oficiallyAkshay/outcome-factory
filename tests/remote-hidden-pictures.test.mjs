@@ -104,10 +104,11 @@ test('a set of 57 MB goes whole; one step takes at most 100 MB', () => {
 test('a hidden picture outside .report/ is found too, and node_modules is not', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'of-hidden-'));
   sh(dir, 'init', '-q', '-b', 'main', '.');
-  writeFileSync(join(dir, '.gitignore'), '.shots/\nnode_modules/\n'); writeFileSync(join(dir, 'a.txt'), 'a\n');
+  writeFileSync(join(dir, '.gitignore'), '.shots/\nnode_modules/\n.proof/\n'); writeFileSync(join(dir, 'a.txt'), 'a\n');
   sh(dir, 'add', '.'); sh(dir, 'commit', '-q', '-m', 'first');
   mkdirSync(join(dir, '.shots'), { recursive: true }); mkdirSync(join(dir, 'node_modules/x'), { recursive: true });
   writeFileSync(join(dir, '.shots/graph-off-desktop.png'), 'png'); writeFileSync(join(dir, '.shots/notes.txt'), 'n');
   writeFileSync(join(dir, 'node_modules/x/logo.png'), 'png');
+  mkdirSync(join(dir, '.proof'), { recursive: true }); writeFileSync(join(dir, '.proof/shot.png'), 'png');
   assert.deepEqual(await hiddenPictures(git, dir), ['.shots/graph-off-desktop.png']);
 });
