@@ -38,6 +38,7 @@ import { tableGrowth, growthText } from '../src/db-growth.mjs';
 import { createApi } from '../src/api.mjs';
 import { npmCli } from '../adapters/npm.mjs';
 import { pressReport, startPress, endPress } from '../src/page-press.mjs';
+import { pressCounts, storedPresses } from '../src/check-presses.mjs';
 import { plantedPress as plantedPagePress } from '../src/page-planted.mjs';
 import { driveBrowser } from '../src/page-planted-drive.mjs';
 import { createMeters } from '../src/meters.mjs';
@@ -165,7 +166,7 @@ const argv = raw.filter((a, i, all) => !(VALUE_FLAGS.has(a) && (all[i + 1] === u
 const parse = () => parseArgs({ args: argv, allowPositionals: true, options: {
   sites: { type: 'string' },
   config: { type: 'string', default: process.env.OF_CONFIG || 'outcome-factory.json' }, by: { type: 'string' }, every: { type: 'string' }, json: { type: 'boolean' }, lifted: { type: 'boolean' }, window: { type: 'boolean' }, release: { type: 'string' }, overhead: { type: 'boolean' }, mark: { type: 'string' }, param: { type: 'string', multiple: true }, schema: { type: 'string' },
-  untyped: { type: 'boolean' }, reports: { type: 'boolean' }, unknown: { type: 'boolean' }, unneeded: { type: 'boolean' }, dir: { type: 'string' }, repo: { type: 'string', multiple: true }, team: { type: 'string' }, since: { type: 'string' }, 'no-service': { type: 'boolean' }, check: { type: 'boolean' }, 'three-counts': { type: 'boolean' }, choice: { type: 'string' }, text: { type: 'string' }, round: { type: 'string' }, counts: { type: 'boolean' }, sheets: { type: 'boolean' }, unnamed: { type: 'boolean' }, 'old-marks': { type: 'boolean' }, 'mac-starts': { type: 'boolean' }, 'idle-waits': { type: 'boolean' }, 'route-order': { type: 'boolean' }, 'here-only': { type: 'boolean' }, unexplained: { type: 'boolean' }, preview: { type: 'boolean' }, unproved: { type: 'boolean' }, console: { type: 'boolean' }, live: { type: 'boolean' }, stream: { type: 'string' }, use: { type: 'string' }, github: { type: 'string' }, public: { type: 'boolean' }, slots: { type: 'string' }, port: { type: 'string' }, https: { type: 'string' }, fix: { type: 'boolean' }, 'judged-numbers': { type: 'boolean' }, 'no-evidence': { type: 'boolean' }, apply: { type: 'boolean' }, list: { type: 'boolean' }, culprits: { type: 'boolean' }, hours: { type: 'string' }, days: { type: 'string' }, keep: { type: 'string' }, shipped: { type: 'boolean' }, 'github-limit': { type: 'string' }, least: { type: 'string' }, canceled: { type: 'boolean' }, cold: { type: 'boolean' }, unsaved: { type: 'boolean' }, repeats: { type: 'boolean' }, typed: { type: 'boolean' }, 'allow-off': { type: 'boolean' }, unchanged: { type: 'boolean' }, 'unread-repeats': { type: 'boolean' }, duplicates: { type: 'boolean' }, terms: { type: 'boolean' }, retry: { type: 'boolean' }, 'no-cause': { type: 'boolean' }, 'moot-waits': { type: 'boolean' }, 'old-waits': { type: 'boolean' }, 'closed-early': { type: 'boolean' }, 'audit-reads': { type: 'boolean' }, 'root-tickets': { type: 'boolean' }, 'stayed-gone': { type: 'boolean' }, why: { type: 'boolean' }, log: { type: 'string' }, help: { type: 'boolean', short: 'h' } } });
+  untyped: { type: 'boolean' }, reports: { type: 'boolean' }, unknown: { type: 'boolean' }, unneeded: { type: 'boolean' }, dir: { type: 'string' }, repo: { type: 'string', multiple: true }, team: { type: 'string' }, since: { type: 'string' }, 'no-service': { type: 'boolean' }, check: { type: 'boolean' }, 'three-counts': { type: 'boolean' }, choice: { type: 'string' }, text: { type: 'string' }, round: { type: 'string' }, counts: { type: 'boolean' }, sheets: { type: 'boolean' }, unnamed: { type: 'boolean' }, 'old-marks': { type: 'boolean' }, 'mac-starts': { type: 'boolean' }, 'idle-waits': { type: 'boolean' }, 'route-order': { type: 'boolean' }, 'here-only': { type: 'boolean' }, unexplained: { type: 'boolean' }, preview: { type: 'boolean' }, unproved: { type: 'boolean' }, console: { type: 'boolean' }, live: { type: 'boolean' }, stream: { type: 'string' }, use: { type: 'string' }, github: { type: 'string' }, public: { type: 'boolean' }, slots: { type: 'string' }, port: { type: 'string' }, https: { type: 'string' }, fix: { type: 'boolean' }, 'judged-numbers': { type: 'boolean' }, 'no-evidence': { type: 'boolean' }, apply: { type: 'boolean' }, list: { type: 'boolean' }, culprits: { type: 'boolean' }, hours: { type: 'string' }, days: { type: 'string' }, keep: { type: 'string' }, shipped: { type: 'boolean' }, 'github-limit': { type: 'string' }, least: { type: 'string' }, canceled: { type: 'boolean' }, cold: { type: 'boolean' }, unsaved: { type: 'boolean' }, repeats: { type: 'boolean' }, typed: { type: 'boolean' }, 'allow-off': { type: 'boolean' }, unchanged: { type: 'boolean' }, 'unread-repeats': { type: 'boolean' }, ended: { type: 'boolean' }, started: { type: 'boolean' }, duplicates: { type: 'boolean' }, terms: { type: 'boolean' }, retry: { type: 'boolean' }, 'no-cause': { type: 'boolean' }, 'moot-waits': { type: 'boolean' }, 'old-waits': { type: 'boolean' }, 'closed-early': { type: 'boolean' }, 'audit-reads': { type: 'boolean' }, 'root-tickets': { type: 'boolean' }, 'stayed-gone': { type: 'boolean' }, why: { type: 'boolean' }, log: { type: 'string' }, help: { type: 'boolean', short: 'h' } } });
 let parsed;
 try { parsed = parse(); } catch (e) {
   const flag = /'([^']+)'/.exec(String(e?.message))?.[1];
@@ -366,7 +367,7 @@ const FORMS = {
   slots: ['slots set <production-mac|railway|this-mac> <n>', 'slots check --three-counts|--counts|--sheets|--unnamed', 'slots check --old-marks|--mac-starts|--unexplained', 'slots check --route-order [--list] --hours <n>','slots check --here-only [--hours n]','slots check --idle-waits [--hours n]', 'slots why', 'slots holds [--json] [--release <text>]'],
   stops: ['stops --repeats|--no-cause|--moot-waits|--old-waits [--hours n]', 'stops --hours <n> --unsaved'],
   faults: ['faults --hours <n> --untyped|--unknown', 'faults --reports [--list]', 'faults --closed-early', 'faults --audit-reads', 'faults --root-tickets', 'faults --stayed-gone'],
-  proof: ['proof audit [--judged-numbers [--list] | --no-evidence [--list]', '  | --standard [--count]]', 'proof convert [--apply]', 'proof shape [--fix]', 'proof scenarios', 'proof waits', 'proof agent-reads --hours <n> --typed|--unchanged|--unread-repeats'],
+  proof: ['proof audit [--judged-numbers [--list] | --no-evidence [--list]', '  | --standard [--count]]', 'proof convert [--apply]', 'proof shape [--fix]', 'proof scenarios', 'proof waits', 'proof agent-reads --hours <n> --typed|--unchanged|--unread-repeats', 'proof presses --ended|--started'],
   service: ['service [install|start|stop|status|uninstall]'],
   schema: ['schema check <file...> [--schema id]'],
   runbook: ['runbook check'],
@@ -1442,6 +1443,19 @@ const commands = {
       if (!flag || !(hours > 0)) return usageError(usageOf(['proof']));
       const db = open(loadConfig(o.config).db);
       try { console.log(flag[1](db, hours)); } finally { db.close(); }
+      return;
+    }
+    // `proof presses --ended|--started`: one number each, the presses of Check now in a row since the last miss (src/check-presses.mjs). A store it cannot read exits 1.
+    if (sub === 'presses') {
+      if (!!o.ended === !!o.started) return usageError(usageOf(['proof']));
+      let db;
+      try {
+        const cfg = loadConfig(o.config);
+        if (!existsSync(cfg.db)) throw new Error(`no database at ${cfg.db}`);
+        db = openReader(cfg.db, 5000);
+        const c = pressCounts(storedPresses(db));
+        console.log(o.ended ? c.ended : c.started);
+      } catch (e) { console.error(`proof presses: cannot read the store: ${String(e?.message ?? e).split('\n')[0]}`); process.exitCode = 1; } finally { db?.close(); }
       return;
     }
     if (sub === 'shape') {

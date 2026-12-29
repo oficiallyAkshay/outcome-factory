@@ -72,7 +72,8 @@ import { removeLineProof } from './proof-remove.mjs';
 import { trialProof } from './proof-trial.mjs';
 import { firstRun } from './proof-first-run.mjs';
 import { picksOf, pickKey } from './proof-pick.mjs';
-import { checkNow } from './proof-read.mjs';
+import { checkPlan, checkNow, readPress } from './proof-read.mjs';
+import { openPress, answered, frontSent, lostPress, markQueued } from './check-presses.mjs';
 import { checkFiling, watchingText, WATCHING } from './filing-check.mjs';
 import { setCounts, putSlots, rowsOf, inForce, usedCounts } from './slot-counts.mjs';
 import { buildRefusal } from './build-findings.mjs';
@@ -318,7 +319,7 @@ function parseUrl(target) {
 
 // A save is confirmed inside this many milliseconds, whatever board work is still running behind it.
 export const SAVE_WAIT_MS = 800;
-export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, pools = [], laneOrder = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], proxy = {}, tailscaleRun = null, pageServer = null, pushFetch = undefined, hooks: hookOpts, repos = null, agent = null, log = console.error, jobs = [], outcomeJob = undefined, tools = integrations(), stream = {}, changes = null, light = null, limits = {}, chatContract = () => null, paused = () => false, onSettings = () => {}, updates = null, githubFor = null, npmSetup = null, commandRun = null, proofRun = null, tracker: trackerOpt = null, rules = {}, browserApps = [], meters = {}, guard = {}, impactReaders = null, windowTimes = null, reportCommands = {}, caller = callerOf, machine = createMeters({ config: meters, guard, base: configFile ? dirname(resolve(configFile)) : process.cwd() }) } = {}) {
+export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, pools = [], laneOrder = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], proxy = {}, tailscaleRun = null, pageServer = null, pushFetch = undefined, hooks: hookOpts, repos = null, agent = null, log = console.error, jobs = [], outcomeJob = undefined, tools = integrations(), stream = {}, changes = null, light = null, limits = {}, chatContract = () => null, paused = () => false, onSettings = () => {}, updates = null, githubFor = null, npmSetup = null, commandRun = null, proofRun = null, proofCtx = {}, pressLimit = undefined, tracker: trackerOpt = null, rules = {}, browserApps = [], meters = {}, guard = {}, impactReaders = null, windowTimes = null, reportCommands = {}, caller = callerOf, machine = createMeters({ config: meters, guard, base: configFile ? dirname(resolve(configFile)) : process.cwd() }) } = {}) {
   // An engine passes the memory it holds (the pause, the layout, the agent, the updater, the meters); a process with only the database passes none.
   // Either way every answer below reads these facts from the record (src/engine-facts.mjs): the engine writes the record before it answers.
   const given = arguments[1] ?? {};
@@ -850,17 +851,40 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       db.wake();
       json(res, 200, { line: l.line, state: 'met', settled: db.lines(params.id).find(x => x.line === l.line).settled });
     } },
-    // The owner's check of one proof now (src/proof-read.mjs checkNow): 200 when code read it (its manual check-in is the last of the
-    // proof view's), 202 when the line is queued for a proof check run; 409 for no proof, met, locked, held, busy, a closed outcome, or a run read while the
-    // engine starts nothing (isPaused: the owner's pause, the capacity wait or the guard).
+    // The owner's check of one proof now (src/proof-read.mjs checkNow, owner 2026-12-22). The press is stored (src/check-presses.mjs) and
+    // answered at once with 202 { read: 'code' | 'queued', press, joined, proof }, for code reads and agent reads; the read then runs in the
+    // background and its press ends with a value or unread with its reason. 409 for no proof, met, locked, held, a closed outcome, or a run read
+    // while the engine starts nothing (isPaused: the owner's pause, the capacity wait or the guard). A second press on a line whose press
+    // has not ended joins it and starts no second read. The front process adds `x-front-at`, the time it got the request.
     // With { count: true } the reading counts as a scheduled one does (it can meet the target, a bad one resets a held count) and moves no
-    // schedule; only the owner asks for it (a build session is refused, 403). A second press while a counted reading runs is 409 busy.
+    // schedule; only the owner asks for it (a build session is refused, 403).
     { method: 'POST', path: '/api/tickets/:id/lines/:line/check', handler: async ({ params, req, res }) => {
       const b = await body(req);
       if (b.count !== undefined && typeof b.count !== 'boolean') throw httpError(400, 'count is true or false');
       if (b.count) await ownerOnly(req, 'asks for a check that counts');
-      const { l } = lineOf(params), r = await checkNow(db, params.id, l, { paused: isPaused(), ctx: { slug: n => repos?.[n]?.github }, count: b.count === true, adapters: { tracker } });
-      json(res, r.read === 'code' ? 200 : 202, { read: r.read, proof: proofLine(params) });
+      const { l } = lineOf(params), count = b.count === true, paused = isPaused();
+      const opts = { paused, ctx: { slug: n => repos?.[n]?.github, ...proofCtx }, count, adapters: { tracker } };
+      const plan = checkPlan(db, params.id, l, opts), frontAt = Number(req.headers['x-front-at']);
+      const { press, joined } = openPress(db, params.id, l, { count, held: !!paused || plan.scheduled === true, frontAt: Number.isFinite(frontAt) && frontAt > 0 ? frontAt : null });
+      if (!joined) {
+        if (plan.read === 'code') readPress(db, press, { ...opts, limit: pressLimit });
+        else { markQueued(db, press.id); if (!plan.scheduled) await checkNow(db, params.id, l, opts); }
+      }
+      answered(db, press.id);
+      json(res, 202, { read: plan.read, press: press.id, joined, proof: proofLine(params) }, { 'x-press': press.id });
+    } },
+    // The front process tells the engine when it sent a press's answer, and stores the check request it cut or refused as a lost press.
+    { method: 'PUT', path: '/api/check-presses/:id/sent', handler: async ({ params, req, res }) => {
+      await ownerOnly(req, 'stores a press time');
+      const b = await body(req);
+      if (!frontSent(db, params.id, Number(b.at))) throw httpError(404, 'no such press');
+      json(res, 200, { ok: true });
+    } },
+    { method: 'POST', path: '/api/check-presses/lost', handler: async ({ req, res }) => {
+      await ownerOnly(req, 'stores a lost press');
+      const b = await body(req);
+      if (typeof b.outcome !== 'string' || !Number.isInteger(b.line)) throw httpError(400, 'a lost press names its outcome and line');
+      json(res, 200, { press: lostPress(db, b) });
     } },
     // The ticket a chat proposes, filed under this proof's line through the one ticket door (POST /api/filing): { ticket: { title, repo, body,
     // done[] } }. The line is this one, never the proposal's. Owner only. The door's own faults come back as 422 with their words.
