@@ -456,3 +456,23 @@ test('an app-managed update installs the optional dependencies beside the new ve
     assert.equal(existsSync(join(home, '0.2.0', 'node_modules', 'puppeteer-core', 'package.json')), !fail);
   }
 });
+
+test('packed notes answer from the package with no network: every entry up to the installed version, each with its svg', async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { packedNotes, packedPicture } = await import('../src/update.mjs');
+  const root = mkdtempSync(join(tmpdir(), 'packed-'));
+  const link = (tag, n) => `https://github.com/o/r/releases/download/${tag}/${n}`;
+  const e = (version, n) => ({ version, date: '2026-12-01', title: `Note ${n}`, sentence: `Sentence ${n}`, picture: link(`v${version}`, `${n}.svg`) });
+  mkdirSync(join(root, 'notes'), { recursive: true });
+  writeFileSync(join(root, 'notes', 'notes.json'), JSON.stringify({ entries: [e('0.3.0', 'c'), e('0.2.0', 'b'), e('0.1.0', 'a')] }));
+  for (const [v, n] of [['0.3.0', 'c'], ['0.2.0', 'b']]) { mkdirSync(join(root, 'notes', 'pictures', `v${v}`), { recursive: true }); writeFileSync(join(root, 'notes', 'pictures', `v${v}`, `${n}.svg`), `<svg id="${n}"/>`); }
+  const got = packedNotes({ root, version: '0.2.0' });
+  assert.deepEqual(got.entries.map(x => x.version), ['0.2.0', '0.1.0'], 'a note never shows before its feature is installed');
+  assert.equal(got.entries[0].svg, '<svg id="b"/>');
+  assert.equal('svg' in got.entries[1], false, 'a picture the package lacks is left out, not invented');
+  assert.equal(packedPicture('v0.3.0', 'c.svg', { root }).toString(), '<svg id="c"/>');
+  assert.equal(packedPicture('..', 'c.svg', { root }), null);
+  assert.equal(packedNotes({ root: join(root, 'none') }), null, 'a checkout holds no feed');
+});

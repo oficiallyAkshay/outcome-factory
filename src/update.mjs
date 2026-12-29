@@ -101,6 +101,26 @@ export async function notePicture(tag, name, { repo = REPO, fetchImpl = outFetch
   return data;
 }
 
+// The notes the installed package holds (notes/notes.json and notes/pictures/<tag>/<name>, made by scripts/release-notes.mjs before
+// the package is packed): only the entries up to the installed version, each with `svg`, the text of its picture. Read from disk with
+// no network. Null when the package holds no feed (a checkout, or a version released before the notes were packed).
+export function packedNotes({ root = ROOT, version = VERSION } = {}) {
+  let feed;
+  try { feed = JSON.parse(readFileSync(join(root, 'notes', 'notes.json'), 'utf8')); } catch { return null; }
+  if (validate('notes', feed).length) return null;
+  const entries = feed.entries.filter(e => compare(e.version, version) <= 0).map(e => {
+    const m = typeof e.picture === 'string' ? e.picture.match(/\/releases\/download\/([^/]+)\/([^/]+)$/) : null;
+    if (!m || !/^[\w.-]{1,64}$/.test(m[1]) || !/^[\w.-]{1,200}\.svg$/.test(m[2]) || /^\.+$/.test(m[1])) return e;
+    try { return { ...e, svg: readFileSync(join(root, 'notes', 'pictures', m[1], m[2]), 'utf8') }; } catch { return e; }
+  });
+  return { entries };
+}
+// A packed picture by release tag and file name, as bytes; null when the package holds none.
+export function packedPicture(tag, name, { root = ROOT } = {}) {
+  if (!/^[\w.-]{1,64}$/.test(tag) || /^\.+$/.test(tag) || !/^[\w.-]{1,200}\.svg$/.test(name)) return null;
+  try { return readFileSync(join(root, 'notes', 'pictures', tag, name)); } catch { return null; }
+}
+
 // The entries of a feed newer than a version (all when since is null), newest first.
 export const notesSince = (feed, since = null) =>
   (feed?.entries ?? []).filter(e => since === null || compare(e.version, since) > 0).sort((a, b) => compare(b.version, a.version));

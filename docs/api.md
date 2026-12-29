@@ -503,10 +503,10 @@ A note may also carry `spot`: `{ picture, x, y, w, h }`, a picture of the open q
 notes, newest first, with only the entries of versions newer than `since`. Without `since`, every entry. No entry has an
 audience: an older feed's `audience` is dropped when the engine reads it. Each entry holds `version`,
 `date`, `title` (2 to 6 words on what the user can now do; every entry has one), `sentence` (the note, one sentence), `picture` (an https link to its drawn
-picture, which never moves; absent when it has none) and `steps` (an older entry's in-app walkthrough: a list of `{ target, text, until? }`; a new
+picture, which never moves; absent when it has none), `svg` (the text of that svg file, from the installed package; absent when the package holds none) and `steps` (an older entry's in-app walkthrough: a list of `{ target, text, until? }`; a new
 entry has none). An older feed is read in this shape: its `line` is the
 sentence, a still is the picture, and a motion is dropped.
-The app keeps the version it last showed and sends it as `since`, so it shows what is new since it was last opened. The engine reads
+The app keeps the version it last showed and sends it as `since`, so it shows what is new since it was last opened. The release packs the feed and the svg of every entry into the package (`notes/`), so a fresh install answers from disk with no network, and only entries up to the installed version. A checkout or an older install reads
 the feed from `releases/latest/download/notes.json` of the repository it updates from and keeps a good read 5 minutes. No release
 or no feed answers an empty list; a `since` that is not a version is `400`, a failed read `502`, an engine with no updater `409`.
 
