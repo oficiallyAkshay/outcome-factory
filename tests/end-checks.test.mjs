@@ -231,6 +231,17 @@ test('noFindingsNote: a plain "no findings" is noted', () => {
 });
 
 const underOutcome = db => { db.upsertTicket({ id: 'O-1', source: 'test', title: 'Outcome', body: '## Done when\n- It works', job: 'review', intent: 'open' }); db.upsertTicket({ id: 'T-1', source: 'test', parent: 'O-1' }); };
+test('undoneBack: a design run is asked to finish the open parts of its ticket from its build, never before', async () => {
+  const design = JSON.parse(readFileSync(new URL('../template/runbooks/design.json', import.meta.url), 'utf8'));
+  const got = async id => {
+    const { c, db } = mk({ runbook: design, step: design.steps.find(s => s.id === id), out: { status: 'done', result: 'ok', leftOut: [{ part: 'The load test', state: 'new' }] } });
+    db.upsertTicket({ id: 'T-1', source: 'test', title: 'T' });
+    return entry('undoneBack')(c);
+  };
+  for (const id of ['brief', 'draw', 'review', 'final']) assert.deepEqual(await got(id), GO, id);
+  assert.match((await got('build')).back.key, /^undone:/);
+});
+
 test('undoneBack: a new part of the Done when goes back once to finish it', async () => {
   const { c, db } = mk({ out: { status: 'done', result: 'r', leftOut: [{ part: 'the second settings page', line: 1, state: 'new', repo: 'app' }] } });
   underOutcome(db);
