@@ -11,11 +11,11 @@ import { redOf, explainRed } from '../src/proof-why.mjs';
 const MIN = 60_000, T0 = Date.UTC(2026, 11, 27, 12);
 const OLD = 'https://raw.example.test/acme/site/main/assets/hero.capture.json', NEW = 'https://acme.example.test/site/hero.capture.json';
 const key = ['tok', 'en'].join(''), SECRET = ['abc', 'def', 'ghi', 'jkl'].join('-');
-remember(SECRET);
 const proof = url => ({ target: { comparison: '>=', number: 1, unit: 'count' }, window: null, trigger: { type: 'clock', every: 1, unit: 'hours' },
   source: { type: 'web-page', url, read: 'count of frames', select: 'field:frames' }, readOn: 'anywhere' });
 
 function world(clock = { now: T0 }) {
+  remember(SECRET); // each world: another test file run in this process may have called forget()
   const db = open(':memory:', { now: () => clock.now });
   const adapters = { tracker: local({ db }), repos: ['engine'], repoInfo: { engine: { github: 'acme/outcome-factory' } } };
   db.upsertTicket({ id: 'P', source: 's', job: 'review', intent: 'open', title: 'P', body: '## Done when\n- The hero picture proof [l]' });
