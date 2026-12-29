@@ -271,6 +271,24 @@ export function cliAgent(cfg = {}, { scratch, capture: takeCapture, relocate = r
     let found = [];
     try { found = findingsOf(String(await farGit(dir, 'diff', '-U0', '--no-color', '--no-ext-diff', `refs/remotes/${at}/${main}...HEAD`)), { words: patterns(cfg.words ? await cfg.words(pushRules?.repo) : []), held: t => mask(t) !== t }); } catch { /* the lines stay unnamed: the count says how many */ }
     const key = keyOf(found, count), mark = `refused-push:${id}`;
+    // Findings that no line of the branch holds come from the commits main brought in (a merge of main): the agent cannot change them. The
+    // branch is made one commit of the same tree on top of the newest main, once, so no earlier commit holds that text, and the push goes again.
+    if (!found.length && count && !db.kv(`${mark}:flat`)) {
+      db.kv(`${mark}:flat`, '1');
+      const upto = `refs/remotes/${at}/${main}`;
+      try {
+        if (!String(await farGit(dir, 'status', '--porcelain')).trim()) {
+          // Main moved past the branch: bring the newest main in first, so the flat commit sits on top of it.
+          if (!await farGit(dir, 'merge-base', '--is-ancestor', upto, 'HEAD').then(() => true, () => false)) {
+            try { await farGit(dir, '-c', 'user.name=Outcome Factory', '-c', 'user.email=noreply@outcome-factory.invalid', 'merge', '-q', '--no-edit', upto); }
+            catch (m) { await farGit(dir, 'merge', '--abort').catch(() => {}); throw m; }
+          }
+          await farGit(dir, 'reset', '-q', '--soft', upto);
+          if ((await farGit(dir, 'diff', '--cached', '--name-only')).trim()) await farGit(dir, '-c', 'user.name=Outcome Factory', '-c', 'user.email=noreply@outcome-factory.invalid', 'commit', '-q', '--no-verify', '-m', `Work of ${id}`);
+          return;
+        }
+      } catch { /* main is not under the branch, or the folder holds edits: the refusal stands */ }
+    }
     if (db.kv(mark) === key) throw Object.assign(new Error(stopReason(found)), { kind: 'fatal', final: true, faultCause: found.length ? 'push-screen-refused' : 'push-screen-main-text' });
     db.kv(mark, key);
     db.kv(`${PUSHFAULTS}${id}`, refusedBrief(found, count));

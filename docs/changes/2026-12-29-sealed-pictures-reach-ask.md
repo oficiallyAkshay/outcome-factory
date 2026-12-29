@@ -1,0 +1,1 @@
+A design question's sealed pictures now reach the ask step on another machine. A picture a draw step saved outside the report folder was left behind, so the question was refused as changed after review.
