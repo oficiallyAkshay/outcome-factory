@@ -281,6 +281,9 @@ export function createWatcher(db, { view = rows => rows, label = () => null, max
   return {
     // State that is no row (pause, lane layout or mode, a config reload) changed: send `config` with a new number from the one
     // counter, then `board`, so a client reloads the views that depend on it. Rows already waiting go first, so the ids stay in order.
+    // A read worked the whole list out again (a clock time fell due, a kept row aged): the rows it moved go to the windows now, not at the
+    // next catch-up, so a full read made at once after it is no different from the rows the windows hold.
+    built() { if (clients.size && held?.holding && isOn()) schedule(); },
     config() { signal(change => frame(change, 'config', { change }) + (held?.holding && isOn() ? movedText(change) : frame(change, 'board', { change })) + frame(change, 'throughput', { change })); },
     // A work stream's layout was written: send `layout` naming the stream, so a client reloads that stream's layout.
     layout(stream) { signal(change => frame(change, 'layout', { change, stream })); },
@@ -542,6 +545,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     const moved = [...due].filter(id => rows.has(id) && !touched.has(id) && JSON.stringify(rows.get(id).row) !== JSON.stringify({ ...keep.rows.get(id).row, ...cheapOf(rows.get(id).row) }));
     if (moved.length) noteCatchup(at, moved);
     rowKeep = { change, L, paused, rows };
+    watcher.built();
     return ctx.list;
   };
   // A page of the list as sent, kept with the memo: the pages and the windows that read the board after one change send the same
