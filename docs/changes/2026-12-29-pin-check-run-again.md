@@ -1,0 +1,1 @@
+A Spillproof pin pull request that stays blocked because a required check died before any step ran is now repaired. The hourly pin step runs each failed first-attempt check run of the pin branch again, once, and names the pull request in the alarm only when the check fails again.
