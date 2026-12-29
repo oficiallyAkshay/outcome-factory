@@ -453,7 +453,8 @@ export const checkSite = a => (a?.address && a.signedIn ? { address: a.address, 
 // The agent environment, starting the browser when it is set to be started.
 // A run with no browser need starts none: it only learns of one already running (or why there is none).
 export async function startedEnv(browser, deps, { need = true } = {}) {
-  if (!need) return browserEnv(browser?.profileDir ? workerOf(browser, deps?.home) : browser, deps);
+  // A run with no browser need gets no address of the shared browser, and no reason either: it has nothing to attach to.
+  if (!need) return {};
   // The routine check (src/browser-health.mjs) closes the browser to new runs while one of its parts 3 to 6 fails: the run waits and starts again.
   const closed = deps?.ignoreClosed ? null : closedWhy(browser, deps);
   if (closed) throw down(`the hourly check closed it until it passes: ${closed}`);

@@ -359,7 +359,7 @@ test('a run with no browser need starts no browser; a missing Chrome for Testing
   const home = mk(join(tmpdir(), 'of-b-')); const { st, deps } = fake(home);
   try {
     const r = await startedEnv(withApp(home), deps, { need: false });
-    assert.ok(r.OF_BROWSER_ERROR); assert.equal(st.starts, 0);
+    assert.deepEqual(r, {}, 'no address of the shared browser and no reason: it has nothing to attach to'); assert.equal(st.starts, 0);
     deps.chrome = () => null;
     await assert.rejects(startedEnv(withApp(home), deps), e => e.browserDown === true && /not installed/.test(e.message));
     assert.equal(st.starts, 0);
