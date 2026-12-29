@@ -129,6 +129,14 @@ for (const step of ['review', 'final']) {
   });
 }
 
+for (const step of ['review', 'final']) test(`a ${step} that found a fault sends it to the drawing at once, also with a check not run`, async () => {
+  const both = { ...fail(at('settings', 'another accent colour')), notRun: ['contrast, skipped because of the fault'] };
+  const w = rig(step === 'review' ? { reviews: [both, PASS] } : { finals: [both, PASS] });
+  await w.go();
+  assert.deepEqual(w.helpers(2).map(c => c.kind), ['draw:settings']);
+  assert.ok(w.db.openQuestion('D'));
+});
+
 test('the code steps refuse a check that did not run and a missing final pass, with an error that is not sent back', () => {
   const db = open(':memory:'), outputs = { draw: { design: DRAW }, review: { design: PASS } };
   const refused = e => e.final && !e.reask && /required check not run|final pass .* did not run/.test(e.message);
