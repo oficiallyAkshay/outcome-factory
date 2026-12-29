@@ -99,7 +99,7 @@ const lessonView = ({ runs, scope, ...l }) => { const [kind, name] = scope.split
 
 const UI_TICKET_FIELDS = ['id', 'title', 'body', 'repo', 'job', 'parent', 'blockers', 'rank', 'kind', 'intent', 'line'];
 // Raise it, with info.version in docs/openapi.json, when a route is added or changes: a page names the lowest API it needs.
-const API_VERSION = '0.21.0';
+const API_VERSION = '0.22.0';
 
 // What changed in a versioned document since the version the owner read: `since` is { whole: 'first' | 'most' } for the whole file, or
 // { from, changes, removed } against the last read version older than this one (src/file-changes.mjs).
@@ -113,9 +113,12 @@ function sinceRead(db, ticket, a) {
 
 // A question's body as every read gives it: the replaced attachments marked, and the page's address (never stored: it names this
 // engine's port). The one place both reads (a ticket's entries and the question list) dress a question.
-function dressQuestion(db, ticket, b, port) {
+// `preview`: the state of the running preview of the question's commit, on a ticket's read only (the question list is kept by the front
+// process until the board changes, and a preview moves without a change).
+function dressQuestion(db, ticket, b, port, preview = null) {
   const o = b.attachments ? { ...b, attachments: withReplaced(db, ticket, b.attachments).map(a => sinceRead(db, ticket, a)) } : b;
-  return o.page?.id ? { ...o, page: { ...o.page, url: pageUrl(o.page, port, pageName(db, ticket, o.page)) } } : o;
+  const p = o.preview && preview ? { ...o, preview: { ...o.preview, ...preview, ...(preview.output && { output: preview.output.join('\n') }) } } : o;
+  return p.page?.id ? { ...p, page: { ...p.page, url: pageUrl(p.page, port, pageName(db, ticket, p.page)) } } : p;
 }
 
 function page(url, max) {
@@ -349,6 +352,11 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     const round = Number(params.round), q = db.entries(params.ticket, 'question').find(e => e.round === round)?.body;
     if (!q) throw httpError(404, 'no question in that round');
     return { round, commit: q.preview?.commit };
+  };
+  // The state of a running preview, or null. A read counts as use, so a preview whose question is on the screen does not stop.
+  const previewNow = (ticket, round) => {
+    if (live) { previews.keep(ticket, round); syncEngine(); }
+    return facts().previews?.[`${ticket}:${round}`] ?? null;
   };
   const labelOf = labeler(db); // a step's runbook label
   const record = id => { const r = db.runRecord(id); return r && { ...r, steps: r.steps.map(x => ({ ...x, label: labelOf(x.run, x.id) })) }; };
@@ -755,7 +763,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       // An outcome's lines each carry why nothing of them runs (src/filing-check.mjs); one that fails the check says "Not fully filed".
       const check = lines.length && placeCtx().isHead(t) ? filingOf(t) : null, why = new Map((check?.lines ?? []).map(l => [l.line, l.reason]));
       const filing = check && !check.ok ? { text: check.text, lines: check.atFault } : null;
-      json(res, 200, { ...placed([t])[0], lines: lines.map(l => { const r = why.get(l.line) ?? null; return { ...l, reason: r?.code === WATCHING ? { ...r, text: watchingText(l, l.typedProof?.next) } : r }; }), ...(check && { filing }), entries: db.entries(params.id).map(e => e.kind === 'question' && e.body ? { ...e, body: dressQuestion(db, params.id, e.body, port) } : e), runs: db.runsOf(params.id) });
+      json(res, 200, { ...placed([t])[0], lines: lines.map(l => { const r = why.get(l.line) ?? null; return { ...l, reason: r?.code === WATCHING ? { ...r, text: watchingText(l, l.typedProof?.next) } : r }; }), ...(check && { filing }), entries: db.entries(params.id).map(e => e.kind === 'question' && e.body ? { ...e, body: dressQuestion(db, params.id, e.body, port, e.body.preview ? previewNow(params.id, e.round) : null) } : e), runs: db.runsOf(params.id) });
     } },
     // One line's typed proof (its number or key): GET reads it as typedView gives it; PUT saves { proof, by } through the one proof
     // writer, the filing check's faults first (400), and a loosening only from the owner (by "owner"; 403 owner_only from anyone else).
@@ -1257,12 +1265,18 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     { method: 'POST', path: '/api/questions/:ticket/:round/preview', handler: async ({ params, res }) => { const { round, commit } = previewOf(params); json(res, 200, await previews.start(params.ticket, round, commit)); } },
     { method: 'GET', path: '/api/questions/:ticket/:round/preview', handler: ({ params, res }) => {
       const { round } = previewOf(params);
-      if (live) { previews.keep(params.ticket, round); syncEngine(); }
-      const v = facts().previews?.[`${params.ticket}:${round}`];
+      const v = previewNow(params.ticket, round);
       if (!v) throw httpError(404, 'no preview is running for this question');
       json(res, 200, v);
     } },
     { method: 'DELETE', path: '/api/questions/:ticket/:round/preview', handler: ({ params, res }) => { const { round } = previewOf(params); json(res, 200, previews.stop(params.ticket, round)); } },
+    // The same start and stop as the app calls them: by the ticket, for the round in the body, or for the open question with none.
+    ...[['POST', ({ ticket, round, commit }) => previews.start(ticket, round, commit)], ['DELETE', ({ ticket, round }) => previews.stop(ticket, round)]].map(([method, act]) => ({
+      method, path: '/api/tickets/:id/preview', handler: async ({ params, req, res }) => {
+        const b = await body(req), ticket = params.id;
+        json(res, 200, await act({ ticket, ...previewOf({ ticket, round: b.round ?? db.openQuestion(ticket)?.round }) }));
+      },
+    })),
     { method: 'GET', path: '/api/runs', handler: ({ url, res }) => {
       const { limit, offset } = page(url, 200);
       const { rows, total } = db.page('runs', { limit, offset });
@@ -1819,7 +1833,9 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
   // The page at `id` answers GET and HEAD for the files of its manifest, with byte ranges (a video does not play in WebKit without them).
   function servePage(req, res, p, id) {
     const plain = (code, text) => { res.writeHead(code, { 'content-type': 'text/plain; charset=utf-8' }); res.end(text); };
-    const here = /^(::1|127\.0\.0\.1|::ffff:127\.0\.0\.1)$/.test(req.socket.remoteAddress ?? '');
+    // Behind the front process a request comes over a local socket, which has no address: only this machine can reach that socket, and
+    // the front listens on 127.0.0.1 alone and passes a proxy's headers on, so the check below still refuses a proxied request.
+    const from = req.socket.remoteAddress, here = from === undefined || /^(::1|127\.0\.0\.1|::ffff:127\.0\.0\.1)$/.test(from);
     if (!here || Object.keys(req.headers).some(k => PROXY_HEADER.test(k))) return plain(403, 'a page opens only on the engine machine');
     if (req.method !== 'GET' && req.method !== 'HEAD') return plain(405, 'method not allowed');
     const page = pageOf(db, id);

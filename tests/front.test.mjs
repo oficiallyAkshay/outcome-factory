@@ -4,6 +4,8 @@ import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer, request } from 'node:http';
+import { execFileSync } from 'node:child_process';
+import { keepPage } from '../src/pages.mjs';
 import { open } from '../src/db.mjs';
 import { createApi } from '../src/api.mjs';
 import { createFront } from '../src/front.mjs';
@@ -20,10 +22,10 @@ const call = (port, path, { method = 'GET', headers = {}, body } = {}) => new Pr
 });
 const auth = { authorization: `Bearer ${TOKEN}` };
 
-async function rig({ stall = false, silentMs, probeMs } = {}) {
+async function rig({ stall = false, silentMs, probeMs, api: apiOpts = {} } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'of-front-')), socket = join(dir, 'engine.sock'), file = join(dir, 'board.db');
   const db = open(file);
-  const api = createApi(db, { token: TOKEN });
+  const api = createApi(db, { token: TOKEN, ...apiOpts });
   let hold = null; // the engine's thread held: a request waits until it is let go
   const wrapped = createServer((req, res) => { if (hold) hold.then(() => api.emit('request', req, res)); else api.emit('request', req, res); });
   await listen(wrapped, [socket]);
@@ -214,4 +216,48 @@ test('an engine that hangs is noticed in seconds: reads keep answering, a save i
     assert.equal(back.status, 200, 'the same window reads again with no reload');
     assert.equal(r.front.engineAway(), 0);
   } finally { await r.stop(); }
+});
+
+test('Open page works through the front process, and a proxied page request is still refused', async () => {
+  const r = await rig(), dir = mkdtempSync(join(tmpdir(), 'of-front-page-'));
+  try {
+    writeFileSync(join(dir, 'look.html'), '<title>Look</title>');
+    const { page } = keepPage(r.db, dir, { path: 'look.html', title: 'Look' });
+    r.db.upsertTicket({ id: 'P-1', source: 's', title: 'Look', job: 'build', intent: 'open' });
+    r.db.addEntry({ ticket: 'P-1', kind: 'question', key: 'q1', round: 1, body: { text: 'Take it?', page } });
+    const press = JSON.parse((await call(r.port, '/api/tickets/P-1/page/press', { method: 'POST', headers: { ...auth, 'content-type': 'application/json' }, body: '{"round":1}' })).body);
+    assert.equal(press.ok, true, press.reason);
+    const { host, pathname } = new URL(press.url);
+    const shown = await call(r.port, pathname, { headers: { host } });
+    assert.deepEqual([shown.status, shown.body], [200, '<title>Look</title>']);
+    assert.equal((await call(r.port, pathname, { headers: { host, 'x-forwarded-for': '192.0.2.9' } })).status, 403);
+  } finally { await r.stop(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('Start preview as the app calls it, through the front process: the ticket says starting, ready with its address, failed, or nothing after a stop', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-front-site-')), git = (...a) => execFileSync('git', ['-C', dir, '-c', 'user.name=T', '-c', 'user.email=noreply@example.invalid', '-c', 'commit.gpgsign=false', ...a]).toString().trim();
+  git('init', '-q', '-b', 'main');
+  writeFileSync(join(dir, 'server.mjs'), "import { createServer } from 'node:http'; createServer((q, s) => s.end('the site')).listen(process.env.PORT, '127.0.0.1');");
+  git('add', '.'); git('commit', '-q', '-m', 'one');
+  const commit = git('rev-parse', 'HEAD'), web = { path: dir, github: 'o/web', preview: { command: 'node server.mjs', startSeconds: 20 } };
+  const r = await rig({ api: { repos: { web }, machine: { read: async () => ({ thermal: { state: 'cool' } }) } } });
+  const send = (method, body) => call(r.port, '/api/tickets/P-1/preview', { method, headers: { ...auth, 'content-type': 'application/json', 'content-length': JSON.stringify(body).length }, body: JSON.stringify(body) });
+  const now = async () => JSON.parse((await call(r.port, '/api/tickets/P-1', { headers: auth })).body).entries.find(e => e.kind === 'question').body.preview;
+  const settled = async () => { for (let i = 0; i < 300; i++) { const p = await now(); if (p.state !== 'starting') return p; await new Promise(k => setTimeout(k, 50)); } throw new Error('still starting'); };
+  try {
+    r.db.upsertTicket({ id: 'P-1', source: 's', title: 'Site', job: 'build', intent: 'open', repo: 'web' });
+    r.db.addEntry({ ticket: 'P-1', kind: 'question', key: 'q1', round: 1, body: { text: 'Take it?', preview: { commit } } });
+    assert.deepEqual(await now(), { commit });
+    assert.equal((await send('POST', { round: 1 })).status, 200);
+    const ready = await settled();
+    assert.equal(ready.state, 'ready');
+    assert.equal(await (await fetch(ready.url)).text(), 'the site');
+    assert.equal((await send('DELETE', {})).status, 200); // the app names no round when it stops one
+    assert.deepEqual(await now(), { commit });
+    web.preview = { command: 'echo one; echo two; exit 3' };
+    assert.equal((await send('POST', { round: null })).status, 200);
+    const failed = await settled();
+    assert.equal(failed.state, 'failed'); assert.equal(failed.output, 'one\ntwo');
+    assert.equal((await send('POST', { round: 9 })).status, 404);
+  } finally { await r.stop(); rmSync(dir, { recursive: true, force: true }); }
 });
