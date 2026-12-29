@@ -90,6 +90,29 @@ Pool Shark releases several times a day, so the image does not hold it. Each Lin
 
 A Mac does not do this: it installs the pinned commit.
 
+## Configuration repositories
+
+A machine can keep the latest main of private repositories that hold rules and skills, and jobs run them from those files. The image and this repository name none of them: the list is a setting of the machine. With the list unset or empty the feature is off.
+
+The list is a JSON array, one entry for each repository:
+
+```json
+[{ "address": "example/rules" }, { "address": "example/skillset", "skills": ["craft/lettering"], "needs": ["design"] }]
+```
+
+- `address`: `owner/name`. The copy is the folder `<home>/.outcome-factory/pins/<name>`.
+- `skills` (optional): paths in the repository. On a Linux cell each is linked as `~/.claude/skills/<last part of the path>`.
+- `needs` (optional): kinds of work that must not run unless this repository is current.
+
+On a Linux cell the list is the variable `CELL_CONFIG_REPOS`. On a Mac it is the setting `configRepos` of `config.json`.
+
+- Each copy is a real folder, has no git remote and is read only. A new commit is fetched beside it and swapped in whole.
+- A failure is tried once more after 3 seconds. A second failure keeps the older files, and the next update tries again. Nothing is counted.
+- A Linux cell runs a small root step for it (`receiver/start.sh` runs `receiver/config-repos.mjs`). The copies are root's, so a job reads them and cannot change them. The step installs them at the start, then updates when the receiver asks over a socket. The receiver asks before a job starts when no other job runs; with jobs running nothing is swapped, and the receiver only checks that main has not moved. A step that is gone or silent for 60 seconds counts as a failed update.
+- A Mac updates in the receiver itself, before each job and every 30 minutes, also while jobs run. It touches only the listed folders. It links no skills.
+- A job sent with `needs` (client flag `--needs design`) is refused with status 503 and code `config-behind` when a listed repository for that need is not current. Every other job runs on the older files.
+- `/health` shows `config` as `{ "1": { "commit", "current" } }`, by place in the list, because it needs no token. The sheet shows the same by repository name. A fault here never makes `/health` answer 503.
+
 ## Spillproof at start
 
 Spillproof is the leak check that screens a push to a public repository. Each Linux cell clones it with git when it starts, at the same time as the Pool Shark install and before it opens its port.

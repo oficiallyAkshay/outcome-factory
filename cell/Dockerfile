@@ -41,6 +41,12 @@ RUN printf '<h1>ok</h1>' > /tmp/probe.html \
 RUN mkdir /home/node/.spillproof && ln -s /opt/spillproof/current /home/node/.spillproof/scanner \
 	&& chown root:node /home/node && chmod 1775 /home/node
 ENV SPILLPROOF_CLI=/opt/spillproof/current/bin/spillproof.mjs SPILLPROOF_HOME=/var/lib/poolshark/spillproof
+# The configuration repositories (receiver/config-repos.mjs) are copied by a root step: the folder of the copies is root's, so a job reads
+# them and cannot change or replace them, and git lets the cell user read those folders. The skills folder takes the user's own files,
+# and root's links in it stay.
+RUN mkdir -p /home/node/.outcome-factory/pins /home/node/.claude/skills && chown node:node /home/node/.claude \
+	&& chown root:node /home/node/.outcome-factory /home/node/.claude/skills && chmod 1775 /home/node/.outcome-factory /home/node/.claude/skills \
+	&& git config --system --add safe.directory '/home/node/.outcome-factory/pins/*'
 # gitleaks, checked against its published sha256.
 RUN curl -fsSL -o /tmp/gitleaks.tar.gz "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" \
 	&& echo "${GITLEAKS_SHA256}  /tmp/gitleaks.tar.gz" | sha256sum -c - \

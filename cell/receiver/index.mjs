@@ -1,12 +1,15 @@
 // The job service of a cell: a client sends a job, this machine runs it with `poolshark run`, which picks the Claude account.
 //
-//   GET  /health   no auth: { ok, draining, cell, version, poolshark?, spillproof?, slots, callSlots }, the versions taken at start; 503 with `failed` when the cell cannot work
+//   GET  /health   no auth: { ok, draining, cell, version, poolshark?, spillproof?, config?, slots, callSlots }, the versions taken at start; 503 with `failed` when the cell cannot work
+//                  config, only with a list of configuration repositories (./config-repos.mjs): { "1": { commit, current } }, by place in the list and with no name
 //                  slots and callSlots: { limit, inUse }; callSlots is null when calls share the slots of the other jobs
 //   GET  /version  no auth: { cell, version, protocol, callOptions, waits: true }, callOptions the options of /run it honours for a call
-//   POST /run      { jobId?, kind, prompt, model?, timeoutMin?, repo?, address?, branch?, permissionMode?, detach?, steps?, caller?, parent?, words?, maxTokens?, textOnly? }
+//   POST /run      { jobId?, kind, prompt, model?, timeoutMin?, repo?, address?, branch?, permissionMode?, detach?, steps?, caller?, parent?, words?, maxTokens?, textOnly?, needs? }
 //                  address: the repository to clone, owner/name; without it `repo` is looked up in the machine's own list (CELL_REPOS)
 //                  maxTokens (1 or more) and textOnly (true): for a call only, given to `poolshark run` as --max-tokens and --text-only
 //                  detach: 202 { jobId, status: "queued" }; else 200 { jobId, lane, account, exitCode, result, ... }
+//                  needs: the kind of work, such as design: with a listed repository for it that is not current the job is not taken,
+//                  503 { code: "config-behind", error: "config-behind: ..." }
 //                  409 { seen } the caller's own jobId is known: the job was taken before; 409 { wordsWanted } asks for the private hash list; 429 at capacity (after a wait for a slot); 503 { draining }
 //                  429's error: at capacity: <used> of <slots> slots busy [<caller> <seconds>s[ stopping], ...]: who holds the slots and for how long, never a word of a brief
 //   GET  /jobs/<id>[?hold=<s>&steps=<n>]   202 while it runs (held until it ends or a step past n), then the stored answer
@@ -17,7 +20,7 @@
 //   POST /command { press, canon, n, idleMs? }: one command of a question the owner pressed to run; the step runs here and its answer is held until it ends:
 //                  200 { ok, code, output, reason?, stopped? }; 403 with no press of the owner, a press the engine did not sign, an old press or
 //                  commands that are not the ones the press names; the request closing stops the step with its whole process group
-//   GET  /repos, /room (with slots and callSlots, as /health), /sheet
+//   GET  /repos, /room (with slots and callSlots, as /health), /sheet (config by repository name)
 // A job with no `repo` is a call: it works in an empty folder of its own. With config.callSlots set, calls have slots and a line of their own.
 // Every route but /health and /version needs the bearer token. Every refusal is { ok: false, error }.
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
@@ -31,6 +34,7 @@ import { NEVER_A_KEY } from './keys.mjs';
 import { LIST_HEADER } from './screen.mjs';
 import { globalShapes } from '../../src/credential-shapes.mjs';
 import { runStep, argvOf, childEnv, pressFault, cleanText, IDLE_MS } from './command.mjs';
+import { validNeed } from './config-repos.mjs';
 
 export const MAX_BODY_BYTES = 2 * 1024 * 1024;
 export const RETRY_AFTER_S = 30;
@@ -112,6 +116,7 @@ export function bodyError(body, repos) {
 	for (const [name, v] of [['caller', caller], ['parent', parent]]) if (v !== undefined && !(typeof v === 'string' && NAME_RE.test(v))) return refuse(400, `${name} must be a short name`);
 	if (maxTokens !== undefined && !(Number.isSafeInteger(maxTokens) && maxTokens >= 1)) return refuse(400, 'maxTokens must be a whole number, 1 or more');
 	if (textOnly !== undefined && textOnly !== true) return refuse(400, 'textOnly must be true when it is given');
+	if (body.needs !== undefined && !validNeed(body.needs)) return refuse(400, 'needs must be a short name, such as design');
 	if ((repo === undefined) !== (branch === undefined)) return refuse(400, 'repo and branch go together');
 	if (address !== undefined) {
 		if (!validAddress(address)) return refuse(400, 'address must be the owner/name of a GitHub repository', { code: 'bad-address' });
@@ -141,10 +146,11 @@ export function runArgs(body, dir) {
 /**
  * config: { stateDir, scratch, slots, callSlots?, service: { repos } }. checkouts: ./checkout.mjs. keys: ./keys.mjs. health and preflight resolve
  * to the list of what is wrong: health for /health, preflight before each job (the keys are read by the job itself). secrets: the
- * logins' values, a list that may fill later; no answer or log line shows one. lender: ./gh-lend.mjs, or none.
+ * logins' values, a list that may fill later; no answer or log line shows one. lender: ./gh-lend.mjs, or none. pins: ./config-repos.mjs
+ * receiverRepos, or none.
  */
 export function createService({ config, token, checkouts, keys, command = ['poolshark'], env = process.env, exec = defaultExec, now = Date.now, cellVersion = '0.0.0', poolshark, spillproof,
-	health = async () => [], preflight = health, sheet = () => null, holdMs = HOLD_MAX_MS, killGraceMs = KILL_GRACE_MS, healthTtlMs = 15_000, secrets = [], lender = null, renewMs = RENEW_MS, browserJob = null, log: logTo = () => {} }) {
+	health = async () => [], preflight = health, sheet = () => null, holdMs = HOLD_MAX_MS, killGraceMs = KILL_GRACE_MS, healthTtlMs = 15_000, secrets = [], lender = null, renewMs = RENEW_MS, browserJob = null, pins = null, log: logTo = () => {} }) {
 	const major = Number.parseInt(cellVersion, 10); // `cell` stays a whole number: a client from before 5.1.0 knows a receiver by it
 	if (!token) throw new Error('the service needs a token');
 	const log = text => logTo(mask(text, secrets));
@@ -209,6 +215,14 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 		res.on('close', gone);
 		slots.line.push(leave);
 	});
+	// Job starts take turns while the configuration copies are brought up to date, so no start swaps them under another.
+	let startsTail = Promise.resolve();
+	const startTurn = () => {
+		let done;
+		const mine = startsTail;
+		startsTail = new Promise(resolve => (done = resolve));
+		return mine.then(() => done);
+	};
 	// A freed slot goes straight to the first in the line.
 	const freeSlot = slots => { if (slots.line.length) slots.line[0](true); else slots.inUse--; };
 	// One event, the time limit or the caller of `res` hanging up, whichever comes first.
@@ -451,6 +465,28 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 		const got = !draining && await takeSlot(slots, res);
 		const not = res.destroyed ? () => {} : draining ? () => send(drainingAnswer()) : !got ? () => send(refuse(429, fullWords(slots))) : seen() ? () => send(seen()) : null;
 		if (not) { if (got) freeSlot(slots); return not(); }
+		if (!pins) return take(body, slots, res, send);
+		const done = await startTurn();
+		let taken;
+		try {
+			let refusal = null;
+			if (!res.destroyed && !draining && !seen()) {
+				try {
+					const behind = pins.behind(body.needs, await pins.before(live.size > 0));
+					if (behind.length) refusal = () => send(refuse(503, `config-behind: this ${body.needs} job needs the latest ${behind.join(', ')}, and this machine does not have it`, { code: 'config-behind' }));
+				} catch (e) { freeSlot(slots); throw e; }
+			}
+			// The update took time: the caller may have left, or the service begun to stop.
+			const late = res.destroyed ? () => {} : draining ? () => send(drainingAnswer()) : seen() ? () => send(seen()) : refusal;
+			if (late) { freeSlot(slots); return late(); }
+			// The job is in `live` when take() returns, so the next start sees it.
+			taken = take(body, slots, res, send);
+		} finally { done(); }
+		return taken;
+	}
+
+	// The job of a taken slot: it is in `live` before the first await.
+	async function take(body, slots, res, send) {
 		let id = body.jobId ?? randomBytes(6).toString('hex');
 		while (live.has(id) || read(id)) id = randomBytes(6).toString('hex');
 		const dir = path.join(runDir, id);
@@ -559,7 +595,7 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 		const route = url.pathname;
 		if (get && route === '/health') {
 			const failed = await unhealthy();
-			return send({ status: failed.length ? 503 : 200, body: { ok: !failed.length, draining, cell: major, version: cellVersion, ...(poolshark ? { poolshark } : {}), ...(spillproof ? { spillproof } : {}), ...limits(), ...(failed.length ? { failed } : {}) } });
+			return send({ status: failed.length ? 503 : 200, body: { ok: !failed.length, draining, cell: major, version: cellVersion, ...(poolshark ? { poolshark } : {}), ...(spillproof ? { spillproof } : {}), ...(pins ? { config: pins.health() } : {}), ...limits(), ...(failed.length ? { failed } : {}) } });
 		}
 		if (get && route === '/version') return send({ status: 200, body: { cell: major, version: cellVersion, protocol: PROTOCOL_VERSION, callOptions: CALL_OPTIONS, waits: true } });
 		if (!timingSafeEqual(sha256(req.headers.authorization ?? ''), want)) return send(refuse(401, 'unauthorized'));
@@ -567,7 +603,8 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 		if (version !== PROTOCOL_VERSION) return send(refuse(426, `this service serves protocol ${PROTOCOL_VERSION}`));
 		if (get && route === '/repos') return send({ status: 200, body: { repos: Object.keys(repos) } });
 		if (get && route === '/sheet') {
-			const body = await sheet();
+			let body = await sheet();
+			if (body && pins) body = { ...body, config: pins.sheet() };
 			return send(body ? { status: 200, body } : refuse(404, 'not found'));
 		}
 		if (get && route === '/room') {
