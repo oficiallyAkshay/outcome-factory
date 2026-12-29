@@ -3,6 +3,7 @@
 // read is a short fault for FILE_TRIES tries, then the step fails and names the file and why. A list that cannot be read stops
 // nothing by itself: the step goes on with the files of the ticket's text and of the last list read.
 import { MAX_BYTES, attachmentsOf } from './attachments.mjs';
+import { sizeFields } from './image-size.mjs';
 import { safeName } from './attachment-files.mjs';
 import { tracked } from './stage.mjs';
 import { filesOf } from '../adapters/tracker/linear-queries.mjs';
@@ -40,7 +41,7 @@ export async function keepTicketFiles(db, tracker, ticket, tries = `filetry:${ti
     const { data, type } = got, ending = ENDINGS[type];
     if (ending && !/\.[a-z0-9]{1,5}$/i.test(name)) name = `${name}.${ending}`;
     const hash = db.putBlob(data, type);
-    db.addEntry({ ticket: ticket.id, kind: 'attachment', key: `attachment:${ticket.id}:${hash}:${name}:${bare(f.url)}`, body: { name, type, size: data.length, hash, url: f.url } });
+    db.addEntry({ ticket: ticket.id, kind: 'attachment', key: `attachment:${ticket.id}:${hash}:${name}:${bare(f.url)}`, body: { name, type, size: data.length, hash, url: f.url, ...sizeFields(data) } });
   }
   db.kvDelete(tries);
 }

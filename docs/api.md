@@ -600,6 +600,8 @@ A question entry's `body` is a typed record:
   "attachments": [{ "hash": "<sha-256>", "name": "logo.png", "type": "image/png" }] }
 ```
 
+Each attachment also carries `bytes`, and a picture (PNG, JPEG, GIF or WebP) its `width` and `height` in pixels, so the app holds the right space before the picture loads. The engine reads them from the stored file once, when it stores the question, and keeps them: a read of the question list, of one question (`GET /api/tickets/:id`) and of a ticket's files (`POST /api/tickets/:id/attachments` and the `attachment` entries of the ticket) sends them without opening a file. A JPEG turned by its orientation mark gives its sides as it is drawn. A field is left out when it is not known (a file that is no picture has no width and height; a broken picture has none): it is never 0 and never a guess. A question open before this change gets its sizes in one background pass after the engine starts; a file it cannot read is skipped. A question is announced only when each of its files is stored: one that names a file the engine does not hold is refused.
+
 `need` says what must stay true for the answer to matter, and every question has one: the engine refuses a question with none. Its `kind` is one of:
 
 | kind | ids | the answer matters while |
