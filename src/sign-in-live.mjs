@@ -72,7 +72,7 @@ export async function browserReimport(browser, app, { stateDir, importer = impor
   const k = await keeper(workerOf(browser));
   if (!k) throw new Error('the worker browser has no keeper');
   const got = [];
-  await importOrThrow(importer, { profileDir: chromeFolder(browser), from: browser.from, relay: { send: async (_m, p) => { got.push(p); return { success: true }; } }, only, stateDir, workerDir: workerDir(browser), copyDir: browserTmp(browser) });
+  await importOrThrow(importer, { profileDir: chromeFolder(browser), from: browser.from, relay: { send: async (_m, p) => { got.push(p); return { success: true }; } }, only, stateDir, workerDir: workerDir(browser), liveDir: browser.profileDir, copyDir: browserTmp(browser) });
   if (got.length) await order(k, 'cookies', { cookies: got });
 }
 

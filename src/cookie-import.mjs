@@ -109,10 +109,11 @@ export function importState(stateDir) {
 }
 
 // Folders under the factory's browser folder that hold a Chrome profile, not counting the running worker browser's own data folder.
-export function keptProfiles(browsersDir, workerDir) {
+// The signed-in browser's own profile folder (liveDir) is in use, not kept: it is skipped too.
+export function keptProfiles(browsersDir, workerDir, liveDir) {
   try {
-    const skip = workerDir ? resolve(workerDir) : null;
-    return readdirSync(browsersDir, { withFileTypes: true }).filter(e => e.isDirectory() && resolve(browsersDir, e.name) !== skip
+    const skip = [workerDir, liveDir].filter(Boolean).map(d => resolve(String(d).replace(/^~(?=\/|$)/, homedir())));
+    return readdirSync(browsersDir, { withFileTypes: true }).filter(e => e.isDirectory() && !skip.includes(resolve(browsersDir, e.name))
       && (existsSync(join(browsersDir, e.name, 'Default')) || existsSync(join(browsersDir, e.name, 'Local State')))).length;
   } catch { return 0; }
 }
@@ -127,9 +128,9 @@ function writeLine(stateDir, line) {
 }
 
 // One import: read, decrypt, load the named sites, write one line. Never throws. No second keychain prompt within the hour of a refusal.
-export async function importCookies({ profileDir, from = 'Default', keyProvider = keychainKey, relay, only = [], refused = [], stateDir, browsersDir = join(homedir(), '.outcome-factory', 'browser'), workerDir, now = Date.now, copyDir } = {}) {
+export async function importCookies({ profileDir, from = 'Default', keyProvider = keychainKey, relay, only = [], refused = [], stateDir, browsersDir = join(homedir(), '.outcome-factory', 'browser'), workerDir, liveDir, now = Date.now, copyDir } = {}) {
   const at = now();
-  const line = { at, ok: false, sites: only.length, cookies: 0, skipped: 0, prompt: false, same: true, kept: keptProfiles(browsersDir, workerDir) };
+  const line = { at, ok: false, sites: only.length, cookies: 0, skipped: 0, prompt: false, same: true, kept: keptProfiles(browsersDir, workerDir, liveDir) };
   const last = stateDir ? importState(stateDir) : null;
   const src = () => signature(cookieFiles(resolve(String(profileDir).replace(/^~(?=\/|$)/, homedir())), from));
   const before = src();

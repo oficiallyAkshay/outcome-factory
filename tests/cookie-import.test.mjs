@@ -125,6 +125,18 @@ test('a refused key writes ok:false prompt:true, loads nothing, and does not thr
   } finally { t.done(); }
 });
 
+test('does not count the signed-in browser profile folder as a kept profile', async () => {
+  const t = setup();
+  try {
+    const stateDir = join(t.root, 'state'); mkdirSync(stateDir);
+    const browsers = join(t.root, 'browsers');
+    for (const n of ['signed-in', 'old']) mkdirSync(join(browsers, n, 'Default'), { recursive: true });
+    makeProfile(t.root, []);
+    await importCookies({ profileDir: t.root, keyProvider, relay: fakeRelay(), only: ['example.com'], stateDir, browsersDir: browsers, liveDir: join(browsers, 'signed-in'), now: () => 1 });
+    assert.equal(JSON.parse(readFileSync(join(stateDir, 'browser-imports.jsonl'), 'utf8').trim().split('\n').at(-1)).kept, 1);
+  } finally { t.done(); }
+});
+
 test('keeps only the newest 1000 lines and counts kept profile folders', async () => {
   const t = setup();
   try {
