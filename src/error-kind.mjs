@@ -24,6 +24,12 @@ export const GIT_LOCK_TEXT = /cannot lock ref|could not lock config file|Unable 
 const RATE_TEXT = /rate limit|\bHTTP 429\b|too many requests/i; // a 429 may carry no word of a limit in its body
 
 const msg = e => String(e?.message ?? e);
+
+// A verdict of a review or a match check (a send-back with the reviewer's faults) is typed by what threw it, never by its words: it
+// quotes the text of a page, such as a page's "Log in again" line, and that is no lost login (live, 2026-12-29: one match verdict held
+// every start). A stored step keeps only its words, so the engine's own opening words of a verdict count too.
+const VERDICT_TEXT = /^(The finished page does not match what the owner picked:|The review failed( \d+ times)? )/;
+export const isVerdict = e => !!e && typeof e === 'object' ? !!(e.sendBack || e.reask || e.verdict) || VERDICT_TEXT.test(msg(e)) : VERDICT_TEXT.test(msg(e));
 const chain = e => { const out = []; for (let x = e, i = 0; x && typeof x === 'object' && i < 3; x = x.cause, i++) out.push(x); return out; };
 
 // An error tagged fatal at its call site (the work's own command output, an agent's result text) carries content, so
@@ -120,7 +126,7 @@ const NET_TIMEOUT_TEXT = /^(?:\S*\/)?(?:git|gh) timed out after \d+ ms\b/;
 // the machine, so it holds its own run and no other start.
 export const ENGINE_AWAY_TEXT = /^the engine does not answer for GitHub\b/;
 export const isNetStall = e => NET_TIMEOUT_TEXT.test(msg(e));
-export const isMachineFault = e => !!e && !GITHUB_CUT_TEXT.test(msg(e)) && !isMergeRefusal(e) && !isRepoFault(e)
+export const isMachineFault = e => !!e && !isVerdict(e) && !GITHUB_CUT_TEXT.test(msg(e)) && !isMergeRefusal(e) && !isRepoFault(e)
   && (!!e.claudeAuth || !!e.claudeCredit || CLAUDE_AUTH_TEXT.test(msg(e)) || CLAUDE_CREDIT_TEXT.test(msg(e)) || isLocalFault(e) || isServerFault(e) || isRateFault(e) || NET_TIMEOUT_TEXT.test(msg(e)));
 
 // A blocked answer whose reason is a passing fault (the push screen did not answer, a rate limit, a network fault or a lost sign-in) is no
@@ -150,6 +156,7 @@ export function mainUnread(branch, e) {
 export const KINDS = ['transient', 'conflict', 'checks-failed', 'billing', 'refused', 'silent', 'fatal'];
 export function classify(e) {
   if (KINDS.includes(e?.kind)) return e.kind;
+  if (isVerdict(e)) return 'fatal';
   if (e?.rateLimited || e?.retryAt || e?.timedOut) return 'transient';
   if (e?.conflict) return 'conflict';
   if (e?.checksFailed) return 'checks-failed';
