@@ -126,16 +126,19 @@ export const FIXES = {
     trigger: 'a proof code could not read, 6 times in a row for the same reason code (or for a day on a daily proof), with every ticket under its line closed',
     under: f => f.outcome,
     line: f => f.l.line,
-    causes: f => [f.board ? `proofunread:open:board:${f.cause}` : `proofunread:open:${f.outcome}:${f.machine}:${f.cause}`],
+    causes: f => [f.board ? `proofunread:open:board:${f.cause}` : `proofunread:open:${f.outcome}:${f.machine}:${f.cause}${f.redesign ? ':redesign' : ''}`],
     key: f => f.board ? `proofunread:board:${f.cause}:${f.run}` : `proofunread:${f.outcome}:${f.machine}:${f.cause}:${f.run}`,
     repo: (f, a, db) => (f.board ? null : lineRepo(db, f.outcome, f.l.line)) ?? engineRepo(a, f.into),
-    title: f => f.board ? 'Fix: proofs with no selector code can run are converted' : `Fix: ${f.l.text}: its source cannot be read on ${f.machine}`,
+    title: f => f.board ? 'Fix: proofs with no selector code can run are converted' : `${f.redesign ? 'Redesign at the cause' : 'Fix'}: ${f.l.text}: its source cannot be read on ${f.machine}`,
     body: f => f.board ? ['Code could not read these proofs, many times in a row each, because the proof has no selector code can run. The proof setting is engine data, so only the engine can change it.',
       'Lines covered (a later line joins this ticket as a comment):', ...f.covers.map(c => `- ${c.outcome} line ${c.line}: ${c.text}`), `Reason of the first: ${f.reason}.`, '',
       'Done when:', '- Each line listed has a typed proof with a selector code can run, or a reason that says why it stays without one.'].join('\n')
-      : [`The proof of line ${f.l.line} ("${f.l.text}") could not be read ${f.n ?? 'many'} times in a row for one cause (${f.cause}) on ${f.machine}, with every ticket under the line closed: ${f.reason}.`,
+      : scrub([`The proof of line ${f.l.line} ("${f.l.text}") could not be read ${f.n ?? 'many'} times in a row for one cause (${f.cause}) on ${f.machine}, with every ticket under the line closed: ${f.reason}.`,
+      ...(f.source ? [`What the proof reads: ${f.source}. The newest error: ${String(f.reason).slice(0, 500)}.`,
+        'The source itself can be wrong or moved. When it is, the result gives the corrected source (the full address or command and what it selects), and the engine reads it once to prove it. A change with no new read of the source is not a fix.'] : []),
+      ...(f.redesign ? [`Earlier fixes finished and the source still cannot be read for this cause: ${(f.earlier ?? []).map(x => x.id).join(', ')}. No third plain fix is filed. Find what each one missed, and redesign at the cause.`] : []),
       f.machineCause ? `The cause is in the machine ${f.machine}, not in a repository: a checkout that is behind or dirty, a script in no branch, or a source read on another machine.` : 'Find why the source cannot be read and fix that.',
-      'The proof is read again after a longer wait each time, up to a day, and at once when the cause clears.', '', 'Done when:', `- The proof check of line ${f.l.line} reads its source again on ${f.machine}.`].join('\n'),
+      'The proof is read again after a longer wait each time, up to a day, and at once when the cause clears.', '', 'Done when:', `- The proof check of line ${f.l.line} reads its source again on ${f.machine}.`].join('\n')),
   },
   // An alarm that keeps coming back (src/alarm-fix.mjs): one ticket for each cause, whatever the tickets and repositories it was raised
   // on. Filed under the nearest open outcome of the first alarm's ticket, else under `filing.alarms.under`.
