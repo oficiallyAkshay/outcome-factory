@@ -95,7 +95,11 @@ if (sampleMs > 0) {
     req.end();
   };
   (async () => { try { await sampler.fill(); } catch {} listen(); })();
+  // A sample on a big board can outlast `sampleMs`: the next one waits for it, so two samples never share the held board's marks.
+  let sampling = false;
   setInterval(async () => {
-    try { const r = await sampler.sample(); if (r) parentPort.postMessage({ type: 'reading', ...r }); } catch { /* a busy engine is no fault of the front */ }
+    if (sampling) return;
+    sampling = true;
+    try { const r = await sampler.sample(); if (r) parentPort.postMessage({ type: 'reading', ...r }); } catch { /* a busy engine is no fault of the front */ } finally { sampling = false; }
   }, sampleMs).unref();
 }

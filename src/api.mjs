@@ -231,6 +231,10 @@ export function createWatcher(db, { view = rows => rows, label = () => null, max
     const texts = replay(kinds, from, now, on);
     if (on && !held.holding) { const c = Math.max(0, ...Object.values(now)); hold(c); texts.push(frame(c, 'reset', { change: c })); }
     else if (on) { const t = movedText(Math.max(0, ...Object.values(now))); if (t) texts.push(t); }
+    // The gate (the guard reason, the capacity wait, the heat cap) moves the reason of every waiting row and no row of a table. With the
+    // changes mode off no row message carries it, so a `board` signal does: a window, and the reader's held board, read the list again.
+    if (gated && !on && !texts.some(x => x.includes('event: board\n'))) { const c = Math.max(0, ...Object.values(now)); texts.push(frame(c, 'board', { change: c }), frame(c, 'throughput', { change: c })); }
+    gated = false;
     for (const text of texts) for (const c of clients) send(c, text);
     mark = { ...mark, ...Object.fromEntries(kinds.map(k => [k, now[k]])) };
     for (const k of kinds) dirty.delete(k);
@@ -251,13 +255,14 @@ export function createWatcher(db, { view = rows => rows, label = () => null, max
     } catch (e) { log(`the check of the held rows failed: ${e?.message ?? e}`); }
   }
   const busy = e => /database is locked|SQLITE_BUSY/i.test(`${e?.code ?? ''} ${e?.message ?? e}`);
-  let catchup = null, scheduled = false;
+  let catchup = null, scheduled = false, gated = false;
   const schedule = () => {
     if (scheduled) return;
     scheduled = true;
     setImmediate(() => { scheduled = false; try { read(); } catch (e) { log(`stream read failed: ${e?.message ?? e}`); /* a busy database is no fault of the change: the kinds stay dirty and the next change or catchup reads again */ if (isOn() && !busy(e)) changes.fault?.(e); } });
   };
   const onChange = kind => {
+    if (kind === 'gate') gated = true;
     for (const k of kind === undefined ? Object.keys(sources) : sources[kind] ? [kind] : []) dirty.add(k);
     schedule();
   };
