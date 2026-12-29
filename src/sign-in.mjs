@@ -117,7 +117,7 @@ export const closeSignIn = (db, ticket, round) => answer(db, ticket, { round, te
 // waiting, cannotShare, planted }) -> { joined: boolean } makes or joins the question; close({ app, planted }) closes it; alarm(key, text).
 // `local`: the gate of a second Mac (src/receiver-browser.mjs). It asks nobody: a site still signed out after the new import, or a keychain that
 // refused, ends as { go: false, why: 'signed-out' | 'keychain' } and the run goes to the engine's Mac, which has its own cookies.
-export function createGate({ apps = {}, load, reimport, raise = () => ({ joined: false }), close = () => {}, alarm = () => {}, now = Date.now, dir, plant = null, local = false, google = null, mac = 'this Mac' } = {}) {
+export function createGate({ apps = {}, load, reimport, raise = () => ({ joined: false }), close = () => {}, alarm = () => {}, clear = () => {}, now = Date.now, dir, plant = null, local = false, google = null, mac = 'this Mac' } = {}) {
   const state = new Map();
   const st = app => state.get(app) ?? state.set(app, { mode: 'ok', okAt: 0, waiting: new Set(), joining: new Set(), pending: null, imports: [], relapses: 0, cannot: false, lastLook: 0, case: null, round: null }).get(app);
   // With no state folder a write is an error: a path built from nothing would be a folder named "undefined".
@@ -125,6 +125,8 @@ export function createGate({ apps = {}, load, reimport, raise = () => ({ joined:
   const runs = () => `${folder()}/${RUNS_FILE}`, outs = () => `${folder()}/${SIGNOUTS_FILE}`;
   const markOf = app => (app === plant?.name ? plant.mark : apps[app]?.signedIn);
   const isPlanted = app => app === plant?.name;
+  // A good import, or a look that finds the app signed in, takes back the alarms an earlier failure raised for the app.
+  const clearAlarms = app => { clear(`engine:sign-in:${app}`); clear(`engine:sign-in-access:${app}`); };
   const looks = async app => { try { return judge(await load(app), markOf(app)); } catch { return 'down'; } };
 
   const settle = (app, s, extra = {}) => {
@@ -165,9 +167,9 @@ export function createGate({ apps = {}, load, reimport, raise = () => ({ joined:
     const seen = await looks(app);
     if (seen === 'down') { alarm(`engine:sign-in:${app}`, `The check page of ${app} did not load, or its server failed. The engine tries again later and asks no one.`); return { go: false, why: 'down' }; }
     if (seen === 'challenge') return { go: true, note: 'challenge' };
-    if (seen === 'in') { s.okAt = now(); s.mode = 'ok'; return { go: true }; }
+    if (seen === 'in') { s.okAt = now(); s.mode = 'ok'; clearAlarms(app); return { go: true }; }
     if (local) {
-      try { await reimport(app); } catch (e) { return e?.refused ? { go: false, why: 'keychain' } : (importAlarm(alarm, app, e), { go: false, why: 'import-failed' }); }
+      try { await reimport(app); clearAlarms(app); } catch (e) { return e?.refused ? { go: false, why: 'keychain' } : (importAlarm(alarm, app, e), { go: false, why: 'import-failed' }); }
       if (await looks(app) === 'in') { s.okAt = now(); return { go: true, repaired: true }; }
       const g = await viaGoogle(app);
       if (g.ok && await looks(app) === 'in') { s.okAt = now(); return { go: true, repaired: true, via: 'google' }; }
@@ -183,7 +185,7 @@ export function createGate({ apps = {}, load, reimport, raise = () => ({ joined:
       importAlarm(alarm, app, e);
       s.mode = 'ok'; return { go: false, why: 'import-failed' };
     }
-    s.lastImport = now();
+    s.lastImport = now(); clearAlarms(app);
     if (await looks(app) === 'in') {
       s.okAt = now(); s.mode = 'ok'; s.imports.push(now());
       const n = s.case.tickets.size; settle(app, s, { restarted: n }); s.waiting.clear();
