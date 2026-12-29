@@ -265,7 +265,10 @@ export function lookFaults(choices = [], bytesOf, nameOf = () => '') {
   const alike = (a, b, what) => { const d = gap(a, b); if (d !== null && d < ALIKE) out.push(`${what} show the same thing (${measured(d)})`); };
   const list = (choices ?? []).filter(c => c && typeof c === 'object');
   const out = [];
-  const leads = list.filter(c => !TURNS_DOWN.test(String(c.label ?? '').trim())).map(c => [c.label, leadOf(c)]).filter(([, r]) => r);
+  const label = c => String(c.label ?? '').trim(), yes = list.filter(c => /^approve\b/i.test(label(c)));
+  // Two choices of which one approves: the other is the no, whatever its words are ("Change the look first").
+  const designs = list.length === 2 && yes.length === 1 ? yes : list.filter(c => !TURNS_DOWN.test(label(c)));
+  const leads = designs.map(c => [c.label, leadOf(c)]).filter(([, r]) => r);
   for (let i = 0; i < leads.length; i++) for (let j = i + 1; j < leads.length; j++)
     alike(leads[i][1], leads[j][1], `the pictures of "${leads[i][0]}" and "${leads[j][0]}"`);
   for (const c of list) {
