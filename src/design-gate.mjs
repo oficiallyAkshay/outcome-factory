@@ -67,7 +67,7 @@ export function designFaults(outputs, hashes, names = new Map()) {
     // A crop of a reviewed picture (the ask step cuts each option to the part that changes) has its own hash: it counts as reviewed
     // when it is named `<reviewed name>-crop` or `<reviewed name>-<part>-crop`. Only names the seal kept are read.
     const stems = (seal.names ?? []).map(n => String(n).replace(/\.\w+$/, ''));
-    const crop = h => { const base = (names.get(h) ?? '').replace(/\.\w+$/, ''); const m = /^(.+?)(?:-\d+)?-crop$/.exec(base); return !!m && stems.some(t => m[1] === t || m[1].startsWith(`${t}-`)); };
+    const crop = h => { const base = (names.get(h) ?? '').replace(/\.\w+$/, ''); const m = /^(.+?)-crop$/.exec(base); const bare = m && m[1].replace(/-\d+$/, ''); return !!m && stems.some(t => [m[1], bare].some(x => x === t || x.startsWith(`${t}-`))); };
     const loose = [...new Set(hashes)].filter(h => !sealed.has(h) && !crop(h));
     if (!hashes.length) out.push('the question shows none of the reviewed pictures');
     if (loose.length) {
