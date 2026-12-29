@@ -2,7 +2,9 @@
 // (src/sheets.mjs), the key of its cells in src/place.mjs `cells`, the place its needs are read against (src/needs.mjs PLACES) and
 // how many of its slots are free. The free-slot count loops over this list, so a new kind of host is one new entry here.
 import { ENGINE, OTHER, RAILWAY } from '../src/sheets.mjs';
-import { PLACE } from './agent/remote.mjs';
+import { PLACE, FULL_SEC } from './agent/remote.mjs';
+import { cellName } from '../src/sheets.mjs';
+import { clock } from '../src/time.mjs';
 
 // ctx: { remote (the remoteSlots setting), total (the machine total), used (the runs on each host's cells), caps (the slots heat
 // leaves each host), limit(key, n) (the owner's limit over n), freeCells() (the Railway cells that are up and hold no run) }.
@@ -14,12 +16,16 @@ import { PLACE } from './agent/remote.mjs';
 //   cells    true when its places are cells that one run takes each;
 //   has(p)   whether the place mark `p` of a run is one this host holds (the mark is null for a run here);
 //   mark(db, run, api) the run takes its place on this host: writes the mark, false when nothing is free;
-//   release(db, run)  the run leaves its place: the mark goes.
+//   release(db, run)  the run leaves its place: the mark goes;
+//   word     how a person names it in a sentence;  count  the name of its slot count (src/slot-counts.mjs);
+//   limited  true when the owner may set a limit on its cells (a key of the `cells:limit:` rows);  mac  true for a Mac;
+//   names(slot, known)  whether a slot row of a run names this host (`known`: the machine names the engine knows);
+//   view(v)  its slot rows in a cell view;  down(v, now)  the reason it takes no new run now, or null.
 const leave = (db, run) => db.kvDelete(`${PLACE}${run}`);
 export const HOSTS = [
-  { name: ENGINE, key: 'local', place: 'here', order: 2, home: true, away: false, has: p => p == null, mark: () => true, release: leave, slots: c => Math.min(Math.max(0, c.total - c.remote.slots), c.caps["local"] ?? Infinity) - c.used["local"].length },
-  { name: OTHER, key: 'remote', place: 'other', order: 1, away: true, far: true, has: p => p != null && !String(p).startsWith('burst:'), mark: (db, run) => { db.kv(`${PLACE}${run}`, 'remote'); return true; }, release: leave, slots: c => Math.min(c.limit('remote', c.remote.slots), c.caps.remote ?? Infinity) - c.used.remote.length },
-  { name: RAILWAY, key: 'burst', place: 'cells', order: 0, away: true, cells: true, has: p => String(p).startsWith('burst:'), mark: (db, run, api) => api.takeCell(db, run), free: (db, api) => !!api.freeCell(db), release: leave, slots: c => c.freeCells().length },
+  { name: ENGINE, key: 'local', place: 'here', order: 2, home: true, away: false, mac: true, word: 'this machine', count: 'this-mac', names: p => p === 'local' || p === 'here', view: v => v.local ?? [], has: p => p == null, mark: () => true, release: leave, slots: c => Math.min(Math.max(0, c.total - c.remote.slots), c.caps["local"] ?? Infinity) - c.used["local"].length },
+  { name: OTHER, key: 'remote', place: 'other', order: 1, away: true, far: true, mac: true, word: 'the other machine', count: 'production-mac', limited: true, names: p => p === 'remote', view: v => v.remote ?? [], down: (v, now) => (Number(v.remoteDownUntil) > now && v.remoteFull ? { code: 'machine-down', why: `Full: ${v.remoteFull}. Tries again in ${FULL_SEC} seconds.` } : Number(v.remoteDownUntil) > now ? { code: 'machine-down', why: `the other machine takes no new run until ${clock(v.remoteDownUntil, { day: true, now })}${v.remoteDownReason ? `: ${v.remoteDownReason}` : ''}` } : v.remoteHeldFor ? { code: 'over-load', why: 'the other machine is over its load guard, so no new run goes there' } : null), has: p => p != null && !String(p).startsWith('burst:'), mark: (db, run) => { db.kv(`${PLACE}${run}`, 'remote'); return true; }, release: leave, slots: c => Math.min(c.limit('remote', c.remote.slots), c.caps.remote ?? Infinity) - c.used.remote.length },
+  { name: RAILWAY, key: 'burst', place: 'cells', order: 0, away: true, cells: true, word: 'Railway', count: 'railway', limited: true, names: (p, known) => p.startsWith('burst:') && known.has(cellName(p.slice(6))), view: v => (v.burstCells ?? []).filter(c => c.state === 'up').map(c => c.run), has: p => String(p).startsWith('burst:'), mark: (db, run, api) => api.takeCell(db, run), free: (db, api) => !!api.freeCell(db), release: leave, slots: c => c.freeCells().length },
 ];
 
 // Reads of the registry for the code that places runs: no caller names a host.
@@ -29,6 +35,14 @@ export const kindsOf = place => HOSTS.filter(h => h.place === place).map(h => h.
 export const isHome = key => !!hostOf(key)?.home;
 export const isAway = key => !!hostOf(key)?.away;
 export const isFar = key => !!hostOf(key)?.far;
+export const wordOf = key => hostOf(key)?.word ?? key;
+export const limitedKeys = () => HOSTS.filter(h => h.limited).map(h => h.key);
+export const countOf = key => hostOf(key)?.count;
+export const keyOfCount = name => HOSTS.find(h => h.count === name)?.key;
+export const slotNamedBy = (slot, known) => HOSTS.some(h => h.names(String(slot).replace(/\+goes$/, ''), known));
+// The host that holds a run's place mark, when it is another machine or a cell (null for a run here or a mark no host holds).
+const ANY = { has: () => true };
+export const keptHost = mark => (mark == null ? null : HOSTS.find(h => h.away && h.names(String(mark), ANY))?.key ?? null);
 export const homeKey = () => HOSTS.find(h => h.home).key;
 export const farKey = () => HOSTS.find(h => h.far)?.key ?? null;
 export const cellsKey = () => HOSTS.find(h => h.cells)?.key ?? null;

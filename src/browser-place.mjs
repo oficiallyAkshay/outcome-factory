@@ -9,9 +9,10 @@ export const ENGINE_MAC = 'engine Mac', OTHER_MAC = 'other Mac'; // the names th
 // The refusal of the receiver's browser (cell/receiver/index.mjs): a site signed out there, a keychain approval missing, the browser down.
 export const BROWSER_REFUSED = /\bbrowser-(?:signed-out|keychain|down): /;
 
+// `far`: the run is placed on the other machine (adapters/hosts.mjs isFar; this file stays free of the registry, which the installed browser module has no files for).
 // The variable the job command turns into the `browser` field of the job (cell/client.mjs): only a run on the other Mac that needs the browser has one.
-export const browserJobVars = ({ at, needs, run, ticket, body }) =>
-  at === 'remote' && needs ? { OF_BROWSER_JOB: JSON.stringify({ run: String(run), ticket: ticket ?? null, body: String(body ?? ''), machine: OTHER_MAC }) } : {};
+export const browserJobVars = ({ far, needs, run, ticket, body }) =>
+  far && needs ? { OF_BROWSER_JOB: JSON.stringify({ run: String(run), ticket: ticket ?? null, body: String(body ?? ''), machine: OTHER_MAC }) } : {};
 
 // The lines the other Mac sent back are written as they are in the engine's browser-runs.jsonl, with the machine and keys they carry (only the
 // fields of a line, so nothing else a job answers is kept).
