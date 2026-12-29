@@ -133,3 +133,73 @@ test('only a run placed on the other Mac that needs the browser sends the browse
   assert.deepEqual([v.run, v.machine], ['r1', 'other Mac']);
   assert.deepEqual(JSON.parse(BROWSER_LINES.exec('[cell] browser-lines [{"run":"r1"}]')[1]), [{ run: 'r1' }]);
 });
+
+// A Mac with `browser` in its settings makes its own first import and check (keepBrowser), and the sheet reads the result.
+// Made-up cookie file, stand-in page on 127.0.0.1, no real Chrome, keychain or account.
+const firstMac = async (t, { check = {} } = {}) => {
+  const base = dir();
+  const { createServer } = await import('node:http');
+  const { DatabaseSync } = await import('node:sqlite');
+  const page = createServer((_q, r) => r.end('Welcome back'));
+  await new Promise(ok => page.listen(0, '127.0.0.1', ok));
+  t.after(() => page.close());
+  const profile = join(base, 'owner-chrome');
+  mkdirSync(join(profile, 'Default', 'Network'), { recursive: true });
+  const db = new DatabaseSync(join(profile, 'Default', 'Network', 'Cookies'));
+  db.exec('CREATE TABLE cookies (host_key TEXT, name TEXT, value TEXT, encrypted_value BLOB, path TEXT, expires_utc INTEGER, is_secure INTEGER, is_httponly INTEGER, samesite INTEGER)');
+  db.prepare("INSERT INTO cookies VALUES ('127.0.0.1', 'sid', 'made-up-value', x'', '/', 0, 0, 1, 1)").run();
+  db.close();
+  const browser = { app: 'Stand-in Chrome', profileDir: join(base, 'browser', 'signed-in'), chromeDir: profile, port: 9444, apps: { shop: { address: `http://127.0.0.1:${page.address().port}/`, signedIn: 'Welcome back' } } };
+  const stateDir = join(base, 'board', 'state');
+  mkdirSync(stateDir, { recursive: true });
+  const { importCookies } = await import('../src/cookie-import.mjs');
+  const folder = join(base, 'browser');
+  const tools = { list: () => [], isTesting: () => true, tabs: async () => [], sweep: async () => ({}), running: () => false, ...check };
+  const deps = { platform: 'darwin', home: base, tools, importer: o => importCookies({ ...o, keyProvider: async () => 'made-up-key' }), every: 10_000 };
+  return { base, browser, stateDir, deps, folder };
+};
+
+test('a Mac with the browser in its settings and no past import reports a working browser after its first start, with no job sent', async t => {
+  const { keepBrowser } = await import('../src/receiver-browser.mjs');
+  const m = await firstMac(t);
+  assert.match(browserReady({ stateDir: m.stateDir, chrome }).why, /no import/);
+  const logs = [];
+  const keeper = keepBrowser({ browser: m.browser, stateDir: m.stateDir, deps: m.deps, log: l => logs.push(l) });
+  t.after(() => keeper.stop());
+  const r = await keeper.first;
+  assert.equal(r.ok, true, logs.join('\n'));
+  assert.deepEqual(browserReady({ stateDir: m.stateDir, chrome }), { ok: true, why: null });
+  const lines = readFileSync(join(m.stateDir, 'browser-imports.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l));
+  assert.deepEqual([lines.length, lines[0].ok, lines[0].cookies, lines[0].prompt], [1, true, 1, false]);
+  const up = await sheet({ config: cfg, env: { ...mac, CELL_BOARD_DIR: join(m.base, 'board') }, platform: 'darwin', deps: { ...rest, ready: o => browserReady({ ...o, chrome }) } });
+  assert.equal(up.browser, true);
+});
+
+test('a second start makes no second first import, and the routine check repeats on its clock', async t => {
+  const { keepBrowser } = await import('../src/receiver-browser.mjs');
+  const m = await firstMac(t);
+  let at = 100;
+  const deps = { ...m.deps, every: 15, now: () => ++at };
+  const a = keepBrowser({ browser: m.browser, stateDir: m.stateDir, deps }); await a.first; a.stop();
+  const b = keepBrowser({ browser: m.browser, stateDir: m.stateDir, deps }); t.after(() => b.stop()); await b.first;
+  assert.equal(readFileSync(join(m.stateDir, 'browser-imports.jsonl'), 'utf8').trim().split('\n').length, 1);
+  const stamp = () => JSON.parse(readFileSync(join(m.stateDir, 'browser-health.json'), 'utf8')).at;
+  const was = stamp();
+  for (const end = Date.now() + 5000; stamp() === was && Date.now() < end;) await new Promise(r => setTimeout(r, 10));
+  assert.ok(stamp() > was, 'the check ran again with no job');
+  assert.equal(keepBrowser({ browser: null, stateDir: m.stateDir }), null);
+});
+
+test('a routine check that fails on that Mac makes its sheet say so with the reason', async t => {
+  const { keepBrowser } = await import('../src/receiver-browser.mjs');
+  const m = await firstMac(t);
+  const ps = [{ pid: 4242, command: `/stand-in/Chrome --user-data-dir=${join(m.folder, 'worker')} --remote-debugging-port=9444` }];
+  const keeper = keepBrowser({ browser: m.browser, stateDir: m.stateDir, deps: { ...m.deps, tools: { ...m.deps.tools, list: () => ps, isTesting: () => false } } });
+  t.after(() => keeper.stop());
+  const r = await keeper.first;
+  assert.equal(r.ok, false);
+  assert.match(browserReady({ stateDir: m.stateDir, chrome }).why, /did not pass: one-browser: pid 4242 is not Chrome for Testing/);
+  const down = await sheet({ config: cfg, env: { ...mac, CELL_BOARD_DIR: join(m.base, 'board') }, platform: 'darwin', deps: { ...rest, ready: o => browserReady({ ...o, chrome }) } });
+  assert.equal(down.browser, false);
+  assert.match(down.lacks['signed-in-browser'], /did not pass: one-browser/);
+});

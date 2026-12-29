@@ -3,10 +3,12 @@
 // app asks the check before its agent starts (adapters/agent/cli.mjs); the engine's timers look again while a question is open and run the
 // planted case each hour (bin/of.mjs). docs/reference/browser.md, "Sign-in check".
 import { createServer, request } from 'node:http';
-import { createGate, askSignIn, closeSignIn, importOrThrow, signInCause, KEYCHAIN_CAUSE, questionFor, HOUR_MS } from './sign-in.mjs';
+import { createGate, askSignIn, closeSignIn, importOrThrow, signInCause, googleCause, KEYCHAIN_CAUSE, questionFor, HOUR_MS } from './sign-in.mjs';
 import { appsOf, ensureBrowser, ensureKeeper, hostsOf, workerOf, workerDir, browserTmp, chromeFolder } from './signed-in-browser.mjs';
-import { importCookies } from './cookie-import.mjs';
+import { importCookies, readCookies } from './cookie-import.mjs';
+import { signInWithGoogle } from './google-sign-in.mjs';
 import { keeperOrder } from './keeper.mjs';
+import { tabDriver } from './google-tab.mjs';
 import { storedCause, openCause, labelsOf } from './cause.mjs';
 import { question, time } from './until.mjs';
 import { sleep } from './time.mjs';
@@ -74,6 +76,32 @@ export async function browserReimport(browser, app, { stateDir, importer = impor
   if (got.length) await order(k, 'cookies', { cookies: got });
 }
 
+// The Sign in with Google of an app, driven by the engine in a tab of its own: the Google login of the owner's Chrome (the profile the settings name,
+// only read) is loaded into the worker browser, the app's button is pressed, and the Google login is taken out again in every case before any run
+// gets a tab. Only the app's own login stays in the worker browser. Never types a password or a code (src/google-sign-in.mjs).
+export const GOOGLE_SITES = ['google.com', 'youtube.com'];
+export async function browserGoogle(browser, app, { stateDir, start = ensureBrowser, keeper = ensureKeeper, order = keeperOrder, read = readCookies, drive = tabDriver } = {}) {
+  const settings = browser.apps?.[app];
+  if (!settings?.address) return { ok: false, why: 'failed', reason: `${app} has no address in the settings` };
+  const r = await start(browser, { stateDir });
+  if (!r.ok) return { ok: false, why: 'failed', reason: r.reason };
+  const k = await keeper(workerOf(browser));
+  if (!k) return { ok: false, why: 'failed', reason: 'the worker browser has no keeper' };
+  const google = {
+    load: async () => {
+      const all = (await read({ profileDir: chromeFolder(browser), from: browser.from, copyDir: browserTmp(browser) })).filter(c => GOOGLE_SITES.some(s => String(c.domain).replace(/^\./, '').endsWith(s)));
+      if (!all.some(c => /^(SID|__Secure-1PSID)$/.test(c.name))) throw Object.assign(new Error('no Google login in the profile'), { googleOut: true });
+      await order(k, 'cookies', { cookies: all });
+    },
+    remove: async () => { const o = await order(k, 'dropCookies', { sites: GOOGLE_SITES }); if (o.left) throw new Error('Google cookies are left'); },
+  };
+  const tab = await drive(r.cdpUrl, settings);
+  try {
+    const out = await signInWithGoogle({ app, settings, driver: tab.driver, google, signedIn: s => String(s.text ?? '').includes(settings.signedIn) });
+    return out;
+  } finally { await tab.close(); }
+}
+
 // The stand-in app of the planted case: a server on 127.0.0.1 that ends its login on demand. Closed by `close` in every case.
 async function standIn() {
   const app = { good: 'v1', jar: 'v1', owner: 'v1', sockets: new Set() };
@@ -119,7 +147,7 @@ export function signInAlarm(db, key, text) {
 }
 
 // One sign-in check for an engine database. browser: the setting (or a function that gives it); load, reimport: given in tests.
-export function liveSignIn({ db, browser = {}, stateDir, now = Date.now, load, reimport } = {}) {
+export function liveSignIn({ db, browser = {}, stateDir, now = Date.now, load, reimport, google, mac = 'the engine Mac' } = {}) {
   const br = () => (typeof browser === 'function' ? browser() : browser) ?? {};
   const apps = () => br().apps ?? {};
   const dir = stateDir;
@@ -130,8 +158,9 @@ export function liveSignIn({ db, browser = {}, stateDir, now = Date.now, load, r
     apps: new Proxy({}, { get: (_t, k) => apps()[k] }), dir, now, alarm,
     load: app => (load ?? (a => browserLoad(br(), a, { stateDir: dir })))(app),
     reimport: app => (reimport ?? (a => browserReimport(br(), a, { stateDir: dir })))(app),
+    mac, google: google === null ? null : (google ?? (a => browserGoogle(br(), a, { stateDir: dir }))),
     raise: o => {
-      const r = askSignIn(db, o.ticket, o.cause, { waiting: o.waiting, cannotShare: o.cannotShare });
+      const r = askSignIn(db, o.ticket, o.cause, { waiting: o.waiting, cannotShare: o.cannotShare, why: o.why });
       if (r.asked) known.set(o.app, { ticket: o.ticket, round: r.asked });
       else if (!known.has(o.app)) known.set(o.app, { ticket: r.joins.ticket, round: r.joins.round });
       return { joined: !!r.joins };
@@ -141,7 +170,7 @@ export function liveSignIn({ db, browser = {}, stateDir, now = Date.now, load, r
       if (k && db.openQuestion(k.ticket)?.round === k.round) closeSignIn(db, k.ticket, k.round);
     },
   });
-  const causeOfApp = app => (gate.state(app).keychain ? KEYCHAIN_CAUSE : signInCause(app));
+  const causeOfApp = app => (gate.state(app).keychain ? KEYCHAIN_CAUSE : gate.state(app).googleOut ? googleCause(mac) : signInCause(app));
   const namesOf = ticket => appsOf(ticket?.body).filter(a => apps()[a]?.signedIn);
 
   // The open sign-in questions of the database, as { ticket, round, key }.
@@ -149,8 +178,8 @@ export function liveSignIn({ db, browser = {}, stateDir, now = Date.now, load, r
   // After an engine restart: every open sign-in question is looked at again by this engine.
   function resume() {
     for (const o of open()) {
-      for (const app of o.key === KEYCHAIN_CAUSE.key ? Object.keys(apps()) : apps()[o.key] ? [o.key] : []) {
-        if (gate.resume(app, { tickets: [o.ticket], keychain: o.key === KEYCHAIN_CAUSE.key })) known.set(app, { ticket: o.ticket, round: o.round });
+      for (const app of o.key === KEYCHAIN_CAUSE.key || o.key.startsWith('google:') ? Object.keys(apps()) : apps()[o.key] ? [o.key] : []) {
+        if (gate.resume(app, { tickets: [o.ticket], keychain: o.key === KEYCHAIN_CAUSE.key, googleOut: o.key.startsWith('google:') })) known.set(app, { ticket: o.ticket, round: o.round });
       }
     }
   }

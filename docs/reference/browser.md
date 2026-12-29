@@ -148,10 +148,24 @@ Two files in the state folder hold one line each, the newest 1,000 kept. `browse
 
 A ticket that names no app never meets the check, and an app with no `signedIn` text in the settings is not checked. One signed-out app holds only the tickets that name it. A step held for a sign-in waits on the question and counts no failed try; an app that is down holds it for 10 minutes with the alarm and no question. An engine restart keeps the wait: the open question is taken up again and looked at each hour.
 
+
+### Sign in with Google
+
+After the new import fails to sign an app in, and before any question or refusal, the engine presses the app's Sign in with Google in the worker browser (`src/google-sign-in.mjs`, driven by `src/google-tab.mjs`). Both Macs run the same code. The engine does this, never the agent of a run.
+
+- **Settings.** An app may name `google` (the Google account, such as its email) and `signInAddress` (the page that holds the button; the app's `address` when absent). With no account named and more than one signed in, the engine does not guess: the existing question is raised.
+- **The Google login** comes from the profile that the settings name (`chromeDir` and `from`), which is only read. It is loaded into the worker browser for the sign-in alone and taken out (`dropCookies` of the keeper) before the sign-in returns, in every case, so no run gets a tab while it is there. Only the app's own login stays. It is never written to a log, record or ticket; the app's login is kept in the worker folder (`worker`, emptied at each start of the browser, mode for this user only), so a run signs in again only when the app has ended it.
+- **The write block** lets out only Google's sign-in host (`accounts.google.com` and its static hosts) and the app's hosts, only while the sign-in runs. A bank, broker, crypto, payment or tax site stays refused.
+- **It never** types a password or a code, passes a captcha, or accepts a permission beyond name, email and profile. A password page, a captcha, a code page, a wider permission or an unclear account stops the sign-in and raises today's question for the app, with the reason.
+- **A Mac signed out of Google** raises one question for that Mac, "Sign in to Google in Chrome on <Mac>", with the cause `{ "kind": "sign-in", "key": "google:<Mac>" }`, however many apps wait. The other Mac refuses the job as signed out and asks nobody. An app with no Sign in with Google keeps today's question.
+- **A setup** on the production Mac accepts a profile that has a Google login and no login for the apps.
+- **Log.** Each try writes one line in `browser-signouts.jsonl`: `{ "at", "app", "mac", "google": true, "result": "signed-in" | "stopped", "reason" }`.
+
 ## The other Mac
 
 A run that names an app may go to the other Mac. Its receiver (`browser` in its settings, the shape of `adapters.agent.browser`) does what the engine does for a run on the engine's Mac, with the same code: it checks the sign-in of each app against the cookies imported from the owner's Chrome on that Mac, starts the worker browser, gives the run its tabs and the write block, and cleans up at the end. The cookies of one Mac are never sent to the other.
 
+- The install and each update of the job service bring the files its browser module needs: `cell/mac.mjs` reads them from what `src/receiver-browser.mjs` imports (with `package.json` and `schemas/`) and copies them beside the cell, so a new import is never missed. With `browser` in its settings the service makes the first import of the owner's cookies and the first routine check itself at its start when none has run on that Mac, then repeats the routine check each hour, as the engine's Mac does (`keepBrowser`). Nothing is done by hand beyond the settings.
 - Its sheet says `browser: true` only when Chrome for Testing is there, the newest line of `browser-imports.jsonl` worked with no keychain prompt, and the routine check passed (no `browser-closed.json`, no part failing in `browser-health.json`). Otherwise `lacks` holds the reason.
 - A site still signed out after the new import, a keychain that refused, or a browser that is down refuses the job there with `browser-signed-out`, `browser-keychain` or `browser-down`. The run goes to the engine's Mac, which has its own cookies. No question is raised and no try is charged.
 - The keychain approval on that Mac is one step of the owner's, made once at the first import there.

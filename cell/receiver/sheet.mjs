@@ -26,7 +26,7 @@ export const browserStateDir = env => join(env.CELL_BOARD_DIR || join(env.HOME |
 // Info.plist, and sleep disabled. `deps` stands for the machine in a test.
 export async function macChecks({ env = process.env, deps = {} } = {}) {
 	// The browser code is the engine's: a Mac names its file in CELL_BROWSER_MODULE (cell/mac.mjs); the image of a Railway cell holds none of it.
-	const d = { ready: async o => { if (!env.CELL_BROWSER_MODULE) return { ok: false, why: 'this machine has no worker browser code' }; return (await import(pathToFileURL(env.CELL_BROWSER_MODULE).href)).browserReady(o); }, fetchOk, pmset, readable: p => { accessSync(p, constants.R_OK); return true; }, exists: existsSync, ...deps };
+	const d = { ready: async o => { if (!env.CELL_BROWSER) return { ok: false, why: 'no browser is set in the settings of this Mac' }; if (!env.CELL_BROWSER_MODULE) return { ok: false, why: 'this machine has no worker browser code' }; return (await import(pathToFileURL(env.CELL_BROWSER_MODULE).href)).browserReady(o); }, fetchOk, pmset, readable: p => { accessSync(p, constants.R_OK); return true; }, exists: existsSync, ...deps };
 	const board = join(env.CELL_BOARD_DIR || join(env.HOME || homedir(), '.outcome-factory', 'board'), 'state', 'work.db');
 	const run = {
 		browser: async () => { const r = await d.ready({ stateDir: browserStateDir(env), env }); if (!r.ok) throw new Error(r.why); },
