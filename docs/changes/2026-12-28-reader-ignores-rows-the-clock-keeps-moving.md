@@ -1,0 +1,1 @@
+A reading of the front process no longer calls a row a bad reading while the clock keeps moving it between two reads of the board, so the recurring reader alarm and its restart of the front process stop; a row that stands still and differs still does.
