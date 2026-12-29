@@ -9,7 +9,8 @@ import { appsOf, cookieSource, writePolicy, startedEnv, noteRun, cleanupRun, hea
 import { runHealth, healthLine } from './browser-health.mjs';
 import { importState } from './cookie-import.mjs';
 
-export { browserReady } from './browser-ready.mjs'; // the one file a Mac's receiver loads (CELL_BROWSER_MODULE)
+/** @public read by cell/receiver/sheet.mjs, which loads this file by the path in CELL_BROWSER_MODULE */
+export { browserReady } from './browser-ready.mjs';
 export const REFUSALS = { 'signed-out': 'browser-signed-out', keychain: 'browser-keychain', down: 'browser-down', 'import-failed': 'browser-down' };
 
 // The runs this Mac's browser serves now: the routine check leaves their tabs and download folders alone.
