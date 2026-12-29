@@ -1449,7 +1449,8 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     children: id => { const b = listed(); return b ? (b.kids.get(id) ?? []).map(thaw) : st('SELECT * FROM tickets WHERE parent=? ORDER BY rank DESC, id').all(id).map(row); },
     parentIds: () => { const b = listed(); return new Set(b ? b.kids.keys() : st('SELECT DISTINCT parent FROM tickets WHERE parent IS NOT NULL').all().map(r => r.parent)); },
     page(table, { limit, offset }) {
-      const order = table === 'runs' ? 'started DESC, id' : 'rank DESC, id';
+      // Runs that are running come first, so a long-running one never falls past the page behind newer ended runs; then the newest.
+      const order = table === 'runs' ? `(state='running') DESC, started DESC, id` : 'rank DESC, id';
       const rows = st(`SELECT * FROM ${table} ORDER BY ${order} LIMIT ? OFFSET ?`).all(limit, offset);
       return { rows: table === 'tickets' ? rows.map(row) : rows, total: st(`SELECT count(*) n FROM ${table}`).get().n };
     },
