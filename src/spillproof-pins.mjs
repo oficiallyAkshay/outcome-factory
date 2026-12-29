@@ -94,10 +94,11 @@ export async function pinOne(slug, rel, kernel, limiter, fail = () => {}) {
       else {
         // A required check that died before any step ran (a runner that could not download an action) never recovers by itself: the pull request stays BLOCKED for good.
         // Each failed run of the pin branch is run again once (attempt 1 only), so a check that fails twice is named and a real fault is never retried every hour.
-        const runs = await gh(['run', 'list', '-R', slug, '--branch', branch, '--json', 'databaseId,conclusion,attempt', '--limit', '20']).then(r => JSON.parse(r), () => []);
-        const bad = (Array.isArray(runs) ? runs : []).filter(x => x.conclusion === 'failure' && Number(x.attempt ?? 1) === 1 && Number.isInteger(x.databaseId));
+        // The attempt number is not a field of `gh run list`: the Actions API gives it as run_attempt (a refused field once hid every rerun behind the catch).
+        const runs = await gh(['api', `repos/${slug}/actions/runs?branch=${encodeURIComponent(branch)}&per_page=20`]).then(r => JSON.parse(r)?.workflow_runs, () => []);
+        const bad = (Array.isArray(runs) ? runs : []).filter(x => x.conclusion === 'failure' && Number(x.run_attempt ?? 1) === 1 && Number.isInteger(x.id));
         let again = 0;
-        for (const x of bad) { try { await send(['run', 'rerun', String(x.databaseId), '-R', slug, '--failed'], `rerun:${x.databaseId}`); again++; } catch (e) { failed(why(e)); } }
+        for (const x of bad) { try { await send(['run', 'rerun', String(x.id), '-R', slug, '--failed'], `rerun:${x.id}`); again++; } catch (e) { failed(why(e)); } }
         if (again) failed(`${again} failed check run${again === 1 ? ' is' : 's are'} run again`);
         else if (!reported) failed(`GitHub reads it as ${st}: its checks are not passing or never reported`);
       }
