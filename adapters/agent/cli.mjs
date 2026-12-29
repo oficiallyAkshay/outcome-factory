@@ -18,7 +18,7 @@ import { keepFolder, dropKept, dropEndedKept } from './save-work.mjs';
 import { privateWords, screenDiff, logArgs, pictureFolders } from '../../src/screen.mjs';
 import { foldSaved, recordFolded } from './fold-saved.mjs';
 import { keptNotes } from './notes.mjs';
-import { needsOf } from '../../src/needs.mjs';
+import { needsOf, BROWSER_NEED } from '../../src/needs.mjs';
 import { findingsOf, countOf, keyOf, brief as refusedBrief, stopReason } from '../../src/refused-push.mjs';
 import { failsOnPlace, nonFastForward, pushCheckFaults, PUSHFAULTS, CELLSAVE } from './cells.mjs';
 import { cellRunner, jobSheet, remoteOf, remoteCall, isPoolShark, remoteNote, homeNote, commitNote, jobMinutes, jobThere, jobAsk, jobState, stopJob, REMOTE_GRACE, jobRepos, saveLead, dropUnfinished, picturesCommit, liftPictures, hiddenPictures, needsNote, PLACE, LEFT, RECEIVER, DIRECT, RECEIVER_DOWN, REWRITE_WHY, PACKTRY, PACK_TRIES } from './remote.mjs';
@@ -791,7 +791,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
               if (back) throw back;
               // The browser of that Mac cannot serve this run (a site signed out there, its keychain approval missing, its browser down): the run goes to the
               // next place, the engine's Mac, which has its own cookies. No question, no failed try, and no cookie of one Mac goes to the other.
-              if (db && runId && BROWSER_REFUSED.test(String(e?.reason ?? e?.message ?? ''))) throw Object.assign(moveOn(db, runId, String(e.reason ?? e.message), far, { at: kindAt, needs: ['signed-in-browser'] }), { proof });
+              if (db && runId && BROWSER_REFUSED.test(String(e?.reason ?? e?.message ?? ''))) throw Object.assign(moveOn(db, runId, String(e.reason ?? e.message), far, { at: kindAt, needs: [BROWSER_NEED] }), { proof });
               // The job failed there: the fault is this run's alone, and equal failures in a row hold new placements there (./cells.mjs).
               farFailed(db, runId, e, far.downSec, away.branch);
               if (!away.bare) await farSync(dir, away.branch).catch(() => {});
