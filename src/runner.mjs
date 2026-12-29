@@ -41,7 +41,7 @@ import { createHash } from 'node:crypto';
 import { seenAsk, seenFaults, hasMock, SEEN_BACK } from './seen-build.mjs';
 import { needsOwner } from './build-findings.mjs';
 import { recordFailedStep, recordFault } from './fault-record.mjs';
-import { ownerClass, OWNER_STOP, handledSince, recordFail, recordHandled, retryText, isVerdict, sameFails, SAME_SHAPE_FAILS } from './step-fails.mjs';
+import { ownerClass, OWNER_STOP, handledSince, heldUntil, recordFail, recordHandled, retryText, isVerdict, sameFails, SAME_SHAPE_FAILS } from './step-fails.mjs';
 import { diagnose, fileFix, retryTag, retryInstruction, shapeCause } from './diagnose.mjs';
 import { releaseAsk, releaseCame } from './release-wait.mjs';
 import { time, question, event, backoff as capped } from './until.mjs';
@@ -337,6 +337,12 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
     // does not withdraw, is asked as first given. A question with a choice the held set lacks is a new question: nothing is added.
     const memo = { choices: null };
     const choicesHeld = () => memo.choices ?? (e => (e?.body?.note ? JSON.parse(e.body.note).choices ?? null : null))(db.entries(ticket.id, 'instruction').findLast(x => x.key === `ask-split:${at}` || x.key?.startsWith(`ask-pictures:${at}:`)));
+    // A new run (placed again, handed to another machine or withdrawn) of a step the ticket holds waits out the hold the retry rule wrote:
+    // the wait is the ticket's and the step's, not the run's, so no place and no handoff starts the step before it ends.
+    if (!prior && step.kind === 'agent') {
+      const at = heldUntil(db, ticket.id, sid, DEFAULT_POLICY.recheck);
+      if (at > db.now()) { db.setStep(run, sid, 'waiting', { held: 'hold', until: time(at) }); return { state: 'waiting', step: sid, retryAt: at }; }
+    }
     const refuse = (key, text, extra = {}) => db.addEntry({ ticket: ticket.id, kind: 'instruction', key, body: { text, ...sessionOf(db, ticket.id, run, step.id), ...extra } });
     // Each redo of this run (a conflict or failed checks sends the build again) opens its once-only send-backs of the answer's shape again
     // (as src/end-checks.mjs undoneBack does): a send-back used up by an earlier round never stops the redo's own fault. Redos are bounded.

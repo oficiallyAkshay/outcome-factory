@@ -9,6 +9,7 @@
 // A class the failed step stored (src/runner.mjs failStep: classOf keeps only the install's own list, else 'other'): any class but 'other' is his.
 import { ticketOver } from './stage.mjs';
 import { OLD_MERGE_ALARM } from './alarm-classes.mjs';
+import { holdWait } from './until.mjs';
 export const ownerClass = cls => !!cls && cls !== 'other';
 // A step the owner refused with Stop on the outbound screen is not retried.
 export const OWNER_STOP = /^outbound screen refused: [\s\S]*the owner refused/;
@@ -29,6 +30,15 @@ export function lastPass(db, ticket, sid) {
 const mine = (db, prefix, ticket) => db.keyed(prefix).filter(e => e.ticket === ticket);
 export const failsSince = (db, ticket, sid) => { const p = lastPass(db, ticket, sid); return mine(db, failKey(ticket, sid), ticket).filter(e => (e.body?.at ?? 0) > p); };
 export const handledSince = (db, ticket, sid, how) => { const p = lastPass(db, ticket, sid); return mine(db, handledKey(ticket, sid), ticket).filter(e => (e.body?.at ?? 0) > p && (!how || e.body.how === how)); };
+
+// When the ticket's latest hold of this step ends (ms), or 0 when none holds it now. The hold is the ticket's and the step's, not a run's:
+// a new run (placed again, handed to another machine, or withdrawn) reads the same wait the retry rule wrote, and starts no sooner.
+// Only a hold that is the newest handling counts: a retry, a fix or a park after it ends it.
+export function heldUntil(db, ticket, sid, base) {
+  const last = handledSince(db, ticket, sid).at(-1);
+  if (last?.body?.how !== 'hold') return 0;
+  return (last.body.at ?? 0) + holdWait(last.body.n ?? 1, base);
+}
 
 // How many times the step failed with this same error since it last passed (the current failure counts: it is stored first).
 export const sameFails = (db, ticket, sid, error) => { const e = String(error ?? '').slice(0, 500); return failsSince(db, ticket, sid).filter(x => x.body?.error === e).length; };
