@@ -160,6 +160,8 @@ function guardOf(g = LOAD_GUARD) {
 
 // How the agent of a step says what this place lacks: the engine then runs the step at a place that has it and asks nobody. The names are
 // those of the settings; '' for a step on this machine when no other place has more.
+// A machine whose sheet says it reaches the live engine: its jobs hold the address and a token (cell/receiver/index.mjs engineEnv).
+export const ENGINE_LINK = 'This machine reaches the live engine: its address is in $OF_ENGINE_ADDRESS and every call takes the header "Authorization: Bearer $OF_ENGINE_TOKEN" (the routes are in docs/api.md of the engine repository). A read of live data through it is no need of another machine. Never print the token.\n';
 export function needsNote(far, place) {
   const has = far?.has ?? hasOf(), more = [...new Set(Object.keys(PLACES).filter(p => p !== place).flatMap(p => has[p]))].filter(n => lacking({ has }, place, [n]).length && !n.startsWith('repo:'));
   if (place === 'here' && !more.length) return '';
@@ -168,7 +170,8 @@ export function needsNote(far, place) {
     'Name a need only from that list: "engine" is the live engine, "desktop-app" an app to build or open, "long-run" more time than the limit. Never make up a name; a name off the list is refused. ' +
     'A passing fault is no need of a machine: when the push screen does not answer, GitHub or the network refuses for a while (a rate limit, a network fault) or a sign-in lapses, end blocked with no "needs" and say the fault in "result": the step then waits and runs again. ' +
     'The last look of a build at the live system is no such need: end done and give it in "leftOut" with the state "live", and the engine makes it on its own machine after the merge. ' +
-    'A headless browser is no such thing: a step that needs no sign-in uses one here.\n';
+    'A headless browser is no such thing: a step that needs no sign-in uses one here.\n' +
+    (place !== 'here' && has[place].includes('engine') ? ENGINE_LINK : '');
 }
 
 // A run with no repository of its own pushes nothing, so no picture comes back from it.

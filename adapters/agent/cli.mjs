@@ -38,7 +38,7 @@ import { homedir, hostname } from 'node:os';
 import { startCheck, REFUSED } from '../../src/start-check.mjs';
 import { isDocument } from '../../src/documents.mjs';
 import { agentFiles, attachmentsOf, beyondPrompt, FOLDER as ATTACHED } from '../../src/attachment-files.mjs';
-import { secretEnv, opReader, mask } from '../../src/secrets.mjs';
+import { secretEnv, secretReaderOf, mask } from '../../src/secrets.mjs';
 import { vaultKeys } from './vault-keys.mjs';
 import { fault, faultSoon, healed } from '../../src/engine-alarm.mjs';
 import { addressOf, takesAddress } from '../../src/burst.mjs';
@@ -146,7 +146,7 @@ export const FOLLOW_MODEL = 'default';
 // address: the GitHub address (owner/name) of the repository its remote jobs work in, from the engine's own settings (src/engine.mjs).
 // needs: what every run of the repository needs of a place (adapters.repos.<name>.needs, src/needs.mjs).
 // placeNeeds: { jobNeeds, repoNeeds } as placement reads them (src/engine.mjs), read at each step: the try of a step records them.
-export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretReader = opReader({ run: runTree, by: 'step-grants' }), packRun, keychainRun = runTree, address: cfgAddress, releaseNotes = true, needs: repoNeeds = [], placeNeeds = () => ({}), signIn, browserDeps, stateDir } = {}) {
+export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretReader = secretReaderOf({ connect: cfg.connect, run: runTree, by: 'step-grants' }), packRun, keychainRun = runTree, address: cfgAddress, releaseNotes = true, needs: repoNeeds = [], placeNeeds = () => ({}), signIn, browserDeps, stateDir } = {}) {
   const { preset = 'claude-code', cwd, run = runTree, repo, worktrees, base, remote, branchPrefix, git, env = go => go({}), home = process.cwd(), policy = DEFAULT_POLICY, completeTimeout = 180, guard: pushRules, denyOn, onDenyFault, limiter } = cfg; // denyOn: the jobs switch (src/trial.mjs), read at each start; none: always on // pushRules: set by the engine, no config key
   const startBrowser = browserDeps?.startedEnv ?? startedEnv, lookBrowser = browserDeps?.lookAt ?? lookAt; // seams for a test: the real browser is the default
   useTicketBranches(cfg.branchNames === 'ticket'); // adapters.agent.branchNames: "ticket" brings the old branch names back
