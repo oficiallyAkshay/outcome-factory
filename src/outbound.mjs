@@ -6,6 +6,7 @@
 // A row that cannot be written never stops the call: one line goes to the engine log.
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { statusOf } from './error-kind.mjs';
+import { touchTick } from './tick-mark.mjs';
 
 export const KEEP_MS = 7 * 24 * 3600_000;
 let sink = null; // the board database of this engine process; none in a command line process, which writes no rows
@@ -29,7 +30,7 @@ export async function inTick(db, fn) {
 const progress = () => {
   const m = ticking.getStore();
   if (!m?.live) return;
-  try { const at = Number(m.db.meta('tick') ?? 0); if (!at || m.db.now() - at > 30_000) m.db.meta('tick', m.db.now()); } catch { /* the clock is a courtesy */ }
+  touchTick(m.db);
 };
 
 // The row, written once; a log that cannot be written leaves one line and nothing else.

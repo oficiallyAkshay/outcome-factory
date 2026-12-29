@@ -90,6 +90,7 @@ import { auditWrites } from './write-audit.mjs';
 import { watchSwitch } from './limiter.mjs';
 import { sleep, clock, sameClock } from './time.mjs';
 import { watchIdleWaits } from './idle-wait.mjs';
+import { touchTick } from './tick-mark.mjs';
 // A run that only looks at its wait again holds no slot, but each look is a job process of about 60 MB. After an engine start, or when main
 // moved, every waiting run is due at once: 38 looks started in 20 seconds took a Mac to load 73, and the engine gave no answer for 25
 // seconds (live, 2026-12-25). So this many looks go at once, and the others follow as each ends. A look older than LOOK_LONG_MS
@@ -161,7 +162,7 @@ export function createController(db0, cfg) {
     minFreeGb = 5, workDir = '.', disk = () => freeBytes(workDir), heatFile = null, heatRiseMs = HEAT_RISE_MS, heatStopMs = HEAT_STOP_MS, remoteMeter = null, withdrawnAlarm = WITHDRAWN_ALARM } = cfg;
   const pol = k => policy[k] ?? DEFAULT_POLICY[k]; // the one policy: a key the caller leaves out reads the engine default
   // A bounded call that ended, finished or timed out, is progress: the stalled-tick clock (src/intake.mjs tickProgress) restarts, so a tick of many calls is no hung tick.
-  const bound = async p => { try { return await withDeadline(() => p, pol('callTimeout'), 'call', undefined, 'transient', { late: true }); } finally { try { const at = Number(db.meta('tick') ?? 0); if (!at || db.now() - at > 30_000) db.meta('tick', db.now()); } catch { /* the clock is a courtesy */ } } }; // a fresh mark is left alone, so a quiet tick writes nothing
+  const bound = async p => { try { return await withDeadline(() => p, pol('callTimeout'), 'call', undefined, 'transient', { late: true }); } finally { touchTick(db); } }; // a fresh mark is left alone, so a quiet tick writes nothing
   const configure = next => { ({ lanes = lanes, slots = slots, sideJobs = sideJobs, pools = pools, paused = paused, runbooks = runbooks } = next); reconfigured = true; db.wake(); };
   const proc = cfg.process ?? null;
   // The shared watcher: started on the first job and on each tick while the switch is on, so one that died is started again.
