@@ -2,6 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { startTestEngine } from '../src/test-engine.mjs';
 import { ask } from '../src/questions.mjs';
 import { readMessages } from '../src/chat-service.mjs';
@@ -55,7 +56,7 @@ test('the order is read from the newest owner line only, and no order answers', 
 });
 
 test('the command prints the address of an engine on a new board', async () => {
-  const child = spawn(process.execPath, [new URL('../bin/of.mjs', import.meta.url).pathname, 'test-engine'], { stdio: ['ignore', 'pipe', 'pipe'] });
+  const child = spawn(process.execPath, [fileURLToPath(new URL('../bin/of.mjs', import.meta.url)), 'test-engine'], { stdio: ['ignore', 'pipe', 'pipe'] });
   try {
     const line = await new Promise((ok, no) => { let s = ''; child.stdout.on('data', d => { s += d; if (s.includes('\n')) ok(s); }); child.on('exit', c => no(new Error(`exit ${c}`))); setTimeout(() => no(new Error('no address')), 20000).unref(); });
     const { url, token } = JSON.parse(line);
