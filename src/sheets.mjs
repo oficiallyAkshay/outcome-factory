@@ -117,6 +117,15 @@ export function farHas(db, remote, now = db?.now?.() ?? Date.now()) {
   return { ...has, other: add(has.other, counts(newest(rows, r => r.machine === OTHER))), cells: add(has.cells, counts(newest(rows, r => r.machine.startsWith('cell:')))) };
 }
 
+// The names a place's own sheet says it lacks (its `lacks` field), while the sheet counts. The cells lack a name when any fresh cell sheet
+// says so: one cell that failed to clone its skills is one more cell no design step may land on. A sheet that says nothing lacks nothing.
+export function farLacks(db, remote, now = db?.now?.() ?? Date.now()) {
+  let rows = []; try { rows = db?.sheetRows?.() ?? []; } catch {}
+  const fresh = r => r.sent && now - r.at <= FRESH_MS;
+  const lacks = pick => [...new Set(rows.filter(r => fresh(r) && pick(r)).flatMap(r => { try { const s = JSON.parse(r.body); return staleBuild(s.build) ? [] : Object.keys(s.lacks ?? {}); } catch { return []; } }))];
+  return { other: lacks(r => r.machine === OTHER), cells: lacks(r => r.machine.startsWith('cell:')) };
+}
+
 // A repository key of remoteSlots.repos that names no repository (adapters.repos).
 export const badRepoKeys = (far, repoKeys) => (far?.repos ?? []).filter(k => !repoKeys.includes(k));
 export function repoKeysAlarm(db, far, repoKeys) {

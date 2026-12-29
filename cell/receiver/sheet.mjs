@@ -52,7 +52,7 @@ export const ownVersion = (root = new URL('..', import.meta.url)) => { try { ret
 const buildName = v => (v === 'dev' ? 'dev' : `cell-${v}`);
 // vault: asks the key provider whether the cell reads a vault (./keys.mjs readable): true when it is set to read one and a read works or
 // last worked. Never a flag of the owner.
-export async function sheet({ config, env = process.env, platform = process.platform, deps, vault = async () => false } = {}) {
+export async function sheet({ config, env = process.env, platform = process.platform, deps, vault = async () => false, skills = null } = {}) {
 	// CELL_SHEET: what this machine has beside that, set by its owner (on a cell a signed-in browser or the board).
 	const own = JSON.parse(env.CELL_SHEET || '{}');
 	const repos = Object.keys(config?.service?.repos ?? repoList(env)).sort();
@@ -75,6 +75,8 @@ export async function sheet({ config, env = process.env, platform = process.plat
 		vault: await Promise.resolve().then(vault).then(v => v === true, () => false),
 		...flags,
 		...checked,
+		// A Linux cell says what it lacks: no skills (a clone that failed, or none set) keeps every design step from it.
+		...(!mac && skills ? { lacks: skills.failed?.length ? { skills: skills.failed.join('; ').slice(0, 200) } : {} } : {}),
 		build: String(env.RAILWAY_GIT_COMMIT_SHA || buildName(env.CELL_VERSION || ownVersion())),
 	};
 }
