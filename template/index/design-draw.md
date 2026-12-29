@@ -2,6 +2,8 @@
 
 Read the brief the step before wrote. Draw each option as its own, clearly different direction. Design each option inside the real full page of the product, never as a cropped or separate picture. Save each picture in your worktree and do not commit it. Take each picture from the real thing (a headless browser, or the view itself): the whole page at desktop and at phone width, in real states, the state with no data included.
 
+When the engine started helpers, their answers are at the end of this prompt. Do not draw those screens again. Join them: open every screen and make them agree (the same tokens, parts, words and spacing). Fix small differences yourself. Draw only what a helper left out. Take the pictures of each changed screen again. Name every picture in the result line.
+
 When the review step sent the drawing back, fix every fault it named. After three failed reviews of one direction, drop it and draw a new idea under a new direction name, unless the send-back says to keep the layout the owner saw.
 
 End with one line:
