@@ -15,7 +15,7 @@ import { randomBytes } from 'node:crypto';
 import { patterns, screenText } from '../../src/screen.mjs';
 
 export const CARRIED_MARK = 'of: carried files';
-export const CARRIED_MAX = 50 * 1024 * 1024; // bytes one step takes along; a larger set stays on the engine machine
+export const CARRIED_MAX = 100 * 1024 * 1024; // bytes one step takes along; a larger set stays on the engine machine
 export const CARRIED = 'carried:'; // carried:<run id> = { ref, tree, repo, at }
 export const carriedRef = branch => `refs/of/carried/${branch}`;
 const WHO = ['-c', 'user.name=Outcome Factory', '-c', 'user.email=noreply@outcome-factory.invalid', '-c', 'commit.gpgsign=false'];
