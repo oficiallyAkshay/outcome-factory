@@ -16,6 +16,8 @@
 //     the live stream, the API and the done report read), the tracker's tick, and the "proof met" event.
 //   - why (agent) and explain (code): only when the count left a proof red, the same session finds out why and picks one of four for
 //     each red proof; the engine acts on the pick (src/proof-why.mjs).
+// A due check in which code reads a proof reads it at once with no slot (readCodeNow, at most 2 at a time); only a judged proof and the
+// why step of a red one wait for a slot below.
 // A paused work stream's proofs are still read, with no why step. A stream with 0 slots starts nothing: each due proof gets the check-in "skipped: stream paused". A check
 // takes one slot of the engine machine and one of its work stream, and waits while either has none.
 import { dueProofs, checkEnded, checkCounted, checkFailed, narrowCheck, holdEvent, askCheck, askedCounted } from './proof-schedule.mjs';

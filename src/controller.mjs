@@ -1556,7 +1556,7 @@ export function createController(db0, cfg) {
 // none works here (src/place.mjs aboveCap): the review goes first.
   // A due check in which code reads a proof reads it at once, with no slot (src/proof-read.mjs readCodeNow): at most MAX_CODE_READS at a
   // time, so a hot Mac is not loaded. Only a proof an agent reads, and the why step of a red one, wait for a slot below.
-  const MAX_CODE_READS = 2, codeReads = new Set();
+  const MAX_CODE_READS = 2, codeReads = new Map();
   async function startProofChecks(stopped) {
     if (!runbooks[PROOF_JOB]) return 0;
     let n = 0, paused, B, full, use = null; // use: the slots in use, read again after each start
@@ -1579,9 +1579,8 @@ export function createController(db0, cfg) {
       if (codeReads.has(d.outcome)) continue;
       if (hasCode(db, d)) {
         if (codeReads.size >= MAX_CODE_READS) continue;
-        codeReads.add(d.outcome);
         log(`${d.outcome} proof check read by code with no slot: line${d.lines.length > 1 ? 's' : ''} ${d.lines.join(', ')}`);
-        readCodeNow(db, d, { adapters, rules, quiet }).catch(e => log(`${d.outcome} proof check read by code failed: ${e.message ?? e}`)).finally(() => { codeReads.delete(d.outcome); db.wake?.(); });
+        codeReads.set(d.outcome, readCodeNow(db, d, { adapters, rules, quiet }).catch(e => log(`${d.outcome} proof check read by code failed: ${e.message ?? e}`)).finally(() => { codeReads.delete(d.outcome); db.wake?.(); }));
         continue;
       }
       use ??= hereUse(db, cellsOf());
@@ -1893,7 +1892,7 @@ export function createController(db0, cfg) {
   }
 
   async function settle() {
-    while (live.size || chores.size) await Promise.all([...live.values()].map(h => h.done).concat([...chores.values()]));
+    while (live.size || chores.size || codeReads.size) await Promise.all([...live.values()].map(h => h.done).concat([...chores.values()], [...codeReads.values()]));
   }
 
   // Start no new job. Running steps get `grace` ms to finish; the run then stops before its next step and

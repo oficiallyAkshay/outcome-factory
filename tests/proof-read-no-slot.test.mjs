@@ -38,8 +38,7 @@ function world(proofs) {
     db.upsertTicket({ id: `b${i}`, source: 's', job: 'build', intent: 'open', title: `b${i}` });
     assert.ok(db.startRun({ id: `b${i}#1`, ticket: `b${i}`, job: 'build', lane: 'main', ttl: 3600_000, runbook: BUILD }));
   } };
-  // The commands run in a real shell: wait until no code read is left (the check is ended or holds only a proof an agent reads).
-  const settle = async () => { for (let i = 0; i < 200; i++) { await new Promise(r => setTimeout(r, 25)); if (dueProofs(db).every(d => d.lines.every(n => db.lines('G')[n - 1].proof.source.type === 'judged-text'))) break; } };
+  const settle = () => ctl.settle();
   return { db, clock, ctl, calls, builds, settle, checks: () => db.runsOf('G').filter(r => r.job === PROOF_JOB) };
 }
 

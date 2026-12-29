@@ -234,7 +234,7 @@ test('a due command proof with a number target is run and read by code: no model
   await w.pass();
   w.clock.now = T0 + 5 * MIN;
   await w.pass();
-  assert.equal(checks(w.db).length, 1, 'one proof check run');
+  assert.equal(checks(w.db).length, 0, 'no proof check run: code reads both at once, with no slot');
   assert.deepEqual(w.calls, [], 'no model session read the proofs');
   assert.equal(w.db.checkIns('G', 1)[0].value, 42, 'the number the command printed, with its percent sign');
   assert.equal(w.db.checkIns('G', 2)[0].value, 3);
