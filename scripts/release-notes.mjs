@@ -162,8 +162,48 @@ export function appNotes(refs, since, message) {
   return pulls;
 }
 
+
+// The package holds the feed and the svg of every entry in it (notes/notes.json, notes/pictures/<tag>/<name>), so a fresh install
+// answers What's new with no network. pictureAt(link, repo): { tag, name } of a picture link of this repository's releases, or null.
+export const PACKED = 'notes', PACKED_PICTURES = join('notes', 'pictures');
+export function pictureAt(link, repo) {
+  const m = typeof link === 'string' ? link.match(/^https:\/\/github\.com\/([^/]+\/[^/]+)\/releases\/download\/([^/]+)\/([^/]+)$/) : null;
+  if (!m || m[1].toLowerCase() !== String(repo).toLowerCase() || !/^[\w.-]{1,64}$/.test(m[2]) || !/^[\w.-]{1,200}\.svg$/.test(m[3])) return null;
+  return { tag: m[2], name: m[3] };
+}
+// The svg text of each entry's picture: a file of this release from its checkout (assets), any other from its release link
+// (readLink(tag, name) returns the text). An entry with no picture, a link that is no svg of this repository's releases, or a file
+// that cannot be read or is no svg throws an error that names the note, so the release stops before anything is published.
+export function packedPictures(entries, { repo, version, assets = [], readLocal = p => readFileSync(p, 'utf8'), readLink }) {
+  const out = [], seen = new Set();
+  for (const e of entries) {
+    const label = `the note "${e.title ?? e.sentence}" (v${e.version})`;
+    if (!e.picture) throw new Error(`${label} has no picture`);
+    const at = pictureAt(e.picture, repo);
+    if (!at) throw new Error(`${label} links a picture that is no .svg file of this repository's releases`);
+    const key = `${at.tag}/${at.name}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    let svg;
+    try {
+      const asset = at.tag === `v${version}` ? assets.find(a => a.name === at.name) : null;
+      svg = asset ? readLocal(asset.path) : readLink(at.tag, at.name);
+    } catch (err) { throw new Error(`${label}: its picture ${key} could not be read: ${String(err?.message ?? err).split('\n')[0]}`); }
+    if (!/<svg[\s/>]/i.test(String(svg).slice(0, 4096))) throw new Error(`${label}: its picture ${key} is no svg`);
+    out.push({ ...at, svg: String(svg) });
+  }
+  return out;
+}
+
+// One file of a release of the repository, read with gh (a refused or missing file throws).
+export const readReleaseFile = repo => (tag, name) => {
+  const dir = mkdtempSync(join(tmpdir(), 'pic-'));
+  execFileSync('gh', ['release', 'download', tag, '--repo', repo, '--pattern', name, '--dir', dir], { stdio: ['ignore', 'ignore', 'pipe'] });
+  return readFileSync(join(dir, name), 'utf8');
+};
+
 // The release step: writes the notes files in the current folder, and returns 1 (after the files are written) when an outcome's state could not be read.
-export async function writeRelease({ repo, version, pulls, appPulls, feed, held }, { key, fetch = globalThis.fetch } = {}) {
+export async function writeRelease({ repo, version, pulls, appPulls, feed, held }, { key, fetch = globalThis.fetch, readLink = readReleaseFile(repo) } = {}) {
   const date = new Date().toISOString().slice(0, 10);
   const outcomes = [...held.map(h => h.outcome), ...[...pulls, ...appPulls].map(p => kindOf(p.body) === 'feature' ? outcomeOf(p.body) : null)].filter(Boolean);
   const refused = [], states = await outcomeStates(outcomes, { key, fetch, refused });
@@ -175,7 +215,13 @@ export async function writeRelease({ repo, version, pulls, appPulls, feed, held 
   if (r.dropped.length || r.unread.length) console.error(heldWarning(r));
   const errors = validate('notes', r.feed);
   if (errors.length) { console.error(`the notes feed does not fit schemas/notes.json:\n${errors.map(e => `  ${e.path}: ${e.message}`).join('\n')}`); process.exit(1); }
+  let packed;
+  try { packed = packedPictures(r.feed.entries, { repo, version, assets: r.assets, readLink }); }
+  catch (e) { console.error(`::error::${e.message}`); process.exit(1); } // before any file is written: the release stops here
   writeFileSync('release-notes.md', r.text);
+  mkdirSync(PACKED, { recursive: true });
+  for (const p of packed) { mkdirSync(join(PACKED_PICTURES, p.tag), { recursive: true }); writeFileSync(join(PACKED_PICTURES, p.tag, p.name), p.svg); }
+  writeFileSync(join(PACKED, FEED), `${JSON.stringify(r.feed, null, 1)}\n`);
   writeFileSync(FEED, `${JSON.stringify(r.feed, null, 1)}\n`);
   writeFileSync(HELD, `${JSON.stringify({ held: r.held }, null, 1)}\n`);
   mkdirSync('notes-assets', { recursive: true });

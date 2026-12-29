@@ -91,7 +91,7 @@ import { createPlatform } from '../adapters/platform/index.mjs';
 import { passingStreak, readRecords } from '../src/start-check.mjs';
 import { install, doctor, format, bootFailed, bootWorked, engineFaults } from '../src/setup.mjs';
 import { createPictureStore } from '../src/note-pictures.mjs';
-import { update, updateHours, pace, MIN_GAP_MS, notesFeed, notePicture, REPO as NOTE_REPO, linkCommand, commandDir, VERSION } from '../src/update.mjs';
+import { update, updateHours, pace, MIN_GAP_MS, notesFeed, notePicture, packedNotes, packedPicture, REPO as NOTE_REPO, linkCommand, commandDir, VERSION } from '../src/update.mjs';
 import { remoteDoor, engineCall } from '../src/remote-door.mjs';
 import { running, holder, lock, claim, release, newToken, keepOwnerToken, ownerToken, isStopping, markStopping } from '../src/claim.mjs';
 import { learn } from '../src/lessons.mjs';
@@ -570,7 +570,7 @@ const commands = {
       changes: (g => ({ on: () => g.active('changes'), fault: e => g.fault('changes', e), reading: r => g.reading('changes', r) }))(trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) })), // off until its trial passes
       onSettings: ({ paused }) => { b.cfg = { ...b.cfg, paused }; b.ctl.configure({ paused }); }, // the controller takes the pause even when a full reload then fails on an unrelated file
       hooks: hookOpts, limits: b.cfg.apiLimits,
-      updates: { status: () => updateStatus(), run: () => updateNow(), setAuto: on => (autoSwitch = on), notes: () => notesNow(), picture: (tag, name) => pictures.get(tag, name), restart: () => restartOnce(VERSION) } });
+      updates: { status: () => updateStatus(), run: () => updateNow(), setAuto: on => (autoSwitch = on), notes: () => notesNow(), picture: async (tag, name) => packedPicture(tag, name) ?? pictures.get(tag, name), restart: () => restartOnce(VERSION) } });
     b.gate = () => api.changed();
     b.adapters.door = api.door;
     api.once('error', fatal); // a failed bind (EADDRINUSE) must not leave a headless engine ticking
@@ -676,7 +676,9 @@ const commands = {
     const pictures = createPictureStore({ dir: join(dirname(resolve(b.cfg.db)), 'note-pictures'), repo: NOTE_REPO, read: (tag, name) => notePicture(tag, name) }); // What's new pictures, on disk
     let feed = null; // the last good read of the notes feed, kept 5 minutes like the update check
     const notesNow = async () => {
-      if (!feed || Date.now() - feed.at > 5 * 60_000) {
+      const packed = packedNotes(); // the notes the package holds: no network, each entry with its svg
+      if (packed) return packed;
+      if (!feed || Date.now() - feed.at > 5 * 60_000) { // a checkout or an older install holds none: the release feed, as before
         feed = { at: Date.now(), value: await notesFeed() };
         pictures.keep(feed.value).catch(() => {}); // each picture the feed links is kept on disk; a failed one is tried at the next read
       }
@@ -696,7 +698,7 @@ const commands = {
       exit: code => process.exit(code) });
     const check = serial(e => console.error(e.message))(async () => { // its own chain: a slow update fetch never holds the tick
       if (!auto()) return;
-      const t = Date.now(), r = await guarded(b.db, { name: 'update', target: 'engine', settings: b.cfg.update ?? null, named: false }, async () => { const x = await runUpdate({ hold }); if (x.state === 'installed') b.db.kv('update:last', String(Date.now())); if (x.state === 'failed' && x.status) { const e = Object.assign(new Error(x.error), { status: x.status, limited: x.limited }); if (isStopFault(e)) throw e; } return x; }); // a refused check is made once (src/refused-call.mjs)
+      const t = Date.now(), r = await guarded(b.db, { name: 'update', target: 'engine', settings: b.cfg.update ?? null, named: false }, async () => { const x = await runUpdate({ hold, peek: true }); if (x.state === 'installed') b.db.kv('update:last', String(Date.now())); if (x.state === 'failed' && x.status) { const e = Object.assign(new Error(x.error), { status: x.status, limited: x.limited }); if (isStopFault(e)) throw e; } return x; }); // a refused check is made once (src/refused-call.mjs)
       if (r === SKIPPED) return;
       if (r.state === 'installed') console.log(new Date().toISOString(), `update ${r.version} installed and checked in ${Date.now() - t} ms`);
       if (r.state === 'failed') faultSoon(b.db, 'update', r.error); else healed(b.db, 'update'); // a failed check or install is an engine alarm until a good one

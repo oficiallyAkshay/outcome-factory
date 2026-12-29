@@ -48,6 +48,7 @@ export const RAISED = {
   'old-history': 'The branch of the run starts at a commit the remote main does not hold (old history), so nothing was pushed and the run starts again from the remote main',
   'replaced-repo': 'The branch of the run shares no history with main because the repository was replaced by a new one of the same name, and no pull request of the run is recorded as merged, so the landing cannot be read',
   'push-screen-refused': 'The push hook refused the branch because its screen found text the owner marked private',
+  'push-screen-main-text': 'The push screen refused the branch twice for text that main already holds, none of it in the lines of the branch, so the agent could not change it',
   'push-tip-behind': 'The job on the other machine could not push because the tip of its branch was behind the remote branch, which moved while the job ran',
   'live-step-handed': 'A build handed over a step to do as a live check, and again after its send-back; a live check only looks, so nothing would run the step',
   'step-cut-off': 'The step was cut off again and again before it ended, by the engine\'s own count of its tries, and no run record shows why',

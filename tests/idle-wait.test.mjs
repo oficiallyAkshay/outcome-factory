@@ -351,3 +351,22 @@ test('a run whose ticket is held by a blocker keeps no idle wait, and the list s
   assert.equal(got.held[0].run, run);
   assert.match(got.held[0].why, /Blocked by other/);
 });
+
+test('cause: a run held on a quiet-moment event wait keeps an old slot mark and is no idle wait', () => {
+  const c = at(), db = open(':memory:', { now: c.now });
+  // The shape of a run that asked to wait for a moment with no run on the other machine: an agent step, an event wait with no recheck.
+  waiting(db, 'quiet', { until: { kind: 'event', events: ['never'], recheck: false } });
+  c.t += 5 * 24 * 60 * MIN;
+  assert.equal(idleWaits(db, { free: { remote: 3, burst: 5 } }).runs.length, 0, 'its event has not come');
+});
+
+test('cause: a run whose ticket may not move loses its old slot mark at the next tick', async () => {
+  const c = at(), db = open(':memory:', { now: c.now });
+  const ctl = createController(db, { lanes: [{ id: 'sys', slots: 2, rank: 1 }], slots: 2, runbooks: { build: { id: 'build', steps: [{ id: 'make', kind: 'code', run: 'make' }] } }, code: { make: async () => ({ ok: true }) }, adapters: { agent: {} }, log: () => {} });
+  const run = waiting(db, 'off');
+  db.upsertTicket({ id: 'off', source: 'test', job: 'build', repo: 'x', outcome: 'o', labels: ['stream:nowhere'] });
+  c.t += 5 * 24 * 60 * MIN;
+  await ctl.tick();
+  assert.equal(db.kv(`slotwait:${run}`), null, 'a ticket the router may not move starts nothing, so it waits for no slot');
+  await ctl.settle();
+});

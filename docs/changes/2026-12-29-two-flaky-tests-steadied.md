@@ -1,0 +1,1 @@
+Two tests that failed at random on main now hold: the real Chrome test waits up to 60 seconds for Chrome and says so when it never answers, and the unread fix test registers its secret again for each test, so another test file's reset cannot unmask it.

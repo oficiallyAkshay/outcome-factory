@@ -6,6 +6,8 @@ import { httpError } from './http-error.mjs';
 
 export const KINDS = ['cards', 'frames', 'notes'];
 export const NOTE_MAX = 80;
+export const HEADER_NOTE_MAX = 4000; // the note in a graph header, whose item id starts with stream:
+export const noteMax = id => (String(id).startsWith('stream:') ? HEADER_NOTE_MAX : NOTE_MAX);
 export const SIZES = ['S', 'M', 'L', 'XL'];
 export const SIZE_DEFAULT = 'M';
 const textSize = v => SIZES.includes(v);
@@ -47,7 +49,7 @@ const box = r => ({ x1: r.x, y1: r.y, x2: r.x + r.w, y2: r.y + r.h });
 const overlaps = (a, b) => { const p = box(a), q = box(b); return p.x1 < q.x2 && q.x1 < p.x2 && p.y1 < q.y2 && q.y1 < p.y2; };
 
 // The frame rules a whole layout keeps: no two frames overlap, no card is in two frames, a frame is at least as wide and as high as
-// the cards it holds take together, and a note is at most 80 characters. Each break is one { rule, item, message }.
+// the cards it holds take together, and a note is at most 80 characters (a header note, 4,000). Each break is one { rule, item, message }.
 export function layoutProblems({ cards = {}, frames = {}, notes = {} }) {
   const out = [];
   const ids = Object.keys(frames).sort();
@@ -67,7 +69,8 @@ export function layoutProblems({ cards = {}, frames = {}, notes = {} }) {
     if (frames[f].w < w || frames[f].h < h) out.push({ rule: 'too_small', item: `frames/${f}`, message: `frame ${f} is ${frames[f].w}x${frames[f].h}, smaller than its cards (${w}x${h})` });
   }
   for (const [id, n] of Object.entries(notes)) {
-    if ([...n.text].length > NOTE_MAX) out.push({ rule: 'note_too_long', item: `notes/${id}`, message: `the note on ${id} is ${[...n.text].length} characters; at most ${NOTE_MAX}` });
+    const max = noteMax(id);
+    if ([...n.text].length > max) out.push({ rule: 'note_too_long', item: `notes/${id}`, message: `the note on ${id} is ${[...n.text].length} characters; at most ${max}` });
   }
   return out;
 }
