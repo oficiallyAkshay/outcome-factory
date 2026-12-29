@@ -1,0 +1,1 @@
+A fault fix now ends done at its last merge: the engine never reverts it or opens a done fix again, the stopped ticket goes on once the running engine holds the merge, and a return of the fault sets `faults --fixes-held` to 0 and files a new fix that names the earlier one. `faults --closed-early` lists a fix only if it ended before its merge or was opened again.

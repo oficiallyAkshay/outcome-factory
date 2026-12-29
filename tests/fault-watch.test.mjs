@@ -1,9 +1,9 @@
-// A fault fix the engine filed stays open after its merge until the fault is shown gone (src/fault-watch.mjs).
+// A fault fix the engine filed ends at its merge; its broken ticket waits until the running engine holds the merge (src/fault-watch.mjs).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { holdReason } from '../src/router.mjs';
-import { watchingLabel, watchFix, endFix, earlyReason, confirmation, closedEarly, closedEarlyList, landingFixReturns, endHeldFixes, LANDING_LOOK_MS, endOf, closeReason, mergeOf, freeKey, notePassesAll, fixesStayedGone } from '../src/fault-watch.mjs';
+import { watchingLabel, watchFix, closedEarly, closedEarlyList, holdMergedFixes, endOf, closeReason, mergeOf, freeKey, notePassesAll, fixesStayedGone } from '../src/fault-watch.mjs';
 import { faultTestFault, parseResult } from '../adapters/agent/result.mjs';
 import { DEFAULT_POLICY } from '../src/policy.mjs';
 
@@ -29,25 +29,33 @@ function board({ files = [TEST.file], release = null } = {}) {
 // The broken ticket's step passes on a run after the engine holds the fix.
 const pass = (b, run = 'B#2') => { b.db.startRun({ id: run, ticket: 'B', job: 'build' }); b.db.setStep(run, 'build/merged', 'done', {}); };
 
-test('a merged fix stays open and its broken ticket waits until the engine holds the fix, then is free', async () => {
+const hold = (b, extra = {}) => holdMergedFixes(b.db, { tracker: b.tracker, github: b.hub }, { version: '1.2.0', holds: async () => false, ...extra });
+
+test('a merged fix ends at once, and its broken ticket waits until the engine holds the merge, then is free', async () => {
   const b = board({ release: '1.3.0' });
-  assert.equal(await b.look(), false, 'the wait goes on');
-  assert.equal(endOf(b.db, 'F'), null, 'the fix is not ended by its merge');
+  assert.equal(await b.look(), true, 'the fix ends at its merge, held or not');
+  assert.equal(endOf(b.db, 'F').body.read.reason, 'merged');
   assert.ok(mergeOf(b.db, 'F'));
   assert.equal(b.hub.started ?? 0, 0, 'a release holds the commit: none is started');
+  assert.equal(b.db.kv(freeKey('F')), '0', 'the engine does not hold the merge yet');
   assert.deepEqual(holdReason(b.db, b.db.ticket('B'))?.open, ['F'], 'the engine 1.2.0 is older than the release 1.3.0');
-  assert.equal(await b.look({ version: '1.3.0' }), true, 'held: the fix ends at once, with no pass and no wait');
+  b.db.setIntent('F', 'closed');
+  assert.equal(b.db.ticket('F').stage, 'done');
+  assert.deepEqual(holdReason(b.db, b.db.ticket('B'))?.open, ['F'], 'a done fix the engine does not hold still holds its broken ticket');
+  assert.equal(await hold(b), 0, 'not held at 1.2.0');
+  assert.equal(await hold(b, { version: '1.3.0' }), 1);
   assert.equal(b.db.kv(freeKey('F')), '1');
   assert.equal(holdReason(b.db, b.db.ticket('B')), null, 'free right after');
+  assert.deepEqual(closedEarlyList(b.db), [], 'a fix that ended at its merge is not closed early');
 });
 
 test('with no release that holds the merge, one is started once, and one alarm is raised after fixReleaseHours', async () => {
   const b = board({ release: null });
-  await b.look(); await b.look();
+  await b.look(); await hold(b); await hold(b);
   assert.equal(b.hub.started, 1);
   assert.equal(b.db.alarmed('fix-release:F').count, 0);
   b.tick(DEFAULT_POLICY.fixRelease + 1);
-  await b.look(); await b.look();
+  await hold(b); await hold(b);
   assert.equal(b.db.alarmed('fix-release:F').count, 1, 'one alarm');
   assert.equal(holdReason(b.db, b.db.ticket('B'))?.code, 'blocked');
 });
@@ -61,35 +69,23 @@ test('a fix in another repository holds once merged and deployed, and a checkout
   assert.equal(c.db.kv(freeKey('F')), '1');
 });
 
-test('a fix the running engine holds ends confirmed at the next look with no pass and no wait, when the named test is among the merged files', async () => {
-  // the test is not among the merged files: held, but not confirmed
+test('a fix ends at its merge whether or not the named test is among its files, and the flag follows the engine', async () => {
   let b = board({ files: ['src/other.mjs'] });
-  assert.equal(await b.look({ foreign: true }), false); assert.ok(confirmation(b.db, 'F').miss.includes('the named test is not among the merged files'));
-  // merged and held, no pass, no time passed: confirmed at the first look, with one comment
+  assert.equal(await b.look({ foreign: true }), true); assert.equal(endOf(b.db, 'F').body.read.reason, 'merged');
   b = board();
   assert.equal(await b.look({ foreign: true }), true);
-  assert.equal(endOf(b.db, 'F').body.read.reason, 'confirmed');
-  assert.equal(b.comments.length, 1); assert.match(b.comments[0][1], /Confirmed.*holds it/);
-  assert.equal(b.db.kv(freeKey('F')), '1', 'the broken ticket and the outcome are free the same moment');
-  // not held yet: the card says what it waits for
+  assert.equal(b.comments.length, 1); assert.match(b.comments[0][1], /merged/);
+  assert.equal(b.db.kv(freeKey('F')), '1', 'held at the merge: the broken ticket is free the same moment');
   b = board({ release: '1.3.0' });
-  assert.equal(await b.look(), false); assert.equal(watchingLabel(b.db, 'F'), 'Waiting for the running engine to hold the fix');
-  assert.equal(await b.look({ version: '1.3.0' }), true); assert.equal(watchingLabel(b.db, 'F'), null);
+  assert.equal(await b.look(), true); assert.equal(watchingLabel(b.db, 'F'), 'Waiting for the running engine to hold the fix');
+  await hold(b, { version: '1.3.0' }); assert.equal(watchingLabel(b.db, 'F'), null);
 });
 
-test('the fix of a fault ends once it is live, so the outcome that hit the fault can finish', async () => {
+test('the fix of a fault ends once it merges, so the outcome that hit the fault can finish', async () => {
   const b = board();
-  b.db.lines('O');
   assert.equal(await b.look({ foreign: true }), true, 'the deploy wait of the fix ends');
-  assert.equal(endOf(b.db, 'F').body.read.reason, 'confirmed');
-  assert.equal(holdReason(b.db, b.db.ticket('B')), null, 'the broken ticket no longer waits on the fix');
-});
-
-test('the same fault on a version that holds the fix is a miss of the confirmation and an early close', async () => {
-  const b = board(); await b.look({ foreign: true }); b.tick(HOUR);
-  b.db.addEntry({ ticket: 'B', kind: 'fault', key: 'fault:B#3:build/merged:0', body: { ...REC, ticket: 'B', run: 'B#3' } });
-  assert.ok(confirmation(b.db, 'F').miss.some(m => /same fault came again/.test(m)));
-  assert.equal(earlyReason(b.db, 'F'), 'fault-returned');
+  assert.equal(endOf(b.db, 'F').body.read.reason, 'merged');
+  assert.equal(holdReason(b.db, b.db.ticket('B')), null, 'held at once: the broken ticket no longer waits on the fix');
 });
 
 test('a fix with no pull request closes as duplicate when its result names the ticket that holds the change, else unconfirmed at once', async () => {
@@ -103,20 +99,15 @@ test('a fix with no pull request closes as duplicate when its result names the t
   assert.equal(u.db.ticket('F').intent, 'cancelled');
 });
 
-test('--closed-early lists a fix whose fault came again and a ticket that still waits, and not a fix with no pass', async () => {
-  const closedFix = async b => { await b.look({ foreign: true }); b.db.setIntent('F', 'closed'); };
-  // no pass, no quiet time: not listed
-  let b = board(); await closedFix(b);
+test('--closed-early reads 0 for fixes that ended at merge, and 1 for a done fix opened again or ended before its merge', async () => {
+  let b = board(); await b.look({ foreign: true }); b.db.setIntent('F', 'closed');
   assert.deepEqual(closedEarlyList(b.db), []);
-  // a fix that merged with no named test among its files is closed wrongly
-  b = board({ files: ['src/other.mjs'] }); await b.look({ foreign: true }); b.db.setIntent('F', 'closed');
-  assert.deepEqual(closedEarlyList(b.db), [{ id: 'F', reason: 'not-confirmed' }]);
-  // a closed fix whose same fault came again and is not open again
-  b = board(); await closedFix(b); b.tick(HOUR);
-  b.db.addEntry({ ticket: 'B', kind: 'fault', key: 'fault:B#7:build/merged:0', body: { ...REC, ticket: 'B', run: 'B#7' } });
-  assert.deepEqual(closedEarlyList(b.db), [{ id: 'F', reason: 'fault-returned' }]);
-  // a ticket still waiting on a fix the running engine holds
-  b = board(); await closedFix(b);
+  b.db.addEntry({ ticket: 'F', kind: 'note', key: 'faultreopen:F:r1', body: { text: 'again', read: {} } });
+  assert.deepEqual(closedEarlyList(b.db), [{ id: 'F', reason: 'opened-again' }]);
+  assert.equal(closedEarly(b.db), 1);
+  b = board(); b.db.setIntent('F', 'closed');
+  assert.deepEqual(closedEarlyList(b.db), [{ id: 'F', reason: 'ended-before-merge' }]);
+  b = board(); await b.look({ foreign: true }); b.db.setIntent('F', 'closed');
   b.db.upsertTicket({ id: 'W', source: 's', job: 'build', intent: 'open', parent: 'O', title: 'Fix 4' });
   b.db.addEntry({ ticket: 'O', kind: 'made', key: 'diagnose:B-5:x', body: { id: 'W' } });
   b.db.addEntry({ ticket: 'W', kind: 'note', key: 'faultheld:W', body: { text: 'held', read: { version: '1.2.0' } } });
@@ -124,13 +115,6 @@ test('--closed-early lists a fix whose fault came again and a ticket that still 
   assert.equal(closedEarly(b.db), 1);
   b.db.kv(freeKey('W'), '1');
   assert.equal(closedEarly(b.db), 0, 'with the flag the router frees the ticket');
-});
-
-test('a fix is refused as confirmed before the running engine holds it', async () => {
-  const b = board(); await b.look();
-  assert.equal(await endFix(b.db, null, 'F', 'confirmed', 'x'), false);
-  assert.equal(endOf(b.db, 'F'), null);
-  assert.equal(earlyReason(b.db, 'F'), 'not-confirmed');
 });
 
 test('the result of a fault fix gives faultTest, in a file the change holds', () => {
@@ -161,51 +145,13 @@ test('faults --closed-early is listed in outcome-factory help and in the faults 
   assert.match(usage.stderr, /faults --closed-early/);
 });
 
-// A fix for a landing closes only when the pull request is merged or closed (src/fault-watch.mjs landingFixReturns).
-function landing(state = 'open', failing = ['gate']) {
-  const b = board();
-  b.db.addEntry({ ticket: 'B', kind: 'fault', key: 'fault:B-1#1:build/landed:0', body: { ...REC, step: 'build/landed', ticket: 'B', fix: 'F' } });
-  b.db.startRun({ id: 'B#1', ticket: 'B', job: 'build' });
-  b.db.setPr('B#1', 112);
-  b.db.upsertTicket({ id: 'F', source: 's', job: 'build', intent: 'cancelled', parent: 'O', title: 'Fix the fault' });
-  b.reads = 0;
-  b.adapters = { tracker: b.tracker, github: { pr: async n => { b.reads++; return { state, checks: { failing, ran: ['77'] }, number: n }; } } };
-  return b;
-}
-
-test('a landing fix that closes while its pull request is open with a failed check goes back to build, with the check and run named', async () => {
-  const b = landing();
-  assert.equal(await landingFixReturns(b.db, b.adapters), 1);
-  assert.notEqual(b.db.ticket('F').stage, 'stopped', 'the fix is open again');
-  const said = b.db.entries('F', 'instruction').map(e => e.body.text).join('\n');
-  assert.match(said, /pull request 112 of B is still open and its check still fails: gate \(run 77\)/);
-  b.tick(LANDING_LOOK_MS + 1);
-  assert.equal(await landingFixReturns(b.db, b.adapters), 0, 'not sent back twice for one close');
-});
-
-test('a landing fix whose pull request is merged or closed stays closed, and is never read again', async () => {
-  const b = landing('merged');
-  assert.equal(await landingFixReturns(b.db, b.adapters), 0);
-  assert.equal(b.db.ticket('F').stage, 'stopped');
-  b.tick(LANDING_LOOK_MS + 1);
-  await landingFixReturns(b.db, b.adapters);
-  assert.equal(b.reads, 1);
-});
-
-test('--closed-early counts done fault fixes with no end record also when no fix was ever confirmed', () => {
-  const b = board();
-  b.db.setIntent('F', 'closed');
-  assert.equal(b.db.ticket('F').stage, 'done');
-  assert.deepEqual(closedEarlyList(b.db), [{ id: 'F', reason: 'not-confirmed' }]);
-});
-
 // Passes on other tickets: a run of any ticket that completed the broken step after the engine held the fix counts once.
 const other = (b, n) => { for (let i = 0; i < n; i++) { const id = `X${i}`; if (!b.db.ticket(id)) b.db.upsertTicket({ id, source: 's', job: 'build', intent: 'open', parent: 'O', title: id }); pass2(b, id, `${id}#r`); b.tick(1000); } };
 const pass2 = (b, ticket, run) => { b.db.startRun({ id: run, ticket, job: 'build' }); b.db.setStep(run, 'build/merged', 'done', {}); };
 
 test('passes of a closed fix are recorded with no open ticket and no run, on any ticket', async () => {
   const b = board(); await b.look({ foreign: true }); b.tick(HOUR);
-  assert.equal(endOf(b.db, 'F').body.read.reason, 'confirmed');
+  assert.equal(endOf(b.db, 'F').body.read.reason, 'merged');
   other(b, 3);
   assert.equal(notePassesAll(b.db), 3);
   assert.equal(b.db.keyed('faultpass:F:').length, 3);
@@ -240,36 +186,4 @@ test('the proof counts only closed fixes whose broken step ran again with no ret
   assert.equal(fixesStayedGone(b.db), 0, 'a return of the fault sets the count to 0');
   fixTicket(b, 'G5');
   assert.equal(fixesStayedGone(b.db), 1, 'it counts again from the next fix');
-});
-
-// A fix stored in the old shape (the rule that closed after clean passes or quiet hours): merged, maybe held, with the test named, and no end.
-const oldShape = (b, { held = false, release = null } = {}) => {
-  b.db.addEntry({ ticket: 'F', kind: 'note', key: 'faultmerged:F', body: { text: 'm', read: { commit: 'abc123', files: [TEST.file], foreign: false, at: b.at() } } });
-  b.db.addEntry({ ticket: 'F', kind: 'note', key: 'faulttest:F', body: { text: 't', read: TEST } });
-  if (release) b.db.addEntry({ ticket: 'F', kind: 'note', key: 'faultrel:F', body: { text: 'r', read: { version: release } } });
-  if (held) b.db.addEntry({ ticket: 'F', kind: 'note', key: 'faultheld:F', body: { text: 'h', read: { version: '1.2.0' } } });
-  b.tick(10);
-};
-const sweep = (b, extra = {}) => endHeldFixes(b.db, { tracker: b.tracker, github: b.hub }, { version: '1.2.0', holds: async () => false, ...extra });
-
-test('a fix stored in the old shape moves to the new one at the first look, in each of the four states', async () => {
-  // merged and held: ends at the first look, with no pass and no wait
-  let b = board(); oldShape(b, { held: true });
-  assert.equal(await sweep(b), 1); assert.equal(endOf(b.db, 'F').body.read.reason, 'confirmed'); assert.equal(b.db.kv(freeKey('F')), '1');
-  assert.equal(await sweep(b), 0, 'ends once');
-  // merged, not yet held: waits, then ends once the engine holds it
-  b = board({ release: '1.3.0' }); oldShape(b);
-  assert.equal(await sweep(b), 0); assert.equal(endOf(b.db, 'F'), null);
-  assert.equal(await sweep(b, { version: '1.3.0' }), 1); assert.equal(endOf(b.db, 'F').body.read.reason, 'confirmed');
-  // not merged yet: keeps its work, nothing ends
-  b = board();
-  assert.equal(await sweep(b), 0); assert.equal(endOf(b.db, 'F'), null); assert.equal(b.db.ticket('F').stage === 'done', false);
-  assert.equal(await b.look({ foreign: true }), true, 'it ends by the new rule after its merge');
-  // closed earlier under the old rule: records kept, the proof counts it, a return reverts it
-  b = board(); fixTicket(b, 'G1');
-  assert.equal(fixesStayedGone(b.db), 1);
-  assert.equal(await sweep(b), 0, 'a closed fix is not written again');
-  b.tick(HOUR);
-  b.db.addEntry({ ticket: 'B', kind: 'fault', key: 'fault:B#9:build/merged:0', body: { ...REC, ticket: 'B', run: 'B#9', code: 'c-G1', place: { file: 'src/G1.mjs', function: 'x' } } });
-  assert.equal(fixesStayedGone(b.db), 0, 'its return sets the count to 0');
 });
