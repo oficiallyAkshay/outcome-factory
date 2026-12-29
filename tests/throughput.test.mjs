@@ -109,6 +109,7 @@ test('GET /api/throughput answers in under 200 ms and 50 KB on a board of 5,000 
     assert.ok(ms < 200, `${ms} ms`);
     const body = JSON.parse(text);
     assert.deepEqual(body.streams.map(s => s.id), ['a', 'b', 'rest']);
+    assert.equal(body.factory.selfFiled.hours, 168); assert.ok(Array.isArray(body.factory.finishedOutcomes));
     assert.ok(body.factory.hours > 0 && body.factory.queued > 0);
     assert.ok(body.factory.pace.hours === 24);
     // the stream tells when the throughput moved
@@ -119,4 +120,19 @@ test('GET /api/throughput answers in under 200 ms and 50 KB on a board of 5,000 
     ac.abort();
     assert.ok(seen.includes('event: throughput'), seen);
   } finally { srv.closeAllConnections?.(); srv.close(); }
+});
+
+test('filedWhileJudging counts a fix filed under a review run, and finishedOutcomes gives lines and the last run end', async () => {
+  const { filedWhileJudging, finishedOutcomes } = await import('../src/throughput.mjs');
+  const now = 10 * 36e5, eng = { roles: ['engine'] };
+  const tickets = [
+    { id: 'O', parent: 'P', created: 0, job: 'review', stage: 'done', updated: now - 1000 },
+    { id: 'A', parent: 'O', created: 100, job: 'build', stage: 'ready', intent: 'open', ...eng },
+    { id: 'B', parent: 'O', created: 200, job: 'build', stage: 'done', intent: 'open', ...eng, title: 'Build what X-1 left undone' },
+    { id: 'C', parent: 'O', created: 90_000_000, job: 'build', stage: 'done', intent: 'open', ...eng },
+  ];
+  const out = filedWhileJudging(tickets, [[50, 150, 'O', 'review']], now);
+  assert.deepEqual(out, { review: 0.34, proof: 0, open: 0.34, n: 1, hours: 168 });
+  const f = finishedOutcomes(tickets, now, id => (id === 'O' ? 777 : null), () => 3);
+  assert.deepEqual(f, [{ id: 'O', lines: 3, ended: 777 }]);
 });

@@ -30,7 +30,7 @@ import { attach as attachFile, MAX_BYTES as ATTACH_BYTES } from './attachments.m
 import { plan as planOutcome, intake } from './planner.mjs';
 import { planGoal, fileGoal, REVIEW_JOB } from './outcomes.mjs';
 import { totals } from './totals.mjs';
-import { plan as throughputPlan, pace as throughputPace, ratesOf, unitsAhead, creditAhead, FIXED, UNITS_PER_HOUR } from './throughput.mjs';
+import { plan as throughputPlan, pace as throughputPace, filedWhileJudging, finishedOutcomes, ratesOf, unitsAhead, creditAhead, FIXED, UNITS_PER_HOUR } from './throughput.mjs';
 import { integrations, roles, choose } from './integrations.mjs';
 import { httpError } from './http-error.mjs';
 import { record as recordWindowTimes, load as loadWindowTimes, KINDS as WINDOW_KINDS } from './window-times.mjs';
@@ -1826,13 +1826,16 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       const lanes = listed(L.lanes, order).map(l => ({ id: l.id, name: nameOf(l), slots: l.slots, off: modeOf(l) === 'off' }));
       const p = throughputPlan(all, { asking: new Set(db.openQuestionIds()), lanes, pools: L.pools, total: L.total, route, streamOf, before, used: usage(db, L, B), hours, awaiting: new Set(all.filter(t => awaitsVersion(db, t)).map(t => t.id)) });
       const finished = new Map(db.raw.prepare(`SELECT ticket, job, max(ended) ended FROM runs WHERE state='done' AND ended IS NOT NULL GROUP BY ticket`).all().map(r => [r.ticket, r]));
-      ctx.throughput = { p, rates, pace: throughputPace(all, finished, at, hours) };
+      // Two more facts of the same read: the hours filed while judging, and the outcomes finished over 7 days (lines, end of last run).
+      const week = at - 7 * 864e5, runs = db.raw.prepare(`SELECT started, ended, ticket, job FROM runs WHERE job IN ('review','proof-check') AND (ended IS NULL OR ended >= ?)`).all(week - 36e5).map(r => [r.started, r.ended, r.ticket, r.job]);
+      const ends = new Map(db.raw.prepare(`SELECT ticket, max(ended) ended FROM runs WHERE ended IS NOT NULL GROUP BY ticket`).all().map(r => [r.ticket, r.ended])), allLines = db.allLines();
+      ctx.throughput = { p, rates, pace: throughputPace(all, finished, at, hours), selfFiled: filedWhileJudging(all, runs, at), finishedOutcomes: finishedOutcomes(all, at, id => ends.get(id), id => allLines.get(id)?.length ?? 0) };
     }
-    const { p, rates, pace } = ctx.throughput, { spans, streams, ...rest } = p;
+    const { p, rates, pace, selfFiled, finishedOutcomes: finishedFacts } = ctx.throughput, { spans, streams, ...rest } = p;
     if (live) try { publish({ meters: await machine.read() }); } catch {}
     const m = facts().meters ?? {}, perHour = rates.unitsPerHour ?? UNITS_PER_HOUR;
     // turns: always empty. No ticket waits for a turn now, and an older page still reads the field.
-    return { at, paused: isPaused() || false, rates, streams, factory: { ...rest, turns: [], pace, units: unitsAhead(m.units, spans, perHour, at), credit: creditAhead(m.credit, at) } };
+    return { at, paused: isPaused() || false, rates, streams, factory: { ...rest, turns: [], pace, selfFiled, finishedOutcomes: finishedFacts, units: unitsAhead(m.units, spans, perHour, at), credit: creditAhead(m.credit, at) } };
   }
   function stats() {
     const stages = db.stageCounts();
