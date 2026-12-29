@@ -43,6 +43,7 @@ import { vaultKeys } from './vault-keys.mjs';
 import { fault, faultSoon, healed } from '../../src/engine-alarm.mjs';
 import { addressOf, takesAddress } from '../../src/burst.mjs';
 import { SIDE_JOBS, HERE_JOBS } from '../../src/job-kinds.mjs';
+import { farHas } from '../../src/sheets.mjs';
 import { rewriteDue } from '../../src/rewrite-due.mjs';
 import { burstCells, farLost, farUp, farFailed, farWorked, moveOn, failedAt, kindOf, PLACE_WORDS, leaveFar, cellJob, cellStopped, cellGone } from './cells.mjs';
 import { startedEnv, markUsed, lookAt, needsBrowser, needsBrowser as hasBrowserNeed, appsOf, cookieSource, writePolicy, takeRefusals, workerStamp, restarted, noteRun, cleanupRun, appsNote } from '../../src/signed-in-browser.mjs';
@@ -636,7 +637,9 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
         && !(Number(db.kv(RECEIVER_DOWN) ?? 0) > db.now()) && !rewriteDue(db, ticket.id)
         && !cutSession(db, { ticket: ticket.id, step: step.id ?? '', run: runId, machine: hostname(), saved: was }) ? RECEIVER : null;
       // What the agent is told of its place: the receiver has nothing by name, as another machine with no list.
-      const seen = via ? { ...far, has: { ...far.has, other: [] } } : far, kindAt = via ? 'other' : kindOf(at);
+      // What the agent is told each place has: the fixed names and what the machine's own sheet says now (src/sheets.mjs farHas).
+      const live = far && db?.sheetRows ? { ...far, has: farHas(db, far) } : far;
+      const seen = via ? { ...live, has: { ...live.has, other: [] } } : live, kindAt = via ? 'other' : kindOf(at);
       const canSend = (!!via || at === 'remote' || at.startsWith('burst:')) && !ownOnly && limitMs(step) <= far.timeoutMin * 60_000;
       // The facts of the try a send opens (src/tries.mjs).
       const tryFacts = () => { try { return { run: runId, step: step.id ?? '', ticket: ticket?.id ?? null, needs: [...new Set([...repoNeeds, ...needsOf(db, ticket, far && { ...far, ...placeNeeds() })])], hash: inputsHash(db, ticket) }; } catch { return { run: runId, step: step.id ?? '', ticket: ticket?.id ?? null }; } };

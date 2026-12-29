@@ -1,0 +1,1 @@
+A proof check and an outcome's review no longer run on the engine machine alone: they go first to a machine whose own sheet says it has the board data, and stay on the engine machine when no sheet says so. A step on another machine is now told what that machine's sheet says it has, such as the signed-in browser and the desktop app, so it stops refusing work the machine can do.
