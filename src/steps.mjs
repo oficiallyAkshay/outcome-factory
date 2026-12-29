@@ -4,7 +4,7 @@ import { resolve as resolvePath, join } from 'node:path';
 import { existsSync } from 'node:fs';
 // The built-in code steps and wait checks that runbooks name. A config may add its own module of steps.
 import { exec } from '../adapters/exec.mjs';
-import { takenOutBack, raise, titled as split, titleFaults, readingFaults, ASK_TITLE, titleBody, ruling, sendBack, answeredAsks, pickedYes, reviewYes, approvedLook, pickedBefore, asksWhichFixes, askedWords, readWords, readLookWords, ownerRedoKey } from './questions.mjs';
+import { takenOutBack, raise, titled as split, titleFaults, readingFaults, ASK_TITLE, titleBody, ruling, sendBack, answeredAsks, ordersOwed, pickedYes, reviewYes, approvedLook, pickedBefore, asksWhichFixes, askedWords, readWords, readLookWords, ownerRedoKey } from './questions.mjs';
 import { askChildFindings, unaskedFindings, leftOutParts, OPEN_BACK, missingOf } from './build-findings.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { refuseCut } from './runner.mjs';
@@ -411,6 +411,9 @@ export function builtins(adapters, rules = {}) {
       if (s.on === 'merged') {
         await noteMerge(ctx, own, s);
         await earlier();
+        // An answer that orders a change, given after the merge and read by no agent: the build runs again with it before the ticket closes.
+        const owed = ordersOwed(db, ticket.id)[0], to = owed && ctx.runbook && (ctx.runbook.steps.find(x => x.id === ctx.step.onConflict)?.session ?? ctx.step.onConflict);
+        if (owed && to) throw Object.assign(new Error(`the answer to question ${owed.round} orders a change after the merge`), { kind: 'fatal', redoTo: to, ownerKey: `owed-answer:${run}:${owed.round}`, sendBack: `The owner answered question ${owed.round} after pull request ${n} merged, and his answer orders a change. Make it now and land it in a new pull request.` });
         // GitHub merged it while the agent waited for the checks, so the agent never gave the result of its work: it is started once for that.
         if (owesResult(ctx) && armedFor(db, run) && db.ticket(ticket.id)?.stage !== 'done'
           && db.addEntry({ ticket: ticket.id, kind: 'finding', key: `automerged:${run}:${n}`, body: { run, pr: n } }))

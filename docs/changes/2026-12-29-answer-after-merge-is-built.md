@@ -1,0 +1,1 @@
+An answer that orders a change, given after the ticket's pull request merged, is built before the ticket closes: the check of the landing finds an answer to an agent's question that no agent has read, sends the run back to the build step with it, and the change lands in a new pull request. An answer that refuses or orders nothing still lets the ticket close with no second build.
