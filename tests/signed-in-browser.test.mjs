@@ -295,21 +295,52 @@ test('a start whose process shows as a foreground app is ended and gives no tab'
     assert.deepEqual(killed, [[process.pid, 'SIGKILL']]);
     assert.equal(existsSync(recordFile(withApp(home), home)), false); assert.equal(existsSync(workerDir(withApp(home), home)), false);
     const line = JSON.parse(rd(join(home, 'browser-starts.jsonl'), 'utf8').trim());
-    assert.deepEqual({ ...line, at: 0 }, { at: 0, machine: hostname(), id: 's1', when: 'start', quiet: false, why: 'foreground-app', checks: line.checks, guard: null, route: null, owned: null });
+    assert.deepEqual({ ...line, at: 0 }, { at: 0, machine: hostname(), id: 's1', when: 'start', quiet: false, why: 'foreground-app', checks: line.checks, guard: null, route: null, owned: 0 });
     assert.ok(line.checks.some(c => c.name === 'no-dock-icon' && !c.ok));
     assert.equal(line.checks.length, 6);
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
 test('the quiet checks read the front app, a window and the owner Chrome pid', async () => {
-  const ls = (front, win = '') => async a => (a[0] === 'find' ? 'ASN:1' : a[0] === 'front' ? front : a[2] === 'ApplicationType' ? '"ApplicationType"="BackgroundOnly"' : win);
-  assert.equal((await quietChecks(5, { front: 'A', owner: 9 }, { lsappinfo: ls('A'), owner: async () => 9, ps: () => '' })).why, 'ok');
-  assert.equal((await quietChecks(5, { front: 'A', owner: 9 }, { lsappinfo: ls('B'), owner: async () => 9, ps: () => '' })).why, 'front-app-changed');
-  assert.equal((await quietChecks(5, { front: 'A', owner: 9 }, { lsappinfo: ls('A'), owner: async () => 10, ps: () => '' })).why, 'owner-chrome-pid-changed');
-  assert.equal((await quietChecks(5, null, { lsappinfo: ls('A', '"visible"=true'), owner: async () => 10, ps: () => '' })).why, 'owns-a-window');
+  // `front` is the pid of the app in front; the worker browser is pid 5 with a helper child 6.
+  const ls = (front, win = '') => async a => (a[0] === 'find' ? 'ASN:1' : a[0] === 'front' ? 'ASN:F' : a[2] === 'pid' ? `"pid"=${front}` : a[2] === 'ApplicationType' ? '"ApplicationType"="BackgroundOnly"' : win);
+  const procs = async () => '5 1 chrome\n6 5 chrome helper\n9 1 other app\n';
+  assert.equal((await quietChecks(5, { front: 'A', owner: 9 }, { lsappinfo: ls(9), owner: async () => 9, ps: () => '', procs })).why, 'ok');
+  assert.equal((await quietChecks(5, { front: 'A', owner: 9 }, { lsappinfo: ls(5), owner: async () => 9, ps: () => '', procs })).why, 'front-app-changed');
+  assert.equal((await quietChecks(5, { front: 'A', owner: 9 }, { lsappinfo: ls(6), owner: async () => 9, ps: () => '', procs })).why, 'front-app-changed');
+  assert.equal((await quietChecks(5, { front: 'A', owner: 9 }, { lsappinfo: ls(9), owner: async () => 10, ps: () => '', procs })).why, 'owner-chrome-pid-changed');
+  assert.equal((await quietChecks(5, null, { lsappinfo: ls(9, '"visible"=true'), owner: async () => 10, ps: () => '', procs })).why, 'owns-a-window');
   assert.equal((await quietChecks(5, null, { lsappinfo: async () => '', owner: async () => 10, ps: () => '' })).quiet, true);
   const loud = await quietChecks(5, null, { lsappinfo: async () => '', ps: () => 'Chrome --headless=new' });
   assert.deepEqual(loud.checks.filter(c => !c.ok).map(c => c.name), ['no-notification', 'no-sound']);
   assert.equal(loud.quiet, false);
+});
+test('a start during which the owner changes to another app passes; an unreadable front app is no pass and no fault', async () => {
+  const procs = async () => '5 1 chrome\n9 1 owner app\n';
+  const ls = front => async a => (a[0] === 'find' ? 'ASN:1' : a[0] === 'front' ? 'ASN:F' : a[2] === 'pid' ? front : a[2] === 'ApplicationType' ? '"ApplicationType"="BackgroundOnly"' : '');
+  const moved = await quietChecks(5, { front: 'ASN:old', owner: null }, { lsappinfo: ls('"pid"=9'), ps: () => '', procs });
+  assert.equal(moved.quiet, true); assert.equal(moved.why, 'ok');
+  let reads = 0;
+  const unreadable = await quietChecks(5, { front: 'x', owner: null }, { lsappinfo: async a => { if (a[2] === 'pid') reads++; return ls('')(a); }, ps: () => '', procs });
+  assert.equal(reads, 2); // looked once more
+  assert.equal(unreadable.quiet, true);
+  assert.deepEqual(unreadable.checks.find(c => c.name === 'no-focus-taken'), { name: 'no-focus-taken', ok: true, made: false });
+});
+test('a keychain question of the worker browser keeps the start open until it is answered', async () => {
+  const home = mk(join(tmpdir(), 'of-b-')); const { st, deps } = fake(home); const killed = [];
+  try {
+    let t = 0; deps.now = () => (t += 10); deps.waitMs = 200; deps.stepMs = 1;
+    deps.start = () => { st.starts++; return { pid: process.pid }; }; // the browser is blocked by the dialog
+    let up = false; deps.fetchImpl = async () => { if (!up) throw new Error('refused'); return { ok: true, json: async () => ({ webSocketDebuggerUrl: 'ws://x' }) }; };
+    deps.keychainDialog = async () => { if (t > 5000) { up = true; return false; } return true; }; // answered at t = 5000, far past waitMs
+    const real = process.kill; process.kill = (p, sig) => { if (sig === 'SIGKILL') { killed.push(p); return true; } return real(p, sig); };
+    try {
+      assert.equal((await ensureBrowser(withApp(home), deps)).ok, true);
+      assert.deepEqual(killed, []);
+      // With no dialog the same slow start is ended as before.
+      rmSync(recordFile(withApp(home), home), { force: true }); up = false; t = 0; deps.keychainDialog = async () => false;
+      await assert.rejects(ensureBrowser(withApp(home), deps), e => e.browserDown === true);
+    } finally { process.kill = real; }
+  } finally { rmSync(home, { recursive: true, force: true }); }
 });
 test('a record whose pid belongs to another folder, or has none, ends nothing and is removed', async () => {
   const home = mk(join(tmpdir(), 'of-b-')); const cfgB = withApp(home); const killed = [];

@@ -13,7 +13,7 @@ import { join, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { chromePath } from '../scripts/chrome.mjs';
 import { importCookies, keychainKey } from './cookie-import.mjs';
-import { QUIET_FLAGS } from './signed-in-browser.mjs';
+import { QUIET_FLAGS, focusTaken, parseFrontPid } from './signed-in-browser.mjs';
 import { grayOf } from './pictures.mjs';
 import { sleep } from './time.mjs';
 import { launchChrome } from './cdp-link.mjs';
@@ -61,7 +61,7 @@ export function parseLsappinfo(text) {
   return out;
 }
 // `lsappinfo info -only pid <asn>`: `"pid"=1282`.
-export const parseFrontPid = text => { const m = /"pid"\s*=\s*(\d+)/.exec(String(text ?? '')); return m ? Number(m[1]) : null; };
+export { parseFrontPid };
 // `lsof -Fpc`: lines `p<pid>` then `c<command>`.
 export function parseLsof(text) {
   const out = [];
@@ -96,10 +96,11 @@ export function noDock(apps, pids) {
   const bad = apps.filter(a => pids.includes(a.pid) && a.type !== 'BackgroundOnly' && a.type !== 'UIElement');
   return bad.length ? { ok: false, why: `${bad.length} process(es) of the worker's browser are listed as apps (${[...new Set(bad.map(a => a.type))].join(', ')})` } : { ok: true, why: 'no process of the worker\'s browser is listed as a foreground app' };
 }
-export function noWindow({ windows, frontBefore, frontAfter }) {
+// Focus is taken only when the front app is the worker's browser or one of its processes (`tree`): the rule of the start and the hourly look.
+export function noWindow({ windows, frontAfter, tree = [] }) {
   if (!Number.isInteger(windows)) return { ok: false, why: 'the windows of the worker\'s browser could not be counted' };
-  const same = frontBefore === frontAfter;
-  return { ok: windows === 0 && same, why: `${windows} window(s) on screen; front app ${same ? 'unchanged' : 'changed'}` };
+  const taken = focusTaken(frontAfter, tree);
+  return { ok: windows === 0 && taken !== true, why: `${windows} window(s) on screen; ${taken === true ? 'the worker\'s browser came to the front' : taken === null ? 'the front app could not be read' : 'the worker\'s browser is not in front'}` };
 }
 // A PNG with one flat colour (or one that cannot be read) is no picture of a page.
 export function pictureCheck(pngs) {
@@ -249,7 +250,6 @@ export async function runCheck(ctx) {
   try {
     procs0 = parsePs(await system.ps());
     before = { pid: findOwnerChrome(procs0), ...ownerFolder(root, from) };
-    const frontBefore = await system.frontPid();
     say(KEYCHAIN_LINE);
     mkdirSync(factoryDir, { recursive: true });
     work = mkdtempSync(join(factoryDir, 'live-check-'));
@@ -282,7 +282,7 @@ export async function runCheck(ctx) {
       add('pictures', pictureCheck(pngs));
       const procs = parsePs(await system.ps()), tree = descendants(procs, browser.pid);
       add('no-dock', noDock(parseLsappinfo(await system.lsappinfo()), tree));
-      add('no-window', noWindow({ windows: await system.windowCount(tree, work), frontBefore, frontAfter: await system.frontPid() }));
+      add('no-window', noWindow({ windows: await system.windowCount(tree, work), frontAfter: await system.frontPid(), tree }));
       started = startedOnProfile(procs0, procs, root, before.pid); // read before the two opens below could start his Chrome
       // a stand-in server that sees which process asked
       const hits = new Map();
