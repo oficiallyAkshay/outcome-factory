@@ -254,7 +254,7 @@ test('Start preview as the app calls it, through the front process: the ticket s
     assert.equal(await (await fetch(ready.url)).text(), 'the site');
     assert.equal((await send('DELETE', {})).status, 200); // the app names no round when it stops one
     assert.deepEqual(await now(), { commit });
-    web.preview = { command: 'echo one; echo two; exit 3' };
+    web.preview = { install: 'echo one; echo two; exit 3', command: 'node server.mjs' }; // fails in the setup, before any wait for the page
     assert.equal((await send('POST', { round: null })).status, 200);
     const failed = await settled();
     assert.equal(failed.state, 'failed'); assert.equal(failed.output, 'one\ntwo');
