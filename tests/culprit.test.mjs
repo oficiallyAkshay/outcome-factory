@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { parseFailed, splitRerun, runCheck, shardHolding, pickRange, findCulprit, investigate, annotation, rangeEntries, firstFailing, label, newerGreen, readHistory, HISTORY } from '../scripts/culprit.mjs';
+import { parseFailed, splitRerun, runCheck, shardHolding, pickRange, findCulprit, clampCulprit, investigate, annotation, rangeEntries, firstFailing, label, newerGreen, readHistory, HISTORY } from '../scripts/culprit.mjs';
 
 const workflow = readFileSync(fileURLToPath(new URL('../.github/workflows/culprit.yml', import.meta.url)), 'utf8');
 
@@ -253,7 +253,7 @@ test('a skipped run is never a newer green, and a commit with no readable result
   assert.equal(green({ E: 'waiting', D: 'skipped', C: 'failure' }), null);
   assert.equal(green({ E: 'waiting', D: 'none', C: 'failure' }), null);
   assert.equal(green({ E: 'waiting', D: 'success', C: 'failure' }), 'D');
-  assert.deepEqual(readHistory(null), { commits: [], tested: [] });
+  assert.deepEqual(readHistory(null), { commits: [], tested: [], green: [] });
 });
 
 test('one query reads 100 commits with their check results', () => {
@@ -313,4 +313,22 @@ test('the workflow hands the event attempt to plan and the plan result to the an
   const workflow = readFileSync(fileURLToPath(new URL('../.github/workflows/culprit.yml', import.meta.url)), 'utf8');
   assert.match(workflow, /RUN_ATTEMPT: \$\{\{ github\.event\.workflow_run\.run_attempt \}\}/);
   assert.match(workflow, /UNRUNNABLE: \$\{\{ needs\.plan\.outputs\.unrunnable \}\}/);
+});
+
+test('an answer the count would reject is moved into the range after the newest gate pass', async () => {
+  // F failed; B broke it; S1 passed the gate with tests skipped (the count ends its range there); P was tested.
+  const { commits, tested, green } = readHistory(historyOf({ F: 'failure', A: 'cancelled', S1: 'skipped', B: 'cancelled', P: 'success' }));
+  assert.deepEqual(green, ['S1', 'P']);
+  const order = pickRange(commits, tested), inRange = pickRange(commits, green);
+  assert.deepEqual(order, ['B', 'S1', 'A']);
+  assert.deepEqual(inRange, ['A']);
+  const at = async (sha) => ['B', 'S1', 'A', 'F'].includes(sha);
+  const found = (await investigate({ failed: 'F', checks: [check], order, again: async () => true, at })).culprit;
+  assert.equal(found, 'B', 'the search names a commit before the gate pass');
+  const sha = (c) => c.padEnd(40, '0');
+  assert.equal(clampCulprit(sha('b'), sha('f'), [sha('a')]), sha('a'));
+  assert.equal(clampCulprit(sha('b'), sha('f'), []), sha('f'));
+  assert.equal(clampCulprit(sha('a'), sha('f'), [sha('a')]), sha('a'));
+  assert.equal(clampCulprit('did not repeat', sha('f'), []), 'did not repeat');
+  assert.equal(clampCulprit('repaired', sha('f'), []), 'repaired');
 });
