@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Outcome Factory API",
-    "version": "0.21.0",
+    "version": "0.22.0",
     "description": "Read the work database, follow changes live, and send events. See docs/api.md."
   },
   "servers": [
@@ -2885,6 +2885,29 @@
           "200": { "description": "The end record.", "content": { "application/json": { "schema": { "type": "object", "properties": { "press": { "type": "integer" }, "result": { "type": "string" } } } } } },
           "400": { "description": "result is not one of the three.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "404": { "description": "No such press.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
+    "/api/tickets/{id}/preview": {
+      "post": {
+        "summary": "Start the preview of a question of this ticket, as the app calls it: { round }. The same start as the question's preview route. The ticket's read then carries the state in the question's preview.",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "requestBody": { "content": { "application/json": { "schema": { "type": "object", "properties": { "round": { "type": ["integer", "null"], "description": "The question's round; the open question when left out." } } } } } },
+        "responses": {
+          "200": { "description": "The preview: state, commit, url when ready, and error with output when failed.", "content": { "application/json": { "schema": { "type": "object", "required": ["state", "commit"], "properties": { "state": { "type": "string", "enum": ["starting", "ready", "failed"] }, "commit": { "type": "string" }, "url": { "type": "string" }, "error": { "type": "string" }, "output": { "type": "array", "items": { "type": "string" } } } } } } },
+          "400": { "description": "The question names no commit.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "404": { "description": "No ticket, or no question in that round.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "409": { "description": "The repository has no preview command.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "503": { "description": "This machine is hot and none starts now.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      },
+      "delete": {
+        "summary": "Stop the preview of a question of this ticket and remove its worktree.",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "requestBody": { "content": { "application/json": { "schema": { "type": "object", "properties": { "round": { "type": ["integer", "null"], "description": "The question's round; the open question when left out." } } } } } },
+        "responses": {
+          "200": { "description": "It is stopped.", "content": { "application/json": { "schema": { "type": "object", "properties": { "stopped": { "type": "boolean" } } } } } },
+          "404": { "description": "No ticket, no question in that round, or no preview is running.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
         }
       }
     },
