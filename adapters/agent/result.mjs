@@ -85,11 +85,16 @@ function parseRaw(body) {
 
 // An audit whose last message is only its findings list (a JSON array of finding objects, perhaps in a fence or after a word) has finished.
 function findingsList(text) {
-  const from = text.indexOf('['), to = text.lastIndexOf(']');
-  if (from < 0 || to < from) return undefined;
-  let list; try { list = JSON.parse(text.slice(from, to + 1)); } catch { return undefined; }
-  const ok = Array.isArray(list) && list.length && list.every(f => f && typeof f === 'object' && typeof f.key === 'string' && typeof f.title === 'string');
-  return ok ? { status: 'done', result: '', findings: list } : undefined;
+  const isFinding = f => f && typeof f === 'object' && typeof f.key === 'string' && typeof f.title === 'string';
+  // The widest array of findings in the text, so a "[1]" in the words around it never hides it.
+  for (let from = text.indexOf('['); from >= 0; from = text.indexOf('[', from + 1)) {
+    for (let to = text.lastIndexOf(']'); to > from; to = text.lastIndexOf(']', to - 1)) {
+      let list; try { list = JSON.parse(text.slice(from, to + 1)); } catch { continue; }
+      if (Array.isArray(list) && list.length && list.every(isFinding)) return { status: 'done', result: '', findings: list };
+    }
+  }
+  // An audit with nothing to report that answers with the empty list alone (perhaps in a fence or after a word) has finished with no findings.
+  if (/^[^\n\[\]{}]*(\n?\s*```\w*)?\s*\[\s*\]\s*(```)?\s*$/.test(text.trim())) return { status: 'done', result: '', findings: [] };
 }
 
 const BARE = new Set(['done', 'blocked', 'failed', 'waiting', 'moved']);
