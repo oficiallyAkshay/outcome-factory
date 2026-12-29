@@ -779,7 +779,11 @@ export function createController(db0, cfg) {
       // A failed save pins no run here while another place is free: it waits and the save is tried again; after 3 failed saves it goes on here, so a broken save never strands it.
       const tries = Number(db.kv(`${SAVE_TRIES}${r.id}`) ?? 0) + 1;
       db.kv(`${SAVE_TRIES}${r.id}`, tries);
-      return tries < 3 ? null : 'kept';
+      if (tries < 3) return null;
+      // A save that failed 3 times never pins the run here: its worktree goes and it starts again from the remote branch or main on the free place.
+      const gone = typeof adapters.agent?.restartFromMain === 'function' ? await adapters.agent.restartFromMain({ run: r.id, ticket: db0.ticket(r.ticket) ?? { id: r.ticket } }).then(() => true, () => false) : false;
+      if (!gone) return 'kept';
+      log(`${r.id} starts again from the remote main on ${where}: its work could not be saved`);
     }
     if (db.alarmed(key).count) db.clearAlarm(key);
     db.kvDelete(`${SAVE_TRIES}${r.id}`);
