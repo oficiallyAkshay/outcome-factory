@@ -189,6 +189,9 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
   const farName = async dir => basename(String(await farGit(dir, 'remote', 'get-url', remote ?? 'origin')).trim()).replace(/\.git$/, '');
   const farRun = a => run('git', a, { timeout: policy.pushTimeout });
   const farGit = (dir, ...a) => farRun(['-C', dir, ...a]);
+  // The default branch of the home repository, by its name alone (main), or null when it cannot be read. A job that pushes nothing works
+  // in it: the far job service takes the name of a branch, never a ref of this machine such as origin/main, which no repository holds.
+  const homeDefault = dir => farGit(dir, 'rev-parse', '--abbrev-ref', `${remote ?? 'origin'}/HEAD`).then(b => String(b).trim().split('/').slice(1).join('/') || null, () => null);
   // A push takes its turn from the limiter through write() (src/github-write.mjs).
   const farPush = (dir, ...a) => write(limiter, 'git.push', `push:${dir}:${a.join(' ')}`, () => farGit(dir, 'push', ...a));
   // The worktree and the ticket branch on the remote hold the same commit: what the other machine pushed comes in (fast-forward
@@ -506,7 +509,12 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     // The job runner's `sheet` for the other Mac or, with a host, a cell (src/sheets.mjs): { code, out } or null.
     sheetAsk: host => (far ? runnerOf(host).then(({ cmd, env }) => jobSheet({ cmd, env, host, cwd: far.homeDir ?? cwd }), () => null) : Promise.resolve(null)),
     // A job to the other Mac's own receiver that updates it from current main (src/sheets.mjs updateStale); rejects when it cannot run.
-    sheetUpdate: async prompt => { if (!far?.homeDir) throw new Error('no home folder to start the job from'); await call(prompt, { dir: far.homeDir, away: { repo: await farName(far.homeDir), branch: base, caller: 'sheet-update', cwd: far.homeDir, bare: true } }); },
+    sheetUpdate: async prompt => {
+      if (!far?.homeDir) throw new Error('no home folder to start the job from');
+      const branch = await homeDefault(far.homeDir);
+      if (!branch) throw new Error('the default branch of the home repository cannot be read');
+      await call(prompt, { dir: far.homeDir, away: { repo: await farName(far.homeDir), branch, caller: 'sheet-update', cwd: far.homeDir, bare: true } });
+    },
     setRemote: r => { far = remoteOf(r); },
     // At an engine start: the temp folders of runs that are no longer open go (./run-tmp.mjs).
     sweepTmp: openIds => sweepRunTmp(openIds),
@@ -645,7 +653,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
         leaveFar(db, runId);
         throw Object.assign(new Error(`the burst cell ${at.slice('burst:'.length)} is gone or held by another run, so the step is placed again`), { kind: 'transient', remote: true, retryAt: db.now() });
       }
-      const homeBranch = placed && !dir && !wt && far.homeDir ? await farGit(far.homeDir, 'rev-parse', '--abbrev-ref', `${remote ?? 'origin'}/HEAD`).then(b => String(b).trim().split('/').slice(1).join('/') || null, () => null) : null;
+      const homeBranch = placed && !dir && !wt && far.homeDir ? await homeDefault(far.homeDir) : null;
       // A repository archived on GitHub is read only: its branch can never go out, so the step runs here (live, 2026-12-22: an outcome review broke 4 times alike on the refused push).
       const ready = placed && dir && await farReady(dir, wt.branch(runId, ticket?.id), { db, ticket }).catch(async e => {
         if (e?.keepHere) { const wait = local(e.message); why(db, runId, ticket, e.message); if (wait) throw wait; return false; }
