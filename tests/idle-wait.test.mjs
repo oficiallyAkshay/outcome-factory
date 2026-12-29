@@ -316,3 +316,26 @@ test('a waiting run with a pull request open and no step to start is not logged 
   recordIdleWaits(db, { free: { remote: 1 } });
   assert.equal(idleWaitLog(db).length, 0);
 });
+
+test('a ready ticket whose free places change between ticks is logged once for that wait', () => {
+  const c = at(), db = open(':memory:', { now: c.now });
+  const one = places => [{ ticket: 'r1', places, rule: 'its turn has not come' }];
+  recordIdleWaits(db, { free: { remote: 1, burst: 1 }, ready: one(['remote', 'burst']) });
+  c.t += IDLE_WAIT_MS + 1;
+  recordIdleWaits(db, { free: { remote: 1, burst: 1 }, ready: one(['remote', 'burst']) });
+  assert.equal(idleWaitLog(db).length, 1);
+  c.t += MIN; recordIdleWaits(db, { free: { remote: 0, burst: 0 }, ready: [] }); // no place is free: the row drops out
+  c.t += MIN; recordIdleWaits(db, { free: { burst: 1 }, ready: one(['burst']) }); // it returns with another list of places
+  c.t += IDLE_WAIT_MS + 1; recordIdleWaits(db, { free: { burst: 1 }, ready: one(['burst']) });
+  assert.equal(idleWaitLog(db).length, 1, 'the same wait is not logged again');
+});
+
+test('a run whose work could not be saved to move is no idle wait, and the list says why', () => {
+  const c = at(), db = open(':memory:', { now: c.now });
+  const run = waiting(db, 'h');
+  db.alarm({ key: `handoff:${run}`, ticket: 'h', text: 'cannot move' });
+  c.t += IDLE_WAIT_MS + 1;
+  const got = idleWaits(db, { free: { burst: 1 } });
+  assert.equal(got.runs.length, 0);
+  assert.match(got.held[0].why, /could not be saved/);
+});
