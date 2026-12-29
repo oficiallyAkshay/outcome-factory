@@ -50,6 +50,14 @@ export function browserJobOf(env) {
 	};
 }
 
+// A Mac with `browser` in its settings makes its first cookie import and check at its start, then the routine check each hour (src/receiver-browser.mjs keepBrowser).
+export async function keepBrowserOf(env, log) {
+	let browser = null; try { browser = JSON.parse(env.CELL_BROWSER || 'null'); } catch { /* none */ }
+	if (!browser?.app || !env.CELL_BROWSER_MODULE) return null;
+	try { return (await import(pathToFileURL(env.CELL_BROWSER_MODULE).href)).keepBrowser({ browser, stateDir: browserStateDir(env), log: text => log(text) }); }
+	catch (e) { log(`the browser check could not start: ${e?.message ?? e}`); return null; }
+}
+
 async function main(env = process.env) {
 	const log = text => process.stderr.write(`[cell] ${text}\n`);
 	if (!env.CELL_TOKEN) { log('CELL_TOKEN is not set'); return 1; }
@@ -114,6 +122,7 @@ async function main(env = process.env) {
 	const service = createService({ config, token: env.CELL_TOKEN, checkouts, keys: provider, env, cellVersion: cellVersion(), poolshark: poolshark.version, spillproof: spillproof.version, health, preflight: jobPreflight, sheet: () => sheet({ config, env, vault: () => provider.readable() }), browserJob: browserJobOf(env), secrets: login.secrets, lender, log });
 	const port = Number(env.PORT ?? 8000);
 	await new Promise((resolve, reject) => service.server.once('error', reject).listen(port, env.CELL_HOST || undefined, resolve));
+	const keeper = await keepBrowserOf(env, log);
 	log(`job service listening on ${port}${poolshark.version ? `, Pool Shark ${poolshark.version}` : ''}${spillproof.version ? `, Spillproof ${spillproof.version}` : ''}`);
 	// The first stop signal drains; a second one stops the running jobs.
 	await new Promise(resolve => {
@@ -124,6 +133,7 @@ async function main(env = process.env) {
 		process.on('SIGTERM', stop);
 		process.on('SIGINT', stop);
 	});
+	keeper?.stop();
 	await service.close();
 	return 0;
 }

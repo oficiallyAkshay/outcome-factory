@@ -5,10 +5,16 @@
 // refused, the run goes to the engine's Mac, and no one is asked. Cookies of this Mac never leave it.
 import { createGate } from './sign-in.mjs';
 import { browserLoad, browserReimport, browserGoogle } from './sign-in-live.mjs';
-import { appsOf, cookieSource, writePolicy, startedEnv, noteRun, cleanupRun } from './signed-in-browser.mjs';
+import { appsOf, cookieSource, writePolicy, startedEnv, noteRun, cleanupRun, healthTools } from './signed-in-browser.mjs';
+import { runHealth, healthLine } from './browser-health.mjs';
+import { importState } from './cookie-import.mjs';
 
-export { browserReady } from './browser-ready.mjs'; // the one file a Mac's receiver loads (CELL_BROWSER_MODULE)
+/** @public read by cell/receiver/sheet.mjs, which loads this file by the path in CELL_BROWSER_MODULE */
+export { browserReady } from './browser-ready.mjs';
 export const REFUSALS = { 'signed-out': 'browser-signed-out', keychain: 'browser-keychain', down: 'browser-down', 'import-failed': 'browser-down' };
+
+// The runs this Mac's browser serves now: the routine check leaves their tabs and download folders alone.
+const OPEN = new Set();
 
 // request: { run, ticket, body, machine } sent with the job. browser: the settings of the Mac (adapters.agent.browser). deps stand for the Mac in a test.
 export async function startBrowserJob({ browser, request, stateDir, deps = {} }) {
@@ -33,7 +39,30 @@ export async function startBrowserJob({ browser, request, stateDir, deps = {} })
   catch (e) { return { ok: false, code: 'browser-down', reason: String(e?.message ?? e).slice(0, 200) }; }
   if (env?.OF_BROWSER_ERROR) return { ok: false, code: 'browser-down', reason: String(env.OF_BROWSER_ERROR).slice(0, 200) };
   const info = { run, ticket, apps: names };
+  OPEN.add(run);
   (deps.noteRun ?? noteRun)(browser, info);
   // keys: whether the job got keys (the receiver gives each job the keys of its own vault). Returns the lines written for the engine's Mac.
-  return { ok: true, env, finish: async ({ keys = false } = {}) => (deps.cleanupRun ?? cleanupRun)(browser, { ...info, machine, keys: !!keys }, { stateDir }).catch(() => []) };
+  return { ok: true, env, finish: async ({ keys = false } = {}) => (deps.cleanupRun ?? cleanupRun)(browser, { ...info, machine, keys: !!keys }, { stateDir }).catch(() => []).finally(() => OPEN.delete(run)) };
+}
+
+// What a Mac with `browser` in its settings does by itself, so no one imports or checks by hand: at the start one import of the owner's cookies when none
+// has run here, then the engine's routine check (src/browser-health.mjs) and the same check each hour. Its files are the ones browserReady reads, so the
+// sheet says the browser works after the first start, with no job sent. A check that fails is in `browser-closed.json` or `browser-health.json`, and the
+// sheet gives the reason in `lacks`. deps stand for the Mac in a test: importer, platform, home, now, every, tools, log.
+export function keepBrowser({ browser, stateDir, deps = {}, log = () => {} }) {
+  if (!browser?.app || !stateDir) return null;
+  const every = deps.every ?? 60 * 60_000;
+  const check = () => runHealth({ browser, stateDir, ...(deps.platform && { platform: deps.platform }), ...(deps.home && { home: deps.home }), ...(deps.now && { now: deps.now }), ...(deps.tools ?? healthTools(browser, { stateDir, ...(deps.home && { home: deps.home }), running: id => OPEN.has(id) })), onAlarm: a => log(a.text), log: () => {} })
+    .then(r => { for (const l of healthLine(r)) log(`browser check: ${l}`); return r; }, e => { log(`browser check: ${e?.message ?? e}`); return null; });
+  const first = (async () => {
+    if (!importState(stateDir)) {
+      try { await (cookieSource(browser, Object.keys(browser.apps ?? {}), { stateDir, ...(deps.importer && { importer: deps.importer }), ...(deps.home && { home: deps.home }) }) ?? (async () => {}))(); }
+      catch (e) { log(`browser import: ${e?.message ?? e}`); }
+    }
+    return check();
+  })();
+  let busy = false;
+  const timer = setInterval(() => { if (!busy) { busy = true; check().finally(() => { busy = false; }); } }, every);
+  timer.unref?.();
+  return { first, stop: () => clearInterval(timer) };
 }

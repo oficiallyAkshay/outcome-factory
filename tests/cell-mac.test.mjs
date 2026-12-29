@@ -7,8 +7,8 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
-import { createMac, checkSettings, serve, serviceEnv, SHARED } from '../cell/mac.mjs';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { createMac, checkSettings, serve, serviceEnv, SHARED, browserFiles } from '../cell/mac.mjs';
 
 const SECRETS = { connect: 'connect-secret-value', CELL_TOKEN: 'service-secret-value', LOGIN: 'login-secret-value' };
 const ARCHIVE = 'a stand-in archive';
@@ -146,6 +146,34 @@ test('an installed version loads with no checkout beside it', async t => {
 	for (const d of ['cell', 'src']) fs.rmSync(path.join(w.base, d), { recursive: true });
 	const current = fs.realpathSync(path.join(w.root, 'current'));
 	for (const f of ['mac.mjs', 'receiver/main.mjs']) await import(pathToFileURL(path.join(current, f)).href);
+});
+
+test('an installed copy loads its browser module from a folder with no checkout beside it, and still does after an update', async t => {
+	const w = world(t);
+	const repo = fileURLToPath(new URL('..', import.meta.url));
+	fs.cpSync(new URL('../cell', import.meta.url), w.source, { recursive: true });
+	const files = browserFiles(path.join(repo, 'cell'));
+	assert.ok(files.includes(path.join('src', 'receiver-browser.mjs')) && files.includes('package.json'), 'the list comes from the imports');
+	for (const f of [...files, ...SHARED.map(f => path.join('src', f))]) fs.cpSync(path.join(repo, f), path.join(w.base, f));
+	put(path.join(w.source, 'tools.json'), JSON.stringify(TOOLS));
+	const loads = async () => {
+		const current = fs.realpathSync(path.join(w.root, 'current'));
+		const mod = await import(pathToFileURL(path.join(current, '..', 'src', 'receiver-browser.mjs')).href);
+		assert.deepEqual([typeof mod.startBrowserJob, typeof mod.browserReady, typeof mod.keepBrowser], ['function', 'function', 'function']);
+		assert.equal((await serviceEnv({ root: w.root, version: current, env: { HOME: w.home }, run: async () => ({ code: 0, stdout: 'k' }), fetchImpl: async () => new Response(JSON.stringify({ fields: [{ label: 'CELL_TOKEN', value: 'v' }] })) }).catch(() => ({ CELL_BROWSER_MODULE: path.join(current, '..', 'src', 'receiver-browser.mjs') }))).CELL_BROWSER_MODULE, path.join(current, '..', 'src', 'receiver-browser.mjs'));
+	};
+	const first = await w.mac.install({}, w.config);
+	for (const d of ['cell', 'src', 'scripts', 'adapters', 'schemas', 'package.json']) fs.rmSync(path.join(w.base, d), { recursive: true, force: true });
+	await loads();
+	// An update from a changed cell folder: a new version, which the same copy of the files reaches.
+	for (const f of [...files, ...SHARED.map(f => path.join('src', f))]) fs.cpSync(path.join(repo, f), path.join(w.base, f));
+	fs.cpSync(new URL('../cell', import.meta.url), w.source, { recursive: true });
+	put(path.join(w.source, 'tools.json'), JSON.stringify(TOOLS));
+	fs.appendFileSync(path.join(w.source, 'receiver', 'main.mjs'), '\n// changed\n');
+	const second = await w.mac.update({});
+	assert.notEqual(second.version, first.version);
+	for (const d of ['cell', 'src', 'scripts', 'adapters', 'schemas', 'package.json']) fs.rmSync(path.join(w.base, d), { recursive: true, force: true });
+	await loads();
 });
 
 test('a service from before the step-aside signal gets the stop signal it knows, and its old folder still works', async t => {
