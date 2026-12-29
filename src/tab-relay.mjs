@@ -176,7 +176,8 @@ export function startRelay({ registry, keys, browser, listTargets, createTab, cl
       }
       const id = /^\/json\/(?:close|activate)\/(.+)$/.exec(path)?.[1];
       if (id) {
-        if (!registry.mine(id, runId)) return send(404, 'no such tab');
+        // Only a plain tab id goes on to the browser: the id is put into the address of a request to it.
+        if (!/^[A-Za-z0-9_-]+$/.test(id) || !registry.mine(id, runId)) return send(404, 'no such tab');
         if (path.startsWith('/json/close/')) { await closeTab(id); return send(200, 'Target is closing'); }
         await fetchImpl(`${browser.http}/json/activate/${id}`); return send(200, 'Target activated');
       }
