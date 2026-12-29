@@ -23,6 +23,9 @@ export function addedLines(diff) {
 export function findingsOf(diff, { words = [], held = () => false } = {}) {
   const hit = s => words.some(w => new RegExp(w.source, w.flags.replace('g', '')).test(s));
   const out = [];
+  // The screen reads the name of each changed file too: a private word in a path is a finding of the branch itself, line 0, which the agent
+  // can rename. Without it such a refusal showed no finding and was taken for text that came from main.
+  for (const m of String(diff).matchAll(/^\+\+\+ (?:b\/)?(.+)$/gm)) if (m[1] !== '/dev/null' && hit(m[1])) out.push({ rule: 'private-words', file: m[1], line: 0 });
   for (const l of addedLines(diff)) {
     const rule = KEY_SHAPES.some(p => p.test(l.text)) ? 'secret' : held(l.text) ? 'secret-value' : hit(l.text) ? 'private-words' : null;
     if (rule) out.push({ rule, file: l.path, line: l.line });

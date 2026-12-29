@@ -1066,6 +1066,29 @@ test('a push the screen refuses twice for text that only main holds stops the ti
   } finally { rig.done(); }
 });
 
+// Replays a run record: the refusal came from the name of a file of the branch, with no added line holding text. The agent is told the file
+// and goes on here; the run ends with no fault and no question.
+test('a push refused for the name of a changed file reaches the agent with that file and does not stop as main text', async () => {
+  const w = world(), rig = agentRig(w, 'ok');
+  const refused = 'git exited 1: spillproof pre-push: refused: private-word x1\nerror: failed to push some refs';
+  const diff = 'diff --git a/docs/zebra-marker-text.md b/docs/zebra-marker-text.md\n--- /dev/null\n+++ b/docs/zebra-marker-text.md\n@@ -0,0 +1 @@\n+clean\n';
+  const agent = cliAgent({ repo: w.repo, worktrees: join(w.root, 'wt'), base: 'origin/main', output: 'text', permissionMode: 'bypassPermissions', timeout: 600, remoteSlots: { cmd: w.cmd, slots: 1, repos: ['r'] }, words: async () => [/zebra-[a-z]+-text/],
+    run: async (cmd, args, o) => {
+      if (cmd !== 'git') { rig.here.push(cmd); rig.prompts.push(o?.input); return 'RESULT: {"status":"done","result":"ran here"}\n'; }
+      if (args.includes('push')) throw Object.assign(new Error(refused), { code: 1, faultCause: 'push-screen-refused' });
+      if (args.includes('diff') && args.includes('-U0')) return diff;
+      return execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd: o?.cwd, encoding: 'utf8' });
+    } });
+  try {
+    const go = run => agent.run({ db: rig.db, run, step: { id: 'make' }, ticket: rig.db.ticket('T-1'), outputs: {} });
+    await assert.rejects(go('T-1#1'), e => e.lacks === true);
+    assert.match(rig.db.kv('pushfaults:T-1'), /private-words in docs\/zebra-marker-text\.md line 0/);
+    assert.equal(rig.db.kv('refused-push:T-1:flat'), null, 'a finding of the branch is never flattened as if main held it');
+    const out = await go('T-1#1');
+    assert.equal(out.status, 'done', 'no fault and no question to the owner');
+  } finally { rig.done(); }
+});
+
 test('a push refused again for text that only main holds, after main moved on, is made flat on the newest main again and ends with no fault and no question', async () => {
   const w = world(), rig = agentRig(w, 'ok');
   const refused = 'git exited 1: spillproof pre-push: refused: private-word x26\nerror: failed to push some refs';
