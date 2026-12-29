@@ -4,7 +4,7 @@
 // A site that is signed out here, a keychain approval that is missing, or a browser that is down gives { ok: false, code, app, reason }: the job is
 // refused, the run goes to the engine's Mac, and no one is asked. Cookies of this Mac never leave it.
 import { createGate } from './sign-in.mjs';
-import { browserLoad, browserReimport } from './sign-in-live.mjs';
+import { browserLoad, browserReimport, browserGoogle } from './sign-in-live.mjs';
 import { appsOf, cookieSource, writePolicy, startedEnv, noteRun, cleanupRun, healthTools } from './signed-in-browser.mjs';
 import { runHealth, healthLine } from './browser-health.mjs';
 import { importState } from './cookie-import.mjs';
@@ -25,6 +25,7 @@ export async function startBrowserJob({ browser, request, stateDir, deps = {} })
     apps: browser.apps, dir: stateDir, local: true,
     load: app => (deps.load ?? browserLoad)(browser, app),
     reimport: app => (deps.reimport ?? ((b, a) => browserReimport(b, a, { stateDir })))(browser, app),
+    mac: machine, google: app => (deps.google ?? ((b, a) => browserGoogle(b, a, { stateDir })))(browser, app),
     alarm: deps.alarm,
   });
   for (const app of names) {
