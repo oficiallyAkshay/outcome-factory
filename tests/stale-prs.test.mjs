@@ -120,3 +120,15 @@ test('a pull request that waits for the owner look is left alone when unsaveable
   assert.deepEqual(g.closed, []);
   assert.deepEqual(db.pendingEvents().filter(e => e.ticket === 'T-5'), []);
 });
+
+test('checks cancelled again after two reruns on the same head (an abandoned Mac job) put the agent back on the pull request and say why', async () => {
+  const db = board(), CUT = { state: 'open', head: 'eee', checks: { failing: ['ci'], pending: [], cancelledAt: 1 } };
+  const g = hub([pr(2, { created: NOW - 31 * 60_000 })], { 2: CUT });
+  let t = NOW;
+  for (let i = 0; i < 3; i++) { await landStale(db, [g], { now: () => t }); t += 31 * 60_000; }
+  assert.deepEqual(g.reran, [2, 2]);
+  const events = db.pendingEvents();
+  assert.deepEqual(events.map(e => [e.type, e.ticket]), [['restart', 'T-2']]);
+  assert.match(events[0].payload.note, /cancelled again after 2 reruns/);
+  assert.match(db.entries('T-2', 'finding').at(-1).body.error, /after 2 reruns on this head: the ticket starts again/);
+});
