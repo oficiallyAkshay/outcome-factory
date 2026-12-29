@@ -105,6 +105,20 @@ test('a run the hook never stores (no ticket, not the default branch) is no lost
   assert.equal(health.live('o/r'), false, 'a ticket run is');
 });
 
+test("a run of a stranger's fork on a branch called main is no lost message", async () => {
+  const w = clock(), health = hookHealth(w.db);
+  const run = o => ({ id: 1, name: 'ci', path: 'ci.yml', updated_at: new Date(w.now() - 2 * MIN).toISOString(), conclusion: 'success', head_sha: 'a', head_branch: 'main', repository: { full_name: 'o/r' }, ...o });
+  let runs = [];
+  const kernel = { get: async () => ({ body: { workflow_runs: runs } }) };
+  const poll = githubPoll(w.db, { repos: () => ({ r: { github: 'o/r', requiredCheck: 'gate' } }), kernel, health, now: w.now, backupMs: 10 * MIN });
+  await poll.pass(); await poll.pass();
+  health.heard({ repo: 'o/r' });
+  w.later(11 * MIN); runs = [run({ head_repository: { full_name: 'stranger/r' } })]; await poll.pass();
+  assert.equal(health.live('o/r'), true, 'the hook drops a fork run, so no message was lost');
+  w.later(11 * MIN); runs = [run({ id: 2, head_repository: { full_name: 'o/r' } })]; await poll.pass();
+  assert.equal(health.live('o/r'), false, 'a run of the repository itself on main is');
+});
+
 test('the door answers a signed GitHub message and nothing else', async t => {
   const db = open(':memory:'), told = [];
   const door = hookDoor(createHooks(db, { github: 'k', linear: 'k', onTold: x => told.push(x) }));

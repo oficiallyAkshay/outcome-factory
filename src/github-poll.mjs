@@ -37,7 +37,7 @@ const PATHS = {
 // Each list's items as events. A list also says what can emit one (`seen`): no release at all, or the workflows that ran lately.
 // Whether a message would have brought this event: the hook stores a finished run only for a ticket, the default branch or the culprit
 // workflow (adapters/github.mjs githubHook), so the poll finding any other run is no lost message.
-const hookSends = e => e.type !== 'check.finished' || !!e.ticket || isCulpritRun(e.payload) || /^(main|master)$/.test(e.payload.branch ?? '');
+const hookSends = e => e.type !== 'check.finished' || !!e.ticket || isCulpritRun(e.payload) || (!e.payload.fork && /^(main|master)$/.test(e.payload.branch ?? ''));
 
 const READ = {
   'pr-merged': (body, repo, ticket) => body.filter(p => p.merged_at).map(p => prEvent(repo, p, ticket)),
