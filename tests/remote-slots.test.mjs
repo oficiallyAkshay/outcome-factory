@@ -1054,7 +1054,7 @@ test('a push the screen refuses twice for text that only main holds stops the ti
     await assert.rejects(go('T-1#1'), e => e.lacks === true);
     await go('T-1#1');
     rig.db.moveRun('T-1#1', ['running'], 'cancelled'); assert.ok(rig.db.startRun({ id: 'T-1#2', ticket: 'T-1', job: 'build', lane: 'x', owner: 'me' })); rig.db.kv(`${PLACE}T-1#2`, 'remote');
-    assert.equal(rig.db.kv('refused-push:T-1:flat'), '1', 'the first refusal made the branch one commit on top of main, and told the agent nothing');
+    assert.match(rig.db.kv('refused-push:T-1:flat'), /^[0-9a-f]{40}$/, 'the first refusal made the branch one commit on top of main, and told the agent nothing');
     assert.equal(rig.db.kv('refused-push:T-1'), null);
     const second = await go('T-1#2').catch(e => e);
     assert.notEqual(second.kind, 'fatal', 'a refusal after the branch was made flat is tried once more');
@@ -1063,6 +1063,35 @@ test('a push the screen refuses twice for text that only main holds stops the ti
     assert.equal(again.kind, 'fatal');
     assert.equal(again.faultCause, 'push-screen-main-text');
     assert.equal(diagnose(rig.db, { ticket: 'T-1', run: 'T-1#3', sid: 'build/make', error: again.message, kind: again.kind, cause: again.faultCause }).kind, 'push-screen-main-text');
+  } finally { rig.done(); }
+});
+
+test('a push refused again for text that only main holds, after main moved on, is made flat on the newest main again and ends with no fault and no question', async () => {
+  const w = world(), rig = agentRig(w, 'ok');
+  const refused = 'git exited 1: spillproof pre-push: refused: private-word x26\nerror: failed to push some refs';
+  const agent = cliAgent({ repo: w.repo, worktrees: join(w.root, 'wt'), base: 'origin/main', output: 'text', permissionMode: 'bypassPermissions', timeout: 600, remoteSlots: { cmd: w.cmd, slots: 1, repos: ['r'] }, words: async () => [/zebra-[a-z]+-text/],
+    run: async (cmd, args, o) => {
+      if (cmd !== 'git') { rig.here.push(cmd); rig.prompts.push(o?.input); return 'RESULT: {"status":"done","result":"ran here"}\n'; }
+      if (args.includes('push')) throw Object.assign(new Error(refused), { code: 1, faultCause: 'push-screen-refused' });
+      if (args.includes('diff') && args.includes('-U0')) return '';
+      return execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd: o?.cwd, encoding: 'utf8' });
+    } });
+  try {
+    const go = run => agent.run({ db: rig.db, run, step: { id: 'make' }, ticket: rig.db.ticket('T-1'), outputs: {} });
+    await assert.rejects(go('T-1#1'), e => e.lacks === true);
+    await go('T-1#1');
+    rig.db.moveRun('T-1#1', ['running'], 'cancelled'); assert.ok(rig.db.startRun({ id: 'T-1#2', ticket: 'T-1', job: 'build', lane: 'x', owner: 'me' })); rig.db.kv(`${PLACE}T-1#2`, 'remote');
+    assert.match(rig.db.kv('refused-push:T-1:flat'), /^[0-9a-f]{40}$/, 'the first refusal made the branch one commit on top of main, and told the agent nothing');
+    assert.equal(rig.db.kv('refused-push:T-1'), null);
+    const second = await go('T-1#2').catch(e => e);
+    assert.notEqual(second.kind, 'fatal', 'a refusal after the branch was made flat is tried once more');
+    rig.db.moveRun('T-1#2', ['running'], 'cancelled'); assert.ok(rig.db.startRun({ id: 'T-1#3', ticket: 'T-1', job: 'build', lane: 'x', owner: 'me' })); rig.db.kv(`${PLACE}T-1#3`, 'remote');
+    const before = rig.db.kv('refused-push:T-1:flat');
+    const other = join(w.root, 'other2'); sh(w.root, 'clone', '-q', w.origin, other);
+    writeFileSync(join(other, 'c.txt'), 'c\n'); sh(other, 'add', '.'); sh(other, 'commit', '-q', '-m', 'main moves again'); sh(other, 'push', '-q', 'origin', 'HEAD:main');
+    const again = await go('T-1#3').catch(e => e);
+    assert.notEqual(again?.kind, 'fatal', String(again?.message));
+    assert.notEqual(rig.db.kv('refused-push:T-1:flat'), before, 'the branch was made flat again on the newer main');
   } finally { rig.done(); }
 });
 
@@ -1090,7 +1119,7 @@ test('a push refused for text only main holds, after main moved past the branch,
     const go = run => agent.run({ db: rig.db, run, step: { id: 'make' }, ticket: rig.db.ticket('T-1'), outputs: {} });
     await assert.rejects(go('T-1#1'), e => e.lacks === true);
     const out = await go('T-1#1').catch(e => e);
-    assert.equal(rig.db.kv('refused-push:T-1:flat'), '1');
+    assert.match(rig.db.kv('refused-push:T-1:flat'), /^[0-9a-f]{40}$/);
     assert.equal(rig.db.kv('refused-push:T-1'), null, 'nothing was told to the agent');
     assert.notEqual(out?.kind, 'fatal', String(out?.message));
     const wt = readdirSync(join(w.root, 'wt')).map(d => join(w.root, 'wt', d));
