@@ -3,7 +3,8 @@
 // a `design` field of the RESULT line; the engine, not the agent, holds the gate in askBlocked (src/runner.mjs):
 //   brief  design.brief { rules, approved, platform } and design.board [{ source, note }] (the reference board)
 //   draw   design.pictures [path], design.direction
-//   review design.pass, design.reviewed [path], design.faults [text]  (a fresh agent that did not draw)
+//   review design.pass, design.reviewed [path], design.faults [text], design.minor [text]  (a fresh agent
+//          that did not draw; only a fault stops the pass, the build fixes the minor ones)
 //   seal   the engine hashes the reviewed pictures when the review passed (a code step, src/steps.mjs design.seal)
 // A question about a look is refused unless the run holds the brief, the board and a seal whose hashes hold every picture of the
 // question. A picture changed after the review has another hash, so it needs a new review. Pure, except sealReview (it keeps files).
@@ -210,8 +211,23 @@ export function ownerWords(db, ticket) {
   return `The owner's own words on this ticket, oldest first:\n${left ? `(${left} older left out)\n` : ''}${kept.join('\n\n')}\n`;
 }
 
+// What a design step reads besides the ticket. The review, from the second round of a direction: the faults the earlier rounds
+// named, read from the stored `design-fail:` notes. The build: the minor faults of the review that passed.
+export function roundWords(db, run, step, outputs = {}) {
+  if (step === 'build') {
+    const minor = list(outputs.seal?.minor);
+    return minor.length ? `The review passed with minor faults, fix these while you build:\n${minor.map(m => `- ${m}`).join('\n')}\n` : '';
+  }
+  const draw = partOf(outputs, 'draw');
+  if (step !== 'review' || !db?.entries) return '';
+  const key = `design-fail:${run}:${String(draw.direction ?? 'direction').slice(0, 60)}:`;
+  const earlier = db.entries(db.run(run)?.ticket, 'note').filter(e => String(e.key).startsWith(key)).map(e => e.body.text);
+  return earlier.length ? `Earlier rounds of this direction named these faults. Check that each one is fixed, then look for faults the redraw caused:\n${earlier.map(t => `- ${t}`).join('\n')}\n` : '';
+}
+
 // The seal: after a review, the engine hashes the pictures the review covers. A review that did not pass, or that did not cover each
-// picture the draw step made, goes back to the draw step; after DROP_AFTER failed reviews of one direction the send-back says to drop it.
+// picture the draw step made, goes back to the draw step; after DROP_AFTER failed reviews of one direction the send-back says to drop it, unless the owner
+// has answered a look question of this ticket: then the layout he saw stays.
 export function sealReview(db, { dir, outputs, ticket, run }) {
   const draw = partOf(outputs, 'draw'), rev = partOf(outputs, 'review');
   const direction = String(draw.direction ?? rev.direction ?? 'direction').slice(0, 60);
@@ -219,10 +235,10 @@ export function sealReview(db, { dir, outputs, ticket, run }) {
     const key = `design-fail:${run}:${direction}`;
     const n = db.entries(ticket.id, 'note').filter(e => String(e.key).startsWith(`${key}:`)).length + 1;
     db.addEntry({ ticket: ticket.id, kind: 'note', key: `${key}:${n}`, body: { text: `Design review ${n} of direction "${direction}" failed: ${why}` } });
-    const drop = n >= DROP_AFTER;
-    const msg = drop
-      ? `The review failed ${n} times for the direction "${direction}": ${why}. Drop this direction. Draw a new idea under a new direction name, then the review runs again on a fresh agent.`
-      : `The review failed (${why}). Fix every fault it names, draw again, and the review runs again on a fresh agent.`;
+    const last = lastLook(db, ticket.id), saw = !!last && !last.q.approval && last.a.body?.note !== DECIDED;
+    const msg = n < DROP_AFTER ? `The review failed (${why}). Fix every fault it names, draw again, and the review runs again on a fresh agent.`
+      : saw ? `The review failed ${n} times for the direction "${direction}": ${why}. Fix every fault it names and keep the layout the owner saw, then the review runs again on a fresh agent.`
+        : `The review failed ${n} times for the direction "${direction}": ${why}. Drop this direction. Draw a new idea under a new direction name, then the review runs again on a fresh agent.`;
     throw Object.assign(new Error(msg), { reask: msg });
   };
   if (rev.pass !== true) return back(list(rev.faults).join('; ') || 'it did not pass');
@@ -235,7 +251,7 @@ export function sealReview(db, { dir, outputs, ticket, run }) {
   const uncovered = drawn.filter((_, i) => !drawnHash[i] || !reviewedHash.includes(drawnHash[i]));
   if (uncovered.length) return back(`the review did not cover: ${uncovered.join(', ')}`);
   const rounds = db.entries(ticket.id, 'note').filter(e => String(e.key).startsWith(`design-fail:${run}:`)).length + 1;
-  return { pass: true, sealed: [...new Set(reviewedHash)], names: [...new Set(reviewed.map(p => String(p).split(/[\\/]/).pop()))], direction, rounds };
+  return { pass: true, sealed: [...new Set(reviewedHash)], names: [...new Set(reviewed.map(p => String(p).split(/[\\/]/).pop()))], direction, rounds, minor: list(rev.minor) };
 }
 
 // A page changed inside a normal build: the build job gets the brief and the review as steps too. `pagebrief` runs
