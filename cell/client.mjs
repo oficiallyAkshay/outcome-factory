@@ -34,6 +34,8 @@ const LIST_HEADER = '# spillproof wordlist v2';
 // The browser the engine's run names for this job (adapters/agent/cli.mjs): { run, ticket, body, machine } as JSON in OF_BROWSER_JOB.
 const browserOf = env => { try { const b = JSON.parse(env.OF_BROWSER_JOB ?? 'null'); return b && typeof b.run === 'string' ? b : null; } catch { return null; } };
 const NEEDS = ['os', 'repos', 'minutes', 'browser', 'board', 'rewrite', 'vault', 'build'];
+// What a Mac's sheet may add (src/needs.mjs SHEET_EXTRA): whether it reaches the live engine, whether the desktop app is there, and why it lacks a thing.
+const EXTRA = ['engine', 'app', 'lacks'];
 const VALUES = { '--kind': 'kind', '--repo': 'repo', '--address': 'address', '--branch': 'branch', '--timeout': 'timeout', '--permission-mode': 'permissionMode', '--model': 'model', '--caller': 'caller', '--host': 'host' };
 
 // ---- A brief that names a push to another branch is refused (only commands are read, never prose or quoted text). ----
@@ -172,7 +174,7 @@ export async function main(argv, { env = process.env, fetch = globalThis.fetch, 
     if (!token) return end(EXIT.FAILED, 'the cell token is not set (CELL_TOKEN)');
     const a = await service(o.host, token, fetch)('GET', '/sheet');
     if (a.error || a.status !== 200 || !NEEDS.every(k => a.json && (k === 'repos' || Object.hasOwn(a.json, k)))) return end(EXIT.FAILED, `sheet: ${a.error ? codeOf(a.error) : a.status === 200 ? 'the sheet lacks a field' : `the cell answered ${a.status}`}`);
-    stdout(`${JSON.stringify(Object.fromEntries(NEEDS.filter(k => Object.hasOwn(a.json, k)).map(k => [k, a.json[k]])))}\n`);
+    stdout(`${JSON.stringify(Object.fromEntries([...NEEDS, ...EXTRA].filter(k => Object.hasOwn(a.json, k)).map(k => [k, a.json[k]])))}\n`);
     return EXIT.OK;
   }
 

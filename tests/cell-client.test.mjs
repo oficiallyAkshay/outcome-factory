@@ -267,6 +267,16 @@ test('sheet prints the needs fields of a whole sheet, else exits 1 with no line'
   finally { await none.close(); }
 });
 
+// Live, 2026-12-28: the command printed only the needs fields, so a Mac that said it reaches the engine and holds the desktop app read
+// as a Mac with neither, and 107 tickets in 3 days were refused there with "its check does not report it".
+test("sheet also prints what a Mac's sheet adds: engine, app and lacks", async () => {
+  const sheet = { os: 'mac', repos: ['repo-a'], minutes: null, browser: true, board: true, rewrite: false, vault: true, build: 'cell-1', engine: false, app: true, lacks: { engine: 'no engine address is set' } };
+  const s = await standIn();
+  s.on('GET', /^\/sheet$/, () => [200, { ...sheet, extra: 1 }]);
+  try { const r = await client(s, ['--host', s.url], { verb: 'sheet' }); assert.deepEqual([r.code, JSON.parse(r.out)], [0, sheet]); }
+  finally { await s.close(); }
+});
+
 test('the token goes to a cell address only; a bad call and another branch in the brief are refused', async () => {
   const s = await standIn();
   try {

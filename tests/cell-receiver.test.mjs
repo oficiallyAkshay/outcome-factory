@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { createService, jobKeys, redact } from '../cell/receiver/index.mjs';
+import { createService, jobKeys, redact, bodyError, validBranch } from '../cell/receiver/index.mjs';
 import { poolConfig, slotLimits } from '../cell/receiver/main.mjs';
 import { exec, repoList, validAddress } from '../cell/receiver/lib.mjs';
 import { sheet } from '../cell/receiver/sheet.mjs';
@@ -580,4 +580,13 @@ test('a receiver with no CELL_VERSION names its build from its own VERSION file,
 	assert.equal((await sheet({ env: { CELL_VERSION: '9.9.9' }, platform: 'linux' })).build, 'cell-9.9.9');
 	assert.equal((await sheet({ env: { RAILWAY_GIT_COMMIT_SHA: 'abc123' }, platform: 'linux' })).build, 'abc123');
 	assert.equal(ownVersion(new URL('file:///no/such/folder/')), 'dev');
+});
+
+// Live, 2026-12-28: a job that pushes nothing works in the default branch, and the service refused that name before the checkout that
+// makes it read-only was ever asked (27 refusals in 3 days, and every receiver update the engine sent).
+test('a job may name main or master: its checkout is read-only; a name git refuses is still refused', () => {
+	const body = branch => ({ kind: 'judgment', prompt: 'x', repo: 'app', branch });
+	for (const b of ['main', 'master', 'work', 'of/b-1']) { assert.equal(validBranch(b), true, b); assert.equal(bodyError(body(b), { app: 'acme/app' }), null, b); }
+	for (const b of ['origin/main..x', 'a//b', 'x.lock', 'x/', '']) assert.equal(validBranch(b), false, b);
+	assert.match(bodyError(body('a..b'), { app: 'acme/app' }).body.error, /branch is not a valid branch name/);
 });
