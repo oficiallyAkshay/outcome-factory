@@ -113,8 +113,13 @@ test('a keeper of another version is replaced once no run uses it, and kept whil
     assert.equal(kept.version, 'older'); assert.equal(started.length, 0);
     // An older keeper with no `busy` order and a tab it owns: kept.
     assert.equal((await ensureKeeper(browser, { ...base, startKeeper, order: async (_k, n) => { if (n === 'busy') throw new Error('no such order'); return { owned: ['t1'] }; } })).version, 'older');
+    // The oldest keeper answers `owned` with true: it is judged by the notes in the runs folder, kept while one is there.
+    const oldest = async (_k, n) => { if (n === 'busy') throw new Error('no such order'); return { owned: true }; };
+    mkdirSync(join(home, 'b', 'runs'), { recursive: true }); writeFileSync(join(home, 'b', 'runs', 'r1.json'), JSON.stringify({ run: 'r1' }));
+    assert.equal((await ensureKeeper(browser, { ...base, startKeeper, order: oldest })).version, 'older'); assert.equal(started.length, 0);
+    rmSync(join(home, 'b', 'runs'), { recursive: true });
     // Free: replaced, and the old process is gone.
-    const fresh = await ensureKeeper(browser, { ...base, startKeeper, order: async () => ({ runs: 0 }) });
+    const fresh = await ensureKeeper(browser, { ...base, startKeeper, order: oldest });
     assert.equal(fresh.version, KEEPER_VERSION); assert.equal(started.length, 1);
     assert.notEqual(old.exitCode === null && old.signalCode === null, true);
     // The same version: kept with no start.
