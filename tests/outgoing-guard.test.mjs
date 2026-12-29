@@ -153,7 +153,7 @@ export const screen = async ({ lines, cwd = process.cwd() }) => { const git = (.
   const cells = createCheckouts({ root: join(root, 'cell'), env: base, stateDir: join(root, 'cell-state'), screen, urlFor: () => r.remote });
   const job = await cells.prepare({ jobId: 'a'.repeat(12), address: 'acme/app', branch: 'work' });
   const run = (cmd, ...args) => { const x = spawnSync(cmd, args, { cwd: job.dir, env: { ...base, ...job.env, HELD, CELL_SECRET_NAMES: 'HELD' }, encoding: 'utf8', input: '' }); return { code: x.status, err: x.stderr }; };
-  const commit = text => { writeFileSync(join(job.dir, 'a.txt'), `${text}\n`); assert.equal(run('git', 'commit', '-qam', 'work').code, 0); };
+  const commit = text => { writeFileSync(join(job.dir, 'a.txt'), `${text}\n`); assert.equal(run('git', 'commit', '--no-verify', '-qam', 'work').code, 0); };
   commit(WORD);
   assert.match(run('git', 'push', '--no-verify', 'origin', 'HEAD:work').err, /--no-verify skips the hook/);
   assert.match(run('git', 'push', 'origin', 'HEAD:work').err, /private-word x1/);
