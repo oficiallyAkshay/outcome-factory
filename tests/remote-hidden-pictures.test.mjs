@@ -36,7 +36,7 @@ test('a file deleted from a screen on the other machine goes here too, and nothi
   const put = files => { for (const f of files) { mkdirSync(join(at(f), '..'), { recursive: true }); writeFileSync(at(f), f); } };
   sh(dir, 'init', '-q', '-b', 'main', '.');
   writeFileSync(join(dir, '.gitignore'), '.report/\n'); sh(dir, 'add', '.'); sh(dir, 'commit', '-q', '-m', 'first');
-  const there = ['front/index.html', 'shared/base.css', 'today/front/index.html', 'shots/front-0123456789ab/full-390.png', 'part/note.png'];
+  const there = ['front/index.html', 'shared/base.css', 'today/index.html', 'today/front/index.html', 'shots/index.html', 'shots/front-0123456789ab/full-390.png', 'part/note.png'];
   put(there); sh(dir, 'add', '-f', '.report'); sh(dir, 'commit', '-q', '-m', PICTURES_MARK);
   const tip = sh(dir, 'rev-parse', 'HEAD').trim(), shots = await picturesCommit(git, dir, tip);
   sh(dir, 'reset', '-q', '--hard', shots.parent);

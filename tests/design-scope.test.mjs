@@ -115,11 +115,9 @@ test('an unmet requirement is a fault even when the reviewer passed', () => {
   assert.match(w.judge({ ...o, review: pass(pictures, { checked }) }), /requirement 2 is not met: no new colour/);
   assert.match(w.seal({ ...o, review: pass(pictures), final: pass(pictures, { checked }) }), /requirement 2 is not met/);
   w.judge({ ...o, review: pass(pictures, { checked, faults: [listFault] }) });
-  // It stands beside a fault the reviewer named, and the next review is whole.
+  // It stands beside a fault the reviewer named.
   assert.deepEqual(w.notes().at(-1).faults, [{ screen: 'list', text: 'the count is cut' }, { screen: null, text: 'requirement 2 is not met: no new colour' }]);
   assert.equal(w.notes().at(-1).screens, undefined);
-  w.redo();
-  assert.match(roundWords(w.db, 'D#1', 'review', o), /Check the whole change area against each requirement/);
 });
 
 test('a faulty picture sent again unchanged needs a new review before it seals', () => {
@@ -137,6 +135,8 @@ test('a fault that names no screen leaves no picture covered, also none of an ea
   assert.equal(Object.keys(w.notes()[0].seen).length, 2);
   w.judge({ ...r2, review: failing([second[1]], listFault, 'flat all over') });
   assert.deepEqual(w.notes()[1].seen, {});
+  w.redo();
+  assert.match(roundWords(w.db, 'D#1', 'review', r2), /Check the whole change area against each requirement/);
   assert.match(w.seal({ ...r2, review: pass([second[1]]), final: pass([second[1]]) }), /did not cover: .*main-.*about-/);
 });
 
