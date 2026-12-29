@@ -66,7 +66,7 @@ test('an outcome review and a proof check need the live board, by their kind alo
   const db = board(), t = ticket(db, { job: 'review' });
   cell(db);
   assert.equal(placeRun(db, t, { remote: agent.remoteSlots, total }), 'local', 'free places elsewhere take no review');
-  assert.equal(placeRun(db, ticket(db), { remote: agent.remoteSlots, total }), 'remote', 'a build goes to the other machine first');
+  assert.equal(placeRun(db, ticket(db), { remote: agent.remoteSlots, total }), 'burst', 'a build takes the free cell first');
 });
 
 test('a step that says it cannot run on its place moves the run on: the card names the next places and the reason, and it takes no local slot', () => {

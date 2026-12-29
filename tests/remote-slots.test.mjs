@@ -1066,11 +1066,11 @@ test('the words and the need labels of a ticket place nothing', () => {
   const t = (body, labels = []) => ({ id: 'T-9', repo: 'r', job: 'build', body, labels });
   db.kv(`${CELL}c1`, JSON.stringify({ id: 'c1', state: 'up', url: 'https://c1.example.invalid', startedAt: 1, upAt: 1, idleSince: 1, run: null }));
   for (const body of ['Check the page signed in to the app.', 'Open the page with OF_BROWSER_CDP.', "Read the board's database for the held rows.", 'Build the Mac app and take a screenshot of the Mac app window.', 'Fix the footer text.']) {
-    assert.equal(seats(db, { remote, total: 3 })(t(body)), 'remote', body);
+    assert.equal(seats(db, { remote, total: 3 })(t(body)), 'burst', body);
     assert.equal(railwayFits(db, t(body), remote), true, body);
   }
   const named = t('Fix the footer text.', ['needs:signed-in-browser']);
-  assert.equal(seats(db, { remote, total: 3 })(named), 'remote');
+  assert.equal(seats(db, { remote, total: 3 })(named), 'burst');
   assert.equal(railwayFits(db, named, remote), true);
 });
 
