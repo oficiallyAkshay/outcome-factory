@@ -1,1 +1,1 @@
-- Fix: the live-size load test now ends a stuck start of its engine, front or client by name after a set wait and starts that window once more, so a hung start no longer runs the test to its 240 s limit.
+A load-test start that hangs is ended by name after a set wait and run once more, so one hung start no longer runs the test to its 240 s limit.
