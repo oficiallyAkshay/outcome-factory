@@ -68,7 +68,9 @@ function walk(schema, value, path, root) {
   if (schema.oneOf) errors.push(...oneOf(schema.oneOf, value, path, root));
   if (schema.anyOf) {
     const results = schema.anyOf.map(c => walk(c, value, path, root));
-    if (!results.some(r => r.length === 0)) errors.push(...results.reduce((a, b) => (b.length < a.length ? b : a)));
+    // A choice of another type is no reading of this value: report the closest choice of its own type (a list of bad names is not "expected string").
+    const own = results.filter(r => !(r.length === 1 && r[0].path === path && /^expected /.test(r[0].message)));
+    if (!results.some(r => r.length === 0)) errors.push(...(own.length ? own : results).reduce((a, b) => (b.length < a.length ? b : a)));
   }
   return errors;
 }
