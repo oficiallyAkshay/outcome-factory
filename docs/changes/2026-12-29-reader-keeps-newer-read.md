@@ -1,0 +1,1 @@
+The reader's held board no longer takes an older row over a newer full read. A row the stream sent under the change number of a read that began after it arrived is dropped, so a row a clock moved stays as the read has it and the reader stays on.
