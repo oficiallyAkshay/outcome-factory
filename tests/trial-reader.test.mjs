@@ -137,6 +137,8 @@ test('a planted wrong row gives a bad reading', async () => {
   await s.fill(); s.heldChange = 7;
   assert.equal((await s.sample()).ok, true);
   state.change = 8; s.heldChange = 8; s.held.set('T-1', { id: 'T-1', title: 'wrong' });
+  assert.equal((await s.sample()).healed, true, 'a first standing difference is healed');
+  state.change = 9; s.heldChange = 9; s.held.set('T-1', { id: 'T-1', title: 'wrong again' });
   const r = await s.sample();
   assert.equal(r.ok, false); assert.equal(r.differences, 1);
 });

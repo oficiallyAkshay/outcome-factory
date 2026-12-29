@@ -146,6 +146,10 @@ test('a row that stays different after the catch-up window is still a bad readin
   const s = createSampler({ read, peek: async () => board.change, now: () => clock, sleep: async ms => { clock += ms; } });
   await s.fill();
   board.rows = [row('A', 2)];
+  const first = await s.sample();
+  assert.equal(first.differences, 1);
+  assert.equal(first.healed, true);
+  board.rows = [row('A', 3)]; board.change = 6; s.held.set('A', row('A', 2));
   const r = await s.sample();
   assert.equal(r.differences, 1);
   assert.equal(r.ok, false);
@@ -204,7 +208,7 @@ test('rows the clock keeps moving between reads are no bad reading, but a row th
   assert.equal(moving.ok, true);
   const standing = await run(true);
   assert.equal(standing.differences, 1);
-  assert.equal(standing.ok, false);
+  assert.equal(standing.healed, true);
 });
 
 test('a bad reading names the rows and fields that differ, so the alarm shows the cause and not only a count', async () => {
@@ -213,10 +217,34 @@ test('a bad reading names the rows and fields that differ, so the alarm shows th
   const s = createSampler({ read, peek: async () => 6, now: () => clock, sleep: async ms => { clock += ms; } });
   s.held = new Map([['A', { id: 'A', stage: 'done', text: 'y' }], ['B', { id: 'B', stage: 'ready' }], ['Z', { id: 'Z' }]]); s.heldChange = 5; s.filledAt = 5;
   const r = await s.sample();
-  assert.equal(r.ok, false);
-  assert.match(r.detail, /^3 difference\(s\) between the held board and a full read, 0 ms behind the board; 1 row\(s\) differ in text x1 \(A\), 1 only in the read, 1 only held$/);
+  assert.equal(r.healed, true);
+  assert.match(r.detail, /^healed: 3 difference\(s\) between the held board and a full read, 0 ms behind the board; 1 row\(s\) differ in text x1 \(A\), 1 only in the read, 1 only held$/);
 });
 
 test('a good reading keeps the plain detail', () => {
   assert.equal(judge({ differences: 0, heldChange: 5, boardChange: 5, behindSince: null, now: 0, info: 'x' }).detail, '0 difference(s) between the held board and a full read, 0 ms behind the board');
+});
+
+test('a first standing difference is healed by reading the board again and is no bad reading; the same fault in the next sample is', async () => {
+  let clock = 0;
+  const board = { rows: [row('A', 1)], change: 5 };
+  const read = async () => ({ rows: board.rows.map(r => ({ ...r })), change: board.change });
+  const s = createSampler({ read, peek: async () => board.change, now: () => clock, sleep: async ms => { clock += ms; } });
+  await s.fill();
+  board.rows = [row('A', 2)];
+  const first = await s.sample();
+  assert.equal(first.ok, true);
+  assert.equal(first.healed, true);
+  assert.match(first.detail, /^healed: 1 difference\(s\)/);
+  assert.equal(s.held.get('A').v, 2);
+  // the stream then keeps up: the next sample is clean and clears the mark
+  board.rows = [row('A', 3)]; board.change = 7;
+  await s.apply('7', 'ticket', row('A', 3));
+  assert.equal((await s.sample()).differences, 0);
+  // a difference after a clean sample is healed again, not a bad reading
+  board.rows = [row('A', 4)]; board.change = 8; s.heldChange = 8;
+  assert.equal((await s.sample()).ok, true);
+  // and two in a row are a bad reading
+  board.rows = [row('A', 5)]; board.change = 9; s.heldChange = 9;
+  assert.equal((await s.sample()).ok, false);
 });
