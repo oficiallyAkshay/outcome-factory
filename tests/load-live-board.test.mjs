@@ -3,13 +3,16 @@
 // A read whose slowest 1 in 100 waits over the limit fails the gate on Linux. On macOS the table is only printed: the shared macOS runners
 // stall every route at random, and this test was 13 of the 17 failed macOS legs of pull requests in 4 hours, against 1 of 90 failed Linux
 // legs (2026-12-28). OF_LOAD_ENFORCE=1 holds the limit anywhere.
-import { test } from 'node:test';
+import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { run, table, OUTCOMES, PER_OUTCOME, JOBS, WINDOW_MS } from './fixtures/load-board.mjs';
+import { run, table, endAll, OUTCOMES, PER_OUTCOME, JOBS, WINDOW_MS } from './fixtures/load-board.mjs';
 
 const enforce = process.platform !== 'darwin' || process.env.OF_LOAD_ENFORCE === '1';
 
-test(`the window of a ${OUTCOMES * (PER_OUTCOME + 1)}-ticket board with ${JOBS} jobs writing is answered, and its waits are printed`, { timeout: 90_000 }, async () => {
+// A failed or timed out test leaves its engine, front and client running: end them, so the shard ends with the test's result.
+after(() => endAll());
+
+test(`the window of a ${OUTCOMES * (PER_OUTCOME + 1)}-ticket board with ${JOBS} jobs writing is answered, and its waits are printed`, { timeout: 240_000 }, async () => {
   let r = await run(), t = table(r.samples, r.calibMs);
   const slowReads = x => x.rows.filter(y => y.slow && y.route.startsWith('GET ')).map(y => y.route);
   // A stall of a shared runner slows every route once, at random. A read that is really slow is slow again in a second window, so a
