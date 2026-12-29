@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { open } from '../src/db.mjs';
@@ -167,6 +167,13 @@ test('the command prints one number, and an unreadable log or store exits with a
   assert.notEqual(noLog.status, 0);
   assert.equal(noLog.stdout, '');
   assert.match(noLog.stderr, /cannot read the engine log/);
+  for (const place of ['engine.log', 'serve.log', join('Library', 'Logs', 'Outcome Factory', 'engine.log')]) assert.ok(noLog.stderr.includes(place), `names ${place}`);
+  mkdirSync(join(dir, 'Library', 'Logs', 'Outcome Factory'), { recursive: true });
+  writeFileSync(join(dir, 'Library', 'Logs', 'Outcome Factory', 'engine.log'), '');
+  const viaApp = run();
+  assert.equal(viaApp.status, 0);
+  assert.equal(viaApp.stdout, '0\n');
+  rmSync(join(dir, 'Library'), { recursive: true });
   mkdirSync(join(dir, '.outcome-factory'));
   writeFileSync(join(dir, '.outcome-factory', 'serve.log'), '');
   const viaService = run();
