@@ -43,6 +43,7 @@ export function idleWaits(db, { free = {}, limitMs = IDLE_WAIT_MS, now = db.now(
     if (!Number.isFinite(since) || now - since <= limitMs) continue;
     const step = db.waitingStep(r.id);
     if (step && (!resumesIntoWork(db, r, step) || !due(step.output?.until, now))) continue;
+    if (!step && db.pr(r.id) !== null) continue; // a pull request is open and no step is held: its next step waits for checks or a merge, not for a slot
     const failed = failedOn(db, r.id), kept = KEPT_PLACE(db.kv(`${PLACE}${r.id}`)), its = (hotHere && HERE_JOBS.has(r.job) ? ['local', ...open] : open).filter(p => kept ? p === kept : (HERE_JOBS.has(r.job) ? p === 'local' : p === 'local' ? mayHere(db, r.id, remote) : !failed.has(RULE_PLACE[p])));
     if (!its.length) continue;
     its.forEach(p => used.add(p));
@@ -62,8 +63,11 @@ export const idleText = ({ runs, places, oldestMs, hot }, free) => `${plural(run
 export function recordIdleWaits(db, { free = {}, ready = [], limitMs = IDLE_WAIT_MS, now = db.now(), remote = null, hot = false } = {}) {
   const old = db.kvJson(IDLE_ROWS) ?? {}, rows = {};
   const add = (key, ticket, run, since, places, rule) => {
-    const was = old[key];
-    rows[key] = { ticket, run, since: was?.since ?? since, places, rule, counted: was?.counted ?? false };
+    const was = old[key], began = run ? Number(db.kv(`${SLOT_WAIT}${run}`) ?? NaN) : NaN;
+    // A run is logged once for each wait, keyed by the run and the time it began to wait: a row that drops out when the free places
+    // change and comes back is the same wait.
+    const logged = Number.isFinite(began) && (db.kvJson(IDLE_WAITS) ?? []).some(w => w.run === run && w.began === began);
+    rows[key] = { ticket, run, since: was?.since ?? since, places, rule, counted: (was?.counted ?? false) || logged, ...(Number.isFinite(began) && { began }) };
   };
   for (const r of idleWaits(db, { free, limitMs: -1, now, remote, hot }).runs)
     add(`run:${r.run}`, r.ticket, r.run, now, r.places, `the run waits for a slot though ${r.places.map(p => PLACE_WORDS[p]).join(' and ')} could host it`);
@@ -72,7 +76,7 @@ export function recordIdleWaits(db, { free = {}, ready = [], limitMs = IDLE_WAIT
     if (places.length) add(`ticket:${t.ticket}`, t.ticket, null, now, places, t.rule ?? 'the ticket is ready and its turn has not come');
   }
   const passed = [];
-  for (const row of Object.values(rows)) if (!row.counted && now - row.since > limitMs) { row.counted = true; passed.push({ ticket: row.ticket, run: row.run, since: row.since, at: now, places: row.places, rule: row.rule }); }
+  for (const row of Object.values(rows)) if (!row.counted && now - row.since > limitMs) { row.counted = true; passed.push({ ticket: row.ticket, run: row.run, began: row.began, since: row.since, at: now, places: row.places, rule: row.rule }); }
   if (JSON.stringify(rows) !== JSON.stringify(old)) db.kvJson(IDLE_ROWS, rows);
   if (passed.length) db.kvJson(IDLE_WAITS, [...(db.kvJson(IDLE_WAITS) ?? []).filter(w => now - w.at < KEEP_MS), ...passed].slice(-KEEP_ROWS));
   return Object.values(rows);
