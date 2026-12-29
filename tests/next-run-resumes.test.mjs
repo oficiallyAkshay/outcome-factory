@@ -115,6 +115,7 @@ test('a saved commit that is on neither side is recorded with its own cause code
   await stop(r, 'R-1', { 'work.txt': 'edit\n' });
   g(r.origin, 'branch', '-D', 'of/b-cd4a8a25abc2');
   g(r.repo, 'branch', '-D', 'of/b-cd4a8a25abc2');
+  g(r.repo, 'update-ref', '-d', 'refs/remotes/origin/of/b-cd4a8a25abc2'); // the stale tracking ref would still hold the commit
   g(r.repo, 'reflog', 'expire', '--expire=now', '--all'); g(r.repo, 'gc', '-q', '--prune=now');
   const got = await resumeStart({ db: r.db, wt: r.wt, run: 'R-2', ticket, recordFault });
   assert.ok(existsSync(got.path), 'the run starts');
@@ -130,6 +131,7 @@ test('a lost newest saved commit falls back to an older saved entry that is reac
   await stop(r, 'R-1', { 'work.txt': 'edit\n' });
   g(r.origin, 'branch', '-D', 'of/b-cd4a8a25abc2');
   g(r.repo, 'branch', '-D', 'of/b-cd4a8a25abc2');
+  g(r.repo, 'update-ref', '-d', 'refs/remotes/origin/of/b-cd4a8a25abc2'); // the stale tracking ref would still hold the commit
   g(r.repo, 'reflog', 'expire', '--expire=now', '--all'); g(r.repo, 'gc', '-q', '--prune=now');
   r.db.alarm({ key: 'saved:missing:saved:R-1:1', ticket: 'T-1', text: 'lost' });
   const got = await resumeStart({ db: r.db, wt: r.wt, run: 'R-2', ticket });
@@ -251,4 +253,28 @@ test('a proof run is no start, and a session the same run began after the stop i
   db.addEntry({ ticket: 'T-1', kind: 'session', key: 'session:R-1:land:1', body: { run: 'R-1', step: 'land', sessionId: 's1', machine: 'm' } });
   db.raw.prepare("UPDATE entries SET at=at+5000 WHERE kind='session'").run(); // begun after the stop, by the start of the same run
   assert.equal(savedStarts(db, 24).find(s => s.key === 'saved:R-1:1').how, 'handover');
+});
+
+// The branch is gone from both sides (a merged pull request deletes it), but the commit still lies in the repository: it is no lost work.
+const dropBranches = r => { g(r.origin, 'branch', '-D', 'of/b-cd4a8a25abc2'); g(r.repo, 'branch', '-D', 'of/b-cd4a8a25abc2'); };
+
+test('a saved commit still in the repository on no branch comes back as the branch and raises no alarm', async () => {
+  const r = rig();
+  const saved = await stop(r, 'R-1', { 'work.txt': 'edit\n' });
+  dropBranches(r);
+  const got = await resumeStart({ db: r.db, wt: r.wt, run: 'R-2', ticket, recordFault });
+  assert.equal(readFileSync(join(got.path, 'work.txt'), 'utf8'), 'edit\n', 'the saved work is back');
+  assert.ok(await r.wt.ancestor('R-2', saved.head, 'HEAD'));
+  assert.equal(r.db.alarms().some(a => a.key.startsWith('saved:missing:')), false);
+  assert.equal(r.db.keyed('fault:R-2:').some(e => e.body?.code === 'saved-commit-missing'), false);
+});
+
+test('a saved commit whose change main already holds is landed work, not lost work', async () => {
+  const r = rig();
+  await stop(r, 'R-1', { 'work.txt': 'edit\n' });
+  moveMain(r, 'work.txt', 'edit\n'); // the pull request merged as one other commit
+  dropBranches(r);
+  const got = await resumeStart({ db: r.db, wt: r.wt, run: 'R-2', ticket, recordFault });
+  assert.ok(existsSync(got.path));
+  assert.equal(r.db.alarms().some(a => a.key.startsWith('saved:missing:')), false);
 });
