@@ -151,3 +151,22 @@ test('the route-order check lists each skipped run with its cause', () => {
   db.kv(DOWN, db.now() + 60_000);
   assert.equal(routeList(db, 24)[0].cause, 'held-read-as-free');
 });
+
+test('a run that goes on in the place it already holds is recorded at that place, never as a start on this Mac', () => {
+  const { db } = world();
+  const remote = remoteOf({ ...base, slots: 2 });
+  up(db, 'svc-1');
+  hold(db, 't1#1', 'remote');
+  const run = db.run('t1#1');
+  assert.ok(goOn(db, run, { remote, total: 4, localCap: Infinity, remoteCap: Infinity, held: null, L: null }, () => true));
+  assert.equal(db.routeRows(24)[0].took, 'remote', 'it holds a Production Mac slot, so it took no slot here');
+  assert.equal(hereSkips(db, 24), 0);
+  hold(db, 't2#1', 'remote'); db.kv(`${PLACE}t2#1`, 'burst:svc-1');
+  assert.ok(goOn(db, db.run('t2#1'), { remote, total: 4, localCap: Infinity, remoteCap: Infinity, held: null, L: null }, () => true));
+  assert.equal(db.routeRows(24).find(r => r.run === 't2#1').took, 'burst');
+  hold(db, 't3#1', null);
+  failPlace(db, 't3#1', 'it cannot run there', remote, { at: 'other' });
+  failPlace(db, 't3#1', 'it cannot run there', remote, { at: 'cells' });
+  assert.ok(goOn(db, db.run('t3#1'), { remote, total: 4, localCap: Infinity, remoteCap: Infinity, held: null, L: null }, () => true, false));
+  assert.equal(db.routeRows(24).find(r => r.run === 't3#1').took, 'local');
+});

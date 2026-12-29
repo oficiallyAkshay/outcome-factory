@@ -1,0 +1,1 @@
+A run that goes on in the place it already holds (the Production Mac or a Railway cell) is now recorded at that place. Before, every such go-on was recorded as taking this Mac, so `outcome-factory slots check --here-only` counted resumes that took no slot here.
