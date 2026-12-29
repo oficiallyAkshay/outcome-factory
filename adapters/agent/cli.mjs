@@ -245,7 +245,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     let found = [];
     try { found = findingsOf(String(await farGit(dir, 'diff', '-U0', '--no-color', '--no-ext-diff', `refs/remotes/${at}/${main}...HEAD`)), { words: patterns(cfg.words ? await cfg.words(pushRules?.repo) : []), held: t => mask(t) !== t }); } catch { /* the lines stay unnamed: the count says how many */ }
     const key = keyOf(found, count), mark = `refused-push:${id}`;
-    if (db.kv(mark) === key) throw Object.assign(new Error(stopReason(found)), { kind: 'fatal', final: true });
+    if (db.kv(mark) === key) throw Object.assign(new Error(stopReason(found)), { kind: 'fatal', final: true, faultCause: found.length ? 'push-screen-refused' : 'push-screen-main-text' });
     db.kv(mark, key);
     db.kv(`${PUSHFAULTS}${id}`, refusedBrief(found, count));
   }
