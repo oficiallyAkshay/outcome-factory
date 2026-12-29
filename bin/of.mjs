@@ -335,7 +335,7 @@ async function startFront({ db, token, web, port, keepSocket = false, guard = nu
     }).catch(e => { try { child.kill(); } catch {} throw e; });
     // A reading of the live sample is kept one by one. A bad one restarts the front process with one alarm; the keeper starts it again,
     // and the change stays on.
-    child.on('message', m => { if (m?.reading && guard) keepReading({ guard, alarm, kill: () => child.kill() }, m.reading); });
+    child.on('message', m => { if (m?.reading && guard) keepReading({ guard, alarm, kill: () => child.kill(), judged: () => guard.active('changes') }, m.reading); });
     return { child, socket, port: bound };
   } catch (e) { console.error(`front process: ${e.message}`); return null; }
 }
@@ -616,7 +616,7 @@ const commands = {
     trials.push(() => { const g = trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) });
       return work.track('watcher-trial', () => watcherTrialAtStart({ guard: g, root }).then(r => console.log(new Date().toISOString(), `watcher trial at start: ${r} way`), e => console.error(`watcher trial: ${e.message}`)))(); });
     trials.push(() => { const g = trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) });
-      return work.track('changes-trial', () => g.decide('changes', () => changesTrialApart(resolve(o.config))).then(r => console.log(new Date().toISOString(), `changes trial after update: ${r} way`), e => console.error(`changes trial: ${e.message}`)))(); });
+      return work.track('changes-trial', () => g.revive('changes', () => changesTrialApart(resolve(o.config))).then(r => console.log(new Date().toISOString(), `changes trial after update: ${r} way`), e => console.error(`changes trial: ${e.message}`)))(); });
     // The hidden-window trial: a start with no valid record for its files runs it on a copy and writes the sleep section of the trial file.
     trials.push(() => { const g = trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) });
       return work.track('sleep-trial', () => windowTrialAtStart({ guard: g, name: 'sleep', dbFile: b.cfg.db, lanes: b.cfg.lanes }).then(r => console.log(new Date().toISOString(), `sleep trial at start: ${r} way`), e => console.error(`sleep trial: ${e.message}`)))(); });
