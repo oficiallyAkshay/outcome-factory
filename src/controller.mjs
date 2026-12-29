@@ -39,7 +39,8 @@ import { passGate } from './pass-gate.mjs';
 import { blockUnbuiltLeftovers } from './undone-blockers.mjs';
 import { isOpenOutcome } from './board-facts.mjs';
 import { HELD_ON, proofWaited, scheduleProofs, proofClockDue, dueProofs, checkEnded, checkFailed, forgetMet } from './proof-schedule.mjs';
-import { PROOF_JOB, checkStarted, skipCheck, manualEnded, hasCode, readCodeNow } from './proof-read.mjs';
+import { PROOF_JOB, checkStarted, skipCheck, manualEnded, hasCode, readCodeNow, readPress, readContext } from './proof-read.mjs';
+import { resumePresses } from './check-presses.mjs';
 import { settleLoosens } from './proof-why.mjs';
 import { answerBuildFindings } from './build-findings.mjs';
 import { executeRun, backoff, bundleOf, cancelRun, withDeadline } from './runner.mjs';
@@ -1565,6 +1566,8 @@ export function createController(db0, cfg) {
   // time, so a hot Mac is not loaded. Only a proof an agent reads, and the why step of a red one, wait for a slot below.
   const MAX_CODE_READS = 2, codeReads = new Map();
   async function startProofChecks(stopped) {
+    // A press of Check now that has not ended and has no read running here (the engine started again) is read again (src/check-presses.mjs).
+    resumePresses(db, p => { readPress(db, p, { ctx: readContext(adapters), adapters }).catch(e => log(`press ${p.id} read failed: ${e.message ?? e}`)); });
     if (!runbooks[PROOF_JOB]) return 0;
     let n = 0, paused, B, full, use = null; // use: the slots in use, read again after each start
     const heldOnSlot = (d, why) => { if (db.kv(`${HELD_ON}${d.outcome}`) !== why) db.kv(`${HELD_ON}${d.outcome}`, why); };
@@ -1790,8 +1793,7 @@ export function createController(db0, cfg) {
   async function oldWaitTick() {
     const readers = { ...readersOf({ db, adapters, rules }), machine: hostname() };
     const save = async r => { await saveKept(r, 'age'); return db.entries(r.ticket, 'saved').some(e => e.body?.run === r.id && e.body.whole === true); };
-    const askOwner = (ticket, q) => ask(db, ticket, { need: { kind: 'ticket' }, quoted: true, class: 'owner', classes: rules.classes, ...q });
-    try { await bound(oldWaitCheck(db, { readers, save, askOwner, live })); } catch (e) { log(`age check failed: ${e.message ?? e}`); }
+    try { await bound(oldWaitCheck(db, { readers, save, live })); } catch (e) { log(`age check failed: ${e.message ?? e}`); }
   }
   // A step held by a tracker's rate limit (src/error-kind.mjs isTrackerLimit): an older step's words say it too.
   // The words of a fault with ids and numbers taken out, so the same fault on two tickets reads the same.

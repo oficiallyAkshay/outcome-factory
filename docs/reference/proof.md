@@ -6,6 +6,7 @@ outcome-factory proof scenarios
 outcome-factory proof convert [--apply]
 outcome-factory proof shape [--fix]
 outcome-factory proof agent-reads --hours <n> (--typed | --unchanged | --unread-repeats)
+outcome-factory proof presses (--ended | --started)
 ```
 
 Checks every proof of every open outcome, in every work stream, and prints one line for each fault. It reads the engine's store and each proof's source. It changes nothing and starts nothing, so a proof in a paused work stream is checked from its definition and its reach, the same as any other.
@@ -40,6 +41,15 @@ A proof is counted beside its build tickets. An open ticket under a line never s
 When a ticket under a line closes, the engine reads the line's proof once more: the wake. This one read says whether the proof now passes, whether the data landed, and whether the proof needs a change. It comes on top of the proof's own clock and never replaces it. A ticket never waits to look again and never holds for a live check: it closes when its work merges, and this read sees what the change did. A read where the data has not landed yet is pending. A pending read files no fix, resets no count of good cases in a row, and is no failure; the proof's own clock reads it again later. Unread or pending is never a pass. Once every ticket under the line is closed, 6 unread or pending reads in a row, or one day of them for a proof read once a day, file the unread fix. A fix filed for a red proof after a merge names the last merged ticket under the line and its pull request, from the merge the engine stored.
 
 The proof check run (`proof-check`, `index/proof-check.md`) is the only reader of a proof. Its first step runs a command proof with a number target that is read on `engine Mac` itself: when the command prints one number (`42` or `42%`), that number is the check-in and no model reads it. So a live limit (free disk, memory, CPU) can be read every few minutes at no model cost. Its why step (`index/proof-why.md`) is the only one that files for a red proof: see the outcome section of the template README.
+
+## proof presses
+
+Each press on Check now or Check and count is one stored record (see [the API page](../api.md), Check a proof now): the route saves it and answers at once, and the read runs in the background. `proof presses` prints one number and nothing else, counted from the newest press back to the first miss:
+
+- `--started`: the presses in a row that the front process answered in under 5 seconds. The 5 seconds come from the front process's own times, the time it got the request and the time it sent the answer.
+- `--ended`: the presses among them that also ended with a reading, a value or unread with its reason. A press that has not ended is not counted here and does not reset it.
+
+A miss is a press that ended as lost (the front process cut or refused the request) or whose answer took 5 seconds or more. A miss resets both numbers to 0. With no records both print 0. When the store cannot be read, the command prints the reason on stderr and exits 1. It reads the store and changes nothing.
 
 ## proof convert
 

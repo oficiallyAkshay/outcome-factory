@@ -29,8 +29,7 @@ function world() {
     db.addEntry({ ticket: r.ticket, kind: 'saved', key: `saved:${r.id}:${w.saved.length}`, body: { run: r.id, whole: true } });
     return true;
   };
-  w.askOwner = (ticket, q) => { w.asked.push(q); return ask(db, ticket, { need: { kind: 'ticket' }, quoted: true, class: 'owner', ...q }); };
-  w.check = (readers = {}) => oldWaitCheck(db, { readers, save: w.save, askOwner: w.askOwner });
+  w.check = (readers = {}) => oldWaitCheck(db, { readers, save: w.save });
   return w;
 }
 const far = db => time(db.now() + 400 * HOUR);
@@ -98,22 +97,27 @@ test('a pick question: the picks are filed once, by the path an unanswered pick 
   assert.equal(w.asked.length, 0);
 });
 
-test('a look-again wait gets one question that names the thing, and no open run', async () => {
+test('a wait for a still-open ticket goes on waiting for it, with no end and no question', async () => {
   const w = world(), { db } = w;
   db.upsertTicket({ id: 'B-1', source: 'local', title: 'Other', job: 'build', intent: 'open', repo: 'app' });
   w.wait({ look: 1, thing: { type: 'ticket', id: 'B-1' }, until: far(db) });
   w.add(50 * HOUR);
   const out = await w.check();
-  assert.equal(out.ended.length, 1);
-  assert.equal(out.asked.length, 1);
-  assert.equal(db.runsIn('waiting').length, 0, 'no open run');
-  const q = db.openQuestion('W-1');
-  assert.match(q.body.body, /ticket B-1/);
-  assert.match(q.body.body, /since /);
-  assert.match(q.body.body, /still open/);
-  await w.check();
-  assert.equal(w.asked.length, 1, 'a ticket let go asks nothing again');
-  assert.equal(db.entries('W-1', 'question').length, 1);
+  assert.deepEqual([out.ended.length, out.asked.length, out.kept], [0, 0, 1]);
+  assert.equal(db.runsIn('waiting').length, 1, 'the run keeps waiting');
+  assert.equal(db.openQuestion('W-1'), null);
+});
+
+test('a long wait on a thing that is not a ticket ends, asks nothing and starts again by rule', async () => {
+  const w = world(), { db } = w;
+  w.wait({ look: 1, thing: { type: 'repository', repo: 'app' }, until: far(db) });
+  w.add(50 * HOUR);
+  const out = await w.check();
+  assert.deepEqual([out.ended.length, out.asked.length, out.closed.length], [1, 0, 1]);
+  assert.equal(w.asked.length, 0);
+  assert.equal(db.openQuestion('W-1'), null);
+  assert.match(db.entries('W-1', 'note').find(e => String(e.key).startsWith('oldwait:closed:')).body.text, /starts again from its saved work/);
+  assert.equal((await w.check()).closed.length, 0, 'once');
 });
 
 test('a wait for a time only asks nothing: the ticket starts again from its saved work', async () => {
@@ -129,21 +133,18 @@ test('a wait for a time only asks nothing: the ticket starts again from its save
   assert.equal(db.entries('W-1', 'note').filter(e => String(e.key).startsWith('oldwait:closed:')).length, 1, 'once');
 });
 
-test('when the thing named changes so the question is moot, the engine closes it with a note and the ticket starts again', async () => {
+test('a long wait on a ticket that closes meanwhile ends and the ticket starts again, with no question', async () => {
   const w = world(), { db } = w;
   db.upsertTicket({ id: 'B-1', source: 'local', title: 'Other', job: 'build', intent: 'open', repo: 'app' });
   w.wait({ look: 1, thing: { type: 'ticket', id: 'B-1' }, until: far(db) });
   w.add(50 * HOUR);
-  await w.check();
-  assert.ok(db.openQuestion('W-1'));
+  assert.equal((await w.check()).ended.length, 0, 'kept while B-1 is open');
   db.upsertTicket({ id: 'B-1', source: 'local', intent: 'closed' }, { by: 'engine' });
   const out = await w.check();
-  assert.equal(out.closed.length, 1);
+  assert.deepEqual([out.ended.length, out.asked.length, out.closed.length], [1, 0, 1]);
   assert.equal(db.openQuestion('W-1'), null);
   assert.equal(db.entries('W-1', 'answer').length, 0, 'no answer in his name');
-  assert.ok(db.entries('W-1', 'note').some(e => e.key.startsWith('settled:W-1:')));
-  w.add(60 * HOUR);
-  assert.equal((await w.check()).asked.length, 0);
+  assert.ok(db.entries('W-1', 'note').some(e => e.key.startsWith('oldwait:closed:')));
 });
 
 test('a run that waits for its open green pull request is kept; a closed, failing or conflicted one is let go', async () => {
@@ -191,17 +192,15 @@ test('stops --old-waits: each part from stored rows', async () => {
   assert.equal(oldWaitParts(db).unfinished, 0);
   // a run ended by age with no whole save
   const x = world();
-  x.db.upsertTicket({ id: 'B-1', source: 'local', title: 'Other', job: 'build', intent: 'open', repo: 'app' });
-  x.wait({ look: 1, thing: { type: 'ticket', id: 'B-1' }, until: far(x.db) });
-  await x.check();
+  x.wait({ look: 1, thing: { type: 'repository', repo: 'app' }, until: far(x.db) });
   x.add(LIMIT_MS + HOUR);
   await x.check();
   x.db.raw.prepare(`DELETE FROM entries WHERE kind='saved'`).run();
   assert.equal(oldWaitParts(x.db).unfinished, 1, 'no whole saved entry');
   // an answered question, more than 1 hour ago, placed, no new run
-  const round = x.db.openQuestion('W-1').round;
+  const round = ask(x.db, 'W-1', { need: { kind: 'ticket' }, quoted: true, class: 'owner', text: 'Which name?', choices: [{ label: 'Red', description: 'uses red' }], suggestion: 'Red', evidence: 'x' });
   x.add(1000);
-  answer(x.db, 'W-1', { round, choice: 'Start again' });
+  answer(x.db, 'W-1', { round, choice: 'Red' });
   x.db.addEntry({ ticket: 'W-1', kind: 'saved', key: 'saved:W-1#1:9', body: { run: 'W-1#1', whole: true } });
   x.add(2 * HOUR);
   assert.equal(oldWaitParts(x.db, x.db.now(), new Set(['W-1'])).notStarted, 1);

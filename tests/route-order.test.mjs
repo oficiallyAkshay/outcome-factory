@@ -9,7 +9,7 @@ import { remoteOf, DOWN, PLACE } from '../adapters/agent/remote.mjs';
 import { failPlace } from '../adapters/agent/cells.mjs';
 import { CELL } from '../src/burst.mjs';
 import { world } from './fixtures/railway-stand-in.mjs';
-import { recordRoute, routeSkips, hereSkips, routeList } from '../src/route-order.mjs';
+import { recordRoute, routeSkips, hereSkips, routeList, hereList, hereLine } from '../src/route-order.mjs';
 import { whyView } from '../src/slot-reasons.mjs';
 
 const clock = () => { let t = 1000; return () => ++t; };
@@ -169,4 +169,30 @@ test('a run that goes on in the place it already holds is recorded at that place
   failPlace(db, 't3#1', 'it cannot run there', remote, { at: 'cells' });
   assert.ok(goOn(db, db.run('t3#1'), { remote, total: 4, localCap: Infinity, remoteCap: Infinity, held: null, L: null }, () => true, false));
   assert.equal(db.routeRows(24).find(r => r.run === 't3#1').took, 'local');
+});
+
+test('the here-only check lists each counted run with its ticket, step and reason, and skips a step only this Mac can host', () => {
+  const { db } = world();
+  hold(db, 'p1#1', null); hold(db, 'p2#1', null);
+  db.setStep('p1#1', 'design/draw', 'running');
+  recordRoute(db, { run: 'p1#1', ticket: 'p1', kind: 'start', took: 'local', could: ['burst', 'remote', 'local'] });
+  recordRoute(db, { run: 'p2#1', ticket: 'p2', kind: 'start', took: 'local', could: ['local'] });
+  const list = hereList(db, 24);
+  assert.equal(list.length, 1, 'a step only this Mac can host is not counted');
+  assert.equal(list[0].ticket, 'p1');
+  assert.equal(list[0].step, 'design/draw');
+  assert.deepEqual(list[0].could, ['burst', 'remote']);
+  assert.match(hereLine(list[0]), /^p1 design\/draw start at .*burst or remote could host it \(stale-free-slot\)$/);
+  assert.equal(hereSkips(db, 24), list.length);
+});
+
+test('a step Railway or the Production Mac can host never starts or goes on this Mac, free or full', () => {
+  for (const full of [false, true]) {
+    const { db } = world();
+    const remote = remoteOf({ ...base, slots: 1 });
+    if (full) { hold(db, 'f#1', 'remote'); }
+    hold(db, 'q#1', null);
+    const seat = seats(db, { remote, total: 3 });
+    assert.notEqual(seat(db.ticket('q'), false, 0, 'q#1'), 'local', full ? 'the other machine is full: it waits' : 'it goes to a free place');
+  }
 });

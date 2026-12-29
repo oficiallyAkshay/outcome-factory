@@ -15,6 +15,7 @@ import { PROOF_JOB, PROOF_RUNBOOK } from '../src/proof-read.mjs';
 import { dueProofs } from '../src/proof-schedule.mjs';
 import { filed } from './fixtures/filed.mjs';
 import { typedProof } from './fixtures/proof.mjs';
+import { pressesOf } from '../src/check-presses.mjs';
 
 const MIN = 60_000, HOUR = 60 * MIN, T0 = Date.UTC(2026, 11, 22, 15);
 const LINES = '## Done when\n- Posts have 3 reads [reads]\n- Free disk stays over 10 percent [disk]\n- Disk holds for 2 hours [held]';
@@ -23,6 +24,7 @@ const DISK = typedProof({ target: { comparison: '>=', number: 10, unit: 'percent
   source: { type: 'command', command: 'printf 42', read: 'the free disk percent', select: 'number' }, readOn: 'engine Mac' });
 const REVIEW = { id: 'review', steps: [{ id: 'wait', kind: 'wait', until: 'never' }] };
 
+const ended = async db => { for (let i = 0; i < 600 && pressesOf(db).some(r => !r.end); i++) await new Promise(r => setTimeout(r, 10)); };
 async function world({ slots = 2, enginePaused = false, answer = () => ({ checkIns: [] }) } = {}) {
   const clock = { now: T0 }, dir = mkdtempSync(join(tmpdir(), 'count-')), file = join(dir, 'free');
   writeFileSync(file, '42');
@@ -39,7 +41,9 @@ async function world({ slots = 2, enginePaused = false, answer = () => ({ checkI
   const srv = createApi(db, { tracker: adapters.tracker, paused: () => (enginePaused ? 'paused by the owner' : false) }).listen(0, '127.0.0.1');
   await new Promise(r => srv.once('listening', r));
   const base = `http://127.0.0.1:${srv.address().port}`;
-  const check = async (line, b) => { const r = await fetch(`${base}/api/tickets/G/lines/${line}/check`, { method: 'POST', ...(b ? { headers: { 'content-type': 'application/json' }, body: JSON.stringify(b) } : {}) }); return { status: r.status, body: await r.json() }; };
+  const check = async (line, b) => { const r = await fetch(`${base}/api/tickets/G/lines/${line}/check`, { method: 'POST', ...(b ? { headers: { 'content-type': 'application/json' }, body: JSON.stringify(b) } : {}) }); const out = { status: r.status, body: await r.json() };
+    if (out.status === 202 && out.body.read === 'code') { await ended(db); out.body.proof = await (await fetch(`${base}/api/tickets/G/lines/${line}/proof`)).json(); } // the read runs in the background
+    return out; };
   const pass = async (n = 3) => { for (let i = 0; i < n; i++) { await c.tick(); await c.settle(); } clock.now += MIN; };
   return { db, clock, c, calls, srv, check, pass, file };
 }
@@ -52,7 +56,7 @@ test('a good counted check on a command proof is stored as a scheduled reading i
   await w.pass();
   const before = schedule(w.db);
   const r = await w.check('disk', { count: true });
-  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(r.status, 202, JSON.stringify(r.body));
   assert.equal(r.body.read, 'code');
   assert.deepEqual(w.db.checkIns('G', 2, { manual: true }).map(c => [c.value, c.manual, c.by]), [[42, undefined, 'owner']], 'one reading, not manual');
   assert.deepEqual(w.db.checkIns('G', 2).map(c => c.value), [42], 'a counting path reads it');
@@ -69,17 +73,17 @@ test('a bad counted check resets a held count: a good reading after it starts th
   const w = await world();
   t.after(() => w.srv.close());
   await w.pass();
-  assert.equal((await w.check('held', { count: true })).status, 200);
+  assert.equal((await w.check('held', { count: true })).status, 202);
   assert.equal(w.db.lines('G')[2].mark.state, 'waiting', 'held 2 hours, not met yet');
   w.clock.now += 30 * MIN;
   writeFileSync(w.file, '3');
   const bad = await w.check('held', { count: true });
-  assert.equal(bad.status, 200, JSON.stringify(bad.body));
+  assert.equal(bad.status, 202, JSON.stringify(bad.body));
   assert.deepEqual(bad.body.proof.checkIns.map(c => [c.value, c.counts, c.by]), [[42, true, 'owner'], [3, true, 'owner']], 'the miss is stored and counted');
   assert.equal(bad.body.proof.waitsOn, 'target', 'the newest reading misses');
   writeFileSync(w.file, '42');
   w.clock.now += 30 * MIN;
-  assert.equal((await w.check('held', { count: true })).status, 200);
+  assert.equal((await w.check('held', { count: true })).status, 202);
   w.clock.now += 100 * MIN; // 2h10m after the first reading, 100 minutes after the restart
   const last = await w.check('held', { count: true });
   assert.equal(last.body.proof.state, 'waiting', 'the miss reset the window: 100 minutes since it is not 2 hours');
@@ -94,7 +98,7 @@ test('without count a check still counts for nothing, also with count false', as
   await w.pass();
   for (const b of [undefined, {}, { count: false }]) {
     const r = await w.check('disk', b);
-    assert.equal(r.status, 200);
+    assert.equal(r.status, 202);
     assert.deepEqual(r.body.proof.checkIns.map(c => [c.manual, c.counts]).at(-1), [true, false]);
   }
   assert.deepEqual(w.db.checkIns('G', 2), []);
@@ -152,7 +156,7 @@ test('two counted checks at once on one command proof store one reading', async 
   w.db.setTypedProof('G', 2, typedProof({ target: { comparison: '>=', number: 10, unit: 'percent' }, trigger: { type: 'clock', every: 5, unit: 'minutes' },
     source: { type: 'command', command: 'sleep 1; printf 42', read: 'the free disk percent', select: 'number' }, readOn: 'engine Mac' }));
   const both = await Promise.all([w.check('disk', { count: true }), w.check('disk', { count: true })]);
-  assert.deepEqual(both.map(r => r.status).sort(), [200, 409], JSON.stringify(both.map(r => r.body)));
-  assert.equal(both.find(r => r.status === 409).body.code, 'busy');
+  assert.deepEqual(both.map(r => r.status), [202, 202], JSON.stringify(both.map(r => r.body)));
+  assert.equal(both[0].body.press, both[1].body.press, 'the second press joins the first: one read');
   assert.equal(w.db.checkIns('G', 2).length, 1, 'counted once');
 });

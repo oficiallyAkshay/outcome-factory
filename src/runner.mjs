@@ -41,7 +41,7 @@ import { createHash } from 'node:crypto';
 import { seenAsk, seenFaults, hasMock, SEEN_BACK } from './seen-build.mjs';
 import { needsOwner } from './build-findings.mjs';
 import { recordFailedStep, recordFault } from './fault-record.mjs';
-import { ownerClass, OWNER_STOP, handledSince, recordFail, recordHandled, retryText, isVerdict, sameFails, SAME_SHAPE_FAILS } from './step-fails.mjs';
+import { ownerClass, OWNER_STOP, handledSince, heldUntil, recordFail, recordHandled, retryText, isVerdict, sameFails, SAME_SHAPE_FAILS } from './step-fails.mjs';
 import { diagnose, fileFix, retryTag, retryInstruction, shapeCause } from './diagnose.mjs';
 import { releaseAsk, releaseCame } from './release-wait.mjs';
 import { time, question, event, backoff as capped } from './until.mjs';
@@ -225,9 +225,10 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           db.setStep(run, sid, 'waiting', { ended: true, settled: true, thing: t, reason: why, until: { kind: 'ticket', ticket: t.id } });
           return { state: 'waiting', step: sid };
         }
-        if (!t || t.type === 'time') {
-          const q = { text: `${ticket.id} waited for time to pass. Is a step of yours missing?`.slice(0, 120), body: `A ticket no longer waits for time. This run did, and said: ${why.slice(0, 700)}. If a person or a setup step is missing, answer with what it is: any answer but "Nothing missing" sends the agent back to do the work, with your words. Answer "Nothing missing" when time was all it needed: the run then ends done and the line's proof reads the rest.`,
-            choices: [{ label: 'Nothing missing', description: 'The run ends done. The line\'s proof reads what is left.' }, { label: 'A step is missing', description: 'The run goes on: the agent runs this step again with your words, and does not wait for time again.' }], suggestion: 'Nothing missing', evidence: [why.slice(0, 500)], class: 'owner', needsOwner: true };
+        // A wait whose words name a hand step of his (his yes, approval, sign-in) asks him once with the real question. Any other wait
+        // (a machine, a file, a count) ends done by rule, and the line's proof reads the rest: no question with one choice or a stock one.
+        if ((!t || t.type === 'time') && namesOwner(why)) {
+          const q = ownerQuestion(why, ticket.id);
           const round = await raise(db, ticket.id, { need: { kind: 'step', step: sid }, ...q }, adapters, rules);
           db.setStep(run, sid, 'waiting', { ended: true, settled: true, asked: round, question: q.text, reason: why, until: question(ticket.id, round) });
           return { state: 'waiting', step: sid, asked: round };
@@ -337,6 +338,12 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
     // does not withdraw, is asked as first given. A question with a choice the held set lacks is a new question: nothing is added.
     const memo = { choices: null };
     const choicesHeld = () => memo.choices ?? (e => (e?.body?.note ? JSON.parse(e.body.note).choices ?? null : null))(db.entries(ticket.id, 'instruction').findLast(x => x.key === `ask-split:${at}` || x.key?.startsWith(`ask-pictures:${at}:`)));
+    // A new run (placed again, handed to another machine or withdrawn) of a step the ticket holds waits out the hold the retry rule wrote:
+    // the wait is the ticket's and the step's, not the run's, so no place and no handoff starts the step before it ends.
+    if (!prior && step.kind === 'agent') {
+      const at = heldUntil(db, ticket.id, sid, DEFAULT_POLICY.recheck);
+      if (at > db.now()) { db.setStep(run, sid, 'waiting', { held: 'hold', until: time(at) }); return { state: 'waiting', step: sid, retryAt: at }; }
+    }
     const refuse = (key, text, extra = {}) => db.addEntry({ ticket: ticket.id, kind: 'instruction', key, body: { text, ...sessionOf(db, ticket.id, run, step.id), ...extra } });
     // Each redo of this run (a conflict or failed checks sends the build again) opens its once-only send-backs of the answer's shape again
     // (as src/end-checks.mjs undoneBack does): a send-back used up by an earlier round never stops the redo's own fault. Redos are bounded.

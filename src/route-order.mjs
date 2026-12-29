@@ -31,3 +31,15 @@ export function routeList(db, hours) {
     return { run: r.run, ticket: r.ticket, kind: r.kind, took: r.took, could: JSON.parse(r.could || '[]'), cause };
   });
 }
+
+// The counted runs of `slots check --here-only`, one entry for each: ticket, step (the newest step of the run, `-` when it has none), the
+// time of the start, the places that could have hosted it and the cause (as routeList). A run whose `could` holds no place before this
+// Mac (a step only this Mac can host) is no skip and is not listed.
+export function hereList(db, hours) {
+  const causes = new Map(routeList(db, hours).map(x => [`${x.run}\u0000${x.kind}`, x.cause]));
+  return db.routeRows(hours).filter(r => r.took === 'local' && skipped(r)).map(r => {
+    const steps = db.runSteps(r.run), could = JSON.parse(r.could || '[]');
+    return { run: r.run, ticket: r.ticket, step: steps.length ? steps[steps.length - 1].id : '-', at: r.at, kind: r.kind, could: could.filter(k => k !== 'local'), cause: causes.get(`${r.run}\u0000${r.kind}`) };
+  });
+}
+export const hereLine = x => `${x.ticket} ${x.step} ${x.kind} at ${new Date(x.at).toISOString()}: ${x.could.join(' or ') || 'an earlier place'} could host it (${x.cause})`;
