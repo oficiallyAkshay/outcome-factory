@@ -2,6 +2,7 @@
 // and extra steps for one kind of work (site, app, mark, other), which count on the full path only. The engine, not the agent, sets
 // the kind and the path; a step reports { name, ok, file } in the `design.method` part of a RESULT line. With no setting, nothing
 // here acts. Pure, except `filesCheck` (it reads sizes through the function it is given).
+import { reEscape } from './text.mjs';
 export const KINDS = ['site', 'app', 'mark', 'other'];
 export const PATHS = ['full', 'short'];
 
@@ -21,7 +22,7 @@ export function kindOf(method, { text = '', files = [] } = {}) {
   for (const k of ['site', 'app', 'mark']) {
     const r = method?.kinds?.[k];
     if (!r) continue;
-    if (r.words.some(w => new RegExp(`\\b${w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(text))) return k;
+    if (r.words.some(w => new RegExp(`\\b${reEscape(w)}\\b`, 'i').test(text))) return k;
     if (r.paths.some(p => files.some(f => String(f).startsWith(p)))) return k;
   }
   return 'other';
