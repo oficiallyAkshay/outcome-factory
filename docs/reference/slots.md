@@ -13,6 +13,7 @@ outcome-factory slots check --mac-starts
 outcome-factory slots check --unexplained
 outcome-factory slots check --route-order --hours <n>
 outcome-factory slots check --idle-waits [--hours n] [--why]
+outcome-factory slots check --here-only [--hours n]
 ```
 
 The slot counts are three numbers, one for each place that runs work: `production-mac` (the slots on the production Mac, `adapters.agent.remoteSlots.slots`), `railway` (the Railway cells, `adapters.agent.burst.cells`) and `this-mac`. No total and no share of one is stored or read, and no count limits another. One table on the board keeps every change: the time, the name, the old value, the new value and the source (`app or API`, `command` or `first start`). The newest row of a name is the count in force. A write of the value already in force adds no row. The old rows named `total` and `other-mac` stay as the record; at the first start `this-mac` is the old total less the old `other-mac`, and `production-mac` is the old `other-mac`.
@@ -44,3 +45,5 @@ A repository in `adapters.agent.remoteSlots.railwayOnly` (also in `repos` while 
 A new start and a run that goes on try the places in one order: the Production Mac when it has a free slot that can host the step, else a Railway cell, else this Mac. The slot view reads the same decision, so a free slot says a ticket starts there only when the start gives it that slot. Each start and go-on leaves one record with the place it took and the places that had a free slot that could host it.
 
 `slots check --route-order --hours <n>` prints one number, 0 when every start and go-on of the last `n` hours (24 when left out) took the first place in that order that could host it. It adds 1 for each record that took a later place while an earlier one could have hosted it.
+
+`slots check --here-only [--hours <n>]` prints one number, 0 when this Mac ran only what had to run here: the starts and go-ons of the last `n` hours (24 when left out) that took this Mac while the Production Mac or a Railway cell could have hosted them.

@@ -9,7 +9,7 @@ import { remoteOf, DOWN, PLACE } from '../adapters/agent/remote.mjs';
 import { failPlace } from '../adapters/agent/cells.mjs';
 import { CELL } from '../src/burst.mjs';
 import { world } from './fixtures/railway-stand-in.mjs';
-import { recordRoute, routeSkips } from '../src/route-order.mjs';
+import { recordRoute, routeSkips, hereSkips } from '../src/route-order.mjs';
 import { whyView } from '../src/slot-reasons.mjs';
 
 const clock = () => { let t = 1000; return () => ++t; };
@@ -97,4 +97,14 @@ test('each start leaves one record; the check counts a planted skip and prints 0
   assert.equal(routeSkips(db, 24), 2, 'Railway while the Production Mac could host it');
   assert.equal(db.routeRows(24).length, 5);
   assert.equal(recordRoute(db, { run: 'r5', ticket: 't5', kind: 'go-on', took: 'burst', could: [] }), false, 'one row for each run and kind');
+});
+
+test('the here-only check counts only starts on this Mac that an earlier place could have hosted', () => {
+  const db = open(':memory:', { now: clock() });
+  recordRoute(db, { run: 'h1', ticket: 't1', kind: 'start', took: 'local', could: ['local'] });
+  recordRoute(db, { run: 'h2', ticket: 't2', kind: 'start', took: 'burst', could: ['remote', 'burst'] });
+  assert.equal(hereSkips(db, 24), 0, 'a skip on Railway is not a run that took this Mac');
+  recordRoute(db, { run: 'h3', ticket: 't3', kind: 'start', took: 'local', could: ['burst', 'local'] });
+  assert.equal(hereSkips(db, 24), 1);
+  assert.equal(routeSkips(db, 24), 2);
 });

@@ -14,3 +14,6 @@ export const skipped = row => { const could = JSON.parse(row.could || '[]'), at 
 
 // The skips among the records of the last `hours` hours.
 export const routeSkips = (db, hours) => db.routeRows(hours).filter(skipped).length;
+
+// The skips that took this Mac: starts and go-ons on this Mac while an earlier place could have hosted them. `slots check --here-only`.
+export const hereSkips = (db, hours) => db.routeRows(hours).filter(r => r.took === 'local' && skipped(r)).length;
