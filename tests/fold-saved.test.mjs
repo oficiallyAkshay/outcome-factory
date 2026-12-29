@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { open } from '../src/db.mjs';
-import { cliAgent } from '../adapters/agent/cli.mjs';
+import { cliAgent, wordPatterns } from '../adapters/agent/cli.mjs';
 import { worktrees } from '../adapters/agent/worktree.mjs';
 import { BOARD_WIP } from '../adapters/agent/save-work.mjs';
 import { keptNotes, UNPACK } from '../adapters/agent/notes.mjs';
@@ -17,6 +17,7 @@ import { foldSaved } from '../adapters/agent/fold-saved.mjs';
 import { PLACE } from '../adapters/agent/remote.mjs';
 import { failedAt } from '../adapters/agent/cells.mjs';
 
+for (const k of Object.keys(process.env)) if (k.startsWith('GIT_CONFIG_')) delete process.env[k];
 const sh = (cwd, ...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', '-c', 'commit.gpgsign=false', ...a], { cwd, encoding: 'utf8' });
 
 function world(extra = {}) {
@@ -93,6 +94,30 @@ test('a saved commit the outbound screen stops pushes nothing, and the run goes 
   const why = w.db.entries('T-1', 'note').map(e => e.body.text).join('\n');
   assert.match(why, /outbound screen stopped the saved work/);
   assert.equal(w.db.entries('T-1', 'saved')[0].body.folded, undefined, 'the entry is as it was');
+});
+
+test('private words given as text (the engine hands them over so) screen the saved commits instead of failing the fold', async () => {
+  const w = world();
+  await stop(w, { 'work.txt': 'has a word the screen holds: bluefalcon\n' });
+  const words = async () => ['bluefalcon'];
+  await assert.rejects(go(w, { words }), e => e.lacks === true && /so the run goes to this machine/.test(e.message));
+  assert.equal(onOrigin(w, 'branch', '--list', 'of/b-cd4a8a25abc2').trim(), '', 'nothing was pushed');
+  const why = w.db.entries('T-1', 'note').map(e => e.body.text).join('\n');
+  assert.match(why, /outbound screen stopped the saved work/);
+  assert.doesNotMatch(why, /could not be folded|is not a function/);
+});
+
+test('a clean saved commit folds and goes to the other machine when the private words are text', async () => {
+  const w = world();
+  await stop(w, { 'work.txt': 'the work\n' });
+  const out = await go(w, { words: async () => ['bluefalcon'] });
+  assert.equal(out.status, 'done');
+  assert.deepEqual(branchSubjects(w), ['Add the work file']);
+});
+
+test('wordPatterns reads texts and keeps regular expressions', () => {
+  const [a, b] = wordPatterns(['plum\\d', /fig/i]);
+  assert.ok(a.test('PLUM7') && b.test('FIG') && wordPatterns(undefined).length === 0);
 });
 
 test('a kept picture goes nowhere, the step still goes to the other machine, and the brief names the picture', async () => {

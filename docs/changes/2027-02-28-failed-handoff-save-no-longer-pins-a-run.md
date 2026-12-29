@@ -1,0 +1,1 @@
+A run whose saved work could not be folded for the hand-off, because the private words reached the screen as text, now folds and moves to a free place. A run whose branch held old history now also moves to a free place and starts again from the remote main, where before it stayed here for a local slot.
