@@ -134,3 +134,30 @@ test('a picture the engine uploaded to the ticket is not given back as an attach
   assert.deepEqual(fake.gets, []);
   assert.deepEqual(attachmentsOf(db, 'ENG-1'), []);
 });
+
+// Live, 2026-12-28: 13 runs waited for the engine machine because a file sat in the run's folder only. In a private repository the
+// file now goes along in a ref of the run (adapters/agent/carried.mjs), and the job's brief names the two commands that fetch it.
+test('a step placed on another machine takes the attached file along when the repository is private: the job is sent and its brief names the ref', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'of-files-go-')), origin = join(root, 'origin.git'), repo = join(root, 'repo'), sent = join(root, 'sent');
+  const sh = (cwd, env, ...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', '-c', 'commit.gpgsign=false', ...a], { cwd, encoding: 'utf8', env: { ...process.env, ...env } });
+  sh(root, {}, 'init', '-q', '--bare', '-b', 'main', origin);
+  sh(root, {}, 'clone', '-q', origin, repo);
+  writeFileSync(join(repo, 'a.txt'), 'a\n');
+  sh(repo, {}, 'add', '.'); sh(repo, {}, 'commit', '-q', '-m', 'first'); sh(repo, {}, 'push', '-q', 'origin', 'HEAD:main');
+  const runner = join(root, 'runner.mjs');
+  writeFileSync(runner, `import { writeFileSync, readFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(sent)}, readFileSync(0, 'utf8'));\nprocess.stdout.write(${JSON.stringify(RESULT)});`);
+  const db = board();
+  db.kv(`${PLACE}ENG-1#1`, 'remote');
+  const local = async (cmd, args, o) => { if (cmd !== 'git') throw new Error('the step must not run here'); return sh(o?.cwd ?? repo, o?.env ?? {}, ...args); };
+  const { tracker } = fakeLinear({ description: `![shot.png](${UP}a)`, files: { [`${UP}a`]: { data: PNG, type: 'image/png' } } });
+  const agent = cliAgent({ repo, worktrees: join(root, 'wt'), base: 'origin/main', run: local, git: local, output: 'text', permissionMode: 'bypassPermissions', timeout: 600, remoteSlots: { cmd: [process.execPath, runner], slots: 1, repos: ['r'] }, ticketFiles: (d, t) => keepTicketFiles(d, tracker, t), closed: async () => true });
+  await agent.run({ db, run: 'ENG-1#1', step: { id: 's1' }, ticket: db.ticket('ENG-1'), outputs: {} });
+  assert.deepEqual(failedAt(db, 'ENG-1#1'), [], 'the run failed on no place');
+  const ref = sh(origin, {}, 'for-each-ref', '--format=%(refname)', 'refs/of').trim();
+  assert.match(ref, /^refs\/of\/carried\//);
+  assert.deepEqual(sh(origin, {}, 'ls-tree', '-r', '--name-only', ref).trim().split('\n').sort(), ['.of-attachments/.gitignore', '.of-attachments/shot.png']);
+  const brief = readFileSync(sent, 'utf8');
+  assert.ok(brief.includes(`git fetch -q origin ${ref}`), 'the brief names the fetch');
+  assert.ok(brief.includes('git restore --overlay --source=FETCH_HEAD --worktree -- .of-attachments'), 'and the restore');
+  assert.equal(sh(origin, {}, 'for-each-ref', '--format=%(refname)', 'refs/heads').includes('carried'), false);
+});
