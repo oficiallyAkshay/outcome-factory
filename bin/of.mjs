@@ -47,7 +47,7 @@ import { shipped as shippedCount, REPO as RELEASE_REPO } from '../src/releases-c
 import { watchClonometer } from '../src/clonometer-check.mjs';
 import { chatOpens } from '../src/chat-presses.mjs';
 import { chatsOpens, opensJob } from '../src/chats-opens.mjs';
-import { casesCount, CHAT_CODE } from '../src/chats-cases.mjs';
+import { casesCount, CHAT_CODE, defaultAppRepo } from '../src/chats-cases.mjs';
 import { fileFiling } from '../src/filing-door.mjs';
 import { CHAT_CHECKS, CHAT_CHECK_MISSING } from '../src/chat-checks.mjs';
 import { answersCount, fingerprint, runAnswers, answersJob } from '../src/chat-answers.mjs';
@@ -623,7 +623,7 @@ const commands = {
       return work.track('light-window-trial', () => windowTrialAtStart({ guard: g, name: 'light-window', dbFile: b.cfg.db, lanes: b.cfg.lanes }).then(r => console.log(new Date().toISOString(), `light-window trial at start: ${r} way`), e => console.error(`light-window trial: ${e.message}`)))(); });
     // The reader trial, last: it replays 5,000 changes on a copy, at low priority; on a pass the front process takes the port at the next start.
     trials.push(() => { const g = trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) });
-      return work.track('reader-trial', () => readerTrialAtStart({ guard: g, dbFile: b.cfg.db, lanes: b.cfg.lanes, holdBack: readerHoldBack(b.cfg.db) }).then(r => console.log(new Date().toISOString(), `reader trial at start: ${r} way`), e => console.error(`reader trial: ${e.message}`)))(); });
+      return work.track('reader-trial', () => readerTrialAtStart({ guard: g, dbFile: b.cfg.db, lanes: b.cfg.lanes, holdBack: readerHoldBack(b.cfg.db), isolate: true }).then(r => console.log(new Date().toISOString(), `reader trial at start: ${r} way`), e => console.error(`reader trial: ${e.message}`)))(); });
     const trialQueue = startQueue(trials);
     const sched = scheduler(); // owns every timer, the config watch and the event listener; stop and restart close it first
     // Every deadline arms its own wake-up: after each tick one timer is set for the earliest due time the controller
@@ -1067,7 +1067,7 @@ const commands = {
     if (sub === 'run' && change === 'reader') {
       const cfg = loadConfig(o.config), g = trialGuard({ file: trialFile(cfg.db), root });
       try {
-        const { record, on } = await runReaderTrial({ guard: g, dbFile: cfg.db, lanes: cfg.lanes, holdBack: readerHoldBack(cfg.db), replay: undefined });
+        const { record, on } = await runReaderTrial({ guard: g, dbFile: cfg.db, lanes: cfg.lanes, holdBack: readerHoldBack(cfg.db), replay: undefined, isolate: true });
         console.log(o.json ? JSON.stringify(record) : `${record.result}: ${record.checks} check(s), ${record.mismatches} difference(s), peak ${record.peakRssBytes} bytes, ${record.runMs} ms${on ? '; on' : ''}`);
         process.exitCode = record.result === 'passed' ? 0 : 1;
       } catch (e) { console.error(e.message); process.exit(1); }
@@ -1260,8 +1260,9 @@ const commands = {
     if (what === 'cases') {
       try {
         const cfg = loadConfig(o.config), c = cfg.chat?.cases ?? {};
-        if (!c.repo) throw new Error('no app repository is set (chat.cases.repo)');
-        const repos = { app: c.repo, engine: c.engineRepo ?? RELEASE_REPO };
+        const repos = { engine: c.engineRepo ?? RELEASE_REPO };
+        repos.app = c.repo ?? defaultAppRepo(repos.engine);
+        if (!repos.app) throw new Error('no app repository is set (chat.cases.repo) and the engine repository is not known');
         const hub = w => github({ repo: repos[w], readToken: cfg.adapters?.github?.readToken });
         const { kernel } = await buildEngine(cfg);
         const deps = {
@@ -1269,13 +1270,13 @@ const commands = {
           result: async run => {
             const dir = mkdtempSync(join(tmpdir(), 'chat-cases-'));
             try {
-              await kernel.gh(['run', 'download', String(run.id), '-R', repos.app, '-n', 'chat-cases', '-D', dir], { timeout: 120_000, own: true });
-              return readFileSync(join(dir, 'chat-cases.json'), 'utf8');
+              await kernel.gh(['run', 'download', String(run.id), '-R', repos.app, '-n', 'chat-results', '-D', dir], { timeout: 120_000, own: true });
+              return readFileSync(join(dir, 'chat-results.json'), 'utf8');
             } finally { rmSync(dir, { recursive: true, force: true }); }
           },
           changed: async (w, sha) => ((await hub(w).read(`repos/${repos[w]}/compare/${sha}...main`)).files ?? []).some(f => CHAT_CODE.test(f.filename)),
         };
-        const r = await casesCount({ list: c.list, deps });
+        const r = await casesCount({ deps });
         console.log(o.why ? [r.count, ...r.why].join('\n') : r.count);
       } catch (e) { console.error(`chats check cases: ${String(e?.message ?? e).split('\n')[0]}`); process.exitCode = 1; }
       return;

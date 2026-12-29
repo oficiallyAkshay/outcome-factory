@@ -42,10 +42,16 @@ export function createFront({ socket, token, db = null, web = null, everyMs = 25
     res.writeHead(503, { 'content-type': 'application/json', 'content-length': body.length, 'retry-after': '1', ...awayHeaders() });
     res.end(body);
   };
+  // One live reading of the held board. A reading with a difference (a healed one too) stops the kept answers at once: the lists are read
+  // from the engine until the next reads are kept again, so a wrong row is never sent twice, and the right ones come back with those reads.
+  const reading = m => {
+    if (m.ok === false || m.healed) { for (const k of kept.keys()) helper?.postMessage({ type: 'drop', key: k }); kept.clear(); }
+    try { onReading(m); } catch (e) { log(`front reading: ${e.message}`); }
+  };
   const startHelper = () => {
     if (!db) return;
     helper = new Worker(fileURLToPath(new URL('./front-helper.mjs', import.meta.url)), { workerData: { db, socket, token, everyMs, minGapMs, sampleMs } });
-    helper.on('message', m => { if (m.type === 'reading') { try { onReading(m); } catch (e) { log(`front reading: ${e.message}`); } } else if (m.type === 'ready') { const k = kept.get(m.key); if (k) kept.set(m.key, { ...k, status: m.status, headers: clean(m.headers), body: m.body, change: m.change }); } });
+    helper.on('message', m => { if (m.type === 'reading') { reading(m); } else if (m.type === 'ready') { const k = kept.get(m.key); if (k) kept.set(m.key, { ...k, status: m.status, headers: clean(m.headers), body: m.body, change: m.change }); } });
     helper.on('error', e => { log(`front helper: ${e.message}`); helper = null; });
     let ended;
     helperGone = new Promise(ok => { ended = ok; });
@@ -148,6 +154,7 @@ export function createFront({ socket, token, db = null, web = null, everyMs = 25
   server.start = () => startHelper();
   server.savedChange = () => saved;
   server.keptCount = () => kept.size;
+  server.reading = reading;
   server.engineAway = () => away;
   const close = server.close.bind(server);
   // The helper is told to stop and ends on its own a little later; close calls back once both the port and the helper are done.
