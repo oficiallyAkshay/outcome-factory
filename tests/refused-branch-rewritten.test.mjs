@@ -64,7 +64,7 @@ test('a hit in the text of an earlier commit fails the run on the other machine,
   const t = db.ticket('W-1');
   assert.equal(railwayFits(db, t, remote, 0, run), true, 'the next place of the run is a Railway cell');
   assert.equal(placeRun(db, t, { remote, total, run }), 'burst');
-  assert.equal(placeRun(db, t, { remote, total }), 'remote', 'a new run of the ticket failed nowhere');
+  assert.equal(placeRun(db, t, { remote, total }), 'burst', 'a new run of the ticket starts at the first place');
   rmSync(root, { recursive: true, force: true });
 });
 

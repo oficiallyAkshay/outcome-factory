@@ -1,5 +1,5 @@
 // With the local slots at 0, a run that began here and goes back into work moved nowhere and waited for ever. It is now placed again
-// by the rule a new pick has (the other machine, then a Railway cell); its work is saved on its branch first, and a failed save keeps
+// by the rule a new pick has (a Railway cell, then the other machine); its work is saved on its branch first, and a failed save keeps
 // it here with words on the board. A run that failed on the other places stays, and the board says that no local slot is set.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

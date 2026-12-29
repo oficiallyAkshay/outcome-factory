@@ -22,7 +22,7 @@ export function leaveFar(db, runId) {
 // the run goes to the next place. A place that is full or down is no failure: the run waits for it.
 // failedat:<run id> = [{ at, why }]: the places this run failed on, in order. It dies with the run (src/place.mjs cells). Nothing is
 // kept on the ticket, so the ticket's next run is placed from the start.
-export const PLACES = ['other', 'cells', 'here'];
+export const PLACES = ['cells', 'other', 'here'];
 export const PLACE_WORDS = { other: 'the other machine', cells: 'a Railway cell', here: 'this machine' };
 export const FAILED_AT = 'failedat:';
 export const kindOf = at => (at === 'remote' ? 'other' : String(at ?? '').startsWith('burst:') ? 'cells' : 'here');
@@ -62,12 +62,12 @@ export function liftedCases(db) {
   return { inARow: i < 0 ? cases.length : i, cases: cases.map(({ run, ticket, machine, needs, ok }) => ({ run, ticket, machine, needs, ok })) };
 }
 export const failedOn = (db, runId, remote) => new Set(failedAt(db, runId).filter(f => !isLaunchFault(f) && (!f['local'] || f.at === 'here' || f.n >= 2) && !lackOver(db, f, remote)).map(f => f.at));
-// The places the settings hold now: the other machine while its slots are above 0, Railway cells while a burst is open or a cell is up and
-// their limit is above 0, and this machine always. With no remote slots there is this machine alone.
+// The places the settings hold now, in the order of PLACES: Railway cells while a burst is open or a cell is up and their limit is above 0,
+// the other machine while its slots are above 0, and this machine always. With no remote slots there is this machine alone.
 export function placesHeld(db, remote) {
   if (!remote) return ['here'];
   const other = limitOf(db, 'remote', remote.slots) > 0, cellsOn = !!(openBurst(db) || burstCells(db).length) && limitOf(db, 'burst', 1) > 0;
-  return [other && 'other', cellsOn && 'cells', 'here'].filter(Boolean);
+  return PLACES.filter(p => ({ cells: cellsOn, other, here: true })[p]);
 }
 // The places this run has not failed on, in the order of the rule: the other places it has not failed on, else this machine unless it
 // failed here too. [] once it failed on every place the settings hold: the run that fails again then has no place left (moveOn). runId

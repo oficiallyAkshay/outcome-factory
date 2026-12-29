@@ -23,10 +23,10 @@ const sent = (db, machine, over = {}) => {
   return hashOf(body);
 };
 
-test('what a ticket needs and what a place has place nothing: a ticket with a need only this machine has goes to the other machine first', () => {
+test('what a ticket needs and what a place has place nothing: a ticket with a need only this machine has takes a free Railway cell first', () => {
   const db = mk();
-  assert.equal(placeRun(db, db.ticket('T-1'), { remote: far, total }), 'remote');
-  assert.equal(railwayFits(db, db.ticket('T-1'), far), true, 'a Railway cell is left to it too');
+  assert.equal(placeRun(db, db.ticket('T-1'), { remote: far, total }), 'burst');
+  assert.equal(railwayFits(db, db.ticket('T-1'), far), true);
 });
 
 test('a sheet that lacks a thing and a lacked try of an earlier version refuse nothing', () => {
@@ -36,7 +36,7 @@ test('a sheet that lacks a thing and a lacked try of an earlier version refuse n
     db.tryEnd(id, 'lacked', 'it needs the engine', 'ticket');
   }
   assert.equal(db.lackedTries('T-1', null).length, 2, 'the tries stay as history');
-  assert.equal(placeRun(db, db.ticket('T-1'), { remote: far, total }), 'remote');
+  assert.equal(placeRun(db, db.ticket('T-1'), { remote: far, total }), 'burst');
   assert.deepEqual(db.refusalRows(), [], 'no refusal row is written');
 });
 
