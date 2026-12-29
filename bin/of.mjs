@@ -64,7 +64,7 @@ import { homeDrive } from '../src/home-chrome.mjs';
 import { watchPins } from '../src/spillproof-pins.mjs';
 import { openBurst, stopBurst, startBurst, burstStopped, burstOf, burstDone } from '../src/burst.mjs';
 import { railwayCells } from '../adapters/agent/railway.mjs';
-import { opReader } from '../src/secrets.mjs';
+import { secretReaderOf } from '../src/secrets.mjs';
 import { modeOf, layoutOf, byLabel, STREAM } from '../src/lanes.mjs';
 import { scheduler, pullSeconds } from '../src/scheduler.mjs';
 import { pace as joinPasses } from '../src/pace.mjs';
@@ -997,7 +997,7 @@ const commands = {
       if (!burst) { console.error('there is no burst block (adapters.agent.burst)'); process.exit(1); }
       const db = open(cfg.db);
       try {
-        r = burst.railway ? await railwayCells({ settings: burst.railway, vaults: a.secretVaults ?? [], reader: opReader({ run: runTree, by: 'railway-stop' }), log: t => console.log(t) }).stopNow(db, 'by hand')
+        r = burst.railway ? await railwayCells({ settings: burst.railway, vaults: a.secretVaults ?? [], reader: secretReaderOf({ connect: a.connect, run: runTree, by: 'railway-stop' }), log: t => console.log(t) }).stopNow(db, 'by hand')
           : { closed: stopBurst(db, 'by hand'), cells: [] };
       } finally { db.close(); }
     }

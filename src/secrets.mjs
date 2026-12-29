@@ -4,7 +4,9 @@
 // none it fails with a plain reason instead of opening the 1Password app. Every value read is remembered in this process, and mask()
 // replaces it in any text before the text leaves: a log line, a transcript, a comment, a question, a pull request, a commit message.
 // A step on the engine machine also gets every key of those vaults (adapters/agent/vault-keys.mjs), listed by the reader's `vault`.
+import { readFileSync } from 'node:fs';
 import { DAY, clock } from './time.mjs';
+import { connectApi } from '../cell/receiver/keys.mjs';
 export const MASK = '[secret]';
 export const TOKEN_VAR = 'OP_SERVICE_ACCOUNT_TOKEN';
 const MIN = 4; // a shorter value is too common a string to mask by its text, so it is refused
@@ -132,9 +134,52 @@ export function opReader({ env = process.env, run, timeout = 30_000, by = 'engin
   };
   return reader;
 }
+// 1Password Connect as the reader (adapters.agent.connect: { host, tokenFile }). With it set the engine reads 1Password only through
+// Connect's HTTP API (the calls of cell/receiver/keys.mjs connectApi) and never starts `op`, also when Connect fails: a failure is a
+// short wait (retryAt) and one alarm that names Connect. The token is read from its file at each read: never from the config, never
+// logged, never given to a step (isEngineToken). The direct read limit hold does not apply: Connect has no such limit.
+let connectHeld = null, connectAlarm = null;
+export const onConnectFault = fn => { connectAlarm = fn; };
+const CONNECT_WAIT = 60_000;
+export const connectFaults = c => (c === undefined ? [] : !c || typeof c !== 'object' || typeof c.host !== 'string' || !/^https?:\/\//.test(c.host) || typeof c.tokenFile !== 'string' || !c.tokenFile.trim()
+  ? ['adapters.agent.connect must be { "host": "http://...", "tokenFile": "<path>" }'] : []);
+export function connectReader({ connect, readFile = p => readFileSync(p, 'utf8'), fetchImpl = fetch, by = 'engine', now = Date.now, timeoutMs = 10_000 } = {}) {
+  const fail = why => {
+    const until = now() + CONNECT_WAIT;
+    const text = `1Password Connect could not be read (${why}); the engine does not read 1Password directly, so steps that need an item wait and try again at ${clock(until)}`;
+    connectAlarm?.({ key: 'op-connect', text });
+    return Object.assign(new Error(`1Password Connect read refused: ${why}`), { retryAt: until, connect: true });
+  };
+  // One read: the token from its file, then fn(api). The message is masked and never holds the token.
+  const withApi = async (item, fn) => {
+    let token;
+    try { token = readFile(connect.tokenFile).trim(); } catch { throw fail('its token file cannot be read'); }
+    if (!token) throw fail('its token file is empty');
+    connectHeld = token;
+    const api = connectApi({ host: connect.host, token, fetchImpl, timeoutMs });
+    reads.push({ at: now(), by, item });
+    trim(now());
+    try { return await fn(api); } catch (e) { throw fail(mask(String(e?.message ?? e)).replaceAll(token, MASK).replace(/\s+/g, ' ').slice(0, 200)); }
+  };
+  const reader = ({ vault, item, field }) => withApi(`${vault} / ${item}`, async api => {
+    const full = await api.named(vault, item);
+    const v = (full?.fields ?? []).find(f => f.label === field)?.value;
+    if (typeof v !== 'string') throw new Error(`no item ${named({ vault, item, field })}`);
+    return v.replace(/\r?\n$/, '');
+  });
+  reader.vault = (vault, want = () => true) => withApi(`${vault} / (vault)`, async api => {
+    const at = await api.items(vault), list = await api.call(at);
+    if (!Array.isArray(list)) throw new Error(`no list for the vault ${vault}`);
+    const kept = list.filter(i => typeof i?.id === 'string' && typeof i?.title === 'string' && want(i.title));
+    return Promise.all(kept.map(async i => { const item = await api.call(`${at}/${encodeURIComponent(i.id)}`); return { title: i.title, fields: Array.isArray(item?.fields) ? item.fields : [] }; }));
+  });
+  return reader;
+}
+// The reader of this engine: Connect when adapters.agent.connect is set, else the 1Password CLI (opReader).
+export const secretReaderOf = ({ connect, ...rest } = {}) => (connect ? connectReader({ connect, by: rest.by, now: rest.now, fetchImpl: rest.fetchImpl, readFile: rest.readFile }) : opReader(rest));
 const VAULT_READS = 4; // the reads of one vault's items that run at once
 // True for the token the engine reads 1Password with: no step gets it, whatever item holds it.
-export const isEngineToken = v => typeof v === 'string' && v !== '' && v === (process.env[TOKEN_VAR] || held);
+export const isEngineToken = v => typeof v === 'string' && v !== '' && (v === (process.env[TOKEN_VAR] || held) || v === connectHeld);
 
 // The reader a run gets: it reads only the items its step named, from an allowed vault, and remembers each value to mask it.
 export function guardedReader(list, vaults, reader) {
