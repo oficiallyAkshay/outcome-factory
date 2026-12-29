@@ -166,6 +166,12 @@ test('the pictures of the 2026-12-20 layout question: rounds 1 and 2 are refused
   assert.deepEqual(lookFaults(twice, fromRounds).map(f => f.replace(/ \(.*\)$/, '')), ['the Before and After of "A" show the same thing']);
 });
 
+test('a choice that turns the look down is compared with nothing, and two designs still are', () => {
+  const pair = (a, b) => lookFaults([{ label: a, image: 'x.png' }, { label: b, image: 'x.png' }], () => null).length;
+  for (const no of ['Send back for another look', 'Change the look', 'Not yet', 'Redraw']) assert.equal(pair('Approve held boxes', no), 0, no);
+  for (const design of ['Change the header to blue', 'No border', 'Keep the tile']) assert.equal(pair('Held boxes', design), 1, design);
+});
+
 test('a look question whose options look the same goes back to the build, and the owner sees only the different one', async () => {
   const look = n => blocked(asLook(round(n)));
   const { db, go, dir, heard } = setup(look(1), look(2), look(3));
