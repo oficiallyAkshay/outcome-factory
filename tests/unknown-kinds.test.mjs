@@ -13,6 +13,7 @@ import { exec } from '../adapters/exec.mjs';
 import { worktrees } from '../adapters/agent/worktree.mjs';
 import { END_CHECKS } from '../src/end-checks.mjs';
 import { CODES } from '../src/fault-record.mjs';
+import { liveParts } from '../src/live-check.mjs';
 
 const g = (cwd, ...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=none', '-c', 'commit.gpgsign=false', ...a], { cwd, encoding: 'utf8' });
 const hooksAt = repo => ({ GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.hooksPath', GIT_CONFIG_VALUE_0: join(repo, '.git', 'hooks') }); // the engine's git runs no hooks unless told
@@ -114,4 +115,21 @@ test('a saved commit on neither the local branch nor the remote ends as saved-co
 test('a pull request closed without merging ends as pr-closed', async () => {
   assert.equal(CODES['pr-closed'].engine, true);
   assert.equal((await recordOf(Object.assign(new Error('pull request 9 closed without merging'), { kind: 'fatal', faultCause: 'pr-closed', closed: true }))).code, 'pr-closed');
+});
+
+// The run record of a step that ended blocked four times: its result named a statement of fact as its live check.
+test('a live part worded as a statement is read as a question and the step goes on', () => {
+  const part = 'The pages workflow on main has deployed it, and the live page shows the new order';
+  const { c } = owing({ out: { status: 'done', result: 'drawn', leftOut: [{ part, state: 'live', repo: 'r' }] } });
+  assert.deepEqual(endCheck('liveDoing')(c), { go: true });
+  assert.deepEqual(liveParts(c.out), [`Is this true now: ${part}?`]);
+});
+
+test('a live part that asks for a step ends as live-step-handed after its send-back', async () => {
+  const { c } = owing({ out: { status: 'done', result: 'x', leftOut: [{ part: 'Run the probe on the engine machine', state: 'live', repo: 'r' }] } });
+  const a = endCheck('liveDoing')(c);
+  assert.match(a.back.key, /^live-does:/);
+  const r = await recordOf(a.back.otherwise);
+  assert.equal(r.code, 'live-step-handed');
+  assert.equal(r.place.file, 'src/end-checks.mjs');
 });
