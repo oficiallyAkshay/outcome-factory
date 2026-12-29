@@ -59,7 +59,7 @@ export function createFront({ socket, token, db = null, web = null, everyMs = 25
       up.on('close', () => clearTimeout(s));
       res.on('close', () => clearTimeout(s));
     }
-    const t = setTimeout(() => { if (req.method === 'POST' && CHECK.test(new URL(req.url, 'http://x').pathname) && !req.checkNoted) { req.checkNoted = true; noteLost(req, req.frontAt ?? Date.now(), 'the front process cut the check request: no answer in time'); } up.destroy(new Error('engine silent')); }, silentMs);
+    const t = setTimeout(() => { if (req?.method === 'POST' && CHECK.test(new URL(req.url, 'http://x').pathname) && !req.checkNoted) { req.checkNoted = true; noteLost(req, req.frontAt ?? Date.now(), 'the front process cut the check request: no answer in time'); } up.destroy(new Error('engine silent')); }, silentMs);
     t.unref?.();
     up.on('response', () => clearTimeout(t));
     up.on('close', () => clearTimeout(t));
