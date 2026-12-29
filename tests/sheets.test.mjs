@@ -1,4 +1,5 @@
 // The sheets of the machines: a fake job runner sends them, the engine stores, maps and checks them, and counts the machines that sent none.
+import { sheetNames } from '../src/needs.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
@@ -196,6 +197,8 @@ test('the other Mac keeps the no time limit it sent only when the settings set n
   assert.equal(fromRunner(body, OTHER, ctx()).minutes, 90, 'a limit in the settings still caps it');
   assert.equal(fromRunner(body, OTHER, ctx({ far: { ...far, noLimit: true } })).minutes, null);
   assert.equal(fromRunner(good({ minutes: 200 }), OTHER, ctx({ far: { ...far, noLimit: true } })).minutes, 90, 'a number is still capped');
+  assert.ok(sheetNames(fromRunner(body, OTHER, ctx({ far: { ...far, noLimit: true } }))).includes('long-run'), 'no limit gives the long-run need');
+  assert.ok(!sheetNames(fromRunner(body, OTHER, ctx())).includes('long-run'), 'the cap gives none');
 });
 
 test('a sheet from an older build is stale, and a current sheet with a missing thing names it in lacks', async () => {
