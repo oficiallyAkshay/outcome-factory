@@ -41,7 +41,11 @@ export function watchFront({ start, alarm, now = Date.now, wait = sleep, stopped
 
 // One live reading from the front process. It is kept; a bad one raises one alarm and ends the front process, which the watcher then
 // starts again. The change goes off at the first difference, so the engine answers every read again.
-export function keepReading({ guard, alarm, kill }, r) {
+// `judged()` says whether the stream carries each moved row (the `changes` change is on). While it does not, a window learns of a moved row
+// only from a `board` signal and the held board of the sample cannot equal a full read; the kept answers of the reader never come from the
+// stream, so that difference is no fault of the reader and is not judged.
+export function keepReading({ guard, alarm, kill, judged = () => true }, r) {
+  if (!judged()) { guard.reading('reader', { ok: true, detail: `not judged: the stream carries no moved rows while changes is off (${r.detail})`, each: true }); return false; }
   guard.reading('reader', { ok: r.ok, detail: r.detail, each: true });
   if (r.ok) return false;
   guard.turnOff('reader');
