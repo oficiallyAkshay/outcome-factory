@@ -1,0 +1,1 @@
+A waiting run whose pull request is merged now finishes and closes its ticket while its work stream is off: it starts no agent and takes no slot, and a run with an open pull request or an agent step still starts nothing.

@@ -152,7 +152,7 @@ export const SEEN_MERGED = 'seenmerged:';
 // git's words for two histories with no commit in common.
 const NO_BASE = /no merge base/i;
 // Does the record of the run say its pull request merged: the engine noted the merge, a look saw it merged, or GitHub told of its merge?
-const mergeRecorded = (db, run, ticket) => db.eventsKeyed(`engine:merged:${run}:`).length > 0 || db.meta(`${SEEN_MERGED}${run}`) !== null
+export const mergeRecorded = (db, run, ticket) => db.eventsKeyed(`engine:merged:${run}:`).length > 0 || db.meta(`${SEEN_MERGED}${run}`) !== null
   || db.eventsOf([ticket], 0).some(e => e.type === 'pr.merged' && db.pr(run) !== null && e.payload?.number === db.pr(run));
 
 // Where the work of a run is: { on, pr?, p?, branch }.
