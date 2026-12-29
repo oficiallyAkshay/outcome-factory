@@ -381,7 +381,12 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         } else if (step.kind === 'agent') {
           if (!adapters.agent) throw new Error('no agent adapter');
           // The owner's words on a look are read before the agent starts: an outage of that read is retried with no agent run.
-          if (isDesign(runbook) && step.id === 'ask') await lookOwed(db, ticket.id, sid, adapters.agent.complete && ((...x) => adapters.agent.complete(...x)));
+          // A change he asked for goes straight back to the draw step: an ask step can draw nothing, so it failed on it (live, 2026-12-29).
+          if (isDesign(runbook) && step.id === 'ask') {
+            const owed = await lookOwed(db, ticket.id, sid, adapters.agent.complete && ((...x) => adapters.agent.complete(...x)));
+            const back = owed?.verdict === 'change' ? changeBack(db, { run, runbook, ticket, step, sid, scope }, owed) : null;
+            if (back) return back;
+          }
           // Ticket text that changed since the run's last agent step is read again: this step gets the new text and a
           // note says so. Nothing started is cancelled.
           live = db.ticket(ticket.id) ?? ticket;
@@ -671,6 +676,12 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
   return { state: 'done', outputs };
 }
 
+// The owner asked for a change of the look: the run goes back to the draw step with his words. Null when that send-back is spent.
+function changeBack(db, at, { round, words, picked, q }) {
+  const text = `The owner asked for a change. This is your main instruction: ${words}\nContext only, not approval: ${picked ? `the owner picked "${picked}" on` : 'this answers'} "${q.text}". Make the change, then show the new look again (end blocked with new pictures) before anything merges or closes.`;
+  return redo(db, { ...at, to: 'draw', text, owner: `look-change:${at.ticket.id}:${round}` });
+}
+
 // The design run's ask step ends done only with the owner's yes (src/design-gate.mjs). Null: go on. A change request is sent back
 // once, to be shown again; an answer that decides nothing holds the step, and nothing is asked again.
 async function unapproved(db, { run, runbook, ticket, step, sid, scope, adapters, out, sealed, refuse }) {
@@ -695,8 +706,7 @@ async function unapproved(db, { run, runbook, ticket, step, sid, scope, adapters
     db.setStep(run, sid, 'waiting', { unapproved: round, said: wroteOn(db, ticket.id).length, error: text, until: event('look-approval', { recheck: false }) });
     return { state: 'waiting', step: sid };
   }
-  const text = `The owner asked for a change. This is your main instruction: ${words}\nContext only, not approval: ${picked ? `the owner picked "${picked}" on` : 'this answers'} "${asked}". Make the change, then show the new look again (end blocked with new pictures) before anything merges or closes.`;
-  const back = redo(db, { run, runbook, ticket, step, sid, scope, to: 'draw', text, owner: `look-change:${ticket.id}:${round}` });
+  const back = changeBack(db, { run, runbook, ticket, step, sid, scope }, owed);
   if (back) return back;
   // The send-back to the draw step is spent (an earlier run used it) and the change is drawn and reviewed: the ask step itself is told, once
   // for each set of sealed pictures, to show it. A step that ends done again after that fails with this cause, and a later redraw gets it again.

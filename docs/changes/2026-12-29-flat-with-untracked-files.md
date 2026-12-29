@@ -1,0 +1,1 @@
+A push the screen refuses for text only main holds is now made flat on the newest main even when the folder holds untracked files, such as the pictures of a design step, so the ticket no longer stops with `push-screen-main-text` for them.

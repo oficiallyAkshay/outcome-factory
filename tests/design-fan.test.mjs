@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, accessSync, constants } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -23,6 +23,8 @@ const DRAW = RUNBOOK.steps.find(s => s.id === 'draw');
 const tmp = () => mkdtempSync(join(tmpdir(), 'of-fan-'));
 const screen = (id, name = id) => ({ id, name, what: `shows ${name}`, states: ['full', 'empty'] });
 const outputs = (screens = [screen('home', 'Home'), screen('list', 'List'), screen('set', 'Settings')]) => ({ brief: { result: 'a quiet board', design: { brief: { rules: ['r.md'] }, screens } } });
+const CAPTURE = join(ROOT, 'cell', 'receiver', 'capture.mjs');
+const commandOf = (...ids) => `echo '{"root":".report/design","screens":[${ids.map(id => `{"id":"${id}","states":["full","empty"]}`).join(',')}],"widths":[390,1500]}' | node "$OF_CAPTURE"`;
 const DONE = 'RESULT: {"status":"done","result":"drew it","design":{"direction":"quiet","pictures":["a.png"]}}';
 
 test('planFan gives the style helper and one helper for each screen, each in its own folder', () => {
@@ -51,6 +53,32 @@ test('the shipped design runbook starts the draw step with its helpers, in a ses
   assert.equal(DRAW.fan, 'design.draw');
   assert.equal(DRAW.session, undefined);
   assertValid('runbook', RUNBOOK);
+});
+
+test('the drawing helpers take no pictures; the step agent takes all of them with one capture command', () => {
+  const faults = [{ screen: 'list', text: 'cut' }];
+  const first = planFan('design.draw', { outputs: outputs() });
+  const mend = planFan('design.draw', { outputs: outputs(), sentBack: { round: 1, direction: 'quiet', faults, screens: ['list'] } });
+  const drop = planFan('design.draw', { outputs: outputs(), sentBack: { round: 3, direction: 'quiet', faults, screens: ['list'], drop: true } });
+  for (const plan of [first, mend, drop]) {
+    assert.ok(plan.note.includes(`\n${commandOf('home', 'list', 'set')}\n`));
+    assert.match(plan.note, /Name in `pictures` the pictures it printed/);
+    for (const node of plan.nodes.filter(n => n.id.startsWith('draw:'))) {
+      assert.match(node.task, /Take no pictures and write no picture script/);
+      assert.match(node.task, /\?state=<name>[^\n]*full, empty\./);
+      assert.doesNotMatch(node.task, /OF_CAPTURE/);
+    }
+  }
+});
+
+test('the step agent gets the path of the capture', async () => {
+  const db = open(':memory:'), envs = [];
+  db.upsertTicket({ id: 'D', source: 's', title: 'Pick a look', job: 'design', intent: 'open' });
+  db.startRun({ id: 'D#1', ticket: 'D', job: 'design' });
+  const agent = cliAgent({ cmd: 'fake-agent', output: 'text', cwd: tmp(), run: async (cmd, args, o) => { envs.push(o.env); return DONE; } }, { stateDir: tmp() });
+  await agent.run({ db, run: 'D#1', runbook: RUNBOOK, step: DRAW, ticket: db.ticket('D'), outputs: outputs() });
+  assert.equal(envs.at(-1).OF_CAPTURE, CAPTURE);
+  accessSync(CAPTURE, constants.R_OK);
 });
 
 // A run of the draw step with a fake agent command. `answer(prompt)` gives each call's output.
@@ -100,6 +128,18 @@ test('a second try of the step after its own agent failed does not start finishe
   const out = await go();
   assert.equal(calls.length, first + 1);
   assert.deepEqual([...new Set(out.helpers.map(h => h.state))], ['kept']);
+});
+
+test('only the helper whose file the push check refused draws again, and it is told what was refused', async () => {
+  const { db, calls, go } = rig(async p => kindOfCall(p) !== 'main' ? 'ok' : DONE);
+  await go();
+  const first = calls.length;
+  db.kv('pushfaults:D', 'push refused: at private-word history:0123abcd:.report/design/list/index.html:40');
+  const out = await go();
+  const again = calls.slice(first).filter(p => kindOfCall(p) !== 'main');
+  assert.deepEqual(again.map(kindOfCall), ['List']);
+  assert.match(again[0], /design\/list\/index\.html:40/);
+  assert.deepEqual(out.helpers.map(h => [h.id, h.state]), [['style', 'kept'], ['draw:home', 'kept'], ['draw:list', 'done'], ['draw:set', 'kept']]);
 });
 
 test('a helper that fails twice fails the step with its name, and the step agent never starts', async () => {

@@ -252,6 +252,7 @@ test('a draw step that names a picture it did not keep goes back to the drawing 
   const { db, go, heard } = setup(full({ draw: [ok(gone), ok(DRAW)] }));
   assert.equal((await go()).state, 'waiting');
   assert.match(heard[2], /design\.pictures names files that are not kept: gone\.png, page\.html\./);
+  assert.match(heard[2], /under \.report\/design\//); // a cell brings back the pictures of this folder alone
   assert.equal(db.entries('D', 'note').filter(e => e.key.startsWith('design-fail:')).length, 0);
   assert.match(db.openQuestion('D').body.body, /review sealed/);
   assert.equal(db.entries('D', 'instruction').filter(e => e.key.startsWith('drawn-missing:')).length, 1);

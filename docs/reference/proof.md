@@ -101,7 +101,7 @@ An engine no webhook can reach reads GitHub every `githubPollSeconds` (30), only
 
 A proof sent to a work ticket (`PUT /api/tickets/<id>/lines/<n>/proof` or its `proof/trial` twin) is refused with 409 `not_an_outcome` and one sentence naming the outcome ticket to use; nothing is stored. Send it to the outcome ticket.
 
-Saving a command proof (`PUT /api/tickets/:id/lines/:line/proof`) runs the command once on the engine Mac and answers `firstRun`: its `value`, its `error`, or a `warning` for a command with no data yet or not built yet. The save is never refused for it.
+Saving a command proof (`PUT /api/tickets/:id/lines/:line/proof`) answers as soon as the proof is stored, with `firstRun: { ran: true, pending: true, press }`. The command then runs once on the engine Mac as a Check now press does, and its number, or its error or a "not built yet" reason, shows on the line. A command read on another machine answers `firstRun: { ran: false, warning }`. The save is never refused for the read.
 
 Every command except `proof scenarios` reads `--config <file>` (default `outcome-factory.json` in the current folder).
 

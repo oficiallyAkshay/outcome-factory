@@ -1,0 +1,1 @@
+When the owner asks for a change of a drawn look, the run now goes back to the drawing at once. Before, the step that asks him started again with his words. It cannot draw, so it could fail on them several times while nothing was drawn.
