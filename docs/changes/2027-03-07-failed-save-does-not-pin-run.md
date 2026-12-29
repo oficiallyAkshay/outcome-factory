@@ -1,0 +1,1 @@
+The word screen of a text now reads word sources as well as patterns, so a hand-off save no longer throws "w.test is not a function". A save that failed 3 times no longer keeps the run on this machine: its worktree goes and it starts again from the remote main on a free place.
