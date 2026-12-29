@@ -4,7 +4,7 @@
 // unfinished step: on the next tick when this controller saw the death, or when the claim runs out.
 import { disarmEnded } from './auto-merge.mjs';
 import { unstick, unfiledPass } from './unstick.mjs';
-import { notePassesAll, faultReturns, landingFixReturns } from './fault-watch.mjs';
+import { notePassesAll, faultReturns, landingFixReturns, endHeldFixes } from './fault-watch.mjs';
 import { markHandPark } from './hand-park.mjs';
 import { reapJob } from './proc-start.mjs';
 import { spawn } from 'node:child_process';
@@ -1366,6 +1366,7 @@ export function createController(db0, cfg) {
       if (owed) await bound(owed);
     } catch (e) { log(`stuck work not checked: ${e.message ?? e}`); }
     // A fault fix the engine ended is reverted and opened again when the same fault comes again on a version that holds it (src/fault-watch.mjs).
+    try { await endHeldFixes(db, adapters, { policy: rules.policy }); } catch (e) { log(`held fixes not ended: ${e.message ?? e}`); }
     try { await faultReturns(db, adapters); } catch (e) { log(`fault returns not read: ${e.message ?? e}`); }
     try { await landingFixReturns(db, adapters); } catch (e) { log(`landing fixes not read: ${e.message ?? e}`); }
     try { notePassesAll(db); } catch (e) { log(`fault passes not recorded: ${e.message ?? e}`); }

@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { holdReason } from '../src/router.mjs';
-import { watchingLabel, watchFix, endFix, earlyReason, confirmation, closedEarly, closedEarlyList, landingFixReturns, LANDING_LOOK_MS, endOf, closeReason, mergeOf, freeKey, notePassesAll, fixesStayedGone } from '../src/fault-watch.mjs';
+import { watchingLabel, watchFix, endFix, earlyReason, confirmation, closedEarly, closedEarlyList, landingFixReturns, endHeldFixes, LANDING_LOOK_MS, endOf, closeReason, mergeOf, freeKey, notePassesAll, fixesStayedGone } from '../src/fault-watch.mjs';
 import { faultTestFault, parseResult } from '../adapters/agent/result.mjs';
 import { DEFAULT_POLICY } from '../src/policy.mjs';
 
@@ -240,4 +240,36 @@ test('the proof counts only closed fixes whose broken step ran again with no ret
   assert.equal(fixesStayedGone(b.db), 0, 'a return of the fault sets the count to 0');
   fixTicket(b, 'G5');
   assert.equal(fixesStayedGone(b.db), 1, 'it counts again from the next fix');
+});
+
+// A fix stored in the old shape (the rule that closed after clean passes or quiet hours): merged, maybe held, with the test named, and no end.
+const oldShape = (b, { held = false, release = null } = {}) => {
+  b.db.addEntry({ ticket: 'F', kind: 'note', key: 'faultmerged:F', body: { text: 'm', read: { commit: 'abc123', files: [TEST.file], foreign: false, at: b.at() } } });
+  b.db.addEntry({ ticket: 'F', kind: 'note', key: 'faulttest:F', body: { text: 't', read: TEST } });
+  if (release) b.db.addEntry({ ticket: 'F', kind: 'note', key: 'faultrel:F', body: { text: 'r', read: { version: release } } });
+  if (held) b.db.addEntry({ ticket: 'F', kind: 'note', key: 'faultheld:F', body: { text: 'h', read: { version: '1.2.0' } } });
+  b.tick(10);
+};
+const sweep = (b, extra = {}) => endHeldFixes(b.db, { tracker: b.tracker, github: b.hub }, { version: '1.2.0', holds: async () => false, ...extra });
+
+test('a fix stored in the old shape moves to the new one at the first look, in each of the four states', async () => {
+  // merged and held: ends at the first look, with no pass and no wait
+  let b = board(); oldShape(b, { held: true });
+  assert.equal(await sweep(b), 1); assert.equal(endOf(b.db, 'F').body.read.reason, 'confirmed'); assert.equal(b.db.kv(freeKey('F')), '1');
+  assert.equal(await sweep(b), 0, 'ends once');
+  // merged, not yet held: waits, then ends once the engine holds it
+  b = board({ release: '1.3.0' }); oldShape(b);
+  assert.equal(await sweep(b), 0); assert.equal(endOf(b.db, 'F'), null);
+  assert.equal(await sweep(b, { version: '1.3.0' }), 1); assert.equal(endOf(b.db, 'F').body.read.reason, 'confirmed');
+  // not merged yet: keeps its work, nothing ends
+  b = board();
+  assert.equal(await sweep(b), 0); assert.equal(endOf(b.db, 'F'), null); assert.equal(b.db.ticket('F').stage === 'done', false);
+  assert.equal(await b.look({ foreign: true }), true, 'it ends by the new rule after its merge');
+  // closed earlier under the old rule: records kept, the proof counts it, a return reverts it
+  b = board(); fixTicket(b, 'G1');
+  assert.equal(fixesStayedGone(b.db), 1);
+  assert.equal(await sweep(b), 0, 'a closed fix is not written again');
+  b.tick(HOUR);
+  b.db.addEntry({ ticket: 'B', kind: 'fault', key: 'fault:B#9:build/merged:0', body: { ...REC, ticket: 'B', run: 'B#9', code: 'c-G1', place: { file: 'src/G1.mjs', function: 'x' } } });
+  assert.equal(fixesStayedGone(b.db), 0, 'its return sets the count to 0');
 });
