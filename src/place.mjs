@@ -12,7 +12,8 @@ import { PLACE, DOWN, DOWN_WHY, DOWN_FULL, DIRECT } from '../adapters/agent/remo
 import { MOVED, FAILED_AT, PLACE_WORDS, burstCells, limitOf, placeOf, isAway, farLost, jobLeft, failedAt, placesLeft, mayHere, PUSHFAULTS } from '../adapters/agent/cells.mjs';
 import { freeSlots } from '../adapters/hosts.mjs';
 import { openBurst, railwayHeld, noRoomHold, noRoomRecheck, CELL, SLOT } from './burst.mjs';
-import { SIDE_JOBS, HERE_JOBS, SIDE_LIMIT } from './job-kinds.mjs';
+import { SIDE_JOBS, HERE_JOBS, SIDE_LIMIT, kindNeeds } from './job-kinds.mjs';
+import { farHas } from './sheets.mjs';
 import { busyReason } from '../adapters/platform/index.mjs';
 import { rewriteDue } from './rewrite-due.mjs';
 import { clock } from './time.mjs';
@@ -165,13 +166,24 @@ export function remoteHold(meter, guard, now) {
 }
 
 // May the ticket's run take a Railway cell now: it is no side job, the logins have room, and a cell is among the places left to it.
-const onlyThisMachine = job => SIDE_JOBS.has(job) || HERE_JOBS.has(job);
-export const railwayFits = (db, ticket, remote, _longestMs = 0, runId = null) => !!remote && !onlyThisMachine(ticket?.job) && !noRoomHold(db) && placesLeft(db, runId, remote).includes('cells');
+// The places left to a run by its kind of job. A side job runs here. A proof check and a review (HERE_JOBS) read the board data: they go
+// by the one rule to a place whose own sheet says it has what the kind needs (src/sheets.mjs farHas), and to this machine when none
+// says so. Every other job goes by the rule alone.
+export function placesOf(db, ticket, remote, runId = null) {
+  const job = ticket?.job;
+  if (SIDE_JOBS.has(job) || !remote) return ['here'];
+  const left = placesLeft(db, runId, remote);
+  if (!HERE_JOBS.has(job)) return left;
+  const has = farHas(db, remote), need = kindNeeds(job), may = left.filter(p => p === 'here' || need.every(n => (has[p] ?? []).includes(n)));
+  return may.length ? may : ['here'];
+}
+const onlyThisMachine = (db, ticket, remote, runId) => placesOf(db, ticket, remote, runId).every(p => p === 'here');
+export const railwayFits = (db, ticket, remote, _longestMs = 0, runId = null) => !!remote && !noRoomHold(db) && placesOf(db, ticket, remote, runId).includes('cells');
 // The words of a run that waits for a place, from the same rule: the places left to it, and why the last place failed. null: it failed nowhere.
 export function placeWhy(db, ticket, remote, runId = null) {
   const last = failedAt(db, runId).at(-1);
-  if (!remote || !last || onlyThisMachine(ticket?.job)) return null;
-  return `waits for a free slot on ${placesLeft(db, runId, remote).map(p => PLACE_WORDS[p]).join(' or ')}: ${PLACE_WORDS[last.at]} could not run it (${last.why})`;
+  if (!remote || !last || SIDE_JOBS.has(ticket?.job) || (HERE_JOBS.has(ticket?.job) && onlyThisMachine(db, ticket, remote, runId) && !failedAt(db, runId).some(f => f.at !== 'here'))) return null;
+  return `waits for a free slot on ${placesOf(db, ticket, remote, runId).map(p => PLACE_WORDS[p]).join(' or ')}: ${PLACE_WORDS[last.at]} could not run it (${last.why})`;
 }
 
 // The burst cells that are up and hold no run. A cell whose last job is still open there (its run ended with the job running,
@@ -247,7 +259,7 @@ export function seats(db, { remote, total, held = null, caps = {}, onNone = null
   const used = cells(db), open = !held && !(Number(db.kv(DOWN) ?? 0) > db.now());
   const free = freeSlots({ remote, total, used, caps, limit: (key, n) => limitOf(db, key, n), freeCells: () => freeCells(db) });
   const KIND = { other: 'remote', cells: 'burst', here: 'local' };
-  const left = (ticket, runId) => (onlyThisMachine(ticket?.job) ? ['here'] : placesLeft(db, runId, remote));
+  const left = (ticket, runId) => placesOf(db, ticket, remote, runId);
   // The card asks by ticket: with no run id given, the ticket's open run counts, so its failed places are this run's. A pick with no
   // run id is a new run, which has failed nowhere.
   const runOf = ticket => (ticket?.id ? db.runsOf(ticket.id).find(r => ['waiting', 'interrupted', 'running'].includes(r.state))?.id ?? null : null);
