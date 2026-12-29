@@ -285,8 +285,11 @@ export function roundWords(db, run, step, outputs = {}) {
 
 // A required check that could not run stops the pass and is no fault of the drawing: the error is final, so nothing goes back to
 // the draw step. The agent adapter already runs such a step again (adapters/agent/cli.mjs), so this holds for what got past it.
+// A pass that failed and names a fault is a verdict all the same: the drawing goes back now, and the next round runs every check.
+export const foundFault = d => d?.pass === false && [d.faults ?? []].flat().filter(Boolean).length > 0;
 export function refuseNotRun(outputs, steps) {
   const lack = steps.flatMap(step => {
+    if (foundFault(partOf(outputs, step))) return [];
     const named = partOf(outputs, step).notRun;
     const helpers = Array.isArray(outputs?.[step]?.helpers) ? outputs[step].helpers : [];
     return [...(Array.isArray(named) ? named : named ? [named] : []).map(n => `${step}: ${String(n)}`),

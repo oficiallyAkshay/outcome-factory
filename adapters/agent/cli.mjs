@@ -57,7 +57,7 @@ import { buildPack, namesPins, packHome, PACK_MAX } from './pack.mjs';
 import { configReady } from '../../src/sheets.mjs';
 import { carry, sweep, chooseCarried, carriedNote, bringNote, carriedRef, carryTarget, CARRIED } from './carried.mjs';
 import { OPEN_RUN } from '../../src/stage.mjs';
-import { isDesign, ownerWords, roundWords, redrawOf } from '../../src/design-gate.mjs';
+import { isDesign, ownerWords, roundWords, redrawOf, foundFault } from '../../src/design-gate.mjs';
 import { RUN_VAR } from '../../src/run-var.mjs';
 import { planFan } from '../../src/design-fan.mjs';
 import { createFan } from '../../cell/receiver/fan.mjs';
@@ -1135,8 +1135,9 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
         // the ticket never comes back to it. Nobody is asked; an answer that names only what this place has is a question like any other.
         // A side job runs here alone, so its answer here is a question too.
         // A passing fault is no need: no mark, no lacked try. The step waits and runs again as a short fault does (src/error-kind.mjs isPassingFault).
-        // A required check of a design step that could not run is no verdict on the drawing: the step runs again as a failed one does.
-        const unrun = isDesign(runbook) && r.status === 'done' ? [r.design?.notRun ?? []].flat().filter(Boolean) : [];
+        // A required check of a design step that could not run is no verdict on the drawing: the step runs again as a failed one does. A
+        // pass that names a fault is a verdict: it goes back to the drawing (src/design-gate.mjs foundFault).
+        const unrun = isDesign(runbook) && r.status === 'done' && !foundFault(r.design) ? [r.design?.notRun ?? []].flat().filter(Boolean) : [];
         if (unrun.length) throw Object.assign(new Error(`required check not run: ${unrun.join(', ')}`), { kind: 'transient', proof });
         if (r.status === 'blocked' && isPassingFault(r.result)) throw Object.assign(new Error(`a passing fault ended the step, so it waits and runs again: ${String(r.result).slice(0, 300)}`), { kind: 'transient', proof });
         // A step that needs an app its ticket's browser block lacks (`needs: { app }`): when the settings hold the app, the block gets it and the step
