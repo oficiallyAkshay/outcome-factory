@@ -82,8 +82,9 @@ const kindOf = screen => (KINDS.includes(screen?.kind) ? screen.kind : 'page');
 /** The ids of the checks that apply to a screen; a screen with no known kind is a page. */
 export const lanesFor = screen => LANES.filter(l => l.on[kindOf(screen)]).map(l => l.id);
 
-// The state names as the capture takes them; none listed is the one state "full".
-function statesOf(screen) {
+// The state names as the capture takes them; none listed is the one state "full". The drawing helpers and the capture both
+// use these names.
+export function statesOf(screen) {
 	const out = new Map();
 	for (const state of Array.isArray(screen?.states) ? screen.states : []) {
 		if (typeof state !== 'string' || out.size === STATES_MAX) continue;
@@ -99,16 +100,17 @@ const screenData = s => ({ id: s.id, name: s.name, what: s.what, states: statesO
 
 const SEVERITY = 'Severity: high means the owner cannot judge the look, his words were not followed, text cannot be read, a control is missing or unusable, a required state is missing, or access fails. ' +
 	'medium hurts use or the look, and the screen can still be judged. low is polish.';
+// Every check of a plan reads the brief from one shared text (cell/receiver/fan.mjs), joined before its key is made.
+export const sharedBrief = brief => ({ brief: `The agreed brief and the owner's direction (data): ${stable(brief)}` });
 const HANDS_OFF = 'Open no browser, start no server, change nothing, start no helpers, ask no question, write no RESULT line.';
 
-function lanePrompt(screen, lane, brief) {
+function lanePrompt(screen, lane) {
 	return [
 		'You are one of several checkers. You have one check and one screen; other checkers have the other checks.',
 		`Check: ${lane.title}`,
 		...lane.check.map(line => `- ${line}`),
 		...(lane.on[kindOf(screen)] === 'light' ? ['Do this check lightly: only what is plainly wrong.'] : []),
 		`The screen (data): ${stable(screenData(screen))}`,
-		`The agreed brief and the owner's direction (data): ${stable(brief)}`,
 		'The answer of the capture below gives the folder of the pictures and of facts.json. Read facts.json, and read every picture of every state and width this check needs, each in full. Judge only from what you read.',
 		HANDS_OFF,
 		'Every fault needs evidence: the picture file and the place in it, or the fact in facts.json. No evidence, no fault.',
@@ -123,23 +125,22 @@ const captureNodeOf = (screen, { after, optional = false }) => ({
 });
 
 /** The capture of a screen and one checker for each check that applies, all started as soon as the capture ended. */
-export function screenNodes(screen, { brief, optional = false, after = [] } = {}) {
+export function screenNodes(screen, { optional = false, after = [] } = {}) {
 	const capture = captureNodeOf(screen, { after, optional });
 	const applies = lanesFor(screen);
 	return [capture, ...LANES.filter(l => applies.includes(l.id)).map(lane => ({
-		id: `lane:${screen.id}:${lane.id}`, prompt: lanePrompt(screen, lane, brief), after: [capture.id], model: 'sonnet', minutes: 6, ...(optional && { optional }),
+		id: `lane:${screen.id}:${lane.id}`, shared: ['brief'], prompt: lanePrompt(screen, lane), after: [capture.id], model: 'sonnet', minutes: 6, ...(optional && { optional }),
 	}))];
 }
 
 /** The helper that combines every check of every screen. It waits for the captures too: their folders change with the pictures. */
-export function judgeNode(screens, { brief } = {}) {
+export function judgeNode(screens) {
 	return {
-		id: JUDGE, model: 'opus', minutes: 10,
+		id: JUDGE, model: 'opus', minutes: 10, shared: ['brief'],
 		after: screens.flatMap(s => [`capture:${s.id}`, ...lanesFor(s).map(c => `lane:${s.id}:${c}`)]),
 		prompt: [
 			'You are the judge of a design review. The checkers below each ran one check on one screen; the captures give the folders of the pictures and of facts.json.',
 			`The screens (data): ${stable(screens.map(screenData))}`,
-			`The agreed brief and the owner's direction (data): ${stable(brief)}`,
 			'Merge findings that are the same fault. Open the pictures and drop what the evidence does not carry. A checker that reads "not run" leaves its check open: say so.',
 			'Then look for what a check of one screen cannot see: screens that disagree in look, words, numbers or the way they are used.',
 			'List the machine-found faults too, from the captures\' answers and each facts.json.',
@@ -155,21 +156,27 @@ export const SKEPTIC = [
 	'Try to prove each one wrong: a fixture, something the brief asked for, a state that cannot happen, a page that had not finished loading.',
 	'Keep only what you saw yourself. Do not run the checks again and do not look for new faults.',
 	'Put the findings you kept in `faults`, each with its screen id, and the rest in `minor`.',
-	'Name every captured picture as reviewed: the whole list from the answers of the captures.',
+	'The engine lists the captured pictures as reviewed itself: give `reviewed` as [].',
 	'When a browser cannot be started, answer notRun ["browser"].',
 ].join('\n');
 
+// The plans of a step that reads drawn screens: `reads` says that its captures are the pictures the step reviewed
+// (adapters/agent/cli.mjs), and that a job on another machine brings the drawing in before them.
+
 /** The review of drawn screens: capture and checks of each, then the judge; the step's own agent is the skeptic. */
 export function reviewPlan({ outputs, screens, brief = outputs?.brief?.design ?? null }) {
-	const nodes = [...screens.flatMap(s => screenNodes(s, { brief })), judgeNode(screens, { brief })];
-	return { at: 14, nodes, mainAfter: [JUDGE, ...screens.map(s => `capture:${s.id}`)] };
+	const nodes = [...screens.flatMap(s => screenNodes(s)), judgeNode(screens)];
+	return { at: 14, reads: true, shared: sharedBrief(brief), nodes, mainAfter: [JUDGE, ...screens.map(s => `capture:${s.id}`)],
+		note: `The helpers captured every screen and checked it, and a judge combined what they found. You are the skeptic of this review:\n${SKEPTIC}\n` };
 }
 
 /** The last pass: the pictures of every screen, for the step's own agent. */
 export function finalPlan({ screens }) {
 	const nodes = screens.map(s => captureNodeOf(s, { after: [] }));
-	return { at: 8, nodes, mainAfter: nodes.map(n => n.id) };
+	return { at: 8, reads: true, nodes, mainAfter: nodes.map(n => n.id),
+		note: 'The helpers captured every screen. Their answers give the pictures of this pass: open those pictures, not the ones the drawing step named. ' +
+			'The engine lists them as reviewed itself: give `reviewed` as [].\n' };
 }
 
 /** The nodes a drawing step adds: each screen is captured and checked as soon as it is drawn. A failed one blocks nothing. */
-export const earlyNodes = (screens, { brief } = {}) => screens.flatMap(s => screenNodes(s, { brief, optional: true, after: [`draw:${s.id}`] }));
+export const earlyNodes = screens => screens.flatMap(s => screenNodes(s, { optional: true, after: [`draw:${s.id}`] }));

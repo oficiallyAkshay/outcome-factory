@@ -2,7 +2,7 @@
 //
 //   GET  /health   no auth: { ok, draining, cell, version, poolshark?, spillproof?, slots, callSlots }, the versions taken at start; 503 with `failed` when the cell cannot work
 //                  slots and callSlots: { limit, inUse }; callSlots is null when calls share the slots of the other jobs
-//   GET  /version  no auth: { cell, version, protocol, callOptions, waits: true, fan: true }, callOptions the options of /run it honours for a call;
+//   GET  /version  no auth: { cell, version, protocol, callOptions, waits: true, fan: true, capture: true }, callOptions the options of /run it honours for a call;
 //                  fan says that /run takes helpers
 //   POST /run      { jobId?, kind, prompt, model?, timeoutMin?, repo?, address?, branch?, permissionMode?, detach?, steps?, caller?, parent?, words?, maxTokens?, textOnly?, fan? }
 //                  address: the repository to clone, owner/name; without it `repo` is looked up in the machine's own list (CELL_REPOS)
@@ -333,7 +333,7 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 			const out = readOutput(job.id, r, job);
 			return { ok: out.exitCode === 0, text: out.result, reason: out.reason, noRoom: out.exitCode === 3, timedOut: r.timedOut };
 		};
-		return createFan({ fan: body.fan, store: path.join(config.stateDir, 'fan'), cwd, start, signal, say: line => say(job, line), now });
+		return createFan({ fan: body.fan, store: path.join(config.stateDir, 'fan'), cwd, env: helperEnv, start, signal, say: line => say(job, line), now });
 	}
 
 	// The pictures the helpers and the agent drew come home as one commit on the branch (the engine lifts it off), with no agent
@@ -661,7 +661,7 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 			const failed = await unhealthy();
 			return send({ status: failed.length ? 503 : 200, body: { ok: !failed.length, draining, cell: major, version: cellVersion, ...(poolshark ? { poolshark } : {}), ...(spillproof ? { spillproof } : {}), ...limits(), ...(failed.length ? { failed } : {}) } });
 		}
-		if (get && route === '/version') return send({ status: 200, body: { cell: major, version: cellVersion, protocol: PROTOCOL_VERSION, callOptions: CALL_OPTIONS, waits: true, fan: true } });
+		if (get && route === '/version') return send({ status: 200, body: { cell: major, version: cellVersion, protocol: PROTOCOL_VERSION, callOptions: CALL_OPTIONS, waits: true, fan: true, capture: true } });
 		if (!timingSafeEqual(sha256(req.headers.authorization ?? ''), want)) return send(refuse(401, 'unauthorized'));
 		const version = Number(req.headers['x-protocol-version'] ?? PROTOCOL_VERSION);
 		if (version !== PROTOCOL_VERSION) return send(refuse(426, `this service serves protocol ${PROTOCOL_VERSION}`));

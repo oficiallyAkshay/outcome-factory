@@ -5,14 +5,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createFan, fanFault } from '../cell/receiver/fan.mjs';
-import { KINDS, LANES, SKEPTIC, earlyNodes, finalPlan, judgeNode, lanesFor, reviewPlan, screenNodes } from '../src/design-lanes.mjs';
+import { KINDS, LANES, SKEPTIC, earlyNodes, finalPlan, judgeNode, lanesFor, reviewPlan, screenNodes, sharedBrief } from '../src/design-lanes.mjs';
 
 const tmp = t => { const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'of-lanes-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true })); return dir; };
 const screen = (id, more = {}) => ({ id, name: `Screen ${id}`, what: `shows ${id}`, states: ['full', 'empty'], kind: 'tool', ...more });
 const brief = { result: 'agreed', design: { look: 'calm' } };
 const draw = id => ({ id: `draw:${id}`, prompt: `draw ${id}` });
-const drawPlan = screens => ({ scope: 'run', at: 32, nodes: [...screens.map(s => draw(s.id)), ...earlyNodes(screens, { brief })] });
-const review = screens => ({ scope: 'run', ...reviewPlan({ screens, brief }) });
+const drawPlan = screens => ({ scope: 'run', at: 32, shared: sharedBrief(brief.design), nodes: [...screens.map(s => draw(s.id)), ...earlyNodes(screens)] });
+const review = screens => ({ scope: 'run', ...reviewPlan({ screens, brief: brief.design }) });
 
 // Captures answer with a folder named by `folders[screen]`; `does(node)` may give another answer.
 function run(t, fan, { folders = {}, store, does = () => null } = {}) {

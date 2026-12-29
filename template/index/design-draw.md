@@ -4,6 +4,8 @@ Read the brief the step before wrote. Draw each option as its own, clearly diffe
 
 When the engine started helpers, their answers are at the end of this prompt. Do not draw those screens again. Join them: open every screen and make them agree (the same tokens, parts, words and spacing). Fix small differences yourself. Draw only what a helper left out. Take the pictures of each changed screen again. Name every picture in the result line.
 
+Draw each screen the brief lists as the page `.report/design/<id>/index.html`. It shows each of its states by exactly the listed name, as `?state=<name>`: the engine captures those pages for the review.
+
 When a review sent the drawing back and helpers drew screens again, the end of this prompt names those screens. Change no other screen, except what the shared style forces, and still name every picture of every screen.
 
 When the review step sent the drawing back, fix every fault it named. After three failed reviews of one direction, drop it and draw a new idea under a new direction name, unless the send-back says to keep the layout the owner saw.

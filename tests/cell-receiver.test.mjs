@@ -69,7 +69,7 @@ async function start(t, over = {}) {
 
 test('health and version need no token; every other route does', async t => {
 	const s = await start(t);
-	assert.deepEqual((await s.call('/version', undefined, { authorization: '' })).json, { cell: 7, version: '7.2.1', protocol: 1, callOptions: ['maxTokens', 'textOnly'], waits: true, fan: true });
+	assert.deepEqual((await s.call('/version', undefined, { authorization: '' })).json, { cell: 7, version: '7.2.1', protocol: 1, callOptions: ['maxTokens', 'textOnly'], waits: true, fan: true, capture: true });
 	const health = await s.call('/health', undefined, { authorization: '' });
 	assert.deepEqual([health.status, health.json], [200, { ok: true, draining: false, cell: 7, version: '7.2.1', poolshark: '0.10.6', spillproof: '0.3.0', slots: { limit: 2, inUse: 0 }, callSlots: null }]);
 	const no = await s.call('/repos', undefined, { authorization: 'Bearer wrong' });

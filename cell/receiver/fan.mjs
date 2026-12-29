@@ -4,10 +4,14 @@
 // both with after?, minutes? and optional?. A capture has no prompt, is never read from or written to the store (the pages may have
 // changed), and at most 3 run at once. An optional helper that waits for a capture is not started when the capture failed.
 // An answer whose first line starts with "not run:" is a failed try with that line as its reason.
+// `fan.shared` holds texts several helpers read: a node names them in `shared`, and they are joined before its prompt and its key.
+// `fan.bring` { at, ref, dirs } names files git does not hold, brought from a ref of the run before any helper starts.
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { STATE_RE } from './capture.mjs';
+import { exec } from './lib.mjs';
 
 const MAIN = 'main';
 const NODES_MAX = 600; // 40 screens, each drawn, captured and checked
@@ -22,6 +26,8 @@ const ID_RE = /^[a-z0-9][a-z0-9:._-]{0,79}$/;
 // The receiver's own model rule (./index.mjs).
 const MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._[\]-]{0,63}$/;
 const OK = ['done', 'kept'];
+const REF_RE = /^refs\/of\/carried\/[A-Za-z0-9._/-]+$/;
+const REMOTE_RE = /^(?:[A-Za-z0-9][A-Za-z0-9._-]*|https:\/\/github\.com\/[\w.-]+\/[\w.-]+\.git)$/;
 const ENDED = [...OK, 'failed', 'timed out', 'not started'];
 
 const partsOf = p => p.split('/').filter(s => s && s !== '.');
@@ -58,12 +64,18 @@ function captureFault(c) {
 	return goodList(widths, 1, WIDTHS_MAX, w => Number.isInteger(w) && w >= 200 && w <= 4000) ? null : `capture.widths must be 1 to ${WIDTHS_MAX} different whole numbers from 200 to 4000`;
 }
 
+const goodBring = b => !!b && typeof b === 'object' && typeof b.at === 'string' && REMOTE_RE.test(b.at) && typeof b.ref === 'string' && REF_RE.test(b.ref) && !b.ref.includes('..')
+	&& goodList(b.dirs, 1, 8, d => goodKeep(d) && d.startsWith('.report/') && !d.startsWith('-'));
+
 /** Why a fan cannot be run, in one line, or null. */
 export function fanFault(fan) {
 	if (!fan || typeof fan !== 'object' || Array.isArray(fan)) return 'fan must be an object';
 	const { at, scope, nodes, mainAfter } = fan;
 	if (at !== undefined && !(Number.isInteger(at) && at >= 1 && at <= AT_MAX)) return `fan.at must be a whole number from 1 to ${AT_MAX}`;
 	if (scope !== undefined && typeof scope !== 'string') return 'fan.scope must be a string';
+	const { shared = {}, bring } = fan;
+	if (!shared || typeof shared !== 'object' || Array.isArray(shared) || !Object.values(shared).every(x => typeof x === 'string')) return 'fan.shared must hold texts';
+	if (bring !== undefined && !goodBring(bring)) return 'fan.bring must name a remote, a ref of a run and folders of .report/';
 	if (!Array.isArray(nodes) || !nodes.length || nodes.length > NODES_MAX) return `fan.nodes must list 1 to ${NODES_MAX} helpers`;
 	const ids = new Set();
 	for (const n of nodes) {
@@ -74,10 +86,11 @@ export function fanFault(fan) {
 		if (n.capture === undefined) {
 			if (typeof n.prompt !== 'string' || !n.prompt.trim()) return `helper ${n.id} has no prompt`;
 		} else {
-			if (n.prompt !== undefined || n.model !== undefined) return `helper ${n.id}: a capture takes no prompt and no model`;
+			if (n.prompt !== undefined || n.model !== undefined || n.shared !== undefined) return `helper ${n.id}: a capture takes no prompt and no model`;
 			const why = captureFault(n.capture);
 			if (why) return `helper ${n.id}: ${why}`;
 		}
+		if (n.shared !== undefined && !(Array.isArray(n.shared) && n.shared.every(k => typeof k === 'string' && Object.hasOwn(shared, k)))) return `helper ${n.id}: shared must name texts of fan.shared`;
 		if (n.model !== undefined && !(typeof n.model === 'string' && MODEL_RE.test(n.model))) return `helper ${n.id}: model must be a model id`;
 		if (n.minutes !== undefined && !(Number.isInteger(n.minutes) && n.minutes >= 1 && n.minutes <= MINUTES_MAX)) return `helper ${n.id}: minutes must be a whole number from 1 to ${MINUTES_MAX}`;
 		if (n.optional !== undefined && typeof n.optional !== 'boolean') return `helper ${n.id}: optional must be true or false`;
@@ -102,6 +115,11 @@ export function fanFault(fan) {
 const inside = (root, real) => real.startsWith(root + path.sep);
 const there = file => { try { fs.lstatSync(file); return true; } catch { return false; } };
 const noLinks = from => !fs.lstatSync(from).isSymbolicLink();
+
+// The pictures a capture's answer names (./capture.mjs captureNode): all of them, however long the answer is.
+function picturesIn(text) {
+	try { return JSON.parse(text).screens.flatMap(s => s.pictures ?? []); } catch { return []; }
+}
 
 // The finished helpers of earlier tries, on this machine. Every fault here loses the keeping only.
 function keeping(store, cwd, now) {
@@ -165,7 +183,7 @@ function keeping(store, cwd, now) {
  * start(node, promptText, { signal, minutes }) resolves to { ok, text, reason?, noRoom?, timedOut? }. before() runs what `main`
  * waits for and gives the block for its prompt; after(answer) runs the rest; stop() ends what still runs.
  */
-export function createFan({ fan, store, cwd, start, signal, say = () => {}, now = Date.now, sleep, roomWaitMs = 30_000, roomMaxMs = 15 * 60_000, minuteMs = 60_000, graceMs = 10_000 }) {
+export function createFan({ fan, store, cwd, start, signal, env, say = () => {}, now = Date.now, sleep, roomWaitMs = 30_000, roomMaxMs = 15 * 60_000, minuteMs = 60_000, graceMs = 10_000 }) {
 	const kept = store === undefined ? null : keeping(store, cwd, now);
 	const nodes = fan.nodes.map(node => ({ node, state: 'pending', ms: 0, reason: undefined, text: '' }));
 	const byId = new Map(nodes.map(n => [n.node.id, n]));
@@ -262,10 +280,25 @@ export function createFan({ fan, store, cwd, start, signal, say = () => {}, now 
 		else timer = setTimeout(done, ms);
 	});
 
+	// Once, before the first helper: the files a later helper reads that this checkout lacks. Null, or why they could not come.
+	async function bringIn() {
+		const { at, ref, dirs } = fan.bring, mine = 'refs/of/brought/run';
+		const tar = path.join(os.tmpdir(), `of-bring-${process.pid}-${Math.random().toString(36).slice(2)}.tar`);
+		const run = (cmd, args) => exec(cmd, args, { cwd, env, signal: own.signal, timeoutMs: 120_000 });
+		try {
+			for (const [cmd, args] of [['git', ['fetch', '-q', '--no-write-fetch-head', at, `+${ref}:${mine}`]], ['git', ['archive', '-o', tar, mine, '--', ...dirs]], ['tar', ['-xf', tar]]]) {
+				const r = await run(cmd, args);
+				if (r.code !== 0) return `the files of the run could not be brought in: ${String(r.stderr).trim().split('\n').pop().slice(0, 200) || `${cmd} failed`}`;
+			}
+			return null;
+		} finally { fs.rmSync(tar, { force: true }); }
+	}
+
 	async function run(n) {
 		const { node } = n;
 		const deps = node.after ?? [];
-		const text = node.capture ? '' : deps.length ? `${node.prompt}\n\n${blockOf('Answers of the helpers before you', deps)}` : node.prompt;
+		const own_ = node.capture ? '' : [...(node.shared ?? []).map(k => fan.shared[k]), node.prompt].join('\n\n');
+		const text = node.capture ? '' : deps.length ? `${own_}\n\n${blockOf('Answers of the helpers before you', deps)}` : own_;
 		const key = node.capture ? null : createHash('sha256').update(JSON.stringify([fan.scope ?? '', node.id, node.model ?? '', text])).digest('hex');
 		const keeps = node.keeps ?? [];
 		const had = key && kept?.read(key, keeps);
@@ -315,6 +348,10 @@ export function createFan({ fan, store, cwd, start, signal, say = () => {}, now 
 
 	return {
 		async before() {
+			if (fan.bring) {
+				const why = await bringIn();
+				if (why) return { ok: false, reason: why };
+			}
 			pump();
 			const all = () => nodes.every(n => behind.has(n.node.id) || ran(n));
 			const closure = new Set(needs);
@@ -328,12 +365,15 @@ export function createFan({ fan, store, cwd, start, signal, say = () => {}, now 
 			main = String(answer ?? '');
 			pump();
 			await until(() => nodes.every(ran));
-			return verdict(byId.keys()) ?? { ok: true };
+			// The job's time running out on optional helpers alone fails nothing: what they finished is kept, and the step stands.
+			const held = nodes.every(n => n.node.optional || OK.includes(n.state));
+			return (held ? null : verdict(byId.keys())) ?? { ok: true };
 		},
 		async stop() {
 			own.abort();
 			await until(idle);
 		},
-		list: () => nodes.map(n => ({ id: n.node.id, state: n.state === 'pending' || n.state === 'queued' ? 'not started' : n.state, ms: n.ms, ...(n.node.optional && { optional: true }), ...(n.reason && { reason: n.reason }) })),
+		list: () => nodes.map(n => ({ id: n.node.id, state: n.state === 'pending' || n.state === 'queued' ? 'not started' : n.state, ms: n.ms, ...(n.node.optional && { optional: true }), ...(n.reason && { reason: n.reason }),
+			...(n.node.capture && !n.node.optional && OK.includes(n.state) && { pictures: picturesIn(n.text) }) })),
 	};
 }

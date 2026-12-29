@@ -8,7 +8,8 @@
 //          run stops it too)
 //   judged a failed review goes back to the drawing, each fault to its screen (a code step, design.judged)
 //   final  one more full pass by a fresh agent over all screens, after the last fix; the same fields as review
-//   seal   the engine hashes the pictures the last pass reviewed (a code step, src/steps.mjs design.seal)
+//   seal   the engine hashes the pictures the last pass reviewed (a code step, src/steps.mjs design.seal); where helpers captured
+//          the screens, the captures are that set (design.captured), else the pictures the draw step named
 // A question about a look is refused unless the run holds the brief, the board and a seal whose hashes hold every picture of the
 // question. A picture changed after the review has another hash, so it needs a new review. Pure, except sealReview (it keeps files).
 import { createHash } from 'node:crypto';
@@ -310,7 +311,9 @@ export function sealReview(db, { dir, outputs, ticket, run, runbook }) {
   const draw = partOf(outputs, 'draw');
   const direction = String(draw.direction ?? rev.direction ?? 'direction').slice(0, 60);
   const back = why => sendBack(db, at, why);
-  const drawn = list(draw.pictures), reviewed = list(rev.reviewed);
+  // A pass that read captures (design.captured, set by the engine) covers that scripted set; else each picture the draw step made.
+  const captured = list(rev.captured);
+  const drawn = captured.length ? captured : list(draw.pictures), reviewed = list(rev.reviewed);
   const hash = p => keep(db, dir, p)?.hash ?? null;
   const reviewedHash = reviewed.map(hash), drawnHash = drawn.map(hash);
   const gone = reviewed.filter((_, i) => !reviewedHash[i]);

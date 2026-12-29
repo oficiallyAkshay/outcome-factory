@@ -27,7 +27,8 @@ const DONE = 'RESULT: {"status":"done","result":"drew it","design":{"direction":
 
 test('planFan gives the style helper and one helper for each screen, each in its own folder', () => {
   const { nodes } = planFan('design.draw', { outputs: outputs() });
-  assert.deepEqual(nodes.map(n => [n.id, n.after, n.keeps, n.model, n.minutes]), [
+  const helpers = nodes.filter(n => n.task);
+  assert.deepEqual(helpers.map(n => [n.id, n.after, n.keeps, n.model, n.minutes]), [
     ['style', [], ['.report/design/shared'], 'sonnet', 10],
     ['draw:home', ['style'], ['.report/design/home'], 'sonnet', 20],
     ['draw:list', ['style'], ['.report/design/list'], 'sonnet', 20],
@@ -142,7 +143,8 @@ process.stdout.write(${JSON.stringify(`${DONE}\n`)});
   const out = await agent.run({ db, run: 'D#1', runbook: RUNBOOK, step: DRAW, ticket: db.ticket('D'), outputs: outputs() });
   const got = JSON.parse(readFileSync(log, 'utf8'));
   assert.equal(got.mode, 0o600);
-  assert.deepEqual(got.fan.nodes.map(n => n.id), ['style', 'draw:home', 'draw:list', 'draw:set']);
+  assert.deepEqual(got.fan.nodes.filter(n => !n.optional).map(n => n.id), ['style', 'draw:home', 'draw:list', 'draw:set']);
+  assert.deepEqual(got.fan.mainAfter, ['style', 'draw:home', 'draw:list', 'draw:set']);
   assert.equal(got.fan.scope, 'D#1');
   assert.match(got.fan.nodes[0].prompt, /one of several helpers[\s\S]*write the shared style/);
   assert.match(got.prompt, /brings the folder \.report\/design back by itself/);

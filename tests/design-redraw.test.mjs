@@ -16,6 +16,7 @@ import { cliAgent } from '../adapters/agent/cli.mjs';
 import { PLACE } from '../adapters/agent/remote.mjs';
 import { judgeReview, sealReview, redrawOf } from '../src/design-gate.mjs';
 import { noHooks } from './fixtures/no-hooks.mjs';
+import { fakeCapture, shotOf } from './fixtures/fake-capture.mjs';
 
 noHooks({ before, after });
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -31,9 +32,11 @@ const fail = (...faults) => ({ pass: false, reviewed: ['a.png', 'b.png'], faults
 const at = (screen, what) => ({ screen, fault: what });
 const line = design => `RESULT: ${JSON.stringify({ status: 'done', result: 'ok', design })}`;
 const ASK = `RESULT: ${JSON.stringify({ status: 'blocked', result: 'Which look do you pick?', suggestion: 'Quiet', evidence: ['review passed'], choices: [
-  { label: 'Quiet', description: 'A calm board with few lines.', image: 'a.png' }, { label: 'Loud', description: 'A dense board with bold bands.', image: 'b.png' }] })}`;
+  { label: 'Quiet', description: 'A calm board with few lines.', image: shotOf('home') }, { label: 'Loud', description: 'A dense board with bold bands.', image: shotOf('list') }] })}`;
 
 const kindOf = p => {
+  if (/You are one of several checkers/.test(p)) return 'check';
+  if (/You are the judge/.test(p)) return 'judge';
   if (/Your task: write the shared style/.test(p)) return 'style';
   const screen = /Your task: (?:draw|mend) one screen\.[\s\S]*?Screen: \S+ \((\w+)\)\./.exec(p);
   return screen ? `draw:${screen[1]}` : /index\/design-(\w+)\.md/.exec(p)?.[1];
@@ -51,14 +54,14 @@ function rig({ reviews = [PASS], finals = [PASS], runbook = RUNBOOK, on = () => 
     const kind = kindOf(o.input);
     calls.push({ kind, prompt: o.input });
     await on(kind, o.input);
-    if (kind === 'style' || kind.startsWith('draw:')) return 'done';
+    if (kind === 'style' || kind === 'check' || kind === 'judge' || kind.startsWith('draw:')) return 'done';
     if (kind === 'brief') return line(BRIEF);
     if (kind === 'draw') return line(DRAW);
     if (kind === 'review') return line(next(reviews, kind));
     if (kind === 'final') return line(next(finals, kind));
     return ASK;
   };
-  const agent = cliAgent({ cmd: 'fake-agent', output: 'text', cwd: dir, home: HOME, run }, { stateDir: tmp() });
+  const agent = cliAgent({ cmd: 'fake-agent', output: 'text', cwd: dir, home: HOME, run, capture: fakeCapture }, { stateDir: tmp() });
   const adapters = { agent, tracker: local({ db }) };
   const once = () => runJob(db, { run: 'D#1', runbook, ticket: db.ticket('D'), adapters, code: builtins(adapters).code });
   const go = async () => { let r; for (let i = 0; i < 12; i++) { r = await once(); if (db.openQuestion('D') || r.state !== 'waiting') break; } return r; };
@@ -209,14 +212,15 @@ process.stdout.write(${JSON.stringify(`${line(DRAW)}\n`)});
   db.addEntry({ ticket: 'D', kind: 'instruction', key: 'redo:D#1:design/judged:1', body: { text: 'x' } });
   await go();
   const got = JSON.parse(readFileSync(log, 'utf8'));
-  assert.deepEqual(got.fan.nodes.map(n => n.id), ['draw:home', 'draw:list']);
+  const drew = got.fan.nodes.filter(n => n.id.startsWith('draw:'));
+  assert.deepEqual(drew.map(n => n.id), ['draw:home', 'draw:list']);
   assert.ok(got.fan.nodes.every(n => !('bring' in n)));
 
   const far = join(root, 'far');
   sh(root, 'clone', '-q', origin, far);
   const run = prompt => { for (const c of prompt.matchAll(/`(git (?:fetch|restore|archive) [^`]+)`/g)) execFileSync('sh', ['-c', c[1]], { cwd: far }); };
   const read = name => readFileSync(join(far, '.report/design', name), 'utf8');
-  for (const node of got.fan.nodes) {
+  for (const node of drew) {
     run(node.prompt);
     const id = node.id.slice('draw:'.length);
     assert.equal(read(`${id}/index.html`), `${id} old`);
