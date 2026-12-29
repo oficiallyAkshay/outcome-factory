@@ -399,7 +399,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
   const labelOf = labeler(db); // a step's runbook label
   const record = id => { const r = db.runRecord(id); return r && { ...r, steps: r.steps.map(x => ({ ...x, label: labelOf(x.run, x.id) })) }; };
   // `changes`: { on, fault, reading } of the `changes` memory change (bin/of.mjs passes its trial guard); off by default, as it ships.
-  const watcher = createWatcher(db, { answer: () => throughputNow(), ...stream, log, label: labelOf, view: rows => placed(rows.map(t => db.ticket(t.id) ?? t)), changes: changes && { ...changes, rows: () => placedAll() } });
+  const watcher = createWatcher(db, { answer: () => throughputNow({ fresh: false }), ...stream, log, label: labelOf, view: rows => placed(rows.map(t => db.ticket(t.id) ?? t)), changes: changes && { ...changes, rows: () => placedAll() } });
   let root = null; // the real page folder, chosen on each page load: a new version installed meanwhile never mixes into one load
   const layout = (lanes, slots, pools, side, order) => ({ ...layoutOf(lanes, slots, pools, order), ...(side && { side }) });
   let L = layout(lanes, slots, pools, sideJobs, laneOrder);
@@ -1855,7 +1855,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     ratesMemo = { at, rates: ratesOf(runs, null) };
     return ratesMemo.rates;
   };
-  async function throughputNow() {
+  async function throughputNow({ fresh = true } = {}) {
     const ctx = placeCtx(), at = Date.now();
     if (!ctx.throughput) {
       const { B, all } = ctx, rates = ratesNow(), hours = rates.hours;
@@ -1872,7 +1872,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       ctx.throughput = { p, rates, pace: throughputPace(all, finished, at, hours), selfFiled: filedWhileJudging(all, runs, at), finishedOutcomes: done };
     }
     const { p, rates, pace, selfFiled, finishedOutcomes: finishedFacts } = ctx.throughput, { spans, streams, ...rest } = p;
-    if (live) try { publish({ meters: await machine.read() }); } catch {}
+    if (live && fresh) try { publish({ meters: await machine.read() }); } catch {} // the stream's own read takes the meters as kept: it starts no process
     const m = facts().meters ?? {}, perHour = rates.unitsPerHour ?? UNITS_PER_HOUR;
     // turns: always empty. No ticket waits for a turn now, and an older page still reads the field.
     const { B, all } = placeCtx(), lanesNow = listed(L.lanes, order).map(l => ({ id: l.id, name: nameOf(l), slots: l.slots }));
