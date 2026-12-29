@@ -99,7 +99,8 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 const until = async (fn, what) => { for (let i = 0; i < 1200; i++) { const v = await fn(); if (v) return v; await sleep(50); } throw new Error(`never: ${what}`); };
 const group = pid => { try { process.kill(-pid, 'SIGKILL'); } catch {} };
 const ended = p => new Promise(ok => { if (!p || p.exitCode !== null || p.signalCode) { if (p?.pid) group(p.pid); return ok(); } p.once('exit', () => { group(p.pid); ok(); }); try { p.kill('SIGKILL'); } catch { ok(); } });
-const getJson = async url => (await fetch(url)).json();
+// Chrome closes an idle keep-alive socket of its debugging port at any moment; a read that lands on one is sent again on a new socket.
+const getJson = async url => { for (let i = 0; ; i++) { try { return await (await fetch(url, { headers: { connection: 'close' } })).json(); } catch (e) { if (i >= 3) throw e; await sleep(100); } } };
 const pagesOf = async () => (await getJson(`${httpBase}/json/list`)).filter(t => t.type === 'page');
 function client(url) {
   const ws = new WebSocket(url), waiting = new Map(); let n = 0;
@@ -150,7 +151,7 @@ test('a run that ends has no tab left, pop-up and page that asks to stay include
     // A Chrome that has just started can lose the first click (measured on GitHub's Mac: no pop-up in 6 seconds, the second click opened one at once).
     let last = 0;
     await until(async () => { if (keeper.registry.mineOf('run-end').length >= 2) return true; if (Date.now() - last > 2000) { last = Date.now(); await mine.eval('document.getElementById("p").click()'); } return false; }, 'the pop-up opens as the run\'s');
-    assert.ok((await pagesOf()).some(t => t.url.endsWith('/pop')), 'the browser lists the pop-up');
+    await until(async () => (await pagesOf()).some(t => t.url.endsWith('/pop')), 'the browser lists the pop-up'); // a pop-up is known to the keeper before its address loads
     const out = await keeperOrder(keeper, 'end', { runId: 'run-end' });
     assert.equal(out.tabsLeft, 0);
     await until(async () => !(await pagesOf()).some(t => keeper.registry.ownerOf(t.id) === 'run-end'), 'its tabs close');
