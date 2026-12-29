@@ -150,7 +150,8 @@ test('a run that ends has no tab left, pop-up and page that asks to stay include
     // A Chrome that has just started can lose the first click (measured on GitHub's Mac: no pop-up in 6 seconds, the second click opened one at once).
     let last = 0;
     await until(async () => { if (keeper.registry.mineOf('run-end').length >= 2) return true; if (Date.now() - last > 2000) { last = Date.now(); await mine.eval('document.getElementById("p").click()'); } return false; }, 'the pop-up opens as the run\'s');
-    assert.ok((await pagesOf()).some(t => t.url.endsWith('/pop')), 'the browser lists the pop-up');
+    // The registry counts the pop-up as soon as its tab exists; its address shows in the list a moment later (a slow runner read it still blank).
+    await until(async () => (await pagesOf()).some(t => t.url.endsWith('/pop')), 'the browser lists the pop-up');
     const out = await keeperOrder(keeper, 'end', { runId: 'run-end' });
     assert.equal(out.tabsLeft, 0);
     await until(async () => !(await pagesOf()).some(t => keeper.registry.ownerOf(t.id) === 'run-end'), 'its tabs close');
