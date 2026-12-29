@@ -1879,18 +1879,42 @@
         }
       }
     },
+    "/api/check-presses/{id}/sent": {
+      "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" }, "description": "The press id." }],
+      "put": {
+        "summary": "The front process stores the time it sent the answer of a press. Owner only.",
+        "security": [{ "bearer": [] }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["at"], "properties": { "at": { "type": "integer", "description": "ms since the epoch." } } } } } },
+        "responses": {
+          "200": { "description": "Stored.", "content": { "application/json": { "schema": { "type": "object" } } } },
+          "401": { "description": "Missing or wrong token.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "404": { "description": "No such press.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
+    "/api/check-presses/lost": {
+      "post": {
+        "summary": "The front process stores a check request it cut or refused as a press that ended lost. Owner only.",
+        "security": [{ "bearer": [] }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["outcome", "line"], "properties": { "outcome": { "type": "string" }, "line": { "type": "integer" }, "got": { "type": "integer", "description": "When the front process got the request." }, "sent": { "type": "integer", "description": "When it cut or refused it." }, "why": { "type": "string" } } } } } },
+        "responses": {
+          "200": { "description": "Stored: the press id.", "content": { "application/json": { "schema": { "type": "object" } } } },
+          "400": { "description": "No outcome or line.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "401": { "description": "Missing or wrong token.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
     "/api/tickets/{id}/lines/{line}/check": {
       "parameters": [
         { "name": "id", "in": "path", "required": true, "schema": { "type": "string" }, "description": "The outcome id." },
         { "name": "line", "in": "path", "required": true, "schema": { "type": "string" }, "description": "The Done-when line: its number from 1, or its key." }
       ],
       "post": {
-        "summary": "Check one unmet, unlocked proof now. Code reads a command proof with a number target on the engine Mac at once; any other proof is queued, and the next tick starts the proof check run for it, in a paused or full work stream too. The check-in is stored manual: it is shown, never counts for or against the target, files nothing and moves no schedule. A line the outcome's pending check already holds is read by that check and counts as usual. With { count: true } the reading counts as a scheduled one does: it can meet the target, a bad one resets a held count, the check-in says who asked (by owner), and no schedule moves. A code reading is stored and judged at once; any other proof is queued and read by a proof check run that counts it as usual. Only the owner asks for it (a build session gets 403), and a second press while one is queued or runs is 409 busy.",
+        "summary": "Check one unmet, unlocked proof now. The press is stored and answered at once with 202, for a proof code reads and for one an agent reads; the read then runs in the background (5 minutes at most for a command) and the press ends with its value, or unread with its reason. A second press on a line whose press has not ended joins it and starts no second read. Without count the check-in is stored manual: it is shown, never counts for or against the target, files nothing and moves no schedule. With count it counts as a scheduled reading does.",
         "security": [{ "bearer": [] }],
         "requestBody": { "required": false, "content": { "application/json": { "schema": { "type": "object", "properties": { "count": { "type": "boolean", "description": "True: the reading counts. False or none: it is shown and counts for nothing." } } } } } },
         "responses": {
-          "200": { "description": "Code read it: read code, and the line's proof view, the manual check-in the last of its checkIns (a counted check: its check-in counts and says by owner).", "content": { "application/json": { "schema": { "type": "object", "required": ["read", "proof"], "properties": { "read": { "const": "code" }, "proof": { "description": "The same view GET .../proof gives." } } } } } },
-          "202": { "description": "Queued for a proof check run, or held by the outcome's pending check (code then reads nothing): read queued, and the line's proof view, its next check running.", "content": { "application/json": { "schema": { "type": "object", "required": ["read", "proof"], "properties": { "read": { "const": "queued" }, "proof": { "description": "The same view GET .../proof gives." } } } } } },
+          "202": { "description": "The press is stored: read code (a background read now runs) or queued (a proof check run reads it, or the outcome's pending check does), the press id, whether it joined a press that had not ended, and the line's proof view.", "content": { "application/json": { "schema": { "type": "object", "required": ["read", "press", "joined", "proof"], "properties": { "read": { "enum": ["code", "queued"] }, "press": { "type": "string", "description": "The press record id (also in the x-press header)." }, "joined": { "type": "boolean" }, "proof": { "description": "The same view GET .../proof gives." } } } } } },
           "400": { "description": "count is not true or false.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "401": { "description": "Missing or wrong token.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "403": { "description": "code owner_only: a build session asked for a check that counts.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
