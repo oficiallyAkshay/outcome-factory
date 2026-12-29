@@ -54,9 +54,10 @@ jobs:
           if git ls-remote --exit-code --tags origin "refs/tags/$v" >/dev/null; then echo "$v already tagged; nothing to release"; exit 0; fi
           npm version "$ver" --no-git-tag-version --allow-same-version >/dev/null # the package carries its release version
           printf '{"repo":"%s"}\n' "$GITHUB_REPOSITORY" > release.json # tells the installed engine where its updates come from
-          npm pack
           notes_rc=0
-          node scripts/release-notes.mjs --repo "$GITHUB_REPOSITORY" --version "$ver" "${tagv[@]}" || notes_rc=$? # release-notes.md, notes.json, held.json, notes-assets/; a refused Linear key fails the step after the release is made
+          node scripts/release-notes.mjs --repo "$GITHUB_REPOSITORY" --version "$ver" "${tagv[@]}" || notes_rc=$? # release-notes.md, notes.json, held.json, notes-assets/ and notes/ (the feed and each entry's svg, packed below); a refused Linear key fails the step after the release is made
+          if [ ! -f notes/notes.json ]; then echo "the notes could not be made: nothing is published"; exit 1; fi # a picture that cannot be read stops the release here
+          npm pack # after the notes: the package holds the feed and every picture
           # The Mac app has its own release (tag "app"). App builds that read releases/latest/download/... still find it,
           # and so does the README download link: carry the files over.
           shopt -s nullglob; mkdir -p mac

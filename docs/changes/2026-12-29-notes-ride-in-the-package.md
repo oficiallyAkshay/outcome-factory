@@ -1,0 +1,1 @@
+The release now makes the What's new notes before it packs, so the package holds the notes feed and the svg of every entry in it; `GET /api/notes` answers from the package with no network, only for versions up to the installed one, and each entry has a new field `svg`. A picture that cannot be read stops the release and names its note. The picture route stays for older apps.
