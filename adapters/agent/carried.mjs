@@ -41,10 +41,33 @@ export async function carryTarget({ own, closed, carryRepo, at = 'origin', pictu
   return pictures && own ? at : null;
 }
 
+// Which of a run's hidden files go along. A design run that redraws keeps one folder for each round (.report/design3 ... design19), and
+// every old round going along made the set pass CARRIED_MAX, so the step waited for a slot of this machine (live, 2026-12-29: 19 rounds,
+// 212 MB; the current drawings were 3 MB). Taken: each file the text names (`named`: the stored step outputs and the current
+// instruction, searched for the path) and the newest round of each numbered folder, with every file in no numbered folder. Older rounds
+// stay here. Still over `max`: the oldest rounds go first; a named file never does. Returns { take, left } (paths).
+export const ROUND = /^(.*?\/[A-Za-z_-]*?)(\d+)(?=\/)/;
+export function chooseCarried({ paths, dir, named = '', max = CARRIED_MAX, size = p => { try { return statSync(join(dir, p)).size; } catch { return 0; } } }) {
+  const list = [...new Set(paths)].sort(), text = String(named), isNamed = p => text.includes(p);
+  const round = p => { const m = ROUND.exec(p); return m ? { key: m[1], n: Number(m[2]) } : null; };
+  const newest = new Map();
+  for (const p of list) { const r = round(p); if (r) newest.set(r.key, Math.max(newest.get(r.key) ?? -1, r.n)); }
+  const take = [], left = [];
+  for (const p of list) { const r = round(p); (isNamed(p) || !r || newest.get(r.key) === r.n ? take : left).push(p); }
+  let total = take.reduce((n, p) => n + size(p), 0);
+  const order = take.filter(p => !isNamed(p)).sort((a, b) => (round(a)?.n ?? Infinity) - (round(b)?.n ?? Infinity));
+  for (const p of order) {
+    if (total <= max) break;
+    total -= size(p); take.splice(take.indexOf(p), 1); left.push(p);
+  }
+  return { take, left: left.sort() };
+}
+
 // What the job is told. `at`: the name of the remote in its checkout (origin).
-export const carriedNote = (ref, paths, at = 'origin') => `\nFiles of this run that git does not hold are ready for you: ${paths.length === 1 ? paths[0] : `${paths.length} files in ${topFolders(paths).join(' and ')}`}. ` +
+export const carriedNote = (ref, paths, at = 'origin', left = []) => `\nFiles of this run that git does not hold are ready for you: ${paths.length === 1 ? paths[0] : `${paths.length} files in ${topFolders(paths).join(' and ')}`}. ` +
   `Before you read one of them, bring them into your working folder with these two commands, from its top folder: \`git fetch -q ${at} ${ref}\` and then \`git restore --overlay --source=FETCH_HEAD --worktree -- ${topFolders(paths).join(' ')}\`. ` +
-  'They are not your work: never add one of them to a commit of your work.\n';
+  'They are not your work: never add one of them to a commit of your work.\n' +
+  (left.length ? `${left.length} files of older rounds (${topFolders(left).join(', ')}) stayed on the engine machine; ask for one by name if you need it.\n` : '');
 
 // The line of a failed push that says why: git's first line only names the command.
 function faultLine(e) {
