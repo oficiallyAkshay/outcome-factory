@@ -10,7 +10,7 @@ const T = (id, o = {}) => ({ id, source: 't', title: id, job: 'build', ...o });
 const rng = seed => () => (seed = (seed * 1664525 + 1013904223) % 4294967296) / 4294967296;
 
 test('held-rows: after 5000 replayed changes, the rows the stream sent equal a full read', async () => {
-  let t = 1_000_000;
+  let t = 1_000_000; const realNow = Date.now; Date.now = () => t;
   const db = open(':memory:', { now: () => t, log: () => {} });
   const rand = rng(7), pick = a => a[Math.floor(rand() * a.length)];
   const goals = ['G-1', 'G-2', 'G-3'];
@@ -54,7 +54,7 @@ test('held-rows: after 5000 replayed changes, the rows the stream sent equal a f
       try { pick(ops)(); } catch (e) { errs[e.message.slice(0, 60)] = (errs[e.message.slice(0, 60)] ?? 0) + 1; }
       if (i % 50) continue;
       let want, diff = 0;
-      for (const until = Date.now() + 3000; Date.now() < until;) {
+      const rn = realNow; for (const until = rn() + 3000; rn() < until;) {
         want = await full();
         diff = want.filter(r => JSON.stringify(r) !== JSON.stringify(held.get(r.id))).length + (held.size - want.length > 0 ? held.size - want.length : 0);
         if (!diff) break;
@@ -65,5 +65,5 @@ test('held-rows: after 5000 replayed changes, the rows the stream sent equal a f
     }
     console.log(JSON.stringify({ errs, resets, ids: ids.length, runs: runs.length, size: held.size }));
     assert.equal(bad, 0);
-  } finally { ac.abort(); await pump; await new Promise(r => srv.close(r)); }
+  } finally { ac.abort(); await pump; await new Promise(r => srv.close(r)); Date.now = realNow; }
 });
