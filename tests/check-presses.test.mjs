@@ -27,7 +27,7 @@ const call = (port, path, { method = 'POST', body } = {}) => new Promise((ok, no
   });
   req.on('error', no); req.end(body);
 });
-const until = async (f, ms = 20_000) => { const t = Date.now(); while (!f()) { if (Date.now() - t > ms) throw new Error('timed out waiting'); await new Promise(r => setTimeout(r, 20)); } };
+const until = async (f, ms = 20_000) => { const t = Date.now(); while (!(await f())) { if (Date.now() - t > ms) throw new Error('timed out waiting'); await new Promise(r => setTimeout(r, 20)); } };
 const ticket = (db, command) => { db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'Desk goal', body: '## Done when\n- Free disk stays over 10 percent [disk]' }); db.setTypedProof('G', 1, proofOf(command)); filed(db, 'G'); };
 
 async function rig({ command, silentMs, probeMs = 50, api = {} } = {}) {
@@ -35,12 +35,13 @@ async function rig({ command, silentMs, probeMs = 50, api = {} } = {}) {
   ticket(db, command);
   const real = createApi(db, { token: TOKEN, ...api });
   let hold = null; // a request the front cut reaches no one
-  const wrapped = createServer((req, res) => { if (hold) hold.then(() => { if (!req.socket.destroyed) real.emit('request', req, res); }); else real.emit('request', req, res); });
+  const held = []; // the requests kept back: released only once the front has closed each of them
+  const wrapped = createServer((req, res) => { if (hold) { held.push(req); hold.then(() => { if (!req.socket.destroyed) real.emit('request', req, res); }); } else real.emit('request', req, res); });
   await listen(wrapped, [socket]);
   const front = createFront({ socket, token: TOKEN, db: file, everyMs: 20, minGapMs: 0, silentMs, probeMs, log: () => {} });
   await listen(front, [0, '127.0.0.1']);
   front.start();
-  return { db, dir, port: front.address().port, hold: () => { let go; hold = new Promise(r => { go = r; }); return () => { hold = null; go(); }; },
+  return { db, dir, cutClosed: () => held.length > 0 && held.every(q => q.socket.destroyed), port: front.address().port, hold: () => { let go; hold = new Promise(r => { go = r; }); return () => { hold = null; go(); }; },
     async stop() { const closed = new Promise(ok => front.close(ok)); wrapped.close(); real.close(); front.closeAllConnections?.(); wrapped.closeAllConnections?.(); await closed; db.close(); rmSync(dir, { recursive: true, force: true }); } };
 }
 
@@ -72,13 +73,15 @@ test('a press the front process cuts leaves a lost record that resets both count
     const release = r.hold();
     const cut = await call(r.port, '/api/tickets/G/lines/1/check');
     assert.equal(cut.status, 503, 'the front cut the request');
+    await until(() => r.cutClosed()); // the engine must see the cut request closed before it is let through, or it would read it as a press
     release();
     await until(() => pressesOf(r.db).some(p => p.end?.kind === 'lost'));
     const lost = pressesOf(r.db).find(p => p.end.kind === 'lost');
     assert.deepEqual([lost.outcome, lost.line, lost.front.got > 0, lost.front.sent >= lost.front.got], ['G', 1, true, true]);
     assert.match(lost.end.reason, /front process/);
     assert.deepEqual(pressCounts(pressesOf(r.db)), { started: 0, ended: 0 }, 'a lost press resets');
-    // the next good press counts again from 1
+    // the next good press counts again from 1, once the front has heard the engine answer again
+    await until(async () => (await call(r.port, '/api/version', { method: 'GET' })).status === 200);
     const good = await call(r.port, '/api/tickets/G/lines/1/check');
     assert.equal(good.status, 202);
     await until(() => pressesOf(r.db).every(p => p.end));
