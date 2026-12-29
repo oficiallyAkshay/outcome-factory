@@ -1,6 +1,7 @@
 // The end checks of a step (src/end-checks.mjs): each entry of the one ordered list, on its own, and the walk of the list.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { open } from '../src/db.mjs';
 import { END_CHECKS, walkEndChecks, GO, back, fail, end } from '../src/end-checks.mjs';
 import { parseResult } from '../adapters/agent/result.mjs';
@@ -86,6 +87,17 @@ test('seenRead: a build whose changed files draw nothing is not asked for screen
   const { c } = mk({ adapters: { github: { changedFiles: async () => ['README.md'] } } });
   assert.deepEqual(await entry('seenRead')(c), GO);
   assert.equal(c.seen, null);
+});
+
+test('seenRead: a design run is asked for screenshots of the built app from its build, never before', async () => {
+  const design = JSON.parse(readFileSync(new URL('../template/runbooks/design.json', import.meta.url), 'utf8'));
+  const seenAt = async id => {
+    const { c } = mk({ runbook: design, step: design.steps.find(s => s.id === id), adapters: { github: { changedFiles: async () => ['web/page.html'] } } });
+    await entry('seenRead')(c);
+    return c.seen;
+  };
+  for (const id of ['brief', 'draw', 'review', 'final', 'ask']) assert.equal(await seenAt(id), null, id);
+  assert.ok((await seenAt('build'))?.lacks.length, 'the build still owes them');
 });
 
 test('seenBuild: a seen change without its screenshots is sent back each time, the last a fresh try, then fails', () => {

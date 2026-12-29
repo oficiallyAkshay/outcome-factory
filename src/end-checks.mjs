@@ -164,6 +164,8 @@ async function noRunFolderFiles(c) {
 async function seenRead(c) {
   const { db, run, step, out, ticket, adapters } = c;
   c.seen = null;
+  // A design run builds after its pictures are approved: a step before the build has no built app to show, whatever the branch holds.
+  if (isDesign(c.runbook) && laterSteps(c).some(x => x.id === 'build')) return GO;
   const gave = db.runInputs(run).some(i => i.step === step.id && i.role === 'screens');
   const pushAt = doneAgent(c) && out.noChange !== true && !Array.isArray(out.findings) ? pushAfter(c) : null;
   if (!pushAt) return GO;
