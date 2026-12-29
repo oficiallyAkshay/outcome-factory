@@ -4923,6 +4923,7 @@
                   "properties": {
                     "at": { "type": "integer", "description": "When it was read, in ms." },
                     "paused": { "description": "The pause reason, or false." },
+                    "home": { "type": "object", "description": "What the Home page takes from the board, the slots, the work streams, the questions and the meters: `urgent` (id, title, state), `busy` (ticket, stream, outcome title, minutes), `slots`, `paused`, `streams` (id, name, slots, questions, signs, ideas), `units` and `credit` left. Under 50 KB at ten times today's board." },
                     "rates": { "type": "object", "description": "The slot hours per ticket of each job and the usage units per agent-hour, measured on the last 7 days, with which of them are measured and not fixed." },
                     "streams": {
                       "type": "array",
