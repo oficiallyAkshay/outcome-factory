@@ -1,0 +1,1 @@
+A live check a build words as a statement, such as the page shows the new order, is now read as a question and no longer stops the step. A live check that asks for a step to do still goes back once, and ends with its own cause code, `live-step-handed`.

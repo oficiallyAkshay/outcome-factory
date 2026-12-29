@@ -21,7 +21,8 @@ import { keptNotes } from './notes.mjs';
 import { needsOf, BROWSER_NEED } from '../../src/needs.mjs';
 import { findingsOf, countOf, keyOf, brief as refusedBrief, stopReason } from '../../src/refused-push.mjs';
 import { failsOnPlace, nonFastForward, pushCheckFaults, PUSHFAULTS, CELLSAVE } from './cells.mjs';
-import { cellRunner, jobSheet, remoteOf, remoteCall, isPoolShark, remoteNote, homeNote, commitNote, jobMinutes, jobThere, jobAsk, jobState, stopJob, REMOTE_GRACE, jobRepos, saveLead, dropUnfinished, picturesCommit, liftPictures, hiddenPictures, needsNote, PLACE, LEFT, RECEIVER, DIRECT, RECEIVER_DOWN, REWRITE_WHY, PACKTRY, PACK_TRIES } from './remote.mjs';
+import { cellRunner, jobSheet, remoteOf, remoteCall, isPoolShark, remoteNote, homeNote, commitNote, jobMinutes, jobThere, jobAsk, jobState, stopJob, REMOTE_GRACE, jobRepos, saveLead, dropUnfinished, picturesCommit, liftPictures, hiddenPictures, needsNote, PLACE, LEFT, RECEIVER, DIRECT, RECEIVER_DOWN, REWRITE_WHY, PUSH_BEHIND, PACKTRY, PACK_TRIES } from './remote.mjs';
+import { isAway as awayHost, keptHost, farKey, cellIdOf } from '../hosts.mjs';
 import { pushGuard, guardBin, heldPush, addSecretNames } from './push-guard.mjs';
 import { landsLater, onlyLands, designsOnly, landTo, currentLanding, LAND_MARK, LAND_LIMIT_MS } from '../../src/landing-step.mjs';
 import { spillVars } from './public-gate.mjs';
@@ -560,7 +561,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       // counts no failed try; an app that is down tries again later. A ticket that names no app never meets the check.
       const checkIn = db?.kv && ticket?.id && runId && (signIn ?? (cfg.browser?.apps ? signInOf(db, { browser: () => cfg.browser, stateDir: stateDir }) : null));
       // A run placed on the other Mac meets the check there, with the cookies of that Mac (src/receiver-browser.mjs); this one would look with the engine Mac's.
-      const placedOther = !!far && !!db?.kv && !!runId && db.kv(`${PLACE}${runId}`) === 'remote';
+      const placedOther = !!far && !!db?.kv && !!runId && keptHost(db.kv(`${PLACE}${runId}`)) === farKey();
       if (checkIn && !placedOther) { const stop = await checkIn.start({ run: runId, step, ticket }); if (stop) throw stop; }
       // The newest saved entry of the ticket: the branch, the kept files and a handover come back with it (./resume.mjs).
       const note = async moved => { const text = oldHistoryLine(moved), key = `old-history:${runId}`; db?.addEntry?.({ ticket: ticket.id, kind: 'note', key, body: { text } }); };
@@ -634,7 +635,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       let at = far && db && runId ? String(db.kv(`${PLACE}${runId}`) ?? '') : '';
       // A step placed on the other machine or a Railway cell that finds, before the send, that it cannot go there: the run failed on that
       // place and goes to the next one by the rule (./cells.mjs moveOn), with no try charged. null: the run holds no place away, so the step goes on here.
-      const local = reason => (at === 'remote' || at.startsWith('burst:') ? moveOn(db, runId, reason, far) : null);
+      const local = reason => (awayHost(keptHost(at)) ? moveOn(db, runId, reason, far) : null);
       // A run in a local slot sends its step to the job receiver of this machine (remoteSlots.receiver), as a run placed elsewhere sends
       // it there. The engine starts the step itself when only it can: the ticket or the step needs a thing by name (the signed-in browser,
       // the board data), it runs only here (a side job, a proof check, a review), it goes on in a session on this machine, its branch must be rewritten, or the receiver failed it.
@@ -651,7 +652,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       // What the agent is told each place has: the fixed names and what the machine's own sheet says now (src/sheets.mjs farHas).
       const live = far && db?.sheetRows ? { ...far, has: farHas(db, far) } : far;
       const seen = via ? { ...live, has: { ...live.has, other: [] } } : live, kindAt = via ? 'other' : kindOf(at);
-      const canSend = (!!via || at === 'remote' || at.startsWith('burst:')) && !ownOnly && limitMs(step) <= far.timeoutMin * 60_000;
+      const canSend = (!!via || awayHost(keptHost(at))) && !ownOnly && limitMs(step) <= far.timeoutMin * 60_000;
       // The facts of the try a send opens (src/tries.mjs).
       const tryFacts = () => { try { return { run: runId, step: step.id ?? '', ticket: ticket?.id ?? null, needs: [...new Set([...repoNeeds, ...needsOf(db, ticket, far && { ...far, ...placeNeeds() })])], hash: inputsHash(db, ticket) }; } catch { return { run: runId, step: step.id ?? '', ticket: ticket?.id ?? null }; } };
       // The rule files the runbook names by their place on this machine (the pins folder): filled here and sent with the job
@@ -683,12 +684,12 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       if (shots) { const wait = local(shots); why(db, runId, ticket, shots); if (wait) throw wait; }
       const placed = canSend && !pack?.reason && !notes?.reason && !shots;
       // A burst cell (adapters/agent/railway.mjs): the same job runner sends the job to that cell's address (--host).
-      const host = placed && at.startsWith('burst:') ? burstCells(db).find(c => c.id === at.slice('burst:'.length))?.url ?? null : null;
+      const host = placed && cellIdOf(at) !== null ? burstCells(db).find(c => c.id === cellIdOf(at))?.url ?? null : null;
       // A step for a burst cell that is gone or held by another run is sent nowhere: with no address the job runner would send it to
       // the other machine, over its limit and in no cell (live, 2026-12-22). The run loses its place and is placed again.
-      if (placed && at.startsWith('burst:') && (!host || cellGone(db, runId))) {
+      if (placed && cellIdOf(at) !== null && (!host || cellGone(db, runId))) {
         leaveFar(db, runId);
-        throw Object.assign(new Error(`the burst cell ${at.slice('burst:'.length)} is gone or held by another run, so the step is placed again`), { kind: 'transient', remote: true, retryAt: db.now() });
+        throw Object.assign(new Error(`the burst cell ${cellIdOf(at)} is gone or held by another run, so the step is placed again`), { kind: 'transient', remote: true, retryAt: db.now() });
       }
       const homeBranch = placed && !dir && !wt && far.homeDir ? await homeDefault(far.homeDir) : null;
       // A repository archived on GitHub is read only: its branch can never go out, so the step runs here (live, 2026-12-22: an outcome review broke 4 times alike on the refused push).
@@ -737,7 +738,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       // only now that it is placed here: a step elsewhere gets that machine's keys. An unreadable vault fails the step with its name.
       const vaultEnv = away ? {} : await vaultFor(runId);
       if (guard && Object.keys(vaultEnv).length) addSecretNames(guard, Object.keys(vaultEnv));
-      const tried = db && runId ? openTry(db, { ...tryFacts(), machine: machineOf(away, at.startsWith('burst:') ? at.slice('burst:'.length) : null) }) : null;
+      const tried = db && runId ? openTry(db, { ...tryFacts(), machine: machineOf(away, cellIdOf(at)) }) : null;
       const inTry = async (vars, account) => {
         const temp = runId && !away ? runTmpVars({ dir: makeRunTmp(runId), folder: toolFolder }) : null;
         if (db && runId) { try { db.noteRun(runId, { agent: preset }); } catch {} } // the run keeps which agent holds its steps (the ticket's now.holder)
@@ -793,7 +794,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
             try { got = await call(`${sent}${pack?.text ?? ''}${notes?.how === 'in prompt' && away && !away.bare ? notes.text : ''}${carried?.ref && away && !away.bare ? carriedNote(carried.ref, carried.paths, carryAt) : ''}${cfg.factsText?.(step.facts, { db, ticket: ticket?.id, settings: { remoteSlots: far, burst: cfg.burst, model: cfg.model, models: cfg.models, promptBudget: cfg.promptBudget } }) ?? ''}\nThis request: run ${runId}${lost?.n ? `, try ${lost.n + 1}` : ''}.${away.bare ? homeNote(needsNote(seen, kindAt)) : remoteNote(away.branch, jobMinutes(limitMs(step), far.timeoutMin), needsNote(seen, kindAt))}${again ? commitNote(away.branch) : ''}`, opts); if (away.via) { db.kvDelete(RECEIVER_DOWN); healed(db, 'receiver'); } else farWorked(db, runId); db.kvDelete(`${LEFT}${runId}`); db.kvDelete(noAnswer); if (ticket?.id && db?.kv) db.kvDelete(`${PUSHFAULTS}${ticket.id}`); if (away.host) cellJob(db, runId, false); else if (!away.via) farUp(db); }
             catch (e) {
               // The stop is recorded first: the entry of the stop, the hold of the ticket's next step and the cell's wait read it.
-              if (e?.stopping && ticket?.id && db?.kv) remoteStopped(db, { run: runId, ticket: ticket.id, e, minutes: jobMinutes(limitMs(step), far.timeoutMin), startedAt, branch: away.branch, before, bare: !!away.bare, cell: away.via ?? (away.host ? at.slice('burst:'.length) : null) });
+              if (e?.stopping && ticket?.id && db?.kv) remoteStopped(db, { run: runId, ticket: ticket.id, e, minutes: jobMinutes(limitMs(step), far.timeoutMin), startedAt, branch: away.branch, before, bare: !!away.bare, cell: away.via ?? (away.host ? cellIdOf(at) : null) });
               if (away.via) { await viaFault(e, { before, noAnswer, lost }); throw e; }
               // Stopped here (a cancel, the step's limit): the job may still run on its cell, so the cell is not used again.
               const stopped = !!away.host && !!(e?.aborted || e?.timedOut);
@@ -828,7 +829,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
                   if (m.kind === 'fatal') throw m;
                   Object.assign(e, { retryAt: db.now(), lacks: true });
                   e.message = `the push of the other machine to the branch ${away.branch} was refused: the job rewrote the branch. The branch still holds ${tip.slice(0, 12)}, the commit the job started from, and a rewritten branch needs a force push, which the other machine never makes. The next try runs at the next place. ${e.message}`;
-                } else { e.faultCause = 'branch-parted'; e.message = `the push of the other machine to the branch ${away.branch} was refused: the branch moved to ${tip.slice(0, 12)} while the job ran, and its commit ${mine ? mine.slice(0, 12) : '(not named)'} is not on it. ${e.message}`; }
+                } else { e.faultCause = PUSH_BEHIND.test(told) ? 'push-tip-behind' : 'branch-parted'; e.message = `the push of the other machine to the branch ${away.branch} was refused: the branch moved to ${tip.slice(0, 12)} while the job ran, and its commit ${mine ? mine.slice(0, 12) : '(not named)'} is not on it. ${e.message}`; }
               }
               // The job service stopped the job at its limit and removed its checkout. The commits the job made are on the branch (the
               // agent pushed them, or the job service did when it stopped the job) and now in this worktree. The edits no commit held
@@ -855,7 +856,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
               // 2026-12-22: the engine's words alone filled them, and no card said what the job runner gave).
               if (e?.settled && !stopped) {
                 const n = (lost?.n ?? 0) + 1;
-                db.kvJson(noAnswer, { n, job: e.jobId ?? null, ...(away.host && { cell: at.slice('burst:'.length) }) });
+                db.kvJson(noAnswer, { n, job: e.jobId ?? null, ...(away.host && { cell: cellIdOf(at) }) });
                 e.retryAt = db.now();
                 const why = e.reason ?? e.message;
                 if (n >= NO_ANSWERS) {
@@ -1030,7 +1031,8 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     async restartFromMain({ run: runId, ticket }) {
       if (!wt) return [];
       await wt.close(runId, { ticket: ticket?.id });
-      return wt.retire();
+      // The worktree is gone: a failed move of the old branches must not pin the run here, since the next open starts from the remote main.
+      return wt.retire().catch(() => []);
     },
     // A run that moves to another machine (src/controller.mjs placedAgain): its edits are committed and its branch is pushed to the
     // run's own branch first. A fault is thrown with its words; the run then stays here.

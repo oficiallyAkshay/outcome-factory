@@ -9,7 +9,7 @@ import { open } from '../src/db.mjs';
 import { askFailure } from '../src/failure.mjs';
 
 const said = result => `${JSON.stringify({ type: 'system', subtype: 'init', session_id: 's1' })}\n${result ? `${JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: result }] } })}\n` : ''}${JSON.stringify({ type: 'result', subtype: 'success', result, session_id: 's1', total_cost_usd: 0.01, usage: { input_tokens: 1, output_tokens: 1 } })}\n`;
-const BAD = 'RESULT: {"status":"blocked","result":{"title":"Which drafts?"},"suggestion":"all","evidence":["x"]}';
+const BAD = 'RESULT: {"status":"blocked","result":{"count":1},"suggestion":"all","evidence":["x"]}';
 const GOOD = 'RESULT: {"status":"done","result":"19 drafts are ready"}';
 
 function agent(replies) {
@@ -244,4 +244,12 @@ test('a design step result with its design part and no leftOut is read as done',
   const line = 'RESULT: {"status":"done","result":"brief","design":{"brief":{"rules":["AGENTS.md"],"approved":["a"],"platform":"web"},"board":[{"source":"a","note":"b"}]}}';
   assert.equal(parseResult(line, { build: true }).design.brief.platform, 'web');
   assert.throws(() => parseResult('RESULT: {"status":"done","result":"ok"}', { build: true }), /invalid result: \$\.leftOut/);
+});
+
+// A build (step build/make) ended on "agent gave no RESULT line" after every resend: its refusal named the tool and the
+// allowed-tools list in its own words, not the brief's exact words.
+test('a refusal that names the tool and the allowed-tools list in other words is a blocked answer, not a result-shape fault', () => {
+  const text = 'The probe command true was refused, so I stop. Tool I lack: Bash. The brief carried no allowed-tools entry for it.';
+  assert.equal(parseResult(text).status, 'blocked');
+  assert.throws(() => parseResult('I read the allowed-tools list and then ran out of time.\nNo more.\n' + 'x\n'.repeat(13)), /no RESULT line/);
 });

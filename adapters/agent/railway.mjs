@@ -33,6 +33,7 @@ import { runTree } from '../exec.mjs';
 import { openBurst, closeBurst, stopBurst, cellMajor, cellStarted, railwayHeld, CELL, WANT, LOST, JOB, COST, HELD } from '../../src/burst.mjs';
 import { burstCells, limitOf, jobLeft, cellSaving, CELLSAVE } from './cells.mjs';
 import { PLACE } from './remote.mjs';
+import { cellIdOf, cellsKey } from '../hosts.mjs';
 import { sleep, HOUR, MINUTE, clock } from '../../src/time.mjs';
 import { OPEN_RUN } from '../../src/stage.mjs';
 import { backoff } from '../../src/until.mjs';
@@ -334,7 +335,7 @@ async function sweep(db, api, say, all = false) {
 }
 
 // The runs that hold a burst cell now: cell id -> run id.
-const runsOn = db => new Map(db.runsIn('running').map(r => [String(db.kv(`${PLACE}${r.id}`)), r.id]).filter(([at]) => at.startsWith('burst:')).map(([at, id]) => [at.slice('burst:'.length), id]));
+const runsOn = db => new Map(db.runsIn('running').map(r => [String(db.kv(`${PLACE}${r.id}`)), r.id]).map(([at, id]) => [cellIdOf(at), id]).filter(([cell]) => cell !== null));
 
 // The owner's off switch: the open burst closes and every cell stops now, each stop confirmed with Railway. A run a cell held goes
 // back to the queue (src/place.mjs farLost). Returns { closed, cells: [{ id, gone }], held? }; a cell not confirmed gone has its alarm, and
@@ -367,7 +368,7 @@ function starved(db, burst) {
   const cells = burstCells(db), runOn = runsOn(db), now = db.now();
   const ready = cells.filter(c => (c.state === 'up' || c.state === 'starting') && !runOn.has(c.id) && !c.older).length; // an outdated cell serves no wait
   const busy = cells.filter(c => c.state === 'up' && runOn.has(c.id)).length;
-  const short = openBurst(db) && Number(db.kv(WANT) ?? 0) > ready && busy < Math.min(burst.maxCells, limitOf(db, 'burst', burst.cells));
+  const short = openBurst(db) && Number(db.kv(WANT) ?? 0) > ready && busy < Math.min(burst.maxCells, limitOf(db, cellsKey(), burst.cells));
   if (!short) {
     db.kvDelete(WAITED);
     if (db.alarms().some(a => a.key === STARVED)) db.clearAlarm(STARVED, { counted: false }); // the wait ended by itself: no recovery
@@ -451,7 +452,7 @@ async function cellPass(db, burst, { api, say, finish, upMs }) {
   // Room for the first cell on a newer version. With every place taken and work always waiting, a cell that ends its job got the next one
   // before it was seen idle, so no cell on the newer version ever started and none counted as older (live, 2026-12-25). So one cell
   // takes no new run: the one already chosen, else a free one.
-  if (seen.length && seen.length >= Math.min(burst.maxCells, limitOf(db, 'burst', burst.cells)) && seen.every(x => x.behind && !x.older)) {
+  if (seen.length && seen.length >= Math.min(burst.maxCells, limitOf(db, cellsKey(), burst.cells)) && seen.every(x => x.behind && !x.older)) {
     (seen.find(x => x.c.older) ?? seen.find(x => !runOn.has(x.c.id)) ?? seen[0]).older = true;
   }
   // The rest follow once a cell came up on the wanted version: a quarter of the cells at a time take no new run. A repository whose work
@@ -492,7 +493,7 @@ async function cellPass(db, burst, { api, say, finish, upMs }) {
   }
   // On demand: as many cells as tickets wait, within the limit; never more than maxCells alive at once. A limit lowered below the
   // cells alive stops free cells only: running work finishes.
-  const limit = Math.min(burst.maxCells, limitOf(db, 'burst', burst.cells));
+  const limit = Math.min(burst.maxCells, limitOf(db, cellsKey(), burst.cells));
   const live = all().filter(c => c.state === 'up' || c.state === 'starting');
   const free = live.filter(c => !runOn.has(c.id));
   for (const c of free.slice(0, Math.max(0, live.length - limit))) halt(c, 'the cell limit is lower');

@@ -82,7 +82,7 @@ function parseRaw(body) {
   try { return JSON.parse(out); } catch {}
 }
 
-const TOOL_REFUSAL = /\bwithout an allowance for (it|them)\b|\(--allowed-tools\)/i;
+const TOOL_REFUSAL = /\bwithout an allowance for (it|them)\b|\(--allowed-tools\)|\bno allowed-tools entry\b/i;
 const BARE = new Set(['done', 'blocked', 'failed', 'waiting', 'moved']);
 
 // An audit that ends with its findings list as the bare object ({"findings":[...]}, the shape of the audit runbook's findings file) and
@@ -174,6 +174,12 @@ function readAt(lines, at, end) {
   for (const [k, v] of Object.entries(kept)) {
     const p = SCHEMAS.result.properties[k];
     if (typeof v === 'string' && p?.type === 'array' && p.items?.type === 'string') kept[k] = v.trim() ? [v] : [];
+  }
+  // A result given as an object is its text: a design step was stopped by "$.result: expected string, got object" after every resend.
+  if (kept.result && typeof kept.result === 'object' && !Array.isArray(kept.result)) {
+    const o = kept.result, key = ['text', 'title', 'line', 'what', 'summary'].find(k => typeof o[k] === 'string' && o[k].trim());
+    const all = Object.values(o).filter(v => typeof v === 'string' && v.trim());
+    if (key) kept.result = o[key]; else if (all.length) kept.result = all.join(': ');
   }
   // A field given as null where the schema takes an object is a field not given: a build that fixes no fault gave "faultTest": null and was
   // stopped by "$.faultTest: expected object, got null" after every resend. The faultTest check then names it in its own words.

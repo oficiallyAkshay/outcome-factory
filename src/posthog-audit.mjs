@@ -1,0 +1,43 @@
+// The audit that stores the PostHog record. The record comes from a done audit of the repository (src/posthog-record.mjs, keepPosthog), and
+// nothing started one for the engine and the Mac app, so `faults --reports` counted "no record yet" for each, for ever. Each pass: a counted
+// repository with no record, or a newest record near the stale age, with no open audit of it gets one audit ticket filed. Pure of the clock.
+import { COUNTED_REPOS, REPORTS_STALE_DAYS, recordsOfRepo } from './posthog-record.mjs';
+import { AUDIT_SHAPE } from './audit-shape.mjs';
+import { ENGINE_ROLE } from './filing-check.mjs';
+import { ended } from './board-facts.mjs';
+
+export const RENEW_DAYS = REPORTS_STALE_DAYS - 2; // a new audit is filed this long after the newest record, before the count goes stale
+export const titleOf = key => `Audit the PostHog fault reports of ${key}`;
+const same = (a, b) => String(a ?? '').toLowerCase() === String(b ?? '').toLowerCase();
+
+// The repository keys the board holds for the counted repositories: [{ key, github }]. Pure.
+export const countedKeys = repoInfo => Object.entries(repoInfo ?? {}).filter(([, v]) => COUNTED_REPOS.some(c => same(c, v?.github))).map(([key, v]) => ({ key, github: v.github }));
+
+// Which counted repositories are owed an audit now: no record, or the newest one older than RENEW_DAYS; and no open audit ticket of it.
+export function owed(db, repoInfo, now = db.now()) {
+  return countedKeys(repoInfo).filter(({ key, github }) => {
+    const last = recordsOfRepo(db, github).at(-1);
+    const due = !last || now - Date.parse(last.body.to) > RENEW_DAYS * 86_400_000;
+    const open = db.tickets().some(t => t.title === titleOf(key) && !ended(t));
+    return due && !open;
+  });
+}
+
+const bodyOf = key => [`Read PostHog for the repository ${key}: the fault reports its engine sent, and whether each fix held. Start from the "PostHog from" time you are given, and end now.`,
+  'Give the "posthog" object in your done RESULT line (docs/reference/faults.md, "The PostHog record of an audit"): repo, from, to, complete, reports, installs, bad, tickets and fixes. The engine keeps it as the record that `outcome-factory faults --reports` reads.',
+  AUDIT_SHAPE].join('\n\n');
+
+// File one audit ticket for each repository owed one. ctx: { db, tracker, repoInfo, into: cfg.filing.alarms, now }. Returns the ids filed.
+export async function fileAudits(ctx) {
+  const { db, tracker, repoInfo, into } = ctx, made = [];
+  if (!tracker?.create) return made;
+  const head = into?.under && db.ticket(into.under), under = head && !ended(head) ? into.under : null;
+  const day = new Date(db.now()).toISOString().slice(0, 10);
+  for (const { key } of owed(db, repoInfo, db.now())) {
+    const title = titleOf(key), body = bodyOf(key), roles = [ENGINE_ROLE];
+    const { refused: _r, unmapped: _u, stage: _s, ...m } = await tracker.create({ title, body, parent: under, repo: key, job: 'audit', roles, key: `posthog-audit:${key}:${day}` });
+    if (!db.ticket(m.id)) db.upsertTicket({ title, body, parent: under, blockers: [], job: 'audit', ...m, roles, source: tracker.name ?? m.source }, { by: 'engine' });
+    made.push(m.id);
+  }
+  return made;
+}

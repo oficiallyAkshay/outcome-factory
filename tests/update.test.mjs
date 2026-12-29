@@ -121,7 +121,7 @@ test('a download that stops half way ends the update as failed, and the next one
 });
 
 test('install and update leave an outcome-factory command on PATH that runs the current engine, and a command of another program stays', async () => {
-  const { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, readFileSync } = await import('node:fs');
+  const { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, readFileSync, readlinkSync } = await import('node:fs');
   const { tmpdir } = await import('node:os');
   const { join, dirname, delimiter } = await import('node:path');
   const { execFileSync } = await import('node:child_process');
@@ -141,6 +141,13 @@ test('install and update leave an outcome-factory command on PATH that runs the 
   assert.match(linkCommand(home, other), /another program's command: left as it is/);
   assert.equal(readFileSync(join(other, 'outcome-factory'), 'utf8'), 'another program');
   assert.match(linkCommand(home, join(other, 'outcome-factory', 'bin')), /outcome-factory: ENOTDIR/); // a folder it cannot make is said, never thrown
+  const live = mkdtempSync(join(tmpdir(), 'of-bin-')), prog = join(live, 'prog'); writeFileSync(prog, 'x');
+  symlinkSync(prog, join(live, 'outcome-factory'));
+  assert.match(linkCommand(home, live), /another program's command: left as it is/); // a live link to another program stays
+  assert.equal(readlinkSync(join(live, 'outcome-factory')), prog);
+  const dead = mkdtempSync(join(tmpdir(), 'of-bin-')); symlinkSync(join(dead, 'gone', 'of.mjs'), join(dead, 'outcome-factory'));
+  assert.equal(linkCommand(home, dead), null); // a dangling link is repaired
+  assert.equal(readlinkSync(join(dead, 'outcome-factory')), join(home, 'current', 'bin', 'of.mjs'));
 });
 
 test('every npm and tar call of an update has a timeout, and a hung npm leaves the update failed', async () => {

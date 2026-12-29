@@ -120,14 +120,14 @@ else {
 }
 if (e.FAKE_MODE === 'settled') { process.stderr.write('[poolshark] lane=none account=null model=default cost=not reported\\n[poolshark] settled: an identical request settled at 2026-12-22T19:42:26.331Z. It may be billed; do not re-run\\n'); process.exit(5); }
   if (e.FAKE_MODE === 'limit') { writeFileSync(join(work, 'c', 'half-done.txt'), 'no commit holds this\\n'); g(join(work, 'c'), 'push', '-q', 'origin', 'HEAD:' + arg('--branch')); process.stderr.write('[runner] lane=remote account=service model=default cost=not reported\\n[runner] job failed: timed out\\n'); process.exit(1); }
-  if (['moved', 'clash', 'refused'].includes(e.FAKE_MODE)) {
+  if (['moved', 'clash', 'refused', 'behind'].includes(e.FAKE_MODE)) {
     const m = join(mkdtempSync(join(e.FAKE_TMP, 'mover-')), 'm');
     g(e.FAKE_TMP, 'clone', '-q', '--branch', arg('--branch'), e.FAKE_ORIGIN, m);
     writeFileSync(join(m, e.FAKE_MODE === 'clash' ? 'made-there.txt' : 'moved.txt'), 'pushed while the job ran\\n');
     g(m, 'add', '.'); g(m, 'commit', '-q', '-m', 'a push while the job ran'); g(m, 'push', '-q', 'origin', 'HEAD:' + arg('--branch'));
     const c = join(work, 'c');
-    if (e.FAKE_MODE === 'refused') {
-      try { g(c, 'push', 'origin', 'HEAD:' + arg('--branch')); } catch (x) { process.stderr.write(String(x.stderr)); process.stdout.write('RESULT: {"status":"done","result":"added made-there.txt","leftOut":[],"commit":"' + made + '"}\\n'); process.exit(1); }
+    if (e.FAKE_MODE === 'refused' || e.FAKE_MODE === 'behind') {
+      try { g(c, 'push', 'origin', 'HEAD:' + arg('--branch')); } catch (x) { process.stderr.write(String(x.stderr) + (e.FAKE_MODE === 'behind' ? 'hint: Updates were rejected because a pushed branch tip is behind its remote\\nhint: counterpart.\\n' : '')); process.stdout.write('RESULT: {"status":"done","result":"added made-there.txt","leftOut":[],"commit":"' + made + '"}\\n'); process.exit(1); }
     }
     const push = /Commit your work and push it with \`([^\`]+)\`/.exec(prompt)[1];
     try { execFileSync('bash', ['-c', push], { cwd: c, env: gitEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }); }
@@ -1316,6 +1316,15 @@ test('a push the remote refused because the branch moved is a fault of that tick
     assert.match(e.message, new RegExp(`branch of/b-cd4a8a25abc2 was refused: the branch moved to ${tip.slice(0, 12)}`));
     assert.match(e.message, /its commit [0-9a-f]{12} is not on it/);
     assert.equal(rig.db.kv(`${PLACE}T-1#1`), 'remote', 'the run keeps its place');
+  } finally { rig.done(); }
+});
+
+test('a push refused with git\'s behind-tip wording carries the cause push-tip-behind', async () => {
+  const rig = agentRig(world(), 'behind');
+  try {
+    const e = await rig.go().catch(x => x);
+    assert.equal(e.faultCause, 'push-tip-behind', e.message);
+    assert.equal(diagnose(rig.db, { ticket: 'T-1', run: 'T-1#1', sid: 'build/make', error: e.message, kind: e.kind, cause: e.faultCause }).kind, 'push-tip-behind');
   } finally { rig.done(); }
 });
 

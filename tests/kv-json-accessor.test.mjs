@@ -14,6 +14,6 @@ test('kvJson reads null for nothing stored and for bad text, and round-trips a v
 });
 
 test('no source file parses intake text by hand', () => {
-  const out = spawnSync('git', ['grep', '-n', 'JSON.parse(db.kv(', '--', 'src', 'adapters'], { encoding: 'utf8' }).stdout.trim();
+  const out = spawnSync('git', ['grep', '-n', '-E', 'JSON\\.parse\\((db|api)\\.kv\\(', '--', 'src', 'adapters'], { encoding: 'utf8' }).stdout.trim();
   assert.equal(out, '');
 });
