@@ -5,7 +5,7 @@ import { open } from '../src/db.mjs';
 import { builtins } from '../src/steps.mjs';
 import { endOf, mergeOf } from '../src/fault-watch.mjs';
 
-test('a landed fault fix ends once held, with a merge and a held record, when the runbook has no deployed step', async () => {
+test('a landed fault fix ends at its merge, with a merge record and the broken-ticket flag, when the runbook has no deployed step', async () => {
   let t = 1_000_000;
   const db = open(':memory:', { now: () => t });
   db.upsertTicket({ id: 'O', source: 's', job: 'review', intent: 'open', title: 'Outcome' });
@@ -20,6 +20,6 @@ test('a landed fault fix ends once held, with a merge and a held record, when th
   const got = await waits['github.pr.merged']({ db, run: 'F#1', ticket: db.ticket('F'), outputs, step: {} });
   assert.ok(got, 'the landed step passes at once: the merge is held and no pass is waited for');
   assert.ok(mergeOf(db, 'F'), 'faultmerged is recorded');
-  assert.ok(db.keyed('faultheld:').some(e => e.key === 'faultheld:F'), 'faultheld is recorded');
-  assert.equal(endOf(db, 'F').body.read.reason, 'confirmed');
+  assert.ok(db.kv('faultfree:F') != null, 'the broken ticket flag is written: 0 until the engine holds the merge');
+  assert.equal(endOf(db, 'F').body.read.reason, 'merged');
 });

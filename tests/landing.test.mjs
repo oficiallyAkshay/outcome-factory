@@ -338,14 +338,13 @@ test('a fault fix with no test goes back to its session when its step ends, and 
   assert.match(w.calls[1].instructions.join('\n'), /faultTest: required/);
   assert.equal(w.db.step('r1', 'build/landed').state, 'done', 'the test the build named stands for the landing step; the merged fault fix is held at once and ends');
 });
-test('a merged fault fix the engine does not hold yet is watched on a time, never on its merged pull request', async () => {
+test('a merged fault fix the engine does not hold yet ends at its merge, with the broken ticket still held', async () => {
   const w = world({ ticket: { repo: null }, turns: [() => {}, () => ({ faultTest: { file: 'src/a.mjs', name: 'adds' } }), merges()] });
   faultFix(w);
   await w.job(SHIPPED);
-  const held = w.db.step('r1', 'build/landed').output;
-  assert.equal(held.until.kind, 'time', 'a wait on the merged pull request would be ended by the moot check at once, every tick');
-  assert.ok(held.until.at > w.db.now());
-  assert.equal(held.thing?.type ?? 'time', 'time');
+  assert.equal(w.db.step('r1', 'build/landed').state, 'done', 'the landing step passes: nothing waits on the merged pull request or on a time');
+  assert.equal(w.db.keyed('faultend:')[0]?.body.read.reason, 'merged');
+  assert.notEqual(w.db.kv('faultfree:' + w.db.keyed('faultend:')[0].ticket), '1', 'the broken ticket goes on only when the engine holds the merge');
 });
 
 test('a merged fault fix whose test the merge does not hold reaches an agent again', async () => {

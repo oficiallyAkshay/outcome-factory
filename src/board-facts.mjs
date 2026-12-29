@@ -53,6 +53,14 @@ export const faultFree = (db, id, ctx = null) => {
   return ctx.free.has(id);
 };
 
+// A fault fix that ended at its merge before the running engine holds it: its broken ticket still waits (the flag is '0' from the merge
+// until src/fault-watch.mjs sets it to '1').
+export const faultUnheld = (db, id, ctx = null) => {
+  if (!ctx) return db.kv(`faultfree:${id}`) === '0';
+  ctx.unheld ??= new Set([...db.kvPrefixed('faultfree:')].filter(([, v]) => v === '0').map(([k]) => k.slice('faultfree:'.length)));
+  return ctx.unheld.has(id);
+};
+
 // Urgent: the ticket's own priority, or that of an outcome above it.
 export const urgentTicket = (db, t) => {
   for (let x = t, n = 0; x && n < 20; x = db.ticket(x.parent ?? x.outcome), n++) { if (x.priority === 1) return true; if (!(x.parent ?? x.outcome) || (x.parent ?? x.outcome) === x.id) break; }

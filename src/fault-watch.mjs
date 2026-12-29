@@ -1,23 +1,22 @@
-// The watch of an engine fault fix: it stays open after its merge until the running engine holds the merge, then it ends. No agent runs and no slot is held:
-// the wait is the deploy wait of the build runbook (src/steps.mjs github.deploy.done), looked at again every recheck, so a restart
-// keeps it (every fact is an entry or a kv row of the work database).
+// An engine fault fix is an ordinary ticket and ends at its last merge: nothing holds it open for the deploy or the engine, nothing reverts it
+// and no ended fix is opened again. What waits is its broken ticket: the kv row faultfree:<fix> is '0' from the merge and becomes '1' when the
+// running engine holds the merge (looked at every tick by `holdMergedFixes`), and only then does the broken ticket go on.
 //
 // A fault fix is a ticket that a `made` entry keyed `diagnose:` names (src/diagnose.mjs fileFix). Its facts, all entries of kind note:
 //   faultmerged:<fix>        the merge: its commit, its files, and whether the fix is in another repository than the engine's
 //   faultrel:<fix>           the release version that holds the merge commit, once one does
 //   faultheld:<fix>          the first look at which the running engine held the fix (the kv row faultfree:<fix> says the same to the
 //                            router and the planner: the broken ticket stops waiting for the fix)
-//   faultpass:<fix>:<run>    a run of any ticket whose broken step completed after that (written for open and closed fixes: no wait rests on it)
+//   faultpass:<fix>:<run>    a run of any ticket whose broken step completed after that (written for every fix: no wait rests on it)
 //   faulttest:<fix>          the test the build named in its result (faultTest {file, name})
-//   faultend:<fix>           how the fix ended: confirmed, or a typed reason without confirmation
-//   faultreopen:<fix>:<n>    the fix opened again by a later same fault
-// Confirmed is computed by `confirmation` from these typed fields and never from a stored yes: the fix merged, the running engine holds it,
-// the named test is among the merged files and the same fault did not come again. The passes and the returns after that are only recorded;
-// a return on a version that holds a closed fix reverts it and sends its ticket back to build (`faultReturns`).
+//   faultend:<fix>           how the fix ended: merged, or a typed reason without a merge
+//   faultreopen:<fix>:<n>    a done fix that was opened again (a fault in the rule: `faults --closed-early` lists it)
+//   faultreturn:<fix>:<rec>  the same fault came again on a version that holds the fix: the return, and the new fix ticket it filed
+// A return files one new fix ticket through the normal fix writer; the ended fix is never reverted, reopened or sent back.
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { containsFix, revertFixes, pullOf, roundKey } from './watch.mjs';
-import { ask } from './questions.mjs';
+import { containsFix, pullOf, roundKey } from './watch.mjs';
+import { writeFix } from './fixes.mjs';
 import { sameFault } from './fault-record.mjs';
 import { ROOT } from './code-place.mjs';
 import { VERSION } from './update.mjs';
@@ -27,7 +26,8 @@ import { holdReason } from './router.mjs';
 
 export const CLOSE_REASONS = ['reverted', 'duplicate', 'cancelled-by-owner', 'unconfirmed'];
 export const WATCHING = 'Waiting for the running engine to hold the fix';
-const K = { merged: 'faultmerged:', rel: 'faultrel:', held: 'faultheld:', pass: 'faultpass:', test: 'faulttest:', end: 'faultend:', reopen: 'faultreopen:', start: 'faultrelstart:', back: 'faultback:', ret: 'faultreturn:' };
+export const END_MERGED = 'merged';
+const K = { merged: 'faultmerged:', rel: 'faultrel:', held: 'faultheld:', pass: 'faultpass:', test: 'faulttest:', end: 'faultend:', reopen: 'faultreopen:', start: 'faultrelstart:', ret: 'faultreturn:' };
 const rk = roundKey;
 export const freeKey = fix => `faultfree:${fix}`;
 
@@ -44,18 +44,14 @@ export const recordsOf = (db, fix) => db.keyed('fault:').filter(e => e.kind === 
 
 export const mergeOf = (db, fix) => exact(db, `${K.merged}${rk(db, fix)}`);
 export const heldOf = (db, fix) => exact(db, `${K.held}${rk(db, fix)}`);
-const reopens = (db, fix) => db.keyed(`${K.reopen}${fix}:`);
-// How the fix ended, unless it was opened again since.
-export function endOf(db, fix) {
-  const e = exact(db, `${K.end}${fix}`);
-  return e && !reopens(db, fix).some(r => r.at >= e.at) ? e : null;
-}
-// The typed reason a fault fix ended without confirmation, or null.
+// How the fix ended.
+export const endOf = (db, fix) => exact(db, `${K.end}${fix}`);
+// The typed reason a fault fix ended without a merge, or null.
 export function closeReason(db, fix) {
   const reason = endOf(db, fix)?.body?.read?.reason;
   if (CLOSE_REASONS.includes(reason)) return reason;
   const t = db.ticket(fix);
-  return t && ended(t) && t.intent === 'cancelled' && reason !== 'confirmed' ? 'cancelled-by-owner' : null;
+  return t && ended(t) && t.intent === 'cancelled' && reason !== 'confirmed' && reason !== END_MERGED ? 'cancelled-by-owner' : null;
 }
 
 // Whether the running engine holds the merge commit: the checkout holds it (git), the release that holds it is the running version or an
@@ -121,18 +117,6 @@ export function notePasses(db, fix, { version = VERSION } = {}) {
   return n;
 }
 
-// Is the fix confirmed? One function of typed fields: merged, held by the running engine, the named test among the merged files, and no
-// same fault on a version that holds the fix. No pass and no quiet time is waited for. `upTo` limits the records read (a fix that ended).
-export function confirmation(db, fix, { upTo = Infinity } = {}) {
-  const m = mergeOf(db, fix), held = heldOf(db, fix), miss = [];
-  const passes = db.keyed(`${K.pass}${rk(db, fix)}:`).filter(e => e.body?.read?.at <= upTo);
-  const test = exact(db, `${K.test}${rk(db, fix)}`)?.body?.read;
-  if (!m) miss.push('not merged');
-  if (!held) miss.push('the running engine does not hold the fix');
-  if (againOf(db, fix, upTo).length) miss.push('the same fault came again on a version that holds the fix');
-  if (!test || !(m?.body?.read?.files ?? []).includes(test.file)) miss.push('the named test is not among the merged files');
-  return { ok: !miss.length, miss, passes: passes.length, version: held?.body?.read?.version ?? null };
-}
 // The records of the same fault as the fix's own that came after the running engine held the fix.
 function againOf(db, fix, upTo = Infinity) {
   const held = heldOf(db, fix), mine = recordsOf(db, fix).map(r => r.body);
@@ -143,15 +127,13 @@ function againOf(db, fix, upTo = Infinity) {
   return db.keyed('fault:').filter(e => e.kind === 'fault' && e.body?.fix !== fix && e.at > held.at && e.at <= upTo && holds(e.body?.version) && mine.some(b => sameFault(b, e.body)));
 }
 
-// End a fix ticket the engine ended: the typed reason and one comment. A confirmed fix closes through its report step; any other
-// ends cancelled, never done. Written once.
+// End a fix ticket the engine ended: the typed reason and one comment. A fix with a merge ends done through its report step; any
+// other ends cancelled, never done. Written once.
 export async function endFix(db, tracker, fix, reason, text, { now = db.now() } = {}) {
   if (endOf(db, fix)) return false;
-  // A fix is never closed as confirmed before the running engine holds it, and never with the fault back on a version that holds it.
-  if (reason === 'confirmed' && earlyReason(db, fix)) return false;
   put(db, `${K.end}${fix}`, fix, text, { reason, at: now });
   try { await tracker?.comment?.(fix, text, `${K.end}${fix}`); } catch { /* the entry is the record */ }
-  if (reason !== 'confirmed') db.setIntent(fix, 'cancelled', tracker?.name ?? null, { cause: reason, text, by: 'engine' });
+  if (!['confirmed', END_MERGED].includes(reason)) db.setIntent(fix, 'cancelled', tracker?.name ?? null, { cause: reason, text, by: 'engine' });
   return true;
 }
 
@@ -178,31 +160,25 @@ export async function watchFix(db, { ticket, hub = null, tracker = null, pr = nu
   }
   const test = Object.values(outputs).findLast(v => v?.faultTest)?.faultTest;
   if (!exact(db, `${K.test}${rk(db, fix)}`)) recordTest(db, fix, test);
-  await checkHeld(db, fix, { hub, version, holds, policy, now });
+  if (!await checkHeld(db, fix, { hub, version, holds, policy, now }) && db.kv(freeKey(fix)) == null) db.kv(freeKey(fix), '0');
   notePasses(db, fix, { version });
-  const c = confirmation(db, fix);
-  if (!c.ok) return false;
-  await endFix(db, tracker, fix, 'confirmed', `Confirmed: the fix is merged and ${c.version ?? 'the running engine'} holds it. The proof watches that the fault stays gone.`, { now });
+  await endFix(db, tracker, fix, END_MERGED, 'The fix merged. It ends here; its broken ticket goes on once the running engine holds the merge.', { now });
   return true;
 }
 
-// Why a fix may not close as confirmed, as a typed reason, or null when it may: the same fault came again on a version that holds the fix,
-// or another rule of `confirmation` fails (not merged, not held, the named test not among the merged files).
-export function earlyReason(db, fix) {
-  const c = confirmation(db, fix);
-  if (c.ok) return null;
-  return c.miss.includes('the same fault came again on a version that holds the fix') ? 'fault-returned' : 'not-confirmed';
+// The card of a merged fault fix that the running engine does not hold yet says so.
+export function watchingLabel(db, id) {
+  return !mergeOf(db, id) || heldOf(db, id) || !isFaultFix(db, id) ? null : WATCHING;
 }
 
-// `faults --closed-early`: one entry {id, reason} for each wrongly closed fix (docs/reference/faults.md).
+// `faults --closed-early`: one entry {id, reason} for each fix that ended wrongly: a fix that ended before its last merge, a done fix that
+// was opened again, and a ticket that still waits on a fix the running engine holds (docs/reference/faults.md).
 export function closedEarlyList(db) {
-  const fixes = faultFixes(db), done = id => db.ticket(id)?.stage === 'done';
-  const confirmed = fixes.filter(f => done(f) && (endOf(db, f)?.body?.read?.reason === 'confirmed' || confirmation(db, f).ok));
-  const out = [];
-  for (const f of fixes) {
-    const e = endOf(db, f), reason = e?.body?.read?.reason;
-    if (done(f) && !confirmed.includes(f) && !['reverted', 'duplicate', 'cancelled-by-owner'].includes(reason)) out.push({ id: f, reason: earlyReason(db, f) ?? 'not-confirmed' });
-    else if (confirmed.includes(f) && reason === 'confirmed' && againOf(db, f).some(r => r.at > e.at) && ended(db.ticket(f))) out.push({ id: f, reason: 'fault-returned' });
+  const out = [], done = id => db.ticket(id)?.stage === 'done';
+  for (const f of faultFixes(db)) {
+    const reason = endOf(db, f)?.body?.read?.reason;
+    if (done(f) && !mergeOf(db, f) && !CLOSE_REASONS.includes(reason)) out.push({ id: f, reason: 'ended-before-merge' });
+    else if (done(f) && db.keyed(`${K.reopen}${f}:`).length) out.push({ id: f, reason: 'opened-again' });
     // A ticket the running engine's hold still keeps waiting on a fix it holds: the planner and the router would have freed it.
     if (heldOf(db, f) && !done(f)) for (const t of db.tickets()) if ((t.blockers ?? []).includes(f) && !ended(t) && holdReason(db, t)?.open?.includes(f)) out.push({ id: f, reason: 'dependent-still-waiting', waiting: t.id });
   }
@@ -210,115 +186,52 @@ export function closedEarlyList(db) {
 }
 export const closedEarly = (db, opts) => closedEarlyList(db, opts).length;
 
-// The card of a merged fault fix that the running engine does not hold yet says so, in place of the deploy wait it sits in.
-export function watchingLabel(db, id) {
-  return !mergeOf(db, id) || endOf(db, id) ? null : WATCHING;
-}
+// How long a wait on a merged fault fix looks again (src/steps.mjs).
+export const LANDING_LOOK_MS = 10 * 60_000;
 
-const SENDBACKS = 2;
-// A fix with the fault back on a version that holds it: the fix is reverted (the revert merges without the owner), then the same ticket goes
-// back to its build behind the revert, with the new record as its instruction. After two send-backs the owner is asked. A fix the engine
-// closed (confirmed) is reverted and opened again the same way; a fix the owner closed or cancelled changes nothing. Each record is read once.
-export async function faultReturns(db, adapters = {}) {
+// The same fault on a version that holds an ended fix: no revert, no reopen, no send-back. The return is written once for each record, and
+// one new fix ticket is filed through the fix writer, unless the record already has a fix of its own (the normal path filed one). The new
+// ticket names the earlier fix and its pull request. Each record is read once.
+export async function faultReturns(db, adapters = {}, rules = {}) {
   let n = 0;
   for (const fix of faultFixes(db)) {
     const t = db.ticket(fix);
-    if (!t || !heldOf(db, fix) || !mergeOf(db, fix)) continue;
-    const e = endOf(db, fix);
-    if (e ? !['confirmed', 'unconfirmed'].includes(e.body?.read?.reason) : ended(t)) continue;
+    if (!t || !heldOf(db, fix) || !mergeOf(db, fix) || !endOf(db, fix)) continue;
     for (const rec of againOf(db, fix)) {
       const key = `${K.ret}${fix}:${rec.key}`;
       if (exact(db, key)) continue;
-      const sent = db.keyed(`${K.back}${fix}:`).length, code = rec.body?.code ?? 'the fault';
-      if (sent >= SENDBACKS) {
-        ask(db, fix, { text: `The fault ${code} came back again after the fix ${fix} was sent back ${sent} times: what now?`, class: 'owner', need: { kind: 'step', step: rec.body?.step ?? 'build/merged' }, suggestion: 'Leave the fix stopped',
-          choices: [{ label: 'Leave the fix stopped', description: 'The fix stays stopped and its broken ticket stays held until you decide.' }, { label: 'Send the fix back once more', description: 'The fix is reverted and built again with the newest record.' }],
-          evidence: [`cause code ${code} on ${rec.body?.version ?? 'a version that holds the fix'}`] });
-        put(db, key, fix, `The fault ${code} came back after ${sent} send-backs: the owner is asked.`, { asked: true });
-        n++; continue;
+      const pr = pullOf(db, fix), code = rec.body?.code ?? 'the fault';
+      const line = `The fault ${code} came back on ${rec.body?.version ?? 'a version that holds the fix'} after the fix ${fix}${pr ? ` (pull request ${pr})` : ''} merged. Record: ${rec.key}.`;
+      let next = rec.body?.fix ?? null;
+      if (!next && t.parent && db.ticket(rec.body?.ticket)) {
+        try {
+          ({ id: next } = await writeFix(db, adapters, 'engine', { ticket: rec.body.ticket, run: rec.body.run ?? rec.key, sid: rec.body.step, error: line,
+            found: { kind: code, cause: `The same fault as ${fix}${pr ? `, pull request ${pr}` : ''}, came back after that fix was live. The earlier fix stays done and is not touched.` },
+            into: rules.filing?.alarms ?? null, repo: t.repo ?? null, under: t.parent, line: t.line ?? null, fault: code, record: rec.body }));
+        } catch (e) { if (!e?.noRecord) throw e; next = null; }
+        if (next) {
+          db.patchEntry(rec.key, { fix: next });
+          const cur = db.ticket(rec.body.ticket);
+          if (cur && !ended(cur) && !(cur.blockers ?? []).includes(next)) db.upsertTicket({ id: cur.id, source: cur.source, blockers: [...(cur.blockers ?? []), next] }, { by: 'engine' });
+        }
       }
-      if (e) {
-        // The ticket ended (or is about to end through its report): open it again before anything else is written, so a restart finds it open.
-        if (ended(t) && !(t.stage === 'done' ? db.reopenDone(fix, adapters.tracker?.name ?? null, { by: 'engine' }) : db.reopen(fix, adapters.tracker?.name ?? null))) continue;
-        put(db, `${K.reopen}${fix}:${rec.key}`, fix, `The same fault came again: ${fix} is open again.`, { record: rec.key });
-      }
-      const m = mergeOf(db, fix).body.read, held = heldOf(db, fix).body.read;
-      const reverts = pullOf(db, fix) ? await revertFixes(db, fix, [{ fingerprint: code, fix, fixedIn: m.commit ?? held.version, state: rec.body?.version ?? null }], adapters).catch(e => { return []; }) : [];
-      const revert = reverts[0]?.id ?? null;
-      const text = [`The fault ${code} came back on ${rec.body?.version ?? 'a version that holds the fix'} after this fix merged.`,
-        revert ? `The fix was reverted by ${revert}; build the change again so the cause is gone.` : 'No pull request could be found to revert, so there is no revert; build the change again so the cause is gone.',
-        `New record: ${rec.key}${rec.body?.place?.file ? ` (${rec.body.place.file})` : ''}.`].join('\n');
-      sendFixBack(db, fix, { revert, record: rec.key, text, then: () => put(db, key, fix, `The fault ${code} came back: the fix is sent back${revert ? ` behind ${revert}` : ' with no revert'}.`, { revert }) });
+      if (next) try { await adapters.tracker?.comment?.(next, line, `${key}:note`); } catch { /* the entry is the record */ }
+      put(db, key, fix, next ? `${line} The new fix is ${next}.` : line, { record: rec.key, next });
       n++;
     }
   }
   return n;
 }
 
-// A fix ticket for a landing (its fault record names a step that lands a pull request) closes only when that pull request is merged or
-// closed. One that ended while the pull request is open with a failed check goes back to its build, with the failing checks as its
-// instruction. Each fix is looked at once in LANDING_LOOK_MS, and once the pull request is merged or closed, never again.
-export const LANDING_LOOK_MS = 10 * 60_000;
-export async function landingFixReturns(db, adapters = {}) {
+// The look at every fault fix that merged and is not held yet, ended or not: when the running engine holds the merge the flag
+// faultfree:<fix> is set and the broken ticket goes on. A merge no release holds gets one release started, once (`checkHeld`).
+export async function holdMergedFixes(db, adapters = {}, { policy = DEFAULT_POLICY, version = VERSION, holds = inCheckout } = {}) {
   let n = 0;
   for (const fix of faultFixes(db)) {
     const t = db.ticket(fix);
-    if (!t || !ended(t) || db.kv(`landlook:${fix}`) === 'over') continue;
-    const rec = recordsOf(db, fix).find(r => /(^|\/)landed$/.test(r.body?.step ?? '') && r.body?.ticket);
-    if (!rec) continue;
-    const { ticket: broke, step } = rec.body, last = Number(db.kv(`landlook:${fix}`) ?? 0);
-    if (db.now() - last < LANDING_LOOK_MS) continue;
-    db.kv(`landlook:${fix}`, String(db.now()));
-    if (db.runsOf(broke).some(r => db.step(r.id, step)?.state === 'done')) { db.kv(`landlook:${fix}`, 'over'); continue; }
-    const run = db.runsOf(broke).findLast(r => db.pr(r.id)), pr = run && db.pr(run.id), bt = db.ticket(broke);
-    if (!pr || !bt) continue;
-    const hub = adapters.githubFor?.(bt) ?? adapters.github;
-    const p = await Promise.resolve(hub?.pr?.(pr)).catch(() => null);
-    if (!p) continue;
-    if (p.state !== 'open') { db.kv(`landlook:${fix}`, 'over'); continue; }
-    const failing = p.checks?.failing ?? [];
-    if (!failing.length) continue;
-    const key = `landback:${fix}:${db.keyed(`${K.back}${fix}:`).length + 1}`;
-    if (exact(db, key)) continue;
-    const text = `This fix ticket closed while pull request ${pr} of ${broke} is still open and its check still fails: ${failing.join(', ')}${p.checks.ran?.length ? ` (run ${p.checks.ran.join(', ')})` : ''}. A fix for a landing closes only when that pull request is merged or closed. Build the change again so the check passes.`;
-    const opened = t.stage === 'done' ? db.reopenDone(fix, adapters.tracker?.name ?? null, { by: 'engine' }) : db.reopen(fix, adapters.tracker?.name ?? null);
-    if (!opened) continue;
-    sendFixBack(db, fix, { record: key.slice(`landback:${fix}:`.length), text, then: () => put(db, key, fix, `The fix closed with the pull request ${pr} still red: it is sent back to its build.`, { pr, failing }) });
-    n++;
-  }
-  return n;
-}
-
-// Send the fix ticket back to its build behind the revert (when there is one), with `text` as the instruction. A new round of its facts
-// starts. Done once for each record; a restart finds the entries and finishes whatever is missing.
-export function sendFixBack(db, fix, { revert = null, record, text, then = null }) {
-  const t = db.ticket(fix);
-  db.tx(() => {
-    if (!exact(db, `${K.back}${fix}:${record}`)) {
-      put(db, `${K.back}${fix}:${record}`, fix, text, { record, revert });
-      db.addEntry({ ticket: fix, kind: 'instruction', key: `faultinstr:${fix}:${record}`, body: { text } });
-    }
-    const run = db.runsOf(fix).at(-1);
-    if (run) for (const s of db.runSteps(run.id)) if (/(^|\/)(make|check|pagereview|pagecheck|push|pr|arm|merged|deployed|report)$/.test(s.id)) db.setStep(run.id, s.id, 'redo');
-    if (revert && !(t.blockers ?? []).includes(revert)) db.upsertTicket({ id: fix, source: t.source, blockers: [...(t.blockers ?? []), revert] }, { by: 'engine' });
-    db.kv(freeKey(fix), '0');
-    then?.();
-  });
-}
-
-// The first look at every fault fix still open that merged: one the running engine holds ends at once, whatever shape its record has
-// (a wait stored by an older rule is dropped: the fix ends, and the wait of its run passes at its next look). A fix not held yet is looked
-// at again each tick through `checkHeld`, and ends when the engine holds it.
-export async function endHeldFixes(db, adapters = {}, { policy = DEFAULT_POLICY, version = VERSION, holds = inCheckout } = {}) {
-  let n = 0;
-  for (const fix of faultFixes(db)) {
-    const t = db.ticket(fix);
-    if (!t || ended(t) || endOf(db, fix) || !mergeOf(db, fix)) continue;
+    if (!t || heldOf(db, fix) || !mergeOf(db, fix) || closeReason(db, fix)) continue;
     const hub = adapters.githubFor?.(t) ?? adapters.github ?? null;
-    if (!await checkHeld(db, fix, { hub, version, holds, policy })) continue;
-    notePasses(db, fix, { version });
-    const c = confirmation(db, fix);
-    if (c.ok && await endFix(db, adapters.tracker, fix, 'confirmed', `Confirmed: the fix is merged and ${c.version ?? 'the running engine'} holds it. The proof watches that the fault stays gone.`)) n++;
+    if (await checkHeld(db, fix, { hub, version, holds, policy })) { notePasses(db, fix, { version }); n++; }
   }
   return n;
 }
