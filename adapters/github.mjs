@@ -670,7 +670,14 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       for (const f of files.filter(x => /\.ya?ml$/i.test(x.name))) {
         if (!runsCounter(text(await json('api', `${api}/contents/${f.path}?${ref}`)))) continue;
         const run = (await json('api', `${api}/actions/workflows/${encodeURIComponent(f.name)}/runs?status=completed&per_page=2`))?.workflow_runs ?? [];
-        const row = { path: f.path, conclusion: run[0]?.conclusion ?? null, before: run[1]?.conclusion ?? null };
+        // A workflow that runs the counter beside other jobs fails as a whole when another job fails: the counter's own job decides.
+        const verdict = async r => {
+          if (r?.conclusion !== 'failure' || r.id == null) return r?.conclusion ?? null;
+          const jobs = (await json('api', `${api}/actions/runs/${r.id}/jobs?per_page=100`).catch(() => null))?.jobs;
+          const own = Array.isArray(jobs) ? jobs.filter(j => (j.steps ?? []).some(st => /clonometer/i.test(String(st?.name ?? '')))) : [];
+          return own.length && own.every(j => j.conclusion === 'success') ? 'success' : 'failure';
+        };
+        const row = { path: f.path, conclusion: await verdict(run[0]), before: await verdict(run[1]) };
         // No run yet: when the workflow file was added decides whether the counter has had its first turn (src/clonometer-check.mjs).
         if (!row.conclusion) row.since = (await json('api', `${api}/commits?path=${encodeURIComponent(f.path)}&${ref.replace('ref=', 'sha=')}&per_page=1`).catch(() => null))?.[0]?.commit?.committer?.date ?? null;
         seen.workflows.push(row);
