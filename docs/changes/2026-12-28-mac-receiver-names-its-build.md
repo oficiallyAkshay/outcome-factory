@@ -1,0 +1,1 @@
+A Mac's job receiver now names its build by the version it runs (cell/VERSION). It said `dev` before, because only the Railway image set a version, so the engine read the other Mac's sheet as stale for ever and counted nothing that Mac has.
