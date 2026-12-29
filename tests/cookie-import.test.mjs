@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, statSync, readdirSync } from 'node:fs';
+import { chmodSync, mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, statSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createCipheriv, createHash, pbkdf2Sync } from 'node:crypto';
@@ -180,4 +180,22 @@ t2('a cookie import refused for want of Full Disk Access is raised as an owner a
   assert2.deepEqual(keys, ['engine:sign-in-access:demo-app', 'engine:sign-in:demo-app']);
   assert2.equal(classOf(keys[0]), 'owner');
   assert2.equal(classOf(keys[1]), 'fix');
+});
+
+// A Chrome that is writing its cookie file leaves a hot rollback journal beside it. The copy holds that journal, and a read-only open of
+// the copy must roll it back, which SQLite refuses: "attempt to write a readonly database". The copy is the import's own, so it is opened for writing.
+test('a cookie file copied with a hot rollback journal is read from the copy', async () => {
+  const t = setup();
+  const file = makeProfile(t.root, [{ host: '.example.com', name: 'sid', enc: encrypt('.example.com', 'journal-test-value') }]);
+  const live = new DatabaseSync(file);
+  try {
+    live.exec('PRAGMA cache_size=1; PRAGMA cache_spill=1');
+    live.exec('BEGIN');
+    live.exec("UPDATE cookies SET name = name || 'x'");
+    const pad = live.prepare('INSERT INTO cookies VALUES (?,?,?,?,?,?,?,?,?)');
+    for (let i = 0; i < 400; i++) pad.run('.pad.test', `p${i}`, '', Buffer.alloc(800, i), '/', 0, 1, 1, 1);
+    assert.ok(statSync(`${file}-journal`).size > 512, 'a journal is on disk');
+    const cookies = await readCookies({ profileDir: t.root, from: 'Default', keyProvider });
+    assert.ok(cookies.some(c => c.value === 'journal-test-value'));
+  } finally { try { live.exec('ROLLBACK'); } catch {} live.close(); t.done(); }
 });
