@@ -120,7 +120,9 @@ export const closeSignIn = (db, ticket, round) => answer(db, ticket, { round, te
 export function createGate({ apps = {}, load, reimport, raise = () => ({ joined: false }), close = () => {}, alarm = () => {}, now = Date.now, dir, plant = null, local = false, google = null, mac = 'this Mac' } = {}) {
   const state = new Map();
   const st = app => state.get(app) ?? state.set(app, { mode: 'ok', okAt: 0, waiting: new Set(), joining: new Set(), pending: null, imports: [], relapses: 0, cannot: false, lastLook: 0, case: null, round: null }).get(app);
-  const runs = () => `${dir}/${RUNS_FILE}`, outs = () => `${dir}/${SIGNOUTS_FILE}`;
+  // With no state folder a write is an error: a path built from nothing would be a folder named "undefined".
+  const folder = () => { if (!dir) throw new Error('no state folder is set for the sign-in records'); return dir; };
+  const runs = () => `${folder()}/${RUNS_FILE}`, outs = () => `${folder()}/${SIGNOUTS_FILE}`;
   const markOf = app => (app === plant?.name ? plant.mark : apps[app]?.signedIn);
   const isPlanted = app => app === plant?.name;
   const looks = async app => { try { return judge(await load(app), markOf(app)); } catch { return 'down'; } };

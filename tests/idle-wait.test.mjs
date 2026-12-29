@@ -289,3 +289,30 @@ test('a list that comes and goes within minutes is one alarm and no recovery unt
   const row = db.alarmRows().find(x => x.key === IDLE_ALARM);
   assert.deepEqual(JSON.parse(row.recovered_at ?? '[]'), [], 'no recovery while it flaps');
 });
+
+test('a run whose free places change while it waits is logged once for that wait', () => {
+  const c = at(), db = open(':memory:', { now: c.now });
+  const run = waiting(db, 'a');
+  c.t += IDLE_WAIT_MS + 1;
+  recordIdleWaits(db, { free: { remote: 1, burst: 1 } }); // first seen
+  c.t += IDLE_WAIT_MS + 1;
+  recordIdleWaits(db, { free: { remote: 1, burst: 1 } });
+  assert.equal(idleWaitLog(db).length, 1);
+  c.t += MIN; recordIdleWaits(db, { free: {} }); // the places go: the row drops out
+  c.t += MIN; recordIdleWaits(db, { free: { burst: 1 } }); // and comes back as a new row
+  c.t += MIN; recordIdleWaits(db, { free: { remote: 1 } });
+  c.t += IDLE_WAIT_MS + 1; recordIdleWaits(db, { free: { remote: 1 } });
+  assert.equal(idleWaitLog(db).length, 1, 'the same wait is not logged again');
+  assert.equal(idleWaitLog(db)[0].run, run);
+});
+
+test('a waiting run with a pull request open and no step to start is not logged as waiting for a slot', () => {
+  const c = at(), db = open(':memory:', { now: c.now });
+  const run = waiting(db, 'p');
+  db.raw.prepare(`UPDATE steps SET state='done' WHERE run=?`).run(run); // no waiting step is held
+  db.setPr(run, 295);
+  c.t += IDLE_WAIT_MS + 1;
+  assert.equal(idleWaits(db, { free: { remote: 1 } }).runs.length, 0);
+  recordIdleWaits(db, { free: { remote: 1 } });
+  assert.equal(idleWaitLog(db).length, 0);
+});
