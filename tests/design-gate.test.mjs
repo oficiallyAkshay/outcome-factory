@@ -241,6 +241,12 @@ test('a picture from no reviewed picture is still refused, whatever its name end
   assert.match(designFaults({ brief: ok(BRIEF), seal }, ['c9'], new Map([['c9', 'stranger-crop.png']])).join(), /changed or added after the review.*stranger-crop\.png/);
 });
 
+test('a crop named after a reviewed picture whose name holds a width passes, as the refusal told the agent to name it', () => {
+  const seal = { pass: true, sealed: ['h1'], names: ['dashboard-space-900.png', 'dashboard-memory-900.png', 'dashboard-count-900.png'] };
+  const names = new Map([['c1', 'dashboard-space-900-crop.png'], ['c2', 'dashboard-memory-900-crop.png'], ['c3', 'dashboard-count-900-crop.png']]);
+  assert.deepEqual(designFaults({ brief: ok(BRIEF), seal }, ['c1', 'c2', 'c3'], names).filter(f => /changed or added/.test(f)), []);
+});
+
 test('a draw step that names a picture it did not keep goes back to the drawing at once, with no review and no failed round', async () => {
   const gone = { design: { direction: 'quiet', pictures: ['a.png', 'gone.png', 'page.html'] } };
   const { db, go, heard } = setup(full({ draw: [ok(gone), ok(DRAW)] }));
