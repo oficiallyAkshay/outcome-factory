@@ -1,0 +1,79 @@
+// A run's pictures and attached files go to another machine in a ref of the run (adapters/agent/carried.mjs). Live, 2026-12-28: 13
+// runs waited for a slot of the engine machine because their pictures sat in the run's folder only, each refused by both other places.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { carry, sweep, carriedNote, carriedRef, topFolders, CARRIED, CARRIED_MARK } from '../adapters/agent/carried.mjs';
+
+const sh = (cwd, args, env) => execFileSync('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd, encoding: 'utf8', env: { ...process.env, ...env } });
+const git = async (a, env) => sh(process.cwd(), a, env);
+
+// A remote, the run's worktree with hidden pictures and attached files, and a second checkout that stands for the other machine.
+function setup() {
+  const root = mkdtempSync(join(tmpdir(), 'of-carried-')), origin = join(root, 'origin.git'), dir = join(root, 'run'), far = join(root, 'far');
+  sh(root, ['init', '-q', '--bare', '-b', 'main', origin]);
+  sh(root, ['clone', '-q', origin, dir]);
+  writeFileSync(join(dir, '.gitignore'), '.report/\n'); writeFileSync(join(dir, 'a.txt'), 'a\n');
+  sh(dir, ['add', '.']); sh(dir, ['commit', '-q', '-m', 'first']); sh(dir, ['push', '-q', 'origin', 'HEAD:refs/heads/main']);
+  sh(dir, ['checkout', '-q', '-b', 'of/b-1']); sh(dir, ['push', '-q', 'origin', 'HEAD:refs/heads/of/b-1']);
+  mkdirSync(join(dir, '.report/pics'), { recursive: true }); mkdirSync(join(dir, '.of-attachments'));
+  writeFileSync(join(dir, '.report/pics/home.png'), 'png-1'); writeFileSync(join(dir, '.report/pics/graph [1].png'), 'png-2');
+  writeFileSync(join(dir, '.of-attachments/.gitignore'), '*\n'); writeFileSync(join(dir, '.of-attachments/mock.html'), '<p>mock</p>');
+  sh(root, ['clone', '-q', '-b', 'of/b-1', origin, far]);
+  const pushes = [], push = async a => { pushes.push(a); return sh(dir, ['push', ...a]); };
+  return { origin, dir, far, pushes, push, paths: ['.report/pics/home.png', '.report/pics/graph [1].png', '.of-attachments/.gitignore', '.of-attachments/mock.html'] };
+}
+
+test('the files reach a ref of the run and the two commands of the brief bring them into another checkout; the run\'s branch, index and folder do not change', async () => {
+  const s = setup(), ref = carriedRef('of/b-1'), head = sh(s.dir, ['rev-parse', 'HEAD']), status = sh(s.dir, ['status', '--porcelain']);
+  const r = await carry({ git, push: s.push, dir: s.dir, ref, paths: s.paths });
+  assert.equal(r.ref, ref); assert.equal(r.reason, undefined);
+  assert.equal(sh(s.dir, ['rev-parse', 'HEAD']), head, 'the branch did not move');
+  assert.equal(sh(s.dir, ['status', '--porcelain']), status, 'the index and the folder are as they were');
+  assert.equal(sh(s.origin, ['rev-parse', 'refs/heads/of/b-1']), head, 'the ticket branch on the remote holds no such commit');
+  assert.equal(sh(s.origin, ['log', '-1', '--format=%s%x00%P', ref]).trim(), `${CARRIED_MARK}\0`, 'one commit with no parent');
+  assert.deepEqual(sh(s.origin, ['ls-tree', '-r', '--name-only', '-z', ref]).split('\0').filter(Boolean).sort(), [...s.paths].sort(), 'it holds those files and nothing else');
+  assert.equal(sh(s.origin, ['for-each-ref', '--format=%(refname)', 'refs/heads']).includes('carried'), false, 'no branch was made');
+  // The other machine: exactly the two commands the brief gives.
+  const note = carriedNote(r.ref, r.paths), cmds = [...note.matchAll(/`(git [^`]+)`/g)].map(m => m[1]);
+  assert.equal(cmds.length, 2);
+  assert.deepEqual(topFolders(r.paths), ['.of-attachments', '.report']);
+  for (const c of cmds) execFileSync('sh', ['-c', c], { cwd: s.far });
+  assert.equal(readFileSync(join(s.far, '.report/pics/graph [1].png'), 'utf8'), 'png-2');
+  assert.equal(readFileSync(join(s.far, '.of-attachments/mock.html'), 'utf8'), '<p>mock</p>');
+  assert.equal(readFileSync(join(s.far, 'a.txt'), 'utf8'), 'a\n', 'its own files stay');
+  assert.equal(sh(s.far, ['status', '--porcelain']).trim(), '', 'nothing of them is in a commit or the index there');
+});
+
+test('the same files go once; a changed picture goes again; a missing file and a set that is too large stay with their reason', async () => {
+  const s = setup(), ref = carriedRef('of/b-1');
+  const one = await carry({ git, push: s.push, dir: s.dir, ref, paths: s.paths });
+  const two = await carry({ git, push: s.push, dir: s.dir, ref, paths: s.paths, last: one.tree });
+  assert.equal(two.tree, one.tree); assert.equal(s.pushes.length, 1, 'no second push of the same files');
+  writeFileSync(join(s.dir, '.report/pics/home.png'), 'png-new');
+  const three = await carry({ git, push: s.push, dir: s.dir, ref, paths: s.paths, last: one.tree });
+  assert.notEqual(three.tree, one.tree); assert.equal(s.pushes.length, 2);
+  assert.match((await carry({ git, push: s.push, dir: s.dir, ref, paths: [...s.paths, '.report/gone.png'] })).reason, /gone\.png is not in the run's folder/);
+  assert.match((await carry({ git, push: s.push, dir: s.dir, ref, paths: s.paths, max: 4 })).reason, /over the 0 MB one step takes along/);
+  assert.match((await carry({ git, push: async () => { throw new Error('remote: refused'); }, dir: s.dir, ref, paths: s.paths })).reason, /could not be pushed .*refused/);
+  assert.equal(existsSync(join(s.dir, '.git/index.lock')), false);
+});
+
+test('the ref of a run that has ended is deleted with its row; an open run and another repository keep theirs', async () => {
+  const s = setup(), kv = new Map();
+  const db = { kvKeys: p => [...kv.keys()].filter(k => k.startsWith(p)), kvJson: k => JSON.parse(kv.get(k)), kvDelete: k => kv.delete(k) };
+  for (const [run, branch, repo] of [['T-1#1', 'of/b-1', 'app'], ['T-2#1', 'of/b-2', 'app'], ['T-3#1', 'of/b-3', 'other']]) {
+    const r = await carry({ git, push: s.push, dir: s.dir, ref: carriedRef(branch), paths: s.paths });
+    kv.set(`${CARRIED}${run}`, JSON.stringify({ ref: r.ref, tree: r.tree, repo }));
+  }
+  await sweep({ db, repo: 'app', push: s.push, open: id => id === 'T-2#1' });
+  const left = sh(s.origin, ['for-each-ref', '--format=%(refname)', 'refs/of']).trim().split('\n').sort();
+  assert.deepEqual(left, [carriedRef('of/b-2'), carriedRef('of/b-3')]);
+  assert.deepEqual([...kv.keys()].sort(), [`${CARRIED}T-2#1`, `${CARRIED}T-3#1`]);
+  await sweep({ db, repo: 'app', push: s.push, open: () => false });
+  await sweep({ db, repo: 'app', push: s.push, open: () => false });
+  assert.deepEqual([...kv.keys()], [`${CARRIED}T-3#1`], 'a ref already gone is no fault');
+});
