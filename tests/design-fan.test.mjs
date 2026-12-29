@@ -130,6 +130,18 @@ test('a second try of the step after its own agent failed does not start finishe
   assert.deepEqual([...new Set(out.helpers.map(h => h.state))], ['kept']);
 });
 
+test('only the helper whose file the push check refused draws again, and it is told what was refused', async () => {
+  const { db, calls, go } = rig(async p => kindOfCall(p) !== 'main' ? 'ok' : DONE);
+  await go();
+  const first = calls.length;
+  db.kv('pushfaults:D', 'push refused: at private-word history:0123abcd:.report/design/list/index.html:40');
+  const out = await go();
+  const again = calls.slice(first).filter(p => kindOfCall(p) !== 'main');
+  assert.deepEqual(again.map(kindOfCall), ['List']);
+  assert.match(again[0], /design\/list\/index\.html:40/);
+  assert.deepEqual(out.helpers.map(h => [h.id, h.state]), [['style', 'kept'], ['draw:home', 'kept'], ['draw:list', 'done'], ['draw:set', 'kept']]);
+});
+
 test('a helper that fails twice fails the step with its name, and the step agent never starts', async () => {
   const { calls, go } = rig(async p => { if (kindOfCall(p) === 'List') throw new Error('it broke'); return kindOfCall(p) === 'main' ? DONE : 'ok'; });
   await assert.rejects(go(), e => e.kind === 'transient' && /draw:list \(it broke\)/.test(e.message));

@@ -88,7 +88,8 @@ export async function pinOne(slug, rel, kernel, limiter, fail = () => {}) {
       const n = String(had[0].number);
       const st = await gh(['pr', 'view', n, '-R', slug, '--json', 'mergeStateStatus']).then(r => JSON.parse(r).mergeStateStatus ?? 'UNKNOWN', () => 'UNKNOWN');
       const act = async args => { try { await send(args, `${args[1]}:${n}`); return true; } catch (e) { failed(why(e)); return false; } };
-      if (st === 'BEHIND') { if (await act(['pr', 'update-branch', n, '-R', slug])) failed('it was behind its base; the branch is updated'); }
+      // A repair just made is the step working, not a fault: it raises nothing, and the next pass reads the result (a rerun happens once per run, an update changes the state).
+      if (st === 'BEHIND') { if (await act(['pr', 'update-branch', n, '-R', slug])) told = true; }
       else if (st === 'DIRTY') { if (await act(['pr', 'close', n, '-R', slug, '--delete-branch'])) failed('it had a conflict and is closed; a fresh one opens next pass'); }
       else if (st === 'CLEAN') { if (await act(['pr', 'merge', n, '-R', slug, method])) told = true; }
       else {
@@ -105,7 +106,7 @@ export async function pinOne(slug, rel, kernel, limiter, fail = () => {}) {
         const stuck = [];
         if (!again) for (const x of (Array.isArray(runs) ? runs : []).filter(x => x.conclusion === 'failure' && Number(x.run_attempt ?? 1) > 1 && Number.isInteger(x.id))) if (await dead(x)) stuck.push(x.id);
         if (stuck.length) { if (await act(['pr', 'close', n, '-R', slug, '--delete-branch'])) failed('its check died before any step ran, again after a rerun; it is closed and a fresh one opens next pass'); }
-        else if (again) failed(`${again} failed check run${again === 1 ? ' is' : 's are'} run again`);
+        else if (again) told = true;
         else if (!reported) failed(`GitHub reads it as ${st}: its checks are not passing or never reported`);
       }
     }

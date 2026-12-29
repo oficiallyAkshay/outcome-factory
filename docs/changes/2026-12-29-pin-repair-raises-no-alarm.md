@@ -1,0 +1,1 @@
+The hourly Spillproof pin check no longer raises the spillproof-pin alarm in the same pass that repairs a stuck pull request, by running its failed checks again or updating its branch. The next pass reads the result and alarms only if the repair did not work. Before, every repair raised the alarm it was meant to prevent.
