@@ -21,6 +21,7 @@
 //     the verb exits with another code than 0 or prints no JSON line: the engine then composes a sheet (src/sheets.mjs).
 // The engine keeps the ticket's branch on the remote before the step and fast-forwards its own worktree after it, so every later
 // step (the checks, the push, the pull request) reads the work as if the agent had run here.
+import { PAGE } from './carried.mjs';
 import { write } from '../../src/github-write.mjs';
 import { spawn } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -34,7 +35,7 @@ import { RUN_FOLDERS, REPORT_FOLDER } from '../../src/documents.mjs';
 import { BOARD_NAME, BOARD_EMAIL } from './worktree.mjs';
 import { alive } from '../../src/proc-start.mjs';
 
-export const PLACE = 'place:'; // place:<run id> = 'remote' (the intake table): the run's agent steps go to the other machine
+export const PLACE = 'place:'; // place:<run id> = the host's place mark (adapters/hosts.mjs): the run's agent steps go to the other machine
 export const PACKTRY = 'packtry:', PACK_TRIES = 3; // packtry:<run id> = how many times in a row the rule files of its step could not be built (./cli.mjs)
 export const REWRITE_WHY = 'its branch is rewritten, and the other machine cannot push that';
 export const LEFT = 'left:'; // left:<run id> = why work of the run is only on the other machine (a commit or edit its step did not push): the run keeps its place there (./cli.mjs handBack)
@@ -89,6 +90,7 @@ export const BROWSER_LINES = /^\[[^\]\s]+\] browser-lines (\[.*\])\s*$/;
 const JOB_LINE = /\bjob ([A-Za-z0-9_-]{6,64}) is (queued|running)\b/;
 const STEP_LINE = /^(?:\[[^\]\s]+\] )?step (\S.*)$/; // with --steps: what the agent there does now, after the command's own "[<name>] " when it writes one
 // A push the remote refused (not a fast-forward, a hook): the fault of that ticket's branch, never of either machine.
+export const PUSH_BEHIND = /tip of your current branch is behind|branch tip is behind its remote/i;
 export const PUSH_REFUSED = /! \[(?:remote )?rejected\]|failed to push some refs|Updates were rejected/i;
 
 const finite = v => typeof v === 'number' && Number.isFinite(v);
@@ -282,13 +284,14 @@ export async function liftPictures(git, dir, tip, { parent, paths }) {
   return parent;
 }
 
-// The pictures of .report/ that the worktree holds hidden from git (a pictures commit lifted off the branch by liftPictures, or a
-// picture a step there brought home). No job there gets them: its checkout is the branch, and the branch never holds them. A step that
-// must read them (a review of the draw step's pictures) runs on this machine. Returns the paths, [] for none.
+// The pictures and HTML pages of .report/ that the worktree holds hidden from git (a pictures commit lifted off the branch by
+// liftPictures, or a file a step there brought home). A job on another machine checks out the branch, which never holds them, so
+// they go along in a ref of the run (./carried.mjs), or the step that reads them (a review of the draw step's mocks) runs on this
+// machine. Returns the paths, [] for none.
 export async function hiddenPictures(git, dir) {
   if (!dir) return [];
   const out = String(await git(['-C', dir, 'ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--', REPORT_FOLDER]).catch(() => ''));
-  return out.split('\0').filter(p => p && PICTURE.test(p));
+  return out.split('\0').filter(p => p && (PICTURE.test(p) || PAGE.test(p)));
 }
 
 // A process outside the job's group and without its tag: when the job's process is gone (a cancel ends it with a kill that cannot

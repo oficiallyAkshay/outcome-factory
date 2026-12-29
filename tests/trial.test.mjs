@@ -165,3 +165,26 @@ test('readings flagged each stay one by one within 10 seconds; the rest of a bur
   tick(2); g.reading('changes', { ok: true, each: true });
   assert.equal(read().length, 2, 'the five older than a day went, the newer stayed');
 });
+
+test('a change a fault switched off is tried again at the next start, and is on again after a pass', async () => {
+  const { dir, g, own, tick } = setup();
+  g.record('changes', pass); g.turnOn('changes');
+  g.fault('changes', new Error('boom'));
+  assert.equal(g.active('changes'), false);
+  const again = trialGuard({ file: join(dir, 'trial.json'), root: dir, own, now: () => 1_000_000 }); // a new engine process, same files
+  assert.equal(await again.decide('changes', async () => { throw new Error('decide never tries a switched-off change'); }), 'old');
+  assert.equal(await again.revive('changes', async () => ({ checks: 4, mismatches: 1 })), 'old');
+  assert.equal(again.active('changes'), false);
+  assert.equal(await again.revive('changes', async () => { throw new Error('a failed record rests a day'); }), 'old');
+  tick(DAY_MS + 1);
+  const later = trialGuard({ file: join(dir, 'trial.json'), root: dir, own, now: () => 1_000_000 + DAY_MS + 1 });
+  assert.equal(await later.revive('changes', async () => ({ checks: 4, mismatches: 0 })), 'new');
+  assert.equal(later.active('changes'), true);
+  assert.equal(await later.revive('changes', async () => { throw new Error('already on'); }), 'new');
+});
+
+test('an owner off is never revived', async () => {
+  const { g } = setup();
+  g.record('changes', pass); g.override('changes', 'off');
+  assert.equal(await g.revive('changes', async () => { throw new Error('must not run'); }), 'old');
+});

@@ -1,0 +1,1 @@
+The engine files an audit of the PostHog fault reports for the engine and the Mac app when either has no record or an old one, so `outcome-factory faults --reports` has a record to read and falls to 0.

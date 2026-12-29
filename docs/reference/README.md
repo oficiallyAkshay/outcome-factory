@@ -39,7 +39,7 @@ One page per command of the `outcome-factory` CLI.
 | [chats](chats.md) | Checks of the one chat of every object with a contract; each prints no number and exits 1 until its own ticket fills it in. |
 | [releases](releases.md) | Prints one number: the failed gate runs of main with no right culprit answer. |
 | [stops](stops.md) | Prints one number: with `--repeats`, how often a ticket started again with nothing changed; with `--unsaved`, the stops whose work is not known to be kept, plus 1 when the daily test stop has not saved whole; with `--no-cause`, the stops that name no cause. |
-| [proof](proof.md) | Checks every proof of every open outcome and prints one line for each fault, with the fault count last; `proof agent-reads` counts the agent's reads of proofs. |
+| [proof](proof.md) | Checks every proof of every open outcome and prints one line for each fault, with the fault count last; `proof agent-reads` counts the agent's reads of proofs; `proof presses` counts the presses of Check now. |
 | [learn](learn.md) | Runs one learning pass now: reads the runs finished since the last pass and proposes lessons. |
 | [screen](screen.md) | Names each commit of a repository that holds a private word, before the repository goes public. |
 | [browser](browser.md) | Prints the worker browser's debugging address, or why a session may not attach. |

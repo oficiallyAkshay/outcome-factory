@@ -34,3 +34,12 @@ test('the workflow starts by hand with a sha and a run, and the heal workflow ru
   assert.match(culprit, /inputs\.sha/);
   assert.match(readFileSync(fileURLToPath(new URL('culprit-heal.yml', dir)), 'utf8'), /node scripts\/culprit-heal\.mjs/);
 });
+
+test('a crashed culprit run is run again, a never started one is dispatched, and each failure ends with an answer to wait for', () => {
+  const now = Date.parse('2026-12-23T12:00:00Z'), at = (h) => new Date(now - h * 3_600_000).toISOString();
+  const gate = [{ id: 1, head_sha: 'a'.repeat(40), created_at: at(5) }, { id: 2, head_sha: 'b'.repeat(40), created_at: at(6) }];
+  const culprit = [{ id: 10, display_title: `culprit of ${'a'.repeat(40)}`, status: 'completed', conclusion: 'failure', run_attempt: 1, created_at: at(4) }];
+  const plan = healPlan({ gate, culprit, now });
+  assert.deepEqual(plan.rerun, [{ id: 10, sha: 'a'.repeat(40) }]);
+  assert.deepEqual(plan.dispatch, [{ sha: 'b'.repeat(40), run_id: 2 }]);
+});

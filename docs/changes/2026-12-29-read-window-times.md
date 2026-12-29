@@ -1,0 +1,1 @@
+A new read, `GET /api/window-times`, lists the kept window times by kind, by the jobs running then and by misses (a failed row or one slower than a limit), so a live miss of the save proof can be named from its rows.

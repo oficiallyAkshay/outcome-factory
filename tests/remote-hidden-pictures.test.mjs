@@ -8,6 +8,7 @@ import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { hiddenPictures, picturesCommit, liftPictures, PICTURES_MARK } from '../adapters/agent/remote.mjs';
+import { carry } from '../adapters/agent/carried.mjs';
 
 const sh = (cwd, ...a) => execFileSync('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', '-c', 'commit.gpgsign=false', ...a], { cwd, encoding: 'utf8' });
 const git = async a => sh(process.cwd(), ...a);
@@ -28,4 +29,65 @@ test('pictures lifted off the branch into .report/ are found hidden; none before
   assert.deepEqual(await hiddenPictures(git, dir), [], 'the files are gone from the worktree until they are lifted back');
   await liftPictures(git, dir, tip, shots);
   assert.deepEqual((await hiddenPictures(git, dir)).sort(), ['.report/draw/a.png', '.report/draw/b.png']);
+});
+
+// A review on another machine found the draw step's pictures and none of its HTML mocks, and failed the design for it.
+function run(files) {
+  const root = mkdtempSync(join(tmpdir(), 'of-pages-')), origin = join(root, 'origin.git'), dir = join(root, 'run');
+  sh(root, 'init', '-q', '--bare', '-b', 'main', origin);
+  sh(root, 'clone', '-q', origin, dir);
+  writeFileSync(join(dir, '.gitignore'), '.report/\n'); sh(dir, 'add', '.'); sh(dir, 'commit', '-q', '-m', 'first');
+  mkdirSync(join(dir, '.report/design'), { recursive: true });
+  for (const [name, text] of Object.entries(files)) writeFileSync(join(dir, '.report/design', name), text);
+  return { origin, dir, push: async a => sh(dir, 'push', ...a) };
+}
+const ref = 'refs/of/carried/of/b-1';
+
+test('the HTML pages of .report/ go to the other machine with the pictures', async () => {
+  // A picture inside a page is not read as text, so bytes that look like a key or a word there stop nothing.
+  const s = run({ 'a.png': 'png', 'index.html': `<img src="data:image/png;base64,eyJ${'A'.repeat(60)}">`, 'notes.md': 'note' });
+  const paths = await hiddenPictures(git, s.dir);
+  assert.deepEqual(paths.sort(), ['.report/design/a.png', '.report/design/index.html']);
+  const r = await carry({ git, push: s.push, dir: s.dir, ref, paths, words: async () => ['aaaa'] });
+  assert.equal(r.reason, undefined);
+  assert.deepEqual(sh(s.origin, 'ls-tree', '-r', '--name-only', ref).trim().split('\n'), ['.report/design/a.png', '.report/design/index.html']);
+});
+
+test('a page with a credential, a secret value or a private word is not pushed, and the reason names it', async () => {
+  for (const [text, opts] of [
+    [`<p>ghp_${'a1'.repeat(12)}</p>`, {}],
+    ['<p>s3cr3t-value</p>', { held: t => t.includes('s3cr3t-value') }],
+    ['<p>Nightjar</p>', { words: async () => ['nightjar'] }],
+    ['<p>ok</p>', { words: async () => { throw new Error('the private word list is stale'); } }],
+  ]) {
+    const s = run({ 'a.png': 'png', 'index.html': text });
+    const r = await carry({ git, push: s.push, dir: s.dir, ref, paths: await hiddenPictures(git, s.dir), ...opts });
+    assert.match(r.reason, /outbound screen (stopped \.report\/design\/index\.html|could not read)/);
+    assert.equal(sh(s.origin, 'for-each-ref', 'refs/of').trim(), '', 'nothing left this machine');
+  }
+});
+
+// A design run that redrew 19 times took every round along: 212 MB over the 50 MB limit, so the step waited for a local slot.
+import { chooseCarried, carriedNote } from '../adapters/agent/carried.mjs';
+const MB = 1024 * 1024;
+const rounds = Array.from({ length: 17 }, (_, i) => i + 3).flatMap(n => [`.report/design${n}/a.png`, `.report/design${n}/b.html`]);
+const sizes = p => (p.includes('design19') ? 1 : 12) * MB;
+
+test('19 rounds over the limit: the newest round and the named files go, older rounds stay', () => {
+  const named = '{"draw":{"mock":".report/design5/a.png"}} and the instruction reads .report/design7/b.html';
+  const r = chooseCarried({ paths: rounds, named, size: sizes });
+  assert.deepEqual(r.take.sort(), ['.report/design19/a.png', '.report/design19/b.html', '.report/design5/a.png', '.report/design7/b.html']);
+  assert.equal(r.take.length + r.left.length, rounds.length);
+  assert.match(carriedNote('refs/of/carried/x', r.take, 'origin', r.left), /30 files of older rounds .* stayed on the engine machine/);
+});
+
+test('a file a step names is never left out, even when the set is still over the limit', () => {
+  const big = p => 30 * MB;
+  const named = '.report/design3/a.png .report/design4/a.png';
+  const r = chooseCarried({ paths: rounds, named, size: big });
+  assert.ok(r.take.includes('.report/design3/a.png') && r.take.includes('.report/design4/a.png'));
+  assert.ok(!r.take.includes('.report/design19/a.png'), 'the newest round, not named, goes before a named file would');
+  assert.ok(r.left.includes('.report/design19/a.png'));
+  const plain = chooseCarried({ paths: ['.report/x/a.png', '.report/design1/a.png', '.report/design2/a.png'], size: () => 1 });
+  assert.deepEqual(plain, { take: ['.report/design2/a.png', '.report/x/a.png'], left: ['.report/design1/a.png'] });
 });

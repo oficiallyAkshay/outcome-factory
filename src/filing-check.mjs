@@ -270,30 +270,47 @@ const NO_TICKET = /\bno tickets? (?:builds?|serves?|is filed)\b/i;
 
 // The open goals whose lines no open or done ticket serves, each with its lines: [{ goal, lines: [{ line, text }] }]. A goal with
 // an open question (a ruling still out) is left out: it waits on the owner, not on filing. `open` tests a ticket as an open goal.
-export function unservedGoals(db, { open, asked = () => false }) {
+export function unservedGoals(db, opts) {
   const out = [];
+  for (const t of db.tickets?.() ?? []) { const g = unservedGoalOf(db, t, opts); if (g) out.push(g); }
+  return out;
+}
+function unservedGoalOf(db, t, { open, asked = () => false }) {
+  if (!open(t) || asked(t.id)) return null;
+  const rows = doneWhenDetail(t.body), lines = db.lines(t.id);
+  const missing = unservedLines(lines, db.children(t.id)).map(n => ({ line: n, text: rows[n - 1]?.text ?? '', detail: rows[n - 1]?.detail ?? '' }))
+    .filter(l => !NO_TICKET.test(`${l.text} ${l.detail}`)).map(({ line, text }) => ({ line, text }));
+  return missing.length ? { goal: t.id, lines: missing } : null;
+}
+// The same read in short stretches: `turn` is awaited after each stretch of tickets, so a save waits for one stretch and not the board
+// (6,400 tickets held a save for about 1.5 s on a slow machine, 2026-12-29).
+export async function unservedGoalsInTurns(db, opts, turn, stretchMs = 40) {
+  const out = [];
+  let from = performance.now();
   for (const t of db.tickets?.() ?? []) {
-    if (!open(t) || asked(t.id)) continue;
-    const rows = doneWhenDetail(t.body), lines = db.lines(t.id);
-    const missing = unservedLines(lines, db.children(t.id)).map(n => ({ line: n, text: rows[n - 1]?.text ?? '', detail: rows[n - 1]?.detail ?? '' }))
-      .filter(l => !NO_TICKET.test(`${l.text} ${l.detail}`)).map(({ line, text }) => ({ line, text }));
-    if (missing.length) out.push({ goal: t.id, lines: missing });
+    const g = unservedGoalOf(db, t, opts); if (g) out.push(g);
+    if (performance.now() - from >= stretchMs) { await turn(); from = performance.now(); }
   }
   return out;
 }
 
 // One alarm for each such goal, named once with its lines; it clears when the lines are served.
-export function unservedPass(db, opts) {
-  const now = unservedGoals(db, opts), keys = new Set();
+// A generator: it stops after each alarm it writes, so the engine can let a save run between two writes (unservedPass drains it).
+export function* unservedWrites(db, opts) {
+  const now = opts.goals ?? unservedGoals(db, opts), keys = new Set();
   for (const g of now) {
     const key = `unserved:${g.goal}`;
     keys.add(key);
     const text = `${g.goal}: ${g.lines.length === 1 ? 'a line has' : 'lines have'} no ticket: ${g.lines.map(l => `line ${l.line} (${l.text.slice(0, 80)})`).join('; ')}. Nothing will serve ${g.lines.length === 1 ? 'it' : 'them'} until tickets are filed.`;
-    if (db.alarms().find(a => a.key === key)?.text !== text) db.alarm({ key, ticket: g.goal, text });
+    if (db.alarms().find(a => a.key === key)?.text !== text) { db.alarm({ key, ticket: g.goal, text }); yield; }
   }
-  for (const a of db.alarms()) if (a.key.startsWith('unserved:') && !keys.has(a.key)) db.clearAlarm(a.key);
+  for (const a of db.alarms()) if (a.key.startsWith('unserved:') && !keys.has(a.key)) { db.clearAlarm(a.key); yield; }
   clearFilingOwed(db);
   return now;
+}
+export function unservedPass(db, opts) {
+  const it = unservedWrites(db, opts);
+  for (let r = it.next(); ; r = it.next()) if (r.done) return r.value;
 }
 
 // The filing-owed alarm (src/end-checks.mjs filingOwed) is raised once and nothing cleared it: one raised before the owed rule was

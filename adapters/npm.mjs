@@ -10,7 +10,7 @@ const slugOf = r => {
 export function npmRead({ fetchFn = globalThis.fetch, timeout = 15_000 } = {}) {
   return {
     async registry(pkg) {
-      const res = await fetchFn(`https://registry.npmjs.org/${String(pkg).replace('/', '%2F')}`, { signal: AbortSignal.timeout(timeout), headers: { accept: 'application/json' } });
+      const res = await fetchFn(`https://registry.npmjs.org/${String(pkg).replace(/\//g, '%2F')}`, { signal: AbortSignal.timeout(timeout), headers: { accept: 'application/json' } });
       if (res.status === 404) return { found: false };
       if (!res.ok) throw new Error(`the npm registry answered ${res.status}`);
       const doc = await res.json(), version = doc?.['dist-tags']?.latest, v = version ? doc.versions?.[version] : null;

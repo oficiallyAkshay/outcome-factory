@@ -81,8 +81,8 @@ export function bareLines(db, { parentJob = 'review' } = {}) {
 //   still:     code cannot read it yet, so it still waits for an agent to convert it: it is judged-text with a number target, or a typed
 //              source with no selector code can run (`select`, src/proof-typed.mjs selectFault), and the outcome lists no exception for it.
 //              An exception is the line's reason (the outcome's reasons) when it names the proof's source type or the selector it lacks.
-//   converted: code reads it (a typed source with a selector), but no code reading equals the last check-in the agent made (read with a
-//              `saw`). A code reading is the newest check-in with no `saw`, made for the proof's current source (its source text, type and
+//   converted: code reads it (a typed source with a selector), an agent read it (a check-in with a `saw`), and no code reading of the current
+//              source equals that agent reading. A proof no agent read has nothing to convert and is not counted. A code reading is the newest check-in with no `saw`, made for the proof's current source (its source text, type and
 //              fields); the stored method's words are never compared.
 //   reworded:  a number target reworded as a judged yes (rewordedNumber) while its source is judged-text, with no reason on the outcome.
 //   judged:    a judged-text proof that stays (not counted above) with no `measure`, the plain words that name its evidence.
@@ -122,7 +122,7 @@ export function judgedNumbers(db, { parentJob = 'review' } = {}) {
         const agent = reads.filter(c => c.saw).at(-1), code = reads.filter(c => !c.saw && c.source === sourceText(p)).at(-1);
         // The conversion pass (src/proof-convert.mjs) records why code cannot read a line: a reason that names the source type or the selector is an exception.
         if (reason && names(reason, p)) continue;
-        if (!code || (agent && String(agent.value) !== String(code.value))) count('converted', o, l);
+        if (agent && (!code || String(agent.value) !== String(code.value))) count('converted', o, l);
         continue;
       }
       if (type === 'judged-text' && blank(p.measure)) count('judged', o, l);

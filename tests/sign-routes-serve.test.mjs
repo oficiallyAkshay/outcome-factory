@@ -18,7 +18,7 @@ const until = async (f, ms = 15000) => { const t = Date.now(); while (Date.now()
 test('the serving engine answers the sign, blockers and lanes routes, and a sign on an outcome stops the run under it', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'of-sign-serve-')), home = join(dir, 'home'), work = join(dir, 'work');
   mkdirSync(work);
-  const env = { ...process.env, OF_HOME: home, OF_PORT: '0', OF_TOKEN: 't', OF_ENGINE_HOME: join(dir, 'eh'), OF_UPDATE_AUTO: '0' };
+  const env = { ...process.env, OF_HOME: home, OF_PORT: '0', OF_TOKEN: 't', OF_ENGINE_HOME: join(dir, 'eh'), HOME: dir, OF_UPDATE_AUTO: '0' };
   delete env.OF_REPLACES_PID; delete env.OF_SUPERVISED;
   assert.equal(spawnSync(process.execPath, ['--no-warnings', bin, 'init', '.'], { cwd: work, env }).status, 0);
   // A fake agent that marks its start and then works until it is stopped or the test is over: an agent started again after the

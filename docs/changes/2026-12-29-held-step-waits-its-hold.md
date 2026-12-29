@@ -1,0 +1,1 @@
+A new run of a held failed step now waits out the doubled wait the retry rule set for that ticket and step. A run placed on another machine, handed over or withdrawn no longer starts its agent session again before that wait ends.

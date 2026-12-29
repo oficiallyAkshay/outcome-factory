@@ -94,3 +94,19 @@ test('a restart seen by several listeners is written once, in one batch and acro
   assert.equal(record(f, [row('restart', 900)]).saved, 1);
   assert.equal(lines(f).filter(r => r.kind === 'restart').length, 2);
 });
+
+test('GET /api/window-times lists the rows of one kind at a job count, and only the misses when asked', async () => {
+  const d = dir(), file = join(d, 'state', 'window-times.jsonl');
+  const db = open();
+  const srv = createApi(db, { windowTimes: file }).listen(0, '127.0.0.1');
+  await new Promise(r => srv.once('listening', r));
+  const base = `http://127.0.0.1:${srv.address().port}`;
+  try {
+    record(file, [row('save', 1, { jobs: 5, ms: 200 }), row('save', 2, { jobs: 5, ms: 1500 }), row('save', 3, { jobs: 5, ok: false }), row('save', 4, { jobs: 1, ms: 9000 }), row('read', 5, { jobs: 5, ms: 9000 })]);
+    const all = await (await fetch(`${base}/api/window-times?kind=save&minJobs=4`)).json();
+    assert.deepEqual(all.rows.map(r => r.at), [1, 2, 3]);
+    const bad = await (await fetch(`${base}/api/window-times?kind=save&minJobs=4&misses=1000`)).json();
+    assert.deepEqual(bad.rows.map(r => r.at), [2, 3]);
+    assert.equal((await fetch(`${base}/api/window-times?kind=nope`)).status, 400);
+  } finally { srv.close(); }
+});

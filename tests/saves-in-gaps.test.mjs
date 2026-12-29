@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { open } from '../src/db.mjs';
 import { createController } from '../src/controller.mjs';
 import { createApi } from '../src/api.mjs';
+import { settleUnneeded } from '../src/questions.mjs';
 import { board, JOBS } from './fixtures/load-board.mjs';
 
 const enforce = process.platform !== 'darwin' || process.env.OF_LOAD_ENFORCE === '1';
@@ -24,6 +25,7 @@ test('a save in any gap of a pass on the live-size board is confirmed within 1 s
   const dir = mkdtempSync(join(tmpdir(), 'of-gaps-')), path = join(dir, 'work.db');
   const { db: made, cards } = board(path); made.close();
   const db = open(path, { log: () => {} });
+  settleUnneeded(db); db.board(); // as the engine does at its start (src/engine.mjs), before it serves: the first tick runs on warm reads
   const lanes = [{ id: 'm', catchAll: true, slots: JOBS }];
   const srv = createApi(db, { token: 't', lanes, slots: JOBS, log: () => {} }).listen(0, '127.0.0.1');
   await new Promise(r => srv.once('listening', r));

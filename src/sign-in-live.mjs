@@ -91,7 +91,7 @@ export async function proveTakeOut(k, order) {
     return { ok: false, reason: `the keeper took out ${o.dropped ?? 'an unknown number of'} cookies and left ${o.left ?? 'an unknown number'}` };
   } catch (e) { return { ok: false, reason: String(e?.message ?? e).slice(0, 120) }; }
 }
-export async function browserGoogle(browser, app, { stateDir, start = ensureBrowser, keeper = ensureKeeper, order = keeperOrder, read = readCookies, drive = tabDriver, end = endWorker } = {}) {
+export async function browserGoogle(browser, app, { stateDir, start = ensureBrowser, keeper = ensureKeeper, order = keeperOrder, read = readCookies, drive = tabDriver, end = endWorker, waitMs } = {}) {
   const settings = browser.apps?.[app];
   if (!settings?.address) return { ok: false, why: 'failed', reason: `${app} has no address in the settings` };
   const r = await start(browser, { stateDir });
@@ -111,7 +111,7 @@ export async function browserGoogle(browser, app, { stateDir, start = ensureBrow
   let tab, out;
   try {
     tab = await drive(r.cdpUrl, settings);
-    out = await signInWithGoogle({ app, settings, driver: tab.driver, google, signedIn: s => String(s.text ?? '').includes(settings.signedIn) });
+    out = await signInWithGoogle({ app, settings, driver: tab.driver, google, signedIn: s => String(s.text ?? '').includes(settings.signedIn), closeTab: async () => { const t = tab; tab = null; await t?.close(); }, ...(waitMs === undefined ? {} : { waitMs }) });
   } catch (e) {
     // The tab could not be opened: nothing ran, but the login may be loaded, so it is taken out here.
     out = { ok: false, why: 'failed', reason: String(e?.message ?? e).slice(0, 160) };
@@ -120,7 +120,13 @@ export async function browserGoogle(browser, app, { stateDir, start = ensureBrow
   try { await tab?.close(); } catch { /* the browser may be gone */ }
   // A Google login that could not be taken out never stays in a browser that later runs use: the browser ends and its folder is deleted
   // before any run gets a tab (the next run starts a new browser with none). The alarm of the gate comes on top of this.
-  if (out.stuck) { try { end(browser, { stateDir }); } catch { /* an alarm follows from the gate */ } }
+  // The first end asks the browser to stop; when it ended nothing, the second end is by force. `ended` says whether either one did.
+  if (out.stuck) {
+    let ended = false;
+    try { ended = !!end(browser, { stateDir }); } catch { /* an alarm follows from the gate */ }
+    if (!ended) { try { ended = !!end(browser, { stateDir, signal: 'SIGKILL' }); } catch { /* an alarm follows from the gate */ } }
+    out = { ...out, ended };
+  }
   return out;
 }
 
@@ -174,15 +180,16 @@ export function liveSignIn({ db, browser = {}, stateDir, now = Date.now, load, r
   const apps = () => br().apps ?? {};
   const dir = stateDir;
   const alarm = (key, text) => { try { signInAlarm(db, key, text); } catch { /* an alarm never stops a run */ } };
+  const clear = key => { try { if (db.alarms().some(a => a.key === key)) db.clearAlarm(key); } catch { /* an alarm never stops a run */ } };
   const known = new Map(); // app -> { ticket, round }: the question this check made, or took up again after a restart
   // The apps are read at each look, so a settings change applies with no restart.
   const gate = createGate({
-    apps: new Proxy({}, { get: (_t, k) => apps()[k] }), dir, now, alarm,
+    apps: new Proxy({}, { get: (_t, k) => apps()[k] }), dir, now, alarm, clear,
     load: app => (load ?? (a => browserLoad(br(), a, { stateDir: dir })))(app),
     reimport: app => (reimport ?? (a => browserReimport(br(), a, { stateDir: dir })))(app),
     mac, google: google === null ? null : (google ?? (a => browserGoogle(br(), a, { stateDir: dir }))),
     raise: o => {
-      const r = askSignIn(db, o.ticket, o.cause, { waiting: o.waiting, cannotShare: o.cannotShare, why: o.why });
+      const r = askSignIn(db, o.ticket, o.cause, { waiting: o.waiting, cannotShare: o.cannotShare, why: o.why, pick: o.pick });
       if (r.asked) known.set(o.app, { ticket: o.ticket, round: r.asked });
       else if (!known.has(o.app)) known.set(o.app, { ticket: r.joins.ticket, round: r.joins.round });
       return { joined: !!r.joins };

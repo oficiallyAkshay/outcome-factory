@@ -11,7 +11,8 @@ import { recheckOn, lockOn } from './proof-look.mjs';
 import { reasonsOf, reasonKey } from './proof-write.mjs';
 import { DAY } from './time.mjs';
 import { backoff } from './until.mjs';
-import { sourceText } from './proof-typed.mjs';
+import { sourceText, fixesDone } from './proof-typed.mjs';
+import { ticketsUnder } from './proof-look.mjs';
 
 // A read right after a merge may find the data not landed yet, so two unread reads were too few to call the source broken.
 // The fix waits for six reads in a row, or for one day of them on a proof read once a day or slower (UNREAD_FIX_AGE).
@@ -122,6 +123,27 @@ export function pendingStalled(ins, u = unreadRun(ins)) {
   return !(shares.length >= 2 && shares.every(Number.isFinite) && shares.at(-1) > shares[0]);
 }
 
+// A finished fix that did not help: after one, the proof check looks at the line with the earlier results and files no copy; after
+// two for one line and cause, one redesign ticket stays open in place of a third plain fix. A source that gave a value since, or a new
+// cause, starts fresh. Finished fixes are counted from the board (title, or the filing record), so the loops that exist now stop too.
+export const FIX_AFTER = 2;
+const FIXES = (o, n) => `proofunread:fixes:${o}:${n}`, REVIEW = (o, n) => `proofunread:review:${o}:${n}`, REVIEWED = (o, n) => `proofunread:reviewed:${o}:${n}`;
+const UNREAD_TITLE = /^(?:Fix|Redesign at the cause): .*: its source cannot be read on /;
+export const noteFix = (db, outcome, l, id, cause) => { const k = FIXES(outcome, l.line), have = db.kvJson(k) ?? []; if (!have.some(x => x.id === id)) db.kvJson(k, [...have, { id, cause }]); };
+// The finished fixes of this line and cause since the source last gave a value: [{ id, title, at }].
+export function finishedFixes(db, outcome, l, cause, ins) {
+  const kept = new Map((db.kvJson(FIXES(outcome, l.line)) ?? []).map(x => [x.id, x.cause]));
+  const good = Math.max(-Infinity, ...ins.filter(c => c.unread !== true && c.value != null && !c.manual).map(atOf));
+  return fixesDone(ticketsUnder(db, outcome, l.line), l.line).filter(t => (kept.has(t.id) || UNREAD_TITLE.test(t.title ?? '')) && (kept.get(t.id) ?? cause) === cause && (t.updated ?? 0) > good)
+    .map(t => ({ id: t.id, title: t.title ?? '', at: t.updated ?? 0 }));
+}
+// The earlier fixes the proof check is given for a line it must look at again (src/proof-why.mjs redOf); read once.
+export function takeReview(db, outcome, l) {
+  const k = REVIEW(outcome, l.line), r = db.kvJson(k);
+  if (r) db.kvDelete(k);
+  return r ?? null;
+}
+
 // Once every ticket under the line is closed and the run is due (runDue): one open fix ticket for the cause and the machine, filed
 // under the outcome. Returns its id or null (the run is shorter, a ticket under the line is open, or the line is not under an open check).
 export async function fileUnreadFix(db, adapters, outcome, l, run, machine, into = null) {
@@ -135,8 +157,18 @@ export async function fileUnreadFix(db, adapters, outcome, l, run, machine, into
   const last = readOf(ins).at(-1), machineCause = MACHINE_CODES.has(u.cause);
   // A line whose record says why it stays without a selector waits for its conversion: no fix ticket (its check says so on the line).
   if (u.cause === BOARD_CAUSE && stayReason(db, outcome, l)) return null;
+  const done = u.cause === BOARD_CAUSE ? [] : finishedFixes(db, outcome, l, u.cause, ins);
+  const redesign = done.length >= FIX_AFTER;
+  if (done.length === 1) {
+    // One fix ended and the source still fails for the same cause: no copy. The proof check looks at the line once with the result.
+    const seen = done.map(x => x.id).join(','), k = REVIEWED(outcome, l.line);
+    if (db.kv(k) !== seen) { db.kv(k, seen); db.kvJson(REVIEW(outcome, l.line), { cause: u.cause, reason: String(last.reason ?? last.unread), fixes: done }); }
+    return null;
+  }
   const board = u.cause === BOARD_CAUSE, covers = board ? [{ outcome, line: l.line, text: String(l.text ?? '').split('\n')[0].slice(0, 120) }] : [];
-  const { id, reused } = await writeFix(db, adapters, 'unread', { outcome, l, run, cause: u.cause, machine, machineCause, reason: last.reason ?? String(last.unread), into, board, covers, n: u.n });
+  const { id, reused } = await writeFix(db, adapters, 'unread', { outcome, l, run, cause: u.cause, machine, machineCause, reason: last.reason ?? String(last.unread), into, board, covers, n: u.n,
+    source: l.proof?.source ? sourceText(l.proof) : null, redesign, earlier: done });
+  if (!board && !reused) noteFix(db, outcome, l, id, u.cause);
   if (board) {
     // The one board-wide ticket lists the outcomes and lines it covers: a later line joins it with one comment.
     const have = coversOf(db, id);

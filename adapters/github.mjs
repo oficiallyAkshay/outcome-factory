@@ -670,7 +670,14 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       for (const f of files.filter(x => /\.ya?ml$/i.test(x.name))) {
         if (!runsCounter(text(await json('api', `${api}/contents/${f.path}?${ref}`)))) continue;
         const run = (await json('api', `${api}/actions/workflows/${encodeURIComponent(f.name)}/runs?status=completed&per_page=2`))?.workflow_runs ?? [];
-        const row = { path: f.path, conclusion: run[0]?.conclusion ?? null, before: run[1]?.conclusion ?? null };
+        // A workflow that runs the counter beside other jobs fails as a whole when another job fails: the counter's own job decides.
+        const verdict = async r => {
+          if (r?.conclusion !== 'failure' || r.id == null) return r?.conclusion ?? null;
+          const jobs = (await json('api', `${api}/actions/runs/${r.id}/jobs?per_page=100`).catch(() => null))?.jobs;
+          const own = Array.isArray(jobs) ? jobs.filter(j => (j.steps ?? []).some(st => /clonometer/i.test(String(st?.name ?? '')))) : [];
+          return own.length && own.every(j => j.conclusion === 'success') ? 'success' : 'failure';
+        };
+        const row = { path: f.path, conclusion: await verdict(run[0]), before: await verdict(run[1]) };
         // No run yet: when the workflow file was added decides whether the counter has had its first turn (src/clonometer-check.mjs).
         if (!row.conclusion) row.since = (await json('api', `${api}/commits?path=${encodeURIComponent(f.path)}&${ref.replace('ref=', 'sha=')}&per_page=1`).catch(() => null))?.[0]?.commit?.committer?.date ?? null;
         seen.workflows.push(row);
@@ -1298,7 +1305,21 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       // the commit's own pull request list, and a message that names the number (a rebase merge keeps the commit's own message), may not say so.
       let closed;
       const mergedAs = async sha => (closed ??= (await json('api', `${api}/pulls?state=closed&sort=updated&direction=desc&per_page=50`).catch(() => null)) ?? []).some(p => p?.merged_at && p.merge_commit_sha === sha);
-      const held = async ({ sha, commit }) => {
+      const inRange = new Set((c.commits ?? []).map(x => x.sha));
+      const held = async ({ sha, commit, parents }) => {
+        // A timed job that pulls a moved base writes a merge commit: GitHub lists that commit's files against its first parent, so
+        // the files the other side changed look like the job's own. A merge whose parents are all the start of the move or
+        // commits of this same move adds nothing of its own: each parent is judged by itself.
+        // A parent older than the start of the move (a commit the base already held) is no push of this move either.
+        if (parents?.length > 1 && !own.includes(sha)) {
+          let all = true;
+          for (const q of parents) {
+            if (q?.sha === from || inRange.has(q?.sha)) continue;
+            const st = q?.sha ? (await compare(q.sha, from).catch(() => null))?.status : null;
+            if (st !== 'ahead' && st !== 'identical') { all = false; break; }
+          }
+          if (all) return true;
+        }
         // A commit's files that GitHub does not answer (a refused read, a spent limit) show nothing about it: like a failed read of
         // the base head, that checks nothing, so the commit is held once the pull request reads below also name none.
         let unread = false;
@@ -1510,7 +1531,7 @@ const ofFork = r => !!(r.head_repository?.full_name && r.repository?.full_name &
 // A finished run of the culprit workflow. Its run-name is `culprit of <sha>`, so the run's name is that, never `culprit`; its file is the sure sign.
 export const isCulpritRun = r => /(^|\/)culprit\.yml$/.test(String(r?.path ?? '')) || /^culprit( of |$)/.test(String(r?.name ?? ''));
 export const runEvent = (repo, r, ticketFor) => stored(r.updated_at, { key: `github:${repo}:run:${r.id}:${r.run_attempt ?? 1}`, type: 'check.finished', ticket: ofFork(r) ? null : ticketFor(r.head_branch, r.display_title, { repo, numbers: (r.pull_requests ?? []).map(p => p.number) }),
-  payload: { repo, name: r.name, path: r.path, run: r.id, attempt: r.run_attempt ?? 1, conclusion: r.conclusion, sha: r.head_sha, branch: r.head_branch, prs: (r.pull_requests ?? []).map(p => p.number), url: r.html_url } });
+  payload: { repo, name: r.name, path: r.path, run: r.id, attempt: r.run_attempt ?? 1, conclusion: r.conclusion, sha: r.head_sha, branch: r.head_branch, prs: (r.pull_requests ?? []).map(p => p.number), url: r.html_url, ...(ofFork(r) && { fork: true }) } });
 export const releaseEvent = (repo, r) => stored(r.published_at, { key: `github:${repo}:release:${r.id}`, type: 'release.published', ticket: null,
   payload: { repo, tag: r.tag_name, url: r.html_url } });
 

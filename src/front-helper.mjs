@@ -11,7 +11,9 @@ import { request } from 'node:http';
 import { sleep } from './time.mjs';
 import { createSampler, readConsistent, streamParser } from './front-sample.mjs';
 
-const { db: dbPath, socket, token, everyMs = 250, minGapMs = 250, sampleMs = 60_000 } = workerData;
+const { db: dbPath, socket, token, everyMs = 250, minGapMs = 250, sampleMs = 60_000, slowGapMs = 5000 } = workerData;
+// A kept read that no change moves (a clock, a meter) is asked again at least every TIMED_MS.
+const TIMED_MS = 10_000, SLOW = /^\/api\/(meters|cells)(\?|$)/, asked = new Map();
 let db = null, version = null, wanted = new Map(), running = false, again = false, timer = null, lastRound = 0;
 
 const version$ = () => {
@@ -44,6 +46,9 @@ async function round() {
       if (wait > 0) await sleep(wait);
       lastRound = Date.now();
       for (const [key, path] of [...wanted]) {
+        // A read that is slow and moves with the clock (meters, cells) is asked again at most every `slowGapMs`, so a busy board does not keep the engine on it.
+        if (SLOW.test(path) && Date.now() - (asked.get(key) ?? 0) < slowGapMs) continue;
+        asked.set(key, Date.now());
         const r = await ask(path);
         if (r && r.status === 200) parentPort.postMessage({ type: 'ready', key, status: r.status, headers: r.headers, body: r.body, change: Number(r.headers['x-change']) || 0 });
       }
@@ -54,12 +59,13 @@ async function round() {
 function look() {
   const v = version$();
   if (v !== null && v !== version) { const first = version === null; version = v; if (!first && wanted.size) round(); }
+  else if (wanted.size && !running && Date.now() - lastRound >= TIMED_MS) round(); // no change came, but a clock moves some answers
   timer = setTimeout(look, everyMs);
 }
 
 parentPort.on('message', m => {
-  if (m.type === 'want') { wanted.set(m.key, m.path); if (wanted.size > 16) wanted.delete(wanted.keys().next().value); round(); }
-  else if (m.type === 'drop') wanted.delete(m.key);
+  if (m.type === 'want') { wanted.set(m.key, m.path); if (wanted.size > 24) wanted.delete(wanted.keys().next().value); round(); }
+  else if (m.type === 'drop') { wanted.delete(m.key); asked.delete(m.key); }
   else if (m.type === 'wake') round();
   else if (m.type === 'stop') { clearTimeout(timer); try { db?.close(); } catch {} process.exit(0); }
 });
@@ -79,7 +85,8 @@ const fresh = path => new Promise((ok, no) => {
   req.on('error', no);
   req.end();
 });
-const readAll = () => readConsistent(async offset => { const a = await fresh(`/api/tickets?limit=1000&offset=${offset}`); return { change: a.change, rows: JSON.parse(a.body) }; });
+// One response for the whole list (`all=1`): a read made of pages is torn by a board that moves between two requests.
+const readAll = () => readConsistent(async () => { const a = await fresh('/api/tickets?all=1'); return { change: a.change, rows: JSON.parse(a.body) }; }, Infinity);
 if (sampleMs > 0) {
   const sampler = createSampler({ read: readAll, peek: async () => (await fresh('/api/tickets?limit=1')).change });
   const listen = () => {
@@ -95,7 +102,11 @@ if (sampleMs > 0) {
     req.end();
   };
   (async () => { try { await sampler.fill(); } catch {} listen(); })();
+  // A sample on a big board can outlast `sampleMs`: the next one waits for it, so two samples never share the held board's marks.
+  let sampling = false;
   setInterval(async () => {
-    try { const r = await sampler.sample(); if (r) parentPort.postMessage({ type: 'reading', ...r }); } catch { /* a busy engine is no fault of the front */ }
+    if (sampling) return;
+    sampling = true;
+    try { const r = await sampler.sample(); if (r) parentPort.postMessage({ type: 'reading', ...r }); } catch { /* a busy engine is no fault of the front */ } finally { sampling = false; }
   }, sampleMs).unref();
 }

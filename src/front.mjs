@@ -22,16 +22,16 @@ export const LOOPBACK_HOST = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
 // A header only a proxy adds: a request that carries one, or names another Host, came through a proxy.
 export const PROXY_HEADER = /^(forwarded|via|x-real-ip|x-forwarded-.+|tailscale-.+)$/;
 // The reads the front keeps: lists. A route with an :id in it is a read of one thing and is never kept.
-const KEPT = /^\/api\/(tickets|questions|runs)$/;
+const KEPT = /^\/api\/(tickets|questions|runs|lanes|next|stats|throughput|meters|cells)$/;
 // Open routes: no token needed (the engine decides the rest).
 const OPEN = /^\/api\/(version|blobs\/[^/]+|notes\/pictures\/[^/]+\/[^/]+)$/;
 const HOP = new Set(['connection', 'keep-alive', 'transfer-encoding', 'upgrade', 'proxy-connection', 'te', 'trailer']);
-const MAX_KEPT = 16, KEEP_UNUSED_MS = 10 * 60_000;
+const MAX_KEPT = 24, KEEP_UNUSED_MS = 10 * 60_000;
 
 const clean = h => Object.fromEntries(Object.entries(h).filter(([k]) => !HOP.has(k) && k !== 'content-length'));
 const same = (a, b) => { const x = Buffer.from(a), y = Buffer.from(b); return x.length === y.length && timingSafeEqual(x, y); };
 
-export function createFront({ socket, token, db = null, web = null, everyMs = 250, minGapMs = 250, sampleMs = 60_000, silentMs = 5000, probeMs = 1000, onReading = () => {}, log = console.error } = {}) {
+export function createFront({ socket, token, db = null, web = null, everyMs = 250, minGapMs = 250, sampleMs = 60_000, slowGapMs = 5000, silentMs = 5000, saveMs = 1000, probeMs = 1000, onReading = () => {}, log = console.error } = {}) {
   const kept = new Map(); // key -> { path, status, headers, body, change, used } (ready answers, swapped in whole)
   let helper = null, saved = 0, root = null, away = 0, lastFail = 0; // away: since when the engine has not answered (0: it answers)
   let helperGone = Promise.resolve(); // settles when the helper thread has ended (and its message port with it)
@@ -39,14 +39,48 @@ export function createFront({ socket, token, db = null, web = null, everyMs = 25
   const gone = e => { lastFail = Date.now(); if (!away) away = lastFail; return e; };
   const down = () => away && Date.now() - lastFail < Math.max(1000, probeMs * 3); // the engine failed lately: a call that needs it is refused at once
   // The engine's answer must start within silentMs. An engine that hangs (its one thread busy) accepts a call and never answers: without this the call waits for the window's own limit (300 s).
-  const guardSilence = (up, res) => {
-    const t = setTimeout(() => up.destroy(new Error('engine silent')), silentMs);
+  // A save (PUT, PATCH, DELETE) is held for saveMs only: an engine that is restarting or busy accepts it and says nothing, and a window that waits
+  // tens of seconds cannot put the old value back. Past saveMs the save is refused with its reason (503, `saveRefused`); the window sends it again.
+  const SAVE = new Set(['PUT', 'PATCH', 'DELETE']);
+  const guardSilence = (up, res, req) => {
+    if (req && SAVE.has(req.method)) {
+      const s = setTimeout(() => {
+        if (res.headersSent) return;
+        up.destroy(new Error('engine silent'));
+        const body = Buffer.from(JSON.stringify({ error: `the engine did not confirm the save within ${saveMs / 1000} s (it is restarting or busy): the old value is kept, send it again`, saveRefused: true }));
+        res.writeHead(503, { 'content-type': 'application/json', 'content-length': body.length, 'retry-after': '1' });
+        res.end(body);
+      }, saveMs);
+      s.unref?.();
+      up.on('response', () => clearTimeout(s));
+      up.on('close', () => clearTimeout(s));
+      res.on('close', () => clearTimeout(s));
+    }
+    const t = setTimeout(() => { if (req.method === 'POST' && CHECK.test(new URL(req.url, 'http://x').pathname) && !req.checkNoted) { req.checkNoted = true; noteLost(req, req.frontAt ?? Date.now(), 'the front process cut the check request: no answer in time'); } up.destroy(new Error('engine silent')); }, silentMs);
     t.unref?.();
     up.on('response', () => clearTimeout(t));
     up.on('close', () => clearTimeout(t));
     res.on('close', () => clearTimeout(t));
   };
+  // A check request (Check now, src/check-presses.mjs): the front adds the time it got it, tells the engine when it sent the answer, and
+  // keeps a record of one it cut or refused, sent to the engine once it answers again.
+  const CHECK = /^\/api\/tickets\/([^/]+)\/lines\/(\d+)\/check$/;
+  const lost = [];
+  const sendToEngine = (method, path, body, auth) => new Promise(ok => {
+    const data = Buffer.from(JSON.stringify(body));
+    const up = request({ socketPath: socket, path, method, headers: { 'content-type': 'application/json', 'content-length': data.length, authorization: auth ?? `Bearer ${token}` } }, a => { a.resume(); a.on('end', () => ok(a.statusCode < 300)); });
+    up.on('error', () => ok(false)); up.setTimeout(3000, () => up.destroy());
+    up.end(data);
+  });
+  const flushLost = async () => { while (lost.length) { const x = lost[0]; if (!(await sendToEngine('POST', '/api/check-presses/lost', x))) return; lost.shift(); } };
+  const noteLost = (req, got, why) => {
+    const m = CHECK.exec(new URL(req.url, 'http://x').pathname);
+    if (!m || req.method !== 'POST' || !token) return;
+    if (lost.length < 100) lost.push({ outcome: decodeURIComponent(m[1]), line: Number(m[2]), got, sent: Date.now(), why });
+    flushLost();
+  };
   const refuseAway = (res, req) => {
+    if (req && req.method === 'POST' && CHECK.test(new URL(req.url, 'http://x').pathname) && !req.checkNoted) { req.checkNoted = true; noteLost(req, req.frontAt ?? Date.now(), 'the front process refused the check request: the engine did not answer'); }
     const body = Buffer.from(JSON.stringify({ error: 'engine away', engineAway: true, since: new Date(away || Date.now()).toISOString() }));
     res.writeHead(503, { 'content-type': 'application/json', 'content-length': body.length, 'retry-after': '1', ...awayHeaders() });
     res.end(body);
@@ -59,7 +93,7 @@ export function createFront({ socket, token, db = null, web = null, everyMs = 25
   };
   const startHelper = () => {
     if (!db) return;
-    helper = new Worker(fileURLToPath(new URL('./front-helper.mjs', import.meta.url)), { workerData: { db, socket, token, everyMs, minGapMs, sampleMs } });
+    helper = new Worker(fileURLToPath(new URL('./front-helper.mjs', import.meta.url)), { workerData: { db, socket, token, everyMs, minGapMs, sampleMs, slowGapMs } });
     helper.on('message', m => { if (m.type === 'reading') { reading(m); } else if (m.type === 'ready') { const k = kept.get(m.key); if (k) kept.set(m.key, { ...k, status: m.status, headers: clean(m.headers), body: m.body, change: m.change }); } });
     helper.on('error', e => { log(`front helper: ${e.message}`); helper = null; });
     let ended;
@@ -75,16 +109,20 @@ export function createFront({ socket, token, db = null, web = null, everyMs = 25
 
   // Pass the request on to the engine, headers and body as they came, the answer back as it comes (a stream too).
   const pass = (req, res, { onAnswer } = {}) => {
-    const headers = Object.fromEntries(Object.entries(req.headers).filter(([k]) => !HOP.has(k)));
+    const headers = Object.fromEntries(Object.entries(req.headers).filter(([k]) => !HOP.has(k) && k !== 'x-front-at'));
+    const check = req.method === 'POST' && CHECK.test(new URL(req.url, 'http://x').pathname);
+    if (check) { req.frontAt = Date.now(); headers['x-front-at'] = String(req.frontAt); }
     const up = request({ socketPath: socket, path: req.url, method: req.method, headers }, answer => {
       away = 0;
       const out = Object.fromEntries(Object.entries(answer.headers).filter(([k]) => !HOP.has(k)));
       res.writeHead(answer.statusCode, out);
       onAnswer?.(answer);
+      const press = answer.headers['x-press'];
+      if (check && press) res.on('finish', () => { sendToEngine('PUT', `/api/check-presses/${encodeURIComponent(press)}/sent`, { at: Date.now() }); });
       answer.pipe(res);
       answer.on('error', () => res.destroy());
     });
-    guardSilence(up, res);
+    guardSilence(up, res, req);
     up.on('error', e => { gone(e); if (!res.headersSent) refuseAway(res, req); else res.destroy(); });
     res.on('close', () => up.destroy());
     req.pipe(up);
@@ -169,7 +207,7 @@ export function createFront({ socket, token, db = null, web = null, everyMs = 25
   const probe = setInterval(() => {
     if (probing) return;
     probing = true;
-    const up = request({ socketPath: socket, path: '/api/version', method: 'GET' }, answer => { answer.resume(); answer.on('end', () => { probing = false; away = 0; }); });
+    const up = request({ socketPath: socket, path: '/api/version', method: 'GET' }, answer => { answer.resume(); answer.on('end', () => { probing = false; away = 0; flushLost(); }); });
     const t = setTimeout(() => up.destroy(new Error('engine silent')), Math.min(silentMs, 2000)); t.unref?.();
     up.on('close', () => { clearTimeout(t); probing = false; });
     up.on('error', e => { gone(e); });

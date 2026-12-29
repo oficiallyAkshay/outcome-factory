@@ -92,6 +92,19 @@ export function trialGuard({ file, root = '.', own = OWN_FILES, now = Date.now, 
       guard.record(c, r);
       return guard.active(c) ? 'new' : 'old';
     },
+    // A change a fault (or no passed trial yet) left off: its quick trial runs again at the next start, and a pass switches it on. `decide`
+    // never does this: it leaves an off change off, so one fault kept the change off for good. A failed record rests a day; an owner's off stays.
+    async revive(c, quick) {
+      if (guard.active(c)) return 'new';
+      const e = get(c);
+      if (e.override === 'off' || !quick) return 'old';
+      if (e.record?.result === 'failed' && now() - e.record.at < DAY_MS) return 'old';
+      let r;
+      try { r = await quick(); } catch { return 'old'; }
+      guard.record(c, r);
+      if (valid(c)) guard.turnOn(c);
+      return guard.active(c) ? 'new' : 'old';
+    },
     // A fault after the switch: the old way is back at the next read, with no restart, and one alarm is raised.
     fault(c, e) {
       let was = false;

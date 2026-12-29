@@ -146,7 +146,7 @@ export function ask(db, ticket, { text, choices = [], suggestion = null, undoabl
     // A plan or report gets its version, and the question and its approve choices name it (src/documents.mjs).
     attachments = versioned(db, ticket, attachments, change);
     ({ text, choices: typed, suggestion } = nameVersion({ text, choices: typed, suggestion }, attachments));
-    if (!db.addEntry({ ticket, kind: 'question', round, body: { text: tidyQuestion(text), choices: typed, class: classOf(cls, classes), suggestion, ...(undoable === true ? { undoable: true } : {}), ...(needsOwner === true ? { needsOwner: true } : {}), evidence, attachments, ...(cap ? { cap: true } : {}), ...(watch ? { watch } : {}), ...(missed ? { missed } : {}), ...(status ? { status } : {}), ...(multi ? { multi: true } : {}), ...(picks ? { picks } : {}), ...(cause ? { cause } : {}), need: needOf(need), ...(npm?.package ? { npm } : {}), ...(asked ? { asked } : {}), ...(follows ? { follows } : {}), ...(detail ? { body: detail } : {}), ...(Array.isArray(code) && code.length ? { code } : {}), ...(Array.isArray(reports) && reports.length ? { reports: reports.slice(0, 50).map(r => String(r).slice(0, QUESTION_CHARS)) } : {}), ...(cmds.length ? { commands: cmds, where: whereOf({ commands: cmds, commandFacts }, commandEnv ?? {}) } : {}), ...(screen ? { screen } : {}), ...(approval ? { approval } : {}), ...(page?.id ? { page } : {}), ...(preview?.commit ? { preview: { commit: preview.commit } } : {}), ...(Array.isArray(changes) && changes.length ? { changes } : {}) }, key: `q:${ticket}:${round}` })) return round - 1;
+    if (!db.addEntry({ ticket, kind: 'question', round, body: { text: tidyQuestion(text), choices: typed, class: classOf(cls, classes), suggestion, ...(undoable === true ? { undoable: true } : {}), ...(needsOwner === true ? { needsOwner: true } : {}), evidence, attachments, ...(cap ? { cap: true } : {}), ...(watch ? { watch } : {}), ...(missed ? { missed } : {}), ...(status ? { status } : {}), ...(multi ? { multi: true } : {}), ...(picks ? { picks } : {}), ...(cause ? { cause } : {}), need: needOf(need), ...(showsDesign(typed, attachments, page, preview) ? { look: true } : {}), ...(npm?.package ? { npm } : {}), ...(asked ? { asked } : {}), ...(follows ? { follows } : {}), ...(detail ? { body: detail } : {}), ...(Array.isArray(code) && code.length ? { code } : {}), ...(Array.isArray(reports) && reports.length ? { reports: reports.slice(0, 50).map(r => String(r).slice(0, QUESTION_CHARS)) } : {}), ...(cmds.length ? { commands: cmds, where: whereOf({ commands: cmds, commandFacts }, commandEnv ?? {}) } : {}), ...(screen ? { screen } : {}), ...(approval ? { approval } : {}), ...(page?.id ? { page } : {}), ...(preview?.commit ? { preview: { commit: preview.commit } } : {}), ...(Array.isArray(changes) && changes.length ? { changes } : {}) }, key: `q:${ticket}:${round}` })) return round - 1;
     if (page?.id) pageName(db, ticket, page); // the page's readable address is kept with the question
     db.refreshStage(ticket);
     return round;
@@ -226,6 +226,8 @@ function decide(db, ticket, round, { choice, why }) {
   return done;
 }
 
+// A question shows a design when it carries a picture or a link to a page or a preview.
+const showsDesign = (choices, attachments, page, preview) => !!(page?.id || preview?.commit || choices.some(c => c?.image || c?.images?.length) || (attachments ?? []).some(a => String(a?.type).startsWith('image/')));
 export async function raise(db, ticket, q, adapters = {}, { base = '', classes } = {}) {
   const before = db.entries(ticket, 'question').length;
   const round = ask(db, ticket, { classes, ...q });
@@ -482,6 +484,10 @@ export function settleRepicks(db) {
   }
   return settled;
 }
+export function settleUnneeded(db, ids = null) {
+  const it = settleUnneededSteps(db, ids);
+  for (let r = it.next(); ; r = it.next()) if (r.done) return r.value;
+}
 
 // The owner closed, cancelled or parked a ticket in the tracker: its open question closes with a note (no answer is written in his
 // name) and the stage is read again, whatever the order of the ask and his move. A parked ticket's waiting run is withdrawn and the
@@ -623,7 +629,7 @@ export function needEnded(db, ticket, q = db.openQuestion(ticket), need = q && n
 }
 
 const TICK_MS = 60_000;
-export const UNNEEDED_FIRST = 'unneeded:first', UNNEEDED_LAST = 'unneeded:last';
+export const UNNEEDED_FIRST = 'unneeded:first', UNNEEDED_LAST = 'unneeded:last', UNNEEDED_GIVEN = 'unneeded:given';
 // The pass last run for each database, with the read view it saw (values that are new objects when a ticket, a run, a question or a
 // stored value changes, and when a step is written). A step a job writes changes no ticket, run or question, and can end only the
 // question of a ticket that has a run: such a write makes the pass read those tickets only, until the next minute.
@@ -641,14 +647,17 @@ function scope(db, now) {
 }
 // One pass over the open questions: each whose need is over closes with `settled:<ticket>:<round>` and its reason. Safe at every
 // tick and every start; a repeat writes no entry. ids: only these tickets' questions. Returns how many closed.
-export function settleUnneeded(db, ids = null) {
+// A generator: it stops after each question it looked at, so the engine can let a save run between two (settleUnneeded drains it).
+export function* settleUnneededSteps(db, ids = null, stretchMs = Infinity) {
   const now = db.now();
-  if (db.kv(UNNEEDED_FIRST) === null) { giveNeeds(db); db.kv(UNNEEDED_FIRST, String(now)); }
+  if (db.kv(UNNEEDED_FIRST) === null) db.kv(UNNEEDED_FIRST, String(now));
+  if (db.kv(UNNEEDED_GIVEN) === null && giveNeeds(db, stretchMs)) db.kv(UNNEEDED_GIVEN, String(now)); // once per database, also where an older start set the first time; a long list takes several calls, as a question with no need yet is never closed
   const last = db.kv(UNNEEDED_LAST);
   if (!ids && (last === null || now - Number(last) >= TICK_MS)) db.kv(UNNEEDED_LAST, String(now));
   const only = ids ?? scope(db, now);
   let settled = 0;
   for (const ticket of only ?? db.openQuestionIds()) {
+    yield;
     const q = db.openQuestion(ticket), why = q && needEnded(db, ticket, q);
     if (!why) continue;
     const t = db.board().byId.get(ticket), premise = premiseEnded(db, ticket, q);
@@ -686,6 +695,7 @@ function giveNeeds(db) {
     }
     db.addEntry({ ticket, kind: 'qneed', key: NEED_KEY(ticket, q.round), body: needOf(need ?? { kind: 'ticket' }) });
   }
+  return true;
 }
 
 // ---- His pick is his yes -------------------------------------------------------------------------

@@ -39,7 +39,7 @@ if (process.env.OF_TEST_TIMER) { // the timer's first update check is due 60 s a
   Date.now = () => now() + (t0 !== null && now() - t0 > 1000 ? 61_000 : 0);
   globalThis.setInterval = (f, ms, ...a) => { if (ms === 30_000) t0 ??= now(); return setIv(f, ms === 30_000 ? 200 : ms, ...a); };
 }`);
-  const env = { ...process.env, OF_HOME: home, OF_PORT: '0', OF_TOKEN: 't', OF_ENGINE_HOME: join(dir, 'eh'), OF_RELEASE_REPO: 'o/r', OF_TEST_TGZ: join(dir, 'rel.tgz'), OF_TEST_PID: pidFile, TMPDIR: join(dir, 'tmp'), ...(timer && { OF_TEST_TIMER: '1' }), ...(drainMs && { OF_DRAIN_MS: String(drainMs) }) };
+  const env = { ...process.env, OF_HOME: home, OF_PORT: '0', OF_TOKEN: 't', OF_ENGINE_HOME: join(dir, 'eh'), HOME: dir, OF_RELEASE_REPO: 'o/r', OF_TEST_TGZ: join(dir, 'rel.tgz'), OF_TEST_PID: pidFile, TMPDIR: join(dir, 'tmp'), ...(timer && { OF_TEST_TIMER: '1' }), ...(drainMs && { OF_DRAIN_MS: String(drainMs) }) };
   delete env.OF_SUPERVISED; delete env.OF_REPLACES_PID;
   assert.equal(spawnSync(process.execPath, ['--no-warnings', bin, 'init', '.'], { cwd: work, env }).status, 0);
   const engine = spawn(process.execPath, ['--no-warnings', '--import', join(dir, 'mock.mjs'), bin, 'serve'], { cwd: work, env, stdio: ['ignore', 'pipe', 'pipe'] });

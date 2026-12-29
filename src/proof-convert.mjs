@@ -1,7 +1,7 @@
 // `outcome-factory proof convert [--apply]`: the one pass over the old proofs of open outcomes (src/proof-check.mjs judgedNumbers lists
 // them). It reuses the code reader of src/proof-read.mjs (codeRead), never a new reader. For each counted typed proof it reads the
 // source by code once and compares the number with the last agent reading:
-//   - the two agree (or no agent read it): the code reading is stored, so the line counts as converted;
+//   - the two agree: the code reading is stored, so the line stops counting;
 //   - they differ on a source that has a selector to choose (not a command): the selector is rewritten to one that gives the agent's
 //     number from the same text, then read again and stored. With none, the line's reason says so;
 //   - code cannot read the source, or a command's number differs: the line's reason is recorded on its outcome, naming the source

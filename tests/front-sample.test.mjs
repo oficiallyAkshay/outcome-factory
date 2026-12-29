@@ -248,3 +248,35 @@ test('a first standing difference is healed by reading the board again and is no
   board.rows = [row('A', 5)]; board.change = 9; s.heldChange = 9;
   assert.equal((await s.sample()).ok, false);
 });
+
+test('a row sent under the change number of a read that began after it arrived does not replace the newer read', async () => {
+  let release, calls = 0, clock = 0;
+  const gate = new Promise(r => { release = r; });
+  // The first read waits; the second reads the same change number with the row a clock moved meanwhile.
+  const read = async () => { calls++; if (calls === 1) { const snap = { rows: [row('A', 1)], change: 5 }; await gate; return snap; } return { rows: [row('A', 3)], change: 5 }; };
+  const s = createSampler({ read, peek: async () => 5, now: () => clock });
+  const first = s.apply('5', 'board', {});
+  clock = 10; const second = s.apply('5', 'ticket', row('A', 2)); // arrives while the first read runs
+  clock = 11; const third = s.apply('5', 'board', {}); // asks for one more read, which begins after the row arrived
+  clock = 20; release();
+  await Promise.all([first, second, third]);
+  assert.equal(calls, 2);
+  assert.deepEqual(s.held.get('A'), row('A', 3));
+});
+
+test('a list read that never holds one change across its pages is no reading, so a moving big board is no bad reading', async () => {
+  // The board moves between the pages on every pass, so the read is torn (a row shifts from one page to the next). Compared with the
+  // held board it would show a difference that no stream fault made.
+  const s = createSampler({ read: async () => ({ rows: [row('A', 1)], change: 6, steady: false }), peek: async () => 6, sleep: async () => {} });
+  s.held = new Map([['A', row('A', 1)], ['B', row('B', 1)]]); s.heldChange = 6;
+  assert.equal(await s.sample(), null);
+  assert.equal(s.last, null);
+});
+
+test('readConsistent says whether a pass held one change across its pages', async () => {
+  let c = 0;
+  const torn = await readConsistent(async offset => (offset === 0 ? { change: ++c, rows: [row('A', 1), row('B', 1)] } : { change: ++c, rows: [row('C', 1)] }), 2, 3);
+  assert.equal(torn.steady, false);
+  const calm = await readConsistent(async offset => (offset === 0 ? { change: 4, rows: [row('A', 1), row('B', 1)] } : { change: 4, rows: [row('C', 1)] }), 2, 3);
+  assert.equal(calm.steady, true);
+});

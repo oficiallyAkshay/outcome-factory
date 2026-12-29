@@ -59,7 +59,24 @@ test('the same files go once; a changed picture goes again; a missing file and a
   assert.match((await carry({ git, push: s.push, dir: s.dir, ref, paths: [...s.paths, '.report/gone.png'] })).reason, /gone\.png is not in the run's folder/);
   assert.match((await carry({ git, push: s.push, dir: s.dir, ref, paths: s.paths, max: 4 })).reason, /over the 0 MB one step takes along/);
   assert.match((await carry({ git, push: async () => { throw new Error('remote: refused'); }, dir: s.dir, ref, paths: s.paths })).reason, /could not be pushed .*refused/);
+  const hook = async () => { throw new Error('Command failed: git push\nspillproof pre-push: refused: old-history x1'); };
+  assert.match((await carry({ git, push: hook, dir: s.dir, ref, paths: s.paths })).reason, /\(spillproof pre-push: refused: old-history x1\)/);
   assert.equal(existsSync(join(s.dir, '.git/index.lock')), false);
+});
+
+test('with the remote\'s main the commit sits on top of it and still holds only the files; a main that does not resolve gives no parent', async () => {
+  const s = setup(), ref = carriedRef('of/b-1'), main = sh(s.origin, ['rev-parse', 'refs/heads/main']).trim();
+  const r = await carry({ git, push: s.push, dir: s.dir, ref, paths: s.paths, main: 'refs/remotes/origin/main' });
+  assert.equal(r.reason, undefined);
+  assert.equal(sh(s.origin, ['log', '-1', '--format=%P', ref]).trim(), main);
+  assert.equal(sh(s.origin, ['rev-list', '--max-parents=0', ref]), sh(s.origin, ['rev-list', '--max-parents=0', 'refs/heads/main']));
+  assert.deepEqual(sh(s.origin, ['ls-tree', '-r', '--name-only', '-z', ref]).split('\0').filter(Boolean).sort(), [...s.paths].sort());
+  for (const c of [...carriedNote(r.ref, r.paths).matchAll(/`(git [^`]+)`/g)].map(m => m[1])) execFileSync('sh', ['-c', c], { cwd: s.far });
+  assert.equal(readFileSync(join(s.far, '.of-attachments/mock.html'), 'utf8'), '<p>mock</p>');
+  assert.equal(readFileSync(join(s.far, 'a.txt'), 'utf8'), 'a\n');
+  assert.equal(sh(s.far, ['status', '--porcelain']).trim(), '');
+  await carry({ git, push: s.push, dir: s.dir, ref, paths: s.paths, main: 'refs/remotes/origin/gone' });
+  assert.equal(sh(s.origin, ['log', '-1', '--format=%P', ref]).trim(), '');
 });
 
 test('the ref of a run that has ended is deleted with its row; an open run and another repository keep theirs', async () => {
@@ -89,6 +106,10 @@ test('carryTarget: a private repository keeps its own files; a public one sends 
   assert.equal(await carryTarget({ own: 'o/pub', closed, carryRepo: 'o/unknown' }), null, 'a repository that cannot be read is not private');
   assert.equal(await carryTarget({ own: 'o/pub', closed, carryRepo: 'o/pub' }), null, 'never the public repository itself');
   assert.equal(await carryTarget({ own: 'o/unread', closed, carryRepo: 'o/files' }), 'https://github.com/o/files.git');
+  assert.equal(await carryTarget({ own: 'o/pub', closed, carryRepo: null, pictures: true }), 'origin', 'pictures alone go to the public repository itself');
+  assert.equal(await carryTarget({ own: 'o/pub', closed, carryRepo: 'o/files', pictures: true }), 'https://github.com/o/files.git', 'a private place is used first');
+  assert.equal(await carryTarget({ own: 'o/pub', closed, carryRepo: null, pictures: false }), null, 'an attached file never goes to a public repository');
+  assert.equal(await carryTarget({ own: null, closed, carryRepo: null, pictures: true }), null, 'no repository: nowhere to go');
 });
 
 test('the files of a public repository\'s run reach the private repository and never the public one; the brief\'s commands fetch them from there', async () => {

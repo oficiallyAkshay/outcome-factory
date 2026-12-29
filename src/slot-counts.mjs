@@ -12,13 +12,14 @@ import { httpError } from './http-error.mjs';
 import { RUN_VAR } from './run-var.mjs';
 import { LIMIT } from './burst.mjs';
 import { limitOf } from '../adapters/agent/cells.mjs';
+import { HOSTS, farKey, cellsKey, homeKey, countOf } from '../adapters/hosts.mjs';
 import { SCHEMAS } from './schema.mjs';
 
 export const NAMES = ['production-mac', 'railway', 'this-mac'];
 export const SOURCES = ['app or API', 'command', 'first start']; // and no other
 export const EDIT_ALARM = 'slot-counts:file';
 const OLD_ROWS = ['total', 'other-mac']; // the names of the rows an earlier version wrote: kept as the record, converted once, never read again
-const LEGACY = { 'production-mac': 'remote', railway: 'burst' }; // the cells:limit: rows the first start folds in
+const LEGACY = Object.fromEntries(HOSTS.filter(h => h.limited).map(h => [h.count, h.key])); // the cells:limit: rows the first start folds in
 const MAX = 1000;
 
 // The count in force for a name, or null when the table has no row for it (or the database has no such table: a fake in a test).
@@ -143,8 +144,8 @@ export const commandRefused = (env = process.env) => (env[RUN_VAR] ? 'a build se
 // cut lowered: this Mac's count is the layout's cap (what the settings share) less the production Mac's, and each far count is read as the
 // placing rule reads it. `layout` is the engine's lane layout; `remote` and `burst` are its settings blocks, or null.
 export function usedCounts(db, layout, remote, burst) {
-  const far = remote ? limitOf(db, 'remote', remote.slots) : 0;
-  return { 'this-mac': Math.max(0, layout.cap - far), ...(remote && { 'production-mac': far }), ...(burst && { railway: limitOf(db, 'burst', burst.cells) }) };
+  const far = remote ? limitOf(db, farKey(), remote.slots) : 0;
+  return { [countOf(homeKey())]: Math.max(0, layout.cap - far), ...(remote && { [countOf(farKey())]: far }), ...(burst && { [countOf(cellsKey())]: limitOf(db, cellsKey(), burst.cells) }) };
 }
 
 // `slots check --three-counts` (also `--counts`): the faults in the three counts: a count the engine uses that differs from its newest record, a

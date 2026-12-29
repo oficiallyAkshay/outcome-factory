@@ -234,3 +234,58 @@ test('a refusal worded "rebase merging is not allowed" on the auto-merge call st
   assert.deepEqual(seen, []);
   assert.ok(tried.some(t => t.includes('--squash')), tried.join(' | '));
 });
+
+test('an old armed pin pull request is read: behind is updated, in conflict is closed, other states are named', async () => {
+  const run = async st => {
+    const f = fake({ 'ci.yml': wf(OLD) }, { prs: [{ number: 6, created_at: new Date(Date.now() - 3 * 3_600_000).toISOString() }] }); const inner = f.kernel.gh;
+    f.kernel.gh = async args => { if (args[0] === 'pr' && args[1] === 'view') return JSON.stringify({ mergeStateStatus: st }); return inner(args); };
+    const seen = []; const state = await pinOne('o/R', rel, f.kernel, undefined, r => seen.push(r));
+    return { f, seen, state };
+  };
+  let r = await run('BEHIND');
+  assert.ok(r.f.calls.some(a => a[1] === 'update-branch')); assert.match(r.seen[0], /behind its base/);
+  r = await run('DIRTY');
+  assert.ok(r.f.calls.some(a => a[1] === 'close' && a.includes('--delete-branch'))); assert.match(r.seen[0], /conflict/);
+  r = await run('BLOCKED');
+  assert.match(r.seen[0], /BLOCKED/); assert.equal(r.state, 'open');
+  r = await run('CLEAN');
+  assert.ok(r.f.calls.some(a => a[1] === 'merge' && !a.includes('--auto'))); assert.equal(r.seen.length, 0); assert.equal(r.state, 'pending');
+});
+
+test('an old blocked pin pull request whose check died on first attempt has that run run again once', async () => {
+  const run = async attempt => {
+    const f = fake({ 'ci.yml': wf(OLD) }, { prs: [{ number: 6, created_at: new Date(Date.now() - 3 * 3_600_000).toISOString() }] }); const inner = f.kernel.gh;
+    f.kernel.gh = async args => {
+      if (args[0] === 'pr' && args[1] === 'view') return JSON.stringify({ mergeStateStatus: 'BLOCKED' });
+      // The real `gh run list` refuses --json attempt; the run attempt comes from the Actions API.
+      if (args[0] === 'run' && args[1] === 'list') throw new Error('Unknown JSON field: "attempt"');
+      if (args[0] === 'api' && /\/actions\/runs\?branch=/.test(args[1])) { f.calls.push(args); return JSON.stringify({ workflow_runs: [{ id: 55, conclusion: 'failure', run_attempt: attempt }, { id: 56, conclusion: 'success', run_attempt: 1 }] }); }
+      return inner(args);
+    };
+    const seen = []; const state = await pinOne('o/R', rel, f.kernel, undefined, r => seen.push(r));
+    return { f, seen, state };
+  };
+  let r = await run(1);
+  assert.ok(r.f.calls.some(a => a[0] === 'run' && a[1] === 'rerun' && a[2] === '55' && a.includes('--failed')));
+  assert.ok(!r.f.calls.some(a => a[1] === 'rerun' && a[2] === '56')); assert.match(r.seen[0], /run again/);
+  r = await run(2);
+  assert.ok(!r.f.calls.some(a => a[1] === 'rerun')); assert.match(r.seen[0], /BLOCKED/);
+});
+
+test('an old blocked pin pull request whose rerun died before any step ran is closed so a fresh one opens', async () => {
+  const run = async stepName => {
+    const f = fake({ 'ci.yml': wf(OLD) }, { prs: [{ number: 6, created_at: new Date(Date.now() - 3 * 3_600_000).toISOString() }] }); const inner = f.kernel.gh;
+    f.kernel.gh = async args => {
+      if (args[0] === 'pr' && args[1] === 'view') return JSON.stringify({ mergeStateStatus: 'BLOCKED' });
+      if (args[0] === 'api' && /\/actions\/runs\?branch=/.test(args[1])) return JSON.stringify({ workflow_runs: [{ id: 55, conclusion: 'failure', run_attempt: 2 }] });
+      if (args[0] === 'api' && /\/actions\/runs\/55\/jobs/.test(args[1])) return JSON.stringify({ jobs: [{ conclusion: 'failure', steps: [{ name: stepName, conclusion: 'failure' }] }] });
+      return inner(args);
+    };
+    const seen = []; await pinOne('o/R', rel, f.kernel, undefined, r => seen.push(r));
+    return { f, seen };
+  };
+  let r = await run('Set up job');
+  assert.ok(r.f.calls.some(a => a[1] === 'close' && a.includes('--delete-branch'))); assert.match(r.seen[0], /died before any step/);
+  r = await run('Run tests');
+  assert.ok(!r.f.calls.some(a => a[1] === 'close')); assert.match(r.seen[0], /BLOCKED/);
+});

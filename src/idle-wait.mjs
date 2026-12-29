@@ -11,6 +11,7 @@ import { SIDE_JOBS, HERE_JOBS } from './job-kinds.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { mayHere, failedOn } from '../adapters/agent/cells.mjs';
 import { PLACE } from '../adapters/agent/remote.mjs';
+import { HOSTS, hostOf, wordOf, keptHost, homeKey, isHome } from '../adapters/hosts.mjs';
 
 export const IDLE_ALARM = 'slots:idle-wait';
 export const IDLE_LOG = 'idlewait:raises';
@@ -22,10 +23,8 @@ export const IDLE_WAIT_MS = DEFAULT_POLICY.idleWait;
 export const IDLE_START_MS = 120_000;
 export const IDLE_CLEAR_MS = 300_000; // the list must stay empty this long before the alarm clears: a list that comes and goes between ticks is one fault, not a recovery each time
 const KEEP_MS = 30 * 24 * 3600_000, KEEP_ROWS = 1000;
-const PLACE_WORDS = { local: 'this machine', remote: 'the other machine', burst: 'Railway' };
 // A run that keeps a place (the other machine, or a Railway cell) goes on there alone (src/place.mjs roomFar, roomHere): a free slot elsewhere is no slot for it.
-const KEPT_PLACE = at => (at === 'remote' ? 'remote' : String(at ?? '').startsWith('burst:') ? 'burst' : null);
-const RULE_PLACE = { remote: 'other', burst: 'cells' }; // the names of the placement rule (adapters/agent/cells.mjs PLACES)
+const KEPT_PLACE = keptHost;
 
 // A wait that ends by itself later, or only by an answer or another ticket, is no wait for a slot.
 const due = (u, now) => !u || (u.kind === 'time' ? !(Number(u.at) > now) : u.kind === 'event');
@@ -36,7 +35,7 @@ const due = (u, now) => !u || (u.kind === 'time' ? !(Number(u.at) > now) : u.kin
 // remote: the remote slots setting (adapters.agent.remoteSlots), which says the places the rule holds. Returns { runs: [{ run, ticket, since }], places: the places with a
 // free slot that a listed run may take, oldestMs }; empty when no run may take a free slot.
 export function idleWaits(db, { free = {}, limitMs = IDLE_WAIT_MS, now = db.now(), remote = null, hot = false } = {}) {
-  const open = Object.keys(PLACE_WORDS).filter(k => Number(free[k]) > 0), hotHere = hot && !open.includes('local');
+  const open = HOSTS.map(h => h.key).filter(k => Number(free[k]) > 0), hotHere = hot && !open.includes(homeKey());
   if (!open.length && !hotHere) return { runs: [], places: [], oldestMs: 0 };
   const runs = [], used = new Set(), held = [];
   for (const r of db.runsIn('waiting')) {
@@ -52,17 +51,17 @@ export function idleWaits(db, { free = {}, limitMs = IDLE_WAIT_MS, now = db.now(
     // A filing job and a proof check ask no hold of their ticket.
     const hold = r.job === 'filing' || r.job === 'proof-check' || !step || !resumesIntoWork(db, r, step) ? null : readyHold(db, db.ticket(r.ticket) ?? { id: r.ticket });
     if (hold) { held.push({ run: r.id, ticket: r.ticket, why: hold.text }); continue; }
-    const failed = failedOn(db, r.id), kept = KEPT_PLACE(db.kv(`${PLACE}${r.id}`)), its = (hotHere && HERE_JOBS.has(r.job) ? ['local', ...open] : open).filter(p => kept ? p === kept : (HERE_JOBS.has(r.job) ? p === 'local' : p === 'local' ? mayHere(db, r.id, remote) : !failed.has(RULE_PLACE[p])));
+    const failed = failedOn(db, r.id), kept = KEPT_PLACE(db.kv(`${PLACE}${r.id}`)), its = (hotHere && HERE_JOBS.has(r.job) ? [homeKey(), ...open] : open).filter(p => kept ? p === kept : (HERE_JOBS.has(r.job) ? isHome(p) : isHome(p) ? mayHere(db, r.id, remote) : !failed.has(hostOf(p).place)));
     if (!its.length) continue;
     its.forEach(p => used.add(p));
     runs.push({ run: r.id, ticket: r.ticket, since, places: its });
   }
   runs.sort((a, b) => a.since - b.since);
-  return runs.length ? { runs, ...(held.length && { held }), places: [...open, ...(hotHere ? ['local'] : [])].filter(p => used.has(p)), oldestMs: now - runs[0].since, ...(hotHere && used.has('local') && { hot: true }) } : { runs: [], places: [], oldestMs: 0, held };
+  return runs.length ? { runs, ...(held.length && { held }), places: [...open, ...(hotHere ? [homeKey()] : [])].filter(p => used.has(p)), oldestMs: now - runs[0].since, ...(hotHere && used.has(homeKey()) && { hot: true }) } : { runs: [], places: [], oldestMs: 0, held };
 }
 
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
-export const idleText = ({ runs, places, oldestMs, hot }, free) => `${plural(runs.length, 'run')} wait for a slot while a slot is free, the oldest for ${plural(Math.floor(oldestMs / 60_000), 'minute')}: free slots on ${places.map(p => (p === 'local' && hot && !(free[p] > 0) ? 'this machine 1 above the heat limit' : `${PLACE_WORDS[p]} ${free[p]}`)).join(', ')}.`;
+export const idleText = ({ runs, places, oldestMs, hot }, free) => `${plural(runs.length, 'run')} wait for a slot while a slot is free, the oldest for ${plural(Math.floor(oldestMs / 60_000), 'minute')}: free slots on ${places.map(p => (isHome(p) && hot && !(free[p] > 0) ? 'this machine 1 above the heat limit' : `${wordOf(p)} ${free[p]}`)).join(', ')}.`;
 
 // The record of each tick: every run that waits for a slot and every ready ticket that waits for its turn, beside a free slot that could
 // host its next step, with the time it was first seen so. ready: [{ ticket, places, rule }] from the caller (a ticket in the line whose
@@ -80,7 +79,7 @@ export function recordIdleWaits(db, { free = {}, ready = [], limitMs = IDLE_WAIT
     rows[key] = { ticket, run, since: was?.since ?? since, places, rule, counted: (was?.counted ?? false) || logged, ...(Number.isFinite(began) && { began }) };
   };
   for (const r of idleWaits(db, { free, limitMs: -1, now, remote, hot }).runs)
-    add(`run:${r.run}`, r.ticket, r.run, now, r.places, `the run waits for a slot though ${r.places.map(p => PLACE_WORDS[p]).join(' and ')} could host it`);
+    add(`run:${r.run}`, r.ticket, r.run, now, r.places, `the run waits for a slot though ${r.places.map(p => wordOf(p)).join(' and ')} could host it`);
   for (const t of ready) {
     const places = (t.places ?? []).filter(p => Number(free[p]) > 0);
     if (places.length) add(`ticket:${t.ticket}`, t.ticket, null, now, places, t.rule ?? 'the ticket is ready and its turn has not come');
@@ -98,7 +97,7 @@ export function recordIdleWaits(db, { free = {}, ready = [], limitMs = IDLE_WAIT
 
 // `slots check --idle-waits`: the waits over the limit logged in the last `hours`. `--why` lists each.
 export const idleWaitLog = (db, { hours = 24, now = db.now() } = {}) => (db.kvJson(IDLE_WAITS) ?? []).filter(w => now - w.at <= hours * 3600_000);
-export const idleWaitLines = (list) => list.map(w => `${w.ticket}${w.run ? ` (run ${w.run})` : ''}: free ${w.places.map(p => PLACE_WORDS[p]).join(', ')}: ${w.rule}`);
+export const idleWaitLines = (list) => list.map(w => `${w.ticket}${w.run ? ` (run ${w.run})` : ''}: free ${w.places.map(p => wordOf(p)).join(', ')}: ${w.rule}`);
 
 // One tick's check. state: { bootAt, seen } kept by the caller across ticks (seen: the ticks in a row the list held). Returns the list.
 export function watchIdleWaits(db, { free, limitMs = IDLE_WAIT_MS, state, now = db.now(), remote = null, ready = [], hot = false }) {

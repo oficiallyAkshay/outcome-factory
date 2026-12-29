@@ -1,0 +1,1 @@
+The reader's live sample no longer judges a full read that the moving board tore between its pages: such a read is read again, and when every try is torn the sample gives no reading and the next one tries again, so a big board that moves while it is read no longer counts as a difference between the held board and a full read and no longer turns the reader off.

@@ -9,7 +9,7 @@ import { remoteOf, DOWN, PLACE } from '../adapters/agent/remote.mjs';
 import { failPlace } from '../adapters/agent/cells.mjs';
 import { CELL } from '../src/burst.mjs';
 import { world } from './fixtures/railway-stand-in.mjs';
-import { recordRoute, routeSkips, hereSkips, routeList } from '../src/route-order.mjs';
+import { recordRoute, routeSkips, hereSkips, routeList, hereList, hereLine } from '../src/route-order.mjs';
 import { whyView } from '../src/slot-reasons.mjs';
 
 const clock = () => { let t = 1000; return () => ++t; };
@@ -150,4 +150,84 @@ test('the route-order check lists each skipped run with its cause', () => {
   assert.deepEqual(list.map(x => [x.run, x.cause]), [['a#1', 'stale-free-slot'], ['b#1', 'launch-fault']]);
   db.kv(DOWN, db.now() + 60_000);
   assert.equal(routeList(db, 24)[0].cause, 'held-read-as-free');
+});
+
+test('a run that goes on in the place it already holds is recorded at that place, never as a start on this Mac', () => {
+  const { db } = world();
+  const remote = remoteOf({ ...base, slots: 2 });
+  up(db, 'svc-1');
+  hold(db, 't1#1', 'remote');
+  const run = db.run('t1#1');
+  assert.ok(goOn(db, run, { remote, total: 4, localCap: Infinity, remoteCap: Infinity, held: null, L: null }, () => true));
+  assert.equal(db.routeRows(24)[0].took, 'remote', 'it holds a Production Mac slot, so it took no slot here');
+  assert.equal(hereSkips(db, 24), 0);
+  hold(db, 't2#1', 'remote'); db.kv(`${PLACE}t2#1`, 'burst:svc-1');
+  assert.ok(goOn(db, db.run('t2#1'), { remote, total: 4, localCap: Infinity, remoteCap: Infinity, held: null, L: null }, () => true));
+  assert.equal(db.routeRows(24).find(r => r.run === 't2#1').took, 'burst');
+  hold(db, 't3#1', null);
+  failPlace(db, 't3#1', 'it cannot run there', remote, { at: 'other' });
+  failPlace(db, 't3#1', 'it cannot run there', remote, { at: 'cells' });
+  assert.ok(goOn(db, db.run('t3#1'), { remote, total: 4, localCap: Infinity, remoteCap: Infinity, held: null, L: null }, () => true, false));
+  assert.equal(db.routeRows(24).find(r => r.run === 't3#1').took, 'local');
+});
+
+test('the here-only check lists each counted run with its ticket, step and reason, and skips a step only this Mac can host', () => {
+  const { db } = world();
+  hold(db, 'p1#1', null); hold(db, 'p2#1', null);
+  db.setStep('p1#1', 'design/draw', 'running');
+  recordRoute(db, { run: 'p1#1', ticket: 'p1', kind: 'start', took: 'local', could: ['burst', 'remote', 'local'] });
+  recordRoute(db, { run: 'p2#1', ticket: 'p2', kind: 'start', took: 'local', could: ['local'] });
+  const list = hereList(db, 24);
+  assert.equal(list.length, 1, 'a step only this Mac can host is not counted');
+  assert.equal(list[0].ticket, 'p1');
+  assert.equal(list[0].step, 'design/draw');
+  assert.deepEqual(list[0].could, ['burst', 'remote']);
+  assert.match(hereLine(list[0]), /^p1 design\/draw start at .*burst or remote could host it \(stale-free-slot\)$/);
+  assert.equal(hereSkips(db, 24), list.length);
+});
+
+test('a step Railway or the Production Mac can host never starts or goes on this Mac, free or full', () => {
+  for (const full of [false, true]) {
+    const { db } = world();
+    const remote = remoteOf({ ...base, slots: 1 });
+    if (full) { hold(db, 'f#1', 'remote'); }
+    hold(db, 'q#1', null);
+    const seat = seats(db, { remote, total: 3 });
+    assert.notEqual(seat(db.ticket('q'), false, 0, 'q#1'), 'local', full ? 'the other machine is full: it waits' : 'it goes to a free place');
+  }
+});
+
+test('a record made under the old order is never counted, and a run counts once', () => {
+  const db = open(':memory:', { now: clock() });
+  // Made while the Production Mac came before Railway: Railway was not yet first, so this is no skip.
+  recordRoute(db, { run: 'o1', ticket: 't1', kind: 'start', took: 'local', could: ['remote', 'burst', 'local'] });
+  assert.equal(routeSkips(db, 24), 0);
+  recordRoute(db, { run: 'n1', ticket: 't2', kind: 'start', took: 'local', could: ['burst', 'remote', 'local'] });
+  recordRoute(db, { run: 'n1', ticket: 't2', kind: 'go-on', took: 'local', could: ['burst', 'local'] });
+  assert.equal(routeSkips(db, 24), 1, 'one run, one count');
+  assert.equal(routeList(db, 24).length, 1);
+});
+
+test('a fresh start through goOn leaves its start record only, no second go-on record', () => {
+  const { db } = world();
+  const remote = remoteOf({ ...base, slots: 2 });
+  db.upsertTicket(ticket);
+  const run = { id: 't1#9', ticket: 't1', job: 'build', lane: 'x' };
+  failPlace(db, 't1#9', 'it cannot run there', remote, { at: 'other' });
+  failPlace(db, 't1#9', 'it cannot run there', remote, { at: 'cells' });
+  assert.ok(goOn(db, run, { remote, total: 4, localCap: Infinity, remoteCap: Infinity, held: null, L: null }, () => db.startRun({ ...run, owner: 'me' })));
+  assert.equal(db.routeRows(24).length, 0);
+});
+
+test('a go-on that holds a place on the Production Mac is no skip while a Railway cell is free: only a run held here can move', () => {
+  const { db } = world();
+  const remote = remoteOf({ ...base, slots: 2 });
+  up(db, 'svc-1');
+  hold(db, 'g1#1', 'remote');
+  const at = { remote, total: 4, localCap: Infinity, remoteCap: Infinity, held: null, L: null };
+  assert.ok(goOn(db, db.run('g1#1'), at, () => true));
+  const row = db.routeRows(24).find(r => r.run === 'g1#1');
+  assert.equal(row.took, 'remote');
+  assert.deepEqual(JSON.parse(row.could), ['remote'], 'the run holds the Production Mac, so that is the one place it can go on');
+  assert.equal(routeSkips(db, 24), 0);
 });

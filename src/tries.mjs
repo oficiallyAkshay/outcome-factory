@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { scrub } from './secrets.mjs';
 import { OPEN_RUN } from './stage.mjs';
 import { ENGINE, OTHER, cellName } from './sheets.mjs';
+import { slotNamedBy } from '../adapters/hosts.mjs';
 
 export { ENGINE, OTHER, cellName };
 const ENDS = ['done', 'failed', 'lacked', 'cancelled', 'restart'];
@@ -61,6 +62,5 @@ export function checkUnnamed(db, { cells = [], now = db.now() } = {}) {
   return n;
 }
 const slotNamed = (slot, known) => {
-  const place = String(slot).replace(/\+goes$/, '');
-  return place === 'local' || place === 'remote' || place === 'here' || (place.startsWith('burst:') && known.has(cellName(place.slice(6))));
+  return slotNamedBy(slot, known);
 };

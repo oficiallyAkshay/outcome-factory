@@ -6,6 +6,7 @@ outcome-factory proof scenarios
 outcome-factory proof convert [--apply]
 outcome-factory proof shape [--fix]
 outcome-factory proof agent-reads --hours <n> (--typed | --unchanged | --unread-repeats)
+outcome-factory proof presses (--ended | --started)
 ```
 
 Checks every proof of every open outcome, in every work stream, and prints one line for each fault. It reads the engine's store and each proof's source. It changes nothing and starts nothing, so a proof in a paused work stream is checked from its definition and its reach, the same as any other.
@@ -13,7 +14,7 @@ Checks every proof of every open outcome, in every work stream, and prints one l
 With `--judged-numbers --list` it prints one tab-split row for each counted line instead (outcome, line, part, source type), so the lines can be worked through. With `--judged-numbers` alone it prints one number and nothing else: the old proofs that still need an agent, on the lines of open outcomes that are open, waiting or met. Each line counts once, by the proof's shape and never by the words of the line. The number adds three parts:
 
 - **Still read:** code cannot read the proof yet. It is `judged-text` with a number target, or a typed source with no `select` that code can run (see the selector list in [filing](../filing.md)). An exception leaves it out: the line's reason counts only when it names the source type or the selector that code lacks.
-- **Converted:** code reads the proof (a typed source with a selector), but no code reading equals the last check-in the agent made. A line whose reason names the source type or the selector (see `proof convert`) is an exception and does not count. A code reading is the newest check-in with no `saw` that was made for the proof's current source (compared by source type and fields, never by the words of a stored method).
+- **Converted:** code reads the proof (a typed source with a selector), an agent has read it (a check-in with a `saw`), and no code reading of the current source equals the last agent reading. A proof no agent read is not counted. A line whose reason names the source type or the selector (see `proof convert`) is an exception and does not count. A code reading is the newest check-in with no `saw` that was made for the proof's current source (compared by source type and fields, never by the words of a stored method).
 - **Reworded:** a number target reworded as a judged yes: the proof is `judged-text` with the target "yes", an edit of it changed the target from a number to "yes", and the outcome records no reason for the line. The audit and `proof convert` share this one definition.
 - **Judged, no evidence:** a `judged-text` proof that stays and has no `measure`, the words that name its evidence.
 
@@ -41,11 +42,20 @@ When a ticket under a line closes, the engine reads the line's proof once more: 
 
 The proof check run (`proof-check`, `index/proof-check.md`) is the only reader of a proof. Its first step runs a command proof with a number target that is read on `engine Mac` itself: when the command prints one number (`42` or `42%`), that number is the check-in and no model reads it. So a live limit (free disk, memory, CPU) can be read every few minutes at no model cost. Its why step (`index/proof-why.md`) is the only one that files for a red proof: see the outcome section of the template README.
 
+## proof presses
+
+Each press on Check now or Check and count is one stored record (see [the API page](../api.md), Check a proof now): the route saves it and answers at once, and the read runs in the background. `proof presses` prints one number and nothing else, counted from the newest press back to the first miss:
+
+- `--started`: the presses in a row that the front process answered in under 5 seconds. The 5 seconds come from the front process's own times, the time it got the request and the time it sent the answer.
+- `--ended`: the presses among them that also ended with a reading, a value or unread with its reason. A press that has not ended is not counted here and does not reset it.
+
+A miss is a press that ended as lost (the front process cut or refused the request) or whose answer took 5 seconds or more. A miss resets both numbers to 0. With no records both print 0. When the store cannot be read, the command prints the reason on stderr and exits 1. It reads the store and changes nothing.
+
 ## proof convert
 
 The one pass over the old proofs of open outcomes. It reuses the code reader of the proof check run, never a new reader. For each line that `proof audit --judged-numbers` counts as converted, it reads the typed source by code once and compares the number with the last agent reading:
 
-- They agree, or no agent read the line: the code reading is stored, so the line stops counting.
+- They agree: the code reading is stored, so the line stops counting.
 - They differ on a source that has a selector to choose: the selector is rewritten to one that gives the agent's number from the same text (a count of a list, a JSON field, or a field equal to a text), and the line is read again. A rewrite is a proof edit by the engine, so the count of that line restarts. A command has no selector to choose: its reason is recorded.
 - Code cannot read the source, or no selector gives the agent's number: the line's reason is recorded on its outcome. It names the source type or the selector it lacks, so the audit lists the line as an exception.
 - A line the audit counts as reworded (a number reworded as a judged yes) is no conversion. The pass restores the typed proof an edit moved the line away from, with a selector that gives the number (read once and compared with the last agent reading), and stores that reading. When no typed source is on record, or code cannot read it, or no selector gives the agent's number, it records the line's reason on its outcome, naming what code lacks, so the line is an exception. Without `--apply` the line is listed in the rows.

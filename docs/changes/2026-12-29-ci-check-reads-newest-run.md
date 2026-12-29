@@ -1,0 +1,1 @@
+A proof on a CI check can now name the run field alone, such as `field:conclusion=success`, and the engine reads it from the newest run of the workflow. Before, that selector ended with "the source has no value at conclusion", so the proof stayed unread. A path that starts at `workflow_runs` reads as before.

@@ -16,7 +16,7 @@ const until = async (f, ms = 8000) => { const t = Date.now(); while (Date.now() 
 test('POST /api/engine/restart answers first, then restarts the engine once with its jobs handed over', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'of-restart-route-')), home = join(dir, 'home'), work = join(dir, 'work');
   mkdirSync(work);
-  const env = { ...process.env, OF_HOME: home, OF_PORT: '0', OF_TOKEN: 't', OF_ENGINE_HOME: join(dir, 'eh'), OF_SUPERVISED: '1', OF_UPDATE_AUTO: '0' };
+  const env = { ...process.env, OF_HOME: home, OF_PORT: '0', OF_TOKEN: 't', OF_ENGINE_HOME: join(dir, 'eh'), HOME: dir, OF_SUPERVISED: '1', OF_UPDATE_AUTO: '0' };
   delete env.OF_REPLACES_PID;
   assert.equal(spawnSync(process.execPath, ['--no-warnings', bin, 'init', '.'], { cwd: work, env }).status, 0);
   const engine = spawn(process.execPath, ['--no-warnings', bin, 'serve'], { cwd: work, env, stdio: ['ignore', 'pipe', 'pipe'] });

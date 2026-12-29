@@ -1,4 +1,5 @@
 // The API: reads the work database, takes events, and serves the app's page, so the app needs no server of its own.
+import { farKey, cellsKey, countOf, limitedKeys } from '../adapters/hosts.mjs';
 import { pressStart, pressEnd, PressError, isPlanted, PLANTED_OPEN } from './chat-presses.mjs';
 import { watchingLabel } from './fault-watch.mjs';
 import { startPress, endPress, pressesOf, PLACE_HINT } from './page-press.mjs';
@@ -32,7 +33,7 @@ import { totals } from './totals.mjs';
 import { plan as throughputPlan, pace as throughputPace, ratesOf, unitsAhead, creditAhead, FIXED, UNITS_PER_HOUR } from './throughput.mjs';
 import { integrations, roles, choose } from './integrations.mjs';
 import { httpError } from './http-error.mjs';
-import { record as recordWindowTimes } from './window-times.mjs';
+import { record as recordWindowTimes, load as loadWindowTimes, KINDS as WINDOW_KINDS } from './window-times.mjs';
 import { VERSION, notesSince } from './update.mjs';
 import { settings, saveSettings, saveLanes, saveLaneOrder, setLaneMode, setLaneSlots, setLaneName, setModelChoices, modelsOf, saveStates } from './config.mjs';
 import { assertValid } from './schema.mjs';
@@ -72,7 +73,8 @@ import { removeLineProof } from './proof-remove.mjs';
 import { trialProof } from './proof-trial.mjs';
 import { firstRun } from './proof-first-run.mjs';
 import { picksOf, pickKey } from './proof-pick.mjs';
-import { checkNow } from './proof-read.mjs';
+import { checkPlan, checkNow, readPress } from './proof-read.mjs';
+import { openPress, answered, frontSent, lostPress, markQueued, endPress as endCheckPress } from './check-presses.mjs';
 import { checkFiling, watchingText, WATCHING } from './filing-check.mjs';
 import { setCounts, putSlots, rowsOf, inForce, usedCounts } from './slot-counts.mjs';
 import { buildRefusal } from './build-findings.mjs';
@@ -99,7 +101,7 @@ const lessonView = ({ runs, scope, ...l }) => { const [kind, name] = scope.split
 
 const UI_TICKET_FIELDS = ['id', 'title', 'body', 'repo', 'job', 'parent', 'blockers', 'rank', 'kind', 'intent', 'line'];
 // Raise it, with info.version in docs/openapi.json, when a route is added or changes: a page names the lowest API it needs.
-const API_VERSION = '0.21.0';
+const API_VERSION = '0.22.0';
 
 // What changed in a versioned document since the version the owner read: `since` is { whole: 'first' | 'most' } for the whole file, or
 // { from, changes, removed } against the last read version older than this one (src/file-changes.mjs).
@@ -113,9 +115,12 @@ function sinceRead(db, ticket, a) {
 
 // A question's body as every read gives it: the replaced attachments marked, and the page's address (never stored: it names this
 // engine's port). The one place both reads (a ticket's entries and the question list) dress a question.
-function dressQuestion(db, ticket, b, port) {
+// `preview`: the state of the running preview of the question's commit, on a ticket's read only (the question list is kept by the front
+// process until the board changes, and a preview moves without a change).
+function dressQuestion(db, ticket, b, port, preview = null) {
   const o = b.attachments ? { ...b, attachments: withReplaced(db, ticket, b.attachments).map(a => sinceRead(db, ticket, a)) } : b;
-  return o.page?.id ? { ...o, page: { ...o.page, url: pageUrl(o.page, port, pageName(db, ticket, o.page)) } } : o;
+  const p = o.preview && preview ? { ...o, preview: { ...o.preview, ...preview, ...(preview.output && { output: preview.output.join('\n') }) } } : o;
+  return p.page?.id ? { ...p, page: { ...p.page, url: pageUrl(p.page, port, pageName(db, ticket, p.page)) } } : p;
 }
 
 function page(url, max) {
@@ -232,6 +237,10 @@ export function createWatcher(db, { view = rows => rows, label = () => null, max
     const texts = replay(kinds, from, now, on);
     if (on && !held.holding) { const c = Math.max(0, ...Object.values(now)); hold(c); texts.push(frame(c, 'reset', { change: c })); }
     else if (on) { const t = movedText(Math.max(0, ...Object.values(now))); if (t) texts.push(t); }
+    // The gate (the guard reason, the capacity wait, the heat cap) moves the reason of every waiting row and no row of a table. With the
+    // changes mode off no row message carries it, so a `board` signal does: a window, and the reader's held board, read the list again.
+    if (gated && !on && !texts.some(x => x.includes('event: board\n'))) { const c = Math.max(0, ...Object.values(now)); texts.push(frame(c, 'board', { change: c }), frame(c, 'throughput', { change: c })); }
+    gated = false;
     for (const text of texts) for (const c of clients) send(c, text);
     mark = { ...mark, ...Object.fromEntries(kinds.map(k => [k, now[k]])) };
     for (const k of kinds) dirty.delete(k);
@@ -252,13 +261,14 @@ export function createWatcher(db, { view = rows => rows, label = () => null, max
     } catch (e) { log(`the check of the held rows failed: ${e?.message ?? e}`); }
   }
   const busy = e => /database is locked|SQLITE_BUSY/i.test(`${e?.code ?? ''} ${e?.message ?? e}`);
-  let catchup = null, scheduled = false;
+  let catchup = null, scheduled = false, gated = false;
   const schedule = () => {
     if (scheduled) return;
     scheduled = true;
     setImmediate(() => { scheduled = false; try { read(); } catch (e) { log(`stream read failed: ${e?.message ?? e}`); /* a busy database is no fault of the change: the kinds stay dirty and the next change or catchup reads again */ if (isOn() && !busy(e)) changes.fault?.(e); } });
   };
   const onChange = kind => {
+    if (kind === 'gate') gated = true;
     for (const k of kind === undefined ? Object.keys(sources) : sources[kind] ? [kind] : []) dirty.add(k);
     schedule();
   };
@@ -273,6 +283,9 @@ export function createWatcher(db, { view = rows => rows, label = () => null, max
   return {
     // State that is no row (pause, lane layout or mode, a config reload) changed: send `config` with a new number from the one
     // counter, then `board`, so a client reloads the views that depend on it. Rows already waiting go first, so the ids stay in order.
+    // A read worked the whole list out again (a clock time fell due, a kept row aged): the rows it moved go to the windows now, not at the
+    // next catch-up, so a full read made at once after it is no different from the rows the windows hold.
+    built() { if (clients.size && held?.holding && isOn()) schedule(); },
     config() { signal(change => frame(change, 'config', { change }) + (held?.holding && isOn() ? movedText(change) : frame(change, 'board', { change })) + frame(change, 'throughput', { change })); },
     // A work stream's layout was written: send `layout` naming the stream, so a client reloads that stream's layout.
     layout(stream) { signal(change => frame(change, 'layout', { change, stream })); },
@@ -305,9 +318,12 @@ function parseUrl(target) {
   try { return new URL(target, 'http://x'); } catch { throw httpError(400, 'bad request target'); }
 }
 
-// A save is confirmed inside this many milliseconds, whatever board work is still running behind it.
-export const SAVE_WAIT_MS = 800;
-export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, pools = [], laneOrder = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], proxy = {}, tailscaleRun = null, pageServer = null, pushFetch = undefined, hooks: hookOpts, repos = null, agent = null, log = console.error, jobs = [], outcomeJob = undefined, tools = integrations(), stream = {}, changes = null, light = null, limits = {}, chatContract = () => null, paused = () => false, onSettings = () => {}, updates = null, githubFor = null, npmSetup = null, commandRun = null, proofRun = null, tracker: trackerOpt = null, rules = {}, browserApps = [], meters = {}, guard = {}, impactReaders = null, windowTimes = null, reportCommands = {}, caller = callerOf, machine = createMeters({ config: meters, guard, base: configFile ? dirname(resolve(configFile)) : process.cwd() }) } = {}) {
+// A save is confirmed inside this many milliseconds, whatever board work is still running behind it. The wait is short on purpose: the
+// confirmation is the wait plus what the engine's one thread still owes (a pass, a write of a job) and the front process's hop, and the
+// window counts a save over 1 s as a miss. At 800 ms a live save with a slow tracker answered in 810 to 860 ms on the live-size board
+// with 8 jobs, and any stall of 150 ms in a pass pushed it over. A tracker that refuses inside this wait still answers 502.
+export const SAVE_WAIT_MS = 150;
+export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, pools = [], laneOrder = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], proxy = {}, tailscaleRun = null, pageServer = null, pushFetch = undefined, hooks: hookOpts, repos = null, agent = null, log = console.error, jobs = [], outcomeJob = undefined, tools = integrations(), stream = {}, changes = null, light = null, limits = {}, chatContract = () => null, paused = () => false, onSettings = () => {}, updates = null, githubFor = null, npmSetup = null, commandRun = null, proofRun = null, proofCtx = {}, pressLimit = undefined, tracker: trackerOpt = null, rules = {}, browserApps = [], meters = {}, guard = {}, impactReaders = null, windowTimes = null, reportCommands = {}, caller = callerOf, machine = createMeters({ config: meters, guard, base: configFile ? dirname(resolve(configFile)) : process.cwd() }) } = {}) {
   // An engine passes the memory it holds (the pause, the layout, the agent, the updater, the meters); a process with only the database passes none.
   // Either way every answer below reads these facts from the record (src/engine-facts.mjs): the engine writes the record before it answers.
   const given = arguments[1] ?? {};
@@ -350,6 +366,11 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     if (!q) throw httpError(404, 'no question in that round');
     return { round, commit: q.preview?.commit };
   };
+  // The state of a running preview, or null. A read counts as use, so a preview whose question is on the screen does not stop.
+  const previewNow = (ticket, round) => {
+    if (live) { previews.keep(ticket, round); syncEngine(); }
+    return facts().previews?.[`${ticket}:${round}`] ?? null;
+  };
   const labelOf = labeler(db); // a step's runbook label
   const record = id => { const r = db.runRecord(id); return r && { ...r, steps: r.steps.map(x => ({ ...x, label: labelOf(x.run, x.id) })) }; };
   // `changes`: { on, fault, reading } of the `changes` memory change (bin/of.mjs passes its trial guard); off by default, as it ships.
@@ -391,7 +412,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
   // The heat of each machine (src/controller.mjs checkHeat): the machines that are hot, by the name a reason gives them, and the
   // Settings slots and the slots each machine may fill now, `local` for this machine and `remote` for the other one (with remote slots on).
   const heatView = () => {
-    const h = db.heat(), far = facts().remote ?? null, local = far ? Math.max(0, L.total - far.slots) : L.total, remote = far ? limitOf(db, 'remote', far.slots) : 0;
+    const h = db.heat(), far = facts().remote ?? null, local = far ? Math.max(0, L.total - far.slots) : L.total, remote = far ? limitOf(db, farKey(), far.slots) : 0;
     return { machines: h?.machines ?? [], slots: h?.slots ?? { local: { settings: local, total: local }, ...(far && { remote: { settings: remote, total: remote } }) } };
   };
   const laneView = () => {
@@ -529,6 +550,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     const moved = [...due].filter(id => rows.has(id) && !touched.has(id) && JSON.stringify(rows.get(id).row) !== JSON.stringify({ ...keep.rows.get(id).row, ...cheapOf(rows.get(id).row) }));
     if (moved.length) noteCatchup(at, moved);
     rowKeep = { change, L, paused, rows };
+    watcher.built();
     return ctx.list;
   };
   // A page of the list as sent, kept with the memo: the pages and the windows that read the board after one change send the same
@@ -736,7 +758,10 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       setTimeout(() => u.restart(), 200);
     } },
     { method: 'GET', path: '/api/tickets', handler: ({ url, res }) => {
-      const { limit, offset } = page(url, 100), closed = url.searchParams.get('closed');
+      // `all=1` answers the whole list in one response, from one list at one change number: a read made of pages is torn by a board that
+      // moves between two requests (a row slips to the next page), so the reader's held board is compared with this read.
+      const whole = url.searchParams.get('all') === '1', closed = url.searchParams.get('closed');
+      const { limit, offset } = whole ? { limit: Number.MAX_SAFE_INTEGER, offset: 0 } : page(url, 100);
       if (closed !== null && closed !== 'short') throw httpError(400, 'closed must be short');
       // With the `light-window` change (`light`: { on, reading }) the short list is sent only while it is on; off, a full read answers.
       // Each short page sent adds one live reading: the short rows equal the full ones in the fields they keep, and carry no text. The page is
@@ -755,7 +780,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       // An outcome's lines each carry why nothing of them runs (src/filing-check.mjs); one that fails the check says "Not fully filed".
       const check = lines.length && placeCtx().isHead(t) ? filingOf(t) : null, why = new Map((check?.lines ?? []).map(l => [l.line, l.reason]));
       const filing = check && !check.ok ? { text: check.text, lines: check.atFault } : null;
-      json(res, 200, { ...placed([t])[0], lines: lines.map(l => { const r = why.get(l.line) ?? null; return { ...l, reason: r?.code === WATCHING ? { ...r, text: watchingText(l, l.typedProof?.next) } : r }; }), ...(check && { filing }), entries: db.entries(params.id).map(e => e.kind === 'question' && e.body ? { ...e, body: dressQuestion(db, params.id, e.body, port) } : e), runs: db.runsOf(params.id) });
+      json(res, 200, { ...placed([t])[0], lines: lines.map(l => { const r = why.get(l.line) ?? null; return { ...l, reason: r?.code === WATCHING ? { ...r, text: watchingText(l, l.typedProof?.next) } : r }; }), ...(check && { filing }), entries: db.entries(params.id).map(e => e.kind === 'question' && e.body ? { ...e, body: dressQuestion(db, params.id, e.body, port, e.body.preview ? previewNow(params.id, e.round) : null) } : e), runs: db.runsOf(params.id) });
     } },
     // One line's typed proof (its number or key): GET reads it as typedView gives it; PUT saves { proof, by } through the one proof
     // writer, the filing check's faults first (400), and a loosening only from the owner (by "owner"; 403 owner_only from anyone else).
@@ -833,17 +858,42 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       db.wake();
       json(res, 200, { line: l.line, state: 'met', settled: db.lines(params.id).find(x => x.line === l.line).settled });
     } },
-    // The owner's check of one proof now (src/proof-read.mjs checkNow): 200 when code read it (its manual check-in is the last of the
-    // proof view's), 202 when the line is queued for a proof check run; 409 for no proof, met, locked, held, busy, a closed outcome, or a run read while the
-    // engine starts nothing (isPaused: the owner's pause, the capacity wait or the guard).
+    // The owner's check of one proof now (src/proof-read.mjs checkNow, owner 2026-12-22). The press is stored (src/check-presses.mjs) and
+    // answered at once with 202 { read: 'code' | 'queued', press, joined, proof }, for code reads and agent reads; the read then runs in the
+    // background and its press ends with a value or unread with its reason. 409 for no proof, met, locked, held, a closed outcome, or a run read
+    // while the engine starts nothing (isPaused: the owner's pause, the capacity wait or the guard). A second press on a line whose press
+    // has not ended joins it and starts no second read. The front process adds `x-front-at`, the time it got the request.
     // With { count: true } the reading counts as a scheduled one does (it can meet the target, a bad one resets a held count) and moves no
-    // schedule; only the owner asks for it (a build session is refused, 403). A second press while a counted reading runs is 409 busy.
+    // schedule; only the owner asks for it (a build session is refused, 403).
     { method: 'POST', path: '/api/tickets/:id/lines/:line/check', handler: async ({ params, req, res }) => {
       const b = await body(req);
       if (b.count !== undefined && typeof b.count !== 'boolean') throw httpError(400, 'count is true or false');
       if (b.count) await ownerOnly(req, 'asks for a check that counts');
-      const { l } = lineOf(params), r = await checkNow(db, params.id, l, { paused: isPaused(), ctx: { slug: n => repos?.[n]?.github }, count: b.count === true, adapters: { tracker } });
-      json(res, r.read === 'code' ? 200 : 202, { read: r.read, proof: proofLine(params) });
+      const { l } = lineOf(params), count = b.count === true, paused = isPaused();
+      const opts = { paused, ctx: { slug: n => repos?.[n]?.github, ...proofCtx }, count, adapters: { tracker }, rules };
+      const plan = checkPlan(db, params.id, l, opts), frontAt = Number(req.headers['x-front-at']);
+      const { press, joined } = openPress(db, params.id, l, { count, held: !!paused || plan.scheduled === true, frontAt: Number.isFinite(frontAt) && frontAt > 0 ? frontAt : null });
+      if (!joined) {
+        if (plan.read === 'code') readPress(db, press, { ...opts, limit: pressLimit });
+        // While the engine is paused no agent reads: the press ends at once as unread, with the reason, and counts for nothing.
+        else if (plan.paused && !plan.scheduled) endCheckPress(db, press.id, { kind: 'unread', reason: /owner/i.test(plan.paused) ? 'the owner paused the engine, so no agent reads this proof' : `the engine is paused (${plan.paused}), so no agent reads this proof`, uncounted: true });
+        else { markQueued(db, press.id); if (!plan.scheduled) await checkNow(db, params.id, l, opts); }
+      }
+      answered(db, press.id);
+      json(res, 202, { read: plan.read, press: press.id, joined, proof: proofLine(params) }, { 'x-press': press.id });
+    } },
+    // The front process tells the engine when it sent a press's answer, and stores the check request it cut or refused as a lost press.
+    { method: 'PUT', path: '/api/check-presses/:id/sent', handler: async ({ params, req, res }) => {
+      await ownerOnly(req, 'stores a press time');
+      const b = await body(req);
+      if (!frontSent(db, params.id, Number(b.at))) throw httpError(404, 'no such press');
+      json(res, 200, { ok: true });
+    } },
+    { method: 'POST', path: '/api/check-presses/lost', handler: async ({ req, res }) => {
+      await ownerOnly(req, 'stores a lost press');
+      const b = await body(req);
+      if (typeof b.outcome !== 'string' || !Number.isInteger(b.line)) throw httpError(400, 'a lost press names its outcome and line');
+      json(res, 200, { press: lostPress(db, b) });
     } },
     // The ticket a chat proposes, filed under this proof's line through the one ticket door (POST /api/filing): { ticket: { title, repo, body,
     // done[] } }. The line is this one, never the proposal's. Owner only. The door's own faults come back as 422 with their words.
@@ -1257,12 +1307,18 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     { method: 'POST', path: '/api/questions/:ticket/:round/preview', handler: async ({ params, res }) => { const { round, commit } = previewOf(params); json(res, 200, await previews.start(params.ticket, round, commit)); } },
     { method: 'GET', path: '/api/questions/:ticket/:round/preview', handler: ({ params, res }) => {
       const { round } = previewOf(params);
-      if (live) { previews.keep(params.ticket, round); syncEngine(); }
-      const v = facts().previews?.[`${params.ticket}:${round}`];
+      const v = previewNow(params.ticket, round);
       if (!v) throw httpError(404, 'no preview is running for this question');
       json(res, 200, v);
     } },
     { method: 'DELETE', path: '/api/questions/:ticket/:round/preview', handler: ({ params, res }) => { const { round } = previewOf(params); json(res, 200, previews.stop(params.ticket, round)); } },
+    // The same start and stop as the app calls them: by the ticket, for the round in the body, or for the open question with none.
+    ...[['POST', ({ ticket, round, commit }) => previews.start(ticket, round, commit)], ['DELETE', ({ ticket, round }) => previews.stop(ticket, round)]].map(([method, act]) => ({
+      method, path: '/api/tickets/:id/preview', handler: async ({ params, req, res }) => {
+        const b = await body(req), ticket = params.id;
+        json(res, 200, await act({ ticket, ...previewOf({ ticket, round: b.round ?? db.openQuestion(ticket)?.round }) }));
+      },
+    })),
     { method: 'GET', path: '/api/runs', handler: ({ url, res }) => {
       const { limit, offset } = page(url, 200);
       const { rows, total } = db.page('runs', { limit, offset });
@@ -1315,6 +1371,14 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       const { rows } = await body(req);
       json(res, 200, recordWindowTimes(windowTimes, rows, { jobs: db.runsIn('running').length }));
     } },
+    // Read the kept rows back: ?kind=save&minJobs=4 lists one kind at that many jobs or more; misses=<ms> keeps a failed row or one slower than that. The newest `limit` rows (200 by default, at most 1,000).
+    { method: 'GET', path: '/api/window-times', handler: async ({ url, res }) => {
+      if (!windowTimes) throw httpError(409, 'no folder for window times');
+      const kind = url.searchParams.get('kind'), minJobs = Number(url.searchParams.get('minJobs') ?? 0), misses = url.searchParams.get('misses'), limit = Math.min(Number(url.searchParams.get('limit') ?? 200) || 200, 1000);
+      if (kind && !WINDOW_KINDS.includes(kind)) throw httpError(400, `kind is one of ${WINDOW_KINDS.join(', ')}`);
+      const rows = loadWindowTimes(windowTimes).filter(r => (!kind || r.kind === kind) && (r.jobs ?? 0) >= minJobs && (misses === null || !r.ok || r.ms > Number(misses)));
+      json(res, 200, { rows: rows.slice(-limit), total: rows.length });
+    } },
     { method: 'GET', path: '/api/statuses', handler: async ({ res }) => json(res, 200, await statusesNow()) },
     { method: 'PUT', path: '/api/statuses', handler: async ({ req, res }) => {
       if (!tracker?.statuses) throw httpError(501, 'this tracker has no statuses to map');
@@ -1341,19 +1405,19 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     // go back to the settings (remoteSlots.slots, burst.cells). It applies on the next tick, with no restart; a lower limit lets
     // running work finish. The burst limit is never above burst.maxCells.
     { method: 'PUT', path: '/api/cells/limits', handler: async ({ req, res }) => {
-      if (!agent?.remoteSlots && inForce(db, 'production-mac') === null) throw httpError(409, 'remote slots are off'); // a count of 0 turns them off but they stay set
+      if (!agent?.remoteSlots && inForce(db, countOf(farKey())) === null) throw httpError(409, 'remote slots are off'); // a count of 0 turns them off but they stay set
       const b = await body(req);
       await fromApp(req, 'cell limits', b);
       for (const [k, v] of Object.entries(b ?? {})) {
-        if (!['remote', 'burst'].includes(k)) throw httpError(400, `unknown limit: ${k}`);
-        if (k === 'burst' && !agent.burst) throw httpError(409, 'there is no burst block');
+        if (!limitedKeys().includes(k)) throw httpError(400, `unknown limit: ${k}`);
+        if (k === cellsKey() && !agent.burst) throw httpError(409, 'there is no burst block');
         if (v !== null && !(Number.isInteger(v) && v >= 0)) throw httpError(400, `${k} must be a whole number of 0 or more, or null`);
-        if (k === 'burst' && v > agent.burst.maxCells) throw httpError(400, `burst is over maxCells (${agent.burst.maxCells})`);
+        if (k === cellsKey() && v > agent.burst.maxCells) throw httpError(400, `burst is over maxCells (${agent.burst.maxCells})`);
       }
       if (Object.keys(b ?? {}).length) {
-        const was = { remote: limitOf(db, 'remote', agent.remoteSlots?.slots ?? 0), burst: agent.burst ? limitOf(db, 'burst', agent.burst.cells) : null };
-        const r = setCounts(db, configFile, Object.fromEntries(Object.entries(b).map(([k, v]) => [k === 'remote' ? 'production-mac' : 'railway', v])), 'app or API', { log, raw: { slots: L.total, lanes, pools, adapters: { agent: { ...(agent.remoteSlots && { remoteSlots: { ...agent.remoteSlots } }), ...(agent.burst && { burst: { ...agent.burst } }) } } } });
-        for (const k of Object.keys(b)) noteRunnerChange(db, { what: `${k} cell limit`, by: 'the API', from: was[k], to: k === 'remote' ? r['production-mac'] : r.railway }, log);
+        const was = { [farKey()]: limitOf(db, farKey(), agent.remoteSlots?.slots ?? 0), [cellsKey()]: agent.burst ? limitOf(db, cellsKey(), agent.burst.cells) : null };
+        const r = setCounts(db, configFile, Object.fromEntries(Object.entries(b).map(([k, v]) => [countOf(k), v])), 'app or API', { log, raw: { slots: L.total, lanes, pools, adapters: { agent: { ...(agent.remoteSlots && { remoteSlots: { ...agent.remoteSlots } }), ...(agent.burst && { burst: { ...agent.burst } }) } } } });
+        for (const k of Object.keys(b)) noteRunnerChange(db, { what: `${k} cell limit`, by: 'the API', from: was[k], to: r[countOf(k)] }, log);
         agent.setRemote?.(r.remoteSlots); syncEngine();
         placeMemo = null;
         watcher.config();
@@ -1740,7 +1804,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
   // Railway's total is its limit while a burst is open, and never fewer than the cells that exist (src/place.mjs cellView).
   function slotsView() {
     const { local: here, remote: far, burst: onCells } = cells(db), burstOf = facts().burst, b = burstOf && openBurst(db), alive = burstCells(db).filter(c => c.state === 'up' || c.state === 'starting').length;
-    return { used: here.length + far.length, total: L.total, burst: { used: onCells.length, total: Math.max(alive, b ? Math.min(burstOf.maxCells, limitOf(db, 'burst', burstOf.cells)) : 0) } };
+    return { used: here.length + far.length, total: L.total, burst: { used: onCells.length, total: Math.max(alive, b ? Math.min(burstOf.maxCells, limitOf(db, cellsKey(), burstOf.cells)) : 0) } };
   }
   // The rates of the last 7 days of finished work, kept for a minute: each finished ticket's slot hours, by job.
   let ratesMemo = null;
@@ -1819,7 +1883,9 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
   // The page at `id` answers GET and HEAD for the files of its manifest, with byte ranges (a video does not play in WebKit without them).
   function servePage(req, res, p, id) {
     const plain = (code, text) => { res.writeHead(code, { 'content-type': 'text/plain; charset=utf-8' }); res.end(text); };
-    const here = /^(::1|127\.0\.0\.1|::ffff:127\.0\.0\.1)$/.test(req.socket.remoteAddress ?? '');
+    // Behind the front process a request comes over a local socket, which has no address: only this machine can reach that socket, and
+    // the front listens on 127.0.0.1 alone and passes a proxy's headers on, so the check below still refuses a proxied request.
+    const from = req.socket.remoteAddress, here = from === undefined || /^(::1|127\.0\.0\.1|::ffff:127\.0\.0\.1)$/.test(from);
     if (!here || Object.keys(req.headers).some(k => PROXY_HEADER.test(k))) return plain(403, 'a page opens only on the engine machine');
     if (req.method !== 'GET' && req.method !== 'HEAD') return plain(405, 'method not allowed');
     const page = pageOf(db, id);

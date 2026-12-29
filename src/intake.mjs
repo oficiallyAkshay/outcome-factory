@@ -74,6 +74,7 @@ export function serial(onError = () => {}) {
 // The engine alarm pair and its recovery count live in a leaf, so an adapter can raise one (src/engine-alarm.mjs).
 export { fault, faultChanged, faultSoon, healed, retired, snapshotPass, alarmed, RECUR } from './engine-alarm.mjs';
 import { fault, faultSoon, healed } from './engine-alarm.mjs';
+import { markTick, tickMark } from './tick-mark.mjs';
 import { guarded, SKIPPED } from './refused-call.mjs';
 import { actOnAlarms } from './alarm-fix.mjs';
 import { sleep } from './time.mjs';
@@ -110,7 +111,7 @@ export function restartNeeded(db, keys) {
 // A tick that threw is an alarm only when the failures last (faultSoon): one failed tick (a locked database, a network blip) is
 // healed by the next good tick, and engine:tick recovered 3 times in a day with one raise each.
 export function tickFailed(db, e, now) { faultSoon(db, 'tick', e, now); }
-export function tickFinished(db) { try { db.meta('tick', db.now()); } catch { return; } healed(db, 'tick'); healed(db, 'stalled'); }
+export function tickFinished(db) { markTick(db); healed(db, 'tick'); healed(db, 'stalled'); }
 // A phase of a tick that finished moves the clock without clearing the alarm: a long tick that still makes progress is no hung tick.
 // A tick that ends by throwing has ended too: it is no hung tick, so the clock restarts and the stalled alarm clears. It is no
 // good tick, so engine:tick stands and counts up.
@@ -121,8 +122,8 @@ export async function endingTick(db, fn) {
   tickFinished(db);
   return out;
 }
-export function tickProgress(db) { try { db.meta('tick', db.now()); } catch {} }
-export function tickAge(db) { const at = Number(db.meta('tick') ?? 0); return at ? db.now() - at : null; }
+export function tickProgress(db) { markTick(db); }
+export function tickAge(db) { const at = tickMark(db); return at ? db.now() - at : null; }
 // A watch that fires much later than its beat means the process was suspended (a sleeping Mac) or blocked, which is no hung tick:
 // the clock then restarts at the wake, so the tick has one whole limit to finish. A hang keeps the beat and still alarms.
 // The first beat of a new watch is a start too: the stored tick mark is from before the engine stopped, so the downtime is no hung tick.

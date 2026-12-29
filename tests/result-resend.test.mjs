@@ -9,7 +9,7 @@ import { open } from '../src/db.mjs';
 import { askFailure } from '../src/failure.mjs';
 
 const said = result => `${JSON.stringify({ type: 'system', subtype: 'init', session_id: 's1' })}\n${result ? `${JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: result }] } })}\n` : ''}${JSON.stringify({ type: 'result', subtype: 'success', result, session_id: 's1', total_cost_usd: 0.01, usage: { input_tokens: 1, output_tokens: 1 } })}\n`;
-const BAD = 'RESULT: {"status":"blocked","result":{"title":"Which drafts?"},"suggestion":"all","evidence":["x"]}';
+const BAD = 'RESULT: {"status":"blocked","result":{"count":1},"suggestion":"all","evidence":["x"]}';
 const GOOD = 'RESULT: {"status":"done","result":"19 drafts are ready"}';
 
 function agent(replies) {
@@ -234,4 +234,45 @@ test('a design step result with its design part and no leftOut is read as done',
   const line = 'RESULT: {"status":"done","result":"brief","design":{"brief":{"rules":["AGENTS.md"],"approved":["a"],"platform":"web"},"board":[{"source":"a","note":"b"}]}}';
   assert.equal(parseResult(line, { build: true }).design.brief.platform, 'web');
   assert.throws(() => parseResult('RESULT: {"status":"done","result":"ok"}', { build: true }), /invalid result: \$\.leftOut/);
+});
+
+// A build (OSS-7687, step build/make) ended on "agent gave no RESULT line" after every resend: its answer to a refused probe
+// used none of the brief's words or the earlier fixes' words. Each wording below is a blocked answer that waits, never a send-back.
+test('a refused probe told in any wording is a blocked answer that waits, with no resend and no owner question', async () => {
+  const { isPassingFault } = await import('../src/error-kind.mjs');
+  const said = [
+    'The probe `true` was denied. Bash is not available to me, so I stop here.',
+    'Stopping: I have no access to Bash in this run.\nThe brief was sent without the permission it needs.',
+    'My tool list has no Bash, and the probe command was declined. No other work was done.',
+  ];
+  for (const text of said) {
+    const r = parseResult(text);
+    assert.equal(r.status, 'blocked', text);
+    assert.equal(isPassingFault(r.result), true, text);
+    const { a, calls } = agent([text]);
+    await assert.rejects(a.run({ step: { id: 'make' }, ticket: { id: 'T-1', title: 't' }, outputs: {} }), e => /waits and runs again/.test(e.message) && !e.shape);
+    assert.equal(calls.length, 1, 'no resend');
+  }
+  assert.throws(() => parseResult('I ran the tests and then the session ended.\nBash output was long.'), /no RESULT line/);
+});
+
+// A build (OSS-9439, step build/make) ended on "agent gave no RESULT line" after every resend: its one-line answer to a refused probe
+// named the command or the shell, and said it was blocked, rejected or could not run. Each wording is a blocked answer that waits.
+test('a refused probe told as a blocked, rejected or unrunnable command is a blocked answer that waits, with no resend', async () => {
+  const { isPassingFault } = await import('../src/error-kind.mjs');
+  const said = [
+    'The probe command was blocked, so I stopped and did no other work.',
+    'The shell rejected `true`. I have no way to run commands, so I stop here.',
+    'I cannot run any command in this session: the tool call was disallowed.',
+    'The harness forbids the shell tool here, so I did nothing.',
+  ];
+  for (const text of said) {
+    const r = parseResult(text);
+    assert.equal(r.status, 'blocked', text);
+    assert.equal(isPassingFault(r.result), true, text);
+    const { a, calls } = agent([text]);
+    await assert.rejects(a.run({ step: { id: 'make' }, ticket: { id: 'T-1', title: 't' }, outputs: {} }), e => /waits and runs again/.test(e.message) && !e.shape);
+    assert.equal(calls.length, 1, 'no resend');
+  }
+  assert.throws(() => parseResult('I ran the tests and then the session ended.\nThe command output was long and the shell stayed open.'), /no RESULT line/);
 });

@@ -1,0 +1,1 @@
+A step whose agent answers a refused probe in the words blocked, rejected or could not run now waits and runs again, as a refused or denied probe does: before, such an answer ended the step as a result-shape fault after every resend.
