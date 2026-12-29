@@ -115,6 +115,7 @@ test('a saved commit that is on neither side is recorded with its own cause code
   await stop(r, 'R-1', { 'work.txt': 'edit\n' });
   g(r.origin, 'branch', '-D', 'of/b-cd4a8a25abc2');
   g(r.repo, 'branch', '-D', 'of/b-cd4a8a25abc2');
+  g(r.repo, 'update-ref', '-d', 'refs/remotes/origin/of/b-cd4a8a25abc2'); // the stale tracking ref would still hold the commit
   g(r.repo, 'reflog', 'expire', '--expire=now', '--all'); g(r.repo, 'gc', '-q', '--prune=now');
   const got = await resumeStart({ db: r.db, wt: r.wt, run: 'R-2', ticket, recordFault });
   assert.ok(existsSync(got.path), 'the run starts');
@@ -130,6 +131,7 @@ test('a lost newest saved commit falls back to an older saved entry that is reac
   await stop(r, 'R-1', { 'work.txt': 'edit\n' });
   g(r.origin, 'branch', '-D', 'of/b-cd4a8a25abc2');
   g(r.repo, 'branch', '-D', 'of/b-cd4a8a25abc2');
+  g(r.repo, 'update-ref', '-d', 'refs/remotes/origin/of/b-cd4a8a25abc2'); // the stale tracking ref would still hold the commit
   g(r.repo, 'reflog', 'expire', '--expire=now', '--all'); g(r.repo, 'gc', '-q', '--prune=now');
   r.db.alarm({ key: 'saved:missing:saved:R-1:1', ticket: 'T-1', text: 'lost' });
   const got = await resumeStart({ db: r.db, wt: r.wt, run: 'R-2', ticket });
