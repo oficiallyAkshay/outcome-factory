@@ -1,0 +1,1 @@
+A push the screen refuses for text that only main holds now makes the branch one commit of the same tree on top of the newest main, once, and pushes again, before the ticket stops with `push-screen-main-text`.

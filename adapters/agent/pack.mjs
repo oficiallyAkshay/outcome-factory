@@ -43,7 +43,8 @@ function filesIn(path, root, out) {
 // Returns { text } (the part of the prompt) or { reason } (why the files cannot be given there). `again`: the filler itself failed (its
 // pins were moving, a time limit), which the next try may not meet.
 // home: the engine's home folder (OF_HOME, else ~/.outcome-factory); run: tests pass a fake for the filler.
-export async function buildPack({ home = process.env.OF_HOME || join(homedir(), '.outcome-factory'), repoUrl, extra = [], design = false, run = exec, max = PACK_MAX } = {}) {
+export const packHome = () => process.env.OF_HOME || join(homedir(), '.outcome-factory');
+export async function buildPack({ home = packHome(), repoUrl, extra = [], design = false, run = exec, max = PACK_MAX } = {}) {
   const pins = join(home, 'pins'), filler = join(pins, FILLER);
   const files = [];
   try {
