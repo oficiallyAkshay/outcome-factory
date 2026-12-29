@@ -1074,6 +1074,13 @@ async function askBlocked(db, e, { run, sid, at, step, ticket, adapters, rules, 
   }
   // A question needs a recommendation and its evidence (ask refuses a bare one). A blocked agent without them gets
   // one retry that says what is missing; a second bare question fails the step with that reason.
+  // A look question of a design run is the owner's yes to pictures the engine holds: when the agent left out its recommendation or
+  // its evidence, the engine fills them from the question's own choices and pictures, so the step does not fail on a bare ask.
+  if (step.kind === 'agent' && isDesign(runbook) && aboutLook({ ...q, choices: shown })) {
+    const pics = attachments.map(a => a.name).filter(Boolean);
+    if (!q.suggestion) q.suggestion = labelOf(shown[0] ?? '') || 'Approve this look';
+    if (!(Array.isArray(q.evidence) ? q.evidence.length : q.evidence)) q.evidence = pics.length ? pics.slice(0, 6) : ['the look drawn for this ticket'];
+  }
   const lacks = [!q.suggestion && 'a recommendation', !(Array.isArray(q.evidence) ? q.evidence.length : q.evidence) && 'its evidence'].filter(Boolean).join(' and ');
   if (lacks) {
     if (refuse(`ask-lacks:${at}`, `Your question (${q.text.slice(0, 1500)}) left out ${lacks}. Ask it again with a suggestion (what you recommend) and its evidence.`)) return AGAIN;
