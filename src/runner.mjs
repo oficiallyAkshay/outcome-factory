@@ -6,7 +6,7 @@ import { assertValid } from './schema.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { readFileSync } from 'node:fs';
 import { basename, dirname } from 'node:path';
-import { isDesign, designFaults, briefFaults, boardFaults, hashesOf, stepsLine, ASK_DESIGN, designJobFor, landsChecked, lookOwed, designYes } from './design-gate.mjs';
+import { isDesign, designFaults, briefFaults, boardFaults, hashesOf, stepsLine, ASK_DESIGN, ASK_EARLY, designJobFor, landsChecked, lookOwed, designYes } from './design-gate.mjs';
 import { jobUntaken, UNTAKEN } from './router.mjs';
 import { layoutOf } from './lanes.mjs';
 import { readLook, routable } from './look-route.mjs';
@@ -1126,7 +1126,7 @@ async function askBlocked(db, e, { run, sid, at, step, ticket, adapters, rules, 
         : null;
       if (back) return back;
       const sent = db.entries(ticket.id, 'instruction').filter(x => x.key?.startsWith(`ask-design:${at}:`)).length;
-      if (sent < 2 && refuse(`ask-design:${at}:${sent}`, ASK_DESIGN(missing, q.text))) return AGAIN;
+      if (sent < 2 && refuse(`ask-design:${at}:${sent}`, step.id === 'ask' ? ASK_DESIGN(missing, q.text) : ASK_EARLY(q.text))) return AGAIN;
       return failStep(db, run, sid, Object.assign(new Error(`the design question was refused: ${missing.join('; ')}`), { kind: 'fatal', shape: true }), rules.classes);
     }
     q.body = [q.body, stepsLine(outputs, runbook)].filter(Boolean).join('\n');

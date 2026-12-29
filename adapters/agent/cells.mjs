@@ -37,7 +37,12 @@ export const runLocalFault = why => /pictures?\b[^.]*\b(never reach|sit in|only 
 // A refusal that named a lack (`needs`) ends once the report of that place holds every name (farHas in the sheets module: the newest
 // sheet and the settings, a stale build left out): the run is offered to the place again. No remote given: the report is not known here.
 const lackOver = (db, { at: place, needs }, remote) => !!remote && place !== 'here' && Array.isArray(needs) && needs.length > 0 && needs.every(n => (farHas(db, remote)[place] ?? []).includes(n));
-export const failedOn = (db, runId, remote) => new Set(failedAt(db, runId).filter(f => (!f['local'] || f.at === 'here' || f.n >= 2) && !lackOver(db, f, remote)).map(f => f.at));
+// A launch fault: the place took no job (its job service was restarting, unreachable or full). It says nothing about whether the place can
+// host the step, so it never pins a run away from that place: the run is offered the place again after a short wait.
+export const LAUNCH_FAULT = /took no job|restarting|unreachable|ECONN(REFUSED|RESET)|temporarily unavailable/i;
+export const isLaunchFault = (f, why = f?.why) => (f?.at ?? 'other') !== 'here' && LAUNCH_FAULT.test(String(why ?? ''));
+export const LAUNCH_RETRY_MS = 30_000;
+export const failedOn = (db, runId, remote) => new Set(failedAt(db, runId).filter(f => !isLaunchFault(f) && (!f['local'] || f.at === 'here' || f.n >= 2) && !lackOver(db, f, remote)).map(f => f.at));
 // The places the settings hold now: the other machine while its slots are above 0, Railway cells while a burst is open or a cell is up and
 // their limit is above 0, and this machine always. With no remote slots there is this machine alone.
 export function placesHeld(db, remote) {
@@ -93,7 +98,7 @@ export function moveOn(db, runId, why, remote, opts = {}) {
     try { db.alarm({ key: `placefail:${runId}`, ticket, text: `The run ${runId} failed on every place it may go. The last, ${PLACE_WORDS[at]}: ${text}` }); } catch {}
     return Object.assign(new Error(`the run failed on every place it may go; the last, ${PLACE_WORDS[at]}: ${text}`), { kind: 'fatal' });
   }
-  return Object.assign(new Error(`${PLACE_WORDS[at]} could not run this step (${text}), so the run goes to ${left.map(p => PLACE_WORDS[p]).join(' or ')}`), { kind: 'transient', remote: true, lacks: true, retryAt: db.now() });
+  return Object.assign(new Error(`${PLACE_WORDS[at]} could not run this step (${text}), so the run goes to ${left.map(p => PLACE_WORDS[p]).join(' or ')}`), { kind: 'transient', remote: true, lacks: true, retryAt: db.now() + (LAUNCH_FAULT.test(text) && at !== 'here' ? LAUNCH_RETRY_MS : 0) });
 }
 
 // The owner's command (outcome-factory place <id>): each waiting run of the ticket forgets every place it failed on and the mark that holds it,

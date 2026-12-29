@@ -70,6 +70,10 @@ export function designFaults(outputs, hashes, names = new Map()) {
   return out;
 }
 
+// The brief, draw and review steps only report their part; the ask step alone puts the look to the owner. A step before it that asks
+// is told to write its part and end, so the same refusal never repeats at a step that cannot mend it.
+export const ASK_EARLY = (q = '') => `Do not ask a question in this step${q ? ` (${String(q).slice(0, 300)})` : ''}: the look is asked later, once the brief, the drawing and the review ran. `
+  + 'Do your part only and end done, with your part in the "design" field of the RESULT line.';
 export const ASK_DESIGN = (faults, q = '') => `The engine did not show the owner your look question${q ? ` (${String(q).slice(0, 300)})` : ''}: ${faults.join('; ')}. `
   + 'A look reaches the owner only after the whole design method ran as its steps. Do the missing part, then ask again.';
 

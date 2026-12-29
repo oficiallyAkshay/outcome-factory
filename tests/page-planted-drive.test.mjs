@@ -3,6 +3,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer, request } from 'node:http';
+import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { open } from '../src/db.mjs';
 import { createApi } from '../src/api.mjs';
 import { chromePath } from '../scripts/chrome.mjs';
@@ -84,4 +87,18 @@ test('a press whose tab is dead resets the count', () => {
     assert.match(pressReport(db).rows[0], /failed/);
     assert.equal(pressReport(db).count, 0);
   })();
+});
+
+test('a Chrome that dies at its first start is started again and the press goes on', { skip: (!chrome || process.platform === 'win32') && 'no Chrome here' }, async () => {
+  const w = await rig(), dir = mkdtempSync(join(tmpdir(), 'of-press-wrap-')), mark = join(dir, 'tried');
+  const wrap = join(dir, 'chrome.sh');
+  writeFileSync(wrap, `#!/bin/sh\nif [ ! -e '${mark}' ]; then : > '${mark}'; exit 1; fi\nexec '${chrome}' "$@"\n`);
+  chmodSync(wrap, 0o755);
+  try {
+    const r = await plantedPress(w.db, { drive: a => driveBrowser(a, { appUrl: w.appUrl, places: { needs: '/', graph: '/', sheet: '/' }, chrome: wrap, timeoutMs: 15_000 }) });
+    assert.ok(existsSync(mark));
+    assert.equal(r.presses, 1);
+    const p = pressesOf(w.db).at(-1);
+    assert.deepEqual([p.drive, p.result], [undefined, 'loaded']);
+  } finally { w.close(); rmSync(dir, { recursive: true, force: true }); }
 });
