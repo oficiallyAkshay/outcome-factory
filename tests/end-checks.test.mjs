@@ -27,7 +27,7 @@ function mk(over = {}) {
 }
 
 test('the list holds each end check once, in its order', () => {
-  assert.deepEqual(END_CHECKS.map(f => f.name), ['news', 'proof', 'notMerged', 'noChangeCommits', 'noPictureFiles', 'noRunFolderFiles', 'drawnKept', 'liveDoing', 'seenRead', 'seenBuild', 'readFindings', 'cutFinding', 'noChange', 'heldList',
+  assert.deepEqual(END_CHECKS.map(f => f.name), ['news', 'proof', 'notMerged', 'noChangeCommits', 'noPictureFiles', 'noRunFolderFiles', 'drawnKept', 'liveDoing', 'seenRead', 'seenBuild', 'readFindings', 'cutFinding', 'noChange', 'heldList', 'auditOpen',
     'gateFailBack', 'gateAgree', 'gateOwner', 'requiredAsk', 'requiredEnd', 'gateNoFindings', 'noFindingsNote', 'undoneBack', 'undoneKeep',
     'filePlan', 'filingOwed', 'capOut', 'noPickFindings', 'pickedOnce', 'auditWhole', 'auditPosthog', 'auditRanked', 'questionShape', 'pickPictures', 'askPick', 'findingsBack', 'buildFindings']);
 });
@@ -527,4 +527,42 @@ test('auditWhole: a result that ships a change under an audit-looking title owes
   const m = auditRun({ prKind: 'fix', faultTest: { file: 'tests/x.test.mjs', name: 'x' } });
   assert.deepEqual(await entry('auditWhole')(m.c), GO);
   assert.ok((await entry('auditWhole')(auditRun({}).c)).back, 'a read-only audit result still owes both fields');
+});
+
+// A part an audit left open stays open (src/end-checks.mjs auditOpen).
+const auditTry = (db, base, n, out) => {
+  const { c } = mk({ db, runbook: { id: 'audit', steps: [base.step] }, step: base.step, at: `r1:build/make:${n}`, out: { status: 'done', ...out } });
+  return c;
+};
+const names = c => c.out.leftOut.map(e => e.part);
+
+test('auditOpen: parts left open at 4:09 stay open when the 4:14 try gives an empty leftOut and a failed gate', () => {
+  const { c: base, db } = mk();
+  const first = auditTry(db, base, 1, { gate: 'fail', result: 'The full pipeline, the skeptic pass and the editor lane did not run.', leftOut: [{ part: 'the skeptic pass', state: 'own' }, { part: 'the editor lane', state: 'own' }] });
+  assert.equal(entry('auditOpen')(first), GO);
+  const second = auditTry(db, base, 2, { gate: 'fail', result: 'This was run by hand. Not the scripted pipeline.', leftOut: [] });
+  entry('auditOpen')(second);
+  assert.deepEqual(names(second).sort(), ['the editor lane', 'the skeptic pass', "the full process of the audit's skill"].sort());
+  assert.equal(second.out.gate, 'fail');
+});
+
+test('auditOpen: a resend of a filing plan keeps the earlier failed gate', () => {
+  const { c: base, db } = mk();
+  entry('auditOpen')(auditTry(db, base, 1, { gate: 'fail', result: 'done', leftOut: [{ part: 'the editor lane', state: 'own' }] }));
+  const resend = auditTry(db, base, 2, { gate: 'pass', result: 'Corrected the filing plan.', leftOut: [], filing: { tickets: [] } });
+  entry('auditOpen')(resend);
+  assert.equal(resend.out.gate, 'fail');
+  assert.deepEqual(names(resend), ['the editor lane']);
+});
+
+test('auditOpen: a later result that names the part and what was run closes it', () => {
+  const { c: base, db } = mk();
+  entry('auditOpen')(auditTry(db, base, 1, { gate: 'fail', result: 'done', leftOut: [{ part: 'the editor lane', state: 'own' }] }));
+  const later = auditTry(db, base, 2, { gate: 'pass', result: 'ran it', leftOut: [], parts: [{ part: 'The editor lane', ran: 'ran the lane, 14 edits read back' }] });
+  entry('auditOpen')(later);
+  assert.equal(later.out.gate, 'pass');
+  assert.deepEqual(later.out.leftOut, []);
+  const after = auditTry(db, base, 3, { gate: 'pass', result: 'again', leftOut: [] });
+  entry('auditOpen')(after);
+  assert.equal(after.out.gate, 'pass');
 });
