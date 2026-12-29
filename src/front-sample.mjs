@@ -65,7 +65,16 @@ export async function readConsistent(page, size = 1000, tries = 5) {
 // `read()` gives { rows, change } from a fresh connection; `peek()` gives the board's change number alone.
 export function createSampler({ read, peek, now = Date.now, sleep = timeSleep, pollMs = 100, settleMs = SETTLE_MS, settleStepMs = 1000 }) {
   const s = { held: new Map(), heldChange: 0, behindSince: null, last: null, movedAt: new Map(), filledAt: 0, movedClock: new Map(), filledFrom: 0 };
-  s.fill = async () => { const from = now(); let got = await read(); for (let t = 0; got.steady === false && t < 2; t++) got = await read(); const { rows, change } = got; s.held = new Map(rows.map(r => [r.id, r])); s.heldChange = change; s.filledAt = change; s.filledFrom = from; s.movedAt.clear(); s.movedClock.clear(); };
+  // A torn read (a row slipped from one page to the next while the board moved) is never the held board: a row it lacks or holds twice is
+  // no row the stream will send again, so every later sample would count it as a difference. The held board then stays as it was, and
+  // `s.torn` makes the samples give no reading until a whole read comes.
+  s.torn = false;
+  s.fill = async () => {
+    const from = now(); let got = await read();
+    for (let t = 0; got.steady === false && t < 2; t++) got = await read();
+    if (got.steady === false) { s.torn = true; return; }
+    const { rows, change } = got; s.torn = false; s.held = new Map(rows.map(r => [r.id, r])); s.heldChange = change; s.filledAt = change; s.filledFrom = from; s.movedAt.clear(); s.movedClock.clear();
+  };
   // One stream message, as a window applies it: `ticket` sets a row; `board` and `reset` read the list again.
   // Messages are applied in the order they came. While the list is read (or a read is wanted), later messages wait in `buffer`, and
   // the read that ends applies the ones newer than itself: a read that began before a message must not overwrite it. Any number of
@@ -110,6 +119,7 @@ export function createSampler({ read, peek, now = Date.now, sleep = timeSleep, p
   s.sample = async () => {
     const board = await peek();
     await (running ?? Promise.resolve()).catch(() => {});
+    if (s.torn) { await s.fill(); if (s.torn) return null; s.last = null; } // no whole held board yet: read again, and no reading until there is one
     if (board === s.last) return null;
     s.readJson = null; // the first read of a sample is compared with nothing: a row that moved since the last sample is no excuse
     // The full read can take longer than BEHIND_MS on a big board, and the board moves meanwhile. So the wait for the stream starts when
