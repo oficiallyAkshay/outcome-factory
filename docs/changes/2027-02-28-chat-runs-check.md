@@ -1,0 +1,1 @@
+`chats check runs` counts the newest complete agent runs through the live chat in a row with no fault on the chat code released now, and `--why` names the faults and the cases not reached; each fault is filed once, a run on older chat code counts nothing, and runs stop after two clean ones.
