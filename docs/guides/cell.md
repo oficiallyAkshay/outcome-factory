@@ -90,6 +90,16 @@ Pool Shark releases several times a day, so the image does not hold it. Each Lin
 
 A Mac does not do this: it installs the pinned commit.
 
+## Skills at start
+
+A design step reads skills of the job's Claude, which the image does not hold. Each Linux cell clones the skills repositories that its settings name when it starts, and links the listed skills into the skills folder of the job's Claude (`~/.claude/skills`). The repository names are only in the cell's settings: the image and this repository hold none.
+
+- `CELL_SKILLS_REPOS`: a JSON list of repository addresses (`owner/name`). Each is cloned with the cell's GitHub token to `/opt/skills/<name>`. List a second repository when a skill reads it.
+- `CELL_SKILLS`: a JSON list of `<name>:<path in that clone>`. Each path is linked as `~/.claude/skills/<last part of the path>`.
+- A root step does it, as for Spillproof (`receiver/start.sh` runs `receiver/skills.mjs`). The clones are root's, so a job reads them and cannot change them. The step writes `/opt/skills/result.json`, which holds the commit of each clone, and the receiver waits for it at most 5 minutes.
+- `/health` shows `skills`: the commit of each clone, the skills linked, and `failed` with the reasons. A failed clone does not make `/health` answer 503, so the cell still takes work that is not design.
+- The cell's sheet then says `lacks: { skills }`. A cell with no skills set says the same. A design step is never placed on a place whose fresh sheet says it lacks the skills; it goes to a machine that has them, and to this machine when no other does. A sheet that says nothing lacks nothing.
+
 ## Spillproof at start
 
 Spillproof is the leak check that screens a push to a public repository. Each Linux cell clones it with git when it starts, at the same time as the Pool Shark install and before it opens its port.

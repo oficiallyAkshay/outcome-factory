@@ -44,13 +44,13 @@ function setup(turns) {
   const go = async () => { let r; for (let i = 0; i < 12; i++) { r = await once(); if (db.openQuestion('D') || r.state !== 'waiting') break; } return r; };
   return { db, go, heard, dir };
 }
-const full = (more = {}) => ({ brief: [ok(BRIEF)], draw: [ok(DRAW)], review: [ok(PASS)], ask: [ASK], ...more });
+const full = (more = {}) => ({ brief: [ok(BRIEF)], draw: [ok(DRAW)], review: [ok(PASS)], final: [ok(PASS)], ask: [ASK], ...more });
 
 test('a look question with the brief, the board and a passed review is asked, with the line of steps that ran', async () => {
   const { db, go } = setup(full());
   assert.equal((await go()).state, 'waiting');
   const q = db.openQuestion('D').body;
-  assert.match(q.body, /Steps that ran: brief, draw, review, review sealed\. Not run: none\./);
+  assert.match(q.body, /Steps that ran: brief, draw, review, final pass, review sealed\. Not run: none\./);
   assert.equal(q.choices.length, 2);
 });
 
@@ -89,7 +89,7 @@ test('a question without any sealed review is refused with that part named', () 
   assert.deepEqual(designFaults({ brief: ok(BRIEF), seal: undefined }, ['h1']), ['no passed review by a fresh agent that did not draw the pictures']);
   const names = new Map([['h2', 'b.png']]);
   assert.match(designFaults({ brief: ok(BRIEF), seal: { pass: true, sealed: ['h1'] } }, ['h1', 'h2'], names)[0], /changed or added after the review.*b\.png/);
-  assert.match(stepsLine({ brief: {} }, RUNBOOK), /Steps that ran: brief\. Not run: draw \(not reached\), review \(not reached\), seal \(not reached\)\./);
+  assert.match(stepsLine({ brief: {} }, RUNBOOK), /Steps that ran: brief\. Not run: draw \(not reached\), review \(not reached\), final \(not reached\), seal \(not reached\)\./);
 });
 
 test('a picture changed after the review is refused until it is reviewed again', async () => {
@@ -149,7 +149,7 @@ test('a board whose runbooks folder lacks the design file still loads the design
   const dir = mkdtempSync(join(tmpdir(), 'of-design-'));
   writeFileSync(join(dir, 'outcome-factory.json'), JSON.stringify({ runbooks: 'runbooks' }));
   const cfg = loadConfig(join(dir, 'outcome-factory.json'));
-  assert.deepEqual(cfg.runbooks.design.steps.map(s => s.id), ['brief', 'draw', 'review', 'seal', 'ask', 'build', 'check', 'match', 'matched', 'look', 'land', 'landed', 'report']);
+  assert.deepEqual(cfg.runbooks.design.steps.map(s => s.id), ['brief', 'draw', 'review', 'judged', 'final', 'seal', 'ask', 'build', 'check', 'match', 'matched', 'look', 'land', 'landed', 'report']);
   const tpl = join(dirname(fileURLToPath(import.meta.url)), '..', 'template');
   assert.ok(cfg.runbooks.design.steps.find(s => s.id === 'brief').index.startsWith(tpl), 'the instruction file resolves under the engine template folder');
   assert.equal(designJobFor({ kind: 'linear' }, cfg.runbooks), 'design');
@@ -210,7 +210,7 @@ test('a brief step that asks a look question is told to write the brief and not 
   assert.notEqual(r.state, 'failed');
   assert.ok(heard.some(h => /Do not ask a question in this step.*"design"/.test(h)), 'the brief agent is told to write the brief, not to ask');
   const q = db.openQuestion('D').body;
-  assert.match(q.body, /Steps that ran: brief, draw, review, review sealed\./, 'the only question is the ask step\'s, after the whole method');
+  assert.match(q.body, /Steps that ran: brief, draw, review, final pass, review sealed\./, 'the only question is the ask step\'s, after the whole method');
 });
 
 test('a crop of a reviewed picture is no change after the review: the look question is asked, and a crop of an unreviewed one is refused', () => {

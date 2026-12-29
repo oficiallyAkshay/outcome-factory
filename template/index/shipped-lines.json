@@ -502,7 +502,21 @@
   "6. Change no file of the repository. End with one line:",
   "   RESULT: {\"status\":\"done\",\"result\":\"<the brief in one line>\",\"design\":{\"brief\":{\"rules\":[\"<file read>\"],\"approved\":[\"<approved work studied>\"],\"platform\":\"<the standard>\"},\"board\":[{\"source\":\"<web address or file>\",\"note\":\"<what it teaches>\"}]}}",
   "The engine refuses a look question to the owner while the brief or the board is empty.",
-  "1. Read the ticket. Restate the goal in one line. Read the repository's AGENTS\u002emd or CLAUDE\u002emd first. Read the owner's words about this page, every earlier answer included, and quote them in the brief."
+  "1. Read the ticket. Restate the goal in one line. Read the repository's AGENTS\u002emd or CLAUDE\u002emd first. Read the owner's words about this page, every earlier answer included, and quote them in the brief.",
+  "6. Agree one direction for all screens: type, colour, spacing and shared parts. Put it in the result line.",
+  "7. List the screens: one entry for each page, area or option that is drawn on its own. Use one entry when there is one page. Each entry has `id` (lower case letters, digits and hyphens), `name`, `what` (what it must show and do) and `states`.",
+  "8. Change no file of the repository. End with one line:",
+  "   RESULT: {\"status\":\"done\",\"result\":\"<the brief in one line>\",\"design\":{\"brief\":{\"rules\":[\"<file read>\"],\"approved\":[\"<approved work studied>\"],\"platform\":\"<the standard>\"},\"board\":[{\"source\":\"<web address or file>\",\"note\":\"<what it teaches>\"}],\"screens\":[{\"id\":\"home\",\"name\":\"Home\",\"what\":\"<what it must show and do>\",\"states\":[\"full\",\"empty\"]}]}}"
+ ],
+ "design-final\u002emd": [
+  "# Final pass",
+  "You are a fresh reviewer: you did not draw these pages and you did not review them. This is one full pass over all screens together, after the last fix. Change nothing.",
+  "Open every real page at 1500 and at 390 wide, in every state, and open each picture the drawing step named. Check that the screens agree with each other: the same tokens, parts, words and spacing. Check them against the owner's words and the brief. When the engine lists the faults of earlier rounds, check that each one is fixed.",
+  "Name every fault in this one round. `faults` blocks: the owner cannot judge the look, his words are not followed, text cannot be read, a control is missing or cannot be used, a required state is missing, or an accessibility failure. `minor` does not block.",
+  "Give each fault as `{\"screen\":\"<id>\",\"fault\":\"<what is wrong>\"}`, with the `id` of its screen in the brief. A fault of more than one screen is one entry for each screen.",
+  "List in `notRun` each required check that could not run (a tool was missing, timed out or failed), such as a page you could not open. Do not count it as a fault. Leave out a check that does not apply.",
+  "End with one line. `pass` is true when `faults` is empty; `reviewed` names every picture you opened, exactly as the drawing step named it.",
+  "RESULT: {\"status\":\"done\",\"result\":\"<verdict in one line>\",\"design\":{\"pass\":true,\"reviewed\":[\"<path>\"],\"faults\":[{\"screen\":\"<id>\",\"fault\":\"<each blocking fault, when pass is false>\"}],\"minor\":[\"<each minor fault>\"],\"notRun\":[\"<each required check that could not run>\"]}}"
  ],
  "design-draw\u002emd": [
   "# Design drawing",
@@ -511,7 +525,9 @@
   "End with one line:",
   "RESULT: {\"status\":\"done\",\"result\":\"<what you drew>\",\"design\":{\"direction\":\"<a short name of this direction>\",\"pictures\":[\"<path of each picture>\"]}}",
   "Read the brief the step before wrote. Draw each option as its own, clearly different direction. Design each option inside the real full page of the product, never as a cropped or separate picture. Save each picture in your worktree and do not commit it. Take each picture from the real thing (a headless browser, or the view itself): the whole page at desktop and at phone width, in real states, the state with no data included.",
-  "When the review step sent the drawing back, fix every fault it named. After three failed reviews of one direction, drop it and draw a new idea under a new direction name, unless the send-back says to keep the layout the owner saw."
+  "When the review step sent the drawing back, fix every fault it named. After three failed reviews of one direction, drop it and draw a new idea under a new direction name, unless the send-back says to keep the layout the owner saw.",
+  "When the engine started helpers, their answers are at the end of this prompt. Do not draw those screens again. Join them: open every screen and make them agree (the same tokens, parts, words and spacing). Fix small differences yourself. Draw only what a helper left out. Take the pictures of each changed screen again. Name every picture in the result line.",
+  "When a review sent the drawing back and helpers drew screens again, the end of this prompt names those screens. Change no other screen, except what the shared style forces, and still name every picture of every screen."
  ],
  "design-review\u002emd": [
   "# Design review",
@@ -522,7 +538,10 @@
   "Name every fault in this one round, over every named picture and every state, so that the next round finds nothing new. When the engine lists the faults of earlier rounds, check that each one is fixed, then look for faults the redraw caused.",
   "Put each fault in one of two lists. `faults` blocks: the owner cannot judge the look, his words are not followed, text cannot be read, a control is missing or cannot be used, a required state is missing, or an accessibility failure. `minor` does not stop the owner from judging the look: spacing, wrapping, wording, an extra state picture.",
   "End with one line. `pass` is true when `faults` is empty, also when `minor` is not; `reviewed` names every picture you opened, exactly as the drawing step named it.",
-  "RESULT: {\"status\":\"done\",\"result\":\"<verdict in one line>\",\"design\":{\"pass\":true,\"reviewed\":[\"<path>\"],\"faults\":[\"<each blocking fault, when pass is false>\"],\"minor\":[\"<each minor fault>\"]}}"
+  "RESULT: {\"status\":\"done\",\"result\":\"<verdict in one line>\",\"design\":{\"pass\":true,\"reviewed\":[\"<path>\"],\"faults\":[\"<each blocking fault, when pass is false>\"],\"minor\":[\"<each minor fault>\"]}}",
+  "Give each fault as `{\"screen\":\"<id>\",\"fault\":\"<what is wrong>\"}`, with the `id` of its screen in the brief. A fault of more than one screen is one entry for each screen.",
+  "List in `notRun` each required check that could not run (a tool was missing, timed out or failed), such as a page you could not open. Do not count it as a fault. Leave out a check that does not apply.",
+  "RESULT: {\"status\":\"done\",\"result\":\"<verdict in one line>\",\"design\":{\"pass\":true,\"reviewed\":[\"<path>\"],\"faults\":[{\"screen\":\"<id>\",\"fault\":\"<each blocking fault, when pass is false>\"}],\"minor\":[\"<each minor fault>\"],\"notRun\":[\"<each required check that could not run>\"]}}"
  ],
  "design-page-review\u002emd": [
   "# Page review",

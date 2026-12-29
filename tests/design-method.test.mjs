@@ -27,7 +27,7 @@ function setup(title, rules, report) {
   for (const f of ['a.png', 'b.png', 'brief.md', 'draw.md', 'review.md', 'responsive.md']) writeFileSync(join(dir, f), `file ${f}`);
   writeFileSync(join(dir, 'empty.md'), '');
   const heard = [], draw = { design: { direction: 'quiet', pictures: ['a.png', 'b.png'] } }, pass = { design: { pass: true, reviewed: ['a.png', 'b.png'] } };
-  const turns = { brief: ok({ design: BRIEF }), draw: ok(draw), review: ok(pass), ask: ASK };
+  const turns = { brief: ok({ design: BRIEF }), draw: ok(draw), review: ok(pass), final: ok(pass), ask: ASK };
   const agent = { dir: async () => dir, run: async ({ step: s, instructions }) => { heard.push(instructions.join('\n')); if (s.id === 'brief') return ok({ design: { ...BRIEF, ...report.design } }); if (turns[s.id] instanceof Error) throw turns[s.id]; return turns[s.id]; } };
   const adapters = { agent, tracker: local({ db }) };
   const go = async () => { let r; for (let i = 0; i < 12; i++) { r = await runJob(db, { run: 'D#1', runbook: RUNBOOK, ticket: db.ticket('D'), adapters, rules, code: builtins(adapters, rules).code }); if (db.openQuestion('D') || r.state !== 'waiting') break; } return r; };

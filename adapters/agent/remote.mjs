@@ -87,6 +87,7 @@ export const resetOf = text => { const t = Date.parse(/resets? (?:at|on) (\d{4}-
 const KEEP = 4 * 1024 * 1024;
 // The job command names itself before its lines ('[cell] ', '[poolshark] ', '[runner] ': STEP_LINE reads the same); any name is read.
 export const BROWSER_LINES = /^\[[^\]\s]+\] browser-lines (\[.*\])\s*$/;
+export const HELPER_LINES = /^\[[^\]\s]+\] helpers (\[.*\])\s*$/; // how each helper of the job's step ended (cell/client.mjs)
 const JOB_LINE = /\bjob ([A-Za-z0-9_-]{6,64}) is (queued|running)\b/;
 const STEP_LINE = /^(?:\[[^\]\s]+\] )?step (\S.*)$/; // with --steps: what the agent there does now, after the command's own "[<name>] " when it writes one
 // A push the remote refused (not a fast-forward, a hook): the fault of that ticket's branch, never of either machine.
@@ -238,7 +239,7 @@ export async function dropUnfinished(git, dir, from, { remote = 'origin', branch
   return { tip: to, edits: await g('rev-parse', `${to}^{tree}`) !== await g('rev-parse', `${tip}^{tree}`), now: id => map.get(id) ?? id };
 }
 export const PUSH_WORK = branch => `git fetch origin ${branch} && git merge --no-edit origin/${branch} && git push origin HEAD:${branch}`;
-export const remoteNote = (branch, minutes = 0, needs = needsNote(null, 'other')) => `\nYou run on another machine, in a fresh checkout of the branch ${branch}. Commit your work and push it with \`${PUSH_WORK(branch)}\` before you write the RESULT line: work that is not pushed is lost. The branch may have moved while you worked: that command merges it into your work. Never force a push and never drop a commit the branch holds. When that merge conflicts, run \`git merge --abort\` and end with status "failed" and "conflict": the conflicting files, the branch and both commits (yours and the branch's). A file outside the repository does not come back. Put the full id of your last commit in the RESULT line as "commit", or "commit": null when you made no commit. A push that is refused says why: fix that and push again; if you cannot, end failed with the reason.${limitNote(branch, minutes)}\n${needs}${picturesNote(branch)}`;
+export const remoteNote = (branch, minutes = 0, needs = needsNote(null, 'other'), pictures = picturesNote(branch)) => `\nYou run on another machine, in a fresh checkout of the branch ${branch}. Commit your work and push it with \`${PUSH_WORK(branch)}\` before you write the RESULT line: work that is not pushed is lost. The branch may have moved while you worked: that command merges it into your work. Never force a push and never drop a commit the branch holds. When that merge conflicts, run \`git merge --abort\` and end with status "failed" and "conflict": the conflicting files, the branch and both commits (yours and the branch's). A file outside the repository does not come back. Put the full id of your last commit in the RESULT line as "commit", or "commit": null when you made no commit. A push that is refused says why: fix that and push again; if you cannot, end failed with the reason.${limitNote(branch, minutes)}\n${needs}${pictures}`;
 
 // The same for a run with no repository of its own: it works there in a checkout of the home repository and pushes nothing.
 // What a build reads when the engine sends its step there again: its earlier job ended done with no "commit" field and the branch
@@ -255,6 +256,8 @@ export const homeNote = (needs = needsNote(null, 'other')) => `\nYou run on anot
 export const PICTURE = /\.(?:png|jpe?g|gif|webp|svg)$/i;
 export const COMES_HOME = path => PICTURE.test(path) || String(path).startsWith(`${REPORT_FOLDER}/`);
 export const PICTURES_MARK = 'of: pictures';
+// In place of picturesNote for a step with helpers: the job service pushes what they and the agent drew.
+export const HELPER_PICTURES = `The machine brings the folder ${REPORT_FOLDER}/design back by itself: commit nothing from it.\n`;
 export const PICTURES_PUSH = branch => `git add -f -- <the paths> && git commit -q -m "${PICTURES_MARK}" && git push origin HEAD:${branch}`;
 export const picturesNote = branch => `Pictures and reports: each picture your RESULT names (a screenshot, the picture of a choice or a finding) and each report it names (a file of .report/) is a file in your checkout, its path relative to the checkout's top folder. Never commit it with your work. ` +
   `After your work is pushed (when you land it in this step: only after the pull request says MERGED, so it never holds them) and before you write the RESULT line, commit all of them at once and push them, from the top folder, with this command (<the paths> is the list of their paths): \`${PICTURES_PUSH(branch)}\`. ` +
@@ -291,7 +294,8 @@ export async function liftPictures(git, dir, tip, { parent, paths }) {
 export async function hiddenPictures(git, dir) {
   if (!dir) return [];
   const out = String(await git(['-C', dir, 'ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--', REPORT_FOLDER]).catch(() => ''));
-  return out.split('\0').filter(p => p && (PICTURE.test(p) || PAGE.test(p)));
+  // Every file of .report/design/ goes, so the next step has the whole drawing with its stylesheets and scripts.
+  return out.split('\0').filter(p => p && (PICTURE.test(p) || PAGE.test(p) || p.startsWith(`${REPORT_FOLDER}/design/`)));
 }
 
 // A process outside the job's group and without its tag: when the job's process is gone (a cancel ends it with a kill that cannot
@@ -389,7 +393,7 @@ const UNKNOWN_FLAG = /unknown (?:argument|option|flag)s?:?\s*['"`]?(--[A-Za-z][\
 // The OPTIONAL flag a refusal names as an unknown argument, or null: such a refusal is the command's, never the ticket's.
 export const optionalFlagIn = reason => { const flag = UNKNOWN_FLAG.exec(String(reason ?? ''))?.[1]; return OPTIONAL.has(flag) ? flag : null; };
 
-function callOnce({ cmd, guarded = false, cwd, repo, address, branch, prompt, model, timeoutMs, timeoutMin = 120, stopWaitMs, permissionMode, caller, host, steps = false, signal, onNote, onSession, onBrowserLines, env = process.env, grace = REMOTE_GRACE, spawner = spawn, vars }) {
+function callOnce({ cmd, guarded = false, cwd, repo, address, branch, prompt, model, timeoutMs, timeoutMin = 120, stopWaitMs, permissionMode, caller, host, steps = false, signal, onNote, onSession, onBrowserLines, helpers, onHelpers, env = process.env, grace = REMOTE_GRACE, spawner = spawn, vars }) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(Object.assign(new Error(`${cmd[0]} aborted`), { aborted: true }));
     const minutes = jobMinutes(timeoutMs, timeoutMin);
@@ -399,6 +403,8 @@ function callOnce({ cmd, guarded = false, cwd, repo, address, branch, prompt, mo
     // Not the job's tag: the job's end must not kill the command before the guard has cancelled the job there.
     const clean = Object.fromEntries(Object.entries({ ...env, ...vars }).filter(([k, v]) => k !== 'OF_JOB_TAG' && v !== undefined));
     const dir = mkdtempSync(join(tmpdir(), 'of-remote-')), idFile = join(dir, 'job');
+    // The helpers of the step go in a file. A command that refuses them refuses the call: never sent again without them.
+    if (helpers) { const file = join(dir, 'helpers.json'); writeFileSync(file, JSON.stringify(helpers), { mode: 0o600 }); args.push('--helpers', file); }
     let child, guard, unwatch, out = '', err = '', id = null, settled = false, timer;
     const tidy = () => { clearTimeout(timer); signal?.removeEventListener('abort', onAbort); try { guard?.kill('SIGKILL'); } catch {} unwatch?.(); rmSync(dir, { recursive: true, force: true }); };
     const settle = (fn, v) => { if (settled) return; settled = true; tidy(); fn(v); };
@@ -433,6 +439,8 @@ function callOnce({ cmd, guarded = false, cwd, repo, address, branch, prompt, mo
         // The lines a job wrote in browser-runs.jsonl on the other Mac, sent back with its answer (cell/client.mjs): the engine writes them in its own.
         const b = BROWSER_LINES.exec(l);
         if (b) { try { onBrowserLines?.(JSON.parse(b[1])); } catch {} continue; }
+        const h = HELPER_LINES.exec(l);
+        if (h) { try { onHelpers?.(JSON.parse(h[1])); } catch {} continue; }
         const m = JOB_LINE.exec(l);
         if (m && m[1] !== id) { id = m[1]; try { writeFileSync(idFile, id); } catch {} }
         if (m && m[2] === 'running') session();
@@ -451,7 +459,7 @@ function callOnce({ cmd, guarded = false, cwd, repo, address, branch, prompt, mo
       // The last line the command wrote has no newline when the job ends at once: it is a line too.
       if (line) { const l = line; line = ''; read([l]); }
       // The reason is the command's first line (a call it does not accept) or its last (no room): both are kept.
-      const lines = err.trim().split('\n').map(l => l.trim()).filter(l => l && !NODE_WARNING.test(l) && !JOB_LINE.test(l) && !(steps && STEP_LINE.test(l))).map(serviceFirst);
+      const lines = err.trim().split('\n').map(l => l.trim()).filter(l => l && !NODE_WARNING.test(l) && !JOB_LINE.test(l) && !HELPER_LINES.test(l) && !(steps && STEP_LINE.test(l))).map(serviceFirst);
       const told = lines.some(l => !LANE_LINE.test(l)) ? lines.filter(l => !LANE_LINE.test(l)) : lines;
       const said = [...new Set([told[0], told.at(-1)].filter(Boolean))].join(' | ').slice(0, 600);
       if (code === 0) return settle(resolve, out);

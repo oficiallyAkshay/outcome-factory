@@ -24,6 +24,9 @@ const literal = p => `:(literal)${p}`;
 // An HTML page of .report/ is text, so it is screened before it goes: a credential shape, a secret value read for a run (`held`)
 // and, for a public place, a private word (`words`) stop it. A picture or a font inside the page is not read, as no picture file is.
 export const PAGE = /\.html$/i;
+// The stylesheets, scripts and other text of a drawing are screened as its pages are; a picture or a font is not read.
+const BINARY = /\.(?:png|jpe?g|gif|webp|woff2?|ttf|otf)$/i;
+const screened = p => PAGE.test(p) || (p.startsWith('.report/design/') && !BINARY.test(p));
 const INLINE = /data:(?:image|font)\/[\w.+-]+;base64,[A-Za-z0-9+/=]+/g;
 
 // The top folders of the paths, for the brief: the commit holds nothing else, so a folder names exactly its carried files.
@@ -49,7 +52,8 @@ export async function carryTarget({ own, closed, carryRepo, at = 'origin', pictu
 export const ROUND = /^(.*?\/[A-Za-z_-]*?)(\d+)(?=\/)/;
 export function chooseCarried({ paths, dir, named = '', max = CARRIED_MAX, size = p => { try { return statSync(join(dir, p)).size; } catch { return 0; } } }) {
   const list = [...new Set(paths)].sort(), text = String(named), isNamed = p => text.includes(p);
-  const round = p => { const m = ROUND.exec(p); return m ? { key: m[1], n: Number(m[2]) } : null; };
+  // A screen's folder in .report/design/ may end in a number (option-2): it is a screen, not a round.
+  const round = p => { const m = p.startsWith('.report/design/') ? null : ROUND.exec(p); return m ? { key: m[1], n: Number(m[2]) } : null; };
   const newest = new Map();
   for (const p of list) { const r = round(p); if (r) newest.set(r.key, Math.max(newest.get(r.key) ?? -1, r.n)); }
   const take = [], left = [];
@@ -63,11 +67,28 @@ export function chooseCarried({ paths, dir, named = '', max = CARRIED_MAX, size 
   return { take, left: left.sort() };
 }
 
-// What the job is told. `at`: the name of the remote in its checkout (origin).
-export const carriedNote = (ref, paths, at = 'origin', left = []) => `\nFiles of this run that git does not hold are ready for you: ${paths.length === 1 ? paths[0] : `${paths.length} files in ${topFolders(paths).join(' and ')}`}. ` +
-  `Before you read one of them, bring them into your working folder with these two commands, from its top folder: \`git fetch -q ${at} ${ref}\` and then \`git restore --overlay --source=FETCH_HEAD --worktree -- ${topFolders(paths).join(' ')}\`. ` +
-  'They are not your work: never add one of them to a commit of your work.\n' +
-  (left.length ? `${left.length} files of older rounds (${topFolders(left).join(', ')}) stayed on the engine machine; ask for one by name if you need it.\n` : '');
+// What the job is told. `at`: the name of the remote in its checkout (origin). `not`: folders a helper of this job already brought in
+// and drew again, so the commands leave them as they are.
+export const carriedNote = (ref, paths, at = 'origin', left = [], not = []) => {
+  const want = paths.filter(p => !not.some(d => p.startsWith(`${d}/`)));
+  if (!want.length) return '';
+  const folders = topFolders(want), skip = not.filter(d => folders.includes(d.split('/')[0]));
+  return `\nFiles of this run that git does not hold are ready for you: ${want.length === 1 ? want[0] : `${want.length} files in ${folders.join(' and ')}`}. ` +
+    `Before you read one of them, bring them into your working folder with these two commands, from its top folder: \`git fetch -q ${at} ${ref}\` and then \`git restore --overlay --source=FETCH_HEAD --worktree -- ${[...folders, ...skip.map(d => `':(exclude)${d}'`)].join(' ')}\`. ` +
+    (skip.length ? `Do not bring back ${skip.join(', ')} in any other way: the helpers drew there again. ` : '') +
+    'They are not your work: never add one of them to a commit of your work.\n' +
+    (left.length ? `${left.length} files of older rounds (${topFolders(left).join(', ')}) stayed on the engine machine; ask for one by name if you need it.\n` : '');
+};
+
+// What a helper is told when it mends files that only the run's ref holds. The helpers run side by side in one checkout, so each
+// fetches into a ref of its own and reads it with `git archive`, which takes no index lock. Empty when the ref holds none of `dirs`.
+export const bringNote = (ref, paths, at, id, dirs = []) => {
+  const have = dirs.filter(d => paths.some(p => p.startsWith(`${d}/`)));
+  if (!have.length) return '';
+  const mine = `refs/of/brought/${String(id).replace(/[^a-z0-9-]/g, '-')}`;
+  return `\nThe files you mend are not in this checkout yet. Before anything else, run these two commands from its top folder: \`git fetch -q --no-write-fetch-head ${at} +${ref}:${mine}\` and then \`git archive ${mine} ${have.join(' ')} | tar -xf -\`. ` +
+    'They are not your work: never add one of them to a commit.\n';
+};
 
 // The line of a failed push that says why: git's first line only names the command.
 function faultLine(e) {
@@ -92,7 +113,7 @@ export async function carry({ git, push, dir, ref, paths, at = 'origin', main = 
   for (const p of list) { try { bytes += statSync(join(dir, p)).size; } catch { return { reason: `the file ${p} is not in the run's folder` }; } }
   if (bytes > max) return { reason: `its files are ${Math.ceil(bytes / 1024 / 1024)} MB, over the ${Math.floor(max / 1024 / 1024)} MB one step takes along` };
   // One stopped page keeps the whole set here: the step then reads every file, and none is left out without a word.
-  const pages = list.filter(p => PAGE.test(p)), stopped = [];
+  const pages = list.filter(screened), stopped = [];
   if (pages.length) {
     try {
       const list = patterns(await words());

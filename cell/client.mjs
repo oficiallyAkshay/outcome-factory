@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 // The engine's client of a cell's job service: the command of the contract in adapters/agent/remote.mjs, for calls with --host.
-//   client.mjs run --kind --repo [--address <owner/name>] --branch --timeout --host [--permission-mode] [--model] [--caller] [--steps]   (prompt on stdin)
+//   client.mjs run --kind --repo [--address <owner/name>] --branch --timeout --host [--permission-mode] [--model] [--caller] [--steps] [--helpers <file>]   (prompt on stdin)
+//                                                        --helpers: a JSON file of helpers the service runs for the step (receiver/fan.mjs); the
+//                                                        answer's list of them is said as "helpers <json>"
 //   client.mjs status <id> | cancel <id>                 the host of the job is read from its state file (0600)
 //                                                        cancel waits until the job has ended, inside OF_WAIT_MS (the engine's own
 //                                                        wait); both then say "saved <commit>", "nothing to save" or why not
@@ -21,6 +23,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { validAddress } from './receiver/lib.mjs';
+import { fanFault } from './receiver/fan.mjs';
 
 const EXIT = { OK: 0, FAILED: 1, USAGE: 2, NOT_TAKEN: 3, PENDING: 4, SETTLED: 5 };
 const HOST_RE = /^(?:https:\/\/[a-z0-9-]+\.up\.railway\.app|http:\/\/127\.0\.0\.1:\d{1,5})\/?$/;
@@ -31,12 +34,13 @@ const REQUEST_MS = 30_000, HOLD_S = 25, PACE_MS = 3000, LOST_PACE_MS = 2000, LOS
 const EDGE_MS = 2 * 60_000, EDGE_PACE_MS = 5000, BUSY_TRIES = 3, GRACE_MS = 2 * 60_000, KEEP_MS = 3 * 86_400_000;
 const CANCEL_WAIT_MS = 60_000; // the engine's wait for one answer when OF_WAIT_MS does not name it
 const LIST_HEADER = '# spillproof wordlist v2';
+const MAX_BODY_BYTES = 2 * 1024 * 1024; // the receiver's limit (receiver/index.mjs)
 // The browser the engine's run names for this job (adapters/agent/cli.mjs): { run, ticket, body, machine } as JSON in OF_BROWSER_JOB.
 const browserOf = env => { try { const b = JSON.parse(env.OF_BROWSER_JOB ?? 'null'); return b && typeof b.run === 'string' ? b : null; } catch { return null; } };
 const NEEDS = ['os', 'repos', 'minutes', 'browser', 'board', 'rewrite', 'vault', 'build'];
 // What a Mac's sheet may add (src/needs.mjs SHEET_EXTRA): whether it reaches the live engine, whether the desktop app is there, and why it lacks a thing.
 const EXTRA = ['engine', 'app', 'lacks'];
-const VALUES = { '--kind': 'kind', '--repo': 'repo', '--address': 'address', '--branch': 'branch', '--timeout': 'timeout', '--permission-mode': 'permissionMode', '--model': 'model', '--caller': 'caller', '--host': 'host' };
+const VALUES = { '--kind': 'kind', '--repo': 'repo', '--address': 'address', '--branch': 'branch', '--timeout': 'timeout', '--permission-mode': 'permissionMode', '--model': 'model', '--caller': 'caller', '--host': 'host', '--helpers': 'helpers' };
 
 // ---- A brief that names a push to another branch is refused (only commands are read, never prose or quoted text). ----
 const PUSH_RE = /\bgit\s+push\b/;
@@ -195,12 +199,19 @@ export async function main(argv, { env = process.env, fetch = globalThis.fetch, 
   if (!prompt) return end(EXIT.USAGE, 'no prompt on stdin');
   const other = otherBranchPush(prompt, o.branch);
   if (other) return end(EXIT.USAGE, other);
+  let fan = null;
+  if (o.helpers !== undefined) {
+    try { fan = JSON.parse(readFileSync(o.helpers, 'utf8')); } catch { return end(EXIT.USAGE, '--helpers names a file that could not be read as JSON'); }
+    const fault = fanFault(fan);
+    if (fault) return end(EXIT.USAGE, `--helpers: ${fault}`);
+  }
   if (!token) return end(EXIT.NOT_TAKEN, 'the cell token is not set (CELL_TOKEN), so the job was not sent');
 
   const ask = service(o.host, token, fetch);
   const v = await ask('GET', '/version', { auth: false });
   if (v.error) return end(EXIT.NOT_TAKEN, `the job service is unreachable (${codeOf(v.error)})`);
   const receiver = v.status === 200 && Number.isInteger(v.json?.cell);
+  if (fan && v.json?.fan !== true) return end(EXIT.USAGE, 'this job service cannot start helpers yet: it needs an update');
 
   let list = null;
   if (env.CELL_SPILLPROOF_LIST) {
@@ -208,12 +219,13 @@ export async function main(argv, { env = process.env, fetch = globalThis.fetch, 
   }
   let id = randomBytes(6).toString('hex');
   const body = { protocol: 1, jobId: id, kind: o.kind, prompt, detach: true, repo: o.repo, ...(o.address && { address: o.address }), branch: o.branch, timeoutMin: minutes,
-    ...(o.permissionMode && { permissionMode: o.permissionMode }), ...(o.model && { model: o.model }), ...(o.caller && { caller: o.caller }), ...(o.steps && { steps: true }), ...(browserOf(env) && { browser: browserOf(env) }), ...(list && { words: { sha256: list.sha256 } }), ...((env.OF_LIMITER_URL && env.OF_LIMITER_TOKEN) || env.OF_LIMITER_OFF === '1' ? { limiter: { ...(env.OF_LIMITER_URL && env.OF_LIMITER_TOKEN && { url: env.OF_LIMITER_URL, token: env.OF_LIMITER_TOKEN }), ...(env.OF_LIMITER_OFF === '1' && { off: true }) } } : {}) };
+    ...(o.permissionMode && { permissionMode: o.permissionMode }), ...(o.model && { model: o.model }), ...(o.caller && { caller: o.caller }), ...(o.steps && { steps: true }), ...(fan && { fan }), ...(browserOf(env) && { browser: browserOf(env) }), ...(list && { words: { sha256: list.sha256 } }), ...((env.OF_LIMITER_URL && env.OF_LIMITER_TOKEN) || env.OF_LIMITER_OFF === '1' ? { limiter: { ...(env.OF_LIMITER_URL && env.OF_LIMITER_TOKEN && { url: env.OF_LIMITER_URL, token: env.OF_LIMITER_TOKEN }), ...(env.OF_LIMITER_OFF === '1' && { off: true }) } } : {}) };
   if (receiver) remember(env, id, o.host); // the id is ours: a stop during the send still finds the job
 
   const refused = `the job service rejected the job`;
   let taken = false, sentWords = false;
   for (let busy = 0; ;) {
+    if (Buffer.byteLength(JSON.stringify(body)) > MAX_BODY_BYTES) return end(EXIT.USAGE, `the job is over ${MAX_BODY_BYTES} bytes, so it was not sent: shorten the prompt or the helpers`);
     const a = await ask('POST', '/run', { body });
     if (a.error) {
       if (notSent(a.error)) return end(EXIT.NOT_TAKEN, `the job service is unreachable (${codeOf(a.error)})`);
@@ -270,6 +282,7 @@ export async function main(argv, { env = process.env, fetch = globalThis.fetch, 
       if (j?.jobId !== id) return end(EXIT.FAILED, `job failed: the job service answered ${a.status}${j?.error ? `: ${oneLine(j.error)}` : ''}`);
       steps(j.steps);
       if (Array.isArray(j.browserLines) && j.browserLines.length) say(`browser-lines ${JSON.stringify(j.browserLines)}`);
+      if (Array.isArray(j.helpers) && j.helpers.length) say(`helpers ${JSON.stringify(j.helpers)}`);
       if (a.status === 200 && j.exitCode === 0) { stdout(`${typeof j.result === 'string' ? j.result : ''}\n`); return EXIT.OK; }
       const reason = oneLine(j.reason ?? j.error).replace(/^the job ran past its timeout/, 'timed out').slice(0, 2000);
       if (j.exitCode === 3) return end(EXIT.NOT_TAKEN, `the job service has no lane with room${reason ? ` (${reason})` : ''}`);
