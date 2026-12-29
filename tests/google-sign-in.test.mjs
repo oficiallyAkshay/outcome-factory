@@ -21,7 +21,7 @@ function driver(pages, { button = true } = {}) {
 }
 const IN = { url: 'https://app.example/home', text: 'hello MARK-IN', accounts: [], permissions: [] };
 const page = (text, extra = {}) => ({ url: G, text, accounts: [], permissions: [], ...extra });
-const chooser = n => page('Choose an account', { accounts: Array.from({ length: n }, (_, k) => ({ label: `person${k}@example.test` })) });
+const chooser = n => page('Choose an account', { accounts: Array.from({ length: n }, (_, k) => ({ label: `person-${k}` })) });
 const consent = perms => page('app wants to access your Google Account', { permissions: perms });
 function google() { const s = { loaded: 0, removed: 0 }; return Object.assign(s, { load: async () => { s.loaded++; }, remove: async () => { s.removed++; } }); }
 const run = (pages, extra = {}) => { const g = google(), d = driver(pages, extra.driver); return signInWithGoogle({ app: 'example', settings: { ...APP, ...extra.settings }, driver: d, google: g, signedIn: s => s.text.includes('MARK-IN') }).then(r => ({ r, g, d })); };
@@ -49,8 +49,8 @@ for (const [name, pages, why] of [
 }
 
 test('the account named in the settings is chosen among several', async () => {
-  const { r, d } = await run([chooser(3), IN], { settings: { google: 'person2@' } });
-  assert.equal(r.ok, true); assert.deepEqual(d.pressed[1], ['account', 'person2@example.test']);
+  const { r, d } = await run([chooser(3), IN], { settings: { google: 'person-2' } });
+  assert.equal(r.ok, true); assert.deepEqual(d.pressed[1], ['account', 'person-2']);
 });
 
 test('a Google login that cannot be taken out is reported and fails the sign-in', async () => {
