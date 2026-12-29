@@ -556,7 +556,7 @@ const commands = {
     const managed = process.env.OF_ENGINE_HOME || null;
     if (managed) { const why = linkCommand(managed); if (why) { console.log(new Date().toISOString(), `command: ${why}`); fault(b.db, 'command', why); } else healed(b.db, 'command'); }
     const port = b.cfg.port;
-    const token = process.env.OF_TOKEN || newToken(); // the API always has a token: OF_TOKEN, else one made at this boot and kept in the claim file
+    const token = process.env.OF_TOKEN || ownerToken() || newToken(); // the API always has a token: OF_TOKEN, else the one kept in owner.token (a far Mac that holds its file token keeps its engine link across a restart), else a new one
     const hookOpts = { prefix: b.cfg.adapters.agent?.branchPrefix, tracker: b.adapters.tracker, ...(b.adapters.heard && { onTold: t => b.adapters.heard.heard(t) }), ...b.hooks,
       names: () => Object.values(b.cfg.adapters?.repos ?? {}).map(r => r.github).filter(Boolean), keeps: repo => watched(b.db).has(`${repo} ci-finished`) };
     const pages = { front: null, args: null }; // the page server is the front process when one holds the port (the press route starts it again when it is down)
