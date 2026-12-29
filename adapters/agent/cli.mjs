@@ -134,6 +134,7 @@ async function relocateClaude() {
 export const RESULT_RESENDS = 2;
 export const resendPrompt = why => `The engine refused your RESULT line and saved nothing: ${String(why).slice(0, 2000)}. Do not redo any work. ` +
   (/^(agent gave no RESULT line|RESULT line is not JSON)/.test(String(why)) ? 'Your last message held no line that starts with RESULT:. Make that line your whole message, in this form: RESULT: {"status":"done","result":"<short result>"} with the other fields it needs. ' : '') +
+  (/\.line: below 1/.test(String(why)) ? 'A "line" is the number of a Done-when item of the ticket and counts from 1, never from 0: the first item is 1, the second 2. Give the number the ticket shows. ' : '') +
   'Send the whole RESULT line again, as one line, with every field it had and this fixed. "result" is always a text.';
 // What a resumed session reads when the engine refused its answer for any other reason (a question, a review, a filing plan).
 export const sendBackPrompt = told => (told.some(t => String(t).includes(LAND_MARK)) ? 'The work of your step is not on main yet. Go on from where you are, '
