@@ -35,7 +35,7 @@ import { runTree } from '../adapters/exec.mjs';
 import { restoreLookClocks } from './watch.mjs';
 import { mergeCauses } from './cause.mjs';
 import { markSince, markStatusSince } from './stops-count.mjs';
-import { closeFailureAsks } from './retry-close.mjs';
+import { closeFailureAsks, closeMachineAsks } from './retry-close.mjs';
 import { cleared, protectedYes, letOut, takenOut, settleRepicks, settleUnneeded, settleScreenAsks } from './questions.mjs';
 import { backfillPickLabels, mendCutPicks, reaskForPairs, backfillBodies } from './picks.mjs';
 import { rescanOnce } from './intake.mjs';
@@ -69,6 +69,7 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts, kernel, job
   if (db?.raw && db.kv('engine:version') !== VERSION) { clearUnreadCommands(db); db.kv('engine:version', VERSION); } // a new engine copy may read a command an older one could not
   if (db?.raw) mergeCauses(db); // open questions with one cause merge into the oldest, once; a repeat changes nothing
   if (db?.raw) closeFailureAsks(db, cfg.policy); // an open question on a failed step of no owner class closes and its step retries by rule, once
+  if (db?.raw) closeMachineAsks(db, cfg.policy); // an open class-other question that only asks for a run again or an engine-machine step closes and its step retries by rule
   if (db?.raw) settleRepicks(db); // a pick he already made in the same review is not asked again
   if (db?.raw) reaskForPairs(db); // once: an open pick asked before Before and After pictures goes back to its agent for them
   if (db?.raw) settleUnneeded(db); // each open question whose need is over closes with its reason; the first start gives every one a need

@@ -82,6 +82,10 @@ Each open question on a failed step closes when the class stored on the step (`f
 - A ticket in Canceled is not moved.
 - A second start changes nothing. A stop halfway is finished at the next start. An answer that arrives for a closed round is kept as a note.
 
+### Questions that ask only for a run again
+
+At each engine start, an open question of class `other` that an agent asked, whose only call is to run the step again or to run a step on the engine machine, closes with a `settled:<ticket>:<round>` note. Its step runs again as one counted try: a `stepfail` entry is stored, so `questions count --retry` sees it. A question in an owner class, a pick, a screen stop, an approval, a cap or a watch stays open. A new such question is never posted (src/runner.mjs).
+
 ## Questions nothing needs
 
 ```bash
