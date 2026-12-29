@@ -1477,8 +1477,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     // cause and its comment text were kept by setIntent), a failed run, or `run` for a cancelled run that no rule names (src/status-write.mjs).
     stopCause(t, facts) {
       if (t.intent === 'cancelled') {
-        let why = null;
-        try { why = JSON.parse(api.kv(`${STOP_WHY}${t.id}`) ?? 'null'); } catch {}
+        const why = api.kvJson(`${STOP_WHY}${t.id}`);
         return why?.cause ? { cause: why.cause, ...(why.text ? { text: String(why.text).slice(0, 1000) } : {}), ...(why.by ? { by: why.by } : {}) } : { cause: 'person' };
       }
       if (facts?.last?.state === 'failed') {

@@ -50,6 +50,7 @@ export const RAISED = {
   'push-screen-refused': 'The push hook refused the branch because its screen found text the owner marked private',
   'cwd-interrupted': 'Git could not read its working directory because a system call was interrupted (EINTR), again after the engine tried the command again',
   'push-tip-behind': 'The job on the other machine could not push because the tip of its branch was behind the remote branch, which moved while the job ran',
+  'live-step-handed': 'A build handed over a step to do as a live check, and again after its send-back; a live check only looks, so nothing would run the step',
   'step-cut-off': 'The step was cut off again and again before it ended, by the engine\'s own count of its tries, and no run record shows why',
 };
 const LOG_LINES = 50, TEXT = 2000, NONE = 'none';
