@@ -150,16 +150,28 @@ test('a step left waiting to look again ends done at its resume, with its reason
   assert.deepEqual(db.step('L-1#1', 'build/make').output, { status: 'done', result: 'the job still runs' });
 });
 
-// A look that waited for time alone may have lacked a person or a setup step: it ends as one question with its own words, never in silence.
-test('an old look that waited for time alone ends as one question to the owner', async () => {
+// A look that waited for time alone ends done by rule when its words name a machine, a file or a count: no question, one choice or more.
+test('an old look that waited for time alone ends done with its reason and asks nothing', async () => {
   const s = shipping(['never asked'], { commits: false, runbook: BUILD }), { db } = s;
   db.setStep('L-1#1', 'build/make', 'waiting', { look: { n: 3, reason: 'needs a file and a key that are missing here' }, thing: { type: 'time', at: db.now() + 3600_000 }, until: time(db.now() + 3600_000) });
+  const res = await s.go();
+  assert.equal(res.state, 'done');
+  assert.equal(s.starts, 0, 'no agent ran');
+  assert.equal(db.openQuestion('L-1'), null, 'no question is open');
+  assert.equal(db.step('L-1#1', 'build/make').output.result, 'needs a file and a key that are missing here');
+});
+
+// Only a wait whose words name a hand step of his (his yes, approval, sign-in) asks him.
+test('an old look that waited for time but named his yes ends as one question to the owner', async () => {
+  const s = shipping(['never asked'], { commits: false, runbook: BUILD }), { db } = s;
+  db.setStep('L-1#1', 'build/make', 'waiting', { look: { n: 3, reason: 'needs the owner approval of the pictures' }, thing: { type: 'time', at: db.now() + 3600_000 }, until: time(db.now() + 3600_000) });
   const res = await s.go();
   assert.equal(res.state, 'waiting');
   assert.equal(s.starts, 0, 'no agent ran');
   const q = db.openQuestion('L-1');
   assert.ok(q, 'a question is open');
-  assert.match(JSON.stringify(q), /needs a file and a key that are missing here/);
+  assert.match(JSON.stringify(q), /approval of the pictures/);
+  assert.ok(q.body.choices.length >= 2, 'a call has more than one choice');
 });
 
 // Live, 2026-12-28: "try again" to the time-wait question ended the run done in 2 seconds, and the work never ran.
@@ -175,7 +187,7 @@ async function askedTimeWait(reason) {
 }
 
 test('a free answer to the time-wait question sends the step back to the agent with his words, never done', async () => {
-  const s = await askedTimeWait('needs a file and a key that are missing here'), { db } = s;
+  const s = await askedTimeWait('needs the owner approval of the pictures'), { db } = s;
   s.answer('', 'try again');
   assert.equal((await s.go()).redo, 'make', 'the step goes to redo');
   assert.equal(s.starts, 0);
@@ -186,28 +198,13 @@ test('a free answer to the time-wait question sends the step back to the agent w
   assert.equal(db.step('L-1#1', 'build/make').output.result, 'The work is done now.');
 });
 
-test('the "A step is missing" choice runs the agent again', async () => {
-  const s = await askedTimeWait('needs a file that is missing here'), { db } = s;
-  s.answer('A step is missing', 'the file is in the shared folder');
+test('the "Yes, go on" choice runs the agent again', async () => {
+  const s = await askedTimeWait('needs the owner approval of the file'), { db } = s;
+  s.answer('Yes, go on', 'the file is in the shared folder');
   await s.go(); await s.go();
   assert.equal(s.starts, 1);
   assert.match(s.told[0], /shared folder/);
-  assert.notEqual(db.step('L-1#1', 'build/make').output.result, 'needs a file that is missing here');
-});
-
-test('"Nothing missing" still ends the step done with its reason, and the agent does not run', async () => {
-  const s = await askedTimeWait('only time can change that'), { db } = s;
-  s.answer('Nothing missing');
-  assert.equal((await s.go()).state, 'done');
-  assert.equal(s.starts, 0);
-  assert.equal(db.step('L-1#1', 'build/make').output.result, 'only time can change that');
-});
-
-test('the time-wait question says what each answer does', async () => {
-  const s = await askedTimeWait('x'), c = s.q.body.choices;
-  assert.match(c.find(x => x.label === 'Nothing missing').description, /ends done/);
-  assert.match(c.find(x => x.label === 'A step is missing').description, /runs this step again/);
-  assert.doesNotMatch(JSON.stringify(c), /A step is missing.*ends done/);
+  assert.notEqual(db.step('L-1#1', 'build/make').output.result, 'needs the owner approval of the file');
 });
 
 test('an old look that waited for an open ticket keeps waiting for that ticket', async () => {

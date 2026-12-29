@@ -11,6 +11,7 @@ import { layoutOf, withLanes } from './lanes.mjs';
 import { httpError } from './http-error.mjs';
 import { RUN_VAR } from './run-var.mjs';
 import { LIMIT } from './burst.mjs';
+import { limitOf } from '../adapters/agent/cells.mjs';
 import { SCHEMAS } from './schema.mjs';
 
 export const NAMES = ['production-mac', 'railway', 'this-mac'];
@@ -138,7 +139,15 @@ export function putSlots(db, file, body, source, log) {
 // The refusal of a write from a build session by the command: the run variable of a build session is set.
 export const commandRefused = (env = process.env) => (env[RUN_VAR] ? 'a build session may not change slot counts: try it on a copy, a second engine with its own database, port and settings' : null);
 
-// `slots check --three-counts`: the faults in the three counts: a count the engine uses that differs from its newest record, a
+// The counts the engine uses, as GET /api/config/slots gives them. They are the counts the settings hold, never a value a lane sum or a heat
+// cut lowered: this Mac's count is the layout's cap (what the settings share) less the production Mac's, and each far count is read as the
+// placing rule reads it. `layout` is the engine's lane layout; `remote` and `burst` are its settings blocks, or null.
+export function usedCounts(db, layout, remote, burst) {
+  const far = remote ? limitOf(db, 'remote', remote.slots) : 0;
+  return { 'this-mac': Math.max(0, layout.cap - far), ...(remote && { 'production-mac': far }), ...(burst && { railway: limitOf(db, 'burst', burst.cells) }) };
+}
+
+// `slots check --three-counts` (also `--counts`): the faults in the three counts: a count the engine uses that differs from its newest record, a
 // count the engine uses with no record, a record after the first-start seed whose source is not `app or API` or `command`, a record
 // whose old value differs from the new value of the record before, a record with a name that is none of the three, a record of
 // the old total or share written after a record of a new name, and 1 when there is no record or the engine gives no counts.
@@ -151,7 +160,7 @@ export function checkThreeCounts(db, used) {
   for (const r of rows) {
     if (OLD_ROWS.includes(r.name)) { if (converted) n++; continue; }
     if (!NAMES.includes(r.name)) { n++; continue; }
-    converted = true;
+    if (r.name !== 'railway') converted = true; // railway is a name of both schemes: only a production-mac or this-mac row starts the switch
     const first = !(r.name in last);
     if (!SOURCES.includes(r.source) || (!first && r.source === 'first start')) n++;
     if (!first && r.old !== last[r.name]) n++;

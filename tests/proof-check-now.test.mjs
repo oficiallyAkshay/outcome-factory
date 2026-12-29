@@ -13,6 +13,7 @@ import { PROOF_JOB, PROOF_RUNBOOK } from '../src/proof-read.mjs';
 import { dueProofs, scheduleProofs } from '../src/proof-schedule.mjs';
 import { filed } from './fixtures/filed.mjs';
 import { typedProof } from './fixtures/proof.mjs';
+import { pressesOf } from '../src/check-presses.mjs';
 
 const MIN = 60_000, HOUR = 60 * MIN, T0 = Date.UTC(2026, 11, 22, 15);
 const LINES = '## Done when\n- Posts have 3 reads [reads]\n- Errors stay at 0 [errors]\n- Free disk stays over 10 percent [disk]\n- Ship the editor';
@@ -37,8 +38,10 @@ async function world({ slots = 2, mode = 'live', answer = () => ({ checkIns: [] 
   const base = `http://127.0.0.1:${srv.address().port}`;
   const check = async line => { const r = await fetch(`${base}/api/tickets/G/lines/${line}/check`, { method: 'POST' }); return { status: r.status, body: await r.json() }; };
   const pass = async (n = 3) => { for (let i = 0; i < n; i++) { await c.tick(); await c.settle(); } };
-  return { db, clock, c, calls, said, srv, check, pass };
+  return { db, clock, c, calls, said, srv, check, pass, base };
 }
+// The background read of a press ends it: wait for the press records of the store to have ended.
+const ended = async db => { for (let i = 0; i < 400 && pressesOf(db).some(r => !r.end); i++) await new Promise(r => setTimeout(r, 10)); };
 const runs = db => db.runsOf('G').filter(r => r.job === PROOF_JOB);
 const metEvents = db => db.eventsOf(['G']).filter(e => e.type === 'proof.met');
 const schedule = db => [...db.kvPrefixed('proofsched:')].filter(([k]) => !k.startsWith('proofsched:asked:') && !k.startsWith('proofsched:pending:'));
@@ -49,9 +52,11 @@ test('a check on a command proof is read by code at once: a manual check-in, no 
   await w.pass();
   const before = schedule(w.db);
   const r = await w.check('disk');
-  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(r.status, 202, JSON.stringify(r.body));
   assert.equal(r.body.read, 'code');
-  assert.deepEqual(Object.keys(r.body).sort(), ['proof', 'read'], 'the check-in is in the proof view only, in its documented shape');
+  assert.deepEqual(Object.keys(r.body).sort(), ['joined', 'press', 'proof', 'read'], 'the answer names the press, in its documented shape');
+  await ended(w.db);
+  r.body.proof = await (await fetch(`${w.base}/api/tickets/G/lines/3/proof`)).json();
   assert.equal(runs(w.db).length, 0, 'no proof check run');
   assert.deepEqual(w.calls, [], 'no model session');
   assert.deepEqual(w.db.checkIns('G', 3), [], 'no counting path reads it');
@@ -66,8 +71,8 @@ test('a check on a command proof is read by code at once: a manual check-in, no 
   assert.deepEqual(schedule(w.db), before, 'the schedule did not move');
 });
 
-test('a check on any other proof starts one proof check run on the next tick, even in a paused work stream', async t => {
-  const w = await world({ slots: 0, answer: a => ({ checkIns: a.outputs.due.proofs.map(p => ({ line: p.line, value: 5 })) }) });
+test('a check on any other proof starts one proof check run on the next tick', async t => {
+  const w = await world({ slots: 1, answer: a => ({ checkIns: a.outputs.due.proofs.map(p => ({ line: p.line, value: 5 })) }) });
   t.after(() => w.srv.close());
   await w.pass();
   const r = await w.check('reads');
@@ -76,7 +81,7 @@ test('a check on any other proof starts one proof check run on the next tick, ev
   assert.deepEqual([r.body.proof.next.kind, r.body.proof.next.manual], ['running', true]);
   assert.equal((await w.check('reads')).status, 202, 'a second ask while queued adds nothing');
   await w.pass();
-  assert.equal(runs(w.db).length, 1, 'one proof check run, in a stream with 0 slots');
+  assert.equal(runs(w.db).length, 1, 'one proof check run');
   assert.deepEqual(w.calls.map(a => [a.step.id, a.outputs.due.proofs.map(p => p.line)]), [['read', [1]]], 'it reads only the asked line');
   assert.deepEqual(w.db.checkIns('G', 1, { manual: true }).map(c => [c.value, c.manual]), [[5, true]], 'a manual check-in, never "skipped"');
   assert.deepEqual(w.db.checkIns('G', 1), [], 'never counted');
@@ -125,7 +130,7 @@ test('a line the scheduler already named is read by that check and counts as usu
   assert.equal(w.db.lines('G')[0].state, 'met');
 });
 
-test('a check on a command proof the pending check holds stores no code reading: 202, and that check reads it and counts', async t => {
+test('a check on a command proof the pending check holds reads it at once and stores it as the scheduled read, counted', async t => {
   const w = await world();
   t.after(() => w.srv.close());
   await w.pass();
@@ -134,22 +139,30 @@ test('a check on a command proof the pending check holds stores no code reading:
   assert.ok(dueProofs(w.db)[0].lines.includes(3));
   const r = await w.check('disk');
   assert.equal(r.status, 202, JSON.stringify(r.body));
-  assert.equal(r.body.read, 'queued');
-  assert.deepEqual(w.db.checkIns('G', 3, { manual: true }), [], 'no code reading is stored');
+  assert.equal(r.body.read, 'code');
+  await ended(w.db);
   assert.equal(w.db.kv('proofsched:asked:G'), null, 'nothing more is queued');
+  assert.deepEqual(w.db.checkIns('G', 3, { manual: true }).map(c => [c.value, c.manual]), [[42, undefined]], 'stored as the scheduled read, not manual');
+  assert.ok(!(dueProofs(w.db)[0]?.lines ?? []).includes(3), 'the scheduled check no longer holds the line');
   await w.pass();
-  assert.deepEqual(w.db.checkIns('G', 3, { manual: true }).map(c => [c.value, c.manual]), [[42, undefined]], 'the pending check read it, not manual');
+  assert.equal(w.db.checkIns('G', 3).length, 1, 'read once, not twice');
   assert.equal(w.db.checkIns('G', 3)[0].value, 42, 'counted');
 });
 
-test('a check is refused (409) for a line with no proof, a met or locked proof, a closed outcome, and a run read while the engine is paused', async t => {
+test('a check is refused (409) for a line with no proof, a met or locked proof, a closed outcome; a run read while the engine is paused ends unread', async t => {
   const w = await world({ enginePaused: true });
   t.after(() => w.srv.close());
   await w.pass();
   const refused = async (line, code) => { const r = await w.check(line); assert.equal(r.status, 409, `${line}: ${JSON.stringify(r.body)}`); assert.equal(r.body.code, code); return r.body; };
   await refused(4, 'no_proof');
-  await refused('reads', 'engine_paused');
-  assert.equal((await w.check('disk')).status, 200, 'code reads it while the engine is paused: no run starts');
+  const paused = await w.check('reads');
+  assert.equal(paused.status, 202, 'a press while the engine is paused ends at once as unread');
+  await ended(w.db);
+  const press = pressesOf(w.db).find(r => r.line === 1);
+  assert.deepEqual([press.end.kind, press.end.uncounted], ['unread', true]);
+  assert.match(press.end.reason, /owner paused/);
+  assert.equal((await w.check('disk')).status, 202, 'code reads it while the engine is paused: no run starts');
+  await ended(w.db);
   w.db.upsertTicket({ id: 'G-b', source: 's', parent: 'G', outcome: 'G', job: 'build', intent: 'open', repo: 'r', line: 2, title: 'Fix errors' });
   w.db.upsertTicket({ id: 'G-c', source: 's', parent: 'G', outcome: 'G', job: 'build', intent: 'open', repo: 'r', line: 2, title: 'Fix more errors' });
   assert.match((await refused('errors', 'locked')).error, /2 build tickets/);
@@ -160,24 +173,21 @@ test('a check is refused (409) for a line with no proof, a met or locked proof, 
   assert.equal((await w.check(9)).status, 404, 'no such line');
 });
 
-test('a check that needs a run is refused (409 engine_paused) while the capacity wait or the guard holds the engine, with its reason', async t => {
+test('a check that needs a run ends unread at once, with the reason, while the capacity wait or the guard holds the engine', async t => {
   const w = await world();
   t.after(() => w.srv.close());
   await w.pass();
   w.db.setCapacityUntil(T0 + HOUR);
   let r = await w.check('reads');
-  assert.equal(r.status, 409, JSON.stringify(r.body));
-  assert.equal(r.body.code, 'engine_paused');
-  assert.match(r.body.error, /capacity/);
+  assert.equal(r.status, 202, JSON.stringify(r.body));
+  assert.equal(pressesOf(w.db).at(-1).end.kind, 'unread');
+  assert.match(pressesOf(w.db).at(-1).end.reason, /capacity/);
   w.db.setCapacityUntil(null);
   w.db.setGuardReason('the guard holds new starts');
   r = await w.check('reads');
-  assert.equal(r.status, 409, JSON.stringify(r.body));
-  assert.equal(r.body.code, 'engine_paused');
-  assert.match(r.body.error, /the guard holds new starts/);
-  assert.equal(r.body.proof, undefined);
-  assert.equal(w.db.lines('G')[0].next?.manual, undefined);
+  assert.match(pressesOf(w.db).at(-1).end.reason, /the guard holds new starts/);
   assert.equal(w.db.kv('proofsched:asked:G'), null, 'nothing is queued');
+  assert.equal(runs(w.db).length, 0);
 });
 
 test('a check on a line an open question watches is refused (409 held) and starts no run', async t => {
@@ -224,8 +234,12 @@ test('two checks at once on one command proof store one manual check-in (409 bus
   t.after(() => w.srv.close());
   await w.pass();
   const both = await Promise.all([w.check('disk'), w.check('disk')]);
-  assert.deepEqual(both.map(r => r.status).sort(), [200, 409], JSON.stringify(both.map(r => r.body)));
-  assert.equal(both.find(r => r.status === 409).body.code, 'busy');
-  assert.equal(w.db.checkIns('G', 3, { manual: true }).length, 1);
-  assert.equal((await w.check('disk')).status, 200, 'the next check after it reads again');
+  assert.deepEqual(both.map(r => r.status), [202, 202], JSON.stringify(both.map(r => r.body)));
+  assert.deepEqual(both.map(r => r.body.joined).sort(), [false, true], 'the second press joins the first');
+  assert.equal(both[0].body.press, both[1].body.press);
+  await ended(w.db);
+  assert.equal(w.db.checkIns('G', 3, { manual: true }).length, 1, 'one read');
+  assert.equal((await w.check('disk')).status, 202, 'the next check after it reads again');
+  await ended(w.db);
+  assert.equal(w.db.checkIns('G', 3, { manual: true }).length, 1, 'a read in the same second stores the same check-in');
 });

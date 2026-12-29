@@ -1,0 +1,1 @@
+A full read that is the first to see a clock time fall due now sends the moved rows to the windows at once, so the reader's held board no longer differs from that read until the next catch-up 10 seconds later, which the reader trial counted as a bad reading.

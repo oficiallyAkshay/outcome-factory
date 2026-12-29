@@ -90,9 +90,19 @@ before(async () => {
     res.end('<title>home</title><button id="b" onclick="document.title=\'clicked\'">go</button><a id="p" target="_blank" href="/pop">pop</a><script>onclick=e=>{if(e.target.id==="p")return};</script>');
   });
   await new Promise(ok => site.listen(0, '127.0.0.1', ok));
-  proc = spawn(chrome, ['--headless=new', '--no-sandbox', '--no-first-run', `--user-data-dir=${join(dir, 'p')}`, '--remote-debugging-port=0', '--remote-debugging-address=127.0.0.1', 'about:blank'], { stdio: 'ignore', detached: true });
+  proc = spawn(chrome, ['--headless=new', '--no-sandbox', '--no-first-run', `--user-data-dir=${join(dir, 'p')}`, '--remote-debugging-port=0', '--remote-debugging-address=127.0.0.1', 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'], detached: true });
+  // The start waits as the engine's own start of this browser does (startWorker in src/browser-live-check.mjs: 30 s, and it ends at
+  // once when the browser exits). A 10 s wait failed about half the Linux CI runs of 2026-12-28 with no word of why: the browser's
+  // error output was thrown away. It is kept now, and a browser that ends or does not start names its last lines.
+  let said = '';
+  proc.stderr.on('data', d => { said = (said + d).slice(-2000); });
   const file = join(dir, 'p', 'DevToolsActivePort');
-  await until(() => existsSync(file), 'the browser wrote its port');
+  const started = Date.now();
+  while (!existsSync(file)) {
+    if (proc.exitCode !== null || proc.signalCode) throw new Error(`the browser ended (${proc.exitCode ?? proc.signalCode}) before it wrote its port: ${said.slice(-600)}`);
+    if (Date.now() - started > 30_000) throw new Error(`never: the browser wrote its port in 30 s: ${said.slice(-600)}`);
+    await sleep(50);
+  }
   const [port, path] = readFileSync(file, 'utf8').trim().split('\n');
   httpBase = `http://127.0.0.1:${port}`; wsUrl = `ws://127.0.0.1:${port}${path}`;
   await until(async () => { try { return (await fetch(`${httpBase}/json/version`)).ok; } catch { return false; } }, 'the browser answers');
@@ -102,6 +112,7 @@ before(async () => {
 after(async () => {
   try { await keeper?.stop(); } catch {}
   await ended(proc);
+  proc?.stderr?.destroy();
   await new Promise(ok => site ? site.close(ok) : ok());
   if (dir) rmSync(dir, { recursive: true, force: true, maxRetries: 40, retryDelay: 100 });
 });
@@ -226,10 +237,11 @@ test('a run started through the engine gets a relay address, a look writes owned
     await lookAt(cfg, 'hour', { id: 'run-e', deps: { home, stateDir: home, quiet: async () => ({ quiet: true, why: 'ok' }) } });
     await lookAt(cfg, 'run-end', { id: 'run-e', deps: { home, stateDir: home, quiet: async () => ({ quiet: true, why: 'ok' }) } });
     const lines = readFileSync(startsFile({ stateDir: home, browser: cfg, home }), 'utf8').trim().split('\n').map(l => JSON.parse(l));
-    assert.deepEqual(lines.map(l => l.owned), [null, true, true], 'the start look comes before the keeper and says null; the others say every tab has one running owner');
+    assert.deepEqual(lines.filter(l => !l.route).map(l => l.owned), [0, true, true], 'the start look comes before any tab and says 0 tabs left; the others say every tab has one running owner');
+    assert.deepEqual(lines.filter(l => l.route).map(l => [l.when, l.guard]), [['start', 'ok'], ['hour-plant', 'ok']], 'the start and the hourly look each planted one change, and the guard stopped it');
     assert.ok(t);
     await lookAt(cfg, 'hour', { id: null, deps: { home, stateDir: home, quiet: async () => ({ quiet: true, why: 'ok' }) } });
-    assert.equal(JSON.parse(readFileSync(startsFile({ stateDir: home, browser: cfg, home }), 'utf8').trim().split('\n').at(-1)).owned, true, 'the ended run\'s tab is closed at its end, so only the engine\'s own tab is left, and it is owned');
+    assert.equal(readFileSync(startsFile({ stateDir: home, browser: cfg, home }), 'utf8').trim().split('\n').map(l => JSON.parse(l)).filter(l => !l.route).at(-1).owned, true, 'the ended run\'s tab is closed at its end, so only the engine\'s own tab is left, and it is owned');
     assert.equal(await reapBrowser(cfg, { home, force: true }), true);
     await until(() => { try { process.kill(rec.keeper.pid, 0); return false; } catch { return true; } }, 'the keeper ends with the browser');
   } finally {

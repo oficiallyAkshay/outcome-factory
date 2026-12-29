@@ -9,7 +9,7 @@ import { fileChild } from './child.mjs';
 import { afterFault } from './after.mjs';
 import { proofFaults, faultText, judgedTargetFault } from './proof-typed.mjs';
 import { holdsNoWork } from './stage.mjs';
-import { DAY } from './time.mjs';
+import { DAY, clock } from './time.mjs';
 
 // waived and dropped: the owner's earlier answer settles the line with no check (ownerAnswerFaults); the line is stored met with `settled`.
 export const SETTLED = ['waived', 'dropped'];
@@ -193,7 +193,7 @@ export function watchHold(db, id, lines, now = null, policy = DEFAULT_POLICY) {
   const woke = wait.some(seen), early = next - policy.watchEarly;
   if (now >= gate && (now >= early || woke)) return null;
   const until = Math.min(date, woke ? gate : Math.max(gate, early));
-  return { text: Number.isFinite(until) ? `Watching until ${new Date(until).toISOString().slice(0, 16).replace('T', ' ')} UTC` : 'Watching its proofs', until };
+  return { text: Number.isFinite(until) ? `Watching until ${clock(until, { day: true, now })}` : 'Watching its proofs', until };
 }
 
 // The earliest time a held watch falls due, for the controller's timer; null when nothing is watched.
@@ -230,7 +230,7 @@ export function applyWatchAnswer(db, id, policy = DEFAULT_POLICY, tracker = null
 // An open question that holds its ticket's work: any but a missed-look alarm.
 export const holdsWork = (db, id) => { const q = db.openQuestion(id); return !!q && !holdsNoWork(q.body); };
 const missedKey = (id, last) => `missed:${id}:${last}`;
-const at = ms => new Date(ms).toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
+const at = (ms, now) => clock(ms, { day: true, now });
 
 // A watcher's work stream, as missedLooks last read it: 'off' while the stream is off or has 0 slots, or while the engine holds the
 // outcome back itself (an open child ticket, an open blocker, a hold), then the time it came back on.
@@ -280,13 +280,13 @@ export async function missedLooks(db, adapters = {}, rules = {}, policy = DEFAUL
     if (!d || now <= d.late || db.entrySeq(missedKey(id, d.last)) || db.openQuestion(id)) continue;
     const failing = db.runsOf(id).some(r => r.started >= d.next);
     const waiting = lines.filter(l => l.state === 'wait').map(l => l.line);
-    const round = await raise(db, id, { need: { kind: 'ticket' }, ...titleBody(`Watcher ${id} has had no good look since ${at(d.last)}. Keep watching, or stop watching?`, 'A watcher has had no good look for more than one look interval. Keep watching, or stop watching?',
-      `Watcher ${id} ("${t.title ?? id}") last looked at ${at(d.last)}. Its next look was due at ${at(d.next)}, and ${failing ? 'its looks since then have failed' : 'no look has started since then'}. This question closes by itself at the next good look.`),
+    const round = await raise(db, id, { need: { kind: 'ticket' }, ...titleBody(`Watcher ${id} has had no good look since ${at(d.last, db.now())}. Keep watching, or stop watching?`, 'A watcher has had no good look for more than one look interval. Keep watching, or stop watching?',
+      `Watcher ${id} ("${t.title ?? id}") last looked at ${at(d.last, db.now())}. Its next look was due at ${at(d.next, db.now())}, and ${failing ? 'its looks since then have failed' : 'no look has started since then'}. This question closes by itself at the next good look.`),
       choices: [{ label: WATCH_KEEP, description: 'The engine keeps looking on its timer. Nothing changes.' },
         { label: WATCH_STOP, description: `Line${waiting.length > 1 ? 's' : ''} ${waiting.join(', ')} read not met. The next review files work, or asks you.` }],
-      suggestion: WATCH_KEEP, evidence: [`last good look: ${at(d.last)}`, `next look due: ${at(d.next)}`, failing ? 'looks started since then and failed' : 'no look started since then'],
+      suggestion: WATCH_KEEP, evidence: [`last good look: ${at(d.last, db.now())}`, `next look due: ${at(d.next, db.now())}`, failing ? 'looks started since then and failed' : 'no look started since then'],
       watch: waiting, missed: d.last, quoted: true, class: 'owner' }, adapters, rules);
-    db.addEntry({ ticket: id, kind: 'note', round, key: missedKey(id, d.last), body: { text: `Watcher ${id} missed its look: no good look since ${at(d.last)}.` } });
+    db.addEntry({ ticket: id, kind: 'note', round, key: missedKey(id, d.last), body: { text: `Watcher ${id} missed its look: no good look since ${at(d.last, db.now())}.` } });
     raised++;
   }
   return raised;

@@ -201,3 +201,40 @@ test('the design runbook lands commits its run leaves off main, through the buil
   assert.equal(landingWait(RUNBOOK)?.id, 'landed');
   assert.equal(landerOf(RUNBOOK)?.id, 'land');
 });
+
+test('a brief step that asks a look question is told to write the brief and not ask, and the run ends with no question from it', async () => {
+  const { db, go, heard } = setup(full({ brief: [ASK, ok(BRIEF)] }));
+  const r = await go();
+  assert.notEqual(r.state, 'failed');
+  assert.ok(heard.some(h => /Do not ask a question in this step.*"design"/.test(h)), 'the brief agent is told to write the brief, not to ask');
+  const q = db.openQuestion('D').body;
+  assert.match(q.body, /Steps that ran: brief, draw, review, review sealed\./, 'the only question is the ask step\'s, after the whole method');
+});
+
+test('a crop of a reviewed picture is no change after the review: the look question is asked, and a crop of an unreviewed one is refused', () => {
+  const names = new Map([['c1', 'none-bg-crop.png'], ['c2', 'night-bg-crop.png'], ['c3', 'other-crop.png']]);
+  const seal = { pass: true, sealed: ['h1'], names: ['none-bg.png', 'night-bg.png'] };
+  assert.deepEqual(designFaults({ brief: ok(BRIEF), seal }, ['c1', 'c2'], names).filter(f => /changed or added/.test(f)), []);
+  assert.match(designFaults({ brief: ok(BRIEF), seal }, ['c1', 'c3'], names).join(), /changed or added after the review.*other-crop\.png/);
+});
+
+test('the ask step that crops the reviewed pictures is asked, not refused three times', async () => {
+  const crop = dir => { writeFileSync(join(dir, 'a-crop.png'), 'cut of a'); writeFileSync(join(dir, 'b-crop.png'), 'cut of b'); return Object.assign(new Error('blocked'), { blocked: true, question: { ...ASK.question, choices: [
+    { label: 'Quiet', description: 'A calm board with few lines.', image: 'a-crop.png' }, { label: 'Loud', description: 'A dense board with bold bands.', image: 'b-crop.png' }] } }); };
+  const { db, go } = setup(full({ ask: [crop] }));
+  await go();
+  assert.ok(db.openQuestion('D'), 'the owner is asked');
+});
+
+test('a replay of the real names: a crop named off the reviewed picture is refused with the exact name to use, and that name passes', () => {
+  const seal = { pass: true, sealed: ['h1'], names: ['none-desktop-controls.png', 'night-desktop-preview.png'] };
+  const refused = designFaults({ brief: ok(BRIEF), seal }, ['c1'], new Map([['c1', 'none-bg-crop.png']])).join();
+  assert.match(refused, /changed or added after the review.*none-bg-crop\.png/);
+  assert.match(refused, /none-desktop-controls-crop\.png/);
+  assert.deepEqual(designFaults({ brief: ok(BRIEF), seal }, ['c1', 'c2'], new Map([['c1', 'none-desktop-controls-crop.png'], ['c2', 'night-desktop-preview-crop.png']])).filter(f => /changed or added/.test(f)), []);
+});
+
+test('a picture from no reviewed picture is still refused, whatever its name ends in', () => {
+  const seal = { pass: true, sealed: ['h1'], names: ['none-desktop-controls.png'] };
+  assert.match(designFaults({ brief: ok(BRIEF), seal }, ['c9'], new Map([['c9', 'stranger-crop.png']])).join(), /changed or added after the review.*stranger-crop\.png/);
+});

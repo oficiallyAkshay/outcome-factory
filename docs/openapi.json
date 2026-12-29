@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Outcome Factory API",
-    "version": "0.18.0",
+    "version": "0.22.0",
     "description": "Read the work database, follow changes live, and send events. See docs/api.md."
   },
   "servers": [
@@ -332,6 +332,20 @@
             "description": "In lists: one plain line on why the ticket is not starting, or that it starts next."
           },
           "wait": { "$ref": "#/components/schemas/WaitForTurn" },
+          "blockedBy": {
+            "type": "array",
+            "description": "On a ticket of the list or of its own read, only when the reason in explain waits for other tickets: the ids of those that are not done. Left out otherwise.",
+            "items": { "type": "string" }
+          },
+          "hereLine": {
+            "type": "object",
+            "required": ["job", "place"],
+            "description": "On a ticket of the list or of its own read, only while a proof check or a review of it waits for a slot of this machine or of its work stream: which one, and its place in the line of that work stream (1 starts first), counted in the order the engine starts them. A ticket that waits with both gives its review. Left out otherwise.",
+            "properties": {
+              "job": { "type": "string", "enum": ["proof-check", "review"] },
+              "place": { "type": "integer", "minimum": 1 }
+            }
+          },
           "heldBy": {
             "type": "array",
             "description": "In lists: the tickets that hold this one, each with the work stream it sits in, so a graph draws a holder from another stream: its open blockers (by blocker) and the ticket whose question a waiting run of it joined (by question).",
@@ -1072,7 +1086,21 @@
               "resources": { "type": ["string", "null"] }
             }
           },
-          "runnerChanges": {
+          "pauses": {
+            "type": "array",
+            "description": "Each pause now on: who set it, when and why. A pause with no author shows who as unknown.",
+            "items": {
+              "type": "object",
+              "required": ["way", "who", "at", "why"],
+              "properties": {
+                "way": { "type": "string", "enum": ["owner", "guard", "capacity"] },
+                "who": { "type": "string" },
+                "at": { "type": "integer" },
+                "why": { "type": "string" }
+              }
+            }
+          },
+"runnerChanges": {
             "type": "array",
             "description": "GET only: the last 20 changes of the cell limits and the job runner setting, newest first; a change a build session asked for is refused and has refused: true.",
             "items": {
@@ -1245,6 +1273,74 @@
         "responses": {
           "200": { "description": "{ package, stopped }: stopped is false when none ran.", "content": { "application/json": { "schema": { "type": "object", "required": ["package", "stopped"], "properties": { "package": { "type": "string" }, "stopped": { "type": "boolean" } } } } } },
           "400": { "description": "No package name.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "401": { "description": "Missing or wrong token.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "403": { "description": "A build session sent it.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
+    "/api/tickets/{id}/npm": {
+      "post": {
+        "summary": "The owner's press on the npm card of a ticket's open question: Set up npm, or Try again from the failed step. It runs the setup of the card's package; each step shows on the question as body.npm (state, steps with label and state, url, canRun, why, error, run). A build session is refused.",
+        "security": [{ "bearer": [] }],
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": {
+          "202": { "description": "{ package, started }: the setup runs.", "content": { "application/json": { "schema": { "type": "object", "required": ["package", "started"], "properties": { "package": { "type": "string" }, "started": { "type": "boolean" } } } } } },
+          "403": { "description": "A build session sent it.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "404": { "description": "The ticket has no npm card open.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "409": { "description": "A setup of that package runs now, or it is done.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
+    "/api/tickets/{id}/npm/stop": {
+      "post": {
+        "summary": "Stop the running setup of the npm card of a ticket's open question: its npm process ends and the finished steps are kept. A build session is refused.",
+        "security": [{ "bearer": [] }],
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": {
+          "200": { "description": "{ package, stopped }: stopped is false when none ran.", "content": { "application/json": { "schema": { "type": "object", "required": ["package", "stopped"], "properties": { "package": { "type": "string" }, "stopped": { "type": "boolean" } } } } } },
+          "403": { "description": "A build session sent it.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "404": { "description": "The ticket has no npm card open.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
+    "/api/tickets/{id}/run": {
+      "get": {
+        "summary": "What the card of a question's commands shows before the press (its place, whether it runs, its fingerprint) and the run so far, step by step with the cleaned output of each.",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }, { "name": "round", "in": "query", "required": true, "schema": { "type": "integer" } }],
+        "security": [{ "bearer": [] }],
+        "responses": {
+          "200": { "description": "{ round, place, reason, machine, runnable, waits, fingerprint, run }: run is null before the press.", "content": { "application/json": { "schema": { "type": "object" } } } },
+          "401": { "description": "Missing or wrong token.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "404": { "description": "No ticket, or no question in that round.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "501": { "description": "The engine runs no commands, or the command cards are off.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      },
+      "post": {
+        "summary": "The owner's press on Run: runs the commands of the open question, one step each, and stops at the first that fails. Try again is the same press: it starts from the failed or unknown step. The press sends the fingerprint the card showed; any difference answers 409 with code card_changed and the new fingerprint, and nothing runs. Only the owner's own press (by: owner) is taken: a build session, the chat and the supervisor are refused.",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "security": [{ "bearer": [] }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["round", "fingerprint"], "additionalProperties": false, "properties": { "round": { "type": "integer" }, "fingerprint": { "type": "string", "description": "The fingerprint the card showed." }, "by": { "type": "string", "description": "The value owner, sent by the app's own press only. Any other value, or none, is refused with 403 and code not_owner_press." } } } } } },
+        "responses": {
+          "200": { "description": "Nothing started: { started: false, busy } while a run goes on or waits, { started: false, done } when the run finished.", "content": { "application/json": { "schema": { "type": "object" } } } },
+          "202": { "description": "The run started (or waits for its machine): { started: true, state }.", "content": { "application/json": { "schema": { "type": "object" } } } },
+          "400": { "description": "No round.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "401": { "description": "Missing or wrong token.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "403": { "description": "A build session, the chat or the supervisor sent it: only the owner's press runs commands.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "404": { "description": "No ticket.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "409": { "description": "The card changed (code card_changed, with the new fingerprint), no question is open in that round, or the commands can run in no place (code nowhere, with the reason).", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "501": { "description": "The engine runs no commands, or the command cards are off.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
+    "/api/tickets/{id}/run/stop": {
+      "post": {
+        "summary": "Stop the run of a question's commands: the process and everything it started end, and the finished steps are kept. A run that waits for its machine is cancelled. A build session is refused.",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "security": [{ "bearer": [] }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["round"], "additionalProperties": false, "properties": { "round": { "type": "integer" } } } } } },
+        "responses": {
+          "200": { "description": "{ round, stopped }: stopped is false when nothing ran or waited.", "content": { "application/json": { "schema": { "type": "object" } } } },
+          "400": { "description": "No round.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "401": { "description": "Missing or wrong token.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "403": { "description": "A build session sent it.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
         }
@@ -1746,7 +1842,7 @@
           "proof": { "type": ["object", "null"], "description": "The whole typed proof: { target, window, trigger, source, readOn, measure?, watchOnly?, kind?, items? }." },
           "by": { "type": "string", "description": "Who saves it: owner (the app), or the agent's name. Only owner may loosen." } } } } } },
         "responses": {
-          "200": { "description": "Saved and counted again: the same view GET gives. A new target judges the stored check-ins again; a new source keeps them as history (counts false) and the count starts again.", "content": { "application/json": { "schema": { "allOf": [{ "type": "object", "required": ["line", "key"], "properties": { "line": { "type": "integer" }, "key": { "type": ["string", "null"] } } }, { "$ref": "#/components/schemas/TypedProofView" }] } } } },
+          "200": { "description": "Saved and counted again: the same view GET gives. A new target judges the stored check-ins again; a new source keeps them as history (counts false) and the count starts again.", "content": { "application/json": { "schema": { "allOf": [{ "type": "object", "required": ["line", "key"], "properties": { "line": { "type": "integer" }, "key": { "type": ["string", "null"] } } }, { "$ref": "#/components/schemas/TypedProofView" }, { "type": "object", "properties": { "firstRun": { "type": "object", "description": "Only for a command proof: the one run the save made. ran false: it was not run here (warning says why). value: the number it printed. error: why it failed. warning: no data yet or not built yet; the save stands.", "properties": { "ran": { "type": "boolean" }, "value": {}, "error": { "type": "string" }, "warning": { "type": "string" }, "code": { "type": "string" } } } } }] } } } },
           "400": { "description": "code proof_refused: the filing check refused the proof, each fault named in details; or code no_by: by is missing.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "401": { "description": "Missing or wrong token.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "403": { "description": "code owner_only: the edit loosens the proof and by is not owner; details names each loosening. Nothing is written.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
@@ -1783,23 +1879,47 @@
         }
       }
     },
+    "/api/check-presses/{id}/sent": {
+      "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" }, "description": "The press id." }],
+      "put": {
+        "summary": "The front process stores the time it sent the answer of a press. Owner only.",
+        "security": [{ "bearer": [] }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["at"], "properties": { "at": { "type": "integer", "description": "ms since the epoch." } } } } } },
+        "responses": {
+          "200": { "description": "Stored.", "content": { "application/json": { "schema": { "type": "object" } } } },
+          "401": { "description": "Missing or wrong token.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "404": { "description": "No such press.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
+    "/api/check-presses/lost": {
+      "post": {
+        "summary": "The front process stores a check request it cut or refused as a press that ended lost. Owner only.",
+        "security": [{ "bearer": [] }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["outcome", "line"], "properties": { "outcome": { "type": "string" }, "line": { "type": "integer" }, "got": { "type": "integer", "description": "When the front process got the request." }, "sent": { "type": "integer", "description": "When it cut or refused it." }, "why": { "type": "string" } } } } } },
+        "responses": {
+          "200": { "description": "Stored: the press id.", "content": { "application/json": { "schema": { "type": "object" } } } },
+          "400": { "description": "No outcome or line.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "401": { "description": "Missing or wrong token.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
     "/api/tickets/{id}/lines/{line}/check": {
       "parameters": [
         { "name": "id", "in": "path", "required": true, "schema": { "type": "string" }, "description": "The outcome id." },
         { "name": "line", "in": "path", "required": true, "schema": { "type": "string" }, "description": "The Done-when line: its number from 1, or its key." }
       ],
       "post": {
-        "summary": "Check one unmet, unlocked proof now. Code reads a command proof with a number target on the engine Mac at once; any other proof is queued, and the next tick starts the proof check run for it, in a paused or full work stream too. The check-in is stored manual: it is shown, never counts for or against the target, files nothing and moves no schedule. A line the outcome's pending check already holds is read by that check and counts as usual. With { count: true } the reading counts as a scheduled one does: it can meet the target, a bad one resets a held count, the check-in says who asked (by owner), and no schedule moves. A code reading is stored and judged at once; any other proof is queued and read by a proof check run that counts it as usual. Only the owner asks for it (a build session gets 403), and a second press while one is queued or runs is 409 busy.",
+        "summary": "Check one unmet, unlocked proof now. The press is stored and answered at once with 202, for a proof code reads and for one an agent reads; the read then runs in the background (5 minutes at most for a command) and the press ends with its value, or unread with its reason. A second press on a line whose press has not ended joins it and starts no second read. Without count the check-in is stored manual: it is shown, never counts for or against the target, files nothing and moves no schedule. With count it counts as a scheduled reading does.",
         "security": [{ "bearer": [] }],
         "requestBody": { "required": false, "content": { "application/json": { "schema": { "type": "object", "properties": { "count": { "type": "boolean", "description": "True: the reading counts. False or none: it is shown and counts for nothing." } } } } } },
         "responses": {
-          "200": { "description": "Code read it: read code, and the line's proof view, the manual check-in the last of its checkIns (a counted check: its check-in counts and says by owner).", "content": { "application/json": { "schema": { "type": "object", "required": ["read", "proof"], "properties": { "read": { "const": "code" }, "proof": { "description": "The same view GET .../proof gives." } } } } } },
-          "202": { "description": "Queued for a proof check run, or held by the outcome's pending check (code then reads nothing): read queued, and the line's proof view, its next check running.", "content": { "application/json": { "schema": { "type": "object", "required": ["read", "proof"], "properties": { "read": { "const": "queued" }, "proof": { "description": "The same view GET .../proof gives." } } } } } },
+          "202": { "description": "The press is stored: read code (a background read now runs) or queued (a proof check run reads it, or the outcome's pending check does), the press id, whether it joined a press that had not ended, and the line's proof view.", "content": { "application/json": { "schema": { "type": "object", "required": ["read", "press", "joined", "proof"], "properties": { "read": { "enum": ["code", "queued"] }, "press": { "type": "string", "description": "The press record id (also in the x-press header)." }, "joined": { "type": "boolean" }, "proof": { "description": "The same view GET .../proof gives." } } } } } },
           "400": { "description": "count is not true or false.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "401": { "description": "Missing or wrong token.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "403": { "description": "code owner_only: a build session asked for a check that counts.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "404": { "description": "No such ticket or Done-when line.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
-          "409": { "description": "code no_proof (the line has no proof), met (its proof is met), locked (build tickets under the line are open; the message gives how many), held (an open question watches the line), busy (code reads the same line now, or a counted check of it is already asked), closed (the outcome is closed), or engine_paused (a run is needed while the engine starts nothing: the owner's pause, the capacity wait or the guard; the message gives which).", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+          "409": { "description": "code no_proof (the line has no proof), met (its proof is met), locked (build tickets under the line are open; the message gives how many), held (an open question watches the line), busy (code reads the same line now, or a counted check of it is already asked), closed (the outcome is closed), (a run read while the engine starts nothing is answered 202 and its press ends as unread with the reason).", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
         }
       }
     },
@@ -1985,7 +2105,7 @@
     },
     "/api/tickets/{id}/ci": {
       "get": {
-        "summary": "The pull request a ticket made and its checks, read from GitHub now: pr, url, state, checks (name, status, conclusion, url) and ci (pass, fail, pending or none). A ticket with no pull request answers pr null.",
+        "summary": "The pull request a ticket made and its checks, read from GitHub now: pr, url, state, checks (name, status, conclusion, url, started, completed) and ci (pass, fail, pending or none). A ticket with no pull request answers pr null.",
         "parameters": [
           {
             "name": "id",
@@ -2047,6 +2167,16 @@
                           },
                           "url": {
                             "type": "string"
+                          },
+                          "started": {
+                            "type": ["string", "null"],
+                            "format": "date-time",
+                            "description": "GitHub's start of the check as ISO 8601; null when GitHub gives none."
+                          },
+                          "completed": {
+                            "type": ["string", "null"],
+                            "format": "date-time",
+                            "description": "GitHub's end of the check as ISO 8601; null when GitHub gives none."
                           }
                         }
                       }
@@ -2634,6 +2764,7 @@
                       },
                       "evidence": {},
                       "page": { "type": "object", "description": "A page to judge: its title, entry file, file count and bytes, and `files` (path to blob hash) of every local file it uses. See GET /api/questions/{ticket}/{round}/page." },
+                      "code": { "type": "array", "description": "The lines an outbound-screen stop holds, for a code viewer: one entry for each file with its `path` and its `lines` in order. Each line has `sign` (`added`, `removed` or `other`), `gone` (true when only an earlier commit holds it) and its whole `text`; a line shaped like a key, or one that holds a private word, has `hidden` true and no text. The question's `body` is plain words and says how many lines are here; a client that does not know this field shows the body alone.", "items": { "type": "object", "properties": { "path": { "type": "string" }, "lines": { "type": "array", "items": { "type": "object", "properties": { "sign": { "type": "string", "enum": ["added", "removed", "other"] }, "gone": { "type": "boolean" }, "hidden": { "type": "boolean" }, "text": { "type": "string" } } } } } } },
                       "preview": { "type": "object", "description": "A site to judge at a commit: the engine starts it from the repository's preview setting. See POST /api/questions/{ticket}/{round}/preview.", "properties": { "commit": { "type": "string" } } },
                       "attachments": {
                         "type": "array",
@@ -2709,7 +2840,8 @@
           "round": { "type": "integer", "minimum": 1 },
           "choice": { "type": ["string", "null"], "description": "The label of one of the question's choices." },
           "text": { "type": "string", "description": "Free text; needed when there is no choice." },
-          "by": { "type": "string", "enum": ["owner"], "description": "Sent by the app when the owner himself pressed the answer; kept on the answer entry, never for a planted test question." },
+          "by": { "type": "string", "enum": ["owner"], "description": "Sent by the app, and by outcome-factory answer, for the owner's own answer; kept on the answer entry, never for a planted test question." },
+          "via": { "type": "string", "enum": ["command"], "description": "Sent by outcome-factory answer beside by; kept on the answer entry. The app sends none." },
           "card": { "type": "string", "enum": ["page", "file"], "description": "With by: the new page card or file card that was pressed; kept on the answer entry. The old card sends none." } } } } } },
         "responses": {
           "201": { "description": "Answer recorded.", "content": { "application/json": { "schema": { "type": "object", "properties": { "round": { "type": "integer" }, "added": { "type": "boolean" } } } } } },
@@ -2777,6 +2909,50 @@
           "200": { "description": "The end record.", "content": { "application/json": { "schema": { "type": "object", "properties": { "press": { "type": "integer" }, "result": { "type": "string" } } } } } },
           "400": { "description": "result is not one of the three.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "404": { "description": "No such press.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
+    "/api/tickets/{id}/preview": {
+      "post": {
+        "summary": "Start the preview of a question of this ticket, as the app calls it: { round }. The same start as the question's preview route. The ticket's read then carries the state in the question's preview.",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "requestBody": { "content": { "application/json": { "schema": { "type": "object", "properties": { "round": { "type": ["integer", "null"], "description": "The question's round; the open question when left out." } } } } } },
+        "responses": {
+          "200": { "description": "The preview: state, commit, url when ready, and error with output when failed.", "content": { "application/json": { "schema": { "type": "object", "required": ["state", "commit"], "properties": { "state": { "type": "string", "enum": ["starting", "ready", "failed"] }, "commit": { "type": "string" }, "url": { "type": "string" }, "error": { "type": "string" }, "output": { "type": "array", "items": { "type": "string" } } } } } } },
+          "400": { "description": "The question names no commit.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "404": { "description": "No ticket, or no question in that round.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "409": { "description": "The repository has no preview command.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "503": { "description": "This machine is hot and none starts now.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      },
+      "delete": {
+        "summary": "Stop the preview of a question of this ticket and remove its worktree.",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "requestBody": { "content": { "application/json": { "schema": { "type": "object", "properties": { "round": { "type": ["integer", "null"], "description": "The question's round; the open question when left out." } } } } } },
+        "responses": {
+          "200": { "description": "It is stopped.", "content": { "application/json": { "schema": { "type": "object", "properties": { "stopped": { "type": "boolean" } } } } } },
+          "404": { "description": "No ticket, no question in that round, or no preview is running.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
+    "/api/tickets/{id}/page/press": {
+      "post": {
+        "summary": "A press of Open page as the app makes it: { round, url }. The same check and start record as the question press. The ticket of the engine's own test question is recorded as a planted press, at the place the planted press is driving. A press that gets a reason is ended at once as a reason.",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "requestBody": { "content": { "application/json": { "schema": { "type": "object", "properties": { "round": { "type": "integer" }, "url": { "type": "string", "description": "The address the app will open; the end counts as failed when it differs from the recorded one." } } } } } },
+        "responses": {
+          "200": { "description": "The check. press is the number the end call names.", "content": { "application/json": { "schema": { "type": "object", "required": ["ok", "press"], "properties": { "ok": { "type": "boolean" }, "url": { "type": "string" }, "reason": { "type": "string" }, "press": { "type": "integer" } } } } } }
+        }
+      }
+    },
+    "/api/tickets/{id}/page/press/end": {
+      "post": {
+        "summary": "The end of a press as the app reports it: { press, loaded }. loaded true means the new tab opened the recorded address; anything else is a failed press.",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["press"], "properties": { "press": { "type": "integer" }, "loaded": { "type": "boolean" } } } } } },
+        "responses": {
+          "200": { "description": "The end record.", "content": { "application/json": { "schema": { "type": "object", "properties": { "press": { "type": "integer" }, "result": { "type": "string" } } } } } },
+          "404": { "description": "No such press on this ticket.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
         }
       }
     },
@@ -3524,7 +3700,7 @@
                     "heat": { "$ref": "#/components/schemas/Heat" },
                     "side": {
                       "type": "object",
-                      "description": "The side jobs that run on this machine now, which hold no slot, and their limit (the setting sideJobs), which counts no review and no proof check.",
+                      "description": "The side jobs that run on this machine now, which hold no slot, and their limit (the setting sideJobs). A review and a proof check are no side jobs: each holds a slot.",
                       "properties": {
                         "limit": { "type": "integer" },
                         "runs": { "type": "array", "items": { "type": "object", "properties": { "run": { "type": "string" }, "ticket": { "type": "string" }, "job": { "type": "string" }, "title": { "type": ["string", "null"] }, "repo": { "type": ["string", "null"] }, "lane": { "type": ["string", "null"] }, "step": { "type": ["string", "null"] }, "since": { "type": ["integer", "null"], "description": "Milliseconds since 1970." } } } }
@@ -3642,7 +3818,7 @@
                     "free": {
                       "type": "array",
                       "description": "One entry for each free slot, with the one reason it is empty. Its length is the slot count less the busy slots.",
-                      "items": { "type": "object", "properties": { "kind": { "type": "string", "description": "The kind of slot: local, remote or burst." }, "code": { "type": "string", "enum": ["starts-next", "no-ready-ticket", "none-may-run-here", "machine-down", "over-load", "no-fresh-sheet", "heat"] }, "why": { "type": "string" } } }
+                      "items": { "type": "object", "properties": { "kind": { "type": "string", "description": "The kind of slot: local, remote or burst." }, "code": { "type": "string", "enum": ["starts-next", "no-ready-ticket", "none-may-run-here", "machine-down", "over-load", "no-fresh-sheet", "heat"] }, "why": { "type": "string", "description": "One short line." }, "ticket": { "type": "string", "description": "With starts-next: the ticket that starts there." }, "counts": { "type": "object", "description": "With none-may-run-here: how many waiting tickets are held for each cause.", "additionalProperties": { "type": "integer" } } } }
                     },
                     "waiting": {
                       "type": "array",
@@ -3653,6 +3829,10 @@
                       "type": "object",
                       "description": "Always empty: no ticket is pinned to the engine machine. Kept for the readers that check the field is there.",
                       "additionalProperties": { "type": "array", "items": { "type": "object" } }
+                    },
+                    "remoteFull": {
+                      "type": "string",
+                      "description": "Set while the hold of the other machine is one of a full job service: what says it is full."
                     },
                     "remoteHeldFor": {
                       "type": "string",
@@ -4294,7 +4474,7 @@
     },
     "/api/lanes/order": {
       "put": {
-        "summary": "Save the order the app lists the work streams in (the config key laneOrder). Body: { ids }, every lane id once. Only laneOrder is written: every field of every lane stays, lanes by label too. GET /api/lanes, GET /api/filing and GET /api/stats then list the lanes in this order; a lane added later comes after the named ones, in config order. The order changes no routing, slots or scheduling order.",
+        "summary": "Save the order the app lists the work streams in and they start work in (the config key laneOrder). Body: { ids }, every lane id once. Only laneOrder is written: every field of every lane stays, lanes by label too. GET /api/lanes, GET /api/filing and GET /api/stats then list the lanes in this order; a lane added later comes after the named ones, in config order. The first stream listed starts work first: the saved order stands in place of the lanes' rank. It applies with no restart, stops no running build, and changes no routing or slots.",
         "security": [{ "bearer": [] }],
         "requestBody": {
           "required": true,
@@ -4862,7 +5042,21 @@
                         }
                       }
                     },
-                    "capacity_until": {
+                    "pauses": {
+                      "type": "array",
+                      "description": "Each pause now on: who set it, when and why. A pause with no author shows who as unknown.",
+                      "items": {
+                        "type": "object",
+                        "required": ["way", "who", "at", "why"],
+                        "properties": {
+                          "way": { "type": "string", "enum": ["owner", "guard", "capacity"] },
+                          "who": { "type": "string" },
+                          "at": { "type": "integer" },
+                          "why": { "type": "string" }
+                        }
+                      }
+                    },
+"capacity_until": {
                       "type": [
                         "integer",
                         "null"
@@ -5784,7 +5978,7 @@
         }
       },
       "post": {
-        "summary": "Change some settings: { paused?, companions?, cards? }. The file is checked against the config schema and written whole; the engine reloads it without a restart (companions reach job processes only; the controller's own agent keeps its boot preset until a restart).",
+        "summary": "Change some settings: { paused?, by?, why?, companions?, cards? }. A new pause stores who (`by`), when and why (`why`), shows them as `pauses` here and in GET /api/stats, and raises one owner notice. The file is checked against the config schema and written whole; the engine reloads it without a restart (companions reach job processes only; the controller's own agent keeps its boot preset until a restart).",
         "requestBody": {
           "content": {
             "application/json": {
@@ -5793,6 +5987,8 @@
                 "additionalProperties": false,
                 "properties": {
                   "paused": { "type": "boolean" },
+                  "by": { "type": "string", "maxLength": 80, "description": "Who sets the pause; shown as unknown when left out." },
+                  "why": { "type": "string", "maxLength": 200, "description": "Why the pause is set." },
                   "cards": { "type": "object" },
                   "companions": { "type": "object" }
                 }

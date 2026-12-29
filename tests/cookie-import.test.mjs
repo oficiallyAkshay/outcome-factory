@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, statSync, readdirSync } from 'node:fs';
+import { chmodSync, mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, statSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createCipheriv, createHash, pbkdf2Sync } from 'node:crypto';
@@ -44,6 +44,16 @@ test('a value encrypted with a known key is loaded into the relay with its value
     assert.equal(relay.sent[0].method, 'Network.setCookie');
     assert.equal(relay.sent[0].params.value, 'plain-test-value');
     assert.equal(relay.sent[0].params.domain, '.example.com');
+  } finally { t.done(); }
+});
+
+// Chrome keeps the expiry in microseconds since 1601: past the largest whole number JavaScript holds, so a plain read throws.
+test('a cookie with a real Chrome expiry is read, with its expiry in seconds', async () => {
+  const t = setup();
+  try {
+    makeProfile(t.root, [{ host: '.example.com', name: 'sid', enc: encrypt('.example.com', 'v'), expires: 13436029252543765n }]);
+    const cookies = await readCookies({ profileDir: t.root, keyProvider });
+    assert.deepEqual(cookies.map(c => [c.name, c.expires]), [['sid', 1791555652]]);
   } finally { t.done(); }
 });
 
@@ -127,4 +137,65 @@ test('keeps only the newest 1000 lines and counts kept profile folders', async (
     assert.equal(lines.length, 1000);
     assert.equal(JSON.parse(lines.at(-1)).kept, 1);
   } finally { t.done(); }
+});
+
+test('an import that fails says why, so the sign-in alarm names the cause', async () => {
+  const { mkdtempSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { importOrThrow } = await import('../src/sign-in.mjs');
+  const root = mkdtempSync(join(tmpdir(), 'of-noprofile-'));
+  const line = await importCookies({ profileDir: join(root, 'none'), relay: { send: async () => ({ success: true }) }, only: ['example.test'], stateDir: join(root, 's'), browsersDir: root });
+  assert.equal(line.ok, false);
+  assert.equal(line.prompt, false);
+  assert.match(line.error, /no cookie file/);
+  await assert.rejects(importOrThrow(async () => line, {}), /the import did not finish: no cookie file/);
+});
+
+import { copyCookieFile } from '../src/cookie-import.mjs';
+import { mkdtempSync as mkd, writeFileSync as wf, readFileSync as rf, rmSync as rm } from 'node:fs';
+import { tmpdir as td } from 'node:os';
+import { join as jn } from 'node:path';
+import { test as t2 } from 'node:test';
+import assert2 from 'node:assert/strict';
+
+t2('a copy refused with EPERM falls back to a plain read and write, and a second refusal names Full Disk Access', () => {
+  const d = mkd(jn(td(), 'cc-'));
+  try {
+    wf(jn(d, 'a'), 'bytes');
+    const deny = () => { throw Object.assign(new Error('EPERM: operation not permitted, copyfile'), { code: 'EPERM' }); };
+    copyCookieFile(jn(d, 'a'), jn(d, 'b'), deny);
+    assert2.equal(rf(jn(d, 'b'), 'utf8'), 'bytes');
+    assert2.throws(() => copyCookieFile(jn(d, 'missing'), jn(d, 'c'), deny), /Full Disk Access/);
+    assert2.throws(() => copyCookieFile(jn(d, 'a'), jn(d, 'c'), () => { throw Object.assign(new Error('x'), { code: 'ENOENT' }); }), /x/);
+  } finally { rm(d, { recursive: true, force: true }); }
+});
+
+t2('a cookie import refused for want of Full Disk Access is raised as an owner alarm, any other failure as a fix alarm', async () => {
+  const { importAlarm } = await import('../src/sign-in.mjs');
+  const { classOf } = await import('../src/alarm-classes.mjs');
+  const keys = [];
+  importAlarm((k) => keys.push(k), 'demo-app', new Error("the import did not finish: macOS refuses the read of the Chrome cookie file (EPERM): give the engine's program Full Disk Access"));
+  importAlarm((k) => keys.push(k), 'demo-app', new Error('the import did not finish: no cookie file in the profile folder'));
+  assert2.deepEqual(keys, ['engine:sign-in-access:demo-app', 'engine:sign-in:demo-app']);
+  assert2.equal(classOf(keys[0]), 'owner');
+  assert2.equal(classOf(keys[1]), 'fix');
+});
+
+// A Chrome that is writing its cookie file leaves a hot rollback journal beside it. The copy holds that journal, and a read-only open of
+// the copy must roll it back, which SQLite refuses: "attempt to write a readonly database". The copy is the import's own, so it is opened for writing.
+test('a cookie file copied with a hot rollback journal is read from the copy', async () => {
+  const t = setup();
+  const file = makeProfile(t.root, [{ host: '.example.com', name: 'sid', enc: encrypt('.example.com', 'journal-test-value') }]);
+  const live = new DatabaseSync(file);
+  try {
+    live.exec('PRAGMA cache_size=1; PRAGMA cache_spill=1');
+    live.exec('BEGIN');
+    live.exec("UPDATE cookies SET name = name || 'x'");
+    const pad = live.prepare('INSERT INTO cookies VALUES (?,?,?,?,?,?,?,?,?)');
+    for (let i = 0; i < 400; i++) pad.run('.pad.test', `p${i}`, '', Buffer.alloc(800, i), '/', 0, 1, 1, 1);
+    assert.ok(statSync(`${file}-journal`).size > 512, 'a journal is on disk');
+    const cookies = await readCookies({ profileDir: t.root, from: 'Default', keyProvider });
+    assert.ok(cookies.some(c => c.value === 'journal-test-value'));
+  } finally { try { live.exec('ROLLBACK'); } catch {} live.close(); t.done(); }
 });

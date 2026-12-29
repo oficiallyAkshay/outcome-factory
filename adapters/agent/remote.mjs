@@ -21,6 +21,7 @@
 //     the verb exits with another code than 0 or prints no JSON line: the engine then composes a sheet (src/sheets.mjs).
 // The engine keeps the ticket's branch on the remote before the step and fast-forwards its own worktree after it, so every later
 // step (the checks, the push, the pull request) reads the work as if the agent had run here.
+import { PAGE } from './carried.mjs';
 import { write } from '../../src/github-write.mjs';
 import { spawn } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -39,6 +40,9 @@ export const PACKTRY = 'packtry:', PACK_TRIES = 3; // packtry:<run id> = how man
 export const REWRITE_WHY = 'its branch is rewritten, and the other machine cannot push that';
 export const LEFT = 'left:'; // left:<run id> = why work of the run is only on the other machine (a commit or edit its step did not push): the run keeps its place there (./cli.mjs handBack)
 export const DOWN = 'remote:down'; // until this time (ms) no new run is placed there: its last job was not taken, or its jobs keep failing alike
+export const DOWN_FULL = 'remote:down:full'; // { until, words }: the hold that ends at `until` is for a full machine, not one that is down
+export const FULL_SEC = 30; // how long a machine whose job service is at capacity gets no new run
+export const AT_CAPACITY = /the job service is at capacity/i; // the job command's words for that refusal (cell/client.mjs)
 export const DOWN_WHY = 'remote:down:why'; // the reason line of that hold: what the command gave for that job, or the words of the failures (GET /api/cells remoteDownReason)
 // The job receiver of this machine (remoteSlots.receiver, cell/mac.mjs): a step of a run in a local slot goes to it instead of being
 // started by the engine. The slot stays a local one: nothing here places a run.
@@ -81,6 +85,8 @@ export const SETTLED = 5;
 export const NO_ROOM = /no lane with room|no account has room|has no headroom/i;
 export const resetOf = text => { const t = Date.parse(/resets? (?:at|on) (\d{4}-\d\d-\d\d[T ][0-9:.]+(?:Z|[+-]\d\d:?\d\d)?)/i.exec(String(text ?? ''))?.[1] ?? ''); return Number.isFinite(t) ? t : null; };
 const KEEP = 4 * 1024 * 1024;
+// The job command names itself before its lines ('[cell] ', '[poolshark] ', '[runner] ': STEP_LINE reads the same); any name is read.
+export const BROWSER_LINES = /^\[[^\]\s]+\] browser-lines (\[.*\])\s*$/;
 const JOB_LINE = /\bjob ([A-Za-z0-9_-]{6,64}) is (queued|running)\b/;
 const STEP_LINE = /^(?:\[[^\]\s]+\] )?step (\S.*)$/; // with --steps: what the agent there does now, after the command's own "[<name>] " when it writes one
 // A push the remote refused (not a fast-forward, a hook): the fault of that ticket's branch, never of either machine.
@@ -155,6 +161,8 @@ function guardOf(g = LOAD_GUARD) {
 
 // How the agent of a step says what this place lacks: the engine then runs the step at a place that has it and asks nobody. The names are
 // those of the settings; '' for a step on this machine when no other place has more.
+// A machine whose sheet says it reaches the live engine: its jobs hold the address and a token (cell/receiver/index.mjs engineEnv).
+export const ENGINE_LINK = 'This machine reaches the live engine: its address is in $OF_ENGINE_ADDRESS and every call takes the header "Authorization: Bearer $OF_ENGINE_TOKEN" (the routes are in docs/api.md of the engine repository). A read of live data through it is no need of another machine. Never print the token.\n';
 export function needsNote(far, place) {
   const has = far?.has ?? hasOf(), more = [...new Set(Object.keys(PLACES).filter(p => p !== place).flatMap(p => has[p]))].filter(n => lacking({ has }, place, [n]).length && !n.startsWith('repo:'));
   if (place === 'here' && !more.length) return '';
@@ -163,7 +171,8 @@ export function needsNote(far, place) {
     'Name a need only from that list: "engine" is the live engine, "desktop-app" an app to build or open, "long-run" more time than the limit. Never make up a name; a name off the list is refused. ' +
     'A passing fault is no need of a machine: when the push screen does not answer, GitHub or the network refuses for a while (a rate limit, a network fault) or a sign-in lapses, end blocked with no "needs" and say the fault in "result": the step then waits and runs again. ' +
     'The last look of a build at the live system is no such need: end done and give it in "leftOut" with the state "live", and the engine makes it on its own machine after the merge. ' +
-    'A headless browser is no such thing: a step that needs no sign-in uses one here.\n';
+    'A headless browser is no such thing: a step that needs no sign-in uses one here.\n' +
+    (place !== 'here' && has[place].includes('engine') ? ENGINE_LINK : '');
 }
 
 // A run with no repository of its own pushes nothing, so no picture comes back from it.
@@ -274,13 +283,14 @@ export async function liftPictures(git, dir, tip, { parent, paths }) {
   return parent;
 }
 
-// The pictures of .report/ that the worktree holds hidden from git (a pictures commit lifted off the branch by liftPictures, or a
-// picture a step there brought home). No job there gets them: its checkout is the branch, and the branch never holds them. A step that
-// must read them (a review of the draw step's pictures) runs on this machine. Returns the paths, [] for none.
+// The pictures and HTML pages of .report/ that the worktree holds hidden from git (a pictures commit lifted off the branch by
+// liftPictures, or a file a step there brought home). A job on another machine checks out the branch, which never holds them, so
+// they go along in a ref of the run (./carried.mjs), or the step that reads them (a review of the draw step's mocks) runs on this
+// machine. Returns the paths, [] for none.
 export async function hiddenPictures(git, dir) {
   if (!dir) return [];
   const out = String(await git(['-C', dir, 'ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--', REPORT_FOLDER]).catch(() => ''));
-  return out.split('\0').filter(p => p && PICTURE.test(p));
+  return out.split('\0').filter(p => p && (PICTURE.test(p) || PAGE.test(p)));
 }
 
 // A process outside the job's group and without its tag: when the job's process is gone (a cancel ends it with a kill that cannot
@@ -378,7 +388,7 @@ const UNKNOWN_FLAG = /unknown (?:argument|option|flag)s?:?\s*['"`]?(--[A-Za-z][\
 // The OPTIONAL flag a refusal names as an unknown argument, or null: such a refusal is the command's, never the ticket's.
 export const optionalFlagIn = reason => { const flag = UNKNOWN_FLAG.exec(String(reason ?? ''))?.[1]; return OPTIONAL.has(flag) ? flag : null; };
 
-function callOnce({ cmd, guarded = false, cwd, repo, address, branch, prompt, model, timeoutMs, timeoutMin = 120, stopWaitMs, permissionMode, caller, host, steps = false, signal, onNote, onSession, env = process.env, grace = REMOTE_GRACE, spawner = spawn, vars }) {
+function callOnce({ cmd, guarded = false, cwd, repo, address, branch, prompt, model, timeoutMs, timeoutMin = 120, stopWaitMs, permissionMode, caller, host, steps = false, signal, onNote, onSession, onBrowserLines, env = process.env, grace = REMOTE_GRACE, spawner = spawn, vars }) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(Object.assign(new Error(`${cmd[0]} aborted`), { aborted: true }));
     const minutes = jobMinutes(timeoutMs, timeoutMin);
@@ -419,6 +429,9 @@ function callOnce({ cmd, guarded = false, cwd, repo, address, branch, prompt, mo
     const session = () => { if (!began) { began = true; try { onSession?.(); } catch {} } };
     const read = lines => {
       for (const l of lines) {
+        // The lines a job wrote in browser-runs.jsonl on the other Mac, sent back with its answer (cell/client.mjs): the engine writes them in its own.
+        const b = BROWSER_LINES.exec(l);
+        if (b) { try { onBrowserLines?.(JSON.parse(b[1])); } catch {} continue; }
         const m = JOB_LINE.exec(l);
         if (m && m[1] !== id) { id = m[1]; try { writeFileSync(idFile, id); } catch {} }
         if (m && m[2] === 'running') session();

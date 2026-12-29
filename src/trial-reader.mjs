@@ -13,7 +13,8 @@ import { createApi } from './api.mjs';
 import { createFront } from './front.mjs';
 import { withCopy } from './trial-changes.mjs';
 import { request } from 'node:http';
-import { spawnSync } from 'node:child_process';
+import { spawn as spawnProc, spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, rmSync, statfsSync, statSync, writeSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { setPriority } from 'node:os';
@@ -117,24 +118,28 @@ const norm = body => { try { const j = JSON.parse(body); if (j && !Array.isArray
 export async function compare(s, wait = 10_000) {
   const eng = { socketPath: s.sock }, fro = { host: '127.0.0.1', port: s.port };
   let differing = ROUTES;
-  for (const until = Date.now() + wait; ; await sleep(10)) {
+  // The wait between looks grows (10 ms to 200 ms): a front that is a little behind is not read three times in 10 ms, which kept a
+  // full list of strings alive for each read.
+  let gap = 10;
+  for (const until = Date.now() + wait; ; await sleep(gap), gap = Math.min(200, gap * 2)) {
     const next = [];
     for (const r of differing) {
       const path = r === '/api/tickets' ? '/api/tickets?limit=1000&offset=0' : r;
-      const a = await get(fro, path), b = await get(eng, path), c = await get(eng, path);
-      const same = a.status === b.status && (a.change === b.change || a.by !== 'front') && norm(a.body) === norm(b.body);
-      // a read that shows a new change number between the two engine reads is no stable full read: look again
-      if (!same || b.change !== c.change) next.push(r);
+      const a = await get(fro, path), b = await get(eng, path);
+      let same = a.status === b.status && (a.change === b.change || a.by !== 'front') && norm(a.body) === norm(b.body);
+      // a read that shows a new change number between two engine reads is no stable full read: look again (read only when the rest agrees)
+      if (same) same = (await get(eng, path)).change === b.change;
+      if (!same) next.push(r);
     }
     differing = next;
     if (!differing.length || Date.now() >= until) return differing.length;
   }
 }
 
-export async function runReaderTrial({ guard, dbFile, lanes = [{ id: 'main', catchAll: true, slots: 1 }], replay = Number(process.env.OF_READER_REPLAY) || REPLAY, kinds = KINDS, serve = serveCopy,
-  holdBack = () => false, holdPollMs = 1000, maxRss = MAX_RSS, rss = () => process.memoryUsage().rss, free, switchOn = true, wait, now = Date.now, lowPriority = true, timePass = true }) {
-  const unlock = lockTrial(dbFile);
-  const startedAt = now(), state = { peak: 0, stopped: null, held: 0 };
+// The replay on a copy of the board, with the trial's own memory watched. Gives { out, state }; throws when the copy cannot be made or served.
+export async function replayReader({ dbFile, lanes = [{ id: 'main', catchAll: true, slots: 1 }], replay = Number(process.env.OF_READER_REPLAY) || REPLAY, kinds = KINDS, serve = serveCopy,
+  holdBack = () => false, holdPollMs = 1000, maxRss = MAX_RSS, rss = () => process.memoryUsage().rss, free, wait, lowPriority = true, timePass = true, now = Date.now }) {
+  const state = { peak: 0, stopped: null, held: 0 };
   if (lowPriority) { try { setPriority(0, 19); } catch { /* the normal priority */ } if (process.platform === 'linux') try { spawnSync('ionice', ['-c', '3', '-p', String(process.pid)], { stdio: 'ignore' }); } catch { /* no ionice */ } }
   const watch = setInterval(() => { const r = rss(); if (r > state.peak) state.peak = r; if (r > maxRss && !state.stopped) state.stopped = `the reader trial stopped: it holds ${r} bytes of memory, over the limit of ${maxRss}`; }, 100);
   let out;
@@ -162,11 +167,35 @@ export async function runReaderTrial({ guard, dbFile, lanes = [{ id: 'main', cat
       } finally { await s.close(); }
       return { checks, mismatches, log: log.slice(0, 50), passMs };
     }, { before: f => checkDisk(f, free) });
-  } catch (e) {
-    clearInterval(watch); unlock();
-    throw e;
-  }
-  clearInterval(watch); unlock();
+  } finally { clearInterval(watch); }
+  return { out, state };
+}
+
+// The replay in a process of its own: the memory it holds is its own, never the engine's (the engine holds the live board, its lists and
+// its jobs, which a trial on a copy of the same board must not be charged for). Its limit is MAX_RSS of that process.
+export function replayInChild({ dbFile, lanes, replay, maxRss = MAX_RSS, spawn = spawnChild }) {
+  return new Promise((ok, no) => {
+    const child = spawn({ dbFile, lanes, replay, maxRss });
+    let text = '', err = '';
+    child.stdout.on('data', c => { text += c; });
+    child.stderr.on('data', c => { err += c; });
+    child.on('error', no);
+    child.on('close', code => {
+      const line = text.trim().split('\n').at(-1) ?? '';
+      try { ok(JSON.parse(line)); } catch { no(new Error(`the reader trial process ended with code ${code} and no answer${err ? `: ${err.trim().slice(-200)}` : ''}`)); }
+    });
+    child.stdin.end(JSON.stringify({ dbFile, lanes, replay, maxRss }));
+  });
+}
+const spawnChild = () => spawnProc(process.execPath, [fileURLToPath(new URL('./trial-reader-child.mjs', import.meta.url))], { stdio: ['pipe', 'pipe', 'pipe'] });
+
+export async function runReaderTrial({ guard, dbFile, isolate = false, now = Date.now, switchOn = true, replayChild = replayInChild, ...o }) {
+  const unlock = lockTrial(dbFile);
+  const startedAt = now();
+  let out, state;
+  try {
+    ({ out, state } = isolate ? await replayChild({ dbFile, lanes: o.lanes, replay: o.replay, maxRss: o.maxRss }) : await replayReader({ dbFile, now, ...o }));
+  } finally { unlock(); }
   if (state.stopped) { // a stopped trial is no pass
     const record = guard.record('reader', { checks: 0, mismatches: out.mismatches, stopped: state.stopped, peakRssBytes: state.peak, runMs: now() - startedAt });
     throw Object.assign(new Error(state.stopped), { record });
@@ -185,7 +214,10 @@ export async function readerTrialAtStart({ guard, run = runReaderTrial, now = Da
   try {
     guard.register();
     const e = guard.entry('reader');
-    if (guard.valid('reader') || e.override === 'off' || (e.record && now() - e.record.at < 24 * 60 * 60 * 1000)) return guard.active('reader') ? 'new' : 'old';
+    if (e.override === 'off') return 'old';
+    // A passed record that is still valid switches the reader on by itself, unless its last live reading was a difference.
+    if (guard.valid('reader') && e.readings.at(-1)?.ok !== false) { if (!guard.active('reader')) guard.turnOn('reader'); return 'new'; }
+    if (!guard.valid('reader') && e.record && now() - e.record.at < 24 * 60 * 60 * 1000) return 'old';
     try { await run({ guard, now, ...o }); }
     catch (err) {
       if (!err.record) guard.record('reader', { checks: 0, mismatches: 0, error: String(err?.message ?? err).slice(0, 200) });

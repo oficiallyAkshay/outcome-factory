@@ -1,11 +1,12 @@
 // The sheets of the machines: a fake job runner sends them, the engine stores, maps and checks them, and counts the machines that sent none.
+import { sheetNames } from '../src/needs.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { open } from '../src/db.mjs';
-import { jobSheet } from '../adapters/agent/remote.mjs';
+import { jobSheet, remoteOf } from '../adapters/agent/remote.mjs';
 import { CELL } from '../src/burst.mjs';
-import { askSheets, sheetFor, checkSheets, repoKeysAlarm, ENGINE, OTHER, RAILWAY, NO_FRESH, FRESH_MS, cellName, fromRunner } from '../src/sheets.mjs';
+import { MIN_BUILD, askSheets, sheetFor, checkSheets, repoKeysAlarm, ENGINE, OTHER, RAILWAY, NO_FRESH, FRESH_MS, cellName, fromRunner } from '../src/sheets.mjs';
 
 const HOUR = FRESH_MS;
 const clock = { t: 1_800_000_000_000 };
@@ -196,6 +197,28 @@ test('the other Mac keeps the no time limit it sent only when the settings set n
   assert.equal(fromRunner(body, OTHER, ctx()).minutes, 90, 'a limit in the settings still caps it');
   assert.equal(fromRunner(body, OTHER, ctx({ far: { ...far, noLimit: true } })).minutes, null);
   assert.equal(fromRunner(good({ minutes: 200 }), OTHER, ctx({ far: { ...far, noLimit: true } })).minutes, 90, 'a number is still capped');
+  assert.ok(sheetNames(fromRunner(body, OTHER, ctx({ far: { ...far, noLimit: true } }))).includes('long-run'), 'no limit gives the long-run need');
+  assert.ok(!sheetNames(fromRunner(body, OTHER, ctx())).includes('long-run'), 'the cap gives none');
+});
+
+test('a sheet from an older build is stale, and a current sheet with a missing thing names it in lacks', async () => {
+  const { open } = await import('../src/db.mjs');
+  const { sheetFor, staleBuild, MIN_BUILD, OTHER, hashOf } = await import('../src/sheets.mjs');
+  const db = open(':memory:', { now: () => 1_800_000_000_000 });
+  const put = body => db.sheetPut({ machine: OTHER, hash: hashOf(body), body: JSON.stringify(body), sent: true });
+  const base = { os: 'mac', repos: ['alpha'], minutes: 120, browser: false, board: true, rewrite: false, vault: false };
+  put({ ...base, build: 'dev' });
+  const old = sheetFor(db, OTHER, {});
+  assert.equal(old.ok, false);
+  assert.equal(old.stale, true);
+  assert.match(old.why, /^stale sheet: build dev is older than cell-/);
+  const current = { ...base, build: MIN_BUILD, engine: true, app: false, lacks: { 'desktop-app': 'Outcome Factory.app is not in /Applications' } };
+  db.sheetPut({ machine: OTHER, hash: hashOf(current), body: JSON.stringify(current), sent: true });
+  const got = sheetFor(db, OTHER, {});
+  assert.equal(got.ok, true);
+  assert.match(got.sheet.lacks['desktop-app'], /not in \/Applications/);
+  assert.equal(staleBuild('cell-0.0.1'), true);
+  assert.equal(staleBuild('0123abc'), false);
 });
 
 test('the sheet alarm of a cell that is no longer up is cleared on the next pass; the alarm of a cell that is up stays', async () => {
@@ -207,4 +230,42 @@ test('the sheet alarm of a cell that is no longer up is cleared on the next pass
   assert.deepEqual(open(), ['sheet:cell:c8', 'sheet:cell:c9']);
   await askSheets(db, ctx({ cells: [upCell, { ...downCell, state: 'stopped' }] }), async () => ({ code: 2, out: '' }));
   assert.deepEqual(open(), ['sheet:cell:c8']);
+});
+
+test('a stale sheet of the other Mac sends one update job; a job that cannot run, or a Mac still stale after it, files one hand step naming the commands and the lacks', async () => {
+  const stale = { ...good({ os: 'mac', build: 'dev' }), lacks: { engine: 'no address', app: 'not installed' } };
+  // 1. the update job is sent once per ask, and the sheet is asked again
+  let db = mk(); const jobs = [];
+  await askSheets(db, ctx({ update: async p => { jobs.push(p); } }), answer(stale));
+  assert.equal(jobs.length, 1);
+  assert.match(jobs[0], /mac\.mjs update --root/);
+  assert.equal(db.alarms().filter(a => a.key === 'sheet-update:other Mac').length, 0);
+  assert.notEqual(db.kv('sheets:ask'), null, 'the sheet is asked again');
+  // 2. no way to send the job: one hand step with the commands and each thing it lacks
+  db = mk();
+  await askSheets(db, ctx(), answer(stale));
+  await askSheets(db, ctx(), answer(stale));
+  const hand = db.alarms().filter(a => a.key === 'sheet-update:other Mac');
+  assert.equal(hand.length, 1);
+  assert.match(hand[0].text, /Set up a Mac with the five things/);
+  assert.match(hand[0].text, /node cell\/mac\.mjs update --root/);
+  assert.match(hand[0].text, /engine/); assert.match(hand[0].text, /app/);
+  // 3. the job was sent, the next ask still stale: hand step; a current sheet clears it
+  db = mk(); let n = 0;
+  const c3 = ctx({ update: async () => { n++; } });
+  await askSheets(db, c3, answer(stale));
+  clock.t += 700_000;
+  await askSheets(db, c3, answer(stale));
+  assert.equal(n, 1);
+  assert.equal(db.alarms().filter(a => a.key === 'sheet-update:other Mac').length, 1);
+  await askSheets(db, c3, answer(good({ os: 'mac', build: `cell-${MIN_BUILD.slice(5)}` })));
+  assert.equal(db.alarms().filter(a => a.key === 'sheet-update:other Mac').length, 0);
+});
+
+test('the settings read as they are written: a null timeoutMin keeps the null minutes of the other Mac, a missing one caps it at 120', () => {
+  const body = good({ os: 'mac', repos: ['alpha'], minutes: null });
+  const set = r => remoteOf({ cmd: ['runner'], slots: 1, repos: ['alpha'], ...r });
+  assert.equal(fromRunner(body, OTHER, ctx({ far: set({ timeoutMin: null }) })).minutes, null, 'null timeoutMin: no limit kept');
+  assert.equal(fromRunner(body, OTHER, ctx({ far: set({}) })).minutes, 120, 'no timeoutMin: capped at 120');
+  assert.equal(fromRunner(good({ minutes: 200 }), OTHER, ctx({ far: set({ timeoutMin: 60 }) })).minutes, 60, 'a number is capped to timeoutMin');
 });

@@ -43,8 +43,9 @@ export function openedOf({ started, hosts, urls = [] }) {
 
 export const runsFile = stateDir => join(stateDir, 'browser-runs.jsonl');
 // One line for each app of the run's block, written after the clean-up with what the look afterwards found. The newest `keep` lines stay.
-export function writeRunLines(file, { run, ticket = null, apps, hostsOf, started, urls, tabsLeft, filesLeft, end }, { now = Date.now, keep = 5000 } = {}) {
-  const lines = (apps.length ? apps : [null]).map(app => ({ at: now(), run, ticket, app, opened: app == null ? null : openedOf({ started, hosts: hostsOf(app), urls }), asked: false, tabsLeft, filesLeft, end }));
+// machine: the name the engine gives the place the run was on; keys: whether the job got keys.
+export function writeRunLines(file, { run, ticket = null, apps, hostsOf, started, urls, tabsLeft, filesLeft, end, machine, keys }, { now = Date.now, keep = 5000 } = {}) {
+  const lines = (apps.length ? apps : [null]).map(app => ({ at: now(), run, ticket, app, opened: app == null ? null : openedOf({ started, hosts: hostsOf(app), urls }), asked: false, tabsLeft, filesLeft, end, ...(machine !== undefined && { machine }), ...(keys !== undefined && { keys }) }));
   try {
     mkdirSync(dirname(file), { recursive: true });
     appendFileSync(file, lines.map(l => `${JSON.stringify(l)}\n`).join(''));
@@ -64,12 +65,12 @@ export function readMarkers(browserDir) {
 
 // One run's clean-up: the keeper closes its tabs and deletes its downloads (`order('end')`), the marker goes, and one line for each app says
 // what is left. A keeper that cannot be asked leaves the tabs: the line says so by tabsLeft null, and the next look closes them.
-export async function cleanRun({ browserDir, stateDir, run, ticket = null, apps = [], hostsOf = () => [], started = true, end, order, now }) {
+export async function cleanRun({ browserDir, stateDir, run, ticket = null, apps = [], hostsOf = () => [], started = true, end, order, now, machine, keys }) {
   let r = null;
   try { r = await order('end', { runId: run }); } catch {}
   const downloads = join(browserDir, 'downloads');
   removeInside(downloads, join(downloads, String(run)));
-  const lines = writeRunLines(runsFile(stateDir), { run, ticket, apps, hostsOf, started, urls: r?.urls ?? [], tabsLeft: r ? r.tabsLeft : null, filesLeft: filesIn(downloads, join(downloads, String(run))), end }, { now });
+  const lines = writeRunLines(runsFile(stateDir), { run, ticket, apps, hostsOf, started, urls: r?.urls ?? [], tabsLeft: r ? r.tabsLeft : null, filesLeft: filesIn(downloads, join(downloads, String(run))), end, machine, keys }, { now });
   removeInside(join(browserDir, 'runs'), markerFile(browserDir, run));
   return lines;
 }

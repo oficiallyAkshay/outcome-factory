@@ -1,0 +1,1 @@
+A job on a cell can push to GitHub again when the vault also holds a `GH_TOKEN` or `GITHUB_TOKEN`. Such a token took the place of the machine's own GitHub sign-in, so GitHub refused each push with a 403 and the work was lost. These two names are now never a key.

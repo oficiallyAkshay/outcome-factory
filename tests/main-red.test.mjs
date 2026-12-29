@@ -831,3 +831,70 @@ test('a newer passing gate of a repository with no test rows ends its red state 
   assert.equal(JSON.parse(db.kv('mainred:o/web')).red, false, 'the newer pass ends the red state');
   assert.equal(db.ticket(t.id).intent, 'cancelled', 'the repair ticket closes');
 });
+
+// A web gate: legs scope and tests (1..4) with a skipped macOS leg; the stored record is red on an old commit with held commits.
+test('a newer passing gate with tests (N) legs ends the red state and closes the repair ticket', async () => {
+  const db = open(':memory:'), tracker = local({ db });
+  const row = (id, name, conclusion) => ({ id, name, status: 'completed', conclusion });
+  const web = [{ ...good, id: 20 }, row(21, 'scope', 'success'), ...[1, 2, 3, 4].map(n => row(30 + n, `tests (${n})`, 'success')), row(40, 'macos', 'skipped')];
+  const g = github({ repo: 'o/web', run: history(['new1', 'old1'], { new1: web, old1: [bad] }).run, requiredCheck: 'gate', base: 'main' });
+  const t = await tracker.create({ title: 'Repair the red main of web', body: 'b', roles: [REPAIR_ROLE], job: 'build' });
+  db.kv('mainred:o/web', JSON.stringify({ red: true, ticket: t.id, sha: 'old1', repairSha: 'old1', since: 1, rerun: null, flaky: [], tests: [], held: ['h1', 'h2'] }));
+  db.kv('mainred:tip:o/web', 'new1');
+  db.kv('mainred:look:o/web', '0 new1');
+  const ctx = { db, hub: { ...g, slug: 'o/web', rerunMain: async () => {} }, tracker, repoKey: 'web', now: () => 5_000_000 };
+  await lookMain(ctx);
+  assert.equal(JSON.parse(db.kv('mainred:o/web')).red, false);
+  assert.equal(db.ticket(t.id).intent, 'cancelled');
+});
+
+// ---- a held commit with no culprit answer does not keep a repair open once main passes on a newer commit ----
+const HELD_A = SHA('a'), HELD_B = SHA('b'), FIRST = SHA('c');
+// The stored shape of a live repair: red=false, the first failed commit done, two held commits with no done mark.
+async function storedRepair() {
+  const r = rig();
+  await fail2(r.ctx, r.h, FIRST);
+  const key = 'mainred:o/r', s = JSON.parse(r.db.kv(key));
+  s.red = false; s.sha = null; s.rerun = null;
+  s.held = [{ sha: FIRST, done: 'did not repeat' }, { sha: HELD_A }, { sha: HELD_B }];
+  r.db.kvJson(key, s);
+  return r;
+}
+const answers = { [HELD_A]: null, [HELD_B]: { none: true, url: 'https://example.invalid/o/r/actions/runs/902' } };
+
+test('main passed on a newer commit: held commits whose culprit run gave no answer or an unreadable one close the repair ticket, naming both', async () => {
+  const { db, h, ctx, at } = await storedRepair();
+  const [t] = repairs(db);
+  h.culpritAnswer = async sha => answers[sha] ?? null;
+  h.main = result('n9', 'success', 300);
+  at(11 * 60_000);
+  await lookMain(ctx);
+  assert.equal(db.ticket(t.id).intent, 'cancelled');
+  const said = JSON.stringify(db.kvJson(`stop:why:${t.id}`) ?? {});
+  assert.ok(said.includes(HELD_A.slice(0, 8)) && said.includes(HELD_B.slice(0, 8)), `the reason names both commits: ${said}`);
+  assert.match(said, /Main passes again/);
+});
+
+test('a culprit run whose again, decide and range jobs are skipped reads as one typed answer', async () => {
+  const sha = SHA(1);
+  const runs = [{ id: 7, display_title: `culprit of ${sha}`, conclusion: 'success', created_at: '2026-12-23T10:00:00Z', html_url: 'https://example.invalid/r/7' }];
+  const jobs = [['plan', 'success'], ['culprit', 'success'], ['again', 'skipped'], ['decide', 'skipped'], ['range', 'skipped']].map(([name, conclusion], i) => ({ id: 70 + i, name, conclusion }));
+  const g = github({ repo: 'o/r', base: 'main', run: async (_cmd, args) => {
+    const url = args.find(a => String(a).includes('/repos/') || String(a).startsWith('repos/')) ?? args.join(' ');
+    if (url.includes('workflows/culprit.yml')) return JSON.stringify({ workflow_runs: runs });
+    if (url.includes('/jobs')) return JSON.stringify({ jobs });
+    if (url.includes('/annotations')) return JSON.stringify([]);
+    throw new Error(`unexpected ${url}`);
+  } });
+  assert.deepEqual(await g.culpritAnswer(sha), { none: true, skipped: true, url: 'https://example.invalid/r/7' });
+});
+
+test('a held commit with no answer keeps the repair ticket open while main has not passed on a newer commit', async () => {
+  const { db, h, ctx, at } = await storedRepair();
+  const [t] = repairs(db);
+  h.culpritAnswer = async sha => answers[sha] ?? null;
+  h.main = result(HELD_A, 'failure', 301); // main is still red
+  at(11 * 60_000);
+  await lookMain(ctx);
+  assert.notEqual(db.ticket(t.id).intent, 'cancelled');
+});

@@ -46,7 +46,9 @@ export const RAISED = {
   'job-raw-database': 'A step reached for the raw database through the handle of its job, which holds only the fenced methods, so its write or read could not be made',
   'intake-shape': 'A step stored a value under an intake name whose declared family needs another shape (for example text under a name that holds JSON), so the write was refused',
   'old-history': 'The branch of the run starts at a commit the remote main does not hold (old history), so nothing was pushed and the run starts again from the remote main',
+  'replaced-repo': 'The branch of the run shares no history with main because the repository was replaced by a new one of the same name, and no pull request of the run is recorded as merged, so the landing cannot be read',
   'push-screen-refused': 'The push hook refused the branch because its screen found text the owner marked private',
+  'cwd-interrupted': 'Git could not read its working directory because a system call was interrupted (EINTR), again after the engine tried the command again',
   'step-cut-off': 'The step was cut off again and again before it ended, by the engine\'s own count of its tries, and no run record shows why',
 };
 const LOG_LINES = 50, TEXT = 2000, NONE = 'none';

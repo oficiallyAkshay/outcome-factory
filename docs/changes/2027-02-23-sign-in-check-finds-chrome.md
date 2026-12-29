@@ -1,0 +1,1 @@
+The sign-in check of the worker browser finds the owner's Chrome with no setting. When `chromeDir` was not set, the check looked for the logins in a folder that does not exist, so each step that needs an app waited 10 minutes and tried again without end. The check and the start of a run now take the folder from one place.

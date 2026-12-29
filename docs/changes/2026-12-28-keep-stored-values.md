@@ -1,0 +1,1 @@
+A proof check, a cell slot or a page count no longer fails because the list of stored names in `src/db.mjs` gives its value the wrong shape: the list is corrected, and a running engine keeps such a value and logs it once.

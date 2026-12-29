@@ -6,6 +6,7 @@ import { pageName, pageUrl } from './pages.mjs';
 import { sleep as timeSleep } from './time.mjs';
 
 export const PLACES = ['needs', 'graph', 'sheet'];
+export const PLACE_HINT = 'press-place'; // the place the planted press is driving now, for an app that does not say where it was pressed
 export const SLOW_MS = 3000, STOPPED_MS = 10_000, NO_END_MS = 15_000;
 const KEY = 'press:';
 const keyOf = n => `${KEY}${String(n).padStart(9, '0')}`;
@@ -16,9 +17,11 @@ export const REASONS = {
   stopping: 'The engine is stopping, so the page cannot open.',
 };
 
+// Every press, oldest first. Plain SQL on the intake table, so the read-only store of `questions check presses` (a bare handle with no
+// key helpers) reads it as well as the engine's own.
+export const pressesOf = db => (db.raw ?? db).prepare('SELECT value FROM intake WHERE substr(name,1,?)=? ORDER BY name').all(KEY.length, KEY)
+  .map(r => { try { return JSON.parse(r.value); } catch { return null; } }).filter(Boolean);
 const read = (db, k) => { try { return db.kvJson(k); } catch { return null; } };
-// Every press, oldest first.
-export const pressesOf = db => db.kvKeys(KEY).map(k => read(db, k)).filter(Boolean);
 const save = (db, p) => db.kvJson(keyOf(p.n), p);
 
 // One real request for the page's own host name, to the engine's own port: { ok, status } or { ok: false } when nothing answers.
@@ -33,9 +36,9 @@ export function probe({ port, host, path, timeoutMs = 2000 }) {
 
 // Start record + check. `at` is the port the page answers on; `up` answers whether the page is served (a real request), `startServer`
 // starts the page server when it is not listening and `stopping` says the engine is closing. Waits up to STOPPED_MS for the server.
-export async function startPress(db, { ticket, round, place = null, planted = false, port, up = probe, startServer = null, stopping = () => false, now = Date.now, sleep = timeSleep }) {
+export async function startPress(db, { ticket, round, place = null, planted = false, sent = null, port, up = probe, startServer = null, stopping = () => false, now = Date.now, sleep = timeSleep }) {
   const n = (Number(db.kvKeys(KEY).at(-1)?.slice(KEY.length)) || 0) + 1;
-  const p = { n, ticket, round: Number(round), place: PLACES.includes(place) ? place : null, planted: !!planted, started: now(), stoppedServer: false, answer: null };
+  const p = { n, ticket, round: Number(round), place: PLACES.includes(place) ? place : null, planted: !!planted, started: now(), stoppedServer: false, answer: null, ...(sent && { sent: String(sent) }) };
   const q = db.entries(ticket, 'question').find(e => String(e.round) === String(round))?.body;
   const page = q?.page?.id ? q.page : null;
   const finish = (ok, extra) => { p.answer = ok ? 'ok' : extra.why; if (ok) p.url = extra.url; save(db, p); return ok ? { ok: true, url: extra.url, press: n } : { ok: false, reason: REASONS[extra.why], press: n }; };
@@ -62,6 +65,7 @@ export function endPress(db, n, { result, title = null, url = null }, { now = Da
   if (p.ended) return p;
   if (!['loaded', 'reason', 'failed'].includes(result)) throw Object.assign(new Error('result must be loaded, reason or failed'), { status: 400 });
   p.ended = now();
+  p.tabTitle = title; p.tabUrl = url; p.recordedUrl = p.url ?? null; // what the new tab showed, and the address the engine recorded for the page
   p.ms = p.ended - p.started;
   p.result = result === 'loaded' && !(p.answer === 'ok' && title === p.title && url === p.url) ? 'failed' : result;
   // A reason is true when the start record gave one; shown over a page that answered, it is false.
@@ -70,17 +74,30 @@ export function endPress(db, n, { result, title = null, url = null }, { now = Da
   return p;
 }
 
-// The number `questions check presses` prints (see the rules in docs/reference/questions.md).
-export function pressCount(db, now = Date.now()) {
-  const all = pressesOf(db);
-  const loaded = all.filter(p => p.result === 'loaded');
-  if (!loaded.some(p => p.stoppedServer) || !PLACES.every(pl => loaded.some(p => p.planted && p.place === pl))) return 0;
-  let n = 0;
-  for (const p of [...all].reverse()) {
-    if (!p.ended) { if (now - p.started > NO_END_MS) return n; continue; } // an end that may still come adds nothing
-    if (p.result === 'failed') return n;
-    if (p.result === 'reason') { if (p.trueReason) continue; return n; }
-    if (p.stoppedServer ? p.ms <= STOPPED_MS : p.ms <= SLOW_MS) n++;
-  }
-  return n;
+// One verdict per press, newest first: why it counted, added nothing or reset the count. `stop` marks the press that ended the run.
+function judge(p, now) {
+  if (!p.ended) return now - p.started > NO_END_MS ? { how: 'reset', why: `no end record after ${NO_END_MS / 1000} s` } : { how: 'nothing', why: 'no end record yet, still within 15 s' };
+  if (p.result === 'failed') return { how: 'reset', why: `failed${p.drive ? `: ${p.drive}` : p.answer && p.answer !== 'ok' ? `: ${p.answer}` : ' (the tab showed another title or address, or the app reported a failure)'}` };
+  if (p.result === 'reason') return p.trueReason ? { how: 'nothing', why: `true reason: ${p.answer}` } : { how: 'reset', why: 'the app showed a reason while the page answered' };
+  const limit = p.stoppedServer ? STOPPED_MS : SLOW_MS;
+  return p.ms <= limit ? { how: 'counted', why: `loaded in ${p.ms} ms` } : { how: 'nothing', why: `loaded in ${p.ms} ms, over ${limit} ms` };
 }
+export function pressReport(db, now = Date.now()) {
+  const all = pressesOf(db), loaded = all.filter(p => p.result === 'loaded');
+  const missing = [];
+  if (!all.length) missing.push('no press is recorded: the app never called the press route, or no planted press has run');
+  else {
+    if (!loaded.some(p => p.stoppedServer)) missing.push('no loaded press with the page server stopped');
+    for (const pl of PLACES) if (!loaded.some(p => p.planted && p.place === pl)) missing.push(`no loaded planted press from ${pl}`);
+  }
+  let count = 0, run = true;
+  const rows = [...all].reverse().map(p => {
+    const j = judge(p, now);
+    if (run && j.how === 'counted') count++;
+    else if (run && j.how === 'reset') run = false;
+    return `#${p.n}\t${new Date(p.started).toISOString()}\t${p.ended ? new Date(p.ended).toISOString() : 'no end'}\t${p.planted ? 'planted' : 'real'} ${p.place ?? '-'}${p.stoppedServer ? ' server-stopped' : ''}\t${p.result ?? 'open'}\t${j.how}: ${j.why}`;
+  });
+  return { count: missing.length ? 0 : count, missing, rows };
+}
+// The number `questions check presses` prints (see the rules in docs/reference/questions.md).
+export const pressCount = (db, now = Date.now()) => pressReport(db, now).count;

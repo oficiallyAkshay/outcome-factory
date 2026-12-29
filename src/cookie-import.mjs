@@ -3,11 +3,12 @@
 // -wal and -journal, to a temporary folder, read there, and the copy is deleted. A cookie value never reaches a log or a record.
 import { execFile as execFileCb } from 'node:child_process';
 import { createDecipheriv, createHash, pbkdf2Sync, timingSafeEqual } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, appendFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, appendFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { promisify } from 'node:util';
+import { keepCookie } from './write-block.mjs';
 
 const execFileP = promisify(execFileCb);
 export const IMPORT_FILE = 'browser-imports.jsonl';
@@ -45,6 +46,14 @@ export function decryptValue(buf, key, hostKey) {
 const cookieFiles = (profileDir, from) => [join(profileDir, from, 'Network', 'Cookies'), join(profileDir, from, 'Cookies')].filter(existsSync);
 const signature = files => files.map(f => { try { const s = statSync(f); return `${f}:${s.size}:${s.mtimeMs}`; } catch { return `${f}:gone`; } }).join('|');
 
+// One file copy. macOS answers a clone-style copy of a protected file with EPERM; a plain read and write of the bytes can succeed where it does not.
+// When that fails too, the error names the cause: the engine has no permission to read the owner's Chrome folder (Full Disk Access).
+export function copyCookieFile(src, dst, copier = copyFileSync) {
+  try { copier(src, dst); return; } catch (e) { if (e?.code !== 'EPERM' && e?.code !== 'EACCES') throw e; }
+  try { writeFileSync(dst, readFileSync(src)); }
+  catch (e) { throw Object.assign(new Error(`macOS refuses the read of the Chrome cookie file (${e?.code ?? 'EPERM'}): give the engine's program Full Disk Access`), { code: e?.code }); }
+}
+
 // [{ name, value, domain, path, secure, httpOnly, sameSite, expires }]; the array's `skipped` is the count left out (it did not decrypt).
 export async function readCookies({ profileDir, from = 'Default', keyProvider = keychainKey, copyDir = tmpdir() } = {}) {
   const dir = resolve(String(profileDir).replace(/^~(?=\/|$)/, homedir()));
@@ -56,11 +65,15 @@ export async function readCookies({ profileDir, from = 'Default', keyProvider = 
     const out = []; let skipped = 0;
     for (const [i, src] of files.entries()) {
       const copy = join(tmp, `c${i}`);
-      copyFileSync(src, copy);
-      for (const ext of ['-wal', '-journal']) if (existsSync(src + ext)) copyFileSync(src + ext, copy + ext);
-      const db = new DatabaseSync(copy, { readOnly: true });
+      copyCookieFile(src, copy);
+      for (const ext of ['-wal', '-journal']) if (existsSync(src + ext)) copyCookieFile(src + ext, copy + ext);
+      // The copy is the import's own, so it is opened for writing: a hot rollback journal or a WAL copied beside it is rolled back or
+      // replayed there, and a read-only open of it fails with "attempt to write a readonly database". The source is never opened.
+      for (const f of [copy, copy + '-wal', copy + '-journal']) if (existsSync(f)) chmodSync(f, 0o600);
+      const db = new DatabaseSync(copy);
       try {
-        for (const r of db.prepare('SELECT host_key, name, value, encrypted_value, path, expires_utc, is_secure, is_httponly, samesite FROM cookies').all()) {
+        // The expiry is past the largest whole number JavaScript holds, and a plain read of it throws: it is read as a REAL.
+        for (const r of db.prepare('SELECT host_key, name, value, encrypted_value, path, CAST(expires_utc AS REAL) AS expires_utc, is_secure, is_httponly, samesite FROM cookies').all()) {
           const value = r.value ? String(r.value) : decryptValue(r.encrypted_value, key, r.host_key);
           if (value == null) { skipped++; continue; }
           const expires = Number(r.expires_utc) > 0 ? Math.floor(Number(r.expires_utc) / 1e6) - 11644473600 : 0;
@@ -74,11 +87,12 @@ export async function readCookies({ profileDir, from = 'Default', keyProvider = 
 
 const inSite = (domain, site) => { const d = String(domain).replace(/^\./, '').toLowerCase(), s = String(site).replace(/^\./, '').toLowerCase(); return !!s && (d === s || d.endsWith(`.${s}`)); };
 
-// Loads the cookies of the named sites only. relay.send(method, params) is the DevTools connection. Returns the count loaded.
-export async function setCookies(relay, cookies, { only = [] } = {}) {
+// Loads the cookies of the named sites only. A cookie of a refused kind of site (bank, broker, crypto, payment, tax) is never loaded, however the
+// sites are named: the worker's browser never holds a login for one. relay.send(method, params) is the DevTools connection. Returns the count loaded.
+export async function setCookies(relay, cookies, { only = [], refused = [] } = {}) {
   let n = 0;
   for (const c of cookies) {
-    if (!only.some(s => inSite(c.domain, s))) continue;
+    if (!only.some(s => inSite(c.domain, s)) || !keepCookie(c, refused)) continue;
     const params = { name: c.name, value: c.value, domain: c.domain, path: c.path, secure: c.secure, httpOnly: c.httpOnly };
     if (c.sameSite) params.sameSite = c.sameSite;
     if (c.expires > 0) params.expires = c.expires;
@@ -113,7 +127,7 @@ function writeLine(stateDir, line) {
 }
 
 // One import: read, decrypt, load the named sites, write one line. Never throws. No second keychain prompt within the hour of a refusal.
-export async function importCookies({ profileDir, from = 'Default', keyProvider = keychainKey, relay, only = [], stateDir, browsersDir = join(homedir(), '.outcome-factory', 'browser'), workerDir, now = Date.now, copyDir } = {}) {
+export async function importCookies({ profileDir, from = 'Default', keyProvider = keychainKey, relay, only = [], refused = [], stateDir, browsersDir = join(homedir(), '.outcome-factory', 'browser'), workerDir, now = Date.now, copyDir } = {}) {
   const at = now();
   const line = { at, ok: false, sites: only.length, cookies: 0, skipped: 0, prompt: false, same: true, kept: keptProfiles(browsersDir, workerDir) };
   const last = stateDir ? importState(stateDir) : null;
@@ -124,11 +138,12 @@ export async function importCookies({ profileDir, from = 'Default', keyProvider 
     else {
       const cookies = await readCookies({ profileDir, from, keyProvider, ...(copyDir && { copyDir }) });
       line.ok = true; line.skipped = cookies.skipped;
-      line.cookies = await setCookies(relay, cookies, { only });
+      line.cookies = await setCookies(relay, cookies, { only, refused });
     }
   } catch (e) {
     line.ok = false;
     line.prompt = !!e?.refused || /keychain/.test(String(e?.message));
+    if (!line.prompt) line.error = String(e?.message ?? e).replace(/\s+/g, ' ').slice(0, 120);
   }
   line.same = src() === before;
   if (stateDir) writeLine(stateDir, line);

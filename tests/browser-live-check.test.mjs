@@ -10,7 +10,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { chromePath } from '../scripts/chrome.mjs';
 import {
   CHECKS, buildResult, exitCode, parseLsappinfo, parseFrontPid, parseLsof, parsePs, classifyClient, findOwnerChrome, descendants,
-  parseSites, scrub, noDock, noWindow, pictureCheck, chromeUntouched, startedOnProfile, noValues, apart, finish, runCheck, browserCheckLive,
+  parseSites, scrub, noDock, noWindow, pictureCheck, chromeUntouched, startedOnProfile, noValues, apart, finish, runCheck, browserCheckLive, systemProbes,
 } from '../src/browser-live-check.mjs';
 
 const VALUE = ['made', 'up', 'cookie', 'value', '1'].join('-');
@@ -91,10 +91,11 @@ test('no-dock: a foreground app among the worker\'s processes fails', () => {
   assert.equal(noDock([{ name: 'w', pid: 7, type: 'Foreground' }], [7]).ok, false);
 });
 test('no-window: a window or a changed front app fails', () => {
-  assert.equal(noWindow({ windows: 0, frontBefore: 5, frontAfter: 5 }).ok, true);
-  assert.equal(noWindow({ windows: 1, frontBefore: 5, frontAfter: 5 }).ok, false);
-  assert.equal(noWindow({ windows: 0, frontBefore: 5, frontAfter: 6 }).ok, false);
-  assert.equal(noWindow({ windows: NaN, frontBefore: 5, frontAfter: 5 }).ok, false);
+  assert.equal(noWindow({ windows: 0, frontAfter: 9, tree: [5, 6] }).ok, true); // another app in front
+  assert.equal(noWindow({ windows: 1, frontAfter: 9, tree: [5, 6] }).ok, false);
+  assert.equal(noWindow({ windows: 0, frontAfter: 6, tree: [5, 6] }).ok, false); // the worker's own process in front
+  assert.equal(noWindow({ windows: 0, frontAfter: null, tree: [5, 6] }).ok, true); // unreadable: no fault
+  assert.equal(noWindow({ windows: NaN, frontAfter: 9, tree: [5] }).ok, false);
 });
 
 const png = (w, h, pixel) => {
@@ -130,6 +131,14 @@ test('chrome-untouched: only new processes on his folder that are not his own Ch
   const stranger = parsePs(` 501 1 /App/Google Chrome --user-data-dir=${root}\n 900 1 /opt/chrome --user-data-dir=${root}\n`);
   assert.equal(startedOnProfile(before, stranger, root, 501), 1);
   assert.equal(startedOnProfile([], parsePs(` 900 1 /opt/chrome --user-data-dir=${root}\n`), root, null), 1);
+  assert.equal(startedOnProfile([], parsePs(` 900 1 /opt/chrome --user-data-dir=${root}/Default\n`), root, null), 1);
+  // Chrome for Testing keeps its crash reports in a folder beside his whose name starts the same.
+  assert.equal(startedOnProfile([], parsePs(` 901 1 /opt/helper --database=${root} for Testing/Crashpad --url=x\n`), root, null), 0);
+});
+test('the check opens its pages in the background, so the owner keeps the window he works in', async () => {
+  const ran = [];
+  await systemProbes({ run: async (c, a) => { ran.push([c, ...a]); return ''; } }).open('http://127.0.0.1:1/link');
+  assert.deepEqual(ran, [['open', '-g', 'http://127.0.0.1:1/link']]);
 });
 test('link-apart and file-apart: a request from the worker\'s browser or none at all fails', () => {
   assert.equal(apart('link', { asked: true, client: 'other' }).ok, true);

@@ -411,3 +411,18 @@ test('a plan whose outcome has the title of an open outcome under the same paren
     assert.equal(other.http, 200, 'the same title under no parent is no twin');
   } finally { srv.close(); }
 });
+
+test('a plan that points at a tracker attachment is refused with the branch way named, and nothing is written', async () => {
+  const { db, srv, send } = await engine();
+  try {
+    const before = db.tickets().length;
+    const link = 'https://uploads.linear.app/aaaa/bbbb/design.zip';
+    const bad = plan({ tickets: [{ ...plan().tickets[0], body: `Build the page from [the design](${link}).` }, plan().tickets[1]] });
+    const r = await send(bad);
+    assert.equal(r.http, 422);
+    assert.deepEqual(r.faults.map(f => `${f.ticket} ${f.rule}`), ['plan:route attachment']);
+    assert.match(r.faults[0].text, /branch of a private repository/);
+    assert.equal(db.tickets().length, before, 'nothing is written');
+    assert.equal((await send(plan())).http, 200, 'the same plan with the design on a branch files');
+  } finally { srv.close(); }
+});

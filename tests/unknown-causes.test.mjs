@@ -33,8 +33,8 @@ function board(code, rb = { id: 'build', steps: [{ id: 'make', kind: 'code', run
 }
 
 test('the four codes are listed and the list names each as an engine fault', () => {
-  for (const c of Object.keys(RAISED)) assert.equal(CODES[c]?.engine, !['saved-commit-missing', 'landing-unfinished', 'landing-conflict', 'landing-checks-running', 'old-history'].includes(c), c); // main's alarm already carries the lost saved commit, so it files no fix
-  assert.deepEqual(Object.keys(RAISED), ['agent-killed', 'behind-base', 'branch-parted', 'base-moved', 'head-moved', 'diff-unreadable', 'audit-no-findings', 'no-filing-door', 'remote-main-unread', 'worktree-branch', 'note-refused', 'not-a-work-tree', 'branch-unread', 'unknown-repo', 'pr-closed', 'pr-empty', 'unknown-revision', 'engine-file-missing', 'push-key-refused', 'push-screen-unset', 'saved-commit-missing', 'filing-owed', 'gate-no-findings', 'stuck', 'landing-unfinished', 'landing-conflict', 'landing-checks-running', 'job-raw-database', 'intake-shape', 'old-history', 'push-screen-refused', 'step-cut-off']);
+  for (const c of Object.keys(RAISED)) assert.equal(CODES[c]?.engine, !['saved-commit-missing', 'landing-unfinished', 'landing-conflict', 'landing-checks-running', 'old-history', 'replaced-repo'].includes(c), c); // main's alarm already carries the lost saved commit, so it files no fix
+  assert.deepEqual(Object.keys(RAISED), ['agent-killed', 'behind-base', 'branch-parted', 'base-moved', 'head-moved', 'diff-unreadable', 'audit-no-findings', 'no-filing-door', 'remote-main-unread', 'worktree-branch', 'note-refused', 'not-a-work-tree', 'branch-unread', 'unknown-repo', 'pr-closed', 'pr-empty', 'unknown-revision', 'engine-file-missing', 'push-key-refused', 'push-screen-unset', 'saved-commit-missing', 'filing-owed', 'gate-no-findings', 'stuck', 'landing-unfinished', 'landing-conflict', 'landing-checks-running', 'job-raw-database', 'intake-shape', 'old-history', 'replaced-repo', 'push-screen-refused', 'cwd-interrupted', 'step-cut-off']);
 });
 
 test('a process killed by a signal ends as agent-killed, not unknown', async () => {
@@ -272,7 +272,7 @@ test('a job sent to a burst cell is marked in the intake as JSON, and a value of
   assert.equal(jobLeft(strict, 'cell7', null), true);
   cellJob(strict, 'S-1#1', false);
   assert.equal(strict.kv(`${JOB}cell7`), null, 'a job that ended closes the mark');
-  await executeRun(db, 'S-1#1', { ...engine, code: { make: () => { strict.kv(`${JOB}cell7`, 'S-1#1'); } } });
+  await executeRun(db, 'S-1#1', { ...engine, code: { make: () => { strict.kv('push:told', 'S-1#1'); } } });
   const [r] = faults(db);
   assert.equal(r.body.code, 'intake-shape');
   assert.match(r.body.error ?? '', /must be shape json: not JSON/);

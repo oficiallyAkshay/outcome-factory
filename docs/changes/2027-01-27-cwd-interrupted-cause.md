@@ -1,0 +1,1 @@
+A git command that fails because a system call was interrupted while it read its working directory now runs again up to three times, and a fault that still stands ends the step with its own cause, `cwd-interrupted`, in place of `unknown`.

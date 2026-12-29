@@ -8,7 +8,7 @@
 import { fromOwner } from './inputs.mjs';
 import { describe, thingFault } from './thing.mjs';
 import { readThing, SLOW } from './moot.mjs';
-import { HOUR } from './time.mjs';
+import { HOUR, clock } from './time.mjs';
 
 export { HOUR };
 export const LIMIT_MS = 48 * HOUR;
@@ -54,17 +54,10 @@ async function exempt(db, r, held, readers) {
   } catch { return true; }
 }
 
-const since = at => new Date(at).toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
+const since = (at, now) => clock(at, { day: true, now });
 
-// What the engine reads now about the thing a wait named, in one sentence.
-async function readNow(db, t, readers) {
-  const res = await readThing(db, t, readers);
-  return res.state === 'open' ? `The engine reads ${describe(t)} as still open.` : res.state === 'gone' ? `The engine reads ${describe(t)} as gone: ${res.why}.` : `The engine cannot read ${describe(t)} now (${res.why}).`;
-}
-
-// One pass. `save(run)` keeps the work and returns true when a whole `saved` entry exists for it. `askOwner(ticket, q)` asks the question and
-// returns its round. Returns { read, kept, failed, ended, asked, closed }. The pass is recorded each time (at most once a minute).
-export async function oldWaitCheck(db, { readers = {}, save = async () => true, askOwner = () => null, live = new Set() } = {}) {
+// One pass. `save(run)` keeps the work and returns true when a whole `saved` entry exists for it. Returns { read, kept, failed, ended, asked, closed }. The pass is recorded each time (at most once a minute).
+export async function oldWaitCheck(db, { readers = {}, save = async () => true, live = new Set() } = {}) {
   const now = db.now(), out = { read: 0, kept: 0, failed: 0, ended: [], asked: [], closed: [] };
   let events = null; // read at the first waiting run, once for the pass
   for (const r of db.runsIn('waiting')) {
@@ -76,6 +69,9 @@ export async function oldWaitCheck(db, { readers = {}, save = async () => true, 
     if (now - rec.at <= LIMIT_MS) continue;
     if (now - Math.max(rec.at, (events ??= eventTimes(db)).get(r.ticket) ?? 0) <= LIMIT_MS) continue; // an outside event since then starts the age again
     if (await exempt(db, r, held, readers)) { db.kvJson(exemptKey(r.id), { at: now }); out.kept++; continue; }
+    // A wait for a ticket that is still open goes on waiting for it as its blocker: no end, no question (src/runner.mjs holds the step on it).
+    const th = held.output?.thing;
+    if (th?.type === 'ticket' && !thingFault(th) && (await readThing(db, th, readers)).state === 'open') { out.kept++; continue; }
     // The save comes first: a save that fails leaves the run waiting, and the next tick tries again.
     let whole = false;
     try { whole = await save(r); } catch { whole = false; }
@@ -100,26 +96,14 @@ export async function oldWaitCheck(db, { readers = {}, save = async () => true, 
       const open = db.openQuestion(m.ticket);
       if (open) { db.kv(askKey(b.run), 'kept'); continue; } // the question stays: nothing is asked twice
       if (db.entries(m.ticket, 'answer').some(a => a.at > (db.run(b.run)?.ended ?? 0)) || db.entries(m.ticket, 'note').some(e => e.key === CLOSED(b.run))) { db.kv(askKey(b.run), 'none'); continue; }
-      // A wait for a time names nothing a person could change, and its only answer was to start again: the engine does that itself.
-      if (!b.thing || thingFault(b.thing) || b.thing.type === 'time') {
-        db.tx(() => {
-          db.addEntry({ ticket: m.ticket, kind: 'note', key: CLOSED(b.run), body: { text: `${m.ticket} waited for a time to pass since ${since(b.since)}, over 48 hours, so it starts again from its saved work.` } });
-          db.refreshStage(m.ticket);
-        });
-        db.kv(askKey(b.run), 'closed');
-        out.closed.push({ ticket: m.ticket, round: null });
-        continue;
-      }
-      const named = describe(b.thing);
-      const now_ = await readNow(db, b.thing, readers);
-      const round = askOwner(m.ticket, {
-        text: `Should ${m.ticket} start again after its long wait?`,
-        body: `The run of ${m.ticket} waited for ${named} since ${since(b.since)}. That is over 48 hours, so the run ended and its work is saved. ${now_}`,
-        choices: [{ label: 'Start again', description: `${m.ticket} starts a new run from its saved work now.` }],
-        suggestion: 'Start again: the new run reads the main branch as it is now.',
-        evidence: `${now_} The wait began ${since(b.since)}.`,
+      // A long wait never asks the owner to start the run again: a question with one choice is no call. The run starts again from its
+      // saved work by rule; a wait that named a hand step of his asked him in src/runner.mjs.
+      db.tx(() => {
+        db.addEntry({ ticket: m.ticket, kind: 'note', key: CLOSED(b.run), body: { text: `${m.ticket} waited${b.thing && !thingFault(b.thing) && b.thing.type !== 'time' ? ` for ${describe(b.thing)}` : ' for time to pass'} since ${since(b.since, now)}, over 48 hours, so it starts again from its saved work.` } });
+        db.refreshStage(m.ticket);
       });
-      if (round != null) { db.kv(askKey(b.run), String(round)); out.asked.push({ ticket: m.ticket, round }); }
+      db.kv(askKey(b.run), 'closed');
+      out.closed.push({ ticket: m.ticket, round: null });
       continue;
     }
     if (done === 'kept') continue;

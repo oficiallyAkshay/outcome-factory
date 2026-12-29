@@ -1299,13 +1299,14 @@ test('GET /api/tickets/:id/ci reads the pull request a ticket made and its check
   db.setPr('run1', 28);
   const asked = [];
   const githubFor = t => ({ view: async n => { asked.push([t.id, n]); return { state: 'OPEN', url: 'https://github.com/o/r/pull/28', mergeStateStatus: 'BLOCKED', statusCheckRollup: [
-    { name: 'test (22)', status: 'COMPLETED', conclusion: 'SUCCESS', detailsUrl: 'https://x/1' }, { name: 'ci', status: 'IN_PROGRESS', conclusion: '', detailsUrl: 'https://x/2' }] }; } });
+    { name: 'test (22)', status: 'COMPLETED', conclusion: 'SUCCESS', detailsUrl: 'https://x/1', startedAt: '2026-12-28T10:00:00Z', completedAt: '2026-12-28T10:04:30Z' }, { name: 'ci', status: 'IN_PROGRESS', conclusion: '', detailsUrl: 'https://x/2', startedAt: '2026-12-28T10:01:00Z', completedAt: '0001-01-01T00:00:00Z' }, { context: 'legacy', state: 'SUCCESS', startedAt: '', completedAt: undefined }] }; } });
   const { srv, base } = await serve(db, { githubFor });
   const ci = await (await fetch(`${base}/api/tickets/T-1/ci`)).json();
   assert.deepEqual(asked, [['T-1', 28]]);
   assert.equal(ci.pr, 28);
   assert.equal(ci.ci, 'pending');
-  assert.deepEqual(ci.checks.map(c => [c.name, c.conclusion]), [['test (22)', 'success'], ['ci', null]]);
+  assert.deepEqual(ci.checks.map(c => [c.name, c.conclusion]), [['test (22)', 'success'], ['ci', null], ['legacy', 'success']]);
+  assert.deepEqual(ci.checks.map(c => [c.started, c.completed]), [['2026-12-28T10:00:00.000Z', '2026-12-28T10:04:30.000Z'], ['2026-12-28T10:01:00.000Z', null], [null, null]]);
   assert.deepEqual(await (await fetch(`${base}/api/tickets/T-2/ci`)).json(), { pr: null });
   assert.equal((await fetch(`${base}/api/tickets/NOPE/ci`)).status, 404);
   srv.close();
@@ -1458,4 +1459,22 @@ test('an answer keeps card and by only when the owner pressed a page or file car
   assert.deepEqual([body('R-old').by, 'card' in body('R-old')], ['owner', false], 'the old card stores no card');
   for (const id of ['R-sup', 'press-test', 'planted-pages']) assert.deepEqual([('by' in body(id)), ('card' in body(id))], [false, false], `${id} does not count`);
   srv.close();
+});
+
+test('a pause set with POST /api/config keeps who, when and why, shows them on /api/config and /api/stats, and ends with the pause', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-pauserec-'));
+  const file = join(dir, 'outcome-factory.json');
+  writeFileSync(file, JSON.stringify({ slots: 1 }));
+  const db = open();
+  const { srv, base } = await serve(db, { ...LANES, configFile: file });
+  try {
+    const post = body => fetch(`${base}/api/config`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    const r1 = await post({ paused: true, by: 'ana', why: 'rotating keys' }); assert.equal(r1.status, 200, await r1.text());
+    const cfg = await (await fetch(`${base}/api/config`)).json(), stats = await (await fetch(`${base}/api/stats`)).json();
+    for (const [a, b] of [[cfg.pauses, 'config'], [stats.pauses, 'stats']]) assert.deepEqual([b, a.length, a[0].who, a[0].why], [b, 1, 'ana', 'rotating keys']);
+    assert.ok(cfg.pauses[0].at > 0);
+    assert.equal(db.alarmRows().filter(r => r.key === 'pause:owner' && r.count > 0).length, 1);
+    await post({ paused: false });
+    assert.deepEqual((await (await fetch(`${base}/api/config`)).json()).pauses, []);
+  } finally { srv.close(); }
 });

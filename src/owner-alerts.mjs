@@ -3,10 +3,12 @@
 // first raise, when a phone accepted its alert and when it cleared (`push:cause:<cause>`): nothing is sent twice for a cause until it
 // has been clear for 24 hours, and not again after a restart. A send no phone accepted is tried again every 5 minutes. The alert of
 // a question (the Actions budget, the code host billing) is the message of its cause: the pass sends none and records that one.
-import { DAY } from './time.mjs';
+import { DAY, clock } from './time.mjs';
 import { familyOf, todoOf, cleanCause } from './alarm-classes.mjs';
 import { billingHold } from './router.mjs';
 import { FIX_TITLE } from './alarm-fix.mjs';
+import { readFacts as engineFacts } from './engine-facts.mjs';
+import { syncPauses } from './pause-record.mjs';
 import { ended } from './board-facts.mjs';
 
 export const CAUSE = 'push:cause:', RAN = 'push:alarms-ran', ACCEPTED = 'push:accepted', ACCEPTED_QUESTIONS = 'push:accepted:questions';
@@ -21,7 +23,8 @@ const causeOfRow = r => r.cause ?? r.key;
 // The alarms the engine itself keeps for an owner cause that has no writer of its own: every account spent, and a billing hold.
 export function reconcile(db, now = db.now()) {
   const until = db.capacityUntil();
-  if (until && until > now) db.alarm({ key: CAPACITY_KEY, text: `Every account is spent: new runs wait until ${new Date(until).toISOString()}.` });
+  syncPauses(db, { owner: engineFacts(db).paused === true, guard: db.guardReason(), capacity: until && until > now ? until : null });
+  if (until && until > now) db.alarm({ key: CAPACITY_KEY, text: `Every account is spent: new runs wait until ${clock(until, { now })}.` });
   else db.clearAlarm(CAPACITY_KEY);
   const repos = new Set(db.keyed('billing:').map(e => e.body?.repo ?? ''));
   for (const k of owners(db).filter(r => r.count > 0 && r.key.startsWith('billing:')).map(r => r.key.slice('billing:'.length))) repos.add(k);

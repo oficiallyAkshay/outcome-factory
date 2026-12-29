@@ -132,7 +132,7 @@ export function startBurst(db) {
 export function cellStarted(db) {
   const b = openBurst(db);
   if (b?.state === 'starting') db.kvJson(`${ROW}${b.id}`, { ...b, state: 'open' });
-  if (db.alarms().some(a => a.key === NO_CELL)) db.clearAlarm(NO_CELL);
+  if (db.alarms().some(a => a.key === NO_CELL)) db.clearAlarm(NO_CELL, { counted: false });
 }
 
 // One pass on each tick: opens the burst when none is open (never when it is stopped, never at or after `endsAt`), closes it at

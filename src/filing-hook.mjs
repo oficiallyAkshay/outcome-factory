@@ -6,6 +6,7 @@
 import { readFileSync, writeFileSync, mkdirSync, existsSync, statSync, appendFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { attachmentRefusal } from './attachment-refusal.mjs';
 
 const SELF = fileURLToPath(import.meta.url);
 export const MATCHER = 'mcp__.*__(save_issue|create_issue|CreateIssue|update_issue|UpdateIssue)';
@@ -19,6 +20,8 @@ export const doorCommand = () => `"${process.execPath}" "${BIN}" file <plan file
 // edits); one with none makes a new outcome or ticket, which only the door may file.
 export function writeRefusal(tool, input) {
   if (!/^mcp__.*__(save_issue|create_issue|CreateIssue)$/.test(tool ?? '') || input?.id || input?.issue?.id) return null;
+  const files = attachmentRefusal(input?.description, input?.links, input?.attachments);
+  if (files) return `Not saved: ${files}`;
   const what = /^\s*parent:/i.test(input?.title ?? '') ? 'a new outcome' : 'a new ticket';
   return `Not saved: ${what} is filed only through the one ticket door. Write the filing plan and run \`${doorCommand()}\` (the same as \`${DOOR}\`), then read the receipt (docs/filing.md). An edit of an existing ticket (one with its id) is not refused.`;
 }

@@ -116,6 +116,10 @@ export function isStopFault(e, { named = false } = {}) {
 // limit. Any other short fault is the fault of its own run until the same one shows on two tickets (src/controller.mjs).
 // A git or gh command that hung until its limit: a stall of the network, which every run meets.
 const NET_TIMEOUT_TEXT = /^(?:\S*\/)?(?:git|gh) timed out after \d+ ms\b/;
+// The engine's own words when its GitHub socket does not answer (src/github-kernel-socket.mjs): a restart of the engine, no fault of
+// the machine, so it holds its own run and no other start.
+export const ENGINE_AWAY_TEXT = /^the engine does not answer for GitHub\b/;
+export const isNetStall = e => NET_TIMEOUT_TEXT.test(msg(e));
 export const isMachineFault = e => !!e && !GITHUB_CUT_TEXT.test(msg(e)) && !isMergeRefusal(e) && !isRepoFault(e)
   && (!!e.claudeAuth || !!e.claudeCredit || CLAUDE_AUTH_TEXT.test(msg(e)) || CLAUDE_CREDIT_TEXT.test(msg(e)) || isLocalFault(e) || isServerFault(e) || isRateFault(e) || NET_TIMEOUT_TEXT.test(msg(e)));
 

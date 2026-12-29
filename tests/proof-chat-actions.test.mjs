@@ -14,11 +14,11 @@ const DISK = typedProof({ trigger: { type: 'clock', every: 5, unit: 'minutes' },
   target: { comparison: '>=', number: 10, unit: 'percent' } });
 const auth = { authorization: 'Bearer made-up', 'content-type': 'application/json' };
 
-async function world() {
+async function world(command = DISK.source.command) {
   const db = open(':memory:');
   db.upsertTicket({ id: 'O-1', source: 'local', title: 'Parent: disk stays free', body: '## Done when\n\n- Disk stays free [disk]\n      It stays over 10 percent.\n- Pages load [pages]\n      They load.\n', job: 'review', intent: 'open', labels: ['stream:of'], repo: 'r' });
   db.readLines('O-1', [{ text: 'Disk stays free', key: 'disk' }, { text: 'Pages load', key: 'pages' }]);
-  db.setTypedProof('O-1', 1, DISK);
+  db.setTypedProof('O-1', 1, { ...DISK, source: { ...DISK.source, command } });
   db.setTypedProof('O-1', 2, DISK);
   const srv = createApi(db, { tracker: local({ db }), lanes, repos: { r: {} }, token: 'made-up', log: () => {} }).listen(0, '127.0.0.1');
   await new Promise(r => srv.once('listening', r));
@@ -33,6 +33,9 @@ async function world() {
   return { db, srv, act, press };
 }
 
+import { pressesOf } from '../src/check-presses.mjs';
+const ended = async db => { for (let i = 0; i < 600 && pressesOf(db).some(r => !r.end); i++) await new Promise(r => setTimeout(r, 10)); };
+
 test('the proof contract lists its six actions, the first four quick, and the question contract lists none', async t => {
   const w = await world();
   t.after(() => w.srv.close());
@@ -46,22 +49,25 @@ test('the proof contract lists its six actions, the first four quick, and the qu
 });
 
 test('Check now and Check and count: accepted, refused in plain words, and pressed twice', async t => {
-  const w = await world();
+  const w = await world('sleep 0.5; printf 42'); // slow enough that the second of two presses always meets the first one's read
   t.after(() => w.srv.close());
-  assert.equal((await w.press('check')).status, 200);
+  assert.equal((await w.press('check')).status, 202, 'answered at once; the read runs in the background');
+  await ended(w.db);
   assert.deepEqual(w.db.checkIns('O-1', 1), [], 'Check now counts for nothing');
   const twice = await Promise.all([w.press('check'), w.press('check')]);
-  assert.deepEqual(twice.map(r => r.status).sort(), [200, 409]);
-  assert.match(twice.find(r => r.status === 409).body.error, /is being read now/);
+  assert.deepEqual(twice.map(r => r.status), [202, 202]);
+  assert.equal(pressesOf(w.db).length, 2, 'two presses at once make one more press, so one read');
+  await ended(w.db);
   await new Promise(r => setTimeout(r, 5)); // a manual and a counted reading never share one millisecond
   const counted = await Promise.all([w.press('check-count'), w.press('check-count')]);
-  assert.deepEqual(counted.map(r => r.status).sort(), [200, 409]);
+  assert.deepEqual(counted.map(r => r.status), [202, 202]);
+  await ended(w.db);
   assert.equal(w.db.checkIns('O-1', 1).length, 1, 'counted once');
   const no = await w.press('check-count');
   assert.equal(no.status, 409);
   assert.match(no.body.error, /proof of line 1 is met/);
   const none = await w.press('check', {}, 'O-1:pages');
-  assert.equal(none.status, 200, 'the other proof reads alone');
+  assert.equal(none.status, 202, 'the other proof reads alone');
 });
 
 test('Mark met needs a reason, is refused for a build session and a met line, and a second press is refused', async t => {

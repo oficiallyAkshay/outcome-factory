@@ -68,3 +68,13 @@ test('only a new write is refused: an edit and another tool are not', () => {
   assert.equal(writeRefusal(save, { ...ticket, id: 'A-2' }), null);
   assert.equal(writeRefusal('mcp__linear__get_issue', ticket), null);
 });
+
+test('a direct write of a new ticket that links a tracker attachment is refused with the branch way named; an edit and a plain ticket are not', () => {
+  const link = 'https://uploads.linear.app/aaaa/bbbb/design.zip';
+  const why = writeRefusal(save, { ...ticket, description: `See ${link}` });
+  assert.match(why, /tracker attachment/);
+  assert.match(why, /branch of a private repository/);
+  assert.match(writeRefusal(save, { ...ticket, links: [{ url: link, title: 'design' }] }), /tracker attachment/);
+  assert.match(writeRefusal(save, ticket), /one ticket door/);
+  assert.equal(writeRefusal(save, { id: 'A-9', description: link }), null, 'an edit of an existing ticket is not refused');
+});

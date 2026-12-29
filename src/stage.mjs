@@ -3,14 +3,18 @@
 // and questions. The stage is a function of both, and stageOf below is the only place it is computed. The stored
 // tickets.stage column is a cache that db.refreshStage writes from it.
 // The tracker never says 'running' or 'waiting': only a run does.
+import { sameClock } from './time.mjs';
 
 // A cancelling run still works until its job stops.
 // One fault, whatever ticket, run or count it names: the text with its numbers and ids taken out.
-export const faultOf = error => String(error ?? '').toLowerCase().replace(/\b[a-z][a-z0-9]*-\d+\b/g, '<id>').replace(/\d+/g, '#').replace(/\s+/g, ' ').trim().slice(0, 300);
+// Two more words of one cause: a commit id (7 to 40 hex characters with a digit; its letters would stay when the digits go) and the
+// follow-on of a broken pipe (its line and every line after it name the file being unpacked when it broke, which changes between reads).
+const BROKEN_PIPE = /[^\n]*\bbroken pipe\b[\s\S]*/i;
+export const faultOf = error => sameClock(error).replace(BROKEN_PIPE, ' broken pipe').toLowerCase().replace(/\b(?=[0-9a-f]*\d)[0-9a-f]{7,40}\b/g, '<sha>').replace(/\b[a-z][a-z0-9]*-\d+\b/g, '<id>').replace(/\d+/g, '#').replace(/\s+/g, ' ').trim().slice(0, 300);
 // Every cause a cancelled run may store in runs.withdrawn_by (db.moveRun's `by`). There is no `other`: a cancel with no cause
 // stores none, and the stops count reads it (docs/reference/stops.md). The last row is the hold codes holdReason (src/router.mjs) returns.
 export const CAUSES = ['heat', 'order', 'pause', 'restart', 'person', 'ended', 'renumbered', 'sign', 'blocker', 'outcome', 'waits', 'moved', 'fix', 'parked', 'settled',
-  'stage', 'tracker', 'intent', 'gate', 'tworepos', 'unknownrepo', 'nojob', 'norepo', 'unfiled', 'kids', 'billing', 'question', 'fixes', 'watch', 'age'];
+  'stage', 'tracker', 'intent', 'gate', 'tworepos', 'unknownrepo', 'nojob', 'norepo', 'unfiled', 'kids', 'billing', 'question', 'fixes', 'watch', 'age', 'appchange'];
 // The withdrawals that are the engine stopping and starting work again: a hot Mac (heat) or work placed ahead of it (order). Every other
 // cause is a hold or a hand-off that keeps the ticket stopped until something changes (a blocker, a question, a stop sign, a pause, a person,
 // a fix, a move), and a run with no recorded cause is not proven churn; none of them counts toward the withdrawn alarm.

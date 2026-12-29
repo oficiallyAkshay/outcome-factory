@@ -104,16 +104,19 @@ test('a paused work stream with slots still reads its proofs', async () => {
   assert.equal(w.db.checkIns('G', 2)[0].value, 0);
 });
 
-test('every due check starts at once; the slots of its stream do not matter', async () => {
+test('due checks take the slots of their stream one at a time', async () => {
   const w = world({ ids: ['G', 'H', 'I'], slots: 1, hold: true, answer: read({ 1: 5, 2: 0 }) });
   await w.pass();
   w.clock.now = T0 + HOUR;
   await w.pass(2);
-  assert.deepEqual(['G', 'H', 'I'].map(id => checks(w.db, id).length), [1, 1, 1], 'one slot, and all three checks run');
-  assert.ok(dueProofs(w.db).every(d => d.run), 'none waits');
-  while (w.waiting.length < 3) await new Promise(ok => setTimeout(ok, 1));
-  w.waiting.splice(0).forEach(ok => ok());
-  await w.c.settle();
+  assert.equal(['G', 'H', 'I'].flatMap(id => checks(w.db, id)).length, 1, 'one slot, one check');
+  assert.equal(dueProofs(w.db).filter(d => !d.run).length, 2, 'two stay pending');
+  for (let n = 0; n < 3; n++) {
+    while (!w.waiting.length) await new Promise(ok => setTimeout(ok, 1));
+    w.waiting.splice(0).forEach(ok => ok());
+    await w.c.settle();
+    await w.c.tick();
+  }
   assert.deepEqual(['G', 'H', 'I'].map(id => w.db.checkIns(id, 1)[0].value), [5, 5, 5]);
 });
 
@@ -231,7 +234,7 @@ test('a due command proof with a number target is run and read by code: no model
   await w.pass();
   w.clock.now = T0 + 5 * MIN;
   await w.pass();
-  assert.equal(checks(w.db).length, 1, 'one proof check run');
+  assert.equal(checks(w.db).length, 0, 'no proof check run: code reads both at once, with no slot');
   assert.deepEqual(w.calls, [], 'no model session read the proofs');
   assert.equal(w.db.checkIns('G', 1)[0].value, 42, 'the number the command printed, with its percent sign');
   assert.equal(w.db.checkIns('G', 2)[0].value, 3);

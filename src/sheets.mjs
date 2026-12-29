@@ -4,7 +4,8 @@
 import { createHash } from 'node:crypto';
 import { runJob } from '../adapters/agent/remote.mjs';
 import { basename } from 'node:path';
-import { checkSheet, SHEET_FIELDS, SHEET_EXTRA } from './needs.mjs';
+import { readFileSync } from 'node:fs';
+import { checkSheet, sheetNames, SHEET_FIELDS, SHEET_EXTRA } from './needs.mjs';
 import { CELL } from './burst.mjs';
 import { sleep } from './time.mjs';
 
@@ -15,6 +16,19 @@ export const ASK_EVERY_MS = 600_000, ASK_LIMIT_MS = 30_000;
 export const ASK_NOW = 'sheets:ask'; // kv: a time (ms) or 1: something changed (settings, a cell turned healthy, a remote call failed), ask at the next tick
 export const NO_FRESH = 'no fresh sheet';
 export const UP_STALE_MS = 900_000; // a cell record that says up, whose health was last read longer ago than this, is not running: the cell tick reads it every minute
+// The oldest build whose sheet counts: the cell version of this engine (cell/VERSION), the first one whose sender runs the five checks.
+export const MIN_BUILD = `cell-${readFileSync(new URL('../cell/VERSION', import.meta.url), 'utf8').trim()}`;
+const parts = v => String(v).split('.').map(n => Number.parseInt(n, 10) || 0);
+// A build is stale when it is `dev` or a cell version older than `min`. A commit hash has no order, so it is never stale.
+export function staleBuild(build, min = MIN_BUILD) {
+  const b = String(build ?? '');
+  if (b === 'dev') return true;
+  if (!b.startsWith('cell-')) return false;
+  const x = parts(b.slice(5)), y = parts(min.replace(/^cell-/, ''));
+  for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) < (y[i] ?? 0);
+  return false;
+}
+export const staleWhy = build => `stale sheet: build ${build} is older than ${MIN_BUILD}`;
 export const alarmKey = machine => `sheet:${machine}`;
 export const REPOS_ALARM = 'sheet:repos';
 
@@ -83,9 +97,24 @@ export function sheetFor(db, machine, ctx, now = db.now()) {
     return r ? { ok: true, sheet: JSON.parse(r.body), sent: true, at: r.at } : ctx.far ? { ok: true, sheet: composed('cell', ctx, { names: ctx.runnerNames ?? null }), sent: false, at: now } : { ok: false, why: NO_FRESH };
   }
   const r = lastSent(db, machine);
-  if (r) return now - r.at <= FRESH_MS ? { ok: true, sheet: JSON.parse(r.body), sent: true, at: r.at } : { ok: false, why: NO_FRESH };
+  if (r) {
+    if (now - r.at > FRESH_MS) return { ok: false, why: NO_FRESH };
+    const sheet = JSON.parse(r.body);
+    return staleBuild(sheet.build) ? { ok: false, stale: true, why: staleWhy(sheet.build) } : { ok: true, sheet, sent: true, at: r.at };
+  }
   if (!ctx.far) return { ok: false, why: NO_FRESH };
   return { ok: true, sheet: composed(machine === OTHER ? OTHER : 'cell', ctx, { names: ctx.runnerNames ?? null }), sent: false, at: now };
+}
+
+// What each place has now: the fixed names of the remote settings (src/needs.mjs hasOf) and what the newest sheet a machine sent says of
+// itself, while that sheet counts (under an hour old, a build that is not stale). The cells have what the newest cell sheet says.
+// So a job that needs the board data or the live engine may go to a machine whose sheet says it has them, and to no other.
+export function farHas(db, remote, now = db?.now?.() ?? Date.now()) {
+  const has = remote?.has ?? {};
+  let rows = []; try { rows = db?.sheetRows?.() ?? []; } catch {}
+  const counts = r => r && r.sent && now - r.at <= FRESH_MS ? (() => { try { const s = JSON.parse(r.body); return staleBuild(s.build) ? null : s; } catch { return null; } })() : null;
+  const add = (list, sheet) => [...new Set([...(list ?? []), ...sheetNames(sheet)])];
+  return { ...has, other: add(has.other, counts(newest(rows, r => r.machine === OTHER))), cells: add(has.cells, counts(newest(rows, r => r.machine.startsWith('cell:')))) };
 }
 
 // A repository key of remoteSlots.repos that names no repository (adapters.repos).
@@ -135,7 +164,31 @@ export async function askSheets(db, ctx, ask) {
   }
   if (!ctx.far) return;
   const cells = (ctx.cells ?? []).filter(c => isUp(c, db.now()) && c.url), ms = ctx.limitMs ?? ASK_LIMIT_MS * 2;
-  await Promise.allSettled([within(one(db, OTHER, undefined, ctx, ask), ms), ...cells.map(c => within(one(db, cellName(c.id), c.url, ctx, ask, c.ref ?? ctx.runner ?? 'cell'), ms))]);
+  await Promise.allSettled([within(one(db, OTHER, undefined, ctx, ask).then(() => updateStale(db, ctx)), ms), ...cells.map(c => within(one(db, cellName(c.id), c.url, ctx, ask, c.ref ?? ctx.runner ?? 'cell'), ms))]);
+}
+
+// A stale sheet of the other Mac (a `dev` build, or older than MIN_BUILD): the engine takes the next step itself. It sends one job to the
+// Mac's own receiver that updates the receiver from current main, and asks for the sheet again. When it cannot send the job, or the next
+// ask after the job (a cycle later) is still stale, it raises one alarm, the hand step: the commands of the cell guide section "Set up a
+// Mac with the five things" and each thing the sheet lacks. A current sheet clears both.
+export const UPDATE_SENT = 'sheets:update'; // kv: the time (ms) of the update job last sent
+export const handKey = `sheet-update:${OTHER}`;
+export const COMMANDS = ['node cell/mac.mjs update --root <folder>', 'node cell/mac.mjs status --root <folder>', 'node cell/client.mjs --at <address> --keychain <service>:<account> sheet'];
+export const UPDATE_JOB = `Update the job receiver of this Mac from current main. Make a fresh clone of the repository main, find the folder this receiver was installed with (its --root), run \`${COMMANDS[0]}\` from the clone, then run \`${COMMANDS[1]}\` and print its line. Change nothing else.`;
+const lacksOf = sheet => Object.entries(sheet.lacks ?? {}).map(([k, v]) => `${k} (${v})`);
+export async function updateStale(db, ctx) {
+  const r = lastSent(db, OTHER), sheet = r ? JSON.parse(r.body) : null;
+  if (!sheet || !staleBuild(sheet.build)) { db.kvDelete?.(UPDATE_SENT); db.clearAlarm?.(handKey); return; }
+  const sent = Number(db.kv(UPDATE_SENT));
+  if (sent && db.now() - sent < ASK_EVERY_MS) return; // the job was sent lately: give the receiver its cycle
+  let why = sent ? 'it was still stale after an update job' : null;
+  if (!sent) {
+    if (typeof ctx.update !== 'function') why = 'the engine has no job runner to send the update through';
+    else try { await ctx.update(UPDATE_JOB); db.kv(UPDATE_SENT, String(db.now())); db.kv(ASK_NOW, '1'); return; } catch (e) { why = `the update job did not run: ${String(e?.message ?? e).slice(0, 150)}`; }
+  }
+  if (db.alarmed(handKey).count) return;
+  const lacks = lacksOf(sheet);
+  db.alarm({ key: handKey, text: `The other Mac's sheet is stale (build ${sheet.build}) and ${why}. Do these on that Mac, from a current checkout, as the cell guide section "Set up a Mac with the five things" says: ${COMMANDS.join('; ')}. It still lacks: ${lacks.length ? lacks.join('; ') : 'nothing named'}.` });
 }
 
 // A cell record is up when it says so and its health was read lately: a record nobody reads any more (the burst is off, Railway

@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { writeLimiter } from '../src/pr-limit.mjs';
 import { guard } from '../cell/receiver/outgoing.mjs';
-import { agentLimit } from '../adapters/agent/gh-shim.mjs';
+import { agentLimit } from '../adapters/agent/write-turn.mjs';
 
 const ENV = { OF_LIMITER_URL: 'http://engine.invalid', OF_LIMITER_TOKEN: 'tok', OF_RUN: 'r1', PATH: '/usr/bin' };
 // The engine's two routes of the limiter, answered from the database.

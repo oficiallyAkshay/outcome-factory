@@ -28,7 +28,7 @@ export const SERVICES = {
     slow: { 'pr.new': { gap: 60_000, max: 4 * 60_000, carry: 3 * 60_000, min: 10_000 } },
     wait: { first: 5 * 60_000, max: 30 * 60_000 },
     // A job that has taken `after` turns in the hour goes behind the others: each turn past that waits `step` ms more, up to `max`.
-    // It is only later, never stopped, and a job's key is `job:<run>:<id>` (adapters/agent/gh-shim.mjs): the run is its crowd.
+    // It is only later, never stopped, and a job's key is `job:<run>:<id>` (cell/receiver/outgoing.mjs): the run is its crowd.
     crowd: { after: 20, step: 2_000, max: 60_000 },
     // When the hour is nearly used, the turns still ahead of the kinds with no pace of their own are given out by kind: a merge asks as
     // if it asked `late` ms earlier than a new pull request, and those than the rest. The rest is only ever
@@ -37,7 +37,7 @@ export const SERVICES = {
   },
 };
 
-import { MINUTE, HOUR } from './time.mjs';
+import { MINUTE, HOUR, clock } from './time.mjs';
 // A turn its run did not take in this time is given up (the run was stopped).
 const TURN_STALE = HOUR;
 // The limiter's tables keep rows this long (its readers look back days, never more).
@@ -150,6 +150,41 @@ const turn = (db, service, r, kind, run, rank = 'normal') => db.tx(() => {
   return go ? null : { kind: 'pace', at };
 });
 
+// The switch of the config, `limiter.enabled`, kept in the database so every process of the engine reads the same one: off takes no
+// paced turn. A wait the service itself asked for by refusing a write holds in both states.
+const SWITCH = 'limiter:enabled';
+// A switch that is off names who, why and, optionally, until when (`limiter.off` in the config), kept beside it. With an end named the
+// limiter comes on at that time. With none it stays off until the config says `true`: no timer, restart or update turns it on. An off
+// the owner ordered is no fault: it raises no alarm and files no ticket; offStatus shows who, why and since when.
+export const OFF = 'limiter:off', OFF_ALARM = 'limiter:off';
+const offOf = db => { try { return db.kvJson(OFF) ?? null; } catch { return null; } };
+export function isEnabled(db) {
+  try {
+    if (db.kvJson(SWITCH) !== false) return true;
+    const o = offOf(db);
+    return !!o && o.until != null && o.until <= db.now();
+  } catch { return true; }
+}
+export function setEnabled(db, on, off = {}) {
+  if (on !== false) { if (db.kvJson(SWITCH) === false || offOf(db)) { db.kvJson(SWITCH, true); db.kvJson(OFF, null); } watchSwitch(db); return; }
+  const now = db.now(), by = String(off.by ?? '').trim() || 'not named', why = String(off.why ?? '').trim() || 'not given';
+  const asked = Date.parse(off.until ?? '');
+  const sig = [by, why, off.until ?? ''].join('|'), o = offOf(db);
+  if (!(o && o.sig === sig)) { // a new line of the config: a new off record
+    db.kvJson(OFF, { by, why, sig, since: now, until: Number.isFinite(asked) ? asked : null });
+  }
+  if (db.kvJson(SWITCH) !== false) db.kvJson(SWITCH, false);
+  watchSwitch(db);
+}
+// What the status shows while the limiter is off: { by, why, since, until|null }; null when it is on.
+export function offStatus(db) {
+  if (isEnabled(db)) return null;
+  const o = offOf(db);
+  return { by: o?.by ?? 'not named', why: o?.why ?? 'not given', since: o?.since ?? null, until: o?.until ?? null };
+}
+// An off the owner ordered raises no alarm; this only clears an alarm an older engine left. Called when the switch moves and by each audit pass.
+export function watchSwitch(db) { db.clearAlarm?.(OFF_ALARM); }
+
 // Before the write: null when this run may go, else { kind: 'wait'|'pace', at, why? } (the caller words the hold).
 // paced: false is a write that takes no turn (an update of what is already there); a shared wait still holds it.
 export function hold(db, service, kind, run, { paced = true, rows = SERVICES, rank = 'normal' } = {}) {
@@ -157,7 +192,12 @@ export function hold(db, service, kind, run, { paced = true, rows = SERVICES, ra
   return db.tx(() => {
     const s = read(db, service), now = db.now();
     mend(r, s, now);
-    if (!s.wait) return paced ? turn(db, service, r, kind, run, rank) : null; // no refusal is on record
+    if (!s.wait) { // no refusal is on record
+      if (!paced) return null;
+      if (isEnabled(db)) return turn(db, service, r, kind, run, rank);
+      record(db, service, kind, 'turn'); // off: it goes at once, and is still counted
+      return null;
+    }
     if (now < s.until) return { kind: 'wait', at: s.until };
     if (s.trial && s.trial.run !== run && now - s.trial.at < TRIAL_STALE) return { kind: 'wait', at: now + LOOK, why: 'another run tries first' };
     write(db, service, { ...s, trial: { run, at: now } });

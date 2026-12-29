@@ -11,6 +11,7 @@ import { http } from '../outbound.mjs';
 import { asksLook } from '../../src/roles.mjs';
 import { auditTitle } from '../../src/audit-shape.mjs';
 import { knownRepo } from '../../src/repo-key.mjs';
+import { clock } from '../../src/time.mjs';
 
 export const ADAPTER_STAGES = ['alpha', 'stable'];
 export const MAX_ADAPTER_LINES = 250; // an adapter longer than this has tracker-neutral code that belongs here
@@ -163,7 +164,7 @@ export function limitedClient({ name, url, headers = {}, fetchImpl = (u, i) => h
   probe = null, probeMs = 60_000, reserve = 0, isWrite = (body, o) => (o.method ?? 'POST') !== 'GET', kindOf = (body, o) => `${o.method ?? 'POST'} ${o.path || '/'}`.replace(/\d+/g, '#').split('?')[0],
   counter = callCounter(now), onAnswer = () => {} }) {
   const limit = { remaining: null, reset: null, retryAt: null, okAt: null, probedAt: 0 };
-  const limited = (at = limit.retryAt, why = 'rate limit') => Object.assign(new Error(`${name}: ${why}, retry at ${new Date(at).toISOString()}`), { retryAt: at, tracker: name });
+  const limited = (at = limit.retryAt, why = 'rate limit') => Object.assign(new Error(`${name}: ${why}, retry at ${clock(at, { now: now() })}`), { retryAt: at, tracker: name });
   const low = () => limit.remaining !== null && limit.reset > now();
   async function send(body, { path = '', method = 'POST' } = {}) {
     counter.add(kindOf(body, { path, method }));
@@ -448,7 +449,7 @@ export async function pushStages({ db, name, out, intentOut = {}, pushFrom = 'no
     if (statusKey(status) !== statusKey(out.done) && ((db.ticket(id) && signOf(db.ticket(id), x => db.ticket(x), x => db.children(x))) || (!owned && await inBacklog?.(id)))) { if (!owned) owe(id); return false; }
     const wrote = await writeStatus({ db, moveTo, comment, id, status, cause: why.cause ?? 'stage', by: why.by, text: why.text, ref: why.ref, current: now, stopped: out.stopped });
     if (wrote === 'kept' || wrote === 'refused') { db.kvDelete(`${name}:last:${id}`); return true; }
-    db.kv(`${name}:last:${id}`, wrote ? statusKey(status) : ''); // the tracker already reads it as closed, or the write was not sent (one alarm)
+    db.kvJson(`${name}:last:${id}`, wrote ? statusKey(status) : ''); // the tracker already reads it as closed, or the write was not sent (one alarm)
     if (!wrote) db.addEntry({ ticket: id, kind: 'finding', key: `nostate:${scopeOf(id)}:${status}`, body: { error: `${name}: team ${scopeOf(id)} has no workflow state "${status}": map it in states.out` } });
     else if (read) apply(id, await read(id));
     return true;
@@ -469,7 +470,7 @@ export async function pushStages({ db, name, out, intentOut = {}, pushFrom = 'no
       } else if (out[e.body.stage]) {
         // A status equal to the last one pushed for this ticket reads and writes nothing (a waiting-to-running flip maps to In Progress again).
         const to = out[e.body.stage];
-        if (statusKey(to) !== statusKey(out.done) && db.kv(`${name}:last:${e.ticket}`) === statusKey(to)) { keep(e.seq); continue; }
+        if (statusKey(to) !== statusKey(out.done) && db.kvJson(`${name}:last:${e.ticket}`) === statusKey(to)) { keep(e.seq); continue; }
         await move(e.ticket, to);
       }
     } catch (err) {

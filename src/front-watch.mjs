@@ -40,10 +40,11 @@ export function watchFront({ start, alarm, now = Date.now, wait = sleep, stopped
 }
 
 // One live reading from the front process. It is kept; a bad one raises one alarm and ends the front process, which the watcher then
-// starts again. The change stays on.
+// starts again. The change goes off at the first difference, so the engine answers every read again.
 export function keepReading({ guard, alarm, kill }, r) {
   guard.reading('reader', { ok: r.ok, detail: r.detail, each: true });
   if (r.ok) return false;
+  guard.turnOff('reader');
   alarm({ key: 'trial:reader', text: `the front process restarted after a bad reading: ${r.detail}` });
   try { kill(); } catch { /* it is gone already */ }
   return true;

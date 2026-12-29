@@ -10,7 +10,7 @@ import { open } from '../src/db.mjs';
 import { createApi } from '../src/api.mjs';
 import { loadConfig } from '../src/config.mjs';
 import { remoteOf } from '../adapters/agent/remote.mjs';
-import { applyCounts, setCounts, checkThreeCounts, rowsOf, EDIT_ALARM } from '../src/slot-counts.mjs';
+import { applyCounts, setCounts, checkThreeCounts, usedCounts, rowsOf, EDIT_ALARM } from '../src/slot-counts.mjs';
 import { LIMIT } from '../src/burst.mjs';
 
 const CONFIG = { slots: 6, lanes: [{ id: 'side', slots: 99 }, { id: 'rest', catchAll: true, slots: 0 }], adapters: { agent: { remoteSlots: { cmd: ['runner'], slots: 2, repos: ['priv'] }, burst: { cells: 3, maxCells: 8 } } } };
@@ -181,4 +181,60 @@ test('slots check --three-counts prints 0 on a clean board and 1 for each plante
   assert.equal(checkThreeCounts(s.db, { ...used, 'this-mac': 6 }), 3, 'a total written after the conversion');
   s.db.slotAdd({ name: 'spare', old: null, value: 1, source: 'command' });
   assert.equal(checkThreeCounts(s.db, { ...used, 'this-mac': 6 }), 4, 'a name that is none of the three');
+});
+
+test('slots check reads 0 when a railway seed came before the old total rows and the switch', () => {
+  const s = setup();
+  s.db.slotAdd({ name: 'railway', old: null, value: 2, source: 'first start' });
+  s.db.slotAdd({ name: 'total', old: null, value: 6, source: 'first start' });
+  s.db.slotAdd({ name: 'other-mac', old: null, value: 2, source: 'first start' });
+  s.db.slotAdd({ name: 'total', old: 6, value: 7, source: 'command' });
+  s.db.slotAdd({ name: 'production-mac', old: null, value: 3, source: 'first start' });
+  s.db.slotAdd({ name: 'this-mac', old: null, value: 4, source: 'first start' });
+  assert.equal(checkThreeCounts(s.db, { 'production-mac': 3, railway: 2, 'this-mac': 4 }), 0);
+  s.db.slotAdd({ name: 'other-mac', old: 2, value: 3, source: 'command' });
+  assert.equal(checkThreeCounts(s.db, { 'production-mac': 3, railway: 2, 'this-mac': 4 }), 1, 'an old row after the switch');
+});
+
+test('slots check --counts is a second name for --three-counts', () => {
+  const s = setup(), bin = fileURLToPath(new URL('../bin/of.mjs', import.meta.url));
+  const out = execFileSync('node', [bin, '--config', s.file, 'slots', 'check', '--counts'], { env: { ...process.env, OF_HOME: s.dir }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  assert.equal(out.trim(), '1');
+});
+
+// The live row history: railway seeded first, then old total and share rows, then the switch to the three counts.
+const liveHistory = db => {
+  const add = (name, old, value, source) => db.slotAdd({ name, old, value, source });
+  add('total', null, 6, 'first start'); add('other-mac', null, 2, 'first start');
+  add('railway', null, 3, 'first start');
+  for (let i = 0; i < 11; i++) add(i % 2 ? 'other-mac' : 'total', i % 2 ? 2 + (i >> 1) : 6 + (i >> 1), i % 2 ? 3 + (i >> 1) : 7 + (i >> 1), 'command');
+  add('production-mac', null, 3, 'first start'); add('this-mac', null, 4, 'first start');
+};
+
+test('three counts: the old total and share rows before the switch are history, not faults', () => {
+  const s = setup();
+  liveHistory(s.db);
+  assert.equal(checkThreeCounts(s.db, { 'production-mac': 3, railway: 3, 'this-mac': 4 }), 0);
+});
+
+test('three counts: an old total row after a production-mac row is one fault', () => {
+  const s = setup();
+  liveHistory(s.db);
+  s.db.slotAdd({ name: 'total', old: 9, value: 10, source: 'command' });
+  assert.equal(checkThreeCounts(s.db, { 'production-mac': 3, railway: 3, 'this-mac': 4 }), 1);
+});
+
+test('three counts: a heat-cut this-mac still reads 0 (the stored counts are compared, not a cut value)', () => {
+  const s = setup();
+  liveHistory(s.db);
+  const layout = { cap: 7, total: 5 }; // the lanes sum below the shared count: the layout total is lower than the stored sum
+  const used = usedCounts(s.db, layout, { slots: 3 }, { cells: 3 });
+  assert.deepEqual(used, { 'this-mac': 4, 'production-mac': 3, railway: 3 });
+  assert.equal(checkThreeCounts(s.db, used), 0);
+});
+
+test('three counts: a used count that differs from the record by 1 is one fault', () => {
+  const s = setup();
+  liveHistory(s.db);
+  assert.equal(checkThreeCounts(s.db, { 'production-mac': 3, railway: 3, 'this-mac': 5 }), 1);
 });

@@ -1,8 +1,7 @@
-// The landing of a ticket's work. The agent that wrote the change also pushes it, opens its pull request, fixes red checks, settles a
-// conflict and merges, with no line. While its checks run it ends its turn, the run holds no slot, and the engine starts it again
-// at GitHub's message (`landWait`): in the same session where that can go on, else in a new one. The engine starts the agent, reads the
-// result (`landingState`) and starts the agent again when the work is not on main yet (`landingFault`). This file holds the texts the
-// agent gets and that read. A run that began under an older runbook meets the same rules: its steps `github.push` and `github.pr.open`
+// The landing of a ticket's work. The agent that wrote the change also pushes it, opens its pull request, waits for its checks, fixes red
+// checks, settles a conflict and merges, and keeps its slot until the merge. The engine starts an agent again, on the same branch with the
+// state of the pull request, only when the agent's process is lost or it ends its turn before the merge (`landWait`, `landingState`,
+// `landingFault`). This file holds the texts the agent gets and that read. A run that began under an older runbook meets the same rules: its steps `github.push` and `github.pr.open`
 // do nothing, and its merge wait sends the work back to the agent with the landing text (src/steps.mjs).
 import { backoff } from './until.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
@@ -62,18 +61,20 @@ const PAGE_FIRST = 'First look at your own change: when it touches a page, a sty
 
 const PROTECTED = paths => `Protected paths: ${paths.join(', ')}. Only the owner can let a change to one of them out. When a push is refused for one, or your change touches one and you run on another machine, do this and nothing else: commit (on another machine also push the branch, as you are told there), open no pull request, do not take the lines out, and end with your RESULT line. The engine asks him and starts you again with his answer. When you have his yes for these lines, land them as below.`;
 
-// Step 3 of the text. No agent waits for checks: a waiting agent holds a slot and does nothing. Where its session cannot go on (another
-// machine, an agent with no resume), a new one starts with the state of the pull request and this text.
-const WAIT = `3. Do not wait for the checks and do not read them. After each push, and after each check you start again, end your turn at once with RESULT: {"status":"waiting","waitsFor":"${MERGE_WAIT}","result":"<what you pushed>"}. The engine turns on auto-merge where the repository allows it, so GitHub merges the pull request once its checks pass; do not turn it on or off yourself. The engine hears from GitHub when the checks end, starts you again and says what they gave, also when the pull request is in conflict, merged or closed. Leave nothing you need uncommitted.`;
+// Step 3 of the text. The agent keeps its pull request and its slot until the merge: it waits for the checks with a command that returns
+// when a check changes, acts on the first failed job, and merges itself. A new agent starts only when its process is lost.
+// Sent back to an agent that ends its turn for its checks: the pull request is its own until the merge.
+export const KEEP_ON_PR = 'You ended your turn while your pull request is not merged. Stay on it: wait for its checks with `gh pr checks <number> --watch --fail-fast`, fix a failed job, take main in on a conflict and merge it yourself with `gh pr merge`. End your turn only when it is merged or you are blocked on something you cannot do.';
+const WAIT = `3. Wait for its checks yourself, and keep going until the pull request is merged. Use a command that returns when a check changes, such as \`gh pr checks <number> --watch --fail-fast\`, so the wait costs few tokens and is not cut as silent; run it again after each return. The time GitHub holds a job in its queue is not counted against the time limit of this step. Act on the first failed job, not when the whole run ends. You end your turn only when the pull request is merged, or when you are blocked on something you cannot do. Leave nothing you need uncommitted.`;
 export const LAND = ({ branch, outcome = null, fault = false, page = false, guarded = [] } = {}) => `${LAND_MARK}. The work is finished only when its pull request is merged. Nobody else does any part of this, and you wait for no turn: go through these steps now, whatever other pull requests do. Where other text says that the engine pushes, opens the pull request or merges, this text wins.${page ? `\n${PAGE_FIRST}` : ''}${guarded.length ? `\n${PROTECTED(guarded)}` : ''}
 1. Bring in the newest main before each push, so a conflict shows here and not at the merge: \`git fetch origin\`, then \`git merge origin/main\` (never a rebase). Then push: \`git push origin HEAD:${branch}\`. A push that is refused says why: fix that, commit and push again. Never skip a hook (no --no-verify) and never force a push.
 2. Open the pull request with \`gh pr create\`, or update the open one of this branch with \`gh pr edit\`. Its body says in plain words what changed, and holds the line \`Kind: fix\` or \`Kind: feature\` (the same as "prKind" of your RESULT). A feature also has these lines, each on one line: \`Title:\`, \`Note:\` and \`Picture:\`, or only \`No note: <why>\` when a developer alone feels it.${outcome ? ` A feature with a note also has the line \`Outcome: ${outcome}\`.` : ''}${fault ? ' Say in the body that the ticket stays open until the fault is shown gone. The change must hold the test that reproduces the cause before you merge it, and "faultTest" of your RESULT names it.' : ''} When you made screenshots or a list of differences from a mock, the body shows them too. Name no ticket and nothing private: write the body in a file outside the repository, run \`git hook run commit-msg -- <file>\` (the screen of your commit messages), take out what it refuses, and give that file with --body-file. When the ticket names an open pull request to go on with, merge its branch into yours, open your own and close that one with a comment that names yours.
 ${WAIT}
-4. A red check: read its failing log (\`gh run view <run> --log-failed\`), fix the cause, run only the test files of the files you changed, commit, push and go on from step 3. A job that was cancelled, or failed for a cause outside your change, runs again once with \`gh run rerun <run> --failed\`. Close and reopen the pull request when a required check never starts.
+4. A red check: read its failing log (\`gh run view <run> --log-failed\`), fix the cause, run only the test files of the files you changed, commit, push and go on from step 3. A job that was cut at its time limit, cancelled, or failed for a cause outside your change runs again once with \`gh run rerun <run> --failed\`; when it is cut again, find why it is slow. A check that fails on main too is not yours: say so in a comment on the pull request, wait for main, and do not fix main in this pull request. Close and reopen the pull request when a required check never starts.
 5. A conflict: ${MERGE_TEXT}, resolve it so both sides keep their intent, commit, push and go on from step 3.
-6. Every check of your newest commit has ended, none failed, and GitHub has not merged it: \`gh pr merge <number> --squash --match-head-commit <that commit>\` (another method only when the repository refuses a squash). Then \`gh pr view <number> --json state\` must say MERGED. When it does not, read why and go on from the step that fits.
+6. Every check of your newest commit has ended and none failed: merge it yourself with \`gh pr merge <number> --squash --match-head-commit <that commit>\` (another method only when the repository refuses a squash). Do not turn on auto-merge. Then \`gh pr view <number> --json state\` must say MERGED. When it does not, read why and go on from the step that fits.
 7. When main already holds the work, merge origin/main into the branch and take the side of main where they differ, push, and close the pull request with a comment that says main holds the work.
-Read GitHub only with the plain \`gh\` command, with no token of your own: it uses the shared read keys where the machine has them. When GitHub says its rate limit is spent, wait for the reset time it names and try again. When a check fails in seconds with a notice about the Actions budget, end your turn with the waiting RESULT of step 3.
+Read GitHub only with the plain \`gh\` command, with no token of your own: it uses the shared read keys where the machine has them. When GitHub says its rate limit is spent, wait for the reset time it names and try again. When a check fails in seconds with a notice about the Actions budget, it ran no step: end blocked and name the notice.
 End with "done" only when the pull request says MERGED, when it is closed because main holds the work, or when there was nothing to change. ${LAND_END}`;
 
 // Asked once after auto-merge merged the work of an agent that had only ended its turn for the checks.
@@ -152,6 +153,12 @@ export const mergesOf = (db, id) => db.runsOf(id).flatMap(r => db.eventsKeyed(`e
 // A merged pull request stays merged, and its head and branch stay: once a run has seen one, no later read of the run asks for it again.
 export const SEEN_MERGED = 'seenmerged:';
 
+// git's words for two histories with no commit in common.
+const NO_BASE = /no merge base/i;
+// Does the record of the run say its pull request merged: the engine noted the merge, a look saw it merged, or GitHub told of its merge?
+const mergeRecorded = (db, run, ticket) => db.eventsKeyed(`engine:merged:${run}:`).length > 0 || db.meta(`${SEEN_MERGED}${run}`) !== null
+  || db.eventsOf([ticket], 0).some(e => e.type === 'pr.merged' && db.pr(run) !== null && e.payload?.number === db.pr(run));
+
 // Where the work of a run is: { on, pr?, p?, branch }.
 //   merged   its pull request is merged and the branch holds nothing newer
 //   nothing  no pull request is open and the branch adds nothing to main
@@ -164,7 +171,15 @@ export async function landingState({ db, run, ticket, outputs, step, adapters, c
   const branch = branchOf(ticket, outputs, step, adapters.agent?.branchPrefix), had = db.pr(run);
   if (adapters.githubFor && !ticket.repo && had === null) return { on: 'nothing', branch };
   const hub = hubFor(adapters, ticket), at = { branch, base: step?.base, cwd: step?.cwd, ticket: ticket.id };
-  const differs = async () => (await hub?.changed?.(at)) !== false;
+  // A branch that shares no history with main (the repository was replaced by a new one of the same name) cannot be compared. When the run's
+  // record says its pull request merged, main holds the work: nothing differs. Otherwise no try can clear it: the step ends with its cause.
+  const differs = async () => {
+    try { return (await hub?.changed?.(at)) !== false; } catch (e) {
+      if (!NO_BASE.test([e?.message, e?.stderr, e?.err].join('\n'))) throw e;
+      if (mergeRecorded(db, run, ticket.id)) return false;
+      throw Object.assign(new Error(`the branch ${branch} shares no history with main of ${hub?.slug ?? 'the repository'}: the repository was replaced by a new one of the same name, and no pull request of this run is recorded as merged, so the landing cannot be read`), { kind: 'fatal', final: true, faultCause: 'replaced-repo' });
+    }
+  };
   const read = async n => {
     const from = n === had ? hubFor(adapters, ticket, run) : hub, slug = from.slug ?? null;
     const seen = JSON.parse(db.meta(`${SEEN_MERGED}${run}`) ?? 'null');

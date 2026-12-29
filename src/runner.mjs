@@ -6,7 +6,7 @@ import { assertValid } from './schema.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { readFileSync } from 'node:fs';
 import { basename, dirname } from 'node:path';
-import { isDesign, designFaults, briefFaults, boardFaults, hashesOf, stepsLine, ASK_DESIGN, designJobFor, landsChecked, lookOwed, designYes } from './design-gate.mjs';
+import { isDesign, designFaults, briefFaults, boardFaults, hashesOf, stepsLine, ASK_DESIGN, ASK_EARLY, designJobFor, landsChecked, lookOwed, designYes } from './design-gate.mjs';
 import { jobUntaken, UNTAKEN } from './router.mjs';
 import { layoutOf } from './lanes.mjs';
 import { readLook, routable } from './look-route.mjs';
@@ -15,14 +15,14 @@ import { pictured, unpictured, unpaired, stitched, doubtful, dropCode, lookFault
 import { findingsOf, pickQuestion, filePicks, picksOf, pickGated, pickRequired, declaresNoFindings, cutFindings, mendFindings, CUT_BACK, backList, heldWord, withdrawnOf, keepHeld, CHOICES } from './picks.mjs';
 import { aboutLook, pushAnswer, takeInstructions, giveInstructions, raise, classOf, answerInstruction, titled, titleFaults, readingFaults, ASK_TITLE, sendBack, answeredAsks, pickedBefore, asksWhichFixes, pickClosed, wroteOn } from './questions.mjs';
 import { httpError } from './http-error.mjs';
-import { choiceFaults, pairFaults, askAgain, isThing, reportFaults, settledFaults, askSettled, engineActs, askEngineAct, skipsCheck, SKIP_BACK } from './choice-rules.mjs';
+import { choiceFaults, pairFaults, askAgain, isThing, reportFaults, settledFaults, askSettled, engineActs, askEngineAct, machineStepAsk, skipsCheck, SKIP_BACK } from './choice-rules.mjs';
 import { typeOfPage, keepPage, PAGE_BACK, PAGE_BYTES, pageLack, PAGE_ASK, changedHtml } from './pages.mjs';
 import { run as outboundRun } from '../adapters/outbound.mjs';
 import { sleep } from './time.mjs';
 import { previewLack } from './preview.mjs';
 import { isDocument, keepDocument, documentsOf, lostDocument, textOf } from './documents.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
-import { landingText, landsLater, landerOf, holdLanding, endLandWait, landWait, onlyLands, MERGE_WAIT, LAND_MARK, SEEN_MERGED, AFTER_ROUNDS } from './landing.mjs';
+import { KEEP_ON_PR, landingText, landsLater, landerOf, holdLanding, endLandWait, landWait, onlyLands, MERGE_WAIT, LAND_MARK, SEEN_MERGED, AFTER_ROUNDS } from './landing.mjs';
 import { deleteLeftovers } from './leftover-branches.mjs';
 import { leavePlace, isAway, placeOf, movedHere } from '../adapters/agent/cells.mjs';
 import { REMOTE_GRACE, REWRITE_WHY } from '../adapters/agent/remote.mjs';
@@ -41,7 +41,7 @@ import { createHash } from 'node:crypto';
 import { seenAsk, seenFaults, hasMock, SEEN_BACK } from './seen-build.mjs';
 import { needsOwner } from './build-findings.mjs';
 import { recordFailedStep, recordFault } from './fault-record.mjs';
-import { ownerClass, OWNER_STOP, handledSince, recordFail, recordHandled, retryText, isVerdict, sameFails, SAME_SHAPE_FAILS } from './step-fails.mjs';
+import { ownerClass, OWNER_STOP, handledSince, heldUntil, recordFail, recordHandled, retryText, isVerdict, sameFails, SAME_SHAPE_FAILS } from './step-fails.mjs';
 import { diagnose, fileFix, retryTag, retryInstruction, shapeCause } from './diagnose.mjs';
 import { releaseAsk, releaseCame } from './release-wait.mjs';
 import { time, question, event, backoff as capped } from './until.mjs';
@@ -225,9 +225,10 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           db.setStep(run, sid, 'waiting', { ended: true, settled: true, thing: t, reason: why, until: { kind: 'ticket', ticket: t.id } });
           return { state: 'waiting', step: sid };
         }
-        if (!t || t.type === 'time') {
-          const q = { text: `${ticket.id} waited for time to pass. Is a step of yours missing?`.slice(0, 120), body: `A ticket no longer waits for time. This run did, and said: ${why.slice(0, 700)}. If a person or a setup step is missing, answer with what it is: any answer but "Nothing missing" sends the agent back to do the work, with your words. Answer "Nothing missing" when time was all it needed: the run then ends done and the line's proof reads the rest.`,
-            choices: [{ label: 'Nothing missing', description: 'The run ends done. The line\'s proof reads what is left.' }, { label: 'A step is missing', description: 'The run goes on: the agent runs this step again with your words, and does not wait for time again.' }], suggestion: 'Nothing missing', evidence: [why.slice(0, 500)], class: 'owner', needsOwner: true };
+        // A wait whose words name a hand step of his (his yes, approval, sign-in) asks him once with the real question. Any other wait
+        // (a machine, a file, a count) ends done by rule, and the line's proof reads the rest: no question with one choice or a stock one.
+        if ((!t || t.type === 'time') && namesOwner(why)) {
+          const q = ownerQuestion(why, ticket.id);
           const round = await raise(db, ticket.id, { need: { kind: 'step', step: sid }, ...q }, adapters, rules);
           db.setStep(run, sid, 'waiting', { ended: true, settled: true, asked: round, question: q.text, reason: why, until: question(ticket.id, round) });
           return { state: 'waiting', step: sid, asked: round };
@@ -248,7 +249,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
     }
     // The once-only send-backs of this try (src/diagnose.mjs retryTag): each "Try again" of the owner gives them once more.
     const at = `${run}:${sid}${retryTag(db, ticket.id, run, sid)}`;
-    const ctx = { db, run, ticket, outputs, key: `${run}/${sid}`, step: { ...step.with, ...step } };
+    const ctx = { db, run, ticket, outputs, runbook, key: `${run}/${sid}`, step: { ...step.with, ...step } };
     // The agent before it landed the change as far as its checks: the run waits for them at the check of the landing, with no agent.
     if (!scope && step.kind === 'agent' && onlyLands(step) && landWait(db, run)) { db.setStep(run, sid, 'done', { skipped: true }); outputs[step.id] = { skipped: true }; continue; }
     // A step with `when` runs only when that code check says yes; else it is done with nothing to give.
@@ -337,6 +338,12 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
     // does not withdraw, is asked as first given. A question with a choice the held set lacks is a new question: nothing is added.
     const memo = { choices: null };
     const choicesHeld = () => memo.choices ?? (e => (e?.body?.note ? JSON.parse(e.body.note).choices ?? null : null))(db.entries(ticket.id, 'instruction').findLast(x => x.key === `ask-split:${at}` || x.key?.startsWith(`ask-pictures:${at}:`)));
+    // A new run (placed again, handed to another machine or withdrawn) of a step the ticket holds waits out the hold the retry rule wrote:
+    // the wait is the ticket's and the step's, not the run's, so no place and no handoff starts the step before it ends.
+    if (!prior && step.kind === 'agent') {
+      const at = heldUntil(db, ticket.id, sid, DEFAULT_POLICY.recheck);
+      if (at > db.now()) { db.setStep(run, sid, 'waiting', { held: 'hold', until: time(at) }); return { state: 'waiting', step: sid, retryAt: at }; }
+    }
     const refuse = (key, text, extra = {}) => db.addEntry({ ticket: ticket.id, kind: 'instruction', key, body: { text, ...sessionOf(db, ticket.id, run, step.id), ...extra } });
     // Each redo of this run (a conflict or failed checks sends the build again) opens its once-only send-backs of the answer's shape again
     // (as src/end-checks.mjs undoneBack does): a send-back used up by an earlier round never stops the redo's own fault. Redos are bounded.
@@ -452,6 +459,8 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
       } catch (e) {
         if (isLocalFault(e)) throw e;
         noteProof(db, ticket, `${run}:${step.id}`, e?.proof);
+        // The sign-in check set this step waiting on the question of its app (src/sign-in-live.mjs): no failed try.
+        if (e?.signedOut && step.kind === 'agent') return { state: 'waiting', step: sid };
         // The agent ends behind other tickets: they become its blockers, in the tracker and on the board, and the run is withdrawn,
         // so the ticket reads ready, held by them, and its next run carries on from this branch. Nothing is asked.
         // The agent waits for a condition, not for tickets (src/quiet-wait.mjs): this run alone is held and looks again by itself.
@@ -474,6 +483,8 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         // The agent waits for its checks: the run goes on to the check of the landing, which starts it again to finish when
         // GitHub says that something ended (src/landing.mjs). One whose text said nothing of landing gets it at the first look.
         if (e?.waiting?.condition === MERGE_WAIT && step.kind === 'agent' && !scope && landsLater(runbook, step)) {
+          // The agent takes its pull request through to the merge and keeps its slot: one that ends its turn for the checks is sent back once, in the same session.
+          if (lands && refuse(`wait-merge:${at}${redoTag()}`, KEEP_ON_PR)) continue;
           const o = { status: 'done', result: String(e.waiting.reason ?? ''), landing: true };
           if (lands) holdLanding(db, run);
           // The agent did what it was told as far as its checks. Left as not given, a send-back for checks that failed at an older commit led
@@ -1018,6 +1029,12 @@ async function askBlocked(db, e, { run, sid, at, step, ticket, adapters, rules, 
   // A plain word stays a plain word: the choice rules let a "Yes" / "No" pair go without descriptions.
   q.choices = shown.map((c, i) => (typeof given[i] === 'string' ? given[i] : { label: c.label, ...(c.description ? { description: c.description } : {}), ...(c.undoable === true ? { undoable: true } : {}), ...(c.needsOwner === true ? { needsOwner: true } : {}), ...(c.image ? { image: c.image } : {}), ...(c.images ? { images: c.images } : {}) }));
   const attachments = [...new Map([...attached.filter(a => !gone.has(a.name)), ...shown.flatMap(c => [c.picture, ...(c.pictures ?? [])]).filter(Boolean)].map(a => [`${a.hash}:${a.name}`, a])).values()];
+  // A question of class other whose only call is a run again, or a step on the engine machine, is never posted: it ends as a failed
+  // step, which the retry rule runs again and records as a stepfail entry (src/step-fails.mjs, src/choice-rules.mjs machineStepAsk).
+  if (step.kind === 'agent' && classOf(q.class, rules.classes) === 'other' && !q.picks && !q.screen && !q.approval && !q.cap && !q.watch && !engineActs(q).length && machineStepAsk(q)) {
+    const reason = String(q.text).slice(0, 1500);
+    return failStep(db, run, sid, Object.assign(new Error(`the blocked agent asked the owner for a run again or a step on the engine machine: ${reason}`), { kind: 'fatal', shape: true, failed: { reason, tried: 'nothing more on this machine', suggestion: String(q.suggestion ?? '').slice(0, 500) } }), rules.classes);
+  }
   // A question needs a recommendation and its evidence (ask refuses a bare one). A blocked agent without them gets
   // one retry that says what is missing; a second bare question fails the step with that reason.
   const lacks = [!q.suggestion && 'a recommendation', !(Array.isArray(q.evidence) ? q.evidence.length : q.evidence) && 'its evidence'].filter(Boolean).join(' and ');
@@ -1122,7 +1139,7 @@ async function askBlocked(db, e, { run, sid, at, step, ticket, adapters, rules, 
         : null;
       if (back) return back;
       const sent = db.entries(ticket.id, 'instruction').filter(x => x.key?.startsWith(`ask-design:${at}:`)).length;
-      if (sent < 2 && refuse(`ask-design:${at}:${sent}`, ASK_DESIGN(missing, q.text))) return AGAIN;
+      if (sent < 2 && refuse(`ask-design:${at}:${sent}`, step.id === 'ask' ? ASK_DESIGN(missing, q.text) : ASK_EARLY(q.text))) return AGAIN;
       return failStep(db, run, sid, Object.assign(new Error(`the design question was refused: ${missing.join('; ')}`), { kind: 'fatal', shape: true }), rules.classes);
     }
     q.body = [q.body, stepsLine(outputs, runbook)].filter(Boolean).join('\n');

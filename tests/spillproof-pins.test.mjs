@@ -220,3 +220,34 @@ test('a repository whose settings hide the merge methods still merges its pin pu
   assert.deepEqual(seen, []);
   assert.ok(tried.includes('--squash'), tried.join(' | '));
 });
+
+test('a refusal worded "rebase merging is not allowed" on the auto-merge call still falls back to the next method', async () => {
+  const f = fake({ 'ci.yml': wf(OLD) }); const inner = f.kernel.gh; const tried = [];
+  f.kernel.gh = async (args, o) => {
+    if (args[0] === 'pr' && args[1] === 'merge') {
+      tried.push(args.filter(a => /^--(rebase|squash|merge|auto)$/.test(a)).join(' '));
+      if (args.includes('--rebase')) throw new Error('gh exited 1: GraphQL: Merge method rebase merging is not allowed on this repository (enablePullRequestAutoMerge)');
+    }
+    return inner(args, o);
+  };
+  const seen = []; await pinOne('o/R', rel, f.kernel, undefined, r => seen.push(r));
+  assert.deepEqual(seen, []);
+  assert.ok(tried.some(t => t.includes('--squash')), tried.join(' | '));
+});
+
+test('an old armed pin pull request is read: behind is updated, in conflict is closed, other states are named', async () => {
+  const run = async st => {
+    const f = fake({ 'ci.yml': wf(OLD) }, { prs: [{ number: 6, created_at: new Date(Date.now() - 3 * 3_600_000).toISOString() }] }); const inner = f.kernel.gh;
+    f.kernel.gh = async args => { if (args[0] === 'pr' && args[1] === 'view') return JSON.stringify({ mergeStateStatus: st }); return inner(args); };
+    const seen = []; const state = await pinOne('o/R', rel, f.kernel, undefined, r => seen.push(r));
+    return { f, seen, state };
+  };
+  let r = await run('BEHIND');
+  assert.ok(r.f.calls.some(a => a[1] === 'update-branch')); assert.match(r.seen[0], /behind its base/);
+  r = await run('DIRTY');
+  assert.ok(r.f.calls.some(a => a[1] === 'close' && a.includes('--delete-branch'))); assert.match(r.seen[0], /conflict/);
+  r = await run('BLOCKED');
+  assert.match(r.seen[0], /BLOCKED/); assert.equal(r.state, 'open');
+  r = await run('CLEAN');
+  assert.ok(r.f.calls.some(a => a[1] === 'merge' && !a.includes('--auto'))); assert.equal(r.seen.length, 0); assert.equal(r.state, 'pending');
+});

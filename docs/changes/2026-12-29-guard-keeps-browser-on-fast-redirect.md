@@ -1,0 +1,1 @@
+The write guard no longer ends the worker browser when a page moves on before its response is rewritten, so a fast redirect during the sign-in with Google keeps the browser up and the Google login is taken out.

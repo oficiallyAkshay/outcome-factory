@@ -4,7 +4,7 @@ import { resolve as resolvePath, join } from 'node:path';
 import { existsSync } from 'node:fs';
 // The built-in code steps and wait checks that runbooks name. A config may add its own module of steps.
 import { exec } from '../adapters/exec.mjs';
-import { takenOutBack, raise, titled as split, titleFaults, readingFaults, ASK_TITLE, titleBody, ruling, sendBack, answeredAsks, pickedYes, reviewYes, approvedLook, pickedBefore, asksWhichFixes, askedWords, readWords, readLookWords, ownerRedoKey } from './questions.mjs';
+import { takenOutBack, raise, titled as split, titleFaults, readingFaults, ASK_TITLE, titleBody, ruling, sendBack, answeredAsks, ordersOwed, pickedYes, reviewYes, approvedLook, pickedBefore, asksWhichFixes, askedWords, readWords, readLookWords, ownerRedoKey } from './questions.mjs';
 import { askChildFindings, unaskedFindings, leftOutParts, OPEN_BACK, missingOf } from './build-findings.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { refuseCut } from './runner.mjs';
@@ -31,11 +31,11 @@ import { recordPull } from './pull-record.mjs';
 import { finishedLines, gapLines, gapsOnly, GAPS } from './router.mjs';
 import { ended } from './board-facts.mjs';
 import { handledSince } from './step-fails.mjs';
-import { isFaultFix, testAnswer, watchFix } from './fault-watch.mjs';
+import { isFaultFix, testAnswer, watchFix, LANDING_LOOK_MS } from './fault-watch.mjs';
 import { faultTestFault } from '../adapters/agent/result.mjs';
 import { closeOutcome, capDecision, reviewRounds, lineReviewKey, tickMet, REVIEW_ROUNDS } from './outcomes.mjs';
 import { reportData, saveAgentReport } from './report.mjs';
-import { readDue, countProofs, PROOF_SENDS } from './proof-read.mjs';
+import { readDue, countProofs, readContext, PROOF_SENDS } from './proof-read.mjs';
 import { explainRed } from './proof-why.mjs';
 import { servedPage, pageLive } from './page-source.mjs';
 import { proveLines, lineStates } from './proof-watch.mjs';
@@ -45,9 +45,10 @@ import { writeProofs } from './proof-write.mjs';
 import { mergeBody, MERGE_ASK_BACK } from './merge-ask.mjs';
 import { hubFor } from './pr-home.mjs';
 import { arm, armedFor } from './auto-merge.mjs';
-import { event } from './until.mjs';
+import { event, time } from './until.mjs';
 import { engineUploaded } from './ticket-files.mjs';
 import { shapeFaults, withoutEmpty, ownerAnswerFaults, ownerAnswers, judgedRows, applyWatchAnswer, lookKey, WATCH_MORE, WATCH_STOP } from './watch.mjs';
+import { clock } from './time.mjs';
 
 const pullOf = (db, run) => db.pr(run) ?? (() => { throw new Error('no pull request opened in this run'); })();
 
@@ -324,7 +325,7 @@ export function builtins(adapters, rules = {}) {
     'report.data': reads(({ db, ticket }) => reportData(db, ticket)),
     'report.save': data(ctx => saveAgentReport(ctx.db, ctx)),
     // The proof check of an outcome's due proofs (src/proof-read.mjs): the due proofs, whether one is left to read, then the count.
-    'proofs.due': ({ db, ticket }) => readDue(db, ticket, { ctx: { slug: n => adapters.repoInfo?.[n]?.github, checkouts: Object.values(adapters.repoInfo ?? {}).map(r => r?.path).filter(Boolean), ...adapters.proofRead } }),
+    'proofs.due': ({ db, ticket }) => readDue(db, ticket, { ctx: readContext(adapters) }),
     'proofs.any': data(({ outputs }) => (outputs.due?.proofs?.length ?? 0) > 0),
     'proofs.count': data(({ db, run, ticket, outputs }) => countProofs(db, run, ticket, outputs, adapters, rules)),
     // The why step runs only when the count left a proof red; explain acts on its picks (src/proof-why.mjs).
@@ -410,6 +411,9 @@ export function builtins(adapters, rules = {}) {
       if (s.on === 'merged') {
         await noteMerge(ctx, own, s);
         await earlier();
+        // An answer that orders a change, given after the merge and read by no agent: the build runs again with it before the ticket closes.
+        const owed = ordersOwed(db, ticket.id)[0], to = owed && ctx.runbook && (ctx.runbook.steps.find(x => x.id === ctx.step.onConflict)?.session ?? ctx.step.onConflict);
+        if (owed && to) throw Object.assign(new Error(`the answer to question ${owed.round} orders a change after the merge`), { kind: 'fatal', redoTo: to, ownerKey: `owed-answer:${run}:${owed.round}`, sendBack: `The owner answered question ${owed.round} after pull request ${n} merged, and his answer orders a change. Make it now and land it in a new pull request.` });
         // GitHub merged it while the agent waited for the checks, so the agent never gave the result of its work: it is started once for that.
         if (owesResult(ctx) && armedFor(db, run) && db.ticket(ticket.id)?.stage !== 'done'
           && db.addEntry({ ticket: ticket.id, kind: 'finding', key: `automerged:${run}:${n}`, body: { run, pr: n } }))
@@ -417,6 +421,11 @@ export function builtins(adapters, rules = {}) {
         await faultTested(ctx, own, s, back);
         endLandWait(db, run);
         if (s.p.branch) await own.deleteBranch?.(s.p.branch);
+        // A fault fix is held open from its merge, whatever steps the board's runbook has after this one (a runbook with no deploy step used to close it at once).
+        if (isFaultFix(db, ticket.id) && !await watchFix(db, { ticket, hub: own, tracker: adapters.tracker, pr: n, outputs: ctx.outputs, foreign: !!ticket.repo && ticket.repo !== engineRepo(adapters, rules.filing?.alarms), policy: rules.policy })) {
+          // The pull request is merged: a wait on it would end at the next tick, so the watch waits on a time and looks again then.
+          ctx.said = { pr: n, on: 'merge' }; ctx.until = time(db.now() + LANDING_LOOK_MS); return false;
+        }
         return `https://github.com/${own.slug}/pull/${n}`;
       }
       ctx.said = { pr: n, on: s.on === 'checks' ? 'checks' : 'merge' };
@@ -470,8 +479,7 @@ export function builtins(adapters, rules = {}) {
            if (s.on === 'checks') await arm(db, { run, ticket, hub: own, pr: n, p: { ...s.p, head: made.head, armed: false } }); return holdOn({ pr: n, head: made.head, next: looked + START_MS }); }
         if (made === false) note({ same: true });
       }
-      // GitHub merges it once the checks pass (src/auto-merge.mjs). A pull request that just passed gets a moment for that before its agent starts.
-      if (s.on === 'checks' && n !== null) await arm(db, { run, ticket, hub: own, pr: n, p: s.p });
+      // The agent merges its own pull request: the engine turns on no auto-merge.
       if (s.on === 'green' && n !== null && s.p?.head && armedFor(db, run) && !s.p.behind && !s.p.checks?.missing?.length && !s.p.checks?.onMain?.length
         && db.addEntry({ ticket: ticket.id, kind: 'finding', key: `automerge-wait:${run}:${s.p.head}`, body: { run, pr: n } })) return holdOn({ pr: n, head: s.p.head, next: looked + START_MS });
       if (w) {
@@ -1177,7 +1185,7 @@ async function watchLook(db, run, ticket, judged, now, adapters, rules) {
   if (!waiting.length) return { verdict: 'lines', keepOpen: true }; // a line review whose judged lines do not wait
   // An Event line has no timed look (next null): it wakes on its event.
   const next = Math.min(...waiting.map(l => l.next ?? Infinity));
-  const when = Number.isFinite(next) ? `at ${new Date(next).toISOString()}` : `when ${waiting.length > 1 ? 'their events come' : 'its event comes'}`;
+  const when = Number.isFinite(next) ? `at ${clock(next, { now: db.now() })}` : `when ${waiting.length > 1 ? 'their events come' : 'its event comes'}`;
   db.addEntry({ ticket: ticket.id, kind: 'note', key: lookKey(ticket.id, run), body: { text: `Watching line${waiting.length > 1 ? 's' : ''} ${waiting.map(l => l.line).join(', ')}: next look ${when}.` } });
   return { verdict: 'wait', next: Number.isFinite(next) ? next : null, keepOpen: true };
 }

@@ -13,11 +13,11 @@ import { fileURLToPath } from 'node:url';
 import { chromePath } from '../scripts/chrome.mjs';
 import { sleep } from './time.mjs';
 import { debugPortFlag } from './cdp-link.mjs';
-import { keeperOrder } from './keeper.mjs';
+import { keeperOrder, KEEPER_VERSION } from './keeper.mjs';
 import { importCookies } from './cookie-import.mjs';
 import { readBrowser } from './browser-field.mjs';
 import { alive } from './proc-start.mjs';
-import { cleanRun, startSweep, writeMarker, watchAnswer, removeInside } from './browser-cleanup.mjs';
+import { readMarkers, cleanRun, startSweep, writeMarker, watchAnswer, removeInside } from './browser-cleanup.mjs';
 
 const execFileP = promisify(execFileCb);
 export const expand = (p, home = homedir()) => resolve(String(p).replace(/^~(?=\/|$)/, home));
@@ -121,7 +121,7 @@ export const browserFolder = (browser, home = homedir()) => resolve(expand(brows
 export const browserTmp = (browser, home = homedir()) => { const d = join(browserFolder(browser, home), 'tmp'); try { mkdirSync(d, { recursive: true }); } catch {} return d; };
 export const workerOf = (browser, home = homedir()) => ({ ...browser, profileDir: workerDir(browser, home) });
 // The flags that keep it quiet: no notifications, muted sound, no sync, no extensions, no default-browser check, no session restore, no update prompt, no external app links.
-export const QUIET_FLAGS = ['--mute-audio', '--disable-notifications', '--disable-sync', '--disable-extensions', '--no-default-browser-check', '--no-first-run', '--disable-session-crashed-bubble', '--hide-crash-restore-bubble', '--disable-component-update', '--disable-background-networking', '--disable-features=ExternalProtocolDialog,MediaRouter,Translate', '--disable-external-intent-requests', '--deny-permission-prompts'];
+export const QUIET_FLAGS = ['--mute-audio', '--disable-notifications', '--disable-sync', '--disable-extensions', '--no-default-browser-check', '--no-first-run', '--disable-session-crashed-bubble', '--hide-crash-restore-bubble', '--disable-component-update', '--disable-background-networking', '--disable-features=ExternalProtocolDialog,MediaRouter,Translate', '--disable-external-intent-requests', '--deny-permission-prompts', '--disable-popup-blocking'];
 export const browserArgs = ({ port, profileDir }, home = homedir()) => ['--headless=new', `--user-data-dir=${expand(profileDir, home)}`, debugPortFlag(port), '--remote-debugging-address=127.0.0.1', ...QUIET_FLAGS];
 
 // Before the engine ends a process it reads that pid's command line now: its --user-data-dir must be exactly the worker's folder.
@@ -155,54 +155,90 @@ const ownerChromePid = async () => {
 export async function lookBefore({ lsappinfo = lsapp, owner = ownerChromePid } = {}) {
   return { front: (await lsappinfo(['front'])).trim(), owner: await owner() };
 }
+// The one focus rule (start, hourly look, live test): focus is taken only when the app now in front is the worker browser or one of its
+// processes. Another app in front (the owner changed apps, a system dialog) is no fault of the browser.
+export const parseFrontPid = text => { const m = /"pid"\s*=\s*(\d+)/.exec(String(text ?? '')); return m ? Number(m[1]) : null; };
+export async function frontPidOf(lsappinfo = lsapp) {
+  const asn = (await lsappinfo(['front'])).trim();
+  return asn ? parseFrontPid(await lsappinfo(['info', '-only', 'pid', asn])) : null;
+}
+// A process and everything below it, from `ps -axo pid=,ppid=,command=` text.
+export function processTree(psText, root) {
+  const kids = new Map();
+  for (const line of String(psText ?? '').split('\n')) { const m = /^\s*(\d+)\s+(\d+)\s/.exec(line); if (m) kids.set(Number(m[2]), [...(kids.get(Number(m[2])) ?? []), Number(m[1])]); }
+  const out = [root];
+  for (const p of out) for (const k of kids.get(p) ?? []) if (!out.includes(k)) out.push(k);
+  return out;
+}
+// true: the worker's browser is in front; false: another app is; null: the front app could not be read (no pass, no fault: the check was not made).
+export const focusTaken = (front, tree) => Number.isInteger(front) ? tree.includes(front) : null;
+const psAll = async () => { try { return String((await execFileP('ps', ['-axo', 'pid=,ppid=,command='])).stdout); } catch { return ''; } };
+// How long a keychain question the worker browser raised may stay open before the start gives up on the browser.
+export const KEYCHAIN_WAIT_MS = 10 * 60_000;
+const KEYCHAIN_APP = /SecurityAgent|Keychain|coreauthd|UserNotificationCenter/i;
+const keychainDialogUp = async (lsappinfo = lsapp) => { const asn = (await lsappinfo(['front'])).trim(); return !!asn && KEYCHAIN_APP.test(await lsappinfo(['info', '-only', 'name', asn])); };
 // { quiet, why, checks }: every check runs, so a line names each one that failed; `why` is the first failed name ('ok' when none).
 // `before` is from lookBefore (a start only); with none, the checks of focus and of the owner's Chrome are not made and stand as passed.
 // The notification and sound checks read the browser's own command line: it must carry the flags that silence both (unreadable: passed).
-export async function quietChecks(pid, before = null, { lsappinfo = lsapp, owner = ownerChromePid, ps = psSync } = {}) {
+export async function quietChecks(pid, before = null, { lsappinfo = lsapp, owner = ownerChromePid, ps = psSync, procs = psAll } = {}) {
   const asn = (await lsappinfo(['find', `pid=${pid}`])).trim().split(/\s+/)[0] ?? '';
   let dock = true, win = true;
   if (asn) {
     dock = !/"?ApplicationType"?\s*=\s*"?Foreground/i.test(await lsappinfo(['info', '-only', 'ApplicationType', asn]));
     win = !/"?visible"?\s*=\s*"?(true|yes|1)/i.test(await lsappinfo(['info', '-only', 'visible', asn]));
   }
+  let taken = false, made = true;
+  if (before) {
+    const tree = processTree(await procs(), pid);
+    taken = focusTaken(await frontPidOf(lsappinfo), tree);
+    if (taken === null) taken = focusTaken(await frontPidOf(lsappinfo), tree); // look once more
+    if (taken === null) { taken = false; made = false; }
+  }
   const cmd = String(ps(pid) ?? '');
   const checks = [
     { name: 'no-dock-icon', ok: dock, why: 'foreground-app' },
     { name: 'no-window', ok: win, why: 'owns-a-window' },
-    { name: 'no-focus-taken', ok: !before || (await lsappinfo(['front'])).trim() === before.front, why: 'front-app-changed' },
+    { name: 'no-focus-taken', ok: !taken, why: 'front-app-changed', made },
     { name: 'no-notification', ok: !cmd || cmd.includes('--disable-notifications'), why: 'notifications-on' },
     { name: 'no-sound', ok: !cmd || cmd.includes('--mute-audio'), why: 'sound-on' },
     { name: 'owner-chrome-untouched', ok: !before?.owner || (await owner()) === before.owner, why: 'owner-chrome-pid-changed' },
   ];
   const bad = checks.find(c => !c.ok);
-  return { quiet: !bad, why: bad?.why ?? 'ok', checks: checks.map(({ name, ok }) => ({ name, ok })) };
+  return { quiet: !bad, why: bad?.why ?? 'ok', checks: checks.map(({ name, ok, made }) => made === false ? { name, ok, made } : { name, ok }) };
 }
 export const startsFile = ({ stateDir, home = homedir(), browser } = {}) => join(stateDir ?? process.env.OF_HOME ?? dirname(recordFile(browser, home)), 'browser-starts.jsonl');
 // One line for each look; never left out because a check failed. The newest 1,000 lines stay.
 export function logLook(file, line, { now = Date.now, keep = 1000 } = {}) {
   try {
     mkdirSync(dirname(file), { recursive: true });
-    appendFileSync(file, `${JSON.stringify({ at: now(), machine: line.machine ?? hostname(), id: line.id ?? null, when: line.when, quiet: line.quiet, why: line.why, checks: line.checks ?? [], guard: null, route: null, owned: line.owned ?? null })}\n`);
+    appendFileSync(file, `${JSON.stringify({ at: now(), machine: line.machine ?? hostname(), id: line.id ?? null, when: line.when, quiet: line.quiet, why: line.why, checks: line.checks ?? [], guard: line.guard ?? null, route: line.route ?? null, owned: line.owned ?? null })}\n`);
     const lines = readFileSync(file, 'utf8').split('\n').filter(Boolean);
     if (lines.length > keep) writeFileSync(file, `${lines.slice(-keep).join('\n')}\n`);
   } catch {}
 }
 // A look at the running worker browser (end of a run that had a tab, or the hourly check): the quiet checks, a line, and an end when one fails.
-export async function lookAt(browser, when, { id = null, deps = {} } = {}) {
+// `ends: false` leaves the run's end to the caller: the keeper answers an `end` once and forgets the pages, so the caller that makes the run's record asks it itself.
+export async function lookAt(browser, when, { id = null, deps = {}, ends = true } = {}) {
   const { home = homedir(), ps = psSync, kill = process.kill.bind(process) } = deps;
   if (!browser?.app || !browser.profileDir || !Number.isInteger(browser.port)) return null;
   const w = workerOf(browser, home), r = readRecord(recordFile(browser, home));
   if (!r || !alive(r.pid) || !isWorker(r.pid, w.profileDir, ps)) return null;
   const q = await (deps.quiet ?? quietChecks)(r.pid, null, deps);
-  const owned = await keeperOrder(r.keeper, 'owned', {}, deps).then(x => x.owned, () => null);
+  // No keeper means no run ever had a tab: 0 tabs are left, not an unknown count.
+  const owned = r.keeper ? await keeperOrder(r.keeper, 'owned', {}, deps).then(x => x.owned, () => null) : 0;
   logLook(startsFile({ ...deps, browser }), { id, when, ...q, owned }, deps);
-  if (when === 'run-end' && id) await keeperOrder(r.keeper, 'end', { runId: id }, deps).catch(() => {});
+  // The hourly look plants one change too, on the next route.
+  if (when === 'hour' && r.keeper && q.quiet) {
+    const g = await plantLook(browser, r.keeper, 'hour-plant', id, deps);
+    if (g.guard !== 'ok') { endWorker(browser, { ...deps, kill }); throw Object.assign(down(`the write block let a planted change through (route ${g.route ?? 'none'})`), { check: 'write-block' }); }
+  }
+  if (when === 'run-end' && id && ends) await keeperOrder(r.keeper, 'end', { runId: id }, deps).catch(() => {});
   if (!q.quiet) { endWorker(browser, { ...deps, kill }); throw Object.assign(down(`quiet check failed: ${q.why}`), { check: q.why }); }
   return q;
 }
 
 // Ends the worker's browser (only a process whose command line shows exactly the worker's folder) and deletes the folder.
-function endWorker(browser, { home = homedir(), ps = psSync, kill = process.kill.bind(process), signal = 'SIGTERM' } = {}) {
+export function endWorker(browser, { home = homedir(), ps = psSync, kill = process.kill.bind(process), signal = 'SIGTERM' } = {}) {
   const file = recordFile(browser, home), r = readRecord(file), dir = workerDir(browser, home);
   if (r && alive(r.pid) && isWorker(r.pid, dir, ps)) { try { kill(r.pid, signal); } catch {} rmSync(dir, { recursive: true, force: true }); }
   endKeeper(r, ps, kill);
@@ -256,11 +292,16 @@ export async function ensureBrowser(browser0, deps = {}) {
         let child;
         try { child = start(program, [...browserArgs(browser, home), ...(deps.extraArgs ?? [])], home); } catch (e) { throw down(e.message); }
         writeFileSync(file, JSON.stringify({ pid: child?.pid, at: now(), used: now() }));
-        let up = null;
-        while (now() - t0 < waitMs) {
+        let up = null, limit = t0 + waitMs, dialogSince = null;
+        while (now() < limit) {
           const r = await checkBrowser(browser, deps);
           if (r.ok) { up = r; break; }
           if (child?.pid && !alive(child.pid)) break;
+          // The keychain question of the worker browser itself: keep the browser open until it is answered (at most 10 minutes), so macOS saves the answer.
+          if (now() - t0 > waitMs / 2 && await (deps.keychainDialog ?? keychainDialogUp)().catch(() => false)) {
+            dialogSince ??= now();
+            if (now() - dialogSince < KEYCHAIN_WAIT_MS) limit = Math.max(limit, now() + waitMs);
+          }
           await sleep(stepMs);
         }
         if (!up) {
@@ -270,7 +311,7 @@ export async function ensureBrowser(browser0, deps = {}) {
           throw down(`Chrome for Testing did not answer on port ${browser.port}`);
         }
         const q = await quiet(child?.pid, before, deps);
-        logLook(startsFile({ ...deps, browser, home }), { id, when: 'start', ...q }, deps);
+        logLook(startsFile({ ...deps, browser, home }), { id, when: 'start', ...q, owned: 0 }, deps); // no tab has opened yet
         if (!q.quiet) { endWorker(browser, { ...deps, signal: 'SIGKILL' }); throw Object.assign(down(`quiet check failed: ${q.why}`), { check: q.why }); }
         return up;
       } finally { rmSync(lock, { recursive: true, force: true }); }
@@ -295,16 +336,43 @@ function startKeeperProcess(args) {
   return child;
 }
 // The keeper of the running worker browser, started now when there is none (a browser the engine did not start has no record: null).
-export async function ensureKeeper(browser, { home = homedir(), fetchImpl = fetch, ps = psSync, waitMs = 10_000, stepMs = 100, startKeeper = startKeeperProcess } = {}) {
+export async function ensureKeeper(browser, { home = homedir(), fetchImpl = fetch, ps = psSync, waitMs = 10_000, stepMs = 100, startKeeper = startKeeperProcess, kill = process.kill.bind(process), order = keeperOrder, version = KEEPER_VERSION } = {}) {
   const file = recordFile(browser, home), r = readRecord(file);
   if (!r || !alive(r.pid)) return null;
-  if (r.keeper && alive(r.keeper.pid) && isKeeper(r.keeper.pid, ps)) return r.keeper;
+  if (r.keeper && alive(r.keeper.pid) && isKeeper(r.keeper.pid, ps)) {
+    // A keeper of another version (it outlasts an update restart of the engine) is replaced once no run uses it. It is ended with a kill, not
+    // its stop order, because that ends the browser too; the browser and its tabs stay. One that cannot say it is free is kept.
+    if (r.keeper.version === version || !await isFree(r.keeper, order, fetchImpl, browserFolder(browser, home))) return r.keeper;
+    try { kill(r.keeper.pid, 'SIGKILL'); } catch {}
+    for (let t = 0; t < 3000 && alive(r.keeper.pid); t += stepMs) await sleep(stepMs);
+    const { keeper: _old, ...rest } = readRecord(file) ?? r;
+    try { writeFileSync(file, JSON.stringify(rest)); } catch {}
+  }
   const http = `http://127.0.0.1:${browser.port}`;
   const ws = (await (await fetchImpl(`${http}/json/version`)).json())?.webSocketDebuggerUrl;
   if (!ws) return null;
   startKeeper({ ws, http, record: file, chromePid: r.pid, dir: workerDir(browser, home), downloads: join(browserFolder(browser, home), 'downloads') });
   for (let t = 0; t < waitMs; t += stepMs) { const k = readRecord(file)?.keeper; if (k && alive(k.pid)) return k; await sleep(stepMs); }
   throw down('its keeper did not start');
+}
+// True when no run uses the keeper: it says so (`busy`), or an older one with no such order owns no tab.
+// The oldest keepers answer `owned` with `true`, not a list: such a keeper is free when no run has a note in the browser's `runs` folder.
+async function isFree(keeper, order, fetchImpl, folder) {
+  try { return (await order(keeper, 'busy', {}, { fetchImpl })).runs === 0; } catch { /* an older keeper has no such order */ }
+  try {
+    const { owned } = await order(keeper, 'owned', {}, { fetchImpl });
+    if (Array.isArray(owned)) return owned.length === 0;
+    return readMarkers(folder).length === 0;
+  } catch { return false; }
+}
+// The route of the newest look that had one, so the next look takes the next route.
+const lastRoute = file => { try { return readFileSync(file, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l)).reverse().find(l => l.route)?.route ?? null; } catch { return null; } };
+// One planted look: the keeper plants one change on a page of its own and says whether it arrived. The line of the look holds `guard` and `route`.
+async function plantLook(browser, keeper, when, id, deps = {}) {
+  const file = startsFile({ ...deps, browser });
+  const g = await keeperOrder(keeper, 'plant', { last: lastRoute(file) }, { ...deps, timeoutMs: 30_000 }).catch(e => ({ guard: 'fail', route: null, fault: `the planted look did not run: ${String(e?.message ?? e).slice(0, 120)}` }));
+  logLook(file, { id, when, quiet: g.guard === 'ok', why: g.guard === 'ok' ? 'ok' : 'write-block-planted-change', guard: g.guard, route: g.route, owned: null }, deps);
+  return g;
 }
 // A run's own tabs: the engine imports the cookies it is given (through the keeper, never through a relay) and gives the run the address
 // of a relay with a key for this run only.
@@ -313,6 +381,11 @@ async function relayEnv(browser, id, { cookies, ...deps }) {
   if (!k) return null;
   const list = cookies ? await cookies() : [];
   if (list?.length) await keeperOrder(k, 'cookies', { cookies: list }, deps);
+  // One planted look at the write block for each start of the browser. A change that arrived ends the browser, and no run gets a tab.
+  let g = await keeperOrder(k, 'guard', {}, deps).catch(() => ({}));
+  if (!g.fault && g.guard == null) g = await plantLook(browser, k, 'start', id, deps);
+  if (g.fault || g.guard === 'fail') { endWorker(browser, deps); throw down(`the write block let a planted change through (route ${g.route ?? 'none'})${g.fault ? `: ${g.fault}` : ''}`); }
+  if (deps.policy) await keeperOrder(k, 'policy', { runId: id, policy: deps.policy }, deps);
   const { cdp } = await keeperOrder(k, 'register', { runId: id }, deps);
   return { OF_BROWSER_CDP: cdp };
 }
@@ -321,21 +394,48 @@ function touch(file, now) { const r = readRecord(file); if (r) { try { writeFile
 // --- Cookies for a run, and a restart of the worker's browser ---------------------------------------------------------------------
 // The apps a ticket's browser block names, and the hosts the settings give them (`hosts`, else the host of `address`).
 export const appsOf = body => { const r = readBrowser(body); return r.found && !r.fault && Array.isArray(r.value?.apps) ? r.value.apps : []; };
+// What an agent with the browser is told of each app its ticket names: the name and the address, from the settings of the Mac it runs on.
+export const appsNote = (browser, body) => {
+  const lines = appsOf(body).filter(a => browser?.apps?.[a]?.address).map(a => `${a} is at ${browser.apps[a].address}`);
+  return lines.length ? `The apps of this ticket and where they are: ${lines.join('; ')}. Open each at its address; never ask the owner for it.\n` : '';
+};
 export const hostsOf = (apps, names) => [...new Set(names.flatMap(n => {
   const a = apps?.[n];
   if (!a) return [];
   if (Array.isArray(a.hosts)) return a.hosts;
   try { return [new URL(a.address).hostname]; } catch { return []; }
 }))];
+// The rules the keeper's guard holds one run to: every app of the settings (a change to any is refused, a local one too), the ticket's named
+// changes, and the engine's own address. `body`: the ticket text with its browser block. Pure.
+export function writePolicy(browser, body, ticket, { engine = [] } = {}) {
+  const r = readBrowser(body);
+  const block = r.found && !r.fault ? r.value : {};
+  const apps = {};
+  for (const [name, a] of Object.entries(browser?.apps ?? {})) {
+    let hosts = Array.isArray(a?.hosts) ? a.hosts : [];
+    if (!hosts.length) { try { hosts = [new URL(a.address).host]; } catch { hosts = []; } }
+    apps[name] = { hosts, reads: a?.reads ?? [], keepAlive: a?.keepAlive ?? [], wsReads: !!a?.wsReads };
+  }
+  const changes = (Array.isArray(block.changes) ? block.changes : []).filter(c => apps[c?.app]);
+  return { ticket: ticket ?? null, apps, engine, changes, refusedSites: browser?.refusedSites ?? [] };
+}
+// The refusals the guard told to one run since the last call, each once: for the ticket's note.
+export async function takeRefusals(browser, id, deps = {}) {
+  const r = readRecord(recordFile(browser, deps.home ?? homedir()));
+  if (!r?.keeper || !id) return [];
+  return (await keeperOrder(r.keeper, 'refusals', { runId: id }, deps).catch(() => ({}))).refused ?? [];
+}
+// The owner's Chrome folder every cookie import reads: the setting `chromeDir`, else the macOS Chrome folder in the user's Library.
+export const chromeFolder = (browser, home = homedir()) => (browser?.chromeDir ? expand(browser.chromeDir, home) : join(home, 'Library', 'Application Support', 'Google', 'Chrome'));
 // The function a run's start calls to get the cookies of its apps: it reads the owner's Chrome cookies (src/cookie-import.mjs, read only,
 // one line of counts) and returns the ones of those hosts for the keeper to load. null when the block names no app with a host.
 export function cookieSource(browser, names, { importer = importCookies, stateDir, home = homedir() } = {}) {
   const only = hostsOf(browser?.apps, names);
   if (!only.length) return null;
-  const profileDir = browser.chromeDir ? expand(browser.chromeDir, home) : join(home, 'Library', 'Application Support', 'Google', 'Chrome');
+  const profileDir = chromeFolder(browser, home);
   return async () => {
     const got = [];
-    await importer({ profileDir, from: browser.from, relay: { send: async (_method, params) => { got.push(params); return { success: true }; } }, only, stateDir, workerDir: workerDir(browser, home), copyDir: browserTmp(browser, home) });
+    await importer({ profileDir, from: browser.from, refused: browser.refusedSites ?? [], relay: { send: async (_method, params) => { got.push(params); return { success: true }; } }, only, stateDir, workerDir: workerDir(browser, home), copyDir: browserTmp(browser, home) });
     return got;
   };
 }
@@ -346,10 +446,37 @@ export const restarted = (began, now) => !!began && began !== now;
 // A run marks the browser used (at its start, while it runs, and at its end).
 export const markUsed = (browser, { home = homedir(), now = Date.now } = {}) => { if (browser?.app && browser.profileDir) touch(recordFile(browser, home), now); };
 
+// Why the routine check closed the browser to new runs, or null (the note is in the state folder, beside browser-starts.jsonl).
+export function closedWhy(browser, deps = {}) {
+  try { return JSON.parse(readFileSync(join(dirname(startsFile({ ...deps, browser })), 'browser-closed.json'), 'utf8')).why ?? null; } catch { return null; }
+}
+// What the routine check reads and orders, for the browser the engine started: its process list, its keeper and its quiet and planted looks.
+export function healthTools(browser, { home = homedir(), stateDir, running = () => false, ...deps } = {}) {
+  const rec = () => { const r = readRecord(recordFile(browser, home)); return r && alive(r.pid) ? r : null; };
+  const order = (name, body) => { const k = rec()?.keeper; if (!k) return Promise.reject(new Error('no keeper')); return keeperOrder(k, name, body, deps); };
+  const program = chromePath();
+  return {
+    list: deps.list ?? psList,
+    isTesting: c => /Chrome for Testing/.test(c) || (!!program && String(c).startsWith(program)),
+    tabs: async () => (rec()?.keeper ? (await order('orphans', {})).tabs : []),
+    sweep: () => order('sweep', {}),
+    owned: () => order('owned', {}).then(x => x.owned),
+    running,
+    quiet: pid => quietChecks(pid, null, deps),
+    quietNow: async () => { const r = rec(); return r ? quietChecks(r.pid, null, deps) : null; },
+    plant: async () => { const k = rec()?.keeper; return k ? plantLook(browser, k, 'check', null, { ...deps, stateDir, home }) : null; },
+  };
+}
+// What a planted look opens for an app of the settings: its address and its signed-in mark. null when one is not set.
+export const checkSite = a => (a?.address && a.signedIn ? { address: a.address, signedInMark: a.signedIn } : null);
 // The agent environment, starting the browser when it is set to be started.
 // A run with no browser need starts none: it only learns of one already running (or why there is none).
 export async function startedEnv(browser, deps, { need = true } = {}) {
-  if (!need) return browserEnv(browser?.profileDir ? workerOf(browser, deps?.home) : browser, deps);
+  // A run with no browser need gets no address of the shared browser, and no reason either: it has nothing to attach to.
+  if (!need) return {};
+  // The routine check (src/browser-health.mjs) closes the browser to new runs while one of its parts 3 to 6 fails: the run waits and starts again.
+  const closed = deps?.ignoreClosed ? null : closedWhy(browser, deps);
+  if (closed) throw down(`the hourly check closed it until it passes: ${closed}`);
   try {
     const r = await ensureBrowser(browser, deps);
     if (!r.ok) return { OF_BROWSER_ERROR: r.reason };
@@ -511,7 +638,7 @@ const orderOf = (browser, home, deps) => async (name, body) => {
 // When a run ends, stops, fails or is cancelled: close its tabs, delete its downloads, write one line for each app of its block.
 export async function cleanupRun(browser, info, { home = homedir(), stateDir, now = Date.now, ...deps } = {}) {
   if (!browser?.app || !browser.profileDir) return [];
-  return cleanRun({ browserDir: browserFolder(browser, home), stateDir: stateDir ?? process.env.OF_HOME ?? browserFolder(browser, home), run: info.run, ticket: info.ticket, apps: info.apps ?? [], hostsOf: n => hostsOf(browser.apps, [n]), started: info.started !== false, end: info.end ?? 'end', order: orderOf(browser, home, deps), now });
+  return cleanRun({ browserDir: browserFolder(browser, home), stateDir: stateDir ?? process.env.OF_HOME ?? browserFolder(browser, home), run: info.run, ticket: info.ticket, apps: info.apps ?? [], hostsOf: n => hostsOf(browser.apps, [n]), started: info.started !== false, end: info.end ?? 'end', order: orderOf(browser, home, deps), now, machine: info.machine, keys: info.keys });
 }
 // At engine start: finish the clean-up of runs that were killed, delete the downloads and cookie copies nothing uses, and end a browser whose
 // keeper is gone (its data folder with it). `running` is the set of run ids the engine still holds.

@@ -34,7 +34,7 @@ An open fix of the same fault is joined, not copied. Two records are one fault w
 | Code not listed | 1 for each engine record whose code is not in `src/fault-codes.json`. |
 | Missing code | 1 for each of `agent-killed`, `behind-base`, `branch-parted` and `note-refused` that the list lacks. |
 
-The engine also names these kinds on the thrown error: `base-moved`, `head-moved`, `diff-unreadable`, `audit-no-findings`, `no-filing-door`, `remote-main-unread`, `worktree-branch`, `not-a-work-tree`, `unknown-repo`, `pr-closed`, `landing-unfinished`, `step-cut-off` (a step cut off again and again by the engine's own count), `old-history` (a branch that starts at a commit the remote main lacks: nothing is pushed and the run starts again from main; no fix ticket is filed), `intake-shape` (a step stored a value of the wrong shape under a declared intake name) and `job-raw-database` (a step reached for the raw database through its job's handle) and `restart-unchanged` (a start the restart rule refused, because nothing changed since the last run ended: the record is written before the fix ticket is filed). A run holds for no live check: a ticket closes when its work merges, and the proof of its Done-when line reads the live system. A saved commit that is on neither the branch nor main is no step fault: the run goes on and its record has the code `saved-commit-missing`.
+The engine also names these kinds on the thrown error: `base-moved`, `head-moved`, `diff-unreadable`, `audit-no-findings`, `no-filing-door`, `remote-main-unread`, `worktree-branch`, `not-a-work-tree`, `unknown-repo`, `pr-closed`, `landing-unfinished`, `step-cut-off` (a step cut off again and again by the engine's own count), `old-history` (a branch that starts at a commit the remote main lacks: nothing is pushed and the run starts again from main; no fix ticket is filed), `replaced-repo` (a branch that shares no history with main because the repository was replaced by one of the same name, with no pull request of the run recorded as merged: the step ends and is not tried again), `intake-shape` (a step stored a value of the wrong shape under a declared intake name) and `job-raw-database` (a step reached for the raw database through its job's handle) and `restart-unchanged` (a start the restart rule refused, because nothing changed since the last run ended: the record is written before the fix ticket is filed). A run holds for no live check: a ticket closes when its work merges, and the proof of its Done-when line reads the live system. A saved commit that is on neither the branch nor main is no step fault: the run goes on and its record has the code `saved-commit-missing`.
 | No record | 1 when the window holds no record. |
 
 Owner classes and archived repositories are no engine fault and stay outside. An error nobody has seen has no code yet: it stays `unknown` and is counted, never hidden under a catch-all code.
@@ -49,14 +49,14 @@ Prints one line for each wrongly closed fix, its id and a typed reason, then a f
 
 | Reason | Adds a line for |
 | --- | --- |
-| `step-never-ran` | A fix done since the first confirmed one whose broken step never ran after the merge. |
+| `step-never-ran` | A done fix, also when no fix was ever confirmed, whose broken step never ran after the merge. |
 | `under-quiet-hours` | A fix done less than `limits.faultQuietHours` after that step ran. |
 | `fault-returned` | A fix done, or confirmed, whose same fault came again on a version that holds it and that is not open again. |
-| `not-confirmed` | A fix done since the first confirmed one that fails another confirmation rule, with no reason reverted, duplicate or cancelled-by-owner. |
+| `not-confirmed` | A done fix that fails another confirmation rule, with no reason reverted, duplicate or cancelled-by-owner. |
 | `ended-unconfirmed-with-pass` | A fix that ended unconfirmed and has a pass entry. |
 | `dependent-still-waiting` | A fix merged and held by the running engine while a ticket still waits on it; the line names that ticket. |
 
-A fix is never closed as confirmed while one of the first three holds: the close is refused and the fix stays open. With no fix confirmed yet, nothing is counted.
+A fix is never closed as confirmed while one of the first three holds: the close is refused and the fix stays open.
 
 ## A fix stays open after its merge
 
@@ -86,6 +86,6 @@ The three counts each print one number and read the store only. They exit with a
 
 | Command | Prints |
 | --- | --- |
-| `faults --audit-reads` | The lowest, over the listed repositories, of the newest records in a row with `complete: true` and `from` not later than the `to` of the record before. With no record at all it exits with an error, never 0. |
+| `faults --audit-reads` | The lowest, over the listed repositories, of the newest records in a row with `complete: true` and `from` not later than the `to` of the record before. With no record at all it prints 0. |
 | `faults --root-tickets` | The lowest, over the listed repositories, of the tickets its records list with the verdict `held` that the board holds and that are not cancelled. A ticket is found by the filing receipt of the audit's plan (plan key and ticket key). |
 | `faults --stayed-gone` | The newest good cases in a row. One case for each fault ticket, from the first record with `complete: true` whose `fixes` entry for it has `ran` of 1 or more. `returned` 0 is good, more is a miss. A fix with `ran` 0 in every record is no case. |

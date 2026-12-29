@@ -13,7 +13,7 @@ import { join, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { chromePath } from '../scripts/chrome.mjs';
 import { importCookies, keychainKey } from './cookie-import.mjs';
-import { QUIET_FLAGS } from './signed-in-browser.mjs';
+import { QUIET_FLAGS, focusTaken, parseFrontPid } from './signed-in-browser.mjs';
 import { grayOf } from './pictures.mjs';
 import { sleep } from './time.mjs';
 import { launchChrome } from './cdp-link.mjs';
@@ -61,7 +61,7 @@ export function parseLsappinfo(text) {
   return out;
 }
 // `lsappinfo info -only pid <asn>`: `"pid"=1282`.
-export const parseFrontPid = text => { const m = /"pid"\s*=\s*(\d+)/.exec(String(text ?? '')); return m ? Number(m[1]) : null; };
+export { parseFrontPid };
 // `lsof -Fpc`: lines `p<pid>` then `c<command>`.
 export function parseLsof(text) {
   const out = [];
@@ -96,10 +96,11 @@ export function noDock(apps, pids) {
   const bad = apps.filter(a => pids.includes(a.pid) && a.type !== 'BackgroundOnly' && a.type !== 'UIElement');
   return bad.length ? { ok: false, why: `${bad.length} process(es) of the worker's browser are listed as apps (${[...new Set(bad.map(a => a.type))].join(', ')})` } : { ok: true, why: 'no process of the worker\'s browser is listed as a foreground app' };
 }
-export function noWindow({ windows, frontBefore, frontAfter }) {
+// Focus is taken only when the front app is the worker's browser or one of its processes (`tree`): the rule of the start and the hourly look.
+export function noWindow({ windows, frontAfter, tree = [] }) {
   if (!Number.isInteger(windows)) return { ok: false, why: 'the windows of the worker\'s browser could not be counted' };
-  const same = frontBefore === frontAfter;
-  return { ok: windows === 0 && same, why: `${windows} window(s) on screen; front app ${same ? 'unchanged' : 'changed'}` };
+  const taken = focusTaken(frontAfter, tree);
+  return { ok: windows === 0 && taken !== true, why: `${windows} window(s) on screen; ${taken === true ? 'the worker\'s browser came to the front' : taken === null ? 'the front app could not be read' : 'the worker\'s browser is not in front'}` };
 }
 // A PNG with one flat colour (or one that cannot be read) is no picture of a page.
 export function pictureCheck(pngs) {
@@ -114,9 +115,11 @@ export function pictureCheck(pngs) {
 }
 // Before: { pid, cookie: { name, size }, entries, procs }. After: the same, read again. `startedOnProfile`: processes new since `before`
 // whose command names his profile folder and that are no part of his own Chrome.
+// Does the command name this folder or a path in it? A folder whose name only starts the same (`Chrome for Testing`) is another one.
+const namesFolder = (command, root) => command.split(root).slice(1).some(rest => !/^[\w.-]| for Testing/.test(rest.slice(0, 12)));
 export function startedOnProfile(procsBefore, procsAfter, root, ownerPid) {
   const had = new Set(procsBefore.map(p => p.pid)), mine = ownerPid ? new Set(descendants(procsAfter, ownerPid)) : new Set();
-  return procsAfter.filter(p => !had.has(p.pid) && p.command.includes(root) && !mine.has(p.pid)).length;
+  return procsAfter.filter(p => !had.has(p.pid) && namesFolder(p.command, root) && !mine.has(p.pid)).length;
 }
 export function chromeUntouched({ before, after, started }) {
   const why = [];
@@ -173,17 +176,18 @@ async function until(fn, ms, step = 100) { const end = Date.now() + ms; for (;;)
 const markExpr = mark => `(() => { const m = ${JSON.stringify(mark)}; if (document.documentElement.outerHTML.includes(m)) return true; try { return !!document.querySelector(m); } catch { return false; } })()`;
 
 // Opens `address` in a new tab of the browser at `base`, waits (by the page's own state) for the signed-in mark, then takes a picture.
-// Returns { ok, why, png }. Closes only the tab it opened.
-export async function readSite(base, site, { fetchImpl = fetch, waitMs = 30_000 } = {}) {
+// Returns { ok, why, png }, and with `whileOpen` also `owned`: its answer, asked while the tab is still open. Closes only the tab it opened.
+export async function readSite(base, site, { fetchImpl = fetch, waitMs = 30_000, whileOpen = null } = {}) {
   let tab, s;
+  const look = async r => (whileOpen ? { ...r, owned: await Promise.resolve().then(whileOpen).catch(() => null) } : r);
   try {
     tab = await (await fetchImpl(`${base}/json/new?${encodeURIComponent(site.address)}`, { method: 'PUT' })).json();
     s = await cdpSession(tab.webSocketDebuggerUrl);
     await s.send('Page.enable');
     const seen = await until(async () => (await s.send('Runtime.evaluate', { expression: markExpr(site.signedInMark) }).catch(() => ({}))).result?.value === true, waitMs, 250);
-    if (!seen) return { ok: false, why: 'the signed-in mark is not on the page', png: null };
+    if (!seen) return await look({ ok: false, why: 'the signed-in mark is not on the page', png: null });
     const shot = await s.send('Page.captureScreenshot', { format: 'png' });
-    return { ok: true, why: 'the signed-in mark shows', png: Buffer.from(shot.data, 'base64') };
+    return await look({ ok: true, why: 'the signed-in mark shows', png: Buffer.from(shot.data, 'base64') });
   } catch (e) { return { ok: false, why: `the page did not load: ${e.message}`, png: null }; }
   finally { s?.close(); if (tab?.id) try { await fetchImpl(`${base}/json/close/${tab.id}`); } catch {} }
 }
@@ -205,7 +209,7 @@ export function systemProbes({ run = async (c, a) => (await execFileP(c, a, { ma
       const procs = parseLsof(await run('lsof', ['-nP', `-iTCP@${LOOPBACK}:${port}`, '-Fpc']).catch(() => '')).filter(p => p.pid !== process.pid);
       return Promise.all(procs.map(p => run('ps', ['-p', String(p.pid), '-o', 'command=']).catch(() => '')));
     },
-    open: target => run('open', [target]),
+    open: target => run('open', ['-g', target]), // -g: his Chrome opens the page without coming to the front
   };
   return sys;
 }
@@ -246,7 +250,6 @@ export async function runCheck(ctx) {
   try {
     procs0 = parsePs(await system.ps());
     before = { pid: findOwnerChrome(procs0), ...ownerFolder(root, from) };
-    const frontBefore = await system.frontPid();
     say(KEYCHAIN_LINE);
     mkdirSync(factoryDir, { recursive: true });
     work = mkdtempSync(join(factoryDir, 'live-check-'));
@@ -279,7 +282,7 @@ export async function runCheck(ctx) {
       add('pictures', pictureCheck(pngs));
       const procs = parsePs(await system.ps()), tree = descendants(procs, browser.pid);
       add('no-dock', noDock(parseLsappinfo(await system.lsappinfo()), tree));
-      add('no-window', noWindow({ windows: await system.windowCount(tree, work), frontBefore, frontAfter: await system.frontPid() }));
+      add('no-window', noWindow({ windows: await system.windowCount(tree, work), frontAfter: await system.frontPid(), tree }));
       started = startedOnProfile(procs0, procs, root, before.pid); // read before the two opens below could start his Chrome
       // a stand-in server that sees which process asked
       const hits = new Map();

@@ -1,0 +1,1 @@
+Every pause of starts now keeps who set it, when and why, whether the owner set it with `POST /api/config` (`by` and `why`), the load and disk guard raised it, or every account was spent; a pause with no author shows as unknown. `GET /api/config` and `GET /api/stats` list them as `pauses`, and a new pause raises one owner notice, told on the phone like any owner alarm.
