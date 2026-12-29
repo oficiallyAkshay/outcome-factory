@@ -64,6 +64,9 @@ export const jobEnv = env => Object.fromEntries(Object.entries(env).filter(([k])
 // The engine's config `limiter.enabled` false, sent with the job as limiter.off (an older engine sends none: on).
 export const limiterOff = b => b?.limiter?.off === true;
 export const limiterEnv = b => (typeof b?.limiter?.url === 'string' && /^https?:\/\//.test(b.limiter.url) && typeof b.limiter.token === 'string' && b.limiter.token ? { OF_LIMITER_URL: b.limiter.url, OF_LIMITER_TOKEN: b.limiter.token } : {});
+// The live engine, for a job on a Mac whose settings hold the engine link (cell/mac.mjs `engine`): its address and the file token, which
+// opens every route but the owner-only ones. A machine with no link gives neither, and the token is masked in all the job writes.
+export const engineEnv = env => (env?.CELL_ENGINE_ADDRESS && env?.CELL_ENGINE_TOKEN ? { OF_ENGINE_ADDRESS: env.CELL_ENGINE_ADDRESS, OF_ENGINE_TOKEN: env.CELL_ENGINE_TOKEN } : {});
 export const jobKeys = given => Object.fromEntries(Object.entries(given ?? {}).filter(([n]) => !NEVER_A_KEY.test(n)));
 
 const SHAPES = globalShapes();
@@ -315,8 +318,8 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 				browserRun = await browserJob({ request: body.browser });
 				if (!browserRun.ok) return fail(`${browserRun.code}: ${browserRun.reason}`);
 			}
-			job.secrets.push(...Object.values(given), ...(body.limiter?.token ? [body.limiter.token] : []));
-			const childEnv = { ...jobEnv(env), ...given, ...(work?.env ?? {}), ...limiterEnv(body), ...(browserRun?.env ?? {}), CELL_SECRET_NAMES: Object.keys(given).join(' '), CELL_JOB_SETTINGS: settingsFile(job) };
+			job.secrets.push(...Object.values(given), ...(body.limiter?.token ? [body.limiter.token] : []), ...(engineEnv(env).OF_ENGINE_TOKEN ? [env.CELL_ENGINE_TOKEN] : []));
+			const childEnv = { ...jobEnv(env), ...given, ...(work?.env ?? {}), ...limiterEnv(body), ...engineEnv(env), ...(browserRun?.env ?? {}), CELL_SECRET_NAMES: Object.keys(given).join(' '), CELL_JOB_SETTINGS: settingsFile(job) };
 			// A call builds nothing in the folder the repositories' builds share, and reads no instruction file of the machine.
 			if (!work) { delete childEnv.CARGO_TARGET_DIR; childEnv.CLAUDE_CODE_DISABLE_CLAUDE_MDS = '1'; }
 			const cwd = work?.dir ?? path.join(callsDir, id);

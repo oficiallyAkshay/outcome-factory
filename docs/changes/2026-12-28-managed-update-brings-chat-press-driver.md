@@ -1,0 +1,1 @@
+An engine updated by the Mac app now gets puppeteer-core installed beside each new version, and one unpacked earlier gets it at its next update, so the planted chat press no longer fails with "puppeteer-core is not installed".

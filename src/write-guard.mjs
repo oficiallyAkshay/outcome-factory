@@ -74,6 +74,8 @@ export async function startGuard(link, { policyFor, runOf = () => null, onRefuse
       const kept = headers.filter(h => !/^(?:content-length|content-encoding|transfer-encoding)$/i.test(h.name)).map(h => (/^content-security-policy$/i.test(h.name) && isHtml ? { ...h, value: cspAllow(h.value, hash) } : h));
       await link.send('Fetch.fulfillRequest', { requestId: p.requestId, responseCode: p.responseStatusCode, responseHeaders: kept, body: Buffer.from(out).toString('base64') }, sid);
     } catch (e) {
+      // A page that moved on before its response was rewritten cancels that response: it is gone and is never shown, so it is no fault.
+      if (/Invalid InterceptionId/i.test(String(e?.message ?? e))) return;
       // A page that cannot carry the guard is not shown: its response is failed, never passed on without it.
       onFault(`the guard could not be put into a ${type}: ${String(e?.message ?? e)}`);
       try { await link.send('Fetch.failRequest', { requestId: p.requestId, errorReason: 'BlockedByClient' }, sid); } catch {}

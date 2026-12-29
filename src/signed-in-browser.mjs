@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { chromePath } from '../scripts/chrome.mjs';
 import { sleep } from './time.mjs';
 import { debugPortFlag } from './cdp-link.mjs';
-import { keeperOrder } from './keeper.mjs';
+import { keeperOrder, KEEPER_VERSION } from './keeper.mjs';
 import { importCookies } from './cookie-import.mjs';
 import { readBrowser } from './browser-field.mjs';
 import { alive } from './proc-start.mjs';
@@ -237,7 +237,7 @@ export async function lookAt(browser, when, { id = null, deps = {} } = {}) {
 }
 
 // Ends the worker's browser (only a process whose command line shows exactly the worker's folder) and deletes the folder.
-function endWorker(browser, { home = homedir(), ps = psSync, kill = process.kill.bind(process), signal = 'SIGTERM' } = {}) {
+export function endWorker(browser, { home = homedir(), ps = psSync, kill = process.kill.bind(process), signal = 'SIGTERM' } = {}) {
   const file = recordFile(browser, home), r = readRecord(file), dir = workerDir(browser, home);
   if (r && alive(r.pid) && isWorker(r.pid, dir, ps)) { try { kill(r.pid, signal); } catch {} rmSync(dir, { recursive: true, force: true }); }
   endKeeper(r, ps, kill);
@@ -335,16 +335,29 @@ function startKeeperProcess(args) {
   return child;
 }
 // The keeper of the running worker browser, started now when there is none (a browser the engine did not start has no record: null).
-export async function ensureKeeper(browser, { home = homedir(), fetchImpl = fetch, ps = psSync, waitMs = 10_000, stepMs = 100, startKeeper = startKeeperProcess } = {}) {
+export async function ensureKeeper(browser, { home = homedir(), fetchImpl = fetch, ps = psSync, waitMs = 10_000, stepMs = 100, startKeeper = startKeeperProcess, kill = process.kill.bind(process), order = keeperOrder, version = KEEPER_VERSION } = {}) {
   const file = recordFile(browser, home), r = readRecord(file);
   if (!r || !alive(r.pid)) return null;
-  if (r.keeper && alive(r.keeper.pid) && isKeeper(r.keeper.pid, ps)) return r.keeper;
+  if (r.keeper && alive(r.keeper.pid) && isKeeper(r.keeper.pid, ps)) {
+    // A keeper of another version (it outlasts an update restart of the engine) is replaced once no run uses it. It is ended with a kill, not
+    // its stop order, because that ends the browser too; the browser and its tabs stay. One that cannot say it is free is kept.
+    if (r.keeper.version === version || !await isFree(r.keeper, order, fetchImpl)) return r.keeper;
+    try { kill(r.keeper.pid, 'SIGKILL'); } catch {}
+    for (let t = 0; t < 3000 && alive(r.keeper.pid); t += stepMs) await sleep(stepMs);
+    const { keeper: _old, ...rest } = readRecord(file) ?? r;
+    try { writeFileSync(file, JSON.stringify(rest)); } catch {}
+  }
   const http = `http://127.0.0.1:${browser.port}`;
   const ws = (await (await fetchImpl(`${http}/json/version`)).json())?.webSocketDebuggerUrl;
   if (!ws) return null;
   startKeeper({ ws, http, record: file, chromePid: r.pid, dir: workerDir(browser, home), downloads: join(browserFolder(browser, home), 'downloads') });
   for (let t = 0; t < waitMs; t += stepMs) { const k = readRecord(file)?.keeper; if (k && alive(k.pid)) return k; await sleep(stepMs); }
   throw down('its keeper did not start');
+}
+// True when no run uses the keeper: it says so (`busy`), or an older one with no such order owns no tab.
+async function isFree(keeper, order, fetchImpl) {
+  try { return (await order(keeper, 'busy', {}, { fetchImpl })).runs === 0; } catch { /* an older keeper has no such order */ }
+  try { return (await order(keeper, 'owned', {}, { fetchImpl })).owned?.length === 0; } catch { return false; }
 }
 // The route of the newest look that had one, so the next look takes the next route.
 const lastRoute = file => { try { return readFileSync(file, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l)).reverse().find(l => l.route)?.route ?? null; } catch { return null; } };

@@ -66,18 +66,18 @@ test('an app with no Sign in with Google button gives why none', async () => {
 
 test('browserGoogle loads the Google cookies, then the worker browser holds none of them before any tab of a run', async t => {
   const held = [], orders = [];
-  const order = async (_k, name, body) => { orders.push(name); if (name === 'cookies') held.push(...body.cookies); else { const left = held.filter(c => body.sites.some(s => c.domain.endsWith(s))).length; held.length = 0; return { left: 0 + 0 * left }; } return {}; };
+  const order = async (_k, name, body) => { orders.push(name); if (name === 'cookies') held.push(...body.cookies); else { const left = held.filter(c => body.sites.some(s => c.domain.endsWith(s))).length; held.length = 0; return { left: 0, dropped: left }; } return {}; };
   const read = async () => [{ name: 'SID', value: 'v', domain: '.google.com', path: '/' }, { name: 'other', value: 'v', domain: '.bank.example', path: '/' }];
   const drive = async () => ({ driver: driver([IN]), close: async () => {} });
   const r = await browserGoogle({ apps: { example: APP }, profileDir: '~/x/profile' }, 'example', { stateDir: tmpdir(), start: async () => ({ ok: true, cdpUrl: 'http://127.0.0.1:1' }), keeper: async () => ({}), order, read, drive });
   assert.equal(r.ok, true);
-  assert.deepEqual(orders, ['cookies', 'dropCookies']);
+  assert.deepEqual(orders, ['cookies', 'dropCookies', 'cookies', 'dropCookies'], 'the probe cookie is set and taken out first, then the login');
   assert.equal(held.length, 0, 'no Google cookie is left');
   assert.ok(t);
 });
 
 test('a profile with no Google login gives google-signed-out', async () => {
-  const r = await browserGoogle({ apps: { example: APP }, profileDir: '~/x/profile' }, 'example', { stateDir: tmpdir(), start: async () => ({ ok: true, cdpUrl: 'x' }), keeper: async () => ({}), order: async () => ({ left: 0 }), read: async () => [], drive: async () => ({ driver: driver([IN]), close: async () => {} }) });
+  const r = await browserGoogle({ apps: { example: APP }, profileDir: '~/x/profile' }, 'example', { stateDir: tmpdir(), start: async () => ({ ok: true, cdpUrl: 'x' }), keeper: async () => ({}), order: async () => ({ left: 0, dropped: 1 }), read: async () => [], drive: async () => ({ driver: driver([IN]), close: async () => {} }) });
   assert.equal(r.why, 'google-signed-out');
 });
 

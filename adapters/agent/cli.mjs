@@ -38,11 +38,12 @@ import { homedir, hostname } from 'node:os';
 import { startCheck, REFUSED } from '../../src/start-check.mjs';
 import { isDocument } from '../../src/documents.mjs';
 import { agentFiles, attachmentsOf, beyondPrompt, FOLDER as ATTACHED } from '../../src/attachment-files.mjs';
-import { secretEnv, opReader, mask } from '../../src/secrets.mjs';
+import { secretEnv, secretReaderOf, mask } from '../../src/secrets.mjs';
 import { vaultKeys } from './vault-keys.mjs';
 import { fault, faultSoon, healed } from '../../src/engine-alarm.mjs';
 import { addressOf, takesAddress } from '../../src/burst.mjs';
 import { SIDE_JOBS, HERE_JOBS } from '../../src/job-kinds.mjs';
+import { farHas } from '../../src/sheets.mjs';
 import { rewriteDue } from '../../src/rewrite-due.mjs';
 import { burstCells, farLost, farUp, farFailed, farWorked, moveOn, failedAt, kindOf, PLACE_WORDS, leaveFar, cellJob, cellStopped, cellGone } from './cells.mjs';
 import { startedEnv, markUsed, lookAt, needsBrowser, needsBrowser as hasBrowserNeed, appsOf, cookieSource, writePolicy, takeRefusals, workerStamp, restarted, noteRun, cleanupRun, appsNote } from '../../src/signed-in-browser.mjs';
@@ -51,7 +52,7 @@ import { BROWSER_REFUSED, ENGINE_MAC, browserJobVars, appendRunLines } from '../
 import { PROOF_ASK } from '../../src/proof-typed.mjs';
 import { composeIndex, raiseInstructionAlarms, sentCounts, shippedLines, reviewMode } from '../../src/instructions.mjs';
 import { buildPack, namesPins, PACK_MAX } from './pack.mjs';
-import { carry, sweep, carriedNote, carriedRef, CARRIED } from './carried.mjs';
+import { carry, sweep, carriedNote, carriedRef, carryTarget, CARRIED } from './carried.mjs';
 import { OPEN_RUN } from '../../src/stage.mjs';
 import { isDesign, ownerWords } from '../../src/design-gate.mjs';
 import { RUN_VAR } from '../../src/run-var.mjs';
@@ -145,7 +146,7 @@ export const FOLLOW_MODEL = 'default';
 // address: the GitHub address (owner/name) of the repository its remote jobs work in, from the engine's own settings (src/engine.mjs).
 // needs: what every run of the repository needs of a place (adapters.repos.<name>.needs, src/needs.mjs).
 // placeNeeds: { jobNeeds, repoNeeds } as placement reads them (src/engine.mjs), read at each step: the try of a step records them.
-export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretReader = opReader({ run: runTree, by: 'step-grants' }), packRun, keychainRun = runTree, address: cfgAddress, releaseNotes = true, needs: repoNeeds = [], placeNeeds = () => ({}), signIn, browserDeps, stateDir } = {}) {
+export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretReader = secretReaderOf({ connect: cfg.connect, run: runTree, by: 'step-grants' }), packRun, keychainRun = runTree, address: cfgAddress, releaseNotes = true, needs: repoNeeds = [], placeNeeds = () => ({}), signIn, browserDeps, stateDir } = {}) {
   const { preset = 'claude-code', cwd, run = runTree, repo, worktrees, base, remote, branchPrefix, git, env = go => go({}), home = process.cwd(), policy = DEFAULT_POLICY, completeTimeout = 180, guard: pushRules, denyOn, onDenyFault, limiter } = cfg; // denyOn: the jobs switch (src/trial.mjs), read at each start; none: always on // pushRules: set by the engine, no config key
   const startBrowser = browserDeps?.startedEnv ?? startedEnv, lookBrowser = browserDeps?.lookAt ?? lookAt; // seams for a test: the real browser is the default
   useTicketBranches(cfg.branchNames === 'ticket'); // adapters.agent.branchNames: "ticket" brings the old branch names back
@@ -199,12 +200,12 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
   const farPush = (dir, ...a) => write(limiter, 'git.push', `push:${dir}:${a.join(' ')}`, () => farGit(dir, 'push', ...a));
   // The run's files that git does not hold go to a ref of the run, for a job on another machine (./carried.mjs). The same files go
   // once: the tree pushed last is kept with the ref. The refs of this repository's ended runs are deleted first.
-  const takeAlong = async (db, runId, dir, branch, paths) => {
-    const at = remote ?? 'origin', key = `${CARRIED}${runId}`, ref = carriedRef(branch);
+  const takeAlong = async (db, runId, dir, branch, paths, at = remote ?? 'origin') => {
+    const key = `${CARRIED}${runId}`, ref = carriedRef(branch);
     await sweep({ db, repo, at, push: a => farPush(repo, ...a), open: id => OPEN_RUN.includes(db.run(id)?.state) }).catch(() => {});
     let was = null; try { was = db.kvJson(key); } catch {}
     const r = await carry({ git: (a, env) => run('git', a, { timeout: policy.pushTimeout, ...(env && { env }) }), push: a => farPush(dir, ...a), dir, ref, paths, at, last: was?.ref === ref ? was.tree : null });
-    if (r.ref) db.kvJson(key, { ref, tree: r.tree, repo });
+    if (r.ref) db.kvJson(key, { ref, tree: r.tree, repo, at });
     return r;
   };
   // The worktree and the ticket branch on the remote hold the same commit: what the other machine pushed comes in (fast-forward
@@ -636,7 +637,9 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
         && !(Number(db.kv(RECEIVER_DOWN) ?? 0) > db.now()) && !rewriteDue(db, ticket.id)
         && !cutSession(db, { ticket: ticket.id, step: step.id ?? '', run: runId, machine: hostname(), saved: was }) ? RECEIVER : null;
       // What the agent is told of its place: the receiver has nothing by name, as another machine with no list.
-      const seen = via ? { ...far, has: { ...far.has, other: [] } } : far, kindAt = via ? 'other' : kindOf(at);
+      // What the agent is told each place has: the fixed names and what the machine's own sheet says now (src/sheets.mjs farHas).
+      const live = far && db?.sheetRows ? { ...far, has: farHas(db, far) } : far;
+      const seen = via ? { ...live, has: { ...live.has, other: [] } } : live, kindAt = via ? 'other' : kindOf(at);
       const canSend = (!!via || at === 'remote' || at.startsWith('burst:')) && !ownOnly && limitMs(step) <= far.timeoutMin * 60_000;
       // The facts of the try a send opens (src/tries.mjs).
       const tryFacts = () => { try { return { run: runId, step: step.id ?? '', ticket: ticket?.id ?? null, needs: [...new Set([...repoNeeds, ...needsOf(db, ticket, far && { ...far, ...placeNeeds() })])], hash: inputsHash(db, ticket) }; } catch { return { run: runId, step: step.id ?? '', ticket: ticket?.id ?? null }; } };
@@ -658,9 +661,10 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       const some = list => `${list.slice(0, 3).join(', ')}${list.length > 3 ? ', ...' : ''}`;
       // The pictures and the attached files go along in a ref of the run when its repository is private (./carried.mjs); only when
       // they cannot (a public repository, files too large, a refused push) does the step stay on this machine as before.
-      const toCarry = canSend && !pack?.reason && !notes?.reason && (hidden.length || unsent.length) && dir && wt && db?.kvKeys && runId && repo && cfg.closed && await Promise.resolve(cfg.closed(pushRules?.repo)).catch(() => false)
+      let carryAt = null;
+      const toCarry = canSend && !pack?.reason && !notes?.reason && (hidden.length || unsent.length) && dir && wt && db?.kvKeys && runId && repo && cfg.closed && (carryAt = await carryTarget({ own: pushRules?.repo, closed: cfg.closed, carryRepo: cfg.carryRepo, at: remote ?? 'origin' }))
         ? [...hidden, ...(unsent.length ? [`${ATTACHED}/.gitignore`, ...attachmentsOf(db, ticket.id).map(f => `${ATTACHED}/${f.name}`)] : [])] : [];
-      const carried = toCarry.length ? await takeAlong(db, runId, dir, wt.branch(runId, ticket?.id), toCarry) : null;
+      const carried = toCarry.length ? await takeAlong(db, runId, dir, wt.branch(runId, ticket?.id), toCarry, carryAt) : null;
       if (carried?.reason) { try { db.noteAct(runId, `Its files stay on this machine: ${carried.reason}`); } catch {} }
       const shots = !canSend || pack?.reason || notes?.reason || carried?.ref ? null : hidden.length ? `its pictures (${some(hidden)}) are in this run's folder only and never reach the other machine`
         : unsent.length ? `its attached files (${some(unsent)}) are on this machine only and never reach the other machine` : null;
@@ -774,7 +778,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
             // A job on a burst cell is open there until the call ends with the job over (./cells.mjs cellJob).
             if (away.host) cellJob(db, runId, true);
             const startedAt = db.now();
-            try { got = await call(`${sent}${pack?.text ?? ''}${notes?.how === 'in prompt' && away && !away.bare ? notes.text : ''}${carried?.ref && away && !away.bare ? carriedNote(carried.ref, carried.paths) : ''}${cfg.factsText?.(step.facts, { db, ticket: ticket?.id, settings: { remoteSlots: far, burst: cfg.burst, model: cfg.model, models: cfg.models, promptBudget: cfg.promptBudget } }) ?? ''}\nThis request: run ${runId}${lost?.n ? `, try ${lost.n + 1}` : ''}.${away.bare ? homeNote(needsNote(seen, kindAt)) : remoteNote(away.branch, jobMinutes(limitMs(step), far.timeoutMin), needsNote(seen, kindAt))}${again ? commitNote(away.branch) : ''}`, opts); if (away.via) { db.kvDelete(RECEIVER_DOWN); healed(db, 'receiver'); } else farWorked(db, runId); db.kvDelete(`${LEFT}${runId}`); db.kvDelete(noAnswer); if (ticket?.id && db?.kv) db.kvDelete(`${PUSHFAULTS}${ticket.id}`); if (away.host) cellJob(db, runId, false); else if (!away.via) farUp(db); }
+            try { got = await call(`${sent}${pack?.text ?? ''}${notes?.how === 'in prompt' && away && !away.bare ? notes.text : ''}${carried?.ref && away && !away.bare ? carriedNote(carried.ref, carried.paths, carryAt) : ''}${cfg.factsText?.(step.facts, { db, ticket: ticket?.id, settings: { remoteSlots: far, burst: cfg.burst, model: cfg.model, models: cfg.models, promptBudget: cfg.promptBudget } }) ?? ''}\nThis request: run ${runId}${lost?.n ? `, try ${lost.n + 1}` : ''}.${away.bare ? homeNote(needsNote(seen, kindAt)) : remoteNote(away.branch, jobMinutes(limitMs(step), far.timeoutMin), needsNote(seen, kindAt))}${again ? commitNote(away.branch) : ''}`, opts); if (away.via) { db.kvDelete(RECEIVER_DOWN); healed(db, 'receiver'); } else farWorked(db, runId); db.kvDelete(`${LEFT}${runId}`); db.kvDelete(noAnswer); if (ticket?.id && db?.kv) db.kvDelete(`${PUSHFAULTS}${ticket.id}`); if (away.host) cellJob(db, runId, false); else if (!away.via) farUp(db); }
             catch (e) {
               // The stop is recorded first: the entry of the stop, the hold of the ticket's next step and the cell's wait read it.
               if (e?.stopping && ticket?.id && db?.kv) remoteStopped(db, { run: runId, ticket: ticket.id, e, minutes: jobMinutes(limitMs(step), far.timeoutMin), startedAt, branch: away.branch, before, bare: !!away.bare, cell: away.via ?? (away.host ? at.slice('burst:'.length) : null) });

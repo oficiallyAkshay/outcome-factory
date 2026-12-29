@@ -35,6 +35,7 @@ export const ALARM_CLASSES = {
   'railway-only': owner('Set the Railway slots above 0, or take the repository out of remoteSlots.railwayOnly.'),
   'spillproof': owner('Remove the leak Spillproof found in the repository, then ask for the switch to public again.'),
   // wait: ends by itself at its `until`
+  'op-limit': WAIT, // 1Password's read limit: the hold in src/secrets.mjs ends by itself at the time the alarm names
   'engine:github-limit': WAIT,
   'engine:tracker-limit': WAIT,
   'engine:load': WAIT,

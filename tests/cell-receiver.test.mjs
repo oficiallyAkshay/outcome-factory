@@ -599,3 +599,10 @@ test('a Mac whose sleep is disabled and that sets no limit sends minutes null; a
 	assert.equal((await mac(' SleepDisabled\t\t1', { minutes: 90 })).minutes, 90, 'long run passes, a limit set');
 	assert.equal((await mac(' SleepDisabled\t\t0')).minutes, 120, 'sleep allowed: the 120 cap');
 });
+
+test('a job gets the engine link only when the receiver holds both the address and the token', async () => {
+	const { engineEnv } = await import('../cell/receiver/index.mjs');
+	assert.deepEqual(engineEnv({ CELL_ENGINE_ADDRESS: 'https://engine.example:8443', CELL_ENGINE_TOKEN: 'tok-value' }), { OF_ENGINE_ADDRESS: 'https://engine.example:8443', OF_ENGINE_TOKEN: 'tok-value' });
+	assert.deepEqual(engineEnv({ CELL_ENGINE_ADDRESS: 'https://engine.example:8443' }), {});
+	assert.deepEqual(engineEnv({}), {});
+});
