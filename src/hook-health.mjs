@@ -5,7 +5,7 @@
 export const HEARD_KEY = 'hook:heard:', ALARM_KEY = 'hook-lost:';
 // A change found with no message is given this long for its message to come.
 export const LATE_MS = 60_000;
-const KEEP_MS = 60_000; // the time of the last message is stored at most this often
+const KEEP_MS = 60_000, KEYS_MS = 24 * 3_600_000, KEYS_MAX = 2000; // the events messages told of are remembered this long, at most this many // the time of the last message is stored at most this often
 
 export function hookHealth(db, { now = () => db.now(), log = () => {} } = {}) {
   const started = now(), repos = new Map();
@@ -16,7 +16,7 @@ export function hookHealth(db, { now = () => db.now(), log = () => {} } = {}) {
     let r = repos.get(key);
     if (!r) {
       const kept = Number(db.kv(HEARD_KEY + key) ?? NaN), lost = db.alarmed(ALARM_KEY + key).count > 0;
-      repos.set(key, r = { last: Number.isFinite(kept) ? kept : null, saved: Number.isFinite(kept) ? kept : -Infinity, since: started, lost, main: false });
+      repos.set(key, r = { last: Number.isFinite(kept) ? kept : null, saved: Number.isFinite(kept) ? kept : -Infinity, since: started, lost, main: false, keys: new Map() });
     }
     return r;
   }
@@ -33,6 +33,7 @@ export function hookHealth(db, { now = () => db.now(), log = () => {} } = {}) {
       if (r.last === null || r.lost) r.since = at;
       if (r.lost) { r.lost = false; db.clearAlarm(ALARM_KEY + key); }
       r.last = at;
+      if (told.key) { r.keys.set(String(told.key).toLowerCase(), at); if (r.keys.size > KEYS_MAX) for (const [k, t] of r.keys) if (at - t > KEYS_MS || r.keys.size > KEYS_MAX) r.keys.delete(k); }
       if (at - r.saved >= KEEP_MS) { r.saved = at; db.kv(HEARD_KEY + key, String(at)); }
       if (!told.main || r.main) return;
       r.main = true;
@@ -47,8 +48,10 @@ export function hookHealth(db, { now = () => db.now(), log = () => {} } = {}) {
     takeMain(repo) { of(repo).main = false; },
     giveBackMain(repo) { of(repo).main = true; },
     // The poll added an event that happened at `at` and no message had brought.
-    missed(repo, what, at) {
+    // key: the poll's event. A message that told of that very event came, so nothing was lost, even if the door kept nothing of it.
+    missed(repo, what, at, key) {
       const r = of(repo);
+      if (key && r.keys.has(String(key).toLowerCase())) return;
       if (r.last === null || r.lost || at < r.since || now() - at < LATE_MS) return;
       lose(repo, r, what);
     },
