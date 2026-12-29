@@ -137,7 +137,7 @@ export const failsOnPlace = (db, runId, far, at, needs) => at !== 'here' || need
 
 // Did git refuse the push as a non-fast-forward (a rewritten branch, or one that moved)? Only that refusal counts as a rewrite. A
 // push check (a hook: "prepush: N fault(s)") refuses a branch that did not move either, and that is no rewrite.
-export const nonFastForward = text => /non-fast-forward|fetch first|tip of your current branch is behind/i.test(String(text ?? ''));
+export const nonFastForward = text => /non-fast-forward|fetch first|tip of your current branch is behind|branch tip is behind its remote/i.test(String(text ?? ''));
 // The faults a push check gave in a refused push's text: its own lines from the first "prepush:" line (else from the first hook or
 // rejection line), without git's progress and hint lines, at most 1200 characters.
 export function pushCheckFaults(text) {
