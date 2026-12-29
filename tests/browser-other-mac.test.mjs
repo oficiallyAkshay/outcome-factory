@@ -239,3 +239,17 @@ test('two jobs on the other Mac with the same step name keep their own run names
   assert.deepEqual([seen.started, seen.cleaned], [['T-1#1', 'T-2#1'], ['T-1#1']], 'the end of one job cleans only its own tabs');
   await two.finish({ keys: true });
 });
+
+test('a job on the other Mac writes one run-end look with its run id before its tabs end, and the look reaches the engine', async () => {
+  const other = dir(), engine = dir(), order = [];
+  const { deps } = fakes({
+    lookAt: async (b, when, o) => { order.push(['look', when, o.id, o.ends]); logLook(startsFile(o.deps), { id: o.id, when, quiet: true, why: 'ok', checks: [{ name: 'no-sound', ok: true }], owned: 1, machine: 'mac-two' }, { now: () => 9 }); return { quiet: true }; },
+    cleanupRun: async (_b, info) => { order.push(['cleanup']); return [{ run: info.run, app: 'shop', machine: info.machine, keys: info.keys }]; },
+  });
+  const r = await startBrowserJob({ browser: settings, request: { run: 'r7', ticket: 'T-7', body }, stateDir: other, deps });
+  const lines = await r.finish({ keys: false });
+  assert.deepEqual(order, [['look', 'run-end', 'r7', false], ['cleanup']]);
+  appendRunLines(engine, lines);
+  const rows = readFileSync(startsFile({ stateDir: engine }), 'utf8').trim().split('\n').map(x => JSON.parse(x));
+  assert.deepEqual(rows.map(x => [x.id, x.when, x.checks.length]), [['r7', 'run-end', 1]]);
+});
