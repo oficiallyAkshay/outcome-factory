@@ -460,7 +460,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         if (walked.again) continue;
         if (walked.fail) return failStep(db, run, sid, walked.fail, rules.classes);
         if (walked.end) return walked.end;
-        const owed = isDesign(runbook) && step.id === 'ask' ? await unapproved(db, { run, runbook, ticket, step, sid, scope, adapters, out: c.out, sealed: outputs.seal?.sealed, refuse }) : null;
+        const owed = isDesign(runbook) && step.id === 'ask' ? await unapproved(db, { run, runbook, ticket, step, sid, scope, adapters, out: c.out, seal: outputs.seal, refuse }) : null;
         if (owed?.again) continue;
         if (owed?.fail) return failStep(db, run, sid, owed.fail, rules.classes);
         if (owed) return owed;
@@ -685,13 +685,14 @@ function changeBack(db, at, { round, words, picked, q }) {
 
 // The design run's ask step ends done only with the owner's yes (src/design-gate.mjs). Null: go on. A change request is sent back
 // once, to be shown again; an answer that decides nothing holds the step, and nothing is asked again.
-async function unapproved(db, { run, runbook, ticket, step, sid, scope, adapters, out, sealed, refuse }) {
+async function unapproved(db, { run, runbook, ticket, step, sid, scope, adapters, out, seal, refuse }) {
+  const sealed = seal?.sealed;
   const complete = adapters.agent.complete && ((...x) => adapters.agent.complete(...x));
   const owed = await lookOwed(db, ticket.id, sid, complete);
   if (out) delete out.declined; // the engine's own word, never the agent's
   if (!owed) {
     // With no yes of the owner it asks once more. Still none, the merge is asked at the look.
-    if (await designYes(db, run, ticket.id, { sealed, out, complete })) return null;
+    if (await designYes(db, run, ticket.id, { seal, out, complete })) return null;
     return refuse(`look-unasked:${run}`, NO_YES) ? { again: true } : null;
   }
   const { round, verdict, words, picked, q } = owed, asked = q.text;

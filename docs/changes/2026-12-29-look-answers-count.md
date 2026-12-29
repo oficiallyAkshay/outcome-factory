@@ -1,0 +1,1 @@
+The engine no longer decides the look question of a design run, and a yes to cropped pictures counts. Before, the engine's own decision was refused as no yes of the owner, and so was his yes when the question showed crops, so the ask step ran again and again.

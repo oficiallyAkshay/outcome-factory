@@ -100,6 +100,15 @@ export function boardFaults(outputs) {
 // The picture hashes a question names, from its choices (a choice may carry several screens).
 export const hashesOf = (choices = []) => (choices ?? []).flatMap(c => [c?.image, ...(c?.images ?? []).map(x => x?.image)]).filter(Boolean);
 
+// A crop of a reviewed picture (the ask step cuts each option to the part that changes) has its own hash: it counts as reviewed
+// when it is named `<reviewed name>-crop` or `<reviewed name>-<part>-crop`. Only names the seal kept are read. The question and the
+// owner's yes to it (designYes) read this one rule, so a yes to a question the engine let through always counts.
+const stemsOf = seal => (seal?.names ?? []).map(n => String(n).replace(/\.\w+$/, ''));
+function cropOf(seal, name) {
+  const m = /^(.+?)-crop$/.exec(String(name ?? '').replace(/\.\w+$/, '')), bare = m && m[1].replace(/-\d+$/, '');
+  return !!m && stemsOf(seal).some(t => [m[1], bare].some(x => x === t || x.startsWith(`${t}-`)));
+}
+
 // The faults that keep a look question from the owner: [] when the run holds the brief, the board and a passed review of exactly
 // these pictures. `names`: picture hash -> file name, for the message.
 export function designFaults(outputs, hashes, names = new Map()) {
@@ -108,10 +117,7 @@ export function designFaults(outputs, hashes, names = new Map()) {
   if (!seal?.pass || !Array.isArray(seal.sealed)) out.push('no passed review by a fresh agent that did not draw the pictures');
   else {
     const sealed = new Set(seal.sealed);
-    // A crop of a reviewed picture (the ask step cuts each option to the part that changes) has its own hash: it counts as reviewed
-    // when it is named `<reviewed name>-crop` or `<reviewed name>-<part>-crop`. Only names the seal kept are read.
-    const stems = (seal.names ?? []).map(n => String(n).replace(/\.\w+$/, ''));
-    const crop = h => { const base = (names.get(h) ?? '').replace(/\.\w+$/, ''); const m = /^(.+?)-crop$/.exec(base); const bare = m && m[1].replace(/-\d+$/, ''); return !!m && stems.some(t => [m[1], bare].some(x => x === t || x.startsWith(`${t}-`))); };
+    const stems = stemsOf(seal), crop = h => cropOf(seal, names.get(h));
     const loose = [...new Set(hashes)].filter(h => !sealed.has(h) && !crop(h));
     if (!hashes.length) out.push('the question shows none of the reviewed pictures');
     if (loose.length) {
@@ -221,13 +227,14 @@ function quotedPick(said, out) {
 }
 
 // Did the owner say yes to a look this run shows? { round, picked }, or null. The one answer for a design run. His yes is an answer to
-// a look question whose pictures this run's review sealed (`sealed`), or his own words that the ask step quotes (`out`). Either way
+// a look question whose pictures this run's review sealed (`seal`) or crops of them, or his own words that the ask step quotes (`out`). Either way
 // all he wrote after it is read, and only GO keeps it.
-export async function designYes(db, run, ticket, { sealed, out, complete }) {
+export async function designYes(db, run, ticket, { seal, out, complete }) {
   const v = await lookVerdict(db, ticket, complete);
   if (v?.verdict === 'go') {
     const shown = picturesOf(v.q).slice(0, hashesOf(v.q.choices).length).map(p => p.image);
-    if (shown.length && shown.every(h => sealed?.includes(h))) return { round: v.round, picked: v.picked || v.words.slice(0, 200) };
+    const names = new Map((v.q.attachments ?? []).map(a => [a.hash, a.name]));
+    if (shown.length && shown.every(h => seal?.sealed?.includes(h) || cropOf(seal, names.get(h)))) return { round: v.round, picked: v.picked || v.words.slice(0, 200) };
   }
   const said = ownerSaid(db, ticket), quoted = quotedPick(said, out);
   if (!quoted || (v && quoted.at < v.at)) return null;
