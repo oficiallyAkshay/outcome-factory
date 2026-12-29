@@ -89,6 +89,10 @@ test('carryTarget: a private repository keeps its own files; a public one sends 
   assert.equal(await carryTarget({ own: 'o/pub', closed, carryRepo: 'o/unknown' }), null, 'a repository that cannot be read is not private');
   assert.equal(await carryTarget({ own: 'o/pub', closed, carryRepo: 'o/pub' }), null, 'never the public repository itself');
   assert.equal(await carryTarget({ own: 'o/unread', closed, carryRepo: 'o/files' }), 'https://github.com/o/files.git');
+  assert.equal(await carryTarget({ own: 'o/pub', closed, carryRepo: null, pictures: true }), 'origin', 'pictures alone go to the public repository itself');
+  assert.equal(await carryTarget({ own: 'o/pub', closed, carryRepo: 'o/files', pictures: true }), 'https://github.com/o/files.git', 'a private place is used first');
+  assert.equal(await carryTarget({ own: 'o/pub', closed, carryRepo: null, pictures: false }), null, 'an attached file never goes to a public repository');
+  assert.equal(await carryTarget({ own: null, closed, carryRepo: null, pictures: true }), null, 'no repository: nowhere to go');
 });
 
 test('the files of a public repository\'s run reach the private repository and never the public one; the brief\'s commands fetch them from there', async () => {
