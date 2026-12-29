@@ -767,7 +767,7 @@ export function createController(db0, cfg) {
     const t = db.ticket(r.ticket) ?? { id: r.ticket };
     const where = placeRun(db, t, { remote: far, total: at.total, held: farWas, caps: caps(), run: r.id });
     if (!awayHost(where)) return 'kept';
-    const key = `handoff:${r.id}`;
+    const key = `handoff:${r.id}`, oldFailure = db.alarmed(key).count > 0; // an alarm from an earlier failed save: the run was pinned here already
     try { await adapters.agent.handOff({ run: r.id, ticket: db0.ticket(r.ticket) ?? { id: r.ticket }, db: db0 }); }
     catch (e) {
       if (e?.stays) { if (db.alarmed(key).count) db.clearAlarm(key); log(`${r.id} stays: ${e.message}`); return 'kept'; }
@@ -780,8 +780,8 @@ export function createController(db0, cfg) {
       // A failed save pins no run here while another place is free: it waits and the save is tried again; after 3 failed saves it goes on here, so a broken save never strands it.
       const tries = Number(db.kv(`${SAVE_TRIES}${r.id}`) ?? 0) + 1;
       db.kv(`${SAVE_TRIES}${r.id}`, tries);
-      if (tries < 3) return null;
-      // A save that failed 3 times never pins the run here: its worktree goes and it starts again from the remote branch or main on the free place.
+      if (tries < 3 && !oldFailure) return null;
+      // A save that failed 3 times, or once more after an old failure, never pins the run here: its worktree goes and it starts again from the remote branch or main on the free place.
       const gone = typeof adapters.agent?.restartFromMain === 'function' ? await adapters.agent.restartFromMain({ run: r.id, ticket: db0.ticket(r.ticket) ?? { id: r.ticket } }).then(() => true, () => false) : false;
       if (!gone) return 'kept';
       log(`${r.id} starts again from the remote main on ${where}: its work could not be saved`);
