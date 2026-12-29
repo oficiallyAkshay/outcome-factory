@@ -591,6 +591,15 @@ test('a job may name main or master: its checkout is read-only; a name git refus
 	assert.match(bodyError(body('a..b'), { app: 'acme/app' }).body.error, /branch is not a valid branch name/);
 });
 
+test('a Mac whose sleep is disabled and that sets no limit sends minutes null; a limit it sets, or sleep it allows, sends a number', async () => {
+	const deps = pm => ({ ready: async () => ({ ok: true }), fetchOk: async () => true, readable: () => true, exists: () => true, pmset: async () => pm });
+	const env = { CELL_BROWSER: '1', CELL_BROWSER_MODULE: '/x', CELL_ENGINE_ADDRESS: 'https://e.example' };
+	const mac = (pm, own) => sheet({ env: { ...env, ...(own ? { CELL_SHEET: JSON.stringify(own) } : {}) }, platform: 'darwin', deps: deps(pm) });
+	assert.equal((await mac(' SleepDisabled\t\t1')).minutes, null, 'long run passes, no limit set');
+	assert.equal((await mac(' SleepDisabled\t\t1', { minutes: 90 })).minutes, 90, 'long run passes, a limit set');
+	assert.equal((await mac(' SleepDisabled\t\t0')).minutes, 120, 'sleep allowed: the 120 cap');
+});
+
 test('a job gets the engine link only when the receiver holds both the address and the token', async () => {
 	const { engineEnv } = await import('../cell/receiver/index.mjs');
 	assert.deepEqual(engineEnv({ CELL_ENGINE_ADDRESS: 'https://engine.example:8443', CELL_ENGINE_TOKEN: 'tok-value' }), { OF_ENGINE_ADDRESS: 'https://engine.example:8443', OF_ENGINE_TOKEN: 'tok-value' });
