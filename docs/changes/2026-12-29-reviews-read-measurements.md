@@ -1,0 +1,1 @@
+A design review no longer stops when it cannot measure contrast. It reads the numbers that the picture tool wrote, or names the text for the check of the built page, which now measures contrast and text sizes before the merge.

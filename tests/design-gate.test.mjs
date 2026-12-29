@@ -297,6 +297,7 @@ test('the second review is given the faults of the earlier rounds, also under an
 
 test('the build step is told to fix the minor faults of the passed review', async () => {
   assert.match(await promptOf('build', { seal: { pass: true, sealed: ['h'], minor: ['the label wraps'] } }), /fix these while you build:\n- the label wraps/);
+  assert.match(await promptOf('match', { seal: { pass: true, sealed: ['h'], minor: ['the label wraps'] } }), /check each in the built page:\n- the label wraps/);
 });
 
 test('after the owner answered a look question, three failed reviews keep his layout and drop no direction', async () => {

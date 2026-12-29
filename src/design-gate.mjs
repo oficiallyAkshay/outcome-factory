@@ -266,12 +266,17 @@ export function ownerWords(db, ticket) {
 
 // What a design step reads besides the ticket. The review and the final pass, from the second round of the run: the faults the newest earlier rounds
 // named, read from the stored `design-fail:` notes, whatever their direction was called (live, 2026-12-29: a drawing got a new
-// direction name nearly every round though its layout stayed). The build: the minor faults of the review that passed.
+// direction name nearly every round though its layout stayed). The build and the check of the built page: the minor faults of the review that passed.
 const EARLIER_MAX = 5;
 export function roundWords(db, run, step, outputs = {}) {
-  if (step === 'build') {
+  if (step === 'match') {
     const minor = list(outputs.seal?.minor);
-    return minor.length ? `The review passed with minor faults, fix these while you build:\n${minor.map(m => `- ${m}`).join('\n')}\n` : '';
+    return minor.length ? `The review of the drawing named these minor faults and texts to measure, check each in the built page:\n${minor.map(m => `- ${m}`).join('\n')}\n` : '';
+  }
+  if (step === 'build' || step === 'match') {
+    const minor = list(outputs.seal?.minor);
+    const say = step === 'build' ? 'The review passed with minor faults, fix these while you build' : 'The review of the drawing named these minor faults and texts to measure, check each in the built page';
+    return minor.length ? `${say}:\n${minor.map(m => `- ${m}`).join('\n')}\n` : '';
   }
   if ((step !== 'review' && step !== 'final') || !db?.entries) return '';
   const earlier = db.entries(db.run(run)?.ticket, 'note').filter(e => String(e.key).startsWith(`design-fail:${run}:`)).slice(-EARLIER_MAX).map(e => e.body.text);
