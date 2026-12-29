@@ -15,10 +15,11 @@ const SECRETS = { CELL_TOKEN: TOKEN, OP_CONNECT_TOKEN: 'op-connect-value', CELL_
 // Plays `poolshark run`: what the prompt says it does; the hook runs as Claude Code would run it.
 const FAKE = `
 const fs = require('fs'), { spawnSync, spawn } = require('child_process');
-const prompt = fs.readFileSync(0, 'utf8').split('\\n').pop();
+const input = fs.readFileSync(0, 'utf8'), prompt = input.split('\\n').pop();
 const hook = event => { const s = JSON.parse(fs.readFileSync(process.env.CELL_JOB_SETTINGS)); return spawnSync('sh', ['-c', s.hooks[event.hook_event_name][0].hooks[0].command], { input: JSON.stringify(event), encoding: 'utf8' }).stdout; };
 const done = result => process.stdout.write(JSON.stringify({ result, lane: 'pool', account: 1, model_run: { main: 'm' } }));
 if (prompt === 'env') done(JSON.stringify(process.env));
+else if (prompt === 'input') done(input);
 else if (prompt === 'place') { const files = fs.readdirSync('.'); fs.writeFileSync('left-over', 'x'); done(JSON.stringify({ cwd: process.cwd(), files, args: process.argv.slice(2), env: process.env })); }
 else if (prompt === 'spent') process.stdout.write(JSON.stringify({ result: 'r', model: 'claude-x', model_run: null, input_tokens: 12, output_tokens: 0, cache_read_input_tokens: null, total_cost_usd: 0.25 }));
 else if (prompt === 'sleep') setInterval(() => {}, 1000);
@@ -53,7 +54,7 @@ async function start(t, over = {}) {
 	const keys = { all: async () => { loads++; return Object.fromEntries(['BUILD_KEY', 'APP_KEY', 'CELL_TOKEN'].map(n => [n, `value-of-${n}`])); } };
 	const env = { PATH: process.env.PATH, CARGO_TARGET_DIR: path.join(dir, 'builds'), HOME: dir, TMPDIR: dir, GH_TOKEN: 'gh-value', ...(over.retiring && { CELL_RETIRING_DIR: over.retiring }), ...SECRETS };
 	const config = { stateDir: over.stateDir ?? path.join(dir, 'state'), scratch: path.join(dir, 'scratch'), slots: over.slots ?? 2, callSlots: over.callSlots, service: { repos: over.repos ?? { app: 'acme/app' } } };
-	const service = createService({ config, token: TOKEN, checkouts, keys, env, command: [process.execPath, fake], cellVersion: '7.2.1', poolshark: '0.10.6', spillproof: '0.3.0', holdMs: over.holdMs ?? 3000, killGraceMs: 200 });
+	const service = createService({ config, token: TOKEN, checkouts, keys, env, command: [process.execPath, fake], cellVersion: '7.2.1', poolshark: '0.10.6', spillproof: '0.3.0', holdMs: over.holdMs ?? 3000, killGraceMs: 200, ...(over.browserJob && { browserJob: over.browserJob }) });
 	await new Promise(r => service.server.listen(0, '127.0.0.1', r));
 	const url = `http://127.0.0.1:${service.server.address().port}`;
 	t.after(async () => { service.stopAll(); await service.drain(); await service.close(); fs.rmSync(dir, { recursive: true, force: true }); });
@@ -561,4 +562,12 @@ test('a receiver that steps aside frees its port and keeps its job, and the next
 	assert.deepEqual(fs.readdirSync(retiring), []);
 	assert.equal((await fresh.call(`/jobs/${id}`)).json.jobId, id);
 	assert.equal((await fresh.call('/jobs/bbbbbbbbbbbb')).status, 404);
+});
+
+test('a job that names the browser reads the apps its Mac holds, before its prompt, and its run line comes back', async t => {
+	const asked = [];
+	const s = await start(t, { browserJob: async ({ request }) => { asked.push(request.run); return { ok: true, env: {}, note: 'The apps of this ticket and where they are: shop is at http://127.0.0.1:4100/.\n', finish: async () => [{ run: request.run, machine: 'other Mac', keys: true }] }; } });
+	const done = await s.end((await s.run('input', { browser: { run: 'T-1#1', ticket: 'T-1', body: 'x', machine: 'other Mac' } })).json.jobId);
+	assert.match(done.json.result, /shop is at http:\/\/127\.0\.0\.1:4100\/[\s\S]*input$/);
+	assert.deepEqual([asked, done.json.browserLines.map(l => l.run)], [['T-1#1'], ['T-1#1']]);
 });
