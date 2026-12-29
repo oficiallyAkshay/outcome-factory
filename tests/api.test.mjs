@@ -45,6 +45,25 @@ test('the API pages lists with limit and offset and gives the total', async () =
   srv.close();
 });
 
+test('the first page of GET /api/runs holds a running run before 300 newer ended ones, and paging gives each run once', async () => {
+  const db = open();
+  for (let i = 0; i < 2; i++) db.upsertTicket({ id: `R-${i}`, source: 't', rank: 1 });
+  db.startRun({ id: 'old-running', ticket: 'R-0', job: 'build' });
+  const ins = db.raw.prepare(`INSERT INTO runs (id,ticket,job,state,started,ended) VALUES (?,?,?,?,?,?)`);
+  const t0 = Date.now() + 10000;
+  for (let i = 0; i < 300; i++) ins.run(`ended-${i}`, 'R-1', 'build', 'done', t0 + i, t0 + i);
+  const { srv, base } = await serve(db);
+  try {
+    const first = await (await fetch(`${base}/api/runs?limit=200`)).json();
+    assert.equal(first.length, 200);
+    assert.equal(first[0].id, 'old-running');
+    const seen = [];
+    for (let offset = 0; offset < 400; offset += 50) seen.push(...(await (await fetch(`${base}/api/runs?limit=50&offset=${offset}`)).json()).map(r => r.id));
+    assert.equal(seen.length, 301);
+    assert.equal(new Set(seen).size, 301);
+  } finally { srv.close(); }
+});
+
 test('the API allows a front end listed in cors, not any local port, and refuses other origins', async () => {
   const { srv, base } = await serve(open(), { cors: ['http://localhost:5173'] });
   assert.equal((await fetch(`${base}/api/tickets`, { headers: { origin: 'http://localhost:3000' } })).headers.get('access-control-allow-origin'), null);
