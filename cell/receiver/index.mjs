@@ -2,9 +2,11 @@
 //
 //   GET  /health   no auth: { ok, draining, cell, version, poolshark?, spillproof?, slots, callSlots }, the versions taken at start; 503 with `failed` when the cell cannot work
 //                  slots and callSlots: { limit, inUse }; callSlots is null when calls share the slots of the other jobs
-//   GET  /version  no auth: { cell, version, protocol, callOptions, waits: true }, callOptions the options of /run it honours for a call
-//   POST /run      { jobId?, kind, prompt, model?, timeoutMin?, repo?, address?, branch?, permissionMode?, detach?, steps?, caller?, parent?, words?, maxTokens?, textOnly? }
+//   GET  /version  no auth: { cell, version, protocol, callOptions, waits: true, fan: true }, callOptions the options of /run it honours for a call;
+//                  fan says that /run takes helpers
+//   POST /run      { jobId?, kind, prompt, model?, timeoutMin?, repo?, address?, branch?, permissionMode?, detach?, steps?, caller?, parent?, words?, maxTokens?, textOnly?, fan? }
 //                  address: the repository to clone, owner/name; without it `repo` is looked up in the machine's own list (CELL_REPOS)
+//                  fan: helpers to run in the job's checkout (./fan.mjs), with a repo only; the answer then holds `helpers`, and timeoutMin covers them
 //                  maxTokens (1 or more) and textOnly (true): for a call only, given to `poolshark run` as --max-tokens and --text-only
 //                  detach: 202 { jobId, status: "queued" }; else 200 { jobId, lane, account, exitCode, result, ... }
 //                  409 { seen } the caller's own jobId is known: the job was taken before; 409 { wordsWanted } asks for the private hash list; 429 at capacity (after a wait for a slot); 503 { draining }
@@ -29,6 +31,7 @@ import { fileURLToPath } from 'node:url';
 import { retiring, endLeft, exec as defaultExec, stateFolder, writeState, KILL_GRACE_MS, JOB_ID_PART, JOB_ID_RE, validAddress, PROTOCOL_VERSION, REMOTE_MAX_TIMEOUT_MINUTES, BUILT_IN_KINDS, MESSAGE_MAX_BYTES, STEP_MAX, STEPS_MAX } from './lib.mjs';
 import { NEVER_A_KEY } from './keys.mjs';
 import { LIST_HEADER } from './screen.mjs';
+import { createFan, fanFault } from './fan.mjs';
 import { globalShapes } from '../../src/credential-shapes.mjs';
 import { runStep, argvOf, childEnv, pressFault, cleanText, IDLE_MS } from './command.mjs';
 
@@ -44,6 +47,10 @@ const DEFAULT_TIMEOUT_MIN = 15;
 const TIMEOUT_GRACE_MS = 30_000;
 const KEEP_MS = 14 * 24 * 3600 * 1000;
 const STEP_READ_MS = 500;
+// The commit that brings pictures home, as the engine reads it (adapters/agent/remote.mjs).
+const PICTURES_MARK = 'of: pictures';
+const PICTURES_DIR = '.report/design';
+const GIT_MS = 120_000;
 // How often a running job's lent GitHub token is asked for again: Pool Shark gives the same one until 10 minutes before its end.
 const RENEW_MS = 5 * 60_000;
 const HOOK = fileURLToPath(new URL('./message-hook.mjs', import.meta.url));
@@ -123,6 +130,11 @@ export function bodyError(body, repos) {
 	}
 	if (branch !== undefined && !validBranch(branch)) return refuse(400, 'branch is not a valid branch name');
 	if (permissionMode !== undefined && !(repo !== undefined && MODES.includes(permissionMode))) return refuse(400, `permissionMode needs repo and branch, and is one of ${MODES.join(', ')}`);
+	if (body.fan !== undefined) {
+		if (repo === undefined) return refuse(400, 'fan needs repo and branch');
+		const why = fanFault(body.fan);
+		if (why) return refuse(400, why);
+	}
 	return null;
 }
 
@@ -287,21 +299,76 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 	}
 
 	// The hooks of this job (its steps and messages), as a settings file Pool Shark adds to Claude's --settings.
-	function settingsFile(job) {
+	// A helper (`dir`) keeps its own place in its own transcript and reads an empty inbox: a message is for the job's main agent.
+	function settingsFile(job, dir = job.dir) {
 		const q = s => `'${String(s).replaceAll("'", "'\\''")}'`;
-		const at = n => path.join(job.dir, n);
-		const command_ = [process.execPath, HOOK, job.inbox, at('read'), job.stepFile, at('seen')].map(q).join(' ');
+		const at = n => path.join(dir, n);
+		const command_ = [process.execPath, HOOK, dir === job.dir ? job.inbox : at('inbox'), at('read'), job.stepFile, at('seen')].map(q).join(' ');
 		const hook = [{ hooks: [{ type: 'command', command: command_ }] }];
 		const file = at('settings.json');
 		writeState(file, JSON.stringify({ hooks: { PreToolUse: hook, PostToolUse: hook, Stop: hook } }));
 		return file;
 	}
 
+	// The job's helpers. Each is its own `poolshark run` in the same checkout, with its own mark for what it leaves running.
+	function helpersOf(job, body, { cwd, env: helperEnv, brief, signal }) {
+		let count = 0;
+		const start = async (node, promptText, { signal: stop, minutes }) => {
+			const dir = path.join(job.dir, `helper-${count++}`);
+			stateFolder(dir);
+			const own = { ...helperEnv, CELL_JOB_SETTINGS: settingsFile(job, dir) };
+			let r;
+			try {
+				r = await exec(command[0], [...command.slice(1), ...runArgs({ ...body, model: node.model ?? body.model, timeoutMin: minutes }, cwd)], {
+					env: own, cwd, input: `${brief}${promptText}`, signal: stop, killGraceMs, timeoutMs: minutes * 60_000 + TIMEOUT_GRACE_MS,
+				});
+			} finally {
+				const left = await endLeft(`CELL_JOB_SETTINGS=${own.CELL_JOB_SETTINGS}`, { env, graceMs: Math.min(2000, killGraceMs) }).catch(() => 0);
+				if (left) log(`job ${job.id} helper ${node.id} left ${left} processes running: ended`);
+			}
+			hideLent(job);
+			const out = readOutput(job.id, r, job);
+			return { ok: out.exitCode === 0, text: out.result, reason: out.reason, noRoom: out.exitCode === 3, timedOut: r.timedOut };
+		};
+		return createFan({ fan: body.fan, store: path.join(config.stateDir, 'fan'), cwd, start, signal, say: line => say(job, line), now });
+	}
+
+	// The pictures the helpers and the agent drew come home as one commit on the branch (the engine lifts it off), with no agent
+	// asked to: the job's finish pushes it. Every git here runs in the job's own environment, so its hooks stay on.
+	async function keepPictures(job, cwd, branch, jobGit) {
+		if (branch === 'main' || branch === 'master') return;
+		let drawn = false;
+		try { drawn = fs.readdirSync(path.join(cwd, PICTURES_DIR), { recursive: true, withFileTypes: true }).some(f => !f.isDirectory()); } catch { /* none */ }
+		if (!drawn) return;
+		const git = args => exec('git', ['-C', cwd, ...args], { env: jobGit, timeoutMs: GIT_MS });
+		const not = why => say(job, `the pictures were not committed: ${why}`);
+		const added = await git(['add', '-f', '--', PICTURES_DIR]);
+		if (added.code !== 0) return not(added.stderr);
+		if ((await git(['diff', '--cached', '--quiet', '--', PICTURES_DIR])).code === 0) return;
+		const amend = String((await git(['log', '-1', '--format=%s'])).stdout).trim() === PICTURES_MARK;
+		if (amend) {
+			// A commit origin holds is never changed.
+			const asked = await git(['ls-remote', 'origin', `refs/heads/${branch}`]);
+			const tip = String(asked.stdout).split('\t')[0];
+			const held = async ref => (await git(['merge-base', '--is-ancestor', 'HEAD', ref])).code === 0;
+			if (asked.code !== 0 || (tip && await held(tip)) || await held(`refs/remotes/origin/${branch}`)) {
+				await git(['reset', '--quiet', '--', PICTURES_DIR]);
+				return not('the last commit is already a pictures commit on origin, or origin could not be asked');
+			}
+		}
+		const who = (await git(['var', 'GIT_COMMITTER_IDENT'])).code === 0 ? [] : ['-c', 'user.name=Job service', '-c', 'user.email=noreply@example.invalid'];
+		const made = await git([...who, 'commit', '--quiet', ...(amend ? ['--amend'] : []), '-m', PICTURES_MARK, '--', PICTURES_DIR]);
+		if (made.code !== 0) {
+			await git(['reset', '--quiet', '--', PICTURES_DIR]);
+			return not(made.stderr);
+		}
+	}
+
 	async function runJob(job, body) {
 		const { id } = job;
 		const signal = job.ac.signal;
 		const fail = (reason, status = 200) => ({ status, body: { jobId: id, exitCode: 1, reason } });
-		let work = null, given = {}, answer, browserRun = null, browserLines = [];
+		let work = null, given = {}, answer, stoppedMain = false, browserRun = null, browserLines = [];
 		try {
 			if (job.address) {
 				work = await checkouts.prepare({ jobId: id, address: job.address, branch: body.branch, listFile, limiterOff: limiterOff(body), step: text => { addStep(job, text); wake(job); } });
@@ -327,14 +394,44 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 			write(id, { state: 'running', address: job.address });
 			const lentDone = lender ? await lendReads(job, childEnv) : null;
 			const reading = setInterval(() => readSteps(job), STEP_READ_MS);
-			let r, read = {};
+			let read = {};
+			// With helpers the job's time covers them and the main agent together.
+			const minutes = body.timeoutMin ?? DEFAULT_TIMEOUT_MIN, began = now();
+			const helping = new AbortController();
+			let fan = null, clock = null, outOfTime = false;
+			const timedOutWords = `the helpers did not end in the job's ${minutes} min; then timed out`;
 			try {
 				if (!work) stateFolder(cwd);
-				r = await exec(command[0], [...command.slice(1), ...runArgs(body, cwd)], {
-					env: childEnv, cwd, input: `${work?.brief ?? ''}${browserRun?.note ?? ''}${body.prompt}`, signal, killGraceMs,
-					timeoutMs: (body.timeoutMin ?? DEFAULT_TIMEOUT_MIN) * 60_000 + TIMEOUT_GRACE_MS,
-				});
+				let block = '';
+				if (body.fan) {
+					signal.addEventListener('abort', () => helping.abort(), { once: true });
+					if (signal.aborted) helping.abort();
+					clock = setTimeout(() => { outOfTime = true; helping.abort(); }, minutes * 60_000);
+					// The signed-in browser is the main agent's alone.
+					const helperEnv = { ...childEnv };
+					for (const k of Object.keys(browserRun?.env ?? {})) delete helperEnv[k];
+					fan = helpersOf(job, body, { cwd, env: helperEnv, brief: work.brief ?? '', signal: helping.signal });
+					const first = await fan.before();
+					if (first.ok) block = first.text;
+					else answer = { jobId: id, lane: null, account: null, exitCode: 1, result: '', reason: outOfTime ? timedOutWords : first.reason };
+				}
+				if (!answer) {
+					const leftMs = fan ? Math.max(60_000, minutes * 60_000 - (now() - began)) : minutes * 60_000;
+					const r = await exec(command[0], [...command.slice(1), ...runArgs(fan ? { ...body, timeoutMin: Math.ceil(leftMs / 60_000) } : body, cwd)], {
+						env: childEnv, cwd, input: `${work?.brief ?? ''}${browserRun?.note ?? ''}${body.prompt}${block ? `\n\n${block}` : ''}`, signal, killGraceMs,
+						timeoutMs: leftMs + TIMEOUT_GRACE_MS,
+					});
+					stoppedMain = r.timedOut || r.aborted;
+					answer = readOutput(id, r, job);
+					if (fan && answer.exitCode === 0) {
+						const rest = await fan.after(answer.result);
+						if (!rest.ok) Object.assign(answer, { exitCode: 1, reason: outOfTime ? timedOutWords : rest.reason });
+						else await keepPictures(job, cwd, body.branch, childEnv);
+					}
+				}
 			} finally {
+				clearTimeout(clock);
+				await fan?.stop();
 				clearInterval(reading);
 				readSteps(job);
 				read = lentDone?.() ?? {};
@@ -344,8 +441,8 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 				if (left) log(`job ${id} left ${left} processes running: ended`);
 				if (!work) fs.rmSync(cwd, { recursive: true, force: true });
 			}
-			answer = { ...readOutput(id, r, job), ...read, ...(browserLines.length && { browserLines }) };
-			return { status: 200, body: answer, stopped: r.timedOut || r.aborted || /(^|; then )timed out$/.test(answer.reason ?? '') };
+			answer = { ...answer, ...read, ...(browserLines.length && { browserLines }), ...(fan && { helpers: fan.list() }) };
+			return { status: 200, body: answer, stopped: stoppedMain || /(^|; then )timed out$/.test(answer.reason ?? '') };
 		} catch (e) {
 			return fail(`the job could not be run: ${redact(e?.message ?? e, job.secrets).slice(0, 200)}`);
 		} finally {
@@ -561,7 +658,7 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 			const failed = await unhealthy();
 			return send({ status: failed.length ? 503 : 200, body: { ok: !failed.length, draining, cell: major, version: cellVersion, ...(poolshark ? { poolshark } : {}), ...(spillproof ? { spillproof } : {}), ...limits(), ...(failed.length ? { failed } : {}) } });
 		}
-		if (get && route === '/version') return send({ status: 200, body: { cell: major, version: cellVersion, protocol: PROTOCOL_VERSION, callOptions: CALL_OPTIONS, waits: true } });
+		if (get && route === '/version') return send({ status: 200, body: { cell: major, version: cellVersion, protocol: PROTOCOL_VERSION, callOptions: CALL_OPTIONS, waits: true, fan: true } });
 		if (!timingSafeEqual(sha256(req.headers.authorization ?? ''), want)) return send(refuse(401, 'unauthorized'));
 		const version = Number(req.headers['x-protocol-version'] ?? PROTOCOL_VERSION);
 		if (version !== PROTOCOL_VERSION) return send(refuse(426, `this service serves protocol ${PROTOCOL_VERSION}`));

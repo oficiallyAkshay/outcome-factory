@@ -43,14 +43,14 @@ function run(files) {
 }
 const ref = 'refs/of/carried/of/b-1';
 
-test('the HTML pages of .report/ go to the other machine with the pictures', async () => {
+test('the HTML pages of .report/ and the whole of .report/design/ go to the other machine with the pictures', async () => {
   // A picture inside a page is not read as text, so bytes that look like a key or a word there stop nothing.
   const s = run({ 'a.png': 'png', 'index.html': `<img src="data:image/png;base64,eyJ${'A'.repeat(60)}">`, 'notes.md': 'note' });
   const paths = await hiddenPictures(git, s.dir);
-  assert.deepEqual(paths.sort(), ['.report/design/a.png', '.report/design/index.html']);
+  assert.deepEqual(paths.sort(), ['.report/design/a.png', '.report/design/index.html', '.report/design/notes.md']);
   const r = await carry({ git, push: s.push, dir: s.dir, ref, paths, words: async () => ['aaaa'] });
   assert.equal(r.reason, undefined);
-  assert.deepEqual(sh(s.origin, 'ls-tree', '-r', '--name-only', ref).trim().split('\n'), ['.report/design/a.png', '.report/design/index.html']);
+  assert.deepEqual(sh(s.origin, 'ls-tree', '-r', '--name-only', ref).trim().split('\n'), ['.report/design/a.png', '.report/design/index.html', '.report/design/notes.md']);
 });
 
 test('a page with a credential, a secret value or a private word is not pushed, and the reason names it', async () => {

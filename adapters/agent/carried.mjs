@@ -24,6 +24,9 @@ const literal = p => `:(literal)${p}`;
 // An HTML page of .report/ is text, so it is screened before it goes: a credential shape, a secret value read for a run (`held`)
 // and, for a public place, a private word (`words`) stop it. A picture or a font inside the page is not read, as no picture file is.
 export const PAGE = /\.html$/i;
+// The stylesheets, scripts and other text of a drawing are screened as its pages are; a picture or a font is not read.
+const BINARY = /\.(?:png|jpe?g|gif|webp|woff2?|ttf|otf)$/i;
+const screened = p => PAGE.test(p) || (p.startsWith('.report/design/') && !BINARY.test(p));
 const INLINE = /data:(?:image|font)\/[\w.+-]+;base64,[A-Za-z0-9+/=]+/g;
 
 // The top folders of the paths, for the brief: the commit holds nothing else, so a folder names exactly its carried files.
@@ -49,7 +52,8 @@ export async function carryTarget({ own, closed, carryRepo, at = 'origin', pictu
 export const ROUND = /^(.*?\/[A-Za-z_-]*?)(\d+)(?=\/)/;
 export function chooseCarried({ paths, dir, named = '', max = CARRIED_MAX, size = p => { try { return statSync(join(dir, p)).size; } catch { return 0; } } }) {
   const list = [...new Set(paths)].sort(), text = String(named), isNamed = p => text.includes(p);
-  const round = p => { const m = ROUND.exec(p); return m ? { key: m[1], n: Number(m[2]) } : null; };
+  // A screen's folder in .report/design/ may end in a number (option-2): it is a screen, not a round.
+  const round = p => { const m = p.startsWith('.report/design/') ? null : ROUND.exec(p); return m ? { key: m[1], n: Number(m[2]) } : null; };
   const newest = new Map();
   for (const p of list) { const r = round(p); if (r) newest.set(r.key, Math.max(newest.get(r.key) ?? -1, r.n)); }
   const take = [], left = [];
@@ -92,7 +96,7 @@ export async function carry({ git, push, dir, ref, paths, at = 'origin', main = 
   for (const p of list) { try { bytes += statSync(join(dir, p)).size; } catch { return { reason: `the file ${p} is not in the run's folder` }; } }
   if (bytes > max) return { reason: `its files are ${Math.ceil(bytes / 1024 / 1024)} MB, over the ${Math.floor(max / 1024 / 1024)} MB one step takes along` };
   // One stopped page keeps the whole set here: the step then reads every file, and none is left out without a word.
-  const pages = list.filter(p => PAGE.test(p)), stopped = [];
+  const pages = list.filter(screened), stopped = [];
   if (pages.length) {
     try {
       const list = patterns(await words());
