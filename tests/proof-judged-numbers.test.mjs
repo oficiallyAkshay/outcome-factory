@@ -37,6 +37,19 @@ test('converted: code reads the line, but no code reading equals the last agent 
   assert.equal(judgedNumbers(db).converted, 2, 'line 1 matches; line 2 differs; line 3 has none');
 });
 
+test('converted: counts only a line an agent read; a line with no agent reading leaves the count whatever its code readings', () => {
+  const db = board([cmd, cmd, cmd, cmd, cmd]);
+  // line 1: no check-in at all. line 2: only a code reading of an older source, no agent reading.
+  db.addCheckIns('G', 2, [{ value: 2, made: 1000, source: 'command echo 1' }]);
+  // line 3: an agent reading and no code reading for the current source.
+  db.addCheckIns('G', 3, [{ value: 2, made: 1000, saw: 'two' }]);
+  // line 4: the code reading differs from the agent reading. line 5: they are equal.
+  for (const n of [4, 5]) db.addCheckIns('G', n, [{ value: 2, made: 1000, saw: 'two' }]);
+  db.addCheckIns('G', 4, [{ value: 9, made: 2000 }]);
+  db.addCheckIns('G', 5, [{ value: 2, made: 2000 }]);
+  assert.deepEqual(judgedNumbers(db).rows.map(x => x.line), [3, 4]);
+});
+
 test('judged: a judged proof that stays with no named evidence; a closed line counts for none', () => {
   const db = board([judged('yes'), judged('yes', { measure: 'pages that load' }), judged('yes')]);
   db.judgeLines('G', null, [{ line: 3, state: 'not met', value: null, evidence: 'x' }]);
