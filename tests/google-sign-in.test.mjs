@@ -135,3 +135,9 @@ test('the write block lets out only Google sign-in hosts and the app, and keeps 
   for (const u of ['https://mail.google.com/', 'https://other.example/', 'https://paypal.com/x']) assert.equal(decideGoogleSignIn({ method: 'GET', url: u }, p).allow, false, u);
   assert.equal(decideGoogleSignIn({ method: 'GET', url: 'https://bank.example/' }, { appHosts: ['bank.example'], refusedSites: ['bank.example'] }).allow, false);
 });
+
+test('a settings file with google on an app loads', async () => {
+  const { validate } = await import('../src/schema.mjs');
+  const cfg = { adapters: { agent: { browser: { port: 9333, profileDir: '/tmp/x', apps: { demo: { address: 'http://127.0.0.1:1', signedIn: 'Hello', google: 'someone' } } } } } };
+  assert.deepEqual(validate('config', cfg), []);
+});

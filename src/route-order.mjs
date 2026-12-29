@@ -3,6 +3,8 @@
 // `outcome-factory slots check --route-order --hours <n>` prints the count of skips: records that took a place while an earlier one
 // in the order could have hosted it.
 import { ROUTE_ORDER } from './place.mjs';
+import { failedAt, isLaunchFault } from '../adapters/agent/cells.mjs';
+import { DOWN } from '../adapters/agent/remote.mjs';
 
 // kind: 'start' or 'go-on'. took: 'remote', 'burst' or 'local'. could: the places with a free slot that could host the run.
 export function recordRoute(db, { run, ticket, kind, took, could }) {
@@ -17,3 +19,14 @@ export const routeSkips = (db, hours) => db.routeRows(hours).filter(skipped).len
 
 // The skips that took this Mac: starts and go-ons on this Mac while an earlier place could have hosted them. `slots check --here-only`.
 export const hereSkips = (db, hours) => db.routeRows(hours).filter(r => r.took === 'local' && skipped(r)).length;
+
+// The skips as a list, one entry for each run, with its cause: `launch-fault` (the run failed to launch on an earlier place), `pin` (it
+// failed on an earlier place for another reason), `held-read-as-free` (the Production Mac is held or down now), else `stale-free-slot`.
+// `slots check --route-order --list`.
+export function routeList(db, hours) {
+  return db.routeRows(hours).filter(skipped).map(r => {
+    const failed = failedAt(db, r.run), held = Number(db.kv(DOWN) ?? 0) > db.now();
+    const cause = failed.some(f => isLaunchFault(f)) ? 'launch-fault' : failed.some(f => f.at !== 'here') ? 'pin' : held ? 'held-read-as-free' : 'stale-free-slot';
+    return { run: r.run, ticket: r.ticket, kind: r.kind, took: r.took, could: JSON.parse(r.could || '[]'), cause };
+  });
+}

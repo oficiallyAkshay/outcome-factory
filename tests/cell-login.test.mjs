@@ -51,9 +51,9 @@ const allOk = { ready: () => ({ ok: true }), fetchOk: async () => true, readable
 
 test('a Mac checks each of the five things itself and sends no time limit when sleep is off', async () => {
 	const urls = [];
-	const s = await sheet({ config: cfg, env: macEnv, platform: 'darwin', deps: { ...allOk, fetchOk: async (u, h, t) => { urls.push([u, h?.Authorization, t]); return true; } } });
+	const s = await sheet({ config: cfg, env: macEnv, platform: 'darwin', deps: { ...allOk, fetchOk: async (u, h, t, ms) => { urls.push([u, h?.Authorization, t, ms]); return true; } } });
 	assert.deepEqual([s.os, s.browser, s.board, s.engine, s.app, s.minutes, s.lacks], ['mac', true, true, true, true, null, {}]);
-	assert.deepEqual(urls, [['http://engine.test/api/cells', 'Bearer tok-made-up', 'keptHere']]);
+	assert.deepEqual(urls, [['http://engine.test/api/cells', 'Bearer tok-made-up', 'keptHere', 15_000]]);
 	assert.equal(checkSheet(s, { repos: ['web'] }), s);
 });
 
