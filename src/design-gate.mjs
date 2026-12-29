@@ -211,18 +211,18 @@ export function ownerWords(db, ticket) {
   return `The owner's own words on this ticket, oldest first:\n${left ? `(${left} older left out)\n` : ''}${kept.join('\n\n')}\n`;
 }
 
-// What a design step reads besides the ticket. The review, from the second round of a direction: the faults the earlier rounds
-// named, read from the stored `design-fail:` notes. The build: the minor faults of the review that passed.
+// What a design step reads besides the ticket. The review, from the second round of the run: the faults the newest earlier rounds
+// named, read from the stored `design-fail:` notes, whatever their direction was called (live, 2026-12-29: a drawing got a new
+// direction name nearly every round though its layout stayed). The build: the minor faults of the review that passed.
+const EARLIER_MAX = 5;
 export function roundWords(db, run, step, outputs = {}) {
   if (step === 'build') {
     const minor = list(outputs.seal?.minor);
     return minor.length ? `The review passed with minor faults, fix these while you build:\n${minor.map(m => `- ${m}`).join('\n')}\n` : '';
   }
-  const draw = partOf(outputs, 'draw');
   if (step !== 'review' || !db?.entries) return '';
-  const key = `design-fail:${run}:${String(draw.direction ?? 'direction').slice(0, 60)}:`;
-  const earlier = db.entries(db.run(run)?.ticket, 'note').filter(e => String(e.key).startsWith(key)).map(e => e.body.text);
-  return earlier.length ? `Earlier rounds of this direction named these faults. Check that each one is fixed, then look for faults the redraw caused:\n${earlier.map(t => `- ${t}`).join('\n')}\n` : '';
+  const earlier = db.entries(db.run(run)?.ticket, 'note').filter(e => String(e.key).startsWith(`design-fail:${run}:`)).slice(-EARLIER_MAX).map(e => e.body.text);
+  return earlier.length ? `Earlier rounds named these faults. Check that each one that still applies to this drawing is fixed, then look for faults the redraw caused:\n${earlier.map(t => `- ${t}`).join('\n')}\n` : '';
 }
 
 // The seal: after a review, the engine hashes the pictures the review covers. A review that did not pass, or that did not cover each

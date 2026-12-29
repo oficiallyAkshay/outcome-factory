@@ -277,16 +277,15 @@ async function promptOf(step, outputs, db = open(':memory:')) {
   return prompt;
 }
 
-test('the second review of a direction is given the faults of the earlier rounds, and the first is not', async () => {
+test('the second review is given the faults of the earlier rounds, also under another direction name, and the first is not', async () => {
   const outputs = { draw: ok(DRAW) };
-  assert.doesNotMatch(await promptOf('review', outputs), /Earlier rounds of this direction/);
+  assert.doesNotMatch(await promptOf('review', outputs), /Earlier rounds named/);
   const db = open(':memory:');
   db.upsertTicket({ id: 'P', source: 's', job: 'design' });
   db.addEntry({ ticket: 'P', kind: 'note', key: 'design-fail:r1:quiet:1', body: { text: 'the header is cut' } });
-  db.addEntry({ ticket: 'P', kind: 'note', key: 'design-fail:r1:loud:1', body: { text: 'another direction' } });
+  db.addEntry({ ticket: 'P', kind: 'note', key: 'design-fail:r1:loud:1', body: { text: 'the count is wrong' } });
   const p = await promptOf('review', outputs, db);
-  assert.match(p, /Earlier rounds of this direction named these faults[^\n]*\n- the header is cut\n/);
-  assert.doesNotMatch(p, /- another direction/);
+  assert.match(p, /Earlier rounds named these faults[^\n]*\n- the header is cut\n- the count is wrong\n/);
 });
 
 test('the build step is told to fix the minor faults of the passed review', async () => {
