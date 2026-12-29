@@ -99,7 +99,13 @@ export async function pinOne(slug, rel, kernel, limiter, fail = () => {}) {
         const bad = (Array.isArray(runs) ? runs : []).filter(x => x.conclusion === 'failure' && Number(x.run_attempt ?? 1) === 1 && Number.isInteger(x.id));
         let again = 0;
         for (const x of bad) { try { await send(['run', 'rerun', String(x.id), '-R', slug, '--failed'], `rerun:${x.id}`); again++; } catch (e) { failed(why(e)); } }
-        if (again) failed(`${again} failed check run${again === 1 ? ' is' : 's are'} run again`);
+        // A rerun that dies at "Set up job" again (an action that cannot be downloaded) leaves the pull request blocked for good: no check ever ran on it, and a rerun cannot change that.
+        // Such a pull request is closed with its branch, so the next pass opens a fresh one whose checks start new. A check that failed inside a step is a real fault and is only named.
+        const dead = async x => (await gh(['api', `repos/${slug}/actions/runs/${x.id}/jobs`]).then(r => JSON.parse(r)?.jobs, () => []) ?? []).some(j => j.conclusion === 'failure' && (j.steps ?? []).find(t => t.conclusion === 'failure')?.name === 'Set up job');
+        const stuck = [];
+        if (!again) for (const x of (Array.isArray(runs) ? runs : []).filter(x => x.conclusion === 'failure' && Number(x.run_attempt ?? 1) > 1 && Number.isInteger(x.id))) if (await dead(x)) stuck.push(x.id);
+        if (stuck.length) { if (await act(['pr', 'close', n, '-R', slug, '--delete-branch'])) failed('its check died before any step ran, again after a rerun; it is closed and a fresh one opens next pass'); }
+        else if (again) failed(`${again} failed check run${again === 1 ? ' is' : 's are'} run again`);
         else if (!reported) failed(`GitHub reads it as ${st}: its checks are not passing or never reported`);
       }
     }

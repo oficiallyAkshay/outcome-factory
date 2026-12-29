@@ -1,0 +1,1 @@
+A Spillproof pin pull request whose required check died before any step ran, again after its one rerun, is now closed with its branch. The next hourly pass opens a fresh one whose checks start new. Before, such a pull request stayed blocked for good and raised the spillproof-pin alarm every hour.
