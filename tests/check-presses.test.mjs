@@ -96,7 +96,7 @@ test('a source that fails and a source that times out each end the press with th
     assert.match(p.end.reason, /exit|3|no disk/i, p.end.reason);
     assert.equal(f.db.checkIns('G', 1, { manual: true })[0].unread, true);
   } finally { await f.stop(); }
-  const t = await rig({ command: 'sleep 5; printf 42', api: { proofCtx: { commandTimeout: 300 } } });
+  const t = await rig({ command: 'exec sleep 5', api: { proofCtx: { commandTimeout: 300 } } });
   try {
     await call(t.port, '/api/tickets/G/lines/1/check');
     await until(() => pressesOf(t.db).every(p => p.end));
@@ -104,11 +104,12 @@ test('a source that fails and a source that times out each end the press with th
     assert.equal(p.end.kind, 'unread');
     assert.match(p.end.reason, /time|killed|SIG/i, p.end.reason);
   } finally { await t.stop(); }
-  const h = await rig({ command: 'sleep 3; printf 42', api: { pressLimit: 200 } });
+  const h = await rig({ command: 'sleep 1; printf 42', api: { pressLimit: 200 } });
   try {
     await call(h.port, '/api/tickets/G/lines/1/check');
     await until(() => pressesOf(h.db).every(p => p.end));
     assert.match(pressesOf(h.db)[0].end.reason, /took longer than/);
+    await new Promise(r => setTimeout(r, 1500)); // the read the press gave up on ends before the test does
   } finally { await h.stop(); }
 });
 
@@ -124,6 +125,7 @@ test('two presses on one proof make one read, and the second names the first pre
     assert.equal(r.db.checkIns('G', 1, { manual: true }).length, 1);
     const c = await call(r.port, '/api/tickets/G/lines/1/check', { body: JSON.stringify({ count: true }) });
     assert.equal(c.status, 202, 'a new press after the end reads again');
+    await until(() => pressesOf(r.db).every(p => p.end));
   } finally { await r.stop(); }
 });
 
@@ -131,7 +133,7 @@ test('an engine that stops during a pressed read and starts again reads the pres
   const dir = mkdtempSync(join(tmpdir(), 'of-restart-')), file = join(dir, 'board.db'), marker = join(dir, 'ran');
   try {
     const one = open(file);
-    ticket(one, `if [ -e ${marker} ]; then printf 42; else touch ${marker}; sleep 3; printf 41; fi`);
+    ticket(one, `if [ -e ${marker} ]; then printf 42; else touch ${marker}; sleep 1; printf 41; fi`);
     const api = createApi(one, { token: TOKEN }).listen(0, '127.0.0.1');
     await new Promise(ok => api.once('listening', ok));
     const a = await call(api.address().port, '/api/tickets/G/lines/1/check');
@@ -147,6 +149,7 @@ test('an engine that stops during a pressed read and starts again reads the pres
       await c.tick();
       await until(() => pressesOf(two).every(p => p.end));
       assert.deepEqual(pressesOf(two).map(p => [p.end.kind, p.end.value]), [['value', 42]], 'read again after the start');
+      await new Promise(r => setTimeout(r, 1200)); // the read of the stopped engine ends before the test does
     } finally { two.close(); }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
