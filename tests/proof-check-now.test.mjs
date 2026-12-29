@@ -71,8 +71,8 @@ test('a check on a command proof is read by code at once: a manual check-in, no 
   assert.deepEqual(schedule(w.db), before, 'the schedule did not move');
 });
 
-test('a check on any other proof starts one proof check run on the next tick, even in a paused work stream', async t => {
-  const w = await world({ slots: 0, answer: a => ({ checkIns: a.outputs.due.proofs.map(p => ({ line: p.line, value: 5 })) }) });
+test('a check on any other proof starts one proof check run on the next tick', async t => {
+  const w = await world({ slots: 1, answer: a => ({ checkIns: a.outputs.due.proofs.map(p => ({ line: p.line, value: 5 })) }) });
   t.after(() => w.srv.close());
   await w.pass();
   const r = await w.check('reads');
@@ -81,7 +81,7 @@ test('a check on any other proof starts one proof check run on the next tick, ev
   assert.deepEqual([r.body.proof.next.kind, r.body.proof.next.manual], ['running', true]);
   assert.equal((await w.check('reads')).status, 202, 'a second ask while queued adds nothing');
   await w.pass();
-  assert.equal(runs(w.db).length, 1, 'one proof check run, in a stream with 0 slots');
+  assert.equal(runs(w.db).length, 1, 'one proof check run');
   assert.deepEqual(w.calls.map(a => [a.step.id, a.outputs.due.proofs.map(p => p.line)]), [['read', [1]]], 'it reads only the asked line');
   assert.deepEqual(w.db.checkIns('G', 1, { manual: true }).map(c => [c.value, c.manual]), [[5, true]], 'a manual check-in, never "skipped"');
   assert.deepEqual(w.db.checkIns('G', 1), [], 'never counted');
@@ -130,7 +130,7 @@ test('a line the scheduler already named is read by that check and counts as usu
   assert.equal(w.db.lines('G')[0].state, 'met');
 });
 
-test('a check on a command proof the pending check holds stores no code reading: 202, and that check reads it and counts', async t => {
+test('a check on a command proof the pending check holds reads it at once and stores it as the scheduled read, counted', async t => {
   const w = await world();
   t.after(() => w.srv.close());
   await w.pass();
@@ -139,21 +139,28 @@ test('a check on a command proof the pending check holds stores no code reading:
   assert.ok(dueProofs(w.db)[0].lines.includes(3));
   const r = await w.check('disk');
   assert.equal(r.status, 202, JSON.stringify(r.body));
-  assert.equal(r.body.read, 'queued');
-  assert.deepEqual(w.db.checkIns('G', 3, { manual: true }), [], 'no code reading is stored');
+  assert.equal(r.body.read, 'code');
+  await ended(w.db);
   assert.equal(w.db.kv('proofsched:asked:G'), null, 'nothing more is queued');
+  assert.deepEqual(w.db.checkIns('G', 3, { manual: true }).map(c => [c.value, c.manual]), [[42, undefined]], 'stored as the scheduled read, not manual');
+  assert.ok(!(dueProofs(w.db)[0]?.lines ?? []).includes(3), 'the scheduled check no longer holds the line');
   await w.pass();
-  assert.deepEqual(w.db.checkIns('G', 3, { manual: true }).map(c => [c.value, c.manual]), [[42, undefined]], 'the pending check read it, not manual');
+  assert.equal(w.db.checkIns('G', 3).length, 1, 'read once, not twice');
   assert.equal(w.db.checkIns('G', 3)[0].value, 42, 'counted');
 });
 
-test('a check is refused (409) for a line with no proof, a met or locked proof, a closed outcome, and a run read while the engine is paused', async t => {
+test('a check is refused (409) for a line with no proof, a met or locked proof, a closed outcome; a run read while the engine is paused ends unread', async t => {
   const w = await world({ enginePaused: true });
   t.after(() => w.srv.close());
   await w.pass();
   const refused = async (line, code) => { const r = await w.check(line); assert.equal(r.status, 409, `${line}: ${JSON.stringify(r.body)}`); assert.equal(r.body.code, code); return r.body; };
   await refused(4, 'no_proof');
-  await refused('reads', 'engine_paused');
+  const paused = await w.check('reads');
+  assert.equal(paused.status, 202, 'a press while the engine is paused ends at once as unread');
+  await ended(w.db);
+  const press = pressesOf(w.db).find(r => r.line === 1);
+  assert.deepEqual([press.end.kind, press.end.uncounted], ['unread', true]);
+  assert.match(press.end.reason, /owner paused/);
   assert.equal((await w.check('disk')).status, 202, 'code reads it while the engine is paused: no run starts');
   await ended(w.db);
   w.db.upsertTicket({ id: 'G-b', source: 's', parent: 'G', outcome: 'G', job: 'build', intent: 'open', repo: 'r', line: 2, title: 'Fix errors' });
@@ -166,24 +173,21 @@ test('a check is refused (409) for a line with no proof, a met or locked proof, 
   assert.equal((await w.check(9)).status, 404, 'no such line');
 });
 
-test('a check that needs a run is refused (409 engine_paused) while the capacity wait or the guard holds the engine, with its reason', async t => {
+test('a check that needs a run ends unread at once, with the reason, while the capacity wait or the guard holds the engine', async t => {
   const w = await world();
   t.after(() => w.srv.close());
   await w.pass();
   w.db.setCapacityUntil(T0 + HOUR);
   let r = await w.check('reads');
-  assert.equal(r.status, 409, JSON.stringify(r.body));
-  assert.equal(r.body.code, 'engine_paused');
-  assert.match(r.body.error, /capacity/);
+  assert.equal(r.status, 202, JSON.stringify(r.body));
+  assert.equal(pressesOf(w.db).at(-1).end.kind, 'unread');
+  assert.match(pressesOf(w.db).at(-1).end.reason, /capacity/);
   w.db.setCapacityUntil(null);
   w.db.setGuardReason('the guard holds new starts');
   r = await w.check('reads');
-  assert.equal(r.status, 409, JSON.stringify(r.body));
-  assert.equal(r.body.code, 'engine_paused');
-  assert.match(r.body.error, /the guard holds new starts/);
-  assert.equal(r.body.proof, undefined);
-  assert.equal(w.db.lines('G')[0].next?.manual, undefined);
+  assert.match(pressesOf(w.db).at(-1).end.reason, /the guard holds new starts/);
   assert.equal(w.db.kv('proofsched:asked:G'), null, 'nothing is queued');
+  assert.equal(runs(w.db).length, 0);
 });
 
 test('a check on a line an open question watches is refused (409 held) and starts no run', async t => {

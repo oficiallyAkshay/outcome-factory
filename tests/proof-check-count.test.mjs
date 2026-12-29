@@ -106,8 +106,8 @@ test('without count a check still counts for nothing, also with count false', as
   assert.equal((await w.check('disk', { count: 'yes' })).status, 400, 'count is true or false');
 });
 
-test('a counted check on any other proof is queued, read by a proof check run in a paused stream, and counted as a scheduled reading is', async t => {
-  const w = await world({ slots: 0, answer: a => ({ checkIns: a.outputs.due.proofs.map(p => ({ line: p.line, value: 5 })) }) });
+test('a counted check on any other proof is queued, read by a proof check run, and counted as a scheduled reading is', async t => {
+  const w = await world({ slots: 1, answer: a => ({ checkIns: a.outputs.due.proofs.map(p => ({ line: p.line, value: 5 })) }) });
   t.after(() => w.srv.close());
   await w.pass();
   const r = await w.check('reads', { count: true });
@@ -129,8 +129,10 @@ test('a counted check is refused for the same cases and with the same words as C
   const w = await world({ enginePaused: true });
   t.after(() => w.srv.close());
   await w.pass();
+  // While the engine is paused an agent read ends at once as unread (202); every other refusal stays a 409.
   const both = async (line, code) => {
     const a = await w.check(line), b = await w.check(line, { count: true });
+    if (code === 'engine_paused') { assert.deepEqual([a.status, b.status], [202, 202]); return; }
     assert.equal(b.status, 409, JSON.stringify(b.body));
     assert.deepEqual([b.status, b.body.code, b.body.error], [a.status, a.body.code, a.body.error]);
     assert.equal(b.body.code, code);

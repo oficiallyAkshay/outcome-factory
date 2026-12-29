@@ -73,7 +73,7 @@ import { trialProof } from './proof-trial.mjs';
 import { firstRun } from './proof-first-run.mjs';
 import { picksOf, pickKey } from './proof-pick.mjs';
 import { checkPlan, checkNow, readPress } from './proof-read.mjs';
-import { openPress, answered, frontSent, lostPress, markQueued } from './check-presses.mjs';
+import { openPress, answered, frontSent, lostPress, markQueued, endPress as endCheckPress } from './check-presses.mjs';
 import { checkFiling, watchingText, WATCHING } from './filing-check.mjs';
 import { setCounts, putSlots, rowsOf, inForce, usedCounts } from './slot-counts.mjs';
 import { buildRefusal } from './build-findings.mjs';
@@ -863,11 +863,13 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       if (b.count !== undefined && typeof b.count !== 'boolean') throw httpError(400, 'count is true or false');
       if (b.count) await ownerOnly(req, 'asks for a check that counts');
       const { l } = lineOf(params), count = b.count === true, paused = isPaused();
-      const opts = { paused, ctx: { slug: n => repos?.[n]?.github, ...proofCtx }, count, adapters: { tracker } };
+      const opts = { paused, ctx: { slug: n => repos?.[n]?.github, ...proofCtx }, count, adapters: { tracker }, rules };
       const plan = checkPlan(db, params.id, l, opts), frontAt = Number(req.headers['x-front-at']);
       const { press, joined } = openPress(db, params.id, l, { count, held: !!paused || plan.scheduled === true, frontAt: Number.isFinite(frontAt) && frontAt > 0 ? frontAt : null });
       if (!joined) {
         if (plan.read === 'code') readPress(db, press, { ...opts, limit: pressLimit });
+        // While the engine is paused no agent reads: the press ends at once as unread, with the reason, and counts for nothing.
+        else if (plan.paused && !plan.scheduled) endCheckPress(db, press.id, { kind: 'unread', reason: /owner/i.test(plan.paused) ? 'the owner paused the engine, so no agent reads this proof' : `the engine is paused (${plan.paused}), so no agent reads this proof`, uncounted: true });
         else { markQueued(db, press.id); if (!plan.scheduled) await checkNow(db, params.id, l, opts); }
       }
       answered(db, press.id);
