@@ -122,6 +122,14 @@ export async function startKeeper({ ws, http, record = null, chromePid = null, d
       return { closed: orphans.length - left, tabsLeft: left };
     },
     // The engine alone sets cookies: the cookies come in this order and go to the browser; no relay carries the command.
+    // The Google login of a sign-in is loaded with `cookies` and taken out here, before any run gets a tab: every cookie of the named sites goes.
+    async dropCookies({ sites = [] }) {
+      const own = d => sites.some(x => { const h = String(d).replace(/^\./, '').toLowerCase(); return h === x || h.endsWith(`.${x}`); });
+      const { cookies = [] } = await link.send('Storage.getCookies', {});
+      for (const c of cookies.filter(c => own(c.domain))) await link.send('Network.deleteCookies', { name: c.name, domain: c.domain, path: c.path });
+      const left = ((await link.send('Storage.getCookies', {})).cookies ?? []).filter(c => own(c.domain)).length;
+      return { left };
+    },
     async cookies({ cookies }) { const keep = cookies.filter(c => keepCookie(c)); await link.send('Storage.setCookies', { cookies: keep }); return { count: keep.length }; },
     async owned() { return { owned: await owned() }; },
     // The rules of one run (its ticket's named changes, the apps of the settings) and the refusals told to it so far.

@@ -23,7 +23,7 @@ function rig(t) {
   const clock = { t: 1_800_000_000_000 }, app = { signedIn: false }, imports = [];
   const signIn = liveSignIn({ db, browser: BROWSER, stateDir: dir, now: () => clock.t,
     load: async () => ({ status: 200, text: app.signedIn ? 'hello MARK-IN' : 'Sign in please' }),
-    reimport: async a => { imports.push(a); } });
+    reimport: async a => { imports.push(a); }, google: null });
   let starts = 0;
   const agent = cliAgent({ run: async () => { starts++; return result('RESULT: {"status":"done","result":"ok"}'); }, browser: BROWSER }, { signIn });
   const tickets = ['T-1', 'T-2', 'T-3'].map(id => ({ id, title: id, body: BODY(['example']) }));
