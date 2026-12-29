@@ -2,5 +2,6 @@
   "filing": { "side": true, "ownClock": true },
   "report": { "side": true, "ownClock": true },
   "proof-check": { "here": true, "ownClock": true, "needs": ["board-data"] },
-  "review": { "here": true, "needs": ["board-data"] }
+  "review": { "here": true, "needs": ["board-data"] },
+  "design": { "skills": true }
 }
