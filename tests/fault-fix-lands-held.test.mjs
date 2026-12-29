@@ -5,7 +5,7 @@ import { open } from '../src/db.mjs';
 import { builtins } from '../src/steps.mjs';
 import { endOf, mergeOf } from '../src/fault-watch.mjs';
 
-test('a landed fault fix stays open with a merge and a held record when the runbook has no deployed step', async () => {
+test('a landed fault fix ends once held, with a merge and a held record, when the runbook has no deployed step', async () => {
   let t = 1_000_000;
   const db = open(':memory:', { now: () => t });
   db.upsertTicket({ id: 'O', source: 's', job: 'review', intent: 'open', title: 'Outcome' });
@@ -18,8 +18,8 @@ test('a landed fault fix stays open with a merge and a held record when the runb
   const { waits } = builtins({ tracker: { name: 'local', comment: async () => {} }, github });
   const outputs = { make: { faultTest: { file: 'tests/x.test.mjs', name: 'the cause' } } };
   const got = await waits['github.pr.merged']({ db, run: 'F#1', ticket: db.ticket('F'), outputs, step: {} });
-  assert.equal(got, false, 'the landed step does not pass while the fix is watched');
+  assert.ok(got, 'the landed step passes at once: the merge is held and no pass is waited for');
   assert.ok(mergeOf(db, 'F'), 'faultmerged is recorded');
   assert.ok(db.keyed('faultheld:').some(e => e.key === 'faultheld:F'), 'faultheld is recorded');
-  assert.equal(endOf(db, 'F'), null);
+  assert.equal(endOf(db, 'F').body.read.reason, 'confirmed');
 });
