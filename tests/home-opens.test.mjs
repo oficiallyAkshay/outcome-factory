@@ -4,10 +4,10 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { openHome, rowOf, missed, record, load, FIELDS, LIMIT_MS, KEEP, chromeDrive } from '../src/home-opens.mjs';
+import { openHome, rowOf, missed, record, load, FIELDS, LIMIT_MS, SHOWN_MS, CURRENT_MS, KEEP, chromeDrive } from '../src/home-opens.mjs';
 
 const file = () => join(mkdtempSync(join(tmpdir(), 'home-opens-')), 'state', 'home-opens.jsonl');
-const good = { shownMs: 400, currentMs: 200, minuteKb: 12.34, minuteRequests: 3, minuteEngineMs: 40, minutePageMs: 15, loadKb: 90, loadEngineMs: 120, listed: 20, compared: 20, wrong: 0 };
+const good = { shownMs: 200, currentMs: 800, minuteKb: 12.34, minuteRequests: 3, minuteEngineMs: 40, minutePageMs: 15, loadKb: 90, loadEngineMs: 120, listed: 20, compared: 20, wrong: 0 };
 
 test('an open writes a row with every field and counts the GitHub calls it caused', async () => {
   const f = file();
@@ -23,7 +23,7 @@ test('a planted slow open reads as not met', async () => {
   const f = file();
   const row = await openHome({ file: f, version: 'v', drive: async () => ({ ...good, shownMs: 4000 }), now: () => 1 });
   assert.equal(row.shownMs, 4000);
-  assert.match(missed(row)[0], /4000 ms, over 1000/);
+  assert.match(missed(row)[0], /4000 ms, over 300/);
 });
 
 test('a planted open that never draws, and one that fails, write the time limit and read as not met', async () => {
@@ -35,10 +35,24 @@ test('a planted open that never draws, and one that fails, write the time limit 
   assert.equal(load(f).length, 2);
 });
 
-test('a fresh open is not asked for 0.3 seconds, a kept one is; comparison counts of 0 read as not met', () => {
-  const slowCurrent = { ...good, currentMs: 800 };
-  assert.deepEqual(missed(rowOf({ at: 1, version: 'v', fresh: true, got: slowCurrent })), []);
-  assert.equal(missed(rowOf({ at: 1, version: 'v', fresh: false, got: slowCurrent })).length, 1);
+test('the limits: kept-answer figures within 0.3 s, current figures within 1 s', () => {
+  assert.equal(SHOWN_MS, 300); assert.equal(CURRENT_MS, 1000);
+  const at = (shownMs, currentMs, fresh = false) => missed(rowOf({ at: 1, version: 'v', fresh, got: { ...good, shownMs, currentMs } }));
+  assert.deepEqual(at(300, 1000), []);
+  assert.equal(at(301, 1000).length, 1);
+  assert.equal(at(300, 1001).length, 1);
+  assert.deepEqual(at(900, 1000, true), []); // a fresh open has no kept answer
+  assert.equal(at(900, 1001, true).length, 1);
+});
+
+test('an open whose counters throw, or whose drive fails, still adds a row and logs why', async () => {
+  const f = file(), logged = [];
+  const row = await openHome({ file: f, version: 'v', drive: async () => { throw new Error('no Chrome found'); }, github: () => { throw new Error('x'); }, jobs: () => { throw new Error('y'); }, now: () => 5, log: m => logged.push(m) });
+  assert.equal(row.shownMs, LIMIT_MS); assert.equal(load(f).length, 1);
+  assert.match(logged[0], /no Chrome found/);
+});
+
+test('comparison counts of 0 read as not met', () => {
   assert.ok(missed(rowOf({ at: 1, version: 'v', got: { ...good, listed: 0, compared: 0 } })).includes('no figure was compared'));
 });
 

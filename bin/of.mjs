@@ -795,7 +795,7 @@ const commands = {
       // Once an hour Home is opened in a headless Chrome on this board and one row is added to state/home-opens.jsonl (src/home-opens.mjs).
       // Every second open starts with an empty browser store. A hot machine still opens it, and the row says `hot`. Off: homeOpens.off.
       homeOpens: { hours: () => (b.cfg.homeOpens?.off ? 0 : 1), first: 4 * 60_000, run: work.track('homeOpens', serial(e => console.error(`home open: ${e.message}`))(async () => {
-        const chrome = findChrome(), h = b.cfg.homeOpens ?? {}, f = pages.front, base = dirname(resolve(b.cfg.db)), n = Number(b.db.kv('home-opens:n') ?? 0);
+        const chrome = (() => { try { return findChrome(); } catch { return null; } })(), h = b.cfg.homeOpens ?? {}, f = pages.front, base = dirname(resolve(b.cfg.db)), n = Number(b.db.kv('home-opens:n') ?? 0);
         b.db.kv('home-opens:n', String(n + 1));
         const url = `http://127.0.0.1:${f?.port ?? port}${h.path ?? '/#/'}`, figures = h.figures ?? '[data-home-figure]';
         const drive = async o => { if (!chrome) throw new Error('no Chrome found: set CHROME'); return homeDrive({ chrome, url, figures, current: h.current ?? figures, profile: join(base, 'state', 'home-profile') })(o); };
