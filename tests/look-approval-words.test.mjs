@@ -43,7 +43,7 @@ function setup({ reading = 'CHANGE', then = [], first = look() } = {}) {
   const adapters = { agent, tracker: local({ db }) };
   const once = () => runJob(db, { run: 'D#1', runbook: RUNBOOK, ticket: db.ticket('D'), adapters, code: { ...builtins(adapters).code, 'github.unlanded': () => false, 'tracker.comment': () => null }, waits: { 'github.pr.merged': async () => true, 'github.deploy.done': async () => true } });
   const go = async () => { let r; for (let i = 0; i < 12; i++) { r = await once(); if (db.openQuestion('D') || r.state !== 'waiting' || db.waitingStep('D#1')?.output?.unapproved) break; } return r; };
-  return { db, go, heard, read, reading: setReading };
+  return { db, go, heard, read, agent, dir, reading: setReading };
 }
 const reply = async (w, a) => { await w.go(); answer(w.db, 'D', { round: 1, ...a }); return w.go(); };
 
@@ -246,4 +246,16 @@ test('a brand question that shows nothing is not a look: its answer asks for no 
   assert.equal(db.entries('N', 'question')[0].body.class, 'brand');
   answer(db, 'N', { round: 1, text: 'Call it Harbor' });
   assert.equal((await once()).state, 'done');
+});
+
+// Live, 2026-12-29: the question showed crops, which the engine lets through, and the owner's yes was refused as no yes.
+test('a yes to a question that shows crops of the reviewed pictures approves the look', async () => {
+  const first = look();
+  const w = setup({ first, then: [ok()] });
+  for (const c of first.question.choices) c.image = c.image.replace('.png', '-crop.png');
+  const run = w.agent.run;
+  w.agent.run = async x => { if (x.step.id === 'ask') for (const n of ['a', 'b']) writeFileSync(join(w.dir, `${n}-crop.png`), `the part of ${n}`); return run(x); };
+  await reply(w, { choice: 'Build look A', text: '' });
+  assert.equal(w.db.keyed('look-unasked:D#1').length, 0, 'his yes is not refused');
+  assert.ok(w.heard.build, 'the picked look is built');
 });

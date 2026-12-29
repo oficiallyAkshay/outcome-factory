@@ -119,7 +119,7 @@ async function ownerYes(db, run, ticket, outputs, adapters, design, rules = {}) 
   if (design) {
     // Only a yes to a look this run shows, for a page a fresh reviewer passed (src/design-gate.mjs designYes).
     const yes = !again && (outputs.match.skipped || !matchFaults(outputs).length)
-      && await designYes(db, run, ticket.id, { sealed: outputs.seal.sealed, out: outputs.ask, complete });
+      && await designYes(db, run, ticket.id, { seal: outputs.seal, out: outputs.ask, complete });
     if (yes) {
       recordRun();
       await note(`look-yes:${ticket.id}:${id}`, `No merge question: you approved this look${yes.round ? ` on question ${yes.round}` : ''} (${yes.picked}), and nothing you wrote since asks for a change. ${what} merges.`);

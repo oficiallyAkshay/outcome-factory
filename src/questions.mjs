@@ -210,6 +210,8 @@ function followsOf(db, ticket, own = []) {
 // read by the build, and no code does the act (live, 2026-12-22: taken twice on one ticket, and nothing reset the branch).
 export function settleChoice(q = {}, classes) {
   if (classOf(q.class, classes) !== 'other' || skipsCheck(q)) return null;
+  // The look of a design run is his, whatever class the run gave it: only his yes ends the ask step, so a decision here is asked again.
+  if (q.look && /(?:^|\/)ask$/.test(q.need?.step ?? '')) return null;
   if (q.picks || q.screen || q.approval || q.cap || q.watch || q.missed || q.status || commandsOf(q).length || documentsOf(q).length) return null;
   const said = String(q.suggestion ?? '').trim();
   // With no choices the suggestion is the one call: it is taken only when the run marked it (the question's own `undoable`, and not
