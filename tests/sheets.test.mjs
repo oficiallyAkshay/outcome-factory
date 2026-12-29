@@ -192,13 +192,13 @@ test('sweeping old sheet-names alarms records no recovery, so the alarm pass fil
   assert.equal(recovered, 0);
 });
 
-test('the other Mac keeps the no time limit it sent only when the settings set none', () => {
+test('the other Mac keeps the no time limit it sent, whatever timeoutMin the settings hold', () => {
   const body = good({ os: 'mac', repos: ['alpha'], minutes: null });
-  assert.equal(fromRunner(body, OTHER, ctx()).minutes, 90, 'a limit in the settings still caps it');
+  assert.equal(fromRunner(body, OTHER, ctx()).minutes, null, 'a limit in the settings does not turn the machine\'s null into a number');
   assert.equal(fromRunner(body, OTHER, ctx({ far: { ...far, noLimit: true } })).minutes, null);
   assert.equal(fromRunner(good({ minutes: 200 }), OTHER, ctx({ far: { ...far, noLimit: true } })).minutes, 90, 'a number is still capped');
   assert.ok(sheetNames(fromRunner(body, OTHER, ctx({ far: { ...far, noLimit: true } }))).includes('long-run'), 'no limit gives the long-run need');
-  assert.ok(!sheetNames(fromRunner(body, OTHER, ctx())).includes('long-run'), 'the cap gives none');
+  assert.ok(sheetNames(fromRunner(body, OTHER, ctx())).includes('long-run'), 'the machine says it has no limit');
 });
 
 test('a sheet from an older build is stale, and a current sheet with a missing thing names it in lacks', async () => {
@@ -262,10 +262,11 @@ test('a stale sheet of the other Mac sends one update job; a job that cannot run
   assert.equal(db.alarms().filter(a => a.key === 'sheet-update:other Mac').length, 0);
 });
 
-test('the settings read as they are written: a null timeoutMin keeps the null minutes of the other Mac, a missing one caps it at 120', () => {
+test('the settings read as they are written: a null minutes of the other Mac stays null with or without timeoutMin; a number is capped', () => {
   const body = good({ os: 'mac', repos: ['alpha'], minutes: null });
   const set = r => remoteOf({ cmd: ['runner'], slots: 1, repos: ['alpha'], ...r });
   assert.equal(fromRunner(body, OTHER, ctx({ far: set({ timeoutMin: null }) })).minutes, null, 'null timeoutMin: no limit kept');
-  assert.equal(fromRunner(body, OTHER, ctx({ far: set({}) })).minutes, 120, 'no timeoutMin: capped at 120');
+  assert.equal(fromRunner(body, OTHER, ctx({ far: set({}) })).minutes, null, 'no timeoutMin: the null still stands');
+  assert.equal(fromRunner(good({ minutes: 200 }), OTHER, ctx({ far: set({}) })).minutes, 120, 'a number is capped at 120');
   assert.equal(fromRunner(good({ minutes: 200 }), OTHER, ctx({ far: set({ timeoutMin: 60 }) })).minutes, 60, 'a number is capped to timeoutMin');
 });
