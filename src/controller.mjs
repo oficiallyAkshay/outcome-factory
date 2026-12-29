@@ -1517,7 +1517,7 @@ export function createController(db0, cfg) {
       // Heat leaves no free slot here, but one proof check or review may start above the heat limit (src/place.mjs aboveCap).
       const hot = !outage && !load?.busy && !(Number(free["local"]) > 0) && aboveCap(db, { total, remote: far, localCap: caps().local });
       // What each place is, beside its free slots, so a counted wait keeps why a place had none.
-      const states = {}; for (const k of Object.keys(free)) states[k] = outage ? 'down' : (k === 'local' && load?.busy) || (k === 'remote' && farHeld) ? 'held' : (k === 'remote' && Number(db.kv(DOWN) ?? 0) > db.now()) ? 'down' : Number(free[k]) > 0 ? 'free' : 'full';
+      const states = {}; for (const k of Object.keys(free)) states[k] = outage ? 'down' : (k === homeKey() && load?.busy) || (k === farKey() && farHeld) ? 'held' : (k === farKey() && Number(db.kv(DOWN) ?? 0) > db.now()) ? 'down' : Number(free[k]) > 0 ? 'free' : 'full';
       watchIdleWaits(db, { states, free, limitMs: pol('idleWait'), state: idleState, remote: adapters.agent?.remoteSlots ?? null, ready, hot });
     } catch (e) { log(`idle waits not checked: ${e.message ?? e}`); }
     // The daily test stop (src/stops-unsaved.mjs): a throwaway repository, no agent and no run slot. Off unless the config of the engine asks (cfg.selfTest).
