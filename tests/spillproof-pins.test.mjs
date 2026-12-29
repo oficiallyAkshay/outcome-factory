@@ -243,7 +243,7 @@ test('an old armed pin pull request is read: behind is updated, in conflict is c
     return { f, seen, state };
   };
   let r = await run('BEHIND');
-  assert.ok(r.f.calls.some(a => a[1] === 'update-branch')); assert.match(r.seen[0], /behind its base/);
+  assert.ok(r.f.calls.some(a => a[1] === 'update-branch')); assert.equal(r.seen.length, 0); assert.equal(r.state, 'pending');
   r = await run('DIRTY');
   assert.ok(r.f.calls.some(a => a[1] === 'close' && a.includes('--delete-branch'))); assert.match(r.seen[0], /conflict/);
   r = await run('BLOCKED');
@@ -267,7 +267,7 @@ test('an old blocked pin pull request whose check died on first attempt has that
   };
   let r = await run(1);
   assert.ok(r.f.calls.some(a => a[0] === 'run' && a[1] === 'rerun' && a[2] === '55' && a.includes('--failed')));
-  assert.ok(!r.f.calls.some(a => a[1] === 'rerun' && a[2] === '56')); assert.match(r.seen[0], /run again/);
+  assert.ok(!r.f.calls.some(a => a[1] === 'rerun' && a[2] === '56')); assert.equal(r.seen.length, 0); assert.equal(r.state, 'pending');
   r = await run(2);
   assert.ok(!r.f.calls.some(a => a[1] === 'rerun')); assert.match(r.seen[0], /BLOCKED/);
 });
