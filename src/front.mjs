@@ -31,12 +31,21 @@ const MAX_KEPT = 16, KEEP_UNUSED_MS = 10 * 60_000;
 const clean = h => Object.fromEntries(Object.entries(h).filter(([k]) => !HOP.has(k) && k !== 'content-length'));
 const same = (a, b) => { const x = Buffer.from(a), y = Buffer.from(b); return x.length === y.length && timingSafeEqual(x, y); };
 
-export function createFront({ socket, token, db = null, web = null, everyMs = 250, minGapMs = 250, sampleMs = 60_000, onReading = () => {}, log = console.error } = {}) {
+export function createFront({ socket, token, db = null, web = null, everyMs = 250, minGapMs = 250, sampleMs = 60_000, silentMs = 5000, probeMs = 1000, onReading = () => {}, log = console.error } = {}) {
   const kept = new Map(); // key -> { path, status, headers, body, change, used } (ready answers, swapped in whole)
   let helper = null, saved = 0, root = null, away = 0, lastFail = 0; // away: since when the engine has not answered (0: it answers)
   let helperGone = Promise.resolve(); // settles when the helper thread has ended (and its message port with it)
   const awayHeaders = () => (away ? { 'x-engine-away': 'true', 'x-engine-away-since': new Date(away).toISOString() } : {});
   const gone = e => { lastFail = Date.now(); if (!away) away = lastFail; return e; };
+  const down = () => away && Date.now() - lastFail < Math.max(1000, probeMs * 3); // the engine failed lately: a call that needs it is refused at once
+  // The engine's answer must start within silentMs. An engine that hangs (its one thread busy) accepts a call and never answers: without this the call waits for the window's own limit (300 s).
+  const guardSilence = (up, res) => {
+    const t = setTimeout(() => up.destroy(new Error('engine silent')), silentMs);
+    t.unref?.();
+    up.on('response', () => clearTimeout(t));
+    up.on('close', () => clearTimeout(t));
+    res.on('close', () => clearTimeout(t));
+  };
   const refuseAway = (res, req) => {
     const body = Buffer.from(JSON.stringify({ error: 'engine away', engineAway: true, since: new Date(away || Date.now()).toISOString() }));
     res.writeHead(503, { 'content-type': 'application/json', 'content-length': body.length, 'retry-after': '1', ...awayHeaders() });
@@ -75,6 +84,7 @@ export function createFront({ socket, token, db = null, web = null, everyMs = 25
       answer.pipe(res);
       answer.on('error', () => res.destroy());
     });
+    guardSilence(up, res);
     up.on('error', e => { gone(e); if (!res.headersSent) refuseAway(res, req); else res.destroy(); });
     res.on('close', () => up.destroy());
     req.pipe(up);
@@ -97,6 +107,7 @@ export function createFront({ socket, token, db = null, web = null, everyMs = 25
         }
       });
     });
+    guardSilence(up, res);
     up.on('error', e => { gone(e); if (!res.headersSent) refuseAway(res, req); });
     up.end();
   };
@@ -136,21 +147,35 @@ export function createFront({ socket, token, db = null, web = null, everyMs = 25
             res.writeHead(k.status, { ...k.headers, 'content-length': k.body.length, 'x-answered-by': 'front', ...awayHeaders() });
             return void res.end(k.body);
           }
+          if (down()) return refuseAway(res, req);
           return remember(req, res, key, req.url);
         }
         if (req.method !== 'GET' && req.method !== 'HEAD') {
           // The engine is away: a save gets the answer at once, so the window can hold it and send it again.
-          if (away && Date.now() - lastFail < 1000) return refuseAway(res, req);
+          if (down()) return refuseAway(res, req);
           // A save: passed on; its answer carries the change number, and the helper is woken as the answer passes.
           return pass(req, res, { onAnswer: a => { const c = Number(a.headers['x-change']); if (c > saved) saved = c; helper?.postMessage({ type: 'wake' }); } });
         }
       }
+      if (p.startsWith('/api/') && down()) return refuseAway(res, req);
       pass(req, res);
     } catch (e) { log('front', e); if (!res.headersSent) refuse(res, 500, 'internal error'); }
   });
   server.on('clientError', (_e, socket) => { if (socket.writable) socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n'); else socket.destroy(); });
   const sweep = setInterval(() => { const t = Date.now(); for (const [k, v] of kept) if (t - v.used > KEEP_UNUSED_MS) { kept.delete(k); helper?.postMessage({ type: 'drop', key: k }); } }, 60_000);
   sweep.unref();
+  // A probe of the engine every probeMs: a hang or a crash is seen in seconds with no call of the window needed, and the first answer after it ends the away state, so the window goes on with no reload.
+  let probing = false;
+  const probe = setInterval(() => {
+    if (probing) return;
+    probing = true;
+    const up = request({ socketPath: socket, path: '/api/version', method: 'GET' }, answer => { answer.resume(); answer.on('end', () => { probing = false; away = 0; }); });
+    const t = setTimeout(() => up.destroy(new Error('engine silent')), Math.min(silentMs, 2000)); t.unref?.();
+    up.on('close', () => { clearTimeout(t); probing = false; });
+    up.on('error', e => { gone(e); });
+    up.end();
+  }, probeMs);
+  probe.unref();
   server.start = () => startHelper();
   server.savedChange = () => saved;
   server.keptCount = () => kept.size;
@@ -159,7 +184,7 @@ export function createFront({ socket, token, db = null, web = null, everyMs = 25
   const close = server.close.bind(server);
   // The helper is told to stop and ends on its own a little later; close calls back once both the port and the helper are done.
   server.close = cb => {
-    clearInterval(sweep); helper?.postMessage({ type: 'stop' });
+    clearInterval(sweep); clearInterval(probe); helper?.postMessage({ type: 'stop' });
     const gone = helperGone;
     return close(e => { gone.then(() => cb?.(e)); });
   };
