@@ -1296,7 +1296,9 @@ export function createController(db0, cfg) {
     const walk = db.runsIn('waiting').sort((a, b) => (looksIn.has(a.id) - looksIn.has(b.id))
       || (looksIn.has(a.id) ? looksIn.get(a.id).rank - looksIn.get(b.id).rank || looksIn.get(a.id).at - looksIn.get(b.id).at || (a.id < b.id ? -1 : 1) : byWork(a, b)));
     for (const r of walk) {
-      if ((r.job !== PROOF_JOB && holdsWork(db, r.ticket)) || live.has(r.id) || !moves(r)) continue; // a job still ends: its exit settles first
+      if (live.has(r.id)) continue; // a job still ends: its exit settles first
+      // A ticket that may not move (its stream is off, a stop sign) or that waits for an open question starts nothing: its old slot mark is no wait for a slot.
+      if ((r.job !== PROOF_JOB && holdsWork(db, r.ticket)) || !moves(r)) { db.kvDelete(`${SLOT_WAIT}${r.id}`); continue; }
       const held = db.waitingStep(r.id);
       // A fault of a job on the other machine (a job that failed, a refused push of its branch, a job not taken) holds that run alone: its words are
       // no lock in this machine's clone and no outage here.
@@ -1341,7 +1343,7 @@ export function createController(db0, cfg) {
       if (restartAt.delete(r.id)) db.kvDelete(`${RESTART}${r.id}`);
       launch(r.id, look); started++;
     }
-    clearHeldSlotWaits(db, r => { const h = db.waitingStep(r.id); return !!h && db.now() < waitAt(h, r.id); });
+    clearHeldSlotWaits(db, r => { const h = db.waitingStep(r.id); return !!h && !ended(r, h); });
     // A short fault of one run holds that run only (live, 2026-12-25: a cut answer of GitHub on one merge held every start with 12 slots free).
     // Every start waits only for an outage: a fault known to hit every run, or the same fault on two tickets in the last five minutes.
     const outageNow = outageOf(faultRuns, db.now());

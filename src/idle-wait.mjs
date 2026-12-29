@@ -27,7 +27,10 @@ const KEEP_MS = 30 * 24 * 3600_000, KEEP_ROWS = 1000;
 const KEPT_PLACE = keptHost;
 
 // A wait that ends by itself later, or only by an answer or another ticket, is no wait for a slot.
-const due = (u, now) => !u || (u.kind === 'time' ? !(Number(u.at) > now) : u.kind === 'event');
+// An event wait is over only when its event came, an answer came after it began, or its own time passed (the controller's `ended`): a run
+// held for a release, a quiet moment or a merge is no run that waits for a slot, whatever old slot mark it keeps.
+const due = (u, now, db, r, step) => !u || (u.kind === 'time' ? !(Number(u.at) > now)
+  : u.kind === 'event' ? (Number.isFinite(u.at) && u.at <= now) || (Array.isArray(u.events) && u.events.length > 0 && db.eventSeen(r.ticket, u.since ?? step.at, u.events)) || db.entries(r.ticket, 'answer').some(a => a.at >= step.at) : false);
 
 // free: the free slots of each place that is up ({ local, remote, burst }; a place that is down or held gives 0 or is left out).
 // hot: heat leaves this machine no free slot, but one proof check or review may start above the heat limit (src/place.mjs aboveCap): a
@@ -43,7 +46,7 @@ export function idleWaits(db, { free = {}, limitMs = IDLE_WAIT_MS, now = db.now(
     const since = Number(db.kv(`${SLOT_WAIT}${r.id}`) ?? NaN);
     if (!Number.isFinite(since) || now - since <= limitMs) continue;
     const step = db.waitingStep(r.id);
-    if (step && (!resumesIntoWork(db, r, step) || !due(step.output?.until, now))) continue;
+    if (step && (!resumesIntoWork(db, r, step) || !due(step.output?.until, now, db, r, step))) continue;
     if (!step && db.pr(r.id) !== null) continue; // a pull request is open and no step is held: its next step waits for checks or a merge, not for a slot
     // The work of a run on this machine could not be saved on its branch (src/controller.mjs placedAway): it cannot move to the free slot.
     if (db.alarmed(`handoff:${r.id}`).count) { held.push({ run: r.id, ticket: r.ticket, why: 'its work could not be saved on its branch, so it cannot move to the free slot' }); continue; }
