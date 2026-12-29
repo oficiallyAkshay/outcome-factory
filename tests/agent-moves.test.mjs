@@ -77,3 +77,35 @@ test('a move that names the repository by its GitHub name or folder takes the en
     assert.equal(db.openQuestion('T-1'), null);
   }
 });
+
+// A "which repository owns this work" question answered with Move it to <repo>, after the ticket's pull request merged:
+// the move is kept and the ticket goes on in that repository; the agent of the old one never closes it done.
+function answered(choice, { merged = true } = {}) {
+  const w = world(() => { throw new Error('no agent round: the answer is a move'); });
+  w.db.setStep('r', 'build/make', 'waiting', { asked: 1, question: 'Which repository owns this work: app or engine?', until: { kind: 'question', ticket: 'T-1', round: 1 } });
+  w.db.setPr('r', 7);
+  if (merged) w.db.meta('seenmerged:r', '1');
+  w.db.addEntry({ ticket: 'T-1', kind: 'answer', round: 1, body: { choice } });
+  return w;
+}
+
+test('a Move answer is kept when the pull request of the ticket has merged', async () => {
+  const { db, go, labeled, told } = answered('Move it to engine');
+  const res = await go();
+  assert.equal(res.state, 'withdrawn');
+  assert.equal(res.moved, 'engine');
+  assert.equal(db.ticket('T-1').repo, 'engine');
+  assert.deepEqual(labeled, [['T-1', 'engine']]);
+  assert.deepEqual(told, []);
+  assert.match(db.entries('T-1', 'note').map(n => n.body.text).join('\n'), /Moved from app to engine: .*answered Move/);
+});
+
+test('a Move answer naming the repository the ticket is in, or an unknown one, moves nothing', async () => {
+  for (const choice of ['Move it to app', 'Move it to nowhere']) {
+    const { db, go, labeled } = answered(choice);
+    const res = await go();
+    assert.equal(res.moved, undefined, choice);
+    assert.equal(db.ticket('T-1').repo, 'app');
+    assert.deepEqual(labeled, []);
+  }
+});

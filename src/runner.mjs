@@ -25,7 +25,7 @@ import { sleep } from './time.mjs';
 import { previewLack } from './preview.mjs';
 import { isDocument, keepDocument, documentsOf, lostDocument, textOf } from './documents.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
-import { KEEP_ON_PR, landingText, landsLater, landerOf, holdLanding, endLandWait, landWait, onlyLands, MERGE_WAIT, LAND_MARK, SEEN_MERGED, AFTER_ROUNDS, mergesOf } from './landing.mjs';
+import { KEEP_ON_PR, landingText, landsLater, landerOf, holdLanding, endLandWait, landWait, onlyLands, MERGE_WAIT, LAND_MARK, SEEN_MERGED, AFTER_ROUNDS, mergesOf, mergeRecorded } from './landing.mjs';
 import { deleteLeftovers } from './leftover-branches.mjs';
 import { leavePlace, isAway, placeOf, movedHere } from '../adapters/agent/cells.mjs';
 import { REMOTE_GRACE, REWRITE_WHY } from '../adapters/agent/remote.mjs';
@@ -299,6 +299,14 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
     if (step.kind !== 'workflow' && db.ticket(ticket.id)) db.refreshStage(ticket.id);
     if (prior?.state === 'waiting' && prior.output?.asked) {
       const a = db.entries(ticket.id, 'answer').find(x => x.round === prior.output.asked);
+      // An answer of Move it to <repository> is kept when the pull request of this ticket has merged: the agent here would only end the
+      // ticket done with the other repository's half left over. The ticket takes the label and starts again there with what is left.
+      const moveTo = a && !prior.output.push && !scope && db.pr(run) != null && mergeRecorded(db, run, ticket.id)
+        ? repoKey(/^\s*move it to\s+(.+?)\s*\.?\s*$/i.exec(String(a.body?.choice ?? ''))?.[1], rules.repos ?? [], rules.repoInfo) : null;
+      if (moveTo && moveTo !== (db.ticket(ticket.id)?.repo ?? ticket.repo)) {
+        db.addEntry({ ticket: ticket.id, kind: 'note', key: `move-answer:${run}:${a.round}`, body: { text: `The owner answered Move it to ${moveTo} after the pull request of this ticket merged, so the move is kept.` } });
+        return applyRepoMove(db, { run, sid, ticket, to: moveTo, reason: 'the owner answered Move it to it, and the pull request here has merged', adapters });
+      }
       const told = a && prior.output.push ? pushAnswer(db, ticket.id, a.round) : null;
       if (told) {
         // A no needs the unpushed commits written again, which only this machine allows.
