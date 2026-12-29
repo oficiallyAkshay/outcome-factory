@@ -2,20 +2,16 @@
 // The reason of a ticket is the one source in src/router.mjs (explainer(...).explain); the reason of a free slot is read here from the
 // same answers and from the one rule of where a run goes (adapters/agent/cells.mjs placesLeft).
 // GET /api/cells gives `free` and `waiting`; `outcome-factory slots why` prints them; `slots check --unexplained` counts what has no reason.
-import { ENGINE, OTHER, RAILWAY } from './sheets.mjs';
+import { HOSTS, hostOf, isHome } from '../adapters/hosts.mjs';
 import { REASON_CODES, READY_CODES } from './router.mjs';
 import { placesLeft, mayHere } from '../adapters/agent/cells.mjs';
 import { SIDE_JOBS, HERE_JOBS } from './job-kinds.mjs';
 import { hereWaiting } from './here-wait.mjs';
 import { CLOSED_TICKET } from './stage.mjs';
-import { clock } from './time.mjs';
-import { FULL_SEC } from '../adapters/agent/remote.mjs';
 
 export const SLOT_CODES = ['starts-next', 'no-ready-ticket', 'none-may-run-here', 'machine-down', 'over-load', 'no-fresh-sheet', 'heat'];
-export const KINDS = { local: ENGINE, remote: OTHER, burst: RAILWAY };
-const PLACE_OF = { local: 'here', remote: 'other', burst: 'cells' };
 // May the ticket take a free slot of this kind by the rule: the kind is among the places left to it (its waiting run's failed places count).
-const mayOn = (db, t, kind, remote) => !!t && !SIDE_JOBS.has(t.job) && (remote && !HERE_JOBS.has(t.job) ? placesLeft(db, db.runsOf(t.id).find(r => r.state === 'waiting')?.id ?? null, remote).includes(PLACE_OF[kind]) : kind === 'local');
+const mayOn = (db, t, kind, remote) => !!t && !SIDE_JOBS.has(t.job) && (remote && !HERE_JOBS.has(t.job) ? placesLeft(db, db.runsOf(t.id).find(r => r.state === 'waiting')?.id ?? null, remote).includes(hostOf(kind)?.place) : isHome(kind));
 const PHRASE = { blocked: 'wait on a blocker', kids: 'wait on open child tickets', question: 'wait for an answer', signed: 'are held by a stop sign', intent: 'are held by their intent', gate: 'are gates', billing: 'wait on a billing question',
   fixes: 'wait on a fix watch', watch: 'wait for their next look', unchanged: 'wait for something to change', 'no-machine': 'need a machine that has what they need', 'work-elsewhere': 'must run on one machine that has no free slot', 'no-stream': 'sit in no work stream',
   'stream-off': 'sit in a stream that is off', paused: 'wait while starts are paused', 'repo-fault': 'wait on a repository fault', waits: 'wait on an event or a time', 'slots-full': 'wait for a slot', 'launch-fault': 'wait after a failed launch', line: 'wait their turn', heat: 'wait while a machine is hot', cycle: 'sit in a blocker cycle' };
@@ -50,18 +46,17 @@ export function whyView(db, { view, explain, remote, heat = null, all = db.ticke
   const placed = new Map();
   if (seat) for (const w of ready) { const t = byId.get(w.ticket); if (t) placed.set(w.ticket, seat(t)); }
   const counts = () => { const by = {}; for (const w of waiting) by[w.code] = (by[w.code] ?? 0) + 1; return by; };
-  const slots = { local: view["local"] ?? [], remote: view.remote ?? [], burst: (view.burstCells ?? []).filter(c => c.state === 'up').map(c => c.run) };
+  const slots = Object.fromEntries(HOSTS.map(h => [h.key, h.view(view)]));
   for (const [kind, rows] of Object.entries(slots)) {
-    const cut = Math.max(0, (heat?.[kind === 'burst' ? 'burst' : kind]?.settings ?? 0) - (heat?.[kind === 'burst' ? 'burst' : kind]?.total ?? Infinity));
+    const cut = Math.max(0, (heat?.[kind]?.settings ?? 0) - (heat?.[kind]?.total ?? Infinity));
     let spare = rows.filter(r => r === null).length - cut, above = false;
     // Heat cuts every free slot here, but while a proof check or a review waits and none works here, one of them may start in it (src/place.mjs aboveCap).
-    if (kind === 'local' && cut > 0 && spare <= 0 && rows.some(r => r === null) && !rows.some(r => r && HERE_JOBS.has(db.run(r.run)?.job)) && (hereWaiting(db, 'here') || ready.some(w => HERE_JOBS.has(byId.get(w.ticket)?.job)))) { spare = 1; above = true; }
-    const kept = kind === 'local' && !!remote && !mayHere(db, null, remote);
+    if (isHome(kind) && cut > 0 && spare <= 0 && rows.some(r => r === null) && !rows.some(r => r && HERE_JOBS.has(db.run(r.run)?.job)) && (hereWaiting(db, 'here') || ready.some(w => HERE_JOBS.has(byId.get(w.ticket)?.job)))) { spare = 1; above = true; }
+    const kept = isHome(kind) && !!remote && !mayHere(db, null, remote);
     while (spare-- > 0) {
       let code, why, ticket = null, by = null;
-      if (kind === 'remote' && Number(view.remoteDownUntil) > now && view.remoteFull) ({ code, why } = { code: 'machine-down', why: `Full: ${view.remoteFull}. Tries again in ${FULL_SEC} seconds.` });
-      else if (kind === 'remote' && Number(view.remoteDownUntil) > now) ({ code, why } = { code: 'machine-down', why: `the other machine takes no new run until ${clock(view.remoteDownUntil, { day: true, now })}${view.remoteDownReason ? `: ${view.remoteDownReason}` : ''}` });
-      else if (kind === 'remote' && view.remoteHeldFor) ({ code, why } = { code: 'over-load', why: 'the other machine is over its load guard, so no new run goes there' });
+      const downNow = hostOf(kind)?.down?.(view, now) ?? null;
+      if (downNow) ({ code, why } = downNow);
       else if (above && !ready.some(w => !taken.has(w.ticket) && HERE_JOBS.has(byId.get(w.ticket)?.job))) ({ code, why } = { code: 'starts-next', why: 'a proof check or a review starts here next, above the heat limit' });
       else if (!waiting.length) ({ code, why } = { code: 'no-ready-ticket', why: freeLine(kept, 0) });
       else {
@@ -100,16 +95,16 @@ export function checkUnexplained(db, { read, explain, remote, all = db.tickets()
   if (x.waiting.map(wk).join('\n') !== y.waiting.map(wk).join('\n')) n++;
   const byId = new Map(all.map(t => [t.id, t]));
   for (const w of x.waiting) { const t = byId.get(w.ticket); if (t && explain(t).text !== w.why) n++; }
-  const rows = { local: a.view["local"] ?? [], remote: a.view.remote ?? [], burst: (a.view.burstCells ?? []).filter(c => c.state === 'up') };
+  const rows = Object.fromEntries(HOSTS.map(h => [h.key, h.view(a.view)]));
   for (const [kind, list] of Object.entries(rows)) {
     const cut = Math.max(0, (a.heat?.[kind]?.settings ?? 0) - (a.heat?.[kind]?.total ?? Infinity));
-    const busy = list.filter(r => (kind === 'burst' ? r.run : r) !== null).length, want = Math.max(0, list.length - busy - cut);
-    const down = kind === 'remote' && (Number(a.view.remoteDownUntil) > db.now() || a.view.remoteHeldFor);
+    const busy = list.filter(r => r !== null).length, want = Math.max(0, list.length - busy - cut);
+    const down = !!hostOf(kind)?.down?.(a.view, db.now());
     if (!down && x.free.filter(f => f.kind === kind).length !== want) n++;
   }
   // A ticket held by a failed launch waits for a retry, not for a place: no free slot is owed to it.
   const ready = x.waiting.filter(w => READY_CODES.includes(w.code) && w.code !== 'launch-fault');
-  for (const kind of Object.keys(KINDS)) {
+  for (const kind of HOSTS.map(h => h.key)) {
     if (!x.free.some(f => f.kind === kind)) continue;
     const given = new Set(x.free.filter(f => f.code === 'starts-next').map(f => f.ticket));
     const hosts = ready.some(w => !given.has(w.ticket) && mayOn(db, byId.get(w.ticket), kind, remote));

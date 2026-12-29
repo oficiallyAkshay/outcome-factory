@@ -3,7 +3,7 @@
 // one that waited. A ticket is marked as waiting when a pass finds no place for it while a slot of the other Mac is free (so the
 // other Mac could not take it: its repository or another need keeps it here); the mark goes with its next start.
 import { needsOf } from './needs.mjs';
-import { ENGINE, OTHER } from './sheets.mjs';
+import { hostOf } from '../adapters/hosts.mjs';
 
 export const MAC = 'mac', WAIT = 'macwait:';
 const needsMac = (db, ticket, remote) => !!ticket && !!remote && needsOf(db, ticket, remote).includes(MAC);
@@ -15,11 +15,11 @@ export function markMacWait(db, ticket, remote, freeOther) {
   return true;
 }
 
-// The run started at `where` ('local' or 'remote'; a Railway cell is no Mac). Writes one row; the wait mark is read and cleared.
+// The run started at `where` (a host key; a Railway cell is no Mac). Writes one row; the wait mark is read and cleared.
 export function recordMacStart(db, { run, ticket, where }, remote) {
-  const machine = where === 'local' ? ENGINE : where === 'remote' ? OTHER : null;
+  const host = hostOf(where), machine = host?.mac ? host.name : null;
   if (!machine || !needsMac(db, ticket, remote)) return false;
-  const waited = db.kv(WAIT + ticket.id) !== null && machine === ENGINE;
+  const waited = db.kv(WAIT + ticket.id) !== null && !!host.home;
   db.kvDelete(WAIT + ticket.id);
   return db.macStart({ run, ticket: ticket.id, machine, waited });
 }

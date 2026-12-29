@@ -11,6 +11,7 @@
 import { mask, readCounts } from './secrets.mjs';
 import { offStatus } from './limiter.mjs';
 import { cells } from './place.mjs';
+import { limitedKeys } from '../adapters/hosts.mjs';
 import { CELL, LIMIT } from './burst.mjs';
 
 // The settings a step may name, each one path (a longer path under it is read too). Nothing else is a setting it can read.
@@ -40,7 +41,7 @@ function setting(name, have) {
 export function readFacts(names, { db, settings = {} } = {}) {
   const out = [], refused = [];
   const no = (name, why) => { refused.push({ name, why }); out.push(`${name}: refused: ${why}`); };
-  const limits = Object.fromEntries(['remote', 'burst'].map(k => [k, db.kv(`${LIMIT}${k}`) === null ? null : Number(db.kv(`${LIMIT}${k}`))]));
+  const limits = Object.fromEntries(limitedKeys().map(k => [k, db.kv(`${LIMIT}${k}`) === null ? null : Number(db.kv(`${LIMIT}${k}`))]));
   const have = { ...settings, limits };
   for (const raw of [names ?? []].flat()) {
     const name = String(raw ?? '').trim();
