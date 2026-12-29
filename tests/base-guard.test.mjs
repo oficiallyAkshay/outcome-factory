@@ -292,6 +292,7 @@ test('base-guard: a timed job\'s merge of a moved base is judged by its parents,
     if (cmd === 'git') return execFileSync('git', [...ID, ...args], { ...o, encoding: 'utf8' });
     const line = [cmd, ...args].join(' ');
     if (line.includes('api rate_limit')) return JSON.stringify(plenty);
+    if (line.includes('/compare/unknown...')) return JSON.stringify({ status: 'diverged', commits: [] });
     if (line.includes('/compare/')) return JSON.stringify({ status: 'ahead', commits });
     if (/\/commits\/m1$/.test(line)) return JSON.stringify({ files: files.map(filename => ({ filename })) });
     if (/\/commits\/j1$/.test(line)) return JSON.stringify({ files: [{ filename: 'notes/a.md' }] });
@@ -304,4 +305,22 @@ test('base-guard: a timed job\'s merge of a moved base is judged by its parents,
   assert.ok(!(await g.strayOnBase('a', 'm1')).includes('m1'), 'the merge is no stray push');
   const alien = mk([{ sha: 'j1' }, { sha: 'm1', parents: [{ sha: 'j1' }, { sha: 'unknown' }] }], ['src/other.mjs']);
   assert.ok((await alien.strayOnBase('a', 'm1')).includes('m1'), 'a merge of a commit outside the move stays stray');
+});
+
+// Replay of the base-moved fault of a timed job's merge: the job's commit was made on an older base, and its merge took in the
+// base head at the time, so one parent is a commit the base held before the move began (an ancestor of its start), in no range.
+test('base-guard: a timed job\'s merge with a parent the base already held is no stray push', async () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'of-base-guard-'));
+  const mk = (relation) => github({ repo: 'o/r', cwd, base: 'main', directPaths: ['notes'], run: async (cmd, args, o) => {
+    if (cmd === 'git') return execFileSync('git', [...ID, ...args], { ...o, encoding: 'utf8' });
+    const line = [cmd, ...args].join(' ');
+    if (line.includes('api rate_limit')) return JSON.stringify(plenty);
+    if (line.includes('/compare/old1...a')) return JSON.stringify({ status: relation, commits: [] });
+    if (line.includes('/compare/')) return JSON.stringify({ status: 'ahead', commits: [{ sha: 'j1' }, { sha: 'm1', parents: [{ sha: 'j1' }, { sha: 'old1' }] }] });
+    if (/\/commits\/m1$/.test(line)) return JSON.stringify({ files: [{ filename: 'src/other.mjs' }] });
+    if (/\/commits\/j1$/.test(line)) return JSON.stringify({ files: [{ filename: 'notes/a.md' }] });
+    return line.includes('/pulls') ? '[]' : '';
+  } });
+  assert.ok(!(await mk('ahead').strayOnBase('a', 'm1')).includes('m1'), 'the merge is no stray push');
+  assert.ok((await mk('diverged').strayOnBase('a', 'm1')).includes('m1'), 'a parent outside the base history stays stray');
 });
