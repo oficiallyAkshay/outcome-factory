@@ -69,11 +69,7 @@ export function designFaults(outputs, hashes, names = new Map()) {
     const crop = h => { const base = (names.get(h) ?? '').replace(/\.\w+$/, ''); const m = /^(.+?)(?:-\d+)?-crop$/.exec(base); return !!m && stems.some(t => m[1] === t || m[1].startsWith(`${t}-`)); };
     const loose = [...new Set(hashes)].filter(h => !sealed.has(h) && !crop(h));
     if (!hashes.length) out.push('the question shows none of the reviewed pictures');
-    if (loose.length) {
-      const keep = stems.slice(0, 6).map(t => `${t}-crop.png`).join(', ');
-      out.push(`a picture was changed or added after the review and needs a new review: ${loose.map(h => names.get(h) ?? String(h).slice(0, 12)).join(', ')}`
-        + (keep ? `. A crop of a reviewed picture counts as reviewed only when it is named after that picture with -crop before the extension, such as ${keep}` : ''));
-    }
+    if (loose.length) out.push(`a picture was changed or added after the review and needs a new review: ${loose.map(h => names.get(h) ?? String(h).slice(0, 12)).join(', ')}`);
   }
   return out;
 }

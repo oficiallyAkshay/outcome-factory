@@ -287,8 +287,7 @@ const measured = d => `${pct(d)} of the picture differs, at least ${pct(ALIKE)} 
 // A small change on a full screen shot measures as the same picture: the part that changes fills few cells of the grid. Cropped to
 // that part, at one size, it fills the picture (tests/pick-pictures.test.mjs). The limit stays: the owner could not tell such options apart.
 const CROP = `Crop every picture to the part that changes (the one row, card or control, with a little of what is around it), every option at the same size and no more than ${WIDE} times wider than high, so that part fills the picture: ` +
-  `the engine compares the pictures on a ${GRID} by ${GRID} grid, and a small change on a full screen shot fills too few of its cells. ` +
-  `Name each crop after the reviewed picture it is cut from, with -crop before the extension (a crop of none-desktop-controls.png is none-desktop-controls-crop.png): the engine accepts a crop only by that name.`;
+  `the engine compares the pictures on a ${GRID} by ${GRID} grid, and a small change on a full screen shot fills too few of its cells.`;
 export const ASK_ALIKE = faults => `The owner cannot tell the pictures of your look question apart: ${faults.join('; ').slice(0, 1500)}. ` +
   `Do not ask it this way. ${CROP} Draw each option as its own, clearly different design, in the same scene, so the difference shows at a glance; drop an option that is not different. ` +
   'In a before and after picture, write "Before: <what it shows>" above the left side and "After: <the option>" above the right side, in large letters inside the picture. ' +
