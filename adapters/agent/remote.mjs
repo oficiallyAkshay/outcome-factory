@@ -90,6 +90,7 @@ export const BROWSER_LINES = /^\[[^\]\s]+\] browser-lines (\[.*\])\s*$/;
 const JOB_LINE = /\bjob ([A-Za-z0-9_-]{6,64}) is (queued|running)\b/;
 const STEP_LINE = /^(?:\[[^\]\s]+\] )?step (\S.*)$/; // with --steps: what the agent there does now, after the command's own "[<name>] " when it writes one
 // A push the remote refused (not a fast-forward, a hook): the fault of that ticket's branch, never of either machine.
+export const PUSH_BEHIND = /tip of your current branch is behind|branch tip is behind its remote/i;
 export const PUSH_REFUSED = /! \[(?:remote )?rejected\]|failed to push some refs|Updates were rejected/i;
 
 const finite = v => typeof v === 'number' && Number.isFinite(v);

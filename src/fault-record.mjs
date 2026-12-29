@@ -49,6 +49,7 @@ export const RAISED = {
   'replaced-repo': 'The branch of the run shares no history with main because the repository was replaced by a new one of the same name, and no pull request of the run is recorded as merged, so the landing cannot be read',
   'push-screen-refused': 'The push hook refused the branch because its screen found text the owner marked private',
   'cwd-interrupted': 'Git could not read its working directory because a system call was interrupted (EINTR), again after the engine tried the command again',
+  'push-tip-behind': 'The job on the other machine could not push because the tip of its branch was behind the remote branch, which moved while the job ran',
   'step-cut-off': 'The step was cut off again and again before it ended, by the engine\'s own count of its tries, and no run record shows why',
 };
 const LOG_LINES = 50, TEXT = 2000, NONE = 'none';
