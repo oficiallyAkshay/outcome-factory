@@ -39,31 +39,17 @@ The engine also names these kinds on the thrown error: `base-moved`, `head-moved
 
 Owner classes and archived repositories are no engine fault and stay outside. An error nobody has seen has no code yet: it stays `unknown` and is counted, never hidden under a catch-all code.
 
-## faults --closed-early
+## A fault fix is an ordinary ticket
 
-```bash
-outcome-factory faults --closed-early [--config <file>]
-```
+The merge of its pull request ends a fault fix, like any ticket that changes code. No watch, test or time holds it open after that, and the engine never reverts it by itself. A fault that returns files a new fix ticket.
 
-Prints one line for each wrongly closed fix, its id and a typed reason, then a final line with the count. The goal is 0. It reads the database and changes nothing.
+The ticket the fault stopped starts again only on an engine that holds the fix. Until then its card says "Waits for the engine version that has the fix" and the fix id. The engine looks every 10 minutes, starts a release when no release holds the merge, and raises one alarm after `fixReleaseHours`. A fix in another repository holds as soon as it is merged.
 
-| Reason | Adds a line for |
-| --- | --- |
-| `fault-returned` | A fix done, or confirmed, whose same fault came again on a version that holds it and that is not open again. |
-| `not-confirmed` | A done fix that fails a confirmation rule (not merged, not held by the running engine, or its named test is not among the merged files), with no reason reverted, duplicate or cancelled-by-owner. |
-| `dependent-still-waiting` | A fix merged and held by the running engine while a ticket still waits on it; the line names that ticket. |
-
-A fix is never closed as confirmed while the running engine does not hold it or its fault came again: the close is refused and the fix stays open. A fix closed with no pass, or before any quiet time, is not listed.
-
-## A fix ends once it is live
-
-A fault fix stays open after its merge until the running engine holds the merge (the release that holds the merge commit, or a later one; a fix in another repository ends at merge and deploy); no agent runs and it holds no slot. Its card says "Waiting for the running engine to hold the fix". At the next look after that it ends done, with one comment, when the test named in the result field `faultTest` is among the merged files and the same fault did not come again. No pass and no quiet time is waited for, so the outcome that hit the fault can finish. The broken ticket runs again at the same moment. With no pull request the fix ends unconfirmed (cancelled, never done), or as a duplicate when its result names the ticket that holds the change. A close reason is one of reverted, duplicate, cancelled-by-owner, unconfirmed.
-
-The passes of a closed fix are still recorded, with no open ticket and no run, once an hour: a pass is a completed run of the broken step, on any ticket, on a version that holds the fix; each run counts once.
+A pass is a completed run of the broken step, on any ticket, on a version that holds the fix. The engine records passes once an hour, and each run counts once.
 
 ## faults --fixes-held
 
-`faults --fixes-held` prints one number and changes nothing: the fault fixes in a row, oldest first, whose broken step ran again on a version that holds the fix and whose fault did not return. A fix whose step has not run again is not counted and does not reset the count. A return of the fault sets the count to 0. The proof of the line "the fault stays gone" reads it; its target is 50.
+`faults --fixes-held` prints one number and changes nothing: the merged fixes the running engine holds, in a row, oldest first, whose broken step ran again on a version that holds the fix and whose fault did not return. A fix whose step has not run again is not counted and does not reset the count. A return of the fault sets the count to 0. The proof of the line "the fault stays gone" reads it; its target is 50.
 
 ## faults --reports
 
@@ -77,7 +63,7 @@ The passes of a closed fix are still recorded, with no open ticket and no run, o
 
 ## A fault that comes back after a fix
 
-The same fault on a version that holds a watching fix (a version of the release that holds the merge, or a later one) files a revert first: a build that reverts the fix's pull request and merges without the owner's yes. Its key holds the pull request number, so a second revert of one fix files its own ticket. Then the same fix ticket goes back to its build behind that revert, with the new record as its instruction, and its broken ticket waits on it again. No second fix ticket is filed. A fix with no pull request, or one that cannot be found, goes back with no revert and says so. After two send-backs the next return asks the owner, with the cause code named. A fix the engine closed is reverted the same way, its ticket opens again and goes back to its build with the same limit of two send-backs. A record on a version without the fix, and a fix the owner closed or cancelled, change nothing.
+A fault that returns files a new fix ticket by the normal path. The done fix stays done and nothing is reverted. A revert ticket an older engine filed finishes as before: it merges without the owner's yes.
 
 ## The PostHog record of an audit
 

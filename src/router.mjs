@@ -6,7 +6,7 @@ import { layoutOf, modeOf, streamOf } from './lanes.mjs';
 import { watchHold, holdsWork } from './watch.mjs';
 import { signOf } from './sign.mjs';
 import { unservedLines } from './filing-check.mjs';
-import { isGate, faultFree } from './board-facts.mjs';
+import { isGate, faultFree, awaitsVersion } from './board-facts.mjs';
 import { isPrPace, isRepoFault, BUDGET_WORDS } from './error-kind.mjs';
 import { handParked } from './hand-park.mjs';
 import { ARCHIVED_REASON } from './archived-wait.mjs';
@@ -39,7 +39,7 @@ export function mayMove(t, B, L) {
 
 // The open work behind a finished blocker, however far back: what it waited on, and what its outcomes waited on. A blocker
 // that is done says nothing about its own blockers: a link added to finished work still holds everything after it.
-export function behind(get, id, memo = new Map()) {
+export function behind(get, id, memo = new Map(), awaits = () => false) {
   if (memo.has(id)) return memo.get(id);
   memo.set(id, []); // a loop ends here
   const out = new Set(), path = new Set();
@@ -48,7 +48,8 @@ export function behind(get, id, memo = new Map()) {
     for (const b of a.blockers ?? []) {
       const x = get(b);
       if (!x || path.has(b) || (a.id !== id && x.parent === a.id)) continue;
-      if (x.stage === 'done') for (const o of behind(get, b, memo)) out.add(o);
+      if (x.stage === 'done' && !awaits(x)) for (const o of behind(get, b, memo, awaits)) out.add(o);
+      else if (x.stage === 'done') out.add(b);
       else if (!settled(x)) out.add(b);
     }
   }
@@ -145,19 +146,21 @@ function appHold(db, t, ctx) {
 function blockHold(db, t, ctx) {
   const get = id => (ctx ? ctx.byId.get(id) : db.ticket(id));
   const memo = ctx ? (ctx.behind ??= new Map()) : new Map();
+  const awaits = x => awaitsVersion(db, x, ctx);
   // The ticket and the outcomes above it: work behind a finished blocker never holds on these.
   const own = new Set();
   for (let a = t, hops = 0; a && !own.has(a.id) && hops < 50; a = a.parent ? get(a.parent) : null, hops++) own.add(a.id);
   // A blocker the tracker cancelled holds nothing: its work will never be done, so waiting on it waits forever.
   // A blocker the board never read that the tracker reports closed (done or cancelled) holds nothing either; one it reports open, or
   // whose state it never said, still holds.
-  const waits = (bs, closed = []) => [...new Set(bs.flatMap(b => (get(b)?.stage === 'done' ? behind(get, b, memo).filter(o => !own.has(o)) : cancelled(get(b)) || faultFree(db, b, ctx) || (!get(b) && closed.includes(b)) ? [] : [b])))];
+  const waits = (bs, closed = []) => [...new Set(bs.flatMap(b => (get(b)?.stage === 'done' && !awaits(get(b)) ? behind(get, b, memo, awaits).filter(o => !own.has(o)) : cancelled(get(b)) || (!awaits(get(b)) && faultFree(db, b, ctx)) || (!get(b) && closed.includes(b)) ? [] : [b])))];
   // A blocker stopped for any other reason (failed, gave up) still holds; its name says so, and src/unstick.mjs asks the owner once.
   const named = ids => ids.map(b => (get(b)?.stage === 'stopped' ? `${b} (stopped)` : b)).join(', ');
   const open = waits(t.blockers ?? [], t.closedBlockers);
+  const versions = ids => (ids.every(b => awaits(get(b))) ? `Waits for the engine version that has the fix ${ids.join(', ')}` : null);
   // A leftover ticket ("Build what X left undone") whose source X stopped without being done says so, and does not start by itself.
   const src = /^Build what (\S+) left undone/.exec(t.title ?? '')?.[1], lost = src && open.includes(src) && get(src)?.stage === 'stopped' ? src : null;
-  if (open.length) return { code: 'blocked', text: lost ? `Blocked by ${named(open)}: ${lost} stopped without being done, so this ticket does not start by itself` : `Blocked by ${named(open)}`, open };
+  if (open.length) return { code: 'blocked', text: lost ? `Blocked by ${named(open)}: ${lost} stopped without being done, so this ticket does not start by itself` : versions(open) ?? `Blocked by ${named(open)}`, open };
   // A blocked outcome holds everything under it, however deep: an outcome's blockers mean its work waits, not only its
   // review. A blocker that is this ticket, a ticket between it and that outcome, or a child of that outcome is its own work, never a hold.
   const path = new Set([t.id]);
@@ -169,7 +172,7 @@ function blockHold(db, t, ctx) {
     const inside = id => { for (let x = get(id), n = 0; x && n < 50; x = x.parent ? get(x.parent) : null, n++) if (x.parent === a.id) return true; return false; };
     const direct = (a.blockers ?? []).filter(b => !path.has(b) && get(b)?.parent !== a.id);
     const up = waits(direct, a.closedBlockers).filter(b => !path.has(b) && (direct.includes(b) || !inside(b)));
-    if (up.length) return { code: 'blocked', text: `its outcome ${a.id} is blocked by ${named(up)}`, open: up, outcome: a.id };
+    if (up.length) return { code: 'blocked', text: versions(up) ?? `its outcome ${a.id} is blocked by ${named(up)}`, open: up, outcome: a.id };
     p = a.parent;
   }
   // A link between tickets of two outcomes, such as one added by hand in the tracker, is read as a link between those outcomes: the
@@ -195,7 +198,8 @@ function crossHold(db, root, get, top, ctx, memo, named) {
       // Only a ticket of another outcome: one the board knows that sits under an outcome. A lone ticket or one the board never read
       // holds only the ticket linked to it, as before.
       if (!bt?.parent || cancelled(bt) || top(b) === root) continue;
-      const open = (bt?.stage === 'done' ? behind(get, b, memo) : [b]).filter(w => top(w) !== root);
+      const awaits = y => awaitsVersion(db, y, ctx);
+      const open = (bt?.stage === 'done' && !awaits(bt) ? behind(get, b, memo, awaits) : [b]).filter(w => top(w) !== root);
       if (open.length) return { code: 'blocked', text: `${x.id} is blocked by ${b}, a ticket of another outcome: the link is read as an outcome link, so ${root} waits on ${named(open)}`, open, outcome: root };
     }
   }
@@ -543,6 +547,13 @@ export function ideal(db, L) {
   return idealPlan(db, L).picks;
 }
 
+// The blocker memos of the board view read tickets and the fault-fix flags; a flag changes with no ticket write, so they are dropped with it.
+function forgetOnFlags(db, view) {
+  const sig = JSON.stringify([...db.kvPrefixed('faultfree:')]);
+  if (view.flagSig !== sig) { view.flagSig = sig; delete view.behind; delete view.blocks; delete view.cross; }
+  return true;
+}
+
 // What holdReason reads for many tickets at once, read once: every ticket by id, each ticket's children, the open questions,
 // watches, fix outcomes, billed repositories and a stop-sign memo. Without it each ticket's reason queries the database again
 // and walks the stop-sign links from scratch, which on a full board keeps the engine busy enough to starve its tick.
@@ -556,7 +567,7 @@ function buildHoldContext(db, all) {
   const view = db.board && all === db.tickets() ? db.board() : null; // the board view of this change, when the list is the board's
   const ctx = { byId: view?.byId ?? new Map(all.map(t => [t.id, t])), asked: new Set(db.workQuestionIds()), watched: db.watched(),
     // The stop-sign and finished-blocker memos read tickets only, so the board view keeps them until a ticket changes.
-    signs: view ? (view.signs ??= new Map()) : new Map(), ...(view && { behind: (view.behind ??= new Map()), blocks: (view.blocks ??= new Map()), cross: (view.cross ??= new Map()) }) };
+    signs: view ? (view.signs ??= new Map()) : new Map(), ...(view && forgetOnFlags(db, view) && { behind: (view.behind ??= new Map()), blocks: (view.blocks ??= new Map()), cross: (view.cross ??= new Map()) }) };
   const billedRepos = [...new Set(db.keyed('billing:').map(a => a.body.repo ?? ''))];
   ctx.billed = new Set(billedRepos.filter(r => billingHold(db, r)));
   ctx.noRepo = new Set(db.keyed('norepo:').map(e => e.ticket));
@@ -574,7 +585,7 @@ function buildHoldContext(db, all) {
 // ticket keeps the plan. A new read of an entry in a hold, a plan or a waiting reason adds its part here
 // (tests/list-kept-over-notes.test.mjs writes every kind of entry and compares with a board read from scratch).
 export const PLACE_ENTRIES = ['entries:question', 'entries:answer', 'entries#settled', 'entries:stage', 'entries:stopped', 'entries:instruction',
-  'entries#n', 'entries#stale', 'entries#look', 'entries#billing', 'entries#norepo', 'entries#unknownrepo'];
+  'entries#n', 'entries#stale', 'entries#look', 'entries#billing', 'entries#norepo', 'entries#unknownrepo', 'entries#faultheld'];
 const PLAN_TABLES = ['tickets', 'outcomes', 'lines', 'runs~', 'steps~', ...PLACE_ENTRIES, 'question_views', 'reports'];
 const BASE_TABLES = PLAN_TABLES.filter(x => x !== 'steps~'); // the shared base reads a step only through the runs that check (baseSig)
 const HOLD_TABLES = [...PLAN_TABLES, 'intake']; // the marks of a run's place and wait (kv) are read by a hold, not by the shared parts
@@ -924,7 +935,7 @@ export function holdersOf(db, t, B, byId = null) {
   const get = id => (byId ? byId.get(id) : db.ticket(id));
   const lane = x => B.route(x) ?? null;
   const out = [];
-  for (const b of t.blockers ?? []) { const x = get(b); if (x && !settled(x)) out.push({ id: b, lane: lane(x), by: 'blocker' }); }
+  for (const b of t.blockers ?? []) { const x = get(b); if (x && (!settled(x) || awaitsVersion(db, x))) out.push({ id: b, lane: lane(x), by: 'blocker' }); }
   if (t.stage === 'waiting') for (const r of db.runsOf(t.id).filter(x => x.state === 'waiting')) {
     const j = db.waitingStep(r.id)?.output?.joins, x = j && get(j.ticket);
     if (x && !out.some(h => h.id === x.id)) out.push({ id: x.id, lane: lane(x), by: 'question' });

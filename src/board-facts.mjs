@@ -6,7 +6,7 @@
 //  - src/router.mjs reads the derived stage alone (settled: done or stopped). The stage is computed from the intent (src/stage.mjs
 //    stageOf: closed is done, cancelled is stopped), so on a refreshed ticket it says the same as ended; the router reads only rows the
 //    database refreshed.
-//  - A blocker holds while it is not done and not cancelled (holdsAsBlocker). A blocker that failed or gave up (stopped, intent open)
+//  - A blocker holds while it is not done and not cancelled, and a done fault fix holds until the running engine holds it (holdsAsBlocker). A blocker that failed or gave up (stopped, intent open)
 //    has ended, but it still holds: its work is not done, so the waiting ticket must not start; src/unstick.mjs asks the owner once.
 //  - A closed outcome still takes a child (childRefusal): the picks open a done outcome again before they file under it (src/filing.mjs
 //    picksHolder), and a fix of a closed outcome's proof line belongs to that outcome. A closed work ticket takes none, except a revert,
@@ -31,7 +31,7 @@ export const hasReview = (t, parentJob = 'review') => !!t && !isGate(t) && t.job
 export const isOpenOutcome = (db, t, parentJob = 'review') => isOutcome(db, t, parentJob) && !ended(t);
 
 // A blocker that still holds the ticket that waits on it: one the board knows that is not done and not cancelled.
-export const holdsAsBlocker = t => !!t && t.stage !== 'done' && !CLOSED_TICKET.includes(t.intent);
+export const holdsAsBlocker = (t, db = null) => !!t && ((!!db && awaitsVersion(db, t)) || (t.stage !== 'done' && !CLOSED_TICKET.includes(t.intent)));
 
 // Why a child may not go under `place`, or null. A question (gate) is never work's parent, and a closed ticket that is no outcome takes
 // no work: the child would sit in a group with no head and hold back every new filing of its work stream. kind: the child's kind (a
@@ -44,14 +44,18 @@ export function childRefusal(db, place, { kind = null, parentJob = 'review', clo
   return null;
 }
 
-// A fault fix that is merged and held by the running engine holds nothing: its broken ticket is free (src/fault-watch.mjs sets the flag
-// when the engine first holds the fix). The one test of it: the router, the planner and the card read holds through it.
-// With a planner context it reads all the flags once (`ctx.free`), never one read for each blocker.
-export const faultFree = (db, id, ctx = null) => {
-  if (!ctx) return db.kv(`faultfree:${id}`) === '1';
-  ctx.free ??= new Set([...db.kvPrefixed('faultfree:')].filter(([, v]) => v === '1').map(([k]) => k.slice('faultfree:'.length)));
-  return ctx.free.has(id);
+// The kv rows faultfree:<fix> (src/fault-watch.mjs): '0' from the merge of a fault fix until the running engine holds it, then '1'; no row
+// holds nothing. With a planner context all the rows are read once (`ctx.flags`), never one read for each blocker.
+const flag = (db, id, ctx) => {
+  if (!ctx) return db.kv(`faultfree:${id}`);
+  ctx.flags ??= db.kvPrefixed('faultfree:');
+  return ctx.flags.get(`faultfree:${id}`);
 };
+// The one test of a done blocker that still holds: a fault fix whose version the running engine does not hold yet. The router, the card,
+// the graph and the filing door read it.
+export const awaitsVersion = (db, t, ctx = null) => t?.stage === 'done' && flag(db, t.id, ctx) === '0';
+// A fix the running engine holds holds nothing, done or not.
+export const faultFree = (db, id, ctx = null) => flag(db, id, ctx) === '1';
 
 // Urgent: the ticket's own priority, or that of an outcome above it.
 export const urgentTicket = (db, t) => {

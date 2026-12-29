@@ -1,4 +1,4 @@
-{ "id": "build", "description": "Build a ticket. The agent that writes the change also pushes it, opens its pull request, fixes its checks and merges it. Then wait for the deploy, when the config names one.",
+{ "id": "build", "description": "Build a ticket. The agent that writes the change also pushes it, opens its pull request, fixes its checks and merges it.",
   "steps": [
     { "id": "pagebrief", "label": "Writing the page brief", "kind": "agent", "index": "index/design-brief.md", "when": "design.pageTicket", "retries": 1,
       "description": "Runs when the ticket text names a page: the design rules, the approved work, real references and the platform standard, before the change is drawn." },
@@ -15,6 +15,5 @@
       "description": "Runs when the work is not on main yet: the agent that wrote it pushes, opens the pull request, fixes red checks and conflicts, and merges." },
     { "id": "landed", "label": "Checking the merge", "kind": "wait", "until": "github.pr.merged", "onConflict": "land", "maxRedo": 2,
       "description": "Done only when the work of the ticket is on main; else it goes back to the agent with what is missing." },
-    { "id": "deployed", "label": "Waiting for the deploy", "kind": "wait", "until": "github.deploy.done", "description": "Held until the deploy of the merged commit is done; met at once when the repository config names no deploy." },
     { "id": "report", "label": "Writing the report", "kind": "code", "run": "tracker.comment" }
   ] }

@@ -7,6 +7,7 @@
 //   not-now:asked:<key>:<n>  { key, ticket, state: 'asked'|'ended' }                                         the tickets that asked, and the ones ended for it
 
 import { createHash } from 'node:crypto';
+import { startAgain } from './follow-up.mjs';
 
 // The commands of a question, as questions.mjs reads them (a leaf: this file imports nothing of the question code).
 const commandsOf = ({ commands = null } = {}) => (Array.isArray(commands) ? commands : []).map(c => String(c ?? '').replace(/\r/g, '').replace(/^\n+|\s+$/g, '')).filter(c => c.trim());
@@ -80,18 +81,32 @@ export function listOff(db) {
   }).sort((a, b) => a.at - b.at);
 }
 
-// Starting an entry clears it and opens each ticket that ended for it. Returns { key, opened, ticket, question }: the caller asks `question`
-// again on `ticket` (src/api.mjs), or null when the key is not put off.
-export function startNotNow(db, key, { tracker = null } = {}) {
+// Whether a ticket ended for a thing the owner still puts off: its work is parked, not done (src/runner.mjs).
+export function putOff(db, ticket) {
+  const keys = new Set(db.keyed('not-now:asked:').map(e => e.body?.key).filter(Boolean));
+  return [...keys].some(key => isOff(db, key) && askedOf(db, key).some(a => a.ticket === ticket && a.state === 'ended'));
+}
+// Work the owner puts off is parked (intent held), for the tracker and here. Starting it lifts the park (src/follow-up.mjs startAgain).
+export function park(db, ticket) {
+  db.tx(() => { db.setIntent(ticket, 'held', db.tracker?.() ?? null); db.setIntent(ticket, 'held'); });
+}
+
+// Starting an entry clears it and starts the work of each ticket that ended for it. Returns { key, opened, ticket, question }: the caller
+// asks `question` again on `ticket` (src/api.mjs), or null when the key is not put off.
+export async function startNotNow(db, key, { adapters = {} } = {}) {
   const last = offRows(db, key).at(-1);
   if (last?.off !== true) return null;
   const ended = askedOf(db, key).filter(a => a.state === 'ended').map(a => a.ticket);
-  const first = last.ticket ?? ended[0];
+  const first = last.ticket ?? ended[0], at = offRows(db, key).length;
   setOff(db, first, key, false);
   const opened = [];
+  let ticket = first;
   for (const t of new Set([first, ...ended].filter(Boolean))) {
     markAsked(db, t, key, 'asked');
-    if (db.reopenDone(t, tracker, { by: 'engine' }) || db.reopen(t, tracker)) opened.push(t);
+    const id = await startAgain(db, t, adapters, { key: `not-now:${key}:${at}`, text: `The owner started what he had put off: ${last.thing ?? key}.` });
+    if (!id) continue;
+    opened.push(id);
+    if (t === first) ticket = id;
   }
-  return { key, opened, ticket: first, question: last.question ?? null };
+  return { key, opened, ticket, question: last.question ?? null };
 }

@@ -4,7 +4,8 @@
 // unfinished step: on the next tick when this controller saw the death, or when the claim runs out.
 import { disarmEnded } from './auto-merge.mjs';
 import { unstick, unfiledPass } from './unstick.mjs';
-import { notePassesAll, faultReturns, landingFixReturns } from './fault-watch.mjs';
+import { notePassesAll, heldPass } from './fault-watch.mjs';
+import { fileFollowUp } from './follow-up.mjs';
 import { markHandPark } from './hand-park.mjs';
 import { reapJob } from './proc-start.mjs';
 import { spawn } from 'node:child_process';
@@ -302,10 +303,9 @@ export function createController(db0, cfg) {
     }
     if (ev.type === 'report') { const r = wantReport(db, ev.ticket, { preview: p?.preview === true }); if (r.error) throw new Error(r.error); }
     if (ev.type === 'restart') { // a tracker ticket's reopen is a status the push writes
-      if (db.ticket(ev.ticket)?.stage === 'done' && p?.note) {
-        db.reopenDone(ev.ticket, adapters.tracker?.name);
-        db.addEntry({ ticket: ev.ticket, kind: 'note', body: { text: p.note, read: null }, key: `n:${ev.ticket}:${ev.key}` });
-      } else db.reopen(ev.ticket, adapters.tracker?.name);
+      // A done ticket never opens again: a restart with a note is new work, filed as one new linked ticket.
+      if (db.ticket(ev.ticket)?.stage === 'done' && p?.note) return fileFollowUp(db, adapters, ev.ticket, { key: `restart:${ev.key}`, text: p.note }).then(() => null);
+      db.reopen(ev.ticket, adapters.tracker?.name);
     }
     if (ev.type === 'answer' && answer(db, ev.ticket, p)) mapAnswered(ev.ticket, p.round);
     else if (ev.type === 'answer') db.addEntry({ ticket: ev.ticket, kind: 'note', body: { text: [p.choice, p.text].filter(Boolean).join(': '), read: null }, key: `n:${ev.ticket}:${ev.key}` });
@@ -1365,9 +1365,8 @@ export function createController(db0, cfg) {
       const owed = unstick(db, layoutOf(lanes, slots, pools), adapters, rules);
       if (owed) await bound(owed);
     } catch (e) { log(`stuck work not checked: ${e.message ?? e}`); }
-    // A fault fix the engine ended is reverted and opened again when the same fault comes again on a version that holds it (src/fault-watch.mjs).
-    try { await faultReturns(db, adapters); } catch (e) { log(`fault returns not read: ${e.message ?? e}`); }
-    try { await landingFixReturns(db, adapters); } catch (e) { log(`landing fixes not read: ${e.message ?? e}`); }
+    // A merged fault fix holds the ticket it stopped until the running engine holds it (src/fault-watch.mjs).
+    try { await heldPass(db, adapters, { policy: rules.policy }); } catch (e) { log(`fix versions not read: ${e.message ?? e}`); }
     try { notePassesAll(db); } catch (e) { log(`fault passes not recorded: ${e.message ?? e}`); }
     // When each ticket no work stream runs began to wait: the status lists one held more than a day (src/router.mjs noLineStatus).
     try { markNoLine(db, layoutOf(lanes, slots, pools)); } catch (e) { log(`no-line holds not marked: ${e.message ?? e}`); }

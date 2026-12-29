@@ -163,10 +163,10 @@ test('an audit that stopped at the outbound screen after its findings is taken b
   db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', body: '## Done when\n- picked' });
   auditRun(db, 'A', 'G', { state: 'waiting' });
   assert.equal(db.ticket('A').stage, 'waiting');
-  const r = reopenForPicks(db, 'A');
+  const r = await reopenForPicks(db, 'A', { adapters: { tracker: local({ db }) } });
   assert.equal(r.added, true, r.reason);
   assert.equal(db.openQuestion('A').body.choices.length, 4);
-  assert.equal(reopenForPicks(db, 'A').added, false, 'a repeat changes nothing');
+  assert.equal((await reopenForPicks(db, 'A')).added, false, 'a repeat changes nothing');
   assert.equal(db.entries('A', 'question').length, 1);
   answer(db, 'A', { round: r.round, text: 'a-first' });
   const adapters = { tracker: local({ db }), agent: { run: async () => { throw new Error('the audit must not run again'); } } };
@@ -187,9 +187,9 @@ test('each pick is a ticket under the conductor, on the Done-when line its audit
   db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', body: '## Done when\n- every audit is picked\n- the picks are fixed' });
   auditRun(db, 'A', 'G');
   db.upsertTicket({ id: 'A', source: 's', line: 2 });
-  const r = reopenForPicks(db, 'A');
-  answer(db, 'A', { round: r.round, text: 'a-first; b-second' });
-  await runJob(db, { run: r.run, runbook: BUILD, ticket: db.ticket('A'), adapters: { tracker: local({ db }), agent: { run: async () => { throw new Error('no'); } } }, code: { report: () => 'x' } });
+  const r = await reopenForPicks(db, 'A', { adapters: { tracker: local({ db }) } });
+  answer(db, r.ticket, { round: r.round, text: 'a-first; b-second' });
+  await runJob(db, { run: r.run, runbook: BUILD, ticket: db.ticket(r.ticket), adapters: { tracker: local({ db }), agent: { run: async () => { throw new Error('no'); } } }, code: { report: () => 'x' } });
   await settle(db, { tracker: local({ db }) }, {}, 'G');
   assert.equal(db.tickets().filter(t => /^Fix the findings of /.test(t.title ?? '')).length, 0, 'no fixing outcome');
   const fixes = db.children('G').filter(t => db.entries(t.id, 'covers').length);

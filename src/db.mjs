@@ -372,7 +372,8 @@ export const MIGRATIONS = [
 const F = (prefix, owner, shape) => ({ prefix, owner, shape });
 export const INTAKE_FAMILIES = [
   F('culprits:count', 'src/culprit-count.mjs', 'json'), F('pick-pairs-swept', 'src/picks.mjs', 'ms'), F('code-pictures-swept', 'src/pictures.mjs', 'ms'),
-  F('faultfree:', 'src/fault-watch.mjs', 'json'), F('landlook:', 'src/fault-watch.mjs', 'text'), F('faultnote:', 'src/fixes.mjs', 'ms'),
+  F('faultfree:', 'src/fault-watch.mjs', 'json'), F('faultnote:', 'src/fixes.mjs', 'ms'),
+  F('landlook:', 'src/fault-watch.mjs', 'text'), // written by older engines only; still read without a fault
   F('retry-post:', 'src/retry-close.mjs', 'flag'), F('retry-closed:', 'src/retry-close.mjs', 'flag'), F('retry-rule-since', 'src/retry-close.mjs', 'ms'),
   F('answer-post:', 'src/questions.mjs', 'flag'), F('qneed:', 'src/questions.mjs', 'json'), F('owner-redo:', 'src/questions.mjs', 'flag'),
   F('unneeded:', 'src/questions.mjs', 'ms'), F('budget:', 'src/actions-budget.mjs', 'json'), F('push:', 'src/push.mjs', 'json'),
@@ -1514,11 +1515,12 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
         return api.refreshStage(id);
       });
     },
-    // A finished ticket the engine takes back (findings that still wait for the owner's picks): open again, now. False when it is not done.
-    reopenDone(id, tracker = null, { by = null } = {}) {
+    // A finished outcome the engine takes back (picks filed under it): open again, now. False when it is not done, and for every other
+    // ticket: a done ticket never opens again (owner), new work is a new ticket (src/follow-up.mjs).
+    reopenDone(id, tracker = null, { by = null, parentJob = 'review' } = {}) {
       return api.tx(() => {
         const t = api.ticket(id);
-        if (t?.stage !== 'done') return false;
+        if (t?.stage !== 'done' || t.job !== (parentJob ?? 'review')) return false;
         const owed = tracked(t, tracker), at = now();
         if (owed && t.intent !== 'open') api.kv(`${OWED_INTENT}${id}`, 'open');
         st(`UPDATE tickets SET intent=CASE WHEN ?=0 THEN 'open' ELSE intent END, opened=? WHERE id=?`).run(owed ? 1 : 0, at, id);

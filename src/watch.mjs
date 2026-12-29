@@ -75,31 +75,11 @@ export function containsFix(state, fixedIn) {
   return true;
 }
 
-export const pullOf = (db, id) => { const r = db.runsOf(id).findLast(x => db.pr(x.id)); return r ? db.pr(r.id) : null; };
 // The repository of the fix pull request a revert ticket reverts (its filing record, the 'made' entry revert:<fix> on its parent), or null.
 export function revertRepo(db, t) {
   if (!t.roles?.includes(REVERT) || !t.parent) return null;
   const fix = db.entries(t.parent, 'made').find(e => e.key?.startsWith('revert:') && e.body?.id === t.id)?.key.slice('revert:'.length).replace(/:\d+$/, '');
   return (fix && db.ticket(fix)?.repo) || null;
-}
-
-// A fix after which a look still sees its finding is reverted: one revert ticket under the fix outcome, a build that reverts the fix's
-// pull request. It has the revert role, so it merges without the owner's yes, and the repository of that pull
-// request, its fix ticket's: never one asked of the owner. Returns { fingerprint, fix, id } for each.
-export async function revertFixes(db, watcher, reverts, adapters) {
-  const made = [];
-  for (const { fingerprint: fp, fix, fixedIn: merged, state } of reverts) {
-    const t = db.ticket(fix), n = pullOf(db, fix);
-    if (!t?.parent || !n) continue;
-    const body = [`Revert pull request ${n}${merged && merged !== `pull request ${n}` ? ` (merge commit ${merged})` : ''}, the fix of ${fix}: the watch of ${watcher} still sees ${fp}${state ? ` on ${state}` : ''}, a state that holds the fix.`,
-      'Make the revert with git revert of that merge, and nothing else. It merges without the owner\'s yes.', `Finding: ${fp}`].join('\n');
-    const id = await fileChild(db, adapters, t.parent, { title: `Revert: ${t.title ?? fix}`.slice(0, 200), body, job: adapters.tracker?.defaultJob ?? 'build', roles: [REVERT], key: `revert:${fix}:${n}`, closed: 'a revert undoes the fix where the fix sits, also once its holder closed', line: t.line ?? null, ...(t.repo ? { repo: t.repo } : {}) });
-    db.addEntry({ ticket: watcher, kind: 'note', key: `reverted:${fix}`, body: { text: `${fp} is seen on a state that holds the fix ${fix}: ${id} reverts pull request ${n}, and ${fp} is asked again.` } });
-    // The fix ticket keeps why it was reverted, as a held fix keeps why it holds.
-    try { await adapters.tracker?.comment?.(fix, `Reverted: ${fp} is still seen${state ? ` on ${state}` : ''}, a state that holds this fix. ${id} reverts pull request ${n}.`, `reverted:${fix}`); } catch { /* the note on the watcher is the record */ }
-    made.push({ fingerprint: fp, fix, id, state });
-  }
-  return made;
 }
 
 export const roundKey = (db, fix) => { const n = db.keyed(`faultback:${fix}:`).length; return n ? `${fix}~${n}` : fix; };

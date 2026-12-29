@@ -1,5 +1,6 @@
 // The job runner. A job is a typed runbook of code, agent, wait and workflow steps.
 // Steps are durable: a finished step never runs again, so a crash resumes at the first unfinished step.
+import { awaitsVersion } from './board-facts.mjs';
 import { failedReceipts, RECEIPT_BACK } from './evidence-files.mjs';
 import { recordStop } from './restart-gate.mjs';
 import { assertValid } from './schema.mjs';
@@ -32,11 +33,12 @@ import { planWait, applyMove } from './wait-link.mjs';
 import { classify, isAgentTimeout, isLocalFault, isRateFault, isServerFault, isStopFault, isTrackerLimit } from './error-kind.mjs';
 import { askFailure, failureAnswer, holdFailure, heldFailure } from './failure.mjs';
 import { openCause, joinHold, labelsOf, blockedCause } from './cause.mjs';
-import { keyOf as notNowKey, isOff as notNowOff, endPutOff as endNotNow } from './not-now.mjs';
-import { npmGate, endPutOff, noteAsked, untypedNpmSetup, npmFaults, NPM_BACK } from './npm-setup.mjs';
+import { keyOf as notNowKey, isOff as notNowOff, endPutOff as endNotNow, putOff, park } from './not-now.mjs';
+import { npmGate, endPutOff, noteAsked, untypedNpmSetup, npmFaults, NPM_BACK, putOffTicket } from './npm-setup.mjs';
 import { fault } from './engine-alarm.mjs';
 import { causeOf, causeKey, grantedRound, unperformed, askUnperformed } from './ask-cause.mjs';
 import { PROOF_JOB } from './proof-read.mjs';
+import { REPORT_JOB } from './report.mjs';
 import { keyless, CANCEL_CAUSES, ticketOver, FINISHED_RUN } from './stage.mjs';
 import { createHash } from 'node:crypto';
 import { seenAsk, seenFaults, hasMock, SEEN_BACK } from './seen-build.mjs';
@@ -258,7 +260,9 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
       const go = code[step.when];
       if (!go) throw new Error(`no code step: ${step.when}`);
       // A landing the check just sent back is not on main: that check read GitHub a moment ago, and it is not asked again.
-      const sent = prior?.state === 'redo' && onlyLands(step) && !!db.entries(ticket.id, 'instruction').findLast(x => x.key.startsWith(`redo:${run}:`))?.body?.landing;
+      // 'test': a send-back an older engine gave for a fault fix's test, which the merge no longer waits for.
+      const back = db.entries(ticket.id, 'instruction').findLast(x => x.key.startsWith(`redo:${run}:`))?.body?.landing;
+      const sent = prior?.state === 'redo' && onlyLands(step) && !!back && back !== 'test';
       let due = sent;
       if (!sent) try { due = await go(ctx); }
       catch (e) {
@@ -269,7 +273,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         if (prior?.state === 'waiting') db.setStep(run, sid, 'waiting', { ...prior.output, ...db.step(run, sid).output });
         return r;
       }
-      if (!due && !owesTest(db, ticket.id, run)) { db.setStep(run, sid, 'done', { skipped: true }); outputs[step.id] = { skipped: true }; continue; }
+      if (!due) { db.setStep(run, sid, 'done', { skipped: true }); outputs[step.id] = { skipped: true }; continue; }
     }
     if (step.kind === 'wait') {
       const r = await waitStep(db, { run, sid, step, ctx, prior, ticket, runbook, scope, waits, adapters, rules, policy });
@@ -517,7 +521,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           const gone = [], still = [];
           for (const b of on) {
             const t = await adapters?.tracker?.read?.(b) ?? db.ticket(b);
-            (t && ticketOver(t) ? gone : still).push(b);
+            (t && ticketOver(t) && !awaitsVersion(db, db.ticket(b)) ? gone : still).push(b);
           }
           if (gone.length && !still.length) {
             const state = gone.map(b => {
@@ -826,6 +830,8 @@ async function waitStep(db, { run, sid, step, ctx, prior, ticket, runbook, scope
   }
   // What the wait last read (ctx.said: its pull request and what it waits for) stays on the step for the explainer.
   // ctx.soon (ms): the next named deadline of the wait, for an end no event and no change of the pull request says.
+  // The check of the merge never waits for time: the merge ends the ticket, and until then only a message about the pull request does.
+  if (!met && step.until === 'github.pr.merged' && ctx.until?.kind === 'time') return failStep(db, run, sid, Object.assign(new Error('the check of the merge may not wait for time'), { kind: 'fatal' }), rules.classes);
   if (!met) { db.setStep(run, sid, 'waiting', { ...(check.wake ? { wake: check.wake, ...(ctx.said && { said: ctx.said }) } : {}), until: ctx.until ?? event(check.wake, { at: ctx.soon > 0 ? db.now() + ctx.soon : null }) }); return { state: 'waiting', step: sid }; }
   db.setStep(run, sid, 'done', met); // true, or what the check gave: the address of the merged pull request, or no change
   return null;
@@ -1198,12 +1204,6 @@ async function askBlocked(db, e, { run, sid, at, step, ticket, adapters, rules, 
   return { state: 'waiting', step: sid, asked: round };
 }
 
-// A send-back for the test of a merged fault fix that no agent has read yet: the merge does not settle it, so a step for unlanded work runs.
-const owesTest = (db, ticket, run) => {
-  const all = db.entries(ticket, 'instruction'), given = new Set(all.map(x => x.body?.given).filter(Boolean));
-  return all.some(x => x.body?.landing === 'test' && x.key.startsWith(`redo:${run}:`) && !given.has(x.key));
-};
-
 // The agent session of a step's last answer in this run, as an instruction's `session` field: the send-back resumes it.
 
 function sessionOf(db, ticket, run, step) {
@@ -1351,8 +1351,8 @@ async function closedBase(hub) {
 
 // Move a run that is still live to its end state, and its ticket's stage with it in one transaction. Only a cancel ends as cancelled:
 // any other move applies to a running run in the same statement, so a cancel that lands after the last check is never turned back.
-export function finishRun(db, id, state) {
-  const keepOpen = state === 'done' && db.runSteps(id).some(s => s.output?.keepOpen === true);
+export function finishRun(db, id, state, parked = false) {
+  const keepOpen = state === 'done' && (parked || db.runSteps(id).some(s => s.output?.keepOpen === true));
   if (state === 'cancelled') return db.moveRun(id, ['running', 'cancelling'], state);
   return db.moveRun(id, ['running'], state, keepOpen ? { reason: 'keep_open' } : {}) || db.moveRun(id, ['cancelling'], 'cancelled');
 }
@@ -1448,8 +1448,10 @@ export async function executeRun(db, runId, engine, { ttl = (engine.policy ?? DE
     res = { state: 'cancelled' };
   } else if (res.state === 'done') {
     // A review that wrote more work or asked keeps its outcome open (a keepOpen step output): it waits for its
-    // children or the answer. The derived stage reads that.
-    finishRun(db, runId, 'done');
+    // children or the answer. The derived stage reads that. Work the owner put off, with nothing merged, is parked and not done.
+    const parked = ![PROOF_JOB, REPORT_JOB, engine.adapters?.tracker?.parentJob ?? 'review'].includes(run.job) && db.pr(runId) === null && (putOff(db, ticket.id) || putOffTicket(db, ticket.id));
+    if (parked) park(db, ticket.id);
+    finishRun(db, runId, 'done', parked);
   }
   else if (res.state === 'waiting') finishRun(db, runId, 'waiting');
   else if (res.state === 'withdrawn') {

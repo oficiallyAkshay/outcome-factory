@@ -75,13 +75,13 @@ export const FIXES = {
     // An open fix of the same fault in this outcome is joined (`join`), found by the typed record (sameFault), never by the message text.
     causes: () => [],
     join: joinFault,
-    key: f => `diagnose:${f.ticket}:${f.run}:${f.sid}:${f.found.kind}`,
+    key: f => `diagnose:${f.ticket}:${f.run}:${f.sid}:${f.found.kind}${f.again ? `:again${f.again}` : ''}`, // a returned fault of the same run is a new filing
     repo: f => f.into?.repo ?? null,
     title: f => `Fix the engine fault that stopped ${f.ticket}: ${f.found.kind}`,
     body: f => scrub([`The engine diagnosed a breaking step of ${f.ticket} (run ${f.run}, step ${f.sid}) from its run record.`,
       `Cause: ${f.found.cause}`, evidenceLines(faultRecord(f)).join('\n'), `Error: ${String(f.error ?? '').slice(0, 1000)}`,
       `${f.ticket} waits on this ticket and runs again once it is done.`,
-      `Done when:\n- A test replays this run record, and the run ends without this fault and without a question to the owner.\n- The result names "faultTest" {file, name}: the test of this change that reproduces the cause and passes.${f.found.kind === 'unknown' ? `\n- ${UNKNOWN_DONE}` : ''}`].join('\n\n')),
+      `Done when:\n- A test replays this run record, and the run ends without this fault and without a question to the owner.${f.found.kind === 'unknown' ? `\n- ${UNKNOWN_DONE}` : ''}`].join('\n\n')),
   },
   // An agent that ended failed on every try (src/runner.mjs unknownFault): one fix ticket for the ticket and its step, under the outcome and
   // line of the ticket. The cause is the ticket and the step, so a stop between filing and linking reuses the same ticket on the next pass.
@@ -90,7 +90,7 @@ export const FIXES = {
     under: f => f.under,
     line: f => f.line ?? null,
     causes: f => [`unfinished:${f.ticket}:${f.sid}`.slice(0, 400)],
-    key: f => `diagnose:${f.ticket}:${f.run}:${f.sid}:unfinished`,
+    key: f => `diagnose:${f.ticket}:${f.run}:${f.sid}:unfinished${f.again ? `:again${f.again}` : ''}`,
     // The repository of the ticket that stopped, so its next run finds the files; the engine's own only when that ticket names none.
     repo: f => f.repo ?? f.into?.repo ?? null,
     title: f => `Unblock ${f.ticket}: its step could not finish`,

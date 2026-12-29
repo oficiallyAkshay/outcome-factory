@@ -9,6 +9,7 @@
 //   npm-setup:asked:<package>:<n>   { package, ticket, state: 'asked'|'ended' }   the tickets that asked, and the ones put off
 // A registry that cannot be read is unread and is read again; it is never taken as "not on npm".
 
+import { startAgain } from './follow-up.mjs';
 import { pickMachine } from './npm-machine.mjs';
 import { isTestTicket } from './test-ticket.mjs';
 import { isOff as offOf, setOff as putOff } from './not-now.mjs';
@@ -178,6 +179,11 @@ export async function npmGate(db, ticket, npm, adapters = {}) {
 }
 
 // A ticket asked for this package: the asking is kept, so an answer reaches it and a later start reopens it.
+// Whether a ticket ended for a package the owner still puts off: its work is parked, not done (src/runner.mjs).
+export function putOffTicket(db, ticket) {
+  const packages = new Set(db.keyed('npm-setup:asked:').map(e => e.body?.package).filter(Boolean));
+  return [...packages].some(pkg => isOff(db, pkg) && askedOf(db, pkg).some(a => a.ticket === ticket && a.state === 'ended'));
+}
 export const noteAsked = (db, ticket, pkg) => markAsked(db, ticket, pkg, 'asked');
 
 // ---- what the owner answers
@@ -212,20 +218,23 @@ export function endPutOff(db, ticket, pkg) {
   return putOffText(pkg);
 }
 
-// Set up npm on the quiet row: the put-off is cleared, a setup is recorded as running, and each ticket that was ended for it opens again,
-// so its release runs after the setup. Returns the tickets it reopened.
-export function startSetup(db, pkg, { tracker = null, via = 'hand', fields = null } = {}) {
+// Set up npm on the quiet row: the put-off is cleared, a setup is recorded as running, and each ticket that was ended for it starts again,
+// so its release runs after the setup. Returns the tickets that run it.
+export async function startSetup(db, pkg, { adapters = {}, via = 'hand', fields = null } = {}) {
   const ended = askedOf(db, pkg).filter(a => a.state === 'ended').map(a => a.ticket);
   if (!isOff(db, pkg) && !ended.length) return [];
   const first = ended[0] ?? askedOf(db, pkg)[0]?.ticket;
   if (!first) return [];
+  const at = db.keyed(`not-now:off:${pkg}:`).length;
   setOff(db, first, pkg, false);
   if (!running(db, pkg)) record(db, first, pkg, { via, state: 'running', startedAt: db.now(), ...(fields ? { fields } : {}) });
   const opened = [];
   for (const t of new Set(ended)) {
-    db.addEntry({ ticket: t, kind: 'instruction', key: `npm-start:${pkg}:${t}:${db.keyed(`npm-start:${pkg}:${t}:`).length + 1}`, body: { text: setUpText(pkg) } });
     markAsked(db, t, pkg, 'asked');
-    if (db.reopenDone(t, tracker, { by: 'engine' }) || db.reopen(t, tracker)) opened.push(t);
+    const id = await startAgain(db, t, adapters, { key: `npm:${pkg}:${at}`, text: setUpText(pkg) });
+    if (!id) continue;
+    db.addEntry({ ticket: id, kind: 'instruction', key: `npm-start:${pkg}:${id}:${db.keyed(`npm-start:${pkg}:${id}:`).length + 1}`, body: { text: setUpText(pkg) } });
+    opened.push(id);
   }
   return opened;
 }

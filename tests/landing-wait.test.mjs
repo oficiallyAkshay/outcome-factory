@@ -39,7 +39,7 @@ function world({ turns, slots = 1 }) {
     if (end === 'done') return { status: 'done', result: 'added the sum', met: [{ line: 1, evidence: 'read back' }], leftOut: [], proof: { sessionId: 's1' } };
     throw Object.assign(new Error('agent waiting'), { kind: 'fatal', proof: { sessionId: 's1' }, waiting: { on: [], reason: 'pushed', condition: WORD } });
   } };
-  const adapters = { github: hub, agent, tracker: { name: 'linear', comment: async (id, text) => { w.said = text; } } }, steps = builtins(adapters);
+  const adapters = w.adapters = { github: hub, agent, tracker: { name: 'linear', comment: async (id, text) => { w.said = text; } } }, steps = builtins(adapters);
   const T = (id, more) => db.upsertTicket({ id, source: 'linear', job: 'build', intent: 'open', repo: 'r', title: 'Add a sum', body: 'Done when:\n- it adds', ...more });
   w.ticket = T;
   T('A-1');
@@ -424,32 +424,22 @@ test('a clean pull request whose mergeability GitHub has not settled is read aga
   assert.equal(w.run().state, 'done');
 });
 
-// A ticket that reads Done while its pull request is open and its landing waits: red checks start the agent again on the branch;
-// a pull request that closed without a merge starts nothing.
-test('a done ticket whose open pull request fails its checks gets its agent again, and one whose pull request closed gets none', async () => {
+// A ticket that reads Done while its pull request is open: it never opens again, so no agent starts for it.
+test('a done ticket whose open pull request fails its checks gets no agent and stays done', async () => {
   const w = world({ turns: [push(), merge] });
   await w.go();
-  assert.equal(w.run().state, 'waiting');
   w.db.setIntent('A-1', 'closed');
-  assert.equal(w.db.ticket('A-1').stage, 'done');
   w.prs[7].checks = RED;
   w.event('check.finished', { conclusion: 'failure' });
   await w.go(MIN);
-  assert.equal(w.calls.length, 2, 'the agent runs again on the branch');
-  assert.match(w.told(1), /The checks of pull request 7 failed: gate/);
-
-  const c = world({ turns: [push(), stay] });
-  await c.go();
-  c.db.setIntent('A-1', 'closed');
-  c.prs[7].state = 'closed';
-  c.event('pr.closed');
-  await c.go(MIN);
-  assert.equal(c.calls.length, 1, 'no run starts for a pull request that closed');
+  assert.equal(w.calls.length, 1);
+  assert.equal(w.db.ticket('A-1').stage, 'done');
 });
 
 // An answer given after the work merged: the build step reads it before the ticket closes (or closes with no second build when it orders nothing).
-async function answeredAfterMerge(label, words) {
+async function answeredAfterMerge(label, words, made = []) {
   const w = world({ turns: [push(), () => 'done', () => 'done'] });
+  w.adapters.tracker.create = async ({ title, body, job, repo }) => { made.push(body); return { id: `A-9${made.length}`, source: 'linear', title, body, job, repo }; };
   await w.go();
   w.prs[7].state = 'merged'; w.prs[7].checks = checks();
   ask(w.db, 'A-1', { need: { kind: 'step', step: 'build/make' }, text: 'Add a second field too?', suggestion: 'Yes, add it', evidence: ['the ticket'], choices: [{ label: 'Yes, add it', description: 'one more field' }, { label: 'No, leave it', description: 'nothing changes' }] });
@@ -458,11 +448,13 @@ async function answeredAfterMerge(label, words) {
   await w.go(MIN);
   return w;
 }
-test('an answer that orders a change after the merge runs the build step again with it', async () => {
-  const w = await answeredAfterMerge('Yes, add it', 'add the field price');
-  assert.ok(w.calls.length >= 2, 'the agent started again');
-  assert.match(w.told(1), /add the field price/);
-  assert.match(w.told(1), /orders a change/);
+test('an answer that orders a change after the merge files a new ticket, and the merged one is done with no second build', async () => {
+  const made = [];
+  const w = await answeredAfterMerge('Yes, add it', 'add the field price', made);
+  assert.equal(w.calls.length, 1);
+  assert.equal(w.db.ticket('A-1').stage, 'done');
+  assert.equal(made.length, 1);
+  assert.match(made[0], /add the field price/);
 });
 test('an answer that orders no new work lets the ticket close with no second build for it', async () => {
   const w = await answeredAfterMerge('No, leave it', '');

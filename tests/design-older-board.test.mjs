@@ -37,13 +37,13 @@ test('a board with its own older design.json runs the engine copy, and its file 
   assert.deepEqual(JSON.parse(readFileSync(join(dir, 'runbooks', 'design.json'), 'utf8')), OLD);
 });
 
-test('the engine copy of the design runbook has the build job\'s quick check and deploy wait', () => {
+test('the engine copy of the design runbook has the build job\'s quick check and no deploy wait', () => {
   const build = { ...BUILD, steps: BUILD.steps.map(s => (s.id === 'check' ? { ...s, command: 'npm run lint' } : s)) };
   const steps = loadConfig(join(board({ build }), 'engine.json')).runbooks.design.steps;
   const ids = steps.map(s => s.id);
   assert.equal(steps.find(s => s.run === 'repo.check')?.command, 'npm run lint');
   assert.ok(ids.indexOf('build') < ids.indexOf('check') && ids.indexOf('check') < ids.indexOf('match'));
-  assert.ok(ids.indexOf('landed') < ids.indexOf('deployed') && steps.find(s => s.id === 'deployed')?.until === 'github.deploy.done');
+  assert.ok(ids.includes('landed') && !ids.includes('deployed'));
 });
 
 // A design run whose agent ends every step done. `ask`: what its ask step returns.

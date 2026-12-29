@@ -317,11 +317,11 @@ for (const A of ADAPTERS) {
     assert.equal(h.statusOf(p.id), A.S.started, 'a stage push still writes nothing for ready');
   }, { trackerOnly: true });
 
-  it('a done ticket taken back for picks reopens in the tracker first; an owed write that fails stays owed with an alarm', async () => {
+  it('a done outcome taken back for picks reopens in the tracker first; an owed write that fails stays owed with an alarm', async () => {
     const h = A.make(), parent = await h.parent();
     const d = await h.adapter.create({ title: 'D', parent, key: 'k:d' });
     h.api.setStatus(d.id, A.S.done);
-    h.db.upsertTicket({ id: d.id, source: A.name, job: 'build', intent: 'closed' });
+    h.db.upsertTicket({ id: d.id, source: A.name, job: 'review', intent: 'closed' });
     assert.equal(h.db.reopenDone(d.id, A.name), true);
     assert.equal(h.db.ticket(d.id).intent, 'closed', 'nothing is set before the tracker is read');
     h.api.limit(6_000);

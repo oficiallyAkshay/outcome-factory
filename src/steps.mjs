@@ -4,7 +4,7 @@ import { resolve as resolvePath, join } from 'node:path';
 import { existsSync } from 'node:fs';
 // The built-in code steps and wait checks that runbooks name. A config may add its own module of steps.
 import { exec } from '../adapters/exec.mjs';
-import { takenOutBack, raise, titled as split, titleFaults, readingFaults, ASK_TITLE, titleBody, ruling, sendBack, answeredAsks, ordersOwed, pickedYes, reviewYes, approvedLook, pickedBefore, asksWhichFixes, askedWords, readWords, readLookWords, ownerRedoKey } from './questions.mjs';
+import { takenOutBack, raise, titled as split, titleFaults, readingFaults, ASK_TITLE, titleBody, ruling, sendBack, answeredAsks, ordersOwed, giveInstructions, pickedYes, reviewYes, approvedLook, pickedBefore, asksWhichFixes, askedWords, readWords, readLookWords, ownerRedoKey } from './questions.mjs';
 import { askChildFindings, unaskedFindings, leftOutParts, OPEN_BACK, missingOf } from './build-findings.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { refuseCut } from './runner.mjs';
@@ -12,7 +12,7 @@ import { choiceFaults, askAgain, reportFaults, settledFaults, askSettled } from 
 import { keep, isRef } from './pictures.mjs';
 import { isDocument, keepDocument, textOf, lostDocument } from './documents.mjs';
 import { budgetHold, budgetOver } from './actions-budget.mjs';
-import { landingState, landingFault, roundsSpent, openBefore, landNow, mayLand, mergesOf, needsLook, branchOf, landWait, holdLanding, endLandWait, landNews, freeRound, failsAsMain, afterNext, LAND, LAND_NEWS, BEHIND_TOLD, MERGED_TEXT, STILL_RUNS_MS, CANCEL_WAIT_MS, QUIET_MS, START_MS, LONG_MS } from './landing.mjs';
+import { landingState, landingFault, roundsSpent, openBefore, landNow, mayLand, mergesOf, needsLook, branchOf, landWait, holdLanding, endLandWait, landNews, freeRound, failsAsMain, afterNext, LAND, LAND_NEWS, BEHIND_TOLD, STILL_RUNS_MS, CANCEL_WAIT_MS, QUIET_MS, START_MS, LONG_MS } from './landing.mjs';
 import { oneLook } from './one-look.mjs';
 import { NO_CHANGE } from '../adapters/github.mjs';
 import { redTests, waitMain, waitsMain, isRepair, MAIN_PASSED } from './main-red.mjs';
@@ -32,8 +32,8 @@ import { recordPull } from './pull-record.mjs';
 import { finishedLines, gapLines, gapsOnly, GAPS } from './router.mjs';
 import { ended } from './board-facts.mjs';
 import { handledSince } from './step-fails.mjs';
-import { isFaultFix, testAnswer, watchFix, LANDING_LOOK_MS } from './fault-watch.mjs';
-import { faultTestFault } from '../adapters/agent/result.mjs';
+import { noteFixMerged } from './fault-watch.mjs';
+import { fileFollowUp } from './follow-up.mjs';
 import { closeOutcome, capDecision, reviewRounds, lineReviewKey, tickMet, REVIEW_ROUNDS } from './outcomes.mjs';
 import { reportData, saveAgentReport } from './report.mjs';
 import { readDue, countProofs, readContext, PROOF_SENDS } from './proof-read.mjs';
@@ -60,8 +60,6 @@ const data = fn => ctx => (refuseCut(ctx.outputs, ctx.step?.id ?? 'that reads it
 const reads = fn => Object.assign(fn, { reads: true });
 // No pull request is due: a step said so (NO_CHANGE), or an audit ended with its pick or with no findings (`noChange`: an audit changes nothing, so no push, no pull request, no title for the outbound screen to stop on).
 // A pull request the landing check found merged counts before either: its address is that step's output.
-// The agent that landed the work ended its turn for the checks and has not given its result since.
-const owesResult = ({ outputs, step }) => { const o = outputs[step?.onConflict]; return Object.values(outputs).some(v => v?.landing === true) && !(o?.status === 'done' && !o.landing); };
 const noPr = outputs => { const vs = Object.values(outputs); return !vs.some(v => typeof v === 'string' && /\/pull\/\d+$/.test(v)) && vs.some(v => v === NO_CHANGE || v?.noChange === true); };
 
 const PICTURE = /\.(?:png|jpe?g|gif|webp|svg)$/i; // a file that shows a look
@@ -166,7 +164,10 @@ export function builtins(adapters, rules = {}) {
   const hub = (ticket, run) => hubFor(adapters, ticket, run);
   // Is work of this ticket still off main: its own, or an open pull request of an earlier run?
   const stateOf = (ctx, known) => landingState({ ...ctx, adapters, claims: noPr(ctx.outputs), known });
+  // A done ticket starts no agent: it never opens again (owner).
+  const isDone = ({ db, ticket }) => db.ticket(ticket.id)?.stage === 'done';
   const unlanded = async ctx => {
+    if (isDone(ctx)) return false;
     if (landWait(ctx.db, ctx.run)) return true; // its agent just said that its checks run: nothing to ask GitHub
     const s = await stateOf(ctx);
     return !['merged', 'nothing'].includes(s.on) || (await openBefore({ ...ctx, adapters, pr: s.pr ?? null })).length > 0;
@@ -192,7 +193,7 @@ export function builtins(adapters, rules = {}) {
   const look = async ctx => {
     const { db, run, ticket, outputs } = ctx;
     const design = !!(outputs.seal && outputs.match);
-    if ((design || needsLook(db, ticket)) && !mayLand(db, run) && (!noPr(outputs) || await unlanded(ctx))) await ownerYes(db, run, ticket, outputs, adapters, design, rules);
+    if (!isDone(ctx) && (design || needsLook(db, ticket)) && !mayLand(db, run) && (!noPr(outputs) || await unlanded(ctx))) await ownerYes(db, run, ticket, outputs, adapters, design, rules);
     return null;
   };
   // The commit of the run's branch that the page check looked at.
@@ -299,7 +300,8 @@ export function builtins(adapters, rules = {}) {
       for (const t of newest) {
         if (room <= keepRoom) break;
         const runs = db.runsOf(t.id), last = runs.findLast(r => r.state === 'done'), at = told.get(t.id);
-        const said = last && db.runSteps(last.id).map(s => s.output?.result).filter(x => typeof x === 'string' && x.trim()).at(-1);
+        const given = last ? db.runSteps(last.id).map(s => s.output).filter(o => typeof o?.result === 'string' && o.result.trim()) : [];
+        const said = given.filter(o => !o.landing).at(-1)?.result ?? (given.length && db.pr(last.id) !== null ? `Pull request ${db.pr(last.id)} merged. The build gave no result of its own.` : given.at(-1)?.result);
         const result = take(said, 600);
         const attempts = runs.filter(r => r.state === 'failed').slice(-3).map(r => ({ run: r.id, reason: take(db.runSteps(r.id).findLast(s => s.state === 'failed')?.output?.error ?? r.end_reason ?? 'no reason was kept', 300) })).filter(a => a.reason);
         if (result) at.result = result;
@@ -373,12 +375,17 @@ export function builtins(adapters, rules = {}) {
     }
     db.addEvent({ key: `engine:merged:${run}:${n}`, source: 'engine', type: 'pr.merged', ticket: ticket.id, payload: { number: n } }, { handled: true });
   };
-  // A fault fix names the test that reproduces the cause, in a file its change holds (src/fault-watch.mjs). The end of the agent's step asks
-  // for it first (src/end-checks.mjs faultTest); this reads the files the merge holds.
-  const faultTested = async ({ db, ticket, outputs }, own, s, back) => {
-    if (!isFaultFix(db, ticket.id)) return;
-    const files = await Promise.resolve(own.files?.(s.pr)).catch(() => null), bad = files && faultTestFault(testAnswer(Object.values(outputs)), files);
-    if (bad) throw Object.assign(back(s), { landing: 'test', message: `invalid result: ${bad}`, sendBack: `The change is merged, and your result is not taken: invalid result: ${bad} When the merged change holds that test, only send the whole RESULT line again with "faultTest". When it does not, add the test on this branch.\n${LAND({ branch: s.branch, fault: true, guarded: rules.screen?.protected })}` });
+  // The pull request of a fault fix merged: until the running engine holds it, the ticket it stopped still waits (src/fault-watch.mjs).
+  const fixMerged = ({ db, ticket }, own, n) => noteFixMerged(db, ticket.id, { hub: own, pr: n, foreign: !!ticket.repo && ticket.repo !== engineRepo(adapters, rules.filing?.alarms), policy: rules.policy });
+  // An answer that orders a change, given after the merge and read by no agent, is new work: one new linked ticket holds every such
+  // order, and the merged ticket is done.
+  const fileOwed = async ({ db, run, ticket, step }, n) => {
+    const owed = ordersOwed(db, ticket.id);
+    if (!owed.length) return;
+    const said = owed.map(o => db.entries(ticket.id, 'instruction').find(e => e.key === o.key)?.body?.text).filter(Boolean);
+    await fileFollowUp(db, adapters, ticket.id, { key: `owed:${ticket.id}:${owed.map(o => o.round).join('-')}`,
+      text: [`The owner answered after pull request ${n} merged, and the answer orders a change.`, ...said].join('\n\n') });
+    giveInstructions(db, ticket.id, run, step.id, owed.map(o => o.key));
   };
   const waits = {
     // The check of the landing: is the work of this ticket on main? Merged: the merge is recorded and the run goes on. Nothing that main
@@ -403,13 +410,12 @@ export function builtins(adapters, rules = {}) {
         waitMain(db, run, null);
         landNow(db, run);
         endLandWait(db, run);
-        // A done ticket whose open pull request fails goes back to work: its agent runs again on the branch.
-        if (db.ticket(ticket.id)?.stage === 'done') db.reopenDone(ticket.id, adapters.tracker?.name ?? null, { by: 'engine' });
-        return landingFault(state, { failure, free, after, text: LAND({ branch: state.branch, fault: isFaultFix(db, ticket.id), guarded: rules.screen?.protected }) });
+        return landingFault(state, { failure, free, after, text: LAND({ branch: state.branch, guarded: rules.screen?.protected }) });
       };
-      // A done ticket with no open pull request (closed unmerged, or none) starts no run.
-      if (!['red', 'conflict', 'checks', 'green', 'merged', 'nothing'].includes(s.on) && db.ticket(ticket.id)?.stage === 'done') { endLandWait(db, run); return none(db, ticket); }
-      const earlier = async () => { const before = await openBefore({ ...ctx, adapters, pr: n }); if (before.length) throw back({ ...s, on: 'earlier', before }); };
+      // A done ticket stays done, whatever state its pull request is in: no agent starts for it.
+      const done = isDone(ctx);
+      if (done && s.on !== 'merged') { endLandWait(db, run); return none(db, ticket); }
+      const earlier = async () => { if (done) return; const before = await openBefore({ ...ctx, adapters, pr: n }); if (before.length) throw back({ ...s, on: 'earlier', before }); };
       if (s.on === 'nothing') {
         await earlier();
         endLandWait(db, run);
@@ -429,21 +435,10 @@ export function builtins(adapters, rules = {}) {
       if (s.on === 'merged') {
         await noteMerge(ctx, own, s);
         await earlier();
-        // An answer that orders a change, given after the merge and read by no agent: the build runs again with it before the ticket closes.
-        const owed = ordersOwed(db, ticket.id)[0], to = owed && ctx.runbook && (ctx.runbook.steps.find(x => x.id === ctx.step.onConflict)?.session ?? ctx.step.onConflict);
-        if (owed && to) throw Object.assign(new Error(`the answer to question ${owed.round} orders a change after the merge`), { kind: 'fatal', redoTo: to, ownerKey: `owed-answer:${run}:${owed.round}`, sendBack: `The owner answered question ${owed.round} after pull request ${n} merged, and his answer orders a change. Make it now and land it in a new pull request.` });
-        // GitHub merged it while the agent waited for the checks, so the agent never gave the result of its work: it is started once for that.
-        if (owesResult(ctx) && armedFor(db, run) && db.ticket(ticket.id)?.stage !== 'done'
-          && db.addEntry({ ticket: ticket.id, kind: 'finding', key: `automerged:${run}:${n}`, body: { run, pr: n } }))
-          throw Object.assign(back(s), { landing: 'merged', free: true, message: `pull request ${n} merged by itself: the result of the work is asked for`, sendBack: MERGED_TEXT(n) });
-        await faultTested(ctx, own, s, back);
+        await fileOwed(ctx, n);
+        await fixMerged(ctx, own, n);
         endLandWait(db, run);
         if (s.p.branch) await own.deleteBranch?.(s.p.branch);
-        // A fault fix is held open from its merge, whatever steps the board's runbook has after this one (a runbook with no deploy step used to close it at once).
-        if (isFaultFix(db, ticket.id) && !await watchFix(db, { ticket, hub: own, tracker: adapters.tracker, pr: n, outputs: ctx.outputs, foreign: !!ticket.repo && ticket.repo !== engineRepo(adapters, rules.filing?.alarms), policy: rules.policy })) {
-          // The pull request is merged: a wait on it would end at the next tick, so the watch waits on a time and looks again then.
-          ctx.said = { pr: n, on: 'merge' }; ctx.until = time(db.now() + LANDING_LOOK_MS); return false;
-        }
         return `https://github.com/${own.slug}/pull/${n}`;
       }
       ctx.said = { pr: n, on: s.on === 'checks' ? 'checks' : 'merge' };
@@ -544,15 +539,12 @@ export function builtins(adapters, rules = {}) {
       if (s.on === 'green' && n !== null && ((sent || noRounds) && !s.p?.head || noRounds && !own.mergePr)) return holdOn({ pr: n, head: s.p?.head ?? null, next: looked + QUIET_MS });
       throw back(s);
     })),
-    'github.deploy.done': async ({ db, run, ticket, outputs }) => {
-      // A fault fix (or one that changed nothing) waits after its deploy until the fault is shown gone: no agent runs and no slot is held.
-      const watched = isFaultFix(db, ticket.id);
-      if (noPr(outputs)) return watched ? watchFix(db, { ticket, hub: hub(ticket, run), tracker: adapters.tracker, pr: null, outputs, policy: rules.policy }) : true;
-      const state = await hub(ticket, run).deploy?.(pullOf(db, run));
-      if (state === 'failure') throw Object.assign(new Error(`the deploy of pull request ${pullOf(db, run)} failed`), { kind: 'fatal' });
-      const deployed = state == null || state === 'success';
-      if (!deployed || !watched) return deployed;
-      return watchFix(db, { ticket, hub: hub(ticket, run), tracker: adapters.tracker, pr: pullOf(db, run), outputs, foreign: !!ticket.repo && ticket.repo !== engineRepo(adapters, rules.filing?.alarms), policy: rules.policy });
+    // No runbook of the template waits for a deploy. The name stays so the runbook of an older board still loads: a merged pull request
+    // ends the ticket, so this is met at once. A fault fix that merged under the older engine gets its merge facts here.
+    'github.deploy.done': async ctx => {
+      const n = ctx.db.pr(ctx.run);
+      if (n !== null && !noPr(ctx.outputs)) await fixMerged(ctx, hub(ctx.ticket, ctx.run), n);
+      return true;
     },
   };
   return { code, waits };
@@ -786,7 +778,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
       // open outcome above. None: the picks are marked refused with the reason on the holder and the audit, so no run tries again.
       const at = picksHolder(db, ticket.id, { parentJob: adapters.tracker?.parentJob ?? 'review' });
       if (at.refused) return refusePicks(db, adapters, ticket.id, pending, at.refused);
-      if (at.reopen) db.reopenDone(at.id, adapters.tracker?.name, { by: 'engine' });
+      if (at.reopen) db.reopenDone(at.id, adapters.tracker?.name, { by: 'engine', parentJob: adapters.tracker?.parentJob });
       // Moved up: the lines the picks name are the holder's, so they serve the fix line of the outcome that takes them.
       const picksAt = at.moved ? pending.map(({ line: _l, ...p }) => ({ ...p, findings: p.findings.map(({ line: _f, ...f }) => f) })) : pending;
       const line = at.moved ? await fixLineOf(db, adapters, at.id) : target.line ?? (pending.length ? await fixLineOf(db, adapters, ticket.id) : null);
@@ -1223,8 +1215,9 @@ const wakesOn = (wake, check) => Object.assign(check, { wake });
 
 function report(outputs, page = null) {
   const vals = Object.values(outputs);
-  const result = (vals.find(v => v && typeof v.result === 'string' && !v.landing) ?? vals.find(v => typeof v?.result === 'string'))?.result; // an agent that only waited for its checks gave no result yet
   const pr = vals.find(v => typeof v === 'string' && /\/pull\/\d+/.test(v));
+  // An agent that only waited for its checks gave no result of its work: the merge ends the ticket, and the report says so.
+  const result = vals.find(v => v && typeof v.result === 'string' && !v.landing)?.result ?? (pr === undefined ? null : `the pull request merged: ${pr}`);
   return [`${page && !page.live ? 'Not live' : 'Done'}: ${result ?? 'the runbook finished'}`, pr === undefined ? (vals.includes(NO_CHANGE) ? (vals.some(v => v?.noChange === true) ? 'No pull request: the build changed nothing.' : 'No pull request: main already held the work.') : null) : `Pull request: ${pr}`,
     page && (page.live ? `Live: ${page.why}` : page.why)].filter(Boolean).join('\n');
 }

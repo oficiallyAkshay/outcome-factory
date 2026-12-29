@@ -3,6 +3,7 @@
 // picked findings as Backlog tickets under the ticket's conductor, and only then does the step end.
 // Findings come from the result's `findings` list ({ key, title, problem, evidence, done, line, repo, needsOwner }) and from nothing in
 // its prose.
+import { fileFollowUp } from './follow-up.mjs';
 import { fileTree } from './outcome-file.mjs';
 import { picksPlan, preferencesFor } from './filing.mjs';
 import { doneWhenDetail } from './stage.mjs';
@@ -297,11 +298,11 @@ export async function filePicks(db, adapters, rules, ticket, round, question, a,
   return r.children;
 }
 
-// Take back a ticket that finished with findings and never asked the owner (the engine before this change did that). It opens
-// again, a new waiting run holds the pick question, and the steps the old run finished stay finished: the answer files the
+// Take up a ticket that finished with findings and never asked the owner (the engine before this change did that). A done ticket stays
+// done, so its picks go to one new linked ticket. A new waiting run holds the pick question, and the steps the old run finished stay finished: the answer files the
 // picks and the run ends. The findings are the make step's result of the ticket's last run, or `result` (a comment's text)
 // when the caller gives it. A ticket already taken back, or with an open question, is left alone: a repeat changes nothing.
-export function reopenForPicks(db, id, { result = null, findings = null, tracker = null } = {}) {
+export async function reopenForPicks(db, id, { result = null, findings = null, adapters = {} } = {}) {
   const t = db.ticket(id);
   if (!t) return { added: false, reason: 'no ticket' };
   if (db.keyed(`picks-reopen:${id}`).length) return { added: false, reason: 'already taken back' };
@@ -321,20 +322,20 @@ export function reopenForPicks(db, id, { result = null, findings = null, tracker
   const stopped = live && steps.find(s => s.state === 'waiting');
   if (live && (make?.state !== 'done' || !stopped)) return { added: false, reason: 'its audit step has not finished' };
   if (!live && t.stage !== 'done' && t.stage !== 'ready' && t.stage !== 'new') return { added: false, reason: `the ticket is ${t.stage}` };
-  const run = live ? live.id : `${id}#picks-${db.now()}`;
+  const on = !live && t.stage === 'done' ? await fileFollowUp(db, adapters, id, { key: `picks:${id}`, title: t.title, text: 'It finished with findings and the owner never picked from them.' }) : id;
+  const run = live ? live.id : `${on}#picks-${db.now()}`;
   const round = db.tx(() => {
     if (!live) {
-      if (t.stage === 'done' && !db.reopenDone(id, tracker, { by: 'engine' })) return null;
-      if (!db.startRun({ id: run, ticket: id, job: last.job, lane: last.lane })) return null;
+      if (!db.startRun({ id: run, ticket: on, job: last.job, lane: last.lane })) return null;
       for (const s of steps) if (s !== make && s.state === 'done') db.setStep(run, s.id, 'done', s.output);
     }
-    const r = ask(db, id, pickQuestion(found, { repo: t.repo }));
-    db.setStep(run, live ? stopped.id : make?.id ?? `${last.job}/make`, 'waiting', { picks: { round: r, out, ...(live ? { finish: NO_CHANGE } : {}) }, until: question(id, r) });
+    const r = ask(db, on, pickQuestion(found, { repo: t.repo }));
+    db.setStep(run, live ? stopped.id : make?.id ?? `${last.job}/make`, 'waiting', { picks: { round: r, out, ...(live ? { finish: NO_CHANGE } : {}) }, until: question(on, r) });
     if (!live) db.moveRun(run, ['running'], 'waiting', { keepStage: true });
-    db.addEntry({ ticket: id, kind: 'note', key: `picks-reopen:${id}`, body: { text: `Taken back for the owner's picks: ${found.length} findings, question round ${r}, run ${run}.` } });
+    db.addEntry({ ticket: on, kind: 'note', key: `picks-reopen:${id}`, body: { text: `Taken back for the owner's picks: ${found.length} findings, question round ${r}, run ${run}.` } });
     return r;
   });
-  return round == null ? { added: false, reason: 'could not reopen' } : { added: true, round, run, findings: found.length };
+  return round == null ? { added: false, reason: 'could not reopen' } : { added: true, ticket: on, round, run, findings: found.length };
 }
 
 // Once at engine start: an open pick question asked before findings carried Before and After, with a finding that changes something

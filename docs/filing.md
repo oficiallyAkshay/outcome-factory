@@ -411,6 +411,11 @@ work merges. A `running` or `own` part is noted on the ticket and left to the li
 when the ticket closes. A run that waited to look again, or held for a live check, when the engine updated ends as done at start, and the
 proof of its line is read.
 
+The merge ends a ticket that changes code. Nothing holds it open after: no watch, no deploy, no missing result. A done ticket never
+opens again. An answer that orders a change after the merge, a restart of a done ticket with a note, and work the owner starts after
+it ended are new work: the engine files one new ticket that names the old one, beside it. A check of a live page or of time belongs
+to the line's proof, never to a ticket.
+
 A review's findings are filed once, by its plan: the engine files nothing from a review's summary. A review that lists an open part in
 its `leftOut` field with no ticket for it is sent back once to add the ticket, with its line and its repository. An entry is held by
 the ticket of its plan it numbers (`{"part", "plan"}`, from 1) or the open ticket it names (`{"part", "ticket"}`); shared words hold
@@ -427,7 +432,7 @@ An edit of a ticket's text or an owner comment on it while its build runs reache
 done, the engine reads the ticket from the tracker again. A changed text (line keys aside) or a comment written during the step sends
 the step back once with the ticket as it stands now, so a Done-when line added mid-run is built or named undone, never closed past.
 
-Every ticket the engine files by itself (a review's fix, a proof or watch fix, a revert, an alarm's fix) carries the `engine`
+Every ticket the engine files by itself (a review's fix, a proof or watch fix, a follow-up, an alarm's fix) carries the `engine`
 role, kept by the engine and shown in the tracker, and names the Done-when line it serves. The filing check counts only the
 tickets a session filed, so an engine ticket never fills an empty line. A review files its fix tickets only on an outcome that
 passes the filing check.

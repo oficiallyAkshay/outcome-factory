@@ -27,9 +27,8 @@ export const DEFAULT_LIMITS = {
   watchEarlySeconds: 120,  // a watch look may start this long before its next look, so a late start never makes a gap longer than the interval
   watchLooks: 12,          // at most this many watch looks per outcome in a day; the look at the date is not counted
   watchDays: 30,           // "Watch 30 more days": the owner's answer at a line's date moves it this many days out
-  fixReleaseHours: 24,     // a watch's merged fix that no release holds this long after its merge comes back to the owner
+  fixReleaseHours: 24,     // a merged fault fix that no release holds this long after its merge raises an alarm
   idleWaitSeconds: 120,    // a run that waited for a slot this long while a place that is up has a free slot counts toward the idle-wait alarm (src/idle-wait.mjs)
-  fixStopHours: 72,        // a fault not seen on its fix's version or a later one this long after that version came is confirmed stopped
 };
 
 // How many times a write to the tracker is tried before its failure is recorded on the ticket (the Linear push and the post of a question).

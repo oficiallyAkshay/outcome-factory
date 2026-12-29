@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { local } from '../adapters/tracker/local.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync, mkdtempSync, mkdirSync, symlinkSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -14,7 +15,7 @@ import { createController } from '../src/controller.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 // The controller reads the events the doors wrote and applies them; paused, it reads nothing but these commands and starts no run.
-const apply = async db => { const c = createController(db, { lanes: [{ id: 'main', catchAll: true, slots: 1 }], slots: 1, paused: true }); await c.tick(); await c.settle(); };
+const apply = async (db, adapters) => { const c = createController(db, { lanes: [{ id: 'main', catchAll: true, slots: 1 }], slots: 1, paused: true, ...(adapters && { adapters }) }); await c.tick(); await c.settle(); };
 
 async function serve(db, opts = {}) {
   const srv = createApi(db, opts).listen(0, '127.0.0.1'); // the address the test calls: a wildcard bind can share its port number with another test file's server
@@ -1418,7 +1419,7 @@ test('a live update to a stream window that already closed never stops the engin
   assert.deepEqual(errors.map(e => e.code), []);
 });
 
-test('POST /api/tickets/:id/restart takes a done ticket back to work only with a note that says what is missing', async () => {
+test('POST /api/tickets/:id/restart files a new ticket for a done ticket, only with a note that says what is missing', async () => {
   const db = open();
   db.upsertTicket({ id: 'D-1', source: 't', job: 'build' });
   db.setIntent('D-1', 'closed');
@@ -1427,9 +1428,13 @@ test('POST /api/tickets/:id/restart takes a done ticket back to work only with a
   assert.equal(db.ticket('D-1').stage, 'done');
   assert.equal((await post({})).status, 409, 'no note, no restart');
   assert.equal((await post({ note: 'The live load on the production machine is not done.' })).status, 200);
-  await apply(db);
-  assert.equal(db.ticket('D-1').stage, 'ready');
-  assert.match(db.entries('D-1', 'note').at(-1).body.text, /live load/);
+  const adapters = { tracker: local({ db }) };
+  await apply(db, adapters);
+  await apply(db, adapters);
+  assert.equal(db.ticket('D-1').stage, 'done', 'a done ticket stays done');
+  const made = db.tickets().filter(t => t.id !== 'D-1');
+  assert.equal(made.length, 1, 'one new linked ticket');
+  assert.match(made[0].body, /Follows D-1[\s\S]*live load/);
   srv.close();
 });
 

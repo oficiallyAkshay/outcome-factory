@@ -179,7 +179,7 @@ export function checkPlan(db, plan, { streamsFor = () => () => null, inStream = 
     if (t.priority !== null && !Object.hasOwn(PRIORITIES, t.priority)) fault(planId(t.key), 'plan', `has the priority ${JSON.stringify(t.priority)}: give one of ${Object.keys(PRIORITIES).join(', ')}`);
     for (const b of t.blockers) {
       const known = db.ticket(b);
-      if (!keys.has(b) && !p.tickets.some(x => x.key === b) && !holdsAsBlocker(known))
+      if (!keys.has(b) && !p.tickets.some(x => x.key === b) && !holdsAsBlocker(known, db))
         fault(planId(t.key), 'blocker', `waits on ${b}, which is no ticket of the plan and no open ticket`);
     }
   }

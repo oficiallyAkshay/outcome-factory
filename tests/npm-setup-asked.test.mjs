@@ -93,7 +93,9 @@ test('after Not now a later ticket for the same package raises no card and files
   await go(db, 'T-1', asked());
   assert.ok(answer(db, 'T-1', { round: 1, choice: 'Not now' }));
   assert.ok(told(db, 'T-1', /npm setup for acme-widgets is put off by the owner/));
-  db.setIntent('T-1', 'closed');
+  db.moveRun('T-1#1', ['waiting'], 'running');
+  const ends = { run: async () => ({ status: 'done', result: 'npm setup is put off by the owner', leftOut: [] }) };
+  assert.equal((await executeRun(db, 'T-1#1', { runbooks: { build }, rules, adapters: { tracker: local({ db }), agent: ends } })).state, 'done');
   const before = db.tickets().length;
   await go(db, 'T-2', asked());
   assert.equal(db.openQuestion('T-2'), null, 'no card');
@@ -101,10 +103,12 @@ test('after Not now a later ticket for the same package raises no card and files
   assert.ok(db.entries('T-2', 'note').some(n => /put off by the owner/.test(n.body.text)), 'the note records it');
   assert.equal(db.tickets().length, before, 'no ticket is filed');
   // Set up npm on the quiet row: cleared, and the ticket that ended opens again.
-  assert.equal(db.ticket('T-1').stage, 'done');
-  const opened = startSetup(db, 'acme-widgets');
+  assert.equal(db.ticket('T-1').intent, 'held', 'work the owner put off is parked');
+  assert.notEqual(db.ticket('T-1').stage, 'done');
+  const opened = await startSetup(db, 'acme-widgets');
   assert.deepEqual(opened, ['T-1']);
-  assert.notEqual(db.ticket('T-1').stage, 'done', 'the ticket is open again');
+  assert.equal(db.ticket('T-1').intent, 'open', 'the park is lifted');
+  assert.equal(db.ticket('T-1').stage, 'ready');
   assert.ok(told(db, 'T-1', /started the npm setup for acme-widgets/), 'its release runs after the setup');
   advance(db, 'acme-widgets', 'set-up');
   await go(db, 'T-2', asked());

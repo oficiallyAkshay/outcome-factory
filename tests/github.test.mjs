@@ -348,13 +348,8 @@ test('the GitHub adapter reads the deploy of the merged commit, only when the co
   assert.deepEqual(none.calls, []);
 });
 
-test('the github.deploy.done wait holds a run until the deploy of the merged commit is done, and fails it when the deploy failed', async () => {
-  const wait = state => builtins({ github: fakeHub({ deploy: async () => state }) }).waits['github.deploy.done'](ctx());
-  assert.equal(await wait(null), true, 'no deploy named: the wait is met at once');
-  assert.equal(await wait('pending'), false);
-  assert.equal(await wait('success'), true);
-  await assert.rejects(wait('failure'), e => e.kind === 'fatal' && /deploy/.test(e.message));
-  assert.equal(await builtins({ github: fakeHub({ deploy: async () => 'pending' }) }).waits['github.deploy.done'](ctx({ outputs: { x: 'no-change' } })), true, 'no pull request, no deploy');
+test('the github.deploy.done wait of an older board is met at once: the merge ends the ticket', async () => {
+  for (const state of [null, 'pending', 'failure']) assert.equal(await builtins({ github: fakeHub({ deploy: async () => state }) }).waits['github.deploy.done'](ctx()), true);
 });
 
 test('a push the remote turned away is refused even when its output holds a network word; a lost connection stays transient', async () => {
