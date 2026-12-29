@@ -15,6 +15,7 @@ import { crossingOf, crossingAdvice } from './ring.mjs';
 import { headBody, doneSection } from './outcome-file.mjs';
 import { coverFaults, writeProofs, writeReasons } from './proof-write.mjs';
 import { privateWords, screenText } from './screen.mjs';
+import { attachmentRefusal } from './attachment-refusal.mjs';
 import { ended, isGate, isOutcome, isOpenOutcome, holdsAsBlocker } from './board-facts.mjs';
 
 export { isOpenOutcome };
@@ -151,6 +152,10 @@ export function checkPlan(db, plan, { streamsFor = () => () => null, inStream = 
   for (const f of p.into ? [] : coverFaults(p.proofs, p.reasons, lineRows, { machines, repoInfo })) fault(PLAN_OUTCOME, 'proof', f);
   if (p.into && (p.proofs.length || p.reasons.length)) fault(PLAN_OUTCOME, 'proof', 'a plan with into adds tickets only: give proofs and reasons on the outcome that holds the lines');
   for (const f of unknownFields(plan)) fault(PLAN_OUTCOME, 'plan', `has the field "${f}", which the filing does not know: nothing is filed. Known fields: ${KNOWN.plan.join(', ')}; outcome: ${KNOWN.outcome.join(', ')}`);
+  for (const t of [{ id: PLAN_OUTCOME, parts: [p.title, p.body, p.sections] }, ...p.tickets.map(x => ({ id: planId(x.key), parts: [x.title, x.body] }))]) {
+    const why = attachmentRefusal(...t.parts);
+    if (why) fault(t.id, 'attachment', why);
+  }
   if (!Array.isArray(p.sections)) fault(PLAN_OUTCOME, 'plan', 'outcome.sections is not a list of { title, text }');
   else {
     if (p.into && p.sections.length) fault(PLAN_OUTCOME, 'plan', 'a plan with into adds tickets only: give sections on the outcome that holds the lines');
