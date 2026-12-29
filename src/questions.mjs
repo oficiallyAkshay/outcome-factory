@@ -623,7 +623,7 @@ export function needEnded(db, ticket, q = db.openQuestion(ticket), need = q && n
 }
 
 const TICK_MS = 60_000;
-export const UNNEEDED_FIRST = 'unneeded:first', UNNEEDED_LAST = 'unneeded:last';
+export const UNNEEDED_FIRST = 'unneeded:first', UNNEEDED_LAST = 'unneeded:last', UNNEEDED_GIVEN = 'unneeded:given';
 // The pass last run for each database, with the read view it saw (values that are new objects when a ticket, a run, a question or a
 // stored value changes, and when a step is written). A step a job writes changes no ticket, run or question, and can end only the
 // question of a ticket that has a run: such a write makes the pass read those tickets only, until the next minute.
@@ -643,7 +643,8 @@ function scope(db, now) {
 // tick and every start; a repeat writes no entry. ids: only these tickets' questions. Returns how many closed.
 export function settleUnneeded(db, ids = null) {
   const now = db.now();
-  if (db.kv(UNNEEDED_FIRST) === null) { giveNeeds(db); db.kv(UNNEEDED_FIRST, String(now)); }
+  if (db.kv(UNNEEDED_FIRST) === null) db.kv(UNNEEDED_FIRST, String(now));
+  if (db.kv(UNNEEDED_GIVEN) === null) { giveNeeds(db); db.kv(UNNEEDED_GIVEN, String(now)); } // once per database, also where an older start set the first time
   const last = db.kv(UNNEEDED_LAST);
   if (!ids && (last === null || now - Number(last) >= TICK_MS)) db.kv(UNNEEDED_LAST, String(now));
   const only = ids ?? scope(db, now);
