@@ -590,3 +590,10 @@ test('a job may name main or master: its checkout is read-only; a name git refus
 	for (const b of ['origin/main..x', 'a//b', 'x.lock', 'x/', '']) assert.equal(validBranch(b), false, b);
 	assert.match(bodyError(body('a..b'), { app: 'acme/app' }).body.error, /branch is not a valid branch name/);
 });
+
+test('a job gets the engine link only when the receiver holds both the address and the token', async () => {
+	const { engineEnv } = await import('../cell/receiver/index.mjs');
+	assert.deepEqual(engineEnv({ CELL_ENGINE_ADDRESS: 'https://engine.example:8443', CELL_ENGINE_TOKEN: 'tok-value' }), { OF_ENGINE_ADDRESS: 'https://engine.example:8443', OF_ENGINE_TOKEN: 'tok-value' });
+	assert.deepEqual(engineEnv({ CELL_ENGINE_ADDRESS: 'https://engine.example:8443' }), {});
+	assert.deepEqual(engineEnv({}), {});
+});

@@ -64,7 +64,7 @@ import { homeDrive } from '../src/home-chrome.mjs';
 import { watchPins } from '../src/spillproof-pins.mjs';
 import { openBurst, stopBurst, startBurst, burstStopped, burstOf, burstDone } from '../src/burst.mjs';
 import { railwayCells } from '../adapters/agent/railway.mjs';
-import { opReader } from '../src/secrets.mjs';
+import { secretReaderOf } from '../src/secrets.mjs';
 import { modeOf, layoutOf, byLabel, STREAM } from '../src/lanes.mjs';
 import { scheduler, pullSeconds } from '../src/scheduler.mjs';
 import { pace as joinPasses } from '../src/pace.mjs';
@@ -556,7 +556,7 @@ const commands = {
     const managed = process.env.OF_ENGINE_HOME || null;
     if (managed) { const why = linkCommand(managed); if (why) { console.log(new Date().toISOString(), `command: ${why}`); fault(b.db, 'command', why); } else healed(b.db, 'command'); }
     const port = b.cfg.port;
-    const token = process.env.OF_TOKEN || newToken(); // the API always has a token: OF_TOKEN, else one made at this boot and kept in the claim file
+    const token = process.env.OF_TOKEN || ownerToken() || newToken(); // the API always has a token: OF_TOKEN, else the one kept in owner.token (a far Mac that holds its file token keeps its engine link across a restart), else a new one
     const hookOpts = { prefix: b.cfg.adapters.agent?.branchPrefix, tracker: b.adapters.tracker, ...(b.adapters.heard && { onTold: t => b.adapters.heard.heard(t) }), ...b.hooks,
       names: () => Object.values(b.cfg.adapters?.repos ?? {}).map(r => r.github).filter(Boolean), keeps: repo => watched(b.db).has(`${repo} ci-finished`) };
     const pages = { front: null, args: null }; // the page server is the front process when one holds the port (the press route starts it again when it is down)
@@ -997,7 +997,7 @@ const commands = {
       if (!burst) { console.error('there is no burst block (adapters.agent.burst)'); process.exit(1); }
       const db = open(cfg.db);
       try {
-        r = burst.railway ? await railwayCells({ settings: burst.railway, vaults: a.secretVaults ?? [], reader: opReader({ run: runTree, by: 'railway-stop' }), log: t => console.log(t) }).stopNow(db, 'by hand')
+        r = burst.railway ? await railwayCells({ settings: burst.railway, vaults: a.secretVaults ?? [], reader: secretReaderOf({ connect: a.connect, run: runTree, by: 'railway-stop' }), log: t => console.log(t) }).stopNow(db, 'by hand')
           : { closed: stopBurst(db, 'by hand'), cells: [] };
       } finally { db.close(); }
     }
