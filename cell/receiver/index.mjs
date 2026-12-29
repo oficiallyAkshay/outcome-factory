@@ -32,6 +32,7 @@ import { retiring, endLeft, exec as defaultExec, stateFolder, writeState, KILL_G
 import { NEVER_A_KEY } from './keys.mjs';
 import { LIST_HEADER } from './screen.mjs';
 import { createFan, fanFault } from './fan.mjs';
+import { captureNode } from './capture.mjs';
 import { globalShapes } from '../../src/credential-shapes.mjs';
 import { runStep, argvOf, childEnv, pressFault, cleanText, IDLE_MS } from './command.mjs';
 
@@ -63,7 +64,7 @@ const BRANCH_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$/;
 // What a job gets of the receiver's environment. Anything not here never reaches it: the service token, the key store's sign-in,
 // the logins and the hash list among them.
 const JOB_ENV = ['HOME', 'PATH', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LC_ALL', 'TMPDIR', 'GH_TOKEN', 'RUSTUP_HOME', 'CARGO_HOME', 'CARGO_TARGET_DIR', 'PLAYWRIGHT_BROWSERS_PATH',
-	'SPILLPROOF_CLI', 'SPILLPROOF_HOME', 'POOLSHARK_CONFIG', 'POOLSHARK_STATE_DIR', 'DISABLE_AUTOUPDATER'];
+	'CHROME', 'SPILLPROOF_CLI', 'SPILLPROOF_HOME', 'POOLSHARK_CONFIG', 'POOLSHARK_STATE_DIR', 'DISABLE_AUTOUPDATER'];
 const GIT_CONFIG_RE = /^GIT_CONFIG_(COUNT|KEY_\d+|VALUE_\d+)$/;
 export const jobEnv = env => Object.fromEntries(Object.entries(env).filter(([k]) => JOB_ENV.includes(k) || GIT_CONFIG_RE.test(k)));
 // The keys of a job: every key of the vault (./keys.mjs all), the same for every job, less a name that is never a key.
@@ -310,10 +311,12 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 		return file;
 	}
 
-	// The job's helpers. Each is its own `poolshark run` in the same checkout, with its own mark for what it leaves running.
+	// The job's helpers. Each is its own `poolshark run` in the same checkout, with its own mark for what it leaves running; a capture
+	// is a script instead (./capture.mjs), with no key of the job.
 	function helpersOf(job, body, { cwd, env: helperEnv, brief, signal }) {
 		let count = 0;
 		const start = async (node, promptText, { signal: stop, minutes }) => {
+			if (node.capture) return captureNode(node, { cwd, env: helperEnv, signal: stop, minutes });
 			const dir = path.join(job.dir, `helper-${count++}`);
 			stateFolder(dir);
 			const own = { ...helperEnv, CELL_JOB_SETTINGS: settingsFile(job, dir) };

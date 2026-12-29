@@ -1,11 +1,19 @@
 // The helpers of one job (docs/design/parallel-design-runs.md): they start in code, as soon as the ones each waits for ended well,
 // in the job's one checkout. `main` is the step's own agent; it is not started here, it only takes and gives answers.
+// A node is an agent { id, prompt, model? } or a capture { id, capture: { screens: [{ id, states }], widths } } (./capture.mjs),
+// both with after?, minutes? and optional?. A capture has no prompt, is never read from or written to the store (the pages may have
+// changed), and at most 3 run at once. An optional helper that waits for a capture is not started when the capture failed.
+// An answer whose first line starts with "not run:" is a failed try with that line as its reason.
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { STATE_RE } from './capture.mjs';
 
 const MAIN = 'main';
-const NODES_MAX = 150;
+const NODES_MAX = 600; // 40 screens, each drawn, captured and checked
+const CAPTURES_AT_ONCE = 3, SCREENS_MAX = 40, STATES_MAX = 12, WIDTHS_MAX = 6;
+const SCREEN_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
+const NOT_RUN = /^not run:/i;
 const AT_DEFAULT = 8, AT_MAX = 32;
 const MINUTES_DEFAULT = 10, MINUTES_MAX = 120;
 const ANSWER_MAX = 6000;
@@ -35,6 +43,21 @@ function mainDeps(fan) {
 	return fan.nodes.filter(n => !n.optional && !behind.has(n.id)).map(n => n.id);
 }
 
+const distinct = list => new Set(list.map(x => String(x).toLowerCase())).size === list.length;
+const goodList = (v, min, max, ok) => Array.isArray(v) && v.length >= min && v.length <= max && v.every(ok) && distinct(v);
+function captureFault(c) {
+	if (!c || typeof c !== 'object' || Array.isArray(c)) return 'capture must be an object';
+	const { screens, widths } = c;
+	if (!(Array.isArray(screens) && screens.length >= 1 && screens.length <= SCREENS_MAX)) return `capture.screens must list 1 to ${SCREENS_MAX} screens`;
+	for (const s of screens) {
+		if (typeof s?.id !== 'string' || !SCREEN_RE.test(s.id) || s.id === 'shots') return `a screen's id is not allowed: ${String(s?.id).slice(0, 80)}`;
+		// No state listed means the one state "full".
+		if (s.states !== undefined && !goodList(s.states, 0, STATES_MAX, x => typeof x === 'string' && STATE_RE.test(x))) return `screen ${s.id}: states must be up to ${STATES_MAX} different short names`;
+	}
+	if (!distinct(screens.map(s => s.id))) return 'two screens have one id';
+	return goodList(widths, 1, WIDTHS_MAX, w => Number.isInteger(w) && w >= 200 && w <= 4000) ? null : `capture.widths must be 1 to ${WIDTHS_MAX} different whole numbers from 200 to 4000`;
+}
+
 /** Why a fan cannot be run, in one line, or null. */
 export function fanFault(fan) {
 	if (!fan || typeof fan !== 'object' || Array.isArray(fan)) return 'fan must be an object';
@@ -48,7 +71,13 @@ export function fanFault(fan) {
 		if (typeof n.id !== 'string' || !ID_RE.test(n.id) || n.id === MAIN) return `a helper's id is not allowed: ${String(n.id).slice(0, 80)}`;
 		if (ids.has(n.id)) return `two helpers have the id ${n.id}`;
 		ids.add(n.id);
-		if (typeof n.prompt !== 'string' || !n.prompt.trim()) return `helper ${n.id} has no prompt`;
+		if (n.capture === undefined) {
+			if (typeof n.prompt !== 'string' || !n.prompt.trim()) return `helper ${n.id} has no prompt`;
+		} else {
+			if (n.prompt !== undefined || n.model !== undefined) return `helper ${n.id}: a capture takes no prompt and no model`;
+			const why = captureFault(n.capture);
+			if (why) return `helper ${n.id}: ${why}`;
+		}
 		if (n.model !== undefined && !(typeof n.model === 'string' && MODEL_RE.test(n.model))) return `helper ${n.id}: model must be a model id`;
 		if (n.minutes !== undefined && !(Number.isInteger(n.minutes) && n.minutes >= 1 && n.minutes <= MINUTES_MAX)) return `helper ${n.id}: minutes must be a whole number from 1 to ${MINUTES_MAX}`;
 		if (n.optional !== undefined && typeof n.optional !== 'boolean') return `helper ${n.id}: optional must be true or false`;
@@ -154,12 +183,18 @@ export function createFan({ fan, store, cwd, start, signal, say = () => {}, now 
 		look();
 	});
 
-	// At most `at` helpers run at once; the rest wait their turn.
-	let free = fan.at ?? AT_DEFAULT;
-	const line = [];
-	const take = () => (free > 0 ? (free--, Promise.resolve()) : new Promise(resolve => line.push(resolve)));
-	const give = () => { const next = line.shift(); if (next) next(); else free++; };
-	own.signal.addEventListener('abort', () => { for (const resolve of line.splice(0)) { free--; resolve(); } pump(); }, { once: true });
+	// At most `at` helpers run at once, of them at most CAPTURES_AT_ONCE captures; the rest wait their turn. After an abort no one waits.
+	const places = size => {
+		let free = size;
+		const line = [];
+		return {
+			take: () => (free > 0 || aborted() ? (free--, Promise.resolve()) : new Promise(resolve => line.push(resolve))),
+			give: () => { const next = line.shift(); if (next) next(); else free++; },
+			drain: () => { for (const resolve of line.splice(0)) { free--; resolve(); } },
+		};
+	};
+	const all = places(fan.at ?? AT_DEFAULT), captures = places(CAPTURES_AT_ONCE);
+	own.signal.addEventListener('abort', () => { captures.drain(); all.drain(); pump(); }, { once: true });
 
 	const cut = text => String(text).slice(0, ANSWER_MAX);
 	const answerOf = id => {
@@ -183,7 +218,9 @@ export function createFan({ fan, store, cwd, start, signal, say = () => {}, now 
 			if (n.state !== 'pending') continue;
 			if (aborted()) { settle(n, 'not started', 'aborted'); continue; }
 			const deps = n.node.after ?? [];
-			const lost = deps.find(d => d !== MAIN && !byId.get(d).node.optional && ENDED.includes(byId.get(d).state) && !OK.includes(byId.get(d).state));
+			// Without its pictures an optional check has nothing to read.
+			const needed = d => !byId.get(d).node.optional || (byId.get(d).node.capture && n.node.optional);
+			const lost = deps.find(d => d !== MAIN && needed(d) && ENDED.includes(byId.get(d).state) && !OK.includes(byId.get(d).state));
 			if (lost) { settle(n, 'not started', `it waits for ${lost}, which did not run`); continue; }
 			if (!deps.every(d => (d === MAIN ? main !== null : ENDED.includes(byId.get(d).state)))) continue;
 			n.state = 'queued';
@@ -228,23 +265,27 @@ export function createFan({ fan, store, cwd, start, signal, say = () => {}, now 
 	async function run(n) {
 		const { node } = n;
 		const deps = node.after ?? [];
-		const text = deps.length ? `${node.prompt}\n\n${blockOf('Answers of the helpers before you', deps)}` : node.prompt;
-		const key = createHash('sha256').update(JSON.stringify([fan.scope ?? '', node.id, node.model ?? '', text])).digest('hex');
+		const text = node.capture ? '' : deps.length ? `${node.prompt}\n\n${blockOf('Answers of the helpers before you', deps)}` : node.prompt;
+		const key = node.capture ? null : createHash('sha256').update(JSON.stringify([fan.scope ?? '', node.id, node.model ?? '', text])).digest('hex');
 		const keeps = node.keeps ?? [];
-		const had = kept?.read(key, keeps);
+		const had = key && kept?.read(key, keeps);
 		if (had) { n.text = had.text; n.ms = had.ms ?? 0; return settle(n, 'kept'); }
 		for (let tries = 0, waited = 0, full = false; ;) {
-			await take();
+			if (node.capture) await captures.take();
+			await all.take();
+			const give = () => { all.give(); if (node.capture) captures.give(); };
 			if (aborted()) { give(); return settle(n, tries ? 'failed' : 'not started', 'aborted'); }
 			n.state = 'running';
 			if (!full) say(`helper ${node.id} started`);
 			const at = now();
-			const r = await tryOnce(node, text);
+			let r = await tryOnce(node, text);
+			const first = String(r.text ?? '').trimStart().split('\n')[0];
+			if (r.ok && NOT_RUN.test(first)) r = { ok: false, reason: first };
 			n.ms = now() - at;
 			give();
 			if (r.ok) {
 				n.text = String(r.text ?? '');
-				kept?.write(key, keeps, { id: node.id, text: n.text, ms: n.ms, at: new Date(now()).toISOString() });
+				if (key) kept?.write(key, keeps, { id: node.id, text: n.text, ms: n.ms, at: new Date(now()).toISOString() });
 				return settle(n, 'done');
 			}
 			if (aborted()) return settle(n, 'failed', 'aborted');

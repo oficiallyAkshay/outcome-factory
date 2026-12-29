@@ -974,6 +974,11 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
                 if (fault?.claudeAuth) authLost();
                 return { ok: false, reason: mask(String(reason)).slice(0, 300), ...(fault?.status === 429 && { noRoom: true }) };
               };
+              if (node.capture) {
+                const { captureNode } = await import('../../cell/receiver/capture.mjs');
+                const got = await captureNode(node, { cwd: folder ?? process.cwd(), env: process.env, signal: one, minutes });
+                return got.ok ? { ok: true, text: mask(got.text) } : { ...got, reason: mask(got.reason).slice(0, 300) };
+              }
               try {
                 const got = await call(prompt, { ...opts, step: { ...step, model: node.model, timeout: minutes * 60, maxTurns: undefined, lands: undefined }, signal: one, noBrowser: true, onAct: undefined, onText: undefined, onInit: undefined });
                 const s = got.stream;
