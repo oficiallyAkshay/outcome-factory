@@ -53,7 +53,6 @@
     "old-history": { "place": "code", "checks": false, "engine": false },
     "replaced-repo": { "place": "code", "checks": false, "engine": false },
     "restart-unchanged": { "place": "none", "checks": false, "engine": true },
-    "cwd-interrupted": { "place": "code", "checks": false, "engine": true },
     "push-tip-behind": { "place": "code", "checks": false, "engine": true },
     "live-step-handed": { "place": "code", "checks": false, "engine": true }
   }

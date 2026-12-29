@@ -177,7 +177,7 @@ test('a run killed in the middle leaves its pop-up open until the next start fin
   const script = `const ws=new WebSocket(process.argv[1]);let n=0;const w={};ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.id&&w[m.id])w[m.id](m)};
 const send=(method,params,sessionId)=>new Promise(r=>{const id=++n;w[id]=r;ws.send(JSON.stringify({id,method,params,...(sessionId&&{sessionId})}))});
 ws.onopen=async()=>{const {result}=await send('Target.createTarget',{url:process.argv[2]});const a=await send('Target.attachToTarget',{targetId:result.targetId,flatten:true});
-await new Promise(r=>setTimeout(r,500));await send('Runtime.evaluate',{expression:'document.getElementById("p").click()',userGesture:true},a.result.sessionId);console.log('ready');setInterval(()=>{},1000)}`;
+for(let i=0;i<400;i++){const v=await send('Runtime.evaluate',{expression:'!!document.getElementById("p")',returnByValue:true},a.result.sessionId);if(v.result?.result?.value)break;await new Promise(r=>setTimeout(r,50))}await send('Runtime.evaluate',{expression:'document.getElementById("p").click()',userGesture:true},a.result.sessionId);console.log('ready');setInterval(()=>{},1000)}`;
   const child = spawn(process.execPath, ['-e', script, await wsOf(regs.crash.cdp), `http://127.0.0.1:${site.address().port}/`], { stdio: ['ignore', 'pipe', 'ignore'] });
   const state = tmp();
   try {

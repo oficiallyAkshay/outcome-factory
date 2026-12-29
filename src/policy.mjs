@@ -28,8 +28,6 @@ export const DEFAULT_LIMITS = {
   watchLooks: 12,          // at most this many watch looks per outcome in a day; the look at the date is not counted
   watchDays: 30,           // "Watch 30 more days": the owner's answer at a line's date moves it this many days out
   fixReleaseHours: 24,     // a watch's merged fix that no release holds this long after its merge comes back to the owner
-  faultQuietHours: 24,     // an engine fault fix is confirmed this long after the broken step passed on a version that holds it (src/fault-watch.mjs)
-  faultUnconfirmedDays: 7, // a fault fix whose broken step does not run in this many days after its merge ends unconfirmed
   idleWaitSeconds: 120,    // a run that waited for a slot this long while a place that is up has a free slot counts toward the idle-wait alarm (src/idle-wait.mjs)
   fixStopHours: 72,        // a fault not seen on its fix's version or a later one this long after that version came is confirmed stopped
 };

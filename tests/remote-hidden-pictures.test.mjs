@@ -66,3 +66,28 @@ test('a page with a credential, a secret value or a private word is not pushed, 
     assert.equal(sh(s.origin, 'for-each-ref', 'refs/of').trim(), '', 'nothing left this machine');
   }
 });
+
+// A design run that redrew 19 times took every round along: 212 MB over the 50 MB limit, so the step waited for a local slot.
+import { chooseCarried, carriedNote } from '../adapters/agent/carried.mjs';
+const MB = 1024 * 1024;
+const rounds = Array.from({ length: 17 }, (_, i) => i + 3).flatMap(n => [`.report/design${n}/a.png`, `.report/design${n}/b.html`]);
+const sizes = p => (p.includes('design19') ? 1 : 12) * MB;
+
+test('19 rounds over the limit: the newest round and the named files go, older rounds stay', () => {
+  const named = '{"draw":{"mock":".report/design5/a.png"}} and the instruction reads .report/design7/b.html';
+  const r = chooseCarried({ paths: rounds, named, size: sizes });
+  assert.deepEqual(r.take.sort(), ['.report/design19/a.png', '.report/design19/b.html', '.report/design5/a.png', '.report/design7/b.html']);
+  assert.equal(r.take.length + r.left.length, rounds.length);
+  assert.match(carriedNote('refs/of/carried/x', r.take, 'origin', r.left), /30 files of older rounds .* stayed on the engine machine/);
+});
+
+test('a file a step names is never left out, even when the set is still over the limit', () => {
+  const big = p => 30 * MB;
+  const named = '.report/design3/a.png .report/design4/a.png';
+  const r = chooseCarried({ paths: rounds, named, size: big });
+  assert.ok(r.take.includes('.report/design3/a.png') && r.take.includes('.report/design4/a.png'));
+  assert.ok(!r.take.includes('.report/design19/a.png'), 'the newest round, not named, goes before a named file would');
+  assert.ok(r.left.includes('.report/design19/a.png'));
+  const plain = chooseCarried({ paths: ['.report/x/a.png', '.report/design1/a.png', '.report/design2/a.png'], size: () => 1 });
+  assert.deepEqual(plain, { take: ['.report/design2/a.png', '.report/x/a.png'], left: ['.report/design1/a.png'] });
+});

@@ -261,3 +261,16 @@ test('Start preview as the app calls it, through the front process: the ticket s
     assert.equal((await send('POST', { round: 9 })).status, 404);
   } finally { await r.stop(); rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('a save sent to an engine that says nothing is refused within 1 s with a reason, not held for the silence limit', async () => {
+  const r = await rig({ silentMs: 20_000, probeMs: 60_000 });
+  const release = r.hold(); // the engine accepts the call and does not answer
+  try {
+    const t = Date.now();
+    const save = await call(r.port, '/api/tickets/A-1/sign', { method: 'PUT', headers: { ...auth, 'content-type': 'application/json' }, body: '{"signed":true}' });
+    assert.equal(save.status, 503);
+    assert.equal(JSON.parse(save.body).saveRefused, true);
+    assert.match(JSON.parse(save.body).error, /did not confirm the save/);
+    assert.ok(Date.now() - t < 1500, `refused in ${Date.now() - t} ms`);
+  } finally { release(); await r.stop(); }
+});
