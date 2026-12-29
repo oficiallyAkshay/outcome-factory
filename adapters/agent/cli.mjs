@@ -15,10 +15,10 @@ import { signInOf } from '../../src/sign-in-live.mjs';
 import { DEFAULT_POLICY } from '../../src/policy.mjs';
 import { worktrees as makeWorktrees, branchFor, ticketBranch, useTicketBranches } from './worktree.mjs';
 import { keepFolder, dropKept, dropEndedKept } from './save-work.mjs';
-import { privateWords, screenDiff, logArgs, pictureFolders } from '../../src/screen.mjs';
+import { privateWords, screenDiff, patterns, logArgs, pictureFolders } from '../../src/screen.mjs';
 import { foldSaved, recordFolded } from './fold-saved.mjs';
 import { keptNotes } from './notes.mjs';
-import { needsOf } from '../../src/needs.mjs';
+import { needsOf, BROWSER_NEED } from '../../src/needs.mjs';
 import { findingsOf, countOf, keyOf, brief as refusedBrief, stopReason } from '../../src/refused-push.mjs';
 import { failsOnPlace, nonFastForward, pushCheckFaults, PUSHFAULTS, CELLSAVE } from './cells.mjs';
 import { cellRunner, jobSheet, remoteOf, remoteCall, isPoolShark, remoteNote, homeNote, commitNote, jobMinutes, jobThere, jobAsk, jobState, stopJob, REMOTE_GRACE, jobRepos, saveLead, dropUnfinished, picturesCommit, liftPictures, hiddenPictures, needsNote, PLACE, LEFT, RECEIVER, DIRECT, RECEIVER_DOWN, REWRITE_WHY, PACKTRY, PACK_TRIES } from './remote.mjs';
@@ -231,7 +231,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     const at = remote ?? 'origin', main = String(base ?? 'HEAD').replace(/^refs\/heads\//, '').replace(new RegExp(`^${at}/`), '');
     const told = `${e?.message ?? ''}\n${e?.err ?? ''}`, count = countOf(told);
     let found = [];
-    try { found = findingsOf(String(await farGit(dir, 'diff', '-U0', '--no-color', '--no-ext-diff', `refs/remotes/${at}/${main}...HEAD`)), { words: cfg.words ? await cfg.words(pushRules?.repo) : [], held: t => mask(t) !== t }); } catch { /* the lines stay unnamed: the count says how many */ }
+    try { found = findingsOf(String(await farGit(dir, 'diff', '-U0', '--no-color', '--no-ext-diff', `refs/remotes/${at}/${main}...HEAD`)), { words: patterns(cfg.words ? await cfg.words(pushRules?.repo) : []), held: t => mask(t) !== t }); } catch { /* the lines stay unnamed: the count says how many */ }
     const key = keyOf(found, count), mark = `refused-push:${id}`;
     if (db.kv(mark) === key) throw Object.assign(new Error(stopReason(found)), { kind: 'fatal', final: true });
     db.kv(mark, key);
@@ -247,7 +247,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       const f = await foldSaved({ git: a => farGit(dir, ...a), tip: head, main: mainRef, remoteTip, title });
       if (!f) return null;
       const text = String(await farGit(dir, ...logArgs(), '--reverse', '-M', `${mainRef}..${f.tip}`, ...(remoteTip ? ['--not', remoteTip] : [])));
-      const words = cfg.words ? await cfg.words(pushRules?.repo) : [];
+      const words = patterns(cfg.words ? await cfg.words(pushRules?.repo) : []);
       const stops = await screenDiff(text, { ...pushRules?.screen, words, held: t => mask(t) !== t, pictures: pictureFolders(pushRules?.screen, pushRules?.repo) });
       if (stops.length) throw stay(`the outbound screen stopped the saved work (${[...new Set(stops.map(x => x.rule))].join(', ')}), so the branch was not pushed`);
       await farGit(dir, 'reset', '-q', '--hard', f.tip);
@@ -491,7 +491,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
         clearInterval(keep); markUsed(cfg.browser);
         // A refusal of the write block is written once on the ticket (method and address, never a query, a body or a cookie).
         if (needBrowser && cfg.browser?.app && db && ticketId) for (const text of await takeRefusals(cfg.browser, named).catch(() => [])) { try { db.addEntry({ ticket: ticketId, kind: 'note', key: `browser-refused:${createHash('sha1').update(text).digest('hex').slice(0, 12)}`, body: { text } }); } catch {} }
-        if (needBrowser && cfg.browser?.app) await lookBrowser(cfg.browser, 'run-end', { id: named, deps: { stateDir: stateDir } }).catch(e => { if (e?.browserDown && db) fault(db, 'browser', e); });
+        if (needBrowser && cfg.browser?.app) await lookBrowser(cfg.browser, 'run-end', { id: named, deps: { stateDir: stateDir }, ends: !tidy }).catch(e => { if (e?.browserDown && db) fault(db, 'browser', e); });
         // Whatever way the run ended (done, stopped, failed, cancelled): its tabs close, its downloads go, one line for each app says what is left.
         if (tidy) await cleanupRun(cfg.browser, tidy, { stateDir: stateDir }).catch(() => {});
         // The worker's browser started again while this step ran: its tabs and logins are gone, so the step starts again (the start imports the
@@ -792,7 +792,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
               if (back) throw back;
               // The browser of that Mac cannot serve this run (a site signed out there, its keychain approval missing, its browser down): the run goes to the
               // next place, the engine's Mac, which has its own cookies. No question, no failed try, and no cookie of one Mac goes to the other.
-              if (db && runId && BROWSER_REFUSED.test(String(e?.reason ?? e?.message ?? ''))) throw Object.assign(moveOn(db, runId, String(e.reason ?? e.message), far, { at: kindAt }), { proof });
+              if (db && runId && BROWSER_REFUSED.test(String(e?.reason ?? e?.message ?? ''))) throw Object.assign(moveOn(db, runId, String(e.reason ?? e.message), far, { at: kindAt, needs: [BROWSER_NEED] }), { proof });
               // The job failed there: the fault is this run's alone, and equal failures in a row hold new placements there (./cells.mjs).
               farFailed(db, runId, e, far.downSec, away.branch);
               if (!away.bare) await farSync(dir, away.branch).catch(() => {});
@@ -981,7 +981,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
         const needs = r.status === 'blocked' ? [r.needs ?? []].flat().filter(Boolean) : [];
         if (far && db && runId && ticket?.id && needs.length && (away || !(SIDE_JOBS.has(db.run(runId)?.job) || HERE_JOBS.has(db.run(runId)?.job))) && failsOnPlace(db, runId, far, away && !away.via ? kindAt : 'here', needs)) {
           const why = String(r.result ?? '').trim() || `it needs ${needs.join(', ')}`;
-          throw Object.assign(moveOn(db, runId, why, far, { at: away && !away.via ? kindAt : 'here' }), { proof });
+          throw Object.assign(moveOn(db, runId, why, far, { at: away && !away.via ? kindAt : 'here', needs }), { proof });
         }
         // Its commits conflict with the branch, which moved while it ran: the run goes back to its build here, in the worktree that
         // now holds the moved branch, with the conflict named. The same job is not run again there.

@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { open } from '../src/db.mjs';
-import { jobSheet } from '../adapters/agent/remote.mjs';
+import { jobSheet, remoteOf } from '../adapters/agent/remote.mjs';
 import { CELL } from '../src/burst.mjs';
 import { MIN_BUILD, askSheets, sheetFor, checkSheets, repoKeysAlarm, ENGINE, OTHER, RAILWAY, NO_FRESH, FRESH_MS, cellName, fromRunner } from '../src/sheets.mjs';
 
@@ -257,4 +257,12 @@ test('a stale sheet of the other Mac sends one update job; a job that cannot run
   assert.equal(db.alarms().filter(a => a.key === 'sheet-update:other Mac').length, 1);
   await askSheets(db, c3, answer(good({ os: 'mac', build: `cell-${MIN_BUILD.slice(5)}` })));
   assert.equal(db.alarms().filter(a => a.key === 'sheet-update:other Mac').length, 0);
+});
+
+test('the settings read as they are written: a null timeoutMin keeps the null minutes of the other Mac, a missing one caps it at 120', () => {
+  const body = good({ os: 'mac', repos: ['alpha'], minutes: null });
+  const set = r => remoteOf({ cmd: ['runner'], slots: 1, repos: ['alpha'], ...r });
+  assert.equal(fromRunner(body, OTHER, ctx({ far: set({ timeoutMin: null }) })).minutes, null, 'null timeoutMin: no limit kept');
+  assert.equal(fromRunner(body, OTHER, ctx({ far: set({}) })).minutes, 120, 'no timeoutMin: capped at 120');
+  assert.equal(fromRunner(good({ minutes: 200 }), OTHER, ctx({ far: set({ timeoutMin: 60 }) })).minutes, 60, 'a number is capped to timeoutMin');
 });
