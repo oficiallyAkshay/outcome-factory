@@ -155,27 +155,56 @@ const ownerChromePid = async () => {
 export async function lookBefore({ lsappinfo = lsapp, owner = ownerChromePid } = {}) {
   return { front: (await lsappinfo(['front'])).trim(), owner: await owner() };
 }
+// The one focus rule (start, hourly look, live test): focus is taken only when the app now in front is the worker browser or one of its
+// processes. Another app in front (the owner changed apps, a system dialog) is no fault of the browser.
+export const parseFrontPid = text => { const m = /"pid"\s*=\s*(\d+)/.exec(String(text ?? '')); return m ? Number(m[1]) : null; };
+export async function frontPidOf(lsappinfo = lsapp) {
+  const asn = (await lsappinfo(['front'])).trim();
+  return asn ? parseFrontPid(await lsappinfo(['info', '-only', 'pid', asn])) : null;
+}
+// A process and everything below it, from `ps -axo pid=,ppid=,command=` text.
+export function processTree(psText, root) {
+  const kids = new Map();
+  for (const line of String(psText ?? '').split('\n')) { const m = /^\s*(\d+)\s+(\d+)\s/.exec(line); if (m) kids.set(Number(m[2]), [...(kids.get(Number(m[2])) ?? []), Number(m[1])]); }
+  const out = [root];
+  for (const p of out) for (const k of kids.get(p) ?? []) if (!out.includes(k)) out.push(k);
+  return out;
+}
+// true: the worker's browser is in front; false: another app is; null: the front app could not be read (no pass, no fault: the check was not made).
+export const focusTaken = (front, tree) => Number.isInteger(front) ? tree.includes(front) : null;
+const psAll = async () => { try { return String((await execFileP('ps', ['-axo', 'pid=,ppid=,command='])).stdout); } catch { return ''; } };
+// How long a keychain question the worker browser raised may stay open before the start gives up on the browser.
+export const KEYCHAIN_WAIT_MS = 10 * 60_000;
+const KEYCHAIN_APP = /SecurityAgent|Keychain|coreauthd|UserNotificationCenter/i;
+const keychainDialogUp = async (lsappinfo = lsapp) => { const asn = (await lsappinfo(['front'])).trim(); return !!asn && KEYCHAIN_APP.test(await lsappinfo(['info', '-only', 'name', asn])); };
 // { quiet, why, checks }: every check runs, so a line names each one that failed; `why` is the first failed name ('ok' when none).
 // `before` is from lookBefore (a start only); with none, the checks of focus and of the owner's Chrome are not made and stand as passed.
 // The notification and sound checks read the browser's own command line: it must carry the flags that silence both (unreadable: passed).
-export async function quietChecks(pid, before = null, { lsappinfo = lsapp, owner = ownerChromePid, ps = psSync } = {}) {
+export async function quietChecks(pid, before = null, { lsappinfo = lsapp, owner = ownerChromePid, ps = psSync, procs = psAll } = {}) {
   const asn = (await lsappinfo(['find', `pid=${pid}`])).trim().split(/\s+/)[0] ?? '';
   let dock = true, win = true;
   if (asn) {
     dock = !/"?ApplicationType"?\s*=\s*"?Foreground/i.test(await lsappinfo(['info', '-only', 'ApplicationType', asn]));
     win = !/"?visible"?\s*=\s*"?(true|yes|1)/i.test(await lsappinfo(['info', '-only', 'visible', asn]));
   }
+  let taken = false, made = true;
+  if (before) {
+    const tree = processTree(await procs(), pid);
+    taken = focusTaken(await frontPidOf(lsappinfo), tree);
+    if (taken === null) taken = focusTaken(await frontPidOf(lsappinfo), tree); // look once more
+    if (taken === null) { taken = false; made = false; }
+  }
   const cmd = String(ps(pid) ?? '');
   const checks = [
     { name: 'no-dock-icon', ok: dock, why: 'foreground-app' },
     { name: 'no-window', ok: win, why: 'owns-a-window' },
-    { name: 'no-focus-taken', ok: !before || (await lsappinfo(['front'])).trim() === before.front, why: 'front-app-changed' },
+    { name: 'no-focus-taken', ok: !taken, why: 'front-app-changed', made },
     { name: 'no-notification', ok: !cmd || cmd.includes('--disable-notifications'), why: 'notifications-on' },
     { name: 'no-sound', ok: !cmd || cmd.includes('--mute-audio'), why: 'sound-on' },
     { name: 'owner-chrome-untouched', ok: !before?.owner || (await owner()) === before.owner, why: 'owner-chrome-pid-changed' },
   ];
   const bad = checks.find(c => !c.ok);
-  return { quiet: !bad, why: bad?.why ?? 'ok', checks: checks.map(({ name, ok }) => ({ name, ok })) };
+  return { quiet: !bad, why: bad?.why ?? 'ok', checks: checks.map(({ name, ok, made }) => made === false ? { name, ok, made } : { name, ok }) };
 }
 export const startsFile = ({ stateDir, home = homedir(), browser } = {}) => join(stateDir ?? process.env.OF_HOME ?? dirname(recordFile(browser, home)), 'browser-starts.jsonl');
 // One line for each look; never left out because a check failed. The newest 1,000 lines stay.
@@ -194,7 +223,8 @@ export async function lookAt(browser, when, { id = null, deps = {} } = {}) {
   const w = workerOf(browser, home), r = readRecord(recordFile(browser, home));
   if (!r || !alive(r.pid) || !isWorker(r.pid, w.profileDir, ps)) return null;
   const q = await (deps.quiet ?? quietChecks)(r.pid, null, deps);
-  const owned = await keeperOrder(r.keeper, 'owned', {}, deps).then(x => x.owned, () => null);
+  // No keeper means no run ever had a tab: 0 tabs are left, not an unknown count.
+  const owned = r.keeper ? await keeperOrder(r.keeper, 'owned', {}, deps).then(x => x.owned, () => null) : 0;
   logLook(startsFile({ ...deps, browser }), { id, when, ...q, owned }, deps);
   // The hourly look plants one change too, on the next route.
   if (when === 'hour' && r.keeper && q.quiet) {
@@ -261,11 +291,16 @@ export async function ensureBrowser(browser0, deps = {}) {
         let child;
         try { child = start(program, [...browserArgs(browser, home), ...(deps.extraArgs ?? [])], home); } catch (e) { throw down(e.message); }
         writeFileSync(file, JSON.stringify({ pid: child?.pid, at: now(), used: now() }));
-        let up = null;
-        while (now() - t0 < waitMs) {
+        let up = null, limit = t0 + waitMs, dialogSince = null;
+        while (now() < limit) {
           const r = await checkBrowser(browser, deps);
           if (r.ok) { up = r; break; }
           if (child?.pid && !alive(child.pid)) break;
+          // The keychain question of the worker browser itself: keep the browser open until it is answered (at most 10 minutes), so macOS saves the answer.
+          if (now() - t0 > waitMs / 2 && await (deps.keychainDialog ?? keychainDialogUp)().catch(() => false)) {
+            dialogSince ??= now();
+            if (now() - dialogSince < KEYCHAIN_WAIT_MS) limit = Math.max(limit, now() + waitMs);
+          }
           await sleep(stepMs);
         }
         if (!up) {
@@ -275,7 +310,7 @@ export async function ensureBrowser(browser0, deps = {}) {
           throw down(`Chrome for Testing did not answer on port ${browser.port}`);
         }
         const q = await quiet(child?.pid, before, deps);
-        logLook(startsFile({ ...deps, browser, home }), { id, when: 'start', ...q }, deps);
+        logLook(startsFile({ ...deps, browser, home }), { id, when: 'start', ...q, owned: 0 }, deps); // no tab has opened yet
         if (!q.quiet) { endWorker(browser, { ...deps, signal: 'SIGKILL' }); throw Object.assign(down(`quiet check failed: ${q.why}`), { check: q.why }); }
         return up;
       } finally { rmSync(lock, { recursive: true, force: true }); }

@@ -35,7 +35,7 @@ import { isFaultFix, testAnswer, watchFix, LANDING_LOOK_MS } from './fault-watch
 import { faultTestFault } from '../adapters/agent/result.mjs';
 import { closeOutcome, capDecision, reviewRounds, lineReviewKey, tickMet, REVIEW_ROUNDS } from './outcomes.mjs';
 import { reportData, saveAgentReport } from './report.mjs';
-import { readDue, countProofs, PROOF_SENDS } from './proof-read.mjs';
+import { readDue, countProofs, readContext, PROOF_SENDS } from './proof-read.mjs';
 import { explainRed } from './proof-why.mjs';
 import { servedPage, pageLive } from './page-source.mjs';
 import { proveLines, lineStates } from './proof-watch.mjs';
@@ -325,7 +325,7 @@ export function builtins(adapters, rules = {}) {
     'report.data': reads(({ db, ticket }) => reportData(db, ticket)),
     'report.save': data(ctx => saveAgentReport(ctx.db, ctx)),
     // The proof check of an outcome's due proofs (src/proof-read.mjs): the due proofs, whether one is left to read, then the count.
-    'proofs.due': ({ db, ticket }) => readDue(db, ticket, { ctx: { slug: n => adapters.repoInfo?.[n]?.github, checkouts: Object.values(adapters.repoInfo ?? {}).map(r => r?.path).filter(Boolean), ...adapters.proofRead } }),
+    'proofs.due': ({ db, ticket }) => readDue(db, ticket, { ctx: readContext(adapters) }),
     'proofs.any': data(({ outputs }) => (outputs.due?.proofs?.length ?? 0) > 0),
     'proofs.count': data(({ db, run, ticket, outputs }) => countProofs(db, run, ticket, outputs, adapters, rules)),
     // The why step runs only when the count left a proof red; explain acts on its picks (src/proof-why.mjs).

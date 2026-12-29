@@ -1,0 +1,1 @@
+The job service on a second Mac now installs the browser code with every install and update, and makes its own first cookie import and routine check, so the Mac reports a working browser with no setup by hand.

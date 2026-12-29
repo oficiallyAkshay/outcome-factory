@@ -270,3 +270,38 @@ test('the sign-in check starts the browser with the engine\'s state folder, so i
   await assert.rejects(browserReimport(b, 'example', { stateDir: '/s', start: stop }), /off/);
   assert.deepEqual(seen, ['/s', '/s']);
 });
+
+test('part 3: a shell whose command names the worker folder is no browser and leaves the browser open', async () => {
+  const s = setup();
+  try {
+    mkdirSync(s.worker); old(s.worker, 5 * 60_000);
+    s.ctx.list = () => [s.main(1), { pid: 98332, command: `/bin/zsh -c ls --user-data-dir=${s.worker} --remote-debugging-port=9333` }];
+    const r = await runHealth(s.ctx);
+    assert.equal(part(r, 'one-browser').ok, true);
+    assert.equal(readClosed(s.stateDir), null);
+  } finally { s.done(); }
+});
+
+test('part 3: a second Chrome on the worker folder still closes the browser', async () => {
+  const s = setup();
+  try {
+    mkdirSync(s.worker); old(s.worker, 5 * 60_000);
+    s.ctx.list = () => [s.main(1), s.main(2)];
+    assert.equal(part(await runHealth(s.ctx), 'one-browser').ok, false);
+    assert.match(readClosed(s.stateDir), /2 worker browsers/);
+  } finally { s.done(); }
+});
+
+test('a closed browser is looked at again within 5 minutes by the set clock; an open one is not rushed', async () => {
+  const s = setup();
+  try {
+    mkdirSync(s.worker); old(s.worker, 5 * 60_000);
+    s.ctx.list = () => [s.main(1), s.main(2)];
+    const r = await runHealth(s.ctx);
+    assert.equal(r.closed, true);
+    assert.ok(r.recheckMs <= 5 * 60_000);
+    assert.equal(JSON.parse(readFileSync(join(s.stateDir, 'browser-closed.json'), 'utf8')).retryAt, NOW + 5 * 60_000);
+    s.ctx.list = () => [s.main(1)];
+    assert.equal((await runHealth(s.ctx)).recheckMs, undefined);
+  } finally { s.done(); }
+});

@@ -60,12 +60,12 @@ The engine checks the worker browser each hour, and once after an engine update 
 |---|---|
 | 1 folders | no data folder of a worker browser that is not running, and no temporary cookie copy older than 10 minutes |
 | 2 tabs | no tab and no download folder of a run that is not running |
-| 3 one-browser | at most one worker browser; it is Chrome for Testing and runs the worker's data folder |
+| 3 one-browser | at most one worker browser; it is Chrome for Testing and runs the worker's data folder. Only a Chrome program counts: a shell or script whose command only names the folder does not |
 | 4 quiet | the quiet checks of the start pass |
 | 5 write-block | the write block stops a planted change, on the next route in turn (only when the browser runs already; the check does not start it) |
 | 6 import | the newest line of `browser-imports.jsonl` says the import worked with no prompt and left your cookie file the same |
 
-A fault of 1 or 2 is repaired at once and logged. A fault that is there again at the next check raises one alarm (`engine:browser`), not one an hour. A fault of 3, 4, 5 or 6 closes the browser to new runs until the check passes: a run that needs it waits, and nobody is asked. The note is `browser-closed.json` in the state folder.
+A fault of 1 or 2 is repaired at once and logged. A fault that is there again at the next check raises one alarm (`engine:browser`), not one an hour. A fault of 3, 4, 5 or 6 closes the browser to new runs until the check passes: a run that needs it waits, and nobody is asked. The note is `browser-closed.json` in the state folder. After a close the engine looks again after 5 minutes, not after an hour; the note holds `retryAt`.
 
 Every 15 minutes, for each app in `apps`, the engine does what a run does and changes nothing: it imports the app's cookies, opens the app's `address` in a tab of its own, looks for its `signedIn` mark, plants one change for the write block, and closes the tab. It writes the records a run writes: a line in `browser-imports.jsonl`, a look in `browser-starts.jsonl` (`when: "run-end"`, with the quiet `checks`, `guard`, `route` and `owned`: whether each open tab had one running owner while the app's tab was open) and a line in `browser-runs.jsonl` with `run: "planted-<time>"`. A signed-out app is recorded and asks you nothing.
 
@@ -165,6 +165,7 @@ After the new import fails to sign an app in, and before any question or refusal
 
 A run that names an app may go to the other Mac. Its receiver (`browser` in its settings, the shape of `adapters.agent.browser`) does what the engine does for a run on the engine's Mac, with the same code: it checks the sign-in of each app against the cookies imported from the owner's Chrome on that Mac, starts the worker browser, gives the run its tabs and the write block, and cleans up at the end. The cookies of one Mac are never sent to the other.
 
+- The install and each update of the job service bring the files its browser module needs: `cell/mac.mjs` reads them from what `src/receiver-browser.mjs` imports (with `package.json` and `schemas/`) and copies them beside the cell, so a new import is never missed. With `browser` in its settings the service makes the first import of the owner's cookies and the first routine check itself at its start when none has run on that Mac, then repeats the routine check each hour, as the engine's Mac does (`keepBrowser`). Nothing is done by hand beyond the settings.
 - Its sheet says `browser: true` only when Chrome for Testing is there, the newest line of `browser-imports.jsonl` worked with no keychain prompt, and the routine check passed (no `browser-closed.json`, no part failing in `browser-health.json`). Otherwise `lacks` holds the reason.
 - A site still signed out after the new import, a keychain that refused, or a browser that is down refuses the job there with `browser-signed-out`, `browser-keychain` or `browser-down`. The run goes to the engine's Mac, which has its own cookies. No question is raised and no try is charged.
 - The keychain approval on that Mac is one step of the owner's, made once at the first import there.
