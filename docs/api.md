@@ -699,6 +699,9 @@ At most 3 run at once, and a new one stops the oldest unused one. The command, i
 (`adapters.repos.<name>.preview`), never from a question, a ticket or the page, and the server's environment holds no engine token or secret. `409` means the
 repository has no preview command (the question's check says so, so the agent gives a page), `400` means the question names no commit, `503` means
 this machine is hot and none starts now. A preview takes no build slot.
+The app makes the same start and stop as `POST` and `DELETE /api/tickets/:id/preview` with `{ round }` (the open question when left out). While a preview
+exists, `GET /api/tickets/:id` gives its state in the question's `body.preview`: `state`, `commit`, `url`, `error` and `output` (one text), and that
+read counts as use. With no preview running it holds only `commit`. The question list never carries the state. API version 0.22.0.
 
 A research or plan result is a **document**: a Markdown file (`.md`, at most 2 MB) that the agent writes at
 `.report/<name>.md` and never commits. Its attachment is `{ "hash", "name", "type": "text/markdown", "title" }`, `title` being
