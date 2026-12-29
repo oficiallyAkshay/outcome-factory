@@ -1,0 +1,1 @@
+A design run asks for screenshots of the built app only from its build. Before, the brief, the drawing and the review were sent back for them when an earlier run had left work on the branch, and a review stopped because it could not take them.
