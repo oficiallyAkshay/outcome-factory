@@ -283,3 +283,7 @@ Last, ask the Mac for its own sheet: `node cell/client.mjs --at <address> --keyc
 ## The key server for Railway cells
 
 `cell/connect/` builds 1Password Connect as one service. Its two programs share one data folder, and two Railway services cannot share one. Deploy it in the project of the cells with `railway up cell/connect`, and set `OP_SESSION` (the credentials file in base64) and `PORT=8080`. Give it no public address: the cells reach it by its private Railway name on port 8080. It keeps nothing on disk and reads the vault again at each start. The cells hold only its address, a token that reads one vault, and the names of the items.
+
+## Read 1Password through Connect
+
+Set `adapters.agent.connect` to `{ "host": "<Connect address>", "tokenFile": "<path of the token file>" }` and the engine reads every 1Password item through Connect's HTTP API: one field, one item and a whole vault. It never starts `op`, also when Connect fails: a failure is a short wait and one alarm that names Connect. The token is read from the file at each read, never from the settings, and no step gets it. The direct read limit does not hold a read through Connect. With the setting not set, the engine reads with `op` and its service account token as before.

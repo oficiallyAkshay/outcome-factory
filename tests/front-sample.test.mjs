@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createSampler, readConsistent, streamParser } from '../src/front-sample.mjs';
+import { createSampler, judge, readConsistent, streamParser } from '../src/front-sample.mjs';
 
 const row = (id, v) => ({ id, v });
 
@@ -205,4 +205,18 @@ test('rows the clock keeps moving between reads are no bad reading, but a row th
   const standing = await run(true);
   assert.equal(standing.differences, 1);
   assert.equal(standing.ok, false);
+});
+
+test('a bad reading names the rows and fields that differ, so the alarm shows the cause and not only a count', async () => {
+  let clock = 0;
+  const read = async () => ({ rows: [{ id: 'A', stage: 'done', text: 'x' }, { id: 'B', stage: 'ready' }, { id: 'C', stage: 'new' }], change: 5 });
+  const s = createSampler({ read, peek: async () => 6, now: () => clock, sleep: async ms => { clock += ms; } });
+  s.held = new Map([['A', { id: 'A', stage: 'done', text: 'y' }], ['B', { id: 'B', stage: 'ready' }], ['Z', { id: 'Z' }]]); s.heldChange = 5; s.filledAt = 5;
+  const r = await s.sample();
+  assert.equal(r.ok, false);
+  assert.match(r.detail, /^3 difference\(s\) between the held board and a full read, 0 ms behind the board; 1 row\(s\) differ in text x1 \(A\), 1 only in the read, 1 only held$/);
+});
+
+test('a good reading keeps the plain detail', () => {
+  assert.equal(judge({ differences: 0, heldChange: 5, boardChange: 5, behindSince: null, now: 0, info: 'x' }).detail, '0 difference(s) between the held board and a full read, 0 ms behind the board');
 });
