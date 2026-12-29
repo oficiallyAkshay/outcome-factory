@@ -11,6 +11,7 @@ import { isPrPace, isRepoFault, BUDGET_WORDS } from './error-kind.mjs';
 import { handParked } from './hand-park.mjs';
 import { ARCHIVED_REASON } from './archived-wait.mjs';
 import { PLACE } from '../adapters/agent/remote.mjs';
+import { hostOf, homeKey, farKey, keyHolding } from '../adapters/hosts.mjs';
 import { isAway, cellGone, failedAt, PLACE_WORDS } from '../adapters/agent/cells.mjs';
 import { restartHold, THIS_MACHINE } from './restart-gate.mjs';
 import { mayLand } from './landing-step.mjs';
@@ -732,13 +733,13 @@ function planState(db, L, { fresh = false, resuming = new Set(), alone = false, 
   // asks for the slot (fits) and the walk agree: finished work does not stand behind a younger build.
   const waitRun = planMemo(db, 'waitRun', () => new Map(db.runsIn('waiting').map(r => [r.ticket, r])), HOLD_TABLES), bySlot = slotOrder(db);
   // A waiting run that keeps its place here ranks with the tickets that run only here: it is not passed over by a new build of that kind.
-  const stays = t => (seat.only(t) || (inc.has(t.id) && L.holds?.get(t.id) === 'local') ? 1 : 0);
+  const stays = t => (seat.only(t) || (inc.has(t.id) && L.holds?.get(t.id) === homeKey()) ? 1 : 0);
   // A run started again to land its finished change goes before all new work: that turn is short, and the change is already built.
   const landsNow = new Set([...inc].filter(id => waitRun.has(id) && mayLand(db, waitRun.get(id).id)));
   // A run that goes on in the place it keeps here stands before every ready ticket that is not more urgent: the start pass leaves the free
   // local slot to it, so the plan that asks for the slot must give it too. Placed by its stream's rank it was refused behind the same ready
   // tickets that left it the slot, and 2 free slots stayed empty while 10 runs waited (live, 2026-12-24).
-  const keepsHere = t => (inc.has(t.id) && L.holds?.get(t.id) === 'local' ? 1 : 0);
+  const keepsHere = t => (inc.has(t.id) && L.holds?.get(t.id) === homeKey() ? 1 : 0);
   // Lanes by outcomes share the machine total, so their slots may add up to more: then the total caps the sum.
   const shared = (L.total ?? Infinity) < Object.values(cap).reduce((n, x) => n + x, 0);
   const off = L.off ?? new Set();
@@ -792,7 +793,7 @@ function planState(db, L, { fresh = false, resuming = new Set(), alone = false, 
     if ((over && extra <= 0 && !hot) || taken.has(t.id) || passed.has(t.id) || refused.has(t.id) || !below(at, t)) continue;
     // The plan places it: a ticket that has run before and has had no change since is refused here, takes no slot, and is reported once.
     if (!inc.has(t.id) && !busy.has(t.id) && ctx.judged.has(t.id)) { const hold = restartHold(db, t, { side: [...OWN_CLOCK], cap: cap[at], placed: true, holding: new Set(running.map(r => r.id)), elsewhere: on => (on.includes(THIS_MACHINE) ? (seat?.far(t) ? (seat.free?.remote ?? 0) > 0 : !!seat && !seat.only(t)) : (seat?.free?.local ?? 0) > 0) }); if (hold) { refused.set(t.id, { code: 'unchanged', ...hold }); continue; } }
-    // A waiting run that goes on (L.holds: ticket -> 'remote' | 'local') is asked for the place it holds: a run placed on the
+    // A waiting run that goes on (L.holds: ticket -> the far key | the home key) is asked for the place it holds: a run placed on the
     // other machine needs a slot there, one that stays here needs one here.
     // Two starts of one tick are ordered too: a ticket whose changes touch an app that a ticket picked earlier in this plan changes waits for the next tick.
     const mine = changeApps(t.body);
@@ -801,7 +802,7 @@ function planState(db, L, { fresh = false, resuming = new Set(), alone = false, 
     const where = !seat || away || (fresh && seat.far(t)) ? 'any' : inc.has(t.id) ? (held1 ? seat.hold(held1, over) : 'any') : seat(t, over);
     if (!where) { passed.set(t.id, !!seat.far(t)); if (onlyHereJob(t) && seat.hereLimit !== 0) waits.add(at); continue; }
     picks.push({ ticket: t, lane: at, ...(over && { over }) }); used[at]++; taken.add(t.id);
-    if (hot) { /* above the heat limit: no slot of the total and no extra */ } else if (over) extra--; else if (!away && where !== 'burst') room--; // a burst cell is on Railway: it takes no slot of the total
+    if (hot) { /* above the heat limit: no slot of the total and no extra */ } else if (over) extra--; else if (!away && !hostOf(where)?.cells) room--; // a burst cell is on Railway: it takes no slot of the total
   }
   return { picks, ready, B, cap, passed, urgent, refused };
 }
@@ -858,7 +859,7 @@ const LAUNCH_WORDS = /took no job|^\[cell\]/;
 const isLaunchFault = o => o.launch === true || LAUNCH_WORDS.test(String(o.failure?.error ?? o.error ?? ''));
 function slotWhy(db, r, t, need) {
   if (SIDE_JOBS.has(r.job)) return said('line', SIDE_NEXT);
-  if (db.kv(`${FAR_HELD}${r.id}`) === 'load' && db.kv(`${PLACE}${r.id}`) === 'remote') return said('slots-full', 'waits for the other machine: it is held for load, so no new run goes there, and no slot is free here or on Railway');
+  if (db.kv(`${FAR_HELD}${r.id}`) === 'load' && keyHolding(db.kv(`${PLACE}${r.id}`)) === farKey()) return said('slots-full', 'waits for the other machine: it is held for load, so no new run goes there, and no slot is free here or on Railway');
   // A run that failed on a place waits for the next one by the rule, with the reason of that failure (src/place.mjs placeWhy).
   const place = slotPlace(db, r);
   if (HERE_JOBS.has(r.job) && !isAway(db, r.id)) return said('slots-full', `waits for a free slot on this machine and in its work stream to go on${place}`);
