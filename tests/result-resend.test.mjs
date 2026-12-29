@@ -214,6 +214,16 @@ test('a one-line refusal for a tool the brief did not allow is a blocked answer 
   assert.throws(() => parseResult('Done. Everything is pushed.'), /no RESULT line/);
 });
 
+// A build ended on "agent gave no RESULT line" after every resend: the refusal it gave was a few lines long.
+test('a refusal of several lines for a tool the brief did not allow is a blocked answer, not a result-shape fault', async () => {
+  const text = ['The probe command was refused.', '', 'I lack the Bash tool: the brief was sent without an allowance for it (--allowed-tools).', 'I did no other work.'].join('\n');
+  assert.equal(parseResult(text).status, 'blocked');
+  const { a, calls } = agent([text]);
+  await assert.rejects(a.run({ step: { id: 'make' }, ticket: { id: 'T-1', title: 't' }, outputs: {} }), e => /waits and runs again/.test(e.message) && !e.shape);
+  assert.equal(calls.length, 1, 'no resend');
+  assert.throws(() => parseResult(`${text}\n${'more\n'.repeat(12)}`), /no RESULT line/);
+});
+
 // A build (step build/make) ended on "agent gave no RESULT line" after 4 attempts: its final answer was one line of commentary on a
 // watcher that timed out, and the RESULT line it sent sat under a long run of later messages, past the 60 the earlier-message read took.
 test('a RESULT line under more than 60 later messages is read when the final answer is commentary with no line', async () => {

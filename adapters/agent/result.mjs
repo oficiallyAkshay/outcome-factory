@@ -143,7 +143,8 @@ function parseLines(text, { build = false } = {}) {
     const o = bare.startsWith('{') ? finished(parseObject(bare)) : undefined;
     if (!BARE.has(o?.status)) {
       // A brief that says "if the probe is refused, answer with one line" gets that line and no RESULT: it is a blocked answer, not a wrong shape.
-      if (TOOL_REFUSAL.test(String(text)) && String(text).trim().split('\n').length <= 3) return { status: 'blocked', result: String(text).trim().slice(0, 500) };
+      // An agent often adds a few lines of explanation to it: a short refusal of up to 12 lines is still that answer.
+      if (TOOL_REFUSAL.test(String(text)) && String(text).trim().split('\n').length <= 12) return { status: 'blocked', result: String(text).trim().slice(0, 500) };
       throw new Error('agent gave no RESULT line');
     }
     return readAt([`RESULT: ${JSON.stringify(o)}`], 0, 1);
