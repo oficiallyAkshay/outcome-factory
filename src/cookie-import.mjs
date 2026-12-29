@@ -3,7 +3,7 @@
 // -wal and -journal, to a temporary folder, read there, and the copy is deleted. A cookie value never reaches a log or a record.
 import { execFile as execFileCb } from 'node:child_process';
 import { createDecipheriv, createHash, pbkdf2Sync, timingSafeEqual } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, appendFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, appendFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -67,7 +67,10 @@ export async function readCookies({ profileDir, from = 'Default', keyProvider = 
       const copy = join(tmp, `c${i}`);
       copyCookieFile(src, copy);
       for (const ext of ['-wal', '-journal']) if (existsSync(src + ext)) copyCookieFile(src + ext, copy + ext);
-      const db = new DatabaseSync(copy, { readOnly: true });
+      // The copy is the import's own, so it is opened for writing: a hot rollback journal or a WAL copied beside it is rolled back or
+      // replayed there, and a read-only open of it fails with "attempt to write a readonly database". The source is never opened.
+      for (const f of [copy, copy + '-wal', copy + '-journal']) if (existsSync(f)) chmodSync(f, 0o600);
+      const db = new DatabaseSync(copy);
       try {
         // The expiry is past the largest whole number JavaScript holds, and a plain read of it throws: it is read as a REAL.
         for (const r of db.prepare('SELECT host_key, name, value, encrypted_value, path, CAST(expires_utc AS REAL) AS expires_utc, is_secure, is_httponly, samesite FROM cookies').all()) {
