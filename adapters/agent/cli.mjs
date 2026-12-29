@@ -295,7 +295,9 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
         }
       } catch { /* main is not under the branch, or the folder holds edits: the refusal stands */ }
     }
-    if (db.kv(mark) === key) throw Object.assign(new Error(stopReason(found)), { kind: 'fatal', final: true, faultCause: found.length ? 'push-screen-refused' : 'push-screen-main-text' });
+    // Text only main holds is not the agent's to change and stops nothing: the step runs here, with no brief, and the ticket goes on.
+    if (!found.length) return;
+    if (db.kv(mark) === key) throw Object.assign(new Error(stopReason(found)), { kind: 'fatal', final: true, faultCause: 'push-screen-refused' });
     db.kv(mark, key);
     db.kv(`${PUSHFAULTS}${id}`, refusedBrief(found, count));
   }
