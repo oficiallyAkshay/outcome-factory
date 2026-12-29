@@ -34,7 +34,7 @@ export function homeRead({ all, lanes, streamOf, asking, runs, slots, paused, me
   const urgent = all.filter(t => t.priority === 1 && !CLOSED_STAGE.includes(t.stage) && t.intent !== 'cancelled').slice(0, URGENT_MAX).map(t => ({ id: t.id, title: cut(t.title, TITLE_MAX), state: t.stage }));
   const busy = runs.slice(0, BUSY_MAX).map(r => {
     const t = byId.get(r.ticket), head = t && byId.get(t.outcome ?? t.parent ?? t.id);
-    return { ticket: r.ticket, stream: (t && streamOf(t)) ?? null, outcome: cut(head?.title ?? t?.title ?? r.ticket, TITLE_MAX), minutes: Math.max(0, Math.round((now - r.started) / 60000)) };
+    return { ticket: r.ticket, stream: (t && streamOf(t)) ?? null, outcome: cut(head?.title ?? t?.title ?? r.ticket, TITLE_MAX), started: r.started, minutes: Math.max(0, Math.round((now - r.started) / 60000)) }; // the page counts the minutes up from `started`; a passing minute is no change
   });
   const sum = new Map(lanes.map(l => [l.id, { questions: 0, signs: 0, ideas: 0 }]));
   const of = t => sum.get(streamOf(t));

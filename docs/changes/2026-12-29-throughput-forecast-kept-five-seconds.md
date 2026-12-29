@@ -1,0 +1,1 @@
+The stream's throughput read keeps the queue forecast for 5 seconds, so a busy board costs one play of the queue in 5 seconds and not one for each change, and the message goes out at most once in 2 seconds. A busy slot gives its `started` time, and a passing minute is no change.

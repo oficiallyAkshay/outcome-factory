@@ -816,7 +816,7 @@ For each work stream (a paused one, `off`, shows what it would run on its own sl
 
 `home` holds what the page takes from the board, the slots, the work streams, the questions and the meters, so it reads no list: `urgent` (the urgent tickets still open, each `{ id, title, state }`), `busy` (each ticket at work: `ticket`, `stream`, outcome `outcome` title and `minutes`), `slots` (the limits, as in `GET /api/stats`), `paused`, `streams` (`id`, `name`, `slots` and the counts `questions`, `signs` and `ideas`, the open outcomes in the stage `new`), and `units` and `credit` left. It is worked out from what the engine holds and starts no read. The machine meters stay in `GET /api/meters`, and one outcome's tickets in `GET /api/tickets/:id`. The list of values is `HOME_VALUES` in `src/home-read.mjs`, and `tests/home-read.test.mjs` checks the answer against it.
 
-The stream sends `throughput` (`{ change }`) after every change that moves the board, and after a config reload: read `GET /api/throughput` again on it.
+The stream sends `throughput` (`{ change, figures }`) only when a figure of the answer moved, at most once in 2 seconds, with only the figures that moved; a passing minute is no change (`home.busy[].started` is the start time the page counts up from). The forecast of the queue is worked out again at most every 5 seconds, and only while a window is open. With no window open nothing is sent. After a config reload, read `GET /api/throughput` again.
 
 ## Meters
 
