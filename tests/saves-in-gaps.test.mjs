@@ -14,6 +14,9 @@ import { board, JOBS } from './fixtures/load-board.mjs';
 
 const enforce = process.platform !== 'darwin' || process.env.OF_LOAD_ENFORCE === '1';
 const LIMIT_MS = 1000;
+// A stretch of the pass between two gaps is the wait of a save that arrives in it, and a save also needs time to be answered: a stretch
+// over half the limit leaves too little. The key writing was one stretch of 810 ms before it was cut into chunks of 60 to 80 ms.
+const STRETCH_MS = LIMIT_MS / 2;
 const build = { id: 'build', steps: [{ id: 'merged', kind: 'code', run: 'merged' }] };
 const review = { id: 'review', steps: [{ id: 'x', kind: 'code', run: 'x' }] };
 
@@ -44,7 +47,7 @@ test('a save in any gap of a pass on the live-size board is confirmed within 1 s
     assert.ok(saves.every(s => s[1] < 300), 'every save in a gap was answered');
     if (enforce) {
       assert.ok(slowest < LIMIT_MS, `a save took ${slowest.toFixed(0)} ms`);
-      assert.deepEqual(worst.filter(w => w[1] >= LIMIT_MS).map(w => w[0]), [], 'stretches of the pass that hold a save for 1 s or more');
+      assert.deepEqual(worst.filter(w => w[1] >= STRETCH_MS).map(w => w[0]), [], 'stretches of the pass that hold a save for half a second or more');
     }
   } finally { await ctl.shutdown({ grace: 10 }); srv.close(); db.close(); rmSync(dir, { recursive: true, force: true }); }
 });
