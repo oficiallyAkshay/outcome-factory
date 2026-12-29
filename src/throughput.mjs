@@ -185,3 +185,26 @@ export function creditAhead(credit, now = Date.now(), hours = 30 * HOURS_PER_DAY
   }
   return { points, refills, expires, day: r2(day), hours };
 }
+
+// The work the factory filed itself while it judged an outcome over the last `hours` (the Home page's selfFiled): a fix a review or a proof
+// check filed on its outcome while it ran. A part a build left undone or a fault it found is filed by that build. runs: [started, ended or
+// null, ticket, job]. Answers { review, proof, open, n, hours } in agent-hours.
+const BUILD = t => /^Build what \S+ left undone/.test(t.title ?? '') || /^Found by [A-Z]+-\d+/m.test(t.body ?? '') || /^Revert: /.test(t.title ?? '');
+export function filedWhileJudging(tickets, runs, now, hoursOf = FIXED, hours = 168) {
+  const from = now - hours * HOUR, by = new Map(), out = { review: 0, proof: 0, open: 0, n: 0, hours };
+  for (const r of runs) (by.get(r[2]) ?? by.set(r[2], []).get(r[2])).push(r);
+  for (const t of tickets) {
+    if (!(t.created >= from) || !t.parent || t.intent === 'cancelled' || !t.roles?.includes('engine') || BUILD(t)) continue;
+    const run = (by.get(t.parent) ?? []).filter(r => r[0] <= t.created && (r[1] ?? now) + 5000 >= t.created).sort((a, b) => b[0] - a[0])[0]; if (!run) continue;
+    const h = hoursOf[t.job] ?? hoursOf.build; out[run[3] === 'review' ? 'review' : 'proof'] += h; out.n++; if (t.stage !== 'done') out.open += h;
+  }
+  for (const k of ['review', 'proof', 'open']) out[k] = r2(out[k]);
+  return out;
+}
+
+// The outcomes finished over the last `hours` that the expected work needs: for each, its count of Done-when lines and the end of its last
+// run (the Home page's maybeFinished and factsOf). ended(id): the end of its last run, or null. lines(id): its count of lines.
+export function finishedOutcomes(tickets, now, ended, lines, hours = 168) {
+  const heads = new Set(tickets.filter(t => t.parent && t.kind !== 'gate').map(t => t.parent));
+  return tickets.filter(t => t.stage === 'done' && heads.has(t.id) && t.updated >= now - hours * HOUR).map(t => ({ id: t.id, lines: lines(t.id), ended: ended(t.id) || t.updated }));
+}

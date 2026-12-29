@@ -120,6 +120,8 @@ export function matchFaults(outputs) {
   if (d.pass !== true) return faultLines(d.faults, outputs).length ? faultLines(d.faults, outputs) : ['the check did not pass'];
   return list(d.reviewed).length ? [] : ['the check names no picture it reviewed'];
 }
+// The send-back text of a page the reviewer found different: a repeat of it is the page's fault, never the engine's.
+export const isMatchBack = text => String(text ?? '').startsWith('The finished page does not match what the owner picked:');
 export const MATCH_BACK = faults => `The finished page does not match what the owner picked:\n${faults.map(f => `- ${f}`).join('\n')}\nFix every fault and commit. A fresh reviewer checks it again.`;
 
 // A page file changed after the finished page was checked, while the work lands: the check runs again at the new head.

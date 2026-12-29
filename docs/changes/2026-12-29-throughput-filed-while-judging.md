@@ -1,0 +1,1 @@
+`GET /api/throughput` also gives the factory's `selfFiled` (the agent-hours of fixes filed while a review or a proof check judged an outcome over the last 7 days) and `finishedOutcomes` (each outcome finished over 7 days with its count of lines and the end of its last run), so Home no longer reads each finished outcome one by one. Only fields are added.
