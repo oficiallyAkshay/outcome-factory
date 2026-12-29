@@ -39,7 +39,7 @@ export const runLocalFault = why => /pictures?\b[^.]*\b(never reach|sit in|only 
 const lackOver = (db, { at: place, needs }, remote) => !!remote && place !== 'here' && Array.isArray(needs) && needs.length > 0 && needs.every(n => (farHas(db, remote)[place] ?? []).includes(n));
 // A launch fault: the place took no job (its job service was restarting, unreachable or full). It says nothing about whether the place can
 // host the step, so it never pins a run away from that place: the run is offered the place again after a short wait.
-export const LAUNCH_FAULT = /took no job|job service|restarting|unreachable|ECONN(REFUSED|RESET)|temporarily unavailable/i;
+export const LAUNCH_FAULT = /took no job|restarting|unreachable|ECONN(REFUSED|RESET)|temporarily unavailable/i;
 export const isLaunchFault = (f, why = f?.why) => (f?.at ?? 'other') !== 'here' && LAUNCH_FAULT.test(String(why ?? ''));
 export const LAUNCH_RETRY_MS = 30_000;
 export const failedOn = (db, runId, remote) => new Set(failedAt(db, runId).filter(f => !isLaunchFault(f) && (!f['local'] || f.at === 'here' || f.n >= 2) && !lackOver(db, f, remote)).map(f => f.at));
