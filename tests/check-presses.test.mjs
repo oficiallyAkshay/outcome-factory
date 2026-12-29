@@ -35,7 +35,8 @@ async function rig({ command, silentMs, probeMs = 50, api = {} } = {}) {
   ticket(db, command);
   const real = createApi(db, { token: TOKEN, ...api });
   let hold = null; // a request the front cut reaches no one
-  const wrapped = createServer((req, res) => { if (hold) hold.then(() => { if (!req.socket.destroyed) real.emit('request', req, res); }); else real.emit('request', req, res); });
+  // a held request is dropped for good when let go: it must not reach the engine late and open a press newer than the lost record
+  const wrapped = createServer((req, res) => { if (hold) hold.then(() => req.socket.destroy()); else real.emit('request', req, res); });
   await listen(wrapped, [socket]);
   const front = createFront({ socket, token: TOKEN, db: file, everyMs: 20, minGapMs: 0, silentMs, probeMs, log: () => {} });
   await listen(front, [0, '127.0.0.1']);
