@@ -127,7 +127,11 @@ export const isMachineFault = e => !!e && !GITHUB_CUT_TEXT.test(msg(e)) && !isMe
 // need of a machine and no question: the step waits and runs again. The reason is read as the words of an error.
 const PUSH_SCREEN_TEXT = /push (screen|guard)[^.\n]{0,80}(did not answer|no answer|not answer|unanswered|could not (fetch|read|reach)|cannot (fetch|read|reach)|timed out|unreachable)|(word list)[^.\n]{0,60}(could not|cannot|unable|not fetch)/i;
 // An agent that lacks a tool its brief did not allow ends with one line saying so: the next run is given the allowance, so the step waits and runs again.
-const TOOL_REFUSAL_TEXT = /\bwithout an allowance for (it|them)\b|\(--allowed-tools\)/i;
+// The brief's own words are one wording; an agent says the same in others ("Bash was denied", "no Bash in my tool list", "the probe was refused"),
+// so a refusal verb within a line of the probe, the Bash tool or the allowed-tools list counts too (the one test for both the parse and the wait).
+const REFUSE = String.raw`(?:refus|den(?:y|ied|ies)|declin|lack|not (?:allowed|permitted|available|in )|unavailable|no (?:allowance|permission|access)|without (?:an? |the )?(?:allowance|permission|access))`;
+const TOOLWORD = String.raw`(?:bash|probe|allowed[- ]tools|allowance|tool list)`;
+export const TOOL_REFUSAL_TEXT = new RegExp(String.raw`\bwithout an allowance for (it|them)\b|\(--allowed-tools\)|\bno allowed-tools entry\b|${REFUSE}\w*[^\n]{0,100}\b${TOOLWORD}\b|\b${TOOLWORD}\b[^\n]{0,100}${REFUSE}`, 'i');
 export const isPassingFault = text => { const e = { message: String(text ?? '') }; return PUSH_SCREEN_TEXT.test(e.message) || TOOL_REFUSAL_TEXT.test(e.message) || isRateFault(e) || isServerFault(e); };
 export const isRateFault = e => RATE_TEXT.test(msg(e)) || LIMIT_TEXT.test(msg(e)) || Number(e?.status ?? e?.statusCode) === 429;
 export const isServerFault = e => SERVER_TEXT.test(msg(e)) || isNetworkFault(e);
