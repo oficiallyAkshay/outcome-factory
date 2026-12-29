@@ -28,3 +28,28 @@ test('a blocked agent whose question is a run again is not posted: the step fail
   assert.equal(db.entries('W-1', 'question').length, 0, 'nothing is posted to the owner');
   assert.ok(db.entries('W-1', 'stepfail').length >= 1, 'the failed step is counted');
 });
+
+test('at start, an open class-other question that asks only for a run again closes and its step runs again as a counted try', async () => {
+  const { ask } = await import('../src/questions.mjs');
+  const { until } = await import('../src/until.mjs').then(m => ({ until: m.question }));
+  const { closeMachineAsks } = await import('../src/retry-close.mjs');
+  const db = open(':memory:');
+  for (const id of ['W-2', 'W-3']) db.upsertTicket({ id, source: 'local', title: id, job: 'build', intent: 'open', repo: 'x' });
+  const only = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'build.md' }] };
+  const wait = (ticket, suggestion, cls) => {
+    const run = `${ticket}#1`;
+    assert.ok(db.startRun({ id: run, ticket, job: 'build', runbook: bundleOf({ build: only }, 'build') }));
+    const round = ask(db, ticket, { text: 'Can the engine run this again?', choices: [{ label: 'Yes', description: 'a' }, { label: 'No', description: 'b' }], class: cls, need: { kind: 'step', step: 'build/make' }, suggestion, evidence: ['e'] });
+    db.setStep(run, 'build/make', 'waiting', { asked: round, until: until(ticket, round, { answer: true }) });
+    db.moveRun(run, [db.runsOf(ticket).find(r => r.id === run).state], 'waiting', {});
+    return { run, round };
+  };
+  const a = wait('W-2', 'Retry the merge later', 'other'), b = wait('W-3', 'Retry the merge later', 'money');
+  assert.equal(closeMachineAsks(db), 1);
+  assert.equal(db.openQuestion('W-2'), null, 'the run-again question is closed');
+  assert.ok(db.openQuestion('W-3'), 'a question of an owner class stays');
+  assert.equal(db.entries('W-2', 'stepfail').length, 1, 'the existing count sees it');
+  assert.equal(db.waitingStep(a.run).output.kind, 'retry');
+  assert.equal(closeMachineAsks(db), 0, 'a second start changes nothing');
+  assert.ok(b.run);
+});
