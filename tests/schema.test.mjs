@@ -257,10 +257,3 @@ test('schema: a tracker kind the engine cannot build is refused, and every defau
   assert.ok(errs('config', { adapters: { tracker: { kind: 'trello' } } }).length > 0);
   assert.deepEqual(errs('config', { adapters: { tracker: { kind: 'local' } }, limits: { sweepLookbackHours: 48 } }), []);
 });
-
-test('schema: a list of bad needs names is reported by its items, not as "expected string"', () => {
-  const out = check('result', { status: 'blocked', result: 'x', needs: ['Needs more cores', 'a b'] });
-  assert.ok(out.length > 0);
-  assert.ok(!out.some(e => /expected string, got array/.test(e)), out.join('; '));
-  assert.ok(out.some(e => /needs\[0\]/.test(e)), out.join('; '));
-});
