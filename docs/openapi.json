@@ -2774,7 +2774,10 @@
                             "version": { "type": "integer", "description": "A document's version per ticket and file name." },
                             "date": { "type": "string", "description": "The day this version was attached." },
                             "change": { "type": "string", "description": "One line on what changed." },
-                            "replaced": { "type": "boolean", "description": "A later question carries a newer version." }
+                            "replaced": { "type": "boolean", "description": "A later question carries a newer version." },
+                            "bytes": { "type": "integer", "description": "The file's size in bytes. Left out when not known, never 0." },
+                            "width": { "type": "integer", "description": "A picture's width in pixels, read from its header (PNG, JPEG, GIF, WebP), as the page draws it. Left out for any other file." },
+                            "height": { "type": "integer", "description": "A picture's height in pixels. Left out for any other file." }
                           }
                         }
                       },

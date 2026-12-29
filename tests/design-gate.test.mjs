@@ -9,6 +9,8 @@ import { runJob } from '../src/runner.mjs';
 import { builtins } from '../src/steps.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 import { designFaults, stepsLine, lookJobOf } from '../src/design-gate.mjs';
+import { answer } from '../src/questions.mjs';
+import { cliAgent } from '../adapters/agent/cli.mjs';
 
 const RUNBOOK = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'template', 'runbooks', 'design.json'), 'utf8'));
 const BRIEF = { design: { brief: { rules: ['docs/design/rules.md'], approved: ['the v2 board look'], platform: 'web, 1440 and 390 px' }, board: [{ source: 'https://example.com/ref', note: 'quiet density' }] } };
@@ -243,4 +245,64 @@ test('a crop named after a reviewed picture whose name holds a width passes, as 
   const seal = { pass: true, sealed: ['h1'], names: ['dashboard-space-900.png', 'dashboard-memory-900.png', 'dashboard-count-900.png'] };
   const names = new Map([['c1', 'dashboard-space-900-crop.png'], ['c2', 'dashboard-memory-900-crop.png'], ['c3', 'dashboard-count-900-crop.png']]);
   assert.deepEqual(designFaults({ brief: ok(BRIEF), seal }, ['c1', 'c2', 'c3'], names).filter(f => /changed or added/.test(f)), []);
+});
+
+test('a draw step that names a picture it did not keep goes back to the drawing at once, with no review and no failed round', async () => {
+  const gone = { design: { direction: 'quiet', pictures: ['a.png', 'gone.png', 'page.html'] } };
+  const { db, go, heard } = setup(full({ draw: [ok(gone), ok(DRAW)] }));
+  assert.equal((await go()).state, 'waiting');
+  assert.match(heard[2], /design\.pictures names files that are not kept: gone\.png, page\.html\./);
+  assert.equal(db.entries('D', 'note').filter(e => e.key.startsWith('design-fail:')).length, 0);
+  assert.match(db.openQuestion('D').body.body, /review sealed/);
+  assert.equal(db.entries('D', 'instruction').filter(e => e.key.startsWith('drawn-missing:')).length, 1);
+});
+
+test('the same missing files are sent back once; the next time the review runs and the seal refuses as before', async () => {
+  const gone = { design: { direction: 'quiet', pictures: ['a.png', 'gone.png'] } };
+  const { db, go } = setup(full({ draw: [ok(gone), ok(gone), ok(DRAW)] }));
+  await go();
+  assert.equal(db.entries('D', 'instruction').filter(e => e.key.startsWith('drawn-missing:')).length, 1);
+  assert.equal(db.entries('D', 'note').filter(e => e.key.startsWith('design-fail:')).length, 1);
+});
+
+test('a passed review with minor faults is sealed with them', async () => {
+  const { db, go } = setup(full({ review: [ok({ design: { ...PASS.design, minor: ['the label wraps'] } })] }));
+  await go();
+  assert.deepEqual(db.step('D#1', 'design/seal').output.minor, ['the label wraps']);
+});
+
+// The prompt a real agent adapter sends for a design step.
+async function promptOf(step, outputs, db = open(':memory:')) {
+  let prompt;
+  const run = async (cmd, args, { input }) => { prompt = input; return 'RESULT: {"status":"done","result":"ok","leftOut":[]}'; };
+  const tpl = join(dirname(fileURLToPath(import.meta.url)), '..', 'template');
+  db.upsertTicket({ id: 'P', source: 's', job: 'design' });
+  db.startRun({ id: 'r1', ticket: 'P', job: 'design' });
+  const s = RUNBOOK.steps.find(x => x.id === step);
+  await cliAgent({ preset: 'codex', run, home: tpl }).run({ db, run: 'r1', runbook: RUNBOOK, step: s, index: s.index, ticket: db.ticket('P'), outputs });
+  return prompt;
+}
+
+test('the second review is given the faults of the earlier rounds, also under another direction name, and the first is not', async () => {
+  const outputs = { draw: ok(DRAW) };
+  assert.doesNotMatch(await promptOf('review', outputs), /Earlier rounds named/);
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'P', source: 's', job: 'design' });
+  db.addEntry({ ticket: 'P', kind: 'note', key: 'design-fail:r1:quiet:1', body: { text: 'the header is cut' } });
+  db.addEntry({ ticket: 'P', kind: 'note', key: 'design-fail:r1:loud:1', body: { text: 'the count is wrong' } });
+  const p = await promptOf('review', outputs, db);
+  assert.match(p, /Earlier rounds named these faults[^\n]*\n- the header is cut\n- the count is wrong\n/);
+});
+
+test('the build step is told to fix the minor faults of the passed review', async () => {
+  assert.match(await promptOf('build', { seal: { pass: true, sealed: ['h'], minor: ['the label wraps'] } }), /fix these while you build:\n- the label wraps/);
+});
+
+test('after the owner answered a look question, three failed reviews keep his layout and drop no direction', async () => {
+  const { db, go, heard } = setup(full({ review: [ok(FAIL), ok(FAIL), ok(FAIL), ok(PASS)] }));
+  db.addEntry({ ticket: 'D', kind: 'question', key: 'q1', round: 1, body: { text: 'Which look?', choices: [{ label: 'Quiet', image: 'a'.repeat(64) }, { label: 'Loud', image: 'b'.repeat(64) }] } });
+  answer(db, 'D', { round: 1, choice: 'Quiet', text: 'keep the layout, bigger numbers' });
+  await go();
+  assert.ok(heard.some(h => /failed 3 times.*keep the layout the owner saw/.test(h)));
+  assert.ok(!heard.some(h => /Drop this direction/.test(h)));
 });

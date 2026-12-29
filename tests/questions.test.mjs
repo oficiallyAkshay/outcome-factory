@@ -269,7 +269,7 @@ test('a question is a typed record: choices by label, attachments as blob links,
     attachments: [{ hash, name: 'logo.png', type: 'image/png' }] }, f, { base: 'http://engine.test' });
   const q = db.entries('a', 'question')[0].body;
   assert.deepEqual(q.choices, [{ label: 'Round' }, { label: 'Square', description: 'sharp corners' }]);
-  assert.deepEqual(q.attachments, [{ hash, name: 'logo.png', type: 'image/png' }]);
+  assert.deepEqual(q.attachments, [{ hash, name: 'logo.png', type: 'image/png', bytes: 13 }]); // a file that is no picture has its size and no width
   assert.equal(q.text, 'Which logo?');
   for (const out of [f.comments[0].body, f.posts[0].text]) {
     assert.match(out, /Choices: Round \/ Square \(sharp corners\)/);
@@ -324,7 +324,7 @@ test('a blocked agent result carries attachments as worktree file paths, and the
   db.addEvent({ key: 'e1', source: 'tracker', type: 'ticket.upsert', payload: { id: 'L-1', source: 'test', job: 'build', outcome: 'a' } });
   await c.tick(); await c.settle();
   const hash = createHash('sha256').update('png bytes').digest('hex');
-  assert.deepEqual(db.entries('L-1', 'question')[0].body.attachments, [{ hash, name: 'shot.png', type: 'image/png' }], 'a path outside the worktree is dropped');
+  assert.deepEqual(db.entries('L-1', 'question')[0].body.attachments, [{ hash, name: 'shot.png', type: 'image/png', bytes: 9 }], 'a path outside the worktree is dropped');
   assert.equal(Buffer.from(db.blob(hash).data).toString(), 'png bytes');
   assert.ok(f.comments[0].body.includes(`shot.png: http://engine.test/api/blobs/${hash}`));
 });

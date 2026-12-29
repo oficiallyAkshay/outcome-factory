@@ -39,7 +39,7 @@
   "A Done-when line that fixes behaviour gets a proof that runs the behaviour on main: a command that runs the fixed path or its test and prints how many cases still fail, target 0. A word count in source is allowed only for a removal or a structure line (a file gone, one owner of a list), because it shows that a change landed, not that the fault is gone.",
   "The line `Owner review: yes` in the ticket or one above it is the one exception: rank the findings with the gain of each, file nothing, and give the owner the list to pick from.",
   "A fault that comes from outside the code (a dropped connection, a full disk, a slow server) is proved against the real failure: a test that makes a real socket reset or fills a real folder. A test that only raises the exception the fix catches shows the fix, not the fault, and the fault stays on main (one dropped-connection fix had to be filed twice for this reason).",
-  "A line gets a `reason` in place of a typed proof only when merged code settles it for good (a design that matches its mock, a one-time move, a removal). A line whose fault could return gets a typed proof, even when a test covers it today. A reason such as \"A test shows ...\" on a behaviour line is not enough: nearly half of the fix lines of one audit day had no typed proof. When this machine lacks `docs/filing.md`, read it from GitHub (the repository's default branch): never file a plain reason because the page was missing.",
+  "A line gets a `reason` in place of a typed proof only when merged code settles it for good (a design that matches its mock, a one-time move, a removal). A line whose fault could return gets a typed proof, even when a test covers it today. A reason such as \"A test shows ...\" on a behaviour line is not enough: nearly half of the fix lines of one audit day had no typed proof. When this machine lacks `docs/filing\u002emd`, read it from GitHub (the repository's default branch): never file a plain reason because the page was missing.",
   "A round holds one fix outcome for each audit. When this audit runs again, never file a second outcome with the same title: the engine refuses it as a twin. Add the new tickets with `into` in the filing plan, set to the id of the open outcome, or give the new outcome a title that names what is different.",
   "A machine that cannot read the board cannot check open tickets, and the engine does the check that stops a twin outcome. Name the board in `parts` as `notRun` with what this machine lacks; never write a finding as new when only the board could tell."
  ],
@@ -485,7 +485,7 @@
   "End with RESULT: {\"status\":\"blocked\", ...} as the build runbook's asking part says: one whole short question, a choice for each direction with its picture in \"image\" and its impact in \"description\", a suggestion and its evidence. Draw each option as its own design; the engine puts one line under the question on which steps ran.",
   "When the owner has answered, end done and say what he picked.",
   "When the owner's words already pick this look and the pictures show it unchanged, do not ask again: end done and name the pick.",
-  "When the owner's words already pick this look and the pictures show it unchanged, do not ask again: end done, name the pick, and copy the owner's words that pick it, exactly, into design.pick.",
+  "When the owner's words already pick this look and the pictures show it unchanged, do not ask again: end done, name the pick, and copy the owner's words that pick it, exactly, into design\u002epick.",
   "Else: the pictures passed review and are sealed. Ask the owner which look to take or whether to approve it. Use the same pictures, unchanged: a picture changed after the review needs a new review, and the engine refuses the question."
  ],
  "design-brief\u002emd": [
@@ -507,14 +507,19 @@
   "When the review step sent the drawing back, fix every fault it named. After three failed reviews of one direction, drop it and draw a new idea under a new direction name.",
   "End with one line:",
   "RESULT: {\"status\":\"done\",\"result\":\"<what you drew>\",\"design\":{\"direction\":\"<a short name of this direction>\",\"pictures\":[\"<path of each picture>\"]}}",
-  "Read the brief the step before wrote. Draw each option as its own, clearly different direction. Design each option inside the real full page of the product, never as a cropped or separate picture. Save each picture in your worktree and do not commit it. Take each picture from the real thing (a headless browser, or the view itself): the whole page at desktop and at phone width, in real states, the state with no data included."
+  "Read the brief the step before wrote. Draw each option as its own, clearly different direction. Design each option inside the real full page of the product, never as a cropped or separate picture. Save each picture in your worktree and do not commit it. Take each picture from the real thing (a headless browser, or the view itself): the whole page at desktop and at phone width, in real states, the state with no data included.",
+  "When the review step sent the drawing back, fix every fault it named. After three failed reviews of one direction, drop it and draw a new idea under a new direction name, unless the send-back says to keep the layout the owner saw."
  ],
  "design-review\u002emd": [
   "# Design review",
   "You are a fresh reviewer: you did not draw these pictures. Read the brief and the reference board, then open each picture the drawing step named. Judge each against the brief, the design rules it names and the platform standard. Look for generic, flat, cheap, confusing or off-brand work, and for text that is cut or too small. Change nothing.",
   "End with one line. `pass` is true only when no fault is left; `reviewed` names every picture you opened, exactly as the drawing step named it.",
   "RESULT: {\"status\":\"done\",\"result\":\"<verdict in one line>\",\"design\":{\"pass\":true,\"reviewed\":[\"<path>\"],\"faults\":[\"<each fault, when pass is false>\"]}}",
-  "You are a fresh reviewer: you did not draw these pictures. Read the brief and the reference board, then open each picture the drawing step named. Open the real page too, not only the pictures. Judge the whole page against the owner's words, the brief, the design rules it names and the platform standard. Look for generic, flat, cheap, confusing or off-brand work, and for text that is cut or too small. Change nothing."
+  "You are a fresh reviewer: you did not draw these pictures. Read the brief and the reference board, then open each picture the drawing step named. Open the real page too, not only the pictures. Judge the whole page against the owner's words, the brief, the design rules it names and the platform standard. Look for generic, flat, cheap, confusing or off-brand work, and for text that is cut or too small. Change nothing.",
+  "Name every fault in this one round, over every named picture and every state, so that the next round finds nothing new. When the engine lists the faults of earlier rounds, check that each one is fixed, then look for faults the redraw caused.",
+  "Put each fault in one of two lists. `faults` blocks: the owner cannot judge the look, his words are not followed, text cannot be read, a control is missing or cannot be used, a required state is missing, or an accessibility failure. `minor` does not stop the owner from judging the look: spacing, wrapping, wording, an extra state picture.",
+  "End with one line. `pass` is true when `faults` is empty, also when `minor` is not; `reviewed` names every picture you opened, exactly as the drawing step named it.",
+  "RESULT: {\"status\":\"done\",\"result\":\"<verdict in one line>\",\"design\":{\"pass\":true,\"reviewed\":[\"<path>\"],\"faults\":[\"<each blocking fault, when pass is false>\"],\"minor\":[\"<each minor fault>\"]}}"
  ],
  "design-page-review\u002emd": [
   "# Page review",

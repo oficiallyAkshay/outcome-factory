@@ -19,6 +19,7 @@ import { streamOf } from './lanes.mjs';
 import { oldConflict, REBASE_TEXT, MERGE_TEXT } from './error-kind.mjs';
 import { placeOf } from './command-place.mjs';
 import { reEscape } from './text.mjs';
+import { sizeFields } from './image-size.mjs';
 
 // The owner's classes: only a question of one of these reaches him ('other' is settled by the engine, settleChoice below).
 // 'owner' is a call that is his by its kind: a pick of findings, a plan or report approval, keep or stop a late watch, a hand step.
@@ -144,12 +145,25 @@ export function ask(db, ticket, { text, choices = [], suggestion = null, undoabl
     const round = db.entries(ticket, 'question').length + 1;
     const follows = followsOf(db, ticket, picturesOf({ choices: typed, attachments }));
     // A plan or report gets its version, and the question and its approve choices name it (src/documents.mjs).
-    attachments = versioned(db, ticket, attachments, change);
+    attachments = versioned(db, ticket, stamped(db, attachments), change);
     ({ text, choices: typed, suggestion } = nameVersion({ text, choices: typed, suggestion }, attachments));
     if (!db.addEntry({ ticket, kind: 'question', round, body: { text: tidyQuestion(text), choices: typed, class: classOf(cls, classes), suggestion, ...(undoable === true ? { undoable: true } : {}), ...(needsOwner === true ? { needsOwner: true } : {}), evidence, attachments, ...(cap ? { cap: true } : {}), ...(watch ? { watch } : {}), ...(missed ? { missed } : {}), ...(status ? { status } : {}), ...(multi ? { multi: true } : {}), ...(picks ? { picks } : {}), ...(cause ? { cause } : {}), need: needOf(need), ...(showsDesign(typed, attachments, page, preview) ? { look: true } : {}), ...(npm?.package ? { npm } : {}), ...(asked ? { asked } : {}), ...(follows ? { follows } : {}), ...(detail ? { body: detail } : {}), ...(Array.isArray(code) && code.length ? { code } : {}), ...(Array.isArray(reports) && reports.length ? { reports: reports.slice(0, 50).map(r => String(r).slice(0, QUESTION_CHARS)) } : {}), ...(cmds.length ? { commands: cmds, where: whereOf({ commands: cmds, commandFacts }, commandEnv ?? {}) } : {}), ...(screen ? { screen } : {}), ...(approval ? { approval } : {}), ...(page?.id ? { page } : {}), ...(preview?.commit ? { preview: { commit: preview.commit } } : {}), ...(Array.isArray(changes) && changes.length ? { changes } : {}) }, key: `q:${ticket}:${round}` })) return round - 1;
     if (page?.id) pageName(db, ticket, page); // the page's readable address is kept with the question
     db.refreshStage(ticket);
     return round;
+  });
+}
+
+// The stored file of each attachment, read once now with the question (never on a read of the list): `bytes`, and `width` and `height` of a
+// picture. A file whose hash looks real and is not stored refuses the question, so nothing is announced that a page cannot load.
+const REAL_HASH = /^[0-9a-f]{64}$/;
+export function stamped(db, attachments = []) {
+  return attachments.map(a => {
+    if (!a?.hash || !REAL_HASH.test(a.hash)) return a;
+    let data = null;
+    try { data = db.blob(a.hash)?.data; } catch { /* a lost file is the same as a missing one */ }
+    if (!data) throw Object.assign(new Error(`the question is refused: its file ${a.name ?? a.hash} is not stored`), { kind: 'fatal' });
+    return { ...a, ...sizeFields(data) };
   });
 }
 

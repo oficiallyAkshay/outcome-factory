@@ -4,7 +4,7 @@
     { "id": "draw", "label": "Drawing the look", "kind": "agent", "index": "index/design-draw.md", "session": "brief", "retries": 1 },
     { "id": "review", "label": "Reviewing the drawing", "kind": "agent", "index": "index/design-review.md", "retries": 1, "description": "A fresh session: it does not follow the drawing step's session." },
     { "id": "seal", "label": "Sealing the reviewed pictures", "kind": "code", "run": "design.seal", "onFail": "draw", "maxRedo": 9,
-      "description": "A review that did not pass, or did not cover each picture, goes back to the drawing; after three failed reviews of one direction it is dropped and a new idea is drawn." },
+      "description": "A review that did not pass, or did not cover each picture, goes back to the drawing; after three failed reviews of one direction it is dropped and a new idea is drawn, unless the owner has answered a look question of the ticket." },
     { "id": "ask", "label": "Asking the owner", "kind": "agent", "index": "index/design-ask.md", "session": "draw", "retries": 1 },
     { "id": "build", "label": "Building the picked look", "kind": "agent", "index": "index/design-build.md", "session": "draw", "timeout": 7200, "retries": 1 },
     { "id": "check", "label": "Running the checks", "kind": "code", "run": "repo.check", "command": "true", "when": "github.unlanded", "onFail": "build", "maxRedo": 2,
