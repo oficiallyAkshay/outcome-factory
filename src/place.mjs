@@ -362,7 +362,7 @@ export function goOn(db, run, at, go, away = false) {
     const fresh = !db.runsOf(run.ticket).some(r => r.id === run.id);
     const t = run.ticket && at.remote && !here && !fresh && !SIDE_JOBS.has(run.job) ? db.ticket(run.ticket) : null;
     // A run that holds a place on the Production Mac or a Railway cell goes on there: only a run held here can move to an earlier place (placedAway), so its one place is that one.
-    const held = !away && t ? String(placeOf(db, run.id) ?? '') : '', heldKind = held.startsWith('burst') ? 'burst' : held === 'remote' ? 'remote' : null;
+    const heldKey = !away && t ? keyHolding(placeOf(db, run.id) ?? null) : null, heldKind = awayHost(heldKey) ? heldKey : null;
     const could = t ? (heldKind ? [heldKind] : seats(db, { remote: at.remote, total: at.total, held: at.held ?? null, caps: { local: at.localCap, remote: at.remoteCap } }).could(t, false, 0, run.id)) : null;
     if (!go()) return false;
     // The kind that took a local slot last: with one local slot the two kinds take turns (localKeep).
