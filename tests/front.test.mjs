@@ -288,3 +288,16 @@ test('a save sent by POST (an answer, a note, a stream setting) to an engine tha
     }
   } finally { release(); await r.stop(); }
 });
+
+test('a kept list read that meets a silent engine ends with the away answer and the front process stays up', async () => {
+  const r = await rig({ silentMs: 300, probeMs: 50 });
+  try {
+    const release = r.hold(); // the engine accepts the first read of a kept list and does not answer
+    const one = await call(r.port, '/api/tickets?limit=10&offset=0', { headers: auth });
+    assert.equal(one.status, 503, 'the read ends with the away answer, not a crash of the front process');
+    release();
+    let back;
+    for (let i = 0; i < 100; i++) { back = await call(r.port, '/api/tickets?limit=10&offset=0', { headers: auth }); if (back.status === 200) break; await new Promise(ok => setTimeout(ok, 50)); }
+    assert.equal(back.status, 200);
+  } finally { await r.stop(); }
+});
