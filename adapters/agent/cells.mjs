@@ -5,7 +5,7 @@ import { CELL, LIMIT, LOST, SLOT, JOB, NOROOM, NOROOM_RECHECK_MS, openBurst } fr
 import { fault, healed } from '../../src/engine-alarm.mjs';
 import { REFUSED } from '../../src/start-check.mjs';
 import { farHas } from '../../src/sheets.mjs';
-import { hostOf, keyHolding, countOf, farKey, cellsKey, cellIdOf } from '../hosts.mjs';
+import { hostOf, keptHost, homeKey, countOf, farKey, cellsKey, cellIdOf, cellMark } from '../hosts.mjs';
 
 export const placeOf = (db, id) => db.kv(`${PLACE}${id}`);
 // Is the run placed on the other machine or a burst cell now? A run on this machine has no place.
@@ -26,7 +26,7 @@ export function leaveFar(db, runId) {
 export const PLACES = ['cells', 'other', 'here'];
 export const PLACE_WORDS = { other: 'the other machine', cells: 'a Railway cell', here: 'this machine' };
 export const FAILED_AT = 'failedat:';
-export const kindOf = at => hostOf(keyHolding(at || null))?.place;
+export const kindOf = at => hostOf(keptHost(at) ?? homeKey())?.place;
 export function failedAt(db, runId) {
   if (!runId) return [];
   try { const v = db.kvJson(`${FAILED_AT}${runId}`); return Array.isArray(v) ? v : []; } catch { return []; }
@@ -186,7 +186,7 @@ export function cellStopped(db, runId, why) {
   return true;
 }
 // The keys of the runs placed on a burst cell, from one read of every place.
-const placedOn = (db, cellId) => [...db.kvPrefixed(PLACE)].filter(([, at]) => at === `burst:${cellId}`).map(([k]) => k).sort();
+const placedOn = (db, cellId) => [...db.kvPrefixed(PLACE)].filter(([, at]) => at === cellMark(cellId)).map(([k]) => k).sort();
 // Is the cell's job still open with no running run to wait for it? Then the cell is busy for good.
 export const jobLeft = (db, id, holder) => { const r = db.kvJson(`${JOB}${id}`); return r !== null && r !== holder; };
 
@@ -292,7 +292,7 @@ function fullWords(db, said) {
   const m = FULL_SAID.exec(said);
   if (!m) return 'the job service is at capacity';
   const counted = new Map(), holders = [], uncounted = new Set();
-  for (const r of db.runsIn('running')) if (keyHolding(placeOf(db, r.id)) === farKey()) counted.set(r.ticket, (counted.get(r.ticket) ?? 0) + 1);
+  for (const r of db.runsIn('running')) if (keptHost(placeOf(db, r.id)) === farKey()) counted.set(r.ticket, (counted.get(r.ticket) ?? 0) + 1);
   for (const part of (m[3] ?? '').split(', ')) {
     const [, caller, sec, stopping] = /^(\S+) (\d+)s( stopping)?$/.exec(part) ?? [];
     if (!caller) continue;

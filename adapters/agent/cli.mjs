@@ -22,7 +22,7 @@ import { needsOf, BROWSER_NEED } from '../../src/needs.mjs';
 import { findingsOf, countOf, keyOf, brief as refusedBrief, stopReason } from '../../src/refused-push.mjs';
 import { failsOnPlace, nonFastForward, pushCheckFaults, PUSHFAULTS, CELLSAVE } from './cells.mjs';
 import { cellRunner, jobSheet, remoteOf, remoteCall, isPoolShark, remoteNote, homeNote, commitNote, jobMinutes, jobThere, jobAsk, jobState, stopJob, REMOTE_GRACE, jobRepos, saveLead, dropUnfinished, picturesCommit, liftPictures, hiddenPictures, needsNote, PLACE, LEFT, RECEIVER, DIRECT, RECEIVER_DOWN, REWRITE_WHY, PUSH_BEHIND, PACKTRY, PACK_TRIES } from './remote.mjs';
-import { isAway as awayHost, keyHolding, farKey, cellIdOf } from '../hosts.mjs';
+import { isAway as awayHost, keptHost, farKey, cellIdOf } from '../hosts.mjs';
 import { pushGuard, guardBin, heldPush, addSecretNames } from './push-guard.mjs';
 import { landsLater, onlyLands, designsOnly, landTo, currentLanding, LAND_MARK, LAND_LIMIT_MS } from '../../src/landing-step.mjs';
 import { spillVars } from './public-gate.mjs';
@@ -561,7 +561,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       // counts no failed try; an app that is down tries again later. A ticket that names no app never meets the check.
       const checkIn = db?.kv && ticket?.id && runId && (signIn ?? (cfg.browser?.apps ? signInOf(db, { browser: () => cfg.browser, stateDir: stateDir }) : null));
       // A run placed on the other Mac meets the check there, with the cookies of that Mac (src/receiver-browser.mjs); this one would look with the engine Mac's.
-      const placedOther = !!far && !!db?.kv && !!runId && keyHolding(db.kv(`${PLACE}${runId}`)) === farKey();
+      const placedOther = !!far && !!db?.kv && !!runId && keptHost(db.kv(`${PLACE}${runId}`)) === farKey();
       if (checkIn && !placedOther) { const stop = await checkIn.start({ run: runId, step, ticket }); if (stop) throw stop; }
       // The newest saved entry of the ticket: the branch, the kept files and a handover come back with it (./resume.mjs).
       const note = async moved => { const text = oldHistoryLine(moved), key = `old-history:${runId}`; db?.addEntry?.({ ticket: ticket.id, kind: 'note', key, body: { text } }); };
@@ -635,7 +635,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       let at = far && db && runId ? String(db.kv(`${PLACE}${runId}`) ?? '') : '';
       // A step placed on the other machine or a Railway cell that finds, before the send, that it cannot go there: the run failed on that
       // place and goes to the next one by the rule (./cells.mjs moveOn), with no try charged. null: the run holds no place away, so the step goes on here.
-      const local = reason => (awayHost(keyHolding(at || null)) ? moveOn(db, runId, reason, far) : null);
+      const local = reason => (awayHost(keptHost(at)) ? moveOn(db, runId, reason, far) : null);
       // A run in a local slot sends its step to the job receiver of this machine (remoteSlots.receiver), as a run placed elsewhere sends
       // it there. The engine starts the step itself when only it can: the ticket or the step needs a thing by name (the signed-in browser,
       // the board data), it runs only here (a side job, a proof check, a review), it goes on in a session on this machine, its branch must be rewritten, or the receiver failed it.
@@ -652,7 +652,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       // What the agent is told each place has: the fixed names and what the machine's own sheet says now (src/sheets.mjs farHas).
       const live = far && db?.sheetRows ? { ...far, has: farHas(db, far) } : far;
       const seen = via ? { ...live, has: { ...live.has, other: [] } } : live, kindAt = via ? 'other' : kindOf(at);
-      const canSend = (!!via || awayHost(keyHolding(at || null))) && !ownOnly && limitMs(step) <= far.timeoutMin * 60_000;
+      const canSend = (!!via || awayHost(keptHost(at))) && !ownOnly && limitMs(step) <= far.timeoutMin * 60_000;
       // The facts of the try a send opens (src/tries.mjs).
       const tryFacts = () => { try { return { run: runId, step: step.id ?? '', ticket: ticket?.id ?? null, needs: [...new Set([...repoNeeds, ...needsOf(db, ticket, far && { ...far, ...placeNeeds() })])], hash: inputsHash(db, ticket) }; } catch { return { run: runId, step: step.id ?? '', ticket: ticket?.id ?? null }; } };
       // The rule files the runbook names by their place on this machine (the pins folder): filled here and sent with the job
