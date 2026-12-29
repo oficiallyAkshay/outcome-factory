@@ -91,10 +91,11 @@ test('no-dock: a foreground app among the worker\'s processes fails', () => {
   assert.equal(noDock([{ name: 'w', pid: 7, type: 'Foreground' }], [7]).ok, false);
 });
 test('no-window: a window or a changed front app fails', () => {
-  assert.equal(noWindow({ windows: 0, frontBefore: 5, frontAfter: 5 }).ok, true);
-  assert.equal(noWindow({ windows: 1, frontBefore: 5, frontAfter: 5 }).ok, false);
-  assert.equal(noWindow({ windows: 0, frontBefore: 5, frontAfter: 6 }).ok, false);
-  assert.equal(noWindow({ windows: NaN, frontBefore: 5, frontAfter: 5 }).ok, false);
+  assert.equal(noWindow({ windows: 0, frontAfter: 9, tree: [5, 6] }).ok, true); // another app in front
+  assert.equal(noWindow({ windows: 1, frontAfter: 9, tree: [5, 6] }).ok, false);
+  assert.equal(noWindow({ windows: 0, frontAfter: 6, tree: [5, 6] }).ok, false); // the worker's own process in front
+  assert.equal(noWindow({ windows: 0, frontAfter: null, tree: [5, 6] }).ok, true); // unreadable: no fault
+  assert.equal(noWindow({ windows: NaN, frontAfter: 9, tree: [5] }).ok, false);
 });
 
 const png = (w, h, pixel) => {
