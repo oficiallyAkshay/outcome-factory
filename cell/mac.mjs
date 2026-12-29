@@ -49,10 +49,30 @@ function files(dir, rel = '') {
 }
 // The files of ../src that the receiver imports: a version holds its own copy, so it starts with no checkout beside it.
 export const SHARED = ['credential-shapes.mjs', 'start-check.mjs'];
-const sharedFile = (source, f) => path.join(source, '..', 'src', f);
+// The files the browser module (src/receiver-browser.mjs) needs, read from what it imports, so a new import cannot be missed: each file of
+// its imports, as a path from the repository folder, then package.json and the schemas (a folder the code reads whole). Nothing when the
+// module is not beside the cell.
+const IMPORT = /(?:\bfrom|\bimport)\s*\(?\s*['"](\.{1,2}\/[^'"]+)['"]/g;
+export function browserFiles(source) {
+	const repo = path.join(source, '..');
+	const entry = path.join(repo, BROWSER_MODULE);
+	if (!fs.existsSync(entry)) return [];
+	const seen = new Set();
+	const walk = file => {
+		if (seen.has(file) || !fs.existsSync(file)) return;
+		seen.add(file);
+		if (file.endsWith('.mjs')) for (const m of fs.readFileSync(file, 'utf8').matchAll(IMPORT)) walk(path.resolve(path.dirname(file), m[1]));
+	};
+	walk(entry);
+	const schemas = fs.existsSync(path.join(repo, 'schemas')) ? files(path.join(repo, 'schemas')).map(f => path.join(repo, 'schemas', f)) : [];
+	return [...seen, ...schemas, path.join(repo, 'package.json')].map(f => path.relative(repo, f));
+}
+export const BROWSER_MODULE = path.join('src', 'receiver-browser.mjs');
+const sharedList = source => [...new Set([...SHARED.map(f => path.join('src', f)), ...browserFiles(source)])].sort();
+const sharedFile = (source, rel) => path.join(source, '..', rel);
 export function versionName(source) {
 	const h = createHash('sha256');
-	for (const f of SHARED) h.update(`src/${f}\0`).update(fs.readFileSync(sharedFile(source, f))).update('\0');
+	for (const f of sharedList(source)) h.update(`${f}\0`).update(fs.readFileSync(sharedFile(source, f))).update('\0');
 	for (const f of files(source)) h.update(`${f}\0`).update(fs.readFileSync(path.join(source, f))).update('\0');
 	return `${fs.readFileSync(path.join(source, 'VERSION'), 'utf8').trim()}-${h.digest('hex').slice(0, 12)}`;
 }
@@ -145,7 +165,7 @@ export function createMac({
 		const tmp = `${dir}.${pid}.tmp`;
 		fs.rmSync(tmp, { recursive: true, force: true });
 		fs.cpSync(source, path.join(tmp, 'cell'), { recursive: true, filter: f => path.basename(f) !== '.DS_Store' });
-		for (const f of SHARED) fs.cpSync(sharedFile(source, f), path.join(tmp, 'src', f));
+		for (const f of sharedList(source)) fs.cpSync(sharedFile(source, f), path.join(tmp, f));
 		fs.renameSync(tmp, dir);
 		return { name, fresh: true };
 	}
@@ -312,7 +332,7 @@ export async function serviceEnv({ root, version, env = process.env, run = exec,
 		...out,
 		PATH: [p.bin, tools.rustBin, env.PATH ?? ''].filter(Boolean).join(':'),
 		CELL_TOKEN: got[c.tokenItem], CELL_REPOS: JSON.stringify(c.repos ?? {}),
-		CELL_SHEET: JSON.stringify(c.sheet ?? {}), ...(c.browser && { CELL_BROWSER: JSON.stringify(c.browser) }), CELL_BROWSER_MODULE: fileURLToPath(new URL('../src/receiver-browser.mjs', import.meta.url)), ...(env.OF_BROWSER_CDP && { OF_BROWSER_CDP: env.OF_BROWSER_CDP }), ...(env.OF_BROWSER_ERROR && { OF_BROWSER_ERROR: env.OF_BROWSER_ERROR }), ...(c.engine?.address && { CELL_ENGINE_ADDRESS: c.engine.address }), ...(c.engine?.token && { CELL_ENGINE_TOKEN: c.engine.token }), ...(c.boardDir && { CELL_BOARD_DIR: homePath(c.boardDir, env) }), CELL_SLOTS: String(c.slots), ...(c.callSlots !== undefined && { CELL_CALL_SLOTS: String(c.callSlots) }), CELL_HOST: c.host, PORT: String(c.port), CELL_SCRATCH: p.scratch, CELL_RETIRING_DIR: path.join(p.state, 'retiring'), POOLSHARK_STATE_DIR: p.state,
+		CELL_SHEET: JSON.stringify(c.sheet ?? {}), ...(c.browser && { CELL_BROWSER: JSON.stringify(c.browser) }), CELL_BROWSER_MODULE: path.join(version, '..', BROWSER_MODULE), ...(env.OF_BROWSER_CDP && { OF_BROWSER_CDP: env.OF_BROWSER_CDP }), ...(env.OF_BROWSER_ERROR && { OF_BROWSER_ERROR: env.OF_BROWSER_ERROR }), ...(c.engine?.address && { CELL_ENGINE_ADDRESS: c.engine.address }), ...(c.engine?.token && { CELL_ENGINE_TOKEN: c.engine.token }), ...(c.boardDir && { CELL_BOARD_DIR: homePath(c.boardDir, env) }), CELL_SLOTS: String(c.slots), ...(c.callSlots !== undefined && { CELL_CALL_SLOTS: String(c.callSlots) }), CELL_HOST: c.host, PORT: String(c.port), CELL_SCRATCH: p.scratch, CELL_RETIRING_DIR: path.join(p.state, 'retiring'), POOLSHARK_STATE_DIR: p.state,
 		OP_CONNECT_HOST: c.connectHost, OP_CONNECT_TOKEN: connect, OP_VAULT: c.vault, ...(c.item && { OP_ITEM: c.item }), DISABLE_AUTOUPDATER: '1',
 		CARGO_HOME: path.join(p.scratch, 'cargo'), CARGO_TARGET_DIR: path.join(p.scratch, 'cargo-target'),
 		RUSTUP_HOME: tools.rustup ?? env.RUSTUP_HOME ?? path.join(env.HOME ?? os.homedir(), '.rustup'),
