@@ -31,3 +31,12 @@ test('the same findings give the same key in any order, and other findings anoth
   assert.equal(keyOf([a, b], 2), keyOf([b, a], 2));
   assert.notEqual(keyOf([a], 1), keyOf([b], 1));
 });
+
+// Replays a run record: the screen refused a branch whose only own text was in the NAME of a changed file. No added line held a finding,
+// so the refusal was taken for text from main, flattened uselessly and then stopped as push-screen-main-text.
+test('a private word in the name of a changed file is a finding of the branch, at line 0, and no text is shown', () => {
+  const diff = `diff --git a/docs/${SECRET}.md b/docs/${SECRET}.md\n--- /dev/null\n+++ b/docs/${SECRET}.md\n@@ -0,0 +1 @@\n+clean line\n`;
+  const found = findingsOf(diff, { words: [new RegExp(SECRET)] });
+  assert.deepEqual(found, [{ rule: 'private-words', file: `docs/${SECRET}.md`, line: 0 }]);
+  assert.deepEqual(findingsOf('diff --git a/x b/x\n--- a/x\n+++ /dev/null\n', { words: [/x/] }), [], 'a deleted file has no new name');
+});

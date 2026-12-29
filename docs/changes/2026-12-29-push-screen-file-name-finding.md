@@ -1,0 +1,1 @@
+A push the screen refuses for a private word in the name of a changed file is now told to the agent with that file, instead of being taken for text that came from main and stopping the ticket with `push-screen-main-text`.
