@@ -668,13 +668,13 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       if (notes?.reason) { const wait = local(notes.reason); why(db, runId, ticket, notes.reason); if (wait) throw wait; }
       const some = list => `${list.slice(0, 3).join(', ')}${list.length > 3 ? ', ...' : ''}`;
       // The pictures and the attached files go along in a ref of the run when its repository is private (./carried.mjs); only when
-      // they cannot (a public repository, files too large, a refused push) does the step stay on this machine as before.
+      // they cannot (attached files of a public repository, files too large, a refused push) does the step stay on this machine as before.
       let carryAt = null;
-      const toCarry = canSend && !pack?.reason && !notes?.reason && (hidden.length || unsent.length) && dir && wt && db?.kvKeys && runId && repo && cfg.closed && (carryAt = await carryTarget({ own: pushRules?.repo, closed: cfg.closed, carryRepo: cfg.carryRepo, at: remote ?? 'origin' }))
+      const toCarry = canSend && !pack?.reason && !notes?.reason && (hidden.length || unsent.length) && dir && wt && db?.kvKeys && runId && repo && cfg.closed && (carryAt = await carryTarget({ own: pushRules?.repo, closed: cfg.closed, carryRepo: cfg.carryRepo, at: remote ?? 'origin', pictures: !unsent.length }))
         ? [...hidden, ...(unsent.length ? [`${ATTACHED}/.gitignore`, ...attachmentsOf(db, ticket.id).map(f => `${ATTACHED}/${f.name}`)] : [])] : [];
       const carried = toCarry.length ? await takeAlong(db, runId, dir, wt.branch(runId, ticket?.id), toCarry, carryAt) : null;
       if (carried?.reason) { try { db.noteAct(runId, `Its files stay on this machine: ${carried.reason}`); } catch {} }
-      const shots = !canSend || pack?.reason || notes?.reason || carried?.ref ? null : hidden.length ? `its pictures (${some(hidden)}) are in this run's folder only and never reach the other machine`
+      const shots = !canSend || pack?.reason || notes?.reason || carried?.ref ? null : hidden.length && !unsent.length ? `its pictures (${some(hidden)}) are in this run's folder only and never reach the other machine`
         : unsent.length ? `its attached files (${some(unsent)}) are on this machine only and never reach the other machine` : null;
       if (shots) { const wait = local(shots); why(db, runId, ticket, shots); if (wait) throw wait; }
       const placed = canSend && !pack?.reason && !notes?.reason && !shots;
