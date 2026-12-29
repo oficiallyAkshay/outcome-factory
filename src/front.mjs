@@ -22,16 +22,16 @@ export const LOOPBACK_HOST = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
 // A header only a proxy adds: a request that carries one, or names another Host, came through a proxy.
 export const PROXY_HEADER = /^(forwarded|via|x-real-ip|x-forwarded-.+|tailscale-.+)$/;
 // The reads the front keeps: lists. A route with an :id in it is a read of one thing and is never kept.
-const KEPT = /^\/api\/(tickets|questions|runs)$/;
+const KEPT = /^\/api\/(tickets|questions|runs|lanes|next|stats|throughput|meters|cells|config)$/;
 // Open routes: no token needed (the engine decides the rest).
 const OPEN = /^\/api\/(version|blobs\/[^/]+|notes\/pictures\/[^/]+\/[^/]+)$/;
 const HOP = new Set(['connection', 'keep-alive', 'transfer-encoding', 'upgrade', 'proxy-connection', 'te', 'trailer']);
-const MAX_KEPT = 16, KEEP_UNUSED_MS = 10 * 60_000;
+const MAX_KEPT = 24, KEEP_UNUSED_MS = 10 * 60_000;
 
 const clean = h => Object.fromEntries(Object.entries(h).filter(([k]) => !HOP.has(k) && k !== 'content-length'));
 const same = (a, b) => { const x = Buffer.from(a), y = Buffer.from(b); return x.length === y.length && timingSafeEqual(x, y); };
 
-export function createFront({ socket, token, db = null, web = null, everyMs = 250, minGapMs = 250, sampleMs = 60_000, silentMs = 5000, probeMs = 1000, onReading = () => {}, log = console.error } = {}) {
+export function createFront({ socket, token, db = null, web = null, everyMs = 250, minGapMs = 250, sampleMs = 60_000, slowGapMs = 5000, silentMs = 5000, probeMs = 1000, onReading = () => {}, log = console.error } = {}) {
   const kept = new Map(); // key -> { path, status, headers, body, change, used } (ready answers, swapped in whole)
   let helper = null, saved = 0, root = null, away = 0, lastFail = 0; // away: since when the engine has not answered (0: it answers)
   let helperGone = Promise.resolve(); // settles when the helper thread has ended (and its message port with it)
@@ -77,7 +77,7 @@ export function createFront({ socket, token, db = null, web = null, everyMs = 25
   };
   const startHelper = () => {
     if (!db) return;
-    helper = new Worker(fileURLToPath(new URL('./front-helper.mjs', import.meta.url)), { workerData: { db, socket, token, everyMs, minGapMs, sampleMs } });
+    helper = new Worker(fileURLToPath(new URL('./front-helper.mjs', import.meta.url)), { workerData: { db, socket, token, everyMs, minGapMs, sampleMs, slowGapMs } });
     helper.on('message', m => { if (m.type === 'reading') { reading(m); } else if (m.type === 'ready') { const k = kept.get(m.key); if (k) kept.set(m.key, { ...k, status: m.status, headers: clean(m.headers), body: m.body, change: m.change }); } });
     helper.on('error', e => { log(`front helper: ${e.message}`); helper = null; });
     let ended;

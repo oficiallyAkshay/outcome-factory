@@ -104,7 +104,7 @@ async function serveCopy(file, lanes) {
   // a socket path must stay under 104 bytes on a Mac, so it sits in a short folder
   const sockDir = mkdtempSync('/tmp/oftr-'), sock = join(sockDir, 's'), api = createApi(db, { lanes, slots: 2, stream: { catchupMs: 50 }, token: 'trial' });
   await new Promise(r => api.listen(sock, r));
-  const front = createFront({ socket: sock, token: 'trial', db: file, everyMs: 20, minGapMs: 0, sampleMs: 0, log: () => {} });
+  const front = createFront({ socket: sock, token: 'trial', db: file, everyMs: 20, minGapMs: 0, sampleMs: 0, slowGapMs: 0, log: () => {} });
   await new Promise(r => front.listen(0, '127.0.0.1', r));
   front.start();
   return { db, lanes, sock, port: front.address().port, close: async () => { await new Promise(r => front.close(r)); await new Promise(r => api.close(r)); rmSync(sockDir, { recursive: true, force: true }); try { db.close(); } catch { /* the server closed it */ } } };

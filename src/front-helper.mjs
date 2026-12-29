@@ -11,7 +11,9 @@ import { request } from 'node:http';
 import { sleep } from './time.mjs';
 import { createSampler, readConsistent, streamParser } from './front-sample.mjs';
 
-const { db: dbPath, socket, token, everyMs = 250, minGapMs = 250, sampleMs = 60_000 } = workerData;
+const { db: dbPath, socket, token, everyMs = 250, minGapMs = 250, sampleMs = 60_000, slowGapMs = 5000 } = workerData;
+// A kept read that no change moves (a clock, a meter) is asked again at least every TIMED_MS.
+const TIMED_MS = 10_000, SLOW = /^\/api\/(meters|cells|stats|throughput|config)(\?|$)/, asked = new Map();
 let db = null, version = null, wanted = new Map(), running = false, again = false, timer = null, lastRound = 0;
 
 const version$ = () => {
@@ -44,6 +46,9 @@ async function round() {
       if (wait > 0) await sleep(wait);
       lastRound = Date.now();
       for (const [key, path] of [...wanted]) {
+        // A read that is slow and moves with the clock (meters, cells) is asked again at most every `slowGapMs`, so a busy board does not keep the engine on it.
+        if (SLOW.test(path) && Date.now() - (asked.get(key) ?? 0) < slowGapMs) continue;
+        asked.set(key, Date.now());
         const r = await ask(path);
         if (r && r.status === 200) parentPort.postMessage({ type: 'ready', key, status: r.status, headers: r.headers, body: r.body, change: Number(r.headers['x-change']) || 0 });
       }
@@ -54,12 +59,13 @@ async function round() {
 function look() {
   const v = version$();
   if (v !== null && v !== version) { const first = version === null; version = v; if (!first && wanted.size) round(); }
+  else if (wanted.size && !running && Date.now() - lastRound >= TIMED_MS) round(); // no change came, but a clock moves some answers
   timer = setTimeout(look, everyMs);
 }
 
 parentPort.on('message', m => {
-  if (m.type === 'want') { wanted.set(m.key, m.path); if (wanted.size > 16) wanted.delete(wanted.keys().next().value); round(); }
-  else if (m.type === 'drop') wanted.delete(m.key);
+  if (m.type === 'want') { wanted.set(m.key, m.path); if (wanted.size > 24) wanted.delete(wanted.keys().next().value); round(); }
+  else if (m.type === 'drop') { wanted.delete(m.key); asked.delete(m.key); }
   else if (m.type === 'wake') round();
   else if (m.type === 'stop') { clearTimeout(timer); try { db?.close(); } catch {} process.exit(0); }
 });
