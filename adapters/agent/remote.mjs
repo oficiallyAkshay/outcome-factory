@@ -89,6 +89,7 @@ export const resetOf = text => { const t = Date.parse(/resets? (?:at|on) (\d{4}-
 const KEEP = 4 * 1024 * 1024;
 // The job command names itself before its lines ('[cell] ', '[poolshark] ', '[runner] ': STEP_LINE reads the same); any name is read.
 export const BROWSER_LINES = /^\[[^\]\s]+\] browser-lines (\[.*\])\s*$/;
+export const SESSION_LINE = /^\[[^\]\s]+\] session (\{.*\})\s*$/; // the agent session the job ran in: { id, resumed?, why? } (cell/client.mjs)
 export const HELPER_LINES = /^\[[^\]\s]+\] helpers (\[.*\])\s*$/; // how each helper of the job's step ended (cell/client.mjs)
 const JOB_LINE = /\bjob ([A-Za-z0-9_-]{6,64}) is (queued|running)\b/;
 const STEP_LINE = /^(?:\[[^\]\s]+\] )?step (\S.*)$/; // with --steps: what the agent there does now, after the command's own "[<name>] " when it writes one
@@ -339,7 +340,7 @@ setInterval(() => {
 export function remoteCall(o) {
   const key = o.cmd.join('\0'), at = (o.now ?? Date.now)(), drop = new Set([...(DROPPED.get(key) ?? [])].filter(([, t]) => at - t < DROP_MS).map(([f]) => f));
   // The engine passes no key along: the machine that runs the job gives it every key of its own vault (cell/receiver/keys.mjs).
-  const call = { ...o, ...(drop.has('--steps') && { steps: false }), ...(drop.has('--caller') && { caller: undefined }), ...(drop.has('--address') && { address: undefined }) };
+  const call = { ...o, ...(drop.has('--steps') && { steps: false }), ...(drop.has('--caller') && { caller: undefined }), ...(drop.has('--address') && { address: undefined }), ...(drop.has('--session') && { session: undefined }) };
   return callOnce(call).catch(e => {
     const flag = e.refused ? optionalFlagIn(e.reason) : null;
     if (!flag || !call[OPTIONAL.get(flag)]) throw e;
@@ -398,7 +399,7 @@ export const jobRepos = ({ cmd, cwd, env, spawner, waitMs }) => runJob({ cmd, ar
 // { code, out }, or null for no answer in 30 seconds or a command that did not start. A command that does not know the verb gives a
 // code other than 0 or no JSON line, and the engine composes the sheet (src/sheets.mjs).
 export const jobSheet = ({ cmd, host, cwd, env, spawner, waitMs }) => runJob({ cmd, args: ['sheet', ...(host ? ['--host', host] : [])], cwd, env, spawner, waitMs });
-const OPTIONAL = new Map([['--steps', 'steps'], ['--caller', 'caller'], ['--address', 'address']]); // flag: the call's field that adds it
+const OPTIONAL = new Map([['--steps', 'steps'], ['--caller', 'caller'], ['--address', 'address'], ['--session', 'session']]); // flag: the call's field that adds it
 // The command line: the OPTIONAL flags it refused, each with the time it did. A refusal lasts DROP_MS, then the flag is tried again:
 // one refusal (a job service being deployed with an older version) never keeps the live steps off every later job for good.
 const DROPPED = new Map();
@@ -407,7 +408,7 @@ const UNKNOWN_FLAG = /unknown (?:argument|option|flag)s?:?\s*['"`]?(--[A-Za-z][\
 // The OPTIONAL flag a refusal names as an unknown argument, or null: such a refusal is the command's, never the ticket's.
 export const optionalFlagIn = reason => { const flag = UNKNOWN_FLAG.exec(String(reason ?? ''))?.[1]; return OPTIONAL.has(flag) ? flag : null; };
 
-function callOnce({ cmd, guarded = false, cwd, repo, address, branch, prompt, model, timeoutMs, timeoutMin = 120, stopWaitMs, permissionMode, caller, host, needs, steps = false, signal, onNote, onSession, onBrowserLines, helpers, onHelpers, env = process.env, grace = REMOTE_GRACE, spawner = spawn, vars }) {
+function callOnce({ cmd, guarded = false, cwd, repo, address, branch, prompt, model, timeoutMs, timeoutMin = 120, stopWaitMs, permissionMode, caller, host, needs, steps = false, signal, onNote, onSession, onBrowserLines, helpers, onHelpers, session: goesOn, onAgentSession, env = process.env, grace = REMOTE_GRACE, spawner = spawn, vars }) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(Object.assign(new Error(`${cmd[0]} aborted`), { aborted: true }));
     const minutes = jobMinutes(timeoutMs, timeoutMin);
@@ -419,6 +420,8 @@ function callOnce({ cmd, guarded = false, cwd, repo, address, branch, prompt, mo
     const dir = mkdtempSync(join(tmpdir(), 'of-remote-')), idFile = join(dir, 'job');
     // The helpers of the step go in a file. A command that refuses them refuses the call: never sent again without them.
     if (helpers) { const file = join(dir, 'helpers.json'); writeFileSync(file, JSON.stringify(helpers), { mode: 0o600 }); args.push('--helpers', file); }
+    // The session the job goes on in ({ id, prompt }): the machine there falls back to the whole prompt by itself.
+    if (goesOn) { const file = join(dir, 'session.json'); writeFileSync(file, JSON.stringify(goesOn), { mode: 0o600 }); args.push('--session', file); }
     let child, guard, unwatch, out = '', err = '', id = null, settled = false, timer;
     const tidy = () => { clearTimeout(timer); signal?.removeEventListener('abort', onAbort); try { guard?.kill('SIGKILL'); } catch {} unwatch?.(); rmSync(dir, { recursive: true, force: true }); };
     const settle = (fn, v) => { if (settled) return; settled = true; tidy(); fn(v); };
@@ -453,6 +456,8 @@ function callOnce({ cmd, guarded = false, cwd, repo, address, branch, prompt, mo
         // The lines a job wrote in browser-runs.jsonl on the other Mac, sent back with its answer (cell/client.mjs): the engine writes them in its own.
         const b = BROWSER_LINES.exec(l);
         if (b) { try { onBrowserLines?.(JSON.parse(b[1])); } catch {} continue; }
+        const g = SESSION_LINE.exec(l);
+        if (g) { try { onAgentSession?.(JSON.parse(g[1])); } catch {} continue; }
         const h = HELPER_LINES.exec(l);
         if (h) { try { onHelpers?.(JSON.parse(h[1])); } catch {} continue; }
         const m = JOB_LINE.exec(l);
@@ -473,7 +478,7 @@ function callOnce({ cmd, guarded = false, cwd, repo, address, branch, prompt, mo
       // The last line the command wrote has no newline when the job ends at once: it is a line too.
       if (line) { const l = line; line = ''; read([l]); }
       // The reason is the command's first line (a call it does not accept) or its last (no room): both are kept.
-      const lines = err.trim().split('\n').map(l => l.trim()).filter(l => l && !NODE_WARNING.test(l) && !JOB_LINE.test(l) && !HELPER_LINES.test(l) && !(steps && STEP_LINE.test(l))).map(serviceFirst);
+      const lines = err.trim().split('\n').map(l => l.trim()).filter(l => l && !NODE_WARNING.test(l) && !JOB_LINE.test(l) && !HELPER_LINES.test(l) && !SESSION_LINE.test(l) && !(steps && STEP_LINE.test(l))).map(serviceFirst);
       const told = lines.some(l => !LANE_LINE.test(l)) ? lines.filter(l => !LANE_LINE.test(l)) : lines;
       const said = [...new Set([told[0], told.at(-1)].filter(Boolean))].join(' | ').slice(0, 600);
       if (code === 0) return settle(resolve, out);

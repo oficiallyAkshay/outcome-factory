@@ -8,7 +8,12 @@ Helpers draw only the first drawing of two screens or more, and a dropped direct
 
 ## One working session
 
-One agent session writes the brief, draws, fixes, asks, builds and lands. So a fix reads nothing again. When that session cannot continue, for example on another machine, a new session starts with a short note of where the work stands.
+One agent session writes the brief, draws, fixes, asks, builds and lands. So a fix reads nothing again. It does so on every machine: the engine's own, the other machine and a Railway cell.
+
+- The engine keeps the session's id with the machine that holds it. It asks for the session only while the run is on that machine.
+- A job on another machine carries two texts: the few new words for the session, and the whole prompt with a short note of where the work stands. The machine tries the session first.
+- When the session cannot go on there, the same job starts a new one with the whole prompt. This happens when the session is gone or the Pool Shark there does not know `--resume`. The run's `resumed` entry holds the reason.
+- When the run moved to another machine, a new session starts with the whole prompt.
 
 `review`, `final` and `match` judge the work. Each one is a fresh session every time.
 

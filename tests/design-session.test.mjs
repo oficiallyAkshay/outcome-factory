@@ -1,6 +1,7 @@
 // One working session does all the work of a design run: a failed review, a restart, an answer and a look change go on in it, and each
 // judge starts its own (src/runner.mjs, adapters/agent/cli.mjs, docs/design/parallel-design-runs.md). The shipped runbook, the real
 // agent adapter and a fake claude that keeps its session ids.
+import { OTHER } from '../src/tries.mjs';
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -241,7 +242,7 @@ test('the words of a send-back fit: a refusal redoes nothing, news goes on', () 
 });
 
 // A repository with an origin, and a stand-in job runner that keeps what it was sent.
-function placed({ place = null, receiver = false } = {}) {
+function placed({ place = null, receiver = false, answers = {}, older = false } = {}) {
   const sh = (cwd, ...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', '-c', 'commit.gpgsign=false', ...a], { cwd, encoding: 'utf8' });
   const root = tmp(), origin = join(root, 'origin.git'), repo = join(root, 'repo'), log = join(root, 'log.txt'), runner = join(root, 'runner.mjs');
   sh(root, 'init', '-q', '--bare', '-b', 'main', origin);
@@ -249,7 +250,12 @@ function placed({ place = null, receiver = false } = {}) {
   writeFileSync(join(repo, '.gitignore'), '.report/\n'); sh(repo, 'add', '.'); sh(repo, 'commit', '-q', '-m', 'first'); sh(repo, 'push', '-q', 'origin', 'HEAD:main');
   writeFileSync(log, '');
   writeFileSync(runner, `import { readFileSync, writeFileSync } from 'node:fs';
-writeFileSync(${JSON.stringify(log)}, readFileSync(0, 'utf8'));
+const a = process.argv.slice(2), i = a.indexOf('--session'), prompt = readFileSync(0, 'utf8');
+if (${older} && i >= 0) { process.stderr.write('[cell] unknown argument --session\\n'); process.exit(2); }
+writeFileSync(${JSON.stringify(log)}, prompt);
+writeFileSync(${JSON.stringify(`${log}.session`)}, i < 0 ? 'null' : readFileSync(a[i + 1], 'utf8'));
+const said = ${JSON.stringify(answers)};
+if (said.id) process.stderr.write('[cell] session ' + JSON.stringify(said) + '\\n');
 process.stdout.write(${JSON.stringify(`${line(DRAW)}\n`)});
 `);
   const db = open(':memory:');
@@ -265,8 +271,8 @@ process.stdout.write(${JSON.stringify(`${line(DRAW)}\n`)});
   const command = [process.execPath, runner];
   const agent = cliAgent({ repo, worktrees: join(root, 'wt'), base: 'origin/main', run, git: run, closed: async () => true, pushRules: { repo: 'o/r' },
     remoteSlots: { cmd: command, slots: 1, repos: ['repo'], ...(receiver && { receiver: { cmd: command } }) } });
-  const go = (id, runbook = RUNBOOK) => agent.run({ db, run: 'D#1', runbook, step: { id, kind: 'agent' }, ticket: db.ticket('D'), outputs: { brief: { result: 'r', design: BRIEF } }, ...(id === 'draw' && { follows: 'S1' }) });
-  return { db, go, here, sent: () => readFileSync(log, 'utf8') };
+  const go = (id, runbook = RUNBOOK, more = null) => agent.run({ db, run: 'D#1', runbook, step: { id, kind: 'agent' }, ticket: db.ticket('D'), outputs: { brief: { result: 'r', design: BRIEF } }, ...(more ?? (id === 'draw' && { follows: 'S1' })) });
+  return { db, go, here, sent: () => readFileSync(log, 'utf8'), session: () => JSON.parse(readFileSync(`${log}.session`, 'utf8')) };
 }
 
 test('a run on another machine keeps its place, and its record says why the session is new', async () => {
@@ -276,7 +282,63 @@ test('a run on another machine keeps its place, and its record says why the sess
   assert.match(w.sent(), /An earlier session did the work of this design run so far/);
   const [e, ...more] = w.db.entries('D', 'resumed').map(x => x.body);
   assert.deepEqual(more, []);
-  assert.deepEqual([e.how, e.session, e.why], ['new session', 'S1', 'the step runs on another machine']);
+  assert.deepEqual([e.how, e.session, e.why], ['new session', 'S1', 'the session is on another machine: the engine\'s own']);
+  assert.equal(w.session(), null, 'a session of this machine is never asked for on another');
+});
+
+// The draw step answered on the other machine in session S1; its review failed.
+const failedThere = (w, place = OTHER) => {
+  w.db.addEntry({ ticket: 'D', kind: 'proof', key: 'proof:D#1:draw:S1', body: { run: 'D#1', step: 'draw', sessionId: 'S1', place } });
+  w.db.addEntry({ ticket: 'D', kind: 'instruction', key: 'redo:D#1:design/judged:1', body: { text: 'The date is cut off.' } });
+};
+const redraw = w => w.go('draw', RUNBOOK, { resume: 'S1', goesOn: true, instructions: ['The date is cut off.'] });
+
+test('a failed review on another machine goes on in the same session there, with only the faults', async () => {
+  const w = placed({ place: 'remote', answers: { id: 'S1', resumed: true } });
+  failedThere(w);
+  const out = await redraw(w);
+  const s = w.session();
+  assert.equal(s.id, 'S1');
+  assert.match(s.prompt, /The date is cut off/);
+  assert.match(s.prompt, /new checkout of the same branch/);
+  assert.doesNotMatch(s.prompt, /Work on ticket D|An earlier session did the work/);
+  assert.match(w.sent(), /Work on ticket D/, 'the whole prompt goes along for the case that the session is gone');
+  assert.match(w.sent(), /An earlier session did the work of this design run so far/);
+  assert.deepEqual([out.proof.sessionId, out.proof.place], ['S1', OTHER]);
+  assert.deepEqual(w.db.entries('D', 'resumed'), []);
+});
+
+test('a session that is gone there is replaced in the same job, and the record says why', async () => {
+  const w = placed({ place: 'remote', answers: { id: 'S2', resumed: false, why: 'No conversation found' } });
+  failedThere(w);
+  const out = await redraw(w);
+  assert.deepEqual([out.proof.sessionId, out.proof.place], ['S2', OTHER]);
+  const [e, ...more] = w.db.entries('D', 'resumed').map(x => x.body);
+  assert.deepEqual(more, []);
+  assert.deepEqual([e.how, e.session, e.why], ['new session', 'S1', 'the session did not start: No conversation found']);
+});
+
+test('an older job service still takes the job, with the whole prompt', async () => {
+  const w = placed({ place: 'remote', older: true });
+  failedThere(w);
+  await redraw(w);
+  assert.equal(w.session(), null);
+  assert.match(w.sent(), /Work on ticket D/);
+  assert.match(w.db.entries('D', 'resumed')[0].body.why, /does not go on in a session/);
+});
+
+test('a session of another machine is not used after the run moved, there or here', async () => {
+  const moved = placed({ place: 'remote' });
+  failedThere(moved, 'cell 3');
+  await redraw(moved);
+  assert.equal(moved.session(), null);
+  assert.match(moved.db.entries('D', 'resumed')[0].body.why, /the session is on another machine: cell 3/);
+  const home = placed();
+  failedThere(home);
+  await redraw(home);
+  assert.equal(home.here.length, 1);
+  assert.match(home.here[0], /Work on ticket D/);
+  assert.match(home.db.entries('D', 'resumed')[0].body.why, new RegExp(`the session is on another machine: ${OTHER}`));
 });
 
 test('a working step of a design run stays out of the job receiver of this machine, and any other step may go there', async () => {

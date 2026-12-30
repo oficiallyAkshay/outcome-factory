@@ -41,7 +41,7 @@ const NEEDS = ['os', 'repos', 'minutes', 'browser', 'board', 'rewrite', 'vault',
 // What a sheet may add (src/needs.mjs SHEET_EXTRA): whether it reaches the live engine, whether the desktop app is there, why it lacks a thing,
 // and the state of its configuration repositories.
 const EXTRA = ['engine', 'app', 'lacks', 'config'];
-const VALUES = { '--kind': 'kind', '--repo': 'repo', '--address': 'address', '--branch': 'branch', '--timeout': 'timeout', '--permission-mode': 'permissionMode', '--model': 'model', '--caller': 'caller', '--host': 'host', '--needs': 'needs', '--helpers': 'helpers' };
+const VALUES = { '--kind': 'kind', '--repo': 'repo', '--address': 'address', '--branch': 'branch', '--timeout': 'timeout', '--permission-mode': 'permissionMode', '--model': 'model', '--caller': 'caller', '--host': 'host', '--needs': 'needs', '--session': 'session', '--helpers': 'helpers' };
 
 // ---- A brief that names a push to another branch is refused (only commands are read, never prose or quoted text). ----
 const PUSH_RE = /\bgit\s+push\b/;
@@ -206,6 +206,13 @@ export async function main(argv, { env = process.env, fetch = globalThis.fetch, 
     const fault = fanFault(fan);
     if (fault) return end(EXIT.USAGE, `--helpers: ${fault}`);
   }
+  // The session the job goes on in and its words there, beside the whole prompt. A receiver from before it ignores the field and runs the prompt.
+  let session = null;
+  if (o.session !== undefined) {
+    try { session = JSON.parse(readFileSync(o.session, 'utf8')); } catch { return end(EXIT.USAGE, '--session names a file that could not be read as JSON'); }
+    const elsewhere = otherBranchPush(String(session?.prompt ?? ''), o.branch);
+    if (elsewhere) return end(EXIT.USAGE, elsewhere);
+  }
   if (!token) return end(EXIT.NOT_TAKEN, 'the cell token is not set (CELL_TOKEN), so the job was not sent');
 
   const ask = service(o.host, token, fetch);
@@ -220,7 +227,7 @@ export async function main(argv, { env = process.env, fetch = globalThis.fetch, 
   }
   let id = randomBytes(6).toString('hex');
   const body = { protocol: 1, jobId: id, kind: o.kind, prompt, detach: true, repo: o.repo, ...(o.address && { address: o.address }), branch: o.branch, timeoutMin: minutes,
-    ...(o.permissionMode && { permissionMode: o.permissionMode }), ...(o.model && { model: o.model }), ...(o.caller && { caller: o.caller }), ...(o.needs && { needs: o.needs }), ...(o.steps && { steps: true }), ...(fan && { fan }), ...(browserOf(env) && { browser: browserOf(env) }), ...(list && { words: { sha256: list.sha256 } }), ...((env.OF_LIMITER_URL && env.OF_LIMITER_TOKEN) || env.OF_LIMITER_OFF === '1' ? { limiter: { ...(env.OF_LIMITER_URL && env.OF_LIMITER_TOKEN && { url: env.OF_LIMITER_URL, token: env.OF_LIMITER_TOKEN }), ...(env.OF_LIMITER_OFF === '1' && { off: true }) } } : {}) };
+    ...(o.permissionMode && { permissionMode: o.permissionMode }), ...(o.model && { model: o.model }), ...(o.caller && { caller: o.caller }), ...(o.needs && { needs: o.needs }), ...(o.steps && { steps: true }), ...(session && { session }), ...(fan && { fan }), ...(browserOf(env) && { browser: browserOf(env) }), ...(list && { words: { sha256: list.sha256 } }), ...((env.OF_LIMITER_URL && env.OF_LIMITER_TOKEN) || env.OF_LIMITER_OFF === '1' ? { limiter: { ...(env.OF_LIMITER_URL && env.OF_LIMITER_TOKEN && { url: env.OF_LIMITER_URL, token: env.OF_LIMITER_TOKEN }), ...(env.OF_LIMITER_OFF === '1' && { off: true }) } } : {}) };
   if (receiver) remember(env, id, o.host); // the id is ours: a stop during the send still finds the job
 
   const refused = `the job service rejected the job`;
@@ -284,6 +291,7 @@ export async function main(argv, { env = process.env, fetch = globalThis.fetch, 
       steps(j.steps);
       if (Array.isArray(j.browserLines) && j.browserLines.length) say(`browser-lines ${JSON.stringify(j.browserLines)}`);
       if (Array.isArray(j.helpers) && j.helpers.length) say(`helpers ${JSON.stringify(j.helpers)}`);
+      if (j.session) say(`session ${JSON.stringify(j.session)}`);
       if (a.status === 200 && j.exitCode === 0) { stdout(`${typeof j.result === 'string' ? j.result : ''}\n`); return EXIT.OK; }
       const reason = oneLine(j.reason ?? j.error).replace(/^the job ran past its timeout/, 'timed out').slice(0, 2000);
       if (j.exitCode === 3) return end(EXIT.NOT_TAKEN, `the job service has no lane with room${reason ? ` (${reason})` : ''}`);

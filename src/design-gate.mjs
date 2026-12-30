@@ -37,9 +37,12 @@ const WORKING = new Set(['brief', 'draw', 'ask', 'build', 'land']);
 export const worksOn = (runbook, step) => isDesign(runbook) && WORKING.has(step);
 export const judgesOn = (runbook, step) => isDesign(runbook) && ['review', 'final', 'match'].includes(step);
 // The working session of a design run: the one its newest working step answered from, or null.
-export function workSession(db, ticket, run) {
+export const workSession = (db, ticket, run) => workProof(db, ticket, run)?.sessionId ?? null;
+// The machine that holds it: a Railway cell or the other machine by name (src/tries.mjs machineOf), or null for this one.
+export const workPlace = (db, ticket, run) => workProof(db, ticket, run)?.place ?? null;
+function workProof(db, ticket, run) {
   const e = db.entries(ticket, 'proof').findLast(x => [...WORKING].some(s => x.key.startsWith(`proof:${run}:${s}:`)) && typeof x.body?.sessionId === 'string' && x.body.sessionId);
-  return e?.body.sessionId ?? null;
+  return e?.body ?? null;
 }
 // The failed reviews of a run, oldest first (the bodies of its `design-fail:` notes).
 export const failedReviews = (db, run, ticket) => db.entries(ticket, 'note').filter(e => String(e.key).startsWith(`design-fail:${run}:`)).map(e => e.body);

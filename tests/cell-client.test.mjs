@@ -420,3 +420,18 @@ test('a push command whose code span closes on its own line names the job branch
 	for (const end of ['`', '`.', '`,']) assert.equal(otherBranchPush(`Save the work with \`git add -A &&\ngit push origin HEAD:of/b-1${end}`, 'of/b-1'), null, end);
 	assert.match(otherBranchPush('git push origin HEAD:of/b-2`', 'of/b-1'), /push to branch of\/b-2, but/);
 });
+
+test('the session a job goes on in is sent beside the whole prompt, and the answer names the session it ran in', async () => {
+  const s = await standIn(), dir = tmp(), file = join(dir, 'session.json'), session = { id: 'aaaaaaaa-0000-4000-8000-000000000001', prompt: 'the faults' };
+  takes(s, done({ exitCode: 0, result: 'ok', session: { id: session.id, resumed: true } }));
+  try {
+    writeFileSync(file, JSON.stringify(session));
+    const r = await client(s, ['--session', file]);
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual([posts(s)[0].body.prompt, posts(s)[0].body.session], ['do the work', session]);
+    assert.match(r.err, /^\[cell\] session \{"id":"aaaaaaaa-0000-4000-8000-000000000001","resumed":true\}$/m);
+    writeFileSync(file, 'no json');
+    assert.equal((await client(s, ['--session', file])).code, 2);
+    assert.equal(posts(s).length, 1);
+  } finally { await s.close(); }
+});
