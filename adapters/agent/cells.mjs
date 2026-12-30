@@ -22,10 +22,25 @@ export function leaveFar(db, runId) {
 // hold neither. Nothing about what a ticket needs or what a place has is read: a place that cannot do the work fails the run there, and
 // the run goes to the next place. A place that is full or down is no failure: the run waits for it.
 // failedat:<run id> = [{ at, why }]: the places this run failed on, in order. It dies with the run (src/place.mjs cells). Nothing is
-// kept on the ticket, so the ticket's next run is placed from the start.
+// kept on the ticket, except musthere:<ticket> (a rewritten branch needs this machine: the next run is placed here at once).
 export const PLACES = ['cells', 'other', 'here'];
 export const PLACE_WORDS = { other: 'the other machine', cells: 'a Railway cell', here: 'this machine' };
 export const FAILED_AT = 'failedat:';
+const MUST_HERE_RULES = [
+  ['pictures-stay-here', /outbound screen|only this machine holds|pictures? .*\.report|\.report .*(only|stay)/i],
+  ['branch-rewritten', /rewr(ote|itten|ites?)\b.*branch|branch.*\brewr|force[- ]push/i],
+  ['browser-signed-out', /browser-signed-out|browser.*signed out|signed out.*browser/i],
+];
+export const needsHere = why => { const t = String(why ?? ''); return MUST_HERE_RULES.find(([, re]) => re.test(t))?.[0] ?? null; };
+export const MUST_HERE_TTL_MS = 6 * 3_600_000;
+export const MUST_HERE = 'musthere:'; // musthere:<ticket id> = { reason, at }: the ticket's branch needs this machine, whatever run is next
+export const mustHereOf = (db, runId) => {
+  const ticket = runId ? db.run(runId)?.ticket : null;
+  const own = failedAt(db, runId).map(f => needsHere(f.why)).find(Boolean);
+  if (own) return own;
+  if (!ticket) return null;
+  try { const m = db.kvJson(`${MUST_HERE}${ticket}`); return m && db.now() - m.at < MUST_HERE_TTL_MS ? m.reason : null; } catch { return null; }
+};
 export const kindOf = at => hostOf(keptHost(at) ?? homeKey())?.place;
 export function failedAt(db, runId) {
   if (!runId) return [];
@@ -84,6 +99,7 @@ function untried(db, runId, remote) {
 // run may go reads this; only moveOn asks whether a place is left after another failure (untried).
 export function placesLeft(db, runId, remote) {
   noteLifts(db, runId, remote);
+  if (mustHereOf(db, runId) === 'branch-rewritten') return ['here'];
   const left = untried(db, runId, remote);
   return left.length ? left : ['here'];
 }
@@ -102,6 +118,8 @@ export function failPlace(db, runId, why, remote = undefined, { at = kindOf(plac
   const names = needs.map(String), before = all.find(f => f.at === at), has = remote && at !== 'here' ? farHas(db, remote)[at] ?? [] : [];
   const held = names.filter(x => has.includes(x)), times = names.length && before?.needs?.join() === names.join() ? (before.times ?? 1) + 1 : 1;
   db.kvJson(`${FAILED_AT}${runId}`, [...was, { at, why: String(why ?? 'no reason given').slice(0, 300), ...(names.length ? { needs: names, when: db.now(), times, ...(held.length ? { held } : {}) } : {}), ...(local ? { local: true, n } : {}), ...(config ? { config: true } : {}), ...(head ? { head: String(head) } : {}), ...(screened ? { screened: true } : {}) }]);
+  const must = !config && needsHere(why), tk = db.run(runId)?.ticket;
+  if (must === 'branch-rewritten' && tk) db.kvJson(`${MUST_HERE}${tk}`, { reason: must, at: db.now() });
   leaveFar(db, runId);
   if (moved) db.kv(`${MOVED}${runId}`, db.now());
   return remote === undefined ? ['here'] : untried(db, runId, remote);
