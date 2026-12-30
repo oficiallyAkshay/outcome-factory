@@ -23,7 +23,7 @@ import { LIMIT, stopBurst, startBurst, openBurst } from './burst.mjs';
 import { crossingOf } from './ring.mjs';
 import { setBlockers } from './old-links.mjs';
 import { layoutOf, listed, ranked, modeOf, nameOf, MODES } from './lanes.mjs';
-import { readLayout, writeItem } from './layout.mjs';
+import { layoutSaver } from './layout.mjs';
 import { retryRefused } from './refused-call.mjs';
 import { createHooks, trackerHealth, readRaw, readBytes } from './intake.mjs';
 import { attach as attachFile, MAX_BYTES as ATTACH_BYTES } from './attachments.mjs';
@@ -350,6 +350,7 @@ function parseUrl(target) {
 // window counts a save over 1 s as a miss. At 800 ms a live save with a slow tracker answered in 810 to 860 ms on the live-size board
 // with 8 jobs, and any stall of 150 ms in a pass pushed it over. A tracker that refuses inside this wait still answers 502.
 export const SAVE_WAIT_MS = 150;
+export const SAVE_TRY_MS = 50; // a request's own try for the write lock before it queues the write or leaves it to the next tick
 export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, pools = [], laneOrder = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], proxy = {}, tailscaleRun = null, pageServer = null, pushFetch = undefined, hooks: hookOpts, repos = null, agent = null, log = console.error, jobs = [], outcomeJob = undefined, tools = integrations(), stream = {}, changes = null, light = null, limits = {}, chatContract = () => null, paused = () => false, onSettings = () => {}, updates = null, githubFor = null, npmSetup = null, commandRun = null, proofCtx = {}, pressLimit = undefined, tracker: trackerOpt = null, rules = {}, browserApps = [], designApps = () => null, meters = {}, guard = {}, impactReaders = null, windowTimes = null, reportCommands = {}, caller: callerRaw = callerOf, machine = createMeters({ config: meters, guard, base: configFile ? dirname(resolve(configFile)) : process.cwd() }) } = {}) {
   // An engine passes the memory it holds (the pause, the layout, the agent, the updater, the meters); a process with only the database passes none.
   // Either way every answer below reads these facts from the record (src/engine-facts.mjs): the engine writes the record before it answers.
@@ -384,7 +385,14 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
   };
   // A preview of a site at a question's commit (src/preview.mjs): its command comes from the repository settings only.
   const previews = createPreviews({ repos, ticketRepo: id => db.ticket(id)?.repo ?? null, answered: (t, r) => db.entries(t, 'answer').some(e => e.round === r), hot: async () => (await machine.read().catch(() => ({}))).thermal?.state === 'hot', log });
-  const publish = part => { const was = facts().paused; if (writeFacts(db, part) && facts().paused !== was) watcher.config(); };
+  // A request writes the facts only when they changed, and never waits on the write lock for it: when a job holds the lock the write is
+  // skipped (the next request or tick writes it), so no save waits the full busy time before its own route runs.
+  const publish = part => {
+    const was = facts().paused;
+    let wrote = false;
+    try { wrote = db.busyFor(SAVE_TRY_MS, () => writeFacts(db, part)); } catch (e) { if (!/locked|busy/i.test(e?.message ?? '')) throw e; }
+    if (wrote && facts().paused !== was) watcher.config();
+  };
   // The facts that change with no request: written at each request of an engine, after each of its ticks, and when the pause moves.
   const syncEngine = () => { if (live) publish({ paused: paused() || false, layout: L, order, remote: agent?.remoteSlots ?? null, burst: agent?.burst ?? null, previews: previews.views() }); };
   const loadFacts = () => { const f = facts(); if (!live && f.layout) { L = f.layout; order = f.order ?? []; } };
@@ -679,8 +687,9 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
 
   const streamOf = id => { if (!L.lanes.some(l => l.id === id)) throw httpError(404, 'no work stream'); return id; };
   // One layout item written or taken away; only an accepted write sends `layout` on the stream (a refusal throws first).
+  const layouts = layoutSaver(db, { log });
   const writeLayout = ({ id, kind, item }, value) => {
-    const out = { stream: streamOf(id), ...writeItem(db, id, kind, item, value) };
+    const out = { stream: streamOf(id), ...layouts.write(id, kind, item, value) };
     watcher.layout(id);
     return out;
   };
@@ -1621,7 +1630,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     } },
     // A work stream graph's display layout (src/layout.mjs): read whole, written one card, frame or note at a time. A write that breaks a
     // frame rule is 409 layout_refused, carrying the stored layout for the client to load.
-    { method: 'GET', path: '/api/streams/:id/layout', handler: ({ params, res }) => json(res, 200, { stream: streamOf(params.id), ...readLayout(db, params.id) }) },
+    { method: 'GET', path: '/api/streams/:id/layout', handler: ({ params, res }) => json(res, 200, { stream: streamOf(params.id), ...layouts.read(params.id) }) },
     { method: 'PUT', path: '/api/streams/:id/layout/:kind/:item', handler: async ({ params, req, res }) => {
       const item = await body(req);
       json(res, 200, writeLayout(params, item));
