@@ -26,12 +26,11 @@ export function leaveFar(db, runId) {
 export const PLACES = ['cells', 'other', 'here'];
 export const PLACE_WORDS = { other: 'the other machine', cells: 'a Railway cell', here: 'this machine' };
 export const FAILED_AT = 'failedat:';
+// Only a step that says it needs this machine is pinned here. Local pictures and files, a rewritten branch, a push to the branch the brief
+// names, a lost run folder and a browser fault are no pin: they are run-local faults or launch faults (runLocalFault, LAUNCH_FAULT), so
+// the run is tried again on a remote place first and reaches this machine only after it failed there for good.
 const MUST_HERE_RULES = [
-  ['pictures-stay-here', /outbound screen|only this machine holds|pictures? .*\.report|\.report .*(only|stay)|pictures?\b[^.]*\b(never reach|sit in|only in)[^.]*\bfolder|attached files?\b[^\n]*\bon this machine only/i],
-  ['run-folder-lost', /could not be folded[^.]*cannot change to|cannot change to[^\n]*\/wt\//i],
-  ['branch-rewritten', /rewr(ote|itten|ites?)\b.*branch|branch.*\brewr|force[- ]push/i],
-  ['browser-signed-out', /browser-signed-out|browser.*signed out|signed out.*browser/i],
-  ['browser-down', /browser-down|owner-chrome-pid-changed/i],
+  ['needs-this-machine', /needs[- ]this[- ]machine/i],
 ];
 export const needsHere = why => { const t = String(why ?? ''); return MUST_HERE_RULES.find(([, re]) => re.test(t))?.[0] ?? null; };
 export const MUST_HERE_TTL_MS = 6 * 3_600_000;
@@ -51,7 +50,7 @@ export function failedAt(db, runId) {
 // A fault of the run itself, not of the place: its pictures or files sit in that run's folder only, or it needed the live engine. It says
 // nothing about whether the place can host the ticket, so a place that gave it counts as failed only from its second such fault (a run
 // that keeps failing the same way there is not sent back for ever).
-export const runLocalFault = why => /pictures?\b[^.]*\b(never reach|sit in|only in)|\b(attached )?files?\b[^.]*\b(sit|left|stay)\b[^.]*\b(run'?s? )?folder|\blive engine\b/i.test(String(why ?? ''));
+export const runLocalFault = why => /pictures?\b[^.]*\b(never reach|sit in|only in)|\b(attached )?files?\b[^.]*\b(sit|left|stay)\b[^.]*\b(run'?s? )?folder|\blive engine\b|outbound screen|only this machine holds|attached files?\b[^\n]*\bon this machine only|could not be folded[^.]*cannot change to|cannot change to[^\n]*\/wt\/|branch is rewritten|rewr(ote|itten)\b[^.]*\bbranch|push to (a|the) branch other than|browser-signed-out|browser[^.]*signed out/i.test(String(why ?? ''));
 // A refusal that named a lack (`needs`) ends once the report of that place holds every name (farHas in the sheets module: the newest
 // sheet and the settings, a stale build left out): the run is offered to the place again. No remote given: the report is not known here.
 // A name the place already held when it refused (`held`: its report said browser: true, but for another site) is no lack the report can
@@ -59,7 +58,7 @@ export const runLocalFault = why => /pictures?\b[^.]*\b(never reach|sit in|only 
 const lackOver = (db, { at: place, needs, held, times }, remote) => !!remote && place !== 'here' && Array.isArray(needs) && needs.length > 0 && !(held?.length) && !(times >= 2) && needs.every(n => (farHas(db, remote)[place] ?? []).includes(n));
 // A launch fault: the place took no job (its job service was restarting, unreachable or full). It says nothing about whether the place can
 // host the step, so it never pins a run away from that place: the run is offered the place again after a short wait.
-export const LAUNCH_FAULT = /took no job|restarting|unreachable|ECONN(REFUSED|RESET)|temporarily unavailable/i;
+export const LAUNCH_FAULT = /browser-down|owner-chrome-pid-changed|took no job|restarting|unreachable|ECONN(REFUSED|RESET)|temporarily unavailable/i;
 export const isLaunchFault = (f, why = f?.why) => (f?.at ?? 'other') !== 'here' && LAUNCH_FAULT.test(String(why ?? ''));
 export const LAUNCH_RETRY_MS = 30_000;
 // The case of each refusal that was lifted (src/place.mjs asks placesLeft): lifted:<run id>:<place> = { run, ticket, machine, needs, refusedAt,
@@ -95,8 +94,7 @@ export function placesHeld(db, remote) {
 function untried(db, runId, remote) {
   const failed = failedOn(db, runId, remote);
   const must = mustHereOf(db, runId);
-  if (must === 'branch-rewritten') failed.add('other'); // the other machine cannot push a rewritten branch: a Railway cell or this machine
-  else if (must) { failed.add('other'); failed.add('cells'); } // pictures or a signed-in browser held by this machine alone: no other place hosts it
+  if (must) { failed.add('other'); failed.add('cells'); } // a step that needs this machine: no other place hosts it
   const away = placesHeld(db, remote).filter(p => p !== 'here' && !failed.has(p));
   return away.length ? away : failed.has('here') ? [] : ['here'];
 }
