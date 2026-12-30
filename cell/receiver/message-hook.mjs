@@ -5,10 +5,11 @@
 // checkout.
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { telling, lastParts, isResult } from '../../src/act-words.mjs';
 
 // Long enough that the receiver still sees a whole key when it masks, before it cuts the line.
 const KEEP = 4000;
-const SHOWN = ['command', 'file_path', 'notebook_path', 'pattern', 'url', 'query', 'description', 'prompt'];
+const SHOWN = ['description', 'file_path', 'notebook_path', 'command', 'pattern', 'url', 'query', 'prompt'];
 
 // The complete lines of `file` past the offset kept in `offsetFile`; the offset moves past them.
 export function takeLines(file, offsetFile) {
@@ -29,13 +30,16 @@ export function takeLines(file, offsetFile) {
 }
 const parse = line => { try { return JSON.parse(line); } catch { return null; } };
 
+// The call's own description first; else the command without its folder change and variable settings; a file by the end of its path.
 export function toolLine(name, input) {
-	const key = SHOWN.find(k => typeof input?.[k] === 'string' && input[k]);
-	return key ? `${name}: ${input[key]}` : String(name);
+	const key = SHOWN.find(k => typeof input?.[k] === 'string' && input[k].trim());
+	if (!key) return String(name);
+	const v = input[key];
+	return `${name}: ${key === 'command' ? telling(v) || v : key === 'file_path' || key === 'notebook_path' ? lastParts(v) : v}`;
 }
 
 export function run(event, [inbox, read, steps, seen]) {
-	const add = text => { const t = String(text).replace(/\s+/g, ' ').trim(); if (t) fs.appendFileSync(steps, `${JSON.stringify(t.slice(0, KEEP))}\n`, { mode: 0o600 }); };
+	const add = text => { const t = String(text).replace(/\s+/g, ' ').trim(); if (t && !isResult(text)) fs.appendFileSync(steps, `${JSON.stringify(t.slice(0, KEEP))}\n`, { mode: 0o600 }); };
 	const name = event.hook_event_name;
 	if ((name === 'PreToolUse' || name === 'Stop') && event.transcript_path) {
 		for (const entry of takeLines(event.transcript_path, seen).map(parse)) {

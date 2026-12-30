@@ -29,10 +29,11 @@ import { isShortFault } from './error-kind.mjs';
 import { reEscape } from './text.mjs';
 import { blobStore, cover, mirrorSteps, copyWhole, copyWholeAsync, sweepCopies, restoreFiles, filesDir, MARK } from './blobs.mjs';
 import { alive as runs } from './proc-start.mjs';
+import { isResult, tidyAct } from './act-words.mjs';
 
 
 // The types of the events a proof can wait for, beside a closed ticket.
-const PROOF_TYPES = "'pr.merged','check.finished','release.published','proof.met','report.landed','note'";
+export const PROOF_TYPES = "'pr.merged','check.finished','release.published','proof.met','report.landed','note'";
 
 const COUNT = 'change INTEGER NOT NULL DEFAULT 0';
 const COUNTED = ['tickets', 'runs', 'steps', 'entries', 'outcomes', 'lines', 'alarms', 'lessons'];
@@ -408,6 +409,7 @@ export const INTAKE_FAMILIES = [
   F('missed:', 'src/watch.mjs', 'ms'), F('homeless', 'src/intake.mjs', 'json'), F('periodic:', 'src/intake.mjs', 'ms'),
   F('rescan:', 'src/intake.mjs', 'text'), F('writeaudit:', 'src/write-audit.mjs', 'json'), F('stop:why:', 'src/main-red.mjs', 'json'),
   F('pull:', 'src/pull-record.mjs', 'json'), F('pullbranch:', 'src/pull-record.mjs', 'json'), F('pullaway:', 'src/pull-record.mjs', 'flag'),
+  F('openpulls:', 'src/stale-prs.mjs', 'json'), F('pullcounts', 'src/pull-counts.mjs', 'json'),
   F('stepfail:', 'src/step-fails.mjs', 'json'), F('stephandled:', 'src/step-fails.mjs', 'json'), F('landing-hold-freed:', 'src/step-fails.mjs', 'ms'),
   F('plan:', 'src/filing-door.mjs', 'json'), F('filing:', 'src/filing-door.mjs', 'text'),
   F('unfiled-named', 'src/unstick.mjs', 'json'), F('stream-set:', 'src/unstick.mjs', 'json'), F('cells:limit:', 'src/slot-counts.mjs', 'ms'),
@@ -483,6 +485,7 @@ function afterOf(text, rows) {
 }
 // A line's check-ins are entries on its outcome, of kind sample (the stored name, kept so older rows still read), keyed by the line (its key, else its number) and the time the proof was made.
 const sampleLine = l => l.key ?? `#${l.line}`;
+const SAID = '@said', SHOWN = '@shown', SHOWN_SAVES = 20; // the two mixed lists of entryRows, beside its kinds
 const samplePrefix = (outcome, l) => `sample:${outcome}:${sampleLine(l)}:`;
 // Sample entries as check-ins, oldest proof first, each once with `got`: the last time a look returned it, and what that look said. A
 // proof with a window (`first`) keeps what the first look said: a miss inside its window is never read away. Manual ones only with `manual`.
@@ -1038,7 +1041,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
   let view, proofEvents;
   const dropView = () => {
     proofEvents = { to: 0, list: [] };
-    view = { at: null, tabs: new Map(), rows: new Map(), memo: new Map(), n: 0, parts: Object.assign(new Map(), { all: 0 }), book: new Map(), size: 0, change: null, last: null, derived: new Map() };
+    view = { at: null, tabs: new Map(), rows: new Map(), memo: new Map(), n: 0, parts: Object.assign(new Map(), { all: 0 }), book: new Map(), keyed: new Map(), size: 0, change: null, last: null, derived: new Map() };
     ticketsCache = null; wrote = true;
   };
   dropView();
@@ -1056,11 +1059,12 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
   };
   const dropEntries = moved => {
     const rows = addedEntries(moved);
-    if (!rows) { view.parts.all++; view.book.clear(); view.size = 0; return; }
+    if (!rows) { view.parts.all++; view.book.clear(); view.keyed.clear(); view.size = 0; return; }
+    for (const p of view.keyed.keys()) if (rows.some(r => r.key.startsWith(p))) view.keyed.delete(p);
     for (const r of rows) {
       for (const d of [`entries:${r.kind}`, `entries#${r.key.split(':')[0]}`]) view.parts.set(d, (view.parts.get(d) ?? 0) + 1);
       const kinds = view.book.get(r.ticket);
-      for (const k of ['', r.kind]) if (kinds?.has(k)) { view.size -= kinds.get(k).size; kinds.delete(k); }
+      for (const k of ['', SAID, SHOWN, r.kind]) if (kinds?.has(k)) { view.size -= kinds.get(k).size; kinds.delete(k); }
     }
   };
   const moved = (t, d) => {
@@ -1068,7 +1072,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     const was = view.tabs;
     view.tabs = new Map(stampRows.all().map(r => [r.tbl, r.n]));
     if (view.tabs.get('entries') !== was.get('entries')) dropEntries(view.tabs.get('entries') - (was.get('entries') ?? 0));
-    if (view.tabs.get('question_views') !== was.get('question_views')) { view.book.clear(); view.size = 0; }
+    if (view.tabs.get('question_views') !== was.get('question_views')) { view.book.clear(); view.keyed.clear(); view.size = 0; }
     for (const [k, e] of view.rows) if (sigOf(e.deps) !== e.sig) { view.n -= e.rows.size; view.rows.delete(k); }
     for (const [k, e] of view.memo) if (sigOf(e.deps) !== e.sig) view.memo.delete(k);
   };
@@ -1092,25 +1096,40 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
   // One ticket's entries, of one kind or all, kept until an entry of that ticket and kind is written: a note on one ticket leaves the
   // entries of every other ticket as they are. `text` is the stored row and `read` its frozen form with the body parsed, made at the
   // first ask. Bounded by the text it holds, as a ticket's saved work may be large.
-  const BOOK_TEXT = 48e6;
+  // The engine keeps up to 100 MB; a reader thread or a job (`job`) 48 MB, as a reader thread ends at 256 MB in all.
+  const BOOK_TEXT = job ? 48e6 : 100e6, BOOK_LIST = 12e6;
   const entryRows = (ticket, kind = '') => {
     fresh();
     const kinds = view.book.get(ticket) ?? view.book.set(ticket, new Map()).get(ticket);
     if (!kinds.has(kind)) {
       const text = entriesSt(kind).all(...(kind ? [ticket, kind] : [ticket]));
       const size = text.reduce((n, r) => n + r.body.length + 200, 100);
-      if (view.size + size > BOOK_TEXT) { view.book.clear(); view.size = 0; view.book.set(ticket, kinds); kinds.clear(); }
+      // One list over BOOK_LIST is read each time and never kept, and over the bound the oldest tickets go, not all of them: one
+      // ticket with 66 MB of saves had each read of it empty what was kept of every other ticket (live 2026-12-30).
+      if (size > BOOK_LIST) return { text, read: null, size };
+      for (const [id, k] of view.book) {
+        if (view.size + size <= BOOK_TEXT) break;
+        if (id === ticket) continue;
+        for (const x of k.values()) view.size -= x.size;
+        view.book.delete(id);
+      }
       kinds.set(kind, { text, read: null, size }); view.size += size;
     }
     return kinds.get(kind);
   };
   const [entriesAll, entriesKind] = ['', 'AND kind=?'].map(w => db.prepare(`SELECT * FROM entries WHERE ticket=? ${w} ORDER BY at, rowid`));
-  const entriesSt = kind => (kind ? entriesKind : entriesAll);
-  // The entries whose key starts with the prefix, as stored: kept until an entry with the same first part of the key is written.
+  // What a person may have said, and what a screen shows: neither reads the pile of saves and resumes a ticket can hold (the newest SHOWN_SAVES
+  // of them are shown), so the text of the rest is never loaded.
+  const entriesSaid = db.prepare("SELECT * FROM entries WHERE ticket=? AND ?<>'' AND kind IN ('answer','note','instruction') ORDER BY at, rowid");
+  const entriesShown = db.prepare(`SELECT * FROM entries WHERE ticket=?1 AND ?2<>'' AND (kind NOT IN ('saved','resumed')
+    OR rowid IN (SELECT rowid FROM entries WHERE ticket=?1 AND kind IN ('saved','resumed') ORDER BY rowid DESC LIMIT ${SHOWN_SAVES})) ORDER BY at, rowid`);
+  const entriesSt = kind => (kind === SAID ? entriesSaid : kind === SHOWN ? entriesShown : kind ? entriesKind : entriesAll);
+  // The entries whose key starts with the prefix, as stored: kept until an entry whose key starts with it is written (dropEntries). Kept by the
+  // first part of the key alone, one new proof reading had the readings of every outcome read again: over a second on a live board (2026-12-30).
   const keyedRows = prefix => {
-    const at = prefix.indexOf(':'), part = at < 0 ? 'entries' : `entries#${prefix.slice(0, at)}`;
-    const m = memo(`keyed:${part}`, [part], () => new Map());
-    if (m.size > 500) m.clear();
+    fresh();
+    const m = view.keyed;
+    if (m.size > 2000) m.clear();
     if (!m.has(prefix)) m.set(prefix, keyedSt.all(prefix, `${prefix}\uffff`));
     return m.get(prefix);
   };
@@ -1306,6 +1325,13 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     now,
     // Whether a transaction is open: what it wrote may still be rolled back.
     inTx: () => depth > 0,
+    // Runs fn with this connection's wait for the write lock cut to ms, then puts the old wait back: a save that must answer fast tries the
+    // lock briefly and queues its write when another process (a job) holds it, instead of waiting the full busy time.
+    busyFor(ms, fn) {
+      const was = job ? 30_000 : 5000;
+      db.exec(`PRAGMA busy_timeout=${Number(ms)}`);
+      try { return fn(); } finally { db.exec(`PRAGMA busy_timeout=${was}`); }
+    },
     // The rows this connection has written so far (src/pass-gate.mjs counts what a gated part wrote).
     writes: () => ownWrites.get()[0],
     tx(fn) {
@@ -1874,6 +1900,9 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       changed('entry');
       return true;
     },
+    // The answers, notes and instructions of a ticket; and its entries as a screen shows them (the newest SHOWN_SAVES saves and resumes only).
+    saidEntries: ticket => entryRows(ticket, SAID).text.map(r => ({ ...r, body: viewed(r) })),
+    shownEntries: ticket => entryRows(ticket, SHOWN).text.map(r => ({ ...r, body: viewed(r) })),
     entries: (ticket, kind) => entryRows(ticket, kind || '').text.map(r => ({ ...r, body: viewed(r) })),
     // The reader's wording of a question (see question_views): the view alone, or null.
     questionView: (ticket, round) => { const v = st('SELECT body FROM question_views WHERE ticket=? AND round=?').get(ticket, round); return v ? JSON.parse(v.body) : null; },
@@ -2020,12 +2049,19 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     event: key => { const r = st('SELECT * FROM events WHERE key=?').get(key); return r && { ...r, payload: JSON.parse(r.payload) }; },
     // The number of the newest event: events are only added, so it moves with each one.
     newestEvent: () => newestEvent.get().id ?? 0,
+    // The tickets of the events after that number that eventsOf reads: every other event (a run's, a ticket's own copy) moves no proof.
+    proofEventsAfter: id => new Set(st(`SELECT DISTINCT ticket FROM events WHERE rowid > ? AND ((type IN (${PROOF_TYPES}) AND NOT (type='pr.merged' AND source='engine'))
+      OR (type='ticket.upsert' AND json_extract(payload,'$.intent')='closed'))`).all(id).map(r => r.ticket)),
     // The stored events a proof can wait for, of these tickets (null: of every ticket), that arrived after `since`, oldest first (src/proof-schedule.mjs).
     eventsOf(tickets, since = -Infinity) {
       const want = tickets && new Set(tickets);
       if (want && !proofEvents.to) return eventsNear.all(JSON.stringify([...want]), since === -Infinity ? Number.MIN_SAFE_INTEGER : since).map(r => ({ ...r, payload: JSON.parse(r.payload) }));
       return eventsIn(proofEventList(), tickets, since);
     },
+    // The times the ticket's pull requests merged, as eventsOf([ticket]) gives them, and none of its other events: each ticket.upsert event holds
+    // a whole copy of the ticket (388 MB of the 400 MB of events on a live board), and the restart rule read them all for these few times.
+    mergesOf: ticket => (proofEvents.to ? eventsIn(proofEventList(), [ticket], -Infinity).filter(e => e.type === 'pr.merged').map(e => e.at)
+      : st(`SELECT at FROM events WHERE ticket=? AND type='pr.merged' AND source<>'engine' ORDER BY at, rowid`).all(ticket).map(e => e.at)),
     // The stored events of a type whose payload text holds `needle` (a SQL LIKE pattern), handled or not, oldest first.
     eventsOfType: (type, needle) => st('SELECT * FROM events WHERE type=? AND payload LIKE ? ORDER BY at, rowid').all(type, needle).map(r => ({ ...r, payload: JSON.parse(r.payload) })),
     eventSeen: (ticket, since, types) => !!st(`SELECT 1 FROM events WHERE ticket=? AND at>=? AND type IN (SELECT value FROM json_each(?))`).get(ticket, since, JSON.stringify(types)),
@@ -2195,7 +2231,8 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     },
     // What the agent is doing now: a short phrase, kept on the run. Throttled by the caller; a run that ended keeps none.
     noteAct(id, text) {
-      if (st(`UPDATE runs SET act=?, act_at=? WHERE id=? AND state IN ('running','waiting')`).run(String(text).slice(0, 80), now(), id).changes) changed('act');
+      if (isResult(text)) return; // a RESULT record ends a step: it is no activity
+      if (st(`UPDATE runs SET act=?, act_at=? WHERE id=? AND state IN ('running','waiting')`).run(tidyAct(text).slice(0, 80), now(), id).changes) changed('act');
     },
     // Pool Shark is picking a login for the run's step (on) or the agent's session began or the step ended (off). A stream change like an act.
     notePool(id, on) {

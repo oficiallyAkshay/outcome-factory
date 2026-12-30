@@ -56,6 +56,8 @@
     "push-tip-behind": { "place": "code", "checks": false, "engine": true },
     "push-screen-main-text": { "place": "code", "checks": false, "engine": true },
     "live-step-handed": { "place": "code", "checks": false, "engine": true },
-    "today-not-saved": { "place": "code", "checks": false, "engine": true }
+    "today-not-saved": { "place": "code", "checks": false, "engine": true },
+    "engine-away": { "place": "code", "checks": false, "engine": true },
+    "filing-refused": { "place": "code", "checks": false, "engine": true }
   }
 }

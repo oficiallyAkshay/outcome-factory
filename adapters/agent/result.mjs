@@ -35,14 +35,24 @@ export const isShapeFault = error => /^(agent gave no RESULT line|RESULT line st
 // the next key, a colon, or a closing bracket follows it; any other quote inside a string is escaped. A design brief step was
 // stopped by "RESULT line starts with { but is not valid JSON" after every resend.
 function escapeInnerQuotes(body) {
-  let out = '', str = false, esc = false;
+  let out = '', str = false, esc = false, key = false;
+  const stack = [];
+  const VALUE_END = /^\s*(?:,\s*(?:"[^"\\]*"\s*(?:[:,}\]]|$)|[{\[\]}])|[}\]]\s*(?:[,}\]]|$)|$)/;
   for (let i = 0; i < body.length; i++) {
     const c = body[i];
-    if (!str) { out += c; if (c === '"') str = true; continue; }
+    if (!str) {
+      out += c;
+      if (c === '{' || c === '[') stack.push(c);
+      else if (c === '}' || c === ']') stack.pop();
+      else if (c === '"') { str = true; key = stack.at(-1) === '{' && /[{,]\s*$/.test(body.slice(0, i)); }
+      continue;
+    }
     if (esc) { esc = false; out += c; continue; }
     if (c === '\\') { esc = true; out += c; continue; }
     if (c === '"') {
-      if (/^\s*(?:[:}\]]|,\s*(?:"[^"\\]*"\s*(?:[:,}\]]|$)|[{\[\]}])|$)/.test(body.slice(i + 1))) { str = false; out += c; } else out += '\\"';
+      const rest = body.slice(i + 1);
+      // A key closes before its colon; a value closes before a comma and the next key, or a closing bracket: a colon or bracket after a quote inside a text is part of the text.
+      if (key ? /^\s*:/.test(rest) : VALUE_END.test(rest)) { str = false; out += c; } else out += '\\"';
       continue;
     }
     out += c;
@@ -149,13 +159,16 @@ export function replyJson(text, schemaId) {
 // Whether a property schema takes null: a schema with no type and no choices takes anything.
 const allowsNull = p => !p || (p.anyOf ?? p.oneOf)?.some(allowsNull) || (p.type === undefined && !p.anyOf && !p.oneOf && p.const === undefined && !p.enum) || [p.type].flat().includes('null') || p.const === null;
 
+const WORDS = ['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve'];
+const WORD_LINE = new RegExp(`\\b(${WORDS.join('|')})\\b`, 'i');
+
 export function parseResult(text, opts = {}) {
   try { return parseLines(text, opts); }
   catch (e) {
     if (!/^(agent gave no RESULT line|RESULT line is not JSON)/.test(e.message)) throw e;
     const obj = lastResultObject(String(text));
     if (!obj) throw e;
-    const got = readAt([`RESULT: ${obj}`], 0, 1), fault = leftOutFault(got, opts.build === true);
+    const got = readAt([`RESULT: ${obj}`], 0, 1, opts.build === true), fault = leftOutFault(got, opts.build === true);
     if (fault) throw new Error(`invalid result: ${fault}`);
     return got;
   }
@@ -178,11 +191,11 @@ function parseLines(text, { build = false } = {}) {
       if (said && said.split('\n').length <= 6 && /\?["')*`_]*$/.test(last.trim()) && !/[{}]/.test(said)) return { status: 'blocked', result: last.replace(/^[\s>*\-`#_]+|[*`_\s]+$/g, '').slice(0, 120) };
       throw new Error('agent gave no RESULT line');
     }
-    return readAt([`RESULT: ${JSON.stringify(o)}`], 0, 1);
+    return readAt([`RESULT: ${JSON.stringify(o)}`], 0, 1, build);
   }
-  let got; try { got = readAt(lines, ats.at(-1), lines.length); } catch (e) { if (!/^RESULT line is not JSON/.test(e.message)) throw e; got = {}; }
+  let got; try { got = readAt(lines, ats.at(-1), lines.length, build); } catch (e) { if (!/^RESULT line is not JSON/.test(e.message)) throw e; got = {}; }
   if (!names(got)) for (const i of ats.slice(0, -1).reverse()) {
-    let earlier; try { earlier = readAt(lines, i, ats[ats.indexOf(i) + 1]); } catch { continue; }
+    let earlier; try { earlier = readAt(lines, i, ats[ats.indexOf(i) + 1], build); } catch { continue; }
     if (names(earlier)) { got = earlier; break; }
   }
   if (got.status === undefined) throw new Error(`RESULT line is not JSON: ${lines[ats.at(-1)].replace(/^\s*RESULT:\s*/, '').slice(0, 200)}`);
@@ -191,7 +204,7 @@ function parseLines(text, { build = false } = {}) {
   return got;
 }
 
-function readAt(lines, at, end) {
+function readAt(lines, at, end, build = false) {
   const body = lines[at].replace(/^\s*RESULT:\s*/, '').trim();
   if (!body.startsWith('{')) throw new Error(`RESULT line is not JSON: ${body.slice(0, 200)}`);
   // A long object (a done report) that the agent broke over several lines, or with a raw line break inside a string, is read with
@@ -232,6 +245,38 @@ function readAt(lines, at, end) {
   // A list of picture paths is a list of screens with an image and no label: a draw step was stopped by "$.images[0]: expected object, got string"
   // for every picture after every resend.
   if (Array.isArray(kept.images)) kept.images = kept.images.map(s => typeof s === 'string' && s.trim() ? { label: s.trim().split('/').pop().replace(/\.[a-z]+$/i, ''), image: s.trim(), shows: 'screen' } : s);
+  // Open work and met lines given as plain texts: a design step was stopped by "$.leftOut[0]: expected object, got string" and
+  // "$.met[0]: expected object, got string" after every resend. A text is a part of the ticket's own Done when, and a met line's evidence
+  // (numbered from 1, in order). A build still sends a text back: its state is a decision.
+  if (!build && Array.isArray(kept.leftOut)) kept.leftOut = kept.leftOut.map(e => typeof e === 'string' && e.trim() ? { part: e.trim(), state: 'own' } : e);
+  // met given as one object: a design/draw step was stopped by "$.met: expected array, got object" after every resend. An object with a
+  // "line" is one entry; an object keyed by line numbers ("1": "what was read") is one entry for each key.
+  if (kept.met && typeof kept.met === 'object' && !Array.isArray(kept.met)) {
+    const o = kept.met;
+    kept.met = 'line' in o ? [o] : Object.entries(o).flatMap(([k, v]) => {
+      const n = /^\D{0,8}(\d+)\D{0,2}$/.exec(k.trim());
+      if (!n) return [];
+      return [v && typeof v === 'object' && !Array.isArray(v) ? { evidence: '', ...v, line: Number(n[1]) } : { line: Number(n[1]), evidence: String(v ?? '') }];
+    });
+  }
+  // A kind that is neither word: read by its meaning; a word with none stays and is refused. A design/draw step was stopped by
+  // "$.prKind: not one of feature, fix" after every resend.
+  if (typeof kept.prKind === 'string' && !['feature', 'fix'].includes(kept.prKind)) {
+    const w = kept.prKind.trim().toLowerCase();
+    if (/feat|new|add|enhanc/.test(w)) kept.prKind = 'feature';
+    else if (/fix|bug|chore|internal|design|refactor|none|n\/a/.test(w)) kept.prKind = 'fix';
+  }
+  if (Array.isArray(kept.met)) kept.met = kept.met.map((e, i) => typeof e === 'string' && e.trim() ? { line: i + 1, evidence: e.trim() } : e);
+  // A line number given as a text ("1", "Line 2", "3."): the number in it is the line. A run was stopped by "$.met[0].line: expected integer,
+  // got string" after every resend. The first number in the text is the line, after any label ("Done when 2: the page"); a text with no
+  // number stays, and the check names it.
+  const lineNo = e => { if (e && typeof e === 'object' && typeof e.line === 'string') { const t = e.line.trim(), m = /\d+/.exec(t) ?? WORD_LINE.exec(t); if (m) return { ...e, line: /\d/.test(m[0]) ? Number(m[0]) : WORDS.indexOf(m[0].toLowerCase()) + 1 }; } return e; };
+  if (Array.isArray(kept.met)) kept.met = kept.met.map(lineNo);
+  if (Array.isArray(kept.leftOut)) kept.leftOut = kept.leftOut.map(lineNo);
+  // The round of a skipped mark given as a text ("2", "round 2"): the number in it is the round. A design/brief run was stopped by
+  // "$.leftOut[0].skipped.round: expected integer, got string" after every resend. A text with no number stays, and the check names it.
+  const roundNo = e => { const k = e?.skipped; if (k && typeof k === 'object' && typeof k.round === 'string') { const m = /\d+/.exec(k.round); if (m) return { ...e, skipped: { ...k, round: Number(m[0]) } }; } return e; };
+  if (Array.isArray(kept.leftOut)) kept.leftOut = kept.leftOut.map(roundNo);
   // A dropped finding named by its "title" (as the audit check itself reads it) or given as a bare text is that finding's key: a design audit was
   // stopped by "$.dropped[0].key: missing" after every resend. A missing reason is then named by the audit check in its own words.
   if (Array.isArray(kept.dropped)) kept.dropped = kept.dropped.map(d => typeof d === 'string' && d.trim() ? { key: d.trim(), reason: '' }

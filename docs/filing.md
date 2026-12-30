@@ -105,7 +105,8 @@ text gave one timing, taken in a hidden browser, and put most of the wait in the
   `outcome.parent` keeps that ticket's team. The labels the check reads are that team's, and the receipt names the team.
 - **Into an open outcome.** To add tickets to an outcome that exists, send `"into": "<outcome id>"` in place of `outcome` and `fates`. The tickets
   go under that outcome, in its team, by the same rules; `line` counts the outcome's Done-when lines (1 is the first), and a ticket's
-  title ends with its line's key. Small fixes go this way into the Nit fixes outcome.
+  title ends with its line's key. A rerun fix names its line by key (`lineKey`, or the key at the end of its title) and by number. The door
+  refuses a ticket whose key names another line than its number, a key no line has, and a ticket whose title fits another open line better, and says which line the title fits. A line a reused outcome gains needs a ticket that names it, or the filing is refused. Small fixes go this way into the Nit fixes outcome.
 - **Fates.** Give a `fates` row only for another open outcome of that work stream that the new outcome touches: `blocks` (the
   new outcome waits on it) or `waits` (it waits on the new outcome). Every open outcome the plan names no fate for is kept (no
   link), and the receipt lists each one as `keep (by default: the plan names no fate)`: read that list for an outcome the plan
@@ -117,10 +118,12 @@ text gave one timing, taken in a hidden browser, and put most of the wait in the
 - **Where it goes.** `into` names an open outcome (not a question, a work ticket, or a closed, cancelled or failed outcome).
   `outcome.parent` names an open ticket. A blocker is an open ticket, or one that failed and still holds. Each rule is checked
   before any write, and the fault says which rule failed.
-  A new outcome whose title equals the title of an open outcome under the same parent (the leading `Parent:` and the case are ignored) is
-  refused with the rule `twin`, naming that outcome: a round keeps one outcome for one set of fixes, so a second run of an audit whose
-  tickets all serve a line it already has adds to it with `into`. A plan with a line of its own is a new outcome with a new title, and the
-  fault names a title that is free (`…, part 2`). The same plan sent again is no twin of its own outcome.
+  **One bucket for each audit.** A round holds one open fix outcome for each audit. A plan with `outcome.parent` set to a round that holds an
+  open outcome goes into that outcome, with no `into` and no new title: the door places it. A plan that holds lines of its own adds them to
+  that outcome, numbered after its lines, with their proofs or reasons; a plan line that says what an open line says (the same title or the same proof source and select) is not added again, and its tickets serve that line. A plan with `into` and lines is
+  placed the same way. A round with several open outcomes (older boards) places the plan in the oldest.
+  The same plan sent again is placed in the same outcome.
+  **Duplicates and root causes** are the audit's own work, told in its prompt (the audit shape): it reads the open and just-finished tickets of its repository with their bodies, files no finding that a ticket covers, and groups the rest by root cause. The door checks no meaning. The prompt of every audit lists those tickets, and of a rerun also the open fix outcomes its round holds, with their lines that have no ticket.
 - **Every line has a proof or a reason.** A new outcome gives each line a typed proof in `outcome.proofs`, or a short reason in
   `outcome.reasons` (one `{ "line": <its number>, "reason": "<one sentence, at most 200 characters>" }` each) that says
   what settles it with no proof. The plan check, the filing door, a goal, the planner and the draft check (a fenced ` ```reasons ` block)
@@ -451,7 +454,7 @@ passes the filing check.
 
 Every audit round and audit ticket carries one shape, from `src/audit-shape.mjs`:
 
-> Audit shape: find faults, rank them, and file the fixes grouped by root cause, with a typed proof on every Done-when line. The owner gets no pick of findings. Ask the owner only about money, client data or secrets, a new name or look, a release, or a step only he can do.
+> Audit shape: find faults, rank them, and file the fixes grouped by root cause, with a typed proof on every Done-when line, or a short reason when merged code alone settles it. The owner gets no pick of findings. Ask the owner only about money, client data or secrets, a new name or look, a release, or a step only he can do. A rerun adds to its own earlier fix outcome and never files a second one for the same causes. A rerun names the line each fix serves by its key, and a fix on another line is refused. Before you file, read the open tickets of this repository and those finished since this audit started. Read the substance of each ticket, not only its title. Do not file a finding that a ticket already covers: name that ticket in your result. Group what is left by root cause: one ticket for each root cause, and one ticket for the small leftovers. File once, at the end, into the open fix outcome of this audit when it has one.
 
 `outcome-factory proof shape` lists the open round and audit tickets under a parent "<name> is audited on a schedule" whose text holds an old word (owner picks, his pick, one pick each, findings come to him) or lacks "root cause" or "typed proof", and ends with the count alone. `--fix` rewrites their text to the shape. Both leave out a ticket set to `Owner review: yes`.
 

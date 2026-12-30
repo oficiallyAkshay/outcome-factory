@@ -1,0 +1,1 @@
+`GET /api/stats` now carries `pull_requests`: how many pull requests the engine opened and merged since the install began, and how many are open now. The daily usage event lists these numbers, and the app can now read them. The engine makes no new GitHub call for them.

@@ -1,0 +1,1 @@
+A result whose met or leftOut line is a text with a label before the number ("Done when 2: the page") is read as that number, so the step no longer fails with "expected integer, got string" after every resend.

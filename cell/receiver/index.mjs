@@ -32,7 +32,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { retiring, endLeft, exec as defaultExec, stateFolder, writeState, KILL_GRACE_MS, JOB_ID_PART, JOB_ID_RE, validAddress, PROTOCOL_VERSION, REMOTE_MAX_TIMEOUT_MINUTES, BUILT_IN_KINDS, MESSAGE_MAX_BYTES, STEP_MAX, STEPS_MAX } from './lib.mjs';
+import { retiring, endLeft, exec as defaultExec, stateFolder, writeState, KILL_GRACE_MS, JOB_ID_PART, JOB_ID_RE, validAddress, PROTOCOL_VERSION, REMOTE_MAX_TIMEOUT_MINUTES, OWN_MAX_TIMEOUT_MINUTES, BUILT_IN_KINDS, MESSAGE_MAX_BYTES, STEP_MAX, STEPS_MAX } from './lib.mjs';
 import { NEVER_A_KEY } from './keys.mjs';
 import { LIST_HEADER } from './screen.mjs';
 import { createFan, fanFault } from './fan.mjs';
@@ -94,6 +94,9 @@ export const boardEnv = (env, readable = f => { fs.accessSync(f, fs.constants.R_
 export const jobKeys = given => Object.fromEntries(Object.entries(given ?? {}).filter(([n]) => !NEVER_A_KEY.test(n)));
 
 const SHAPES = globalShapes();
+// The owner names of the repository addresses a job works with are public: a setting that holds one is no key, and hiding it breaks every address that names it.
+export const ownersOf = addresses => new Set(addresses.map(a => String(a ?? '').split('/')[0].toLowerCase()).filter(Boolean));
+export const withoutOwners = (values, addresses) => { const own = ownersOf(addresses); return values.filter(v => !(typeof v === 'string' && own.has(v.toLowerCase()))); };
 function mask(text, values) {
 	let out = String(text ?? '');
 	for (const v of values) if (typeof v === 'string' && v.length >= 6) out = out.replaceAll(v, '[redacted]');
@@ -136,7 +139,7 @@ export function validBranch(b) {
 }
 
 // Why a /run body cannot be taken, or null. repos: the machine's own list, { short name: owner/name }.
-export function bodyError(body, repos) {
+export function bodyError(body, repos, maxMinutes = REMOTE_MAX_TIMEOUT_MINUTES) {
 	if (body === null || typeof body !== 'object' || Array.isArray(body)) return refuse(400, 'body must be one JSON object');
 	const { kind, prompt, model, timeoutMin, repo, address, branch, permissionMode, detach, steps, caller, parent, jobId, maxTokens, textOnly } = body;
 	if (!BUILT_IN_KINDS.includes(kind)) return refuse(400, `kind must be ${BUILT_IN_KINDS.join(', ')}`);
@@ -144,7 +147,7 @@ export function bodyError(body, repos) {
 	if (body.browser !== undefined && !(body.browser && typeof body.browser === 'object' && typeof body.browser.run === 'string' && body.browser.run)) return refuse(400, 'browser must be an object with a run');
 	if (typeof prompt !== 'string' || !prompt.trim()) return refuse(400, 'prompt must be a non-empty string');
 	if (model !== undefined && !(typeof model === 'string' && /^[A-Za-z0-9][A-Za-z0-9._[\]-]{0,63}$/.test(model))) return refuse(400, 'model must be a model id');
-	if (timeoutMin !== undefined && !(Number.isInteger(timeoutMin) && timeoutMin >= 1 && timeoutMin <= REMOTE_MAX_TIMEOUT_MINUTES)) return refuse(400, `timeoutMin must be a whole number from 1 to ${REMOTE_MAX_TIMEOUT_MINUTES}`);
+	if (timeoutMin !== undefined && !(Number.isInteger(timeoutMin) && timeoutMin >= 1 && timeoutMin <= maxMinutes)) return refuse(400, `timeoutMin must be a whole number from 1 to ${maxMinutes}`);
 	for (const [name, v] of [['detach', detach], ['steps', steps]]) if (v !== undefined && typeof v !== 'boolean') return refuse(400, `${name} must be true or false`);
 	for (const [name, v] of [['caller', caller], ['parent', parent]]) if (v !== undefined && !(typeof v === 'string' && NAME_RE.test(v))) return refuse(400, `${name} must be a short name`);
 	if (maxTokens !== undefined && !(Number.isSafeInteger(maxTokens) && maxTokens >= 1)) return refuse(400, 'maxTokens must be a whole number, 1 or more');
@@ -192,7 +195,7 @@ export function runArgs(body, dir, resume = null) {
  * receiverRepos, or none.
  */
 export function createService({ config, token, checkouts, keys, command = ['poolshark'], env = process.env, exec = defaultExec, now = Date.now, cellVersion = '0.0.0', poolshark, spillproof,
-	health = async () => [], preflight = health, sheet = () => null, holdMs = HOLD_MAX_MS, killGraceMs = KILL_GRACE_MS, healthTtlMs = 15_000, secrets = [], lender = null, renewMs = RENEW_MS, browserJob = null, pins = null, startMs = START_MS, updateLeastMs = UPDATE_LEAST_MS, log: logTo = () => {} }) {
+	health = async () => [], preflight = health, sheet = () => null, holdMs = HOLD_MAX_MS, killGraceMs = KILL_GRACE_MS, healthTtlMs = 15_000, secrets = [], lender = null, renewMs = RENEW_MS, browserJob = null, pins = null, startMs = START_MS, updateLeastMs = UPDATE_LEAST_MS, platform = process.platform, log: logTo = () => {} }) {
 	const major = Number.parseInt(cellVersion, 10); // `cell` stays a whole number: a client from before 5.1.0 knows a receiver by it
 	if (!token) throw new Error('the service needs a token');
 	const log = text => logTo(mask(text, secrets));
@@ -457,6 +460,14 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 		const fail = (reason, status = 200) => ({ status, body: { jobId: id, exitCode: 1, reason } });
 		let work = null, given = {}, answer, stoppedMain = false, browserRun = null, browserLines = [];
 		try {
+			// A job that names the signed-in browser gets its own from this machine (src/receiver-browser.mjs), before anything else: a machine that
+			// cannot serve it (a Railway cell holds no browser) refuses in about a second, with no key read, checkout or agent, and the engine sends
+			// the run to the next place, asking no one. A browser that started is ended by the `finally` below however the job ends.
+			if (body.browser && browserJob) {
+				browserRun = await browserJob({ request: body.browser, signal });
+				// A job cancelled while it waited is not a refusal: the run goes to no other place.
+				if (!browserRun.ok) return fail(signal.aborted ? 'cancelled before it started' : `${browserRun.code}: ${browserRun.reason}`);
+			}
 			if (job.address) {
 				work = await checkouts.prepare({ jobId: id, address: job.address, branch: body.branch, listFile, limiterOff: limiterOff(body), step: text => { addStep(job, text); wake(job); } });
 				if (work.error) { const error = redact(work.error, job.secrets), { code } = work; work = null; return { status: 422, body: { jobId: id, error, ...(code && { code }) } }; }
@@ -466,13 +477,7 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 			let why = null;
 			given = await Promise.resolve(keys?.all ? keys.all() : {}).then(jobKeys, e => { why = String(e?.message ?? e); return null; });
 			if (!given) { given = {}; return fail(`the keys could not be read: ${why}`); }
-			// A job that names the signed-in browser gets its tab from the worker browser of this Mac (src/receiver-browser.mjs): a refusal fails the job
-			// here, and the engine sends the run to its own Mac, asking no one.
-			if (body.browser && browserJob) {
-				browserRun = await browserJob({ request: body.browser });
-				if (!browserRun.ok) return fail(`${browserRun.code}: ${browserRun.reason}`);
-			}
-			job.secrets.push(...Object.values(given), ...(body.limiter?.token ? [body.limiter.token] : []), ...(engineEnv(env).OF_ENGINE_TOKEN ? [env.CELL_ENGINE_TOKEN] : []));
+			job.secrets.push(...withoutOwners(Object.values(given), [job.address, ...Object.values(repos)]), ...(body.limiter?.token ? [body.limiter.token] : []), ...(engineEnv(env).OF_ENGINE_TOKEN ? [env.CELL_ENGINE_TOKEN] : []));
 			const childEnv = { ...jobEnv(env), ...given, ...(work?.env ?? {}), ...limiterEnv(body), ...engineEnv(env), ...boardEnv(env), ...(browserRun?.env ?? {}), CELL_SECRET_NAMES: Object.keys(given).join(' '), CELL_JOB_SETTINGS: settingsFile(job),
 				OF_CAPTURE: CAPTURE_SCRIPT };
 			// A call builds nothing in the folder the repositories' builds share, and reads no instruction file of the machine.
@@ -537,7 +542,7 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 				clearInterval(reading);
 				readSteps(job);
 				read = lentDone?.() ?? {};
-				if (browserRun?.ok) browserLines = await browserRun.finish({ keys: Object.keys(given).length > 0 });
+				if (browserRun?.ok) { browserLines = await browserRun.finish({ keys: Object.keys(given).length > 0 }); browserRun = null; }
 				// A script the job put in the background would run on for hours, with no one to read its result, and keep the machine full.
 				const left = await endLeft(`CELL_JOB_SETTINGS=${childEnv.CELL_JOB_SETTINGS}`, { env, graceMs: Math.min(2000, killGraceMs) }).catch(() => 0);
 				if (left) log(`job ${id} left ${left} processes running: ended`);
@@ -548,6 +553,8 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 		} catch (e) {
 			return fail(`the job could not be run: ${redact(e?.message ?? e, job.secrets).slice(0, 200)}`);
 		} finally {
+			// A job that ended before its agent (a failed checkout, unreadable keys, a cancel) still ends the browser it started.
+			if (browserRun?.ok) await browserRun.finish({ keys: false }).catch(() => {});
 			if (work) job.finish = () => work.finish({ stopped: signal.aborted || /timed out$/.test(answer?.reason ?? ''), exitCode: answer?.exitCode ?? 1, keys: given });
 		}
 	}
@@ -632,7 +639,7 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 		if (raw === null) return send(refuse(413, `the body is over ${MAX_BODY_BYTES} bytes`));
 		let body;
 		try { body = JSON.parse(raw); } catch { return send(refuse(400, 'body is not JSON')); }
-		const bad = bodyError(body, repos);
+		const bad = bodyError(body, repos, platform === 'darwin' ? OWN_MAX_TIMEOUT_MINUTES : REMOTE_MAX_TIMEOUT_MINUTES);
 		if (bad) return send(bad);
 		// A caller that lost our answer sends its own id again: the job runs once.
 		const seen = () => body.jobId !== undefined && (live.has(body.jobId) || read(body.jobId)) && refuse(409, 'the job was taken before', { seen: true, jobId: body.jobId });
@@ -683,7 +690,7 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 		while (live.has(id) || read(id)) id = randomBytes(6).toString('hex');
 		const dir = path.join(runDir, id);
 		// The address is settled once, here, and kept in the job's record.
-		const job = { id, slots, caller: String(body.caller ?? 'service'), since: now(), address: body.repo === undefined ? undefined : body.address ?? repos[body.repo], dir, inbox: path.join(dir, 'inbox'), stepFile: path.join(dir, 'steps'), stepsRead: 0, steps: [], secrets: [token, env.GH_TOKEN, ...secrets], waiters: new Set(), endWaiters: new Set(), ac: new AbortController(), state: 'queued', cancelled: false, finish: null, deadline: now() + (body.timeoutMin ?? DEFAULT_TIMEOUT_MIN) * 60_000 };
+		const job = { id, slots, caller: String(body.caller ?? 'service'), since: now(), address: body.repo === undefined ? undefined : body.address ?? repos[body.repo], dir, inbox: path.join(dir, 'inbox'), stepFile: path.join(dir, 'steps'), stepsRead: 0, steps: [], secrets: [token, env.GH_TOKEN, ...withoutOwners(secrets, [body.address, ...Object.values(repos)])], waiters: new Set(), endWaiters: new Set(), ac: new AbortController(), state: 'queued', cancelled: false, finish: null, deadline: now() + (body.timeoutMin ?? DEFAULT_TIMEOUT_MIN) * 60_000 };
 		try {
 			stateFolder(dir);
 			write(id, { state: 'queued', address: job.address });

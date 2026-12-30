@@ -48,7 +48,7 @@ export function heldUntil(db, ticket, sid, base) {
 //  - the step started again and the engine itself stopped it (an engine or browser restart, a move to another machine), no fault of its own.
 // A step that fails again by its own fault gets the next hold in the row: the count never starts again.
 export function holdEnded(db, ticket, sid, since) {
-  if (db.entries(ticket).some(e => fromOwner(e) && (e.at ?? 0) > since)) return true;
+  if (db.saidEntries(ticket).some(e => fromOwner(e) && (e.at ?? 0) > since)) return true;
   const t = db.ticket(ticket);
   for (const b of t?.blockers ?? []) {
     const x = db.ticket(b);

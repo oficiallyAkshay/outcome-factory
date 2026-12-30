@@ -69,3 +69,18 @@ test('a ticket the review files with no repository, for a line served in two rep
   const made = db.children('G').filter(k => !['K0', 'K1', 'K9'].includes(k.id));
   assert.deepEqual(made.map(k => [k.title, k.repo]), [['Land the fix [first]', 'app']]);
 });
+
+test('a ticket the review files twice with no repository takes the outcome\'s last repository, and the step does not fail again', async () => {
+  const db = open(':memory:');
+  const agent = ({ ticket }) => ticket.id !== 'G' ? hold
+    : { status: 'done', result: 'one filed', verdict: 'more', lines: [notMet(1)], tickets: [{ title: 'Land the fix', body: 'Do it.\n\n## Done when\n- it lands', line: 1 }] };
+  const adapters = { tracker: local({ db }), agent: { run: a => agent(a) } };
+  const { code, waits } = builtins(adapters, { repos: ['engine', 'app'] });
+  const c = createController(db, { lanes: [{ id: 'l', catchAll: true, slots: 4 }], slots: 4, runbooks: { review: REVIEW, build: { id: 'build', steps: [{ id: 'make', kind: 'agent', index: '/b.md' }] } }, code, waits, adapters });
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', body: '## Done when\n- first' });
+  db.upsertTicket({ id: 'K1', source: 's', parent: 'G', job: 'build', intent: 'closed', line: 1 });
+  for (let i = 0; i < 4; i++) { await c.tick(); await c.settle(); }
+  const made = db.children('G').filter(k => k.id !== 'K1');
+  assert.deepEqual(made.map(k => k.repo), ['engine']);
+  assert.ok(!db.entries('G', 'question').length, 'no question to the owner');
+});

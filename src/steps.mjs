@@ -554,6 +554,11 @@ export function builtins(adapters, rules = {}) {
       }
       // A clean pull request whose head was not read, or that the engine has no way to merge, after the agent was told: no new send-back says more, so the run waits for GitHub's next message.
       if (s.on === 'green' && n !== null && ((sent || noRounds) && !s.p?.head || noRounds && !own.mergePr)) return holdOn({ pr: n, head: s.p?.head ?? null, next: looked + QUIET_MS });
+      // A pull request closed without merging, after the agent was told once at this commit and the branch has not moved: the agent could not open the next one (a GitHub 429 or a pull request limit), and another send-back says nothing new, so the run waits and looks again, for a bounded time.
+      if (s.on === 'closed' && db.entries(ticket.id, 'instruction').some(x => x.key.startsWith(`redo:${run}:`) && x.body?.landing === 'closed' && (x.body.head ?? null) === (s.p?.head ?? null))) {
+        const began = w?.began ?? looked;
+        if (looked - began < LONG_MS) return holdOn({ pr: n, head: s.p?.head ?? null, ...(!w && { began }), next: looked + QUIET_MS });
+      }
       throw back(s);
     })),
     // No runbook of the template waits for a deploy. The name stays so the runbook of an older board still loads: a merged pull request
@@ -981,7 +986,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     const repo = [t.line].flat().map(n => lastRepoOf(db, ticket.id, n, rules.repos)).find(Boolean);
     return repo ? { ...t, repo } : t;
   }) };
-  const kept = r.tickets.filter(t => !waitsOnPick(t));
+  let kept = r.tickets.filter(t => !waitsOnPick(t));
   // Every work ticket it files must have a repository the engine can name: an outcome over several repositories
   // has none to lend, and a ticket filed with none never starts and comes back to the owner as a question. So the review names it.
   if (rules.repos?.length) {
@@ -991,6 +996,15 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     // repository question (src/unstick.mjs) asks once.
     const bare = kept.map((t, i) => [t, i + 1]).filter(([t]) => t.kind !== 'gate' && !t.auto && (t.job ?? adapters.tracker?.defaultJob ?? 'build') !== outcomeJob
       && !(rules.repos.includes(t.repo) || repoFrom({ body: t.body, line: t.line }, ticket, kids, rules.repos) || lent));
+    // Sent back once and still bare: the engine gives each the repository the outcome's own tickets used last (else the first it
+    // knows) rather than failing the step again with the same words; the repository question (src/unstick.mjs) stays open to the owner.
+    if (bare.length && db.entries(ticket.id, 'instruction').some(x => x.key.startsWith(`redo:${run}:`))) {
+      const fill = kids.filter(k => rules.repos.includes(k.repo)).at(-1)?.repo ?? rules.repos[0];
+      const gone = new Set(bare.map(([t]) => t));
+      r = { ...r, tickets: r.tickets.map(t => gone.has(t) ? { ...t, repo: fill } : t) };
+      kept = r.tickets.filter(t => !waitsOnPick(t));
+      bare.length = 0;
+    }
     if (bare.length) throw reask(`${bare.length} new ticket${bare.length > 1 ? 's name' : ' names'} no repository`,
       `This outcome has no repository of its own, so each ticket you file needs "repo". Ticket${bare.length > 1 ? 's' : ''} ${bare.map(([, n]) => n).join(', ')} ${bare.length > 1 ? 'have' : 'has'} none. Give each one "repo", one of: ${rules.repos.join(', ')}. Split a ticket that needs two.`);
   }

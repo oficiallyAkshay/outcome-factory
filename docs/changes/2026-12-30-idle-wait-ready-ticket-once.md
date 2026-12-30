@@ -1,0 +1,1 @@
+A ready ticket's idle wait is now logged once, however long its free place comes and goes, so a count no longer grows each time the place frees and fills again. `slots check --idle-waits --list` lists each counted wait with its cause and slot state.

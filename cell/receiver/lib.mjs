@@ -6,6 +6,8 @@ import path from 'node:path';
 
 export const PROTOCOL_VERSION = 1;
 export const REMOTE_MAX_TIMEOUT_MINUTES = 120;
+// The engine's own Mac has no limit of its own: its receiver takes a job up to a day (the engine sends the step's own limit).
+export const OWN_MAX_TIMEOUT_MINUTES = 24 * 60;
 export const JOB_ID_PART = '[0-9a-f]{12}';
 export const JOB_ID_RE = new RegExp(`^${JOB_ID_PART}$`);
 export const MESSAGE_MAX_BYTES = 4096;

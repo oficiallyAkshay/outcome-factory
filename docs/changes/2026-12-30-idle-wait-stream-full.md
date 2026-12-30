@@ -1,0 +1,1 @@
+The idle-wait record no longer counts a ready ticket whose work stream already has every slot in use, and each counted wait names a cause: a row logged before causes were kept reads as logged-before-cause-record, and a ticket the plan passed over reads as no-place-in-plan.

@@ -53,7 +53,7 @@ function files(dir, rel = '') {
 		.flatMap(e => e.isDirectory() ? files(dir, path.join(rel, e.name)) : [path.join(rel, e.name)]).sort();
 }
 // The files of ../src that the receiver imports: a version holds its own copy, so it starts with no checkout beside it.
-export const SHARED = ['credential-shapes.mjs', 'start-check.mjs'];
+export const SHARED = ['act-words.mjs', 'credential-shapes.mjs', 'start-check.mjs'];
 // The files the browser module (src/receiver-browser.mjs) needs, read from what it imports, so a new import cannot be missed: each file of
 // its imports, as a path from the repository folder, then package.json and the schemas (a folder the code reads whole). Nothing when the
 // module is not beside the cell.

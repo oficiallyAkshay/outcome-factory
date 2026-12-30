@@ -22,7 +22,7 @@ test('POST /api/engine/restart answers first, then restarts the engine once with
   const engine = spawn(process.execPath, ['--no-warnings', bin, 'serve'], { cwd: work, env, stdio: ['ignore', 'pipe', 'pipe'] });
   let out = '';
   for (const s of [engine.stdout, engine.stderr]) s.on('data', d => { out += d; });
-  const exited = new Promise(ok => engine.on('exit', code => ok(code)));
+  const exited = new Promise(ok => engine.on('close', code => ok(code)));
   t.after(() => { engine.kill('SIGKILL'); rmSync(dir, { recursive: true, force: true }); });
   const claim = await until(() => readClaim(home));
   assert.ok(claim, 'the engine claims its port');

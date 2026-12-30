@@ -127,7 +127,7 @@ export function opReader({ env = process.env, run, timeout = 30_000, by = 'engin
       while (next < kept.length) {
         const n = next++, i = kept[n];
         const item = await json(['item', 'get', i.id, '--vault', vault, '--format', 'json', '--reveal'], i.title);
-        out[n] = { title: i.title, fields: Array.isArray(item?.fields) ? item.fields : [] };
+        out[n] = { title: i.title, fields: Array.isArray(item?.fields) ? item.fields : [], ...(item?.version != null && { version: item.version }) };
       }
     }));
     return out;
@@ -175,7 +175,7 @@ export function connectReader({ connect, readFile = p => readFileSync(p, 'utf8')
     const at = await api.items(vault), list = await api.call(at);
     if (!Array.isArray(list)) throw new Error(`no list for the vault ${vault}`);
     const kept = list.filter(i => typeof i?.id === 'string' && typeof i?.title === 'string' && want(i.title));
-    return Promise.all(kept.map(async i => { const item = await api.call(`${at}/${encodeURIComponent(i.id)}`); return { title: i.title, fields: Array.isArray(item?.fields) ? item.fields : [] }; }));
+    return Promise.all(kept.map(async i => { const item = await api.call(`${at}/${encodeURIComponent(i.id)}`); return { title: i.title, fields: Array.isArray(item?.fields) ? item.fields : [], ...(item?.version != null && { version: item.version }) }; }));
   });
   return reader;
 }

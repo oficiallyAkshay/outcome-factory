@@ -32,7 +32,7 @@ async function serve(db) {
 function board() {
   const db = open();
   db.upsertTicket({ id: 'G-1', source: 't', title: 'open outcome', job: 'review', body: TEXT });
-  db.upsertTicket({ id: 'G-2', source: 't', title: 'closed outcome', job: 'review', body: TEXT, intent: 'closed' });
+  db.upsertTicket({ id: 'G-2', source: 't', title: 'closed outcome', job: 'review', body: TEXT, intent: 'closed' }); // a card of its own: whole in the short list
   for (let i = 0; i < 6; i++) db.upsertTicket({ id: `A-${i}`, source: 't', title: `closed ${i}`, job: 'build', parent: 'G-1', outcome: 'G-1', line: 1 + (i % 2), body: TEXT, intent: 'closed', rank: 50 - i });
   db.upsertTicket({ id: 'A-6', source: 't', title: 'cancelled', job: 'build', parent: 'G-1', outcome: 'G-1', line: 2, body: TEXT, intent: 'cancelled' });
   db.upsertTicket({ id: 'A-7', source: 't', title: 'open, waits on a closed and an open ticket', job: 'build', parent: 'G-1', outcome: 'G-1', line: 2, body: TEXT, blockers: ['A-0', 'A-8'] });
@@ -51,7 +51,7 @@ test('closed-short-rows: every closed ticket is in the short list at its place, 
     assert.equal(closed.length, 12, 'the board holds 12 closed tickets: 10 done under two outcomes, 1 stopped, 1 closed outcome');
     for (const t of full.rows) {
       const s = short.rows.find(x => x.id === t.id);
-      if (!closed.includes(t)) { assert.deepEqual(s, t, `the open ticket ${t.id} keeps its whole row`); continue; }
+      if (!closed.includes(t) || t.id === 'G-2') { assert.deepEqual(s, t, `${t.id}, open or a card of its own, keeps its whole row`); continue; }
       assert.deepEqual(Object.keys(s), SHORT, `${t.id} is a short row`);
       assert.deepEqual(s, { ...Object.fromEntries(SHORT.map(k => [k, t[k]])), short: true }, `${t.id} carries the same values as its whole row`);
     }
@@ -102,24 +102,23 @@ test('closed-short-rows: a reader that does not ask for short rows reads the sam
 test('closed-short-rows: a short row opens whole through GET /api/tickets/:id', async () => {
   const { srv, base, list } = await serve(board());
   try {
-    const row = (await list('&closed=short')).rows.find(t => t.id === 'G-2');
+    const row = (await list('&closed=short')).rows.find(t => t.id === 'B-0');
     assert.equal(row.short, true);
     assert.equal(row.body, undefined);
     const t = await (await fetch(`${base}/api/tickets/${row.id}`)).json();
     assert.equal(t.body, TEXT);
-    assert.equal(t.lines.length, 2);
   } finally { srv.close(); }
 });
 
 test('closed-short-rows: a closed ticket that a run works on now keeps its whole row', async () => {
   const db = board(), { srv, list } = await serve(db);
   try {
-    db.startRun({ id: 'G-2#1', ticket: 'G-2', job: 'report', lane: 'm', ttl: 60_000, owner: 'job' });
-    db.setStep('G-2#1', 'report/write', 'running');
+    db.startRun({ id: 'B-1#1', ticket: 'B-1', job: 'report', lane: 'm', ttl: 60_000, owner: 'job' });
+    db.setStep('B-1#1', 'report/write', 'running');
     const full = await list(), short = await list('&closed=short');
-    const whole = full.rows.find(t => t.id === 'G-2');
-    assert.ok(whole.now, 'the list shows the run on the closed outcome');
-    assert.deepEqual(short.rows.find(t => t.id === 'G-2'), whole);
+    const whole = full.rows.find(t => t.id === 'B-1');
+    assert.ok(whole.now, 'the list shows the run on the closed ticket');
+    assert.deepEqual(short.rows.find(t => t.id === 'B-1'), whole);
     assert.equal(short.rows.find(t => t.id === 'B-0').short, true);
   } finally { srv.close(); }
 });
@@ -143,16 +142,17 @@ test('closed-short-rows: the whole first read of a board of 3,200 tickets is und
   try {
     const full = await list(), short = await list('&closed=short');
     assert.equal(short.rows.length, 3200);
-    assert.equal(short.rows.filter(t => t.short).length, 2800, 'every closed ticket is a short row');
-    assert.equal(short.rows.filter(t => !t.short).length, 400);
+    assert.equal(short.rows.filter(t => t.short).length, 2660, 'every closed ticket under an outcome is a short row');
+    assert.equal(short.rows.filter(t => !t.short).length, 540, 'the 400 open tickets and the 140 closed outcomes are whole');
     assert.ok(full.bytes > 8_000_000, `the whole list is ${full.bytes} bytes: the board is as heavy as a live one`);
     assert.ok(short.bytes < 3_000_000, `the first read is ${short.bytes} bytes, of ${full.bytes} whole`);
     if (process.env.OF_SHORT_SIZES) console.log(`whole ${full.bytes} bytes, short ${short.bytes} bytes`);
   } finally { srv.close(); }
 });
 
-// The light-window change: off, a short request is answered with the full list; on, each served short page adds one clean reading.
-test('light-window: off serves the full list; on serves short rows and adds one reading for each served page', async () => {
+// The light-window change: off, a short request is answered with the full list; on, a page adds one clean reading in 5 minutes, and each read of the whole
+// short list (the live look) adds one.
+test('light-window: off serves the full list; on serves short rows and reads a page once in a while, the whole list each time', async () => {
   const readings = []; let on = false;
   const srv = createApi(board(), { light: { on: () => on, reading: r => readings.push(r) } }).listen(0, '127.0.0.1');
   await new Promise(r => srv.once('listening', r));
@@ -163,10 +163,13 @@ test('light-window: off serves the full list; on serves short rows and adds one 
     assert.equal(readings.length, 0, 'off: no reading');
     on = true;
     const rows = await get();
-    assert.equal(rows.filter(t => t.short).length, 12, 'on: closed tickets come short');
+    assert.equal(rows.filter(t => t.short).length, 11, 'on: closed tickets come short');
     assert.equal(readings.length, 1);
     assert.deepEqual([readings[0].ok, readings[0].each], [true, true]);
-    await get(); assert.equal(readings.length, 2);
+    await get(); assert.equal(readings.length, 1, 'the same page again: no second reading');
+    await (await fetch(`${base}/api/tickets?closed=short&limit=5`)).json(); assert.equal(readings.length, 2, 'another page: its own reading');
+    for (const n of [3, 4]) { await (await fetch(`${base}/api/tickets?closed=short&all=1`)).json(); assert.equal(readings.length, n, 'the whole list: each time'); }
+    assert.ok(readings.every(r => r.ok));
   } finally { srv.close(); }
 });
 
@@ -207,6 +210,24 @@ test('light-window: a write between the list and the page cut leaves no old page
     await get();
     const second = await get();
     assert.ok(second.some(t => t.id === 'Z-1'), 'the next read holds the ticket written in between');
-    assert.deepEqual(readings.map(r => r.ok), [true, true]);
+    assert.deepEqual(readings.map(r => r.ok), [true]);
+  } finally { srv.close(); }
+});
+
+// The window draws a closed ticket with tickets under it, or one under none, as a card with its Done-when lines. A short row made it read each of
+// them alone, so the list sends them whole: also a closed ticket in the middle of a tree, and one that gets its first ticket later.
+test('closed-short-rows: a closed ticket that is a card of its own comes whole, with its lines', async () => {
+  const db = board();
+  db.upsertTicket({ id: 'M-1', source: 't', title: 'closed, under an outcome, with a ticket under it', job: 'review', parent: 'G-1', outcome: 'G-1', body: TEXT, intent: 'closed' });
+  db.upsertTicket({ id: 'M-2', source: 't', title: 'closed, under it', job: 'build', parent: 'M-1', outcome: 'G-1', body: TEXT, intent: 'closed' });
+  db.upsertTicket({ id: 'L-1', source: 't', title: 'closed, alone', job: 'build', body: TEXT, intent: 'closed' });
+  const { srv, list } = await serve(db);
+  try {
+    const full = await list(), short = await list('&closed=short'), of = (l, id) => l.rows.find(t => t.id === id);
+    for (const id of ['G-2', 'M-1', 'L-1']) assert.deepEqual(of(short, id), of(full, id), `${id} is whole`);
+    assert.equal(of(short, 'G-2').lines.length, 2);
+    assert.equal(of(short, 'M-2').short, true);
+    db.upsertTicket({ id: 'N-1', source: 't', title: 'new', job: 'build', parent: 'M-2', outcome: 'G-1', body: TEXT });
+    assert.equal(of(await list('&closed=short'), 'M-2').short, undefined, 'its first ticket makes it a card');
   } finally { srv.close(); }
 });

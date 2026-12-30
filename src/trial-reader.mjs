@@ -23,7 +23,7 @@ import { alive } from './proc-start.mjs';
 
 export const REPLAY = 5000;
 export const MAX_RSS = 1024 ** 3; // 1 GB
-const ROUTES = ['/api/tickets', '/api/questions', '/api/runs', '/api/lanes', '/api/stats', '/api/throughput', '/api/cells', '/api/next'];
+export const ROUTES = ['/api/tickets', '/api/questions', '/api/runs', '/api/lanes', '/api/stats', '/api/throughput', '/api/cells', '/api/meters', '/api/next'];
 const T = (db, id, o = {}) => ({ id, source: db.tracker() ?? 'trial', title: id, job: 'build', ...o });
 
 // The one trial at a time: a lock file beside the database holds the process of the trial that runs. A lock of a dead process is taken over.
@@ -73,6 +73,15 @@ export const KINDS = [
   ['a wait ends by the clock', (db, i) => { db.judgeLines('TRIAL-G2', `TRIAL-B1#${i}`, [{ line: 1, state: 'wait', value: '', evidence: 'waits for a time', next: 'a later look' }]); db.watchLines('TRIAL-G2', [1], { due: Date.now() - 1000 }); }],
   ['a ticket removed', (db, i) => { for (const id of [`TRIAL-X${i}a`, `TRIAL-X${i}b`]) db.upsertTicket(T(db, id, { parent: 'TRIAL-G2', outcome: 'TRIAL-G2' })); db.renumber(`TRIAL-X${i}a`, `TRIAL-X${i}b`); }],
   ['a pause', (db, i) => db.setGuardReason(i % 2 ? 'trial pause' : null)],
+  ['a step runs', (db, i) => { db.upsertTicket(T(db, 'TRIAL-A3', { parent: 'TRIAL-G1', outcome: 'TRIAL-G1' })); db.startRun({ id: `TRIAL-A3#${i}`, ticket: 'TRIAL-A3', job: 'build', lane: 'main' }); db.setStep(`TRIAL-A3#${i}`, 'make', 'running'); }],
+  ['a step waits', (db, i) => { const run = `TRIAL-A3#${i - 1}`; if (db.run?.(run)) db.setStep(run, 'make', 'done', { text: `Done ${i}.` }); }],
+  ['a blocker added', (db, i) => db.upsertTicket(T(db, 'TRIAL-B1', { parent: 'TRIAL-G2', outcome: 'TRIAL-G2', blockers: i % 2 ? ['TRIAL-A3'] : [] }))],
+  ['a title changed', (db, i) => db.retitle('TRIAL-A1', `Title ${i}`)],
+  ['a body changed', (db, i) => db.rebody('TRIAL-A2', `Body ${i}.`)],
+  ['a pull request set', (db, i) => db.setPr('TRIAL-A1', { number: 1 + (i % 50), state: i % 2 ? 'open' : 'merged' })],
+  ['a heat reading', (db, i) => db.setHeat(i % 2 ? { machines: ['trial'] } : null)],
+  ['a capacity wait', (db, i) => db.setCapacityUntil(i % 2 ? Date.now() + 60_000 : null)],
+  ['an alarm on a ticket', (db, i) => db.alarm({ key: `trial:${i % 5}`, ticket: 'TRIAL-A3', text: `Trial alarm ${i}.` })],
   ['a changed config', (db, i, s) => { s.lanes[0].slots = 1 + (i % 3); }],
 ];
 
@@ -87,6 +96,9 @@ function seed(db) {
   db.upsertTicket(T(db, 'TRIAL-B1', { parent: 'TRIAL-G2', outcome: 'TRIAL-G2' }));
 }
 
+// The machine's own readings (processor, free memory, programs) change between two reads: the replay holds them still, so the meters route compares what the board says and not the weather of the machine.
+const STILL_MACHINE = { read: async () => ({ host: { cores: 1 }, cpu: { busy: 0 }, load: { one: 0, five: 0, fifteen: 0 }, memory: { total: 1, free: 1 }, disk: null }), remote: async () => null, configure() {} };
+
 const get = (opts, path) => new Promise((ok, no) => {
   const req = request({ ...opts, path, method: 'GET', headers: { host: '127.0.0.1', authorization: 'Bearer trial', 'accept-encoding': 'identity' } }, res => {
     const parts = [];
@@ -98,11 +110,12 @@ const get = (opts, path) => new Promise((ok, no) => {
 });
 
 // `serve(copyFile, lanes)` gives { db, sock, port, lanes, close }: the real API on a socket and the front process in front of it.
-async function serveCopy(file, lanes) {
+export async function serveCopy(file, lanes) {
   const db = open(file, { log: () => {} });
+  db.raw.exec('PRAGMA mmap_size=0'); // the copy is read through the page cache: a mapped file would count its pages in the 1 GB the trial may hold
   seed(db);
   // a socket path must stay under 104 bytes on a Mac, so it sits in a short folder
-  const sockDir = mkdtempSync('/tmp/oftr-'), sock = join(sockDir, 's'), api = createApi(db, { lanes, slots: 2, stream: { catchupMs: 50 }, token: 'trial' });
+  const sockDir = mkdtempSync('/tmp/oftr-'), sock = join(sockDir, 's'), api = createApi(db, { lanes, slots: 2, stream: { catchupMs: 50 }, token: 'trial', machine: STILL_MACHINE });
   await new Promise(r => api.listen(sock, r));
   const front = createFront({ socket: sock, token: 'trial', db: file, everyMs: 20, minGapMs: 0, sampleMs: 0, slowGapMs: 0, log: () => {} });
   await new Promise(r => front.listen(0, '127.0.0.1', r));
@@ -113,9 +126,11 @@ async function serveCopy(file, lanes) {
 // The stamp of the moment an answer was made is no part of what it says.
 const norm = body => { try { const j = JSON.parse(body); if (j && !Array.isArray(j) && 'at' in j) delete j.at; return JSON.stringify(j); } catch { return body; } };
 
-// Every route, front against the engine, at the same change number; waits up to `wait` ms for the front's last ready answer to catch up.
+// Every route, front against the engine, at the same change number; waits up to `wait` ms for the front's last ready answer to catch up
+// (a limit only: it returns at once when every route agrees. The trial runs at the lowest priority, so on a busy machine, such as a CI
+// runner that runs other test files at the same time, the front can be some seconds behind; 10 s failed one route there now and then).
 // A tickets list is read page by page. Gives how many routes differ.
-export async function compare(s, wait = 10_000) {
+export async function compare(s, wait = 45_000) {
   const eng = { socketPath: s.sock }, fro = { host: '127.0.0.1', port: s.port };
   let differing = ROUTES;
   // The wait between looks grows (10 ms to 200 ms): a front that is a little behind is not read three times in 10 ms, which kept a
@@ -132,7 +147,7 @@ export async function compare(s, wait = 10_000) {
       if (!same) next.push(r);
     }
     differing = next;
-    if (!differing.length || Date.now() >= until) return differing.length;
+    if (!differing.length || Date.now() >= until) { if (differing.length) compare.last = differing; return differing.length; }
   }
 }
 
@@ -160,7 +175,7 @@ export async function replayReader({ dbFile, lanes = [{ id: 'main', catchAll: tr
           try { await change(s.db, i, s); } catch (e) { log.push({ step: name, error: String(e?.message ?? e) }); checks++; mismatches++; continue; }
           const d = await compare(s, wait);
           checks++; mismatches += d;
-          if (d) log.push({ step: name, differences: d, at: i });
+          if (d) log.push({ step: name, differences: d, at: i, routes: compare.last });
           if (timePass && i === Math.floor(replay / 2)) withTrial = await pass();
         }
         passMs = { without, with: withTrial };
@@ -187,7 +202,8 @@ export function replayInChild({ dbFile, lanes, replay, maxRss = MAX_RSS, spawn =
     child.stdin.end(JSON.stringify({ dbFile, lanes, replay, maxRss }));
   });
 }
-const spawnChild = () => spawnProc(process.execPath, [fileURLToPath(new URL('./trial-reader-child.mjs', import.meta.url))], { stdio: ['pipe', 'pipe', 'pipe'] });
+// Its main thread stands for the engine, so it gets the room for new objects that Node 22 gives, not the four times as much of Node 24.
+const spawnChild = () => spawnProc(process.execPath, ['--max-semi-space-size=16', fileURLToPath(new URL('./trial-reader-child.mjs', import.meta.url))], { stdio: ['pipe', 'pipe', 'pipe'] });
 
 export async function runReaderTrial({ guard, dbFile, isolate = false, now = Date.now, switchOn = true, replayChild = replayInChild, ...o }) {
   const unlock = lockTrial(dbFile);

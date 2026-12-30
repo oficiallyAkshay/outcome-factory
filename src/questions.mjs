@@ -445,7 +445,7 @@ export async function readLookWords(db, id, complete) {
   if (words) await readWords(db, id, readKey(id, a.round), { question: q.text, picked: takeLabels(q, a.body?.choice ?? '').found, words }, complete);
 }
 // What the owner wrote to the engine on this ticket. A tracker comment instructs nothing (it is stored unread), so it is not one.
-export const wroteOn = (db, id) => db.entries(id).filter(e => e.key?.startsWith(`n:${id}:`) && (e.kind === 'instruction' || (e.kind === 'note' && e.body?.read)));
+export const wroteOn = (db, id) => db.saidEntries(id).filter(e => e.key?.startsWith(`n:${id}:`) && (e.kind === 'instruction' || (e.kind === 'note' && e.body?.read)));
 // ---- A review's pick is asked once ----------------------------------------------------------------
 // One review for his look is several tickets: its highest ticket with the role owner-review, and everything under it.
 function reviewOf(db, ticket) {

@@ -21,6 +21,15 @@ export function envKeys(env = process.env) {
 	return { kind: 'env', ping: async () => true, load: async names => Object.fromEntries(names.filter(n => env[n] !== undefined && env[n] !== '').map(n => [n, env[n]])), all: async () => ({}), readable: async () => false };
 }
 
+// A Login item as a sign-in reads it: the user name, the password, when it has a one-time code field the code of now, and the item's version
+// (a refused password is held for that version only). null: no item.
+export const loginOf = i => {
+	if (!i) return null;
+	const fs = i.fields ?? [], of = purpose => fs.find(f => f.purpose === purpose)?.value ?? '';
+	const version = i.version ?? i.updatedAt ?? i.updated_at;
+	return { username: of('USERNAME'), password: of('PASSWORD'), totp: fs.find(f => f.type === 'OTP')?.totp ?? null, ...(version != null && { version }) };
+};
+
 // The HTTP calls to a 1Password Connect server, one set for the cell's key reader (connectKeys) and the engine's reader
 // (src/secrets.mjs connectReader). host: its address; token: its bearer token, never logged. A call that fails throws a plain
 // sentence that names the status, never the token or a value.
@@ -65,6 +74,8 @@ export function connectKeys({ host, token, vault, item: shared, skip = {}, fetch
 			}
 			return out;
 		},
+		// The Login item of that title, for the sign-in of an app (src/password-sign-in.mjs).
+		login: async title => loginOf(await named(title)),
 		// Every key of the vault. A read that fails throws with the reason, never a value.
 		all: async () => {
 			try {

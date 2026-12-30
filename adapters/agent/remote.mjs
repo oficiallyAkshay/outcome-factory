@@ -31,8 +31,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { guardedReader, mask, remember } from '../../src/secrets.mjs';
 import { burstOf, CELL_CLIENT, addressOf, takesAddress, cellCmd } from '../../src/burst.mjs';
-import { hasOf, repoNeedsOf, lacking, PLACES } from '../../src/needs.mjs';
-import { watchRemote } from '../group-track.mjs';
+import { hasOf, repoNeedsOf, lacking, PLACES, BROWSER_NEED } from '../../src/needs.mjs';
 import { RUN_FOLDERS, REPORT_FOLDER } from '../../src/documents.mjs';
 import { BOARD_NAME, BOARD_EMAIL } from './worktree.mjs';
 import { alive } from '../../src/proc-start.mjs';
@@ -165,18 +164,19 @@ function guardOf(g = LOAD_GUARD) {
 }
 
 // How the agent of a step says what this place lacks: the engine then runs the step at a place that has it and asks nobody. The names are
-// those of the settings; '' for a step on this machine when no other place has more.
+// those of the settings; '' for a step on this machine when no other place has more. `browser`: the job names an app, so its browser is proven
+// by code before its agent starts (a place that cannot start one refuses the job), and no place is said to lack it.
 // A machine whose sheet says it reaches the live engine: its jobs hold the address and a token (cell/receiver/index.mjs engineEnv).
 export const ENGINE_LINK = 'This machine reaches the live engine: its address is in $OF_ENGINE_ADDRESS and every call takes the header "Authorization: Bearer $OF_ENGINE_TOKEN" (the routes are in docs/api.md of the engine repository). A read of live data through it is no need of another machine. Never print the token. ' +
   'The engine restarts often and is back within 5 minutes: an answer 502, 503 or 504 ("engine away"), a refused connection or no answer means wait, never that this machine lacks the engine. Make each read with `curl --max-time 20 --retry 60 --retry-delay 5 --retry-max-time 330 --retry-connrefused`, and give that command 6 minutes. ' +
   'Before you send a write again, read whether the first one was taken. When the engine is still away after that, commit your work and end blocked with "needs": ["engine"]: the step waits on this machine and goes on here.\n';
 // A machine whose sheet says it has the board data: its jobs are told where the copy is (cell/receiver/index.mjs boardEnv).
 export const BOARD_COPY = 'This machine has a copy of the board database: its file is in $OF_BOARD_COPY. Open it read only. It is as old as the time of the file: read what must be live from the engine.\n';
-export function needsNote(far, place) {
-  const has = far?.has ?? hasOf(), more = [...new Set(Object.keys(PLACES).filter(p => p !== place).flatMap(p => has[p]))].filter(n => lacking({ has }, place, [n]).length && !n.startsWith('repo:'));
+export function needsNote(far, place, browser = false) {
+  const has = far?.has ?? hasOf(), more = [...new Set(Object.keys(PLACES).filter(p => p !== place).flatMap(p => has[p]))].filter(n => lacking({ has }, place, [n]).length && !n.startsWith('repo:') && !(browser && n === BROWSER_NEED));
   if (place === 'here' && !more.length) return '';
   return `This machine has: ${has[place].filter(n => !n.startsWith('repo:')).join(', ') || 'no special thing'}. Another machine has, and this one lacks: ${more.join(', ') || 'nothing that is listed'}. ` +
-    'When the step cannot be done without a thing this machine lacks, end with status "blocked", "needs": a list of short names, for example ["signed-in-browser"], and the reason in "result", never a question to the owner: the engine runs the step on a machine that has it. ' +
+    'When the step cannot be done without a thing this machine lacks, end with status "blocked", "needs": a list of short names, for example ["' + (browser ? 'desktop-app' : BROWSER_NEED) + '"], and the reason in "result", never a question to the owner: the engine runs the step on a machine that has it. ' +
     'Name a need only from that list: "engine" is the live engine, "desktop-app" an app to build or open, "long-run" more time than the limit. Never make up a name; a name off the list is refused. ' +
     'A passing fault is no need of a machine: when the push screen does not answer, GitHub or the network refuses for a while (a rate limit, a network fault) or a sign-in lapses, end blocked with no "needs" and say the fault in "result": the step then waits and runs again. ' +
     'The last look of a build at the live system is no such need: end done and give it in "leftOut" with the state "live", and the engine makes it on its own machine after the merge. ' +
@@ -198,7 +198,12 @@ const NO_PICTURES = 'A picture does not come back from this machine: when the st
 // told it (remoteNote), and the job service stops the job at it: one number on both sides.
 // How long after a job's limit the engine still waits for its answer: the job service stops it there, saves its edits and pushes.
 export const REMOTE_GRACE = 3 * 60_000;
-export const jobMinutes = (timeoutMs, timeoutMin = 120) => Math.max(1, Math.min(timeoutMin, Math.ceil((timeoutMs || timeoutMin * 60_000) / 60_000)));
+// A null timeoutMin is a machine with no limit of its own (the engine's own Mac): the step's limit stands, and a step with none gets
+// NO_LIMIT_MIN, the longest job the receiver of that machine takes (cell/receiver/lib.mjs OWN_MAX_TIMEOUT_MINUTES).
+export const NO_LIMIT_MIN = 24 * 60;
+export const jobMinutes = (timeoutMs, timeoutMin = 120) => timeoutMin === null
+  ? Math.max(1, Math.min(NO_LIMIT_MIN, Math.ceil((timeoutMs || NO_LIMIT_MIN * 60_000) / 60_000)))
+  : Math.max(1, Math.min(timeoutMin, Math.ceil((timeoutMs || timeoutMin * 60_000) / 60_000)));
 // A job that is stopped at its limit loses its checkout, and with it the edits no commit holds (live, 2026-12-22: two jobs in a row
 // were stopped at 60 minutes, and the second left nothing on the branch). So the agent there starts a saver first: SAVE_LEAD before
 // the stop (half the job, when the job is shorter than twice that) it commits every edit as one commit with the message
@@ -427,8 +432,8 @@ function callOnce({ cmd, guarded = false, cwd, repo, address, branch, prompt, mo
     if (helpers) { const file = join(dir, 'helpers.json'); writeFileSync(file, JSON.stringify(helpers), { mode: 0o600 }); args.push('--helpers', file); }
     // The session the job goes on in ({ id, prompt }): the machine there falls back to the whole prompt by itself.
     if (goesOn) { const file = join(dir, 'session.json'); writeFileSync(file, JSON.stringify(goesOn), { mode: 0o600 }); args.push('--session', file); }
-    let child, guard, unwatch, out = '', err = '', id = null, settled = false, timer;
-    const tidy = () => { clearTimeout(timer); signal?.removeEventListener('abort', onAbort); try { guard?.kill('SIGKILL'); } catch {} unwatch?.(); rmSync(dir, { recursive: true, force: true }); };
+    let child, guard, out = '', err = '', id = null, settled = false, timer;
+    const tidy = () => { clearTimeout(timer); signal?.removeEventListener('abort', onAbort); try { guard?.kill('SIGKILL'); } catch {} rmSync(dir, { recursive: true, force: true }); };
     const settle = (fn, v) => { if (settled) return; settled = true; tidy(); fn(v); };
     // The cancel is sent and its answer waited for with a time limit, off the stop: the error leaves at once and carries the promise
     // (`stopping`, ./remote.mjs stopJob) for the one who saves the step's work.
@@ -449,8 +454,7 @@ function callOnce({ cmd, guarded = false, cwd, repo, address, branch, prompt, mo
         guard.on('error', () => {}); guard.unref();
       } catch {}
     };
-    // guarded: the command holds a token in its environment, which the shared watcher does not have: the step's own guard cancels.
-    if (child.pid) { unwatch = guarded ? null : watchRemote(child.pid, idFile, cmd, ownGuard); if (!unwatch) ownGuard(); }
+    if (child.pid) ownGuard();
     signal?.addEventListener('abort', onAbort, { once: true });
     timer = setTimeout(() => stop(Object.assign(new Error(`${cmd[0]} gave no answer ${Math.round((minutes * 60_000 + grace) / 60_000)} minutes after the step began`), { timedOut: true, kind: 'transient', remote: true })), Math.min(minutes * 60_000 + grace, 2 ** 31 - 1));
     child.stdout.on('data', d => { out += d; if (out.length > 2 * KEEP) out = out.slice(-KEEP); });

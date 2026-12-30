@@ -634,3 +634,14 @@ test('the engine turns on no auto-merge while the checks of a pull request run: 
   await w.job(SHIPPED);
   assert.deepEqual(w.armed, []);
 });
+
+test('a pull request closed without merging, whose replacement the agent could not open, makes the engine wait after one send-back, not fault', async () => {
+  const w = world({ prs: { 26: PR({ state: 'closed', head: 'h1' }) }, turns: [(_, x) => { x.prs[26].state = 'closed'; }] });
+  let r = await w.job(SHIPPED);
+  for (let i = 0; i < 4 && r.state !== 'waiting'; i++) { w.later(15 * 60_000); r = await w.job(SHIPPED); }
+  assert.equal(r.state, 'waiting', JSON.stringify(r));
+  assert.deepEqual(w.calls.map(c => c.step.id), ['make', 'land', 'land'], 'one send-back, then the engine waits');
+  w.prs[27] = PR({ state: 'merged', head: 'h1' }); w.differs = false;
+  for (let i = 0; i < 3 && r.state === 'waiting'; i++) { w.later(15 * 60_000); r = await w.job(SHIPPED); }
+  assert.equal(r.state, 'done', JSON.stringify(r));
+});
