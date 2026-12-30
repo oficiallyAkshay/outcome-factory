@@ -1,0 +1,1 @@
+The live check of the short ticket list is one read of the list every 10 minutes. It read both lists in pages and started over whenever the board moved, so on a busy board of 10,000 tickets it read about 25 pages a second without end and compared nothing.
