@@ -1,0 +1,1 @@
+When the push check refuses a private path, the next try is told what that is and how to find it in its files and file names. Before, a design could make the same refused files again and lose each drawing.

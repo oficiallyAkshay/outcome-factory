@@ -175,6 +175,10 @@ export function pushCheckFaults(text) {
   return lines.slice(Math.max(from, 0)).join('\n').slice(0, 1200);
 }
 export const PUSHFAULTS = 'pushfaults:'; // pushfaults:<ticket id> = the faults the push check gave; the next try's brief holds them
+// The push check names a private path by its kind alone and hides a file whose name holds one, so an agent read "private-path x22" and made
+// the same files again (live, 2026-12-29: four drawings lost). What it means and how to find it, for the step's own agent, which also cleans the files its helpers left.
+export const pathHint = faults => (/\bprivate-path\b/.test(String(faults ?? '')) ? 'A "private-path" is a path of a home folder of a real machine, such as /Users/<name>/ or /home/<name>/, in a file or in the name of a file or folder. ' +
+  'Before you end, look for them in all you wrote, the .report folder included: grep -rnE "(/Users|/home)/[A-Za-z0-9._-]+" .report, and find .report | grep -E "Users|home-". Put a made-up path such as /srv/app in the place of each, and give each such file another name.\n' : '');
 // refusedfiles:<ticket id> = { <file:line>: how often the push check refused it }, for the files of a design's screens. The push faults
 // hold only the last refusal; a screen refused two tries ago is known from here, so its first drawing is not taken again.
 export const REFUSEDFILES = 'refusedfiles:';
