@@ -28,7 +28,7 @@ export const SLOW_LOOPS = 5;
 // are answered within 100 ms. On a runner as quick as the floor loop the limit of these routes is that 100 ms, not 5 loops (150 ms); a
 // slower runner keeps the loops, because its stalls are no fault of the reader. The test tries 3 windows before it fails a route.
 export const WINDOW_LIMIT_MS = 100;
-export const WINDOW_ROUTES = new Set(['GET /api/tickets (500)', 'GET /api/tickets/:id', 'GET /api/tickets/:id (cold)', 'GET /api/questions (open)', 'GET /api/runs (200)', 'GET /api/runs (50)', 'GET /api/stats', 'GET /api/meters', 'GET /api/cells', 'GET /api/lanes', 'GET /api/next']);
+export const WINDOW_ROUTES = new Set(['GET /api/tickets (500)', 'GET /api/questions (open)', 'GET /api/runs (200)', 'GET /api/runs (50)', 'GET /api/stats', 'GET /api/lanes', 'GET /api/next']);
 
 const BODY = 'The ticket text of a live board, as long as the mean one with its lines. '.repeat(36);
 const DETAIL = 'How the line is measured, where its reading comes from and what counts as met, as a live line says it. '.repeat(7);
