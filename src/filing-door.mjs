@@ -16,7 +16,7 @@ import { headBody, doneSection } from './outcome-file.mjs';
 import { coverFaults, writeProofs, writeReasons } from './proof-write.mjs';
 import { privateWords, screenText } from './screen.mjs';
 import { attachmentRefusal } from './attachment-refusal.mjs';
-import { repeatedLines } from './round-lines.mjs';
+import { repeatedLines, misplacedTickets, misplacedText } from './round-lines.mjs';
 import { ended, isGate, isOutcome, isOpenOutcome, holdsAsBlocker } from './board-facts.mjs';
 
 export { isOpenOutcome };
@@ -53,7 +53,7 @@ export function planKey(plan) {
 // body, repo, line, blockers }) in plan order. into: the open outcome the tickets go under, with no new outcome and no fates.
 // The fields a plan knows, at each level: a field outside them is a fault that names it (checkPlan), never dropped in silence.
 const KNOWN = { plan: ['key', 'into', 'outcome', 'tickets', 'fates', 'allowOff'], outcome: ['title', 'goal', 'lines', 'proofs', 'reasons', 'stream', 'parent', 'sections'],
-  ticket: ['key', 'title', 'body', 'done', 'repo', 'role', 'priority', 'line', 'blockers', 'browser'], fate: ['outcome', 'fate', 'why'] };
+  ticket: ['key', 'title', 'body', 'done', 'repo', 'role', 'priority', 'line', 'lineKey', 'blockers', 'browser'], fate: ['outcome', 'fate', 'why'] };
 const RESERVED = ['done when', 'other outcomes'];
 const unknownIn = (x, known, where) => (x && typeof x === 'object' && !Array.isArray(x) ? Object.keys(x).filter(k => !known.includes(k)).map(k => `${where}${k}`) : []);
 export function unknownFields(plan) {
@@ -68,7 +68,7 @@ export function shapePlan(plan) {
     const done = (Array.isArray(t?.done) ? t.done : []).map(text).filter(Boolean);
     const body = done.length ? `${text(t?.body)}\n\n${doneSection(done)}`.trim() : text(t?.body), browser = t?.browser ?? null;
     return { key: text(t?.key) || `t${i + 1}`, title: text(t?.title), body: browser && typeof browser === 'object' && !Array.isArray(browser) ? withBrowser(body, browser) : body, browser,
-      repo: text(t?.repo) || null, role: text(t?.role) || null, priority: t?.priority ?? null, line: Number.isInteger(t?.line) ? t.line : null, blockers: (Array.isArray(t?.blockers) ? t.blockers : []).map(text).filter(Boolean) };
+      repo: text(t?.repo) || null, role: text(t?.role) || null, priority: t?.priority ?? null, line: Number.isInteger(t?.line) ? t.line : null, lineKey: text(t?.lineKey) || null, blockers: (Array.isArray(t?.blockers) ? t.blockers : []).map(text).filter(Boolean) };
   });
   const repos = [...new Set(tickets.map(t => t.repo).filter(Boolean))];
   const proofs = Array.isArray(o.proofs) ? o.proofs : o.proofs === undefined ? [] : o.proofs; // not a list: named by the check
@@ -197,6 +197,11 @@ export function checkPlan(db, plan, { streamsFor = () => () => null, inStream = 
   else if (above && (closed(above) || isGate(above))) fault(PLAN_OUTCOME, 'plan', `the parent ${p.parent} is ${isGate(above) ? 'a question, not work' : 'closed'}: file under an open outcome, or with no parent`);
   const home = p.into && db.ticket(p.into);
   if (p.into && !isOpenOutcome(db, home, parentJob)) fault(p.into, 'plan', `${p.into} is no open outcome`);
+  // Into an open outcome a ticket names its line by key: a line that is another than its key or its title names is refused with the line it fits.
+  if (home && isOpenOutcome(db, home, parentJob)) {
+    for (const t of p.tickets) if (t.line == null && t.lineKey) t.line = db.lines(home.id).find(l => l.key === t.lineKey)?.line ?? null;
+    for (const m of misplacedTickets(db.lines(home.id).filter(l => l.state !== 'met'), p.tickets)) fault(planId(m.ticket), 'line', misplacedText(m));
+  }
   const outcome = home || planOutcome(p, parentJob);
   const tickets = p.tickets.map(t => ({ id: planId(t.key), title: t.title, body: t.body, job: defaultJob, parent: outcome.id, outcome: outcome.id,
     repo: t.repo, ...(t.role ? { roles: [t.role] } : {}), labels: t.repo ? [`repo:${t.repo}`] : [], line: t.line, intent: 'open', blockers: t.blockers }));

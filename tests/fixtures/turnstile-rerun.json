@@ -1,0 +1,32 @@
+{
+  "about": "A rerun audit of a made-up repository (Turnstile) filed its fixes onto the lines of an earlier fix outcome by place. Titles and lines are made up; the shape of the filing is the recorded one: five tickets on lines 2-6, seven on lines 1-7 in order, and lines 12 and 13 left without a ticket.",
+  "outcome": { "id": "T-100", "title": "Parent: Turnstile fixes (Dec 28)" },
+  "lines": [
+    ["One reader checks the counts file", "one-reader-checks"],
+    ["Both store writers share one lock", "both-store-writers"],
+    ["The core names no adapter", "the-core-names"],
+    ["Pins and setup text agree", "pins-and-setup"],
+    ["Every route has a reply test", "every-route-has"],
+    ["Alarm text names its ticket", "alarm-text-names"],
+    ["The queue page loads under a second", "the-queue-page"],
+    ["Sessions end when their ticket closes", "sessions-end-when"],
+    ["The export keeps its column order", "the-export-keeps"],
+    ["Help text matches the commands", "help-text-matches"],
+    ["Logs never hold a key", "logs-never-hold"],
+    ["A pin change shows the old commit inside the new", "a-pin-change"],
+    ["Footer text meets contrast on every colour", "footer-text-meets"]
+  ],
+  "reruns": [
+    { "name": "first rerun", "tickets": [
+      ["Check pins and setup text", 2], ["Give both store writers one lock", 3], ["Keep the export column order", 4], ["Make the help text match the commands", 5], ["Stop logs holding a key", 6] ] },
+    { "name": "second rerun", "tickets": [
+      ["Name the alarm ticket in its text", 1], ["Load the queue page under a second", 2], ["End a session when its ticket closes", 3], ["Test every route reply", 4], ["Make the core name no adapter", 5], ["Read the counts file with one reader", 6], ["Check pins and setup text", 7] ] }
+  ],
+  "findings": [
+    { "rank": 1, "key": "lock", "cause": "no shared lock" },
+    { "rank": 2, "key": "pins", "cause": "pin text drifts" },
+    { "rank": 3, "key": "logs", "cause": "keys reach logs" },
+    { "rank": 4, "key": "nit", "dropped": "" }
+  ],
+  "questions": [ { "text": "Which finding do you want fixed?", "owner": false } ]
+}
