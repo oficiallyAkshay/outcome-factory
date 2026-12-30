@@ -455,7 +455,7 @@ async function filePlan(c) {
   }
   if (got.status !== 'filed') {
     const why = got.text.replace(/\n/g, '; ').slice(0, 2500);
-    return back(`filing:${c.at}:${createHash('sha256').update(why).digest('hex').slice(0, 12)}`, FILING_FAULT(why), { otherwise: fatal(`the filing plan was refused: ${why.slice(0, 300)}`, { shape: true }) });
+    return back(`filing:${c.at}:${createHash('sha256').update(why).digest('hex').slice(0, 12)}`, FILING_FAULT(why), { otherwise: fatal(`the filing plan was refused: ${why.slice(0, 300)}`, { shape: true, faultCause: 'filing-refused' }) });
   }
   c.out = { ...rest, result: `${rest.result ?? ''} Filed the plan:\n${got.text}`.trim(), filingReceipt: got.ids };
   return GO;
