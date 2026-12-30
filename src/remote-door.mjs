@@ -24,7 +24,7 @@ export const remoteDoor = ({ home, fetchImpl = fetch, running: findEngine = runn
       catch { r = null; } // the engine went away as it was sent to: wait for it
       if (r) {
         const answer = await r.json().catch(() => ({}));
-        if (answer.engineAway) away = true; // the front process is up and the engine behind it is not: the same wait as no engine
+        if (answer.engineAway || (!answer.receipt && answer.error === 'engine away') || r.headers?.get?.('x-engine-away') === 'true') away = true; // the front process is up and the engine behind it is not: the same wait as no engine; a front of an older build answers the words only, with no flag, and waits the same
         else {
           if (!answer.receipt) throw new Error(answer.error ?? `the engine answered ${r.status}`);
           return answer;

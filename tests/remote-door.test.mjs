@@ -46,3 +46,15 @@ test('remoteDoor that finds the engine away for the whole wait raises engine-awa
   const door = remoteDoor({ home: '/unused', wait: 30, poll: 5, fetchImpl, running: async () => ({ url: 'http://x:1' }) });
   await assert.rejects(() => door({}), e => e.faultCause === 'engine-away');
 });
+
+test('remoteDoor replays an away answer that carries only the words, waits, and ends with engine-away', async () => {
+  let calls = 0;
+  const fetchImpl = async () => (++calls < 3
+    ? { status: 503, json: async () => ({ error: 'engine away' }) }
+    : { status: 200, json: async () => ({ receipt: 'r2' }) });
+  const ok = remoteDoor({ home: '/unused', wait: 2000, poll: 5, fetchImpl, running: async () => ({ url: 'http://x:1' }) });
+  assert.deepEqual(await ok({}), { receipt: 'r2' });
+  const never = async () => ({ status: 503, json: async () => ({ error: 'engine away' }) });
+  const door = remoteDoor({ home: '/unused', wait: 30, poll: 5, fetchImpl: never, running: async () => ({ url: 'http://x:1' }) });
+  await assert.rejects(() => door({}), e => e.faultCause === 'engine-away');
+});
