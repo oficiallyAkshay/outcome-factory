@@ -27,7 +27,7 @@ async function rig() {
   const front = createFront({ socket, token: TOKEN, db: file, everyMs: 20, minGapMs: 0, slowGapMs: 0, sampleMs: 0, probeMs: 60_000, readMs: 800, log: () => {} });
   await new Promise(ok => front.listen(0, '127.0.0.1', ok));
   front.start();
-  for (let i = 0; i < 100 && front.readersUp() < 5; i++) await wait(50);
+  for (let i = 0; i < 100 && front.readersUp() < 3; i++) await wait(50);
   return { db, front, fro: { port: front.address().port }, silence: v => { silent = v; }, async stop() {
     const closed = new Promise(ok => front.close(ok)); wrapped.close(); api.close(); front.closeAllConnections?.(); wrapped.closeAllConnections?.(); await closed; db.close(); rmSync(dir, { recursive: true, force: true });
   } };
@@ -52,10 +52,10 @@ test('with 8 running jobs every read route of the window is answered by the fron
 test('a reader thread that failed is ended and started again', async () => {
   const r = await rig();
   try {
-    assert.equal(r.front.readersUp(), 5);
+    assert.equal(r.front.readersUp(), 3);
     r.front.failReader(0);
-    for (let i = 0; i < 100 && r.front.readersUp() < 5; i++) await wait(50);
-    assert.equal(r.front.readersUp(), 5);
+    for (let i = 0; i < 100 && r.front.readersUp() < 3; i++) await wait(50);
+    assert.equal(r.front.readersUp(), 3);
   } finally { await r.stop(); }
 });
 
@@ -67,7 +67,7 @@ test('a read that falls back to the engine is logged once with its route and cau
   const front = createFront({ socket, token: TOKEN, db: file, everyMs: 20, minGapMs: 0, slowGapMs: 0, sampleMs: 0, probeMs: 60_000, readMs: 800, log: l => lines.push(String(l)) });
   await new Promise(ok => front.listen(0, '127.0.0.1', ok));
   front.start();
-  for (let i = 0; i < 100 && front.readersUp() < 5; i++) await wait(50);
+  for (let i = 0; i < 100 && front.readersUp() < 3; i++) await wait(50);
   try {
     for (let i = 0; i < 6; i++) await call({ port: front.address().port }, '/api/runs?limit=abc'); // the reader refuses it, so the read goes on to the engine
     const told = lines.filter(l => l.includes('fell back to the engine'));

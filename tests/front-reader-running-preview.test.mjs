@@ -32,7 +32,7 @@ test('a ticket with a running preview is answered by the reader during a pass, a
   try {
     db.upsertTicket({ id: 'P-0', source: 't', title: 'site', job: 'build' });
     db.addEntry({ ticket: 'P-0', kind: 'question', round: 1, key: 'q1', body: { text: 'Take it?', preview: { commit: 'abc1234' } } });
-    for (let i = 0; i < 100 && front.readersUp() < 5; i++) await wait(50);
+    for (let i = 0; i < 100 && front.readersUp() < 3; i++) await wait(50);
     const fro = { port: front.address().port };
     silent = true; // a pass: the engine answers nothing, and writes nothing over its record
     writeFacts(db, { previews: { 'P-0:1': { state: 'running', port: 4000 } } });

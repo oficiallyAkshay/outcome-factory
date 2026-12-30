@@ -69,7 +69,7 @@ test('the first read of each list the window opens with is already ready data', 
   const r = await rig();
   try {
     r.db.upsertTicket({ id: 'W-3', source: 't', title: 'three' });
-    for (let i = 0; i < 100 && r.front.readersUp() < 5; i++) await wait(50);
+    for (let i = 0; i < 100 && r.front.readersUp() < 3; i++) await wait(50);
     await wait(600);
     for (const p of ['/api/lanes', '/api/next', '/api/stats', '/api/runs?limit=200', '/api/questions?state=open&limit=1000', '/api/tickets?limit=500&offset=0']) {
       const a = await call(r.port, p, { headers: auth });

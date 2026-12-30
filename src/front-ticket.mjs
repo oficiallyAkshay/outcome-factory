@@ -6,9 +6,11 @@
 import { parentPort, workerData } from 'node:worker_threads';
 import { open } from './db.mjs';
 import { createApi } from './api.mjs';
+import { fileToken } from './claim.mjs';
 import { request } from 'node:http';
 
 const { db: file, token, socket, api: given = {} } = workerData;
+const reads = new Set([`Bearer ${token}`, ...(token ? [`Bearer ${fileToken(token)}`] : [])]); // the owner's token and the app's (engine.json): both open every read
 let db = null, server = null;
 try {
   db = open(file, { job: true, log: () => {} });
@@ -67,7 +69,7 @@ if (server) {
   timer.unref();
   server.on('request', async (req, res) => {
     const path = req.url;
-    if (req.method === 'GET' && (SUMS.test(path) || METERS.test(path)) && !req.headers['x-sum-refresh'] && String(req.headers.authorization) === `Bearer ${token}`) {
+    if (req.method === 'GET' && (SUMS.test(path) || METERS.test(path)) && !req.headers['x-sum-refresh'] && reads.has(String(req.headers.authorization))) {
       const judged = server.proxyJudge(req);
       // A request that a proxy's rules refuse goes to the API, which refuses it: the kept sum is never its answer.
       if (!judged.refusal) try {
