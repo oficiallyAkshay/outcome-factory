@@ -52,6 +52,11 @@ every(3000, async () => {
     call('GET /api/meters', 'GET', '/api/meters'), call('GET /api/cells', 'GET', '/api/cells'), call('GET /api/runs (50)', 'GET', '/api/runs?limit=50&offset=50')]);
 }, 450);
 every(3000, () => Promise.all(cards.map(id => call('GET /api/tickets/:id', 'GET', `/api/tickets/${id}`))), 1250);
+// The six reads the ticket asks for (a ticket by its id, stats, runs, questions, meters, cells), each made about 100 times in the window, so the slowest 1 in 100
+// of each is a real reading and never the second slowest of a few: the window polls these while a pass of the board runs.
+let dense = 0;
+every(100, () => { const id = cards[dense++ % cards.length]; return Promise.all([call('GET /api/tickets/:id', 'GET', `/api/tickets/${id}`), call('GET /api/stats', 'GET', '/api/stats'), call('GET /api/runs (200)', 'GET', '/api/runs?limit=200'),
+  call('GET /api/questions (open)', 'GET', '/api/questions?state=open&limit=1000'), call('GET /api/meters', 'GET', '/api/meters'), call('GET /api/cells', 'GET', '/api/cells')]); }, 60);
 // A ticket the window has not read before (the app opens any card of the board, not only the few it keeps): each read is of an id
 // no earlier read named, so the front process holds no answer for it and the read must be answered with no pass of the board.
 // About 110 reads in the window, so the slowest 1 in 100 is the second slowest, never one stalled read.
