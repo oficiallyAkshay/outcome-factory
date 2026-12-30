@@ -554,6 +554,11 @@ export function builtins(adapters, rules = {}) {
       }
       // A clean pull request whose head was not read, or that the engine has no way to merge, after the agent was told: no new send-back says more, so the run waits for GitHub's next message.
       if (s.on === 'green' && n !== null && ((sent || noRounds) && !s.p?.head || noRounds && !own.mergePr)) return holdOn({ pr: n, head: s.p?.head ?? null, next: looked + QUIET_MS });
+      // A pull request closed without merging, after the agent was told once at this commit and the branch has not moved: the agent could not open the next one (a GitHub 429 or a pull request limit), and another send-back says nothing new, so the run waits and looks again, for a bounded time.
+      if (s.on === 'closed' && db.entries(ticket.id, 'instruction').some(x => x.key.startsWith(`redo:${run}:`) && x.body?.landing === 'closed' && (x.body.head ?? null) === (s.p?.head ?? null))) {
+        const began = w?.began ?? looked;
+        if (looked - began < LONG_MS) return holdOn({ pr: n, head: s.p?.head ?? null, ...(!w && { began }), next: looked + QUIET_MS });
+      }
       throw back(s);
     })),
     // No runbook of the template waits for a deploy. The name stays so the runbook of an older board still loads: a merged pull request
