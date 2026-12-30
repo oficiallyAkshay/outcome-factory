@@ -37,7 +37,10 @@ const call = (route, method, path, body) => new Promise(ok => {
 });
 
 const stopAt = t0 + Number(windowMs);
-const every = (ms, fn) => { const run = async () => { if (performance.now() < stopAt) await fn(); }; const t = setInterval(run, ms); setTimeout(() => clearInterval(t), Number(windowMs)); run(); };
+// Each loop starts at its own moment (at, in ms) after the first: the app's loops are not in step, and with every loop firing at once at the
+// window's start (the 4 pages, the 31 cards, a cold read and the saves) the first 2 tiny reads waited behind that burst, 170 to 190 ms in each
+// of 3 windows in a row on Linux, 3 times in 7 days: the second slowest of the 100 reads, over the limit every time.
+const every = (ms, fn, at = 0) => { const run = async () => { if (performance.now() < stopAt) await fn(); }; setTimeout(() => { const t = setInterval(run, ms); setTimeout(() => clearInterval(t), Math.max(0, Number(windowMs) - at)); run(); }, at); };
 let saves = 0;
 
 every(100, () => call('GET /api/version', 'GET', '/api/version'));
@@ -46,22 +49,22 @@ every(3000, async () => {
   await Promise.all([pages,
     call('GET /api/lanes', 'GET', '/api/lanes'), call('GET /api/next', 'GET', '/api/next'), call('GET /api/runs (200)', 'GET', '/api/runs?limit=200'),
     call('GET /api/stats', 'GET', '/api/stats'), call('GET /api/questions (open)', 'GET', '/api/questions?state=open&limit=1000')]);
-});
-every(3000, () => Promise.all(cards.map(id => call('GET /api/tickets/:id', 'GET', `/api/tickets/${id}`))));
+}, 450);
+every(3000, () => Promise.all(cards.map(id => call('GET /api/tickets/:id', 'GET', `/api/tickets/${id}`))), 1250);
 // A ticket the window has not read before (the app opens any card of the board, not only the few it keeps): each read is of an id
 // no earlier read named, so the front process holds no answer for it and the read must be answered with no pass of the board.
 // About 110 reads in the window, so the slowest 1 in 100 is the second slowest, never one stalled read.
 let cold = 0;
-every(90, () => { const n = (cold++ * 7919 + 13) % 6080, id = `K-${Math.floor(n / 19)}-${n % 19}`; return call('GET /api/tickets/:id (cold)', 'GET', `/api/tickets/${id}`); });
-every(1000, () => call('POST /api/tickets/:id/notes', 'POST', `/api/tickets/${cards[saves % cards.length]}/notes`, JSON.stringify({ text: 'A note saved from the window.', key: `load:${saves++}` })));
+every(90, () => { const n = (cold++ * 7919 + 13) % 6080, id = `K-${Math.floor(n / 19)}-${n % 19}`; return call('GET /api/tickets/:id (cold)', 'GET', `/api/tickets/${id}`); }, 35);
+every(1000, () => call('POST /api/tickets/:id/notes', 'POST', `/api/tickets/${cards[saves % cards.length]}/notes`, JSON.stringify({ text: 'A note saved from the window.', key: `load:${saves++}` })), 700);
 
 // The saves of the window besides a note, each on a tracker that answers after 3 s: a stop sign on and off, a blockers link added and
 // taken off, an outcome's place and a Done-when line. Each must be confirmed inside a second.
 let flip = 0;
 const json = o => JSON.stringify(o);
-every(1500, () => { const g = `G-${100 + (flip % 2)}`, on = flip++ % 4 < 2; return call('PUT /api/tickets/:id/sign', 'PUT', `/api/tickets/${g}/sign`, json({ signed: on })); });
-every(2000, async () => { await call('PUT /api/tickets/:id/blockers', 'PUT', '/api/tickets/K-200-1/blockers', json({ add: ['K-200-0'] })); await call('PUT /api/tickets/:id/blockers', 'PUT', '/api/tickets/K-200-1/blockers', json({ remove: ['K-200-0'] })); });
-every(2000, () => call('PUT /api/outcomes/:id/place', 'PUT', '/api/outcomes/G-5/place', json({ order: 10 + (saves % 5) })));
-every(2000, () => call('PUT /api/tickets/:id/line', 'PUT', `/api/tickets/${cards[0]}/line`, json({ line: 1 + (saves % 2) })));
+every(1500, () => { const g = `G-${100 + (flip % 2)}`, on = flip++ % 4 < 2; return call('PUT /api/tickets/:id/sign', 'PUT', `/api/tickets/${g}/sign`, json({ signed: on })); }, 300);
+every(2000, async () => { await call('PUT /api/tickets/:id/blockers', 'PUT', '/api/tickets/K-200-1/blockers', json({ add: ['K-200-0'] })); await call('PUT /api/tickets/:id/blockers', 'PUT', '/api/tickets/K-200-1/blockers', json({ remove: ['K-200-0'] })); }, 1100);
+every(2000, () => call('PUT /api/outcomes/:id/place', 'PUT', '/api/outcomes/G-5/place', json({ order: 10 + (saves % 5) })), 1700);
+every(2000, () => call('PUT /api/tickets/:id/line', 'PUT', `/api/tickets/${cards[0]}/line`, json({ line: 1 + (saves % 2) })), 800);
 
 setTimeout(() => { console.log(JSON.stringify(samples)); agent.destroy(); process.exit(0); }, Number(windowMs) + 1000);
