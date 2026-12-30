@@ -1,0 +1,1 @@
+A read that comes through the private-network proxy, such as the window on another machine, is now answered by the front process reader threads like a read from the engine machine, and the ticket list is read there when the front holds no ready copy; before, every proxied read waited for the engine.
