@@ -50,3 +50,38 @@ test('a run that fell here after the Production Mac refused it is in the number,
   assert.equal(listed.length, 2);
   assert.match(listed[0], /^p1 design\/draw fall at .*\(the job service refused the branch\)$/);
 });
+
+import { needsHere } from '../src/place.mjs';
+
+const fell = (t, why) => {
+  const home = mkdtempSync(join(tmpdir(), 'of-must-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const env = { PATH: process.env.PATH, HOME: home, OF_HOME: home };
+  const run = args => execFileSync(process.execPath, [bin, ...args], { cwd: home, env, encoding: 'utf8' });
+  run(['init']);
+  const db = open(join(home, 'state', 'work.db'));
+  db.upsertTicket({ id: 'p1', source: 'test', job: 'build', repo: 'far' });
+  assert.ok(db.startRun({ id: 'p1#1', ticket: 'p1', job: 'build', lane: 'x', owner: 'me' }));
+  const remote = { slots: 1, has: { here: [], other: [], cells: [] } };
+  failPlace(db, 'p1#1', why, remote, { at: 'other' });
+  noteFall(db, { run: 'p1#1', ticket: 'p1', step: 'design/draw', remote });
+  db.close();
+  return run;
+};
+
+for (const [name, why, reason] of [
+  ['pictures the outbound screen stops', '2 edited file(s) hold text the outbound screen stops, so they stay on this machine', 'pictures-stay-here'],
+  ['a rewritten branch', 'the push was refused: the job rewrote the branch', 'branch-rewritten'],
+  ['a signed-out browser', 'the job failed with browser-signed-out', 'browser-signed-out'],
+]) test(`a run that fell here for ${name} is not counted and is listed with its reason`, t => {
+  const run = fell(t, why);
+  assert.equal(needsHere(why), reason);
+  assert.equal(run(['slots', 'check', '--here-only', '--hours', '24']), '0\n');
+  assert.match(run(['slots', 'check', '--here-only', '--list']), new RegExp(`must run here, not counted \\(${reason}\\)`));
+});
+
+test('a run whose step another place could host is still counted', t => {
+  const run = fell(t, 'the job service is busy');
+  assert.equal(needsHere('the job service is busy'), null);
+  assert.equal(run(['slots', 'check', '--here-only', '--hours', '24']), '1\n');
+});
