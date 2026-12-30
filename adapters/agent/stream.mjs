@@ -1,5 +1,6 @@
 // Read the JSON lines `claude -p --output-format stream-json --verbose` prints.
 // The last "result" line holds the final text, the cost, the turn count and the token usage.
+import { cutCommand, lastParts } from '../../src/act-words.mjs';
 export function parseStream(text) {
   let init = {}, res = null;
   for (const line of String(text).split('\n')) {
@@ -47,12 +48,11 @@ function usageOf(u, cost) {
   return { ...usage, tokens: usage.input + usage.output + usage.cacheRead + usage.cacheWrite, cost_usd: cost ?? 0 };
 }
 
-// A command cut to its first line and n characters says so with an ellipsis.
-const cut = (c, n) => { const l = c.split('\n')[0]; return l.length > n || l.length < c.trim().length ? `${l.slice(0, n)}…` : l; };
+const cut = cutCommand;
 
 // What an agent is doing, in a few plain words, from one tool call of the stream.
 export function actOf(name, input = {}) {
-  const f = p => String(p ?? '').split('/').filter(Boolean).slice(-2).join('/');
+  const f = lastParts;
   const t = { Read: () => `Reading ${f(input.file_path)}`, Edit: () => `Editing ${f(input.file_path)}`, Write: () => `Writing ${f(input.file_path)}`, MultiEdit: () => `Editing ${f(input.file_path)}`,
     Grep: () => `Searching for ${String(input.pattern ?? '').slice(0, 30)}`, Glob: () => `Finding ${String(input.pattern ?? '').slice(0, 30)}`,
     Bash: () => (input.description ? String(input.description).replace(/^./, c => c.toUpperCase()) : `Running ${cut(String(input.command ?? ''), 40)}`),

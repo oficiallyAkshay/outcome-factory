@@ -33,7 +33,7 @@ test('with 4 jobs running and the reader on, reads whose body names a preview ar
       db.setStep(`J-${i}#1`, 'preview', 'running');
     }
     db.addEntry({ ticket: 'J-0', kind: 'question', round: 1, key: 'q1', body: { text: 'Take it?', preview: { commit: 'abc1234' } } });
-    for (let i = 0; i < 100 && front.readersUp() < 3; i++) await wait(50);
+    for (let i = 0; i < 100 && front.readersUp() < 4; i++) await wait(50);
     const fro = { port: front.address().port };
     silent = true;
     for (const path of ['/api/tickets/J-0', '/api/questions?state=open', '/api/cells', '/api/meters', '/api/stats', '/api/runs']) {

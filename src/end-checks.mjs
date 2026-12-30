@@ -19,7 +19,7 @@ import { LOOK_FIELDS, findingsOf, pickGated, pickRequired, declaresNoFindings, c
 import { giveInstructions, pickedBefore } from './questions.mjs';
 import { keepDocument, textOf, inRunFolder } from './documents.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
-import { liveParts, liveDoes, DOES_BACK } from './live-check.mjs';
+import { liveParts, liveDoes, asQuestion, DOES_BACK } from './live-check.mjs';
 import { keyless } from './stage.mjs';
 import { todayGaps, isDesign, designPath, designReview, auditStep, stalePictures, failedReviews, redrawOf, lastPass, uncoveredOf, pictureGaps, briefFaults, boardFaults } from './design-gate.mjs';
 import { screensOf } from './design-fan.mjs';
@@ -200,10 +200,17 @@ async function seenRead(c) {
   c.seen = { ask, lacks, gave };
   return GO;
 }
-// A live part that asks for a step to do is no live check: it goes back once to do the step in this run, then the run ends blocked.
+// A live part that asks for a step to do is no live check: it goes back once to do the step in this run. When it comes again, the step is
+// no live check and no fault of the engine: the part stays open as the ticket's own work (a note keeps its words) and the run goes on.
 const liveDoing = c => {
   const parts = doneAgent(c) ? liveDoes(c.out) : [];
-  return parts.length ? back(`live-does:${c.at}`, DOES_BACK(parts), { otherwise: fatal(`blocked: the result hands over a step to do as a live check: ${parts.join('; ').slice(0, 300)}`, { faultCause: 'live-step-handed' }) }) : GO;
+  if (!parts.length) return GO;
+  const settle = () => {
+    const doing = new Set(parts);
+    c.out.leftOut = c.out.leftOut.map(e => (e?.state === 'live' && !e.ticket && doing.has(asQuestion(String(e.part ?? '').replace(/\s+/g, ' ').trim())) ? { ...e, state: 'own' } : e));
+    note(c, `live-does-kept:${c.at}`, `A step handed over as a live check stays open as this ticket's own work: ${parts.join('; ').slice(0, 300)}`);
+  };
+  return back(`live-does:${c.at}`, DOES_BACK(parts), { settle });
 };
 // Pictures handed over as a live check are taken on the engine machine after the merge (src/live-check.mjs).
 const seenLacks = c => !!c.seen && c.seen.lacks.length > 0 && !c.seen.gave && !liveParts(c.out).length;
@@ -876,6 +883,7 @@ export async function walkEndChecks(c, list = END_CHECKS) {
     const a = await check(c);
     if (a?.back) {
       if (c.refuse(a.back.key, a.back.text, a.back.extra)) { a.back.sent?.(); return { again: true }; }
+      if (a.back.settle) { a.back.settle(); continue; }
       if (a.back.otherwise) return { fail: a.back.otherwise };
     } else if (a?.fail) return { fail: a.fail };
     else if (a?.end) return { end: a.end };

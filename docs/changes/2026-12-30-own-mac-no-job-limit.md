@@ -1,0 +1,1 @@
+A job on the engine's own Mac is no longer stopped at 120 minutes. The receiver of that machine takes a job up to a day, the step's own limit stands, and the agent there is told long-run is there, so a run sent here for long-run is no longer blocked again for time. A Railway cell and the other Mac keep `remoteSlots.timeoutMin`.

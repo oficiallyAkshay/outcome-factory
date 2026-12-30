@@ -29,6 +29,7 @@ import { isShortFault } from './error-kind.mjs';
 import { reEscape } from './text.mjs';
 import { blobStore, cover, mirrorSteps, copyWhole, copyWholeAsync, sweepCopies, restoreFiles, filesDir, MARK } from './blobs.mjs';
 import { alive as runs } from './proc-start.mjs';
+import { isResult, tidyAct } from './act-words.mjs';
 
 
 // The types of the events a proof can wait for, beside a closed ticket.
@@ -2230,7 +2231,8 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     },
     // What the agent is doing now: a short phrase, kept on the run. Throttled by the caller; a run that ended keeps none.
     noteAct(id, text) {
-      if (st(`UPDATE runs SET act=?, act_at=? WHERE id=? AND state IN ('running','waiting')`).run(String(text).slice(0, 80), now(), id).changes) changed('act');
+      if (isResult(text)) return; // a RESULT record ends a step: it is no activity
+      if (st(`UPDATE runs SET act=?, act_at=? WHERE id=? AND state IN ('running','waiting')`).run(tidyAct(text).slice(0, 80), now(), id).changes) changed('act');
     },
     // Pool Shark is picking a login for the run's step (on) or the agent's session began or the step ended (off). A stream change like an act.
     notePool(id, on) {

@@ -170,7 +170,7 @@ test('a helper thread that dies is started again, and a change on the board asks
   const r = await rig({ hang: req => { asked.push(req.url); return false; } });
   try {
     const until = async f => { for (let i = 0; i < 100 && !f(); i++) await new Promise(ok => setTimeout(ok, 50)); };
-    await until(() => r.front.readersUp() === 3);
+    await until(() => r.front.readersUp() === 4);
     r.db.upsertTicket({ id: 'H-1', source: 't', title: 'one' });
     await call(r.fro, '/api/tickets?limit=10&offset=0');
     await r.front.killHelper();
