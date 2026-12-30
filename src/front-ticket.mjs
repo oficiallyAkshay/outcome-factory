@@ -30,7 +30,7 @@ try {
 // waited for a sum worked out after the last change waited for a whole sum each time (about 2 s live), then ran past the front's limit and went to the engine.
 // The front sends its own newest save number (x-saved): a sum older than that save is never sent.
 const STALE_MS = 1000;
-const SUMS = /^\/api\/(stats|cells|next|lanes|questions|runs)(\?|$)/, MAX_SUMS = 32, WARM_MS = 10_000, WARM_EVERY_MS = 500, NOTES_MS = 2000, sums = new Map(), working = new Map(), lastRead = new Map();
+const SUMS = /^\/api\/(stats|cells|next|lanes|questions|runs)(\?|$)/, MAX_SUMS = 32, WARM_MS = 10_000, WARM_EVERY_MS = 250, NOTES_MS = 2000, sums = new Map(), working = new Map(), lastRead = new Map();
 // The meters hold readings of the machine that move with no change in the board, so they are kept by the clock, not by the change counter:
 // a kept reading no older than STALE_MS is sent at once, and a newer one is worked out in the thread, never for each read.
 const METERS = /^\/api\/meters(\?|$)/;
