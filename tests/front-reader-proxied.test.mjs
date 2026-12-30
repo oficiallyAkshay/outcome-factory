@@ -11,9 +11,9 @@ import { open } from '../src/db.mjs';
 import { createApi } from '../src/api.mjs';
 import { createFront } from '../src/front.mjs';
 
-const TOKEN = 'proxied-token', HOST = 'box.example.test', PROXY = { logins: ['someone@example.test'], origin: `https://${HOST}` };
+const TOKEN = 'proxied-token', HOST = 'box.example.test', PROXY = { logins: ['window-user'], origin: `https://${HOST}` };
 const call = (opts, path, headers = {}) => new Promise((ok, no) => {
-  const req = request({ ...opts, path, method: 'GET', headers: { host: HOST, authorization: `Bearer ${TOKEN}`, 'tailscale-user-login': 'someone@example.test', 'x-forwarded-for': 'client', origin: `https://${HOST}`, ...headers } }, res => { const p = []; res.on('data', c => p.push(c)); res.on('end', () => ok({ status: res.statusCode, headers: res.headers, body: Buffer.concat(p).toString() })); });
+  const req = request({ ...opts, path, method: 'GET', headers: { host: HOST, authorization: `Bearer ${TOKEN}`, 'tailscale-user-login': 'window-user', 'x-forwarded-for': 'client', origin: `https://${HOST}`, ...headers } }, res => { const p = []; res.on('data', c => p.push(c)); res.on('end', () => ok({ status: res.statusCode, headers: res.headers, body: Buffer.concat(p).toString() })); });
   req.on('error', no); req.end();
 });
 const wait = ms => new Promise(r => setTimeout(r, ms));
@@ -52,7 +52,7 @@ test('with 8 jobs running, every window read through the proxy is answered by th
 test('a read through the proxy by a login that is not allowed is refused, never answered from the reader', async () => {
   const r = await rig();
   try {
-    const a = await call(r.fro, '/api/stats', { 'tailscale-user-login': 'other@example.test' });
+    const a = await call(r.fro, '/api/stats', { 'tailscale-user-login': 'other-user' });
     assert.equal(a.status, 403);
     assert.notEqual(a.headers['x-read-by'], 'reader');
   } finally { await r.stop(); }
