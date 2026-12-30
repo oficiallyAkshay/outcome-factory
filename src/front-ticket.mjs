@@ -58,12 +58,14 @@ if (server) {
   server.on('request', async (req, res) => {
     const path = req.url;
     if (req.method === 'GET' && SUMS.has(path) && !req.headers['x-sum-refresh'] && String(req.headers.authorization) === `Bearer ${token}`) {
-      try {
+      const judged = server.proxyJudge(req);
+      // A request that a proxy's rules refuse goes to the API, which refuses it: the kept sum is never its answer.
+      if (!judged.refusal) try {
         lastRead.set(path, Date.now());
         const e = await ready(path, version());
         if (e && !res.destroyed) {
           const h = Object.fromEntries(Object.entries(e.headers).filter(([k]) => !['content-length', 'transfer-encoding', 'connection', 'keep-alive', 'date'].includes(k)));
-          res.writeHead(200, { ...h, 'content-length': e.body.length });
+          res.writeHead(200, { ...h, ...(judged.origin && { 'access-control-allow-origin': judged.origin, vary: 'origin', 'access-control-expose-headers': 'x-total-count, x-change' }), 'content-length': e.body.length });
           return void res.end(e.body);
         }
       } catch { /* the sum is worked out at the call */ }
