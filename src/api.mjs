@@ -621,8 +621,18 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
   const lightDiff = (full, sent) => {
     const keys = ['id', 'title', 'stage', 'intent', 'parent', 'line', 'created', 'opened', 'updated', 'blockers'];
     let d = sent.length === full.length ? 0 : 1;
-    sent.forEach((r, i) => { const t = full[i]; if (!t || r.id !== t.id) d++; else if (r.short ? keys.some(k => JSON.stringify(r[k]) !== JSON.stringify(t[k])) || ['body', 'lines', 'reasons'].some(k => k in r) : JSON.stringify(r) !== JSON.stringify(JSON.parse(JSON.stringify(t)))) d++; });
+    sent.forEach((r, i) => { const t = full[i]; if (!t || r.id !== t.id) d++; else if (r.short ? keys.some(k => JSON.stringify(r[k]) !== JSON.stringify(t[k])) || ['body', 'lines', 'reasons'].some(k => k in r) : JSON.stringify(r) !== JSON.stringify(t)) d++; });
     return { ok: d === 0, detail: `${d} difference(s) between the short list and a full read`, each: true };
+  };
+  // Whether this short read is compared: a read of the whole list always is (the live look, every 10 minutes: src/trial-window.mjs), a page
+  // once in PAGE_CHECK_MS. A page is cut from the list by one function, so a check of every page found nothing more, and it held the main
+  // thread for up to a fifth of its time (live 2026-12-30).
+  const PAGE_CHECK_MS = 5 * 60_000, pageChecked = new Map();
+  const checkDue = (whole, offset, limit) => {
+    const key = `${offset}:${limit}`, at = Date.now();
+    if (!whole && at - (pageChecked.get(key) ?? -Infinity) < PAGE_CHECK_MS) return false;
+    if (!whole) { if (pageChecked.size >= 200) pageChecked.clear(); pageChecked.set(key, at); }
+    return true;
   };
   const headsOf = ctx => (ctx.heads ??= new Set(ctx.all.map(t => t.parent).filter(Boolean))); // the tickets with tickets under them, once per change
   const listPage = (offset, limit, short = false) => {
@@ -819,11 +829,11 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       const { limit, offset } = whole ? { limit: Number.MAX_SAFE_INTEGER, offset: 0 } : page(url, 100);
       if (closed !== null && closed !== 'short') throw httpError(400, 'closed must be short');
       // With the `light-window` change (`light`: { on, reading }) the short list is sent only while it is on; off, a full read answers.
-      // Each short page sent adds one live reading: the short rows equal the full ones in the fields they keep, and carry no text. The page is
+      // A read of the whole short list adds one live reading, and so does each page once in 5 minutes (checkDue): the short rows equal the full ones in the fields they keep, and carry no text. The page is
       // read against the list it was cut from: a write of another process after the cut builds a newer list, and that is no difference.
       const short = closed === 'short' && (!light || light.on());
       const { total, body, rows } = listPage(offset, limit, short);
-      if (short && light) { try { light.reading(lightDiff(rows, JSON.parse(body))); } catch (e) { light.reading({ ok: false, detail: `the reading failed: ${String(e?.message ?? e).slice(0, 120)}` }); } }
+      if (short && light && checkDue(whole, offset, limit)) { try { light.reading(lightDiff(rows, JSON.parse(body))); } catch (e) { light.reading({ ok: false, detail: `the reading failed: ${String(e?.message ?? e).slice(0, 120)}` }); } }
       res.writeHead(200, { 'content-type': 'application/json', 'x-total-count': total });
       res.end(body);
     } },

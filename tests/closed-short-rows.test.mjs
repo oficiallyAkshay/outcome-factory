@@ -150,8 +150,9 @@ test('closed-short-rows: the whole first read of a board of 3,200 tickets is und
   } finally { srv.close(); }
 });
 
-// The light-window change: off, a short request is answered with the full list; on, each served short page adds one clean reading.
-test('light-window: off serves the full list; on serves short rows and adds one reading for each served page', async () => {
+// The light-window change: off, a short request is answered with the full list; on, a page adds one clean reading in 5 minutes, and each read of the whole
+// short list (the live look) adds one.
+test('light-window: off serves the full list; on serves short rows and reads a page once in a while, the whole list each time', async () => {
   const readings = []; let on = false;
   const srv = createApi(board(), { light: { on: () => on, reading: r => readings.push(r) } }).listen(0, '127.0.0.1');
   await new Promise(r => srv.once('listening', r));
@@ -165,7 +166,10 @@ test('light-window: off serves the full list; on serves short rows and adds one 
     assert.equal(rows.filter(t => t.short).length, 11, 'on: closed tickets come short');
     assert.equal(readings.length, 1);
     assert.deepEqual([readings[0].ok, readings[0].each], [true, true]);
-    await get(); assert.equal(readings.length, 2);
+    await get(); assert.equal(readings.length, 1, 'the same page again: no second reading');
+    await (await fetch(`${base}/api/tickets?closed=short&limit=5`)).json(); assert.equal(readings.length, 2, 'another page: its own reading');
+    for (const n of [3, 4]) { await (await fetch(`${base}/api/tickets?closed=short&all=1`)).json(); assert.equal(readings.length, n, 'the whole list: each time'); }
+    assert.ok(readings.every(r => r.ok));
   } finally { srv.close(); }
 });
 
@@ -206,7 +210,7 @@ test('light-window: a write between the list and the page cut leaves no old page
     await get();
     const second = await get();
     assert.ok(second.some(t => t.id === 'Z-1'), 'the next read holds the ticket written in between');
-    assert.deepEqual(readings.map(r => r.ok), [true, true]);
+    assert.deepEqual(readings.map(r => r.ok), [true]);
   } finally { srv.close(); }
 });
 
