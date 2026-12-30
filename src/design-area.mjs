@@ -133,7 +133,9 @@ export function scopeWords({ area, scope, last = false } = {}) {
     if (af.length) out.push(`Affected screens: ${af.join('; ')}.`);
     if (reqs.length) out.push(`Requirements:\n${reqs.map((r, i) => `${i + 1}. ${r}`).join('\n')}`);
     out.push('Check the whole change area against each requirement and the owner\'s words. List every fault at once, so the next round finds nothing new.');
-    if (reqs.length) out.push('Answer each requirement in `design.checked`, for example [{"requirement":1,"result":"met"}].');
+    if (reqs.length) out.push('Answer each requirement in `design.checked`, for example [{"requirement":1,"result":"met"}]. '
+      + 'Give "later" to a requirement that no drawing can meet at this step, because only the owner or a later step settles it: his yes or his pick, that this review passes, the build, the merge or the release. '
+      + '"later" is no fault and does not stop the pass. Never give it to what the pictures can show.');
   } else {
     out.push('Check only that the named faults are fixed, and what the fixes affect.');
     if (scope?.screens?.length) out.push(`Screens in scope: ${scope.screens.join(', ')}.`);
@@ -144,14 +146,19 @@ export function scopeWords({ area, scope, last = false } = {}) {
   return out.join('\n');
 }
 
-const answered = checked => new Map(list(checked).filter(c => c && Number.isInteger(c.requirement) && ['met', 'not met'].includes(c.result)).map(c => [c.requirement, c.result === 'met']));
+// `later`: only the owner or a later step can settle it, so it never fails a drawing (live, 2026-12-30: "the owner says yes" and "the review
+// has no blocking fault" were unmet in every round, and a direction was dropped for them). The owner reads these under his question.
+const RESULTS = ['met', 'not met', 'later'];
+const answered = checked => new Map(list(checked).filter(c => c && Number.isInteger(c.requirement) && RESULTS.includes(c.result)).map(c => [c.requirement, c.result]));
+const withResult = (area, checked, result) => {
+  const a = answered(checked);
+  return list(area?.requirements).map((text, i) => ({ n: i + 1, text })).filter(r => a.get(r.n) === result);
+};
 
 export function requirementGaps(area, checked) {
   const a = answered(checked);
   return list(area?.requirements).map((_, i) => i + 1).filter(n => !a.has(n));
 }
 
-export function unmetOf(area, checked) {
-  const a = answered(checked);
-  return list(area?.requirements).map((text, i) => ({ n: i + 1, text })).filter(r => a.get(r.n) === false);
-}
+export const unmetOf = (area, checked) => withResult(area, checked, 'not met');
+export const laterOf = (area, checked) => withResult(area, checked, 'later');

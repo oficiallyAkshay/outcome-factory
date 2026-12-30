@@ -61,6 +61,7 @@ import { OPEN_RUN } from '../../src/stage.mjs';
 import { isDesign, ownerWords, roundWords, redrawOf, foundFault, worksOn, judgesOn, workHandover, workPlace } from '../../src/design-gate.mjs';
 import { RUN_VAR } from '../../src/run-var.mjs';
 import { planFan, drawNote } from '../../src/design-fan.mjs';
+import { redesigns } from '../../src/roles.mjs';
 import { createFan } from '../../cell/receiver/fan.mjs';
 import { inputsHash, openTry, closeTry, endOf, machineOf, ENGINE, OTHER, cellName } from '../../src/tries.mjs';
 import { newestSaved, resumeStart, resumeFolder, handoverText, recordSession, cutSession, cutSessionOf, patchResumed, newestResumed, setNotesHow, notesHow, ensureResumed, writeResumed, UNBEGUN } from './resume.mjs';
@@ -633,8 +634,8 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       // goes on. Any other redraw is an edit by the session that knows the pages.
       const draws = !!step.fan || (isDesign(runbook) && step.id === 'draw');
       const sentBack = draws && db?.entries && ticket?.id ? redrawOf(db, runId, ticket.id) : undefined;
-      const plan = step.fan && sentBack !== null ? planFan(step.fan, { outputs, sentBack }) : null;
-      const drawing = draws ? drawNote({ outputs, sentBack, helpers: !!plan }) : '';
+      const plan = step.fan && sentBack !== null ? planFan(step.fan, { outputs, sentBack, redesign: redesigns(ticket) }) : null;
+      const drawing = draws ? drawNote({ outputs, sentBack, helpers: !!plan, redesign: redesigns(ticket) }) : '';
       const capturing = draws ? { OF_CAPTURE: CAPTURE_SCRIPT } : {};
       const held = ticket?.id && db?.kv ? await stopHold(db, ticket.id) : null; // throws while a stopped job may still run
       // A run whose ticket names an app asks the sign-in check first (src/sign-in-live.mjs): signed out, it waits on the one question of that app and
