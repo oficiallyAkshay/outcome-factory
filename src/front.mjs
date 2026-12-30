@@ -176,15 +176,6 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
   // A read that falls back to the engine is logged once for each route and cause, so a reader that is off or failing shows, and a log does not fill.
   const told = new Set();
   const fellBack = (route, why) => { const k = `${route.replace(/^\/api\/tickets\/[^/]+$/, '/api/tickets/:id')}|${why}`; if (told.has(k)) return; told.add(k); log(`front read fell back to the engine: route ${k.replace('|', ', cause: ')}`); };
-  // Tells the engine of a read the reader answered (a running preview is kept alive by being read), and never waits for its answer; once a second for each address.
-  const touched = new Map();
-  const touch = path => {
-    if (down() || Date.now() - (touched.get(path) ?? 0) < 1000) return;
-    touched.set(path, Date.now());
-    if (touched.size > 200) for (const [k, t] of touched) if (Date.now() - t > 1000) touched.delete(k);
-    const up = request({ socketPath: socket, path, method: 'GET', headers: { host: '127.0.0.1', authorization: `Bearer ${token}`, 'accept-encoding': 'identity' }, timeout: 5000 }, a => a.resume());
-    up.on('timeout', () => up.destroy()); up.on('error', () => {}); up.end();
-  };
   const keepSum = (key, body, headers, at) => {
     const change = Number(headers['x-change'] ?? 0);
     if (sumKept.get(key)?.at > at) return;
@@ -227,10 +218,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
         // Only a ticket read with a running preview in it goes to the engine; the word alone (a question that asked for a preview, a step
         // named so, in a list) is no reason: every list and most tickets were passed on for it, behind the engine's board work.
         if (answer.statusCode !== 200) { why = `the reader answered ${answer.statusCode}`; return give(); }
-        // A ticket with a running preview is the reader's too: its state is in the engine's record (src/engine-facts.mjs), which the reader reads as the engine does.
-        // The engine only needs to hear of the read (it counts as use, so a preview on the screen does not stop): it is told with no wait, so the read never waits for a pass.
-        if (ticket && RUNNING_PREVIEW.test(body.toString())) touch(req.url);
-        else if (!by && RUNNING_PREVIEW.test(body.toString())) { why = 'the ticket holds a running preview, which only the engine knows'; return give(); }
+        if ((!by || ticket) && RUNNING_PREVIEW.test(body.toString())) { why = 'the ticket holds a running preview, which only the engine knows'; return give(); }
         over = true; clearTimeout(cap);
         store?.(body, answer.headers, askedAt);
         res.writeHead(200, { ...clean(answer.headers), 'content-length': body.length, 'x-answered-by': 'front', ...(by && { 'x-read-by': by }), ...awayHeaders() });
