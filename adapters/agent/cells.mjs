@@ -37,7 +37,9 @@ export function failedAt(db, runId) {
 export const runLocalFault = why => /pictures?\b[^.]*\b(never reach|sit in|only in)|\b(attached )?files?\b[^.]*\b(sit|left|stay)\b[^.]*\b(run'?s? )?folder|\blive engine\b/i.test(String(why ?? ''));
 // A refusal that named a lack (`needs`) ends once the report of that place holds every name (farHas in the sheets module: the newest
 // sheet and the settings, a stale build left out): the run is offered to the place again. No remote given: the report is not known here.
-const lackOver = (db, { at: place, needs }, remote) => !!remote && place !== 'here' && Array.isArray(needs) && needs.length > 0 && needs.every(n => (farHas(db, remote)[place] ?? []).includes(n));
+// A name the place already held when it refused (`held`: its report said browser: true, but for another site) is no lack the report can
+// lift: that refusal stands for the run. A place that refused the same run twice for the same need (`times` 2) is not offered it again.
+const lackOver = (db, { at: place, needs, held, times }, remote) => !!remote && place !== 'here' && Array.isArray(needs) && needs.length > 0 && !(held?.length) && !(times >= 2) && needs.every(n => (farHas(db, remote)[place] ?? []).includes(n));
 // A launch fault: the place took no job (its job service was restarting, unreachable or full). It says nothing about whether the place can
 // host the step, so it never pins a run away from that place: the run is offered the place again after a short wait.
 export const LAUNCH_FAULT = /took no job|restarting|unreachable|ECONN(REFUSED|RESET)|temporarily unavailable/i;
@@ -97,7 +99,9 @@ export const movedHere = (db, runId) => db.kv(`${MOVED}${runId}`) !== null;
 export function failPlace(db, runId, why, remote = undefined, { at = kindOf(placeOf(db, runId)), moved = false, needs = [], config = false, head = null, screened = false } = {}) {
   const all = failedAt(db, runId), was = all.filter(f => f.at !== at), local = !config && runLocalFault(why);
   const n = local ? 1 + (all.find(f => f.at === at && f.local)?.n ?? 0) : 0;
-  db.kvJson(`${FAILED_AT}${runId}`, [...was, { at, why: String(why ?? 'no reason given').slice(0, 300), ...(needs.length ? { needs: needs.map(String), when: db.now() } : {}), ...(local ? { local: true, n } : {}), ...(config ? { config: true } : {}), ...(head ? { head: String(head) } : {}), ...(screened ? { screened: true } : {}) }]);
+  const names = needs.map(String), before = all.find(f => f.at === at), has = remote && at !== 'here' ? farHas(db, remote)[at] ?? [] : [];
+  const held = names.filter(x => has.includes(x)), times = names.length && before?.needs?.join() === names.join() ? (before.times ?? 1) + 1 : 1;
+  db.kvJson(`${FAILED_AT}${runId}`, [...was, { at, why: String(why ?? 'no reason given').slice(0, 300), ...(names.length ? { needs: names, when: db.now(), times, ...(held.length ? { held } : {}) } : {}), ...(local ? { local: true, n } : {}), ...(config ? { config: true } : {}), ...(head ? { head: String(head) } : {}), ...(screened ? { screened: true } : {}) }]);
   leaveFar(db, runId);
   if (moved) db.kv(`${MOVED}${runId}`, db.now());
   return remote === undefined ? ['here'] : untried(db, runId, remote);

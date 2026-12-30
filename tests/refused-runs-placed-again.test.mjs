@@ -55,11 +55,11 @@ test('a lifted refusal writes one ok case, and the count in a row is 1', () => {
 test('a run still held from the machine writes ok false and ends the row', () => {
   const db = rig();
   failPlace(db, 'T-1#1', 'no browser', far, { at: 'other', needs: ['signed-in-browser'] });
-  sheet(db, { browser: true });
-  placesLeft(db, 'T-1#1', far);
   db.startRun({ id: 'T-1#2', ticket: 'T-1', job: 'build', lane: 'x', owner: 'me' });
   const held = { ...far, slots: 0 };
   failPlace(db, 'T-1#2', 'no browser', held, { at: 'other', needs: ['signed-in-browser'] });
+  sheet(db, { browser: true });
+  placesLeft(db, 'T-1#1', far);
   db.kvJson(`${LIFTED}T-1#1:other`, { ...db.kvJson(`${LIFTED}T-1#1:other`), liftedAt: 1 });
   placesLeft(db, 'T-1#2', held);
   const got = lifted(db);
@@ -74,4 +74,33 @@ test('a refusal with no named lack writes no case', () => {
   sheet(db, { browser: true });
   placesLeft(db, 'T-1#1', far);
   assert.deepEqual(lifted(db), { inARow: 0, cases: [] });
+});
+
+test('a refusal from a place whose sheet already held the need stands: the run goes to the engine Mac', () => {
+  const db = rig();
+  sheet(db, { browser: true });
+  failPlace(db, 'T-1#1', 'browser-signed-out: github', far, { at: 'other', needs: ['signed-in-browser'] });
+  assert.deepEqual(placesLeft(db, 'T-1#1', far), ['here']);
+  sheet(db, { browser: true });
+  assert.deepEqual(placesLeft(db, 'T-1#1', far), ['here'], 'a newer sheet with the same report does not end it');
+});
+
+test('the engine own browser-refused path stands too', async () => {
+  const { moveOn } = await import('../adapters/agent/cells.mjs');
+  const { BROWSER_REFUSED } = await import('../src/browser-place.mjs');
+  const { BROWSER_NEED } = await import('../src/needs.mjs');
+  const db = rig();
+  sheet(db, { browser: true });
+  const why = 'browser-signed-out: github';
+  assert.ok(BROWSER_REFUSED.test(why));
+  moveOn(db, 'T-1#1', why, far, { at: 'other', needs: [BROWSER_NEED] });
+  assert.deepEqual(placesLeft(db, 'T-1#1', far), ['here']);
+});
+
+test('two refusals for the same need keep the place out', () => {
+  const db = rig();
+  failPlace(db, 'T-1#1', 'x', far, { at: 'other', needs: ['signed-in-browser'] });
+  failPlace(db, 'T-1#1', 'x', far, { at: 'other', needs: ['signed-in-browser'] });
+  sheet(db, { browser: true });
+  assert.deepEqual(placesLeft(db, 'T-1#1', far), ['here']);
 });
