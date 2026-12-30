@@ -133,3 +133,11 @@ test('a live part that asks for a step ends as live-step-handed after its send-b
   assert.equal(r.code, 'live-step-handed');
   assert.equal(r.place.file, 'src/end-checks.mjs');
 });
+
+// A run record of a build step: a part opening "Check that" was read as a step and ended as live-step-handed.
+test('a live part that opens with "Check that" is read as the fact, and the step goes on', () => {
+  const part = 'Check that the next weekly repo-health run shows a code scanning alert for a Scorecard check below its pass mark';
+  const { c } = owing({ out: { status: 'done', result: 'x', leftOut: [{ part, state: 'live', repo: 'r' }] } });
+  assert.deepEqual(endCheck('liveDoing')(c), { go: true });
+  assert.deepEqual(liveParts(c.out), ['Is this true now: the next weekly repo-health run shows a code scanning alert for a Scorecard check below its pass mark?']);
+});
