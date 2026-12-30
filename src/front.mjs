@@ -331,7 +331,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
   server.engineAway = () => away;
   server.ticketReaderUp = () => readerUp();
   server.readersUp = () => slots.filter(x => x.up).length;
-  server.killTicketReader = () => Promise.all(slots.map(x => x.worker?.terminate())); // a fault round of the tests
+  server.killTicketReader = () => slots[0]?.worker?.terminate(); // a fault round of the tests
   const close = server.close.bind(server);
   // The helper is told to stop and ends on its own a little later; close calls back once both the port and the helper are done.
   server.close = cb => {

@@ -59,7 +59,7 @@ test('the reader answers as the engine does after each kind of change', async ()
     for (let i = 0; i < 12; i++) {
       for (const path of ROUTES) {
         // the engine reads its meters at the call and keeps them: the reader gives that kept reading. The two sums (stats, cells) may be
-        // the last one for a moment after a change, and catch up inside 3 s.
+        // never older than the change they came after.
         let a, b;
         for (const until = Date.now() + 3000; ; await wait(25)) {
           b = await call(r.eng, path); a = await call(r.fro, path);
