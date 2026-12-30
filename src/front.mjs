@@ -20,6 +20,7 @@ import { join, relative, isAbsolute, sep } from 'node:path';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { Agent } from 'node:http';
+import { backoff } from './until.mjs';
 
 export const LOOPBACK_HOST = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
 // A header only a proxy adds: a request that carries one, or names another Host, came through a proxy.
@@ -59,7 +60,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
   // The ticket reader (src/front-ticket.mjs): a thread of its own that answers a read of one ticket from the database alone.
   // Four threads: the first answers a read of one ticket, the second the heavy sums (stats, cells), the third the other lists, the fourth
   // lanes and next, so a sum that takes its time never holds a short read behind it. A thread that is down leaves its reads to one that is up.
-  const slots = Array.from({ length: ticketReader ? 5 : 0 }, () => ({ worker: null, socket: null, up: false }));
+  const slots = Array.from({ length: ticketReader ? 5 : 0 }, () => ({ worker: null, socket: null, up: false, fails: 0 }));
   let readerDir = null, readerStarts = 0, closing = false;
   const readerUp = () => slots[0]?.up === true;
   const slotFor = p => { const w = KEPT_TICKET.test(p) ? 0 : p === '/api/stats' ? 1 : p === '/api/cells' ? 4 : /^\/api\/(lanes|next)$/.test(p) ? 3 : 2; return slots[w].up ? slots[w] : slots.find(x => x.up) ?? null; };
@@ -155,18 +156,18 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
     let plain = {};
     try { plain = JSON.parse(JSON.stringify(api)); } catch { /* an option the thread cannot take is left out: the engine's own answer stays the fallback */ }
     const me = slot.worker = new Worker(fileURLToPath(new URL('./front-ticket.mjs', import.meta.url)), { workerData: { db, token, socket: slot.socket, api: plain }, resourceLimits: THREAD_LIMITS });
-    me.on('message', m => { if (m.type === 'up') { slot.up = true; warm(slot); } else if (m.type === 'failed') { slot.up = false; log(`front ticket reader: ${m.error}`); } });
+    me.on('message', m => { if (m.type === 'up') { slot.up = true; slot.fails = 0; warm(slot); } else if (m.type === 'failed') { slot.up = false; log(`front ticket reader: ${m.error}`); me.terminate().catch(() => {}); } }); // a thread that failed to start is ended, and the exit below starts a new one: reads never stay on the engine for good
     me.on('error', e => { slot.up = false; log(`front ticket reader: ${e.message}`); });
     // A thread that ends by a fault (a kill, a crash) is started again after a moment; until it is up, the kept answer or the engine reads.
     me.on('exit', () => {
       if (slot.worker === me) { slot.up = false; slot.worker = null; }
-      if (!closing) setTimeout(() => { if (!closing && !slot.worker) startReader(slot); }, 100).unref?.();
+      if (!closing) setTimeout(() => { if (!closing && !slot.worker) startReader(slot); }, backoff(++slot.fails, 100, 5000)).unref?.();
     });
   };
 
   // A read of one ticket from the reader thread: the whole answer within readMs, and a 200 with no preview in it (a preview moves with
   // no change in the database, so its ticket is the engine's). Anything else calls `otherwise`, the kept answer or the engine.
-  const viaReader = (req, res, otherwise, by = null) => {
+  const viaReader = (req, res, otherwise, by = null, ticket = false) => {
     const slot = slotFor(new URL(req.url, 'http://x').pathname);
     if (!slot) return otherwise();
     let over = false;
@@ -181,7 +182,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
         const body = Buffer.concat(parts);
         // Only a ticket read with a running preview in it goes to the engine; the word alone (a question that asked for a preview, a step
         // named so, in a list) is no reason: every list and most tickets were passed on for it, behind the engine's board work.
-        if (answer.statusCode !== 200 || (!by && RUNNING_PREVIEW.test(body.toString()))) return give();
+        if (answer.statusCode !== 200 || ((!by || ticket) && RUNNING_PREVIEW.test(body.toString()))) return give();
         over = true; clearTimeout(cap);
         res.writeHead(200, { ...clean(answer.headers), 'content-length': body.length, 'x-answered-by': 'front', ...(by && { 'x-read-by': by }), ...awayHeaders() });
         res.end(body);
@@ -278,7 +279,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
         const owner = !!token && same(sent, `Bearer ${token}`);
         const one = KEPT_TICKET.test(p);
         // A kept ticket answer that is not older than the last save is sent as it is; any other read of a ticket goes to the reader thread.
-        if (req.method === 'GET' && owner && !proxied && one && slots.some(x => x.up) && !(kept.get(req.url)?.change >= saved && !kept.get(req.url).body.includes('"preview"'))) return void viaReader(req, res, () => keptRead(req, res, req.url, true));
+        if (req.method === 'GET' && owner && !proxied && one && slots.some(x => x.up) && !(kept.get(req.url)?.change >= saved && !kept.get(req.url).body.includes('"preview"'))) return void viaReader(req, res, () => keptRead(req, res, req.url, true), 'reader', true);
         // The five slow reads: the reader thread answers whenever it is up; the kept answer or the engine only when it is not or did not.
         if (req.method === 'GET' && owner && !proxied && slots.some(x => x.up) && READER_LISTS.test(p)) return void viaReader(req, res, () => keptRead(req, res, req.url, false), 'reader');
         if (req.method === 'GET' && owner && !proxied && (KEPT.test(p) || one)) return void keptRead(req, res, req.url, one);
@@ -351,6 +352,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
   server.engineAway = () => away;
   server.ticketReaderUp = () => readerUp();
   server.readersUp = () => slots.filter(x => x.up).length;
+  server.failReader = i => slots[i]?.worker?.emit('message', { type: 'failed', error: 'asked to fail' }); // for the test of a reader that failed
   server.killTicketReader = () => slots[0]?.worker?.terminate(); // a fault round of the tests
   const close = server.close.bind(server);
   // The helper is told to stop and ends on its own a little later; close calls back once both the port and the helper are done.
