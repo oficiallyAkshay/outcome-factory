@@ -20,6 +20,7 @@ import { join, relative, isAbsolute, sep } from 'node:path';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { Agent } from 'node:http';
+import { backoff } from './until.mjs';
 
 export const LOOPBACK_HOST = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
 // A header only a proxy adds: a request that carries one, or names another Host, came through a proxy.
@@ -160,7 +161,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
     // A thread that ends by a fault (a kill, a crash) is started again after a moment; until it is up, the kept answer or the engine reads.
     me.on('exit', () => {
       if (slot.worker === me) { slot.up = false; slot.worker = null; }
-      if (!closing) setTimeout(() => { if (!closing && !slot.worker) startReader(slot); }, Math.min(5000, 100 * 2 ** Math.min(slot.fails++, 6))).unref?.();
+      if (!closing) setTimeout(() => { if (!closing && !slot.worker) startReader(slot); }, backoff(++slot.fails, 100, 5000)).unref?.();
     });
   };
 
