@@ -12,7 +12,13 @@ const ANSWER = 'livecheck:'; // livecheck:<run>:<round> = [{ part, seen, saw }]
 // A part that states what is true (no question mark, and it opens with no verb that asks for a step) is the same check put as a statement:
 // it is read as the question "Is this true now: ...?". A part that opens with a step verb stays as it is and goes back (liveDoes).
 const STEP = /^(run|set|restart|start|stop|deploy|clear|remove|delete|add|send|open|take|read|check|install|push|merge|file|close|write|make|build|fix|enable|disable|turn|wait|do|ask|give|screenshot|capture)\b/i;
-export const asQuestion = p => (/\?$/.test(p) || STEP.test(p) ? p : `Is this true now: ${p.replace(/[.\s]+$/, '')}?`);
+// "Check that <fact>" (also verify, confirm, ensure; that, whether or if) names what must be true, not a step: it reads as the fact.
+const CHECK_THAT = /^(?:check|verify|confirm|ensure|make sure)\s+(?:that|whether|if)\s+/i;
+export const asQuestion = p => {
+  if (/\?$/.test(p)) return p;
+  const fact = CHECK_THAT.test(p) ? p.replace(CHECK_THAT, '') : STEP.test(p) ? null : p;
+  return fact === null ? p : `Is this true now: ${fact.replace(/[.\s]+$/, '')}?`;
+};
 export const liveParts = out => (out?.status === 'done' && Array.isArray(out.leftOut) ? [...new Set(out.leftOut.filter(e => e?.state === 'live' && !e.ticket).map(e => asQuestion(String(e.part ?? '').replace(/\s+/g, ' ').trim())).filter(Boolean))] : []);
 
 // A live part is one yes or no question about what is already true, so its text is a question. A part that is not one asks someone to

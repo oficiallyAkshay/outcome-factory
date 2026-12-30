@@ -26,6 +26,9 @@ export const remoteDoor = ({ home, fetchImpl = fetch, running: findEngine = runn
         const answer = await r.json().catch(() => ({}));
         if (answer.engineAway || (!answer.receipt && answer.error === 'engine away') || r.headers?.get?.('x-engine-away') === 'true') away = true; // the front process is up and the engine behind it is not: the same wait as no engine; a front of an older build answers the words only, with no flag, and waits the same
         else {
+          // The engine refused the body of the plan before it read it (a field of the wrong type): the plan is the agent's to fix, so
+          // it comes back as a refusal the build is sent back with, as a plan the check refuses is, never as a fault of the door.
+          if (!answer.receipt && r.status === 400 && /^body is invalid:/.test(answer.error ?? '')) return { status: 'refused', faults: [{ ticket: 'plan', text: answer.error }], notes: [], receipt: { rows: [] } };
           if (!answer.receipt) throw new Error(answer.error ?? `the engine answered ${r.status}`);
           return answer;
         }
