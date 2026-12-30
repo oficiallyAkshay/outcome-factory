@@ -107,9 +107,11 @@ export function recordIdleWaits(db, { free = {}, states = null, ready = [], limi
 
 // `slots check --idle-waits`: the waits over the limit logged in the last `hours`. `--why` lists each.
 export const idleWaitLog = (db, { hours = 24, now = db.now() } = {}) => (db.kvJson(IDLE_WAITS) ?? []).filter(w => now - w.at <= hours * 3600_000);
-export const idleWaitLines = (list) => list.map(w => `${w.ticket}${w.run ? ` (run ${w.run})` : ''}: free ${w.places.map(p => wordOf(p)).join(', ')}: ${w.rule}${w.cause ? ` | cause ${w.cause} | step ${w.step ?? '-'} | waited ${Math.round((w.waitMs ?? 0) / 1000)}s | slots ${Object.entries(w.slots ?? {}).map(([p, v]) => `${wordOf(p)} ${v.free} ${v.state}${v.couldHost ? ' (could host)' : ''}`).join(', ')} | ${w.line}` : ''}`);
+export const idleWaitLines = (list) => list.map(w => `${w.ticket}${w.run ? ` (run ${w.run})` : ''}: free ${w.places.map(p => wordOf(p)).join(', ')}: ${w.rule}${` | cause ${w.cause ?? NO_CAUSE} | step ${w.step ?? '-'} | waited ${Math.round((w.waitMs ?? 0) / 1000)}s | slots ${Object.entries(w.slots ?? {}).map(([p, v]) => `${wordOf(p)} ${v.free} ${v.state}${v.couldHost ? ' (could host)' : ''}`).join(', ')} | ${w.line}`}`);
 // The counted waits of the window grouped by cause, largest first: a cause of 5 or more is to be fixed.
-export const idleWaitCauses = (list) => Object.entries(list.reduce((m, w) => (m[w.cause ?? 'unknown'] = (m[w.cause ?? 'unknown'] ?? 0) + 1, m), {})).sort((a, b) => b[1] - a[1]);
+// A row logged before each wait kept its cause (src/idle-wait.mjs, the record of a counted wait) has none: it reads as this, never as unknown.
+const NO_CAUSE = 'logged-before-cause-record';
+export const idleWaitCauses = (list) => Object.entries(list.reduce((m, w) => (m[w.cause ?? NO_CAUSE] = (m[w.cause ?? NO_CAUSE] ?? 0) + 1, m), {})).sort((a, b) => b[1] - a[1]);
 
 // One tick's check. state: { bootAt, seen } kept by the caller across ticks (seen: the ticks in a row the list held). Returns the list.
 export function watchIdleWaits(db, { states, free, limitMs = IDLE_WAIT_MS, state, now = db.now(), remote = null, ready = [], hot = false }) {
