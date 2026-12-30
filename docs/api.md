@@ -999,7 +999,7 @@ names made from an id included) answers 400 with the reason and writes nothing. 
 A rename applies with no restart and sends the `config` message.
 
 `PUT /api/lanes/order` with `{ "ids": ["web", "ops", "rest"] }` saves the order the app lists the work streams in and they start
-work in, as the config key `laneOrder`. It names every lane id once: an unknown id, a missing one or one named twice answers 400 with the reason. It
+work in, as the config key `laneOrder`. It names every lane id once: an unknown id, a missing one or one named twice answers 400 with the reason, the code `lane_order_refused` and `details.order`, the stored order to show again. It
 writes `laneOrder` alone, so every field of every lane stays, lanes by label too. `GET /api/lanes`, `GET /api/filing` and
 `GET /api/stats` list the lanes in that order; a lane the order does not name (one added later) comes after the named ones, in
 config order. The first one listed [starts work first](reference/lanes.md#which-stream-starts-first). The order applies with no
