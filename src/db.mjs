@@ -1095,16 +1095,17 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
   // One ticket's entries, of one kind or all, kept until an entry of that ticket and kind is written: a note on one ticket leaves the
   // entries of every other ticket as they are. `text` is the stored row and `read` its frozen form with the body parsed, made at the
   // first ask. Bounded by the text it holds, as a ticket's saved work may be large.
-  const BOOK_TEXT = 48e6;
+  // The engine keeps up to 100 MB; a reader thread or a job (`job`) 48 MB, as a reader thread ends at 256 MB in all.
+  const BOOK_TEXT = job ? 48e6 : 100e6, BOOK_LIST = 12e6;
   const entryRows = (ticket, kind = '') => {
     fresh();
     const kinds = view.book.get(ticket) ?? view.book.set(ticket, new Map()).get(ticket);
     if (!kinds.has(kind)) {
       const text = entriesSt(kind).all(...(kind ? [ticket, kind] : [ticket]));
       const size = text.reduce((n, r) => n + r.body.length + 200, 100);
-      // One list over a quarter of the bound is read each time and never kept, and over the bound the oldest tickets go, not all of them: one
+      // One list over BOOK_LIST is read each time and never kept, and over the bound the oldest tickets go, not all of them: one
       // ticket with 66 MB of saves had each read of it empty what was kept of every other ticket (live 2026-12-30).
-      if (size > BOOK_TEXT / 4) return { text, read: null, size };
+      if (size > BOOK_LIST) return { text, read: null, size };
       for (const [id, k] of view.book) {
         if (view.size + size <= BOOK_TEXT) break;
         if (id === ticket) continue;
