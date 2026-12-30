@@ -42,7 +42,7 @@ function escapeInnerQuotes(body) {
     if (esc) { esc = false; out += c; continue; }
     if (c === '\\') { esc = true; out += c; continue; }
     if (c === '"') {
-      if (/^\s*(?:[:}\]]|,\s*["{\[\]}]|$)/.test(body.slice(i + 1))) { str = false; out += c; } else out += '\\"';
+      if (/^\s*(?:[:}\]]|,\s*(?:"[^"\\]*"\s*(?:[:,}\]]|$)|[{\[\]}])|$)/.test(body.slice(i + 1))) { str = false; out += c; } else out += '\\"';
       continue;
     }
     out += c;
