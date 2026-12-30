@@ -50,12 +50,12 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
   const kept = new Map(); // key -> { path, status, headers, body, change, used } (ready answers, swapped in whole)
   let helper = null, saved = 0, root = null, away = 0, lastFail = 0; // away: since when the engine has not answered (0: it answers)
   // The ticket reader (src/front-ticket.mjs): a thread of its own that answers a read of one ticket from the database alone.
-  // Three threads: the first answers a read of one ticket, the second the heavy sums (stats, cells), the third the other lists, so a sum
-  // that takes its time never holds a short read behind it. A thread that is down leaves its reads to one that is up.
-  const slots = Array.from({ length: ticketReader ? 3 : 0 }, () => ({ worker: null, socket: null, up: false }));
+  // Four threads: the first answers a read of one ticket, the second the heavy sums (stats, cells), the third the other lists, the fourth
+  // lanes and next, so a sum that takes its time never holds a short read behind it. A thread that is down leaves its reads to one that is up.
+  const slots = Array.from({ length: ticketReader ? 4 : 0 }, () => ({ worker: null, socket: null, up: false }));
   let readerDir = null, readerStarts = 0, closing = false;
   const readerUp = () => slots[0]?.up === true;
-  const slotFor = p => { const w = KEPT_TICKET.test(p) ? 0 : /^\/api\/(stats|cells)$/.test(p) ? 1 : 2; return slots[w].up ? slots[w] : slots.find(x => x.up) ?? null; };
+  const slotFor = p => { const w = KEPT_TICKET.test(p) ? 0 : /^\/api\/(stats|cells)$/.test(p) ? 1 : /^\/api\/(lanes|next)$/.test(p) ? 3 : 2; return slots[w].up ? slots[w] : slots.find(x => x.up) ?? null; };
   const readerAgent = new Agent({ keepAlive: true, maxSockets: 16 });
   let helperGone = Promise.resolve(); // settles when the helper thread has ended (and its message port with it)
   const awayHeaders = () => (away ? { 'x-engine-away': 'true', 'x-engine-away-since': new Date(away).toISOString() } : {});
