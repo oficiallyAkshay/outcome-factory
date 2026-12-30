@@ -167,11 +167,11 @@ async function service(t, { browserJob, checkout }) {
   writeFileSync(agent, `require('fs').writeFileSync(${JSON.stringify(ran)}, 'x'); process.stdout.write(JSON.stringify({ result: 'ok' }));`);
   const work = join(dir, 'work'); mkdirSync(work);
   const checkouts = { prepare: async () => { order.push('checkout'); return checkout ?? { dir: work, env: {}, brief: '', finish: async () => ({}) }; } };
-  const s = createService({ config: { stateDir: join(dir, 'state'), scratch: join(dir, 'scratch'), slots: 1, service: { repos: { app: 'acme/app' } } }, token: 'test-token-value', checkouts,
+  const s = createService({ config: { stateDir: join(dir, 'state'), scratch: join(dir, 'scratch'), slots: 1, service: { repos: { app: 'acme/app' } } }, token: 'tok', checkouts,
     keys: { all: async () => { order.push('keys'); return {}; } }, env: { PATH: process.env.PATH, HOME: dir, TMPDIR: dir }, command: [process.execPath, agent], browserJob: o => browserJob(o, order) });
   await new Promise(r => s.server.listen(0, '127.0.0.1', r));
   t.after(async () => { s.stopAll(); await s.drain(); await s.close(); rmSync(dir, { recursive: true, force: true }); });
-  const res = await fetch(`http://127.0.0.1:${s.server.address().port}/run`, { method: 'POST', headers: { authorization: 'Bearer test-token-value', 'x-protocol-version': '1' },
+  const res = await fetch(`http://127.0.0.1:${s.server.address().port}/run`, { method: 'POST', headers: { authorization: 'Bearer tok', 'x-protocol-version': '1' },
     body: JSON.stringify({ protocol: 1, kind: 'judgment', prompt: 'p', repo: 'app', branch: 'work', browser: { run: 'r1', body: BODY } }) });
   return { answer: await res.json(), order, ran: () => existsSync(ran) };
 }
