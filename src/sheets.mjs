@@ -191,7 +191,9 @@ export const UPDATE_SENT = 'sheets:update'; // kv: the time (ms) of the update j
 export const UPDATE_AGAIN_MS = 60 * 60_000;
 export const handKey = `sheet-update:${OTHER}`;
 export const COMMANDS = ['node cell/mac.mjs update --root <folder>', 'node cell/mac.mjs status --root <folder>', 'node cell/client.mjs --at <address> --keychain <service>:<account> sheet'];
-export const UPDATE_JOB = `Update the job receiver of this Mac from current main. Make a fresh clone of the repository main, find the folder this receiver was installed with (its --root), run \`${COMMANDS[0]}\` from the clone, then run \`${COMMANDS[1]}\` and print its line. Change nothing else.`;
+// The job starts in a checkout of the home repository, so it names the one that holds the receiver.
+export const SOURCE = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).repository.url.replace(/^git\+/, '');
+export const UPDATE_JOB = `Update the job receiver of this Mac from current main. Make a fresh clone of the main branch of ${SOURCE} (not of the repository you start in), find the folder this receiver was installed with (its --root), run \`${COMMANDS[0]}\` from the clone, then run \`${COMMANDS[1]}\` and print its line. Change nothing else.`;
 const lacksOf = sheet => Object.entries(sheet.lacks ?? {}).map(([k, v]) => `${k} (${v})`);
 export async function updateStale(db, ctx) {
   const r = lastSent(db, OTHER), sheet = r ? JSON.parse(r.body) : null;

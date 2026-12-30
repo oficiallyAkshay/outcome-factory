@@ -278,6 +278,7 @@ test('an update job that did not help is sent again an hour later, with the one 
   clock.t += 700_000;
   await askSheets(db, c, stale);
   assert.deepEqual([jobs.length, hand()], [1, 1]);
+  assert.match(jobs[0], /main branch of https:\/\/github\.com\/[^/]+\/outcome-factory(\.git)? \(not of the repository you start in\)/);
   clock.t += UPDATE_AGAIN_MS;
   await askSheets(db, c, stale);
   assert.deepEqual([jobs.length, hand()], [2, 1]);

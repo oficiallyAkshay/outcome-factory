@@ -1,1 +1,1 @@
-An update of the other Mac's job service that did not work is tried again each hour. Before, the engine tried once, so one failed update left that Mac on an old version, where each design redraw started a new session.
+The update of the other Mac's job service names the repository to clone, and an update that did not work is tried again each hour. Before, the job cloned the repository it started in, failed and was never sent again, so that Mac stayed on an old version, where each design redraw started a new session.
