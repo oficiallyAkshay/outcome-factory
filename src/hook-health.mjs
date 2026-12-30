@@ -7,7 +7,7 @@ export const HEARD_KEY = 'hook:heard:', ALARM_KEY = 'hook-lost:';
 export const LATE_MS = 60_000;
 // An event the poll found with a key is judged only this long after it happened: GitHub delivers a message late at times, and a message
 // that comes in the grace settles it. Judged at once, a slow message raised the alarm and its own arrival cleared it a moment later.
-export const GRACE_MS = 10 * 60_000;
+export const WAIT_MS = 10 * 60_000;
 const KEEP_MS = 60_000, KEYS_MS = 24 * 3_600_000, KEYS_MAX = 2000; // the events messages told of are remembered this long, at most this many // the time of the last message is stored at most this often
 
 // doorShut: the engine's door for the messages is not listening yet. GitHub does not send a message again that nobody took, so an event
@@ -35,7 +35,7 @@ export function hookHealth(db, { now = () => db.now(), log = () => {}, doorShut 
   function settle(repo, r) {
     for (const [k, p] of r.pending) {
       if (r.keys.has(k) || r.lost) r.pending.delete(k);
-      else if (now() - p.at >= GRACE_MS) { r.pending.delete(k); if (r.last !== null && p.at >= r.since) lose(repo, r, p.what); }
+      else if (now() - p.at >= WAIT_MS) { r.pending.delete(k); if (r.last !== null && p.at >= r.since) lose(repo, r, p.what); }
     }
   }
   return {
