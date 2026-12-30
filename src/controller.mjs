@@ -1000,6 +1000,7 @@ export function createController(db0, cfg) {
     log(`event ${ev.key} failed: ${e.message ?? e}`);
     try {
       if (isNetStall(e)) return db.holdEvent(ev.key, pol('eventRetry')); // a stalled network passes: no count, no drop, no alarm
+      if (e?.rateLimited) return db.holdEvent(ev.key, pol('eventRetry'), e.retryAt); // GitHub's spent limit passes at its reset: wait for it, no count, no drop, no alarm
       if (!db.failEvent(ev.key, pol('eventTries'), pol('eventRetry'))) return;
       const p = ev.payload ?? {};
       // Always an alarm: an event with no stored ticket (a UI upsert, a tracker upsert not yet stored) would leave no trace.

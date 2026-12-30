@@ -2042,7 +2042,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       return false;
     },
     // A passing fault (a stalled network): the event waits the last step of the ladder and is tried again; it never counts toward its drop.
-    holdEvent(key, ladder = DEFAULT_POLICY.eventRetry) { st('UPDATE events SET retry_at=? WHERE key=?').run(now() + ladder[ladder.length - 1], key); },
+    holdEvent(key, ladder = DEFAULT_POLICY.eventRetry, until = 0) { st('UPDATE events SET retry_at=? WHERE key=?').run(Math.max(now() + ladder[ladder.length - 1], until || 0), key); },
     markHandled: key => st('UPDATE events SET handled=1 WHERE key=?').run(key),
     // `allowed`: the rule that lets this start (src/restart-gate.mjs), written in the same statement as the run.
     startRun({ id, ticket, job, lane, ttl = DEFAULT_POLICY.claimTtl, owner, runbook, allowed }) {
