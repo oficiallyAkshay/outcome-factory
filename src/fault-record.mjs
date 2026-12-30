@@ -52,6 +52,8 @@ export const RAISED = {
   'push-tip-behind': 'The job on the other machine could not push because the tip of its branch was behind the remote branch, which moved while the job ran',
   'live-step-handed': 'A build handed over a step to do as a live check, and again after its send-back; a live check only looks, so nothing would run the step',
   'today-not-saved': 'The brief of a change to a screen did not save today\'s running page and picture of each screen to change, again after its send-back, so nothing can be drawn on it',
+  'engine-away': 'The front process answered a job\'s call that the engine was away, for the whole wait of the job, so the call never reached the engine',
+  'filing-refused': 'The engine refused the build\'s filing plan, and again after its send-back, so no ticket was filed',
   'step-cut-off': 'The step was cut off again and again before it ended, by the engine\'s own count of its tries, and no run record shows why',
 };
 const LOG_LINES = 50, TEXT = 2000, NONE = 'none';

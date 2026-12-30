@@ -18,3 +18,9 @@ test('an open entry whose line is a text is read as its number', () => {
 test('a line with no number in it is still refused', () => {
   assert.throws(() => parseResult('RESULT: {"status":"done","result":"x","met":[{"line":"first","evidence":"a"}],"leftOut":[]}'), /expected integer/);
 });
+
+test('a line given with a long label or a trailing text is read as its first number', () => {
+  const said = { status: 'done', result: 'drawn', met: [{ line: 'Done when 1', evidence: 'a' }, { line: '2: the page matches', evidence: 'b' }, { line: 'Done-when item #3 (of 3)', evidence: 'c' }], leftOut: [] };
+  const got = parseResult(`RESULT: ${JSON.stringify(said)}`);
+  assert.deepEqual(got.met.map(m => m.line), [1, 2, 3]);
+});

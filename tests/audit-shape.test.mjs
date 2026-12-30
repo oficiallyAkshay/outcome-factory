@@ -95,3 +95,12 @@ test('the shape says a line has a typed proof or a short reason, and a plan whos
   assert.deepEqual(coverFaults([], [{ line: 1, reason: 'Merged code alone settles it.' }], rows), []);
   assert.ok(coverFaults([], [], rows).length > 0);
 });
+
+test('a rerun fix names its line by key: the shape, the audit template, the filing guide and the door say so', () => {
+  assert.match(AUDIT_SHAPE, /A rerun names the line each fix serves by its key, and a fix on another line is refused\./);
+  const audit = readFileSync(new URL('../template/index/audit.md', import.meta.url), 'utf8');
+  assert.match(audit, /Name each ticket's line by its key \(`lineKey`, or the key at the end of its title\) and by its number; the engine refuses a ticket on a line it does not serve and names the line its title fits\. A line you add to a reused outcome needs a ticket that names it\./);
+  const guide = readFileSync(new URL('../docs/filing.md', import.meta.url), 'utf8');
+  assert.match(guide, /A rerun fix names its line by key \(`lineKey`/);
+  assert.match(guide, /A line a reused outcome gains needs a ticket that names it/);
+});

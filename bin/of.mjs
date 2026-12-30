@@ -320,7 +320,7 @@ async function jobsTrial(cfg, g, switchOn = true) {
 
 // The front process: forked with the engine's socket, token and database; it answers with the port it holds. It always holds the port;
 // null only when it cannot start (the keeper then tries again with a growing wait). `alarm` is raised once for a bad live reading.
-async function startFront({ db, token, web, port, api = {}, keepSocket = false, guard = null, alarm = () => {} }) {
+async function startFront({ db, token, web, port, api = {}, keepSocket = false, guard = null, alarm = () => {}, clear = () => {} }) {
   const socket = engineSocket(db);
   if (!keepSocket) try { rmSync(socket, { force: true }); } catch {}
   try {
@@ -333,7 +333,7 @@ async function startFront({ db, token, web, port, api = {}, keepSocket = false, 
     }).catch(e => { try { child.kill(); } catch {} throw e; });
     // A reading of the live sample is kept one by one. A bad one raises one alarm and stops the kept ticket list only;
     // the front process and the change stay on.
-    child.on('message', m => { if (m?.reading && guard) keepReading({ guard, alarm, judged: () => guard.active('changes') }, m.reading); });
+    child.on('message', m => { if (m?.reading && guard) keepReading({ guard, alarm, clear, log: m => console.error(m), judged: () => guard.active('changes'), stateDir: dirname(resolve(db)) }, m.reading); });
     return { child, socket, port: bound };
   } catch (e) { console.error(`front process: ${e.message}`); return null; }
 }
@@ -362,7 +362,7 @@ const FORMS = {
   chats: ['chats check opens|answers|cases|runs [--why]'],
   alarms: ['alarms check unacted|retries|messages'],
   releases: ['releases check --shipped|--culprits [--repo <owner/name>]'],
-  slots: ['slots set <production-mac|railway|this-mac> <n>', 'slots check --three-counts|--counts|--sheets|--unnamed', 'slots check --old-marks|--mac-starts|--unexplained', 'slots check --route-order [--list] --hours <n>','slots check --here-only [--list] [--hours n]','slots check --idle-waits [--hours n]', 'slots why', 'slots holds [--json] [--release <text>]'],
+  slots: ['slots set <production-mac|railway|this-mac> <n>', 'slots check --three-counts|--counts|--sheets|--unnamed', 'slots check --old-marks|--mac-starts|--unexplained', 'slots check --route-order [--list] --hours <n>','slots check --here-only [--list] [--hours n]','slots check --idle-waits [--hours n] [--list]', 'slots why', 'slots holds [--json] [--release <text>]'],
   stops: ['stops --repeats|--no-cause|--moot-waits|--old-waits [--hours n]', 'stops --hours <n> --unsaved'],
   faults: ['faults --hours <n> --untyped|--unknown', 'faults --reports [--list]', 'faults --audit-reads', 'faults --root-tickets', 'faults --stayed-gone', 'faults --fixes-held'],
   proof: ['proof audit [--judged-numbers [--list] | --no-evidence [--list]', '  | --standard [--count]]', 'proof convert [--apply]', 'proof shape [--fix]', 'proof scenarios', 'proof waits', 'proof agent-reads --hours <n> --typed|--unchanged|--unread-repeats', 'proof presses --ended|--started'],
@@ -577,7 +577,7 @@ const commands = {
     // process that is down is started again (src/front-watch.mjs) and the engine listens on the socket alone.
     const readerGuard = trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) });
     cleanTrialCopies(b.cfg.db); // the copy of a trial that a crash left
-    pages.args = { db: b.cfg.db, token, web: b.cfg.web && resolve(b.cfg.web), port, api: { repos: b.repos ?? b.cfg.adapters.repos, rules: b.rules, jobs: Object.keys(b.cfg.runbooks), outcomeJob: b.cfg.adapters.tracker?.parentJob }, guard: readerGuard, alarm: a => b.db.alarm(a) };
+    pages.args = { db: b.cfg.db, token, web: b.cfg.web && resolve(b.cfg.web), port, api: { repos: b.repos ?? b.cfg.adapters.repos, proxy: b.cfg.proxy, cors: b.cfg.cors, rules: b.rules, jobs: Object.keys(b.cfg.runbooks), outcomeJob: b.cfg.adapters.tracker?.parentJob }, guard: readerGuard, alarm: a => b.db.alarm(a), clear: k => b.db.clearAlarm(k) };
     const socket = engineSocket(b.cfg.db);
     try { rmSync(socket, { force: true }); } catch {}
     let liveBase = null; // where the serving engine answers: the window trials take a reading there every 10 minutes while they are on
@@ -1544,7 +1544,7 @@ const commands = {
       return console.log(sub === 'why' ? (o.json ? JSON.stringify({ free: got.free, waiting: got.waiting }) : whyText(got)) : got.unexplained);
     }
     if (sub === 'check' && o['old-marks']) { const cfg = loadConfig(o.config), far = cfg.adapters?.agent?.remoteSlots, db = open(cfg.db); try { console.log(checkOldMarks(db, { settings: { railwayOnly: far?.railwayOnly ?? [], runbooks: cfg.runbooks, repoNeeds: Object.fromEntries(Object.entries(cfg.adapters?.repos ?? {}).filter(([, x]) => x?.needs?.length).map(([k, x]) => [k, x.needs])) } })); } finally { db.close(); } return; } // src/old-marks.mjs
-    if (sub === 'check' && o['idle-waits']) { const db = open(loadConfig(o.config).db); try { const got = idleWaitLog(db, { hours: o.hours === undefined ? 24 : Number(o.hours) }); console.log(o.why ? [...idleWaitLines(got), ...idleWaitCauses(got).map(([c, n]) => `cause ${c}: ${n}`), got.length].join('\n') : got.length); } finally { db.close(); } return; } // src/idle-wait.mjs
+    if (sub === 'check' && o['idle-waits']) { const db = open(loadConfig(o.config).db); try { const got = idleWaitLog(db, { hours: o.hours === undefined ? 24 : Number(o.hours) }); console.log([...idleWaitLines(got), ...idleWaitCauses(got).map(([c, n]) => `cause ${c}: ${n}`), got.length].join('\n')); } finally { db.close(); } return; } // src/idle-wait.mjs
     if (sub === 'check' && o['mac-starts']) { const db = open(loadConfig(o.config).db); try { console.log(macStartsSinceWait(db)); } finally { db.close(); } return; } // src/mac-starts.mjs
     if (sub === 'check' && o['here-only']) { const hours = Number(o.hours ?? 24); if (!(hours > 0)) return usageError(usageOf(['slots'])); const db = open(loadConfig(o.config).db); try { if (o.list) for (const x of hereList(db, hours)) console.log(hereLine(x)); console.log(hereSkips(db, hours)); } finally { db.close(); } return; } // src/route-order.mjs
     if (sub === 'check' && o['route-order']) { const hours = Number(o.hours ?? 24); if (!(hours > 0)) return usageError(usageOf(['slots'])); const db = open(loadConfig(o.config).db); try { if (o.list) for (const x of routeList(db, hours)) console.log(`${x.run} ${x.kind} took ${x.took}, could ${x.could.join(',')}: ${x.cause}`); console.log(routeSkips(db, hours)); } finally { db.close(); } return; } // src/route-order.mjs

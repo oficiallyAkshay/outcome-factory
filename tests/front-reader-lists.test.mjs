@@ -63,7 +63,7 @@ test('the reader answers as the engine does after each kind of change', async ()
         let a, b;
         for (const until = Date.now() + 3000; ; await wait(25)) {
           b = await call(r.eng, path); a = await call(r.fro, path);
-          if (a.status === b.status && norm(a.body) === norm(b.body)) break;
+          if (a.status === b.status && norm(a.body) === norm(b.body) && a.headers['x-total-count'] === b.headers['x-total-count']) break; // a kept sum may be up to 1 s old
           if (Date.now() > until) break;
         }
         assert.equal(a.status, b.status, path);
@@ -77,13 +77,13 @@ test('the reader answers as the engine does after each kind of change', async ()
   } finally { await r.stop(); }
 });
 
-test('cells with remote slots: the reader gives the engine\'s answer, and a guard that needs the other machine is left to the engine', async () => {
+test('cells with remote slots: the reader gives the engine\'s answer, and a guard on the other machine is answered by the reader from the meter the engine kept', async () => {
   for (const remoteSlots of [{ slots: 2 }, { slots: 2, guard: { cpu: 90 } }]) {
     const r = await rig({ agent: { remoteSlots, burst: { cells: 1, maxCells: 2 } } });
     try {
       const b = await call(r.eng, '/api/cells'), a = await call(r.fro, '/api/cells');
       assert.equal(a.status, 200);
-      assert.equal(a.headers['x-read-by'] === 'reader', !remoteSlots.guard);
+      assert.equal(a.headers['x-read-by'], 'reader', JSON.stringify(remoteSlots));
       assert.equal(norm(a.body), norm(b.body));
     } finally { await r.stop(); }
   }

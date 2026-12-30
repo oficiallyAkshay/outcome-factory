@@ -1,0 +1,1 @@
+A reader thread of the front process that fails to start is now ended and started again with a growing wait, so its reads no longer stay on the engine for good, and a ticket read the reader answers now carries `x-read-by: reader` like the other five reads.

@@ -3,7 +3,7 @@
 // "<name> is audited on a schedule" and flags the exact words of OLD_SHAPE below, so two reads of one board give one count.
 import { reviewYes } from './roles.mjs';
 
-export const AUDIT_SHAPE = 'Audit shape: find faults, rank them, and file the fixes grouped by root cause, with a typed proof on every Done-when line, or a short reason when merged code alone settles it. The owner gets no pick of findings. Ask the owner only about money, client data or secrets, a new name or look, a release, or a step only he can do.';
+export const AUDIT_SHAPE = 'Audit shape: find faults, rank them, and file the fixes grouped by root cause, with a typed proof on every Done-when line, or a short reason when merged code alone settles it. The owner gets no pick of findings. Ask the owner only about money, client data or secrets, a new name or look, a release, or a step only he can do. A rerun adds to its own earlier fix outcome and never files a second one for the same causes. A rerun names the line each fix serves by its key, and a fix on another line is refused.';
 export const SCHEDULE_PARENT = /\bis audited on a schedule\b/i;
 
 // The words of the old shape (the owner picks the findings). Each is one regular expression; a "no" before it (as in "no owner pick") clears it.

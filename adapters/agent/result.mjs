@@ -35,14 +35,24 @@ export const isShapeFault = error => /^(agent gave no RESULT line|RESULT line st
 // the next key, a colon, or a closing bracket follows it; any other quote inside a string is escaped. A design brief step was
 // stopped by "RESULT line starts with { but is not valid JSON" after every resend.
 function escapeInnerQuotes(body) {
-  let out = '', str = false, esc = false;
+  let out = '', str = false, esc = false, key = false;
+  const stack = [];
+  const VALUE_END = /^\s*(?:,\s*(?:"[^"\\]*"\s*(?:[:,}\]]|$)|[{\[\]}])|[}\]]\s*(?:[,}\]]|$)|$)/;
   for (let i = 0; i < body.length; i++) {
     const c = body[i];
-    if (!str) { out += c; if (c === '"') str = true; continue; }
+    if (!str) {
+      out += c;
+      if (c === '{' || c === '[') stack.push(c);
+      else if (c === '}' || c === ']') stack.pop();
+      else if (c === '"') { str = true; key = stack.at(-1) === '{' && /[{,]\s*$/.test(body.slice(0, i)); }
+      continue;
+    }
     if (esc) { esc = false; out += c; continue; }
     if (c === '\\') { esc = true; out += c; continue; }
     if (c === '"') {
-      if (/^\s*(?:[:}\]]|,\s*(?:"[^"\\]*"\s*(?:[:,}\]]|$)|[{\[\]}])|$)/.test(body.slice(i + 1))) { str = false; out += c; } else out += '\\"';
+      const rest = body.slice(i + 1);
+      // A key closes before its colon; a value closes before a comma and the next key, or a closing bracket: a colon or bracket after a quote inside a text is part of the text.
+      if (key ? /^\s*:/.test(rest) : VALUE_END.test(rest)) { str = false; out += c; } else out += '\\"';
       continue;
     }
     out += c;
@@ -236,10 +246,28 @@ function readAt(lines, at, end, build = false) {
   // "$.met[0]: expected object, got string" after every resend. A text is a part of the ticket's own Done when, and a met line's evidence
   // (numbered from 1, in order). A build still sends a text back: its state is a decision.
   if (!build && Array.isArray(kept.leftOut)) kept.leftOut = kept.leftOut.map(e => typeof e === 'string' && e.trim() ? { part: e.trim(), state: 'own' } : e);
+  // met given as one object: a design/draw step was stopped by "$.met: expected array, got object" after every resend. An object with a
+  // "line" is one entry; an object keyed by line numbers ("1": "what was read") is one entry for each key.
+  if (kept.met && typeof kept.met === 'object' && !Array.isArray(kept.met)) {
+    const o = kept.met;
+    kept.met = 'line' in o ? [o] : Object.entries(o).flatMap(([k, v]) => {
+      const n = /^\D{0,8}(\d+)\D{0,2}$/.exec(k.trim());
+      if (!n) return [];
+      return [v && typeof v === 'object' && !Array.isArray(v) ? { evidence: '', ...v, line: Number(n[1]) } : { line: Number(n[1]), evidence: String(v ?? '') }];
+    });
+  }
+  // A kind that is neither word: read by its meaning; a word with none stays and is refused. A design/draw step was stopped by
+  // "$.prKind: not one of feature, fix" after every resend.
+  if (typeof kept.prKind === 'string' && !['feature', 'fix'].includes(kept.prKind)) {
+    const w = kept.prKind.trim().toLowerCase();
+    if (/feat|new|add|enhanc/.test(w)) kept.prKind = 'feature';
+    else if (/fix|bug|chore|internal|design|refactor|none|n\/a/.test(w)) kept.prKind = 'fix';
+  }
   if (Array.isArray(kept.met)) kept.met = kept.met.map((e, i) => typeof e === 'string' && e.trim() ? { line: i + 1, evidence: e.trim() } : e);
   // A line number given as a text ("1", "Line 2", "3."): the number in it is the line. A run was stopped by "$.met[0].line: expected integer,
-  // got string" after every resend. A text with no number stays, and the check names it.
-  const lineNo = e => { if (e && typeof e === 'object' && typeof e.line === 'string') { const m = /^\D{0,8}(\d+)\D{0,2}$/.exec(e.line.trim()); if (m) return { ...e, line: Number(m[1]) }; } return e; };
+  // got string" after every resend. The first number in the text is the line, after any label ("Done when 2: the page"); a text with no
+  // number stays, and the check names it.
+  const lineNo = e => { if (e && typeof e === 'object' && typeof e.line === 'string') { const m = /^[^\d]{0,40}?(\d+)/.exec(e.line.trim()); if (m) return { ...e, line: Number(m[1]) }; } return e; };
   if (Array.isArray(kept.met)) kept.met = kept.met.map(lineNo);
   if (Array.isArray(kept.leftOut)) kept.leftOut = kept.leftOut.map(lineNo);
   // A dropped finding named by its "title" (as the audit check itself reads it) or given as a bare text is that finding's key: a design audit was

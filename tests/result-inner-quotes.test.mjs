@@ -22,3 +22,25 @@ test('a result text with quoted words split by commas is read, never sent back',
   assert.equal(got.status, 'done');
   assert.match(got.result, /"muted", "skipped" row/);
 });
+
+// A replay of a design/brief answer (the result-shape fault, step design/brief): quoted page names followed by a colon or a bracket inside the result text.
+test('a result text with a quoted word before a colon or a bracket is read, never sent back', () => {
+  const line = 'RESULT: {"status":"done","result":"Audit brief, report-only. Goal: audit the "Post editor": Drafts, "Ready posts" and the "Account" tab [at 1500] on the live desk.","leftOut":[]}';
+  const got = parseResult(line, { build: true });
+  assert.equal(got.status, 'done');
+  assert.match(got.result, /"Post editor": Drafts/);
+  assert.match(got.result, /"Account" tab \[at 1500\]/);
+  assert.deepEqual(got.leftOut, []);
+});
+
+// A replay of a design/draw answer (the result-shape fault): a kind that is neither word, and "met" given as one object.
+test('a made-up kind and a met object are read, never sent back', () => {
+  const line = 'RESULT: {"status":"done","result":"Pages drawn.","prKind":"design","met":{"1":"the page reads back as approved"},"leftOut":[]}';
+  const got = parseResult(line, { build: true });
+  assert.equal(got.status, 'done');
+  assert.equal(got.prKind, 'fix');
+  assert.deepEqual(got.met, [{ line: 1, evidence: 'the page reads back as approved' }]);
+  const one = parseResult('RESULT: {"status":"done","result":"x","prKind":"Feature","met":{"line":2,"evidence":"e"},"leftOut":[]}', { build: true });
+  assert.equal(one.prKind, 'feature');
+  assert.deepEqual(one.met, [{ line: 2, evidence: 'e' }]);
+});
