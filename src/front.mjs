@@ -30,9 +30,9 @@ const KEPT = /^\/api\/(tickets|questions|runs|lanes|next|stats|throughput|meters
 const KEPT_TICKET = /^\/api\/tickets\/[^/]+$/;
 // The reads the engine's busy thread made slow at 4 or more jobs: the reader thread answers them, by any query, from the database alone.
 const READER_LISTS = /^\/api\/(stats|runs|questions|meters|cells|lanes|next)$/;
-// The room for new objects in each thread of the front process. Node 24 gives every thread 192 MB of it (Node 22: 48 MB), which the five
+// The room for new objects in each thread of the front process. Node 24 gives every thread 192 MB of it (Node 22: 48 MB; held to 24 MB here), which the five
 // threads fill with long lists before they clean up: the reader trial of a 6,400-ticket board passed its 1 GB limit on Linux (2026-12-30).
-const THREAD_LIMITS = { maxYoungGenerationSizeMb: 48 };
+const THREAD_LIMITS = { maxYoungGenerationSizeMb: 24 };
 // A ticket that holds a preview is read from the engine: the preview's state lives in the engine's memory and moves with no change in the database.
 // A preview that runs has its state in the question's `preview` object beside the commit (a stored one holds the commit alone).
 const RUNNING_PREVIEW = /"preview":\{[^{}]*"state":/;
