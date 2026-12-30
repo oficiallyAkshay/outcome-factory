@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import { open } from '../src/db.mjs';
-import { hookHealth, LATE_MS } from '../src/hook-health.mjs';
+import { hookHealth, LATE_MS, GRACE_MS } from '../src/hook-health.mjs';
 import { hookDoor } from '../src/hook-door.mjs';
 import { createHooks } from '../src/intake.mjs';
 import { hookTold, githubHook } from '../adapters/github.mjs';
@@ -88,6 +88,8 @@ test('the GitHub poll of a live repository is a slow backup that notices a lost 
   runs = [{ id: 1, name: 'ci', path: 'ci.yml', updated_at: new Date(w.now()).toISOString(), conclusion: 'success', head_branch: 'main', head_sha: 'a' }];
   w.later(5 * MIN); await poll.pass();
   assert.equal(asked.length, 1);
+  assert.equal(health.live('o/r'), true, 'its message may still come');
+  w.later(GRACE_MS);
   assert.equal(health.live('o/r'), false);
 });
 
@@ -103,7 +105,7 @@ test('a run a message told of is no lost message, even one the door keeps nothin
   health.heard(hookTold('workflow_run', { repository, action: 'completed', workflow_run: run(1) }));
   await poll.pass();
   assert.equal(health.live('o/r'), true, 'its message came');
-  w.later(11 * MIN); runs = [run(2, { head_branch: 'main' })]; await poll.pass();
+  w.later(11 * MIN); runs = [run(2, { head_branch: 'main' })]; await poll.pass(); w.later(GRACE_MS);
   assert.equal(health.live('o/r'), false, 'no message told of it');
 });
 
@@ -117,7 +119,7 @@ test("a run of a stranger's fork on a branch called main is no lost message", as
   health.heard({ repo: 'o/r' });
   w.later(11 * MIN); runs = [run({ head_repository: { full_name: 'stranger/r' } })]; await poll.pass();
   assert.equal(health.live('o/r'), true, 'the hook drops a fork run, so no message was lost');
-  w.later(11 * MIN); runs = [run({ id: 2, head_repository: { full_name: 'o/r' } })]; await poll.pass();
+  w.later(11 * MIN); runs = [run({ id: 2, head_repository: { full_name: 'o/r' } })]; await poll.pass(); w.later(GRACE_MS);
   assert.equal(health.live('o/r'), false, 'a run of the repository itself on main is');
 });
 
@@ -146,4 +148,29 @@ test('an event that ended before the door listened is no lost message, one after
   assert.equal(h.live('o/r'), true, 'it ended while the door was shut: GitHub sent no message the engine could take');
   h.missed('o/r', 'check.finished', w.now() - 5 * MIN);
   assert.equal(h.live('o/r'), false, 'it ended with the door open and no message came');
+});
+
+test('a message that comes late for an event the poll found is no lost message', () => {
+  const w = clock(), h = hookHealth(w.db);
+  h.heard({ repo: 'o/r' });
+  w.later(5 * MIN);
+  const at = w.now() - 2 * MIN;
+  h.missed('o/r', 'check.finished', at, 'github:o/r:run:9:1');
+  assert.equal(h.live('o/r'), true, 'the message may still come');
+  w.later(3 * MIN);
+  h.heard({ repo: 'o/r', key: 'github:o/r:run:9:1' });
+  w.later(20 * MIN);
+  assert.equal(h.live('o/r'), true);
+  assert.equal(lost(w.db), false);
+});
+
+test('an event the poll found whose message never comes is lost once the grace has passed', () => {
+  const w = clock(), h = hookHealth(w.db);
+  h.heard({ repo: 'o/r' });
+  w.later(5 * MIN);
+  h.missed('o/r', 'check.finished', w.now() - 2 * MIN, 'github:o/r:run:9:1');
+  assert.equal(h.live('o/r'), true);
+  w.later(GRACE_MS);
+  assert.equal(h.live('o/r'), false);
+  assert.ok(lost(w.db));
 });
