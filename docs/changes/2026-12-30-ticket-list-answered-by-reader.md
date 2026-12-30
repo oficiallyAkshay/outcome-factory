@@ -1,1 +1,0 @@
-Any ticket list read the front process does not already hold ready (a page other than the window's first one) is now answered by a reader thread, not by the engine. A read that falls back to the engine is logged once for each route and cause.

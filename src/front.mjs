@@ -32,10 +32,6 @@ const KEPT = /^\/api\/(tickets|questions|runs|lanes|next|stats|throughput|meters
 const KEPT_TICKET = /^\/api\/tickets\/[^/]+$/;
 // The reads the engine's busy thread made slow at 4 or more jobs: the reader thread answers them, by any query, from the database alone.
 const READER_LISTS = /^\/api\/(stats|runs|questions|meters|cells|lanes|next)$/;
-// The ticket list too, on the thread of the other lists, unless it asks for short rows: whether a short row is sent depends on the engine's `light-window` switch, which the reader does not hold.
-const TICKET_LIST = /^\/api\/tickets$/;
-// A list the front keeps ready (the window's first page) is sent from the kept bytes, which cost the reader nothing; any other is built by the reader.
-const readerList = (url, kept) => READER_LISTS.test(url.pathname) || (TICKET_LIST.test(url.pathname) && !url.searchParams.has('closed') && !kept);
 // The room each thread of the front process has for objects. Node 24 gives every thread 192 MB for new ones (Node 22: 48 MB), which the five
 // threads fill with long lists before they clean up: the reader trial of a 6,400-ticket board passed its 1 GB limit on Linux (2026-12-30).
 // 16 MB for new objects and 256 MB in all hold the trial near 850 MB on Node 22 (it held about 960 MB with 48 MB and no cap).
@@ -289,7 +285,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
         // A kept ticket answer that is not older than the last save is sent as it is; any other read of a ticket goes to the reader thread.
         if (req.method === 'GET' && owner && !proxied && one && slots.some(x => x.up) && !(kept.get(req.url)?.change >= saved && !kept.get(req.url).body.includes('"preview"'))) return void viaReader(req, res, () => keptRead(req, res, req.url, true), 'reader', true);
         // The five slow reads: the reader thread answers whenever it is up; the kept answer or the engine only when it is not or did not.
-        if (req.method === 'GET' && owner && !proxied && slots.some(x => x.up) && readerList(url, kept.has(req.url))) return void viaReader(req, res, () => keptRead(req, res, req.url, false), 'reader');
+        if (req.method === 'GET' && owner && !proxied && slots.some(x => x.up) && READER_LISTS.test(p)) return void viaReader(req, res, () => keptRead(req, res, req.url, false), 'reader');
         if (req.method === 'GET' && owner && !proxied && (KEPT.test(p) || one)) return void keptRead(req, res, req.url, one);
         if (req.method !== 'GET' && req.method !== 'HEAD') {
           // The engine is away: a save gets the answer at once, so the window can hold it and send it again.

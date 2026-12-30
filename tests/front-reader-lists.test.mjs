@@ -17,7 +17,7 @@ const call = (opts, path) => new Promise((ok, no) => {
 });
 const wait = ms => new Promise(r => setTimeout(r, ms));
 const lanes = [{ id: 'main', catchAll: true, slots: 2 }];
-const ROUTES = ['/api/tickets', '/api/tickets?limit=2&offset=1', '/api/stats', '/api/runs', '/api/runs?limit=3&offset=1', '/api/questions?state=open', '/api/questions?state=all&limit=5', '/api/meters', '/api/cells', '/api/lanes', '/api/next', '/api/next?limit=2'];
+const ROUTES = ['/api/stats', '/api/runs', '/api/runs?limit=3&offset=1', '/api/questions?state=open', '/api/questions?state=all&limit=5', '/api/meters', '/api/cells', '/api/lanes', '/api/next', '/api/next?limit=2'];
 const norm = b => { const j = JSON.parse(b); if (j && !Array.isArray(j)) delete j.at; return JSON.stringify(j); };
 
 async function rig({ hang = () => false, agent = null } = {}) {
