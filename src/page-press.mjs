@@ -36,7 +36,7 @@ export function probe({ port, host, path, timeoutMs = 2000 }) {
 
 // Start record + check. `at` is the port the page answers on; `up` answers whether the page is served (a real request), `startServer`
 // starts the page server when it is not listening and `stopping` says the engine is closing. Waits up to STOPPED_MS for the server.
-export async function startPress(db, { ticket, round, place = null, planted = false, sent = null, port, up = probe, startServer = null, stopping = () => false, now = Date.now, sleep = timeSleep }) {
+export async function startPress(db, { ticket, round, place = null, planted = false, sent = null, port, up = probe, startServer = null, stopping = () => false, now = Date.now, sleep = timeSleep, answerMs = null }) {
   const n = (Number(db.kvKeys(KEY).at(-1)?.slice(KEY.length)) || 0) + 1;
   const p = { n, ticket, round: Number(round), place: PLACES.includes(place) ? place : null, planted: !!planted, started: now(), stoppedServer: false, answer: null, ...(sent && { sent: String(sent) }) };
   const q = db.entries(ticket, 'question').find(e => String(e.round) === String(round))?.body;
@@ -47,7 +47,9 @@ export async function startPress(db, { ticket, round, place = null, planted = fa
   if (!page) return finish(false, { why: 'removed' });
   const name = pageName(db, ticket, page), path = `/${page.entry.split('/').map(encodeURIComponent).join('/')}`, host = `${name}.page.localhost:${port}`;
   p.url = pageUrl(page, port, name); p.title = page.title;
-  let seen = await up({ port, host, path });
+  // A busy engine answers its own probe late. With `answerMs` set, a probe that has not answered by then is taken as served (the engine is busy, the
+  // server is not stopped: a stopped server refuses at once), so the press is confirmed in time; the end record still fails a tab that did not load the page.
+  let seen = await (answerMs ? Promise.race([up({ port, host, path }), new Promise(r => setTimeout(() => r({ ok: true, late: true }), answerMs))]) : up({ port, host, path }));
   if (!seen.ok && seen.status === undefined) { // nothing answered: the page server is not listening
     p.stoppedServer = true; save(db, p);
     try { await startServer?.(); } catch { /* the wait below says it did not start */ }

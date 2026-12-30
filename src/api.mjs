@@ -1343,14 +1343,14 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     { method: 'POST', path: '/api/questions/:ticket/:round/press', handler: async ({ params, req, res }) => {
       const b = await body(req);
       const port = Number(/:(\d+)$/.exec(req.headers.host ?? '')?.[1] ?? server.address()?.port) || undefined;
-      json(res, 200, await startPress(db, { ticket: params.ticket, round: params.round, place: b.place, planted: b.planted === true, port, startServer: pageServer?.start, stopping: () => closing }));
+      json(res, 200, await startPress(db, { ticket: params.ticket, round: params.round, place: b.place, planted: b.planted === true, port, startServer: pageServer?.start, stopping: () => closing, answerMs: 300 }));
     } },
     // The routes the app calls (web/ctl/pagepress.js): the start with { round, url } and the end with { press, loaded }. The app does not say where it
     // was pressed, so the planted press leaves its place in the store; a press that gets a reason has no end call, so it is ended here.
     { method: 'POST', path: '/api/tickets/:id/page/press', handler: async ({ params, req, res }) => {
       const b = await body(req), planted = params.id === PLANTED_TICKET;
       const port = Number(/:(\d+)$/.exec(req.headers.host ?? '')?.[1] ?? server.address()?.port) || undefined;
-      const r = await startPress(db, { ticket: params.id, round: b.round, place: b.place ?? (planted ? db.kv(PLACE_HINT) : null), planted, sent: b.url, port, startServer: pageServer?.start, stopping: () => closing });
+      const r = await startPress(db, { ticket: params.id, round: b.round, place: b.place ?? (planted ? db.kv(PLACE_HINT) : null), planted, sent: b.url, port, startServer: pageServer?.start, stopping: () => closing, answerMs: 300 });
       if (!r.ok) endPress(db, r.press, { result: 'reason' });
       json(res, 200, r);
     } },

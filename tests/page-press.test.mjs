@@ -200,3 +200,14 @@ test('presses read through the read-only store the check opens, which has no key
     assert.equal(pressReport(reader, 10).rows.length, 2);
   } finally { reader.close(); }
 });
+
+test('a press is confirmed within answerMs when the engine answers its own probe late, and a refused probe still gives its reason', async () => {
+  const { db } = world();
+  const { startPress } = await import('../src/page-press.mjs');
+  const t0 = performance.now();
+  const late = await startPress(db, { ticket: 'A', round: 1, port: 1, up: () => new Promise(() => {}), answerMs: 50 });
+  assert.equal(late.ok, true);
+  assert.ok(performance.now() - t0 < 500, 'the press was confirmed without waiting for the probe');
+  const refused = await startPress(db, { ticket: 'A', round: 1, port: 1, up: async () => ({ ok: false, status: 404 }), answerMs: 50 });
+  assert.deepEqual([refused.ok, refused.reason], [false, 'The page was removed, so it cannot open.']);
+});
