@@ -619,20 +619,33 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
   // With `short` (?closed=short), a closed ticket (done or stopped) is sent as a short row: the board draws a closed card, counts it and
   // reads it as a blocker from these fields alone, and its text, lines and reasons are most of the list's bytes (a board of 3,200
   // tickets, most of them closed, is about 12.5 MB whole). Every ticket stays in the list at its place, so the total and the pages
-  // are the same; GET /api/tickets/:id gives the whole ticket. A closed ticket a run works on now keeps its whole row.
-  const closedRow = t => (!CLOSED_STAGE.includes(t.stage) || t.now ? t
+  // are the same; GET /api/tickets/:id gives the whole ticket. A closed ticket a run works on now keeps its whole row, and so does a
+  // closed card of its own (a ticket with tickets under it, or one under none): the window draws it from its Done-when lines, so a short
+  // row made it read each of them alone (live 2026-12-30: 1,256 reads in 55 seconds, about 39% of the engine's main thread).
+  const closedRow = heads => t => (!CLOSED_STAGE.includes(t.stage) || t.now || !t.parent || heads.has(t.id) ? t
     : { id: t.id, title: t.title, stage: t.stage, intent: t.intent, parent: t.parent, line: t.line, created: t.created, opened: t.opened, updated: t.updated, blockers: t.blockers, short: true });
   // The reading of one served short page: its rows are the full rows at their places, a closed row keeps every short field as it
   // was and has no text, an open row is whole.
   const lightDiff = (full, sent) => {
     const keys = ['id', 'title', 'stage', 'intent', 'parent', 'line', 'created', 'opened', 'updated', 'blockers'];
     let d = sent.length === full.length ? 0 : 1;
-    sent.forEach((r, i) => { const t = full[i]; if (!t || r.id !== t.id) d++; else if (r.short ? keys.some(k => JSON.stringify(r[k]) !== JSON.stringify(t[k])) || ['body', 'lines', 'reasons'].some(k => k in r) : JSON.stringify(r) !== JSON.stringify(JSON.parse(JSON.stringify(t)))) d++; });
+    sent.forEach((r, i) => { const t = full[i]; if (!t || r.id !== t.id) d++; else if (r.short ? keys.some(k => JSON.stringify(r[k]) !== JSON.stringify(t[k])) || ['body', 'lines', 'reasons'].some(k => k in r) : JSON.stringify(r) !== JSON.stringify(t)) d++; });
     return { ok: d === 0, detail: `${d} difference(s) between the short list and a full read`, each: true };
   };
+  // Whether this short read is compared: a read of the whole list always is (the live look, every 10 minutes: src/trial-window.mjs), a page
+  // once in PAGE_CHECK_MS. A page is cut from the list by one function, so a check of every page found nothing more, and it held the main
+  // thread for up to a fifth of its time (live 2026-12-30).
+  const PAGE_CHECK_MS = 5 * 60_000, pageChecked = new Map();
+  const checkDue = (whole, offset, limit) => {
+    const key = `${offset}:${limit}`, at = Date.now();
+    if (!whole && at - (pageChecked.get(key) ?? -Infinity) < PAGE_CHECK_MS) return false;
+    if (!whole) { if (pageChecked.size >= 200) pageChecked.clear(); pageChecked.set(key, at); }
+    return true;
+  };
+  const headsOf = ctx => (ctx.heads ??= new Set(ctx.all.map(t => t.parent).filter(Boolean))); // the tickets with tickets under them, once per change
   const listPage = (offset, limit, short = false) => {
     const list = placedAll(), ctx = placeCtx(), key = `${offset}:${limit}${short ? ':short' : ''}`; // the memo placedAll built or kept, so the pages and the list are one
-    const rows = list.slice(offset, offset + limit), cut = () => Buffer.from(JSON.stringify(short ? rows.map(closedRow) : rows)); // bytes, so a send encodes nothing
+    const rows = list.slice(offset, offset + limit), cut = () => Buffer.from(JSON.stringify(short ? rows.map(closedRow(headsOf(ctx))) : rows)); // bytes, so a send encodes nothing
     // A write between the list and this context gives a newer context than the list: its pages are kept only when it holds this list.
     if (ctx.list !== list) return { total: list.length, body: cut(), rows };
     const pages = (ctx.pages ??= new Map());
@@ -825,11 +838,11 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       const { limit, offset } = whole ? { limit: Number.MAX_SAFE_INTEGER, offset: 0 } : page(url, 100);
       if (closed !== null && closed !== 'short') throw httpError(400, 'closed must be short');
       // With the `light-window` change (`light`: { on, reading }) the short list is sent only while it is on; off, a full read answers.
-      // Each short page sent adds one live reading: the short rows equal the full ones in the fields they keep, and carry no text. The page is
+      // A read of the whole short list adds one live reading, and so does each page once in 5 minutes (checkDue): the short rows equal the full ones in the fields they keep, and carry no text. The page is
       // read against the list it was cut from: a write of another process after the cut builds a newer list, and that is no difference.
       const short = closed === 'short' && (!light || light.on());
       const { total, body, rows } = listPage(offset, limit, short);
-      if (short && light) { try { light.reading(lightDiff(rows, JSON.parse(body))); } catch (e) { light.reading({ ok: false, detail: `the reading failed: ${String(e?.message ?? e).slice(0, 120)}` }); } }
+      if (short && light && checkDue(whole, offset, limit)) { try { light.reading(lightDiff(rows, JSON.parse(body))); } catch (e) { light.reading({ ok: false, detail: `the reading failed: ${String(e?.message ?? e).slice(0, 120)}` }); } }
       res.writeHead(200, { 'content-type': 'application/json', 'x-total-count': total });
       res.end(body);
     } },

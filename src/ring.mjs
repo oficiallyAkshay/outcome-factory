@@ -10,8 +10,15 @@ const settled = t => CLOSED_STAGE.includes(t.stage);
 // waits, so counted, for the waiter or anything under it. Finished and cancelled tickets hold nothing and are passed over.
 export const ringOf = (tickets, waiter, blocker) => ringIn(boardOf(tickets), waiter, blocker);
 
-// What every ring search of one board reads, built once: a search of all its links (firstRing) asks it for each link.
+// What every ring and crossing search of one board reads, built once: a search of all its links asks it for each link. It is kept for
+// the store's own list (src/db.mjs tickets): that list and its rows are frozen, and a write to the tickets table, from this process or
+// another, makes the store hand out a new list, so an index is never older than its list. Any other list is indexed for each call.
+const boards = new WeakMap();
 function boardOf(tickets) {
+  if (!Object.isFrozen(tickets)) return indexed(tickets);
+  return boards.get(tickets) ?? boards.set(tickets, indexed(tickets)).get(tickets);
+}
+function indexed(tickets) {
   const byId = new Map(tickets.map(t => [t.id, t])), kids = new Map(), above = new Map();
   for (const t of tickets) if (t.parent) kids.has(t.parent) ? kids.get(t.parent).push(t.id) : kids.set(t.parent, [t.id]);
   const live = id => byId.has(id) && !settled(byId.get(id));
@@ -59,6 +66,9 @@ function ringIn({ byId, kids, live, ups, top, crossing }, waiter, blocker, cut =
 export const ringText = ({ outcomes: o }) => (o.length === 1 ? `${o[0]} would wait on itself`
   : `${o.slice(0, -1).join(', ')} and ${o.at(-1)} would wait on each other`);
 
+// The ring a link already on the board closes, or null: the link is read as if it were not there.
+export const ringThrough = (tickets, waiter, blocker) => ringIn(boardOf(tickets), waiter, blocker, true);
+
 // The first link of the board that closes a ring of outcomes, as { waiter, blocker, outcomes, path }, or null.
 export function firstRing(tickets) {
   const board = boardOf(tickets);
@@ -76,7 +86,7 @@ export function firstRing(tickets) {
 // link), one end sits under no outcome, or one end is inside the other (the loop checks judge that). An outcome is a ticket with
 // tickets under it, or one isOutcome names (a new head has none yet).
 export function crossingOf(tickets, waiter, blocker, isOutcome = () => false) {
-  const byId = new Map(tickets.map(t => [t.id, t])), kids = new Set(tickets.map(t => t.parent).filter(Boolean));
+  const { byId, kids } = boardOf(tickets);
   const head = t => kids.has(t.id) || /^\s*parent:/i.test(t.title ?? '') || isOutcome(t);
   const up = id => { const out = []; for (let x = byId.get(id); x && !out.includes(x) && out.length < 50; x = byId.get(x.parent)) out.push(x); return out; };
   const w = up(waiter), b = up(blocker), [wt, bt] = [w[0], b[0]];
