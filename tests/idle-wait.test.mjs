@@ -187,10 +187,10 @@ test('slots check --idle-waits prints the waits over 2 minutes in the window, an
   recordIdleWaits(d2, { free: { local: 1 }, ready: [{ ticket: 'zz', places: ['local'], rule: 'line' }], now: Date.now() - 600_000 });
   recordIdleWaits(d2, { free: { local: 1 }, ready: [{ ticket: 'zz', places: ['local'], rule: 'line' }], now: Date.now() });
   d2.close();
-  assert.equal(run().split('\n').pop(), '2', 'the ticket zz and the run a, both beside the free slot for 10 minutes');
-  assert.match(run(), /zz: free this machine: line[\s\S]*\n2$/, 'the plain check lists each row, then each cause, then the count');
+  assert.equal(run(), '2', 'the plain check prints one number: the ticket zz and the run a, both beside the free slot for 10 minutes');
+  assert.match(run('--list'), /zz: free this machine: line[\s\S]*\n2$/, '--list prints each row, then each cause, then the count');
   assert.match(run('--why'), /zz: free this machine: line[\s\S]*\n2$/);
-  assert.match(run(), /began \d{4}-.* \| counted \d{4}-.* \| restarted (yes|no) \|/);
+  assert.match(run('--list'), /began \d{4}-.* \| counted \d{4}-.* \| restarted (yes|no) \|/);
 });
 
 test('an engine start clears a standing alarm without counting a recovery', () => {

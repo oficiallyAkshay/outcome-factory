@@ -186,15 +186,6 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
   // A read that falls back to the engine is logged once for each route and cause, so a reader that is off or failing shows, and a log does not fill.
   const told = new Set();
   const fellBack = (route, why) => { const k = `${route.replace(/^\/api\/tickets\/[^/]+$/, '/api/tickets/:id')}|${why}`; if (told.has(k)) return; told.add(k); log(`front read fell back to the engine: route ${k.replace('|', ', cause: ')}`); };
-  // Tells the engine of a read the reader answered (a running preview is kept alive by being read), and never waits for its answer; once a second for each address.
-  const touched = new Map();
-  const touch = path => {
-    if (down() || Date.now() - (touched.get(path) ?? 0) < 1000) return;
-    touched.set(path, Date.now());
-    if (touched.size > 200) for (const [k, t] of touched) if (Date.now() - t > 1000) touched.delete(k);
-    const up = request({ socketPath: socket, path, method: 'GET', headers: { host: '127.0.0.1', authorization: `Bearer ${token}`, 'accept-encoding': 'identity' }, timeout: 5000 }, a => a.resume());
-    up.on('timeout', () => up.destroy()); up.on('error', () => {}); up.end();
-  };
   // A read of one ticket from the reader thread: the whole answer within readMs, and a 200 with no preview in it (a preview moves with
   // no change in the database, so its ticket is the engine's). Anything else calls `otherwise`, the kept answer or the engine.
   const viaReader = (req, res, otherwise, by = null, ticket = false) => {
@@ -216,10 +207,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
         // Only a ticket read with a running preview in it goes to the engine; the word alone (a question that asked for a preview, a step
         // named so, in a list) is no reason: every list and most tickets were passed on for it, behind the engine's board work.
         if (answer.statusCode !== 200) { why = `the reader answered ${answer.statusCode}`; return give(); }
-        // A ticket with a running preview is the reader's too: its state is in the engine's record (src/engine-facts.mjs), which the reader reads as the engine does.
-        // The engine only needs to hear of the read (it counts as use, so a preview on the screen does not stop): it is told with no wait, so the read never waits for a pass.
-        if (ticket && RUNNING_PREVIEW.test(body.toString())) touch(req.url);
-        else if (!by && RUNNING_PREVIEW.test(body.toString())) { why = 'the ticket holds a running preview, which only the engine knows'; return give(); }
+        if ((!by || ticket) && RUNNING_PREVIEW.test(body.toString())) { why = 'the ticket holds a running preview, which only the engine knows'; return give(); }
         over = true; clearTimeout(cap);
         res.writeHead(200, { ...clean(answer.headers), 'content-length': body.length, 'x-answered-by': 'front', ...(by && { 'x-read-by': by }), ...awayHeaders() });
         res.end(body);
@@ -249,6 +237,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
     const up = request({ socketPath: socket, path: req.url, method: req.method, headers }, answer => {
       away = 0;
       const out = Object.fromEntries(Object.entries(answer.headers).filter(([k]) => !HOP.has(k)));
+      if (req.method === 'GET' && req.url.startsWith('/api/') && !out['x-read-by']) out['x-read-by'] = 'engine'; // every read names the process that answered it
       res.writeHead(answer.statusCode, out);
       onAnswer?.(answer);
       const press = answer.headers['x-press'];
@@ -272,7 +261,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
       answer.on('error', () => {});
       answer.on('end', () => {
         const body = Buffer.concat(parts), out = Object.fromEntries(Object.entries(answer.headers).filter(([k]) => !HOP.has(k)));
-        res.writeHead(answer.statusCode, out); res.end(body);
+        res.writeHead(answer.statusCode, { ...out, 'x-read-by': 'engine' }); res.end(body);
         if (answer.statusCode === 200) {
           const group = [...kept].filter(([, v]) => KEPT_TICKET.test(v.path.split('?')[0]) === KEPT_TICKET.test(path.split('?')[0]));
           if (group.length >= (KEPT_TICKET.test(path.split('?')[0]) ? MAX_TICKETS : MAX_KEPT) && !kept.has(key)) { const old = group.sort((a, b) => a[1].used - b[1].used)[0][0]; kept.delete(old); helper?.postMessage({ type: 'drop', key: old }); }
@@ -350,7 +339,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
     const k = kept.get(key);
     const send = k => {
       k.used = Date.now();
-      res.writeHead(k.status, { ...k.headers, 'content-length': k.body.length, 'x-answered-by': 'front', ...awayHeaders() });
+      res.writeHead(k.status, { ...k.headers, 'content-length': k.body.length, 'x-answered-by': 'front', 'x-read-by': 'kept', ...awayHeaders() });
       res.end(k.body);
     };
     if (k && (!one || (k.change >= saved && !k.body.includes('"preview"')))) return void send(k); // ready: send the bytes now, however busy the engine is
