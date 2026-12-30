@@ -155,7 +155,7 @@ export function parseResult(text, opts = {}) {
     if (!/^(agent gave no RESULT line|RESULT line is not JSON)/.test(e.message)) throw e;
     const obj = lastResultObject(String(text));
     if (!obj) throw e;
-    const got = readAt([`RESULT: ${obj}`], 0, 1), fault = leftOutFault(got, opts.build === true);
+    const got = readAt([`RESULT: ${obj}`], 0, 1, opts.build === true), fault = leftOutFault(got, opts.build === true);
     if (fault) throw new Error(`invalid result: ${fault}`);
     return got;
   }
@@ -178,11 +178,11 @@ function parseLines(text, { build = false } = {}) {
       if (said && said.split('\n').length <= 6 && /\?["')*`_]*$/.test(last.trim()) && !/[{}]/.test(said)) return { status: 'blocked', result: last.replace(/^[\s>*\-`#_]+|[*`_\s]+$/g, '').slice(0, 120) };
       throw new Error('agent gave no RESULT line');
     }
-    return readAt([`RESULT: ${JSON.stringify(o)}`], 0, 1);
+    return readAt([`RESULT: ${JSON.stringify(o)}`], 0, 1, build);
   }
-  let got; try { got = readAt(lines, ats.at(-1), lines.length); } catch (e) { if (!/^RESULT line is not JSON/.test(e.message)) throw e; got = {}; }
+  let got; try { got = readAt(lines, ats.at(-1), lines.length, build); } catch (e) { if (!/^RESULT line is not JSON/.test(e.message)) throw e; got = {}; }
   if (!names(got)) for (const i of ats.slice(0, -1).reverse()) {
-    let earlier; try { earlier = readAt(lines, i, ats[ats.indexOf(i) + 1]); } catch { continue; }
+    let earlier; try { earlier = readAt(lines, i, ats[ats.indexOf(i) + 1], build); } catch { continue; }
     if (names(earlier)) { got = earlier; break; }
   }
   if (got.status === undefined) throw new Error(`RESULT line is not JSON: ${lines[ats.at(-1)].replace(/^\s*RESULT:\s*/, '').slice(0, 200)}`);
@@ -191,7 +191,7 @@ function parseLines(text, { build = false } = {}) {
   return got;
 }
 
-function readAt(lines, at, end) {
+function readAt(lines, at, end, build = false) {
   const body = lines[at].replace(/^\s*RESULT:\s*/, '').trim();
   if (!body.startsWith('{')) throw new Error(`RESULT line is not JSON: ${body.slice(0, 200)}`);
   // A long object (a done report) that the agent broke over several lines, or with a raw line break inside a string, is read with
@@ -234,8 +234,8 @@ function readAt(lines, at, end) {
   if (Array.isArray(kept.images)) kept.images = kept.images.map(s => typeof s === 'string' && s.trim() ? { label: s.trim().split('/').pop().replace(/\.[a-z]+$/i, ''), image: s.trim(), shows: 'screen' } : s);
   // Open work and met lines given as plain texts: a design step was stopped by "$.leftOut[0]: expected object, got string" and
   // "$.met[0]: expected object, got string" after every resend. A text is a part of the ticket's own Done when, and a met line's evidence
-  // (numbered from 1, in order).
-  if (Array.isArray(kept.leftOut)) kept.leftOut = kept.leftOut.map(e => typeof e === 'string' && e.trim() ? { part: e.trim(), state: 'own' } : e);
+  // (numbered from 1, in order). A build still sends a text back: its state is a decision.
+  if (!build && Array.isArray(kept.leftOut)) kept.leftOut = kept.leftOut.map(e => typeof e === 'string' && e.trim() ? { part: e.trim(), state: 'own' } : e);
   if (Array.isArray(kept.met)) kept.met = kept.met.map((e, i) => typeof e === 'string' && e.trim() ? { line: i + 1, evidence: e.trim() } : e);
   // A dropped finding named by its "title" (as the audit check itself reads it) or given as a bare text is that finding's key: a design audit was
   // stopped by "$.dropped[0].key: missing" after every resend. A missing reason is then named by the audit check in its own words.

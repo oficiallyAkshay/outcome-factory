@@ -15,3 +15,7 @@ test('entries given as objects stay as they are', () => {
   assert.deepEqual(got.leftOut, [{ part: 'x', state: 'live' }]);
   assert.deepEqual(got.met, [{ line: 3, evidence: 'e' }]);
 });
+
+test('a build still gets a text in leftOut sent back, as its state is a decision', () => {
+  assert.throws(() => parseResult('RESULT: {"status":"done","result":"ok","leftOut":["a part"]}', { build: true }), /expected object, got string/);
+});
