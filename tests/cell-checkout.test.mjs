@@ -186,8 +186,19 @@ test('a save is said only for work origin holds; edits that cannot be committed 
 	assert.match(ended.unsaved, /ended by itself and left edits/);
 });
 
+test('sweep leaves the folders of a job that another live receiver runs', async () => {
+	const job = await prepare();
+	const second = createCheckouts({ root: join(base, 'root'), env, stateDir: join(base, 'state'), screen, urlFor: () => origin });
+	await second.sweep();
+	assert.equal(existsSync(job.dir), true);
+	assert.equal(readdirSync(join(base, 'state', 'hooks')).includes(job.dir.split('/').pop()), true);
+	await job.finish({});
+});
+
 test('sweep removes what a dead process left', async () => {
 	const job = await prepare();
+	const gone = spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], { encoding: 'utf8' }).stdout;
+	writeFileSync(join(base, 'state', 'hooks', job.dir.split('/').pop(), 'owner.pid'), gone);
 	const fresh = createCheckouts({ root: join(base, 'root'), env, stateDir: join(base, 'state'), screen, urlFor: () => origin });
 	await fresh.sweep();
 	assert.equal(existsSync(job.dir), false);
