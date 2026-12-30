@@ -181,6 +181,8 @@ export function offerAgain(db, runId, { head, rewrite = false, clean = true } = 
   const over = f => f.at !== 'here' && (!f.screened || clean) && (f.why === REWRITE_WHY ? !rewrite && (!f.head || moved(f)) : moved(f));
   const gone = all.filter(over);
   if (gone.length) db.kvJson(`${FAILED_AT}${runId}`, all.filter(f => !over(f)));
+  const tk = db.run(runId)?.ticket; // the rewrite is over: the ticket's mark ends with its refusal
+  if (tk && gone.some(f => f.why === REWRITE_WHY)) db.kvDelete(`${MUST_HERE}${tk}`);
   return gone.map(f => f.at);
 }
 
