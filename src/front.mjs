@@ -175,7 +175,8 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
     if (!slot) { fellBack(route, 'no reader thread is up'); return otherwise(); }
     let over = false, why = 'the reader gave no whole answer in time';
     const give = () => { if (over) return; over = true; clearTimeout(cap); up.destroy(); if (!res.destroyed && !res.headersSent) { fellBack(route, why); otherwise(); } };
-    const headers = Object.fromEntries(Object.entries(req.headers).filter(([k]) => !HOP.has(k)));
+    const headers = Object.fromEntries(Object.entries(req.headers).filter(([k]) => !HOP.has(k) && k !== 'x-saved'));
+    headers['x-saved'] = String(saved); // the newest save this front passed on: the reader never sends a kept sum older than it
     const up = request({ socketPath: slot.socket, path: req.url, method: 'GET', headers, agent: readerAgent }, answer => {
       const parts = [];
       answer.on('data', c => parts.push(c));
