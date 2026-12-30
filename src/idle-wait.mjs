@@ -85,7 +85,7 @@ export function recordIdleWaits(db, { free = {}, states = null, ready = [], limi
   for (const r of idleWaits(db, { free, limitMs: -1, now, remote, hot }).runs)
     add(`run:${r.run}`, r.ticket, r.run, now, r.places, `the run waits for a slot though ${r.places.map(p => wordOf(p)).join(' and ')} could host it`, 'run-waits-for-slot', 'src/idle-wait.mjs idleWaits: a waiting run with a slot mark beside a free place', db.waitingStep(r.run)?.id ?? null);
   for (const t of ready) {
-    if (waitingRuns.has(t.ticket)) continue;
+    if (waitingRuns.has(t.ticket) || t.streamFull) continue; // a ticket beyond its stream's slot count waits for its stream, not beside a free slot
     const places = (t.places ?? []).filter(p => Number(free[p]) > 0);
     if (places.length) add(`ticket:${t.ticket}`, t.ticket, null, now, places, t.rule ?? 'the ticket is ready and its turn has not come', t.cause ?? 'ready-not-started', t.line ?? 'src/controller.mjs start pass');
   }

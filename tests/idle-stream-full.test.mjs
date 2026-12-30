@@ -26,3 +26,41 @@ test('a counted row without a cause reads as logged before the cause record, nev
   assert.deepEqual(idleWaitCauses([row]), [['logged-before-cause-record', 1]]);
   assert.match(idleWaitLines([row])[0], /cause logged-before-cause-record/);
 });
+
+import { idleWaitLog } from '../src/idle-wait.mjs';
+import { markSlotWait } from '../src/router.mjs';
+
+const MIN = 60_000;
+const pass = (db, c, ready, free = { remote: 1 }) => { recordIdleWaits(db, { free, ready, now: c.t }); c.t += 3 * MIN; recordIdleWaits(db, { free, ready, now: c.t }); };
+
+test('a ticket ranked beyond its full stream is not recorded or counted while a Railway slot is free', () => {
+  const c = { t: 1_000_000 }, db = open(':memory:', { now: () => c.t });
+  mk(db, 'T-9');
+  pass(db, c, [{ ticket: 'T-9', places: ['remote'], rule: '9th in x, 1 slot', streamFull: true }]);
+  assert.deepEqual(idleWaitLog(db, { now: c.t }), []);
+});
+
+test('a ticket inside its stream limit and not picked beside a free slot is recorded with a named cause', () => {
+  const c = { t: 1_000_000 }, db = open(':memory:', { now: () => c.t });
+  mk(db, 'T-1');
+  pass(db, c, [{ ticket: 'T-1', places: ['remote'], rule: '1st in x, 1 slot', cause: 'not-picked', line: 'src/controller.mjs plan pass' }]);
+  const log = idleWaitLog(db, { now: c.t });
+  assert.equal(log.length, 1);
+  assert.equal(log[0].cause, 'not-picked');
+  assert.notEqual(idleWaitCauses(log)[0][0], 'unknown');
+});
+
+test('a run waiting for a slot beside a free place is recorded with a cause that names its fix', () => {
+  const c = { t: 1_000_000 }, db = open(':memory:', { now: () => c.t });
+  mk(db, 'T-2');
+  const run = 'T-2#1';
+  assert.ok(db.startRun({ id: run, ticket: 'T-2', job: 'build', lane: 'main', ttl: 60_000, runbook: { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }] } }));
+  db.setStep(run, 'build/make', 'waiting', { until: { kind: 'time', at: c.t } });
+  assert.ok(db.moveRun(run, ['running'], 'waiting'));
+  markSlotWait(db, run);
+  pass(db, c, []);
+  const log = idleWaitLog(db, { now: c.t });
+  assert.equal(log.length, 1);
+  assert.equal(log[0].cause, 'run-waits-for-slot');
+  assert.match(log[0].line, /idleWaits/);
+});
