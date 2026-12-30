@@ -31,9 +31,9 @@ const KEPT = /^\/api\/(tickets|questions|runs|lanes|next|stats|throughput|meters
 // newest save this front passed on: a window that saved a ticket and reads it again never gets the answer from before.
 const KEPT_TICKET = /^\/api\/tickets\/[^/]+$/;
 // The reads the engine's busy thread made slow at 4 or more jobs: the reader thread answers them, by any query, from the database alone.
-// Every other read route that answers from the database alone (src/read-routes.mjs) goes there too: throughput, lessons, config, metrics, one run,
+// Every other read route that answers from the database alone (src/read-routes.mjs) goes there too: lessons, metrics, one run,
 // the why and the proof of a ticket, the chats, a question's page, a stream's layout. Only a preview, a stream, the version and the files stay out.
-const READER_LISTS = /^\/api\/(stats|runs(\/[^/]+)?|questions|meters|cells|lanes|next|throughput|lessons|not-now|metrics|config(\/(slots|models))?|tickets\/[^/]+\/(why|lines\/[^/]+\/proof)|outcomes\/[^/]+\/lines|streams\/[^/]+\/layout|chats\/(contracts|[^/]+\/[^/]+)|questions\/[^/]+\/chat|questions\/[^/]+\/[^/]+\/page)$/;
+const READER_LISTS = /^\/api\/(stats|runs(\/[^/]+)?|questions|meters|cells|lanes|next|lessons|not-now|metrics|tickets\/[^/]+\/(why|lines\/[^/]+\/proof)|outcomes\/[^/]+\/lines|streams\/[^/]+\/layout|chats\/(contracts|[^/]+\/[^/]+)|questions\/[^/]+\/chat|questions\/[^/]+\/[^/]+\/page)$/;
 // The room each thread of the front process has for objects. Node 24 gives every thread 192 MB for new ones (Node 22: 48 MB), which the five
 // threads fill with long lists before they clean up: the reader trial of a 6,400-ticket board passed its 1 GB limit on Linux (2026-12-30).
 // 16 MB for new objects and 256 MB in all hold the trial near 850 MB on Node 22 (it held about 960 MB with 48 MB and no cap).
