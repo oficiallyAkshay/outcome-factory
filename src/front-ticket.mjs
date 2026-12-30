@@ -93,6 +93,7 @@ if (server) {
 }
 
 parentPort.on('message', m => {
+  if (m.type === 'hold') { const end = Date.now() + m.ms; while (Date.now() < end); return; } // the test of a busy thread (front.holdReader)
   if (m.type !== 'stop') return;
   try { server?.close(); } catch {}
   try { db?.close(); } catch {}
