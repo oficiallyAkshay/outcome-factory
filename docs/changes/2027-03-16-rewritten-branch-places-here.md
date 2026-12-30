@@ -1,0 +1,1 @@
+A ticket whose branch is rewritten now goes to this machine for every run it has, for six hours after a place refused it for that, and `slots check --here-only` reads the same rule, so the router and the check agree on what another place could host.

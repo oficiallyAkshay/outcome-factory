@@ -1510,8 +1510,8 @@ export function createController(db0, cfg) {
       let ready = [];
       if (Object.values(free).some(n => Number(n) > 0)) try {
         const explain = explainer(db, layoutOf(lanes, slots, pools), { paused: false, seat: () => s, remote: far }).explain;
-        ready = db.tickets().filter(t => t.stage === 'ready' && !db.runsOf(t.id).some(r => r.state === 'running')).map(t => ({ t, w: explain(t) })).filter(x => x.w.code === 'line' && !x.w.streamFull)
-          .map(x => ({ ticket: x.t.id, places: s.could(x.t, false, 0, null), rule: x.w.text, ...(leftBy.get(x.t.id) ?? (passedNow.has(x.t.id) ? { cause: 'no-place-in-plan', line: 'src/controller.mjs plan pass: the plan found no free place of its kind when its turn came, though a place is free now' } : { cause: 'not-picked', line: 'src/controller.mjs plan pass: the ticket was not among the picks' })) }));
+        ready = db.tickets().filter(t => t.stage === 'ready' && !db.runsOf(t.id).some(r => r.state === 'running')).map(t => ({ t, w: explain(t) })).filter(x => x.w.code === 'line')
+          .map(x => ({ ticket: x.t.id, streamFull: !!x.w.streamFull, places: s.could(x.t, false, 0, null), rule: x.w.text, ...(leftBy.get(x.t.id) ?? (passedNow.has(x.t.id) ? { cause: 'no-place-in-plan', line: 'src/controller.mjs plan pass: the plan found no free place of its kind when its turn came, though a place is free now' } : { cause: 'not-picked', line: 'src/controller.mjs plan pass: the ticket was not among the picks' })) }));
       } catch (e) { log(`ready waits not read: ${e.message ?? e}`); }
       // Heat leaves no free slot here, but one proof check or review may start above the heat limit (src/place.mjs aboveCap).
       const hot = !outage && !load?.busy && !(Number(free["local"]) > 0) && aboveCap(db, { total, remote: far, localCap: caps().local });
