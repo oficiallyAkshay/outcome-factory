@@ -30,6 +30,9 @@ const KEPT = /^\/api\/(tickets|questions|runs|lanes|next|stats|throughput|meters
 const KEPT_TICKET = /^\/api\/tickets\/[^/]+$/;
 // The reads the engine's busy thread made slow at 4 or more jobs: the reader thread answers them, by any query, from the database alone.
 const READER_LISTS = /^\/api\/(stats|runs|questions|meters|cells|lanes|next)$/;
+// The room for new objects in each thread of the front process. Node 24 gives every thread 192 MB of it (Node 22: 48 MB), which the five
+// threads fill with long lists before they clean up: the reader trial of a 6,400-ticket board passed its 1 GB limit on Linux (2026-12-30).
+const THREAD_LIMITS = { maxYoungGenerationSizeMb: 48 };
 // A ticket that holds a preview is read from the engine: the preview's state lives in the engine's memory and moves with no change in the database.
 // A preview that runs has its state in the question's `preview` object beside the commit (a stored one holds the commit alone).
 const RUNNING_PREVIEW = /"preview":\{[^{}]*"state":/;
@@ -54,14 +57,15 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
   // The ticket reader (src/front-ticket.mjs): a thread of its own that answers a read of one ticket from the database alone.
   // Four threads: the first answers a read of one ticket, the second the heavy sums (stats, cells), the third the other lists, the fourth
   // lanes and next, so a sum that takes its time never holds a short read behind it. A thread that is down leaves its reads to one that is up.
-  const slots = Array.from({ length: ticketReader ? 4 : 0 }, () => ({ worker: null, socket: null, up: false }));
+  const slots = Array.from({ length: ticketReader ? 5 : 0 }, () => ({ worker: null, socket: null, up: false }));
   let readerDir = null, readerStarts = 0, closing = false;
   const readerUp = () => slots[0]?.up === true;
-  const slotFor = p => { const w = KEPT_TICKET.test(p) ? 0 : /^\/api\/(stats|cells)$/.test(p) ? 1 : /^\/api\/(lanes|next)$/.test(p) ? 3 : 2; return slots[w].up ? slots[w] : slots.find(x => x.up) ?? null; };
+  const slotFor = p => { const w = KEPT_TICKET.test(p) ? 0 : p === '/api/stats' ? 1 : p === '/api/cells' ? 4 : /^\/api\/(lanes|next)$/.test(p) ? 3 : 2; return slots[w].up ? slots[w] : slots.find(x => x.up) ?? null; };
   const readerAgent = new Agent({ keepAlive: true, maxSockets: 16 });
   let helperGone = Promise.resolve(); // settles when the helper thread has ended (and its message port with it)
   const awayHeaders = () => (away ? { 'x-engine-away': 'true', 'x-engine-away-since': new Date(away).toISOString() } : {});
-  const gone = e => { lastFail = Date.now(); if (!away) away = lastFail; return e; };
+  let versionRead = null; // { headers, body, at }: the engine's own answer to the last probe
+  const gone = e => { lastFail = Date.now(); if (!away) away = lastFail; versionRead = null; return e; };
   const down = () => away && Date.now() - lastFail < Math.max(1000, probeMs * 3); // the engine failed lately: a call that needs it is refused at once
   // The engine's answer must start within silentMs. An engine that hangs (its one thread busy) accepts a call and never answers: without this the call waits for the window's own limit (300 s).
   // A save (PUT, PATCH, DELETE) is held for saveMs only: an engine that is restarting or busy accepts it and says nothing, and a window that waits
@@ -122,7 +126,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
   };
   const startHelper = () => {
     if (!db) return;
-    helper = new Worker(fileURLToPath(new URL('./front-helper.mjs', import.meta.url)), { workerData: { db, socket, token, everyMs, minGapMs, sampleMs, slowGapMs } });
+    helper = new Worker(fileURLToPath(new URL('./front-helper.mjs', import.meta.url)), { workerData: { db, socket, token, everyMs, minGapMs, sampleMs, slowGapMs }, resourceLimits: THREAD_LIMITS });
     helper.on('message', m => { if (m.type === 'reading') { reading(m); } else if (m.type === 'ready') { const k = kept.get(m.key) ?? (SEEDS.includes(m.key) ? { path: m.key, used: Date.now() } : null); if (k) kept.set(m.key, { ...k, status: m.status, headers: clean(m.headers), body: Buffer.from(m.body.buffer, m.body.byteOffset, m.body.byteLength), change: m.change }); for (const f of [...(waiting.get(m.key) ?? [])]) f(); } });
     helper.on('error', e => { log(`front helper: ${e.message}`); helper = null; });
     let ended;
@@ -133,7 +137,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
   const dropReaderDir = () => { if (readerDir) try { rmSync(readerDir, { recursive: true, force: true }); } catch { /* gone already */ } };
   // The first read of a sum on a fresh thread takes ten times as long as the next ones (its code and the board's first reading): read once now.
   const warm = slot => {
-    const i = slots.indexOf(slot), paths = i === 1 ? ['/api/stats', '/api/cells'] : i === 2 ? ['/api/runs?limit=1', '/api/questions?state=open&limit=1'] : i === 3 ? ['/api/next', '/api/lanes'] : [];
+    const i = slots.indexOf(slot), paths = i === 1 ? ['/api/stats'] : i === 4 ? ['/api/cells'] : i === 2 ? ['/api/runs?limit=1', '/api/questions?state=open&limit=1'] : i === 3 ? ['/api/next', '/api/lanes'] : [];
     for (const path of paths) { const up = request({ socketPath: slot.socket, path, method: 'GET', headers: { authorization: `Bearer ${token}`, host: '127.0.0.1' } }, a => a.resume()); up.on('error', () => {}); up.end(); }
   };
   const startReader = (slot = null) => {
@@ -148,7 +152,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
     slot.socket = join(readerDir, `s${++readerStarts}`);
     let plain = {};
     try { plain = JSON.parse(JSON.stringify(api)); } catch { /* an option the thread cannot take is left out: the engine's own answer stays the fallback */ }
-    const me = slot.worker = new Worker(fileURLToPath(new URL('./front-ticket.mjs', import.meta.url)), { workerData: { db, token, socket: slot.socket, api: plain } });
+    const me = slot.worker = new Worker(fileURLToPath(new URL('./front-ticket.mjs', import.meta.url)), { workerData: { db, token, socket: slot.socket, api: plain }, resourceLimits: THREAD_LIMITS });
     me.on('message', m => { if (m.type === 'up') { slot.up = true; warm(slot); } else if (m.type === 'failed') { slot.up = false; log(`front ticket reader: ${m.error}`); } });
     me.on('error', e => { slot.up = false; log(`front ticket reader: ${e.message}`); });
     // A thread that ends by a fault (a kill, a crash) is started again after a moment; until it is up, the kept answer or the engine reads.
@@ -284,6 +288,11 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
         }
       }
       if (p.startsWith('/api/') && down()) return refuseAway(res, req);
+      // The version is the engine's answer to the newest probe (one each probeMs), so this read never waits behind a save on the engine's thread.
+      if (req.method === 'GET' && req.url === '/api/version' && !proxied && !req.headers.origin && versionRead && Date.now() - versionRead.at < probeMs * 3) {
+        res.writeHead(200, { ...versionRead.headers, 'content-length': versionRead.body.length, 'x-answered-by': 'front', ...awayHeaders() });
+        return void res.end(versionRead.body);
+      }
       pass(req, res);
     } catch (e) { log('front', e); if (!res.headersSent) refuse(res, 500, 'internal error'); }
   });
@@ -322,7 +331,11 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
   const probe = setInterval(() => {
     if (probing) return;
     probing = true;
-    const up = request({ socketPath: socket, path: '/api/version', method: 'GET' }, answer => { answer.resume(); answer.on('end', () => { probing = false; away = 0; flushLost(); }); });
+    const up = request({ socketPath: socket, path: '/api/version', method: 'GET' }, answer => {
+      const parts = [];
+      answer.on('data', c => parts.push(c));
+      answer.on('end', () => { probing = false; away = 0; if (answer.statusCode === 200) versionRead = { headers: clean(answer.headers), body: Buffer.concat(parts), at: Date.now() }; flushLost(); });
+    });
     const t = setTimeout(() => up.destroy(new Error('engine silent')), Math.min(silentMs, 2000)); t.unref?.();
     up.on('close', () => { clearTimeout(t); probing = false; });
     up.on('error', e => { gone(e); });

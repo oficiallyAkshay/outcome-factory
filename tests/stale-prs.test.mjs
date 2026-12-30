@@ -2,14 +2,15 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { landStale, readiness } from '../src/stale-prs.mjs';
+import { storedPullCounts } from '../src/pull-counts.mjs';
 
 const H = 3600_000, NOW = 100 * H;
 const CLEAN = { state: 'open', head: 'aaa', checks: { failing: [], pending: [] } };
 const RED = { state: 'open', head: 'bbb', checks: { failing: ['gate'], pending: [] } };
 const DIRTY = { state: 'open', head: 'ccc', conflicting: true, checks: { failing: [], pending: [] } };
 const hub = (prs, reads) => ({ merged: [], reran: [], closed: [], async closePr(n, c) { this.closed.push([n, c]); }, async rerunFailed(n) { this.reran.push(n); }, async openPrsAged() { return prs; }, async pr(n) { return reads[n]; }, async mergePr(n, head) { this.merged.push([n, head]); } });
-const board = () => {
-  const db = open(':memory:');
+const board = options => {
+  const db = open(':memory:', options);
   for (const id of ['T-1', 'T-2', 'T-3', 'T-4']) db.upsertTicket({ id, source: 'tracker', job: 'build', intent: 'open' });
   return db;
 };
@@ -182,4 +183,45 @@ test('a red pull request of a done ticket is closed and no restart is sent', asy
   await pass(db, g);
   assert.deepEqual(db.pendingEvents(), []);
   assert.equal(g.closed[0]?.[0], 2);
+});
+
+test('after a pass the pull requests opened, merged and open are stored, each once', async () => {
+  const db = board();
+  db.startRun({ id: 'r1', ticket: 'T-1', job: 'build' });
+  db.setPr('r1', 1);
+  db.kv('pull:o/a#1', JSON.stringify({ ticket: 'T-1', repo: 'o/a', branch: 'of/T-1', number: 1 }));
+  db.kv('pull:o/a#2', JSON.stringify({ ticket: 'T-2', repo: 'o/a', branch: 'of/T-2', number: 2 }));
+  // GitHub's event and the engine's own tell of one merge; a person's pull request is not the engine's.
+  db.addEvent({ key: 'g1', source: 'github', type: 'pr.merged', ticket: 'T-1', payload: { repo: 'o/a', number: 1, branch: 'of/T-1' } });
+  db.addEvent({ key: 'e1', source: 'engine', type: 'pr.merged', ticket: 'T-1', payload: { number: 1 } });
+  db.addEvent({ key: 'g9', source: 'github', type: 'pr.merged', ticket: 'T-3', payload: { repo: 'o/a', number: 9, branch: 'fix' } });
+  const a = { ...hub([{ number: 2, head: 'of/T-2', created: NOW }], {}), slug: 'o/a' };
+  const b = { ...hub([], {}), slug: 'o/b' };
+  assert.equal(storedPullCounts(db), null, 'no pass yet: unknown');
+  await landStale(db, [a, b], { now: () => NOW });
+  assert.deepEqual(storedPullCounts(db), { opened: 2, merged: 1, open: 1 });
+  const unread = { slug: 'o/c' };
+  unread.openPrsAged = async () => { throw Object.assign(new Error('Resource not accessible'), { status: 403 }); };
+  await landStale(db, [a, unread], { now: () => NOW });
+  assert.deepEqual(storedPullCounts(db), { opened: 2, merged: 1 }, 'a repository never read leaves open unknown');
+  const lost = { slug: 'o/b', openPrsAged: unread.openPrsAged };
+  await landStale(db, [a, lost], { now: () => NOW });
+  assert.deepEqual(storedPullCounts(db), { opened: 2, merged: 1 }, 'a repository read before and refused now leaves open unknown');
+});
+
+test('a done run counts as merged only from before the first merge the engine recorded, and no count goes down', async () => {
+  let at = 10 * H;
+  const db = board({ now: () => at });
+  const ran = (id, number) => { db.startRun({ id, ticket: id, job: 'build' }); db.setPr(id, number); db.moveRun(id, ['running'], 'done'); };
+  ran('T-1', 1);
+  at = 20 * H;
+  db.addEvent({ key: 'e2', source: 'engine', type: 'pr.merged', ticket: 'T-2', payload: { number: 2 } });
+  at = 30 * H;
+  ran('T-3', 3); // its pull request was closed unmerged: the run is done and no merge was recorded
+  const a = { ...hub([], {}), slug: 'o/a' };
+  await landStale(db, [a], { now: () => NOW });
+  assert.deepEqual(storedPullCounts(db), { opened: 3, merged: 2, open: 0 });
+  db.setPr('T-3', null); // the run forgets its number (src/pr-home.mjs)
+  await landStale(db, [a], { now: () => NOW + 2 * H });
+  assert.deepEqual(storedPullCounts(db), { opened: 3, merged: 2, open: 0 });
 });

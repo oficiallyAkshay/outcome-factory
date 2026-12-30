@@ -1,0 +1,1 @@
+The one audit shape now says each Done-when line has a typed proof, or a short reason when merged code alone settles it, in the audit and review instructions, the shipped lines and the filing guide, so a round plan that gives a reason and no proof is no longer written as if it were refused.

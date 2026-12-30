@@ -5,6 +5,7 @@
 // or in conflict. Work that waits for the owner's look is left alone. One pass every 5 minutes.
 import { branchFor } from '../adapters/agent/worktree.mjs';
 import { recordedTicket } from './pull-record.mjs';
+import { storePullCounts } from './pull-counts.mjs';
 import { needsLook, landWait } from './landing.mjs';
 import { guarded, SKIPPED } from './refused-call.mjs';
 
@@ -25,10 +26,14 @@ export function readiness(p, { aged = false } = {}) {
 export async function landStale(db, hubs, { prefix = 'of/', afterMs = STALE_MS, now = () => Date.now() } = {}) {
   const open = new Set(db.openRuns().map(r => r.ticket));
   const byBranch = new Map(db.tickets().map(t => [branchFor(t.id, prefix), t]));
+  const read = [];
   for (const hub of hubs) {
     if (!hub?.openPrsAged) continue;
-    const prs = await guarded(db, { name: 'stale-prs', target: hub.slug ?? 'repository', settings: { prefix }, named: true }, () => hub.openPrsAged(prefix));
-    if (prs === SKIPPED) continue;
+    const repo = hub.slug ?? 'repository';
+    read.push(repo);
+    const prs = await guarded(db, { name: 'stale-prs', target: repo, settings: { prefix }, named: true }, () => hub.openPrsAged(prefix));
+    if (prs === SKIPPED) { db.kvDelete(`openpulls:${repo}`); continue; } // a refused list: its count is unknown, not the old one
+    db.kv(`openpulls:${repo}`, String(prs.length));
     for (const pr of prs) {
       if (!pr.created || now() - pr.created < afterMs) continue;
       const id = recordedTicket(db, { repo: hub.slug, number: pr.number, branch: pr.head });
@@ -82,6 +87,7 @@ export async function landStale(db, hubs, { prefix = 'of/', afterMs = STALE_MS, 
         payload: { note: `Pull request ${pr.number} of this ticket has been open for over 30 minutes and is not ready to merge (${spent ? `its checks were cancelled again after ${reruns} reruns, for example a Mac job whose runner was lost` : 'red checks, a conflict or behind main'}). Finish it: fix it and merge it, or close it with the reason when main holds the work.` } });
     }
   }
+  if (read.length) storePullCounts(db, read, { prefix, at: now() });
 }
 
 // A run that has waited for the checks of its pull request for afterMs, while GitHub already shows them ended (red, or green and clean): the message

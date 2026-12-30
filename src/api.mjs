@@ -30,6 +30,7 @@ import { attach as attachFile, MAX_BYTES as ATTACH_BYTES } from './attachments.m
 import { plan as planOutcome, intake } from './planner.mjs';
 import { planGoal, fileGoal, REVIEW_JOB } from './outcomes.mjs';
 import { totals } from './totals.mjs';
+import { storedPullCounts } from './pull-counts.mjs';
 import { homeRead } from './home-read.mjs';
 import { plan as throughputPlan, pace as throughputPace, filedWhileJudging, finishedOutcomes, expectedExtra, ratesOf, unitsAhead, creditAhead, FIXED, UNITS_PER_HOUR } from './throughput.mjs';
 import { integrations, roles, choose } from './integrations.mjs';
@@ -1572,7 +1573,12 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     // lane field stays.
     { method: 'PUT', path: '/api/lanes/order', handler: async ({ req, res }) => {
       if (!configFile) throw httpError(409, 'no config file');
-      order = saveLaneOrder(configFile, await body(req));
+      const ids = await body(req);
+      // A refused save names why and carries the stored order, which the window shows in place of its own (as a layout refusal does).
+      try { order = saveLaneOrder(configFile, ids); } catch (e) {
+        if (e?.status === 400) throw httpError(400, e.message, { code: 'lane_order_refused', details: { problems: e.details ?? [e.message], order: listed(L.lanes, order).map(l => l.id) } });
+        throw e;
+      }
       L = { ...L, lanes: ranked(L.lanes, order) }; // the forecast reads it now; the config reload brings it to the scheduler
       watcher.config();
       json(res, 200, laneView());
@@ -1914,6 +1920,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     const used = usage(db, L, placeCtx().B, running);
     const done = db.doneRuns(10).map(r => r.ended - r.started);
     const group = ms => ({ ms, avg_ms: ms.length ? Math.round(ms.reduce((a, b) => a + b, 0) / ms.length) : null });
+    const pulls = storedPullCounts(db);
     return {
       stages,
       lanes: [...listed(L.lanes, order), ...L.pools].map(l => ({ id: l.id, ...(L.lanes.includes(l) && { name: nameOf(l) }), used: used[l.id] ?? 0, slots: l.slots })),
@@ -1928,6 +1935,8 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       alarms: [...db.alarms().filter(a => a.key.startsWith('engine:')).map(a => ({ key: a.key, text: a.text, ...(a.class === 'owner' && { todo: todoOf(a.key) }), ...(a.key.startsWith('engine:refused:') && { retry: true }) })), ...ownerAlarms(db)],
       claim_to_done: { last5: group(done.slice(0, 5)), prev5: group(done.slice(5, 10)) },
       totals: totals(db, L.lanes.filter(l => !l.catchAll).length),
+      // Pull requests opened, merged and open now, as the last stale pass stored them; left out until one has run.
+      ...(pulls && { pull_requests: pulls }),
       stopped: db.stoppedIds().map(id => {
         const { kind = null, class: cls = null, error = null } = db.entries(id, 'finding').at(-1)?.body ?? {};
         return { id, kind, class: cls, error };

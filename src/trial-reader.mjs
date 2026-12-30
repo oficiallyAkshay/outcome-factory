@@ -187,7 +187,8 @@ export function replayInChild({ dbFile, lanes, replay, maxRss = MAX_RSS, spawn =
     child.stdin.end(JSON.stringify({ dbFile, lanes, replay, maxRss }));
   });
 }
-const spawnChild = () => spawnProc(process.execPath, [fileURLToPath(new URL('./trial-reader-child.mjs', import.meta.url))], { stdio: ['pipe', 'pipe', 'pipe'] });
+// Its main thread stands for the engine, so it gets the room for new objects that Node 22 gives, not the four times as much of Node 24.
+const spawnChild = () => spawnProc(process.execPath, ['--max-semi-space-size=16', fileURLToPath(new URL('./trial-reader-child.mjs', import.meta.url))], { stdio: ['pipe', 'pipe', 'pipe'] });
 
 export async function runReaderTrial({ guard, dbFile, isolate = false, now = Date.now, switchOn = true, replayChild = replayInChild, ...o }) {
   const unlock = lockTrial(dbFile);

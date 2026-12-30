@@ -46,12 +46,12 @@ test('an update that leaves the own files keeps the record; one that touches the
 
 test('a fault after the switch puts the old way back at once and raises one alarm', () => {
   const { g, alarms } = setup();
-  g.record('watcher', pass); g.turnOn('watcher');
-  assert.equal(g.active('watcher'), true);
-  g.fault('watcher', new Error('boom')); g.fault('watcher', new Error('boom again'));
-  assert.equal(g.active('watcher'), false);
+  g.record('changes', pass); g.turnOn('changes');
+  assert.equal(g.active('changes'), true);
+  g.fault('changes', new Error('boom')); g.fault('changes', new Error('boom again'));
+  assert.equal(g.active('changes'), false);
   assert.equal(alarms.length, 1);
-  assert.equal(alarms[0].key, 'trial:watcher');
+  assert.equal(alarms[0].key, 'trial:changes');
 });
 
 test('an owner override turns a change off, never on without a passed record', () => {
@@ -82,9 +82,6 @@ test('check prints 1 only when on, valid and every reading of 24 hours is clean;
 
 test('each change gives its own reading', () => {
   assert.equal(READERS.jobs({ leftOutServers: 0, missingToolFailures: 1 }).ok, false);
-  assert.equal(READERS.watcher({ watchers: 1, bytes: 49e6, orphans: 0 }).ok, true);
-  assert.equal(READERS.watcher({ watchers: 1, bytes: 51 * 1024 * 1024, orphans: 0 }).ok, false);
-  assert.equal(READERS.watcher({ watchers: 2, bytes: 1, orphans: 0 }).ok, false);
 });
 
 test('unproved counts the changes that are on without a valid record', () => {
@@ -150,7 +147,7 @@ test('a version is the same from any root path that holds the same files', () =>
 });
 
 test('only the changes the engine uses have a switch', () => {
-  assert.deepEqual(CHANGES, ['jobs', 'watcher', 'changes', 'reader', 'light-window', 'sleep']);
+  assert.deepEqual(CHANGES, ['jobs', 'changes', 'reader', 'light-window', 'sleep']);
   assert.deepEqual(Object.keys(READERS), CHANGES);
   assert.deepEqual(Object.keys(OWN_FILES), CHANGES);
 });
@@ -211,8 +208,8 @@ test('what entry() and record() return is a copy: changing it changes nothing', 
   e.on = false; e.override = 'off'; e.record.result = 'failed'; e.readings.length = 0; record.result = 'failed'; steps.push('b');
   assert.equal(g.check('jobs'), 1);
   assert.deepEqual(g.entry('jobs').record.steps, ['a']);
-  g.entry('watcher').on = true;
-  assert.equal(g.entry('watcher').on, false);
+  g.entry('changes').on = true;
+  assert.equal(g.entry('changes').on, false);
   rmSync(dir, { recursive: true, force: true });
 });
 

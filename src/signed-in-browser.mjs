@@ -131,7 +131,7 @@ export const isWorker = (pid, dir, ps = psSync) => sameDir(parseUserDataDir(ps(p
 
 function startProcess(app, args, home) {
   // Out of the job's tag and group: the job's watcher ends everything that carries the tag, and this browser outlives the job.
-  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== 'OF_JOB_TAG' && k !== 'OF_WATCHER'));
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== 'OF_JOB_TAG'));
   const child = spawn(expand(app, home), args, { detached: true, stdio: 'ignore', env });
   child.on('error', () => {});
   child.unref();
@@ -330,7 +330,7 @@ const KEEPER = join(dirname(fileURLToPath(import.meta.url)), 'keeper.mjs');
 const isKeeper = (pid, ps = psSync) => /keeper\.mjs/.test(ps(pid));
 function endKeeper(r, ps, kill) { const k = r?.keeper?.pid; if (k && alive(k) && isKeeper(k, ps)) { try { kill(k, 'SIGTERM'); } catch {} } }
 function startKeeperProcess(args) {
-  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== 'OF_JOB_TAG' && k !== 'OF_WATCHER'));
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== 'OF_JOB_TAG'));
   const child = spawn(process.execPath, [KEEPER, JSON.stringify(args)], { detached: true, stdio: 'ignore', env });
   child.on('error', () => {}); child.unref();
   return child;
