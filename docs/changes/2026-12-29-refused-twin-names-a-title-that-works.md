@@ -1,0 +1,1 @@
+A filing plan refused because its outcome's title is already open now says what works for that plan: `into` when every ticket serves a line the open outcome has, else the same plan under a free title that the refusal names. Before, it told an audit to add its new lines with `into`, which refuses lines, so one audit went back and forth between the two refusals for hours.

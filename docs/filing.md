@@ -117,8 +117,9 @@ text gave one timing, taken in a hidden browser, and put most of the wait in the
   `outcome.parent` names an open ticket. A blocker is an open ticket, or one that failed and still holds. Each rule is checked
   before any write, and the fault says which rule failed.
   A new outcome whose title equals the title of an open outcome under the same parent (the leading `Parent:` and the case are ignored) is
-  refused with the rule `twin`, naming that outcome: a round keeps one outcome for one set of fixes, so a second run of an audit adds to it
-  with `into`, or titles its outcome for what is different. The same plan sent again is no twin of its own outcome.
+  refused with the rule `twin`, naming that outcome: a round keeps one outcome for one set of fixes, so a second run of an audit whose
+  tickets all serve a line it already has adds to it with `into`. A plan with a line of its own is a new outcome with a new title, and the
+  fault names a title that is free (`…, part 2`). The same plan sent again is no twin of its own outcome.
 - **Every line has a proof or a reason.** A new outcome gives each line a typed proof in `outcome.proofs`, or a short reason in
   `outcome.reasons` (one `{ "line": <its number>, "reason": "<one sentence, at most 200 characters>" }` each) that says
   what settles it with no proof. The plan check, the filing door, a goal, the planner and the draft check (a fenced ` ```reasons ` block)

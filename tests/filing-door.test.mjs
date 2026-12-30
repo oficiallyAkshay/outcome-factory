@@ -403,6 +403,14 @@ test('a plan whose outcome has the title of an open outcome under the same paren
     assert.deepEqual(again.faults.map(f => f.rule), ['twin']);
     assert.match(again.faults[0].text, new RegExp(`${first.receipt.outcome} under R-1 already holds the title`));
     assert.equal(db.children('R-1').length, 1, 'nothing is written');
+    // The refusal names a title that passes, so an agent whose plan has lines of its own is not sent to `into`, which refuses them.
+    const free = /change only the outcome's title, to "([^"]+)"/.exec(again.faults[0].text)[1];
+    assert.equal(free, 'Parent: Pool Fixes: Design (Dec 27), part 2');
+    const lined = await send({ key: 'lined', into: first.receipt.outcome, outcome: plan().outcome, tickets: plan().tickets });
+    assert.equal(lined.http, 422);
+    assert.match(lined.faults.map(f => f.text).join('\n'), /is a new outcome: send `outcome`.*no `into`/);
+    const part = await send(plan({ key: 'round-one-part', outcome: { ...plan().outcome, title: free, parent: 'R-1' } }));
+    assert.equal(part.http, 200, JSON.stringify(part.faults));
     const same = await send(plan({ key: 'round-one', outcome: { ...plan().outcome, title: 'Parent: Pool Fixes: Design (Dec 27)', parent: 'R-1' } }));
     assert.equal(same.http, 200, 'the same plan sent again is no twin of its own outcome');
     const named = await send(plan({ key: 'round-one-other', outcome: { ...plan().outcome, title: 'Parent: Pool Fixes: Design, the rest (Dec 27)', parent: 'R-1' } }));
@@ -425,4 +433,11 @@ test('a plan that points at a tracker attachment is refused with the branch way 
     assert.equal(db.tickets().length, before, 'nothing is written');
     assert.equal((await send(plan())).http, 200, 'the same plan with the design on a branch files');
   } finally { srv.close(); }
+});
+
+test('the free title keeps the line key at its end and skips a part that is taken', async () => {
+  const { freeTitle } = await import('../src/filing-door.mjs');
+  const key = 'Parent: Pool Fixes: Design (Dec 27) [design-fixed]';
+  assert.equal(freeTitle(key, () => false), 'Parent: Pool Fixes: Design (Dec 27), part 2 [design-fixed]');
+  assert.equal(freeTitle(key, t => t.includes('part 2')), 'Parent: Pool Fixes: Design (Dec 27), part 3 [design-fixed]');
 });

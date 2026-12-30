@@ -130,6 +130,13 @@ function order(tickets, fault) {
   return out;
 }
 
+const NEW_LINES = 'A plan with lines of its own is a new outcome: send `outcome` with a title no open outcome beside it has, and no `into`';
+// A title like this one that nothing beside it holds: "part 2", "part 3" and so on, before the line key at its end. Pure.
+export function freeTitle(title, taken) {
+  const [, name, key] = /^(.*?)(\s*\[[^\]]*\])?\s*$/s.exec(title);
+  for (let n = 2; ; n++) { const t = `${name}, part ${n}${key ?? ''}`; if (!taken(t)) return t; }
+}
+
 // The check of a plan before any write: the filing check on the plan's tickets as they would be filed, and the plan's own rules
 // (a ticket with no title, two tickets with one key, a blocker that is no plan ticket and no open ticket, a fate that names no open
 // outcome, the private-word screen). Another open outcome of the work stream the plan names no fate for is kept, and its fate row
@@ -150,7 +157,7 @@ export function checkPlan(db, plan, { streamsFor = () => () => null, inStream = 
   // Each line of a new outcome gives a proof or a reason (src/proof-write.mjs coverFaults); a plan with `into` adds tickets to lines already filed.
   const lineRows = p.lines.map((text, i) => ({ line: i + 1, text }));
   for (const f of p.into ? [] : coverFaults(p.proofs, p.reasons, lineRows, { machines, repoInfo })) fault(PLAN_OUTCOME, 'proof', f);
-  if (p.into && (p.proofs.length || p.reasons.length)) fault(PLAN_OUTCOME, 'proof', 'a plan with into adds tickets only: give proofs and reasons on the outcome that holds the lines');
+  if (p.into && (p.proofs.length || p.reasons.length)) fault(PLAN_OUTCOME, 'proof', `a plan with into adds tickets only: give proofs and reasons on the outcome that holds the lines. ${NEW_LINES}`);
   for (const f of unknownFields(plan)) fault(PLAN_OUTCOME, 'plan', `has the field "${f}", which the filing does not know: nothing is filed. Known fields: ${KNOWN.plan.join(', ')}; outcome: ${KNOWN.outcome.join(', ')}`);
   for (const t of [{ id: PLAN_OUTCOME, parts: [p.title, p.body, p.sections] }, ...p.tickets.map(x => ({ id: planId(x.key), parts: [x.title, x.body] }))]) {
     const why = attachmentRefusal(...t.parts);
@@ -220,8 +227,9 @@ export function checkPlan(db, plan, { streamsFor = () => () => null, inStream = 
   // A second outcome with the title of an open one under the same parent is a twin (an audit run again files its fixes again): the plan
   // extends the open one with `into`, so one round keeps one fix outcome and the board holds no copy of what a cell could not see.
   const same = s => text(s).replace(/^parent:\s*/i, '').toLowerCase().replace(/\s+/g, ' ');
-  const twin = !p.into && p.parent && p.title ? db.children(p.parent).find(c => c.id !== filed && isOpenOutcome(db, c, parentJob) && same(c.title) === same(p.title)) : null;
-  if (twin) fault(PLAN_OUTCOME, 'twin', `${twin.id} under ${p.parent} already holds the title "${p.title}" and is open: add the new tickets and lines to it with \`into\` (\`"into": "${twin.id}"\`), or give the outcome a title that names what is different`);
+  const beside = !p.into && p.parent && p.title ? db.children(p.parent).filter(c => c.id !== filed) : [];
+  const twin = beside.find(c => isOpenOutcome(db, c, parentJob) && same(c.title) === same(p.title));
+  if (twin) fault(PLAN_OUTCOME, 'twin', `${twin.id} under ${p.parent} already holds the title "${p.title}" and is open. When every ticket serves a line ${twin.id} already has, send \`"into": "${twin.id}"\` in place of \`outcome\` and \`fates\`. When the plan has a line of its own, keep the whole plan and change only the outcome's title, to "${freeTitle(p.title, t => beside.some(c => same(c.title) === same(t)))}" or one that names what is different`);
   const seen = [];
   for (const id of stream ? inStream(stream) : []) {
     const t = db.ticket(id);
