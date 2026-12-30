@@ -4,7 +4,6 @@
 // report, asks nothing again. A build files no ticket: each other finding, and each part it could not finish, is stored on the build's
 // ticket as one record (recordMissing), and the review of its outcome files the fewest tickets that cover them.
 import { fileChild, knownRepo } from './child.mjs';
-import { copyOf, copyPool, auditStart } from './audit-copy.mjs';
 import { raise, ruling, titleBody } from './questions.mjs';
 import { findingsOf, labelOf, plainOf, TECH } from './picks.mjs';
 import { isRef } from './pictures.mjs';
@@ -114,11 +113,7 @@ export function answerBuildFindings(db, adapters) {
 async function fileAnswers(db, adapters, owed) {
   for (const [e, r] of owed) {
     const { ask, holder, line, finding: f } = e.body;
-    // The copy check (src/audit-copy.mjs): a pick that a ticket of its repository already covers files nothing, and the answer says which.
-    const repo = f.repo ?? db.ticket(e.ticket)?.repo ?? null;
-    const copy = (r.go || r.words) ? copyOf({ title: labelOf(f), repo }, copyPool(db, { repo, since: auditStart(db, holder), skip: [holder], parentJob: adapters.tracker?.parentJob ?? 'review' })) : null;
-    if (copy) db.addEntry({ ticket: e.ticket, kind: 'note', key: `copy:${e.key}`, body: { text: `Not filed: ${copy.id} already covers "${labelOf(f)}".` } });
-    else if (r.go || r.words) {
+    if (r.go || r.words) {
       await fileChild(db, adapters, holder, { key: `fix:${e.key}`, title: labelOf(f), line, repo: f.repo ?? db.ticket(e.ticket)?.repo ?? null,
         body: `${f.text}${r.words ? `\n\nThe owner said: ${r.words}` : ''}\n\nFound by ${e.ticket}; the owner picked ${r.choice ?? 'it'} on ${ask}.\n\n## Done when\n${doneOf(f).map(d => `- ${d}`).join('\n')}` });
     }

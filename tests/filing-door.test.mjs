@@ -408,10 +408,10 @@ test('a plan of a round that holds an open fix outcome is placed into it: its ne
     assert.equal(db.children('R-1').length, 1, 'no second outcome');
     assert.equal(db.lines(home).length, lines + 1, 'its new line is added');
     assert.equal(db.children(home).find(c => /clear refusal/.test(c.title)).line, lines + 1);
-    // A plan whose line says what an open line says, and whose ticket is a copy, adds nothing.
+    // A plan whose line says what an open line says adds no line.
     const same = await send(plan({ key: 'round-one-again', outcome: { ...plan().outcome, title: 'Parent: Other words', parent: 'R-1' } }));
     assert.equal(same.http, 200, JSON.stringify(same.faults));
-    assert.equal(same.receipt.rows.filter(r => r.covered).length, 2);
+    assert.equal(same.receipt.repeated.length, 2);
     assert.equal(db.lines(home).length, lines + 1);
     // Explicit `into` takes new lines the same way.
     const into = await send({ key: 'lined', into: home, outcome: { ...fresh, lines: ['Another new line\nIt is new too.'] }, tickets: [{ key: 'other', title: 'Refuse a closed outcome', body: 'Refuse it.', done: ['A closed outcome is refused, with a test.'], repo: 'r', line: 1 }] });

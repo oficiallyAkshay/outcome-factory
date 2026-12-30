@@ -19,7 +19,6 @@ import { writeProofs, writeReasons, reasonsOf, reasonKey } from './proof-write.m
 import { misplacedTickets, misplacedText } from './line-fit.mjs';
 import { candidatesFor, reuseRefusal, ancestorsOf, norm, planLeaves, readable, rootOf, filedKeys, isFiled, pathsOf } from './filing.mjs';
 import { withEngine } from './proof-typed.mjs';
-import { copyOf, copyPool, auditStart, copyRefusal } from './audit-copy.mjs';
 
 export const FALLBACK_DONE = 'The problem described above no longer occurs, and a check proves it';
 const text = x => String(x ?? '').trim();
@@ -75,21 +74,7 @@ export async function fileTree(db, adapters, rules, { key, parent, plan, source 
   const skip = [parent, source, ...ancestorsOf(db, parent), ...(source ? ancestorsOf(db, source) : [])].filter(Boolean);
   const shape = (n, K) => ({ ...n, K, title: readable(n.title), children: n.children?.map((c, i) => shape(c, `${K}:${keyOf(c, i)}`)) });
   const tree = shape(plan, key);
-  const all = [], refused = [], covered = [];
-  // The copy check of every finding this route files (src/audit-copy.mjs): a leaf that a ticket of its repository (open, or finished since
-  // the audit started) already covers is not filed, and the ticket that covers it is named in a note on the outcome. A board that cannot
-  // be read files nothing.
-  const parentJob = adapters.tracker?.parentJob ?? 'review', since = auditStart(db, parent);
-  const copyFor = c => { try { return copyOf({ title: c.title, repo: c.repo ?? null }, copyPool(db, { repo: c.repo ?? null, since, skip: [parent, source].filter(Boolean), parentJob })); } catch (e) { throw new Error(copyRefusal(e)); } };
-  const rootOfCopy = id => { const t = db.ticket(id); return t?.outcome && t.outcome !== id ? t.outcome : t?.parent ?? id; };
-  if (!into && !tree.reuse && !db.entries(parent, 'made').some(e => e.key === `${key}:outcome`)) {
-    const leaves = planLeaves(tree), found = leaves.map(copyFor);
-    if (leaves.length && found.every(Boolean)) {
-      for (const [i, f] of found.entries()) covered.push({ key: leaves[i].K, title: leaves[i].title, id: f.id });
-      if (source) db.addEntry({ ticket: source, kind: 'note', key: `copy:${key}`, body: { text: `Not filed: every ticket of this plan is already covered: ${covered.map(x => `${x.id} ("${x.title}")`).join('; ')}.` } });
-      return { head: rootOfCopy(found[0].id), children: [], reused: true, all: [], refused: [], covered };
-    }
-  }
+  const all = [], refused = [];
   let reusedTop = false;
   const reusedHeads = new Set();
 
@@ -159,10 +144,7 @@ export async function fileTree(db, adapters, rules, { key, parent, plan, source 
       const ck = keyOf(c, i), line = lineOf(c, i);
       const blockers = (c.needs ?? []).map(k => ids[k]).filter(Boolean);
       if (isHeadNode(c)) ids[ck] = (await fileHead(c, head, line, false, reusedHeads.has(head))).head;
-      else if (!db.entries(head, 'made').some(e => e.key === c.K) && (ids[ck] = copyFor(c)?.id)) {
-        covered.push({ key: c.K, title: c.title, id: ids[ck] });
-        db.addEntry({ ticket: head, kind: 'note', key: `copy:${c.K}`, body: { text: `Not filed: ${ids[ck]} already covers "${c.title}".` } });
-      } else {
+      else {
         ids[ck] = await fileChild(db, adapters, head, { key: c.K, title: text(c.title), body: `${text(c.body)}\n\n${doneSection(c.done)}`, repo: c.repo ?? null, line,
           blockers, job: c.job ?? adapters.tracker?.defaultJob ?? 'build', ...(c.roles?.length ? { roles: c.roles } : {}), session: true });
         all.push(ids[ck]);
@@ -187,7 +169,7 @@ export async function fileTree(db, adapters, rules, { key, parent, plan, source 
   }
   if (need && source && !db.entries(source, 'need').some(e => e.key === `need:${key}`))
     db.addEntry({ ticket: source, kind: 'need', key: `need:${key}`, body: { kind: 'new-outcome', title: readable(plan.title), why: text(plan.goal ?? plan.why), source, answer: answer == null ? null : text(answer), outcome: done.head, plan } });
-  return { ...done, reused: reusedTop, all, refused, covered };
+  return { ...done, reused: reusedTop, all, refused };
 }
 
 // The owner's picks as tickets under the outcome that holds the audit, on the line they serve (owner, 2026-12-12: "should have been
@@ -206,10 +188,6 @@ export async function filePicksUnder(db, adapters, rules, holder, leaves, { key,
     const keys = (c.covers?.length ? c.covers : [c.key]).map(text).filter(Boolean);
     const audit = keys.map(k => from.get(k)?.ticket).find(Boolean) ?? null;
     if (keys.length && keys.every(k => isFiled(filed, k, from.get(k)?.ticket ?? null, holder))) continue;
-    // The copy check (src/audit-copy.mjs): a pick that a ticket of its repository already covers files nothing, and a note names that ticket.
-    let copy;
-    try { copy = copyOf({ title: c.title, repo: text(c.repo) || null }, copyPool(db, { repo: text(c.repo) || null, since: auditStart(db, holder), skip: [holder], parentJob: adapters.tracker?.parentJob ?? 'review' })); } catch (e) { throw new Error(copyRefusal(e)); }
-    if (copy) { if (!db.entries(holder, 'note').some(e => e.key === `copy:${key}:${keyOf(c, i)}`)) db.addEntry({ ticket: holder, kind: 'note', key: `copy:${key}:${keyOf(c, i)}`, body: { text: `Not filed: ${copy.id} already covers "${text(c.title)}".` } }); continue; }
     const serve = [...keys.map(k => own.get(k)), ...keys.map(k => from.get(k)?.line), line].find(x => Number.isInteger(x) && x >= 1 && x <= n) ?? null;
     const paths = pathsOf(c.body), repo = text(c.repo) || null;
     const audits = [...new Set(keys.map(k => from.get(k)?.ticket).filter(Boolean))].filter(live);

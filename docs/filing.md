@@ -119,17 +119,10 @@ text gave one timing, taken in a hidden browser, and put most of the wait in the
   before any write, and the fault says which rule failed.
   **One bucket for each audit.** A round holds one open fix outcome for each audit. A plan with `outcome.parent` set to a round that holds an
   open outcome goes into that outcome, with no `into` and no new title: the door places it. A plan that holds lines of its own adds them to
-  that outcome, numbered after its lines, with their proofs or reasons; a plan line that says what an open line says (the same fault in
-  other words, or the same proof source and select) is not added again, and its tickets serve that line. A plan with `into` and lines is
-  placed the same way. A round with several open outcomes (older boards) places the plan in the one whose title is closest to the plan's.
+  that outcome, numbered after its lines, with their proofs or reasons; a plan line that says what an open line says (the same title or the same proof source and select) is not added again, and its tickets serve that line. A plan with `into` and lines is
+  placed the same way. A round with several open outcomes (older boards) places the plan in the oldest.
   The same plan sent again is placed in the same outcome.
-  **Copy check.** Before any write, each ticket of the plan is compared by meaning (the words that say what is wrong and where) with the open
-  tickets of its repository and with those finished since the audit started. A ticket that one of them covers is not filed: the receipt
-  gives it a `covered` row that names the covering ticket, and a note says the same. A ticket that repeats an earlier ticket of the same plan
-  is covered by that one. A plan whose every ticket is covered files nothing, not even an outcome. A ticket of another repository is other
-  work. When the check cannot read the board, nothing is filed and a fault with the rule `copy-check` says why. The tree filer (a review's
-  `files` verdict, the audit pick plan) and the owner's answer on a build finding run the same check (`src/audit-copy.mjs`); a test lists every
-  route that files audit findings and fails when one lacks it. The prompt of a rerun audit lists the open fix outcomes its round holds, with their lines that have no ticket.
+  **Duplicates and root causes** are the audit's own work, told in its prompt (the audit shape): it reads the open and just-finished tickets of its repository with their bodies, files no finding that a ticket covers, and groups the rest by root cause. The door checks no meaning. The prompt of every audit lists those tickets, and of a rerun also the open fix outcomes its round holds, with their lines that have no ticket.
 - **Every line has a proof or a reason.** A new outcome gives each line a typed proof in `outcome.proofs`, or a short reason in
   `outcome.reasons` (one `{ "line": <its number>, "reason": "<one sentence, at most 200 characters>" }` each) that says
   what settles it with no proof. The plan check, the filing door, a goal, the planner and the draft check (a fenced ` ```reasons ` block)
@@ -460,7 +453,7 @@ passes the filing check.
 
 Every audit round and audit ticket carries one shape, from `src/audit-shape.mjs`:
 
-> Audit shape: find faults, rank them, and file the fixes grouped by root cause, with a typed proof on every Done-when line, or a short reason when merged code alone settles it. The owner gets no pick of findings. Ask the owner only about money, client data or secrets, a new name or look, a release, or a step only he can do. A rerun adds to its own earlier fix outcome and never files a second one for the same causes. A rerun names the line each fix serves by its key, and a fix on another line is refused.
+> Audit shape: find faults, rank them, and file the fixes grouped by root cause, with a typed proof on every Done-when line, or a short reason when merged code alone settles it. The owner gets no pick of findings. Ask the owner only about money, client data or secrets, a new name or look, a release, or a step only he can do. A rerun adds to its own earlier fix outcome and never files a second one for the same causes. A rerun names the line each fix serves by its key, and a fix on another line is refused. Before you file, read the open tickets of this repository and those finished since this audit started. Read the substance of each ticket, not only its title. Do not file a finding that a ticket already covers: name that ticket in your result. Group what is left by root cause: one ticket for each root cause, and one ticket for the small leftovers. File once, at the end, into the open fix outcome of this audit when it has one.
 
 `outcome-factory proof shape` lists the open round and audit tickets under a parent "<name> is audited on a schedule" whose text holds an old word (owner picks, his pick, one pick each, findings come to him) or lacks "root cause" or "typed proof", and ends with the count alone. `--fix` rewrites their text to the shape. Both leave out a ticket set to `Owner review: yes`.
 
