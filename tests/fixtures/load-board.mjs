@@ -90,8 +90,11 @@ export const alive = () => [...started].filter(p => p.exitCode === null && p.sig
 export async function endAll() {
   const left = alive();
   const gone = left.map(p => new Promise(r => p.once('exit', r)));
-  for (const p of left) p.kill('SIGKILL');
+  // The front process is asked to end first (it removes the folder of its reader thread); what is still there after 2 s is killed.
+  for (const p of left) p.kill('SIGTERM');
+  const hard = setTimeout(() => { for (const p of left) if (p.exitCode === null && p.signalCode === null) p.kill('SIGKILL'); }, 2000);
   await Promise.all(gone);
+  clearTimeout(hard);
 }
 
 // A start step that does not answer within ms fails with a named, retryable error: a stuck start of the engine or the front (seen on CI
@@ -146,7 +149,7 @@ async function runOnce() {
   } finally {
     for (const t of timers) { clearInterval(t); clearTimeout(t); }
     if (client && client.exitCode === null) client.kill('SIGKILL');
-    if (front && front.exitCode === null) front.kill('SIGKILL');
+    if (front && front.exitCode === null) { const ended = new Promise(r => front.once('exit', r)); front.kill('SIGTERM'); const hard = setTimeout(() => front.kill('SIGKILL'), 2000); await ended; clearTimeout(hard); } // SIGTERM: the front removes the folder of its reader thread
     if (child.exitCode === null && child.signalCode === null) {
       const gone = new Promise(r => child.once('exit', r));
       child.send({ stop: true });

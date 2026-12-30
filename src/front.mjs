@@ -17,6 +17,8 @@ import { fileURLToPath } from 'node:url';
 import { readFile, realpath, stat } from 'node:fs/promises';
 import { typeOfPage } from './pages.mjs';
 import { join, relative, isAbsolute, sep } from 'node:path';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { Agent } from 'node:http';
 
 export const LOOPBACK_HOST = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
 // A header only a proxy adds: a request that carries one, or names another Host, came through a proxy.
@@ -41,10 +43,13 @@ const MAX_KEPT = 24, KEEP_UNUSED_MS = 10 * 60_000;
 const clean = h => Object.fromEntries(Object.entries(h).filter(([k]) => !HOP.has(k) && k !== 'content-length'));
 const same = (a, b) => { const x = Buffer.from(a), y = Buffer.from(b); return x.length === y.length && timingSafeEqual(x, y); };
 
-export function createFront({ socket, token, db = null, web = null, everyMs = 250, minGapMs = 250, sampleMs = 60_000, slowGapMs = 5000, silentMs = 5000, readMs = READ_MS, freshMs = FRESH_MS, saveMs = 1000, probeMs = 1000, onReading = () => {}, log = console.error } = {}) {
+export function createFront({ socket, token, db = null, web = null, api = {}, ticketReader = true, everyMs = 250, minGapMs = 250, sampleMs = 60_000, slowGapMs = 5000, silentMs = 5000, readMs = READ_MS, freshMs = FRESH_MS, saveMs = 1000, probeMs = 1000, onReading = () => {}, log = console.error } = {}) {
   const waiting = new Map(); // key -> callbacks of reads that wait for a newer ready answer
   const kept = new Map(); // key -> { path, status, headers, body, change, used } (ready answers, swapped in whole)
   let helper = null, saved = 0, root = null, away = 0, lastFail = 0; // away: since when the engine has not answered (0: it answers)
+  // The ticket reader (src/front-ticket.mjs): a thread of its own that answers a read of one ticket from the database alone.
+  let reader = null, readerSocket = null, readerDir = null, readerUp = false;
+  const readerAgent = new Agent({ keepAlive: true, maxSockets: 16 });
   let helperGone = Promise.resolve(); // settles when the helper thread has ended (and its message port with it)
   const awayHeaders = () => (away ? { 'x-engine-away': 'true', 'x-engine-away-since': new Date(away).toISOString() } : {});
   const gone = e => { lastFail = Date.now(); if (!away) away = lastFail; return e; };
@@ -113,6 +118,45 @@ export function createFront({ socket, token, db = null, web = null, everyMs = 25
     let ended;
     helperGone = new Promise(ok => { ended = ok; });
     helper.on('exit', () => { helper = null; ended(); });
+  };
+
+  const dropReaderDir = () => { if (readerDir) try { rmSync(readerDir, { recursive: true, force: true }); } catch { /* gone already */ } };
+  const startReader = () => {
+    if (!db || !ticketReader) return;
+    try { readerDir = mkdtempSync('/tmp/offt-'); readerSocket = join(readerDir, 's'); } catch (e) { log(`front ticket reader: ${e.message}`); return; }
+    // The folder of its socket goes with the process, however the front ends (a close, a signal, a test that never closes it).
+    process.once('exit', dropReaderDir);
+    let plain = {};
+    try { plain = JSON.parse(JSON.stringify(api)); } catch { /* an option the thread cannot take is left out: the engine's own answer stays the fallback */ }
+    reader = new Worker(fileURLToPath(new URL('./front-ticket.mjs', import.meta.url)), { workerData: { db, token, socket: readerSocket, api: plain } });
+    reader.on('message', m => { if (m.type === 'up') readerUp = true; else if (m.type === 'failed') { readerUp = false; log(`front ticket reader: ${m.error}`); } });
+    reader.on('error', e => { readerUp = false; log(`front ticket reader: ${e.message}`); });
+    reader.on('exit', () => { readerUp = false; reader = null; });
+  };
+
+  // A read of one ticket from the reader thread: the whole answer within readMs, and a 200 with no preview in it (a preview moves with
+  // no change in the database, so its ticket is the engine's). Anything else calls `otherwise`, the kept answer or the engine.
+  const viaReader = (req, res, otherwise) => {
+    let over = false;
+    const give = () => { if (over) return; over = true; clearTimeout(cap); up.destroy(); if (!res.destroyed && !res.headersSent) otherwise(); };
+    const headers = Object.fromEntries(Object.entries(req.headers).filter(([k]) => !HOP.has(k)));
+    const up = request({ socketPath: readerSocket, path: req.url, method: 'GET', headers, agent: readerAgent }, answer => {
+      const parts = [];
+      answer.on('data', c => parts.push(c));
+      answer.on('error', give);
+      answer.on('end', () => {
+        if (over) return;
+        const body = Buffer.concat(parts);
+        if (answer.statusCode !== 200 || body.includes('"preview"')) return give();
+        over = true; clearTimeout(cap);
+        res.writeHead(200, { ...clean(answer.headers), 'content-length': body.length, 'x-answered-by': 'front', ...awayHeaders() });
+        res.end(body);
+      });
+    });
+    const cap = setTimeout(give, readMs); cap.unref?.();
+    up.on('error', give);
+    res.on('close', () => { over = true; clearTimeout(cap); up.destroy(); });
+    up.end();
   };
 
   const refuse = (res, status, message) => {
@@ -199,32 +243,9 @@ export function createFront({ socket, token, db = null, web = null, everyMs = 25
         if (token && !sent && !(req.method === 'GET' && OPEN.test(p))) return refuse(res, 401, 'token missing or wrong');
         const owner = !!token && same(sent, `Bearer ${token}`);
         const one = KEPT_TICKET.test(p);
-        if (req.method === 'GET' && owner && !proxied && (KEPT.test(p) || one)) {
-          const key = req.url, k = kept.get(key);
-          const send = k => {
-            k.used = Date.now();
-            res.writeHead(k.status, { ...k.headers, 'content-length': k.body.length, 'x-answered-by': 'front', ...awayHeaders() });
-            res.end(k.body);
-          };
-          if (k && (!one || (k.change >= saved && !k.body.includes('"preview"')))) return void send(k); // ready: send the bytes now, however busy the engine is
-          if (one && k && !k.body.includes('"preview"') && helper && !down()) {
-            // The kept answer is older than the last save: the helper is asking for a newer one. Wait for it a moment, then ask the engine.
-            const list = waiting.get(key) ?? new Set(); waiting.set(key, list);
-            const done = () => {
-              clearTimeout(timer); list.delete(done); if (!list.size) waiting.delete(key);
-              const n = kept.get(key);
-              if (res.destroyed) return;
-              if (n && n.change >= saved && !n.body.includes('"preview"')) send(n);
-              else if (down()) refuseAway(res, req);
-              else remember(req, res, key, req.url);
-            };
-            const timer = setTimeout(done, freshMs); timer.unref?.();
-            list.add(done); res.on('close', () => { clearTimeout(timer); list.delete(done); });
-            return;
-          }
-          if (down()) return refuseAway(res, req);
-          return remember(req, res, key, req.url);
-        }
+        // A kept ticket answer that is not older than the last save is sent as it is; any other read of a ticket goes to the reader thread.
+        if (req.method === 'GET' && owner && !proxied && one && readerUp && !(kept.get(req.url)?.change >= saved && !kept.get(req.url).body.includes('"preview"'))) return void viaReader(req, res, () => keptRead(req, res, req.url, true));
+        if (req.method === 'GET' && owner && !proxied && (KEPT.test(p) || one)) return void keptRead(req, res, req.url, one);
         if (req.method !== 'GET' && req.method !== 'HEAD') {
           // The engine is away: a save gets the answer at once, so the window can hold it and send it again.
           if (down()) return refuseAway(res, req);
@@ -236,6 +257,33 @@ export function createFront({ socket, token, db = null, web = null, everyMs = 25
       pass(req, res);
     } catch (e) { log('front', e); if (!res.headersSent) refuse(res, 500, 'internal error'); }
   });
+  // A kept read (a list, or a ticket when the reader thread is not up or did not answer): the last ready answer, or the engine's.
+  function keptRead(req, res, key, one) {
+    const k = kept.get(key);
+    const send = k => {
+      k.used = Date.now();
+      res.writeHead(k.status, { ...k.headers, 'content-length': k.body.length, 'x-answered-by': 'front', ...awayHeaders() });
+      res.end(k.body);
+    };
+    if (k && (!one || (k.change >= saved && !k.body.includes('"preview"')))) return void send(k); // ready: send the bytes now, however busy the engine is
+    if (one && k && !k.body.includes('"preview"') && helper && !down()) {
+      // The kept answer is older than the last save: the helper is asking for a newer one. Wait for it a moment, then ask the engine.
+      const list = waiting.get(key) ?? new Set(); waiting.set(key, list);
+      const done = () => {
+        clearTimeout(timer); list.delete(done); if (!list.size) waiting.delete(key);
+        const n = kept.get(key);
+        if (res.destroyed) return;
+        if (n && n.change >= saved && !n.body.includes('"preview"')) send(n);
+        else if (down()) refuseAway(res, req);
+        else remember(req, res, key, req.url);
+      };
+      const timer = setTimeout(done, freshMs); timer.unref?.();
+      list.add(done); res.on('close', () => { clearTimeout(timer); list.delete(done); });
+      return;
+    }
+    if (down()) return refuseAway(res, req);
+    return remember(req, res, key, req.url);
+  }
   server.on('clientError', (_e, socket) => { if (socket.writable) socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n'); else socket.destroy(); });
   const sweep = setInterval(() => { const t = Date.now(); for (const [k, v] of kept) if (t - v.used > KEEP_UNUSED_MS) { kept.delete(k); helper?.postMessage({ type: 'drop', key: k }); } }, 60_000);
   sweep.unref();
@@ -251,16 +299,18 @@ export function createFront({ socket, token, db = null, web = null, everyMs = 25
     up.end();
   }, probeMs);
   probe.unref();
-  server.start = () => { startHelper(); for (const path of SEEDS) helper?.postMessage({ type: 'want', key: path, path }); };
+  server.start = () => { startHelper(); startReader(); for (const path of SEEDS) helper?.postMessage({ type: 'want', key: path, path }); };
   server.savedChange = () => saved;
   server.keptCount = () => kept.size;
   server.reading = reading;
   server.engineAway = () => away;
+  server.ticketReaderUp = () => readerUp;
   const close = server.close.bind(server);
   // The helper is told to stop and ends on its own a little later; close calls back once both the port and the helper are done.
   server.close = cb => {
     clearInterval(sweep); clearInterval(probe); helper?.postMessage({ type: 'stop' });
-    const gone = helperGone;
+    readerUp = false; reader?.postMessage({ type: 'stop' }); readerAgent.destroy();
+    const gone = Promise.all([helperGone, new Promise(ok => { if (!reader) return ok(); reader.once('exit', ok); })]).then(() => { dropReaderDir(); process.removeListener('exit', dropReaderDir); });
     return close(e => { gone.then(() => cb?.(e)); });
   };
   return server;
