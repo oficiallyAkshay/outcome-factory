@@ -1,1 +1,0 @@
-A base branch move whose comparison GitHub does not answer, such as when its read limit is spent, no longer stops a build with the base-moved fault. It was read as a force-push; now it checks nothing, as a failed read of the base head does.

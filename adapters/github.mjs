@@ -1299,8 +1299,9 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     async strayOnBase(from, to, { own = [] } = {}) {
       if (!to) return [from];
       const c = await compare(from, to);
-      // A compare that GitHub does not answer (a spent limit, a refused read) shows nothing about the move: like a failed read of the base head, it checks nothing.
-      if (!c?.status) return [];
+      // An answer with no status (a spent limit answers a message, an empty answer is null) shows nothing about the move: like a
+      // failed read of the base head, that checks nothing.
+      if (typeof c?.status !== 'string') return [];
       if (c.status !== 'ahead') return [to];
       const stray = [];
       // The merged pull requests read once, newest first: a merge commit is named in its pull request the moment it merges, while
