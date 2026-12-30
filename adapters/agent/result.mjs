@@ -273,6 +273,10 @@ function readAt(lines, at, end, build = false) {
   const lineNo = e => { if (e && typeof e === 'object' && typeof e.line === 'string') { const t = e.line.trim(), m = /\d+/.exec(t) ?? WORD_LINE.exec(t); if (m) return { ...e, line: /\d/.test(m[0]) ? Number(m[0]) : WORDS.indexOf(m[0].toLowerCase()) + 1 }; } return e; };
   if (Array.isArray(kept.met)) kept.met = kept.met.map(lineNo);
   if (Array.isArray(kept.leftOut)) kept.leftOut = kept.leftOut.map(lineNo);
+  // The round of a skipped mark given as a text ("2", "round 2"): the number in it is the round. A design/brief run was stopped by
+  // "$.leftOut[0].skipped.round: expected integer, got string" after every resend. A text with no number stays, and the check names it.
+  const roundNo = e => { const k = e?.skipped; if (k && typeof k === 'object' && typeof k.round === 'string') { const m = /\d+/.exec(k.round); if (m) return { ...e, skipped: { ...k, round: Number(m[0]) } }; } return e; };
+  if (Array.isArray(kept.leftOut)) kept.leftOut = kept.leftOut.map(roundNo);
   // A dropped finding named by its "title" (as the audit check itself reads it) or given as a bare text is that finding's key: a design audit was
   // stopped by "$.dropped[0].key: missing" after every resend. A missing reason is then named by the audit check in its own words.
   if (Array.isArray(kept.dropped)) kept.dropped = kept.dropped.map(d => typeof d === 'string' && d.trim() ? { key: d.trim(), reason: '' }
