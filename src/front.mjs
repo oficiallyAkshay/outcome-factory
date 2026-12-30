@@ -330,7 +330,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
           const e = sumKept.get(req.url), age = e ? Date.now() - e.at : Infinity;
           if (e && age <= SUM_STALE_MS && e.change >= saved) {
             if (age > SUM_FRESH_MS) refreshSum(req.url, p);
-            res.writeHead(200, { ...e.headers, 'content-length': e.body.length, 'x-answered-by': 'front', 'x-read-by': 'reader', ...(age > 20 && { 'x-sum-stale': '1' }), ...awayHeaders() }); // a copy older than 20 ms may be older than the board: it is marked, as the reader marks its own
+            res.writeHead(200, { ...e.headers, 'content-length': e.body.length, 'x-answered-by': 'front', 'x-read-by': 'reader', 'x-sum-stale': '1', ...awayHeaders() }); // a copy from memory may be older than the board: it is marked, as the reader marks its own
             return void res.end(e.body);
           }
           return void viaReader(req, res, () => keptRead(req, res, req.url, false), 'reader', false, (body, h, at) => keepSum(req.url, body, h, at));
