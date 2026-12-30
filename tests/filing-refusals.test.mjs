@@ -26,7 +26,7 @@ const plan = (key, repo = 'r', extra = {}) => ({
 async function engine(seed = () => {}) {
   const db = open();
   seed(db);
-  const srv = createApi(db, { tracker: local({ db }), agent: { complete: async () => JSON.stringify({ same: false, why: 'A test read: two faults.' }) }, lanes, repos: { r: {}, q: {} }, token: 'made-up', log: () => {} }).listen(0, '127.0.0.1');
+  const srv = createApi(db, { tracker: local({ db }), lanes, repos: { r: {}, q: {} }, token: 'made-up', log: () => {} }).listen(0, '127.0.0.1');
   await new Promise(r => srv.once('listening', r));
   const base = `http://127.0.0.1:${srv.address().port}`;
   const get = async p => (await fetch(`${base}${p}`, { headers: auth })).json();

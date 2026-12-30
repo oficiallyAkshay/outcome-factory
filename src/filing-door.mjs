@@ -16,8 +16,7 @@ import { headBody, doneSection, lineTitle, addLines, appendLines } from './outco
 import { coverFaults, writeProofs, writeReasons } from './proof-write.mjs';
 import { privateWords, screenText } from './screen.mjs';
 import { attachmentRefusal } from './attachment-refusal.mjs';
-import { placePlan, bucketOf, candsOf } from './filing-place.mjs';
-import { copyRefusal, readCopies } from './audit-copy.mjs';
+import { placePlan, bucketOf } from './filing-place.mjs';
 import { misplacedTickets, misplacedText } from './line-fit.mjs';
 import { ended, isGate, isOutcome, isOpenOutcome, holdsAsBlocker } from './board-facts.mjs';
 
@@ -144,7 +143,7 @@ function order(tickets, fault) {
 //  - repos, labels, team: as the filing check reads them. screen: the config's screen rules. machines: the config's filing.machines,
 //    the machines a typed proof may be read on (src/proof-write.mjs).
 // Returns { key, ok, faults, notes, shaped, order }.
-export function checkPlan(db, plan, { streamsFor = () => () => null, inStream = () => [], repos = [], labels = null, team = null, screen = {}, parentJob = 'review', defaultJob = 'build', machines, repoInfo, home: fixHome = null, streams = [], browserApps = [], copyFault = null } = {}) {
+export function checkPlan(db, plan, { streamsFor = () => () => null, inStream = () => [], repos = [], labels = null, team = null, screen = {}, parentJob = 'review', defaultJob = 'build', machines, repoInfo, home: fixHome = null, streams = [], browserApps = [] } = {}) {
   const key = planKey(plan), p = shapePlan(plan), extra = [];
   const fault = (ticket, rule, text) => extra.push({ ticket, rule, text });
   const round = roundOf(db, p.parent, parentJob), moved = round ? [{ ticket: PLAN_OUTCOME, rule: 'parent', text: `the parent ${p.parent} is a work ticket: the outcome is filed under its outcome ${round}` }] : [];
@@ -159,27 +158,14 @@ export function checkPlan(db, plan, { streamsFor = () => () => null, inStream = 
   // that an earlier send placed there is placed there again. The plan keeps its own new outcome when none is open, and a send of a new
   // outcome of its own (an earlier send made it) is never moved.
   if (!p.into && p.parent && !scheduled && p.tickets.length && (!filed || placedBefore)) {
-    const into = placedBefore ? filed : bucketOf(db, p.parent, p.title, parentJob);
+    const into = placedBefore ? filed : bucketOf(db, p.parent, parentJob);
     if (into) { p.into = into; p.placed = true; p.fates = []; }
   }
   const home0 = p.into ? db.ticket(p.into) : null;
   const homeOpen = !!home0 && isOpenOutcome(db, home0, parentJob);
   if (explicit && !sent.lines && (sent.proofs || sent.reasons)) fault(PLAN_OUTCOME, 'proof', 'a plan with into and no lines adds tickets only: give proofs and reasons with the lines they belong to, or on the outcome that holds the lines');
-  // The copy check, before any write: each ticket that another ticket of its repository (open, or finished since the audit started)
-  // already covers is not filed, each line an open line of the outcome already says is not added. A check that cannot run files nothing.
-  if (!scheduled && (!p.into || homeOpen)) {
-    try {
-      if (copyFault) throw copyFault;
-      const owned = new Set((filed ? db.entries(filed, 'made') : []).map(e => e.key));
-      placePlan(db, p, { home: homeOpen ? home0 : null, key, round: p.parent ?? null, owned, parentJob });
-      if (!homeOpen && p.covered.length) {
-        // A new outcome that lost tickets to copies is written for the tickets that stay.
-        p.body = headBody(p.goal, p.lines, Array.isArray(p.sections) ? p.sections : []);
-        const repos = [...new Set(p.tickets.map(t => t.repo).filter(Boolean))];
-        p.repo = repos.length === 1 ? repos[0] : null; p.noRepo = repos.length > 1;
-      }
-    } catch (e) { fault(PLAN_OUTCOME, 'copy-check', copyRefusal(e)); }
-  }
+  // Each line that an open line of the outcome already says is not added again.
+  if (!scheduled && (!p.into || homeOpen)) placePlan(db, p, { home: homeOpen ? home0 : null });
   // A proof is a typed record on its line (outcome.proofs: [{ line, proof }]), checked by the one proof writer's rule.
   // Each new line gives a proof or a reason (src/proof-write.mjs coverFaults); the lines of an outcome that exists keep their own.
   const lineRows = p.lines.map((text, i) => ({ line: i + 1, text }));
@@ -242,7 +228,7 @@ export function checkPlan(db, plan, { streamsFor = () => () => null, inStream = 
   // A plan ticket that waits on an open ticket under another outcome is refused: the outcomes link instead (src/ring.mjs crossingOf).
   const every = [...db.tickets().filter(x => x.id !== outcome.id), outcome, ...tickets], crossing = (w, b) => crossingOf(every, w, b, x => x.id === outcome.id);
   // Into an open outcome: its own filing faults are not this plan's, so only the faults of the plan's tickets count.
-  const all = p.nothing ? { faults: [], notes: [] } : checkFiling(outcome, home ? [...db.children(home.id), ...tickets] : tickets, { streamOf, repos, labels, team, crossing, home: fixHome, board: every,
+  const all = checkFiling(outcome, home ? [...db.children(home.id), ...tickets] : tickets, { streamOf, repos, labels, team, crossing, home: fixHome, board: every,
     rows: scheduled ? p.proofs.map(x => ({ line: x.line, proof: x.proof })) : [] });
   const mine = new Set(tickets.map(t => t.id));
   const checked = home ? { faults: all.faults.filter(f => mine.has(f.ticket)), notes: all.notes.filter(n => mine.has(n.ticket)) } : all;
@@ -280,8 +266,7 @@ function receipt(key, p, got, error = null, db = null) {
     ...p.fates.filter(f => f.fate === 'blocks').map(f => f.outcome)];
   const team = got.outcome ? teamOf(db?.ticket(got.outcome) ?? { id: got.outcome }) : null;
   const rows = [
-    ...(p.nothing && !got.outcome ? [] : [{ row: 'outcome', title: p.title, id: got.outcome, done: !!got.outcome, ...(team ? { team } : {}) }]),
-    ...(p.covered ?? []).map(c => ({ row: 'ticket', key: c.key, title: c.title, line: null, repo: c.repo, id: c.id ?? id(c.by), done: true, covered: true, waitsOn: [] })),
+    ...([{ row: 'outcome', title: p.title, id: got.outcome, done: !!got.outcome, ...(team ? { team } : {}) }]),
     ...p.tickets.map(t => ({ row: 'ticket', key: t.key, title: t.title, line: t.line, repo: t.repo, id: id(t.key), done: !!id(t.key), waitsOn: waitsOn(t),
       ...(t.priority ? { priority: t.priority, prioritySet: got.priority.get(t.key) === true } : {}) })),
     ...p.fates.map(f => ({ row: 'fate', outcome: f.outcome, fate: f.fate, done: got.fates.has(f.outcome), ...(f.defaulted ? { defaulted: true } : {}) })),
@@ -295,30 +280,14 @@ function receipt(key, p, got, error = null, db = null) {
 // File a plan: the check first (a fault writes nothing), then the outcome, its tickets in blocker order, and the fates. A tracker
 // error part way returns the receipt so far with `error`; the same plan sent again finishes it.
 // Returns { status: 'refused' | 'filed' | 'partial', faults, notes, receipt }.
-// Read, before the check, each pair of tickets the copy check will compare (src/audit-copy.mjs readCopies), with the engine's cheap model
-// call (adapters.agent.complete). Returns the fault that stops the read, or null: the check then files nothing and says why.
-export async function readPlanCopies(db, adapters, plan, { parentJob = 'review' } = {}) {
-  try {
-    const p = shapePlan(plan);
-    if (!p.tickets.length || (p.lines.length > 0 && p.lines.every((_, i) => p.proofs?.some?.(x => x?.line === i + 1 && x.proof?.watchOnly === true && x.proof?.trigger?.type === 'clock')))) return null;
-    const key = planKey(plan), filed = db.kv(`filing:${key}:outcome`), owned = new Set((filed ? db.entries(filed, 'made') : []).map(e => e.key));
-    const complete = adapters.agent?.complete;
-    await readCopies(db, complete && (q => complete.call(adapters.agent, q)), candsOf(p), { round: roundOf(db, p.parent, parentJob) ?? p.parent ?? null, parentJob, keep: c => owned.has(`filing:${key}:${c.key}`) });
-    return null;
-  } catch (e) { return e; }
-}
-
 export async function fileFiling(db, adapters, plan, ctx = {}) {
   const tracker = adapters.tracker;
-  const copyFault = await readPlanCopies(db, adapters, plan, { parentJob: ctx.parentJob ?? tracker?.parentJob ?? 'review' });
-  const c = checkPlan(db, plan, { ...ctx, copyFault, parentJob: ctx.parentJob ?? tracker?.parentJob ?? 'review', defaultJob: tracker?.defaultJob ?? 'build' });
+  const c = checkPlan(db, plan, { ...ctx, parentJob: ctx.parentJob ?? tracker?.parentJob ?? 'review', defaultJob: tracker?.defaultJob ?? 'build' });
   const got = { outcome: null, tickets: new Map(), fates: new Set(), priority: new Map() };
   if (!c.ok) return { status: 'refused', faults: c.faults, notes: c.notes, receipt: receipt(c.key, c.shaped, got) };
   const p = c.shaped, K = `filing:${c.key}`;
-  const covers = [...(p.covered ?? []).map(x => ({ ticket: `plan:${x.key}`, rule: 'copy', text: `not filed: ${x.id ?? 'an earlier ticket of this plan'} already covers "${x.title}"` })),
-    ...(p.repeated ?? []).map(x => ({ ticket: 'plan:outcome', rule: 'repeat', text: `line ${x.planLine} ("${x.text}") is line ${x.line} of ${p.into}: not added again` }))];
+  const covers = (p.repeated ?? []).map(x => ({ ticket: 'plan:outcome', rule: 'repeat', text: `line ${x.planLine} ("${x.text}") is line ${x.line} of ${p.into}: not added again` }));
   c.notes = [...c.notes, ...covers];
-  if (p.nothing && !p.into) return { status: 'filed', faults: [], notes: c.notes, receipt: receipt(c.key, p, got, null, db) }; // every ticket is a copy: nothing is written
   try {
     // The outcome. With no parent there is no ticket to hold its 'made' record, so the engine's own record holds it.
     got.outcome = p.into ?? db.kv(`${K}:outcome`) ?? await fileChild(db, adapters, p.parent, { key: `${K}:outcome`, title: p.title, body: p.body, job: tracker?.parentJob ?? 'review',
@@ -358,7 +327,6 @@ export function receiptText({ faults = [], notes = [], receipt: r }) {
   for (const row of r.rows) {
     const mark = row.done ? 'done' : 'not done';
     if (row.row === 'outcome') out.push(`${mark}  outcome ${row.id ?? '-'}${row.team ? `  team ${row.team}` : ''}  ${row.title}`);
-    else if (row.covered) out.push(`covered  ticket ${row.id ?? '-'}  ${row.title}  (already filed: nothing new is written)`);
     else if (row.row === 'ticket') out.push(`${mark}  ticket ${row.id ?? '-'}  line ${row.line ?? '-'}  ${row.repo ?? '-'}  ${row.title}${row.waitsOn.length ? `  (waits on ${row.waitsOn.join(', ')})` : ''}${row.priority ? (row.prioritySet ? `  priority ${row.priority}` : `  priority ${row.priority} not set: the tracker has no priority`) : ''}`);
     else out.push(`${mark}  fate ${row.outcome} ${row.fate}${row.defaulted ? ' (by default: the plan names no fate)' : ''}`);
   }

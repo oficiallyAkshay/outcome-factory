@@ -1,1 +1,0 @@
-The copy check of every audit filing now has a model read each near pair of tickets, with its title, the start of its body and its line, to say whether they are one fault, where it counted shared title words before; when no read can be made, nothing is filed and the audit is told why.

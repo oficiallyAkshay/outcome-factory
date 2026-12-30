@@ -10,14 +10,11 @@ import { local } from '../adapters/tracker/local.mjs';
 import { pickNeedKey } from '../src/filing.mjs';
 import { withKey } from '../src/stage.mjs';
 
-// The model read of the copy check (src/audit-copy.mjs): every pair of tickets of these tests is two faults.
-const TWO_FAULTS = { complete: async () => JSON.stringify({ same: false, why: 'A test read.' }) };
-
 const finding = (key, file) => ({ key, title: `Fix ${key}`, body: `Problem ${key}. Evidence: src/${file}`, repo: 'engine' });
 
 function world({ holderLines = true } = {}) {
   const db = open(':memory:');
-  const adapters = { tracker: local({ db }), agent: TWO_FAULTS };
+  const adapters = { tracker: local({ db }) };
   const { code } = builtins(adapters, { repos: ['engine'] });
   db.upsertTicket({ id: 'OUT', source: 's', title: 'Audit the ticket sync', repo: 'engine', job: 'review', intent: 'open',
     body: holderLines ? 'Goal.\n\n## Done when\n- The audit is written\n- You pick which findings to fix, and those are fixed' : 'Goal.' });
@@ -74,7 +71,7 @@ test('the same pick reaching both paths files one ticket', async () => {
 });
 
 function code2(db) {
-  const { code } = builtins({ tracker: local({ db }), agent: TWO_FAULTS }, { repos: ['engine'] });
+  const { code } = builtins({ tracker: local({ db }) }, { repos: ['engine'] });
   return (run, review) => code['outcome.apply']({ db, run, ticket: db.ticket('OUT'), step: {}, outputs: { children: db.children('OUT').map(c => ({ id: c.id })), review: { status: 'done', result: 'x', ...review } } });
 }
 
@@ -125,7 +122,7 @@ test('an audit round still keeps its picks in its own fix outcome inside the rou
 // refused with the reason written on the ticket, and nothing is filed under the closed ticket.
 function heldByWork({ top = true } = {}) {
   const db = open(':memory:');
-  const adapters = { tracker: local({ db }), agent: TWO_FAULTS };
+  const adapters = { tracker: local({ db }) };
   const { code } = builtins(adapters, { repos: ['engine'] });
   if (top) db.upsertTicket({ id: 'TOP', source: 's', title: 'Make filing safe', repo: 'engine', job: 'review', intent: 'open', body: 'Goal.\n\n## Done when\n- Filing is safe' });
   db.upsertTicket({ id: 'WORK', source: 's', title: 'Review the sync', ...(top ? { parent: 'TOP' } : {}), job: 'build', intent: 'closed', repo: 'engine', line: 1, body: 'Do it.\n\n## Done when\n- It is reviewed\n- Its picks are fixed' });
@@ -163,7 +160,7 @@ test('a pick under a closed holder with no open outcome above is refused, with t
 test('the ticket door refuses a child under a closed ticket that is no outcome; a revert and a gate may go there', async () => {
   const { fileChild } = await import('../src/child.mjs');
   const db = open(':memory:');
-  const adapters = { tracker: local({ db }), agent: TWO_FAULTS };
+  const adapters = { tracker: local({ db }) };
   db.upsertTicket({ id: 'WORK', source: 's', title: 'Done work', job: 'build', intent: 'closed', repo: 'engine' });
   db.upsertTicket({ id: 'DONE', source: 's', title: 'Done outcome', job: 'review', intent: 'closed', repo: 'engine', body: 'G.\n\n## Done when\n- x' });
   await assert.rejects(fileChild(db, adapters, 'WORK', { title: 'Fix it', body: 'b', repo: 'engine', job: 'build', key: 'k1' }), /WORK is closed and is no outcome/);

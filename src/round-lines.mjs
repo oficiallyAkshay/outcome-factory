@@ -3,6 +3,7 @@
 // src/filing-door.mjs, src/audit-shape.mjs). Pure reads of the board.
 import { lineTitle } from './outcome-file.mjs';
 import { isOpenOutcome, isGate, ended } from './board-facts.mjs';
+import { auditTitle } from './audit-shape.mjs';
 
 const norm = s => lineTitle(s).toLowerCase().replace(/\s+/g, ' ').trim();
 // A proof's measure as one string: its source and select, never the evidence or the machine that reads it. Null with no source.
@@ -37,10 +38,24 @@ export function repeatedLines(db, parent, lines, proofs, parentJob = 'review', s
   return out;
 }
 
-// What a rerun audit is told: the open fix outcomes under its round, with their open lines and the lines no ticket serves. '' when none.
+const BODY_MAX = 1200, TICKETS_MAX = 80;
+// The tickets of the audit's repository that it must read before it files: open ones, and ones done since the audit started, each with its
+// body (cut at BODY_MAX). The prompt holds them, so a machine that cannot read the board still reads them. '' with none. Pure.
+export function readFirstText(db, ticket) {
+  if (!db?.tickets || !ticket?.repo) return '';
+  const since = Number(ticket.created) || 0;
+  const rows = db.tickets().filter(t => t.id !== ticket.id && t.repo === ticket.repo && !isGate(t) && !auditTitle(t) && t.intent !== 'cancelled'
+    && (!ended(t) || (t.stage === 'done' && Number(t.updated) >= since))).slice(-TICKETS_MAX);
+  if (!rows.length) return '';
+  const one = t => `- ${t.id} (${ended(t) ? 'done' : 'open'}) "${lineTitle(t.title)}"\n  ${String(t.body ?? '').trim().slice(0, BODY_MAX).replace(/\n/g, '\n  ')}`;
+  return `Tickets of this repository that are open, or done since this audit started, with their bodies (read them before you file):\n${rows.map(one).join('\n')}\n`;
+}
+
+// What an audit is told of earlier work: the open fix outcomes under its round, with their open lines and the lines no ticket serves,
+// then the tickets it must read before it files. '' when none.
 export function earlierFixesText(db, ticket, parentJob = 'review') {
-  const round = ticket?.parent, found = openRoundLines(db, round, parentJob, [ticket?.id]);
-  if (!found.length) return '';
+  const round = ticket?.parent, found = db?.children ? openRoundLines(db, round, parentJob, [ticket?.id]) : [];
   const rows = found.map(o => `- ${o.id} "${o.title}": ${o.lines.length ? o.lines.map(l => `line ${l.line} (${l.text})${l.served ? '' : ' has no ticket'}`).join('; ') : 'no open line'}`);
-  return `This audit's round ${round} already holds fix outcomes from earlier runs of it. File your plan as usual, with \`outcome.parent\` set to the round: the engine places it in the open fix outcome, adds the lines that are new with their proof or reason, and files no ticket that an open or a finished ticket already covers (the receipt names that ticket). Serve the lines with no ticket first.\n${rows.join('\n')}\n`;
+  const outcomes = found.length ? `This audit's round ${round} already holds fix outcomes from earlier runs of it. File your plan as usual, with \`outcome.parent\` set to the round: the engine places it in the open fix outcome and adds the lines that are new with their proof or reason. Serve the lines with no ticket first.\n${rows.join('\n')}\n` : '';
+  return outcomes + readFirstText(db, ticket);
 }

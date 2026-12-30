@@ -25,7 +25,7 @@ function setup() {
   const db = open();
   db.upsertTicket({ id: 'T-1', source: 'test', title: 'Audit the thing', body: 'Audit.\n\n## Done when\n- The fixes are filed as tickets', job: 'build', intent: 'open', repo: 'r' });
   db.startRun({ id: 'r1', ticket: 'T-1', job: 'build' });
-  const srv = createApi(db, { tracker: local({ db }), agent: { complete: async () => JSON.stringify({ same: false, why: 'A test read: two faults.' }) }, lanes, repos: { r: {} }, token: 'made-up', log: () => {} });
+  const srv = createApi(db, { tracker: local({ db }), lanes, repos: { r: {} }, token: 'made-up', log: () => {} });
   const sent = [];
   const mk = out => ({ db, run: 'r1', at: 'r1:build/make', step: { id: 'make', kind: 'agent' }, ticket: db.ticket('T-1'), adapters: { door: srv.door },
     out: { status: 'done', result: 'audited', ...out }, refuse: (key, text) => (sent.includes(key) ? false : (sent.push(key), text)) });
@@ -114,7 +114,7 @@ test('a job process has a ticket door that files through the serving engine, so 
   const { claim } = await import('../src/claim.mjs');
   const { remoteDoor } = await import('../src/remote-door.mjs');
   const { db, mk } = setup();
-  const server = createApi(db, { tracker: local({ db }), agent: { complete: async () => JSON.stringify({ same: false, why: 'A test read: two faults.' }) }, lanes, repos: { r: {} }, token: 'made-up', log: () => {} });
+  const server = createApi(db, { tracker: local({ db }), lanes, repos: { r: {} }, token: 'made-up', log: () => {} });
   await new Promise(ok => server.listen(0, '127.0.0.1', ok));
   const home = mkdtempSync(join(tmpdir(), 'of-door-'));
   try {
@@ -159,7 +159,7 @@ test('the door refuses the build that calls it, and files for one whose ticket f
   db.upsertTicket({ id: 'O-1', source: 'test', title: 'The outcome', job: 'review', intent: 'open', body: '## Done when\n- It works' });
   db.startRun({ id: 'r2', ticket: 'T-2', job: 'build' });
   db.startRun({ id: 'r3', ticket: 'O-1', job: 'review' });
-  const server = createApi(db, { tracker: local({ db }), agent: { complete: async () => JSON.stringify({ same: false, why: 'A test read: two faults.' }) }, lanes, repos: { r: {} }, token: 'made-up', log: () => {}, caller: async req => (req.headers['x-of-run'] ? { run: req.headers['x-of-run'], by: 'header' } : null) });
+  const server = createApi(db, { tracker: local({ db }), lanes, repos: { r: {} }, token: 'made-up', log: () => {}, caller: async req => (req.headers['x-of-run'] ? { run: req.headers['x-of-run'], by: 'header' } : null) });
   await new Promise(ok => server.listen(0, '127.0.0.1', ok));
   const post = async (path, body, run) => { const r = await fetch(`http://127.0.0.1:${server.address().port}${path}`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer made-up', ...(run && { 'x-of-run': run }) }, body: JSON.stringify(body) }); return { code: r.status, error: (await r.json()).error }; };
   try {

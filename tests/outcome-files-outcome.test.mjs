@@ -17,9 +17,7 @@ function world() {
   const db = open(':memory:');
   db.upsertTicket({ id: 'C-1', source: 'test', title: 'Keep it safe', body: 'Goal.\n\n## Done when\n- Every hole is closed\n- The audit is clean\n', job: 'review', intent: 'open', repo: 'ensemble' });
   db.upsertTicket({ id: 'C-2', source: 'test', title: 'Full audit', parent: 'C-1', job: 'build', intent: 'open', repo: 'ensemble', labels: ['role:audit-pick'] });
-  // The model read of the copy check: two titles are one fault when one holds the other.
-  const complete = async q => { const t = n => JSON.parse(new RegExp(`^${n}: (.*)$`, 'm').exec(q)[1]).title.toLowerCase(); return JSON.stringify({ same: t('A').includes(t('B')) || t('B').includes(t('A')), why: 'A test read.' }); };
-  const adapters = { tracker: local({ db }), agent: { complete } };
+  const adapters = { tracker: local({ db }) };
   return { db, adapters, rules: {} };
 }
 const KIDS = [
@@ -70,31 +68,8 @@ test('a head the plan names for reuse (an open candidate) is extended: no second
 test('the same title alone no longer reuses an outcome: reuse is the plan\'s judgement, not a title match', async () => {
   const { db, adapters, rules } = world();
   const first = await fileOutcome(db, adapters, rules, SPEC);
-  const other = [{ key: 'a', title: 'Rename the status column', body: 'It is unclear.', repo: 'ensemble' }, { key: 'b', title: 'Trim the report header', body: 'It is long.', repo: 'acme' }];
-  const second = await fileOutcome(db, adapters, rules, { ...SPEC, key: 'k2', children: other });
+  const second = await fileOutcome(db, adapters, rules, { ...SPEC, key: 'k2' });
   assert.notEqual(second.head, first.head);
-});
-
-test('a plan whose every ticket a filed ticket already covers files no outcome and names the tickets that cover it', async () => {
-  const { db, adapters, rules } = world();
-  const first = await fileOutcome(db, adapters, rules, SPEC);
-  const before = db.tickets().length;
-  const again = await fileOutcome(db, adapters, rules, { ...SPEC, key: 'k2', title: 'Close the leaks', children: KIDS.map(k => ({ ...k, title: `${k.title} again` })) });
-  assert.equal(db.tickets().length, before, 'nothing is written');
-  assert.equal(again.head, first.head, 'the plan stands for the outcome that holds the covering tickets');
-  assert.equal(again.covered.length, 2);
-  assert.ok(again.covered.every(c => db.ticket(c.id)?.parent === first.head));
-});
-
-test('a ticket of a plan that a filed ticket covers is not filed, and a ticket of another repository is', async () => {
-  const { db, adapters, rules } = world();
-  const first = await fileOutcome(db, adapters, rules, SPEC);
-  const second = await fileOutcome(db, adapters, rules, { ...SPEC, key: 'k2', title: 'Another look', children: [
-    { key: 'a', title: 'Rotate the leaked key now', body: 'Again.', repo: 'ensemble' }, { key: 'b', title: 'Add a leak scan to CI', body: 'Other repo.', repo: 'other' }, { key: 'c', title: 'Show the owner a clear receipt', body: 'New.', repo: 'ensemble' }] });
-  const titles = db.children(second.head).map(t => bare(t.title));
-  assert.deepEqual(titles.sort(), ['Add a leak scan to CI', 'Show the owner a clear receipt']);
-  assert.equal(second.covered.length, 1);
-  assert.equal(second.covered[0].id, db.children(first.head).find(t => bare(t.title) === 'Rotate the leaked key').id);
 });
 
 test('a closed outcome named for reuse is refused and the node is filed new', async () => {

@@ -1,0 +1,1 @@
+A plain instruction in the audit shape now tells every audit to read the open and just-finished tickets of its repository with their bodies, file nothing a ticket covers, and group the rest by root cause; the word match of the copy check (src/audit-copy.mjs) is gone, and a plan still goes into the open fix outcome of its round with its new lines.
