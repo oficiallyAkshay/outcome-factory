@@ -100,6 +100,7 @@ const get = (opts, path) => new Promise((ok, no) => {
 // `serve(copyFile, lanes)` gives { db, sock, port, lanes, close }: the real API on a socket and the front process in front of it.
 async function serveCopy(file, lanes) {
   const db = open(file, { log: () => {} });
+  db.raw.exec('PRAGMA mmap_size=0'); // the copy is read through the page cache: a mapped file would count its pages in the 1 GB the trial may hold
   seed(db);
   // a socket path must stay under 104 bytes on a Mac, so it sits in a short folder
   const sockDir = mkdtempSync('/tmp/oftr-'), sock = join(sockDir, 's'), api = createApi(db, { lanes, slots: 2, stream: { catchupMs: 50 }, token: 'trial' });
