@@ -1,6 +1,6 @@
 // The open lines of the fix outcomes of one audit round, and what a plan or a rerun audit owes them. A round keeps one fix outcome for
-// one set of root causes: a filing line that says what an open line of a sibling outcome already says is a repeat, and a rerun of an
-// audit adds to the outcomes its earlier runs filed (src/filing-door.mjs, src/audit-shape.mjs). Pure reads of the board.
+// one set of root causes: a plan of the same round goes into that outcome and adds only the lines that are new (src/filing-place.mjs,
+// src/filing-door.mjs, src/audit-shape.mjs). Pure reads of the board.
 import { lineTitle } from './outcome-file.mjs';
 import { isOpenOutcome, isGate, ended } from './board-facts.mjs';
 
@@ -42,5 +42,5 @@ export function earlierFixesText(db, ticket, parentJob = 'review') {
   const round = ticket?.parent, found = openRoundLines(db, round, parentJob, [ticket?.id]);
   if (!found.length) return '';
   const rows = found.map(o => `- ${o.id} "${o.title}": ${o.lines.length ? o.lines.map(l => `line ${l.line} (${l.text})${l.served ? '' : ' has no ticket'}`).join('; ') : 'no open line'}`);
-  return `This audit's round ${round} already holds fix outcomes from earlier runs of it. Add to them: file with \`"into": "<id>"\` the tickets that serve their open lines, the lines with no ticket first, and never file a second outcome for the same causes. A new outcome is only for causes none of their open lines names.\n${rows.join('\n')}\n`;
+  return `This audit's round ${round} already holds fix outcomes from earlier runs of it. File your plan as usual, with \`outcome.parent\` set to the round: the engine places it in the open fix outcome, adds the lines that are new with their proof or reason, and files no ticket that an open or a finished ticket already covers (the receipt names that ticket). Serve the lines with no ticket first.\n${rows.join('\n')}\n`;
 }
