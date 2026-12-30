@@ -63,16 +63,13 @@ const ready = (over = {}) => {
 };
 const chrome = () => '/stand-in/chrome';
 
-test('the receiver reports the browser only with Chrome for Testing, a good last import and a passed last check', () => {
+test('the receiver reports the browser with Chrome for Testing and an import that needed no keychain approval; the routine check keeps no job away', () => {
   assert.deepEqual(browserReady({ stateDir: ready(), chrome }), { ok: true, why: null });
   assert.match(browserReady({ stateDir: ready(), chrome: () => null }).why, /Chrome for Testing is not on this Mac/);
   assert.match(browserReady({ stateDir: dir(), chrome }).why, /no import/);
-  assert.match(browserReady({ stateDir: ready({ imp: { ok: false } }), chrome }).why, /import .*failed/);
-  assert.match(browserReady({ stateDir: ready({ imp: { prompt: true } }), chrome }).why, /keychain approval/);
-  assert.match(browserReady({ stateDir: ready({ closed: 'quiet: a window opened' }), chrome }).why, /did not pass/);
-  assert.match(browserReady({ stateDir: ready({ health: { prev: ['tabs'] } }), chrome }).why, /did not pass: tabs/);
-  const none = dir(); writeFileSync(join(none, 'browser-imports.jsonl'), `${JSON.stringify({ ok: true })}\n`);
-  assert.match(browserReady({ stateDir: none, chrome }).why, /has not run/);
+  assert.match(browserReady({ stateDir: ready({ imp: { ok: false, prompt: true } }), chrome }).why, /keychain approval/);
+  assert.equal(browserReady({ stateDir: ready({ imp: { ok: false } }), chrome }).ok, true);
+  assert.equal(browserReady({ stateDir: ready({ closed: 'quiet: a window opened', health: { prev: ['tabs'] } }), chrome }).ok, true);
 });
 
 const cfg = { service: { repos: { web: 'a/web' } } };
@@ -86,11 +83,11 @@ test('the sheet of a Mac says browser true only when the readiness check passes,
   assert.match(down.lacks['signed-in-browser'], /keychain approval/);
 });
 
-const settings = { app: 'Stand-in Chrome', profileDir: '/x/signed-in', port: 9333, apps: { shop: { signedIn: 'Welcome back' } } };
+const settings = { app: 'Stand-in Chrome', profileDir: join(dir(), 'browser', 'signed-in'), port: 9333, apps: { shop: { signedIn: 'Welcome back' } } };
 const body = 'Open the shop.\n```browser\n{"apps":["shop"]}\n```\n';
 const fakes = (over = {}) => {
   const seen = { env: 0, lines: [] };
-  return { seen, deps: { load: async () => ({ status: 200, text: 'Welcome back' }), reimport: async () => {}, cookieSource: () => null, writePolicy: () => null,
+  return { seen, deps: { places: { dir: dir() }, google: async () => ({ ok: false, why: 'none', reason: 'no Sign in with Google' }), load: async () => ({ status: 200, text: 'Welcome back' }), reimport: async () => {}, cookieSource: () => null, writePolicy: () => null,
     startedEnv: async () => { seen.env++; return { OF_BROWSER_CDP: 'http://127.0.0.1:9333' }; }, noteRun: () => {}, cleanupRun: async (_b, info) => { seen.lines.push(info); return [{ run: info.run, app: 'shop', opened: true, machine: info.machine, keys: info.keys }]; }, ...over } };
 };
 
@@ -104,12 +101,12 @@ test('a job on the second Mac starts the browser of that Mac and sends its run l
   assert.equal((await r.finish({ keys: false }))[0].keys, false);
 });
 
-test('a job whose site is signed out on the second Mac is refused with its code, and no browser starts for it', async () => {
+test('a job whose site is signed out in its own browser on the second Mac is refused with its code', async () => {
   const { seen, deps } = fakes({ load: async () => OUT });
   const r = await startBrowserJob({ browser: settings, request: { run: 'r1', ticket: 'T-1', body }, stateDir: dir(), deps });
   assert.deepEqual([r.ok, r.code, r.app], [false, 'browser-signed-out', 'shop']);
   assert.match(`${r.code}: ${r.reason}`, BROWSER_REFUSED);
-  assert.equal(seen.env, 0);
+  assert.deepEqual([seen.env, r.env, seen.lines], [1, undefined, []], 'its browser was looked at, and no job got it');
 });
 
 test('a browser that is down on the second Mac refuses the job the same way', async () => {
@@ -207,7 +204,7 @@ test('a second start makes no second first import, and the routine check repeats
   assert.equal(keepBrowser({ browser: null, stateDir: m.stateDir }), null);
 });
 
-test('a routine check that fails on that Mac makes its sheet say so with the reason', async t => {
+test('a routine check that fails on that Mac still raises its fault, and its sheet keeps the browser', async t => {
   const { keepBrowser } = await import('../src/receiver-browser.mjs');
   const m = await firstMac(t);
   const ps = [{ pid: 4242, command: `/stand-in/Chrome --user-data-dir=${join(m.folder, 'worker')} --remote-debugging-port=9444` }];
@@ -215,10 +212,9 @@ test('a routine check that fails on that Mac makes its sheet say so with the rea
   t.after(() => keeper.stop());
   const r = await keeper.first;
   assert.equal(r.ok, false);
-  assert.match(browserReady({ stateDir: m.stateDir, chrome }).why, /did not pass: one-browser: pid 4242 is not Chrome for Testing/);
+  assert.match(readFileSync(join(m.stateDir, 'browser-closed.json'), 'utf8'), /one-browser: pid 4242 is not Chrome for Testing/);
   const down = await sheet({ config: cfg, env: { ...mac, CELL_BOARD_DIR: join(m.base, 'board') }, platform: 'darwin', deps: { ...rest, ready: o => browserReady({ ...o, chrome }) } });
-  assert.equal(down.browser, false);
-  assert.match(down.lacks['signed-in-browser'], /did not pass: one-browser/);
+  assert.equal(down.browser, true);
 });
 
 const ADDRESS = 'http://127.0.0.1:4100/';
@@ -226,7 +222,7 @@ test('a job on a Mac is told the name and the address of each app of its ticket,
   const mine = { ...settings, apps: { shop: { signedIn: 'Welcome back', address: ADDRESS }, other: { signedIn: 'x', address: 'http://127.0.0.1:4200/' } } };
   const { deps } = fakes();
   const r = await startBrowserJob({ browser: mine, request: { run: 'r1', ticket: 'T-1', body, machine: 'other Mac' }, stateDir: dir(), deps });
-  assert.equal(r.note, `The apps of this ticket and where they are: shop is at ${ADDRESS}. Open each at its address; never ask the owner for it.\n`);
+  assert.equal(r.note, `Your browser is open and signed in: its address is in OF_BROWSER_CDP.\nThe apps of this ticket and where they are: shop is at ${ADDRESS}. Open each at its address; never ask the owner for it.\n`);
   assert.equal(appsNote(settings, body), '', 'an app with no address in the settings adds nothing');
 });
 
@@ -267,8 +263,8 @@ test('an app that Mac\'s settings lack comes with the job and is checked by the 
   const both = 'Open both.\n```browser\n{"apps":["shop","wiki"]}\n```\n';
   const { seen, deps } = fakes({ load: async (_b, app) => (app === 'wiki' ? OUT : { status: 200, text: 'Welcome back' }) });
   const r = await startBrowserJob({ browser: settings, request: { run: 'r1', ticket: 'T-1', body: both, apps: { wiki: { signedIn: 'Wiki in' } } }, stateDir: dir(), deps });
-  assert.deepEqual([r.ok, r.code, r.app], [false, 'browser-signed-out', 'wiki']);
-  assert.equal(seen.env, 0);
+  assert.deepEqual([r.ok, r.code, r.app, r.env], [false, 'browser-signed-out', 'wiki', undefined]);
+  assert.equal(seen.env, 1);
 });
 
 test('an app both the job and that Mac hold is read from that Mac\'s own settings', async () => {
@@ -297,4 +293,11 @@ test('a second end of a run keeps the measured record; a run never measured stil
   assert.deepEqual(rows().filter(r => r.run === 'r3').map(r => r.tabsLeft), [0]);
   appendRunLines(d, [line('r4', null)]);
   assert.deepEqual(rows().filter(r => r.run === 'r4').map(r => r.tabsLeft), [null]);
+});
+
+test('a job of the second Mac that was cancelled starts no browser', async () => {
+  const { seen, deps } = fakes();
+  const r = await startBrowserJob({ browser: settings, request: { run: 'r1', ticket: 'T-1', body }, stateDir: dir(), signal: AbortSignal.abort(), deps });
+  assert.deepEqual([r.ok, seen.env], [false, 0]);
+  assert.match(r.reason, /stopped/);
 });

@@ -1,10 +1,7 @@
-// The cookies a run's start loads and the restart of the worker's browser: pure cases, no browser, no keychain.
+// The apps and the cookies of a run's start: pure cases, no browser, no keychain.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { appsOf, hostsOf, cookieSource, workerStamp, restarted, recordFile } from '../src/signed-in-browser.mjs';
+import { appsOf, hostsOf, cookieSource } from '../src/signed-in-browser.mjs';
 import { browserBlock } from '../src/browser-field.mjs';
 
 const settings = { example: { address: 'https://app.example.com/home' }, other: { hosts: ['a.example.com', 'b.example.com'] } };
@@ -28,23 +25,6 @@ test('the cookie source reads only the hosts of the block\'s apps and hands them
   assert.equal(seen[0].profileDir, '/made/up/chrome');
   assert.equal(seen[0].from, 'Profile 1');
   assert.equal(seen[0].stateDir, '/made/up/state');
-});
-
-test('a start of the worker\'s browser after the run began is a restart; the same start, or a run with no start, is not', () => {
-  const home = mkdtempSync(join(tmpdir(), 'stamp-'));
-  try {
-    const cfg = { port: 19001, profileDir: join(home, 'browser', 'profile'), app: 'x' };
-    assert.equal(workerStamp(cfg, home), null, 'no record, no stamp');
-    mkdirSync(join(home, 'browser'), { recursive: true });
-    writeFileSync(recordFile(cfg, home), JSON.stringify({ pid: 11, at: 100 }));
-    const began = workerStamp(cfg, home);
-    assert.equal(restarted(began, workerStamp(cfg, home)), false);
-    writeFileSync(recordFile(cfg, home), JSON.stringify({ pid: 12, at: 200 }));
-    assert.equal(restarted(began, workerStamp(cfg, home)), true, 'a new browser has a new stamp');
-    rmSync(recordFile(cfg, home));
-    assert.equal(restarted(began, workerStamp(cfg, home)), true, 'a browser that is gone lost the run\'s tabs');
-    assert.equal(restarted(null, workerStamp(cfg, home)), false, 'a run with no browser need never restarts');
-  } finally { rmSync(home, { recursive: true, force: true }); }
 });
 
 test('the sign-in check imports from the same Chrome folder as the start of a run, with and without the setting', async () => {

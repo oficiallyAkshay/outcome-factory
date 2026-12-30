@@ -34,6 +34,7 @@ test('each save route is confirmed within 1 s in the gaps of a pass on the live-
     ['answer', () => { const round = 100 + n; db.addEntry({ ticket: cards[1], kind: 'question', round, key: `gq:${n}`, body: { text: 'Which?', choices: [{ label: 'a', description: 'First.' }, { label: 'b', description: 'Second.' }] } }); return call('POST', `/tickets/${cards[1]}/answer`, { round, choice: 'a' }); }],
     ['layout', () => call('PUT', '/streams/m/layout/notes/n1', { w: 200 + n, h: 80, text: 'a note' })],
     ['place', () => call('PUT', '/outcomes/G-5/place', { order: n % 50 })],
+    ['lane order', () => call('PUT', '/lanes/order', { ids: ['m'] })],
     ['lane', () => call('POST', '/lanes/m', { mode: n % 2 ? 'live' : 'off' })],
     ['page press', () => call('POST', `/tickets/${cards[0]}/page/press`, { round: 1 })],
   ];

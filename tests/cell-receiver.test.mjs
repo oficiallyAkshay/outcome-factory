@@ -662,6 +662,33 @@ test('a job is told where the board copy of the Mac is only when the file in it 
 	assert.deepEqual(boardEnv({ HOME: '/made-up/home' }, () => true), process.platform === 'darwin' ? { OF_BOARD_COPY: home } : {});
 });
 
+test('a cancel reaches the job that still waits for its browser, and it ends as cancelled, not as a refusal of the browser', async t => {
+	let got;
+	const s = await start(t, { browserJob: ({ signal }) => new Promise(ok => {
+		got = signal;
+		const stopped = () => ok({ ok: false, code: 'browser-down', reason: 'the run was stopped while it waited for a place' });
+		if (!signal) setTimeout(stopped, 500); else signal.addEventListener('abort', stopped, { once: true });
+	}) });
+	const id = (await s.run('one', { browser: { run: 'T-1#1' } })).json.jobId;
+	while (got === undefined && !(await s.call(`/jobs/${id}`)).json.reason) await new Promise(r => setTimeout(r, 20));
+	await s.call(`/jobs/${id}/cancel?hold=3`, {});
+	const done = await s.end(id);
+	assert.equal(got?.aborted, true);
+	assert.match(done.json.reason, /cancelled/);
+	assert.doesNotMatch(done.json.reason, /browser-down/);
+});
+
+test('the signal of a job goes into the browser code the Mac names', async () => {
+	const { browserJobOf } = await import('../cell/receiver/main.mjs');
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cell-browser-'));
+	const file = path.join(dir, 'stub.mjs');
+	fs.writeFileSync(file, 'export const startBrowserJob = async o => ({ ok: true, got: o.signal });\n');
+	const signal = AbortSignal.abort();
+	const r = await browserJobOf({ CELL_BROWSER: '{"app":"x"}', CELL_BROWSER_MODULE: file, HOME: dir })({ request: { run: 'r' }, signal });
+	assert.equal(r.got, signal);
+	fs.rmSync(dir, { recursive: true, force: true });
+});
+
 // Live, 2026-12-30: a stop of the job service blocked all new work until its last job ended, and its replacement failed on the port.
 const shortFolder = t => {
 	const root = os.tmpdir().length <= 40 || !fs.existsSync('/tmp') ? os.tmpdir() : '/tmp';

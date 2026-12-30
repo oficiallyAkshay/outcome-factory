@@ -16,3 +16,4 @@ tests/ask-classes.test.mjs # starts a stand-in limiter process (tests/fixtures/l
 tests/outgoing-guard.test.mjs # starts a stand-in limiter process (tests/fixtures/limiter-stub.mjs) that ends with the process
 tests/protected-push.test.mjs # starts a stand-in limiter process (tests/fixtures/limiter-stub.mjs) that ends with the process
 tests/screen-take-out-history.test.mjs # starts a stand-in limiter process (tests/fixtures/limiter-stub.mjs) that ends with the process
+tests/job-browser.test.mjs # starts real hidden Chrome for Testing browsers on throwaway folders and a stand-in app on 127.0.0.1

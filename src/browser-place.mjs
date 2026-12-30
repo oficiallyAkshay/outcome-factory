@@ -10,7 +10,8 @@ export const ENGINE_MAC = 'engine Mac', OTHER_MAC = 'other Mac'; // the names th
 export const BROWSER_REFUSED = /\bbrowser-(?:signed-out|keychain|down): /;
 
 // `far`: the run is placed on the other machine (adapters/hosts.mjs isFar; this file stays free of the registry, which the installed browser module has no files for).
-// The variable the job command turns into the `browser` field of the job (cell/client.mjs): only a run on the other Mac that needs the browser has one.
+// The variable the job command turns into the `browser` field of the job (cell/client.mjs): only a run that goes away and needs the browser has one.
+// The other Mac starts its own browser for it; a Railway cell holds none and refuses the job before its checkout.
 // `apps`: the settings of the apps the ticket names, as this engine holds them, so an app that Mac's own settings lack is checked and opened
 // there like any other (an unknown app was once left out with no word, and the step found a sign-in page).
 export const browserJobVars = ({ far, needs, run, ticket, body, apps }) => {

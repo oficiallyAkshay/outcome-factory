@@ -100,7 +100,7 @@ import { reportsMissing } from '../src/report.mjs';
 import { raiseInstructionAlarms, checkInstructions } from '../src/instructions.mjs';
 import { privateWords, screenHistory, screenState } from '../src/screen.mjs';
 import { exec, runTree } from '../adapters/exec.mjs';
-import { checkBrowser, reapBrowser, tabCloser, lookAt, startupCleanup, watchBrowser, healthTools, checkSite, startedEnv, cookieSource, cleanupRun, noteRun, startsFile, logLook } from '../src/signed-in-browser.mjs';
+import { checkBrowser, reapBrowser, tabCloser, lookAt, startupCleanup, watchBrowser, healthTools, checkSite, startedEnv, cookieSource, cleanupRun, noteRun, startsFile, logLook, sweepJobBrowsers } from '../src/signed-in-browser.mjs';
 import { chromePath } from '../scripts/chrome.mjs';
 import { readSite } from '../src/browser-live-check.mjs';
 import { runHealth, healthLine, plantedLooks, PLANT_EVERY_MS } from '../src/browser-health.mjs';
@@ -334,9 +334,9 @@ async function startFront({ db, token, web, port, api = {}, keepSocket = false, 
       child.once('exit', () => { clearTimeout(t); no(new Error('exited')); });
       child.send({ socket, token, db: resolve(db), web, port, api });
     }).catch(e => { try { child.kill(); } catch {} throw e; });
-    // A reading of the live sample is kept one by one. A bad one restarts the front process with one alarm; the keeper starts it again,
-    // and the change stays on.
-    child.on('message', m => { if (m?.reading && guard) keepReading({ guard, alarm, kill: () => child.kill(), judged: () => guard.active('changes') }, m.reading); });
+    // A reading of the live sample is kept one by one. A bad one raises one alarm and stops the kept ticket list only;
+    // the front process and the change stay on.
+    child.on('message', m => { if (m?.reading && guard) keepReading({ guard, alarm, judged: () => guard.active('changes') }, m.reading); });
     return { child, socket, port: bound };
   } catch (e) { console.error(`front process: ${e.message}`); return null; }
 }
@@ -835,7 +835,8 @@ const commands = {
     const holding = { has: id => { try { return b.db.openRuns().some(r => String(id).startsWith(r.id)); } catch { return true; } } };
     startupCleanup(b.cfg.adapters?.agent?.browser, { running: holding, stateDir: dirname(b.cfg.db) }).catch(e => console.error(`browser start clean-up: ${e.message}`));
     const watched = {};
-    sched.interval(() => { reapBrowser(b.cfg.adapters?.agent?.browser).catch(e => console.error(`browser: ${e.message}`)); closeTabs(); watchBrowser(b.cfg.adapters?.agent?.browser, watched).catch(e => console.error(`browser: ${e.message}`)); }, 60_000).unref(); // the browser the engine started: ended once no run has used it for a while, and the tabs jobs left open closed
+    const sweepJobs = serial(e => console.error(`browser sweep: ${e.message}`))(() => sweepJobBrowsers(b.cfg.adapters?.agent?.browser, { stateDir: dirname(b.cfg.db) })); // a job process that died leaves its browser
+    sched.interval(() => { reapBrowser(b.cfg.adapters?.agent?.browser).catch(e => console.error(`browser: ${e.message}`)); closeTabs(); watchBrowser(b.cfg.adapters?.agent?.browser, watched).catch(e => console.error(`browser: ${e.message}`)); sweepJobs(); }, 60_000).unref(); // the browser the engine started: ended once no run has used it for a while, and the tabs jobs left open closed
     // Each hour while the worker's browser runs: the quiet checks, one line in browser-starts.jsonl, and an end plus the alarm when one fails.
     sched.interval(async () => { try { await lookAt(b.cfg.adapters?.agent?.browser ?? {}, 'hourly', { deps: { stateDir: dirname(b.cfg.db) } }); } catch (e) { if (e?.browserDown) fault(b.db, 'browser', e); else console.error(`browser: ${e.message}`); } }, 60 * 60_000).unref();
     // The routine check of the hidden browser (src/browser-health.mjs): each hour and once after an engine update or a new Chrome for Testing, at

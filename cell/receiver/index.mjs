@@ -457,6 +457,14 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 		const fail = (reason, status = 200) => ({ status, body: { jobId: id, exitCode: 1, reason } });
 		let work = null, given = {}, answer, stoppedMain = false, browserRun = null, browserLines = [];
 		try {
+			// A job that names the signed-in browser gets its own from this machine (src/receiver-browser.mjs), before anything else: a machine that
+			// cannot serve it (a Railway cell holds no browser) refuses in about a second, with no key read, checkout or agent, and the engine sends
+			// the run to the next place, asking no one. A browser that started is ended by the `finally` below however the job ends.
+			if (body.browser && browserJob) {
+				browserRun = await browserJob({ request: body.browser, signal });
+				// A job cancelled while it waited is not a refusal: the run goes to no other place.
+				if (!browserRun.ok) return fail(signal.aborted ? 'cancelled before it started' : `${browserRun.code}: ${browserRun.reason}`);
+			}
 			if (job.address) {
 				work = await checkouts.prepare({ jobId: id, address: job.address, branch: body.branch, listFile, limiterOff: limiterOff(body), step: text => { addStep(job, text); wake(job); } });
 				if (work.error) { const error = redact(work.error, job.secrets), { code } = work; work = null; return { status: 422, body: { jobId: id, error, ...(code && { code }) } }; }
@@ -466,12 +474,6 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 			let why = null;
 			given = await Promise.resolve(keys?.all ? keys.all() : {}).then(jobKeys, e => { why = String(e?.message ?? e); return null; });
 			if (!given) { given = {}; return fail(`the keys could not be read: ${why}`); }
-			// A job that names the signed-in browser gets its tab from the worker browser of this Mac (src/receiver-browser.mjs): a refusal fails the job
-			// here, and the engine sends the run to its own Mac, asking no one.
-			if (body.browser && browserJob) {
-				browserRun = await browserJob({ request: body.browser });
-				if (!browserRun.ok) return fail(`${browserRun.code}: ${browserRun.reason}`);
-			}
 			job.secrets.push(...Object.values(given), ...(body.limiter?.token ? [body.limiter.token] : []), ...(engineEnv(env).OF_ENGINE_TOKEN ? [env.CELL_ENGINE_TOKEN] : []));
 			const childEnv = { ...jobEnv(env), ...given, ...(work?.env ?? {}), ...limiterEnv(body), ...engineEnv(env), ...boardEnv(env), ...(browserRun?.env ?? {}), CELL_SECRET_NAMES: Object.keys(given).join(' '), CELL_JOB_SETTINGS: settingsFile(job),
 				OF_CAPTURE: CAPTURE_SCRIPT };
@@ -537,7 +539,7 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 				clearInterval(reading);
 				readSteps(job);
 				read = lentDone?.() ?? {};
-				if (browserRun?.ok) browserLines = await browserRun.finish({ keys: Object.keys(given).length > 0 });
+				if (browserRun?.ok) { browserLines = await browserRun.finish({ keys: Object.keys(given).length > 0 }); browserRun = null; }
 				// A script the job put in the background would run on for hours, with no one to read its result, and keep the machine full.
 				const left = await endLeft(`CELL_JOB_SETTINGS=${childEnv.CELL_JOB_SETTINGS}`, { env, graceMs: Math.min(2000, killGraceMs) }).catch(() => 0);
 				if (left) log(`job ${id} left ${left} processes running: ended`);
@@ -548,6 +550,8 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 		} catch (e) {
 			return fail(`the job could not be run: ${redact(e?.message ?? e, job.secrets).slice(0, 200)}`);
 		} finally {
+			// A job that ended before its agent (a failed checkout, unreadable keys, a cancel) still ends the browser it started.
+			if (browserRun?.ok) await browserRun.finish({ keys: false }).catch(() => {});
 			if (work) job.finish = () => work.finish({ stopped: signal.aborted || /timed out$/.test(answer?.reason ?? ''), exitCode: answer?.exitCode ?? 1, keys: given });
 		}
 	}
