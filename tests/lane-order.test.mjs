@@ -82,7 +82,13 @@ test('PUT /api/lanes/order refuses an unknown, missing or repeated id with the r
     ]) {
       const r = await put(base, body);
       assert.equal(r.status, 400, JSON.stringify(body));
-      assert.match((await r.json()).error, why);
+      const err = await r.json();
+      assert.match(err.error, why);
+      if (Array.isArray(body) && body.every(x => typeof x === 'string')) {
+        assert.equal(err.code, 'lane_order_refused');
+        assert.deepEqual(err.details.order, ['Engine', 'App', 'Site', 'rest'], 'the refusal carries the stored order for the window to show');
+        assert.ok(err.details.problems.length);
+      }
     }
     assert.equal(JSON.parse(readFileSync(file, 'utf8')).laneOrder, undefined);
     assert.deepEqual(await ids(base), ['Engine', 'App', 'Site', 'rest']);

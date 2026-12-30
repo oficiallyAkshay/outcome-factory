@@ -1572,7 +1572,12 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     // lane field stays.
     { method: 'PUT', path: '/api/lanes/order', handler: async ({ req, res }) => {
       if (!configFile) throw httpError(409, 'no config file');
-      order = saveLaneOrder(configFile, await body(req));
+      const ids = await body(req);
+      // A refused save names why and carries the stored order, which the window shows in place of its own (as a layout refusal does).
+      try { order = saveLaneOrder(configFile, ids); } catch (e) {
+        if (e?.status === 400) throw httpError(400, e.message, { code: 'lane_order_refused', details: { problems: e.details ?? [e.message], order: listed(L.lanes, order).map(l => l.id) } });
+        throw e;
+      }
       L = { ...L, lanes: ranked(L.lanes, order) }; // the forecast reads it now; the config reload brings it to the scheduler
       watcher.config();
       json(res, 200, laneView());
