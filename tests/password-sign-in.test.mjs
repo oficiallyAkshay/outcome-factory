@@ -4,7 +4,8 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -248,6 +249,43 @@ test('the claim is written as in use before the password is typed; with no state
   const none = rig(s);
   const out = await browserPassword(none.browser, 'example', { ...none.deps, stateDir: undefined, readLogin: LOGIN });
   assert.equal(out.ok, false); assert.match(out.reason, /state folder/);
+});
+
+test('a typed password with the result "failed" holds the item for an hour; one that was never typed holds nothing', async t => {
+  const s = await site(t, 'one');
+  const r = rig(s);
+  r.browser.apps.example = { ...s.settings, signedIn: 'NEVER-SHOWN' }; // the site takes the password and never shows the mark
+  const fresh = (over = {}) => ({ ...r.deps, readLogin: LOGIN, drive: async () => ({ driver: { ...httpDriver(), ...over }, close: async () => {} }) });
+  const sent = () => s.posts.filter(p => p[0] === '/session').length;
+  assert.equal((await browserPassword(r.browser, 'example', fresh({ open: async () => { throw new Error('no page'); } }))).why, 'failed');
+  assert.equal((await browserPassword(r.browser, 'example', fresh())).why, 'failed');
+  assert.equal(sent(), 1, 'a try that typed nothing held nothing');
+  const again = await browserPassword(r.browser, 'example', fresh());
+  assert.equal(again.why, 'failed'); assert.match(again.reason, /after an hour/);
+  assert.equal(sent(), 1, 'the password was not sent again');
+  const held = holds(r.deps.stateDir).map(x => JSON.parse(x)).find(x => x.reason === 'failed');
+  assert.ok(held.until - Date.now() > 3_500_000 && held.until - Date.now() <= 3_600_000, String(held.until));
+});
+
+test('a hold that does not read rests the item for an hour from when it was written, and never spins', () => {
+  const dir = root(), item = 'Stand-in broken hold', folder = join(dir, 'sign-in-holds');
+  const file = join(folder, `${createHash('sha1').update(item).digest('hex').slice(0, 16)}.1.json`);
+  const app = { address: 'http://127.0.0.1:1', signedIn: 'x', password: { item, hosts: ['127.0.0.1'] } };
+  const code = `import { browserPassword } from ${JSON.stringify(new URL('../src/sign-in-live.mjs', import.meta.url).href)};
+    const r = await browserPassword({ profileDir: '~/x/profile', apps: { example: ${JSON.stringify(app)} } }, 'example', { stateDir: ${JSON.stringify(dir)}, start: async () => ({ ok: true, cdpUrl: 'x' }), keeper: async () => ({}), order: async () => ({}),
+      drive: async () => { throw new Error('no tab'); }, readLogin: async () => ({ username: 'made-up', password: 'made-up', version: 1 }) });
+    process.stdout.write(r.reason);`;
+  // Another process, so a loop that never ends fails the test instead of holding it.
+  const run = () => spawnSync(process.execPath, ['--input-type=module', '-e', code], { encoding: 'utf8', timeout: 20_000 }).stdout;
+  for (const text of ['', '{"item":']) {
+    rmSync(folder, { recursive: true, force: true });
+    mkdirSync(folder);
+    writeFileSync(file, text);
+    assert.match(run(), /tries it again after an hour/, JSON.stringify(text));
+    const old = new Date(Date.now() - 2 * 3_600_000);
+    utimesSync(file, old, old);
+    assert.match(run(), /could not be opened/, `${JSON.stringify(text)}, an hour later`);
+  }
 });
 
 test('an app with no item says which to add and starts no browser; an item titled like a variable name is refused', async t => {

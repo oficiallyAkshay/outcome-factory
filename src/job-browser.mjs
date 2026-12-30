@@ -20,6 +20,7 @@ export { jobBrowser, sweepJobBrowsers } from './signed-in-browser.mjs'; // the f
 export const JOB_BROWSERS = 3; // on one machine at once
 export const PLACE_WAIT_MS = 10 * 60_000;
 export const RESTARTS = 5; // that worked, in one job
+export const SIGN_IN_REFUSALS = 2; // of restarts in one job, then none: each proof of a signed-out app tries the sign-ins again
 export const RETRY_WAIT_MS = [5_000, 15_000, 30_000, 60_000]; // after each failed try in a row; the last for every one after it
 const REFUSALS = { 'signed-out': 'browser-signed-out', keychain: 'browser-keychain', down: 'browser-down', 'import-failed': 'browser-down' };
 const WHY = { 'signed-out': 'it is still signed out', keychain: 'the keychain did not give the key to the cookies', down: 'its check page did not load', 'import-failed': 'the cookie import failed' };
@@ -167,9 +168,9 @@ export async function openJobBrowser({ browser, request, body = request?.body ??
     if (first?.keeper?.pid) {
       const wanted = { relayPort: first.keeper.relay, key: new URL(address).pathname.slice(1) };
       // A start that did not work is tried again after a longer wait each time (a site that is down for a while must not use the job's browser up);
-      // only the restarts that worked count towards RESTARTS.
+      // only the restarts that worked count towards RESTARTS. A sign-in that is refused is another matter: see SIGN_IN_REFUSALS.
       const waits = deps.retryMs ?? RETRY_WAIT_MS;
-      let state = {}, restarts = 0, failed = 0, next = 0, lost = false;
+      let state = {}, restarts = 0, refusals = 0, failed = 0, next = 0, lost = false;
       const look = async () => {
         if (lost && Date.now() < next) return;
         const why = lost ? 'the start before did not work' : await ailing(job, state, { home, now: deps.now, frozenMs: deps.frozenMs });
@@ -179,14 +180,21 @@ export async function openJobBrowser({ browser, request, body = request?.body ??
         try {
           await endNow(job, { home, limit: 1000 });
           if (over) return;
-          const again = await boot({ ...wanted, beforeRegister: async () => { const still = await prove(); if (still) throw new Error(still.reason); } });
+          const again = await boot({ ...wanted, beforeRegister: async () => {
+            const still = await prove();
+            if (!still) return;
+            if (still.code !== 'browser-down') refusals++; // signed out, or the keychain
+            throw new Error(still.reason);
+          } });
           if (again.OF_BROWSER_CDP !== address) throw new Error('it came back at another address');
         } catch (e) { fault = String(e?.message ?? e).slice(0, 200); }
         lost = !!fault;
         if (lost) next = Date.now() + waits[Math.min(failed++, waits.length - 1)];
         else { restarts++; failed = 0; }
         state = {};
-        logLook(startsFile({ stateDir, browser: job, home }), { id, when: 'restart', quiet: !fault, why: fault ? `${why}; not back: ${fault}` : why, owned: null });
+        const stop = refusals >= SIGN_IN_REFUSALS;
+        if (stop) clearInterval(timer);
+        logLook(startsFile({ stateDir, browser: job, home }), { id, when: 'restart', quiet: !fault, why: fault ? `${why}; not back: ${fault}${stop ? `; no more restarts after ${refusals} sign-in refusals` : ''}` : why, owned: null });
       };
       timer = setInterval(() => { busy ??= look().catch(() => {}).finally(() => { busy = null; }); }, deps.everyMs ?? 1000);
       timer.unref?.();

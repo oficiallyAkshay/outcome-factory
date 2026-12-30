@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, readFileSync, existsSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, dirname } from 'node:path';
 import { open } from '../src/db.mjs';
 import { resolvePolicy } from '../src/policy.mjs';
 import { buildEngine } from '../src/engine.mjs';
@@ -28,10 +28,13 @@ async function engineMac(t) {
     startedEnv: async (_b, deps, opts) => { starts.push({ deps, opts }); return opts.need ? { OF_BROWSER_CDP: 'http://127.0.0.1:9444/key' } : {}; },
     lookAt: async () => ({}),
     // a keeper that answers the end order: a run end with no answer writes no line
-    cleanupRun: (b, info, o) => cleanupRun(b, info, { ...o, fetchImpl: async () => ({ ok: true, json: async () => ({ tabsLeft: 0, urls: [] }) }) }),
+    cleanupRun: async (b, info, o) => {
+      mkdirSync(dirname(recordFile(b)), { recursive: true });
+      writeFileSync(recordFile(b), JSON.stringify({ pid: process.pid, at: 1, used: 1, keeper: { control: 1, token: 'made-up' } }));
+      try { return await cleanupRun(b, info, { ...o, fetchImpl: async () => ({ ok: true, json: async () => ({ tabsLeft: 0, urls: [] }) }) }); }
+      finally { rmSync(recordFile(b), { force: true }); }
+    },
   };
-  mkdirSync(root, { recursive: true });
-  writeFileSync(recordFile(browser), JSON.stringify({ pid: process.pid, at: 1, used: 1, keeper: { control: 1, token: 'made-up' } }));
   const cfg = { db: join(state, 'engine.db'), adapters: { agent: { preset: 'codex', cmd: process.execPath, args: ['-e', show], browser } }, runbooks: {}, workflows: {}, base: process.cwd(), policy: resolvePolicy({ recheckMinutes: 1 }) };
   const db = open(':memory:');
   const { adapters } = await buildEngine(cfg, { db, browserDeps });

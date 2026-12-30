@@ -4,7 +4,7 @@
 // planted case each hour (bin/of.mjs). docs/reference/browser.md, "Sign-in check".
 import { createServer, request } from 'node:http';
 import { createHash, randomBytes } from 'node:crypto';
-import { linkSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { linkSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createGate, askSignIn, closeSignIn, importOrThrow, signInCause, googleCause, KEYCHAIN_CAUSE, questionFor, HOUR_MS } from './sign-in.mjs';
 import { holdsNoWork } from './stage.mjs';
@@ -12,7 +12,7 @@ import { signInWithPassword, noItem } from './password-sign-in.mjs';
 import { connectKeys, isKey, loginOf } from '../cell/receiver/keys.mjs';
 import { remember } from './secrets.mjs';
 import { appsOf, ensureBrowser, ensureKeeper, endWorker, hostsOf, workerOf, workerDir, browserTmp, chromeFolder } from './signed-in-browser.mjs';
-import { importCookies, importState, readCookies } from './cookie-import.mjs';
+import { importCookies, importState, importHeld, keychainAnswered, readCookies } from './cookie-import.mjs';
 import { signInWithGoogle, GOOGLE_HOST } from './google-sign-in.mjs';
 import { keeperOrder } from './keeper.mjs';
 import { tabDriver } from './google-tab.mjs';
@@ -105,7 +105,7 @@ export async function vaultLogin(title, { env = process.env, fetchImpl = fetch }
 const HOLDS_DIR = 'sign-in-holds';
 const IN_USE = 'in use';
 const DAY_MS = 24 * HOUR_MS;
-const HOLD_WHY = { 'wrong-password': Infinity, code: HOUR_MS, captcha: HOUR_MS };
+const HOLD_WHY = { 'wrong-password': Infinity, code: HOUR_MS, captcha: HOUR_MS, failed: HOUR_MS }; // 'failed': only once the password was typed
 
 // { held: <the hold that stands> } | { release(why) }. `version`: of the item; a changed item holds nothing of the old one.
 function claimHold(stateDir, item, version, now) {
@@ -117,7 +117,14 @@ function claimHold(stateDir, item, version, now) {
   for (;;) {
     const top = Math.max(0, ...turns()), mine = top + 1;
     let was = null;
-    try { if (top) was = JSON.parse(readFileSync(at(top), 'utf8')); } catch { continue; } // an older one, removed while it was read
+    try { if (top) was = JSON.parse(readFileSync(at(top), 'utf8')); }
+    catch (e) {
+      if (e.code === 'ENOENT') continue; // an older one, removed while it was read
+      // One that does not read (a power cut) rests the item for an hour from when it was written.
+      let since;
+      try { since = statSync(at(top)).mtimeMs; } catch (gone) { if (gone.code === 'ENOENT') continue; throw gone; }
+      was = { version, reason: 'failed', until: since + HOUR_MS };
+    }
     if (was?.reason && was.version === version && (was.until == null || now() < was.until)) return { held: was };
     // A process that dies with its claim leaves the item resting for an hour: nobody knows what the site answered.
     const tmp = draft({ item, version, reason: IN_USE, until: now() + HOUR_MS });
@@ -146,7 +153,7 @@ async function typeItem({ app, settings, password, hosts, cdpUrl, drive, readLog
   // Every job gets the items whose title is a variable name as keys, so a login never has such a title.
   if (isKey(item)) return { ok: false, why: 'no-item', reason: `the title of the item "${item}" is a variable name, so each job gets it as a key: give the item a normal title` };
   if (!stateDir) return { ok: false, why: 'failed', reason: `no state folder is set to record the use of the item "${item}", so nothing is typed` };
-  let got = null, unread = null, claim = null, stopped = null, tab;
+  let got = null, unread = null, claim = null, stopped = null, typed = false, tab;
   try { got = await readLogin(item); } catch (e) { unread = e; }
   remember(got?.password);
   try {
@@ -167,8 +174,17 @@ async function typeItem({ app, settings, password, hosts, cdpUrl, drive, readLog
       return fresh;
     };
     tab = await drive(cdpUrl, { address: settings.signInAddress || settings.address, hosts });
-    const r = await signInWithPassword({ app, settings, password, driver: tab.driver, login, signedIn: signedIn(tab.driver), ...(waitMs === undefined ? {} : { waitMs }) });
-    if (!r.ok && HOLD_WHY[r.why]) stopped = r.why;
+    const driver = { ...tab.driver, fill: async (kind, ...a) => {
+      if (kind !== 'password') return tab.driver.fill(kind, ...a);
+      const before = typed;
+      typed = true; // a fill that gives no answer may have typed it
+      const ok = await tab.driver.fill(kind, ...a);
+      typed = before || !!ok;
+      return ok;
+    } };
+    const r = await signInWithPassword({ app, settings, password, driver, login, signedIn: signedIn(tab.driver), ...(waitMs === undefined ? {} : { waitMs }) });
+    // A password the site took with no sign-in after it is not typed again at once: a site locks an account after too many.
+    if (!r.ok && HOLD_WHY[r.why] && (r.why !== 'failed' || typed)) stopped = r.why;
     return r;
   } catch { return { ok: false, why: 'failed', reason: 'the sign-in tab could not be opened' }; }
   finally {
@@ -241,7 +257,7 @@ async function googleSignIn(browser, app, { stateDir, start = ensureBrowser, kee
     load: async () => {
       // After a refused keychain read the import asks nothing more for an hour (src/cookie-import.mjs): this read of the same file keeps to that.
       const last = stateDir ? importState(stateDir) : null;
-      if (last?.prompt && Date.now() - last.at < HOUR_MS) throw new Error('the keychain did not give the key to the Google login');
+      if (importHeld(last, Date.now())) throw new Error('the keychain did not give the key to the Google login');
       const all = (await read({ profileDir: chromeFolder(browser), from: browser.from, copyDir: browserTmp(browser) })).filter(c => GOOGLE_SITES.some(s => String(c.domain).replace(/^\./, '').endsWith(s)));
       if (!all.some(c => SESSION.test(c.name))) throw Object.assign(new Error('no Google login in the profile'), { googleOut: true });
       await order(k, 'cookies', { cookies: all });
@@ -251,7 +267,7 @@ async function googleSignIn(browser, app, { stateDir, start = ensureBrowser, kee
   const attempt = async source => {
     let tab, out;
     try {
-      tab = await drive(r.cdpUrl, settings);
+      tab = await drive(r.cdpUrl, { ...settings, hosts: signInHosts });
       out = await signInWithGoogle({ app, settings, driver: tab.driver, google: source, signedIn: s => String(s.text ?? '').includes(settings.signedIn), closeTab: async () => { const t = tab; tab = null; await t?.close(); }, ...(waitMs === undefined ? {} : { waitMs }) });
     } catch (e) {
       // The tab could not be opened: nothing ran, but the login may be loaded, so it is taken out here.
@@ -263,7 +279,7 @@ async function googleSignIn(browser, app, { stateDir, start = ensureBrowser, kee
   };
   // The chooser, the consent and the answer to the app can be posts: the engine's own tab may post to Google's sign-in host and the app's, for
   // the time of the sign-in only.
-  const signInHosts = [GOOGLE_HOST, ...hostOfAddress(settings.signInAddress || settings.address)];
+  const signInHosts = hostsAround(browser, app, [GOOGLE_HOST]);
   let out = await posting(k, order, browser, signInHosts, () => attempt(google));
   // Signed out of Google, and the app signs in only through Google: the engine signs in to Google itself, then presses the button once more.
   if (out.why === 'google-signed-out' && !out.stuck && !settings.password) {
@@ -345,6 +361,17 @@ export function liveSignIn({ db, browser = {}, stateDir, now = Date.now, load, r
   const alarm = (key, text) => { try { signInAlarm(db, key, text); } catch { /* an alarm never stops a run */ } };
   const clear = key => { try { if (db.alarms().some(a => a.key === key)) db.clearAlarm(key); } catch { /* an alarm never stops a run */ } };
   const known = new Map(); // app -> { ticket, round }: the question this check made, or took up again after a restart
+  // The keychain question this database has open, kept until it is answered: the owner's answer lifts the hold of the import once, so the
+  // next one reads the keychain at once. Kept in the database, so an engine that started again reads the answer too.
+  const KEYCHAIN_OPEN = 'sign-in-keychain-question';
+  function lookKeychain() {
+    const was = db.kv(KEYCHAIN_OPEN), q = open().find(o => o.key === KEYCHAIN_CAUSE.key), is = q ? JSON.stringify([q.ticket, q.round]) : '';
+    if (was && was !== is) {
+      const [ticket, round] = JSON.parse(was), said = db.entries(ticket, 'answer').find(x => x.round === round)?.body;
+      if (dir && said && said.by !== 'engine' && said.choice !== SKIP_LABEL) keychainAnswered(dir);
+    }
+    db.kv(KEYCHAIN_OPEN, is);
+  }
   // The apps are read at each look, so a settings change applies with no restart.
   // The look and the repair steps of this Mac.
   const looks = {
@@ -362,6 +389,7 @@ export function liveSignIn({ db, browser = {}, stateDir, now = Date.now, load, r
       const r = askSignIn(db, o.ticket, o.cause, { waiting: o.waiting, cannotShare: o.cannotShare, tried: o.tried, pick: o.pick });
       if (r.asked) known.set(o.app, { ticket: o.ticket, round: r.asked });
       else if (!known.has(o.app)) known.set(o.app, { ticket: r.joins.ticket, round: r.joins.round });
+      lookKeychain();
       return { joined: !!r.joins };
     },
     close: ({ app }) => {
@@ -399,6 +427,7 @@ export function liveSignIn({ db, browser = {}, stateDir, now = Date.now, load, r
   // ticket, so the job tries again later. `elsewhere`: the other Mac is still to be tried, so nobody is asked yet.
   function refused({ run, step, ticket, app, code, tried = null, reason = '', elsewhere }) {
     if (elsewhere) return elsewhere();
+    lookKeychain();
     const wait = waits(run, step, app), keychain = code === 'browser-keychain';
     if (db.kv(`sign-in-skip:${app}`)) return wait({ until: time(db.now() + HOUR_MS), signIn: app });
     const q = db.openQuestion(ticket.id), c = q && storedCause(db, ticket.id, q);
@@ -407,6 +436,7 @@ export function liveSignIn({ db, browser = {}, stateDir, now = Date.now, load, r
     const r = askSignIn(db, ticket.id, keychain ? KEYCHAIN_CAUSE : signInCause(app), { tried: tried?.length ? tried : [{ step: 'The browser of the job', reason }] });
     const at = r.joins ?? { ticket: ticket.id, round: r.asked };
     if (r.asked) db.kv(ofJob(at.ticket, at.round), '1');
+    lookKeychain();
     if (gate.resume(app, { tickets: [ticket.id], keychain })) known.set(app, { ticket: at.ticket, round: at.round });
     return wait(r.joins ? { joins: at, until: question(at.ticket, at.round) } : { asked: at.round, until: question(at.ticket, at.round) });
   }
@@ -414,6 +444,7 @@ export function liveSignIn({ db, browser = {}, stateDir, now = Date.now, load, r
   // Before the agent of a run starts. null: start it. Else the error to throw: the step waits (signedOut: true, no failed try) or tries again later.
   // `elsewhere`: given while the other Mac is still to be tried; it gives the error that sends the run there.
   async function start({ run, step, ticket, elsewhere }) {
+    lookKeychain();
     if (elsewhere) for (const app of namesOf(ticket)) {
       if (db.kv(`sign-in-skip:${app}`)) continue;
       const r = await quiet.before(app, ticket.id);
@@ -442,6 +473,7 @@ export function liveSignIn({ db, browser = {}, stateDir, now = Date.now, load, r
   // Each minute: a question that was answered looks at once (a "skip" holds the app); an open one looks again each hour.
   async function tick() {
     if (!Object.keys(apps()).length) return [];
+    lookKeychain();
     resume();
     const out = [];
     for (const app of Object.keys(apps())) {

@@ -329,3 +329,48 @@ test('the hourly check closing the shared browser does not refuse a job, which p
   assert.ok(j.ok, j.reason);
   assert.match(await pageText(j.env.OF_BROWSER_CDP, r.address), /Welcome back/);
 });
+
+test('after 2 sign-in refusals a job starts its browser no more, so no sign-in step is tried again and again', { skip }, async t => {
+  const r = await rig(t);
+  let out = false, boots = 0, tried = 0;
+  const real = r.deps().startedEnv;
+  const j = await r.open('T-15#1', {
+    everyMs: 50, retryMs: [50],
+    startedEnv: (...a) => { boots++; return real(...a); },
+    load: (job, app) => (out ? Promise.resolve({ status: 200, text: 'Please sign in' }) : browserLoad(job, app, { stateDir: r.stateDir })),
+    password: async () => { tried++; return { ok: false, why: 'failed', reason: 'no mark' }; },
+  });
+  assert.ok(j.ok, j.reason);
+  out = true;
+  process.kill(recordOf(j.browser).pid, 'SIGKILL');
+  await until(async () => restarts(r.stateDir)[1], 'two refused restarts');
+  await sleep(1500);
+  assert.deepEqual([boots, tried, restarts(r.stateDir).length], [3, 2, 2]);
+  assert.match(restarts(r.stateDir)[1].why, /no more restarts/);
+});
+
+test('a job makes its own item once, also after its browser restarts, and the same run in a new job makes it again', { skip }, async t => {
+  const r = await rig(t);
+  r.browser.apps.shop.ownItem = { make: { method: 'POST', path: '/orders' } };
+  const a = await r.open('T-16#1');
+  assert.ok(a.ok, a.reason);
+  assert.equal(await post(a, r.address), 200);
+  assert.equal(await post(a, r.address), 403);
+  process.kill(recordOf(a.browser).pid, 'SIGKILL');
+  assert.equal((await until(async () => restarts(r.stateDir)[0], 'a restart')).quiet, true);
+  assert.equal(await post(a, r.address), 403, 'after a restart');
+  assert.equal(r.posts.length, 1);
+  // The step starts again: the engine removed the first item with the job, so the new job makes its own.
+  await a.finish();
+  const again = await r.open('T-16#1');
+  assert.ok(again.ok, again.reason);
+  assert.equal(await post(again, r.address), 200, 'the same run in a new job');
+  assert.equal(await post(again, r.address), 403);
+  assert.equal(r.posts.length, 2);
+  // A make that cannot be written down does not go out.
+  const b = await r.open('T-17#1', {}, { ticket: 'T-17' });
+  assert.ok(b.ok, b.reason);
+  writeFileSync(join(dirname(b.browser.profileDir), 'own-made.jsonl'), 'not a count');
+  assert.equal(await post(b, r.address), 'failed');
+  assert.equal(r.posts.length, 2);
+});

@@ -85,6 +85,10 @@ export async function startKeeper({ ws, http, record = null, chromePid = null, d
   const tell = (runId, text) => { const list = refused.get(runId) ?? refused.set(runId, []).get(runId); if (!list.includes(text)) list.push(text); };
   const debugPort = Number(new URL(http).port);
   const own = new OwnItems({ file: items ?? (dir ? join(dir, 'own-items.json') : null) }), madeNow = new Set(); // `runId|app` of each own item a run began to make
+  // The same in a file beside the items, for a job's own browser: a keeper that starts again reads it, so the make request goes out once
+  // for the job. The file goes with the job's folder, so a step that starts again makes its item anew (the engine removed the first one).
+  const makes = items ? new FileCounts(join(dirname(items), 'own-made.jsonl')) : null, makeKey = (runId, app) => `${runId} ${app}`;
+  const made = (runId, app) => madeNow.has(`${runId}|${app}`) || (makes?.get(makeKey(runId, app)) ?? 0) > 0;
   let removal = null; // while an item is removed: { policy }
   let plant = null; // while a planted look runs: { policy, refusals: [text] }
   let signing = null; // while the engine signs an app in (src/sign-in-live.mjs): the rules of its own tabs
@@ -92,7 +96,7 @@ export async function startKeeper({ ws, http, record = null, chromePid = null, d
   const policyFor = runId => {
     if (!runId || runId === ENGINE) return removal ? removal.policy : plant ? plant.policy : signing ?? basePolicy;
     const p = policies.get(runId) ?? {};
-    return { ...p, debugPorts: [debugPort], own: app => ({ made: madeNow.has(`${runId}|${app}`), id: own.of(runId, app).id }), used: i => (tally && p.changes?.[i]?.times != null ? tally.get(changeKey(p.changes[i])) : counts.get(p.ticket ?? runId, i)) };
+    return { ...p, debugPorts: [debugPort], own: app => ({ made: made(runId, app), id: own.of(runId, app).id }), used: i => (tally && p.changes?.[i]?.times != null ? tally.get(changeKey(p.changes[i])) : counts.get(p.ticket ?? runId, i)) };
   };
   let guardFault = null;
   const guard = await startGuard(link, {
@@ -106,7 +110,13 @@ export async function startKeeper({ ws, http, record = null, chromePid = null, d
       if (id) own.record({ runId, app, id, address: p.apps[app].address ?? null, remove: item.remove ?? null });
     },
     onSent: ({ runId, change, own: what, app }) => {
-      if (what === 'make') { madeNow.add(`${runId}|${app}`); return; }
+      if (what === 'make') {
+        madeNow.add(`${runId}|${app}`);
+        if (!makes || makes.take(makeKey(runId, app), 1)) return;
+        const text = `refused: the request that makes the run's own item on ${app} was not sent: it went out already or cannot be written down`;
+        tell(runId, text);
+        throw new Error(text);
+      }
       const p = policies.get(runId), named = p?.changes?.[change];
       if (!tally || named?.times == null) { counts.take(p?.ticket ?? runId, change); return; }
       if (tally.take(changeKey(named), named.times)) return;

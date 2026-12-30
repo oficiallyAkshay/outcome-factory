@@ -73,18 +73,19 @@ test('browserGoogle loads the Google cookies, then the worker browser holds none
   const r = await browserGoogle({ apps: { example: APP }, profileDir: '~/x/profile' }, 'example', { stateDir: tmpdir(), start: async () => ({ ok: true, cdpUrl: 'http://127.0.0.1:1' }), keeper: async () => ({}), order, read, drive });
   assert.equal(r.ok, true);
   assert.deepEqual(orders, ['cookies', 'dropCookies', 'signIn', 'cookies', 'dropCookies', 'signIn'], 'the probe cookie is set and taken out first, then the login, inside the time the tab may post');
-  assert.deepEqual(hosts, [['accounts.google.com', 'app.example'], []], "Google's sign-in host and the app's own, closed after");
+  assert.deepEqual(hosts, [['app.example', 'accounts.google.com'], []], "Google's sign-in host and the app's own, closed after");
   assert.equal(held.length, 0, 'no Google cookie is left');
   assert.ok(t);
 });
 
 test('the time the tab may post is closed also when the sign-in tab fails', async () => {
-  const hosts = [];
+  const hosts = [], tabs = [];
   const order = async (_k, name, body) => { if (name === 'signIn') hosts.push(body.hosts); return { left: 0, dropped: 1 }; };
   const r = await browserGoogle({ apps: { example: { ...APP, signInAddress: 'https://id.app.example/enter' } }, profileDir: '~/x/profile' }, 'example', { stateDir: tmpdir(), start: async () => ({ ok: true, cdpUrl: 'x' }), keeper: async () => ({}), order,
-    read: async () => [{ name: 'SID', value: 'v', domain: '.google.com', path: '/' }], drive: async () => { throw new Error('no tab'); }, waitMs: 0 });
+    read: async () => [{ name: 'SID', value: 'v', domain: '.google.com', path: '/' }], drive: async (_u, s) => { tabs.push(s.hosts); throw new Error('no tab'); }, waitMs: 0 });
   assert.equal(r.ok, false);
-  assert.deepEqual(hosts, [['accounts.google.com', 'id.app.example'], []]);
+  assert.deepEqual(hosts, [['app.example', 'id.app.example', 'accounts.google.com'], []], 'the app and its sign-in page on another host');
+  assert.deepEqual(tabs, [['app.example', 'id.app.example', 'accounts.google.com']], 'the tab of the engine reaches them too');
 });
 
 test('a profile with no Google login gives google-signed-out', async () => {

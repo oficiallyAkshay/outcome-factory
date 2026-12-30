@@ -3,14 +3,16 @@
 // from the engine's timers. Stand-in app, made-up cookies and a fake clock only; the one server of the planted case is closed in the test.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, readFileSync, existsSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, readFileSync, existsSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { open } from '../src/db.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
 import { liveSignIn, signInTasks, plantedSignOut, PLANT_NAME } from '../src/sign-in-live.mjs';
 import { periodic } from '../src/intake.mjs';
-import { SIGNOUTS_FILE } from '../src/sign-in.mjs';
+import { SIGNOUTS_FILE, importOrThrow } from '../src/sign-in.mjs';
+import { importCookies } from '../src/cookie-import.mjs';
+import { answer } from '../src/questions.mjs';
 
 const result = text => `${JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: text, total_cost_usd: 0, usage: {} })}\n`;
 const BODY = apps => (apps ? `Do the work.\n\`\`\`browser\n${JSON.stringify({ apps })}\n\`\`\`\n` : 'Do the work.');
@@ -213,4 +215,32 @@ test('a job refused as signed out with another Mac still to try is sent there, n
   const e = r.signIn.refused({ run: 'r0', step: { id: 'make' }, ticket: r.tickets[0], app: 'example', code: 'browser-signed-out', reason: 'x', elsewhere: () => new Error('to the other Mac') });
   assert.equal(e.message, 'to the other Mac');
   assert.equal(r.db.openQuestionIds().length, 0);
+});
+
+test('the owner\'s answer to the keychain question lets the next import ask the keychain once more, also after an engine restart', async t => {
+  const r = rig(t);
+  const chrome = join(r.dir, 'owner-chrome');
+  mkdirSync(join(chrome, 'Default', 'Network'), { recursive: true });
+  writeFileSync(join(chrome, 'Default', 'Network', 'Cookies'), '');
+  let asked = 0;
+  const keyProvider = async () => { asked++; throw Object.assign(new Error('denied'), { refused: true }); };
+  const made = () => liveSignIn({ db: r.db, browser: BROWSER, stateDir: r.dir, now: () => r.clock.t, load: async () => ({ status: 200, text: 'Sign in please' }), google: null, password: null,
+    reimport: () => importOrThrow(importCookies, { profileDir: chrome, keyProvider, relay: { send: async () => ({ success: true }) }, only: ['127.0.0.1'], stateDir: r.dir, browsersDir: r.dir }) });
+  const start = (signIn, i) => signIn.start({ run: `r${i}`, step: { id: 'make' }, ticket: r.tickets[i] });
+  const approve = () => {
+    const [ticket] = r.db.openQuestionIds(), q = r.db.openQuestion(ticket);
+    assert.equal(q.body.cause.key, 'keychain');
+    assert.equal(answer(r.db, ticket, { round: q.round, choice: 'I have approved it', by: 'owner' }), true);
+  };
+  const signIn = made();
+  assert.equal((await start(signIn, 0)).signedOut, true);
+  assert.equal(asked, 1);
+  approve();
+  await signIn.tick();
+  assert.equal(asked, 2, 'the import after the answer reads the keychain, inside the hour of the refusal');
+  assert.equal((await start(signIn, 1)).signedOut, true);
+  assert.equal(asked, 2, 'refused again: the hour holds');
+  approve();
+  await start(made(), 2);
+  assert.equal(asked, 3, 'a new engine reads the answer too');
 });
