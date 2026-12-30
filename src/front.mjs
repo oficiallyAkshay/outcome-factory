@@ -26,6 +26,7 @@ const KEPT = /^\/api\/(tickets|questions|runs|lanes|next|stats|throughput|meters
 // One ticket (a read of a ticket by its id) is kept too, in its own small set, and sent only when its change number is not older than the
 // newest save this front passed on: a window that saved a ticket and reads it again never gets the answer from before.
 const KEPT_TICKET = /^\/api\/tickets\/[^/]+$/;
+// A ticket that holds a preview is read from the engine: the preview's state lives in the engine's memory and moves with no change in the database.
 const MAX_TICKETS = 40;
 // Open routes: no token needed (the engine decides the rest).
 const OPEN = /^\/api\/(version|blobs\/[^/]+|notes\/pictures\/[^/]+\/[^/]+)$/;
@@ -189,7 +190,7 @@ export function createFront({ socket, token, db = null, web = null, everyMs = 25
         const one = KEPT_TICKET.test(p);
         if (req.method === 'GET' && owner && !proxied && (KEPT.test(p) || one)) {
           const key = req.url, k = kept.get(key);
-          if (k && (!one || k.change >= saved)) { // ready: send the bytes now, however busy the engine is
+          if (k && (!one || (k.change >= saved && !k.body.includes('"preview"')))) { // ready: send the bytes now, however busy the engine is
             k.used = Date.now();
             res.writeHead(k.status, { ...k.headers, 'content-length': k.body.length, 'x-answered-by': 'front', ...awayHeaders() });
             return void res.end(k.body);
