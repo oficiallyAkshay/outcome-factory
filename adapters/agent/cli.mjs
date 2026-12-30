@@ -794,8 +794,8 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       const live = far && db?.sheetRows ? { ...far, has: farHas(db, far) } : far;
       const seen = via ? { ...live, has: { ...live.has, other: [LONG_RUN] } } : live, kindAt = via ? 'other' : kindOf(at);
       // The receiver of this machine has the machine's own limit, which is none; any other place stops a step at remoteSlots.timeoutMin.
-      const capMin = via ? null : far.timeoutMin;
-      const canSend = (!!via || awayHost(keptHost(at))) && !ownOnly && (capMin === null || limitMs(step) <= capMin * 60_000);
+      const capMin = via ? null : far?.timeoutMin;
+      const canSend = (!!via || awayHost(keptHost(at))) && !ownOnly && (capMin === null || limitMs(step) <= (capMin ?? 0) * 60_000);
       // The facts of the try a send opens (src/tries.mjs).
       const tryFacts = () => { try { return { run: runId, step: step.id ?? '', ticket: ticket?.id ?? null, needs: [...new Set([...repoNeeds, ...needsOf(db, ticket, far && { ...far, ...placeNeeds() })])], hash: inputsHash(db, ticket) }; } catch { return { run: runId, step: step.id ?? '', ticket: ticket?.id ?? null }; } };
       // The rule files the runbook names by their place on this machine (the pins folder): filled here and sent with the job
