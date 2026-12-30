@@ -21,8 +21,7 @@ try {
 // answer gets it, and a read after a change waits for a sum worked out after that change (one sum for all the reads that wait, never one
 // each). While the sum is being read the thread works the next one out at once after each change, so a read mostly meets a ready answer
 // or one that is half done. Never an answer older than the change the read came after.
-// The window's own ticket list read (500 rows from the start) is kept the same way: a list of that size is slow to build after each change.
-const SUMS = new Set(['/api/stats', '/api/cells', '/api/next', '/api/lanes', '/api/tickets?limit=500&offset=0']), WARM_MS = 10_000, WARM_EVERY_MS = 250, sums = new Map(), working = new Map(), lastRead = new Map();
+const SUMS = new Set(['/api/stats', '/api/cells', '/api/next', '/api/lanes']), WARM_MS = 10_000, WARM_EVERY_MS = 250, sums = new Map(), working = new Map(), lastRead = new Map();
 const version = () => db.raw.prepare('PRAGMA data_version').get().data_version;
 if (server) {
   const orig = server.listeners('request');
