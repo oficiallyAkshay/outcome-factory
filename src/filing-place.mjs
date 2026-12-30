@@ -28,6 +28,9 @@ const keyAt = lines => lines.map(l => /\\?\[([a-z0-9][a-z0-9-]*)\\?\]\s*$/i.exec
 //  - p.covered: [{ key, title, repo, id, why }] the tickets not filed; p.repeated: [{ planLine, line, text }] the lines not added;
 //  - p.nothing: no ticket of the plan is filed.
 // Throws when the board cannot be read.
+// The candidates of a shaped plan for the copy check: its tickets with their body and the line each serves.
+export const candsOf = p => p.tickets.map(t => ({ key: t.key, title: t.title, body: t.body, repo: t.repo, part: lineTitle(p.lines[(t.line ?? (t.lineKey ? keyAt(p.lines).indexOf(t.lineKey) + 1 : 0)) - 1] ?? '') }));
+
 export function placePlan(db, p, { home = null, key, round = null, owned = new Set(), parentJob = 'review' } = {}) {
   const lines = p.lines, keys = keyAt(lines);
   const had = home ? db.lines(home.id) : [];
@@ -36,7 +39,7 @@ export function placePlan(db, p, { home = null, key, round = null, owned = new S
   // Each plan line: the open line of home that says the same, if any.
   const same = lines.map((t, i) => open.find(l => sameFault(lineTitle(t), l.title) || (!!sigAt(i) && sigAt(i) === l.sig)) ?? null);
   const lineOf = t => (t.line != null ? t.line : t.lineKey && keys.includes(t.lineKey) ? keys.indexOf(t.lineKey) + 1 : null);
-  const found = copiesOf(db, p.tickets.map(t => ({ key: t.key, title: t.title, repo: t.repo })), { round, parentJob, keep: c => owned.has(`filing:${key}:${c.key}`) });
+  const found = copiesOf(db, candsOf(p), { round, parentJob, keep: c => owned.has(`filing:${key}:${c.key}`) });
   const covered = [], coveredBy = new Map();
   for (const { cand, copy } of found) if (copy) { covered.push({ key: cand.key, title: cand.title, repo: cand.repo, id: copy.id, by: copy.key ?? null }); coveredBy.set(cand.key, copy.id ?? copy.key); }
   const resolve = b => { let x = b; for (let n = 0; coveredBy.has(x) && n < 50; n++) x = coveredBy.get(x); return x; };

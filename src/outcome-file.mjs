@@ -19,7 +19,10 @@ import { writeProofs, writeReasons, reasonsOf, reasonKey } from './proof-write.m
 import { misplacedTickets, misplacedText } from './line-fit.mjs';
 import { candidatesFor, reuseRefusal, ancestorsOf, norm, planLeaves, readable, rootOf, filedKeys, isFiled, pathsOf } from './filing.mjs';
 import { withEngine } from './proof-typed.mjs';
-import { copyOf, copyPool, auditStart, copyRefusal } from './audit-copy.mjs';
+import { copyOf, copyPool, auditStart, copyRefusal, readCopies } from './audit-copy.mjs';
+
+// The engine's cheap model call for the copy check, or none (src/audit-copy.mjs readCopies).
+const completeOf = adapters => { const c = adapters?.agent?.complete; return c && (q => c.call(adapters.agent, q)); };
 
 export const FALLBACK_DONE = 'The problem described above no longer occurs, and a check proves it';
 const text = x => String(x ?? '').trim();
@@ -80,10 +83,12 @@ export async function fileTree(db, adapters, rules, { key, parent, plan, source 
   // the audit started) already covers is not filed, and the ticket that covers it is named in a note on the outcome. A board that cannot
   // be read files nothing.
   const parentJob = adapters.tracker?.parentJob ?? 'review', since = auditStart(db, parent);
-  const copyFor = c => { try { return copyOf({ title: c.title, repo: c.repo ?? null }, copyPool(db, { repo: c.repo ?? null, since, skip: [parent, source].filter(Boolean), parentJob })); } catch (e) { throw new Error(copyRefusal(e)); } };
+  const copyFor = c => { try { return copyOf(db, { title: c.title, body: c.body, repo: c.repo ?? null }, copyPool(db, { repo: c.repo ?? null, since, skip: [parent, source].filter(Boolean), parentJob })); } catch (e) { throw new Error(copyRefusal(e)); } };
   const rootOfCopy = id => { const t = db.ticket(id); return t?.outcome && t.outcome !== id ? t.outcome : t?.parent ?? id; };
   if (!into && !tree.reuse && !db.entries(parent, 'made').some(e => e.key === `${key}:outcome`)) {
-    const leaves = planLeaves(tree), found = leaves.map(copyFor);
+    const leaves = planLeaves(tree);
+    try { await readCopies(db, completeOf(adapters), leaves.map(c => ({ title: c.title, body: c.body, repo: c.repo ?? null })), { since, skip: [parent, source].filter(Boolean), parentJob }); } catch (e) { throw new Error(copyRefusal(e)); }
+    const found = leaves.map(copyFor);
     if (leaves.length && found.every(Boolean)) {
       for (const [i, f] of found.entries()) covered.push({ key: leaves[i].K, title: leaves[i].title, id: f.id });
       if (source) db.addEntry({ ticket: source, kind: 'note', key: `copy:${key}`, body: { text: `Not filed: every ticket of this plan is already covered: ${covered.map(x => `${x.id} ("${x.title}")`).join('; ')}.` } });
@@ -208,7 +213,11 @@ export async function filePicksUnder(db, adapters, rules, holder, leaves, { key,
     if (keys.length && keys.every(k => isFiled(filed, k, from.get(k)?.ticket ?? null, holder))) continue;
     // The copy check (src/audit-copy.mjs): a pick that a ticket of its repository already covers files nothing, and a note names that ticket.
     let copy;
-    try { copy = copyOf({ title: c.title, repo: text(c.repo) || null }, copyPool(db, { repo: text(c.repo) || null, since: auditStart(db, holder), skip: [holder], parentJob: adapters.tracker?.parentJob ?? 'review' })); } catch (e) { throw new Error(copyRefusal(e)); }
+    try {
+      const cand = { title: c.title, body: c.body, repo: text(c.repo) || null }, opt = { since: auditStart(db, holder), skip: [holder], parentJob: adapters.tracker?.parentJob ?? 'review' };
+      await readCopies(db, completeOf(adapters), [cand], opt);
+      copy = copyOf(db, cand, copyPool(db, { repo: cand.repo, ...opt }));
+    } catch (e) { throw new Error(copyRefusal(e)); }
     if (copy) { if (!db.entries(holder, 'note').some(e => e.key === `copy:${key}:${keyOf(c, i)}`)) db.addEntry({ ticket: holder, kind: 'note', key: `copy:${key}:${keyOf(c, i)}`, body: { text: `Not filed: ${copy.id} already covers "${text(c.title)}".` } }); continue; }
     const serve = [...keys.map(k => own.get(k)), ...keys.map(k => from.get(k)?.line), line].find(x => Number.isInteger(x) && x >= 1 && x <= n) ?? null;
     const paths = pathsOf(c.body), repo = text(c.repo) || null;

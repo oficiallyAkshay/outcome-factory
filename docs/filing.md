@@ -123,8 +123,11 @@ text gave one timing, taken in a hidden browser, and put most of the wait in the
   other words, or the same proof source and select) is not added again, and its tickets serve that line. A plan with `into` and lines is
   placed the same way. A round with several open outcomes (older boards) places the plan in the one whose title is closest to the plan's.
   The same plan sent again is placed in the same outcome.
-  **Copy check.** Before any write, each ticket of the plan is compared by meaning (the words that say what is wrong and where) with the open
-  tickets of its repository and with those finished since the audit started. A ticket that one of them covers is not filed: the receipt
+  **Copy check.** Before any write, each ticket of the plan is compared by meaning (what is wrong and where) with the open
+  tickets of its repository and with those finished since the audit started. Words only find the near tickets (shared words of the title, or of
+  the start of the body: its cause, screen or file); the engine's cheap model call (`adapters.agent.complete`) then reads each near pair, with the
+  title, the body start and the line each serves, and says whether it is one fault. One answer is kept for each pair, so a restart reads it
+  again for nothing. A pair that cannot be read (no model call, no readable answer) files nothing. A ticket that one of them covers is not filed: the receipt
   gives it a `covered` row that names the covering ticket, and a note says the same. A ticket that repeats an earlier ticket of the same plan
   is covered by that one. A plan whose every ticket is covered files nothing, not even an outcome. A ticket of another repository is other
   work. When the check cannot read the board, nothing is filed and a fault with the rule `copy-check` says why. The tree filer (a review's

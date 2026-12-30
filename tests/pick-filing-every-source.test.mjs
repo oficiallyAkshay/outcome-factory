@@ -6,6 +6,9 @@ import { pendingPicks } from '../src/filing.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 import { withKey } from '../src/stage.mjs';
 
+// The model read of the copy check (src/audit-copy.mjs): every pair of tickets of these tests is two faults.
+const TWO_FAULTS = { complete: async () => JSON.stringify({ same: false, why: 'A test read.' }) };
+
 function world() {
   const db = open(':memory:');
   db.upsertTicket({ id: 'TOP', source: 's', title: 'Audits', job: 'review', intent: 'open' });
@@ -15,7 +18,7 @@ function world() {
   }
   return db;
 }
-const apply = (db, outputs) => builtins({ tracker: local({ db }) }).code['outcome.apply']({ db, run: 'TOP#1', ticket: db.ticket('TOP'), step: {}, outputs });
+const apply = (db, outputs) => builtins({ tracker: local({ db }), agent: TWO_FAULTS }).code['outcome.apply']({ db, run: 'TOP#1', ticket: db.ticket('TOP'), step: {}, outputs });
 
 test('with no plan from the review, every answered pick gets its own ticket', async () => {
   const db = world();

@@ -17,7 +17,9 @@ function world() {
   const db = open(':memory:');
   db.upsertTicket({ id: 'C-1', source: 'test', title: 'Keep it safe', body: 'Goal.\n\n## Done when\n- Every hole is closed\n- The audit is clean\n', job: 'review', intent: 'open', repo: 'ensemble' });
   db.upsertTicket({ id: 'C-2', source: 'test', title: 'Full audit', parent: 'C-1', job: 'build', intent: 'open', repo: 'ensemble', labels: ['role:audit-pick'] });
-  const adapters = { tracker: local({ db }) };
+  // The model read of the copy check: two titles are one fault when one holds the other.
+  const complete = async q => { const t = n => JSON.parse(new RegExp(`^${n}: (.*)$`, 'm').exec(q)[1]).title.toLowerCase(); return JSON.stringify({ same: t('A').includes(t('B')) || t('B').includes(t('A')), why: 'A test read.' }); };
+  const adapters = { tracker: local({ db }), agent: { complete } };
   return { db, adapters, rules: {} };
 }
 const KIDS = [

@@ -4,7 +4,7 @@
 // report, asks nothing again. A build files no ticket: each other finding, and each part it could not finish, is stored on the build's
 // ticket as one record (recordMissing), and the review of its outcome files the fewest tickets that cover them.
 import { fileChild, knownRepo } from './child.mjs';
-import { copyOf, copyPool, auditStart } from './audit-copy.mjs';
+import { copyOf, copyPool, auditStart, readCopies, copyRefusal } from './audit-copy.mjs';
 import { raise, ruling, titleBody } from './questions.mjs';
 import { findingsOf, labelOf, plainOf, TECH } from './picks.mjs';
 import { isRef } from './pictures.mjs';
@@ -116,7 +116,12 @@ async function fileAnswers(db, adapters, owed) {
     const { ask, holder, line, finding: f } = e.body;
     // The copy check (src/audit-copy.mjs): a pick that a ticket of its repository already covers files nothing, and the answer says which.
     const repo = f.repo ?? db.ticket(e.ticket)?.repo ?? null;
-    const copy = (r.go || r.words) ? copyOf({ title: labelOf(f), repo }, copyPool(db, { repo, since: auditStart(db, holder), skip: [holder], parentJob: adapters.tracker?.parentJob ?? 'review' })) : null;
+    let copy = null;
+    if (r.go || r.words) {
+      const cand = { title: labelOf(f), body: f.text, repo }, opt = { since: auditStart(db, holder), skip: [holder], parentJob: adapters.tracker?.parentJob ?? 'review' };
+      try { await readCopies(db, adapters.agent?.complete && (q => adapters.agent.complete(q)), [cand], opt); copy = copyOf(db, cand, copyPool(db, { repo, ...opt })); }
+      catch (err) { throw new Error(copyRefusal(err)); }
+    }
     if (copy) db.addEntry({ ticket: e.ticket, kind: 'note', key: `copy:${e.key}`, body: { text: `Not filed: ${copy.id} already covers "${labelOf(f)}".` } });
     else if (r.go || r.words) {
       await fileChild(db, adapters, holder, { key: `fix:${e.key}`, title: labelOf(f), line, repo: f.repo ?? db.ticket(e.ticket)?.repo ?? null,

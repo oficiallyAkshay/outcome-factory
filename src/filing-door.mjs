@@ -16,8 +16,8 @@ import { headBody, doneSection, lineTitle, addLines, appendLines } from './outco
 import { coverFaults, writeProofs, writeReasons } from './proof-write.mjs';
 import { privateWords, screenText } from './screen.mjs';
 import { attachmentRefusal } from './attachment-refusal.mjs';
-import { placePlan, bucketOf } from './filing-place.mjs';
-import { copyRefusal } from './audit-copy.mjs';
+import { placePlan, bucketOf, candsOf } from './filing-place.mjs';
+import { copyRefusal, readCopies } from './audit-copy.mjs';
 import { misplacedTickets, misplacedText } from './line-fit.mjs';
 import { ended, isGate, isOutcome, isOpenOutcome, holdsAsBlocker } from './board-facts.mjs';
 
@@ -144,7 +144,7 @@ function order(tickets, fault) {
 //  - repos, labels, team: as the filing check reads them. screen: the config's screen rules. machines: the config's filing.machines,
 //    the machines a typed proof may be read on (src/proof-write.mjs).
 // Returns { key, ok, faults, notes, shaped, order }.
-export function checkPlan(db, plan, { streamsFor = () => () => null, inStream = () => [], repos = [], labels = null, team = null, screen = {}, parentJob = 'review', defaultJob = 'build', machines, repoInfo, home: fixHome = null, streams = [], browserApps = [] } = {}) {
+export function checkPlan(db, plan, { streamsFor = () => () => null, inStream = () => [], repos = [], labels = null, team = null, screen = {}, parentJob = 'review', defaultJob = 'build', machines, repoInfo, home: fixHome = null, streams = [], browserApps = [], copyFault = null } = {}) {
   const key = planKey(plan), p = shapePlan(plan), extra = [];
   const fault = (ticket, rule, text) => extra.push({ ticket, rule, text });
   const round = roundOf(db, p.parent, parentJob), moved = round ? [{ ticket: PLAN_OUTCOME, rule: 'parent', text: `the parent ${p.parent} is a work ticket: the outcome is filed under its outcome ${round}` }] : [];
@@ -169,6 +169,7 @@ export function checkPlan(db, plan, { streamsFor = () => () => null, inStream = 
   // already covers is not filed, each line an open line of the outcome already says is not added. A check that cannot run files nothing.
   if (!scheduled && (!p.into || homeOpen)) {
     try {
+      if (copyFault) throw copyFault;
       const owned = new Set((filed ? db.entries(filed, 'made') : []).map(e => e.key));
       placePlan(db, p, { home: homeOpen ? home0 : null, key, round: p.parent ?? null, owned, parentJob });
       if (!homeOpen && p.covered.length) {
@@ -294,9 +295,23 @@ function receipt(key, p, got, error = null, db = null) {
 // File a plan: the check first (a fault writes nothing), then the outcome, its tickets in blocker order, and the fates. A tracker
 // error part way returns the receipt so far with `error`; the same plan sent again finishes it.
 // Returns { status: 'refused' | 'filed' | 'partial', faults, notes, receipt }.
+// Read, before the check, each pair of tickets the copy check will compare (src/audit-copy.mjs readCopies), with the engine's cheap model
+// call (adapters.agent.complete). Returns the fault that stops the read, or null: the check then files nothing and says why.
+export async function readPlanCopies(db, adapters, plan, { parentJob = 'review' } = {}) {
+  try {
+    const p = shapePlan(plan);
+    if (!p.tickets.length || (p.lines.length > 0 && p.lines.every((_, i) => p.proofs?.some?.(x => x?.line === i + 1 && x.proof?.watchOnly === true && x.proof?.trigger?.type === 'clock')))) return null;
+    const key = planKey(plan), filed = db.kv(`filing:${key}:outcome`), owned = new Set((filed ? db.entries(filed, 'made') : []).map(e => e.key));
+    const complete = adapters.agent?.complete;
+    await readCopies(db, complete && (q => complete.call(adapters.agent, q)), candsOf(p), { round: roundOf(db, p.parent, parentJob) ?? p.parent ?? null, parentJob, keep: c => owned.has(`filing:${key}:${c.key}`) });
+    return null;
+  } catch (e) { return e; }
+}
+
 export async function fileFiling(db, adapters, plan, ctx = {}) {
   const tracker = adapters.tracker;
-  const c = checkPlan(db, plan, { ...ctx, parentJob: ctx.parentJob ?? tracker?.parentJob ?? 'review', defaultJob: tracker?.defaultJob ?? 'build' });
+  const copyFault = await readPlanCopies(db, adapters, plan, { parentJob: ctx.parentJob ?? tracker?.parentJob ?? 'review' });
+  const c = checkPlan(db, plan, { ...ctx, copyFault, parentJob: ctx.parentJob ?? tracker?.parentJob ?? 'review', defaultJob: tracker?.defaultJob ?? 'build' });
   const got = { outcome: null, tickets: new Map(), fates: new Set(), priority: new Map() };
   if (!c.ok) return { status: 'refused', faults: c.faults, notes: c.notes, receipt: receipt(c.key, c.shaped, got) };
   const p = c.shaped, K = `filing:${c.key}`;
