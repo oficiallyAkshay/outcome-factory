@@ -1,0 +1,1 @@
+The reader thread of the front process now keeps the questions and runs lists, and every kept list with its query, by the board's change number, so a window read at 4 or more jobs no longer works them out again each time.
