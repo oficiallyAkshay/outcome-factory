@@ -1,0 +1,1 @@
+The reader thread now answers every read route that comes from the database (throughput, lessons, config, metrics, one run, a ticket's why and proof, other pages of the ticket list), so none of them waits behind the engine's busy thread at 4 or more jobs.
