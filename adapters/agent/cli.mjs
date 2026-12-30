@@ -609,7 +609,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       if (!far?.homeDir) throw new Error('no home folder to start the job from');
       const branch = await homeDefault(far.homeDir);
       if (!branch) throw new Error('the default branch of the home repository cannot be read');
-      await call(prompt, { dir: far.homeDir, away: { repo: await farName(far.homeDir), branch, caller: 'sheet-update', cwd: far.homeDir, bare: true } });
+      return (await call(prompt, { dir: far.homeDir, away: { repo: await farName(far.homeDir), branch, caller: 'sheet-update', cwd: far.homeDir, bare: true } }))?.text;
     },
     setRemote: r => { far = remoteOf(r); },
     // At an engine start: the temp folders of runs that are no longer open go (./run-tmp.mjs).
