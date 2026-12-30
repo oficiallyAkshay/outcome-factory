@@ -435,3 +435,27 @@ test('the session a job goes on in is sent beside the whole prompt, and the answ
     assert.equal(posts(s).length, 1);
   } finally { await s.close(); }
 });
+
+// Live, 2026-12-30: a job sent while the service stopped slept for the whole time limit of its jobs, and one was never taken.
+test('a job sent while the service stops asks again within 30 seconds, for longer than three tries, and starts once the service takes it', async () => {
+  const s = await standIn();
+  let n = 0;
+  s.on('POST', /^\/run$/, body => (++n <= 6 ? [503, { draining: true, error: 'restarting' }, { 'retry-after': '7200' }] : [202, { jobId: body.jobId, status: 'queued' }]));
+  s.on('GET', /^\/jobs\//, (_, req) => [200, { jobId: new URL(req.url, 'http://x').pathname.split('/')[2], exitCode: 0, result: 'ok' }]);
+  const slept = [];
+  let out = '';
+  try {
+    const code = await main(['run', '--kind', 'judgment', '--repo', 'repo-a', '--branch', 'of/a', '--timeout', '120', '--host', s.url], { env: { CELL_TOKEN: TOKEN, CELL_STATE_DIR: tmp() }, stdin: async () => 'work', stdout: t => { out += t; }, stderr: () => {}, sleep: async ms => { slept.push(ms); } });
+    assert.deepEqual([code, out, posts(s).length], [0, 'ok\n', 7]);
+    assert.deepEqual(slept.slice(0, 6), Array(6).fill(30_000), 'never the 7200 s the service named');
+  } finally { await s.close(); }
+  // A stop that outlasts the wait ends as not taken.
+  const long = await standIn();
+  long.on('POST', /^\/run$/, () => [503, { draining: true }, { 'retry-after': '30' }]);
+  let t = 0;
+  try {
+    const code = await main(['run', '--kind', 'judgment', '--repo', 'repo-a', '--branch', 'of/a', '--timeout', '10', '--host', long.url], { env: { CELL_TOKEN: TOKEN, CELL_STATE_DIR: tmp() }, stdin: async () => 'work', stdout: () => {}, stderr: () => {}, now: () => t, sleep: async ms => { t += ms; } });
+    assert.equal(code, 3);
+    assert.ok(posts(long).length > 10);
+  } finally { await long.close(); }
+});

@@ -1,0 +1,1 @@
+A press of Open page is now confirmed within 300 ms even when the engine is busy in a pass: a probe of the page that has not answered by then counts as served, a refused probe still gives its reason, and the end record still fails a tab that did not load the page.

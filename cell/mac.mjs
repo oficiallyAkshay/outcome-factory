@@ -372,17 +372,26 @@ export async function serve({ root, version = SOURCE, spawn = nodeSpawn, signals
 	mark(false);
 	// Its own process group: when this process ends at a change of version, launchd leaves the receiver to finish its jobs.
 	const child = spawn(process.execPath, [path.join(version, 'receiver', 'main.mjs')], { env, stdio: 'inherit', detached: true });
-	const forward = () => child.kill('SIGTERM');
 	let look;
 	const sock = path.join(p.state, 'retiring', `${child.pid}.sock`);
+	let forward;
 	const code = await new Promise(resolve => {
-		// A change of version: the receiver steps aside, and this process ends once its own socket shows the port is free.
-		const step = () => {
-			child.kill('SIGUSR2');
-			signals.off('SIGTERM', forward);
+		// The receiver steps aside, and this process ends once its own socket shows the port is free: launchd then starts the next
+		// service at once, and the jobs of this one run on.
+		const wait = () => {
+			clearInterval(look);
 			look = setInterval(() => { if (fs.existsSync(sock)) resolve(0); }, pollMs);
 			setTimeout(() => resolve(0), 10_000).unref();
 		};
+		// A change of version.
+		const step = () => {
+			child.kill('SIGUSR2');
+			signals.off('SIGTERM', forward);
+			signals.off('SIGINT', forward);
+			wait();
+		};
+		// An ordinary stop: the receiver hands over at its first stop signal, and a second one stops its jobs.
+		forward = () => { child.kill('SIGTERM'); wait(); };
 		signals.on('SIGTERM', forward);
 		signals.on('SIGINT', forward);
 		signals.on('SIGUSR2', step);

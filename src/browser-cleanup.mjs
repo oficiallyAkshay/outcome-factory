@@ -2,6 +2,7 @@
 // folders, clock and orders as arguments. Nothing here ever touches a folder outside the factory's own browser folder.
 import { lstatSync, readdirSync, rmSync, mkdirSync, writeFileSync, readFileSync, appendFileSync, realpathSync, existsSync } from 'node:fs';
 import { resolve, sep, dirname, join } from 'node:path';
+import { sleep } from './time.mjs';
 
 // True when `path` is inside `root` by full path and neither it nor any part between is a link.
 export function insideNoLink(root, path) {
@@ -72,13 +73,18 @@ export function readMarkers(browserDir) {
 }
 
 // One run's clean-up: the keeper closes its tabs and deletes its downloads (`order('end')`), the marker goes, and one line for each app says
-// what is left. A keeper that cannot be asked leaves the tabs: the line says so by tabsLeft null, and the next look closes them.
-export async function cleanRun({ browserDir, stateDir, run, ticket = null, apps = [], hostsOf = () => [], started = true, end, order, now, machine, keys }) {
+// what is left. The end order is tried `tries` times. A keeper that still cannot be asked measured nothing: no line is written and the
+// marker stays, so the next sweep closes the tabs, measures and writes the one line. Returns [] then.
+export async function cleanRun({ browserDir, stateDir, run, ticket = null, apps = [], hostsOf = () => [], started = true, end, order, now, machine, keys, tries = 3, waitMs = 200 }) {
   let r = null;
-  try { r = await order('end', { runId: run }); } catch {}
+  for (let i = 0; i < tries && !r; i++) {
+    try { r = await order('end', { runId: run }); } catch {}
+    if (!r && i < tries - 1) await sleep(waitMs);
+  }
   const downloads = join(browserDir, 'downloads');
   removeInside(downloads, join(downloads, String(run)));
-  const lines = writeRunLines(runsFile(stateDir), { run, ticket, apps, hostsOf, started, urls: r?.urls ?? [], tabsLeft: r ? r.tabsLeft : null, filesLeft: filesIn(downloads, join(downloads, String(run))), end, machine, keys }, { now });
+  if (!r) return [];
+  const lines = writeRunLines(runsFile(stateDir), { run, ticket, apps, hostsOf, started, urls: r.urls ?? [], tabsLeft: r.tabsLeft, filesLeft: filesIn(downloads, join(downloads, String(run))), end, machine, keys }, { now });
   removeInside(join(browserDir, 'runs'), markerFile(browserDir, run));
   return lines;
 }

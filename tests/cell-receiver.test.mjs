@@ -6,7 +6,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { createService, jobKeys, redact, bodyError, validBranch } from '../cell/receiver/index.mjs';
-import { poolConfig, slotLimits } from '../cell/receiver/main.mjs';
+import { poolConfig, slotLimits, handleStops, watchParent } from '../cell/receiver/main.mjs';
+import { EventEmitter } from 'node:events';
+import { spawn } from 'node:child_process';
 import { exec, repoList, validAddress } from '../cell/receiver/lib.mjs';
 import { sheet } from '../cell/receiver/sheet.mjs';
 
@@ -592,7 +594,8 @@ test('a receiver that steps aside frees its port and keeps its job, and the next
 	await ending.freed; // no clock: a slow machine frees the port later, and the wait follows it
 	// The old port answers nothing new; the new receiver takes jobs at once while the old job runs.
 	await assert.rejects(fetch(old.url + '/health'));
-	const fresh = await start(t, { stateDir: shared, retiring, slots: 1 });
+	// One more slot than the old job holds: the two together keep to the limit.
+	const fresh = await start(t, { stateDir: shared, retiring, slots: 2 });
 	assert.equal((await fresh.call('/room')).json.room, true);
 	assert.equal((await fresh.run('hello', { repo: 'app', branch: 'of/y' })).status, 202);
 	// The job the old one runs is found, and cancelled, through the new one.
@@ -684,4 +687,149 @@ test('the signal of a job goes into the browser code the Mac names', async () =>
 	const r = await browserJobOf({ CELL_BROWSER: '{"app":"x"}', CELL_BROWSER_MODULE: file, HOME: dir })({ request: { run: 'r' }, signal });
 	assert.equal(r.got, signal);
 	fs.rmSync(dir, { recursive: true, force: true });
+});
+
+// Live, 2026-12-30: a stop of the job service blocked all new work until its last job ended, and its replacement failed on the port.
+const shortFolder = t => {
+	const root = os.tmpdir().length <= 40 || !fs.existsSync('/tmp') ? os.tmpdir() : '/tmp';
+	const shared = fs.mkdtempSync(path.join(root, 'ca-'));
+	t.after(() => fs.rmSync(shared, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+	return shared;
+};
+const untilOk = async (go, ms = 8000) => { const end = Date.now() + ms; for (;;) { const r = await go(); if (r || Date.now() > end) return r; await new Promise(x => setTimeout(x, 50)); } };
+
+test('the first stop of a Mac hands over at once, a second stops the jobs, and a Linux cell drains and keeps its port', async () => {
+	const fake = machine => {
+		const calls = [], proc = new EventEmitter();
+		const service = { retire: () => { calls.push('retire'); return Promise.resolve(); }, drain: () => { calls.push('drain'); return Promise.resolve(); }, stopAll: () => calls.push('stopAll') };
+		return { calls, proc, done: handleStops({ service, machine, proc, ppid: () => 5, pollMs: 5 }) };
+	};
+	const mac = fake(true);
+	mac.proc.emit('SIGTERM');
+	await mac.done;
+	mac.proc.emit('SIGTERM');
+	assert.deepEqual(mac.calls, ['retire', 'stopAll']);
+	const linux = fake(false);
+	linux.proc.emit('SIGTERM');
+	await linux.done;
+	linux.proc.emit('SIGTERM');
+	assert.deepEqual(linux.calls, ['drain', 'stopAll']);
+	// A change of version after a stop hands over once.
+	const both = fake(true);
+	both.proc.emit('SIGUSR2');
+	both.proc.emit('SIGTERM');
+	assert.deepEqual(both.calls, ['retire']);
+});
+
+test('a Mac hands over when only its launcher ends and leaves it behind', async () => {
+	let parent = 100, gone = 0;
+	const timer = watchParent({ ppid: () => parent, onGone: () => gone++, pollMs: 5 });
+	await new Promise(r => setTimeout(r, 30));
+	assert.equal(gone, 0);
+	parent = 1;
+	assert.equal(await untilOk(() => gone), 1);
+	clearInterval(timer);
+	const proc = new EventEmitter();
+	let handed = 0, now = 7;
+	const done = handleStops({ service: { retire: () => { handed++; return Promise.resolve(); }, drain: () => Promise.resolve(), stopAll() {} }, machine: true, proc, ppid: () => now, pollMs: 5 });
+	now = 1;
+	await done;
+	assert.equal(handed, 1);
+});
+
+test('after an ordinary stop with a job running, a new service on the same port takes a new job while the old job keeps its folder', async t => {
+	const shared = shortFolder(t), retiring = path.join(shared, 'retiring');
+	const old = await start(t, { stateDir: shared, retiring, slots: 2 });
+	const id = 'cccccccccccc';
+	assert.equal((await old.run('sleep', { jobId: id })).status, 202);
+	const folder = path.join(old.config.scratch, 'jobs', id);
+	await untilOk(() => fs.existsSync(folder));
+	fs.writeFileSync(path.join(folder, 'work'), 'x');
+	const ending = old.service.retire();
+	assert.equal(old.service.retire(), ending, 'a second call is the same handover');
+	await ending.freed;
+	const fresh = await start(t, { stateDir: shared, retiring, slots: 2 });
+	assert.equal((await fresh.run('hello')).status, 202);
+	assert.equal(fs.readFileSync(path.join(folder, 'work'), 'utf8'), 'x', 'the running job keeps its work folder');
+	assert.equal(JSON.parse(fs.readFileSync(path.join(shared, 'jobs', `${id}.json`), 'utf8')).state, 'running', 'it is not marked as cut off');
+	assert.equal((await fresh.call(`/jobs/${id}`)).status, 202);
+	await fresh.call(`/jobs/${id}/cancel?hold=3`, {});
+	await ending;
+});
+
+test('a service holds every job it runs under its own process, and a new start leaves the job of a live other process alone', async t => {
+	const s = await start(t);
+	const id = (await s.run('sleep')).json.jobId;
+	assert.equal(JSON.parse(fs.readFileSync(path.join(s.config.stateDir, 'jobs', `${id}.json`), 'utf8')).pid, process.pid);
+	await s.call(`/jobs/${id}/cancel?hold=3`, {});
+	// No socket: the old service left none (it was killed, or an older version that holds the port).
+	const other = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+	t.after(() => other.kill());
+	const stateDir = path.join(s.dir, 'state-2'), scratch = path.join(s.dir, 'scratch-2');
+	const live = 'abcdefabcdef', dead = 'fedcbafedcba';
+	fs.mkdirSync(path.join(stateDir, 'jobs'), { recursive: true });
+	fs.mkdirSync(path.join(stateDir, 'run', live), { recursive: true });
+	fs.mkdirSync(path.join(scratch, 'jobs', live), { recursive: true });
+	fs.writeFileSync(path.join(scratch, 'jobs', live, 'work'), 'x');
+	fs.writeFileSync(path.join(stateDir, 'jobs', `${live}.json`), JSON.stringify({ state: 'running', pid: other.pid }));
+	fs.writeFileSync(path.join(stateDir, 'jobs', `${dead}.json`), JSON.stringify({ state: 'running', pid: 2 ** 22 + 7 }));
+	const next = createService({ config: { ...s.config, stateDir, scratch }, token: TOKEN });
+	t.after(() => next.close());
+	assert.equal(JSON.parse(fs.readFileSync(path.join(stateDir, 'jobs', `${live}.json`), 'utf8')).state, 'running');
+	assert.equal(JSON.parse(fs.readFileSync(path.join(stateDir, 'jobs', `${dead}.json`), 'utf8')).state, 'done', 'a job whose process is gone is still cut off');
+	assert.equal(fs.readFileSync(path.join(scratch, 'jobs', live, 'work'), 'utf8'), 'x');
+	assert.ok(fs.existsSync(path.join(stateDir, 'run', live)));
+});
+
+test('the old and the new service never run more than one limit together, for jobs and for calls', async t => {
+	const shared = shortFolder(t), retiring = path.join(shared, 'retiring');
+	const old = await start(t, { stateDir: shared, retiring, slots: 3, callSlots: 2 });
+	const jobs = [];
+	for (let n = 0; n < 2; n++) jobs.push((await old.run('sleep', { repo: 'app', branch: `of/o${n}` })).json.jobId);
+	const call = (await old.run('sleep')).json.jobId;
+	const ending = old.service.retire();
+	await ending.freed;
+	const fresh = await start(t, { stateDir: shared, retiring, slots: 3, callSlots: 2, holdMs: 100 });
+	// Of 3 job slots the old one runs 2: the new one takes 1.
+	assert.equal((await fresh.run('sleep', { repo: 'app', branch: 'of/n1' })).status, 202);
+	const over = await fresh.run('sleep', { repo: 'app', branch: 'of/n2' });
+	assert.equal(over.status, 429);
+	assert.match(over.json.error, /3 of 3 slots busy/);
+	// Of 2 call slots the old one runs 1.
+	const sleeper = await fresh.run('sleep');
+	assert.equal(sleeper.status, 202);
+	assert.equal((await fresh.run('more')).status, 429);
+	// One more each time an old job ends.
+	await fresh.call(`/jobs/${jobs[0]}/cancel?hold=3`, {});
+	assert.equal(await untilOk(async () => (await fresh.run('sleep', { repo: 'app', branch: 'of/n2' })).status === 202), true);
+	const three = await fresh.run('three', { repo: 'app', branch: 'of/n3' });
+	assert.equal(three.status, 429);
+	await fresh.call(`/jobs/${call}/cancel?hold=3`, {});
+	assert.equal(await untilOk(async () => (await fresh.run('more')).status === 202), true);
+	await fresh.call(`/jobs/${jobs[1]}/cancel?hold=3`, {});
+	await ending;
+});
+
+test('a job held for a slot that an older service frees is given it without a new request', async t => {
+	const shared = shortFolder(t), retiring = path.join(shared, 'retiring');
+	const old = await start(t, { stateDir: shared, retiring, slots: 1 });
+	const id = (await old.run('sleep', { repo: 'app', branch: 'of/o' })).json.jobId;
+	const ending = old.service.retire();
+	await ending.freed;
+	const fresh = await start(t, { stateDir: shared, retiring, slots: 1, holdMs: 6000 });
+	const held = fresh.call('/run', { protocol: 1, kind: 'judgment', prompt: 'waits', repo: 'app', branch: 'of/n', detach: true });
+	await new Promise(r => setTimeout(r, 300));
+	await fresh.call(`/jobs/${id}/cancel?hold=3`, {});
+	assert.equal((await held).status, 202);
+	await ending;
+});
+
+test('a service that is stopping asks a caller back within 30 seconds, never after the longest time limit of its jobs', async t => {
+	const s = await start(t, { slots: 1 });
+	const id = (await s.run('sleep', { timeoutMin: 120 })).json.jobId;
+	const drained = s.service.drain();
+	const no = await s.run('later');
+	assert.deepEqual([no.status, no.json.draining, no.headers.get('retry-after')], [503, true, '30']);
+	await s.call(`/jobs/${id}/cancel`, {});
+	await drained;
 });
