@@ -4,7 +4,7 @@
 // carries the reason nothing of it runs (`lines`), and a failing outcome says "Not fully filed" with the lines at fault.
 import { shownOf } from './lanes.mjs';
 import { doneWhenDetail, CLOSED_STAGE } from './stage.mjs';
-import { crossingAdvice, ringOf } from './ring.mjs';
+import { crossingAdvice, ringThrough } from './ring.mjs';
 import { sourceText } from './proof-typed.mjs';
 import { clock } from './time.mjs';
 
@@ -116,14 +116,17 @@ export function checkFiling(outcome, tickets, { streamOf = () => null, repos = [
   const live = tickets.filter(c => c.intent !== 'cancelled' && c.kind !== 'gate');
   // A link between tickets of two outcomes is a fault: only the link, which goes on the two outcomes (named in the fault).
   // A wait that can never end is a fault: a link of the outcome or a ticket under it that closes a ring of outcomes on the board
-  // (src/ring.mjs ringOf), each ring named once. A wait on open work in a work stream that is off is a note: it ends only when that
+  // (src/ring.mjs ringThrough), each ring named once. A wait on open work in a work stream that is off is a note: it ends only when that
   // work stream is live again.
-  const byId = new Map([...board, outcome, ...tickets].map(t => [t.id, t])), every = [...byId.values()], rings = new Set(), offWaits = new Set();
+  const byId = new Map([...board, outcome, ...tickets].map(t => [t.id, t])), rings = new Set(), offWaits = new Set();
+  // The board as given when it already holds these tickets with the same links, so its kept index serves; else (a draft) one with them on it.
+  const onBoard = new Map(board.map(t => [t.id, t])), linksOf = t => JSON.stringify([t.parent ?? null, t.stage ?? null, t.blockers ?? []]);
+  const every = [outcome, ...tickets].every(t => onBoard.has(t.id) && linksOf(onBoard.get(t.id)) === linksOf(t)) ? board : Object.freeze([...byId.values()]);
   const topOf = id => { let x = byId.get(id); for (let n = 0; x?.parent && byId.has(x.parent) && n < 50; n++) x = byId.get(x.parent); return x; };
   for (const c of [outcome, ...live]) for (const b of c.blockers ?? []) {
     const link = crossing(c.id, b);
     if (link) fault(c.id, 'crossing', `waits on ${b}, which sits under another outcome: ${crossingAdvice(link, fixHome)}`);
-    const ring = ringOf(every.map(x => (x.id === c.id ? { ...x, blockers: (x.blockers ?? []).filter(y => y !== b) } : x)), c.id, b);
+    const ring = ringThrough(every, c.id, b);
     const key = ring && [...ring.outcomes].sort().join(' ');
     if (ring && !rings.has(key)) { rings.add(key); fault(c.id, 'ring', `waits on ${b}, and ${ringWords(ring.outcomes)}: none of them can ever start until one link is taken off`); }
     const w = byId.get(b), s = w && !CLOSED_STAGE.includes(w.stage) && w.intent !== 'cancelled' ? streamOf(w) : null, o = topOf(b)?.id;
