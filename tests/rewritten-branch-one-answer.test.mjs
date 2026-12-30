@@ -1,5 +1,4 @@
-// A ticket whose branch is rewritten needs this machine for every run it has: the router places the next run here at once, and
-// `slots check --here-only` does not count that start. Both read one rule (adapters/agent/cells.mjs mustHereOf).
+// A rewritten branch pins no run to this machine: the next run is offered a remote place first (adapters/agent/cells.mjs mustHereOf).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -24,15 +23,13 @@ const setup = t => {
 };
 const remote = { slots: 1, has: { here: [], other: [], cells: [] } };
 
-test('a rewritten branch sends the ticket\'s next run here, and the check does not count that start', t => {
+test('a rewritten branch keeps the ticket\'s next run on a remote place, and the check counts a start here', t => {
   const db = setup(t);
   failPlace(db, 'p1#1', REWRITE_WHY, remote, { at: 'other', moved: true });
-  assert.equal(mustHereOf(db, 'p1#2'), 'branch-rewritten');
-  assert.deepEqual(placesLeft(db, 'p1#2', { slots: 1, has: {} }).filter(p => p === 'other'), [], 'never the other machine');
-  assert.deepEqual(placesLeft(db, 'p1#2', { slots: 0, has: {} }), ['here']);
+  assert.equal(mustHereOf(db, 'p1#2'), null);
+  assert.equal(placesLeft(db, 'p1#2', { slots: 1, has: {} })[0], 'other');
   recordRoute(db, { run: 'p1#2', ticket: 'p1', kind: 'start', took: homeKey(), could: [farKey(), homeKey()] });
-  assert.equal(hereSkips(db, 24), 0);
-  assert.equal(hereList(db, 24)[0]?.must, 'branch-rewritten');
+  assert.equal(hereSkips(db, 24), 1);
 });
 
 test('a ticket with a free remote slot and no rewrite never goes here first, and a skip there is counted', t => {

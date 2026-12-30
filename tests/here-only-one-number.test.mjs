@@ -69,15 +69,23 @@ const fell = (t, why) => {
   return run;
 };
 
-for (const [name, why, reason] of [
-  ['pictures the outbound screen stops', '2 edited file(s) hold text the outbound screen stops, so they stay on this machine', 'pictures-stay-here'],
-  ['a rewritten branch', 'the push was refused: the job rewrote the branch', 'branch-rewritten'],
-  ['a signed-out browser', 'the job failed with browser-signed-out', 'browser-signed-out'],
-]) test(`a run that fell here for ${name} is not counted and is listed with its reason`, t => {
+test('a run that fell here because the step needs this machine is not counted and is listed with its reason', t => {
+  const why = 'the step is needs-this-machine';
   const run = fell(t, why);
-  assert.equal(needsHere(why), reason);
+  assert.equal(needsHere(why), 'needs-this-machine');
   assert.equal(run(['slots', 'check', '--here-only', '--hours', '24']), '0\n');
-  assert.match(run(['slots', 'check', '--here-only', '--list']), new RegExp(`must run here, not counted \\(${reason}\\)`));
+  assert.match(run(['slots', 'check', '--here-only', '--list']), /must run here, not counted \(needs-this-machine\)/);
+});
+
+for (const [name, why] of [
+  ['pictures the outbound screen stops', '2 edited file(s) hold text the outbound screen stops, so they stay on this machine'],
+  ['a rewritten branch', 'the push was refused: the job rewrote the branch'],
+  ['a signed-out browser', 'the job failed with browser-signed-out'],
+  ['a browser that is down', 'browser-down: owner-chrome-pid-changed'],
+]) test(`a run that fell here for ${name} is still counted: a remote place could host it`, t => {
+  const run = fell(t, why);
+  assert.equal(needsHere(why), null);
+  assert.equal(run(['slots', 'check', '--here-only', '--hours', '24']), '1\n');
 });
 
 test('a run whose step another place could host is still counted', t => {
