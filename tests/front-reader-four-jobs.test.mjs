@@ -56,3 +56,23 @@ test('a reader thread that failed is ended and started again', async () => {
     assert.equal(r.front.readersUp(), 5);
   } finally { await r.stop(); }
 });
+
+test('a read that falls back to the engine is logged once with its route and cause', async () => {
+  const lines = [];
+  const dir = mkdtempSync(join(tmpdir(), 'of-f4-')), socket = join(dir, 'e.sock'), file = join(dir, 'board.db');
+  const db = open(file), api = createApi(db, { token: TOKEN, lanes: [{ id: 'main', catchAll: true, slots: 8 }], slots: 8 });
+  await new Promise(ok => api.listen(socket, ok));
+  const front = createFront({ socket, token: TOKEN, db: file, everyMs: 20, minGapMs: 0, slowGapMs: 0, sampleMs: 0, probeMs: 60_000, readMs: 800, log: l => lines.push(String(l)) });
+  await new Promise(ok => front.listen(0, '127.0.0.1', ok));
+  front.start();
+  for (let i = 0; i < 100 && front.readersUp() < 5; i++) await wait(50);
+  try {
+    for (let i = 0; i < 6; i++) await call({ port: front.address().port }, '/api/runs?limit=abc'); // the reader refuses it, so the read goes on to the engine
+    const told = lines.filter(l => l.includes('fell back to the engine'));
+    assert.ok(told.length >= 1, 'the fall-back is logged');
+    assert.equal(new Set(told).size, told.length, 'each route and cause once');
+    assert.ok(told.every(l => l.includes('route /api/runs') && l.includes('cause: the reader answered 400')), told.join('\n'));
+  } finally {
+    const closed = new Promise(ok => front.close(ok)); api.close(); front.closeAllConnections?.(); await closed; db.close(); rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -165,13 +165,16 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
     });
   };
 
+  // A read that falls back to the engine is logged once for each route and cause, so a reader that is off or failing shows, and a log does not fill.
+  const told = new Set();
+  const fellBack = (route, why) => { const k = `${route.replace(/^\/api\/tickets\/[^/]+$/, '/api/tickets/:id')}|${why}`; if (told.has(k)) return; told.add(k); log(`front read fell back to the engine: route ${k.replace('|', ', cause: ')}`); };
   // A read of one ticket from the reader thread: the whole answer within readMs, and a 200 with no preview in it (a preview moves with
   // no change in the database, so its ticket is the engine's). Anything else calls `otherwise`, the kept answer or the engine.
   const viaReader = (req, res, otherwise, by = null, ticket = false) => {
-    const slot = slotFor(new URL(req.url, 'http://x').pathname);
-    if (!slot) return otherwise();
-    let over = false;
-    const give = () => { if (over) return; over = true; clearTimeout(cap); up.destroy(); if (!res.destroyed && !res.headersSent) otherwise(); };
+    const route = new URL(req.url, 'http://x').pathname, slot = slotFor(route);
+    if (!slot) { fellBack(route, 'no reader thread is up'); return otherwise(); }
+    let over = false, why = 'the reader gave no whole answer in time';
+    const give = () => { if (over) return; over = true; clearTimeout(cap); up.destroy(); if (!res.destroyed && !res.headersSent) { fellBack(route, why); otherwise(); } };
     const headers = Object.fromEntries(Object.entries(req.headers).filter(([k]) => !HOP.has(k)));
     const up = request({ socketPath: slot.socket, path: req.url, method: 'GET', headers, agent: readerAgent }, answer => {
       const parts = [];
@@ -182,14 +185,15 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
         const body = Buffer.concat(parts);
         // Only a ticket read with a running preview in it goes to the engine; the word alone (a question that asked for a preview, a step
         // named so, in a list) is no reason: every list and most tickets were passed on for it, behind the engine's board work.
-        if (answer.statusCode !== 200 || ((!by || ticket) && RUNNING_PREVIEW.test(body.toString()))) return give();
+        if (answer.statusCode !== 200) { why = `the reader answered ${answer.statusCode}`; return give(); }
+        if ((!by || ticket) && RUNNING_PREVIEW.test(body.toString())) { why = 'the ticket holds a running preview, which only the engine knows'; return give(); }
         over = true; clearTimeout(cap);
         res.writeHead(200, { ...clean(answer.headers), 'content-length': body.length, 'x-answered-by': 'front', ...(by && { 'x-read-by': by }), ...awayHeaders() });
         res.end(body);
       });
     });
     const cap = setTimeout(give, readMs); cap.unref?.();
-    up.on('error', give);
+    up.on('error', e => { why = `the reader call failed: ${e.message}`; give(); });
     res.on('close', () => { over = true; clearTimeout(cap); up.destroy(); });
     up.end();
   };
