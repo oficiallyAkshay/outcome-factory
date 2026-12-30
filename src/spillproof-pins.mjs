@@ -4,6 +4,7 @@
 // spillproof-pin:<org/name>, clears when the pin is current. A leaf: it imports only the clonometer list reader.
 import { listOwned } from './clonometer-check.mjs';
 import { write, writeKind } from './github-write.mjs';
+import { isRateFault } from './error-kind.mjs';
 
 const ORG = ['oficially', 'Ak', 'shay'].join('');
 export const SPILLPROOF = `${ORG}/spillproof`;
@@ -162,6 +163,8 @@ export async function watchPins(db, { kernel, pin = pinOne, limiter, log = m => 
       // A repository that fails keeps the alarm it has (it may be behind); with none, it gets one that names the reason.
       const reason = why(e);
       log(`spillproof pins: ${slug} could not be moved: ${reason}`);
+      // A spent GitHub limit passes by itself and hits every repository alike: it raises no alarm (it raised one per repository each hour) and ends the pass, which runs again next hour.
+      if (isRateFault(e)) { whole = false; break; }
       if (!db.alarms().some(a => a.key === pinAlarmKey(slug))) db.alarm({ key: pinAlarmKey(slug), text: `${slug}: its Spillproof step could not be moved: ${reason}` });
       continue;
     }
