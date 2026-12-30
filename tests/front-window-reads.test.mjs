@@ -45,3 +45,22 @@ test('each read of the window besides the lists is answered by the front once it
     }
   } finally { await r.stop(); }
 });
+
+test('a ticket read is answered by the front once kept, and never older than the last save', async () => {
+  const r = await rig();
+  try {
+    r.db.upsertTicket({ id: 'W-2', source: 't', title: 'two' });
+    const path = '/api/tickets/W-2';
+    assert.equal((await call(r.port, path, { headers: auth })).status, 200, 'first read (the engine\'s)');
+    await wait(300);
+    const kept = await call(r.port, path, { headers: auth });
+    assert.equal(kept.headers['x-answered-by'], 'front', 'the second read is the front\'s');
+    assert.equal(JSON.parse(kept.body).id, 'W-2');
+    // A save, then a read at once: the answer holds the save, from the engine or from a kept answer made after it.
+    const put = await call(r.port, '/api/tickets/W-2/line', { method: 'PUT', headers: { ...auth, 'content-type': 'application/json' }, body: JSON.stringify({ line: 'x' }) });
+    const after = await call(r.port, path, { headers: auth });
+    assert.equal(after.status, 200);
+    if (put.status === 200) assert.ok(Number(after.headers['x-change']) >= Number(put.headers['x-change'] ?? 0), 'a read after a save is not older than it');
+    assert.equal((await call(r.port, '/api/tickets/NOPE', { headers: auth })).status, 404);
+  } finally { await r.stop(); }
+});
