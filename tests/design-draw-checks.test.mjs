@@ -103,10 +103,21 @@ test('drawnOnly says nothing on a dropped direction', () => {
   assert.deepEqual(entry('drawnOnly')(w.c), GO);
 });
 
-test('todayKept: a second brief without today\'s app fails the run', async () => {
+test('briefWhole asks for every missing part at once, and a screen added later is a new request', async () => {
   const w = mk('brief', { path: 'change', brief: {}, screens: SCREENS });
-  assert.deepEqual(await walkEndChecks(w.c, [entry('todayKept')]), { again: true });
-  const a = await walkEndChecks(w.c, [entry('todayKept')]);
+  const text = (await entry('briefWhole')(w.c)).back.text;
+  for (const part of [/Missing: main, list, settings/, /the brief lacks the design rules it read/, /no real reference/, /The design area of the brief has gaps/]) assert.match(text, part);
+  const walk = () => walkEndChecks(w.c, [entry('briefWhole')]);
+  assert.deepEqual(await walk(), { again: true });
+  w.c.out.design.screens = [...SCREENS, { id: 'graph', name: 'graph', what: 'x' }];
+  assert.deepEqual(await walk(), { again: true }, 'the lack is a new one');
+  assert.match((await walk()).fail?.message ?? '', /main, list, settings, graph/);
+});
+
+test('briefWhole: a second brief without today\'s app fails the run', async () => {
+  const w = mk('brief', { path: 'change', brief: {}, screens: SCREENS });
+  assert.deepEqual(await walkEndChecks(w.c, [entry('briefWhole')]), { again: true });
+  const a = await walkEndChecks(w.c, [entry('briefWhole')]);
   assert.match(a.fail?.message ?? '', /today's app was not saved, so nothing can be drawn on it: main, list, settings/);
 });
 
@@ -148,11 +159,11 @@ test('requirementsKept: a review of named faults is not asked, the final and a d
   assert.ok(entry('requirementsKept')(dropped.c).back);
 });
 
-test('todayKept: the fault after the send-back carries its own cause, today-not-saved, and no question reaches the owner', async () => {
+test('briefWhole: the fault after the send-back carries its own cause, today-not-saved, and no question reaches the owner', async () => {
   const { CODES } = await import('../src/fault-record.mjs');
   const w = mk('brief', { path: 'change', brief: {}, screens: [{ id: 'outcomes', name: 'outcomes', what: 'shows outcomes', states: ['full'] }] });
-  assert.deepEqual(await walkEndChecks(w.c, [entry('todayKept')]), { again: true });
-  const a = await walkEndChecks(w.c, [entry('todayKept')]);
+  assert.deepEqual(await walkEndChecks(w.c, [entry('briefWhole')]), { again: true });
+  const a = await walkEndChecks(w.c, [entry('briefWhole')]);
   assert.equal(a.fail?.kind, 'fatal');
   assert.equal(a.fail?.faultCause, 'today-not-saved');
   assert.match(a.fail?.message ?? '', /nothing can be drawn on it: outcomes/);
