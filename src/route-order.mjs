@@ -60,7 +60,7 @@ export function hereList(db, hours) {
   const causes = new Map(routeList(db, hours).map(x => [`${x.run}\u0000${x.kind}`, x.cause]));
   const skips = counted(db, hours).filter(r => r.took === homeKey()).map(r => {
     const steps = db.runSteps(r.run), could = JSON.parse(r.could || '[]');
-    const must = mustHereOf(db, r.run);
+    const rw = mustHereOf(db, r.run), must = rw === 'branch-rewritten' ? (could.some(k => k !== homeKey() && k !== farKey()) ? null : rw) : rw;
     return { run: r.run, ticket: r.ticket, step: steps.length ? steps[steps.length - 1].id : '-', at: r.at, kind: r.kind, could: could.filter(k => k !== homeKey()), cause: causes.get(`${r.run}\u0000${r.kind}`), ...(must ? { must } : {}) };
   });
   const listed = new Set(skips.map(x => x.run));

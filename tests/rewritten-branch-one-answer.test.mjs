@@ -28,8 +28,9 @@ test('a rewritten branch sends the ticket\'s next run here, and the check does n
   const db = setup(t);
   failPlace(db, 'p1#1', REWRITE_WHY, remote, { at: 'other', moved: true });
   assert.equal(mustHereOf(db, 'p1#2'), 'branch-rewritten');
-  assert.deepEqual(placesLeft(db, 'p1#2', remote), ['here']);
-  recordRoute(db, { run: 'p1#2', ticket: 'p1', kind: 'start', took: homeKey(), could: [cellsKey(), farKey(), homeKey()] });
+  assert.deepEqual(placesLeft(db, 'p1#2', { slots: 1, has: {} }).filter(p => p === 'other'), [], 'never the other machine');
+  assert.deepEqual(placesLeft(db, 'p1#2', { slots: 0, has: {} }), ['here']);
+  recordRoute(db, { run: 'p1#2', ticket: 'p1', kind: 'start', took: homeKey(), could: [farKey(), homeKey()] });
   assert.equal(hereSkips(db, 24), 0);
   assert.equal(hereList(db, 24)[0]?.must, 'branch-rewritten');
 });

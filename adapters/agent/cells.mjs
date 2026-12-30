@@ -91,7 +91,9 @@ export function placesHeld(db, remote) {
 // failed here too. [] once it failed on every place the settings hold: the run that fails again then has no place left (moveOn). runId
 // null: a new pick, which failed nowhere.
 function untried(db, runId, remote) {
-  const failed = failedOn(db, runId, remote), away = placesHeld(db, remote).filter(p => p !== 'here' && !failed.has(p));
+  const failed = failedOn(db, runId, remote);
+  if (mustHereOf(db, runId) === 'branch-rewritten') failed.add('other'); // the other machine cannot push a rewritten branch: a Railway cell or this machine
+  const away = placesHeld(db, remote).filter(p => p !== 'here' && !failed.has(p));
   return away.length ? away : failed.has('here') ? [] : ['here'];
 }
 // Where this run may go now, in the order of the rule: the places it has not failed on. Once it failed on every place the settings hold
@@ -99,7 +101,6 @@ function untried(db, runId, remote) {
 // run may go reads this; only moveOn asks whether a place is left after another failure (untried).
 export function placesLeft(db, runId, remote) {
   noteLifts(db, runId, remote);
-  if (mustHereOf(db, runId) === 'branch-rewritten') return ['here'];
   const left = untried(db, runId, remote);
   return left.length ? left : ['here'];
 }
