@@ -254,12 +254,15 @@ export function nextCheckOf(db, outcome, l, { lock = lockOn(db, outcome, l), now
 
 // The store reads that nextCheckOf, lockOn and stateOf make, for every line of a whole ticket list: each kind is one read, made the
 // first time it is asked, never one for each line. `tickets` is the list (db.tickets()), `lines` its lines by outcome (db.allLines()).
+const FEW = 25;
 export function listReads(db, tickets, lines) {
   const byId = new Map(tickets.map(t => [t.id, t])), kids = new Map();
   for (const t of tickets) if (t.parent) (kids.get(t.parent) ?? kids.set(t.parent, []).get(t.parent)).push(t);
   const PREFIXES = ['proofsched:', 'proofwhy:', 'proofunread:open:', 'proofprint:'];
   let kv, checkIns, events, released, runs, from, done;
   const byPrefix = new Map();
+  // A read of every check-in of the board is worth it for many outcomes only; for a few, each line's own are read by their key.
+  const few = () => lines.size <= FEW && !!db.checkIns;
   const kvAll = () => (kv ??= new Map(PREFIXES.flatMap(x => [...db.kvPrefixed(x)])));
   const kvOf = name => kvAll().get(name) ?? null;
   // The earliest last check of an event proof: no event before it can wake one (-Infinity when one was never checked).
@@ -274,7 +277,7 @@ export function listReads(db, tickets, lines) {
     // The filing records of the proof's own fixes (src/proof-look.mjs ownFixes), from the one read of the whole board.
     // One map for each prefix, shared by every line of the list: a reader does not change it.
     kvPrefixed: prefix => byPrefix.get(prefix) ?? byPrefix.set(prefix, new Map([...kvAll()].filter(([k]) => k.startsWith(prefix)))).get(prefix),
-    checkIns: (outcome, line, opts) => { const l = lines.get(outcome)?.find(x => x.line === line); return l ? (checkIns ??= db.allCheckIns())(outcome, l, opts) : []; },
+    checkIns: (outcome, line, opts) => { const l = lines.get(outcome)?.find(x => x.line === line); return !l ? [] : few() ? db.checkIns(outcome, line, opts) : (checkIns ??= db.allCheckIns())(outcome, l, opts); },
     eventsOf: (ids, since = -Infinity) => {
       if (db.shared) return db.shared.eventsOf(ids, since); // the store keeps the events by ticket
       if (!ids) return (released ??= db.eventsOf(null, floor())).filter(e => e.at > since);
@@ -283,7 +286,7 @@ export function listReads(db, tickets, lines) {
     },
     // The store keeps the last end of each ticket's runs until a run changes, so a list built after a note reads no run (heard).
     ...(db.lastEnds && { lastEnds: () => db.lastEnds() }),
-    firstDone: () => (done ??= db.firstDone(proofIds())),
+    firstDone: ids => (few() ? db.firstDone(ids) : (done ??= db.firstDone(proofIds()))),
     // Grouped by ticket once: a proof line asks for each ticket under it, and each ask went through every ended run.
     runsOf: id => (runs ??= Map.groupBy(db.endedRunMarks(Number.isFinite(floor()) ? floor() : -1), r => r.ticket)).get(id) ?? [],
   };

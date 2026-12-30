@@ -126,7 +126,7 @@ test('with the board unchanged a live reading reads one row and writes no readin
       await liveReading(g, 'light-window', base, 't'); // unchanged: one row, no reading
       assert.equal(count(), n); assert.equal(urls.length, 1); assert.match(urls[0], /limit=1(&|$)/);
       change = '6'; await liveReading(g, 'light-window', base, 't');
-      assert.equal(count(), n + 1);
+      assert.equal(count(), n); assert.equal(JSON.parse(readFileSync(join(dir, 'trial.json'), 'utf8'))['light-window'].readings.at(-1).n, 2, 'a second clean look is counted in the same row');
     } finally { server.close(); }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
