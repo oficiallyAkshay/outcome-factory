@@ -104,6 +104,14 @@ test('the brief of an audit under a schedule owes no audit result, whatever part
   assert.ok(heard.some(h => /These parts need a machine this one lacks: Front/.test(h)), 'the audit step is held to its parts');
 });
 
+test('an audit that ends done with an open part of its own goes back once to finish it', async () => {
+  const short = { ...AUDIT, leftOut: [{ part: 'the contrast and focus sweep', state: 'own', repo: 'r' }] };
+  const { go, ran, heard } = setup({ brief: [brief('audit')], audit: [short, AUDIT] });
+  await go();
+  assert.deepEqual(ran, ['brief', 'audit', 'audit']);
+  assert.match(heard.at(-1), /the contrast and focus sweep.*Finish them now/s);
+});
+
 test('the nearest `Owner review:` line decides, and none means yes', () => {
   const db = { ticket: id => ({ O: { id: 'O', body: 'Owner review: no' } })[id] };
   assert.equal(designReview(db, { body: '' }), 'yes');

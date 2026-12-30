@@ -374,8 +374,13 @@ async function undoneBack(c) {
   const all = mine ? undoneEntries(c.out, e => skipAnswer(c.db, self, e)).filter(e => e.state !== 'live') : [];
   const copy = e => e.state === 'new' && sameLine(self, e.part);
   // The state field decides: running and own go to the line's proof, new goes to the review. A new part that equals the ticket's title or a Done-when line is the ticket itself.
-  const judged = !all.length || reviewed(c.db, self, c.adapters?.tracker?.parentJob), added = all.filter(e => e.state === 'new' && !copy(e));
-  const runs = all.filter(e => e.state === 'running').map(e => e.part), own = all.filter(e => e.state === 'own' || copy(e)).map(e => e.part);
+  // An audit changes nothing, so no merge and no proof reads what it left out: its own open part is one to finish here, as a new one is.
+  // A part this machine lacks something for is not: auditWhole sends that one to a machine that has it.
+  const audits = all.length > 0 && !notItsAudit(c) && isAudit(self, c.db.tickets?.(), c.runbook?.id, c.step?.id);
+  const lacking = new Set(audits ? auditFaults(c.out).needs.map(partKey) : []);
+  const here = e => (audits ? e.state !== 'running' && !lacking.has(partKey(e.part)) : e.state === 'new' && !copy(e));
+  const judged = !all.length || reviewed(c.db, self, c.adapters?.tracker?.parentJob), added = all.filter(here);
+  const runs = all.filter(e => e.state === 'running').map(e => e.part), own = all.filter(e => e.state !== 'running' && !here(e)).map(e => e.part);
   // Each Done-when item has a word: met with evidence, or an open leftOut entry that names its line. Sent back once, with the numbers.
   // A step that only lands the work of the step before it owes none: that step gave them.
   const missing = mine && c.runbook?.id === 'build' && !onlyLands(c.step, c.outputs) ? unaccountedLines(self, c.out) : [];
