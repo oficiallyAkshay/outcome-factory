@@ -233,6 +233,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
     const up = request({ socketPath: socket, path: req.url, method: req.method, headers }, answer => {
       away = 0;
       const out = Object.fromEntries(Object.entries(answer.headers).filter(([k]) => !HOP.has(k)));
+      if (req.method === 'GET' && req.url.startsWith('/api/') && !out['x-read-by']) out['x-read-by'] = 'engine'; // every read names the process that answered it
       res.writeHead(answer.statusCode, out);
       onAnswer?.(answer);
       const press = answer.headers['x-press'];
@@ -259,7 +260,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
       answer.on('end', () => {
         clearTimeout(cap);
         const body = Buffer.concat(parts), out = Object.fromEntries(Object.entries(answer.headers).filter(([k]) => !HOP.has(k)));
-        res.writeHead(answer.statusCode, out); res.end(body);
+        res.writeHead(answer.statusCode, { ...out, 'x-read-by': 'engine' }); res.end(body);
         if (answer.statusCode === 200) {
           const group = [...kept].filter(([, v]) => KEPT_TICKET.test(v.path.split('?')[0]) === KEPT_TICKET.test(path.split('?')[0]));
           if (group.length >= (KEPT_TICKET.test(path.split('?')[0]) ? MAX_TICKETS : MAX_KEPT) && !kept.has(key)) { const old = group.sort((a, b) => a[1].used - b[1].used)[0][0]; kept.delete(old); helper?.postMessage({ type: 'drop', key: old }); }
@@ -335,7 +336,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
     const k = kept.get(key);
     const send = k => {
       k.used = Date.now();
-      res.writeHead(k.status, { ...k.headers, 'content-length': k.body.length, 'x-answered-by': 'front', ...awayHeaders() });
+      res.writeHead(k.status, { ...k.headers, 'content-length': k.body.length, 'x-answered-by': 'front', 'x-read-by': 'kept', ...awayHeaders() });
       res.end(k.body);
     };
     if (k && (!one || (k.change >= saved && !k.body.includes('"preview"')))) return void send(k); // ready: send the bytes now, however busy the engine is
