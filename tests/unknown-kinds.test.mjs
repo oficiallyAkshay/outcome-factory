@@ -105,7 +105,7 @@ test('a saved commit on neither the local branch nor the remote ends as saved-co
   g(origin, 'branch', '-D', branch).toString();
   g(repo, 'branch', '-D', branch);
   g(repo, 'update-ref', '-d', `refs/remotes/origin/${branch}`); // a stale tracking ref would still hold the commit
-  g(repo, 'reflog', 'expire', '--expire=now', '--all'); g(repo, 'gc', '-q', '--prune=now');
+  g(repo, 'reflog', 'expire', '--expire=now', '--all'); g(repo, 'gc', '-q', '--prune=now'); g(origin, 'reflog', 'expire', '--expire=now', '--all'); g(origin, 'gc', '-q', '--prune=now'); // the remote holds no copy either
   const e = await wt.open('R-2', 'T-1', undefined, { ...saved, key: 'saved:R-1:1' }).then(() => null, x => x);
   assert.ok(e?.missingSaved, 'the real start raised the error');
   assert.match(e.message, /is on neither the local branch nor/);
