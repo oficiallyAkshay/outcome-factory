@@ -44,11 +44,19 @@ export function openedOf({ started, hosts, urls = [] }) {
 export const runsFile = stateDir => join(stateDir, 'browser-runs.jsonl');
 // One line for each app of the run's block, written after the clean-up with what the look afterwards found. The newest `keep` lines stay.
 // machine: the name the engine gives the place the run was on; keys: whether the job got keys.
+// True when the file already holds a measured end record (tabsLeft read) for this run and app: a second end of the run adds nothing.
+export function hasMeasured(file, run, app) {
+  try {
+    return readFileSync(file, 'utf8').split('\n').filter(Boolean).some(x => { try { const l = JSON.parse(x); return l.run === run && (l.app ?? null) === (app ?? null) && l.tabsLeft != null; } catch { return false; } });
+  } catch { return false; }
+}
 export function writeRunLines(file, { run, ticket = null, apps, hostsOf, started, urls, tabsLeft, filesLeft, end, machine, keys }, { now = Date.now, keep = 5000 } = {}) {
   const lines = (apps.length ? apps : [null]).map(app => ({ at: now(), run, ticket, app, opened: app == null ? null : openedOf({ started, hosts: hostsOf(app), urls }), asked: false, tabsLeft, filesLeft, end, ...(machine !== undefined && { machine }), ...(keys !== undefined && { keys }) }));
+  const fresh = lines.filter(l => !hasMeasured(file, run, l.app));
+  if (!fresh.length) return lines;
   try {
     mkdirSync(dirname(file), { recursive: true });
-    appendFileSync(file, lines.map(l => `${JSON.stringify(l)}\n`).join(''));
+    appendFileSync(file, fresh.map(l => `${JSON.stringify(l)}\n`).join(''));
     const all = readFileSync(file, 'utf8').split('\n').filter(Boolean);
     if (all.length > keep) writeFileSync(file, `${all.slice(-keep).join('\n')}\n`);
   } catch {}
