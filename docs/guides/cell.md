@@ -198,6 +198,7 @@ A call is a job with no repository: the body has no `repo` and no `branch`.
 - `/health` and `/room` give `slots` and `callSlots`, each with `limit` and `inUse`. `callSlots` is `null` when the limit is shared. `room` is about jobs with a repository. On a Mac, `status` gives both limits and `inUse`.
 - What a job left running ends with the job: every process that carries the job's own mark in its environment, all it started and its process group. The work of other jobs goes on.
 - A call works in an empty folder of its own, which is removed when it ends. It gets every key of the vault and the machine's GitHub token, but no shared build folder.
+- On a Mac, the first stop of the job service hands over at once: it frees the port, its running jobs go on with their work folders, and a new service takes new jobs. This holds also when only the process that launched it ends. A second stop stops the running jobs. A Linux cell keeps its port while it drains. The new service counts the jobs the older one still runs, for jobs and for calls, so the two together never pass the limit. A job sent during a stop is told to ask again within 30 seconds, and its client keeps asking for up to 30 minutes.
 
 ### Options, answer and waits of a call
 

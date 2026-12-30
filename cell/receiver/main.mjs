@@ -59,6 +59,31 @@ export async function keepBrowserOf(env, log) {
 	catch (e) { log(`the browser check could not start: ${e?.message ?? e}`); return null; }
 }
 
+/** Calls onGone once the parent process is no longer the one that started this one (the process id of the parent changes when it ends). */
+export function watchParent({ ppid, onGone, pollMs = 1000 }) {
+	const first = ppid();
+	const timer = setInterval(() => { if (ppid() !== first) { clearInterval(timer); onGone(); } }, pollMs);
+	return timer;
+}
+
+/**
+ * Resolves when the service is to close. A Mac hands over at the first stop: the port is freed at once, the running jobs go on and keep
+ * their folders, and a new service takes new jobs while they end. A second stop stops the running jobs. A Linux cell has no second
+ * service, so it drains and keeps the port. SIGUSR2 (a change of version) and the end of the launcher hand over the same way.
+ */
+export function handleStops({ service, machine, proc = process, ppid = () => process.ppid, pollMs = 1000 }) {
+	return new Promise(resolve => {
+		let signals = 0, handed = false, watch = null;
+		const hand = () => { clearInterval(watch); if (!handed) { handed = true; service.retire().then(resolve); } };
+		const stop = () => { if (signals++) service.stopAll(); else if (machine) hand(); else service.drain().then(resolve); };
+		proc.on('SIGUSR2', hand);
+		proc.on('SIGTERM', stop);
+		proc.on('SIGINT', stop);
+		// Its launcher is gone (ended, or killed with no signal to pass on): hand over all the same, or the port stays taken.
+		if (machine) watch = watchParent({ ppid, onGone: hand, pollMs });
+	});
+}
+
 async function main(env = process.env) {
 	const log = text => process.stderr.write(`[cell] ${text}\n`);
 	if (!env.CELL_TOKEN) { log('CELL_TOKEN is not set'); return 1; }
@@ -129,15 +154,7 @@ async function main(env = process.env) {
 	await new Promise((resolve, reject) => service.server.once('error', reject).listen(port, env.CELL_HOST || undefined, resolve));
 	const keeper = await keepBrowserOf(env, log);
 	log(`job service listening on ${port}${poolshark.version ? `, Pool Shark ${poolshark.version}` : ''}${spillproof.version ? `, Spillproof ${spillproof.version}` : ''}`);
-	// The first stop signal drains; a second one stops the running jobs.
-	await new Promise(resolve => {
-		let signals = 0;
-		const stop = () => { if (signals++) service.stopAll(); else service.drain().then(resolve); };
-		// A change of version: this receiver steps aside and goes on with its own jobs, and a new one takes the port.
-		process.on('SIGUSR2', () => { service.retire().then(resolve); });
-		process.on('SIGTERM', stop);
-		process.on('SIGINT', stop);
-	});
+	await handleStops({ service, machine });
 	keeper?.stop();
 	pins?.stop();
 	await service.close();

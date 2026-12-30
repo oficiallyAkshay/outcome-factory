@@ -28,8 +28,8 @@ const KEPT = /^\/api\/(tickets|questions|runs|lanes|next|stats|throughput|meters
 // One ticket (a read of a ticket by its id) is kept too, in its own small set, and sent only when its change number is not older than the
 // newest save this front passed on: a window that saved a ticket and reads it again never gets the answer from before.
 const KEPT_TICKET = /^\/api\/tickets\/[^/]+$/;
-// The five reads the engine's busy thread made slow at 4 or more jobs: the reader thread answers them, by any query, from the database alone.
-const READER_LISTS = /^\/api\/(stats|runs|questions|meters|cells)$/;
+// The reads the engine's busy thread made slow at 4 or more jobs: the reader thread answers them, by any query, from the database alone.
+const READER_LISTS = /^\/api\/(stats|runs|questions|meters|cells|lanes|next)$/;
 // A ticket that holds a preview is read from the engine: the preview's state lives in the engine's memory and moves with no change in the database.
 const MAX_TICKETS = 40;
 // A ticket read never waits longer than READ_MS for the engine, and one whose kept answer is older than the last save waits at most
@@ -50,12 +50,12 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
   const kept = new Map(); // key -> { path, status, headers, body, change, used } (ready answers, swapped in whole)
   let helper = null, saved = 0, root = null, away = 0, lastFail = 0; // away: since when the engine has not answered (0: it answers)
   // The ticket reader (src/front-ticket.mjs): a thread of its own that answers a read of one ticket from the database alone.
-  // Three threads: the first answers a read of one ticket, the second the heavy sums (stats, cells), the third the other lists, so a sum
-  // that takes its time never holds a short read behind it. A thread that is down leaves its reads to one that is up.
-  const slots = Array.from({ length: ticketReader ? 3 : 0 }, () => ({ worker: null, socket: null, up: false }));
+  // Four threads: the first answers a read of one ticket, the second the heavy sums (stats, cells), the third the other lists, the fourth
+  // lanes and next, so a sum that takes its time never holds a short read behind it. A thread that is down leaves its reads to one that is up.
+  const slots = Array.from({ length: ticketReader ? 4 : 0 }, () => ({ worker: null, socket: null, up: false }));
   let readerDir = null, readerStarts = 0, closing = false;
   const readerUp = () => slots[0]?.up === true;
-  const slotFor = p => { const w = KEPT_TICKET.test(p) ? 0 : /^\/api\/(stats|cells)$/.test(p) ? 1 : 2; return slots[w].up ? slots[w] : slots.find(x => x.up) ?? null; };
+  const slotFor = p => { const w = KEPT_TICKET.test(p) ? 0 : /^\/api\/(stats|cells)$/.test(p) ? 1 : /^\/api\/(lanes|next)$/.test(p) ? 3 : 2; return slots[w].up ? slots[w] : slots.find(x => x.up) ?? null; };
   const readerAgent = new Agent({ keepAlive: true, maxSockets: 16 });
   let helperGone = Promise.resolve(); // settles when the helper thread has ended (and its message port with it)
   const awayHeaders = () => (away ? { 'x-engine-away': 'true', 'x-engine-away-since': new Date(away).toISOString() } : {});
@@ -130,7 +130,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
   const dropReaderDir = () => { if (readerDir) try { rmSync(readerDir, { recursive: true, force: true }); } catch { /* gone already */ } };
   // The first read of a sum on a fresh thread takes ten times as long as the next ones (its code and the board's first reading): read once now.
   const warm = slot => {
-    const i = slots.indexOf(slot), paths = i === 1 ? ['/api/stats', '/api/cells'] : i === 2 ? ['/api/runs?limit=1', '/api/questions?state=open&limit=1'] : [];
+    const i = slots.indexOf(slot), paths = i === 1 ? ['/api/stats', '/api/cells'] : i === 2 ? ['/api/runs?limit=1', '/api/questions?state=open&limit=1'] : i === 3 ? ['/api/next', '/api/lanes'] : [];
     for (const path of paths) { const up = request({ socketPath: slot.socket, path, method: 'GET', headers: { authorization: `Bearer ${token}`, host: '127.0.0.1' } }, a => a.resume()); up.on('error', () => {}); up.end(); }
   };
   const startReader = (slot = null) => {
