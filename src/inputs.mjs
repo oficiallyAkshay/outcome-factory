@@ -31,7 +31,7 @@ export function inputParts(db, id, { runbook = null, until = Infinity } = {}) {
   if (!t) throw new Error(`no ticket ${id}`);
   const stage = x => db.ticket(x)?.stage ?? null;
   const lines = db.lines(id).map(l => [l.line, l.text, l.state ?? null]);
-  const prs = db.eventsOf([id]).filter(e => /^pr\./.test(e.type)).map(e => [e.type, e.key ?? e.at]);
+  const prs = db.mergesOf(id).map(at => ['pr.merged', at]);
   const core = sha([t.job, t.title ?? null, t.body ?? null, [...(t.labels ?? [])].sort(), t.repo ?? null, t.parent ?? null,
     (t.blockers ?? []).map(b => [b, stage(b)]), [...(t.closedBlockers ?? [])].sort(),
     db.children(id).map(k => [k.id, k.stage]).sort(), lines, prs, runbook]);

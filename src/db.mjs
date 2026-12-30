@@ -2034,6 +2034,10 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       if (want && !proofEvents.to) return eventsNear.all(JSON.stringify([...want]), since === -Infinity ? Number.MIN_SAFE_INTEGER : since).map(r => ({ ...r, payload: JSON.parse(r.payload) }));
       return eventsIn(proofEventList(), tickets, since);
     },
+    // The times the ticket's pull requests merged, as eventsOf([ticket]) gives them, and none of its other events: each ticket.upsert event holds
+    // a whole copy of the ticket (388 MB of the 400 MB of events on a live board), and the restart rule read them all for these few times.
+    mergesOf: ticket => (proofEvents.to ? eventsIn(proofEventList(), [ticket], -Infinity).filter(e => e.type === 'pr.merged').map(e => e.at)
+      : st(`SELECT at FROM events WHERE ticket=? AND type='pr.merged' AND source<>'engine' ORDER BY at, rowid`).all(ticket).map(e => e.at)),
     // The stored events of a type whose payload text holds `needle` (a SQL LIKE pattern), handled or not, oldest first.
     eventsOfType: (type, needle) => st('SELECT * FROM events WHERE type=? AND payload LIKE ? ORDER BY at, rowid').all(type, needle).map(r => ({ ...r, payload: JSON.parse(r.payload) })),
     eventSeen: (ticket, since, types) => !!st(`SELECT 1 FROM events WHERE ticket=? AND at>=? AND type IN (SELECT value FROM json_each(?))`).get(ticket, since, JSON.stringify(types)),
