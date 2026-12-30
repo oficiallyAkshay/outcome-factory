@@ -74,7 +74,7 @@ export const idleText = ({ runs, places, oldestMs, hot }, free) => `${plural(run
 // host its next step, with the time it was first seen so. ready: [{ ticket, places, rule }] from the caller (a ticket in the line whose
 // next step a free place can host: a ticket whose stream is full or off, or that waits for a blocker, a merge or an answer, is not given).
 // A row that passes the limit is logged once in IDLE_WAITS with its ticket, the free places and the rule that kept it out.
-export function recordIdleWaits(db, { free = {}, states = null, ready = [], limitMs = IDLE_WAIT_MS, now = db.now(), remote = null, hot = false } = {}) {
+export function recordIdleWaits(db, { free = {}, states = null, ready = [], limitMs = IDLE_WAIT_MS, now = db.now(), remote = null, hot = false, bootAt = null } = {}) {
   const old = db.kvJson(IDLE_ROWS) ?? {}, rows = {}, seen = db.kvJson(IDLE_SEEN) ?? {};
   const add = (key, ticket, run, since, places, rule, cause, line, step = null) => {
     // A counted row that dropped out (its free places changed) and returned within the grace is the same wait, keyed by its first time seen.
@@ -101,7 +101,7 @@ export function recordIdleWaits(db, { free = {}, states = null, ready = [], limi
     // The record of one counted wait, kept on disk: the ticket, run and step, each place that could host it with its free slots and
     // state at that moment, how long it waited, its cause and the line of code that left it waiting.
     const slots = Object.fromEntries(Object.keys(free).map(p => [p, { free: Number(free[p]) || 0, state: states?.[p] ?? (Number(free[p]) > 0 ? 'free' : 'full'), couldHost: row.places.includes(p) }]));
-    passed.push({ ticket: row.ticket, run: row.run, step: row.step ?? null, began: row.began, since: row.since, at: now, waitMs: now - row.since, places: row.places, slots, rule: row.rule, cause: row.cause, line: row.line });
+    passed.push({ ticket: row.ticket, run: row.run, step: row.step ?? null, began: row.began, since: row.since, at: now, waitMs: now - row.since, restarted: Number.isFinite(bootAt) && row.since < bootAt, places: row.places, slots, rule: row.rule, cause: row.cause, line: row.line });
   } }
   if (JSON.stringify(rows) !== JSON.stringify(old)) db.kvJson(IDLE_ROWS, rows);
   const kept = {};
@@ -112,9 +112,9 @@ export function recordIdleWaits(db, { free = {}, states = null, ready = [], limi
   return Object.values(rows);
 }
 
-// `slots check --idle-waits`: the waits over the limit logged in the last `hours`. `--why` lists each.
+// `slots check --idle-waits`: the waits over the limit logged in the last `hours`: each row, then each cause, then the count.
 export const idleWaitLog = (db, { hours = 24, now = db.now() } = {}) => (db.kvJson(IDLE_WAITS) ?? []).filter(w => now - w.at <= hours * 3600_000);
-export const idleWaitLines = (list) => list.map(w => `${w.ticket}${w.run ? ` (run ${w.run})` : ''}: free ${w.places.map(p => wordOf(p)).join(', ')}: ${w.rule}${` | cause ${w.cause ?? NO_CAUSE} | step ${w.step ?? '-'} | waited ${Math.round((w.waitMs ?? 0) / 1000)}s | slots ${Object.entries(w.slots ?? {}).map(([p, v]) => `${wordOf(p)} ${v.free} ${v.state}${v.couldHost ? ' (could host)' : ''}`).join(', ')} | ${w.line}`}`);
+export const idleWaitLines = (list) => list.map(w => `${w.ticket}${w.run ? ` (run ${w.run})` : ''}: free ${w.places.map(p => wordOf(p)).join(', ')}: ${w.rule}${` | cause ${w.cause ?? NO_CAUSE} | step ${w.step ?? '-'} | began ${new Date(w.since ?? w.at).toISOString()} | counted ${new Date(w.at).toISOString()} | restarted ${w.restarted ? 'yes' : 'no'} | waited ${Math.round((w.waitMs ?? 0) / 1000)}s | slots ${Object.entries(w.slots ?? {}).map(([p, v]) => `${wordOf(p)} ${v.free} ${v.state}${v.couldHost ? ' (could host)' : ''}`).join(', ')} | ${w.line}`}`);
 // The counted waits of the window grouped by cause, largest first: a cause of 5 or more is to be fixed.
 // A row logged before each wait kept its cause (src/idle-wait.mjs, the record of a counted wait) has none: it reads as this, never as unknown.
 const NO_CAUSE = 'logged-before-cause-record';
@@ -122,7 +122,7 @@ export const idleWaitCauses = (list) => Object.entries(list.reduce((m, w) => (m[
 
 // One tick's check. state: { bootAt, seen } kept by the caller across ticks (seen: the ticks in a row the list held). Returns the list.
 export function watchIdleWaits(db, { states, free, limitMs = IDLE_WAIT_MS, state, now = db.now(), remote = null, ready = [], hot = false }) {
-  recordIdleWaits(db, { free, states, ready, limitMs, now, remote, hot });
+  recordIdleWaits(db, { free, states, ready, limitMs, now, remote, hot, bootAt: state.bootAt ?? null });
   const starting = now - (state.bootAt ?? now) < IDLE_START_MS;
   const got = starting ? { runs: [] } : idleWaits(db, { free, limitMs, now, remote, hot });
   if (!got.runs.length) {
