@@ -2,6 +2,7 @@
 // folders, clock and orders as arguments. Nothing here ever touches a folder outside the factory's own browser folder.
 import { lstatSync, readdirSync, rmSync, mkdirSync, writeFileSync, readFileSync, appendFileSync, realpathSync, existsSync } from 'node:fs';
 import { resolve, sep, dirname, join } from 'node:path';
+import { sleep } from './time.mjs';
 
 // True when `path` is inside `root` by full path and neither it nor any part between is a link.
 export function insideNoLink(root, path) {
@@ -78,7 +79,7 @@ export async function cleanRun({ browserDir, stateDir, run, ticket = null, apps 
   let r = null;
   for (let i = 0; i < tries && !r; i++) {
     try { r = await order('end', { runId: run }); } catch {}
-    if (!r && i < tries - 1) await new Promise(ok => setTimeout(ok, waitMs));
+    if (!r && i < tries - 1) await sleep(waitMs);
   }
   const downloads = join(browserDir, 'downloads');
   removeInside(downloads, join(downloads, String(run)));
