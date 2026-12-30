@@ -70,6 +70,12 @@ const edit = (p, file, cfg) => write(p, file, JSON.stringify(cfg, null, 2));
 
 const stop = async (p, ...dirs) => { p.kill('SIGTERM'); let giveUp; await Promise.race([p.exited, new Promise(r => { giveUp = setTimeout(r, 5000); })]); clearTimeout(giveUp); p.kill('SIGKILL'); for (const d of dirs) rmSync(d, { recursive: true, force: true }); };
 const restartAlarms = async call => (await call('GET', '/api/stats')).body.alarms.filter(a => a.key.startsWith('engine:restart:')).map(a => a.text).sort();
+// The window's sums (stats, lanes) may come from the front's memory, up to about a second older than the board (header x-sum-stale), so a
+// read just after a reload is read again until it shows the board's state; it fails with the last answer when none does.
+const settles = async (read, want, why) => {
+  let last;
+  await until(async () => { last = await read(); return JSON.stringify(last) === JSON.stringify(want); }, 8000).catch(() => assert.deepEqual(last, want, why));
+};
 
 test('a repository added to adapters.repos on a running engine takes its first ticket with no restart', async () => {
   const x = install();
@@ -159,14 +165,13 @@ test('every top-level config section edited on a running engine is applied live 
     assert.notDeepEqual(next.lanes, x.cfg.lanes);
     await edit(p, x.file, next);
     const needs = keys.filter(k => props[k]['x-reload'] !== 'live');
-    assert.deepEqual(await restartAlarms(call), needs.map(k => `restart needed: ${k}`).sort(), 'the board names exactly the sections that wait for a restart');
+    await settles(() => restartAlarms(call), needs.map(k => `restart needed: ${k}`).sort(), 'the board names exactly the sections that wait for a restart');
     // A live section reached the engine: the lane and pool slots, read back through the API.
-    const lanes = (await call('GET', '/api/lanes')).body;
-    assert.deepEqual(lanes.lanes.map(l => l.slots), next.lanes.map(l => l.slots));
-    assert.deepEqual(lanes.pools.map(l => l.slots), next.pools.map(l => l.slots));
+    const slotsOf = async () => { const l = (await call('GET', '/api/lanes')).body; return [l.lanes.map(x => x.slots), l.pools.map(x => x.slots)]; };
+    await settles(slotsOf, [next.lanes.map(l => l.slots), next.pools.map(l => l.slots)], 'the lane and pool slots reached the engine');
     // Putting the file back clears every restart alarm: nothing differs from what the engine booted with.
     await edit(p, x.file, x.cfg);
-    assert.deepEqual(await restartAlarms(call), []);
+    await settles(() => restartAlarms(call), [], 'putting the file back clears every restart alarm');
   } finally { await stop(p, x.home, x.work); }
 });
 
