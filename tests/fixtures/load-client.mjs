@@ -52,6 +52,13 @@ every(3000, async () => {
     call('GET /api/meters', 'GET', '/api/meters'), call('GET /api/cells', 'GET', '/api/cells'), call('GET /api/runs (50)', 'GET', '/api/runs?limit=50&offset=50')]);
 }, 450);
 every(3000, () => Promise.all(cards.map(id => call('GET /api/tickets/:id', 'GET', `/api/tickets/${id}`))), 1250);
+// The six reads the ticket asks for (a ticket by its id, stats, runs, questions, meters, cells), each made about 100 times in the window, so the slowest 1 in 100
+// of each is a real reading and never the second slowest of a few: the window polls these while a pass of the board runs.
+let dense = 0;
+// Each of the six has its own moment inside the 100 ms, never all six at once: a burst of six reads on a two-core runner waits for the cores, which is no wait for the board.
+[['GET /api/tickets/:id', () => `/api/tickets/${cards[dense++ % cards.length]}`], ['GET /api/stats', () => '/api/stats'], ['GET /api/runs (200)', () => '/api/runs?limit=200'],
+  ['GET /api/questions (open)', () => '/api/questions?state=open&limit=1000'], ['GET /api/meters', () => '/api/meters'], ['GET /api/cells', () => '/api/cells']]
+  .forEach(([route, path], i) => every(100, () => call(route, 'GET', path()), 60 + i * 16));
 // A ticket the window has not read before (the app opens any card of the board, not only the few it keeps): each read is of an id
 // no earlier read named, so the front process holds no answer for it and the read must be answered with no pass of the board.
 // About 110 reads in the window, so the slowest 1 in 100 is the second slowest, never one stalled read.

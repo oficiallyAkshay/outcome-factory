@@ -1,0 +1,1 @@
+A read of a ticket that holds a running preview is answered by the reader thread at once, and the engine is told of the read with no wait, so a pass no longer holds it; the load test now reads each of the six window routes about 100 times and holds 99 of 100 within 100 ms.
