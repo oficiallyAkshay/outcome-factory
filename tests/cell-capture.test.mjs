@@ -128,6 +128,16 @@ test('a state may have a space, and the page is opened with it', { skip }, async
 	assert.ok(Array.isArray(facts.faults));
 });
 
+test('an app that scrolls in a panel is pictured whole, and a panel of a fixed height leaves the window as it is', { skip }, async t => {
+	const cwd = tmp(t), rows = '<p style="height:200px;margin:0">row</p>'.repeat(10);
+	put(cwd, 'app', page(`<header style="height:50px"></header><main style="flex:1;overflow-y:auto">${rows}</main>`, 'body{padding:0;height:100vh;display:flex;flex-direction:column}'));
+	put(cwd, 'fixed', page(`<main style="height:600px;overflow-y:auto">${rows}</main>`, 'body{padding:0}'));
+	const got = await capture(spec(['app', 'fixed']), { cwd });
+	assert.deepEqual(got.failed, []);
+	const heights = Object.fromEntries(got.screens.map(s => [s.id, s.pictures.map(p => fs.readFileSync(path.join(cwd, p)).readUInt32BE(20))]));
+	assert.deepEqual(heights, { app: [2050, 2050], fixed: [844, 900] });
+});
+
 const NOCHROME = { chrome: '/nonexistent/chrome' };
 const flags = got => Object.fromEntries(got.screens.map(s => [s.id, s.reused]));
 
