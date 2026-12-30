@@ -43,7 +43,7 @@ export const holdWait = (n, base) => backoff(n, base, HOLD_MAX);
 // At start, a new engine version runs each step held on a failure once more (the release may hold its fix): its wait becomes a time
 // of now, and the runner runs a failure with no question again. A failure on its own question waits for that answer (an answer of
 // "Drop it" must still drop it). Returns { rerun } (run ids).
-export function mendWaits(db, { version } = {}) {
+export function mendWaits(db, { version, holdGone } = {}) {
   const rerun = [];
   const was = db.meta('engine-version');
   const fresh = version != null && was !== String(version);
@@ -55,6 +55,10 @@ export function mendWaits(db, { version } = {}) {
     if (fresh && out.failure && !own) {
       const { asked, joins, until, ...rest } = out;
       db.setStep(r.id, held.id, 'waiting', { ...rest, rerun: String(version), until: time(db.now()) });
+      rerun.push(r.id);
+    } else if (fresh && out.held === 'hold' && out.until?.kind === 'time' && out.until.at > db.now() && holdGone?.(r.ticket, held.id)) {
+      // A hold of a step with no earlier output stores no failure: it ends when its cause was answered or fixed (src/step-fails.mjs holdEnded).
+      db.setStep(r.id, held.id, 'waiting', { ...out, rerun: String(version), until: time(db.now()) });
       rerun.push(r.id);
     }
   }
