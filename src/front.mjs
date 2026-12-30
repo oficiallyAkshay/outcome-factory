@@ -4,8 +4,8 @@
 // Its answering thread only sends bytes that are ready. A helper thread (src/front-helper.mjs) with its own read-only connection works
 // out the next answers after a change and hands them over whole. A read of a list never waits for that work: it gets the last ready
 // answer with its true change number (x-change), and the first read of a list, which has none yet, is passed on to the engine. A read
-// of one thing (a ticket, a run, a question) is never kept: it goes to the engine and so to the database, which already holds every
-// save. A save's answer carries its change number, and the helper is woken as that answer passes through.
+// of one ticket is kept the same way, but sent only when it is not older than the last save passed through; a read of a run or a
+// question goes to the engine and so to the database, which already holds every save. A save's answer carries its change number, and the helper is woken as that answer passes through.
 //
 // The checks stay as strict as the engine's. The front refuses at once a request to /api/ with no token (a request with a token it
 // cannot judge, such as a job's own, goes on to the engine, which judges it again) and a write from a page of another origin than the
@@ -23,6 +23,10 @@ export const LOOPBACK_HOST = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
 export const PROXY_HEADER = /^(forwarded|via|x-real-ip|x-forwarded-.+|tailscale-.+)$/;
 // The reads the front keeps: lists. A route with an :id in it is a read of one thing and is never kept.
 const KEPT = /^\/api\/(tickets|questions|runs|lanes|next|stats|throughput|meters|cells)$/;
+// One ticket (a read of a ticket by its id) is kept too, in its own small set, and sent only when its change number is not older than the
+// newest save this front passed on: a window that saved a ticket and reads it again never gets the answer from before.
+const KEPT_TICKET = /^\/api\/tickets\/[^/]+$/;
+const MAX_TICKETS = 40;
 // Open routes: no token needed (the engine decides the rest).
 const OPEN = /^\/api\/(version|blobs\/[^/]+|notes\/pictures\/[^/]+\/[^/]+)$/;
 const HOP = new Set(['connection', 'keep-alive', 'transfer-encoding', 'upgrade', 'proxy-connection', 'te', 'trailer']);
@@ -142,7 +146,8 @@ export function createFront({ socket, token, db = null, web = null, everyMs = 25
         const body = Buffer.concat(parts), out = Object.fromEntries(Object.entries(answer.headers).filter(([k]) => !HOP.has(k)));
         res.writeHead(answer.statusCode, out); res.end(body);
         if (answer.statusCode === 200) {
-          if (kept.size >= MAX_KEPT) kept.delete([...kept].sort((a, b) => a[1].used - b[1].used)[0][0]);
+          const group = [...kept].filter(([, v]) => KEPT_TICKET.test(v.path.split('?')[0]) === KEPT_TICKET.test(path.split('?')[0]));
+          if (group.length >= (KEPT_TICKET.test(path.split('?')[0]) ? MAX_TICKETS : MAX_KEPT) && !kept.has(key)) { const old = group.sort((a, b) => a[1].used - b[1].used)[0][0]; kept.delete(old); helper?.postMessage({ type: 'drop', key: old }); }
           kept.set(key, { path, status: 200, headers: clean(out), body, change: Number(answer.headers['x-change']) || 0, used: Date.now() });
           helper?.postMessage({ type: 'want', key, path });
         }
@@ -181,9 +186,10 @@ export function createFront({ socket, token, db = null, web = null, everyMs = 25
         // No token at all is refused here. A token the front cannot judge (a job's own) goes on, and the engine judges it.
         if (token && !sent && !(req.method === 'GET' && OPEN.test(p))) return refuse(res, 401, 'token missing or wrong');
         const owner = !!token && same(sent, `Bearer ${token}`);
-        if (req.method === 'GET' && owner && !proxied && KEPT.test(p)) {
+        const one = KEPT_TICKET.test(p);
+        if (req.method === 'GET' && owner && !proxied && (KEPT.test(p) || one)) {
           const key = req.url, k = kept.get(key);
-          if (k) { // ready: send the bytes now, however busy the engine is
+          if (k && (!one || k.change >= saved)) { // ready: send the bytes now, however busy the engine is
             k.used = Date.now();
             res.writeHead(k.status, { ...k.headers, 'content-length': k.body.length, 'x-answered-by': 'front', ...awayHeaders() });
             return void res.end(k.body);
