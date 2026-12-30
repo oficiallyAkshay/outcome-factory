@@ -65,7 +65,7 @@ function serve(cwd, env, ...args) {
   p.out = '';
   p.stdout.on('data', d => { p.out += d; });
   p.stderr.on('data', d => { p.out += d; });
-  p.exited = new Promise(ok => p.on('exit', (code) => ok(code)));
+  p.exited = new Promise(ok => p.on('close', (code) => ok(code)));
   return p;
 }
 const until = async (f, ms = 30000) => { const t = Date.now(); while (Date.now() - t < ms) { const v = await f(); if (v) return v; await new Promise(r => setTimeout(r, 50)); } throw new Error('timed out'); };
