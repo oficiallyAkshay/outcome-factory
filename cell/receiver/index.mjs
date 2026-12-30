@@ -94,6 +94,9 @@ export const boardEnv = (env, readable = f => { fs.accessSync(f, fs.constants.R_
 export const jobKeys = given => Object.fromEntries(Object.entries(given ?? {}).filter(([n]) => !NEVER_A_KEY.test(n)));
 
 const SHAPES = globalShapes();
+// The owner names of the repository addresses a job works with are public: a setting that holds one is no key, and hiding it breaks every address that names it.
+export const ownersOf = addresses => new Set(addresses.map(a => String(a ?? '').split('/')[0].toLowerCase()).filter(Boolean));
+export const withoutOwners = (values, addresses) => { const own = ownersOf(addresses); return values.filter(v => !(typeof v === 'string' && own.has(v.toLowerCase()))); };
 function mask(text, values) {
 	let out = String(text ?? '');
 	for (const v of values) if (typeof v === 'string' && v.length >= 6) out = out.replaceAll(v, '[redacted]');
@@ -474,7 +477,7 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 			let why = null;
 			given = await Promise.resolve(keys?.all ? keys.all() : {}).then(jobKeys, e => { why = String(e?.message ?? e); return null; });
 			if (!given) { given = {}; return fail(`the keys could not be read: ${why}`); }
-			job.secrets.push(...Object.values(given), ...(body.limiter?.token ? [body.limiter.token] : []), ...(engineEnv(env).OF_ENGINE_TOKEN ? [env.CELL_ENGINE_TOKEN] : []));
+			job.secrets.push(...withoutOwners(Object.values(given), [job.address, ...Object.values(repos)]), ...(body.limiter?.token ? [body.limiter.token] : []), ...(engineEnv(env).OF_ENGINE_TOKEN ? [env.CELL_ENGINE_TOKEN] : []));
 			const childEnv = { ...jobEnv(env), ...given, ...(work?.env ?? {}), ...limiterEnv(body), ...engineEnv(env), ...boardEnv(env), ...(browserRun?.env ?? {}), CELL_SECRET_NAMES: Object.keys(given).join(' '), CELL_JOB_SETTINGS: settingsFile(job),
 				OF_CAPTURE: CAPTURE_SCRIPT };
 			// A call builds nothing in the folder the repositories' builds share, and reads no instruction file of the machine.
@@ -687,7 +690,7 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 		while (live.has(id) || read(id)) id = randomBytes(6).toString('hex');
 		const dir = path.join(runDir, id);
 		// The address is settled once, here, and kept in the job's record.
-		const job = { id, slots, caller: String(body.caller ?? 'service'), since: now(), address: body.repo === undefined ? undefined : body.address ?? repos[body.repo], dir, inbox: path.join(dir, 'inbox'), stepFile: path.join(dir, 'steps'), stepsRead: 0, steps: [], secrets: [token, env.GH_TOKEN, ...secrets], waiters: new Set(), endWaiters: new Set(), ac: new AbortController(), state: 'queued', cancelled: false, finish: null, deadline: now() + (body.timeoutMin ?? DEFAULT_TIMEOUT_MIN) * 60_000 };
+		const job = { id, slots, caller: String(body.caller ?? 'service'), since: now(), address: body.repo === undefined ? undefined : body.address ?? repos[body.repo], dir, inbox: path.join(dir, 'inbox'), stepFile: path.join(dir, 'steps'), stepsRead: 0, steps: [], secrets: [token, env.GH_TOKEN, ...withoutOwners(secrets, [body.address, ...Object.values(repos)])], waiters: new Set(), endWaiters: new Set(), ac: new AbortController(), state: 'queued', cancelled: false, finish: null, deadline: now() + (body.timeoutMin ?? DEFAULT_TIMEOUT_MIN) * 60_000 };
 		try {
 			stateFolder(dir);
 			write(id, { state: 'queued', address: job.address });

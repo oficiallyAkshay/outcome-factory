@@ -1,0 +1,1 @@
+A save of an outcome's place no longer builds the whole board again before it answers, and the owner's save guard waits 150 ms for the process look instead of 300 ms, so answer, place and layout saves confirm within 1 s while a pass runs; a refused place still leaves the old order.

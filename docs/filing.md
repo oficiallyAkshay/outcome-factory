@@ -117,11 +117,19 @@ text gave one timing, taken in a hidden browser, and put most of the wait in the
 - **Where it goes.** `into` names an open outcome (not a question, a work ticket, or a closed, cancelled or failed outcome).
   `outcome.parent` names an open ticket. A blocker is an open ticket, or one that failed and still holds. Each rule is checked
   before any write, and the fault says which rule failed.
-  A new outcome whose title equals the title of an open outcome under the same parent (the leading `Parent:` and the case are ignored) is
-  refused with the rule `twin`, naming that outcome: a round keeps one outcome for one set of fixes, so a second run of an audit whose
-  tickets all serve a line it already has adds to it with `into`. A plan with a line of its own is a new outcome with a new title, and the
-  fault names a title that is free (`…, part 2`) only when every line of the plan is new to the open twin; a plan that repeats its lines is told to use `into`. The same plan sent again is no twin of its own outcome.
-  A new outcome with a line whose title, or whose proof source and select, match an open line of any open outcome under the same parent is refused with the rule `repeat`, naming that outcome and line and offering `into`. The prompt of a rerun audit lists the open fix outcomes its round holds, with their lines that have no ticket, and tells it to file into them.
+  **One bucket for each audit.** A round holds one open fix outcome for each audit. A plan with `outcome.parent` set to a round that holds an
+  open outcome goes into that outcome, with no `into` and no new title: the door places it. A plan that holds lines of its own adds them to
+  that outcome, numbered after its lines, with their proofs or reasons; a plan line that says what an open line says (the same fault in
+  other words, or the same proof source and select) is not added again, and its tickets serve that line. A plan with `into` and lines is
+  placed the same way. A round with several open outcomes (older boards) places the plan in the one whose title is closest to the plan's.
+  The same plan sent again is placed in the same outcome.
+  **Copy check.** Before any write, each ticket of the plan is compared by meaning (the words that say what is wrong and where) with the open
+  tickets of its repository and with those finished since the audit started. A ticket that one of them covers is not filed: the receipt
+  gives it a `covered` row that names the covering ticket, and a note says the same. A ticket that repeats an earlier ticket of the same plan
+  is covered by that one. A plan whose every ticket is covered files nothing, not even an outcome. A ticket of another repository is other
+  work. When the check cannot read the board, nothing is filed and a fault with the rule `copy-check` says why. The tree filer (a review's
+  `files` verdict, the audit pick plan) and the owner's answer on a build finding run the same check (`src/audit-copy.mjs`); a test lists every
+  route that files audit findings and fails when one lacks it. The prompt of a rerun audit lists the open fix outcomes its round holds, with their lines that have no ticket.
 - **Every line has a proof or a reason.** A new outcome gives each line a typed proof in `outcome.proofs`, or a short reason in
   `outcome.reasons` (one `{ "line": <its number>, "reason": "<one sentence, at most 200 characters>" }` each) that says
   what settles it with no proof. The plan check, the filing door, a goal, the planner and the draft check (a fenced ` ```reasons ` block)

@@ -24,3 +24,9 @@ test('a line given with a long label or a trailing text is read as its first num
   const got = parseResult(`RESULT: ${JSON.stringify(said)}`);
   assert.deepEqual(got.met.map(m => m.line), [1, 2, 3]);
 });
+
+test('a line named in words, or after a long label, is read as its number (replay of a stopped design/build)', () => {
+  const said = { status: 'done', result: 'x', met: [{ line: 'Done when item one', evidence: 'a' }, { line: 'The second item of the ticket, which asks for a replay of the run: 2', evidence: 'b' }], leftOut: [] };
+  const got = parseResult(`RESULT: ${JSON.stringify(said)}`);
+  assert.deepEqual(got.met.map(m => m.line), [1, 2]);
+});
