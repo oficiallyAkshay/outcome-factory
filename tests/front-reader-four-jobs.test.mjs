@@ -33,16 +33,18 @@ async function rig() {
   } };
 }
 
-test('at 4 or more running jobs the six reads are answered by the reader while the engine is silent', async () => {
+test('with 8 running jobs every read route of the window is answered by the front while the engine is silent', async () => {
   const r = await rig();
   try {
     r.db.upsertTicket({ id: 'G-1', source: 't', title: 'outcome', job: 'review', body: 'Goal.\n\n## Done when\n\n- It is seen' });
-    for (let i = 0; i < 5; i++) { r.db.upsertTicket({ id: `W-${i}`, source: 't', title: 'work', job: 'build', parent: 'G-1', outcome: 'G-1', line: 1 }); r.db.startRun({ id: `W-${i}#1`, ticket: `W-${i}`, job: 'build', lane: 'main' }); }
+    for (let i = 0; i < 8; i++) { r.db.upsertTicket({ id: `W-${i}`, source: 't', title: 'work', job: 'build', parent: 'G-1', outcome: 'G-1', line: 1 }); r.db.startRun({ id: `W-${i}#1`, ticket: `W-${i}`, job: 'build', lane: 'main' }); }
     r.silence(true);
-    for (const path of ['/api/tickets/W-0', '/api/tickets/W-4', '/api/questions', '/api/cells', '/api/meters', '/api/stats', '/api/runs']) {
+    // The ticket list is the front's own ready copy (x-answered-by front); every other route comes from a reader thread (x-read-by reader).
+    for (const path of ['/api/tickets?limit=500&offset=0', '/api/tickets/W-0', '/api/tickets/W-4', '/api/questions?state=open&limit=1000', '/api/cells', '/api/meters', '/api/stats', '/api/runs?limit=200', '/api/next', '/api/lanes']) {
       const a = await call(r.fro, path);
       assert.equal(a.status, 200, path);
-      assert.equal(a.headers['x-read-by'], 'reader', path);
+      if (path.startsWith('/api/tickets?')) assert.equal(a.headers['x-answered-by'], 'front', path);
+      else assert.equal(a.headers['x-read-by'], 'reader', path);
     }
   } finally { await r.stop(); }
 });

@@ -1,0 +1,1 @@
+The test of the front process now reads every route of the window (the ticket list, a ticket, the questions, the cells, the meters, the stats, the runs, next and the lanes) with 8 jobs running and the engine silent, and fails when the front or a reader thread does not answer it.
