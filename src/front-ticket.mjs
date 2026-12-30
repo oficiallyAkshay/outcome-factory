@@ -29,6 +29,9 @@ try {
 // The front sends its own newest save number (x-saved): a sum older than that save is never sent.
 const STALE_MS = 1000;
 const SUMS = /^\/api\/(stats|cells|next|lanes|questions|runs)(\?|$)/, MAX_SUMS = 32, WARM_MS = 10_000, WARM_EVERY_MS = 250, sums = new Map(), working = new Map(), lastRead = new Map();
+// The meters hold readings of the machine that move with no change in the board, so they are kept by the clock, not by the change counter:
+// a kept reading no older than STALE_MS is sent at once, and a newer one is worked out in the thread, never for each read.
+const METERS = /^\/api\/meters(\?|$)/;
 const version = () => db.raw.prepare('PRAGMA data_version').get().data_version;
 if (server) {
   const orig = server.listeners('request');
@@ -59,20 +62,21 @@ if (server) {
     return n && n.v >= v ? n : (working.get(path)?.v >= v ? working.get(path).run : work(path));
   };
   const timer = setInterval(() => {
-    try { const v = version(); for (const [path, t] of lastRead) { if (Date.now() - t > WARM_MS) lastRead.delete(path); else if ((sums.get(path)?.v ?? -1) < v && !working.has(path)) work(path); } } catch { /* the next turn */ }
+    try { const v = version(); for (const [path, t] of lastRead) { if (Date.now() - t > WARM_MS) lastRead.delete(path); else if ((METERS.test(path) ? Date.now() - (sums.get(path)?.at ?? 0) > STALE_MS / 2 : (sums.get(path)?.v ?? -1) < v) && !working.has(path)) work(path); } } catch { /* the next turn */ }
   }, WARM_EVERY_MS);
   timer.unref();
   server.on('request', async (req, res) => {
     const path = req.url;
-    if (req.method === 'GET' && SUMS.test(path) && !req.headers['x-sum-refresh'] && String(req.headers.authorization) === `Bearer ${token}`) {
+    if (req.method === 'GET' && (SUMS.test(path) || METERS.test(path)) && !req.headers['x-sum-refresh'] && String(req.headers.authorization) === `Bearer ${token}`) {
       const judged = server.proxyJudge(req);
       // A request that a proxy's rules refuse goes to the API, which refuses it: the kept sum is never its answer.
       if (!judged.refusal) try {
         lastRead.set(path, Date.now());
         const saved = Number(req.headers['x-saved']) || 0, held = sums.get(path);
-        const recent = held && Date.now() - held.at <= STALE_MS && Number(held.headers['x-change'] ?? 0) >= saved;
-        if (recent && held.v < version() && !working.has(path)) work(path);
-        const e = recent ? held : await ready(path, version());
+        const timed = METERS.test(path);
+        const recent = held && Date.now() - held.at <= STALE_MS && (timed || Number(held.headers['x-change'] ?? 0) >= saved);
+        if (recent && (timed ? Date.now() - held.at > STALE_MS / 2 : held.v < version()) && !working.has(path)) work(path);
+        const e = recent ? held : timed ? (working.get(path)?.run ?? await work(path)) : await ready(path, version());
         if (e && !res.destroyed) {
           const h = Object.fromEntries(Object.entries(e.headers).filter(([k]) => !['content-length', 'transfer-encoding', 'connection', 'keep-alive', 'date'].includes(k)));
           res.writeHead(200, { ...h, 'x-sum-kept': '1', ...(e === held && e.v < version() && { 'x-sum-stale': '1' }), ...(judged.origin && { 'access-control-allow-origin': judged.origin, vary: 'origin', 'access-control-expose-headers': 'x-total-count, x-change' }), 'content-length': e.body.length });
