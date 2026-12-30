@@ -105,6 +105,14 @@ test('the final pass runs after a clean review, its fault goes back to the drawi
   assert.match(w.db.openQuestion('D').body.body, /Steps that ran: brief, draw, review \(passed after 2\), final pass, review sealed\. Not run: none\./);
 });
 
+test('a final pass that left a picture out looks at it in its own step, and nothing is drawn again', async () => {
+  const w = rig({ reviews: [{ ...PASS, reviewed: ['a.png'] }], finals: [{ ...PASS, reviewed: ['a.png'] }, PASS] });
+  await w.go();
+  assert.deepEqual(w.kinds().filter(k => ['draw', 'review', 'final'].includes(k)), ['draw', 'review', 'final', 'final']);
+  assert.match(w.calls.filter(c => c.kind === 'final')[1].prompt, /in no review: b\.png\./);
+  assert.ok(w.db.openQuestion('D'));
+});
+
 for (const step of ['review', 'final']) {
   test(`a check the ${step} could not run never seals and never goes back to the drawing`, async () => {
     const unrun = { ...PASS, notRun: ['the browser timed out'] };

@@ -450,11 +450,20 @@ export function workHandover(db, run, ticket, outputs, step) {
   ].filter(Boolean).join('\n') + '\n';
 }
 
+export const lastPass = runbook => (runbook?.steps?.some(s => s.id === 'final') ? 'final' : 'review');
+// The drawn pictures that no pass covers: not the last one, not the review before it, and not an earlier review whose cover still holds.
+export function uncoveredOf(db, { dir, outputs, ticket, run }, last) {
+  const hash = p => keep(db, dir, p)?.hash ?? null;
+  const covered = new Set([...list(partOf(outputs, last).reviewed).map(hash), ...Object.values(carried(failedReviews(db, run, ticket.id).at(-1))),
+    ...Object.values(coveredBy(db, { outputs, dir }, partOf(outputs, 'review').reviewed))]);
+  return list(partOf(outputs, 'draw').pictures).filter(p => { const h = hash(p); return !h || !covered.has(h); });
+}
+
 // The seal: the engine hashes the pictures the passes cover. The last pass (the final pass where the runbook has one) must have run
 // and passed. A picture is covered when that pass reviewed it, or an earlier pass of this run since the last drop: a reused picture
 // stays covered. A pass that failed, a picture no pass covered, or one whose page changed after it was taken goes back to the draw step.
 export function sealReview(db, { dir, outputs, ticket, run, runbook }) {
-  const last = runbook?.steps?.some(s => s.id === 'final') ? 'final' : 'review';
+  const last = lastPass(runbook);
   if (last === 'final' && (!outputs?.final || outputs.final.skipped)) throw refusal('the final pass over all screens did not run, so nothing is sealed');
   const passes = [...new Set(['review', last])];
   refuseNotRun(outputs, passes);
@@ -469,9 +478,7 @@ export function sealReview(db, { dir, outputs, ticket, run, runbook }) {
   if (gone.length) return back(`these reviewed pictures are not kept files: ${gone.join(', ')}`);
   const stale = stalePictures(dir, outputs, drawn);
   if (stale.length) return back(`the page or style of these pictures changed after they were taken: ${stale.join(', ')}. Run the capture command again: it retakes only what changed`);
-  const covered = new Set([...reviewedHash, ...Object.values(carried(failedReviews(db, run, ticket.id).at(-1))),
-    ...Object.values(coveredBy(db, at, partOf(outputs, 'review').reviewed))]);
-  const uncovered = drawn.filter((_, i) => !drawnHash[i] || !covered.has(drawnHash[i]));
+  const uncovered = uncoveredOf(db, at, last);
   if (uncovered.length) return back(`the review did not cover: ${uncovered.join(', ')}`);
   const rounds = failedReviews(db, run, ticket.id).length + 1;
   const minor = [...new Set(passes.flatMap(s => faultLines(partOf(outputs, s).minor, outputs)))];
