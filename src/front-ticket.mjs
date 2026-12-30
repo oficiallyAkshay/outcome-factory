@@ -32,6 +32,10 @@ const SUMS = /^\/api\/(stats|cells|next|lanes|questions|runs)(\?|$)/, MAX_SUMS =
 // The meters hold readings of the machine that move with no change in the board, so they are kept by the clock, not by the change counter:
 // a kept reading no older than STALE_MS is sent at once, and a newer one is worked out in the thread, never for each read.
 const METERS = /^\/api\/meters(\?|$)/;
+// The reads the window makes first are kept warm whether or not a window reads them now. A sum was kept warm only for WARM_MS after its last read, so a
+// window that woke after 10 s of quiet found every sum cold and waited for the whole of them, one behind the other, on a machine that 4 or more jobs
+// had taken (420 to 726 ms for stats, lanes, next, runs and questions at once, 2026-12-30). A change of the board still drives the work: no change, no sum.
+const KEEP_WARM = ['/api/stats', '/api/cells', '/api/next', '/api/lanes', '/api/runs?limit=200', '/api/questions?state=open&limit=1000', '/api/meters'];
 const version = () => db.raw.prepare('PRAGMA data_version').get().data_version;
 if (server) {
   const orig = server.listeners('request');
@@ -66,7 +70,7 @@ if (server) {
   // lanes sums (170 to 270 ms each at 6,400 tickets) took 90 s of CPU in a 45 s trial, and the threads that answered starved on the machine's cores.
   const due = (path, v) => { const e = sums.get(path), age = Date.now() - (e?.at ?? 0); return METERS.test(path) ? age > STALE_MS / 2 : (e?.v ?? -1) < v && age > STALE_MS / 2; };
   const timer = setInterval(() => {
-    try { const v = version(); for (const [path, t] of lastRead) { if (Date.now() - t > WARM_MS) lastRead.delete(path); else if (due(path, v) && !working.has(path)) work(path); } } catch { /* the next turn */ }
+    try { const v = version(); for (const path of KEEP_WARM) lastRead.set(path, Date.now()); for (const [path, t] of lastRead) { if (Date.now() - t > WARM_MS) lastRead.delete(path); else if (due(path, v) && !working.has(path)) work(path); } } catch { /* the next turn */ }
   }, WARM_EVERY_MS);
   timer.unref();
   server.on('request', async (req, res) => {

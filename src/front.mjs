@@ -53,8 +53,9 @@ const SEEDS = ['/api/lanes', '/api/next', '/api/stats', '/api/runs?limit=200', '
 // The sums of the window (stats, cells, next, lanes, questions, runs) are kept in the front's own thread too: the reader threads work them out, and
 // the front sends a copy no older than SUM_STALE_MS (and no older than the last save it passed on) from memory, so a read never waits behind the
 // 170 to 270 ms a sum takes on a reader thread's loop, or behind any other work that thread or the engine holds. It asks the reader for a newer one
-// once the copy is SUM_FRESH_MS old. The meters are never kept (they hold readings of the machine).
-const SUM_ROUTES = /^\/api\/(stats|cells|next|lanes|questions|runs)(\?|$)/, SUM_STALE_MS = 1000, SUM_FRESH_MS = 300, MAX_SUMS = 32;
+// once the copy is SUM_FRESH_MS old. The meters are kept by the clock alone (they hold readings of the machine): never older than SUM_STALE_MS.
+const SUM_ROUTES = /^\/api\/(stats|cells|next|lanes|questions|runs|meters)(\?|$)/, TIMED_SUM = /^\/api\/meters(\?|$)/, SUM_STALE_MS = 1000, SUM_FRESH_MS = 300, MAX_SUMS = 32;
+const SUM_SEEDS = ['/api/stats', '/api/cells', '/api/next', '/api/lanes', '/api/runs?limit=200', '/api/questions?state=open&limit=1000', '/api/meters'];
 const MAX_KEPT = 24, KEEP_UNUSED_MS = 10 * 60_000;
 
 const clean = h => Object.fromEntries(Object.entries(h).filter(([k]) => !HOP.has(k) && k !== 'content-length'));
@@ -196,6 +197,11 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
     });
     up.on('timeout', () => up.destroy()); up.on('error', () => sumAsking.delete(key)); up.end();
   };
+  // The sums of the window are asked of the reader every SUM_FRESH_MS whether or not a window reads them: a window that wakes after a quiet
+  // time finds its sums in memory, and never waits for the reader to work all of them out at once (420 to 726 ms at 4 or more jobs).
+  const warmSums = () => { if (closing || !slots.some(x => x.up)) return; for (const key of SUM_SEEDS) { const e = sumKept.get(key); if (!e || Date.now() - e.at > SUM_FRESH_MS) refreshSum(key, key.split('?')[0]); } };
+  const warmTimer = setInterval(warmSums, SUM_FRESH_MS);
+  warmTimer.unref();
   // A read of one ticket from the reader thread: the whole answer within readMs, and a 200 with no preview in it (a preview moves with
   // no change in the database, so its ticket is the engine's). Anything else calls `otherwise`, the kept answer or the engine.
   const viaReader = (req, res, otherwise, by = null, ticket = false, store = null) => {
@@ -328,7 +334,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
         // A sum kept in this thread is sent from memory; an older one is asked again of the reader, and a read with none waits for the reader as before.
         if (req.method === 'GET' && owner && !proxied && !req.headers.origin && slots.some(x => x.up) && SUM_ROUTES.test(req.url)) {
           const e = sumKept.get(req.url), age = e ? Date.now() - e.at : Infinity;
-          if (e && age <= SUM_STALE_MS && e.change >= saved) {
+          if (e && age <= SUM_STALE_MS && (TIMED_SUM.test(req.url) || e.change >= saved)) { // a meter moves with the clock, not with a change of the board
             if (age > SUM_FRESH_MS) refreshSum(req.url, p);
             res.writeHead(200, { ...e.headers, 'content-length': e.body.length, 'x-answered-by': 'front', 'x-read-by': 'reader', 'x-sum-stale': '1', ...awayHeaders() }); // a copy from memory may be older than the board: it is marked, as the reader marks its own
             return void res.end(e.body);
@@ -416,7 +422,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
   const close = server.close.bind(server);
   // The helper is told to stop and ends on its own a little later; close calls back once both the port and the helper are done.
   server.close = cb => {
-    closing = true; clearInterval(sweep); clearInterval(probe); helper?.postMessage({ type: 'stop' });
+    closing = true; clearInterval(sweep); clearInterval(probe); clearInterval(warmTimer); helper?.postMessage({ type: 'stop' });
     for (const x of slots) { x.up = false; x.worker?.postMessage({ type: 'stop' }); } readerAgent.destroy();
     const gone = Promise.all([helperGone, ...slots.map(x => new Promise(ok => { if (!x.worker) return ok(); x.worker.once('exit', ok); }))]).then(() => { dropReaderDir(); process.removeListener('exit', dropReaderDir); });
     return close(e => { gone.then(() => cb?.(e)); });
