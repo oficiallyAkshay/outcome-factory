@@ -1,0 +1,1 @@
+A ticket whose pictures sit only in this machine's run folder, or whose remote attempt failed for a browser that exists only here, now goes to this machine for every run it has, and `slots check --here-only` reads the same rule and does not count those runs.
