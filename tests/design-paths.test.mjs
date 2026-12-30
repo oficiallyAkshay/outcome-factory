@@ -93,6 +93,17 @@ test('an audit with `Owner review: no` that filed its fixes ends done, with no q
   assert.equal(db.entries(fix.id, 'attachment').length, 2);
 });
 
+test('the brief of an audit under a schedule owes no audit result, whatever parts it names, and its audit step still does', async () => {
+  const parts = [{ part: 'Front', notRun: 'the brief runs no part', lacks: 'a signed-in browser' }];
+  const { db, go, ran, heard } = setup({ brief: [{ ...brief('audit'), parts }], audit: [{ ...AUDIT, parts }, AUDIT] });
+  db.upsertTicket({ id: 'S', source: 's', title: 'Parent: The site is audited on a schedule', job: 'review', intent: 'open' });
+  db.upsertTicket({ id: 'D', source: 's', title: 'Design audit of the home page', parent: 'S', job: 'design', intent: 'open' });
+  await go();
+  assert.equal(ran.filter(x => x === 'brief').length, 1, 'the brief is not sent back or failed');
+  assert.ok(ran.includes('audit'));
+  assert.ok(heard.some(h => /These parts need a machine this one lacks: Front/.test(h)), 'the audit step is held to its parts');
+});
+
 test('the nearest `Owner review:` line decides, and none means yes', () => {
   const db = { ticket: id => ({ O: { id: 'O', body: 'Owner review: no' } })[id] };
   assert.equal(designReview(db, { body: '' }), 'yes');

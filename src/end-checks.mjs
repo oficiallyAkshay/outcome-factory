@@ -530,10 +530,12 @@ function pickedOnce(c) {
 const SKILL_PART = "the full process of the audit's skill";
 const NOT_RUN_WORDS = /\b(?:hand[- ]?run|run by hand|not the (?:full|scripted) (?:pipeline|process)|(?:pipeline|process) (?:was|were|is|did) ?n[o']t run|did not run|was not run)\b/i;
 const partKey = p => String(p ?? '').toLowerCase().replace(/\s+/g, ' ').trim();
+// A step of the design job that is not its audit: the brief of a design audit runs no part of it, so it owes no audit result.
+const notItsAudit = c => isDesign(c.runbook) && !auditStep(c.runbook, c.step);
 function auditOpen(c) {
   if (!doneAgent(c) || c.runbook.id === 'review' || onlyLands(c.step, c.outputs) || c.out?.prKind || c.out?.faultTest) return GO;
   const ticket = nowTicket(c);
-  if (isDesign(c.runbook) && !auditStep(c.runbook, c.step)) return GO; // the brief of a design audit runs no part of it
+  if (notItsAudit(c)) return GO;
   if (!isAudit(ticket, c.db.tickets?.(), c.runbook.id, c.step.id) && !auditTitle(ticket)) return GO;
   const id = c.ticket.id, open = new Map();
   for (const e of c.db.entries(id, 'note').filter(x => x.key?.startsWith('audit-open:') || x.key?.startsWith('audit-closed:'))) {
@@ -563,6 +565,7 @@ function auditOpen(c) {
 const AUDIT_WHOLE_BACK = faults => `An audit does not end done on part of its work. Your result lacks: ${faults.join('; ')}. Run each part, or give why this machine cannot, and send the whole RESULT line again.`;
 const AUDIT_NEEDS_BACK = needs => `These parts need a machine this one lacks: ${needs.join('; ')}. Send the RESULT line again with "status": "blocked" and "needs" naming what is lacking, so a machine that has it runs the audit.`;
 async function auditWhole(c) {
+  if (notItsAudit(c)) return GO;
   // The review step of a scheduled audit ticket reads a finished audit: it has no parts of its own to list.
   // A step that only lands what an earlier step built (src/landing-step.mjs onlyLands) ends with the landing, not with an audit result.
   if (!doneAgent(c) || c.runbook.id === 'review' || onlyLands(c.step, c.outputs) || !isAudit(nowTicket(c), c.db.tickets?.(), c.runbook.id, c.step.id)) return GO;
@@ -579,6 +582,7 @@ async function auditWhole(c) {
 // gives none keeps a record that says so.
 const POSTHOG_BACK = faults => `Your "posthog" object has a fault: ${faults.join('; ')}. Send the whole RESULT line again with the object corrected (docs/reference/faults.md).`;
 export async function auditPosthog(c) {
+  if (notItsAudit(c)) return GO;
   if (!doneAgent(c) || c.runbook.id === 'review' || onlyLands(c.step, c.outputs) || !isAudit(nowTicket(c), c.db.tickets?.(), c.runbook.id, c.step.id)) return GO;
   const given = c.out.posthog, faults = given === undefined ? [] : posthogFaults(given);
   if (faults.length) return back(`audit-posthog:${c.at}`, POSTHOG_BACK(faults), { otherwise: fatal(`the audit posthog object lacks: ${faults.join('; ')}`, { shape: true }) });

@@ -1,0 +1,1 @@
+The brief of a design audit that sits under an audit schedule is no longer checked as if it were the audit. Before, a brief that named parts it had not run was sent back and then failed, so the audit step never started.
