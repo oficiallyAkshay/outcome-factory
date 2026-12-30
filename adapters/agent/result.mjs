@@ -35,14 +35,24 @@ export const isShapeFault = error => /^(agent gave no RESULT line|RESULT line st
 // the next key, a colon, or a closing bracket follows it; any other quote inside a string is escaped. A design brief step was
 // stopped by "RESULT line starts with { but is not valid JSON" after every resend.
 function escapeInnerQuotes(body) {
-  let out = '', str = false, esc = false;
+  let out = '', str = false, esc = false, key = false;
+  const stack = [];
+  const VALUE_END = /^\s*(?:,\s*(?:"[^"\\]*"\s*(?:[:,}\]]|$)|[{\[\]}])|[}\]]\s*(?:[,}\]]|$)|$)/;
   for (let i = 0; i < body.length; i++) {
     const c = body[i];
-    if (!str) { out += c; if (c === '"') str = true; continue; }
+    if (!str) {
+      out += c;
+      if (c === '{' || c === '[') stack.push(c);
+      else if (c === '}' || c === ']') stack.pop();
+      else if (c === '"') { str = true; key = stack.at(-1) === '{' && /[{,]\s*$/.test(body.slice(0, i)); }
+      continue;
+    }
     if (esc) { esc = false; out += c; continue; }
     if (c === '\\') { esc = true; out += c; continue; }
     if (c === '"') {
-      if (/^\s*(?:[:}\]]|,\s*(?:"[^"\\]*"\s*(?:[:,}\]]|$)|[{\[\]}])|$)/.test(body.slice(i + 1))) { str = false; out += c; } else out += '\\"';
+      const rest = body.slice(i + 1);
+      // A key closes before its colon; a value closes before a comma and the next key, or a closing bracket: a colon or bracket after a quote inside a text is part of the text.
+      if (key ? /^\s*:/.test(rest) : VALUE_END.test(rest)) { str = false; out += c; } else out += '\\"';
       continue;
     }
     out += c;
