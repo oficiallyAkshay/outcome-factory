@@ -61,8 +61,12 @@ if (server) {
     const n = sums.get(path);
     return n && n.v >= v ? n : (working.get(path)?.v >= v ? working.get(path).run : work(path));
   };
+  // A sum is worked out again when a change came after it and it is older than half of STALE_MS (a meter: when it is that old): a board that
+  // changes every few hundred ms with 8 jobs saving never has its sums worked out at each change. At each change the stats, cells, next and
+  // lanes sums (170 to 270 ms each at 6,400 tickets) took 90 s of CPU in a 45 s trial, and the threads that answered starved on the machine's cores.
+  const due = (path, v) => { const e = sums.get(path), age = Date.now() - (e?.at ?? 0); return METERS.test(path) ? age > STALE_MS / 2 : (e?.v ?? -1) < v && age > STALE_MS / 2; };
   const timer = setInterval(() => {
-    try { const v = version(); for (const [path, t] of lastRead) { if (Date.now() - t > WARM_MS) lastRead.delete(path); else if ((METERS.test(path) ? Date.now() - (sums.get(path)?.at ?? 0) > STALE_MS / 2 : (sums.get(path)?.v ?? -1) < v) && !working.has(path)) work(path); } } catch { /* the next turn */ }
+    try { const v = version(); for (const [path, t] of lastRead) { if (Date.now() - t > WARM_MS) lastRead.delete(path); else if (due(path, v) && !working.has(path)) work(path); } } catch { /* the next turn */ }
   }, WARM_EVERY_MS);
   timer.unref();
   server.on('request', async (req, res) => {
@@ -75,7 +79,7 @@ if (server) {
         const saved = Number(req.headers['x-saved']) || 0, held = sums.get(path);
         const timed = METERS.test(path);
         const recent = held && Date.now() - held.at <= STALE_MS && (timed || Number(held.headers['x-change'] ?? 0) >= saved);
-        if (recent && (timed ? Date.now() - held.at > STALE_MS / 2 : held.v < version()) && !working.has(path)) work(path);
+        if (recent && due(path, version()) && !working.has(path)) work(path);
         const e = recent ? held : timed ? (working.get(path)?.run ?? await work(path)) : await ready(path, version());
         if (e && !res.destroyed) {
           const h = Object.fromEntries(Object.entries(e.headers).filter(([k]) => !['content-length', 'transfer-encoding', 'connection', 'keep-alive', 'date'].includes(k)));
@@ -89,6 +93,7 @@ if (server) {
 }
 
 parentPort.on('message', m => {
+  if (m.type === 'hold') { const end = Date.now() + m.ms; while (Date.now() < end); return; } // the test of a busy thread (front.holdReader)
   if (m.type !== 'stop') return;
   try { server?.close(); } catch {}
   try { db?.close(); } catch {}
