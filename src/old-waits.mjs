@@ -23,8 +23,14 @@ export const CLOSED = run => `oldwait:closed:${run}`;           // the key of th
 // The latest time a person changed the ticket: its reopen, an answer or note of his, or the engine's closing note of an age question.
 export function changeAt(db, id) {
   const opened = db.ticket(id)?.opened ?? 0;
-  // Only the kinds that can count (the closing note is a note), newest first, up to the first that does: every waiting run asks at each
-  // pass, and a ticket's saved work is large to parse. Only an answer's body says whose it is.
+  // Kept until an entry of a kind that can count is written: a pass that finds nothing new reads nothing here.
+  const kept = db.viewMemo('changeAt', ['answer', 'note', 'instruction'].map(k => `entries:${k}`), () => new Map()), key = `${id}\n${opened}`;
+  if (!kept.has(key)) kept.set(key, newestOwn(db, id, opened));
+  return kept.get(key);
+}
+// Only the kinds that can count (the closing note is a note), newest first, up to the first that does: every waiting run asks at each
+// pass, and a ticket's saved work is large to parse. Only an answer's body says whose it is.
+function newestOwn(db, id, opened) {
   const rows = db.raw.prepare(`SELECT kind, key, CASE kind WHEN 'answer' THEN body END AS body, at FROM entries
     WHERE ticket=? AND kind IN ('answer','note','instruction') AND at>? ORDER BY at DESC`).iterate(id, opened);
   for (const r of rows) if (r.key.startsWith('oldwait:closed:') || fromOwner({ ...r, body: r.body && JSON.parse(r.body) })) return r.at;
