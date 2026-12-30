@@ -8,7 +8,7 @@ import { open } from '../src/db.mjs';
 import { runJob } from '../src/runner.mjs';
 import { builtins } from '../src/steps.mjs';
 import { local } from '../adapters/tracker/local.mjs';
-import { designFaults, stepsLine, lookJobOf } from '../src/design-gate.mjs';
+import { designFaults, boardFaults, stepsLine, lookJobOf } from '../src/design-gate.mjs';
 import { answer } from '../src/questions.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
 
@@ -76,6 +76,12 @@ test('a look question with no reference board is refused, and the refusal names 
   await go();
   assert.equal(db.openQuestion('D'), null);
   assert.ok(heard.some(h => /the reference board has no real reference/.test(h)));
+});
+
+test('a reference may say where in the file to look, and words with no file are still no reference', () => {
+  const faults = source => boardFaults({ brief: { design: { board: [{ source, note: 'the rows are fixed' }] } } }).length;
+  for (const real of ['page/insights.css', 'page/insights.css line 32 (.grid)', 'page/insights.css:32', '`page/insights.css`', 'https://example.com/a']) assert.equal(faults(real), 0, real);
+  for (const none of ['a hunch', 'e.g. a quiet page', 'the page as it is.', '']) assert.equal(faults(none), 1, none);
 });
 
 test('a look question with no passed review is refused: the review goes back to the drawing, never to the owner', async () => {
