@@ -209,16 +209,20 @@ function inTurn(browser, fn) {
   return next;
 }
 
+// The browser and its keeper, both up: { cdpUrl, k } | { ok: false, why, reason }.
+async function upWithKeeper(browser, { stateDir, start, keeper }) {
+  const r = await start(browser, { stateDir }), k = r.ok ? await keeper(workerOf(browser)) : null;
+  return k ? { cdpUrl: r.cdpUrl, k } : { ok: false, why: 'failed', reason: r.ok ? 'the worker browser has no keeper' : r.reason };
+}
+
 // The last repair step of an app: its own 1Password item (apps.<name>.password). { ok } | { ok: false, why, reason }.
 export const browserPassword = (browser, app, opts) => inTurn(browser, () => passwordSignIn(browser, app, opts));
 async function passwordSignIn(browser, app, { stateDir, readLogin = vaultLogin, start = ensureBrowser, keeper = ensureKeeper, order = keeperOrder, drive = tabDriver, waitMs, holdWaitMs, holdStepMs } = {}) {
   const settings = browser.apps?.[app], password = settings?.password;
   if (!password?.item || !password.hosts?.length) return { ok: false, why: 'none', reason: noItem(app) };
   if (!settings.address) return { ok: false, why: 'failed', reason: `${app} has no address in the settings` };
-  const r = await start(browser, { stateDir });
-  if (!r.ok) return { ok: false, why: 'failed', reason: r.reason };
-  const k = await keeper(workerOf(browser));
-  if (!k) return { ok: false, why: 'failed', reason: 'the worker browser has no keeper' };
+  const r = await upWithKeeper(browser, { stateDir, start, keeper }), k = r.k;
+  if (!k) return r;
   const hosts = hostsAround(browser, app, password.hosts);
   return posting(k, order, browser, hosts, () => typeItem({ app, settings, password, hosts, cdpUrl: r.cdpUrl, drive, readLogin, waitMs, stateDir, holdWaitMs, holdStepMs,
     signedIn: () => s => String(s.text ?? '').includes(settings.signedIn) }));
@@ -247,10 +251,8 @@ export const browserGoogle = (browser, app, opts) => inTurn(browser, () => googl
 async function googleSignIn(browser, app, { stateDir, start = ensureBrowser, keeper = ensureKeeper, order = keeperOrder, read = readCookies, drive = tabDriver, end = endWorker, waitMs, readLogin = vaultLogin, holdWaitMs, holdStepMs } = {}) {
   const settings = browser.apps?.[app];
   if (!settings?.address) return { ok: false, why: 'failed', reason: `${app} has no address in the settings` };
-  const r = await start(browser, { stateDir });
-  if (!r.ok) return { ok: false, why: 'failed', reason: r.reason };
-  const k = await keeper(workerOf(browser));
-  if (!k) return { ok: false, why: 'failed', reason: 'the worker browser has no keeper' };
+  const r = await upWithKeeper(browser, { stateDir, start, keeper }), k = r.k;
+  if (!k) return r;
   const proof = await proveTakeOut(k, order);
   if (!proof.ok) { try { await order(k, 'dropCookies', { sites: GOOGLE_SITES }); } catch { /* nothing was loaded */ } return { ok: false, why: 'failed', reason: `the keeper cannot take a Google login out, so none was loaded (${proof.reason})` }; }
   const google = {

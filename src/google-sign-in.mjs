@@ -43,6 +43,16 @@ export async function signInWithGoogle(o = {}) {
   }
 }
 
+// The page after each wait, until it shows the signed-in mark (then { in: true }) or `steps` pages were read.
+export async function* pagesOf({ driver, signedIn, steps, waitMs }) {
+  for (let i = 0; i < steps; i++) {
+    await driver.wait(waitMs);
+    const snap = await driver.snapshot();
+    if (await signedIn(snap)) { yield { in: true }; return; }
+    yield { snap };
+  }
+}
+
 async function flow({ app, settings = {}, driver, google, signedIn, steps = 8, waitMs = 500 }) {
   try {
     await google.load();
@@ -50,10 +60,8 @@ async function flow({ app, settings = {}, driver, google, signedIn, steps = 8, w
     let last = null; const pressed = [];
     if (!await driver.press('google')) return { ok: false, why: 'none', reason: `${app} has no Sign in with Google on its sign-in page` };
     pressed.push('google');
-    for (let i = 0; i < steps; i++) {
-      await driver.wait(waitMs);
-      const snap = await driver.snapshot();
-      if (await signedIn(snap)) return { ok: true };
+    for await (const { snap, in: done } of pagesOf({ driver, signedIn, steps, waitMs })) {
+      if (done) return { ok: true };
       let host = ''; try { host = new URL(snap.url).hostname; } catch { /* about:blank */ }
       if (host !== GOOGLE_HOST) { last = pressed.length > 1 ? 'returned to the app signed out' : 'is still on the app\'s own page'; continue; } // the sign-in goes on or it times out below
       const kind = kindOfPage(snap);

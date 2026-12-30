@@ -5,7 +5,7 @@
 // driver: { open(url), snapshot() -> { url, text, fields: { user, password, code, captcha } }, fill(kind, value, hosts) -> boolean,
 //   submit(kind, hosts) -> boolean, wait(ms) }   kinds: 'user', 'password', 'code'.
 // login: async () -> { username, password, totp } | null. Read again for the one-time code, so the code is the one of now.
-import { CAPTCHA } from './google-sign-in.mjs';
+import { CAPTCHA, pagesOf } from './google-sign-in.mjs';
 
 const WRONG = /wrong (?:password|code)|(?:incorrect|invalid) (?:user ?name|e-?mail|password|credentials|login|code)|(?:password|credentials|code)\b.{0,30}\b(?:incorrect|invalid|wrong|did(?: not|n.t) match)|couldn.t find your (?:google )?account/i;
 const SENT = /(?:sent|texted|e-?mailed).{0,60}(?:code|notification|link)|(?:code|link).{0,40}(?:sent|texted|e-?mailed)|check your (?:phone|e-?mail|inbox)|tap yes|approve.{0,30}(?:phone|device)/i;
@@ -37,10 +37,8 @@ export async function signInWithPassword({ app, settings = {}, password = {}, dr
   const type = async (kind, value) => allowedHost((await driver.snapshot()).url, hosts) && driver.fill(kind, value, hosts);
   try {
     await driver.open(settings.signInAddress || settings.address);
-    for (let i = 0; i < steps; i++) {
-      await driver.wait(waitMs);
-      const snap = await driver.snapshot();
-      if (await signedIn(snap)) return { ok: true };
+    for await (const { snap, in: done } of pagesOf({ driver, signedIn, steps, waitMs })) {
+      if (done) return { ok: true };
       const text = String(snap.text ?? ''), f = snap.fields ?? {};
       if (f.captcha || CAPTCHA.test(text)) return no('captcha', 'the site shows a captcha; the engine never passes one');
       if ((userDone || passDone) && WRONG.test(text)) return codeDone ? no('code', 'the site refused the one-time code') : no('wrong-password', `the site refused the user name or the password of the item "${item}"`);
