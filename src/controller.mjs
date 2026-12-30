@@ -174,6 +174,7 @@ export function createController(db0, cfg) {
   const PICK_WAIT = 'pickwait:'; // ticket -> when a pick first left a slot to waiting runs: its own wait, so older waits go first
   const slotHeld = new Set(); // tickets the last plan pass found without a free slot: only a mark of that pass says a look waits for a slot
   let heatSeen; // the heat verdict the restart marks last read (a value in meta: no table token shows it)
+  let passedNow = new Set(); // the tickets the last plan passed over for want of a place
   const leftBy = new Map(); // ticket -> { cause, line }: why the last start pass left a picked ticket waiting (read by the idle-wait record)
   const leftSaid = new Map(); // ticket -> the last 'leaves a free slot' state said for it, so the line comes once for each ticket and state
   let engineAt = 0, sheetAt = 0, sheetBusy = false, sheetSig = null, runnerVer = null; // the last ask of the sheets (src/sheets.mjs), whether one runs now, the remote settings it saw, the job runner's version
@@ -1417,6 +1418,7 @@ export function createController(db0, cfg) {
     const { picks, refused, passed, waitingReviews } = scheduled(db, { ...hot, seat, waitingHere, ...(B && { extra: burstExtra() }) }, { busy: load?.busy || !!room || outage, held: heldRepos });
     // A ticket the plan passed over for want of a place waits from now: a run that comes to wait after it goes behind it, whatever the pass.
     slotHeld.clear();
+    passedNow = new Set(passed ?? []);
     for (const id of passed ?? []) { slotHeld.add(id); if (db.kv(`${PICK_WAIT}${id}`) === null) db.kv(`${PICK_WAIT}${id}`, db.now()); }
     // The tickets the plan found no slot for: a review waits, and a build that may run only here keeps a slot for itself.
     try {
@@ -1509,7 +1511,7 @@ export function createController(db0, cfg) {
       if (Object.values(free).some(n => Number(n) > 0)) try {
         const explain = explainer(db, layoutOf(lanes, slots, pools), { paused: false, seat: () => s, remote: far }).explain;
         ready = db.tickets().filter(t => t.stage === 'ready' && !db.runsOf(t.id).some(r => r.state === 'running')).map(t => ({ t, w: explain(t) })).filter(x => x.w.code === 'line')
-          .map(x => ({ ticket: x.t.id, places: s.could(x.t, false, 0, null), rule: x.w.text, ...(leftBy.get(x.t.id) ?? { cause: 'not-picked', line: 'src/controller.mjs plan pass: the ticket was not among the picks' }) }));
+          .map(x => ({ ticket: x.t.id, streamFull: !!x.w.streamFull, places: s.could(x.t, false, 0, null), rule: x.w.text, ...(leftBy.get(x.t.id) ?? (passedNow.has(x.t.id) ? { cause: 'no-place-in-plan', line: 'src/controller.mjs plan pass: the plan found no free place of its kind when its turn came, though a place is free now' } : { cause: 'not-picked', line: 'src/controller.mjs plan pass: the ticket was not among the picks' })) }));
       } catch (e) { log(`ready waits not read: ${e.message ?? e}`); }
       // Heat leaves no free slot here, but one proof check or review may start above the heat limit (src/place.mjs aboveCap).
       const hot = !outage && !load?.busy && !(Number(free["local"]) > 0) && aboveCap(db, { total, remote: far, localCap: caps().local });

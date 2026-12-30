@@ -2,9 +2,9 @@
 // places is ROUTE_ORDER (src/place.mjs seats): Railway, then the Production Mac, then this Mac. Nothing reads the records to decide;
 // `outcome-factory slots check --route-order --hours <n>` prints the count of skips: records that took a place while an earlier one
 // in the order could have hosted it.
-import { ROUTE_ORDER } from './place.mjs';
+import { ROUTE_ORDER, needsHere } from './place.mjs';
 import { farKey, cellsKey, homeKey } from '../adapters/hosts.mjs';
-import { failedAt, isLaunchFault } from '../adapters/agent/cells.mjs';
+import { failedAt, isLaunchFault, mustHereOf } from '../adapters/agent/cells.mjs';
 import { DOWN } from '../adapters/agent/remote.mjs';
 import { farHas } from './sheets.mjs';
 
@@ -28,18 +28,19 @@ export function noteFall(db, { run, ticket, step, remote }) {
     const f = remote ? failedAt(db, run).find(x => x.at === 'other') : null;
     if (!f) return false;
     const has = farHas(db, remote).other ?? [];
-    return db.fallNote({ run, ticket, step, why: f.why, must: (f.needs ?? []).some(n => !has.includes(n)) });
+    return db.fallNote({ run, ticket, step, why: f.why, must: (f.needs ?? []).some(n => !has.includes(n)) || !!needsHere(f.why) });
   } catch { return false; }
 }
 // The runs that fell to this Mac with no need of it, the first row of each.
-const fallen = (db, hours) => { const seen = new Set(); return db.fallRows(hours).filter(r => !r.must && !seen.has(r.run) && seen.add(r.run)); };
+// A run with one row that needs this Mac is listed as must-run-here and not counted.
+const fallen = (db, hours) => { const rows = db.fallRows(hours), seen = new Set(); return rows.filter(r => !seen.has(r.run) && seen.add(r.run)).map(r => ({ ...r, must: rows.some(x => x.run === r.run && x.must) })); };
 
 // The skips among the records of the last `hours` hours.
 export const routeSkips = (db, hours) => counted(db, hours).length;
 
 // The runs that worked on this Mac and need not have: starts and go-ons on this Mac while an earlier place could have hosted them, and runs
 // that fell here after the Production Mac refused them for no lack of its own. Each run counts once. `slots check --here-only`.
-export const hereSkips = (db, hours) => hereList(db, hours).length;
+export const hereSkips = (db, hours) => hereList(db, hours).filter(x => !x.must).length;
 
 // The skips as a list, one entry for each run, with its cause: `launch-fault` (the run failed to launch on an earlier place), `pin` (it
 // failed on an earlier place for another reason), `held-read-as-free` (the Production Mac is held or down now), else `stale-free-slot`.
@@ -59,9 +60,10 @@ export function hereList(db, hours) {
   const causes = new Map(routeList(db, hours).map(x => [`${x.run}\u0000${x.kind}`, x.cause]));
   const skips = counted(db, hours).filter(r => r.took === homeKey()).map(r => {
     const steps = db.runSteps(r.run), could = JSON.parse(r.could || '[]');
-    return { run: r.run, ticket: r.ticket, step: steps.length ? steps[steps.length - 1].id : '-', at: r.at, kind: r.kind, could: could.filter(k => k !== homeKey()), cause: causes.get(`${r.run}\u0000${r.kind}`) };
+    const rw = mustHereOf(db, r.run), must = rw === 'branch-rewritten' ? (could.some(k => k !== homeKey() && k !== farKey()) ? null : rw) : rw;
+    return { run: r.run, ticket: r.ticket, step: steps.length ? steps[steps.length - 1].id : '-', at: r.at, kind: r.kind, could: could.filter(k => k !== homeKey()), cause: causes.get(`${r.run}\u0000${r.kind}`), ...(must ? { must } : {}) };
   });
   const listed = new Set(skips.map(x => x.run));
-  return [...skips, ...fallen(db, hours).filter(r => !listed.has(r.run)).map(r => ({ run: r.run, ticket: r.ticket, step: r.step || '-', at: r.at, kind: 'fall', could: [farKey()], cause: r.why }))];
+  return [...skips, ...fallen(db, hours).filter(r => !listed.has(r.run)).map(r => ({ run: r.run, ticket: r.ticket, step: r.step || '-', at: r.at, kind: 'fall', could: [farKey()], cause: r.why, ...(r.must ? { must: needsHere(r.why) ?? 'needs-this-machine' } : {}) }))];
 }
-export const hereLine = x => `${x.ticket} ${x.step} ${x.kind} at ${new Date(x.at).toISOString()}: ${x.could.join(' or ') || 'an earlier place'} could host it (${x.cause})`;
+export const hereLine = x => x.must ? `${x.ticket} ${x.step} ${x.kind} at ${new Date(x.at).toISOString()}: must run here, not counted (${x.must})` : `${x.ticket} ${x.step} ${x.kind} at ${new Date(x.at).toISOString()}: ${x.could.join(' or ') || 'an earlier place'} could host it (${x.cause})`;

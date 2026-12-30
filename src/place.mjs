@@ -9,7 +9,7 @@
 import { OPEN_RUN } from './stage.mjs';
 import { workingRuns, sideRuns, cancelled, usage, board, GOES } from './router.mjs';
 import { PLACE, DOWN, DOWN_WHY, DOWN_FULL, DIRECT } from '../adapters/agent/remote.mjs';
-import { MOVED, FAILED_AT, ENGINE_WAIT, PLACE_WORDS, burstCells, limitOf, placeOf, isAway, farLost, jobLeft, failedAt, placesLeft, mayHere, PUSHFAULTS, REFUSEDFILES } from '../adapters/agent/cells.mjs';
+import { MOVED, FAILED_AT, ENGINE_WAIT, PLACE_WORDS, burstCells, limitOf, placeOf, isAway, farLost, jobLeft, failedAt, placesLeft, mayHere, PUSHFAULTS, REFUSEDFILES, needsHere } from '../adapters/agent/cells.mjs';
 import { HOSTS, freeSlots, routeOrder, kindsOf, keyHolding, homeKey, farKey, cellsKey, cellIdOf, cellMark, isHome, isAway as awayHost, markPlace as markOn, releasePlace, roomOn as roomOnHost } from '../adapters/hosts.mjs';
 import { openBurst, railwayHeld, noRoomHold, noRoomRecheck, CELL, SLOT } from './burst.mjs';
 import { SIDE_JOBS, HERE_JOBS, SIDE_LIMIT, kindNeeds } from './job-kinds.mjs';
@@ -86,6 +86,11 @@ export function hereUse(db, { L, total = L.total, machine = total, remote = null
 // a build or a review (src/place.mjs localKeep, reviewKeep): the mark of a wait asks it, so a slot that is kept is no wait of its own.
 // check: the run is a proof check the owner did not ask for; it leaves the free slot to a review that waits.
 // With every slot heat leaves in use, one run that runs only here may start above that limit (aboveCap, hotStart); the others wait.
+// The one rule that says a step only this machine can host, read from the words of a refusal or a failure: its pictures and pages
+// (.report/) or edited files are held by the outbound screen and never leave this machine; its branch is rewritten, which needs a force
+// push no other place makes; the signed-in browser of the other places is signed out. The router's check and `slots check --here-only`
+// both read it. Returns the reason in short words, or null when another place could host the step.
+export { needsHere };
 export const HERE_FULL = 'no free slot on this machine';
 export function hereWait(use, lane, { anyStream = false, ignoreKeep = false, check = false } = {}) {
   if (!anyStream && use.lanes[lane] !== undefined && use.used[lane] >= use.lanes[lane]) return `no free slot in the work stream ${lane}`;

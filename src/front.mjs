@@ -18,6 +18,7 @@ import { readFile, realpath, stat } from 'node:fs/promises';
 import { typeOfPage } from './pages.mjs';
 import { join, relative, isAbsolute, sep } from 'node:path';
 import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { Agent } from 'node:http';
 
 export const LOOPBACK_HOST = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
@@ -30,9 +31,10 @@ const KEPT = /^\/api\/(tickets|questions|runs|lanes|next|stats|throughput|meters
 const KEPT_TICKET = /^\/api\/tickets\/[^/]+$/;
 // The reads the engine's busy thread made slow at 4 or more jobs: the reader thread answers them, by any query, from the database alone.
 const READER_LISTS = /^\/api\/(stats|runs|questions|meters|cells|lanes|next)$/;
-// The room for new objects in each thread of the front process. Node 24 gives every thread 192 MB of it (Node 22: 48 MB), which the five
+// The room each thread of the front process has for objects. Node 24 gives every thread 192 MB for new ones (Node 22: 48 MB), which the five
 // threads fill with long lists before they clean up: the reader trial of a 6,400-ticket board passed its 1 GB limit on Linux (2026-12-30).
-const THREAD_LIMITS = { maxYoungGenerationSizeMb: 48 };
+// 16 MB for new objects and 256 MB in all hold the trial near 850 MB on Node 22 (it held about 960 MB with 48 MB and no cap).
+const THREAD_LIMITS = { maxYoungGenerationSizeMb: 16, maxOldGenerationSizeMb: 256 };
 // A ticket that holds a preview is read from the engine: the preview's state lives in the engine's memory and moves with no change in the database.
 // A preview that runs has its state in the question's `preview` object beside the commit (a stored one holds the commit alone).
 const RUNNING_PREVIEW = /"preview":\{[^{}]*"state":/;
@@ -144,7 +146,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
     if (!db || !ticketReader) return;
     if (!slot) { for (const x of slots) startReader(x); return; }
     if (!readerDir) {
-      try { readerDir = mkdtempSync('/tmp/offt-'); } catch (e) { log(`front ticket reader: ${e.message}`); return; }
+      try { readerDir = mkdtempSync(join(tmpdir(), 'offt-')); } catch (e) { log(`front ticket reader: ${e.message}`); return; }
       // The folder of its socket goes with the process, however the front ends (a close, a signal, a test that never closes it).
       process.once('exit', dropReaderDir);
     }
