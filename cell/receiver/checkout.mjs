@@ -25,12 +25,14 @@ const alive = pid => { try { process.kill(pid, 0); return true; } catch (e) { re
 const quote = s => `'${String(s).replaceAll("'", "'\\''")}'`;
 const tail = text => String(text ?? '').replace(/\/\/[^/\s@]+@/g, '//').split('\n').map(l => l.trim()).filter(Boolean).slice(-4).join(' ').slice(-400);
 
-export function createCheckouts({ root, env = process.env, exec = run, stateDir = root, screen = SCREEN, screenSettings = '', urlFor = address => `https://github.com/${address}.git`, timeoutMs = 600_000 }) {
+export function createCheckouts({ root, env = process.env, exec = run, stateDir = root, screen = SCREEN, screenSettings = '', pushes = [], urlFor = address => `https://github.com/${address}.git`, timeoutMs = 600_000 }) {
 	// Not `clones`, where an older cell kept its clones by short name.
 	const clones = path.join(root, 'clones-by-address');
 	const trees = path.join(root, 'worktrees');
 	const hooks = path.join(stateDir, 'hooks');
 	const live = new Set();
+	// What every job may push to a configuration repository (config-repos.mjs), for the two hooks.
+	const listed = pushes.length ? JSON.stringify(pushes.map(({ address, branches, notes }) => ({ url: urlFor(address), branches, notes }))) : '';
 	const locks = new Map();
 	const urls = new Map(); // key -> one url: jobs that write one address in two cases share a clone, so they share its origin
 	const gitEnv = { ...env, GIT_TERMINAL_PROMPT: '0' };
@@ -184,10 +186,10 @@ export function createCheckouts({ root, env = process.env, exec = run, stateDir 
 			stateFolder(hookDir);
 			// Who owns this job: a receiver that starts later sweeps only the folders whose owner is gone.
 			fs.writeFileSync(path.join(hookDir, OWNER_FILE), String(process.pid), { mode: 0o600 });
-			const args = [process.execPath, PREPUSH, branch, url, screen, listFile ?? '', screenSettings].map(quote).join(' ');
+			const args = [process.execPath, PREPUSH, branch, url, screen, listFile ?? '', screenSettings, listed].map(quote).join(' ');
 			fs.writeFileSync(path.join(hookDir, 'pre-push'), `#!/bin/sh\nexec ${args} "$@"\n`, { mode: 0o700 });
 			// The commit is read by the same screen before it is made, on this machine, which holds the private list (precommit.mjs).
-			fs.writeFileSync(path.join(hookDir, 'pre-commit'), `#!/bin/sh\nexec ${[process.execPath, PRECOMMIT, url, screen, listFile ?? '', screenSettings].map(quote).join(' ')} "$@"\n`, { mode: 0o700 });
+			fs.writeFileSync(path.join(hookDir, 'pre-commit'), `#!/bin/sh\nexec ${[process.execPath, PRECOMMIT, url, screen, listFile ?? '', screenSettings, listed].map(quote).join(' ')} "$@"\n`, { mode: 0o700 });
 			// The job's git and gh (outgoing.mjs), first on its PATH. The receiver's own push at the end does not need them.
 			const bin = path.join(hookDir, 'bin'), guardFile = path.join(bin, 'settings.json');
 			writeGuards(bin, { script: OUT_GUARD, args: [guardFile], env });

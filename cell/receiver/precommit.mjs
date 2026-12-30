@@ -2,10 +2,12 @@
 // back to the job's agent with no word and often too late. This hook asks the same screen about what a commit would hold, before the
 // commit is made, and names each file it refuses. The word never leaves the screen: only the file's path and the rule's name are said.
 // A refused file is a push the screen would refuse. It never weakens the push: the pre-push hook (prepush.mjs) still runs.
-// argv: <origin url> <screen module> <hash list file> <screen settings file>.
+// A commit in a clone of a configuration repository that takes pushes (config-repos.mjs `pushes`) is asked about that repository, not the job's.
+// argv: <origin url> <screen module> <hash list file> <screen settings file> [<pushes, as JSON>].
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { sameRepo } from './prepush.mjs';
 
 const ZERO = '0'.repeat(40);
 const REF = 'refs/heads/precommit';
@@ -55,7 +57,7 @@ export function say({ refused, rest, whole }) {
 		...refused.map(r => `  ${r.file}${r.rule ? ` (${r.rule})` : ''}`), ...(rest ? [`  and ${rest} more staged files were not read`] : [])].join('\n');
 }
 
-async function main([url, screenModule, listFile, settingsFile]) {
+async function main([jobUrl, screenModule, listFile, settingsFile, pushes]) {
 	let use = {};
 	if (settingsFile) try { use = JSON.parse(fs.readFileSync(settingsFile, 'utf8')); } catch { process.stderr.write('[cell] commit refused: the settings of the screen could not be read\n'); return 1; }
 	const { screen } = await import(pathToFileURL(screenModule).href);
@@ -65,6 +67,8 @@ async function main([url, screenModule, listFile, settingsFile]) {
 		if (r.status !== 0) throw new Error(`git ${args[0]} failed`);
 		return r.stdout.replace(/\n$/, '');
 	};
+	const here = (() => { try { return git(['remote', 'get-url', '--push', 'origin']); } catch { return null; } })();
+	const url = (pushes ? JSON.parse(pushes) : []).find(p => sameRepo(p.url, here))?.url ?? jobUrl;
 	const env = { ...base, ...(listFile ? { SPILLPROOF_LIST: listFile } : {}) };
 	const found = await stagedRefusals({ git, screen, url, env, use: { ...use, list: listFile } });
 	if (!found) return 0;
