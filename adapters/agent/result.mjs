@@ -256,13 +256,12 @@ function readAt(lines, at, end, build = false) {
       return [v && typeof v === 'object' && !Array.isArray(v) ? { evidence: '', ...v, line: Number(n[1]) } : { line: Number(n[1]), evidence: String(v ?? '') }];
     });
   }
-  // A kind that is neither word: read by its meaning, else not given (the design steps give none). A design/draw step was stopped by
+  // A kind that is neither word: read by its meaning; a word with none stays and is refused. A design/draw step was stopped by
   // "$.prKind: not one of feature, fix" after every resend.
   if (typeof kept.prKind === 'string' && !['feature', 'fix'].includes(kept.prKind)) {
     const w = kept.prKind.trim().toLowerCase();
     if (/feat|new|add|enhanc/.test(w)) kept.prKind = 'feature';
     else if (/fix|bug|chore|internal|design|refactor|none|n\/a/.test(w)) kept.prKind = 'fix';
-    else delete kept.prKind;
   }
   if (Array.isArray(kept.met)) kept.met = kept.met.map((e, i) => typeof e === 'string' && e.trim() ? { line: i + 1, evidence: e.trim() } : e);
   // A line number given as a text ("1", "Line 2", "3."): the number in it is the line. A run was stopped by "$.met[0].line: expected integer,

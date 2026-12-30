@@ -40,7 +40,7 @@ test('a made-up kind and a met object are read, never sent back', () => {
   assert.equal(got.status, 'done');
   assert.equal(got.prKind, 'fix');
   assert.deepEqual(got.met, [{ line: 1, evidence: 'the page reads back as approved' }]);
-  const one = parseResult('RESULT: {"status":"done","result":"x","prKind":"zzz","met":{"line":2,"evidence":"e"},"leftOut":[]}', { build: true });
-  assert.equal(one.prKind, undefined);
+  const one = parseResult('RESULT: {"status":"done","result":"x","prKind":"Feature","met":{"line":2,"evidence":"e"},"leftOut":[]}', { build: true });
+  assert.equal(one.prKind, 'feature');
   assert.deepEqual(one.met, [{ line: 2, evidence: 'e' }]);
 });
