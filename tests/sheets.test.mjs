@@ -270,3 +270,20 @@ test('the settings read as they are written: a null minutes of the other Mac sta
   assert.equal(fromRunner(good({ minutes: 200 }), OTHER, ctx({ far: set({}) })).minutes, 120, 'a number is capped at 120');
   assert.equal(fromRunner(good({ minutes: 200 }), OTHER, ctx({ far: set({ timeoutMin: 60 }) })).minutes, 60, 'a number is capped to timeoutMin');
 });
+
+test('an update job that did not help is sent again an hour later, with the one hand step kept until the sheet is current', async () => {
+  const { askSheets, handKey, UPDATE_AGAIN_MS } = await import('../src/sheets.mjs');
+  const db = mk(), jobs = [], c = ctx({ update: async p => { jobs.push(p); } }), stale = answer(good({ os: 'mac', build: 'dev' })), hand = () => db.alarms().filter(a => a.key === handKey).length;
+  await askSheets(db, c, stale);
+  clock.t += 700_000;
+  await askSheets(db, c, stale);
+  assert.deepEqual([jobs.length, hand()], [1, 1]);
+  assert.match(jobs[0], /main branch of https:\/\/github\.com\/[^/]+\/outcome-factory(\.git)? \(not of the repository you start in\)/);
+  clock.t += UPDATE_AGAIN_MS;
+  await askSheets(db, c, stale);
+  assert.deepEqual([jobs.length, hand()], [2, 1]);
+  await askSheets(db, c, stale);
+  assert.equal(jobs.length, 2);
+  await askSheets(db, c, answer(good({ os: 'mac' })));
+  assert.equal(hand(), 0);
+});

@@ -8,6 +8,7 @@ import { readFileSync } from 'node:fs';
 import { checkSheet, sheetNames, SHEET_FIELDS, SHEET_EXTRA } from './needs.mjs';
 import { CELL } from './burst.mjs';
 import { sleep } from './time.mjs';
+import { REPO } from './releases-check.mjs';
 
 export const ENGINE = 'engine Mac', OTHER = 'other Mac', RAILWAY = 'railway'; // RAILWAY: a Railway slot with no running cell
 export const cellName = id => `cell:${id}`;
@@ -185,19 +186,22 @@ export async function askSheets(db, ctx, ask) {
 // A stale sheet of the other Mac (a `dev` build, or older than MIN_BUILD): the engine takes the next step itself. It sends one job to the
 // Mac's own receiver that updates the receiver from current main, and asks for the sheet again. When it cannot send the job, or the next
 // ask after the job (a cycle later) is still stale, it raises one alarm, the hand step: the commands of the cell guide section "Set up a
-// Mac with the five things" and each thing the sheet lacks. A current sheet clears both.
+// Mac with the five things" and each thing the sheet lacks, and sends the job again each hour while the sheet stays stale: one failed job
+// must not keep that Mac on an old receiver. A current sheet clears both.
 export const UPDATE_SENT = 'sheets:update'; // kv: the time (ms) of the update job last sent
+export const UPDATE_AGAIN_MS = 60 * 60_000;
 export const handKey = `sheet-update:${OTHER}`;
 export const COMMANDS = ['node cell/mac.mjs update --root <folder>', 'node cell/mac.mjs status --root <folder>', 'node cell/client.mjs --at <address> --keychain <service>:<account> sheet'];
-export const UPDATE_JOB = `Update the job receiver of this Mac from current main. Make a fresh clone of the repository main, find the folder this receiver was installed with (its --root), run \`${COMMANDS[0]}\` from the clone, then run \`${COMMANDS[1]}\` and print its line. Change nothing else.`;
+// The job starts in a checkout of the home repository, so it names the one that holds the receiver.
+export const UPDATE_JOB = `Update the job receiver of this Mac from current main. Make a fresh clone of the main branch of https://github.com/${REPO} (not of the repository you start in), find the folder this receiver was installed with (its --root), run \`${COMMANDS[0]}\` from the clone, then run \`${COMMANDS[1]}\` and print its line. Change nothing else.`;
 const lacksOf = sheet => Object.entries(sheet.lacks ?? {}).map(([k, v]) => `${k} (${v})`);
 export async function updateStale(db, ctx) {
   const r = lastSent(db, OTHER), sheet = r ? JSON.parse(r.body) : null;
   if (!sheet || !staleBuild(sheet.build)) { db.kvDelete?.(UPDATE_SENT); db.clearAlarm?.(handKey); return; }
-  const sent = Number(db.kv(UPDATE_SENT));
+  const sent = Number(db.kv(UPDATE_SENT)), again = !!sent && db.now() - sent >= UPDATE_AGAIN_MS;
   if (sent && db.now() - sent < ASK_EVERY_MS) return; // the job was sent lately: give the receiver its cycle
   let why = sent ? 'it was still stale after an update job' : null;
-  if (!sent) {
+  if (!sent || again) {
     if (typeof ctx.update !== 'function') why = 'the engine has no job runner to send the update through';
     else try { await ctx.update(UPDATE_JOB); db.kv(UPDATE_SENT, String(db.now())); db.kv(ASK_NOW, '1'); return; } catch (e) { why = `the update job did not run: ${String(e?.message ?? e).slice(0, 150)}`; }
   }
