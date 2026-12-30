@@ -269,7 +269,21 @@ test('an old blocked pin pull request whose check died on first attempt has that
   assert.ok(r.f.calls.some(a => a[0] === 'run' && a[1] === 'rerun' && a[2] === '55' && a.includes('--failed')));
   assert.ok(!r.f.calls.some(a => a[1] === 'rerun' && a[2] === '56')); assert.equal(r.seen.length, 0); assert.equal(r.state, 'pending');
   r = await run(2);
+  assert.ok(r.f.calls.some(a => a[1] === 'rerun' && a[2] === '55')); assert.equal(r.seen.length, 0);
+  r = await run(3);
   assert.ok(!r.f.calls.some(a => a[1] === 'rerun')); assert.match(r.seen[0], /BLOCKED/);
+});
+
+test('a pin pull request blocked by a check that keeps failing in a step names that check after the last attempt', async () => {
+  const f = fake({ 'ci.yml': wf(OLD) }, { prs: [{ number: 6, created_at: new Date(Date.now() - 3 * 3_600_000).toISOString() }] }); const inner = f.kernel.gh;
+  f.kernel.gh = async args => {
+    if (args[0] === 'pr' && args[1] === 'view') return JSON.stringify({ mergeStateStatus: 'BLOCKED' });
+    if (args[0] === 'api' && /\/actions\/runs\?branch=/.test(args[1])) return JSON.stringify({ workflow_runs: [{ id: 55, conclusion: 'failure', run_attempt: 3 }] });
+    if (args[0] === 'api' && /\/actions\/runs\/55\/jobs/.test(args[1])) return JSON.stringify({ jobs: [{ name: 'mac', conclusion: 'failure', steps: [{ name: 'Run cargo test', conclusion: 'failure' }] }, { name: 'ci', conclusion: 'failure', steps: [{ name: 'Gate', conclusion: 'failure' }] }] });
+    return inner(args);
+  };
+  const seen = []; await pinOne('o/R', rel, f.kernel, undefined, r => seen.push(r));
+  assert.match(seen[0], /its check mac \(step Run cargo test\) failed after 3 attempts/); assert.doesNotMatch(seen[0], /ci \(/);
 });
 
 test('an old blocked pin pull request whose rerun died before any step ran is closed so a fresh one opens', async () => {
@@ -287,7 +301,7 @@ test('an old blocked pin pull request whose rerun died before any step ran is cl
   let r = await run('Set up job');
   assert.ok(r.f.calls.some(a => a[1] === 'close' && a.includes('--delete-branch'))); assert.match(r.seen[0], /died before any step/);
   r = await run('Run tests');
-  assert.ok(!r.f.calls.some(a => a[1] === 'close')); assert.match(r.seen[0], /BLOCKED/);
+  assert.ok(!r.f.calls.some(a => a[1] === 'close')); assert.ok(r.f.calls.some(a => a[1] === 'rerun')); assert.equal(r.seen.length, 0);
 });
 
 test('an old blocked pin pull request on which no check ever ran is closed so a fresh one opens', async () => {

@@ -9,6 +9,7 @@ const ORG = ['oficially', 'Ak', 'shay'].join('');
 export const SPILLPROOF = `${ORG}/spillproof`;
 export const pinAlarmKey = slug => `spillproof-pin:${String(slug).toLowerCase()}`;
 export const PIN_GRACE_MS = 2 * 3_600_000;
+export const PIN_ATTEMPTS = 3;
 const STEP = new RegExp(`(uses:[ \\t]*${ORG}/spillproof@)([0-9a-f]{40})([^\\n]*)`, "gi");
 
 // The latest release as { tag, sha }, the sha being the commit of its tag; null when none is published.
@@ -97,19 +98,24 @@ export async function pinOne(slug, rel, kernel, limiter, fail = () => {}) {
         // Each failed run of the pin branch is run again once (attempt 1 only), so a check that fails twice is named and a real fault is never retried every hour.
         // The attempt number is not a field of `gh run list`: the Actions API gives it as run_attempt (a refused field once hid every rerun behind the catch).
         const runs = await gh(['api', `repos/${slug}/actions/runs?branch=${encodeURIComponent(branch)}&per_page=20`]).then(r => JSON.parse(r)?.workflow_runs, () => []);
-        const bad = (Array.isArray(runs) ? runs : []).filter(x => x.conclusion === 'failure' && Number(x.run_attempt ?? 1) === 1 && Number.isInteger(x.id));
-        let again = 0;
-        for (const x of bad) { try { await send(['run', 'rerun', String(x.id), '-R', slug, '--failed'], `rerun:${x.id}`); again++; } catch (e) { failed(why(e)); } }
+        const all = (Array.isArray(runs) ? runs : []).filter(x => x.conclusion === 'failure' && Number.isInteger(x.id));
         // A rerun that dies at "Set up job" again (an action that cannot be downloaded) leaves the pull request blocked for good: no check ever ran on it, and a rerun cannot change that.
-        // Such a pull request is closed with its branch, so the next pass opens a fresh one whose checks start new. A check that failed inside a step is a real fault and is only named.
-        const dead = async x => (await gh(['api', `repos/${slug}/actions/runs/${x.id}/jobs`]).then(r => JSON.parse(r)?.jobs, () => []) ?? []).some(j => j.conclusion === 'failure' && (j.steps ?? []).find(t => t.conclusion === 'failure')?.name === 'Set up job');
+        // Such a pull request is closed with its branch, so the next pass opens a fresh one whose checks start new.
+        const jobsOf = async x => (await gh(['api', `repos/${slug}/actions/runs/${x.id}/jobs`]).then(r => JSON.parse(r)?.jobs, () => []) ?? []);
+        const dead = async x => (await jobsOf(x)).some(j => j.conclusion === 'failure' && (j.steps ?? []).find(t => t.conclusion === 'failure')?.name === 'Set up job');
         const stuck = [];
-        if (!again) for (const x of (Array.isArray(runs) ? runs : []).filter(x => x.conclusion === 'failure' && Number(x.run_attempt ?? 1) > 1 && Number.isInteger(x.id))) if (await dead(x)) stuck.push(x.id);
+        for (const x of all.filter(x => Number(x.run_attempt ?? 1) > 1)) if (await dead(x)) stuck.push(x);
+        // A check that failed inside a step may be a flaky test that also fails on the default branch: each such run is run again once an hour, up to PIN_ATTEMPTS attempts,
+        // so a flake clears by itself and a real fault is named after the last attempt, never retried for ever.
+        let again = 0;
+        if (!stuck.length) for (const x of all.filter(x => Number(x.run_attempt ?? 1) < PIN_ATTEMPTS)) { try { await send(['run', 'rerun', String(x.id), '-R', slug, '--failed'], `rerun:${x.id}:${x.run_attempt ?? 1}`); again++; } catch (e) { failed(why(e)); } }
+        // The alarm names the check that keeps failing, so the cause is read from it and not looked for.
+        const named = async () => { const x = all.find(y => Number(y.run_attempt ?? 1) >= PIN_ATTEMPTS) ?? all[0]; if (!x) return ''; const j = (await jobsOf(x)).filter(j => j.conclusion === 'failure' && j.name !== 'ci'); return j.length ? `; its check ${j.map(q => `${q.name}${(q.steps ?? []).find(t => t.conclusion === 'failure')?.name ? ` (step ${(q.steps ?? []).find(t => t.conclusion === 'failure').name})` : ''}`).join(', ')} failed${x.run_attempt > 1 ? ` after ${x.run_attempt} attempts` : ''}` : ''; };
         if (stuck.length) { if (await act(['pr', 'close', n, '-R', slug, '--delete-branch'])) failed('its check died before any step ran, again after a rerun; it is closed and a fresh one opens next pass'); }
         // A pull request on which no check ever started (the branch has no run at all) stays BLOCKED for good: a required check never reports. It is closed with its branch so the next pass opens a fresh one whose checks start new.
         else if (!again && Array.isArray(runs) && !runs.length) { if (await act(['pr', 'close', n, '-R', slug, '--delete-branch'])) failed('no check ever ran on it; it is closed and a fresh one opens next pass'); }
         else if (again) told = true;
-        else if (!reported) failed(`GitHub reads it as ${st}: its checks are not passing or never reported`);
+        else if (!reported) failed(`GitHub reads it as ${st}: its checks are not passing or never reported${await named()}`);
       }
     }
     if (told) return 'pending';
