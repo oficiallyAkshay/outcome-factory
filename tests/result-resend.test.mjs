@@ -141,6 +141,14 @@ test('a RESULT line in an earlier message is read when the final text is empty, 
   await assert.rejects(go(cliAgent({ run: async () => stream('Done {all pushed} but no line.') })), e => !e.shape && /agent failed: Done/.test(e.message));
 });
 
+// A session that cannot be resumed (no resume flag, or no session id) and gave no RESULT line cannot be sent back: it fails the try, never a shape fault.
+test('no RESULT line from a CLI that cannot resume fails the try with its words, with no shape fault', async () => {
+  const calls = [];
+  const a = cliAgent({ cmd: 'fake', args: [], output: 'text', run: async () => { calls.push(1); return 'I pushed the branch and stopped.'; } });
+  await assert.rejects(a.run({ step: { id: 'make' }, ticket: { id: 'T-1', title: 't' }, outputs: {} }), e => !e.shape && /agent failed: I pushed the branch/.test(e.message));
+  assert.equal(calls.length, 1);
+});
+
 // A build (step build/make) ended on "$.steps[0]: expected object, got string" after every resend.
 test('a walkthrough given as plain texts is read as steps with a text, with no resend; the note check then names the missing control', async () => {
   const line = 'RESULT: {"status":"done","result":"built","prKind":"feature","steps":["Open the menu","Pick Export"]}';
