@@ -48,7 +48,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
   const kept = new Map(); // key -> { path, status, headers, body, change, used } (ready answers, swapped in whole)
   let helper = null, saved = 0, root = null, away = 0, lastFail = 0; // away: since when the engine has not answered (0: it answers)
   // The ticket reader (src/front-ticket.mjs): a thread of its own that answers a read of one ticket from the database alone.
-  let reader = null, readerSocket = null, readerDir = null, readerUp = false;
+  let reader = null, readerSocket = null, readerDir = null, readerUp = false, readerStarts = 0, closing = false;
   const readerAgent = new Agent({ keepAlive: true, maxSockets: 16 });
   let helperGone = Promise.resolve(); // settles when the helper thread has ended (and its message port with it)
   const awayHeaders = () => (away ? { 'x-engine-away': 'true', 'x-engine-away-since': new Date(away).toISOString() } : {});
@@ -123,15 +123,24 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
   const dropReaderDir = () => { if (readerDir) try { rmSync(readerDir, { recursive: true, force: true }); } catch { /* gone already */ } };
   const startReader = () => {
     if (!db || !ticketReader) return;
-    try { readerDir = mkdtempSync('/tmp/offt-'); readerSocket = join(readerDir, 's'); } catch (e) { log(`front ticket reader: ${e.message}`); return; }
-    // The folder of its socket goes with the process, however the front ends (a close, a signal, a test that never closes it).
-    process.once('exit', dropReaderDir);
+    if (!readerDir) {
+      try { readerDir = mkdtempSync('/tmp/offt-'); } catch (e) { log(`front ticket reader: ${e.message}`); return; }
+      // The folder of its socket goes with the process, however the front ends (a close, a signal, a test that never closes it).
+      process.once('exit', dropReaderDir);
+    }
+    // A new socket for each start: the one of a thread that was killed is left behind, and a listen on it would fail.
+    readerSocket = join(readerDir, `s${++readerStarts}`);
     let plain = {};
     try { plain = JSON.parse(JSON.stringify(api)); } catch { /* an option the thread cannot take is left out: the engine's own answer stays the fallback */ }
     reader = new Worker(fileURLToPath(new URL('./front-ticket.mjs', import.meta.url)), { workerData: { db, token, socket: readerSocket, api: plain } });
     reader.on('message', m => { if (m.type === 'up') readerUp = true; else if (m.type === 'failed') { readerUp = false; log(`front ticket reader: ${m.error}`); } });
     reader.on('error', e => { readerUp = false; log(`front ticket reader: ${e.message}`); });
-    reader.on('exit', () => { readerUp = false; reader = null; });
+    // A thread that ends by a fault (a kill, a crash) is started again after a moment; until it is up, the kept answer or the engine reads.
+    const me = reader;
+    me.on('exit', () => {
+      if (reader === me) { readerUp = false; reader = null; }
+      if (!closing) setTimeout(() => { if (!closing && !reader) startReader(); }, 100).unref?.();
+    });
   };
 
   // A read of one ticket from the reader thread: the whole answer within readMs, and a 200 with no preview in it (a preview moves with
@@ -305,10 +314,11 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
   server.reading = reading;
   server.engineAway = () => away;
   server.ticketReaderUp = () => readerUp;
+  server.killTicketReader = () => reader?.terminate(); // a fault round of the tests
   const close = server.close.bind(server);
   // The helper is told to stop and ends on its own a little later; close calls back once both the port and the helper are done.
   server.close = cb => {
-    clearInterval(sweep); clearInterval(probe); helper?.postMessage({ type: 'stop' });
+    closing = true; clearInterval(sweep); clearInterval(probe); helper?.postMessage({ type: 'stop' });
     readerUp = false; reader?.postMessage({ type: 'stop' }); readerAgent.destroy();
     const gone = Promise.all([helperGone, new Promise(ok => { if (!reader) return ok(); reader.once('exit', ok); })]).then(() => { dropReaderDir(); process.removeListener('exit', dropReaderDir); });
     return close(e => { gone.then(() => cb?.(e)); });
