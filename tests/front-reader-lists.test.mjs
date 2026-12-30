@@ -17,7 +17,7 @@ const call = (opts, path) => new Promise((ok, no) => {
 });
 const wait = ms => new Promise(r => setTimeout(r, ms));
 const lanes = [{ id: 'main', catchAll: true, slots: 2 }];
-const ROUTES = ['/api/stats', '/api/runs', '/api/runs?limit=3&offset=1', '/api/questions?state=open', '/api/questions?state=all&limit=5', '/api/meters', '/api/cells'];
+const ROUTES = ['/api/stats', '/api/runs', '/api/runs?limit=3&offset=1', '/api/questions?state=open', '/api/questions?state=all&limit=5', '/api/meters', '/api/cells', '/api/lanes', '/api/next', '/api/next?limit=2'];
 const norm = b => { const j = JSON.parse(b); if (j && !Array.isArray(j)) delete j.at; return JSON.stringify(j); };
 
 async function rig({ hang = () => false, agent = null } = {}) {
@@ -36,7 +36,7 @@ async function rig({ hang = () => false, agent = null } = {}) {
   } };
 }
 
-test('the five reads are answered by the reader while the engine does not answer', async () => {
+test('all the window reads are answered by the reader while the engine does not answer', async () => {
   let silent = false;
   const r = await rig({ hang: req => silent && req.url.startsWith('/api/') });
   try {
