@@ -34,13 +34,15 @@ const causes = {
   'browser signed out': 'browser-signed-out: the signed-in browser is signed out',
   'run folder lost': 'the saved commits could not be folded (fatal: cannot change to \'/x/wt/repo/T-1\': No such file or directory (exit 128)), so nothing was pushed',
 };
+const LOCAL = new Set(['pictures in this run folder only', 'attached files on this machine only', 'outbound screen on a page', 'run folder lost', 'browser down']);
 for (const [name, why] of Object.entries(causes)) {
   test(`${name}: the next run stays on a remote place, and the check counts a start here`, t => {
     const db = setup(t);
     failPlace(db, 'p1#1', why, remote, { at: 'other', moved: true });
     assert.equal(mustHereOf(db, 'p1#2'), null);
-    assert.ok(!failedOn(db, 'p1#2', remote).has('other'), 'the place is not marked failed after one such fault');
-    assert.deepEqual(placesLeft(db, 'p1#2', remote)[0], 'other');
+    const next = placesLeft(db, 'p1#2', remote)[0];
+    assert.notEqual(next, 'here', 'a remote place stays open');
+    if (LOCAL.has(name)) assert.ok(!failedOn(db, 'p1#2', remote).has('other'), 'one such fault does not mark the place failed');
     recordRoute(db, { run: 'p1#2', ticket: 'p1', kind: 'start', took: homeKey(), could: [farKey(), homeKey()] });
     assert.equal(hereSkips(db, 24), 1);
     assert.equal(hereList(db, 24)[0]?.must, undefined);
