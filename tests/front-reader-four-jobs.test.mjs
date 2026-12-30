@@ -39,7 +39,7 @@ test('at 4 or more running jobs the six reads are answered by the reader while t
     r.db.upsertTicket({ id: 'G-1', source: 't', title: 'outcome', job: 'review', body: 'Goal.\n\n## Done when\n\n- It is seen' });
     for (let i = 0; i < 5; i++) { r.db.upsertTicket({ id: `W-${i}`, source: 't', title: 'work', job: 'build', parent: 'G-1', outcome: 'G-1', line: 1 }); r.db.startRun({ id: `W-${i}#1`, ticket: `W-${i}`, job: 'build', lane: 'main' }); }
     r.silence(true);
-    for (const path of ['/api/tickets', '/api/tickets?limit=500&offset=0', '/api/tickets/W-0', '/api/tickets/W-4', '/api/questions', '/api/cells', '/api/meters', '/api/stats', '/api/runs']) {
+    for (const path of ['/api/tickets', '/api/tickets?limit=50&offset=0', '/api/tickets/W-0', '/api/tickets/W-4', '/api/questions', '/api/cells', '/api/meters', '/api/stats', '/api/runs']) {
       const a = await call(r.fro, path);
       assert.equal(a.status, 200, path);
       assert.equal(a.headers['x-read-by'], 'reader', path);
