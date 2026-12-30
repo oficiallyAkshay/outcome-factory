@@ -1,0 +1,1 @@
+The job service of a Mac now hands over at its first stop, so a new service takes new jobs at once while the old one finishes its own; the two share one limit of slots, and a job sent during a stop asks again within 30 seconds.

@@ -226,6 +226,24 @@ test('serve passes the step-aside signal on and ends once the receiver has its o
 	assert.equal(opts.env.CELL_RETIRING_DIR, path.join(w.root, 'state', 'retiring'));
 });
 
+test('serve passes an ordinary stop on and ends once the receiver has handed over, so the next service starts at once', async t => {
+	const w = world(t);
+	await w.mac.install({}, w.config);
+	const run = async (cmd, args, opts) => cmd === 'security' ? { code: 0, stdout: 'sign-in' } : w.run(cmd, args, opts);
+	const fetchImpl = async url => ({ ok: true, json: async () => /items\?/.test(url) ? [{ id: 'i' }] : { fields: [{ id: 'credential', value: 'v' }] } });
+	const signals = new EventEmitter();
+	const child = Object.assign(new EventEmitter(), { pid: 4343, sent: [], kill(s) { this.sent.push(s); if (s === 'SIGTERM' && this.sent.length === 1) setTimeout(() => put(path.join(w.root, 'state', 'retiring', '4343.sock'), ''), 20); } });
+	let opts;
+	const spawn = (cmd, args, o) => { opts = o; return child; };
+	const version = fs.realpathSync(path.join(w.root, 'current'));
+	const ended = serve({ root: w.root, version, run, fetchImpl, spawn, signals, pollMs: 5, env: { PATH: '/usr/bin', HOME: w.home } });
+	while (!opts) await new Promise(r => setTimeout(r, 5));
+	await new Promise(r => setTimeout(r, 20));
+	signals.emit('SIGTERM');
+	assert.equal(await ended, 0, 'this process ends while the receiver goes on with its jobs');
+	assert.deepEqual(child.sent, ['SIGTERM']);
+});
+
 test('install refuses a taken port and a secret in the settings', async t => {
 	const w = world(t);
 	w.loaded = true;
