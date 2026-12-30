@@ -69,7 +69,7 @@ test('POST /api/window-times adds the jobs running when the sender gives none', 
     const ok = await post([bare, row('draw', 6, { jobs: 7 })]);
     assert.equal(ok.status, 200);
     assert.deepEqual(lines(file).map(r => r.jobs), [db.runsIn('running').length, 7]);
-    const part = await post([row('draw', 7, { title: 'x' }), row('draw', 8)]); assert.equal(part.status, 200); assert.deepEqual(await part.json(), { saved: 1, leftOut: 1, why: { 'a row takes only at, kind, ms, jobs, ok, what: refused title': 1 } });
+    const part = await post([row('draw', 7, { title: 'x' }), row('draw', 8)]); assert.equal(part.status, 200); assert.deepEqual(await part.json(), { saved: 1, leftOut: 1, why: { 'a row takes only at, kind, ms, jobs, ok, what, by: refused title': 1 } });
   } finally { srv.close(); }
 });
 
