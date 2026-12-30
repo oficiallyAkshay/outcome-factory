@@ -63,7 +63,7 @@ test('the reader answers as the engine does after each kind of change', async ()
         let a, b;
         for (const until = Date.now() + 3000; ; await wait(25)) {
           b = await call(r.eng, path); a = await call(r.fro, path);
-          if (a.status === b.status && norm(a.body) === norm(b.body)) break;
+          if (a.status === b.status && norm(a.body) === norm(b.body) && a.headers['x-total-count'] === b.headers['x-total-count']) break; // a kept sum may be up to 1 s old
           if (Date.now() > until) break;
         }
         assert.equal(a.status, b.status, path);
