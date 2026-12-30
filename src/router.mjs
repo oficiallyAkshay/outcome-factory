@@ -815,7 +815,7 @@ function planState(db, L, { fresh = false, resuming = new Set(), alone = false, 
     picks.push({ ticket: t, lane: at, ...(over && { over }) }); used[at]++; taken.add(t.id);
     if (hot) { /* above the heat limit: no slot of the total and no extra */ } else if (over) extra--; else if (!away && !hostOf(where)?.cells) room--; // a burst cell is on Railway: it takes no slot of the total
   }
-  return { picks, ready, B, cap, passed, urgent, refused };
+  return { picks, ready, B, cap, used, passed, urgent, refused };
 }
 
 // What the restart rule reads for a side job: it waits for no slot, so no run that holds one and no hot machine holds it back.
@@ -1058,8 +1058,10 @@ export function explainer(db, L, { paused = false, all = null, seat = null, remo
     // Each ready ticket's place in its lane's line, counted once for every ticket this explainer explains.
     if (!queue) { queue = { at: new Map(), size: new Map() }; for (const x of st.ready) { if (SIDE_JOBS.has(x.job)) continue; const l = st.B.route(x); queue.size.set(l, (queue.size.get(l) ?? 0) + 1); queue.at.set(x.id, queue.size.get(l)); } }
     const slots = Math.min(st.cap[at], L.total ?? Infinity);
+    // Its stream has every slot in use after this pass's picks: it is beyond the stream's slot count, not a ticket that waits beside a free slot.
+    const full = !SIDE_JOBS.has(t.job) && Number(st.used?.[at]) >= st.cap[at];
     const heated = hot && slots < st.cap[at];
-    return say(heated ? 'heat' : 'line', `${nth(queue.at.get(t.id) ?? (queue.size.get(at) ?? 0) + 1)} in ${at}, ${plural(slots, 'slot')}${heated ? ` while ${hotNames(heat)} hot` : ''}${note}`);
+    return { ...say(heated ? 'heat' : 'line', `${nth(queue.at.get(t.id) ?? (queue.size.get(at) ?? 0) + 1)} in ${at}, ${plural(slots, 'slot')}${heated ? ` while ${hotNames(heat)} hot` : ''}${note}`), ...(full && { streamFull: true }) };
   };
   // A ticket that is done blocks nothing, and neither does one the tracker cancelled or the board never read.
   const explain = t => {
