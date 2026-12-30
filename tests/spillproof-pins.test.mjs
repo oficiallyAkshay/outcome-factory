@@ -335,3 +335,21 @@ test('an old blocked pin pull request whose run stayed queued past the grace is 
   const seen = []; await pinOne('o/R', rel, f.kernel, undefined, r => seen.push(r));
   assert.ok(f.calls.some(a => a[1] === 'close' && a.includes('--delete-branch'))); assert.match(seen[0], /never reported/);
 });
+
+test('a pin pull request whose check was cancelled on every attempt is closed so a fresh one opens', async () => {
+  const run = async job => {
+    const f = fake({ 'ci.yml': wf(OLD) }, { prs: [{ number: 6, created_at: new Date(Date.now() - 3 * 3_600_000).toISOString() }] }); const inner = f.kernel.gh;
+    f.kernel.gh = async args => {
+      if (args[0] === 'pr' && args[1] === 'view') return JSON.stringify({ mergeStateStatus: 'BLOCKED' });
+      if (args[0] === 'api' && /\/actions\/runs\?branch=/.test(args[1])) return JSON.stringify({ workflow_runs: [{ id: 55, conclusion: 'failure', run_attempt: 3 }] });
+      if (args[0] === 'api' && /\/actions\/runs\/55\/jobs/.test(args[1])) return JSON.stringify({ jobs: [job, { name: 'ci', conclusion: 'failure', steps: [{ name: 'Gate', conclusion: 'failure' }] }] });
+      return inner(args);
+    };
+    const seen = []; await pinOne('o/R', rel, f.kernel, undefined, r => seen.push(r));
+    return { f, seen };
+  };
+  let r = await run({ name: 'mac', conclusion: 'cancelled', steps: [{ name: 'Run cargo test', conclusion: 'cancelled' }] });
+  assert.ok(r.f.calls.some(a => a[1] === 'close' && a.includes('--delete-branch'))); assert.match(r.seen[0], /mac was cancelled on every attempt/);
+  r = await run({ name: 'mac', conclusion: 'failure', steps: [{ name: 'Run cargo test', conclusion: 'failure' }] });
+  assert.ok(!r.f.calls.some(a => a[1] === 'close')); assert.match(r.seen[0], /its check mac \(step Run cargo test\) failed/);
+});
