@@ -353,3 +353,39 @@ test('a pin pull request whose check was cancelled on every attempt is closed so
   r = await run({ name: 'mac', conclusion: 'failure', steps: [{ name: 'Run cargo test', conclusion: 'failure' }] });
   assert.ok(!r.f.calls.some(a => a[1] === 'close')); assert.match(r.seen[0], /its check mac \(step Run cargo test\) failed/);
 });
+
+test('a spent GitHub limit raises no pin alarm and ends the pass', async () => {
+  const db = { list: [], alarms() { return this.list; }, alarm(a) { this.list.push(a); }, clearAlarm() {} };
+  const kernel = { get: async () => ({ body: { login: 'o' } }), gh: async args => {
+    const p = args[1];
+    if (p === `repos/${SPILLPROOF}/releases/latest`) return JSON.stringify({ tag_name: 'v9.9.9' });
+    if (p.includes('/git/ref/tags/')) return JSON.stringify({ object: { type: 'commit', sha: NEW } });
+    return JSON.stringify([{ nameWithOwner: 'o/A' }, { nameWithOwner: 'o/B' }]);
+  } };
+  const asked = [];
+  const pin = async slug => { asked.push(slug); throw Object.assign(new Error('GitHub API rate limit low; retry after 5:29 AM'), { rateLimited: true }); };
+  await watchPins(db, { kernel, pin, log: () => {} });
+  assert.equal(db.alarms().length, 0);
+  assert.deepEqual(asked, ['o/A']);
+});
+
+test('a pass clears a pin alarm that only names a spent GitHub limit', async () => {
+  const cleared = [];
+  const db = { list: [{ key: 'spillproof-pin:o/a', text: 'o/A: its Spillproof step could not be moved: GitHub API rate limit low; retry after 5:29 AM' }, { key: 'spillproof-pin:o/b', text: 'o/B: its Spillproof step is behind v9.9.9' }], alarms() { return this.list; }, alarm() {}, clearAlarm(k) { cleared.push(k); } };
+  const kernel = { get: async () => ({ body: { login: 'o' } }), gh: async args => {
+    const p = args[1];
+    if (p === `repos/${SPILLPROOF}/releases/latest`) return JSON.stringify({ tag_name: 'v9.9.9' });
+    if (p.includes('/git/ref/tags/')) return JSON.stringify({ object: { type: 'commit', sha: NEW } });
+    return JSON.stringify([{ nameWithOwner: 'o/A' }]);
+  } };
+  await watchPins(db, { kernel, pin: async () => { throw Object.assign(new Error('GitHub API rate limit low; retry after 5:29 AM'), { rateLimited: true }); }, log: () => {} });
+  assert.deepEqual(cleared, ['spillproof-pin:o/a']);
+});
+
+test('a spent limit while reading the release still clears a pin alarm that only names the limit', async () => {
+  const cleared = [];
+  const db = { list: [{ key: 'spillproof-pin:o/a', text: 'o/A: its Spillproof step could not be moved: GitHub API rate limit low; retry after 5:29 AM' }], alarms() { return this.list; }, alarm() {}, clearAlarm(k) { cleared.push(k); } };
+  const kernel = { get: async () => ({ body: { login: 'o' } }), gh: async () => { throw Object.assign(new Error('GitHub API rate limit low; retry after 5:29 AM'), { rateLimited: true }); } };
+  await watchPins(db, { kernel, pin: async () => 'current', log: () => {} });
+  assert.deepEqual(cleared, ['spillproof-pin:o/a']);
+});

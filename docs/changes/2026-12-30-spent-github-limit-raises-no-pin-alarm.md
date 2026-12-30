@@ -1,0 +1,1 @@
+The hourly Spillproof pin check no longer raises a spillproof-pin alarm for each repository when the GitHub rate limit is spent. It ends the pass quietly and runs again next hour. Before, one spent limit raised an alarm per repository that nothing could fix.
