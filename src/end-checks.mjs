@@ -21,7 +21,7 @@ import { keepDocument, textOf, inRunFolder } from './documents.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
 import { liveParts, liveDoes, DOES_BACK } from './live-check.mjs';
 import { keyless } from './stage.mjs';
-import { todayGaps, isDesign, designPath, designReview, auditStep, stalePictures, failedReviews, redrawOf, lastPass, uncoveredOf } from './design-gate.mjs';
+import { todayGaps, isDesign, designPath, designReview, auditStep, stalePictures, failedReviews, redrawOf, lastPass, uncoveredOf, briefFaults, boardFaults } from './design-gate.mjs';
 import { screensOf } from './design-fan.mjs';
 import { areaOf, areaGaps, touchedBy, requirementGaps } from './design-area.mjs';
 import { realFaults, REAL_BACK } from './design-real.mjs';
@@ -756,15 +756,33 @@ function drawnOnly(c) {
 
 // The brief of a change saves today's screen (its running page and a picture) before anything is drawn: one that lacks them goes back
 // to the brief once.
+// The brief and its reference board are read again only at the owner's question. A part that is missing is asked for here, while its own
+// session is open: found later, the whole design starts over (live, 2026-12-29: five drawn and passed screens went back to the brief).
+export const BRIEF_BACK = faults => `Your design brief is not whole: ${faults.join('; ')}. Send the whole RESULT line again, with all you named before and what is missing: "design":{"brief":{"rules":[...],"approved":[...],"platform":"..."},"board":[{"source":"<web address or file>","note":"<what it teaches>"}]}.`;
 export const TODAY_BACK = gaps => `The brief picks the path "change", so before anything is drawn it saves each screen to change as it runs today. Missing: ${gaps.join(', ')}. Open today's app. For each screen save its running page as .report/design/today/<screen id>/index.html, which opens alone and looks the same, and a picture beside it. Name both in "design.today" and send the whole RESULT line again.`;
-async function todayKept(c) {
-  if (!doneAgent(c) || !isDesign(c.runbook) || c.step.id !== 'brief' || designPath({ brief: c.out }) !== 'change') return GO;
-  const named = [].concat(c.out.design.today ?? []).filter(t => t && t.new !== true);
+// All that a brief lacks goes back in one request (live, 2026-12-29: one brief was asked for its parts one at a time, for 27 minutes). The
+// same lack twice ends the check: without today's app the step fails, any other lack is read again at the owner's question. A new
+// lack, such as a screen the last answer added, is asked for as the first was.
+const BRIEF_ASKS = 4;
+async function briefWhole(c) {
+  if (!doneAgent(c) || !isDesign(c.runbook) || c.step.id !== 'brief') return GO;
+  const outputs = { brief: c.out }, path = designPath(outputs), today = path === 'change' ? await todayLacks(c) : [];
+  const own = path === 'change' ? briefFaults(outputs, { page: true }) : briefFaults(outputs);
+  const faults = [...own, ...(path === 'audit' ? [] : boardFaults(outputs))];
+  const held = c.db.entries(c.ticket.id, 'note').some(e => e.key === `design-area:${c.run}`);
+  const area = path === 'audit' || held ? [] : areaGaps(outputs, screensOf(outputs));
+  if (!today.length && !faults.length && !area.length) return GO;
+  const asked = c.db.entries(c.ticket.id, 'instruction').filter(e => String(e.key).startsWith(`brief-whole:${c.run}:${c.sid}:`)).length;
+  const lost = today.length ? { otherwise: fatal(`today's app was not saved, so nothing can be drawn on it: ${today.join(', ')}`) } : {};
+  const key = asked < BRIEF_ASKS ? setKey([...today, ...faults, ...area]) : 'last';
+  return back(`brief-whole:${c.run}:${c.sid}:${key}`, [today.length && TODAY_BACK(today), faults.length && BRIEF_BACK(faults), area.length && AREA_BACK(area)].filter(Boolean).join('\n\n'), lost);
+}
+async function todayLacks(c) {
+  const named = [].concat(c.out.design?.today ?? []).filter(t => t && t.new !== true);
   const dir = named.length ? await c.dirOf() : null;
   const there = p => { const full = resolve(dir, String(p)); return full.startsWith(resolve(dir) + sep) && existsSync(full); };
   const gone = !dir ? [] : named.flatMap(t => [t.page && !there(t.page) && t.page, t.picture && !keep(c.db, dir, t.picture) && t.picture].filter(Boolean));
-  const gaps = [...todayGaps({ brief: c.out }), ...gone];
-  return gaps.length ? back(`brief-today:${c.run}:${c.sid}`, TODAY_BACK(gaps), { otherwise: fatal(`today's app was not saved, so nothing can be drawn on it: ${gaps.join(', ')}`) }) : GO;
+  return [...todayGaps({ brief: c.out }), ...gone];
 }
 
 // The brief names the area the change reaches, so each review round opens only what it must. A gap goes back once. The first whole
@@ -820,7 +838,7 @@ async function filedFor(c, findings) {
   });
 }
 
-export const END_CHECKS = [news, proof, notMerged, noChangeCommits, noPictureFiles, noRunFolderFiles, drawnKept, drawnStale, reviewedAll, drawnReal, drawnOnly, todayKept, areaKept, requirementsKept, liveDoing, seenRead, seenBuild, readFindings, cutFinding, designFinding, noChange, heldList, auditOpen,
+export const END_CHECKS = [news, proof, notMerged, noChangeCommits, noPictureFiles, noRunFolderFiles, drawnKept, drawnStale, reviewedAll, drawnReal, drawnOnly, briefWhole, areaKept, requirementsKept, liveDoing, seenRead, seenBuild, readFindings, cutFinding, designFinding, noChange, heldList, auditOpen,
   gateFailBack, gateAgree, gateOwner, requiredAsk, requiredEnd, gateNoFindings, noFindingsNote, undoneBack, undoneKeep,
   filePlan, filingOwed, capOut, noPickFindings, pickedOnce, auditWhole, auditPosthog, auditRanked, questionShape, pickPictures, askPick, findingsBack, buildFindings];
 
