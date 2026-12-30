@@ -16,6 +16,7 @@ import { headBody, doneSection } from './outcome-file.mjs';
 import { coverFaults, writeProofs, writeReasons } from './proof-write.mjs';
 import { privateWords, screenText } from './screen.mjs';
 import { attachmentRefusal } from './attachment-refusal.mjs';
+import { repeatedLines } from './round-lines.mjs';
 import { ended, isGate, isOutcome, isOpenOutcome, holdsAsBlocker } from './board-facts.mjs';
 
 export { isOpenOutcome };
@@ -229,7 +230,15 @@ export function checkPlan(db, plan, { streamsFor = () => () => null, inStream = 
   const same = s => text(s).replace(/^parent:\s*/i, '').toLowerCase().replace(/\s+/g, ' ');
   const beside = !p.into && p.parent && p.title ? db.children(p.parent).filter(c => c.id !== filed) : [];
   const twin = beside.find(c => isOpenOutcome(db, c, parentJob) && same(c.title) === same(p.title));
-  if (twin) fault(PLAN_OUTCOME, 'twin', `${twin.id} under ${p.parent} already holds the title "${p.title}" and is open. When every ticket serves a line ${twin.id} already has, send \`"into": "${twin.id}"\` in place of \`outcome\` and \`fates\`. When the plan has a line of its own, keep the whole plan and change only the outcome's title, to "${freeTitle(p.title, t => beside.some(c => same(c.title) === same(t)))}" or one that names what is different`);
+  // A line that says what an open line of an open outcome of the same round already says is a repeat: the plan adds to that outcome.
+  const repeats = !p.into && p.parent ? repeatedLines(db, p.parent, p.lines, p.proofs, parentJob, filed ? [filed] : []) : [];
+  for (const r of repeats) fault(PLAN_OUTCOME, 'repeat', `line ${r.planLine} repeats line ${r.line} ("${r.text}") of ${r.outcome}, an open outcome of the same round. Send \`"into": "${r.outcome}"\` in place of \`outcome\` and \`fates\` with the tickets that serve it, and file a new outcome only for lines no open line of the round holds`);
+  if (twin) {
+    const own = repeats.length < p.lines.length, mine = repeats.some(r => r.outcome === twin.id);
+    fault(PLAN_OUTCOME, 'twin', `${twin.id} under ${p.parent} already holds the title "${p.title}" and is open. ` + (mine || !own
+      ? `The plan repeats its lines: send \`"into": "${twin.id}"\` in place of \`outcome\` and \`fates\`, with the tickets that serve its open lines`
+      : `When every ticket serves a line ${twin.id} already has, send \`"into": "${twin.id}"\` in place of \`outcome\` and \`fates\`. When every line of the plan is new to it, keep the whole plan and change only the outcome's title, to "${freeTitle(p.title, t => beside.some(c => same(c.title) === same(t)))}" or one that names what is different`));
+  }
   const seen = [];
   for (const id of stream ? inStream(stream) : []) {
     const t = db.ticket(id);
