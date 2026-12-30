@@ -71,13 +71,24 @@ test('the next engine start finishes a killed run: its tabs close, its folder an
   } finally { rmSync(d, { recursive: true, force: true }); rmSync(state, { recursive: true, force: true }); }
 });
 
-test('a keeper that cannot be asked leaves the tabs and says so; the files still go', async () => {
+test('a keeper that cannot be asked writes no line and keeps the marker; a later measured sweep writes one', async () => {
   const d = tmp(), state = tmp();
   try {
     mkdirSync(join(d, 'downloads', 'r1'), { recursive: true }); writeFileSync(join(d, 'downloads', 'r1', 'f'), 'x');
-    const lines = await cleanRun({ browserDir: d, stateDir: state, run: 'r1', apps: ['one'], hostsOf: () => [], end: 'end', order: async () => { throw new Error('no keeper'); } });
-    assert.equal(lines[0].tabsLeft, null);
-    assert.equal(lines[0].filesLeft, 0);
+    writeMarker(d, { run: 'r1', ticket: 'T-1', apps: ['one'] });
+    let asked = 0;
+    const lines = await cleanRun({ browserDir: d, stateDir: state, run: 'r1', apps: ['one'], hostsOf: () => [], end: 'end', waitMs: 1, order: async () => { asked++; throw new Error('no keeper'); } });
+    assert.deepEqual(lines, []);
+    assert.ok(asked > 1, 'the end order is retried');
+    assert.ok(!existsSync(runsFile(state)), 'no record is written');
+    assert.ok(existsSync(markerFile(d, 'r1')), 'the marker stays');
+    assert.equal(readdirSync(join(d, 'downloads')).length, 0, 'the files still go');
+    const done = await startSweep({ browserDir: d, stateDir: state, running: new Set(), order: async () => ({ tabsLeft: 0, urls: [] }), now: () => 5, hostsOfApp: () => () => [] });
+    assert.deepEqual(done, ['r1']);
+    const all = rows(runsFile(state));
+    assert.equal(all.length, 1);
+    assert.deepEqual([all[0].run, all[0].tabsLeft, all[0].end], ['r1', 0, 'crash']);
+    assert.ok(!existsSync(markerFile(d, 'r1')));
   } finally { rmSync(d, { recursive: true, force: true }); rmSync(state, { recursive: true, force: true }); }
 });
 
