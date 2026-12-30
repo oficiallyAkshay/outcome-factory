@@ -1,1 +1,1 @@
-The reader thread now answers most read routes that come from the database (lessons, metrics, one run, a ticket's why and proof, other pages of the ticket list), so none of them waits behind the engine's busy thread at 4 or more jobs.
+The reader thread now answers most read routes that come from the database (lessons, metrics, one run, a ticket's why and proof), so none of them waits behind the engine's busy thread at 4 or more jobs.
