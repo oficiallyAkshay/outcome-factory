@@ -32,3 +32,15 @@ test('a result text with a quoted word before a colon or a bracket is read, neve
   assert.match(got.result, /"Account" tab \[at 1500\]/);
   assert.deepEqual(got.leftOut, []);
 });
+
+// A replay of a design/draw answer (the result-shape fault): a kind that is neither word, and "met" given as one object.
+test('a made-up kind and a met object are read, never sent back', () => {
+  const line = 'RESULT: {"status":"done","result":"Pages drawn.","prKind":"design","met":{"1":"the page reads back as approved"},"leftOut":[]}';
+  const got = parseResult(line, { build: true });
+  assert.equal(got.status, 'done');
+  assert.equal(got.prKind, 'fix');
+  assert.deepEqual(got.met, [{ line: 1, evidence: 'the page reads back as approved' }]);
+  const one = parseResult('RESULT: {"status":"done","result":"x","prKind":"zzz","met":{"line":2,"evidence":"e"},"leftOut":[]}', { build: true });
+  assert.equal(one.prKind, undefined);
+  assert.deepEqual(one.met, [{ line: 2, evidence: 'e' }]);
+});

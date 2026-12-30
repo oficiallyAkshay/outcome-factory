@@ -246,6 +246,24 @@ function readAt(lines, at, end, build = false) {
   // "$.met[0]: expected object, got string" after every resend. A text is a part of the ticket's own Done when, and a met line's evidence
   // (numbered from 1, in order). A build still sends a text back: its state is a decision.
   if (!build && Array.isArray(kept.leftOut)) kept.leftOut = kept.leftOut.map(e => typeof e === 'string' && e.trim() ? { part: e.trim(), state: 'own' } : e);
+  // met given as one object: a design/draw step was stopped by "$.met: expected array, got object" after every resend. An object with a
+  // "line" is one entry; an object keyed by line numbers ("1": "what was read") is one entry for each key.
+  if (kept.met && typeof kept.met === 'object' && !Array.isArray(kept.met)) {
+    const o = kept.met;
+    kept.met = 'line' in o ? [o] : Object.entries(o).flatMap(([k, v]) => {
+      const n = /^\D{0,8}(\d+)\D{0,2}$/.exec(k.trim());
+      if (!n) return [];
+      return [v && typeof v === 'object' && !Array.isArray(v) ? { evidence: '', ...v, line: Number(n[1]) } : { line: Number(n[1]), evidence: String(v ?? '') }];
+    });
+  }
+  // A kind that is neither word: read by its meaning, else not given (the design steps give none). A design/draw step was stopped by
+  // "$.prKind: not one of feature, fix" after every resend.
+  if (typeof kept.prKind === 'string' && !['feature', 'fix'].includes(kept.prKind)) {
+    const w = kept.prKind.trim().toLowerCase();
+    if (/feat|new|add|enhanc/.test(w)) kept.prKind = 'feature';
+    else if (/fix|bug|chore|internal|design|refactor|none|n\/a/.test(w)) kept.prKind = 'fix';
+    else delete kept.prKind;
+  }
   if (Array.isArray(kept.met)) kept.met = kept.met.map((e, i) => typeof e === 'string' && e.trim() ? { line: i + 1, evidence: e.trim() } : e);
   // A line number given as a text ("1", "Line 2", "3."): the number in it is the line. A run was stopped by "$.met[0].line: expected integer,
   // got string" after every resend. A text with no number stays, and the check names it.
