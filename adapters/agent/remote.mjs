@@ -198,7 +198,12 @@ const NO_PICTURES = 'A picture does not come back from this machine: when the st
 // told it (remoteNote), and the job service stops the job at it: one number on both sides.
 // How long after a job's limit the engine still waits for its answer: the job service stops it there, saves its edits and pushes.
 export const REMOTE_GRACE = 3 * 60_000;
-export const jobMinutes = (timeoutMs, timeoutMin = 120) => Math.max(1, Math.min(timeoutMin, Math.ceil((timeoutMs || timeoutMin * 60_000) / 60_000)));
+// A null timeoutMin is a machine with no limit of its own (the engine's own Mac): the step's limit stands, and a step with none gets
+// NO_LIMIT_MIN, the longest job the receiver of that machine takes (cell/receiver/lib.mjs OWN_MAX_TIMEOUT_MINUTES).
+export const NO_LIMIT_MIN = 24 * 60;
+export const jobMinutes = (timeoutMs, timeoutMin = 120) => timeoutMin === null
+  ? Math.max(1, Math.min(NO_LIMIT_MIN, Math.ceil((timeoutMs || NO_LIMIT_MIN * 60_000) / 60_000)))
+  : Math.max(1, Math.min(timeoutMin, Math.ceil((timeoutMs || timeoutMin * 60_000) / 60_000)));
 // A job that is stopped at its limit loses its checkout, and with it the edits no commit holds (live, 2026-12-22: two jobs in a row
 // were stopped at 60 minutes, and the second left nothing on the branch). So the agent there starts a saver first: SAVE_LEAD before
 // the stop (half the job, when the job is shorter than twice that) it commits every edit as one commit with the message

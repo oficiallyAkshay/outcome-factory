@@ -19,7 +19,7 @@ import { keepFolder, dropKept, dropEndedKept } from './save-work.mjs';
 import { privateWords, screenDiff, patterns, logArgs, pictureFolders } from '../../src/screen.mjs';
 import { foldSaved, recordFolded, recordMoved } from './fold-saved.mjs';
 import { keptNotes } from './notes.mjs';
-import { needsOf, BROWSER_NEED } from '../../src/needs.mjs';
+import { needsOf, BROWSER_NEED, LONG_RUN } from '../../src/needs.mjs';
 import { findingsOf, countOf, keyOf, brief as refusedBrief, stopReason } from '../../src/refused-push.mjs';
 import { failsOnPlace, placesLeft, nonFastForward, pushCheckFaults, keepPushFaults, pathHint, PUSHFAULTS, REFUSEDFILES, CELLSAVE } from './cells.mjs';
 import { cellRunner, jobSheet, remoteOf, remoteCall, isPoolShark, remoteNote, homeNote, commitNote, jobMinutes, jobThere, jobAsk, jobState, stopJob, REMOTE_GRACE, jobRepos, saveLead, dropUnfinished, picturesCommit, liftPictures, hiddenPictures, needsNote, PLACE, LEFT, RECEIVER, DIRECT, RECEIVER_DOWN, REWRITE_WHY, PUSH_BEHIND, PACKTRY, PACK_TRIES, NO_ROOM, HELPER_PICTURES } from './remote.mjs';
@@ -538,7 +538,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       const address = takesAddress(to.cmd) ? addressOf(cfgAddress) ?? undefined : undefined;
       const picking = !!onPool && isPoolShark(to.cmd);
       if (picking) onPool(true);
-      const text = await remoteCall({ onSession: picking ? () => onPool(false) : undefined, cmd: to.cmd, env: to.env, guarded: !!to.env.CELL_TOKEN && !!away.host, cwd: away.cwd ?? dir, repo: away.repo, address, branch: away.branch, prompt, model: model && model !== FOLLOW_MODEL ? model : undefined, timeoutMs: timeout, timeoutMin: far.timeoutMin, stopWaitMs: far.stopWaitMs, permissionMode: set('permissionMode'), caller: away.caller, host: away.host, needs: away.needs, steps: to.own ? cfg.remoteSlots?.steps !== false : far.steps, signal, onNote: onAct, vars: away.vars, helpers, onHelpers, session: session && { ...session, prompt: landTo(session.prompt, { base, remote }) }, onAgentSession, onBrowserLines: lines => appendRunLines(stateDir, lines) }).catch(e => { throw address && e ? Object.assign(e, { addressed: true }) : e; }).finally(() => { if (picking) onPool(false); });
+      const text = await remoteCall({ onSession: picking ? () => onPool(false) : undefined, cmd: to.cmd, env: to.env, guarded: !!to.env.CELL_TOKEN && !!away.host, cwd: away.cwd ?? dir, repo: away.repo, address, branch: away.branch, prompt, model: model && model !== FOLLOW_MODEL ? model : undefined, timeoutMs: timeout, timeoutMin: away.via === RECEIVER ? null : far.timeoutMin, stopWaitMs: far.stopWaitMs, permissionMode: set('permissionMode'), caller: away.caller, host: away.host, needs: away.needs, steps: to.own ? cfg.remoteSlots?.steps !== false : far.steps, signal, onNote: onAct, vars: away.vars, helpers, onHelpers, session: session && { ...session, prompt: landTo(session.prompt, { base, remote }) }, onAgentSession, onBrowserLines: lines => appendRunLines(stateDir, lines) }).catch(e => { throw address && e ? Object.assign(e, { addressed: true }) : e; }).finally(() => { if (picking) onPool(false); });
       return { text, raw: text };
     }
     const deny = !denyOn || denyOn();
@@ -792,8 +792,10 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       // What the agent is told of its place: the receiver has nothing by name, as another machine with no list.
       // What the agent is told each place has: the fixed names and what the machine's own sheet says now (src/sheets.mjs farHas).
       const live = far && db?.sheetRows ? { ...far, has: farHas(db, far) } : far;
-      const seen = via ? { ...live, has: { ...live.has, other: [] } } : live, kindAt = via ? 'other' : kindOf(at);
-      const canSend = (!!via || awayHost(keptHost(at))) && !ownOnly && limitMs(step) <= far.timeoutMin * 60_000;
+      const seen = via ? { ...live, has: { ...live.has, other: [LONG_RUN] } } : live, kindAt = via ? 'other' : kindOf(at);
+      // The receiver of this machine has the machine's own limit, which is none; any other place stops a step at remoteSlots.timeoutMin.
+      const capMin = via ? null : far.timeoutMin;
+      const canSend = (!!via || awayHost(keptHost(at))) && !ownOnly && (capMin === null || limitMs(step) <= capMin * 60_000);
       // The facts of the try a send opens (src/tries.mjs).
       const tryFacts = () => { try { return { run: runId, step: step.id ?? '', ticket: ticket?.id ?? null, needs: [...new Set([...repoNeeds, ...needsOf(db, ticket, far && { ...far, ...placeNeeds() })])], hash: inputsHash(db, ticket) }; } catch { return { run: runId, step: step.id ?? '', ticket: ticket?.id ?? null }; } };
       // The rule files the runbook names by their place on this machine (the pins folder): filled here and sent with the job
@@ -979,12 +981,12 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
             let ran = null; // the session the job ran in
             const helpers = fan && { ...fan, nodes: fan.nodes.map(n => ({ ...n, prompt: `${n.prompt}${attachedCarried.length ? carriedNote(carried.ref, attachedCarried, carryAt) : ''}${brings(n.id)}` })) };
             const files = `${pack?.text ?? ''}${notes?.how === 'in prompt' && away && !away.bare ? notes.text : ''}`, brought = carried?.ref && away && !away.bare ? carriedNote(carried.ref, carried.paths, carryAt, pick.left, plan?.skip) : '';
-            const end = `${cfg.factsText?.(step.facts, { db, ticket: ticket?.id, settings: { remoteSlots: far, burst: cfg.burst, model: cfg.model, models: cfg.models, promptBudget: cfg.promptBudget } }) ?? ''}\nThis request: run ${runId}${lost?.n ? `, try ${lost.n + 1}` : ''}.${away.bare ? homeNote(needsNote(seen, kindAt, namesApp)) : remoteNote(away.branch, jobMinutes(limitMs(step), far.timeoutMin), needsNote(seen, kindAt, namesApp), fan || draws ? HELPER_PICTURES : undefined)}${again ? commitNote(away.branch) : ''}`;
+            const end = `${cfg.factsText?.(step.facts, { db, ticket: ticket?.id, settings: { remoteSlots: far, burst: cfg.burst, model: cfg.model, models: cfg.models, promptBudget: cfg.promptBudget } }) ?? ''}\nThis request: run ${runId}${lost?.n ? `, try ${lost.n + 1}` : ''}.${away.bare ? homeNote(needsNote(seen, kindAt, namesApp)) : remoteNote(away.branch, jobMinutes(limitMs(step), away.via === RECEIVER ? null : far.timeoutMin), needsNote(seen, kindAt, namesApp), fan || draws ? HELPER_PICTURES : undefined)}${again ? commitNote(away.branch) : ''}`;
             const session = goes && { id: goes, prompt: `${again ? '' : resume ? goesOnWith('') : `${sent}${files}`}${NEW_CHECKOUT}${brought}${end}` };
             try { got = await call(`${sent}${standing}${files}${brought}${end}`, { ...opts, ...(works && { onAgentSession: s => { ran = s; } }), ...(session && { session }), ...(helpers && { helpers, onHelpers: list => { helperList = JSON.parse(mask(JSON.stringify(list))); } }) }); if (away.via) { db.kvDelete(RECEIVER_DOWN); healed(db, 'receiver'); } else farWorked(db, runId); db.kvDelete(`${LEFT}${runId}`); db.kvDelete(noAnswer); if (ticket?.id && db?.kv) db.kvDelete(`${PUSHFAULTS}${ticket.id}`); if (away.host) cellJob(db, runId, false); else if (!away.via) farUp(db); }
             catch (e) {
               // The stop is recorded first: the entry of the stop, the hold of the ticket's next step and the cell's wait read it.
-              if (e?.stopping && ticket?.id && db?.kv) remoteStopped(db, { run: runId, ticket: ticket.id, e, minutes: jobMinutes(limitMs(step), far.timeoutMin), startedAt, branch: away.branch, before, bare: !!away.bare, cell: away.via ?? (away.host ? cellIdOf(at) : null) });
+              if (e?.stopping && ticket?.id && db?.kv) remoteStopped(db, { run: runId, ticket: ticket.id, e, minutes: jobMinutes(limitMs(step), away.via === RECEIVER ? null : far.timeoutMin), startedAt, branch: away.branch, before, bare: !!away.bare, cell: away.via ?? (away.host ? cellIdOf(at) : null) });
               if (away.via) { await viaFault(e, { before, noAnswer, lost }); throw e; }
               // Stopped here (a cancel, the step's limit): the job may still run on its cell, so the cell is not used again.
               const stopped = !!away.host && !!(e?.aborted || e?.timedOut);
