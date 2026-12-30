@@ -324,3 +324,11 @@ test('base-guard: a timed job\'s merge with a parent the base already held is no
   assert.ok(!(await mk('ahead').strayOnBase('a', 'm1')).includes('m1'), 'the merge is no stray push');
   assert.ok((await mk('diverged').strayOnBase('a', 'm1')).includes('m1'), 'a parent outside the base history stays stray');
 });
+
+// A run record (build/make): the compare of the move was refused while the GitHub limit was low, and the whole move was read as a force-push.
+test('base-guard: a compare that GitHub does not answer is no force-push', async () => {
+  const { g } = adapter(mkdtempSync(join(tmpdir(), 'of-base-guard-')), () => null);
+  assert.deepEqual(await g.strayOnBase('aaa', 'bbb'), []);
+  const refused = adapter(mkdtempSync(join(tmpdir(), 'of-base-guard-')), line => (line.includes('/compare/') ? { message: 'API rate limit exceeded' } : null));
+  assert.deepEqual(await refused.g.strayOnBase('aaa', 'bbb'), []);
+});
