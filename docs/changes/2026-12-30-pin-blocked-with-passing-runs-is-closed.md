@@ -1,0 +1,1 @@
+A Spillproof pin pull request that stays blocked while every run of its branch passed is now closed so a fresh one opens, and a run that was cancelled or timed out is run again, instead of raising the pin alarm every hour.
