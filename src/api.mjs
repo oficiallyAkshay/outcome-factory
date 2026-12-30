@@ -1459,8 +1459,8 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       // A process with only the database (the front's reader thread) takes the remote and burst settings from the engine's record; it cannot
       // read the other machine's guard, so a read that needs it is refused and the engine answers it.
       const remote = agent?.remoteSlots ?? facts().remote ?? null, burst = agent?.burst ?? facts().burst ?? null;
-      // The other machine's meter is the one the engine kept after its last pass (`remoteMeter` of the record): the reader never waits on it.
-      const held = remote?.guard ? remoteHold(live ? await machine.remote?.().catch(() => null) : facts().remoteMeter ?? null, remote.guard, db.now()) : null;
+      if (!live && remote?.guard) throw httpError(503, 'the engine answers a read that needs the other machine');
+      const held = remote?.guard ? remoteHold(await machine.remote?.().catch(() => null), remote.guard, db.now()) : null;
       const view = cellView(db, { remote, total: L.total, side: L.side, burst, held });
       json(res, 200, { ...view, ...whyView(db, { view, explain: explainer(db, L, { paused: isPaused(), seat, remote }).explain, remote, heat: heatView().slots, seat: seat() }), heat: heatView() });
     } },
@@ -2086,15 +2086,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
   server.on('connection', socket => { caller({ headers: {}, socket }).catch(() => {}); }); // the look at the other end starts before its first request
   server.on('clientError', (_e, socket) => { if (socket.writable) socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n'); else socket.destroy(); });
   server.door = door; // the one ticket door for the engine's own runs: a build that gives a filing plan in its result (src/end-checks.mjs)
-  // After each pass the engine also keeps the other machine's meter in the record, at most every 5 s, so the reader thread answers the cells
-  // with the same guard hold the engine would give.
-  let remoteAt = 0;
-  const keepRemote = () => {
-    if (!live || !agent?.remoteSlots?.guard || !machine.remote || Date.now() - remoteAt < 5000) return;
-    remoteAt = Date.now();
-    Promise.resolve(machine.remote()).then(m => { if (m) publish({ remoteMeter: m }); }, () => {}).catch(() => {});
-  };
-  server.publish = () => { passAt = Date.now(); keepRemote(); return syncEngine(); }; // the engine calls it after each tick
+  server.publish = () => { passAt = Date.now(); return syncEngine(); }; // the engine calls it after each tick
   server.changed = () => { syncEngine(); watcher.config(); }; // the controller's pause or guard reason changed (it is a meta write: no row sends a frame)
   server.configure = next => { order = next.laneOrder ?? []; L = layout(next.lanes ?? [], next.machineSlots ?? next.slots, next.pools ?? [], next.sideJobs, order); machine.configure(next.meters, next.guard); syncEngine(); watcher.config(); };
   server.routes = [...routes.map(({ method, path }) => ({ method, path })), ...hooks.names.map(n => ({ method: 'POST', path: `/hooks/${n}` }))];

@@ -1,1 +1,0 @@
-The cells read is now answered by the front process's reader even when the other machine has a load guard: the engine keeps that machine's meter after each pass, and the reader reads the hold from it, so the read no longer waits behind the engine.

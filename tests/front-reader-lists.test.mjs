@@ -77,13 +77,13 @@ test('the reader answers as the engine does after each kind of change', async ()
   } finally { await r.stop(); }
 });
 
-test('cells with remote slots: the reader gives the engine\'s answer, and a guard on the other machine is answered by the reader from the meter the engine kept', async () => {
+test('cells with remote slots: the reader gives the engine\'s answer, and a guard that needs the other machine is left to the engine', async () => {
   for (const remoteSlots of [{ slots: 2 }, { slots: 2, guard: { cpu: 90 } }]) {
     const r = await rig({ agent: { remoteSlots, burst: { cells: 1, maxCells: 2 } } });
     try {
       const b = await call(r.eng, '/api/cells'), a = await call(r.fro, '/api/cells');
       assert.equal(a.status, 200);
-      assert.equal(a.headers['x-read-by'], 'reader', JSON.stringify(remoteSlots));
+      assert.equal(a.headers['x-read-by'] === 'reader', !remoteSlots.guard);
       assert.equal(norm(a.body), norm(b.body));
     } finally { await r.stop(); }
   }
