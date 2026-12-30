@@ -32,7 +32,7 @@ const KEPT = /^\/api\/(tickets|questions|runs|lanes|next|stats|throughput|meters
 const KEPT_TICKET = /^\/api\/tickets\/[^/]+$/;
 // The reads the engine's busy thread made slow at 4 or more jobs: the reader thread answers them, by any query, from the database alone.
 const READER_LISTS = /^\/api\/(stats|runs|questions|meters|cells|lanes|next)$/;
-// The ticket list too, on a thread of its own, unless it asks for short rows: whether a short row is sent depends on the engine's `light-window` switch, which the reader does not hold.
+// The ticket list too, on the thread of the other lists, unless it asks for short rows: whether a short row is sent depends on the engine's `light-window` switch, which the reader does not hold.
 const TICKET_LIST = /^\/api\/tickets$/;
 // A list the front keeps ready (the window's first page) is sent from the kept bytes, which cost the reader nothing; any other is built by the reader.
 const readerList = (url, kept) => READER_LISTS.test(url.pathname) || (TICKET_LIST.test(url.pathname) && !url.searchParams.has('closed') && !kept);
@@ -64,10 +64,10 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
   // The ticket reader (src/front-ticket.mjs): a thread of its own that answers a read of one ticket from the database alone.
   // Four threads: the first answers a read of one ticket, the second the heavy sums (stats, cells), the third the other lists, the fourth
   // lanes and next, so a sum that takes its time never holds a short read behind it. A thread that is down leaves its reads to one that is up.
-  const slots = Array.from({ length: ticketReader ? 6 : 0 }, () => ({ worker: null, socket: null, up: false, fails: 0 }));
+  const slots = Array.from({ length: ticketReader ? 5 : 0 }, () => ({ worker: null, socket: null, up: false, fails: 0 }));
   let readerDir = null, readerStarts = 0, closing = false;
   const readerUp = () => slots[0]?.up === true;
-  const slotFor = p => { const w = KEPT_TICKET.test(p) ? 0 : p === '/api/tickets' ? 5 : p === '/api/stats' ? 1 : p === '/api/cells' ? 4 : /^\/api\/(lanes|next)$/.test(p) ? 3 : 2; return slots[w].up ? slots[w] : slots.find(x => x.up) ?? null; };
+  const slotFor = p => { const w = KEPT_TICKET.test(p) ? 0 : p === '/api/stats' ? 1 : p === '/api/cells' ? 4 : /^\/api\/(lanes|next)$/.test(p) ? 3 : 2; return slots[w].up ? slots[w] : slots.find(x => x.up) ?? null; };
   const readerAgent = new Agent({ keepAlive: true, maxSockets: 16 });
   let helperGone = Promise.resolve(); // settles when the helper thread has ended (and its message port with it)
   const awayHeaders = () => (away ? { 'x-engine-away': 'true', 'x-engine-away-since': new Date(away).toISOString() } : {});
@@ -144,7 +144,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
   const dropReaderDir = () => { if (readerDir) try { rmSync(readerDir, { recursive: true, force: true }); } catch { /* gone already */ } };
   // The first read of a sum on a fresh thread takes ten times as long as the next ones (its code and the board's first reading): read once now.
   const warm = slot => {
-    const i = slots.indexOf(slot), paths = i === 1 ? ['/api/stats'] : i === 4 ? ['/api/cells'] : i === 5 ? ['/api/tickets?limit=1'] : i === 2 ? ['/api/runs?limit=1', '/api/questions?state=open&limit=1'] : i === 3 ? ['/api/next', '/api/lanes'] : [];
+    const i = slots.indexOf(slot), paths = i === 1 ? ['/api/stats'] : i === 4 ? ['/api/cells'] : i === 2 ? ['/api/runs?limit=1', '/api/questions?state=open&limit=1'] : i === 3 ? ['/api/next', '/api/lanes'] : [];
     for (const path of paths) { const up = request({ socketPath: slot.socket, path, method: 'GET', headers: { authorization: `Bearer ${token}`, host: '127.0.0.1' } }, a => a.resume()); up.on('error', () => {}); up.end(); }
   };
   const startReader = (slot = null) => {
