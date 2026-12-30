@@ -170,6 +170,9 @@ export function machineStepAsk({ suggestion, choices = [] } = {}) {
   const list = (choices ?? []).filter(c => c && (typeof c === 'string' || c.label));
   return list.length > 0 && list.every(machineStep);
 }
+export const MACHINE_BACK = 'The engine does not show the owner a question whose only call is a run again or a step on the engine machine. '
+  + 'Do the work this machine can do, commit and push it, and end done. A last look at the live engine (a window drawn on its answers, a measured height) goes in "leftOut" as {"part":"<one yes or no question: where to look and what must be there>","state":"live"}: the engine makes it after the merge. '
+  + 'When the work cannot go on without a thing this machine lacks, end blocked with "needs" naming it, never a question.';
 export const askEngineAct = (text, labels) => `The engine did not show the owner your question (${String(text ?? '').slice(0, 1500)}): the choice ${labels.map(l => `"${l}"`).join(', ')} asks the engine to act on the branch, and no answer makes the engine do that. `
   + 'At its own push the engine already sets the author and committer of your commits to its identity when those are the only private words, so do not ask for that. '
   + 'Any other rewrite is your work, and this step now runs on the engine machine, where it can be done: change the commit that holds the fault (git commit --amend, or git reset --soft to the base and one clean commit) and end done. '

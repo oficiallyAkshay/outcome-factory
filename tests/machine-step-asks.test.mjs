@@ -53,3 +53,17 @@ test('at start, an open class-other question that asks only for a run again clos
   assert.equal(closeMachineAsks(db), 0, 'a second start changes nothing');
   assert.ok(b.run);
 });
+
+test('the first run-again question of a design draw goes back once with the live-check way; the run then ends done with no question', async () => {
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'W-4', source: 'local', title: 'Draw the window', job: 'build', intent: 'open', repo: 'x' });
+  const run = 'W-4#1', only = { id: 'build', steps: [{ id: 'draw', kind: 'agent', index: 'build.md' }] };
+  const question = { need: { kind: 'ticket' }, text: "Draw the window on the live engine's answers and post its measured height here?", class: 'other', body: 'It needs the live engine.', suggestion: 'Run it again on the engine machine', evidence: ['live engine'] };
+  let calls = 0;
+  const agent = { run: async () => { calls++; if (calls === 1) throw Object.assign(new Error('blocked'), { blocked: true, question }); return { status: 'done', result: 'drawn', leftOut: [{ part: 'Is the window height measured on the live engine?', state: 'live' }] }; } };
+  assert.ok(db.startRun({ id: run, ticket: 'W-4', job: 'build', runbook: bundleOf({ build: only }, 'build') }));
+  await executeRun(db, run, { runbooks: { build: only }, rules: {}, adapters: { agent, tracker: local({ db }) }, code: {}, waits: {} });
+  assert.equal(calls, 2, 'the agent was sent back once');
+  assert.equal(db.entries('W-4', 'question').length, 0, 'nothing is posted to the owner');
+  assert.equal(db.entries('W-4', 'stepfail').length, 0, 'the step did not fail');
+});

@@ -18,7 +18,7 @@ import { pictured, unpictured, unpaired, stitched, doubtful, dropCode, lookFault
 import { findingsOf, pickQuestion, filePicks, picksOf, pickGated, pickRequired, declaresNoFindings, cutFindings, mendFindings, CUT_BACK, backList, heldWord, withdrawnOf, keepHeld, CHOICES } from './picks.mjs';
 import { aboutLook, pushAnswer, takeInstructions, giveInstructions, raise, classOf, answerInstruction, titled, titleFaults, readingFaults, ASK_TITLE, sendBack, answeredAsks, pickedBefore, asksWhichFixes, pickClosed, wroteOn } from './questions.mjs';
 import { httpError } from './http-error.mjs';
-import { choiceFaults, pairFaults, askAgain, isThing, reportFaults, settledFaults, askSettled, engineActs, askEngineAct, machineStepAsk, skipsCheck, SKIP_BACK } from './choice-rules.mjs';
+import { choiceFaults, pairFaults, askAgain, isThing, reportFaults, settledFaults, askSettled, engineActs, askEngineAct, machineStepAsk, MACHINE_BACK, skipsCheck, SKIP_BACK } from './choice-rules.mjs';
 import { typeOfPage, keepPage, PAGE_BACK, PAGE_BYTES, pageLack, PAGE_ASK, changedHtml } from './pages.mjs';
 import { run as outboundRun } from '../adapters/outbound.mjs';
 import { sleep } from './time.mjs';
@@ -1088,6 +1088,8 @@ async function askBlocked(db, e, { run, sid, at, step, ticket, adapters, rules, 
   // step, which the retry rule runs again and records as a stepfail entry (src/step-fails.mjs, src/choice-rules.mjs machineStepAsk).
   if (step.kind === 'agent' && classOf(q.class, rules.classes) === 'other' && !q.picks && !q.screen && !q.approval && !q.cap && !q.watch && !engineActs(q).length && machineStepAsk(q)) {
     const reason = String(q.text).slice(0, 1500);
+    // The first such question goes back once: a check on the live engine is never a question, it ends done as a `live` part of leftOut.
+    if (refuse(`ask-machine-step:${at}`, `${MACHINE_BACK} Your question was: ${reason}`)) return AGAIN;
     return failStep(db, run, sid, Object.assign(new Error(`the blocked agent asked the owner for a run again or a step on the engine machine: ${reason}`), { kind: 'fatal', shape: true, failed: { reason, tried: 'nothing more on this machine', suggestion: String(q.suggestion ?? '').slice(0, 500) } }), rules.classes);
   }
   // A question needs a recommendation and its evidence (ask refuses a bare one). A blocked agent without them gets
