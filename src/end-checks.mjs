@@ -92,7 +92,7 @@ const beforeBuild = c => isDesign(c.runbook) && !auditStep(c.runbook, c.step) &&
 // The step after which this step's work is on main, or null: what a build must bring is asked of it here. A step that only lands was asked before.
 const pushAfter = c => onlyLands(c.step, c.outputs) || auditStep(c.runbook, c.step) ? null : landsLater(c.runbook, c.step);
 // 'yes' or 'no' at the audit step of a design run (its findings go to the owner, or the run files them), null anywhere else.
-const reviewing = c => (auditStep(c.runbook, c.step) ? designReview(c.db, nowTicket(c)) : null);
+const reviewing = c => (auditStep(c.runbook, c.step) ? designReview(c.db, nowTicket(c), c.adapters?.browserSettings) : null);
 const nowTicket = c => c.db.ticket(c.ticket.id) ?? c.ticket;
 const hubOf = c => { try { return c.adapters.githubFor?.(c.ticket) ?? c.adapters.github; } catch { return null; } };
 const note = (c, key, text, more = {}) => c.db.addEntry({ ticket: c.ticket.id, kind: 'note', key, body: { text, ...more } });

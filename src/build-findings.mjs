@@ -224,10 +224,10 @@ export const MARKS_BACK = answers => (answers.length ? `The owner answered earli
 export const buildFiles = (db, ticket, job) => job === 'audit' || filesTickets(ticket) || noPick(ticket, ticket?.parent ? db.ticket(ticket.parent) : null);
 // Why a call from the agent of run `id` may not file, or null. A run this board does not hold (an agent that tries a second engine) and
 // the runs of an outcome are no build of it.
-export function buildRefusal(db, id, parentJob = 'review') {
+export function buildRefusal(db, id, parentJob = 'review', apps = null) {
   const run = db.run(id), t = run && db.ticket(run.ticket);
   // A design audit with `Owner review: no` files its own fixes.
-  const audits = run && t && designPath({ brief: db.step(id, 'design/brief')?.output }) === 'audit' && designReview(db, t) === 'no';
+  const audits = run && t && designPath({ brief: db.step(id, 'design/brief')?.output }) === 'audit' && designReview(db, t, apps) === 'no';
   if (!t || hasReview(t, parentJob) || buildFiles(db, t, run.job) || audits) return null;
   return `nothing was filed: this call comes from the build of ${t.id}, and a build files no tickets. Finish the work in ${t.id}. Put what you cannot finish in "leftOut" of your result, and the review of the outcome files what is missing.`;
 }
