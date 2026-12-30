@@ -10,6 +10,7 @@
 // The checks stay as strict as the engine's. The front refuses at once a request to /api/ with no token (a request with a token it
 // cannot judge, such as a job's own, goes on to the engine, which judges it again) and a write from a page of another origin than the
 // one it names. A request through a proxy, or for another Host, is passed on and the engine refuses or admits it as it does today.
+import { fileToken } from './claim.mjs';
 import { createServer, request } from 'node:http';
 import { Worker } from 'node:worker_threads';
 import { timingSafeEqual } from 'node:crypto';
@@ -34,17 +35,21 @@ const KEPT_TICKET = /^\/api\/tickets\/[^/]+$/;
 // Every other read route that answers from the database alone (src/read-routes.mjs) goes there too: lessons, metrics, one run,
 // the why and the proof of a ticket, the chats, a question's page, a stream's layout. Only a preview, a stream, the version and the files stay out.
 const READER_LISTS = /^\/api\/(stats|runs(\/[^/]+)?|questions|meters|cells|lanes|next|lessons|not-now|metrics|tickets\/[^/]+\/(why|lines\/[^/]+\/proof)|outcomes\/[^/]+\/lines|streams\/[^/]+\/layout|chats\/(contracts|[^/]+\/[^/]+)|questions\/[^/]+\/chat|questions\/[^/]+\/[^/]+\/page)$/;
-// The room each thread of the front process has for objects. Node 24 gives every thread 192 MB for new ones (Node 22: 48 MB), which the five
+// The room each thread of the front process has for objects. Node 24 gives every thread 192 MB for new ones (Node 22: 48 MB), which the
 // threads fill with long lists before they clean up: the reader trial of a 6,400-ticket board passed its 1 GB limit on Linux (2026-12-30).
 // 16 MB for new objects and 256 MB in all hold the trial near 850 MB on Node 22 (it held about 960 MB with 48 MB and no cap).
-const THREAD_LIMITS = { maxYoungGenerationSizeMb: 16, maxOldGenerationSizeMb: 256 };
+const READERS = 4, THREAD_LIMITS = { maxYoungGenerationSizeMb: 16, maxOldGenerationSizeMb: 256 };
 // A ticket that holds a preview is read from the engine: the preview's state lives in the engine's memory and moves with no change in the database.
 // A preview that runs has its state in the question's `preview` object beside the commit (a stored one holds the commit alone).
 const RUNNING_PREVIEW = /"preview":\{[^{}]*"state":/;
 const MAX_TICKETS = 40;
-// A ticket read never waits longer than READ_MS for the engine, and one whose kept answer is older than the last save waits at most
-// FRESH_MS for the helper's newer one before the engine is asked: the window gets a fast answer or a fast refusal, never minutes.
-const READ_MS = 1500, FRESH_MS = 400;
+// A read waits at most READ_MS for the reader thread, and a ticket read whose kept answer is older than the last save waits at most
+// FRESH_MS for the helper's newer one. After that the engine is asked, and the read waits for it (SILENT_MS at most).
+const READ_MS = 4000, FRESH_MS = 400;
+// The engine is away when its socket takes no call, or when it took one and said nothing for SILENT_MS. Busy is not away: its one thread
+// is held for seconds at a time on a large board, and a call waits and is answered then. With 2 s for the probe and 5 s for a call, a
+// freeze of 2.6 s refused 31 reads at once and the window said "Not answering" (live 2026-12-30).
+const SILENT_MS = 30_000;
 // Open routes: no token needed (the engine decides the rest).
 const OPEN = /^\/api\/(version|blobs\/[^/]+|notes\/pictures\/[^/]+\/[^/]+)$/;
 const HOP = new Set(['connection', 'keep-alive', 'transfer-encoding', 'upgrade', 'proxy-connection', 'te', 'trailer']);
@@ -62,16 +67,20 @@ const MAX_KEPT = 24, KEEP_UNUSED_MS = 10 * 60_000;
 const clean = h => Object.fromEntries(Object.entries(h).filter(([k]) => !HOP.has(k) && k !== 'content-length'));
 const same = (a, b) => { const x = Buffer.from(a), y = Buffer.from(b); return x.length === y.length && timingSafeEqual(x, y); };
 
-export function createFront({ socket, token, db = null, web = null, api = {}, ticketReader = true, everyMs = 250, minGapMs = 250, sampleMs = 60_000, slowGapMs = 5000, silentMs = 5000, readMs = READ_MS, freshMs = FRESH_MS, saveMs = 1000, probeMs = 1000, onReading = () => {}, log = console.error } = {}) {
+export function createFront({ socket, token, db = null, web = null, api = {}, ticketReader = true, everyMs = 250, minGapMs = 250, sampleMs = 60_000, slowGapMs = 5000, silentMs = SILENT_MS, readMs = READ_MS, freshMs = FRESH_MS, saveMs = 1000, probeMs = 1000, onReading = () => {}, log = console.error } = {}) {
   const waiting = new Map(); // key -> callbacks of reads that wait for a newer ready answer
   const sumKept = new Map(), sumAsking = new Set(); // address -> { at, change, status, headers, body }; addresses being asked of the reader
   const kept = new Map(); // key -> { path, status, headers, body, change, used } (ready answers, swapped in whole)
   let helper = null, saved = 0, root = null, away = 0, lastFail = 0; // away: since when the engine has not answered (0: it answers)
   // The ticket reader (src/front-ticket.mjs): a thread of its own that answers a read of one ticket from the database alone.
-  // The first thread answers a read of one ticket, the second the sums of the board (stats, cells, lanes, next: one board build for the four, where a
-  // thread each built it four times and took the cores of the machine), the third the other lists, the fourth the meters (a short read of the machine, never held behind a list that is being worked out). The sums are kept in the front's own thread, so a sum that takes its time never holds a read. A thread that is down leaves its reads to one that is up.
-  const slots = Array.from({ length: ticketReader ? 5 : 0 }, () => ({ worker: null, socket: null, up: false, fails: 0 }));
-  let readerDir = null, readerStarts = 0, closing = false;
+  // Four threads: the first answers a read of one ticket, the second the sums of the board (stats, cells, lanes, next: one board build for the four,
+  // where a thread each built it four times and took the cores of the machine), the third the other lists, the fourth the meters (a short read of the
+  // machine, never held behind a list that is being worked out). The sums are kept in the front's own thread, so a sum that takes its time never holds
+  // a read. A thread that is down leaves its reads to one that is up. A thread that builds the board holds its own copy of it (100 to 200 MB at
+  // 10,500 tickets), so there are no more of them. The whole ticket list stays the engine's: it needs over 500 MB, and the engine works the same
+  // rows out for its stream.
+  const slots = Array.from({ length: ticketReader ? READERS : 0 }, () => ({ worker: null, socket: null, up: false, fails: 0 }));
+  let readerDir = null, readerStarts = 0, closing = false, helperFails = 0;
   const readerUp = () => slots[0]?.up === true;
   const slotFor = p => { const w = KEPT_TICKET.test(p) ? 0 : /^\/api\/(stats|cells|lanes|next)$/.test(p) ? 1 : p === '/api/meters' ? 3 : 2; return slots[w].up ? slots[w] : slots.find(x => x.up) ?? null; };
   const readerAgent = new Agent({ keepAlive: true, maxSockets: 16 });
@@ -79,6 +88,9 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
   const awayHeaders = () => (away ? { 'x-engine-away': 'true', 'x-engine-away-since': new Date(away).toISOString() } : {});
   let versionRead = null; // { headers, body, at }: the engine's own answer to the last probe
   const gone = e => { lastFail = Date.now(); if (!away) away = lastFail; versionRead = null; return e; };
+  // A call this front ended itself (the asker left, a save past its own limit) says nothing of the engine.
+  const cut = (up, why) => up.destroy(Object.assign(new Error(why), { cut: true }));
+  const failed = e => (e.cut ? e : gone(e));
   const down = () => away && Date.now() - lastFail < Math.max(1000, probeMs * 3); // the engine failed lately: a call that needs it is refused at once
   // The engine's answer must start within silentMs. An engine that hangs (its one thread busy) accepts a call and never answers: without this the call waits for the window's own limit (300 s).
   // A save (PUT, PATCH, DELETE) is held for saveMs only: an engine that is restarting or busy accepts it and says nothing, and a window that waits
@@ -91,7 +103,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
     if (req && isSave(req)) {
       const s = setTimeout(() => {
         if (res.headersSent) return;
-        up.destroy(new Error('engine silent'));
+        cut(up, 'the save was not confirmed in time');
         const body = Buffer.from(JSON.stringify({ error: `the engine did not confirm the save within ${saveMs / 1000} s (it is restarting or busy): the old value is kept, send it again`, saveRefused: true }));
         res.writeHead(503, { 'content-type': 'application/json', 'content-length': body.length, 'retry-after': '1' });
         res.end(body);
@@ -141,10 +153,16 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
     if (!db) return;
     helper = new Worker(fileURLToPath(new URL('./front-helper.mjs', import.meta.url)), { workerData: { db, socket, token, everyMs, minGapMs, sampleMs, slowGapMs }, resourceLimits: THREAD_LIMITS });
     helper.on('message', m => { if (m.type === 'reading') { reading(m); } else if (m.type === 'ready') { const k = kept.get(m.key) ?? (SEEDS.includes(m.key) ? { path: m.key, used: Date.now() } : null); if (k) kept.set(m.key, { ...k, status: m.status, headers: clean(m.headers), body: Buffer.from(m.body.buffer, m.body.byteOffset, m.body.byteLength), change: m.change }); for (const f of [...(waiting.get(m.key) ?? [])]) f(); } });
-    helper.on('error', e => { log(`front helper: ${e.message}`); helper = null; });
+    helper.on('error', e => log(`front helper: ${e.message}`));
+    const me = helper;
     let ended;
     helperGone = new Promise(ok => { ended = ok; });
-    helper.on('exit', () => { helper = null; ended(); });
+    // A helper that dies is started again, with the reads it kept: without it each kept list is the engine's work until the next restart.
+    helper.on('exit', () => {
+      if (helper === me) helper = null;
+      ended();
+      if (!closing) setTimeout(() => { if (!closing && !helper) { startHelper(); for (const [key, k] of kept) helper.postMessage({ type: 'want', key, path: k.path }); } }, backoff(++helperFails, 100, 60_000)).unref?.();
+    });
   };
 
   const dropReaderDir = () => { if (readerDir) try { rmSync(readerDir, { recursive: true, force: true }); } catch { /* gone already */ } };
@@ -266,23 +284,20 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
       answer.on('error', () => res.destroy());
     });
     guardSilence(up, res, req);
-    up.on('error', e => { gone(e); if (!res.headersSent) refuseAway(res, req); else res.destroy(); });
-    res.on('close', () => up.destroy());
+    up.on('error', e => { failed(e); if (!res.headersSent && !res.destroyed) refuseAway(res, req); else if (!e.cut) res.destroy(); });
+    res.on('close', () => cut(up, 'the asker left'));
     req.pipe(up);
   };
 
   const remember = (req, res, key, path) => {
     // Passed on and kept: the answer comes whole to the front, and is also the next ready answer of this key.
     const headers = Object.fromEntries(Object.entries(req.headers).filter(([k]) => !HOP.has(k)));
-    const cap = KEPT_TICKET.test(path.split('?')[0]) ? setTimeout(() => up.destroy(new Error('engine slow')), readMs) : null; // the whole answer within readMs
-    cap?.unref?.();
     const up = request({ socketPath: socket, path: req.url, method: 'GET', headers }, answer => {
       away = 0;
       const parts = [];
       answer.on('data', c => parts.push(c));
       answer.on('error', () => {});
       answer.on('end', () => {
-        clearTimeout(cap);
         const body = Buffer.concat(parts), out = Object.fromEntries(Object.entries(answer.headers).filter(([k]) => !HOP.has(k)));
         res.writeHead(answer.statusCode, { ...out, 'x-read-by': 'engine' }); res.end(body);
         if (answer.statusCode === 200) {
@@ -294,8 +309,8 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
       });
     });
     guardSilence(up, res);
-    up.on('error', e => { clearTimeout(cap); gone(e); if (!res.headersSent) refuseAway(res, req); });
-    res.on('close', () => clearTimeout(cap));
+    up.on('error', e => { failed(e); if (!res.headersSent) refuseAway(res, req); });
+    res.on('close', () => cut(up, 'the asker left'));
     up.end();
   };
 
@@ -326,7 +341,9 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
         const sent = String(req.headers.authorization ?? (p === '/api/stream' && url.searchParams.has('token') ? `Bearer ${url.searchParams.get('token')}` : ''));
         // No token at all is refused here. A token the front cannot judge (a job's own) goes on, and the engine judges it.
         if (token && !sent && !(req.method === 'GET' && OPEN.test(p))) return refuse(res, 401, 'token missing or wrong');
-        const owner = !!token && same(sent, `Bearer ${token}`);
+        // The app reads with the file token of engine.json and writes with the owner's: both open every read (src/api.mjs), so both are read here.
+        // Only the owner's was, so each read of the app's window went to the engine's thread and the reader threads stood idle.
+        const owner = !!token && (same(sent, `Bearer ${token}`) || same(sent, `Bearer ${fileToken(token)}`));
         const one = KEPT_TICKET.test(p);
         // A request through a proxy (the window on another machine reaches the engine so) goes to the reader thread as well: the thread's own API
         // holds the proxy's login, host and origin rules and judges it as the engine does. Only a kept answer, made for no proxy, never serves one.
@@ -342,10 +359,10 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
             res.writeHead(200, { ...e.headers, 'content-length': e.body.length, 'x-answered-by': 'front', 'x-read-by': 'reader', 'x-sum-stale': '1', ...awayHeaders() }); // a copy from memory may be older than the board: it is marked, as the reader marks its own
             return void res.end(e.body);
           }
-          return void viaReader(req, res, () => keptRead(req, res, req.url, false), 'reader', false, (body, h, at) => keepSum(req.url, body, h, at));
+          return void viaReader(req, res, () => (kept.has(req.url) ? keptRead(req, res, req.url, false) : pass(req, res)), 'reader', false, (body, h, at) => keepSum(req.url, body, h, at));
         }
         // The slow reads: the reader thread answers whenever it is up; the kept answer or the engine only when it is not or did not.
-        if (req.method === 'GET' && owner && slots.some(x => x.up) && READER_LISTS.test(p)) return void viaReader(req, res, later ?? (() => keptRead(req, res, req.url, false)), 'reader');
+        if (req.method === 'GET' && owner && slots.some(x => x.up) && READER_LISTS.test(p)) return void viaReader(req, res, later ?? (() => (kept.has(req.url) ? keptRead(req, res, req.url, false) : pass(req, res))), 'reader'); // the engine answers this one read: a kept copy would have it work the route out again after each change
         // The ticket list through a proxy: the reader thread (the front's copy was made for a read with no proxy, and its headers are that read's).
         // A read with no proxy keeps the front's ready copy: a page the front does not hold yet is kept from the engine, never worked out by the reader each time.
         if (req.method === 'GET' && owner && p === '/api/tickets' && proxied && slots.some(x => x.up)) return void viaReader(req, res, later, 'reader');
@@ -396,7 +413,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
   server.on('clientError', (_e, socket) => { if (socket.writable) socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n'); else socket.destroy(); });
   const sweep = setInterval(() => { const t = Date.now(); for (const [k, v] of kept) if (t - v.used > KEEP_UNUSED_MS) { kept.delete(k); helper?.postMessage({ type: 'drop', key: k }); } }, 60_000);
   sweep.unref();
-  // A probe of the engine every probeMs: a hang or a crash is seen in seconds with no call of the window needed, and the first answer after it ends the away state, so the window goes on with no reload.
+  // A probe of the engine every probeMs: a crash is seen in a second and a hang in silentMs, with no call of the window needed, and the first answer after it ends the away state, so the window goes on with no reload.
   let probing = false;
   const probe = setInterval(() => {
     if (probing) return;
@@ -406,18 +423,21 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
       answer.on('data', c => parts.push(c));
       answer.on('end', () => { probing = false; away = 0; if (answer.statusCode === 200) versionRead = { headers: clean(answer.headers), body: Buffer.concat(parts), at: Date.now() }; flushLost(); });
     });
-    const t = setTimeout(() => up.destroy(new Error('engine silent')), Math.min(silentMs, 2000)); t.unref?.();
+    const t = setTimeout(() => up.destroy(new Error('engine silent')), silentMs); t.unref?.();
     up.on('close', () => { clearTimeout(t); probing = false; });
     up.on('error', e => { gone(e); });
     up.end();
   }, probeMs);
   probe.unref();
-  server.start = () => { startHelper(); startReader(); for (const path of SEEDS) helper?.postMessage({ type: 'want', key: path, path }); };
+  // The routes a reader thread answers are not kept from the start: nobody would read the kept copy, and each change made the engine work it out.
+  server.start = () => { startHelper(); startReader(); for (const path of SEEDS.filter(x => !(ticketReader && READER_LISTS.test(x.split('?')[0])))) helper?.postMessage({ type: 'want', key: path, path }); };
   server.savedChange = () => saved;
   server.keptCount = () => kept.size;
   server.reading = reading;
   server.engineAway = () => away;
   server.ticketReaderUp = () => readerUp();
+  server.killHelper = () => helper?.terminate(); // a fault round of the tests
+  server.helperUp = () => !!helper;
   server.readersUp = () => slots.filter(x => x.up).length;
   server.holdReader = (i, ms) => slots[i]?.worker?.postMessage({ type: 'hold', ms }); // for the test of a reader thread that is busy: it works for ms, answering nothing
   server.failReader = i => slots[i]?.worker?.emit('message', { type: 'failed', error: 'asked to fail' }); // for the test of a reader that failed

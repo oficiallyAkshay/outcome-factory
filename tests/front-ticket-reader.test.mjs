@@ -10,6 +10,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { open } from '../src/db.mjs';
 import { createApi } from '../src/api.mjs';
 import { createFront } from '../src/front.mjs';
+import { fileToken } from '../src/claim.mjs';
 
 const TOKEN = 'reader-token', auth = { authorization: `Bearer ${TOKEN}` };
 const call = (opts, path) => new Promise((ok, no) => {
@@ -140,4 +141,46 @@ test('a write lock held on the database by other work does not hold a ticket rea
     r.db.upsertTicket({ id: 'L-2', source: 't', title: 'after', job: 'build' });
     assert.equal((await call(r.fro, '/api/tickets/L-2')).status, 200);
   } finally { try { other.close(); } catch {} await r.stop(); }
+});
+
+test("the app's file token is read by the reader threads while the engine does not answer, and a wrong token is not", async () => {
+  let silent = false;
+  const r = await rig({ hang: req => silent && req.url.startsWith('/api/') });
+  const as = (path, token) => new Promise((ok, no) => {
+    const q = request({ ...r.fro, path, method: 'GET', headers: { host: '127.0.0.1', authorization: `Bearer ${token}` } }, res => { const p = []; res.on('data', c => p.push(c)); res.on('end', () => ok({ status: res.statusCode, by: res.headers['x-read-by'], body: Buffer.concat(p).toString() })); });
+    q.on('error', no); q.setTimeout(1500, () => q.destroy(new Error('no answer'))); q.end();
+  });
+  try {
+    r.db.upsertTicket({ id: 'F-1', source: 't', title: 'one', job: 'build' });
+    const app = fileToken(TOKEN);
+    await as('/api/stats', app); await as('/api/lanes', app); // the threads' first sums are worked out
+    silent = true;
+    for (const path of ['/api/tickets/F-1', '/api/stats', '/api/lanes']) {
+      const a = await as(path, app);
+      assert.equal(a.status, 200, path);
+      assert.equal(a.by, 'reader', path);
+    }
+    const wrong = await as('/api/tickets/F-1', 'wrong').catch(() => null);
+    assert.ok(!wrong || (wrong.status !== 200 && wrong.by !== 'reader'), 'a wrong token gets no ticket');
+  } finally { await r.stop(); }
+});
+
+test('a helper thread that dies is started again, and a change on the board asks the engine for no list a reader answers', async () => {
+  const asked = [];
+  const r = await rig({ hang: req => { asked.push(req.url); return false; } });
+  try {
+    const until = async f => { for (let i = 0; i < 100 && !f(); i++) await new Promise(ok => setTimeout(ok, 50)); };
+    await until(() => r.front.readersUp() === 4);
+    r.db.upsertTicket({ id: 'H-1', source: 't', title: 'one' });
+    await call(r.fro, '/api/tickets?limit=10&offset=0');
+    await r.front.killHelper();
+    await until(() => r.front.helperUp());
+    assert.ok(r.front.helperUp(), 'the helper is up again');
+    asked.length = 0;
+    r.db.upsertTicket({ id: 'H-2', source: 't', title: 'two' });
+    let rows = [];
+    for (let i = 0; i < 60 && rows.length < 2; i++) { await new Promise(ok => setTimeout(ok, 50)); rows = JSON.parse((await call(r.fro, '/api/tickets?limit=10&offset=0')).body); }
+    assert.equal(rows.length, 2, 'the kept list follows the change');
+    assert.deepEqual(asked.filter(u => /^\/api\/(stats|lanes|next|runs|questions)/.test(u)), []);
+  } finally { await r.stop(); }
 });

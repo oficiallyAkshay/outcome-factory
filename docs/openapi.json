@@ -1463,7 +1463,7 @@
               "type": "string",
               "enum": ["short"]
             },
-            "description": "`short` gives each closed ticket (stage done or stopped) as a short row (ShortTicket). Every ticket stays in the list."
+            "description": "`short` gives each closed ticket (stage done or stopped) that sits under another and has none under it as a short row (ShortTicket); a closed ticket with tickets under it, or under none, stays whole. Every ticket stays in the list."
           }
         ],
         "responses": {

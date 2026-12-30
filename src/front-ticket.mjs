@@ -6,9 +6,11 @@
 import { parentPort, workerData } from 'node:worker_threads';
 import { open } from './db.mjs';
 import { createApi } from './api.mjs';
+import { fileToken } from './claim.mjs';
 import { request } from 'node:http';
 
 const { db: file, token, socket, api: given = {} } = workerData;
+const reads = new Set([`Bearer ${token}`, ...(token ? [`Bearer ${fileToken(token)}`] : [])]); // the owner's token and the app's (engine.json): both open every read
 let db = null, server = null;
 try {
   db = open(file, { job: true, log: () => {} });
@@ -18,7 +20,7 @@ try {
   server.listen(socket, () => parentPort.postMessage({ type: 'up' }));
 } catch (e) { parentPort.postMessage({ type: 'failed', error: e.message }); }
 
-// The sums that take the longest (stats, cells, next, lanes) are kept by the database's change counter: a read when nothing changed since the kept
+// The sums that take the longest (stats, cells, next, lanes) are kept by the number of the board (`version`): a read when nothing changed since the kept
 // answer gets it, and a read after a change waits for a sum worked out after that change (one sum for all the reads that wait, never one
 // each). While the sum is being read the thread works the next one out at once after each change, so a read mostly meets a ready answer
 // or one that is half done. Never an answer older than the change the read came after.
@@ -28,11 +30,27 @@ try {
 // waited for a sum worked out after the last change waited for a whole sum each time (about 2 s live), then ran past the front's limit and went to the engine.
 // The front sends its own newest save number (x-saved): a sum older than that save is never sent.
 const STALE_MS = 1000;
-const SUMS = /^\/api\/(stats|cells|next|lanes|questions|runs)(\?|$)/, MAX_SUMS = 32, WARM_MS = 10_000, WARM_EVERY_MS = 250, sums = new Map(), working = new Map(), lastRead = new Map();
+const SUMS = /^\/api\/(stats|cells|next|lanes|questions|runs)(\?|$)/, MAX_SUMS = 32, WARM_MS = 10_000, WARM_EVERY_MS = 250, NOTES_MS = 2000, sums = new Map(), working = new Map(), lastRead = new Map();
 // The meters hold readings of the machine that move with no change in the board, so they are kept by the clock, not by the change counter:
 // a kept reading no older than STALE_MS is sent at once, and a newer one is worked out in the thread, never for each read.
 const METERS = /^\/api\/meters(\?|$)/;
-const version = () => db.raw.prepare('PRAGMA data_version').get().data_version;
+// The number of the board as the sums read it. It moves with each write of a board table and each save (the change number), and at most once in
+// NOTES_MS for the engine's own notes (the tables of NOTES: the marks of its passes, its clocks, its settings): of 101 writes in 40 s on a live
+// board 94 held such notes and about 10 moved the board, and each one had the sums worked out again (2026-12-30).
+const NOTES = new Set(['intake', 'meta', 'limiter_log']);
+let seen = null, boardNow = '', noted = 0, notes = '', number = 0;
+const version = () => {
+  const v = db.raw.prepare('PRAGMA data_version').get().data_version, at = Date.now();
+  if (v !== seen) {
+    seen = v;
+    const rows = db.raw.prepare('SELECT tbl, n FROM stamps ORDER BY tbl').all(), text = f => rows.filter(r => NOTES.has(r.tbl) === f).map(r => `${r.tbl}:${r.n}`).join();
+    const b = `${text(false)}|${db.meta('change')}`;
+    notes = text(true);
+    if (b !== boardNow) { boardNow = b; noted = at; number++; version.notes = notes; return number; }
+  }
+  if (notes !== version.notes && at - noted >= NOTES_MS) { noted = at; version.notes = notes; number++; }
+  return number;
+};
 if (server) {
   const orig = server.listeners('request');
   server.removeAllListeners('request');
@@ -71,7 +89,7 @@ if (server) {
   timer.unref();
   server.on('request', async (req, res) => {
     const path = req.url;
-    if (req.method === 'GET' && (SUMS.test(path) || METERS.test(path)) && !req.headers['x-sum-refresh'] && String(req.headers.authorization) === `Bearer ${token}`) {
+    if (req.method === 'GET' && (SUMS.test(path) || METERS.test(path)) && !req.headers['x-sum-refresh'] && reads.has(String(req.headers.authorization))) {
       const judged = server.proxyJudge(req);
       // A request that a proxy's rules refuse goes to the API, which refuses it: the kept sum is never its answer.
       if (!judged.refusal) try {

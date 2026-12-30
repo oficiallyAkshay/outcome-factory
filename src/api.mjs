@@ -395,7 +395,16 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
   };
   // The facts that change with no request: written at each request of an engine, after each of its ticks, and when the pause moves.
   const syncEngine = () => { if (live) publish({ paused: paused() || false, layout: L, order, remote: agent?.remoteSlots ?? null, burst: agent?.burst ?? null, previews: previews.views() }); };
-  const loadFacts = () => { const f = facts(); if (!live && f.layout) { L = f.layout; order = f.order ?? []; } };
+  // The layout stays the same object while its record is: what a reader keeps (the list, the plan) is kept for one layout object, so a new one
+  // for each read had a process with only the database work the whole board out each time.
+  let layoutText = null;
+  const loadFacts = () => {
+    if (live) return;
+    const f = facts();
+    if (!f.layout) return;
+    const text = JSON.stringify([f.layout, f.order ?? []]);
+    if (text !== layoutText) { layoutText = text; L = f.layout; order = f.order ?? []; }
+  };
   const previewOf = params => {
     if (!db.ticket(params.ticket)) throw httpError(404, 'no ticket');
     const round = Number(params.round), q = db.entries(params.ticket, 'question').find(e => e.round === round)?.body;
@@ -498,6 +507,8 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
   // An entry is read the same way: the list reads only the parts named here, so a note, a status or a proof on a ticket changes no row.
   const LIST_ENTRIES = [...PLACE_ENTRIES, 'entries:made', 'entries#sample'];
   const listEntries = () => db.viewMemo('listEntries', LIST_ENTRIES, () => ({}));
+  // The parts of the entries that move the row of another ticket: all of them but a proof reading, which is read by its own outcome only.
+  const farEntries = () => db.viewMemo('farEntries', LIST_ENTRIES.filter(x => x !== 'entries#sample'), () => ({}));
   const actsOnly = (m, change) => Math.max(db.topChange('runs'), db.topChange('steps'), db.topChange('entries')) === Number(change)
     && m.entries === listEntries() && ['tickets', 'outcomes', 'lines', 'alarms', 'lessons'].every(t => db.topChange(t) <= m.change)
     && db.changesAfter('runs', m.change).every(r => m.runs.get(r.id) === runSig(r)) && (db.topChange('steps') <= m.change || stepSig() === m.steps);
@@ -541,7 +552,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     const want = new Set(of.map(t => t.id)), lines = new Map([...db.allLines()].filter(([id]) => want.has(id))), now = db.now();
     const picks = picksOf(db, listReads(store, all, lines), lines);
     const proofs = new Map([...lines].filter(([, ls]) => ls.some(l => l.proof)));
-    const { of: views } = keptLines.build({ lines: proofs, ids: new Set(byId.keys()), touched, parentOf: id => byId.get(id)?.parent, events: db.newestEvent(), now, reads: asked => listReads(store, all, asked), work: (r, id, ls) => {
+    const { of: views } = keptLines.build({ lines: proofs, ids: new Set(byId.keys()), touched, parentOf: id => byId.get(id)?.parent, events: db.newestEvent(), eventsAfter: db.proofEventsAfter, now, reads: asked => listReads(store, all, asked), work: (r, id, ls) => {
       const value = new Map();
       let next = Infinity;
       for (const l of ls) if (l.proof) {
@@ -568,7 +579,21 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
   // waits depend on each other. A row whose other facts (lane, order, holders) are as they were is the same object, so the list's
   // readers (heldRows) pass it without writing it to JSON again.
   const KEEP_MS = 40_000, CATCHUP_ROWS = 100;
-  let rowKeep = null; // { change, L, paused, rows: Map id -> { sig, row, at } }
+  let rowKeep = null; // { change, L, paused, rows: Map id -> { sig, row, at }, open: Map id -> row, fullAt, far, runs, steps }
+  // The open tickets to work out again when proof readings are all that came since the last build: each ticket written since, with its parent,
+  // its children and the tickets they block. Null: something else moved, or MEMO_MS passed since every open row was worked out (their reasons also
+  // read clocks and the machine's state), so all are. A reading came about every 6 s and worked out all 700 open rows (live 2026-12-30).
+  const sameMap = (a, b) => a.size === b.size && [...a].every(([k, v]) => b.get(k) === v);
+  const nearOnly = (keep, touched, ctx, at) => {
+    if (!keep?.open || at - keep.fullAt >= MEMO_MS || at < keep.fullAt || keep.far !== farEntries()) return null;
+    if (!['tickets', 'outcomes', 'lines', 'alarms', 'lessons'].every(t => db.topChange(t) <= keep.change)) return null;
+    if (keep.steps !== placeMemo.steps || !sameMap(keep.runs, placeMemo.runs)) return null;
+    const near = new Set(touched);
+    for (const id of touched) { const p = ctx.byId.get(id)?.parent; if (p) near.add(p); }
+    const roots = new Set(near);
+    for (const t of ctx.all) if (roots.has(t.parent) || (t.blockers ?? []).some(b => roots.has(b))) near.add(t.id);
+    return near;
+  };
   const touchedSince = change => {
     const out = new Set();
     for (const [table, key] of [['tickets', 'id'], ['entries', 'ticket'], ['runs', 'ticket'], ['lines', 'outcome'], ['outcomes', 'id']]) for (const r of db.changesAfter(table, change)) out.add(r[key]);
@@ -590,26 +615,31 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
   const placedAll = () => {
     const ctx = placeCtx();
     if (ctx.list) return ctx.list;
-    const at = Date.now(), change = db.meta('change'), paused = isPaused();
+    const at = Date.now(), change = db.meta('change'), paused = isPaused(), far = farEntries();
     const keep = rowKeep && rowKeep.L === L && rowKeep.paused === paused ? rowKeep : null;
     const touched = keep ? touchedSince(keep.change) : null, rows = new Map();
     const due = new Set(keep ? [...keep.rows].filter(([, k]) => at - k.at >= KEEP_MS).sort((a, b) => a[1].at - b[1].at).slice(0, CATCHUP_ROWS).map(([id]) => id) : []);
-    const open = ctx.all.filter(t => !(keep && CLOSED.has(t.stage) && !ctx.now.get(t.id) && !touched.has(t.id) && !due.has(t.id) && keep.rows.has(t.id)));
+    const near = keep ? nearOnly(keep, touched, ctx, at) : null, json = v => JSON.stringify(v ?? null);
+    const asWas = t => { const r = near && !near.has(t.id) ? keep.open.get(t.id) : null; return r && json(r.now) === json(ctx.now.get(t.id)) && json(r.hereLine) === json(ctx.here.get(t.id)) ? r : null; };
+    const still = new Map(), openRows = new Map();
+    if (near) for (const t of ctx.all) { const r = asWas(t); if (r) still.set(t.id, r); }
+    const open = ctx.all.filter(t => !still.has(t.id) && !(keep && CLOSED.has(t.stage) && !ctx.now.get(t.id) && !touched.has(t.id) && !due.has(t.id) && keep.rows.has(t.id)));
     const worked = new Map(placed(open, { ...ctx, lines: listLines(ctx.all, open, { byId: ctx.byId, touched }) }).map(r => [r.id, r]));
     ctx.list = ctx.all.map(t => {
-      let row = worked.get(t.id);
+      let row = still.get(t.id) ?? worked.get(t.id);
       if (!row) {
         const was = keep.rows.get(t.id), fresh = placedCheap(t, ctx), sig = JSON.stringify(fresh), wasSig = was.sig ?? JSON.stringify(cheapOf(was.row));
         if (sig === wasSig) row = was.row;
         else { const { order: _o, holdsWork: _h, ...rest } = was.row; row = { ...rest, ...fresh }; }
         rows.set(t.id, { sig, row, at: was.at });
       } else if (CLOSED.has(t.stage) && !ctx.now.get(t.id)) rows.set(t.id, { sig: null, row, at });
+      else openRows.set(t.id, row);
       return row;
     });
     // A row the catch-up found moved (by a clock or by a write the change log missed) is counted in the event log.
     const moved = [...due].filter(id => rows.has(id) && !touched.has(id) && JSON.stringify(rows.get(id).row) !== JSON.stringify({ ...keep.rows.get(id).row, ...cheapOf(rows.get(id).row) }));
     if (moved.length) noteCatchup(at, moved);
-    rowKeep = { change, L, paused, rows };
+    rowKeep = { change, L, paused, rows, open: openRows, fullAt: near ? keep.fullAt : at, far, runs: placeMemo.runs, steps: placeMemo.steps };
     watcher.built();
     return ctx.list;
   };
@@ -619,20 +649,33 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
   // With `short` (?closed=short), a closed ticket (done or stopped) is sent as a short row: the board draws a closed card, counts it and
   // reads it as a blocker from these fields alone, and its text, lines and reasons are most of the list's bytes (a board of 3,200
   // tickets, most of them closed, is about 12.5 MB whole). Every ticket stays in the list at its place, so the total and the pages
-  // are the same; GET /api/tickets/:id gives the whole ticket. A closed ticket a run works on now keeps its whole row.
-  const closedRow = t => (!CLOSED_STAGE.includes(t.stage) || t.now ? t
+  // are the same; GET /api/tickets/:id gives the whole ticket. A closed ticket a run works on now keeps its whole row, and so does a
+  // closed card of its own (a ticket with tickets under it, or one under none): the window draws it from its Done-when lines, so a short
+  // row made it read each of them alone (live 2026-12-30: 1,256 reads in 55 seconds, about 39% of the engine's main thread).
+  const closedRow = heads => t => (!CLOSED_STAGE.includes(t.stage) || t.now || !t.parent || heads.has(t.id) ? t
     : { id: t.id, title: t.title, stage: t.stage, intent: t.intent, parent: t.parent, line: t.line, created: t.created, opened: t.opened, updated: t.updated, blockers: t.blockers, short: true });
   // The reading of one served short page: its rows are the full rows at their places, a closed row keeps every short field as it
   // was and has no text, an open row is whole.
   const lightDiff = (full, sent) => {
     const keys = ['id', 'title', 'stage', 'intent', 'parent', 'line', 'created', 'opened', 'updated', 'blockers'];
     let d = sent.length === full.length ? 0 : 1;
-    sent.forEach((r, i) => { const t = full[i]; if (!t || r.id !== t.id) d++; else if (r.short ? keys.some(k => JSON.stringify(r[k]) !== JSON.stringify(t[k])) || ['body', 'lines', 'reasons'].some(k => k in r) : JSON.stringify(r) !== JSON.stringify(JSON.parse(JSON.stringify(t)))) d++; });
+    sent.forEach((r, i) => { const t = full[i]; if (!t || r.id !== t.id) d++; else if (r.short ? keys.some(k => JSON.stringify(r[k]) !== JSON.stringify(t[k])) || ['body', 'lines', 'reasons'].some(k => k in r) : JSON.stringify(r) !== JSON.stringify(t)) d++; });
     return { ok: d === 0, detail: `${d} difference(s) between the short list and a full read`, each: true };
   };
+  // Whether this short read is compared: a read of the whole list always is (the live look, every 10 minutes: src/trial-window.mjs), a page
+  // once in PAGE_CHECK_MS. A page is cut from the list by one function, so a check of every page found nothing more, and it held the main
+  // thread for up to a fifth of its time (live 2026-12-30).
+  const PAGE_CHECK_MS = 5 * 60_000, pageChecked = new Map();
+  const checkDue = (whole, offset, limit) => {
+    const key = `${offset}:${limit}`, at = Date.now();
+    if (!whole && at - (pageChecked.get(key) ?? -Infinity) < PAGE_CHECK_MS) return false;
+    if (!whole) { if (pageChecked.size >= 200) pageChecked.clear(); pageChecked.set(key, at); }
+    return true;
+  };
+  const headsOf = ctx => (ctx.heads ??= new Set(ctx.all.map(t => t.parent).filter(Boolean))); // the tickets with tickets under them, once per change
   const listPage = (offset, limit, short = false) => {
     const list = placedAll(), ctx = placeCtx(), key = `${offset}:${limit}${short ? ':short' : ''}`; // the memo placedAll built or kept, so the pages and the list are one
-    const rows = list.slice(offset, offset + limit), cut = () => Buffer.from(JSON.stringify(short ? rows.map(closedRow) : rows)); // bytes, so a send encodes nothing
+    const rows = list.slice(offset, offset + limit), cut = () => Buffer.from(JSON.stringify(short ? rows.map(closedRow(headsOf(ctx))) : rows)); // bytes, so a send encodes nothing
     // A write between the list and this context gives a newer context than the list: its pages are kept only when it holds this list.
     if (ctx.list !== list) return { total: list.length, body: cut(), rows };
     const pages = (ctx.pages ??= new Map());
@@ -825,11 +868,11 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       const { limit, offset } = whole ? { limit: Number.MAX_SAFE_INTEGER, offset: 0 } : page(url, 100);
       if (closed !== null && closed !== 'short') throw httpError(400, 'closed must be short');
       // With the `light-window` change (`light`: { on, reading }) the short list is sent only while it is on; off, a full read answers.
-      // Each short page sent adds one live reading: the short rows equal the full ones in the fields they keep, and carry no text. The page is
+      // A read of the whole short list adds one live reading, and so does each page once in 5 minutes (checkDue): the short rows equal the full ones in the fields they keep, and carry no text. The page is
       // read against the list it was cut from: a write of another process after the cut builds a newer list, and that is no difference.
       const short = closed === 'short' && (!light || light.on());
       const { total, body, rows } = listPage(offset, limit, short);
-      if (short && light) { try { light.reading(lightDiff(rows, JSON.parse(body))); } catch (e) { light.reading({ ok: false, detail: `the reading failed: ${String(e?.message ?? e).slice(0, 120)}` }); } }
+      if (short && light && checkDue(whole, offset, limit)) { try { light.reading(lightDiff(rows, JSON.parse(body))); } catch (e) { light.reading({ ok: false, detail: `the reading failed: ${String(e?.message ?? e).slice(0, 120)}` }); } }
       res.writeHead(200, { 'content-type': 'application/json', 'x-total-count': total });
       res.end(body);
     } },
@@ -841,7 +884,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       // An outcome's lines each carry why nothing of them runs (src/filing-check.mjs); one that fails the check says "Not fully filed".
       const check = lines.length && placeCtx().isHead(t) ? filingOf(t) : null, why = new Map((check?.lines ?? []).map(l => [l.line, l.reason]));
       const filing = check && !check.ok ? { text: check.text, lines: check.atFault } : null;
-      json(res, 200, { ...placed([t])[0], lines: lines.map(l => { const r = why.get(l.line) ?? null; return { ...l, reason: r?.code === WATCHING ? { ...r, text: watchingText(l, l.typedProof?.next) } : r }; }), ...(check && { filing }), entries: db.entries(params.id).map(e => e.kind === 'question' && e.body ? { ...e, body: dressQuestion(db, params.id, e.body, port, e.body.preview ? previewNow(params.id, e.round) : null) } : e), runs: db.runsOf(params.id) });
+      json(res, 200, { ...placed([t])[0], lines: lines.map(l => { const r = why.get(l.line) ?? null; return { ...l, reason: r?.code === WATCHING ? { ...r, text: watchingText(l, l.typedProof?.next) } : r }; }), ...(check && { filing }), entries: db.shownEntries(params.id).map(e => e.kind === 'question' && e.body ? { ...e, body: dressQuestion(db, params.id, e.body, port, e.body.preview ? previewNow(params.id, e.round) : null) } : e), runs: db.runsOf(params.id) });
     } },
     // One line's typed proof (its number or key): GET reads it as typedView gives it; PUT saves { proof, by } through the one proof
     // writer, the filing check's faults first (400), and a loosening only from the owner (by "owner"; 403 owner_only from anyone else).

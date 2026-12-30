@@ -68,11 +68,12 @@ Lists take `?limit=` (1 to 1000) and `?offset=` (0 or more). The body stays a pl
 the `x-total-count` header gives the count before paging. Without `limit`, tickets return at most 100 and runs 200.
 `GET /api/tickets?all=1` gives the whole list in one response, from one list at one change number, whatever `limit` says. A read made of pages is torn by a board that moves between two requests; the front process compares its held board with this read.
 
-`GET /api/tickets?closed=short` gives each closed ticket (stage `done` or `stopped`) as a short row: `id`, `title`, `stage`, `intent`,
+`GET /api/tickets?closed=short` gives each closed ticket (stage `done` or `stopped`) that sits under another and has none under it as a short row: `id`, `title`, `stage`, `intent`,
 `parent`, `line`, `created`, `opened`, `updated`, `blockers` (the ids it waited on) and `short: true`. Every ticket stays in the list at the same place, so the count,
 the order and the pages do not change, and a reader still finds each blocker and counts each closed ticket. A short row has no text,
 lines, labels or reasons: `GET /api/tickets/:id` gives the whole ticket when it is opened. A closed ticket that a run works
-on now (its `now` is set) keeps its whole row. Use it for the first read of a large board: the text and lines of closed tickets are
+on now (its `now` is set) keeps its whole row, and so does a closed ticket that is a card of its own (it has tickets under it, or it is under none):
+the window draws it from its Done-when lines. Use it for the first read of a large board: the text and lines of closed tickets are
 most of the list's bytes. Without `closed`, the list is the same as before; a value other than `short` answers `400`.
 
 The engine keeps the built list and gives every page from it. A write the list shows (a ticket, a line, a run, a question, an answer, a
@@ -914,7 +915,7 @@ notification from stalling the stream.
 
 A page the engine serves may call the API from its own origin. A front end on another origin or port must be listed in the config.
 To allow other origins, set `"cors": ["https://ui.example"]` in the config (`"*"` allows any).
-`GET /api/alive` is answered by the engine alone: `{ alive, pass, passAgeMs }`, the age of the engine's last pass. When the engine is away, the front process answers a list from its last answer (tickets, questions, runs, lanes, next, stats, throughput, meters and cells; a read of one thing is the engine's) with the headers `x-engine-away: true` and `x-engine-away-since` (when it went away), and answers any other request at once with `503 { error: "engine away", engineAway: true, since }`, so the window can hold a save. A save that carries an `idempotency-key` header lands once: the engine stores the key and its answer, a copy sent again gets that answer again (`x-replayed: true`), and a copy whose answer was lost with a stopped engine gets `409 { applied: "unknown" }` and never runs again. The engine starts the front process again within 2 seconds when it dies; after 3 deaths in a minute it raises the alarm `engine:front-dies` once and tries again with a growing wait (1 s, 2 s, 4 s, up to 1 minute). The engine never answers on the port itself, so an open window keeps its page while the front process is away.
+`GET /api/alive` is answered by the engine alone: `{ alive, pass, passAgeMs }`, the age of the engine's last pass. The engine is away when its socket takes no call, or when it took one and said nothing for 30 seconds; a busy engine is not away, and a call waits for it. When the engine is away, the front process answers a list from its last answer (tickets, questions, runs, lanes, next, stats, throughput, meters and cells; a read of one thing is the engine's) with the headers `x-engine-away: true` and `x-engine-away-since` (when it went away), and answers any other request at once with `503 { error: "engine away", engineAway: true, since }`, so the window can hold a save. A save that carries an `idempotency-key` header lands once: the engine stores the key and its answer, a copy sent again gets that answer again (`x-replayed: true`), and a copy whose answer was lost with a stopped engine gets `409 { applied: "unknown" }` and never runs again. The engine starts the front process again within 2 seconds when it dies; after 3 deaths in a minute it raises the alarm `engine:front-dies` once and tries again with a growing wait (1 s, 2 s, 4 s, up to 1 minute). The engine never answers on the port itself, so an open window keeps its page while the front process is away.
 
 Preflight `OPTIONS` answers `204`. The `x-total-count` and `x-change` headers are exposed. Every `/api/` answer carries `x-change`, the change number of the board when the answer was written.
 

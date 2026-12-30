@@ -27,7 +27,7 @@ async function rig() {
   const front = createFront({ socket, token: TOKEN, db: file, everyMs: 20, minGapMs: 0, slowGapMs: 0, sampleMs: 0, probeMs: 60_000, readMs: 800, log: () => {} });
   await new Promise(ok => front.listen(0, '127.0.0.1', ok));
   front.start();
-  for (let i = 0; i < 100 && front.readersUp() < 5; i++) await wait(50);
+  for (let i = 0; i < 100 && front.readersUp() < 4; i++) await wait(50);
   return { db, front, fro: { port: front.address().port }, silence: v => { silent = v; }, async stop() {
     const closed = new Promise(ok => front.close(ok)); wrapped.close(); api.close(); front.closeAllConnections?.(); wrapped.closeAllConnections?.(); await closed; db.close(); rmSync(dir, { recursive: true, force: true });
   } };

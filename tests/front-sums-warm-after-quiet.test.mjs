@@ -28,7 +28,7 @@ test('every read of the window is answered within 100 ms after a quiet time, wit
   const front = createFront({ socket, token: TOKEN, db: file, everyMs: 20, minGapMs: 0, slowGapMs: 0, sampleMs: 0, probeMs: 60_000, readMs: 3000, log: () => {} });
   await new Promise(ok => front.listen(0, '127.0.0.1', ok));
   front.start();
-  for (let i = 0; i < 100 && front.readersUp() < 5; i++) await wait(50);
+  for (let i = 0; i < 100 && front.readersUp() < 4; i++) await wait(50);
   const fro = { port: front.address().port };
   try {
     db.upsertTicket({ id: 'G-1', source: 't', title: 'outcome', job: 'review', body: 'Goal.\n\n## Done when\n\n- It is seen' });
@@ -39,7 +39,7 @@ test('every read of the window is answered within 100 ms after a quiet time, wit
     const jobs = setInterval(() => db.noteAct('W-0#1', `step ${n++}`), 100);
     await wait(11_000);
     clearInterval(jobs);
-    for (let i = 0; i < 5; i++) front.holdReader(i, 400);
+    for (let i = 0; i < 4; i++) front.holdReader(i, 400);
     await wait(30);
     const reads = await Promise.all(PATHS.map(path => call(fro, path)));
     reads.forEach((a, i) => { assert.equal(a.status, 200, PATHS[i]); assert.ok(a.ms < 100, `${PATHS[i]} waited ${a.ms.toFixed(0)} ms after a quiet time`); });

@@ -17,12 +17,12 @@ const call = (port, path, { method = 'GET', headers = {}, body } = {}) => new Pr
 });
 const wait = ms => new Promise(r => setTimeout(r, ms));
 
-async function rig({ hang = () => false, readMs = 300 } = {}) {
+async function rig({ hang = () => false, readMs = 300, silentMs } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'of-fr-')), socket = join(dir, 'e.sock'), file = join(dir, 'board.db');
   const db = open(file), api = createApi(db, { token: TOKEN, lanes: [{ id: 'main', catchAll: true, slots: 1 }], slots: 2 });
   const wrapped = createServer((req, res) => { if (hang(req)) return; api.emit('request', req, res); });
   await new Promise(ok => wrapped.listen(socket, ok));
-  const front = createFront({ socket, token: TOKEN, db: file, everyMs: 20, minGapMs: 0, slowGapMs: 0, sampleMs: 0, probeMs: 60_000, readMs, log: () => {} });
+  const front = createFront({ socket, token: TOKEN, db: file, everyMs: 20, minGapMs: 0, slowGapMs: 0, sampleMs: 0, probeMs: 60_000, readMs, silentMs, log: () => {} });
   await new Promise(ok => front.listen(0, '127.0.0.1', ok));
   front.start();
   return { db, port: front.address().port, async stop() {
@@ -48,9 +48,9 @@ test('a kept ticket read just after a save is the front\'s, with the save in it'
   } finally { await r.stop(); }
 });
 
-test('a ticket read of an engine that stays silent is refused within the read limit', async () => {
+test('a ticket read of an engine that stays silent is refused within the silence limit', async () => {
   let silent = false;
-  const r = await rig({ hang: req => silent && req.url.startsWith('/api/tickets/'), readMs: 300 });
+  const r = await rig({ hang: req => silent && req.url.startsWith('/api/tickets/'), silentMs: 300 });
   try {
     r.db.upsertTicket({ id: 'F-3', source: 't', title: 'three' });
     silent = true;

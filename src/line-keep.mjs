@@ -20,7 +20,7 @@ function track(r, deps) {
     kvJson: name => { value(name); return r.kvJson(name); },
     kvPrefixed: prefix => { deps().prefixes.add(prefix); return r.kvPrefixed(prefix); },
     checkIns: (outcome, line, opts) => { see(outcome); return r.checkIns(outcome, line, opts); }, // a check-in is an entry of its outcome
-    eventsOf: (ids, since) => { deps().events = true; return r.eventsOf(ids, since); },
+    eventsOf: (ids, since) => { const d = deps(); if (!ids) d.anyEvent = true; else for (const id of ids) d.events.add(id); return r.eventsOf(ids, since); },
     runsOf: id => { see(id); return r.runsOf(id); },
   };
 }
@@ -32,16 +32,19 @@ export function lineKeep({ keepMs = LINE_KEEP_MS } = {}) {
     // earliest time (ms) the value moves by itself. ids: every ticket of the board. touched: the tickets written since the last call, or null
     // when that is not known, and then nothing is kept. parentOf: a ticket's parent now. events: a mark of the newest event. reads(want):
     // the list's reader for the outcomes in the map `want`. Gives { of: Map id -> value, worked: how many outcomes were worked out }.
-    build({ lines, ids, touched, parentOf, events, now, reads, work }) {
+    // eventsAfter(mark): the tickets of the events a proof can read that came after the mark (null: not known, so any new event counts).
+    build({ lines, ids, touched, parentOf, events, eventsAfter = null, now, reads, work }) {
       const want = new Map(), r = reads(want), by = new Map(), text = new Map();
       const prefixText = p => text.get(p) ?? text.set(p, JSON.stringify([...r.kvPrefixed(p)])).get(p);
       // A ticket that left the board is in no list of written tickets: nothing kept is safe then.
       const kept = touched && was && [...was.ids].every(id => ids.has(id)) ? was : null;
       const moved = new Set(touched ?? []);
+      const came = !kept || kept.events === events ? new Set() : eventsAfter?.(kept.events) ?? null;
       for (const id of touched ?? []) { const p = parentOf(id); if (p) moved.add(p); }
       const holds = k => {
         const age = now - k.at;
-        if (age < 0 || age >= keepMs || now >= k.next || (k.deps.events && kept.events !== events)) return false;
+        if (age < 0 || age >= keepMs || now >= k.next) return false;
+        if (came === null ? k.deps.anyEvent || k.deps.events.size : came.size && (k.deps.anyEvent || [...k.deps.events].some(id => came.has(id)))) return false;
         for (const id of k.deps.tickets) if (moved.has(id)) return false;
         for (const p of k.deps.prefixes) if (kept.prefixes.get(p) !== prefixText(p)) return false;
         for (const [name, v] of k.deps.values) if (r.kv(name) !== v) return false;
@@ -51,13 +54,16 @@ export function lineKeep({ keepMs = LINE_KEEP_MS } = {}) {
       let deps = null;
       const reader = track(r, () => deps);
       for (const [id, ls] of want) {
-        deps = { tickets: new Set([id]), values: new Map(), prefixes: new Set(), events: false };
+        deps = { tickets: new Set([id]), values: new Map(), prefixes: new Set(), events: new Set(), anyEvent: false };
         const { value, next = Infinity } = work(reader, id, ls);
         by.set(id, { deps, value, at: now, next });
       }
+      const asked = [...lines.keys()].map(id => [id, by.get(id).value]);
+      // An outcome not asked for now stays kept while it holds: the next call may ask for it, and `touched` tells only of the writes since this one.
+      if (kept) for (const [id, k] of kept.by) if (!by.has(id) && !moved.has(id) && holds(k)) by.set(id, k);
       for (const k of by.values()) for (const p of k.deps.prefixes) prefixText(p);
       was = { ids, events, prefixes: text, by };
-      return { of: new Map([...lines.keys()].map(id => [id, by.get(id).value])), worked: want.size };
+      return { of: new Map(asked), worked: want.size };
     },
   };
 }

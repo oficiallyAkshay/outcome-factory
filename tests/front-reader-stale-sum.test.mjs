@@ -30,7 +30,7 @@ test('a read right after a change gets the kept sum at once, and a moment later 
   const front = createFront({ socket, token: TOKEN, db: file, everyMs: 20, minGapMs: 0, slowGapMs: 0, sampleMs: 0, probeMs: 60_000, readMs: 800, log: () => {} });
   await new Promise(ok => front.listen(0, '127.0.0.1', ok));
   front.start();
-  for (let i = 0; i < 100 && front.readersUp() < 5; i++) await wait(50);
+  for (let i = 0; i < 100 && front.readersUp() < 4; i++) await wait(50);
   const fro = { port: front.address().port };
   try {
     for (const p of PATHS) await call(fro, p);
@@ -41,8 +41,9 @@ test('a read right after a change gets the kept sum at once, and a moment later 
       assert.equal(a.headers['x-read-by'], 'reader', p);
       assert.equal(a.headers['x-sum-stale'], '1', `${p} is a kept sum sent while a newer one is worked out`);
     }
-    await wait(1200);
-    for (const p of PATHS) assert.equal(norm((await call(fro, p)).body), norm((await call({ socketPath: socket }, p)).body), p);
+    // The front and the reader thread each keep a sum for up to a second, so the new one is there within two; the rest is room for a loaded machine.
+    const end = Date.now() + 3000, late = async p => norm((await call(fro, p)).body) !== norm((await call({ socketPath: socket }, p)).body);
+    for (const p of PATHS) { while (await late(p) && Date.now() < end) await wait(50); assert.equal(await late(p), false, `${p} is the engine's own answer a moment later`); }
   } finally {
     const closed = new Promise(ok => front.close(ok)); wrapped.close(); api.close(); front.closeAllConnections?.(); wrapped.closeAllConnections?.(); await closed; db.close(); rmSync(dir, { recursive: true, force: true });
   }

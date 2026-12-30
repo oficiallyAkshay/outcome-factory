@@ -26,13 +26,13 @@ test('a read of a kept sum is answered within 100 ms while every reader thread i
   const front = createFront({ socket, token: TOKEN, db: file, everyMs: 20, minGapMs: 0, slowGapMs: 0, sampleMs: 0, probeMs: 60_000, readMs: 3000, log: () => {} });
   await new Promise(ok => front.listen(0, '127.0.0.1', ok));
   front.start();
-  for (let i = 0; i < 100 && front.readersUp() < 5; i++) await wait(50);
+  for (let i = 0; i < 100 && front.readersUp() < 4; i++) await wait(50);
   const fro = { port: front.address().port };
   try {
     db.upsertTicket({ id: 'G-1', source: 't', title: 'outcome', job: 'review', body: 'Goal.' });
     const paths = ['/api/stats', '/api/runs?limit=200', '/api/questions?state=open&limit=1000', '/api/cells', '/api/next', '/api/lanes'];
     for (const path of paths) assert.equal((await call(fro, path)).status, 200, path); // each is kept now
-    for (let i = 0; i < 5; i++) front.holdReader(i, 2000);
+    for (let i = 0; i < 4; i++) front.holdReader(i, 2000);
     await wait(50);
     for (const path of paths) {
       const a = await call(fro, path);
