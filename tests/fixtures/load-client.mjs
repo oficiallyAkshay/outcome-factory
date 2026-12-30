@@ -17,7 +17,7 @@ const headers = { authorization: 'Bearer t', 'content-type': 'application/json' 
 const get = path => new Promise(ok => { const q = request(base + path, { agent, headers }, r => { r.resume(); r.on('end', () => ok(Number(r.headers['x-total-count'] ?? 0))); r.on('error', () => ok(0)); }); q.on('error', () => ok(0)); q.end(); });
 const warm = async () => {
   for (let off = 0; ; off += 500) { const total = await get(`/api/tickets?limit=500&offset=${off}`); if (!total || off + 500 >= total) break; }
-  await Promise.all(['/api/lanes', '/api/next', '/api/runs?limit=200', '/api/stats', '/api/questions?state=open&limit=1000', ...cards.map(id => `/api/tickets/${id}`)].map(get));
+  await Promise.all(['/api/lanes', '/api/next', '/api/runs?limit=200', '/api/stats', '/api/meters', '/api/cells', '/api/questions?state=open&limit=1000', ...cards.map(id => `/api/tickets/${id}`)].map(get));
 };
 await warm();
 await new Promise(r => setTimeout(r, 1500));
@@ -48,7 +48,8 @@ every(3000, async () => {
   const pages = (async () => { for (let off = 0; ; off += 500) { const total = await call('GET /api/tickets (500)', 'GET', `/api/tickets?limit=500&offset=${off}`); if (!total || off + 500 >= total) break; } })();
   await Promise.all([pages,
     call('GET /api/lanes', 'GET', '/api/lanes'), call('GET /api/next', 'GET', '/api/next'), call('GET /api/runs (200)', 'GET', '/api/runs?limit=200'),
-    call('GET /api/stats', 'GET', '/api/stats'), call('GET /api/questions (open)', 'GET', '/api/questions?state=open&limit=1000')]);
+    call('GET /api/stats', 'GET', '/api/stats'), call('GET /api/questions (open)', 'GET', '/api/questions?state=open&limit=1000'),
+    call('GET /api/meters', 'GET', '/api/meters'), call('GET /api/cells', 'GET', '/api/cells'), call('GET /api/runs (50)', 'GET', '/api/runs?limit=50&offset=50')]);
 }, 450);
 every(3000, () => Promise.all(cards.map(id => call('GET /api/tickets/:id', 'GET', `/api/tickets/${id}`))), 1250);
 // A ticket the window has not read before (the app opens any card of the board, not only the few it keeps): each read is of an id
