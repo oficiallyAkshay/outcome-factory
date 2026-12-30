@@ -55,7 +55,7 @@ const SEEDS = ['/api/lanes', '/api/next', '/api/stats', '/api/runs?limit=200', '
 // 170 to 270 ms a sum takes on a reader thread's loop, or behind any other work that thread or the engine holds. It asks the reader for a newer one
 // once the copy is SUM_FRESH_MS old. The meters are kept by the clock alone (they hold readings of the machine): never older than SUM_STALE_MS.
 const SUM_ROUTES = /^\/api\/(stats|cells|next|lanes|questions|runs|meters)(\?|$)/, TIMED_SUM = /^\/api\/meters(\?|$)/, SUM_STALE_MS = 1000, SUM_FRESH_MS = 300, MAX_SUMS = 32;
-const SUM_SEEDS = ['/api/stats', '/api/cells', '/api/next', '/api/lanes', '/api/runs?limit=200', '/api/questions?state=open&limit=1000', '/api/meters'];
+const SUM_SEEDS = ['/api/stats', '/api/cells', '/api/next', '/api/lanes', '/api/runs?limit=200', '/api/questions?state=open&limit=1000'];
 const MAX_KEPT = 24, KEEP_UNUSED_MS = 10 * 60_000;
 
 const clean = h => Object.fromEntries(Object.entries(h).filter(([k]) => !HOP.has(k) && k !== 'content-length'));

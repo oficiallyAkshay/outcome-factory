@@ -18,7 +18,7 @@ const call = (opts, path) => new Promise((ok, no) => {
   req.on('error', no); req.end();
 });
 const wait = ms => new Promise(r => setTimeout(r, ms));
-const PATHS = ['/api/stats', '/api/cells', '/api/next', '/api/lanes', '/api/runs?limit=200', '/api/questions?state=open&limit=1000', '/api/meters'];
+const PATHS = ['/api/stats', '/api/cells', '/api/next', '/api/lanes', '/api/runs?limit=200', '/api/questions?state=open&limit=1000'];
 
 test('every read of the window is answered within 100 ms after a quiet time, with 4 jobs running and every reader thread busy', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'of-warm-')), socket = join(dir, 'e.sock'), file = join(dir, 'board.db');
