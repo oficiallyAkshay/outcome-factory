@@ -197,6 +197,8 @@ test('only the helper whose file the push check refused draws again, and it is t
   await go();
   assert.deepEqual(calls.slice(next).map(kindOfCall), ['main']);
   assert.match(calls.at(-1), /ok/);
+  assert.match(calls.at(-1), /A "private-path" is a path of a home folder[^\n]*grep -rnE/, 'the step agent is told how to find a path the check does not name');
+  assert.doesNotMatch(calls[first], /home folder of a real machine/, 'a private word is no path');
   // The same line refused again: its second drawing is no use either.
   keepPushFaults(db, 'D', 'push refused: at private-word history:89abcdef:.report/design/list/index.html:40');
   const last = calls.length;

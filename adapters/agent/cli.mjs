@@ -20,7 +20,7 @@ import { foldSaved, recordFolded, recordMoved } from './fold-saved.mjs';
 import { keptNotes } from './notes.mjs';
 import { needsOf, BROWSER_NEED } from '../../src/needs.mjs';
 import { findingsOf, countOf, keyOf, brief as refusedBrief, stopReason } from '../../src/refused-push.mjs';
-import { failsOnPlace, nonFastForward, pushCheckFaults, keepPushFaults, PUSHFAULTS, REFUSEDFILES, CELLSAVE } from './cells.mjs';
+import { failsOnPlace, nonFastForward, pushCheckFaults, keepPushFaults, pathHint, PUSHFAULTS, REFUSEDFILES, CELLSAVE } from './cells.mjs';
 import { cellRunner, jobSheet, remoteOf, remoteCall, isPoolShark, remoteNote, homeNote, commitNote, jobMinutes, jobThere, jobAsk, jobState, stopJob, REMOTE_GRACE, jobRepos, saveLead, dropUnfinished, picturesCommit, liftPictures, hiddenPictures, needsNote, PLACE, LEFT, RECEIVER, DIRECT, RECEIVER_DOWN, REWRITE_WHY, PUSH_BEHIND, PACKTRY, PACK_TRIES, NO_ROOM, HELPER_PICTURES } from './remote.mjs';
 import { isAway as awayHost, keptHost, farKey, cellIdOf } from '../hosts.mjs';
 import { pushGuard, guardBin, heldPush, addSecretNames } from './push-guard.mjs';
@@ -677,7 +677,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       const told = (handover ?? '') + (instructions.length ? `Instructions from a person on this ticket:\n${instructions.map(i => `- ${i}`).join('\n')}\n` : '') +
         (lessons.length ? `Lessons kept from earlier work (follow them):\n${lessons.map(l => `- ${l}`).join('\n')}\n` : '') +
         (merged ? `Pull requests merged in the last 14 days${merges.from ? ` (this list covers only back to ${merges.from}: older merges are not shown)` : ''} on the files this ticket names (do not undo their work):\n${merged}\n` : '') +
-        (db?.kv && ticket?.id && db.kv(`${PUSHFAULTS}${ticket.id}`) ? `The push check of the repository refused the last push of this ticket. Fix these faults first, so that the next push passes:\n${db.kv(`${PUSHFAULTS}${ticket.id}`)}\n` : '') +
+        (db?.kv && ticket?.id && db.kv(`${PUSHFAULTS}${ticket.id}`) ? `The push check of the repository refused the last push of this ticket. Fix these faults first, so that the next push passes:\n${db.kv(`${PUSHFAULTS}${ticket.id}`)}\n${pathHint(db.kv(`${PUSHFAULTS}${ticket.id}`))}` : '') +
         (left ? `${PLACE_WORDS[left.at].replace(/^./, c => c.toUpperCase())} could not run this ticket's step, so it runs at the next place: ${left.why}.${/^its job there was stopped/.test(left.why) ? ' Commit after each part of the work.' : ''}\n` : '');
       // The earlier step outputs are data the agent judges on (a review reads every child ticket of its outcome there): they go in
       // whole, outside the budget. Cut, a review judged on part of the list and could not know it.
