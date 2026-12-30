@@ -50,7 +50,7 @@ export function failedAt(db, runId) {
 // A fault of the run itself, not of the place: its pictures or files sit in that run's folder only, or it needed the live engine. It says
 // nothing about whether the place can host the ticket, so a place that gave it counts as failed only from its second such fault (a run
 // that keeps failing the same way there is not sent back for ever).
-export const runLocalFault = why => /pictures?\b[^.]*\b(never reach|sit in|only in)|\b(attached )?files?\b[^.]*\b(sit|left|stay)\b[^.]*\b(run'?s? )?folder|\blive engine\b|outbound screen|only this machine holds|attached files?\b[^\n]*\bon this machine only|could not be folded[^.]*cannot change to|cannot change to[^\n]*\/wt\//i.test(String(why ?? ''));
+export const runLocalFault = why => /pictures?\b[^.]*\b(never reach|sit in|only in)|\b(attached )?files?\b[^.]*\b(sit|left|stay)\b[^.]*\b(run'?s? )?folder|\blive engine\b|outbound screen stops, so they stay|only this machine holds|attached files?\b[^\n]*\bon this machine only|could not be folded[^.]*cannot change to|cannot change to[^\n]*\/wt\//i.test(String(why ?? ''));
 // A refusal that named a lack (`needs`) ends once the report of that place holds every name (farHas in the sheets module: the newest
 // sheet and the settings, a stale build left out): the run is offered to the place again. No remote given: the report is not known here.
 // A name the place already held when it refused (`held`: its report said browser: true, but for another site) is no lack the report can
