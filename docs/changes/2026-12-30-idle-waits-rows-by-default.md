@@ -1,0 +1,1 @@
+`slots check --idle-waits` now prints each counted wait as a row with its ticket, step, begin and count times, slot state of each place, cause and whether the engine restarted during it, then the count of each cause and the total.
