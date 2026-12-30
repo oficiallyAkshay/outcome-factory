@@ -27,7 +27,7 @@ const KEPT = /^\/api\/(tickets|questions|runs|lanes|next|stats|throughput|meters
 // newest save this front passed on: a window that saved a ticket and reads it again never gets the answer from before.
 const KEPT_TICKET = /^\/api\/tickets\/[^/]+$/;
 // A ticket that holds a preview is read from the engine: the preview's state lives in the engine's memory and moves with no change in the database.
-const MAX_TICKETS = 200;
+const MAX_TICKETS = 40;
 // A ticket read never waits longer than READ_MS for the engine, and one whose kept answer is older than the last save waits at most
 // FRESH_MS for the helper's newer one before the engine is asked: the window gets a fast answer or a fast refusal, never minutes.
 const READ_MS = 1500, FRESH_MS = 400;
