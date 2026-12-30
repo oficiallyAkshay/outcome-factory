@@ -15,13 +15,16 @@ after(() => endAll());
 test(`the window of a ${OUTCOMES * (PER_OUTCOME + 1)}-ticket board with ${JOBS} jobs writing is answered, and its waits are printed`, { timeout: 240_000 }, async () => {
   let r = await run(), t = table(r.samples, r.calibMs);
   const slowReads = x => x.rows.filter(y => y.slow && y.route.startsWith('GET ')).map(y => y.route);
-  // A stall of a shared runner slows every route once, at random. A read that is really slow is slow again in a second window, so a
-  // read fails the gate only when it is slow in both.
-  if (enforce && slowReads(t).length) {
-    console.log(`first window, slow reads: ${slowReads(t).join(', ')}; a second window runs`);
-    const first = new Set(slowReads(t)), second = await run(), t2 = table(second.samples, second.calibMs);
-    r = second; t = { ...t2, rows: t2.rows.map(y => ({ ...y, slow: y.slow && first.has(y.route) })) };
+  // A stall of a shared runner slows every route for a while, at random, and it can outlast one window (GET /api/version, 100 reads, middle 4 to
+  // 11 ms, slowest 1 in 100 at 350 to 440 ms in both windows, 3 times in 7 days on Linux). A read that is really slow is slow in every window,
+  // so a read fails the gate only when it is slow in 3 windows in a row.
+  let still = new Set(slowReads(t));
+  for (let w = 1; enforce && w < 3 && still.size; w++) {
+    console.log(`window ${w}, slow reads: ${[...still].join(', ')}; another window runs`);
+    r = await run(); t = table(r.samples, r.calibMs);
+    still = new Set(slowReads(t).filter(x => still.has(x)));
   }
+  if (enforce) t = { ...t, rows: t.rows.map(y => ({ ...y, slow: y.slow && still.has(y.route) })) };
   console.log(`load of the live board: ${r.tickets} tickets, ${r.jobs} jobs, ${WINDOW_MS / 1000} s window, board built in ${(r.built / 1000).toFixed(1)} s, ${enforce ? 'enforced' : 'reports only'}\n${t.text}`);
   const saves = r.samples.filter(([route]) => !route.startsWith('GET '));
   // The saves in a row that were confirmed within 1 s (the proof counts this run; its target is 50).
