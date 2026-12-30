@@ -220,6 +220,9 @@ function readAt(lines, at, end) {
   // names the missing saved page and picture in its own words. A design brief was stopped by "$.design.today: expected array, got string" after every resend.
   if (kept.design && typeof kept.design === 'object' && 'today' in kept.design && !Array.isArray(kept.design.today)) kept.design = { ...kept.design, today: kept.design.today && typeof kept.design.today === 'object' ? [kept.design.today] : [] };
   else if (Array.isArray(kept.design?.today) && kept.design.today.some(t => typeof t === 'string')) kept.design = { ...kept.design, today: kept.design.today.filter(t => t && typeof t === 'object') };
+  // lookIn given as a text ("30" or "30 minutes") is that number of minutes; a text with no number is dropped (nothing reads it now).
+  // A run was stopped by "$.lookIn: expected number, got string" after every resend.
+  if (typeof kept.lookIn === 'string') { const n = Number.parseFloat(kept.lookIn); if (Number.isFinite(n)) kept.lookIn = n; else delete kept.lookIn; }
   // A question given as one text is that question's text: OSS-4214 was stopped by "$.question: expected object, got string" after every resend.
   if (typeof kept.question === 'string') kept.question = kept.question.trim() ? { text: kept.question } : undefined;
   if (kept.question === undefined) delete kept.question;
