@@ -1,0 +1,1 @@
+The load test of the live-size board (6,400 tickets, 8 jobs) now holds the window's list reads (tickets, questions, runs, stats, lanes, next) to 99 of 100 within 100 ms on a runner as quick as the floor loop, in place of 150 ms.

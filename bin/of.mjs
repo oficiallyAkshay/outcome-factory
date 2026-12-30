@@ -334,9 +334,9 @@ async function startFront({ db, token, web, port, api = {}, keepSocket = false, 
       child.once('exit', () => { clearTimeout(t); no(new Error('exited')); });
       child.send({ socket, token, db: resolve(db), web, port, api });
     }).catch(e => { try { child.kill(); } catch {} throw e; });
-    // A reading of the live sample is kept one by one. A bad one restarts the front process with one alarm; the keeper starts it again,
-    // and the change stays on.
-    child.on('message', m => { if (m?.reading && guard) keepReading({ guard, alarm, kill: () => child.kill(), judged: () => guard.active('changes') }, m.reading); });
+    // A reading of the live sample is kept one by one. A bad one raises one alarm and stops the kept ticket list only;
+    // the front process and the change stay on.
+    child.on('message', m => { if (m?.reading && guard) keepReading({ guard, alarm, judged: () => guard.active('changes') }, m.reading); });
     return { child, socket, port: bound };
   } catch (e) { console.error(`front process: ${e.message}`); return null; }
 }

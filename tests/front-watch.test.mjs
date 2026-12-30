@@ -47,22 +47,14 @@ test('deaths a minute apart are not counted together, and an ending engine start
   assert.equal(n, 4);
 });
 
-test('a bad reading restarts the front process with one alarm and the next reading is clean', async () => {
-  const kept = [], alarms = [];
-  const offs = [];
+test('a bad reading raises one alarm and leaves the front process and the reader on', async () => {
+  const kept = [], alarms = [], offs = [];
   const guard = { reading: (c, r) => kept.push({ c, ...r }), turnOff: c => offs.push(c) };
-  let cur = fakeFront();
-  const w = watchFront({ start: async () => { cur = fakeFront(); return cur; }, alarm: () => assert.fail('a restart is no death alarm'), now: () => 0, wait: async () => {} });
-  w.watch(cur);
-  const old = cur;
-  let killed = 0;
-  assert.equal(keepReading({ guard, alarm: a => alarms.push(a), kill: () => { killed++; old.child.emit('exit'); } }, { ok: false, detail: '2 difference(s)' }), true);
-  await tick();
-  assert.equal(killed, 1);
+  assert.equal(keepReading({ guard, alarm: a => alarms.push(a) }, { ok: false, detail: '2 difference(s)' }), true);
   assert.equal(alarms.length, 1);
-  assert.notEqual(cur, old); // started again
-  assert.equal(keepReading({ guard, alarm: () => assert.fail('clean'), kill: () => assert.fail('clean') }, { ok: true, detail: '0 difference(s)' }), false);
-  assert.deepEqual(offs, ['reader'], 'one difference switches the reader off');
+  assert.equal(alarms[0].key, 'trial:reader');
+  assert.equal(keepReading({ guard, alarm: () => assert.fail('clean') }, { ok: true, detail: '0 difference(s)' }), false);
+  assert.deepEqual(offs, [], 'one difference does not switch the reader off for every route');
   assert.deepEqual(kept.map(k => k.ok), [false, true]);
   assert.ok(kept.every(k => k.c === 'reader' && k.each));
 });
@@ -80,7 +72,7 @@ test('a first start that fails ends the engine at once, and a later one is tried
 test('a difference is no fault of the reader while the stream does not carry each moved row', () => {
   const kept = [], offs = [];
   const guard = { reading: (c, r) => kept.push({ c, ...r }), turnOff: c => offs.push(c) };
-  const r = keepReading({ guard, alarm: () => assert.fail('no alarm'), kill: () => assert.fail('no restart'), judged: () => false }, { ok: false, detail: '41 difference(s)' });
+  const r = keepReading({ guard, alarm: () => assert.fail('no alarm'), judged: () => false }, { ok: false, detail: '41 difference(s)' });
   assert.equal(r, false);
   assert.deepEqual(offs, []);
   assert.equal(kept.length, 1);

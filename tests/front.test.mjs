@@ -195,6 +195,19 @@ test('a reading with a difference stops the kept answers, and the next read puts
   } finally { await r.stop(); }
 });
 
+test('a reading with a difference stops the kept ticket list only, and the other routes keep their answers', async () => {
+  const r = await rig();
+  try {
+    for (const path of ['/api/tickets?limit=10&offset=0', '/api/stats']) await call(r.port, path, { headers: auth });
+    for (let i = 0; i < 200 && r.front.keptCount() < 2; i++) await new Promise(ok => setTimeout(ok, 10));
+    assert.equal(r.front.keptCount(), 2);
+    r.front.reading({ ok: false, detail: '41 difference(s)' });
+    assert.equal(r.front.keptCount(), 1, 'the stats answer stays kept');
+    const stats = await call(r.port, '/api/stats', { headers: auth });
+    assert.equal(stats.headers['x-answered-by'], 'front');
+  } finally { await r.stop(); }
+});
+
 test('an engine that hangs is noticed in seconds: reads keep answering, a save is refused at once, and the window goes on when the engine answers again', async () => {
   const r = await rig({ silentMs: 300, probeMs: 50 });
   try {
