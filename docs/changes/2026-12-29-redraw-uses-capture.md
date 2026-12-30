@@ -1,0 +1,1 @@
+A design's redraw takes its pictures with the engine's capture command every time. Before a review, the drawing is sent back once when a picture was taken another way or when two states have the same picture; before, each cost a full review round.

@@ -53,6 +53,13 @@ export const areaFor = outputs => { const screens = screensOf(outputs); return {
 // A picture of the capture: its folder and the screen in that folder's name.
 const SHOT = /(?:^|\/)shots\/(([^/]+)-[0-9a-f]{12})\//;
 const screenIn = p => SHOT.exec(String(p))?.[2] ?? /\.report\/design\/([^/]+)\//.exec(String(p))?.[1] ?? null;
+// What a review would send back at a glance: pictures of a listed screen the engine's capture did not take, and states with one and the same picture.
+export function pictureGaps(outputs, pictures = [], hashes = {}) {
+  const ids = new Set(screensOf(outputs).map(s => s.id)), mine = [...new Set(pictures.map(String))].filter(p => ids.has(screenIn(p)));
+  const groups = new Map();
+  for (const p of mine) if (hashes[p]) { const k = `${screenIn(p)} ${hashes[p]}`; groups.set(k, [...(groups.get(k) ?? []), p]); }
+  return { own: mine.filter(p => !SHOT.test(p)), same: [...groups.values()].filter(g => g.length > 1) };
+}
 // The named pictures whose page, style or source changed after they were taken: each needs a new picture. Each is judged by the folder it
 // is in, so one in an older folder is found too. A picture the engine's capture did not take has no source on record and is not judged here.
 export function stalePictures(dir, outputs, pictures = []) {
@@ -394,8 +401,10 @@ function sendBack(db, { outputs, ticket, run, dir }, why, faults = [], reviewed 
   let msg = n < DROP_AFTER ? `The review failed (${why}). Fix every fault it names, draw again, and the review runs again on a fresh agent.`
     : saw ? `The review failed ${n} times for the direction "${direction}": ${why}. Fix every fault it names and keep the layout the owner saw, then the review runs again on a fresh agent.`
       : `The review failed ${n} times for the direction "${direction}": ${why}. Drop this direction. Draw a new idea under a new direction name, then the review runs again on a fresh agent.`;
-  // The same session edits what is faulty: a redraw of the rest would only need a new review.
-  if (screens && !drop) msg += ` Edit only these screens: ${screens.join(', ')}. Leave every other screen as it is, then run the capture command again: it retakes only what changed.`;
+  // The same session edits what is faulty: a redraw of the rest would only need a new review. It reads this message and not the drawing's
+  // first instruction, so the capture command is named each time (live, 2026-12-29: pictures taken by hand were cut at the window's end).
+  if (screens && !drop) msg += ` Edit only these screens: ${screens.join(', ')}. Leave every other screen as it is.`;
+  if (!drop && screensOf(outputs).length) msg += ' Then run the capture command again: it retakes only what changed. Take no picture another way.';
   throw Object.assign(new Error(msg), { reask: msg });
 }
 

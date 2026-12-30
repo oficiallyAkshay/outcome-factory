@@ -28,7 +28,7 @@ function mk(over = {}) {
 }
 
 test('the list holds each end check once, in its order', () => {
-  assert.deepEqual(END_CHECKS.map(f => f.name), ['news', 'proof', 'notMerged', 'noChangeCommits', 'noPictureFiles', 'noRunFolderFiles', 'drawnKept', 'drawnStale', 'reviewedAll', 'drawnReal', 'drawnOnly', 'briefWhole', 'areaKept', 'requirementsKept', 'liveDoing', 'seenRead', 'seenBuild', 'readFindings', 'cutFinding', 'designFinding', 'noChange', 'heldList', 'auditOpen',
+  assert.deepEqual(END_CHECKS.map(f => f.name), ['news', 'proof', 'notMerged', 'noChangeCommits', 'noPictureFiles', 'noRunFolderFiles', 'drawnKept', 'drawnStale', 'drawnTaken', 'reviewedAll', 'drawnReal', 'drawnOnly', 'briefWhole', 'areaKept', 'requirementsKept', 'liveDoing', 'seenRead', 'seenBuild', 'readFindings', 'cutFinding', 'designFinding', 'noChange', 'heldList', 'auditOpen',
     'gateFailBack', 'gateAgree', 'gateOwner', 'requiredAsk', 'requiredEnd', 'gateNoFindings', 'noFindingsNote', 'undoneBack', 'undoneKeep',
     'filePlan', 'filingOwed', 'capOut', 'noPickFindings', 'pickedOnce', 'auditWhole', 'auditPosthog', 'auditRanked', 'questionShape', 'pickPictures', 'askPick', 'findingsBack', 'buildFindings']);
 });
