@@ -171,11 +171,15 @@ export function table(samples, calibMs) {
   const byRoute = new Map();
   for (const [route, , ms] of samples) byRoute.set(route, [...(byRoute.get(route) ?? []), ms]);
   const at = (a, q) => a[Math.min(a.length - 1, Math.ceil(a.length * q) - 1)];
+  // Fewer than 100 reads cannot show a slowest 1 in 100: the longest of 4 stats reads is 1 in 4. One stall of a shared runner then fails a
+  // route (GET /api/stats, 4 reads, middle 14 ms, one at 177 ms, on main 2026-12-30), so a route of fewer than 100 reads is slow when its
+  // second longest read is over the limit: a stall of one read is not, two slow reads still are.
+  const top = a => a.length >= 100 || a.length < 2 ? at(a, 0.99) : a[a.length - 2];
   const loop = Math.max(calibMs, CALIB_MIN_MS), limit = SLOW_LOOPS * loop;
   const rows = [...byRoute].sort(([a], [b]) => a.localeCompare(b)).map(([route, all]) => {
     const a = all.sort((x, y) => x - y);
     const cap = WINDOW_ROUTES.has(route) && loop <= CALIB_MIN_MS ? Math.min(limit, WINDOW_LIMIT_MS) : limit;
-    return { route, n: a.length, middle: at(a, 0.5), p99: at(a, 0.99), longest: a[a.length - 1], slow: at(a, 0.99) > cap };
+    return { route, n: a.length, middle: at(a, 0.5), p99: top(a), longest: a[a.length - 1], slow: top(a) > cap };
   });
   const tiny = byRoute.get('GET /api/version') ?? [];
   const text = [`${'route'.padEnd(32)} ${'n'.padStart(5)} ${'middle'.padStart(8)} ${'1 in 100'.padStart(9)} ${'longest'.padStart(8)}  (ms; slow above ${limit.toFixed(0)} ms = ${SLOW_LOOPS} loops of ${loop.toFixed(1)} ms)`,
