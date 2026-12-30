@@ -30,6 +30,9 @@ export function repin(text, { tag, sha }) {
 }
 export const hasStep = text => new RegExp(STEP.source, 'i').test(String(text));
 
+// A run still queued or running well past the grace never reports (a runner that never came): it holds the pull request blocked for good, so it counts as ended.
+const staleRun = x => Date.now() - Date.parse(x.created_at ?? '') > PIN_GRACE_MS;
+
 const why = e => String(e?.message ?? e ?? 'unknown').split('\n')[0].replace(/\s+/g, ' ').slice(0, 160);
 
 // One repository: opens the pin pull request when a workflow is behind. Returns 'current', 'opened', 'pending' (a fresh one is already there), 'open' (an old one is there), 'missing' (no step) or 'failed'.
@@ -117,7 +120,7 @@ export async function pinOne(slug, rel, kernel, limiter, fail = () => {}) {
         else if (again) told = true;
         // Runs finished and none failed, yet GitHub still reads it as blocked: the required check never reported on this branch (a run that does not carry its name).
         // Nothing to run again, so it is closed with its branch and the next pass opens a fresh one whose checks start new, instead of raising the alarm every hour.
-        else if (!all.length && Array.isArray(runs) && runs.length && runs.every(x => x.status === undefined || x.status === 'completed') && st === 'BLOCKED') { if (await act(['pr', 'close', n, '-R', slug, '--delete-branch'])) failed('its runs all passed but the required check never reported; it is closed and a fresh one opens next pass'); }
+        else if (!all.length && Array.isArray(runs) && runs.length && runs.every(x => x.status === undefined || x.status === 'completed' || staleRun(x)) && st === 'BLOCKED') { if (await act(['pr', 'close', n, '-R', slug, '--delete-branch'])) failed('its runs all passed but the required check never reported; it is closed and a fresh one opens next pass'); }
         else if (!reported) failed(`GitHub reads it as ${st}: its checks are not passing or never reported${await named()}`);
       }
     }

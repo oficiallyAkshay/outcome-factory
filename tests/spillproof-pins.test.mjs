@@ -324,3 +324,14 @@ test('an old blocked pin pull request on which no check ever ran is closed so a 
   r = await run([{ id: 58, conclusion: null, status: 'in_progress', run_attempt: 1 }]);
   assert.ok(!r.f.calls.some(a => a[1] === 'close')); assert.match(r.seen[0], /BLOCKED/);
 });
+
+test('an old blocked pin pull request whose run stayed queued past the grace is closed so a fresh one opens', async () => {
+  const f = fake({ 'ci.yml': wf(OLD) }, { prs: [{ number: 6, created_at: new Date(Date.now() - 5 * 3_600_000).toISOString() }] }); const inner = f.kernel.gh;
+  f.kernel.gh = async args => {
+    if (args[0] === 'pr' && args[1] === 'view') return JSON.stringify({ mergeStateStatus: 'BLOCKED' });
+    if (args[0] === 'api' && /\/actions\/runs\?branch=/.test(args[1])) return JSON.stringify({ workflow_runs: [{ id: 59, conclusion: null, status: 'queued', run_attempt: 1, created_at: new Date(Date.now() - 4 * 3_600_000).toISOString() }] });
+    return inner(args);
+  };
+  const seen = []; await pinOne('o/R', rel, f.kernel, undefined, r => seen.push(r));
+  assert.ok(f.calls.some(a => a[1] === 'close' && a.includes('--delete-branch'))); assert.match(seen[0], /never reported/);
+});
