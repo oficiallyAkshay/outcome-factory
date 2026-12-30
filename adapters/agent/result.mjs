@@ -146,6 +146,9 @@ export function replyJson(text, schemaId) {
   return value;
 }
 
+// Whether a property schema takes null: a schema with no type and no choices takes anything.
+const allowsNull = p => !p || (p.anyOf ?? p.oneOf)?.some(allowsNull) || (p.type === undefined && !p.anyOf && !p.oneOf && p.const === undefined && !p.enum) || [p.type].flat().includes('null') || p.const === null;
+
 export function parseResult(text, opts = {}) {
   try { return parseLines(text, opts); }
   catch (e) {
@@ -211,7 +214,8 @@ function readAt(lines, at, end) {
   }
   // A field given as null where the schema takes an object is a field not given: a build that fixes no fault gave "faultTest": null and was
   // stopped by "$.faultTest: expected object, got null" after every resend.
-  for (const [k, v] of Object.entries(kept)) if (v === null && SCHEMAS.result.properties[k]?.type === 'object') delete kept[k];
+  for (const [k, v] of Object.entries(kept)) if (v === null && k !== 'status' && !allowsNull(SCHEMAS.result.properties[k])) delete kept[k];
+  // The same for text, list and number fields: a design audit gave "skill": null and was stopped by "$.skill: expected string, got null" after every resend.
   // A question given as one text is that question's text: OSS-4214 was stopped by "$.question: expected object, got string" after every resend.
   if (typeof kept.question === 'string') kept.question = kept.question.trim() ? { text: kept.question } : undefined;
   if (kept.question === undefined) delete kept.question;
