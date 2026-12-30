@@ -84,7 +84,6 @@ const CLAUDE_LOGIN_ALARM = 'Claude is not signed in. Open Outcome Factory and pr
 
 const OUTAGE_HOLDS = 12; // faults in a row that a step waits out before the engine says so
 const OUTAGE_WINDOW_MS = 5 * 60_000; // the same fault on two tickets within this long is an outage
-import { ensureWatcher } from './job-watcher.mjs';
 import { readMain, lookMain, replayCulprits, nextMainLook, offRepos, isRepair, LOOK_GAP_MS } from './main-red.mjs';
 import { urgentTicket as urgentByTree } from './board-facts.mjs';
 import { spreadAt, SPREAD_MS } from './spread.mjs';
@@ -168,9 +167,6 @@ export function createController(db0, cfg) {
   const bound = async p => { try { return await withDeadline(() => p, pol('callTimeout'), 'call', undefined, 'transient', { late: true }); } finally { touchTick(db); } }; // a fresh mark is left alone, so a quiet tick writes nothing
   const configure = next => { ({ lanes = lanes, slots = slots, sideJobs = sideJobs, pools = pools, paused = paused, runbooks = runbooks } = next); reconfigured = true; db.wake(); };
   const proc = cfg.process ?? null;
-  // The shared watcher: started on the first job and on each tick while the switch is on, so one that died is started again.
-  // cfg.watcher: { dir, on() } (bin/of.mjs); none, or a fault reading the switch, keeps each job's own watcher.
-  const sharedWatcher = () => { try { return proc && cfg.watcher?.on() ? ensureWatcher(cfg.watcher.dir) : null; } catch { return null; } };
   const live = new Map(); // run id -> { done: Promise, child? }
   const hashes = new WeakMap(); // a runbook -> the hash of its bundle and the runbooks under it (hashOf)
   let farWas = null; // the other machine's last hold, logged when it changes
@@ -386,9 +382,7 @@ export function createController(db0, cfg) {
     if (policy.jobKill != null) args.push('--kill-grace', String(policy.jobKill));
     if (proc.config) args.push('--config', proc.config);
     // Its own process group, so a cancel also stops what the step started (an agent, a shell).
-    // While the trial switch `watcher` is on, the job tells the one shared watcher (src/job-watcher.mjs) what it starts.
-    const sock = sharedWatcher();
-    const child = spawn(proc.node ?? process.execPath, args, { stdio: ['ignore', 'inherit', 'inherit'], detached: true, ...(sock && { env: { ...process.env, OF_WATCHER: sock } }) });
+    const child = spawn(proc.node ?? process.execPath, args, { stdio: ['ignore', 'inherit', 'inherit'], detached: true });
     const done = new Promise(ok => {
       let ended = false;
       // 'exit' and a spawn 'error' (EAGAIN, ENOMEM, EMFILE: no 'exit' follows) take the same died-before-start path, once.
@@ -1058,7 +1052,6 @@ export function createController(db0, cfg) {
     // Once, in the background: the sizes of the files of the questions open before they were stored (src/attachment-sizes.mjs).
     if (!db.meta('attachment_sizes')) { db.meta('attachment_sizes', '1'); backfillSizes(db, { log }).catch(() => {}); }
     mayAnswers.clear();
-    sharedWatcher();
     // A full check also writes each met line's event again if it is not there (src/proof-schedule.mjs).
     if (fullCheck.begin(db.now(), reconfigured || (wasPaused && !paused))) forgetMet(db);
     reconfigured = false;

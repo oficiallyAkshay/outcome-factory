@@ -13,7 +13,7 @@ import { createHash } from 'node:crypto';
 import { join, resolve, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 
-export const CHANGES = ['jobs', 'watcher', 'changes', 'reader', 'light-window', 'sleep'];
+export const CHANGES = ['jobs', 'changes', 'reader', 'light-window', 'sleep'];
 import { DAY, MINUTE } from './time.mjs';
 export const DAY_MS = DAY;
 const BURST_MS = 10_000;
@@ -26,7 +26,7 @@ export const STABLE = new Set(['reader']);
 // The changes whose every clean live reading counts (a sample is a real case, however close to the last): the proof counts them one by one.
 export const EACH = new Set(['reader']);
 
-export const OWN_FILES = { jobs: ['adapters/agent/deny.mjs', 'src/trial-jobs.mjs'], watcher: ['src/job-watcher.mjs'], changes: ['src/held-rows.mjs'], reader: ['src/front.mjs', 'src/front-helper.mjs'], 'light-window': ['src/trial-window.mjs'], sleep: ['src/trial-window.mjs'] };
+export const OWN_FILES = { jobs: ['adapters/agent/deny.mjs', 'src/trial-jobs.mjs'], changes: ['src/held-rows.mjs'], reader: ['src/front.mjs', 'src/front-helper.mjs'], 'light-window': ['src/trial-window.mjs'], sleep: ['src/trial-window.mjs'] };
 
 export function known(change) {
   if (!CHANGES.includes(change)) throw new Error(`unknown change "${change}"; the changes are ${CHANGES.join(', ')}`);
@@ -43,7 +43,6 @@ export function versionOf(change, root, own = OWN_FILES) {
 // The live readings each change gives: a measurement in, { ok, detail } out.
 export const READERS = {
   jobs: m => ({ ok: m.leftOutServers === 0 && m.missingToolFailures === 0, detail: `${m.leftOutServers} job(s) lack the board's server, ${m.missingToolFailures} failed for a missing tool` }),
-  watcher: m => ({ ok: m.watchers === 1 && m.bytes < 50 * 1024 * 1024 && m.orphans === 0, detail: `${m.watchers} watcher(s), ${m.bytes} bytes, ${m.orphans} process(es) of ended jobs alive` }),
   changes: m => ({ ok: m.differences === 0, detail: `${m.differences} difference(s) between the held board and a full read` }),
   reader: m => ({ ok: m.front === 1 && m.slowReads === 0 && m.bytes < 200 * 1024 * 1024 && (m.differences ?? 0) === 0 && (m.behindMs ?? 0) <= 2000, detail: `${m.front} front process(es), ${m.slowReads} read(s) over 500 ms, ${m.bytes} bytes, ${m.differences ?? 0} difference(s), ${m.behindMs ?? 0} ms behind` }),
   'light-window': m => ({ ok: m.differences === 0, detail: `${m.differences} difference(s) between the short list and a full read` }),
