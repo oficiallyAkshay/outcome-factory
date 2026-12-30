@@ -24,6 +24,8 @@ const setup = t => {
 const remote = { slots: 1, has: { here: [], other: [], cells: [] } };
 const cases = {
   'pictures in this run folder only': 'the pictures never reach the other machine: they sit in this run\'s folder',
+  'attached files on this machine only': 'its attached files (a.zip) are on this machine only and never reach the other machine',
+  'run folder lost': 'the saved commits could not be folded (fatal: cannot change to \'/x/wt/repo/T-1\': No such file or directory (exit 128)), so nothing was pushed',
   'browser signed out': 'browser-signed-out: the signed-in browser is signed out',
   'browser down': 'browser-down: owner-chrome-pid-changed',
 };
