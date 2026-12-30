@@ -18,7 +18,12 @@ const fs = require('fs'), { spawnSync, spawn } = require('child_process');
 const input = fs.readFileSync(0, 'utf8'), prompt = input.split('\\n').pop();
 const hook = event => { const s = JSON.parse(fs.readFileSync(process.env.CELL_JOB_SETTINGS)); return spawnSync('sh', ['-c', s.hooks[event.hook_event_name][0].hooks[0].command], { input: JSON.stringify(event), encoding: 'utf8' }).stdout; };
 const done = result => process.stdout.write(JSON.stringify({ result, lane: 'pool', account: 1, model_run: { main: 'm' } }));
-if (prompt === 'env') done(JSON.stringify(process.env));
+const at = process.argv.indexOf('--resume'), resume = at < 0 ? null : process.argv[at + 1];
+if (resume && prompt.startsWith('old ')) { process.stderr.write('unknown argument --resume\\n'); process.exit(2); }
+else if (resume && prompt.startsWith('gone ')) { process.stdout.write(JSON.stringify({ reason: 'No conversation found', session_lost: true })); process.exitCode = 1; }
+else if (resume && prompt.startsWith('limit ')) { process.stdout.write(JSON.stringify({ reason: 'no room' })); process.exitCode = 1; }
+else if (prompt.includes('faults') || prompt.startsWith('whole ')) process.stdout.write(JSON.stringify({ result: JSON.stringify({ resume, input }), session_id: resume ?? 'bbbbbbbb-0000-4000-8000-000000000002' }));
+else if (prompt === 'env') done(JSON.stringify(process.env));
 else if (prompt === 'input') done(input);
 else if (prompt === 'place') { const files = fs.readdirSync('.'); fs.writeFileSync('left-over', 'x'); done(JSON.stringify({ cwd: process.cwd(), files, args: process.argv.slice(2), env: process.env })); }
 else if (prompt === 'spent') process.stdout.write(JSON.stringify({ result: 'r', model: 'claude-x', model_run: null, input_tokens: 12, output_tokens: 0, cache_read_input_tokens: null, total_cost_usd: 0.25 }));
@@ -428,6 +433,41 @@ test("a call in the words of Pool Shark's client: sent, read, refused by its sta
 	assert.equal(await held, 'stopped');
 	await using(s, [0, 0]);
 	for (const more of [{ permissionMode: 'plan' }, { address: 'acme/app' }, { repo: 'app' }, { branch: 'work' }, { kind: 'review' }, { timeoutMin: 121 }, { model: '_x' }]) assert.equal((await s.run('x', more)).status, 400, JSON.stringify(more));
+});
+
+const SESSION = 'aaaaaaaa-0000-4000-8000-000000000001', NEXT = 'bbbbbbbb-0000-4000-8000-000000000002';
+
+test('a job goes on in the session it names with the short words alone, and the answer names the session', async t => {
+	const s = await start(t);
+	const { jobId } = (await s.run('whole prompt', { ...REPO, session: { id: SESSION, prompt: 'the faults' } })).json;
+	const { json } = await s.end(jobId), got = JSON.parse(json.result);
+	assert.equal(got.resume, SESSION);
+	assert.match(got.input, /the faults$/);
+	assert.doesNotMatch(got.input, /whole prompt/);
+	assert.deepEqual(json.session, { id: SESSION, resumed: true });
+	// A job that names none says the session it ran in, so the next job can go on in it.
+	const first = await s.end((await s.run('whole prompt', REPO)).json.jobId);
+	assert.deepEqual(first.json.session, { id: NEXT });
+});
+
+test('a session that is gone, or a Pool Shark that cannot go on in one, starts a new session with the whole prompt in the same job', async t => {
+	const s = await start(t);
+	for (const [words, why] of [['gone faults', /No conversation found/], ['old faults', /cannot go on in a session/]]) {
+		const { json } = await s.end((await s.run('whole prompt', { ...REPO, session: { id: SESSION, prompt: words } })).json.jobId), got = JSON.parse(json.result);
+		assert.deepEqual([json.exitCode, got.resume], [0, null], words);
+		assert.match(got.input, /may have worked in this checkout[^]*whole prompt$/);
+		assert.deepEqual([json.session.id, json.session.resumed], [NEXT, false]);
+		assert.match(json.session.why, why);
+	}
+});
+
+test('a fault that is not the session\'s starts no second call, and a malformed session is refused', async t => {
+	const s = await start(t);
+	const { json } = await s.end((await s.run('whole prompt', { ...REPO, session: { id: SESSION, prompt: 'limit faults' } })).json.jobId);
+	assert.notEqual(json.exitCode, 0);
+	assert.match(json.reason, /no room/);
+	for (const session of [null, 'x', {}, { id: SESSION }, { id: '--model', prompt: 'p' }, { id: SESSION, prompt: ' ' }]) assert.equal((await s.run('x', { ...REPO, session })).status, 400, JSON.stringify(session));
+	assert.equal((await s.run('x', { session: { id: SESSION, prompt: 'p' } })).status, 400);
 });
 
 test('maxTokens and textOnly of a call reach Pool Shark; a malformed one is refused; a job with a repository is run as before', async t => {

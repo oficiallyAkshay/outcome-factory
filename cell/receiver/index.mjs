@@ -99,6 +99,19 @@ function spentOf(rec) {
 	const usage = Object.fromEntries(TOKEN_COUNTS.filter(k => Number.isFinite(rec?.[k])).map(k => [k, rec[k]]));
 	return { ...(Object.keys(usage).length ? { usage } : {}), ...(Number.isFinite(rec?.total_cost_usd) ? { cost: rec.total_cost_usd } : {}) };
 }
+const SESSION_RE = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+// The Claude session a job with a repository ran in, for the job that goes on in it. An older Pool Shark names none.
+const sessionOf = rec => (SESSION_RE.test(rec?.session_id ?? '') ? { session: { id: rec.session_id } } : {});
+// A session can end as too long after it worked here, so the new one looks before it starts.
+const AFTER_LOST = 'An earlier session of this job ended before it was done and may have worked in this checkout. Run `git status` and `git log -5` first, keep what is there and do not redo it.\n\n';
+// Why the session a job named cannot go on here, or null. Pool Shark says it (`session_lost`); one that does not know --resume refuses the call.
+function sessionLost(r) {
+	if (r.timedOut || r.aborted) return null;
+	let rec = null;
+	try { rec = JSON.parse(String(r.stdout).trim()); } catch { /* a refused call prints no JSON */ }
+	if (rec?.session_lost === true) return String(rec.reason ?? '') || 'the session is not on this machine';
+	return r.code === 2 && /unknown argument --resume/.test(String(r.stderr)) ? 'the Pool Shark of this machine cannot go on in a session' : null;
+}
 // What the stored answer of a job says of its work; empty when it says nothing.
 const keptOf = body => (body && 'saved' in body ? { saved: body.saved, ...(body.nothing ? { nothing: true } : {}), ...(body.unsaved ? { unsaved: body.unsaved } : {}) } : {});
 const sha256 = text => createHash('sha256').update(String(text)).digest();
@@ -137,6 +150,10 @@ export function bodyError(body, repos) {
 	}
 	if (branch !== undefined && !validBranch(branch)) return refuse(400, 'branch is not a valid branch name');
 	if (permissionMode !== undefined && !(repo !== undefined && MODES.includes(permissionMode))) return refuse(400, `permissionMode needs repo and branch, and is one of ${MODES.join(', ')}`);
+	if (body.session !== undefined) {
+		if (repo === undefined) return refuse(400, 'session needs repo and branch');
+		if (!(body.session && typeof body.session === 'object' && SESSION_RE.test(body.session.id ?? '') && typeof body.session.prompt === 'string' && body.session.prompt.trim())) return refuse(400, 'session must be { id, prompt }: a session id and the words it goes on with');
+	}
 	if (body.fan !== undefined) {
 		if (repo === undefined) return refuse(400, 'fan needs repo and branch');
 		const why = fanFault(body.fan);
@@ -146,14 +163,14 @@ export function bodyError(body, repos) {
 }
 
 /** The `poolshark run` arguments of one job in `dir`; the prompt goes on stdin. Without --cwd Pool Shark runs every job in one shared folder; it refuses --cwd beside --text-only. */
-export function runArgs(body, dir) {
+export function runArgs(body, dir, resume = null) {
 	const args = ['run', '--kind', body.kind, '--json', '--caller', body.caller ?? 'service', '--timeout', String(body.timeoutMin ?? DEFAULT_TIMEOUT_MIN)];
 	if (body.model) args.push('--model', body.model);
 	if (body.repo === undefined) {
 		if (body.maxTokens) args.push('--max-tokens', String(body.maxTokens));
 		if (body.textOnly) return [...args, '--text-only'];
 	}
-	args.push('--cwd', dir, ...(body.permissionMode ? ['--permission-mode', body.permissionMode] : []));
+	args.push('--cwd', dir, ...(resume ? ['--resume', resume] : []), ...(body.permissionMode ? ['--permission-mode', body.permissionMode] : []));
 	return args;
 }
 
@@ -433,13 +450,26 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 					else answer = { jobId: id, lane: null, account: null, exitCode: 1, result: '', reason: outOfTime ? timedOutWords : first.reason };
 				}
 				if (!answer) {
-					const leftMs = fan ? Math.max(60_000, minutes * 60_000 - (now() - began)) : minutes * 60_000;
-					const r = await exec(command[0], [...command.slice(1), ...runArgs(fan ? { ...body, timeoutMin: Math.ceil(leftMs / 60_000) } : body, cwd)], {
-						env: childEnv, cwd, input: `${work?.brief ?? ''}${browserRun?.note ?? ''}${body.prompt}${block ? `\n\n${block}` : ''}`, signal, killGraceMs,
-						timeoutMs: leftMs + TIMEOUT_GRACE_MS,
-					});
+					const main = (prompt, resume) => {
+						const leftMs = fan || went ? Math.max(60_000, minutes * 60_000 - (now() - began)) : minutes * 60_000;
+						return exec(command[0], [...command.slice(1), ...runArgs(fan || went ? { ...body, timeoutMin: Math.ceil(leftMs / 60_000) } : body, cwd, resume)], {
+							env: childEnv, cwd, input: `${work?.brief ?? ''}${browserRun?.note ?? ''}${prompt}${block ? `\n\n${block}` : ''}`, signal, killGraceMs,
+							timeoutMs: leftMs + TIMEOUT_GRACE_MS,
+						});
+					};
+					// The job goes on in the session it names, with that session's own words. A session that cannot go on here (it is gone, it is
+					// too long, or this Pool Shark cannot do it) costs no try: the same job starts a new one with the whole prompt.
+					let went = false, lost = null, r = null;
+					if (body.session) {
+						r = await main(body.session.prompt, body.session.id);
+						went = true;
+						lost = sessionLost(r);
+						if (lost && !signal.aborted) { say(job, `the session could not go on, so a new one starts: ${redact(lost, job.secrets).slice(0, 200)}`); r = null; }
+					}
+					r ??= await main(`${lost ? AFTER_LOST : ''}${body.prompt}`);
 					stoppedMain = r.timedOut || r.aborted;
 					answer = readOutput(id, r, job);
+					if (answer.session && body.session) Object.assign(answer.session, lost ? { resumed: false, why: redact(lost, job.secrets).slice(0, 300) } : { resumed: true });
 					if (fan && answer.exitCode === 0) {
 						const rest = await fan.after(answer.result);
 						if (!rest.ok) Object.assign(answer, { exitCode: 1, reason: outOfTime ? timedOutWords : rest.reason });
@@ -475,7 +505,7 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 		if (!reason && exitCode !== 0) reason = typeof rec?.reason === 'string' ? rec.reason : String(r.stderr).split('\n').filter(Boolean).slice(-5).join(' | ');
 		reason = redact(reason, secrets).slice(0, 600);
 		const model = rec?.model_run ?? rec?.model;
-		return { jobId: id, lane: rec?.lane ?? null, account: rec?.account ?? null, exitCode, result: typeof rec?.result === 'string' ? redact(rec.result, secrets) : '', ...(model ? { model } : {}), ...(address ? {} : spentOf(rec)), ...(reason ? { reason } : {}) };
+		return { jobId: id, lane: rec?.lane ?? null, account: rec?.account ?? null, exitCode, result: typeof rec?.result === 'string' ? redact(rec.result, secrets) : '', ...(model ? { model } : {}), ...(address ? sessionOf(rec) : spentOf(rec)), ...(reason ? { reason } : {}) };
 	}
 
 	// Runs a job to its stored answer. The slot is taken before this is called and freed whatever happens.

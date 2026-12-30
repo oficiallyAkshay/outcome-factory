@@ -56,6 +56,12 @@ To stop every cell at once, run `outcome-factory burst stop`; `outcome-factory b
 | `Dockerfile` | Tools only, without Pool Shark and Spillproof. No key, no private name. Public. |
 | `receiver/` | The receiver, moved from Pool Shark's job service. Pool Shark stays the part that picks the Claude account; a job runs through `poolshark run`. |
 
+## A job that goes on in a session
+
+A job may name an agent session: `session: { id, prompt }` beside `prompt`. The receiver sends `session.prompt` to that session with `poolshark run --resume`. When the session cannot go on, the same job starts a new session with `prompt`. A limit, an outage or a stop is no reason for that: the job ends with it.
+
+The answer holds `session: { id, resumed, why }`: the session the job ran in, whether it is the one the job named, and the reason when it is not. The engine uses it for the working steps of a design run ([parallel design runs](../design/parallel-design-runs.md#one-working-session)). A receiver from before 5.8.0 ignores the field and runs `prompt`.
+
 ## The version rule
 
 - The `cell-image` workflow builds the image once and publishes it as `outcome-factory-cell:<VERSION>`. A published number is never replaced: the pull request gate refuses a change to `cell/` that leaves `VERSION` as the base has it, and a merge that finds its number taken publishes `<VERSION>-<commit>`.

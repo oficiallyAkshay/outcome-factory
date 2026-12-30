@@ -57,7 +57,7 @@ import { buildPack, namesPins, packHome, PACK_MAX } from './pack.mjs';
 import { configReady } from '../../src/sheets.mjs';
 import { carry, sweep, chooseCarried, carriedNote, bringNote, carriedRef, carryTarget, CARRIED } from './carried.mjs';
 import { OPEN_RUN } from '../../src/stage.mjs';
-import { isDesign, ownerWords, roundWords, redrawOf, foundFault, worksOn, judgesOn, workHandover } from '../../src/design-gate.mjs';
+import { isDesign, ownerWords, roundWords, redrawOf, foundFault, worksOn, judgesOn, workHandover, workPlace } from '../../src/design-gate.mjs';
 import { RUN_VAR } from '../../src/run-var.mjs';
 import { planFan, drawNote } from '../../src/design-fan.mjs';
 import { createFan } from '../../cell/receiver/fan.mjs';
@@ -129,6 +129,9 @@ async function relocateClaude() {
   putOnPath(process.env, found);
   return true;
 }
+
+// What a session reads when it goes on in a new job on another machine: the folder it knew went with the last job.
+const NEW_CHECKOUT = '\nThis is a new checkout of the same branch, at the work path above. The folder you worked in before is gone: use the new path for every file.';
 
 // How many times a RESULT line of the wrong shape goes back to its agent session before the run fails, and what the agent reads.
 export const RESULT_RESENDS = 2;
@@ -517,7 +520,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     return step.lands && own > 0 ? Math.max(own, Math.min(LAND_LIMIT_MS, far ? far.timeoutMin * 60_000 : Infinity)) : own;
   };
 
-  async function call(prompt, { dir, step = {}, vars, account, signal, purpose = 'build', images, onAct, onPool, onText, onInit, resume, away, db, ticketId, ticketBody, runId: runName, browserNeed = false, noBrowser = false, helpers, onHelpers } = {}) {
+  async function call(prompt, { dir, step = {}, vars, account, signal, purpose = 'build', images, onAct, onPool, onText, onInit, resume, away, db, ticketId, ticketBody, runId: runName, browserNeed = false, noBrowser = false, helpers, onHelpers, session, onAgentSession } = {}) {
     const set = k => step[k] ?? cfg[k];
     const timeout = limitMs(step), silent = (set('silent') ?? 20 * 60) * 1000;
     prompt = landTo(prompt, { base, remote });
@@ -528,7 +531,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       const address = takesAddress(to.cmd) ? addressOf(cfgAddress) ?? undefined : undefined;
       const picking = !!onPool && isPoolShark(to.cmd);
       if (picking) onPool(true);
-      const text = await remoteCall({ onSession: picking ? () => onPool(false) : undefined, cmd: to.cmd, env: to.env, guarded: !!to.env.CELL_TOKEN && !!away.host, cwd: away.cwd ?? dir, repo: away.repo, address, branch: away.branch, prompt, model: model && model !== FOLLOW_MODEL ? model : undefined, timeoutMs: timeout, timeoutMin: far.timeoutMin, stopWaitMs: far.stopWaitMs, permissionMode: set('permissionMode'), caller: away.caller, host: away.host, needs: away.needs, steps: to.own ? cfg.remoteSlots?.steps !== false : far.steps, signal, onNote: onAct, vars: away.vars, helpers, onHelpers, onBrowserLines: lines => appendRunLines(stateDir, lines) }).catch(e => { throw address && e ? Object.assign(e, { addressed: true }) : e; }).finally(() => { if (picking) onPool(false); });
+      const text = await remoteCall({ onSession: picking ? () => onPool(false) : undefined, cmd: to.cmd, env: to.env, guarded: !!to.env.CELL_TOKEN && !!away.host, cwd: away.cwd ?? dir, repo: away.repo, address, branch: away.branch, prompt, model: model && model !== FOLLOW_MODEL ? model : undefined, timeoutMs: timeout, timeoutMin: far.timeoutMin, stopWaitMs: far.stopWaitMs, permissionMode: set('permissionMode'), caller: away.caller, host: away.host, needs: away.needs, steps: to.own ? cfg.remoteSlots?.steps !== false : far.steps, signal, onNote: onAct, vars: away.vars, helpers, onHelpers, session: session && { ...session, prompt: landTo(session.prompt, { base, remote }) }, onAgentSession, onBrowserLines: lines => appendRunLines(stateDir, lines) }).catch(e => { throw address && e ? Object.assign(e, { addressed: true }) : e; }).finally(() => { if (picking) onPool(false); });
       return { text, raw: text };
     }
     const deny = !denyOn || denyOn();
@@ -881,8 +884,8 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
           onInit: db && runId && ticket?.id && !away ? ({ sessionId }) => { try { recordSession(db, { ticket: ticket.id, run: runId, step: step.id ?? '', sessionId, machine: hostname(), account: account?.name ?? null, folder: dir ?? own ?? null }); } catch {} } : undefined };
         // An answer the engine refused goes back to the session that gave it (resume): only the reasons, nothing redone. A session
         // that is gone (another account, a cleaned folder) never starts, and the step starts fresh with the whole prompt.
-        // The step on the other machine: a fresh session there each time (its checkout does not outlive the job, so no session is
-        // resumed). A job that was not taken frees the run's place and holds new placements there for a while; the engine then
+        // The step on the other machine: its checkout does not outlive the job, and only a design step goes on in a session there (the
+        // working session, when that machine holds it). A job that was not taken frees the run's place and holds new placements there for a while; the engine then
         // places the run again, there or in a free local cell. Whatever the job pushed comes into the worktree, also after a fault.
         // The pictures it pushed as a last commit come into the run's folder, and that commit leaves the branch (farSync). A fetch or
         // push that fails then keeps the answer, so the next try brings the branch back again and does not redo the step.
@@ -914,9 +917,9 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
           try { db.noteAct(runId, `The job receiver of this machine did not finish the step: ${why}`); } catch {}
         };
         // `again`: the step goes there once more for the commit a build left out (below).
-        const farStep = async (again = false) => {
+        const farStep = async (again = false, last = null) => {
           const was = db.kvJson(kept);
-          let got = was ? { text: was.text, raw: was.text } : null, before = was?.before ?? null;
+          let got = was ? { text: was.text, raw: was.text, session: was.session } : null, before = was?.before ?? null;
           if (was?.helpers) helperList = was.helpers;
           // The step's tries that got no answer (exit 5): their count, and the job the last one left there. A new request is one the
           // job runner has not answered: its text names the run and, after a try with no answer, the next try.
@@ -936,9 +939,16 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
             const attachedCarried = carried?.ref && !away.bare ? carried.paths.filter(p => p.startsWith(`${ATTACHED}/`)) : [];
             // A helper that mends a screen first brings in that screen's files and the shared style, which this checkout lacks.
             const brings = id => (carried?.ref && !away.bare ? bringNote(carried.ref, carried.paths, carryAt, id, plan.nodes.find(n => n.id === id)?.bring) : '');
-            freshStart();
+            // A design step goes on in the run's working session when this machine holds it. The whole prompt goes along: the machine starts a
+            // new session with it when that one is gone, and says so in the answer.
+            const goes = !works ? null : again ? last : to && heldAt === spot ? to : null;
+            if (!goes) freshStart();
+            let ran = null; // the session the job ran in
             const helpers = fan && { ...fan, nodes: fan.nodes.map(n => ({ ...n, prompt: `${n.prompt}${attachedCarried.length ? carriedNote(carried.ref, attachedCarried, carryAt) : ''}${brings(n.id)}` })) };
-            try { got = await call(`${sent}${standing}${pack?.text ?? ''}${notes?.how === 'in prompt' && away && !away.bare ? notes.text : ''}${carried?.ref && away && !away.bare ? carriedNote(carried.ref, carried.paths, carryAt, pick.left, plan?.skip) : ''}${cfg.factsText?.(step.facts, { db, ticket: ticket?.id, settings: { remoteSlots: far, burst: cfg.burst, model: cfg.model, models: cfg.models, promptBudget: cfg.promptBudget } }) ?? ''}\nThis request: run ${runId}${lost?.n ? `, try ${lost.n + 1}` : ''}.${away.bare ? homeNote(needsNote(seen, kindAt)) : remoteNote(away.branch, jobMinutes(limitMs(step), far.timeoutMin), needsNote(seen, kindAt), fan ? HELPER_PICTURES : undefined)}${again ? commitNote(away.branch) : ''}`, { ...opts, ...(helpers && { helpers, onHelpers: list => { helperList = JSON.parse(mask(JSON.stringify(list))); } }) }); if (away.via) { db.kvDelete(RECEIVER_DOWN); healed(db, 'receiver'); } else farWorked(db, runId); db.kvDelete(`${LEFT}${runId}`); db.kvDelete(noAnswer); if (ticket?.id && db?.kv) db.kvDelete(`${PUSHFAULTS}${ticket.id}`); if (away.host) cellJob(db, runId, false); else if (!away.via) farUp(db); }
+            const files = `${pack?.text ?? ''}${notes?.how === 'in prompt' && away && !away.bare ? notes.text : ''}`, brought = carried?.ref && away && !away.bare ? carriedNote(carried.ref, carried.paths, carryAt, pick.left, plan?.skip) : '';
+            const end = `${cfg.factsText?.(step.facts, { db, ticket: ticket?.id, settings: { remoteSlots: far, burst: cfg.burst, model: cfg.model, models: cfg.models, promptBudget: cfg.promptBudget } }) ?? ''}\nThis request: run ${runId}${lost?.n ? `, try ${lost.n + 1}` : ''}.${away.bare ? homeNote(needsNote(seen, kindAt)) : remoteNote(away.branch, jobMinutes(limitMs(step), far.timeoutMin), needsNote(seen, kindAt), fan ? HELPER_PICTURES : undefined)}${again ? commitNote(away.branch) : ''}`;
+            const session = goes && { id: goes, prompt: `${again ? '' : resume ? goesOnWith('') : `${sent}${files}`}${NEW_CHECKOUT}${brought}${end}` };
+            try { got = await call(`${sent}${standing}${files}${brought}${end}`, { ...opts, ...(works && { onAgentSession: s => { ran = s; } }), ...(session && { session }), ...(helpers && { helpers, onHelpers: list => { helperList = JSON.parse(mask(JSON.stringify(list))); } }) }); if (away.via) { db.kvDelete(RECEIVER_DOWN); healed(db, 'receiver'); } else farWorked(db, runId); db.kvDelete(`${LEFT}${runId}`); db.kvDelete(noAnswer); if (ticket?.id && db?.kv) db.kvDelete(`${PUSHFAULTS}${ticket.id}`); if (away.host) cellJob(db, runId, false); else if (!away.via) farUp(db); }
             catch (e) {
               // The stop is recorded first: the entry of the stop, the hold of the ticket's next step and the cell's wait read it.
               if (e?.stopping && ticket?.id && db?.kv) remoteStopped(db, { run: runId, ticket: ticket.id, e, minutes: jobMinutes(limitMs(step), far.timeoutMin), startedAt, branch: away.branch, before, bare: !!away.bare, cell: away.via ?? (away.host ? cellIdOf(at) : null) });
@@ -1018,6 +1028,8 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
               if (stopped) cellStopped(db, runId, 'its job was stopped here and may still run there');
               throw e;
             }
+            if (ran?.id) got.session = ran.id;
+            if (goes && !ran?.resumed) { gone = ran ? `the session did not start: ${String(ran.why ?? 'no reason given').slice(0, 300)}` : 'the job service there does not go on in a session'; freshStart(); }
           }
           // A job that finished after its saver ran pushed its own commits on top of the saver's: that commit leaves the branch here
           // too, and the commit the agent names is read as the one that now stands for it (farHeld).
@@ -1025,16 +1037,16 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
             try { await farSync(dir, away.branch); took = await dropAndRecord(db, ticket?.id, farRun, dir, before, { remote: remote ?? 'origin', branch: away.branch, limiter }).catch(() => null); }
             catch (e) {
               if (e?.kind === 'fatal') { db.kvDelete(kept); throw e; }
-              db.kvJson(kept, { text: got.text, before, ...(helperList && { helpers: helperList }) });
+              db.kvJson(kept, { text: got.text, before, ...(got.session && { session: got.session }), ...(helperList && { helpers: helperList }) });
               if (e?.retryAt) throw e; // a turn of the write limiter names its own time and words: a wait of this run, no fault that holds the others
               throw Object.assign(new Error(`the work of the step on the other machine did not come back: ${String(e?.message ?? e).slice(0, 300)}`), { kind: 'transient', transfer: true });
             }
             moved = was && !('before' in was) ? was.moved ?? null : String(await farGit(dir, 'rev-parse', 'HEAD')).trim() !== before;
           }
           db.kvDelete(kept);
-          // A build that left the commit field out, and whose branch did not move, goes back once for it before the step fails. No
-          // session outlives a job there, so the step is sent again with the reason: it names its commit, or `null` for none.
-          if (!again && moved === false && unnamed(got.text)) return farStep(true);
+          // A build that left the commit field out, and whose branch did not move, goes back once for it before the step fails. The
+          // checkout does not outlive a job there, so the step is sent again with the reason: it names its commit, or `null` for none.
+          if (!again && moved === false && unnamed(got.text)) return farStep(true, got.session);
           return got;
         };
         // Started here, the helpers run once, in the run's folder, right before the first call that needs them; a failed one that was needed
@@ -1090,12 +1102,16 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
           gone = `the session did not start: ${gone.slice(0, 300)}`;
           return null;
         };
-        if (to && !away && spec.resume) {
+        // The words a session goes on with after a send-back or an answer: the new lines alone.
+        const goesOnWith = made => `${sendBackPrompt(instructions, { goesOn, ...(works && { step: step.id }) })}${goesOn && landing && !instructions.some(t => String(t).includes(landing)) ? `\n${landing}` : ''}${drawing && `\n${drawing}`}${made}`;
+        // The machine this step runs on and the one that holds the working session, by name; null for this one.
+        const spot = away ? machineOf(away, cellIdOf(at)) : null, heldAt = works && to ? workPlace(db, ticket.id, runId) : null;
+        if (to && !away && spec.resume && heldAt === null) {
           // Begun there before a restart: its helpers ended before it began, and it holds their answers.
           const again = works && db.entries(ticket.id, 'session').some(e => e.body.run === runId && e.body.step === step.id && e.body.sessionId === to && db.entrySeq(e.key) > since);
           const made = again ? '' : await helped();
           // A step that goes on in an earlier step's session (follows) sends its whole prompt there; a session that is gone starts fresh.
-          said = await goOn(resume ? `${sendBackPrompt(instructions, { goesOn, ...(works && { step: step.id }) })}${goesOn && landing && !instructions.some(t => String(t).includes(landing)) ? `\n${landing}` : ''}${drawing && `\n${drawing}`}${made}`
+          said = await goOn(resume ? goesOnWith(made)
             : `${sent}${placeNote}${made}${again ? '\nYou began this step in this session before. Keep what is right and go on from there.' : ''}`);
         }
         // A working step that starts a new session after all is told where the work stands, and a `resumed` entry says why it is new.
@@ -1104,7 +1120,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
         const freshStart = () => {
           if (noted || !anew || !db || !runId || !ticket?.id) return;
           noted = true;
-          writeResumed(db, ticket.id, runId, { saved: was?.key ?? null, handover: standing.trim(), how: 'new session', session: to, why: away ? 'the step runs on another machine' : gone ?? (spec.resume ? 'the run has no working session yet' : 'the agent preset has no resume flag') });
+          writeResumed(db, ticket.id, runId, { saved: was?.key ?? null, handover: standing.trim(), how: 'new session', session: to, why: to && heldAt !== spot ? `the session is on another machine: ${heldAt ?? 'the engine\'s own'}` : gone ?? (spec.resume || away ? 'the run has no working session yet' : 'the agent preset has no resume flag') });
         };
         // The count (src/stops-cold.mjs) sees a cut session of the stopped run on its machine at any step: a start that cannot go on in it says why.
         if (!cutAt && !said && db && runId && ticket?.id && was?.run) {
@@ -1156,7 +1172,8 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
           earlierTexts.unshift(...assistantTexts(said.raw));
           const text = mask(said.text), raw = mask(said.raw), stream = said.stream && { ...said.stream, result: mask(said.stream.result) };
           if (db && runId) db.recordInputs(runId, step.id ?? '', { transcript: String(raw).slice(-256 * 1024) }); // the end holds the result; the proof entry holds cost and usage
-          proof = undefined;
+          // A design step on another machine: the session it answered from and the machine that holds it, for the next step there.
+          proof = said.session ? { run: runId ?? null, step: step.id ?? null, agent: preset, isError: false, sessionId: said.session, place: spot } : undefined;
           if (stream) {
             const { result, isError, apiStatus, apiError, ...rest } = stream;
             proof = { run: runId ?? null, step: step.id ?? null, agent: preset, isError, ...rest };
