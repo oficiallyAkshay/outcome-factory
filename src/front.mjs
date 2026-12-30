@@ -45,7 +45,7 @@ const RUNNING_PREVIEW = /"preview":\{[^{}]*"state":/;
 const MAX_TICKETS = 40;
 // A read waits at most READ_MS for the reader thread, and a ticket read whose kept answer is older than the last save waits at most
 // FRESH_MS for the helper's newer one. After that the engine is asked, and the read waits for it (SILENT_MS at most).
-const READ_MS = 1500, FRESH_MS = 400;
+const READ_MS = 4000, FRESH_MS = 400;
 // The engine is away when its socket takes no call, or when it took one and said nothing for SILENT_MS. Busy is not away: its one thread
 // is held for seconds at a time on a large board, and a call waits and is answered then. With 2 s for the probe and 5 s for a call, a
 // freeze of 2.6 s refused 31 reads at once and the window said "Not answering" (live 2026-12-30).
@@ -324,7 +324,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
         // A kept ticket answer that is not older than the last save is sent as it is; any other read of a ticket goes to the reader thread.
         if (req.method === 'GET' && owner && one && slots.some(x => x.up) && !(!proxied && kept.get(req.url)?.change >= saved && !kept.get(req.url).body.includes('"preview"'))) return void viaReader(req, res, later ?? (() => keptRead(req, res, req.url, true)), 'reader', true);
         // The slow reads: the reader thread answers whenever it is up; the kept answer or the engine only when it is not or did not.
-        if (req.method === 'GET' && owner && slots.some(x => x.up) && READER_LISTS.test(p)) return void viaReader(req, res, later ?? (() => keptRead(req, res, req.url, false)), 'reader');
+        if (req.method === 'GET' && owner && slots.some(x => x.up) && READER_LISTS.test(p)) return void viaReader(req, res, later ?? (() => (kept.has(req.url) ? keptRead(req, res, req.url, false) : pass(req, res))), 'reader'); // the engine answers this one read: a kept copy would have it work the route out again after each change
         // The ticket list through a proxy: the reader thread (the front's copy was made for a read with no proxy, and its headers are that read's).
         // A read with no proxy keeps the front's ready copy: a page the front does not hold yet is kept from the engine, never worked out by the reader each time.
         if (req.method === 'GET' && owner && p === '/api/tickets' && proxied && slots.some(x => x.up)) return void viaReader(req, res, later, 'reader');

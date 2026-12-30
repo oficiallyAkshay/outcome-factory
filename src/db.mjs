@@ -1039,7 +1039,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
   let view, proofEvents;
   const dropView = () => {
     proofEvents = { to: 0, list: [] };
-    view = { at: null, tabs: new Map(), rows: new Map(), memo: new Map(), n: 0, parts: Object.assign(new Map(), { all: 0 }), book: new Map(), size: 0, change: null, last: null, derived: new Map() };
+    view = { at: null, tabs: new Map(), rows: new Map(), memo: new Map(), n: 0, parts: Object.assign(new Map(), { all: 0 }), book: new Map(), keyed: new Map(), size: 0, change: null, last: null, derived: new Map() };
     ticketsCache = null; wrote = true;
   };
   dropView();
@@ -1057,7 +1057,8 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
   };
   const dropEntries = moved => {
     const rows = addedEntries(moved);
-    if (!rows) { view.parts.all++; view.book.clear(); view.size = 0; return; }
+    if (!rows) { view.parts.all++; view.book.clear(); view.keyed.clear(); view.size = 0; return; }
+    for (const p of view.keyed.keys()) if (rows.some(r => r.key.startsWith(p))) view.keyed.delete(p);
     for (const r of rows) {
       for (const d of [`entries:${r.kind}`, `entries#${r.key.split(':')[0]}`]) view.parts.set(d, (view.parts.get(d) ?? 0) + 1);
       const kinds = view.book.get(r.ticket);
@@ -1069,7 +1070,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     const was = view.tabs;
     view.tabs = new Map(stampRows.all().map(r => [r.tbl, r.n]));
     if (view.tabs.get('entries') !== was.get('entries')) dropEntries(view.tabs.get('entries') - (was.get('entries') ?? 0));
-    if (view.tabs.get('question_views') !== was.get('question_views')) { view.book.clear(); view.size = 0; }
+    if (view.tabs.get('question_views') !== was.get('question_views')) { view.book.clear(); view.keyed.clear(); view.size = 0; }
     for (const [k, e] of view.rows) if (sigOf(e.deps) !== e.sig) { view.n -= e.rows.size; view.rows.delete(k); }
     for (const [k, e] of view.memo) if (sigOf(e.deps) !== e.sig) view.memo.delete(k);
   };
@@ -1107,11 +1108,12 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
   };
   const [entriesAll, entriesKind] = ['', 'AND kind=?'].map(w => db.prepare(`SELECT * FROM entries WHERE ticket=? ${w} ORDER BY at, rowid`));
   const entriesSt = kind => (kind ? entriesKind : entriesAll);
-  // The entries whose key starts with the prefix, as stored: kept until an entry with the same first part of the key is written.
+  // The entries whose key starts with the prefix, as stored: kept until an entry whose key starts with it is written (dropEntries). Kept by the
+  // first part of the key alone, one new proof reading had the readings of every outcome read again: over a second on a live board (2026-12-30).
   const keyedRows = prefix => {
-    const at = prefix.indexOf(':'), part = at < 0 ? 'entries' : `entries#${prefix.slice(0, at)}`;
-    const m = memo(`keyed:${part}`, [part], () => new Map());
-    if (m.size > 500) m.clear();
+    fresh();
+    const m = view.keyed;
+    if (m.size > 2000) m.clear();
     if (!m.has(prefix)) m.set(prefix, keyedSt.all(prefix, `${prefix}\uffff`));
     return m.get(prefix);
   };
@@ -2028,6 +2030,9 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     event: key => { const r = st('SELECT * FROM events WHERE key=?').get(key); return r && { ...r, payload: JSON.parse(r.payload) }; },
     // The number of the newest event: events are only added, so it moves with each one.
     newestEvent: () => newestEvent.get().id ?? 0,
+    // The tickets of the events after that number that eventsOf reads: every other event (a run's, a ticket's own copy) moves no proof.
+    proofEventsAfter: id => new Set(st(`SELECT DISTINCT ticket FROM events WHERE rowid > ? AND ((type IN (${PROOF_TYPES}) AND NOT (type='pr.merged' AND source='engine'))
+      OR (type='ticket.upsert' AND json_extract(payload,'$.intent')='closed'))`).all(id).map(r => r.ticket)),
     // The stored events a proof can wait for, of these tickets (null: of every ticket), that arrived after `since`, oldest first (src/proof-schedule.mjs).
     eventsOf(tickets, since = -Infinity) {
       const want = tickets && new Set(tickets);
