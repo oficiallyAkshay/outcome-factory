@@ -96,6 +96,9 @@ function seed(db) {
   db.upsertTicket(T(db, 'TRIAL-B1', { parent: 'TRIAL-G2', outcome: 'TRIAL-G2' }));
 }
 
+// The machine's own readings (processor, free memory, programs) change between two reads: the replay holds them still, so the meters route compares what the board says and not the weather of the machine.
+const STILL_MACHINE = { read: async () => ({ host: { cores: 1 }, cpu: { busy: 0 }, load: { one: 0, five: 0, fifteen: 0 }, memory: { total: 1, free: 1 }, disk: null }), remote: async () => null, configure() {} };
+
 const get = (opts, path) => new Promise((ok, no) => {
   const req = request({ ...opts, path, method: 'GET', headers: { host: '127.0.0.1', authorization: 'Bearer trial', 'accept-encoding': 'identity' } }, res => {
     const parts = [];
@@ -107,12 +110,12 @@ const get = (opts, path) => new Promise((ok, no) => {
 });
 
 // `serve(copyFile, lanes)` gives { db, sock, port, lanes, close }: the real API on a socket and the front process in front of it.
-async function serveCopy(file, lanes) {
+export async function serveCopy(file, lanes) {
   const db = open(file, { log: () => {} });
   db.raw.exec('PRAGMA mmap_size=0'); // the copy is read through the page cache: a mapped file would count its pages in the 1 GB the trial may hold
   seed(db);
   // a socket path must stay under 104 bytes on a Mac, so it sits in a short folder
-  const sockDir = mkdtempSync('/tmp/oftr-'), sock = join(sockDir, 's'), api = createApi(db, { lanes, slots: 2, stream: { catchupMs: 50 }, token: 'trial' });
+  const sockDir = mkdtempSync('/tmp/oftr-'), sock = join(sockDir, 's'), api = createApi(db, { lanes, slots: 2, stream: { catchupMs: 50 }, token: 'trial', machine: STILL_MACHINE });
   await new Promise(r => api.listen(sock, r));
   const front = createFront({ socket: sock, token: 'trial', db: file, everyMs: 20, minGapMs: 0, sampleMs: 0, slowGapMs: 0, log: () => {} });
   await new Promise(r => front.listen(0, '127.0.0.1', r));
