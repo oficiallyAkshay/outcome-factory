@@ -14,7 +14,8 @@ import { Registry, ENGINE } from './tab-owners.mjs';
 import { sleep } from './time.mjs';
 import { startRelay, DESKTOP } from './tab-relay.mjs';
 import { startGuard } from './write-guard.mjs';
-import { ChangeCounts, keepCookie } from './write-block.mjs';
+import { ChangeCounts, keepCookie, idFrom } from './write-block.mjs';
+import { OwnItems } from './own-item.mjs';
 import { startPlant, plantPolicy, runPlant, nextRoute } from './write-plant.mjs';
 import { alive } from './proc-start.mjs';
 
@@ -52,12 +53,14 @@ export async function startKeeper({ ws, http, record = null, chromePid = null, d
   const policies = new Map(); // runId -> { ticket, apps, engine, changes, refusedSites }
   const counts = new ChangeCounts(), refused = new Map(); // runId -> [text]
   const debugPort = Number(new URL(http).port);
+  const own = new OwnItems({ file: dir ? join(dir, 'own-items.json') : null }), madeNow = new Set(); // `runId|app` of each own item a run began to make
+  let removal = null; // while an item is removed: { policy }
   let plant = null; // while a planted look runs: { policy, refusals: [text] }
   const basePolicy = { debugPorts: [debugPort] };
   const policyFor = runId => {
-    if (!runId || runId === ENGINE) return plant ? plant.policy : basePolicy;
+    if (!runId || runId === ENGINE) return removal ? removal.policy : plant ? plant.policy : basePolicy;
     const p = policies.get(runId) ?? {};
-    return { ...p, debugPorts: [debugPort], used: i => counts.get(p.ticket ?? runId, i) };
+    return { ...p, debugPorts: [debugPort], own: app => ({ made: madeNow.has(`${runId}|${app}`), id: own.of(runId, app).id }), used: i => counts.get(p.ticket ?? runId, i) };
   };
   let guardFault = null;
   const guard = await startGuard(link, {
@@ -67,9 +70,28 @@ export async function startKeeper({ ws, http, record = null, chromePid = null, d
       const list = refused.get(runId) ?? refused.set(runId, []).get(runId);
       if (!list.includes(text)) list.push(text);
     },
-    onSent: ({ runId, change }) => { const p = policies.get(runId); counts.take(p?.ticket ?? runId, change); },
+    onMade: ({ runId, app, body }) => {
+      const p = policies.get(runId), item = p?.apps?.[app]?.ownItem, id = item ? idFrom(body, item.idField ?? 'id') : null;
+      if (id) own.record({ runId, app, id, address: p.apps[app].address ?? null, remove: item.remove ?? null });
+    },
+    onSent: ({ runId, change, own: what, app }) => {
+      if (what === 'make') { madeNow.add(`${runId}|${app}`); return; } const p = policies.get(runId); counts.take(p?.ticket ?? runId, change); },
     onFault: text => { guardFault = text; setImmediate(() => stop()); },
   });
+  // Removes one item the engine made: the request goes out from a tab of the app, which has its login, under a rule that names that one request.
+  const removeOne = async e => {
+    if (!e.address) return null;
+    const host = new URL(e.address).host;
+    removal = { policy: { debugPorts: [debugPort], apps: { [e.app]: { hosts: [host] } }, changes: [{ app: e.app, method: e.method, path: e.path, times: 1 }], used: () => 0 } };
+    let targetId = null;
+    try {
+      ({ targetId } = await guard.open(e.address, id => registry.claim(id, ENGINE)));
+      await sleep(500);
+      const { sessionId } = await link.send('Target.attachToTarget', { targetId, flatten: true });
+      const r = await link.send('Runtime.evaluate', { expression: `fetch(${JSON.stringify(e.path)}, { method: ${JSON.stringify(e.method)}, credentials: 'include' }).then(r => r.status)`, awaitPromise: true, returnByValue: true }, sessionId);
+      return r?.result?.value ?? null;
+    } finally { removal = null; if (targetId) { try { await link.send('Target.closeTarget', { targetId }); } catch {} registry.forget(targetId); } }
+  };
   const pages = async () => (await (await fetchImpl(`${http}/json/list`)).json()).filter(t => t.type === 'page');
   for (const t of await pages()) registry.claim(t.id, ENGINE); // a tab the browser opened itself belongs to the engine's own look
   const relay = await startRelay({
@@ -111,15 +133,18 @@ export async function startKeeper({ ws, http, record = null, chromePid = null, d
     async end({ runId }) {
       const hosts = [...(seen.get(runId)?.keys() ?? [])], urls = [...(seen.get(runId)?.values() ?? [])];
       const mine = registry.mineOf(runId);
-      registry.end(runId); for (const [k, r] of keys) if (r === runId) keys.delete(k);
+      registry.end(runId); for (const k of [...madeNow]) if (k.startsWith(`${runId}|`)) madeNow.delete(k);
+      const made = await own.sweep(removeOne, { only: [runId] }).catch(() => ({ removed: 0 }));
+      for (const [k, r] of keys) if (r === runId) keys.delete(k);
       const left = await shut(mine);
       seen.delete(runId);
       let files = 0;
       if (downloads) { removeInside(downloads, join(downloads, runId)); files = filesIn(downloads, join(downloads, runId)); }
-      return { ok: true, tabsLeft: left, filesLeft: files, hosts, urls };
+      return { ok: true, tabsLeft: left, filesLeft: files, hosts, urls, ownRemoved: made.removed };
     },
     // Every tab whose run is not running (a run that crashed): closed at the next look.
     async sweep() {
+      await own.sweep(removeOne, { running: [...keys.values()] }).catch(() => {}); // an item left by a run that died
       const orphans = [...registry.tabs].filter(([, r]) => !registry.running(r)).map(([t]) => t);
       const left = await shut(orphans);
       for (const r of new Set([...registry.tabs.values()])) if (!registry.running(r) && !registry.mineOf(r).length) seen.delete(r);

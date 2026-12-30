@@ -15,8 +15,8 @@ const b64 = text => Buffer.from(text).toString('base64');
 
 // `link`: the keeper's connection (src/cdp-link.mjs). `policyFor(runId)`: the rules of that run (a tab with no run gets `policyFor(null)`).
 // `runOf(targetId)`: the run that owns a tab. `onRefuse({ runId, text, decision })` and `onSent({ runId, change })` are told as they happen;
-// `onFault(text)` when the guard itself cannot hold (the keeper ends the browser).
-export async function startGuard(link, { policyFor, runOf = () => null, onRefuse = () => {}, onSent = () => {}, onFault = () => {} } = {}) {
+// `onMade({ runId, app, body })` when the request that makes a run's own item was answered; `onFault(text)` when the guard itself cannot hold (the keeper ends the browser).
+export async function startGuard(link, { policyFor, runOf = () => null, onRefuse = () => {}, onSent = () => {}, onMade = () => {}, onFault = () => {} } = {}) {
   const owner = new Map(); // sessionId -> { targetId, runId }
   const ready = new Map(); // targetId -> { sid, done }: the guard's session of a tab and the promise that its setup is complete
   const settle = async (sid, params) => { try { await link.send('Runtime.runIfWaitingForDebugger', {}, sid); } catch {} void params; };
@@ -85,6 +85,18 @@ export async function startGuard(link, { policyFor, runOf = () => null, onRefuse
     }
   }
 
+  // The answer of a request that makes a run's own item: its network id is kept, and the body is read once the answer is complete.
+  const making = new Map(); // networkId -> { runId, app, sid }
+  link.on('Network.loadingFinished', async (p, sid) => {
+    const m = making.get(p?.requestId);
+    if (!m) return;
+    making.delete(p.requestId);
+    try {
+      const { body, base64Encoded } = await link.send('Network.getResponseBody', { requestId: p.requestId }, sid);
+      onMade({ runId: m.runId, app: m.app, body: base64Encoded ? Buffer.from(body, 'base64').toString('utf8') : body });
+    } catch {}
+  });
+
   link.on('Fetch.requestPaused', async (p, sid) => {
     const o = owner.get(sid) ?? { runId: null };
     if (p.responseStatusCode != null || p.responseErrorReason) return answerResponse(p, sid, owner.get(sid));
@@ -93,8 +105,14 @@ export async function startGuard(link, { policyFor, runOf = () => null, onRefuse
     const policy = policyFor(o.runId);
     const d = decide({ method: p.request?.method, url: p.request?.url }, policy);
     try {
-      if (d.allow) {
+      if (d.pretend) {
+        // A change the settings pretend never leaves: it gets the answer the settings give.
+        const body = typeof d.pretend.body === 'string' ? d.pretend.body : JSON.stringify(d.pretend.body);
+        await link.send('Fetch.fulfillRequest', { requestId: p.requestId, responseCode: d.pretend.status, responseHeaders: [{ name: 'content-type', value: 'application/json' }, { name: 'access-control-allow-origin', value: p.request?.headers?.Origin ?? '*' }, { name: 'access-control-allow-credentials', value: 'true' }], body: b64(body) }, sid);
+      } else if (d.allow) {
+        if (d.own === 'make' && p.networkId) making.set(p.networkId, { runId: o.runId, app: d.app, sid });
         if (d.change != null) onSent({ runId: o.runId, change: d.change, decision: d });
+        if (d.own === 'make') onSent({ runId: o.runId, own: 'make', app: d.app, decision: d });
         await link.send('Fetch.continueRequest', { requestId: p.requestId }, sid);
       } else {
         const text = refusalText(d);

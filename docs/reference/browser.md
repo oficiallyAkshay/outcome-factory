@@ -42,6 +42,29 @@ A page that asks for a sign-in anyway ends the run blocked with the app's name. 
 
 A change to a live app works only when the ticket names it. The keeper's guard holds every request of every tab, pop-up, frame and service worker of the worker browser at the browser's network layer, and lets only these out: GET, HEAD and OPTIONS; pages on this machine (`127.0.0.1`, `localhost`) except the engine's own port and any address the settings give to an app; addresses an app lists in `reads` or `keepAlive`; and a change the ticket's browser block names (`app`, `method`, `path`, `*` for one part of a path) while its `times` is not used up. `times` is counted for the ticket, so a step that starts again never sends a change twice. The browser's debugging port is refused for every request. A web socket is refused unless the app sets `wsReads`. Sites of banks, brokers, crypto, payment companies and tax offices are refused for every request and cannot be named on a ticket: the engine ships a short list and `refusedSites` in the settings only adds to it, and the cookie import leaves their cookies out. A refused request gets a 403 whose text names the method and address (never a query, body or cookie), and is written once on the ticket. A GET that changes data cannot be told from a read: the sign-out addresses are the one named case. A web socket is refused from a page's first script, a frame, a pop-up and a dedicated or service worker alike: the guard's script goes into each document with its response and into each worker before its first line, and the browser's blocked-address list is the second wall. One ticket at a time may hold changes for an app: a ticket whose browser block names `changes` for an app waits, as for any blocker, while another open run belongs to a ticket that names changes for the same app, and its card says which ticket it waits for. A ticket that only reads never waits for this. At each start of the browser, and at each hourly look, the keeper plants one change on a page of its own under a made-up app name, on a route that changes each time (click, form, pop-up, frame, service worker, beacon, web socket, web socket from a worker, refused site); if it arrives, or the guard did not see it, the browser is ended and no run gets a tab. The result is `guard` and `route` in `browser-starts.jsonl`.
 
+## An item of the run's own, and pretended changes
+
+Two settings of an app let an audit press the controls of a live page without a change to anything real. `*` in a ticket's browser block stands for any id, so they are the way for a run to save its own draft without opening every real post.
+
+```json
+"apps": { "example": {
+  "ownItem": {
+    "make": { "method": "POST", "path": "/api/copy" },
+    "idField": "item.id",
+    "changes": [{ "method": "PATCH", "path": "/api/items/{id}" }],
+    "remove": { "method": "DELETE", "path": "/api/items/{id}" }
+  },
+  "pretend": [{ "method": "POST", "path": "/api/items/*/schedule", "status": 200, "body": "{\"ok\":true}" }],
+  "designDefaults": { "browser": true, "ownerReview": "no" }
+} }
+```
+
+- `ownItem.make` is the one request that makes a copy. It goes out once for each run. The guard keeps the id from the answer's field `idField` (a dotted name; a plain id of letters, digits and `_ . : -` only) in the keeper's own file `own-items.json`.
+- `ownItem.changes` are the changes allowed on that id. `{id}` stands for the id the run made, and for no other. The same change to another id, and any change not listed, stays refused.
+- `ownItem.remove` takes the item away. The engine sends it through the signed-in browser when the run ends, and at the next run for an item a run that died left. It removes only ids it kept itself, never an item of yours. A removal that fails stays kept for the next time.
+- `pretend` lists changes that never leave the browser. Each gets the `status` and `body` the settings give, so a control such as Schedule can be pressed and nothing real moves.
+- `designDefaults` gives a design audit of the app its browser need (`browser: true`) and its `Owner review` (`yes` or `no`). A ticket that says only "Run a FULL design audit on <app>" then needs no more text. A browser block or an `Owner review:` line on the ticket wins.
+
 ## Clean-up
 
 The engine closes the tabs that runs leave open. It looks once a minute, and only at pages on `localhost`, `127.0.0.1` or `[::1]` and at the tabs of finished runs. The browser's own pages and the last page stay. The engine ends only a browser it started: once no run has used it for 30 minutes, and when it stops (an update restart hands jobs over and keeps it). A browser that does not start is a retried fault with the alarm `engine:browser`; no question reaches you for it.

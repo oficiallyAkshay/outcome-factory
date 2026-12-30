@@ -437,7 +437,7 @@ export function routedAgent(repos, cfg, { browserDeps, stateDir } = {}) {
     branchPrefix: cfg.branchPrefix,
     remote: cfg.remote, // the remote and base branch the design review and the landing read (adapters/agent/cli.mjs)
     base: cfg.base,
-    get remoteSlots() { return far && { ...reachOf(far, repos, cfg.burst), jobNeeds }; }, // read at each use: a reload of the repositories counts at once
+    get remoteSlots() { return far && { ...reachOf(far, repos, cfg.burst), jobNeeds, ...(cfg.browser?.apps && { browserApps: cfg.browser.apps }) }; }, // read at each use: a reload of the repositories counts at once
     setRunbooks: books => { jobNeeds = jobNeedsOf(books); }, // the needs of each job's steps (src/needs.mjs)
     // A reload that changes adapters.agent.remoteSlots (slots, repos, home): placement reads the new settings at once, and each
     // repository's agent is made anew at its next step. A run already on the other machine keeps its place: a lower count stops
