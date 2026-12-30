@@ -151,6 +151,7 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts, kernel, job
     ...(cfg.web && { web: cfg.web }), // the app page it serves: the close step of page work checks it (src/page-source.mjs)
     ...(cfg.designMethod && { designMethod: cfg.designMethod }), // the design method a board requires (src/design-method.mjs)
     agentBase: a.agent?.base, agentRemote: a.agent?.remote,
+    ...(a.agent?.browser?.apps && { browserSettings: a.agent.browser.apps }), // the apps' design defaults (src/design-defaults.mjs)
     ...(cfg.updaters?.length && { updaters: cfg.updaters }),
   };
   const out = screened(adapters, { screen: rules.screen, db, names: openNames });
