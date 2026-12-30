@@ -161,6 +161,7 @@ test("the helpers of a change copy today's saved page and invent no style", () =
 });
 
 test('the review of a change faults a drawing that is not the real screen', () => {
+  for (const f of ['design-review.md', 'design-final.md']) assert.match(readFileSync(join(TPL, 'index', f), 'utf8'), /a fault that today's saved page has too, in a part the brief does not change, is `minor`/);
   assert.match(readFileSync(join(TPL, 'index', 'design-review.md'), 'utf8'), /not visibly the real screen with the change on it is a blocking fault/);
 });
 
