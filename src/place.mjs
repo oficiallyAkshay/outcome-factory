@@ -9,7 +9,7 @@
 import { OPEN_RUN } from './stage.mjs';
 import { workingRuns, sideRuns, cancelled, usage, board, GOES } from './router.mjs';
 import { PLACE, DOWN, DOWN_WHY, DOWN_FULL, DIRECT } from '../adapters/agent/remote.mjs';
-import { MOVED, FAILED_AT, PLACE_WORDS, burstCells, limitOf, placeOf, isAway, farLost, jobLeft, failedAt, placesLeft, mayHere, PUSHFAULTS, REFUSEDFILES } from '../adapters/agent/cells.mjs';
+import { MOVED, FAILED_AT, ENGINE_WAIT, PLACE_WORDS, burstCells, limitOf, placeOf, isAway, farLost, jobLeft, failedAt, placesLeft, mayHere, PUSHFAULTS, REFUSEDFILES } from '../adapters/agent/cells.mjs';
 import { HOSTS, freeSlots, routeOrder, kindsOf, keyHolding, homeKey, farKey, cellsKey, cellIdOf, cellMark, isHome, isAway as awayHost, markPlace as markOn, releasePlace, roomOn as roomOnHost } from '../adapters/hosts.mjs';
 import { openBurst, railwayHeld, noRoomHold, noRoomRecheck, CELL, SLOT } from './burst.mjs';
 import { SIDE_JOBS, HERE_JOBS, SIDE_LIMIT, kindNeeds } from './job-kinds.mjs';
@@ -49,7 +49,7 @@ function readCells(db) {
   // A side job holds no local cell. One that an earlier version sent to another machine holds its cell there until it ends.
   const working = [...counted, ...going].filter(r => !SIDE_JOBS.has(r.job) || isAway(db, r.id)), open = new Set(working.map(r => r.id)), far = new Set();
   dropFinished(db);
-  for (const mark of [MOVED, DIRECT, FAILED_AT]) for (const key of db.kvKeys(mark)) if (!KEPT.includes(db.run(key.slice(mark.length))?.state)) db.kvDelete(key);
+  for (const mark of [MOVED, DIRECT, FAILED_AT, ENGINE_WAIT]) for (const key of db.kvKeys(mark)) if (!KEPT.includes(db.run(key.slice(mark.length))?.state)) db.kvDelete(key);
   for (const key of db.kvKeys(PLACE)) {
     const id = key.slice(PLACE.length);
     if (open.has(id)) far.add(id);

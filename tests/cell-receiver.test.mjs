@@ -646,3 +646,15 @@ test('a job gets the engine link only when the receiver holds both the address a
 	assert.deepEqual(engineEnv({ CELL_ENGINE_ADDRESS: 'https://engine.example:8443' }), {});
 	assert.deepEqual(engineEnv({}), {});
 });
+
+test('a job is told where the board copy of the Mac is only when the file in it can be read', async () => {
+	const { boardEnv } = await import('../cell/receiver/index.mjs');
+	const file = path.join('/made-up/board', 'state', 'work.db'), seen = [];
+	assert.deepEqual(boardEnv({ CELL_BOARD_DIR: '/made-up/board', HOME: '/made-up/home' }, f => { seen.push(f); return true; }), { OF_BOARD_COPY: file });
+	assert.deepEqual(seen, [file], 'the set folder wins over the home folder');
+	assert.deepEqual(boardEnv({ CELL_BOARD_DIR: '/made-up/board' }, () => false), {});
+	assert.deepEqual(boardEnv({ CELL_BOARD_DIR: '/made-up/board' }, () => { throw new Error('no such file'); }), {});
+	// With no set folder only a Mac has one, under the home folder.
+	const home = path.join('/made-up/home', '.outcome-factory', 'board', 'state', 'work.db');
+	assert.deepEqual(boardEnv({ HOME: '/made-up/home' }, () => true), process.platform === 'darwin' ? { OF_BOARD_COPY: home } : {});
+});

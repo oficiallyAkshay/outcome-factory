@@ -167,7 +167,11 @@ function guardOf(g = LOAD_GUARD) {
 // How the agent of a step says what this place lacks: the engine then runs the step at a place that has it and asks nobody. The names are
 // those of the settings; '' for a step on this machine when no other place has more.
 // A machine whose sheet says it reaches the live engine: its jobs hold the address and a token (cell/receiver/index.mjs engineEnv).
-export const ENGINE_LINK = 'This machine reaches the live engine: its address is in $OF_ENGINE_ADDRESS and every call takes the header "Authorization: Bearer $OF_ENGINE_TOKEN" (the routes are in docs/api.md of the engine repository). A read of live data through it is no need of another machine. Never print the token.\n';
+export const ENGINE_LINK = 'This machine reaches the live engine: its address is in $OF_ENGINE_ADDRESS and every call takes the header "Authorization: Bearer $OF_ENGINE_TOKEN" (the routes are in docs/api.md of the engine repository). A read of live data through it is no need of another machine. Never print the token. ' +
+  'The engine restarts often and is back within 5 minutes: an answer 502, 503 or 504 ("engine away"), a refused connection or no answer means wait, never that this machine lacks the engine. Make each read with `curl --max-time 20 --retry 60 --retry-delay 5 --retry-max-time 330 --retry-connrefused`, and give that command 6 minutes. ' +
+  'Before you send a write again, read whether the first one was taken. When the engine is still away after that, commit your work and end blocked with "needs": ["engine"]: the step waits on this machine and goes on here.\n';
+// A machine whose sheet says it has the board data: its jobs are told where the copy is (cell/receiver/index.mjs boardEnv).
+export const BOARD_COPY = 'This machine has a copy of the board database: its file is in $OF_BOARD_COPY. Open it read only. It is as old as the time of the file: read what must be live from the engine.\n';
 export function needsNote(far, place) {
   const has = far?.has ?? hasOf(), more = [...new Set(Object.keys(PLACES).filter(p => p !== place).flatMap(p => has[p]))].filter(n => lacking({ has }, place, [n]).length && !n.startsWith('repo:'));
   if (place === 'here' && !more.length) return '';
@@ -177,6 +181,7 @@ export function needsNote(far, place) {
     'A passing fault is no need of a machine: when the push screen does not answer, GitHub or the network refuses for a while (a rate limit, a network fault) or a sign-in lapses, end blocked with no "needs" and say the fault in "result": the step then waits and runs again. ' +
     'The last look of a build at the live system is no such need: end done and give it in "leftOut" with the state "live", and the engine makes it on its own machine after the merge. ' +
     'A headless browser is no such thing: a step that needs no sign-in uses one here.\n' +
+    (place !== 'here' && has[place].includes('board-data') ? BOARD_COPY : '') +
     (place !== 'here' && has[place].includes('engine') ? ENGINE_LINK : '');
 }
 

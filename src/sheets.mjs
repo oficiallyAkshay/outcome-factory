@@ -15,7 +15,7 @@ export const ENGINE = 'engine Mac', OTHER = 'other Mac', RAILWAY = 'railway'; //
 export const cellName = id => `cell:${id}`;
 export const FRESH_MS = 3_600_000; // a sent sheet counts for an hour
 export const ASK_EVERY_MS = 600_000, ASK_LIMIT_MS = 30_000;
-export const ASK_NOW = 'sheets:ask'; // kv: a time (ms) or 1: something changed (settings, a cell turned healthy, a remote call failed), ask at the next tick
+export const ASK_NOW = 'sheets:ask'; // kv: a time (ms) or 1: something changed (settings, a cell turned healthy, a remote call failed), ask at the first tick from that time on
 export const NO_FRESH = 'no fresh sheet';
 export const UP_STALE_MS = 900_000; // a cell record that says up, whose health was last read longer ago than this, is not running: the cell tick reads it every minute
 // The oldest build whose sheet counts: the cell version of this engine (cell/VERSION), the first one whose sender runs the five checks.
@@ -150,6 +150,25 @@ const clearNamesAlarm = (db, machine) => db.clearAlarm?.(`sheet-names:${machine}
 // count as a recovery, and many of them file a fix ticket for a cause that no longer exists.
 const sweepNamesAlarms = db => db.dropAlarms?.('sheet-names:');
 
+// The engine itself asks for the sheet, so an engine that "did not answer" that machine was only restarting or busy: no lack of the machine.
+// The engine is asked for again in a minute, and until it answers the last word of the machine stands, for an hour at most: a link that
+// stays broken longer is a lack. ENGINE_DROP (kv, ms): since when the machine got no answer.
+export const ENGINE_DROP = 'sheets:enginedrop', DROP_AGAIN_MS = 60_000;
+const DROPPED = /answered 50[234]\b|time(?:d )?-?out|aborted|fetch failed|ECONN/i;
+function overDrop(db, machine, body) {
+  if (machine !== OTHER) return body;
+  if (body.engine !== false || !DROPPED.test(String(body.lacks?.engine ?? ''))) { db.kvDelete(ENGINE_DROP); return body; }
+  const last = lastSent(db, machine), lately = !!last && db.now() - last.at <= FRESH_MS; // a machine that was silent for an hour starts a new count
+  const since = (lately && Number(db.kv(ENGINE_DROP) ?? 0)) || db.now();
+  if (db.now() - since > FRESH_MS) return body;
+  db.kv(ENGINE_DROP, String(since));
+  db.kv(ASK_NOW, String(db.now() + DROP_AGAIN_MS));
+  let held = false; try { held = JSON.parse(last?.body ?? '{}').engine === true; } catch {}
+  if (!held) return body;
+  const { engine: _, ...lacks } = body.lacks;
+  return { ...body, engine: true, lacks };
+}
+
 // The sheet of one machine: asked of its job runner (`ask(host)` gives { code, out } or null), refused whole with one alarm that names
 // the field, or composed when the runner does not know the verb.
 async function one(db, machine, host, ctx, ask, build = null) {
@@ -160,6 +179,7 @@ async function one(db, machine, host, ctx, ask, build = null) {
     if (!lastSent(db, machine)) put(db, machine, composed(machine === OTHER ? OTHER : 'cell', ctx, { names: await Promise.resolve(ctx.runnerRepos?.()).catch(() => null) }), false);
     return;
   }
+  if (!Array.isArray(body)) body = overDrop(db, machine, body);
   try { put(db, machine, fromRunner(body, machine, ctx, build), true); db.clearAlarm?.(alarmKey(machine)); clearNamesAlarm(db, machine); }
   catch (e) { if (!db.alarmed(alarmKey(machine)).count) db.alarm({ key: alarmKey(machine), text: `the sheet of ${machine} is refused: ${e.message}. The last good sheet stays until it is an hour old.` }); }
 }

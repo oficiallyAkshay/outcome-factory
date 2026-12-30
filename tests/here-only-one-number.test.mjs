@@ -8,7 +8,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { open } from '../src/db.mjs';
-import { recordRoute } from '../src/route-order.mjs';
+import { failPlace } from '../adapters/agent/cells.mjs';
+import { recordRoute, noteFall } from '../src/route-order.mjs';
 
 const bin = fileURLToPath(new URL('../bin/of.mjs', import.meta.url));
 
@@ -29,4 +30,23 @@ test('the here-only check prints one number alone, and its run lines only with -
   assert.equal(listed.length, 2);
   assert.match(listed[0], /^p1 design\/draw start at /);
   assert.match(listed[1], /^\d+$/);
+});
+
+test('a run that fell here after the Production Mac refused it is in the number, with its reason in the list', t => {
+  const home = mkdtempSync(join(tmpdir(), 'of-fall-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const env = { PATH: process.env.PATH, HOME: home, OF_HOME: home };
+  const run = args => execFileSync(process.execPath, [bin, ...args], { cwd: home, env, encoding: 'utf8' });
+  run(['init']);
+  const db = open(join(home, 'state', 'work.db'));
+  db.upsertTicket({ id: 'p1', source: 'test', job: 'build', repo: 'far' });
+  assert.ok(db.startRun({ id: 'p1#1', ticket: 'p1', job: 'build', lane: 'x', owner: 'me' }));
+  const remote = { slots: 1, has: { here: [], other: [], cells: [] } };
+  failPlace(db, 'p1#1', 'the job service refused the branch', remote, { at: 'other' });
+  assert.equal(noteFall(db, { run: 'p1#1', ticket: 'p1', step: 'design/draw', remote }), true);
+  db.close();
+  assert.equal(run(['slots', 'check', '--here-only', '--hours', '24']), '1\n');
+  const listed = run(['slots', 'check', '--here-only', '--list']).trim().split('\n');
+  assert.equal(listed.length, 2);
+  assert.match(listed[0], /^p1 design\/draw fall at .*\(the job service refused the branch\)$/);
 });
