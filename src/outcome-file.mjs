@@ -16,7 +16,7 @@ import { isGate } from './router.mjs';
 import { ended } from './board-facts.mjs';
 import { doneWhenDetail, stampKeys } from './stage.mjs';
 import { writeProofs, writeReasons, reasonsOf, reasonKey } from './proof-write.mjs';
-import { misplacedTickets, misplacedText } from './round-lines.mjs';
+import { misplacedTickets, misplacedText } from './line-fit.mjs';
 import { candidatesFor, reuseRefusal, ancestorsOf, norm, planLeaves, readable, rootOf, filedKeys, isFiled, pathsOf } from './filing.mjs';
 import { withEngine } from './proof-typed.mjs';
 
@@ -99,8 +99,8 @@ export async function fileTree(db, adapters, rules, { key, parent, plan, source 
           // A line a reuse adds is served by a ticket that names it, and each ticket sits on the line its title fits (src/round-lines.mjs).
           const had = new Set(doneWhenDetail(db.ticket(head)?.body).map(l => norm(l.text))), tickets = (kids ?? []).filter(c => !isHeadNode(c));
           const bare = lines.map((t, i) => ({ line: i + 1, text: t })).filter(l => !had.has(norm(lineTitle(l.text))) && !tickets.some(c => c.line === l.line));
-          if (bare.length) throw new Error(`a line added to ${head} has no ticket: ${bare.map(l => `line ${l.line} ("${lineTitle(l.text)}")`).join('; ')}. Give each new line a ticket that names it, or leave the line out`);
-          const wrong = misplacedTickets(lines.map((t, i) => ({ line: i + 1, text: t })), tickets.map((c, i) => ({ key: keyOf(c, i), title: c.title, line: c.line ?? null })));
+          if (bare.length && tickets.some(c => c.line != null)) throw new Error(`a line added to ${head} has no ticket: ${bare.map(l => `line ${l.line} ("${lineTitle(l.text)}")`).join('; ')}. Give each new line a ticket that names it, or leave the line out`);
+          const wrong = misplacedTickets(lines.map((t, i) => ({ line: i + 1, text: lineTitle(t) })), tickets.map((c, i) => ({ key: keyOf(c, i), title: c.title, line: c.line ?? null })));
           if (wrong.length) throw new Error(`a ticket of the plan for ${head} sits on a line it does not serve: ${wrong.map(misplacedText).join('; ')}`);
           await addLines(db, adapters, head, lines);
         } // a reuse with no lines named adds none: its tickets tie to a line it has

@@ -12,11 +12,12 @@ import { REPAIR_ROLE } from './main-red.mjs';
 import { checkFiling } from './filing-check.mjs';
 import { fileChild } from './child.mjs';
 import { crossingOf, crossingAdvice } from './ring.mjs';
-import { headBody, doneSection } from './outcome-file.mjs';
+import { headBody, doneSection, lineTitle } from './outcome-file.mjs';
 import { coverFaults, writeProofs, writeReasons } from './proof-write.mjs';
 import { privateWords, screenText } from './screen.mjs';
 import { attachmentRefusal } from './attachment-refusal.mjs';
-import { repeatedLines, misplacedTickets, misplacedText } from './round-lines.mjs';
+import { repeatedLines } from './round-lines.mjs';
+import { misplacedTickets, misplacedText } from './line-fit.mjs';
 import { ended, isGate, isOutcome, isOpenOutcome, holdsAsBlocker } from './board-facts.mjs';
 
 export { isOpenOutcome };
@@ -200,7 +201,7 @@ export function checkPlan(db, plan, { streamsFor = () => () => null, inStream = 
   // Into an open outcome a ticket names its line by key: a line that is another than its key or its title names is refused with the line it fits.
   if (home && isOpenOutcome(db, home, parentJob)) {
     for (const t of p.tickets) if (t.line == null && t.lineKey) t.line = db.lines(home.id).find(l => l.key === t.lineKey)?.line ?? null;
-    for (const m of misplacedTickets(db.lines(home.id).filter(l => l.state !== 'met'), p.tickets)) fault(planId(m.ticket), 'line', misplacedText(m));
+    for (const m of misplacedTickets(db.lines(home.id).filter(l => l.state !== 'met').map(l => ({ ...l, text: lineTitle(l.text) })), p.tickets)) fault(planId(m.ticket), 'line', misplacedText(m));
   }
   const outcome = home || planOutcome(p, parentJob);
   const tickets = p.tickets.map(t => ({ id: planId(t.key), title: t.title, body: t.body, job: defaultJob, parent: outcome.id, outcome: outcome.id,
