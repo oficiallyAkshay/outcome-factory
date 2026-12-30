@@ -318,5 +318,9 @@ test('an old blocked pin pull request on which no check ever ran is closed so a 
   let r = await run([]);
   assert.ok(r.f.calls.some(a => a[1] === 'close' && a.includes('--delete-branch'))); assert.match(r.seen[0], /no check ever ran/);
   r = await run([{ id: 56, conclusion: 'success', run_attempt: 1 }]);
+  assert.ok(r.f.calls.some(a => a[1] === 'close' && a.includes('--delete-branch'))); assert.match(r.seen[0], /never reported/);
+  r = await run([{ id: 57, conclusion: 'cancelled', run_attempt: 1 }]);
+  assert.ok(r.f.calls.some(a => a[1] === 'rerun' && a[2] === '57')); assert.equal(r.seen.length, 0);
+  r = await run([{ id: 58, conclusion: null, status: 'in_progress', run_attempt: 1 }]);
   assert.ok(!r.f.calls.some(a => a[1] === 'close')); assert.match(r.seen[0], /BLOCKED/);
 });

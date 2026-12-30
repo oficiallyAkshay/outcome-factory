@@ -98,7 +98,7 @@ export async function pinOne(slug, rel, kernel, limiter, fail = () => {}) {
         // Each failed run of the pin branch is run again once (attempt 1 only), so a check that fails twice is named and a real fault is never retried every hour.
         // The attempt number is not a field of `gh run list`: the Actions API gives it as run_attempt (a refused field once hid every rerun behind the catch).
         const runs = await gh(['api', `repos/${slug}/actions/runs?branch=${encodeURIComponent(branch)}&per_page=20`]).then(r => JSON.parse(r)?.workflow_runs, () => []);
-        const all = (Array.isArray(runs) ? runs : []).filter(x => x.conclusion === 'failure' && Number.isInteger(x.id));
+        const all = (Array.isArray(runs) ? runs : []).filter(x => ['failure', 'cancelled', 'timed_out', 'startup_failure', 'action_required'].includes(x.conclusion) && Number.isInteger(x.id));
         // A rerun that dies at "Set up job" again (an action that cannot be downloaded) leaves the pull request blocked for good: no check ever ran on it, and a rerun cannot change that.
         // Such a pull request is closed with its branch, so the next pass opens a fresh one whose checks start new.
         const jobsOf = async x => (await gh(['api', `repos/${slug}/actions/runs/${x.id}/jobs`]).then(r => JSON.parse(r)?.jobs, () => []) ?? []);
@@ -115,6 +115,9 @@ export async function pinOne(slug, rel, kernel, limiter, fail = () => {}) {
         // A pull request on which no check ever started (the branch has no run at all) stays BLOCKED for good: a required check never reports. It is closed with its branch so the next pass opens a fresh one whose checks start new.
         else if (!again && Array.isArray(runs) && !runs.length) { if (await act(['pr', 'close', n, '-R', slug, '--delete-branch'])) failed('no check ever ran on it; it is closed and a fresh one opens next pass'); }
         else if (again) told = true;
+        // Runs finished and none failed, yet GitHub still reads it as blocked: the required check never reported on this branch (a run that does not carry its name).
+        // Nothing to run again, so it is closed with its branch and the next pass opens a fresh one whose checks start new, instead of raising the alarm every hour.
+        else if (!all.length && Array.isArray(runs) && runs.length && runs.every(x => x.status === undefined || x.status === 'completed') && st === 'BLOCKED') { if (await act(['pr', 'close', n, '-R', slug, '--delete-branch'])) failed('its runs all passed but the required check never reported; it is closed and a fresh one opens next pass'); }
         else if (!reported) failed(`GitHub reads it as ${st}: its checks are not passing or never reported${await named()}`);
       }
     }
