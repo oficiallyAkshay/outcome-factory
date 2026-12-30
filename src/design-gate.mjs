@@ -136,9 +136,10 @@ export function briefFaults(outputs, { page = false } = {}) {
 }
 
 // The reference board: real references, each a web address or a file the run kept, with a note on what it teaches.
+// Words after the file, such as a line number, are fine (live, 2026-12-29: "insights.css line 32" was refused and the design started over).
 export function boardFaults(outputs) {
   const board = Array.isArray(partOf(outputs, 'brief').board) ? partOf(outputs, 'brief').board : [];
-  const real = board.filter(r => text(r?.source) && text(r?.note) && /^(?:https?:\/\/|[\w./-]+\.\w+$)/.test(r.source.trim()));
+  const real = board.filter(r => text(r?.source) && text(r?.note) && /^`?(?:https?:\/\/|[\w./-]+\.\w+(?=$|[\s`:,(#]))/.test(r.source.trim()));
   return real.length ? [] : ['the reference board has no real reference (each is a web address or a file, with a note on what it teaches)'];
 }
 
