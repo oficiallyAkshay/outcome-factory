@@ -26,3 +26,16 @@ test('another fault of an event still drops it after its tries, with the alarm',
   for (let i = 0; i < 6; i++) await step();
   assert.equal(db.alarms().filter(a => /was dropped: boom/.test(a.text)).length, 1);
 });
+
+test('a spent GitHub limit holds the event until its reset: no count, no drop, no alarm', async () => {
+  const { RateLimited } = await import('../adapters/github.mjs');
+  let t = 1_000_000;
+  const db = open(':memory:', { now: () => t });
+  const reset = t + 3 * 3600_000;
+  const h = { slug: 'o/r', requiredCheck: 'gate', mainRun: async () => { throw new RateLimited(reset); } };
+  const c = createController(db, { lanes: [{ id: 'all', catchAll: true, slots: 1 }], slots: 1, runbooks: {}, adapters: { githubs: [h], githubFor: () => h }, rules: { repoInfo: { r: { github: 'o/r' } } } });
+  db.addEvent({ key: 'e1', source: 'github', type: 'check.finished', payload: { repo: 'o/r', sha: 'c1', attempt: 1, branch: 'main', prs: [] } });
+  for (let i = 0; i < 9; i++) { t += 11 * 60_000; await c.tick(); await c.settle(); }
+  assert.equal(db.alarms().filter(a => /was dropped/.test(a.text)).length, 0);
+  assert.equal(db.pendingEvents(Infinity).some(e => e.key === 'e1'), true);
+});
