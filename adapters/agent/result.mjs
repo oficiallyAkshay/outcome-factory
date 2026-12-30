@@ -216,6 +216,10 @@ function readAt(lines, at, end) {
   // stopped by "$.faultTest: expected object, got null" after every resend.
   for (const [k, v] of Object.entries(kept)) if (v === null && k !== 'status' && !allowsNull(SCHEMAS.result.properties[k])) delete kept[k];
   // The same for text, list and number fields: a design audit gave "skill": null and was stopped by "$.skill: expected string, got null" after every resend.
+  // design.today given as one text (or with texts for entries) holds no saved screen: it is read as a list without them, so the design gate
+  // names the missing saved page and picture in its own words. A design brief was stopped by "$.design.today: expected array, got string" after every resend.
+  if (kept.design && typeof kept.design === 'object' && 'today' in kept.design && !Array.isArray(kept.design.today)) kept.design = { ...kept.design, today: kept.design.today && typeof kept.design.today === 'object' ? [kept.design.today] : [] };
+  else if (Array.isArray(kept.design?.today) && kept.design.today.some(t => typeof t === 'string')) kept.design = { ...kept.design, today: kept.design.today.filter(t => t && typeof t === 'object') };
   // A question given as one text is that question's text: OSS-4214 was stopped by "$.question: expected object, got string" after every resend.
   if (typeof kept.question === 'string') kept.question = kept.question.trim() ? { text: kept.question } : undefined;
   if (kept.question === undefined) delete kept.question;
