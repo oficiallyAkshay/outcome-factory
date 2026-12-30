@@ -1,0 +1,1 @@
+The filing guide now says how a line's detail is written: two short sentences in the form "Does X. Passes when Y.", with each thing named by what it is, and a goal under it that names what is counted.
