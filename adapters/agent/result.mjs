@@ -232,6 +232,10 @@ function readAt(lines, at, end) {
   // A list of picture paths is a list of screens with an image and no label: a draw step was stopped by "$.images[0]: expected object, got string"
   // for every picture after every resend.
   if (Array.isArray(kept.images)) kept.images = kept.images.map(s => typeof s === 'string' && s.trim() ? { label: s.trim().split('/').pop().replace(/\.[a-z]+$/i, ''), image: s.trim(), shows: 'screen' } : s);
+  // A dropped finding named by its "title" (as the audit check itself reads it) or given as a bare text is that finding's key: a design audit was
+  // stopped by "$.dropped[0].key: missing" after every resend. A missing reason is then named by the audit check in its own words.
+  if (Array.isArray(kept.dropped)) kept.dropped = kept.dropped.map(d => typeof d === 'string' && d.trim() ? { key: d.trim(), reason: '' }
+    : d && typeof d === 'object' && typeof d.key !== 'string' && typeof d.title === 'string' && d.title.trim() ? { ...d, key: d.title.trim(), reason: typeof d.reason === 'string' ? d.reason : '' } : d);
   assertValid('result', kept);
   return { ...kept, result: kept.result ?? '' };
 }
