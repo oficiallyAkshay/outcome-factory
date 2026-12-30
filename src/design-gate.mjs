@@ -22,6 +22,7 @@ import { join } from 'node:path';
 import { keep } from './pictures.mjs';
 import { readWords, readKey, lastLook, refuses, looksOf, looksNamed, DECIDED, DECLINES, takeLabels, wordsOf, picturesOf } from './questions.mjs';
 import { asksLook, reviewLine, smallFix } from './roles.mjs';
+import { designDefaults } from './design-defaults.mjs';
 import { auditTitle, designAudit } from './audit-shape.mjs';
 import { screensOf } from './design-fan.mjs';
 import { areaOf, sourcesFor, reviewScope, scopeWords, unmetOf } from './design-area.mjs';
@@ -85,9 +86,10 @@ export const designPath = outputs => {
 export const auditStep = (runbook, step) => isDesign(runbook) && step?.id === 'audit';
 // Does a design audit's findings go to the owner as a pick? The nearest explicit `Owner review:` line, on the ticket or above it, says;
 // with none it is yes.
-export function designReview(db, ticket) {
+// `apps`: the apps of the browser settings; an app's `designDefaults.ownerReview` stands for a ticket that gives no line (src/design-defaults.mjs).
+export function designReview(db, ticket, apps = null) {
   for (let t = ticket, n = 0; t && n < 20; t = t.parent ? db.ticket(t.parent) : null, n++) { const line = reviewLine(t); if (line) return line; }
-  return 'yes';
+  return designDefaults(ticket?.body, apps ?? {})?.ownerReview ?? 'yes';
 }
 // The job a look ticket takes: the config's `designJob`, else the design job whenever the install holds its runbook, so a board
 // that never set the key still runs the method (the live board ran none of it while the key stayed unset). Pure.

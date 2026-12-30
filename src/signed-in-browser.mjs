@@ -414,7 +414,7 @@ export function writePolicy(browser, body, ticket, { engine = [] } = {}) {
   for (const [name, a] of Object.entries(browser?.apps ?? {})) {
     let hosts = Array.isArray(a?.hosts) ? a.hosts : [];
     if (!hosts.length) { try { hosts = [new URL(a.address).host]; } catch { hosts = []; } }
-    apps[name] = { hosts, reads: a?.reads ?? [], keepAlive: a?.keepAlive ?? [], wsReads: !!a?.wsReads };
+    apps[name] = { hosts, address: a?.address ?? null, reads: a?.reads ?? [], keepAlive: a?.keepAlive ?? [], wsReads: !!a?.wsReads, ...(a?.ownItem && { ownItem: a.ownItem }), ...(Array.isArray(a?.pretend) && { pretend: a.pretend }) };
   }
   const changes = (Array.isArray(block.changes) ? block.changes : []).filter(c => apps[c?.app]);
   return { ticket: ticket ?? null, apps, engine, changes, refusedSites: browser?.refusedSites ?? [] };
