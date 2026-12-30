@@ -1,0 +1,1 @@
+The front process's reader threads now also answer the lanes and next reads from the database, so every window read at 4 or more jobs is answered away from the engine's busy thread. The replay of changes checks lanes and next against a full read.

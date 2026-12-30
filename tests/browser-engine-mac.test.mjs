@@ -2,7 +2,7 @@
 // the need of the ticket alone, the write block, the run's own name and the state folder of its record.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, existsSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, existsSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { open } from '../src/db.mjs';
@@ -12,7 +12,7 @@ import { decide } from '../src/write-block.mjs';
 import { createGate } from '../src/sign-in.mjs';
 import { createServer } from 'node:http';
 import { writeFileSync } from 'node:fs';
-import { lookAt, recordFile } from '../src/signed-in-browser.mjs';
+import { lookAt, recordFile, cleanupRun } from '../src/signed-in-browser.mjs';
 
 const BLOCK = '```browser\n{"apps":["shop"],"changes":[{"app":"shop","method":"POST","path":"/orders/*/note","times":1}]}\n```';
 const show = 'console.log("RESULT: " + JSON.stringify({status:"done",result:JSON.stringify({cdp:process.env.OF_BROWSER_CDP??null,err:process.env.OF_BROWSER_ERROR??null})}))';
@@ -26,7 +26,11 @@ async function engineMac(t) {
   const browserDeps = {
     startedEnv: async (_b, deps, opts) => { starts.push({ deps, opts }); return opts.need ? { OF_BROWSER_CDP: 'http://127.0.0.1:9444/key' } : {}; },
     lookAt: async () => ({}),
+    // a keeper that answers the end order: a run end with no answer writes no line
+    cleanupRun: (b, info, o) => cleanupRun(b, info, { ...o, fetchImpl: async () => ({ ok: true, json: async () => ({ tabsLeft: 0, urls: [] }) }) }),
   };
+  mkdirSync(root, { recursive: true });
+  writeFileSync(recordFile(browser), JSON.stringify({ pid: process.pid, at: 1, used: 1, keeper: { control: 1, token: 'made-up' } }));
   const cfg = { db: join(state, 'engine.db'), adapters: { agent: { preset: 'codex', cmd: process.execPath, args: ['-e', show], browser } }, runbooks: {}, workflows: {}, base: process.cwd(), policy: resolvePolicy({ recheckMinutes: 1 }) };
   const db = open(':memory:');
   const { adapters } = await buildEngine(cfg, { db, browserDeps });

@@ -324,3 +324,26 @@ test('base-guard: a timed job\'s merge with a parent the base already held is no
   assert.ok(!(await mk('ahead').strayOnBase('a', 'm1')).includes('m1'), 'the merge is no stray push');
   assert.ok((await mk('diverged').strayOnBase('a', 'm1')).includes('m1'), 'a parent outside the base history stays stray');
 });
+
+// The run record of a build (make step): GitHub was short of calls, so the compare read answered no status; the whole move was
+// named stray and two builds stopped, though the one commit lay only under directPaths. A read that shows nothing checks nothing.
+test('base-guard: a compare read that answers no status is no stray push and no question to the owner', async () => {
+  for (const answer of [() => JSON.stringify({ message: 'API rate limit exceeded' }), () => '']) {
+    let tip = 'aaa';
+    const g = github({ repo: 'o/r', base: 'main', directPaths: ['notes'], run: async (cmd, args) => {
+      const line = [cmd, ...args].join(' ');
+      if (cmd === 'git') return `${tip}\trefs/heads/main\n`;
+      if (line.includes('api rate_limit')) return JSON.stringify(plenty);
+      if (line.includes('/compare/')) return answer();
+      return '[]';
+    } });
+    assert.deepEqual(await g.strayOnBase('aaa', 'bbb'), []);
+    const db = open(':memory:');
+    db.upsertTicket({ id: 'T-1', source: 'test', title: 'Do it', job: 'build' });
+    db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build' });
+    const agent = { run: async () => { tip = 'bbb'; return { status: 'done' }; } };
+    const runbook = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'build.md' }] };
+    const res = await runJob(db, { run: 'T-1#1', runbook, ticket: db.ticket('T-1'), adapters: { agent, github: g } });
+    assert.equal(res.state, 'done');
+  }
+});
