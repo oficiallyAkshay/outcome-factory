@@ -134,7 +134,11 @@ test('a RESULT line in an earlier message is read when the final text is empty, 
   assert.equal(r.result, '19 drafts are ready');
   assert.equal(calls.length, 1, 'no resend');
   const none = cliAgent({ run: async () => stream('', 'Nothing to report.') });
-  await assert.rejects(none.run({ step: { id: 'make' }, ticket: { id: 'T-1', title: 't' }, outputs: {} }), e => e.shape === true && /no RESULT line/.test(e.message));
+  // After every resend with no line anywhere, the step fails a try with the agent's last words: no shape fault, so no question to the owner.
+  const go = ag => ag.run({ step: { id: 'make' }, ticket: { id: 'T-1', title: 't' }, outputs: {} });
+  await assert.rejects(go(none), e => !e.shape && /agent failed: Nothing to report\./.test(e.message));
+  await assert.rejects(go(cliAgent({ run: async () => stream('') })), e => !e.shape && /The agent ended with no words and no RESULT line\./.test(e.message));
+  await assert.rejects(go(cliAgent({ run: async () => stream('Done {all pushed} but no line.') })), e => !e.shape && /agent failed: Done/.test(e.message));
 });
 
 // A build (step build/make) ended on "$.steps[0]: expected object, got string" after every resend.
