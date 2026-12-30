@@ -2100,5 +2100,11 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
   server.routes = [...routes.map(({ method, path }) => ({ method, path })), ...hooks.names.map(n => ({ method: 'POST', path: `/hooks/${n}` }))];
   const close = server.close.bind(server);
   server.close = cb => { closing = true; clearInterval(npmWatch); commandRun?.stopTick?.(); watcher.close(); previews.stopAll(); return close(cb); };
+  // What a proxy's rules say of one request, for a thread that answers from its own copy (src/front-ticket.mjs): the refusal (null when it passes)
+  // and the origin to name in the answer, as the handler above decides them.
+  server.proxyJudge = req => {
+    const host = req.headers.host ?? '', forwarded = Object.keys(req.headers).some(k => PROXY_HEADER.test(k)), foreign = !LOOPBACK_HOST.test(host);
+    return { refusal: forwarded || foreign ? proxiedRefusal(req) : null, origin: allowOrigin(req.headers.origin, host, forwarded || foreign) };
+  };
   return server;
 }

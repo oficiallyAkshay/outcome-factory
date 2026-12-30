@@ -577,7 +577,7 @@ const commands = {
     // process that is down is started again (src/front-watch.mjs) and the engine listens on the socket alone.
     const readerGuard = trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) });
     cleanTrialCopies(b.cfg.db); // the copy of a trial that a crash left
-    pages.args = { db: b.cfg.db, token, web: b.cfg.web && resolve(b.cfg.web), port, api: { repos: b.repos ?? b.cfg.adapters.repos, rules: b.rules, jobs: Object.keys(b.cfg.runbooks), outcomeJob: b.cfg.adapters.tracker?.parentJob }, guard: readerGuard, alarm: a => b.db.alarm(a) };
+    pages.args = { db: b.cfg.db, token, web: b.cfg.web && resolve(b.cfg.web), port, api: { repos: b.repos ?? b.cfg.adapters.repos, proxy: b.cfg.proxy, cors: b.cfg.cors, rules: b.rules, jobs: Object.keys(b.cfg.runbooks), outcomeJob: b.cfg.adapters.tracker?.parentJob }, guard: readerGuard, alarm: a => b.db.alarm(a) };
     const socket = engineSocket(b.cfg.db);
     try { rmSync(socket, { force: true }); } catch {}
     let liveBase = null; // where the serving engine answers: the window trials take a reading there every 10 minutes while they are on
