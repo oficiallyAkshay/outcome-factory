@@ -157,8 +157,9 @@ export async function resumeStart({ db, wt, run, ticket, note, saved = db ? newe
 }
 
 // The one writer of a `resumed` entry: the key counts the run's entries, and the body takes its defaults (no start, the handover way, holds).
-export function writeResumed(db, ticket, run, body) {
-  const entry = { ticket, kind: 'resumed', key: `resumed:${run}:${db.entries(ticket, 'resumed').filter(e => e.body.run === run).length + 1}`, body: { run, saved: null, start: null, how: 'handover', holds: true, ...body } };
+// count: the run's entries so far, from a caller that writes many and has counted them: each read parses every entry of the ticket.
+export function writeResumed(db, ticket, run, body, count = db.entries(ticket, 'resumed').filter(e => e.body.run === run).length) {
+  const entry = { ticket, kind: 'resumed', key: `resumed:${run}:${count + 1}`, body: { run, saved: null, start: null, how: 'handover', holds: true, ...body } };
   db.addEntry(entry);
   return entry;
 }
@@ -166,11 +167,14 @@ export function writeResumed(db, ticket, run, body) {
 // Every earlier saved stop of the ticket that no start names is named by this start too, so a stop saved after a newer one (or while a
 // start was under way) never reads as a start with no resumed record (src/stops-cold.mjs).
 function nameOlder(db, ticket, run, saved, handover) {
+  // Both lists are read once: a ticket may hold thousands of saved stops, and a read for each got the job killed as wedged.
   const all = db.entries(ticket.id, 'resumed');
-  for (const e of db.entries(ticket.id, 'saved')) {
-    if (e.key === saved.key || e.body.run === run || all.some(r => r.body.saved === e.key)) continue;
-    writeResumed(db, ticket.id, run, { saved: e.key, handover, why: 'a later saved stop of the ticket carries this work on', notes: notesHow(saved) });
-  }
+  const named = new Set(all.map(r => r.body.saved));
+  const older = db.entries(ticket.id, 'saved').filter(e => e.key !== saved.key && e.body.run !== run && !named.has(e.key));
+  if (!older.length) return;
+  const count = all.filter(r => r.body.run === run).length, notes = notesHow(saved);
+  // One write for them all: a commit for each is as many waits for the disk.
+  db.tx(() => older.forEach((e, i) => writeResumed(db, ticket.id, run, { saved: e.key, handover, why: 'a later saved stop of the ticket carries this work on', notes }, count + i)));
 }
 
 // A run with no repository: its kept files come back into its own folder, and one entry is written.

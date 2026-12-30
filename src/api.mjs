@@ -84,6 +84,7 @@ import { fileFiling, planTeam, streamTeam } from './filing-door.mjs';
 import { servedPage } from './page-source.mjs';
 import { createPreviews } from './preview.mjs';
 import { heldRows } from './held-rows.mjs';
+import { lineKeep } from './line-keep.mjs';
 import { holdsOf } from './holds.mjs';
 import { hereLines, HERE_QUEUE } from './here-wait.mjs';
 import { LOOPBACK_HOST, PROXY_HEADER } from './front.mjs';
@@ -524,14 +525,27 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
   // Each proof line also carries what its card draws (proofView's `nextCheck` and `typedProof`, the newest 7 check-ins), read for
   // the whole list at once: the store reads do not grow with the count of proof lines.
   // Only the lines of the `of` tickets are worked out, but each reads the whole board: a finished ticket under an outcome moves its lock.
-  const listLines = (all, of = all) => {
-    const want = new Set(of.map(t => t.id)), lines = new Map([...db.allLines()].filter(([id]) => want.has(id))), r = listReads(store, all, lines), now = db.now();
-    const picks = picksOf(db, r, lines);
+  // An outcome's lines are kept while nothing they were made from moved (src/line-keep.mjs). `touched`: the tickets written since the
+  // last build, or null when that is not known.
+  const keptLines = lineKeep();
+  const listLines = (all, of = all, { byId = new Map(all.map(t => [t.id, t])), touched = null } = {}) => {
+    const want = new Set(of.map(t => t.id)), lines = new Map([...db.allLines()].filter(([id]) => want.has(id))), now = db.now();
+    const picks = picksOf(db, listReads(store, all, lines), lines);
+    const proofs = new Map([...lines].filter(([, ls]) => ls.some(l => l.proof)));
+    const { of: views } = keptLines.build({ lines: proofs, ids: new Set(byId.keys()), touched, parentOf: id => byId.get(id)?.parent, events: db.newestEvent(), now, reads: asked => listReads(store, all, asked), work: (r, id, ls) => {
+      const value = new Map();
+      let next = Infinity;
+      for (const l of ls) if (l.proof) {
+        const { nextCheck, typedProof } = proofView(r, id, l, now);
+        if (nextCheck > now) next = Math.min(next, nextCheck);
+        value.set(l.line, { nextCheck, typedProof: { ...typedProof, checkIns: newestItemsOnly(typedProof.checkIns.slice(-CARD_CHECK_INS)) } });
+      }
+      return { value, next };
+    } });
     return new Map([...lines].map(([id, ls]) => [id, ls.map(l => {
       const pick = picks.get(pickKey(id, l.line)) ?? null;
       if (!l.proof) return pick ? { ...l, pick } : l;
-      const { nextCheck, typedProof } = proofView(r, id, l, now);
-      return { ...l, pick, nextCheck, typedProof: { ...typedProof, checkIns: newestItemsOnly(typedProof.checkIns.slice(-CARD_CHECK_INS)) } };
+      return { ...l, pick, ...views.get(id).get(l.line) };
     })]));
   };
   // The list keeps a check-in's named items only on the newest check-in that has them: they are most of its bytes.
@@ -572,7 +586,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     const touched = keep ? touchedSince(keep.change) : null, rows = new Map();
     const due = new Set(keep ? [...keep.rows].filter(([, k]) => at - k.at >= KEEP_MS).sort((a, b) => a[1].at - b[1].at).slice(0, CATCHUP_ROWS).map(([id]) => id) : []);
     const open = ctx.all.filter(t => !(keep && CLOSED.has(t.stage) && !ctx.now.get(t.id) && !touched.has(t.id) && !due.has(t.id) && keep.rows.has(t.id)));
-    const worked = new Map(placed(open, { ...ctx, lines: listLines(ctx.all, open) }).map(r => [r.id, r]));
+    const worked = new Map(placed(open, { ...ctx, lines: listLines(ctx.all, open, { byId: ctx.byId, touched }) }).map(r => [r.id, r]));
     ctx.list = ctx.all.map(t => {
       let row = worked.get(t.id);
       if (!row) {

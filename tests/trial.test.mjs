@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, rmSync, renameSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -155,15 +155,73 @@ test('only the changes the engine uses have a switch', () => {
   assert.deepEqual(Object.keys(OWN_FILES), CHANGES);
 });
 
-test('readings flagged each stay one by one within 10 seconds; the rest of a burst share a place; old ones go after a day', () => {
-  const { dir, g, tick } = setup(), read = () => JSON.parse(readFileSync(join(dir, 'trial.json'), 'utf8')).changes.readings;
-  for (let i = 0; i < 5; i++) g.reading('changes', { ok: true, each: true });
-  assert.equal(read().length, 5);
+test('clean each readings join into a counted row; the rest of a burst share a place; old rows go after a day', () => {
+  const { dir, g, tick } = setup(), read = c => JSON.parse(readFileSync(join(dir, 'trial.json'), 'utf8'))[c].readings;
+  for (let i = 0; i < 5; i++) { g.reading('changes', { ok: true, each: true }); tick(1); }
+  assert.deepEqual(read('changes'), [{ ok: true, detail: '', at: 1_000_004, from: 1_000_000, n: 5 }]);
+  g.reading('changes', { ok: true }); // a burst never takes the place of a counted row
+  assert.equal(read('changes').length, 2);
   for (let i = 0; i < 3; i++) g.reading('jobs', { ok: true });
-  assert.equal(JSON.parse(readFileSync(join(dir, 'trial.json'), 'utf8')).jobs.readings.length, 1);
+  assert.equal(read('jobs').length, 1);
+  for (let i = 0; i < 3; i++) g.reading('reader', { ok: true, each: true });
+  assert.equal(read('reader').length, 3, 'the proof counts the reader one by one');
   tick(DAY_MS - 1); g.reading('changes', { ok: true, each: true });
   tick(2); g.reading('changes', { ok: true, each: true });
-  assert.equal(read().length, 2, 'the five older than a day went, the newer stayed');
+  assert.deepEqual(read('changes').map(r => r.n), [2], 'the rows older than a day went, the newer joined');
+});
+
+test('1,000 clean each readings in 10 minutes make few rows that count them all, and a bad one between stays', () => {
+  const { dir, g, tick } = setup();
+  for (let i = 0; i < 1000; i++) { if (i === 500) g.reading('changes', { ok: false, detail: 'x', each: true }); g.reading('changes', { ok: true, detail: 'x', each: true }); tick(600); }
+  const rows = JSON.parse(readFileSync(join(dir, 'trial.json'), 'utf8')).changes.readings;
+  assert.ok(rows.length <= 3, `${rows.length} rows`);
+  assert.equal(rows.filter(r => r.ok).reduce((n, r) => n + (r.n ?? 1), 0), 1000);
+  assert.deepEqual(rows.map(r => r.ok), [true, false, true]);
+});
+
+test('an old file of 50,000 rows folds at the next each reading of that change', () => {
+  const { dir, g } = setup(), file = join(dir, 'trial.json');
+  const old = Array.from({ length: 50_000 }, (_, i) => ({ ok: i !== 25_000, detail: 'x', at: 1_000_000 - 50_000 + i }));
+  writeFileSync(file, JSON.stringify({ changes: { on: false, record: null, override: null, readings: old }, reader: { on: false, record: null, override: null, readings: old.slice(0, 3) } }, null, 2));
+  g.reading('changes', { ok: true, detail: 'x', each: true });
+  const s = JSON.parse(readFileSync(file, 'utf8'));
+  assert.deepEqual(s.changes.readings.map(r => [r.ok, r.n ?? 1]), [[true, 25_000], [false, 1], [true, 25_000]]);
+  assert.equal(s.reader.readings.length, 3);
+  assert.ok(readFileSync(file).length < 1000);
+});
+
+test('a write by another process and a replaced file are seen at once', () => {
+  const { dir, g } = setup(), file = join(dir, 'trial.json');
+  g.record('jobs', pass); g.turnOn('jobs');
+  assert.equal(g.active('jobs'), true);
+  const src = new URL('../src/trial.mjs', import.meta.url).href;
+  execFileSync(process.execPath, ['--input-type=module', '-e', `import { trialGuard } from ${JSON.stringify(src)}; trialGuard({ file: ${JSON.stringify(file)} }).turnOff('jobs');`]);
+  assert.equal(g.active('jobs'), false);
+  const s = JSON.parse(readFileSync(file, 'utf8')); s.jobs.on = true;
+  writeFileSync(`${file}.new`, JSON.stringify(s)); renameSync(`${file}.new`, file);
+  assert.equal(g.active('jobs'), true);
+  rmSync(file);
+  assert.equal(g.active('jobs'), false);
+});
+
+test('what entry() and record() return is a copy: changing it changes nothing', () => {
+  const { dir, g } = setup(), steps = ['a'];
+  const record = g.record('jobs', { ...pass, steps }); g.turnOn('jobs'); g.reading('jobs', { ok: true });
+  const e = g.entry('jobs');
+  e.on = false; e.override = 'off'; e.record.result = 'failed'; e.readings.length = 0; record.result = 'failed'; steps.push('b');
+  assert.equal(g.check('jobs'), 1);
+  assert.deepEqual(g.entry('jobs').record.steps, ['a']);
+  g.entry('watcher').on = true;
+  assert.equal(g.entry('watcher').on, false);
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('touching an own file makes valid() false at once', () => {
+  const { dir, g } = setup();
+  g.record('jobs', pass);
+  assert.equal(g.valid('jobs'), true);
+  writeFileSync(join(dir, 'own.mjs'), 'changed');
+  assert.equal(g.valid('jobs'), false);
 });
 
 test('a change a fault switched off is tried again at the next start, and is on again after a pass', async () => {

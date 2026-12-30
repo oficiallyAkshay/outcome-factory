@@ -1262,6 +1262,8 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
   const under = (cols, prefix, order) => (prefix
     ? st(`SELECT ${cols} FROM intake WHERE name>=? AND name<? ORDER BY ${order}`).all(prefix, pastPrefix(prefix))
     : st(`SELECT ${cols} FROM intake ORDER BY ${order}`).all());
+  const firsts = new Map();
+  const firstsSt = db.prepare(`SELECT ticket, MIN(at) at FROM entries WHERE kind='stage' AND ticket IN (SELECT value FROM json_each(?)) AND json_extract(body, '$.stage')='done' GROUP BY ticket`);
   const api = {
     // A value built from reads of the named tables only, kept until a write changes one of them (the read view).
     viewMemo: (name, tables, build) => memo(name, tables, build),
@@ -1883,13 +1885,15 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     // The outcomes a ticket's own filings made: the head of each, when it was new at that time (a reused one is not counted).
     // Each ticket's latest engine stop (a `stopped` entry, src/controller.mjs) that no run started after: its body and time, by ticket.
     // The card shows only the stops of CARD_STOPS; every other cut is written for the count of unsaved stops (src/stops-unsaved.mjs) and no more.
-    stops() {
+    // Kept until a stop or a run is written, and shared: a reader does not change it.
+    stops: () => memo('stops', ['entries:stopped', 'runs'], () => {
       const shown = CARD_STOPS.map(x => `'${x}'`).join(',');
       return new Map(st(`SELECT e.ticket, e.body, e.at FROM entries e WHERE e.kind='stopped' AND json_extract(e.body,'$.reason') IN (${shown})
         AND e.rowid=(SELECT max(rowid) FROM entries WHERE kind='stopped' AND ticket=e.ticket AND json_extract(body,'$.reason') IN (${shown}))
         AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.ticket=e.ticket AND r.started > e.at)`).all().map(r => [r.ticket, { ...JSON.parse(r.body), at: r.at }]));
-    },
-    filedOutcomes() {
+    }),
+    // Kept until a filing or a ticket is written, and shared: a ticket's first entry never gets an earlier time.
+    filedOutcomes: () => memo('filedOutcomes', ['entries:made', 'tickets'], () => {
       const out = new Map();
       for (const r of st(`SELECT e.key, t.id, e.at FROM entries e JOIN tickets t ON t.id=json_extract(e.body,'$.id')
         WHERE e.kind='made' AND e.key LIKE 'outcome:%:outcome' AND COALESCE((SELECT MIN(f.at) FROM entries f WHERE f.ticket=t.id), e.at) >= e.at - 60000 ORDER BY e.rowid`).all()) {
@@ -1897,7 +1901,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
         if (by && by !== r.id) (out.get(by) ?? out.set(by, []).get(by)).push({ id: r.id, at: r.at });
       }
       return out;
-    },
+    }),
     // One read of every open question answers each ticket's, until the next write.
     // Each ticket's open question from one index per view: a tick asks for every ticket's, and copying every open question per ask
     // took a fifth of a tick on a board of 3,000 tickets and 600 questions (live copy, 2026-12-20).
@@ -2010,6 +2014,8 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       return r.changes === 1;
     },
     event: key => { const r = st('SELECT * FROM events WHERE key=?').get(key); return r && { ...r, payload: JSON.parse(r.payload) }; },
+    // The number of the newest event: events are only added, so it moves with each one.
+    newestEvent: () => newestEvent.get().id ?? 0,
     // The stored events a proof can wait for, of these tickets (null: of every ticket), that arrived after `since`, oldest first (src/proof-schedule.mjs).
     eventsOf(tickets, since = -Infinity) {
       const want = tickets && new Set(tickets);
@@ -2117,9 +2123,14 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     runsEndedSince: since => st(`SELECT * FROM runs WHERE state IN (${sqlList(ENDED_RUN)}) AND ended >= ?`).all(since),
     // What a proof reads of each ended run, past the view: a whole list reads thousands of them and changes none.
     endedRunMarks: since => endedMarks.all(since),
-    // When each of these tickets was first done: Map id -> ms, in one read. A ticket with no such record is left out.
-    firstDone: ids => new Map(db.prepare(`SELECT ticket, MIN(at) at FROM entries WHERE kind='stage' AND ticket IN (SELECT value FROM json_each(?)) AND json_extract(body, '$.stage')='done' GROUP BY ticket`)
-      .all(JSON.stringify(ids)).map(r => [r.ticket, r.at])),
+    // When each of these tickets was first done: Map id -> ms, in one read. A ticket with no such record is left out. The first time never
+    // moves once it is written, so it is kept: only a ticket with none is read again. A time read in an open write may still be undone.
+    firstDone(ids) {
+      const out = new Map(), ask = [];
+      for (const id of ids) if (firsts.has(id)) out.set(id, firsts.get(id)); else ask.push(id);
+      if (ask.length) for (const r of firstsSt.all(JSON.stringify(ask))) { out.set(r.ticket, r.at); if (!depth) firsts.set(r.ticket, r.at); }
+      return out;
+    },
     // When the last run of each ticket ended, a proof check's own run left out (it wakes no proof): Map ticket -> ms, one read for each
     // change of the runs (src/proof-schedule.mjs heard). Shared: a reader does not change it.
     lastEnds: () => memo('lastEnds', ['runs'], () => new Map(st(`SELECT ticket, max(coalesce(ended,0)) at FROM runs WHERE state IN (${marks(ENDED_RUN)}) AND job<>'proof-check' GROUP BY ticket`)
@@ -2201,7 +2212,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       const free = new Set(['on', 'off', 'wake', 'now', 'ticket', 'board', 'outcome', 'outcomes', 'tickets', 'lines', 'checkIns', 'watched', 'proofLines', 'removedLines', 'findings', 'alarms', 'alarmRows', 'alarmed', 'keyed', 'entries', 'questionView', 'allLines', 'capacityUntil', 'guardReason', 'heat', 'pr', 'openQuestion', 'openQuestionIds', 'workQuestionIds',
         'blob', 'runInputs', 'runRecord', 'runTickets', 'lastEnds', 'firstDone', 'inTx', 'writes', 'pendingEvents', 'nextEventRetry', 'run', 'runbookOf', 'runs', 'activeSteps', 'openRuns', 'checkingRuns', 'step', 'runSteps', 'forRun', 'lessonId', 'lessonRefusal',
         'lessons', 'lessonsFor', 'slotCount', 'slotRows', 'sheetRows', 'outboundLogs', 'outboundLast', 'kvKeys', 'kvPrefixed', 'triesOf', 'refusalNote', 'refusalRows', 'lackedTries', 'lackedAll', 'firstTry', 'triesSince', 'triesFrom', 'sentSteps', 'slotRuns', 'slotRowsLeft', 'allCheckIns', 'children', 'parentIds', 'page', 'changesAfter', 'topChange', 'countAfter', 'stageCounts', 'stoppedIds', 'runsIn', 'runsOf', 'runsEndedSince', 'endedRunMarks', 'doneRuns', 'runsEndedAfter',
-        'entrySeq', 'failCount', 'tracker', 'offTracker', 'openRepos', 'stopCause', 'macStartRows', 'instructionSteps', 'joins', 'report', 'reports', 'layout', 'limitAsks', 'limitFaults', 'limitLogs', 'prOpened', 'eventsKeyed', 'entriesAfter', 'filedOutcomes', 'stops', 'recordOf', 'recordedTickets', 'inputsNow', 'event', 'eventSeen', 'eventsOf', 'eventsOfType', 'waitingStep', 'commitFiles', 'accountUsage', 'accountUntil', 'renewClaim', 'setLessonRules', 'close', 'viewMemo']);
+        'entrySeq', 'failCount', 'tracker', 'offTracker', 'openRepos', 'stopCause', 'macStartRows', 'instructionSteps', 'joins', 'report', 'reports', 'layout', 'limitAsks', 'limitFaults', 'limitLogs', 'prOpened', 'eventsKeyed', 'entriesAfter', 'filedOutcomes', 'stops', 'recordOf', 'recordedTickets', 'inputsNow', 'event', 'eventSeen', 'eventsOf', 'newestEvent', 'eventsOfType', 'waitingStep', 'commitFiles', 'accountUsage', 'accountUntil', 'renewClaim', 'setLessonRules', 'close', 'viewMemo']);
       const h = { ...api };
       // These read or write by their arguments. A read takes no transaction: every one of them took the database's one write lock.
       const reads = { kv: a => a[1] === undefined, meta: a => a[1] === undefined, kvJson: a => a.length < 2 };

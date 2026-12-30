@@ -229,7 +229,8 @@ that fails the filing check also carries `filing`: `{ text: "Not fully filed", l
 fault; null when it passes. A ticket that is not an outcome has neither field.
 `GET /api/tickets` gives each line with a proof what its card draws: `typedProof` (its state and reason, its lock with the ticket
 count, its newest 7 check-ins with their reasons, and `next`) and `nextCheck`, the same as `GET /api/tickets/:id` gives; it reads the
-check-ins and the scheduler's records of the whole list at once, so its store reads do not grow with the count of proof lines. It keeps a
+check-ins and the scheduler's records of the whole list at once, so its store reads do not grow with the count of proof lines. The
+engine works an outcome's lines out again when something they were made from moves, and every 40 seconds at the latest. It keeps a
 check-in's `items` and `itemsCut` only on the newest check-in that has them; `GET /api/tickets/:id` sends them on every check-in. A line
 with no proof keeps the plain line record. The list has no `parents`, `locked`, `waitsFor` or `reason` (the lock is in `typedProof`).
 `typedProof.next` is the line's next check by the proof scheduler's own rule (src/proof-schedule.mjs `nextCheckOf`), the one both routes
