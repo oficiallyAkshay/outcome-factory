@@ -5,7 +5,7 @@ export const FROM_DATABASE = [
   '/api/version', '/api/update', '/api/tickets', '/api/tickets/:id', '/api/tickets/:id/lines/:line/proof',
   '/api/tickets/:id/why', '/api/questions', '/api/not-now', '/api/blobs/:hash', '/api/questions/:ticket/chat', '/api/chats/contracts', '/api/chats/:kind/:id', '/api/questions/:ticket/:round/page', '/api/questions/:ticket/:round/preview',
   '/api/runs', '/api/runs/:id', '/api/lanes', '/api/push', '/api/streams/:id/layout', '/api/next', '/api/stats', '/api/throughput',
-  '/api/meters', '/api/stream', '/api/lessons', '/api/config', '/api/config/slots', '/api/config/models', '/api/outcomes/:id/lines', '/api/metrics',
+  '/api/meters', '/api/cells', '/api/stream', '/api/lessons', '/api/config', '/api/config/slots', '/api/config/models', '/api/outcomes/:id/lines', '/api/metrics',
 ];
 
 export const WITH_ENGINE = {
@@ -16,7 +16,6 @@ export const WITH_ENGINE = {
   '/api/reports/:outcome': 'it asks GitHub whether each repository is private and runs the report readers',
   '/api/tickets/:id/ci': 'it asks GitHub for the checks of the pull request',
   '/api/statuses': 'it asks the tracker for its statuses',
-  '/api/cells': 'it reads the other machine (its guard) before it answers',
   '/api/cells/unexplained': 'it reads the other machine (its guard) before it answers',
   '/api/phone': 'it asks the tailscale tool',
   '/api/filing': 'it asks the tracker for its labels',

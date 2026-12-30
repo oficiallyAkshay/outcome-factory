@@ -73,6 +73,9 @@ export const KINDS = [
   ['a wait ends by the clock', (db, i) => { db.judgeLines('TRIAL-G2', `TRIAL-B1#${i}`, [{ line: 1, state: 'wait', value: '', evidence: 'waits for a time', next: 'a later look' }]); db.watchLines('TRIAL-G2', [1], { due: Date.now() - 1000 }); }],
   ['a ticket removed', (db, i) => { for (const id of [`TRIAL-X${i}a`, `TRIAL-X${i}b`]) db.upsertTicket(T(db, id, { parent: 'TRIAL-G2', outcome: 'TRIAL-G2' })); db.renumber(`TRIAL-X${i}a`, `TRIAL-X${i}b`); }],
   ['a pause', (db, i) => db.setGuardReason(i % 2 ? 'trial pause' : null)],
+  ['a step runs', (db, i) => { db.upsertTicket(T(db, 'TRIAL-A3', { parent: 'TRIAL-G1', outcome: 'TRIAL-G1' })); db.startRun({ id: `TRIAL-A3#${i}`, ticket: 'TRIAL-A3', job: 'build', lane: 'main' }); db.setStep(`TRIAL-A3#${i}`, 'make', 'running'); }],
+  ['a step waits', (db, i) => { const run = `TRIAL-A3#${i - 1}`; if (db.run?.(run)) db.setStep(run, 'make', 'done', { text: `Done ${i}.` }); }],
+  ['a blocker added', (db, i) => db.upsertTicket(T(db, 'TRIAL-B1', { parent: 'TRIAL-G2', outcome: 'TRIAL-G2', blockers: i % 2 ? ['TRIAL-A3'] : [] }))],
   ['a changed config', (db, i, s) => { s.lanes[0].slots = 1 + (i % 3); }],
 ];
 
@@ -100,6 +103,7 @@ const get = (opts, path) => new Promise((ok, no) => {
 // `serve(copyFile, lanes)` gives { db, sock, port, lanes, close }: the real API on a socket and the front process in front of it.
 async function serveCopy(file, lanes) {
   const db = open(file, { log: () => {} });
+  db.raw.exec('PRAGMA mmap_size=0'); // the copy is read through the page cache: a mapped file would count its pages in the 1 GB the trial may hold
   seed(db);
   // a socket path must stay under 104 bytes on a Mac, so it sits in a short folder
   const sockDir = mkdtempSync('/tmp/oftr-'), sock = join(sockDir, 's'), api = createApi(db, { lanes, slots: 2, stream: { catchupMs: 50 }, token: 'trial' });
