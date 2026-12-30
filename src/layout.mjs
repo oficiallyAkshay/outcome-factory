@@ -42,9 +42,6 @@ export function withSizes({ cards = {}, frames = {}, notes = {} }) {
   return { cards, frames: sized(frames), notes: sized(notes) };
 }
 
-// The stored layout of a work stream, as the API answers it.
-export const readLayout = (db, stream) => withSizes(db.layout(stream));
-
 const box = r => ({ x1: r.x, y1: r.y, x2: r.x + r.w, y2: r.y + r.h });
 const overlaps = (a, b) => { const p = box(a), q = box(b); return p.x1 < q.x2 && q.x1 < p.x2 && p.y1 < q.y2 && q.y1 < p.y2; };
 
@@ -73,22 +70,6 @@ export function layoutProblems({ cards = {}, frames = {}, notes = {} }) {
     if ([...n.text].length > max) out.push({ rule: 'note_too_long', item: `notes/${id}`, message: `the note on ${id} is ${[...n.text].length} characters; at most ${max}` });
   }
   return out;
-}
-
-// One item written (an object) or taken away (null), checked against the layout it makes; a break throws 409 with each problem and
-// the stored layout, which the client loads in place of its own.
-export function writeItem(db, stream, kind, id, item) {
-  if (item !== null) checkItem(kind, item);
-  else if (!KINDS.includes(kind)) throw httpError(400, `kind must be one of ${KINDS.join(', ')}`);
-  return db.tx(() => {
-    const now = db.layout(stream);
-    const next = { ...now, [kind]: { ...now[kind] } };
-    if (item === null) delete next[kind][id]; else next[kind][id] = item;
-    const problems = layoutProblems(next);
-    if (problems.length) throw httpError(409, problems.map(p => p.message).join('; '), { code: 'layout_refused', details: { problems, layout: withSizes(now) } });
-    db.setLayoutItem(stream, kind, id, item);
-    return withSizes(next);
-  });
 }
 
 // A layout save that never waits on the database's write lock. The write is tried at once with a short wait; when a job holds the lock the
