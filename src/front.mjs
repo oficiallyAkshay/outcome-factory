@@ -32,6 +32,9 @@ const KEPT = /^\/api\/(tickets|questions|runs|lanes|next|stats|throughput|meters
 const KEPT_TICKET = /^\/api\/tickets\/[^/]+$/;
 // The reads the engine's busy thread made slow at 4 or more jobs: the reader thread answers them, by any query, from the database alone.
 const READER_LISTS = /^\/api\/(stats|runs|questions|meters|cells|lanes|next)$/;
+// The ticket list too, on a thread of its own, unless it asks for short rows: whether a short row is sent depends on the engine's `light-window` switch, which the reader does not hold.
+const TICKET_LIST = /^\/api\/tickets$/;
+const readerList = url => READER_LISTS.test(url.pathname) || (TICKET_LIST.test(url.pathname) && !url.searchParams.has('closed'));
 // The room each thread of the front process has for objects. Node 24 gives every thread 192 MB for new ones (Node 22: 48 MB), which the five
 // threads fill with long lists before they clean up: the reader trial of a 6,400-ticket board passed its 1 GB limit on Linux (2026-12-30).
 // 16 MB for new objects and 256 MB in all hold the trial near 850 MB on Node 22 (it held about 960 MB with 48 MB and no cap).
@@ -60,10 +63,10 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
   // The ticket reader (src/front-ticket.mjs): a thread of its own that answers a read of one ticket from the database alone.
   // Four threads: the first answers a read of one ticket, the second the heavy sums (stats, cells), the third the other lists, the fourth
   // lanes and next, so a sum that takes its time never holds a short read behind it. A thread that is down leaves its reads to one that is up.
-  const slots = Array.from({ length: ticketReader ? 5 : 0 }, () => ({ worker: null, socket: null, up: false, fails: 0 }));
+  const slots = Array.from({ length: ticketReader ? 6 : 0 }, () => ({ worker: null, socket: null, up: false, fails: 0 }));
   let readerDir = null, readerStarts = 0, closing = false;
   const readerUp = () => slots[0]?.up === true;
-  const slotFor = p => { const w = KEPT_TICKET.test(p) ? 0 : p === '/api/stats' ? 1 : p === '/api/cells' ? 4 : /^\/api\/(lanes|next)$/.test(p) ? 3 : 2; return slots[w].up ? slots[w] : slots.find(x => x.up) ?? null; };
+  const slotFor = p => { const w = KEPT_TICKET.test(p) ? 0 : p === '/api/tickets' ? 5 : p === '/api/stats' ? 1 : p === '/api/cells' ? 4 : /^\/api\/(lanes|next)$/.test(p) ? 3 : 2; return slots[w].up ? slots[w] : slots.find(x => x.up) ?? null; };
   const readerAgent = new Agent({ keepAlive: true, maxSockets: 16 });
   let helperGone = Promise.resolve(); // settles when the helper thread has ended (and its message port with it)
   const awayHeaders = () => (away ? { 'x-engine-away': 'true', 'x-engine-away-since': new Date(away).toISOString() } : {});
@@ -140,7 +143,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
   const dropReaderDir = () => { if (readerDir) try { rmSync(readerDir, { recursive: true, force: true }); } catch { /* gone already */ } };
   // The first read of a sum on a fresh thread takes ten times as long as the next ones (its code and the board's first reading): read once now.
   const warm = slot => {
-    const i = slots.indexOf(slot), paths = i === 1 ? ['/api/stats'] : i === 4 ? ['/api/cells'] : i === 2 ? ['/api/runs?limit=1', '/api/questions?state=open&limit=1'] : i === 3 ? ['/api/next', '/api/lanes'] : [];
+    const i = slots.indexOf(slot), paths = i === 1 ? ['/api/stats'] : i === 4 ? ['/api/cells'] : i === 5 ? ['/api/tickets?limit=500&offset=0'] : i === 2 ? ['/api/runs?limit=1', '/api/questions?state=open&limit=1'] : i === 3 ? ['/api/next', '/api/lanes'] : [];
     for (const path of paths) { const up = request({ socketPath: slot.socket, path, method: 'GET', headers: { authorization: `Bearer ${token}`, host: '127.0.0.1' } }, a => a.resume()); up.on('error', () => {}); up.end(); }
   };
   const startReader = (slot = null) => {
@@ -165,13 +168,16 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
     });
   };
 
+  // A read that falls back to the engine is logged once for each route and cause, so a reader that is off or failing shows, and a log does not fill.
+  const told = new Set();
+  const fellBack = (route, why) => { const k = `${route.replace(/^\/api\/tickets\/[^/]+$/, '/api/tickets/:id')}|${why}`; if (told.has(k)) return; told.add(k); log(`front read fell back to the engine: route ${k.replace('|', ', cause: ')}`); };
   // A read of one ticket from the reader thread: the whole answer within readMs, and a 200 with no preview in it (a preview moves with
   // no change in the database, so its ticket is the engine's). Anything else calls `otherwise`, the kept answer or the engine.
   const viaReader = (req, res, otherwise, by = null, ticket = false) => {
-    const slot = slotFor(new URL(req.url, 'http://x').pathname);
-    if (!slot) return otherwise();
-    let over = false;
-    const give = () => { if (over) return; over = true; clearTimeout(cap); up.destroy(); if (!res.destroyed && !res.headersSent) otherwise(); };
+    const route = new URL(req.url, 'http://x').pathname, slot = slotFor(route);
+    if (!slot) { fellBack(route, 'no reader thread is up'); return otherwise(); }
+    let over = false, why = 'the reader gave no whole answer in time';
+    const give = () => { if (over) return; over = true; clearTimeout(cap); up.destroy(); if (!res.destroyed && !res.headersSent) { fellBack(route, why); otherwise(); } };
     const headers = Object.fromEntries(Object.entries(req.headers).filter(([k]) => !HOP.has(k)));
     const up = request({ socketPath: slot.socket, path: req.url, method: 'GET', headers, agent: readerAgent }, answer => {
       const parts = [];
@@ -182,14 +188,15 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
         const body = Buffer.concat(parts);
         // Only a ticket read with a running preview in it goes to the engine; the word alone (a question that asked for a preview, a step
         // named so, in a list) is no reason: every list and most tickets were passed on for it, behind the engine's board work.
-        if (answer.statusCode !== 200 || ((!by || ticket) && RUNNING_PREVIEW.test(body.toString()))) return give();
+        if (answer.statusCode !== 200) { why = `the reader answered ${answer.statusCode}`; return give(); }
+        if ((!by || ticket) && RUNNING_PREVIEW.test(body.toString())) { why = 'the ticket holds a running preview, which only the engine knows'; return give(); }
         over = true; clearTimeout(cap);
         res.writeHead(200, { ...clean(answer.headers), 'content-length': body.length, 'x-answered-by': 'front', ...(by && { 'x-read-by': by }), ...awayHeaders() });
         res.end(body);
       });
     });
     const cap = setTimeout(give, readMs); cap.unref?.();
-    up.on('error', give);
+    up.on('error', e => { why = `the reader call failed: ${e.message}`; give(); });
     res.on('close', () => { over = true; clearTimeout(cap); up.destroy(); });
     up.end();
   };
@@ -281,7 +288,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
         // A kept ticket answer that is not older than the last save is sent as it is; any other read of a ticket goes to the reader thread.
         if (req.method === 'GET' && owner && !proxied && one && slots.some(x => x.up) && !(kept.get(req.url)?.change >= saved && !kept.get(req.url).body.includes('"preview"'))) return void viaReader(req, res, () => keptRead(req, res, req.url, true), 'reader', true);
         // The five slow reads: the reader thread answers whenever it is up; the kept answer or the engine only when it is not or did not.
-        if (req.method === 'GET' && owner && !proxied && slots.some(x => x.up) && READER_LISTS.test(p)) return void viaReader(req, res, () => keptRead(req, res, req.url, false), 'reader');
+        if (req.method === 'GET' && owner && !proxied && slots.some(x => x.up) && readerList(url)) return void viaReader(req, res, () => keptRead(req, res, req.url, false), 'reader');
         if (req.method === 'GET' && owner && !proxied && (KEPT.test(p) || one)) return void keptRead(req, res, req.url, one);
         if (req.method !== 'GET' && req.method !== 'HEAD') {
           // The engine is away: a save gets the answer at once, so the window can hold it and send it again.

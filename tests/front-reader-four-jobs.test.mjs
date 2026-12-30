@@ -27,7 +27,7 @@ async function rig() {
   const front = createFront({ socket, token: TOKEN, db: file, everyMs: 20, minGapMs: 0, slowGapMs: 0, sampleMs: 0, probeMs: 60_000, readMs: 800, log: () => {} });
   await new Promise(ok => front.listen(0, '127.0.0.1', ok));
   front.start();
-  for (let i = 0; i < 100 && front.readersUp() < 5; i++) await wait(50);
+  for (let i = 0; i < 100 && front.readersUp() < 6; i++) await wait(50);
   return { db, front, fro: { port: front.address().port }, silence: v => { silent = v; }, async stop() {
     const closed = new Promise(ok => front.close(ok)); wrapped.close(); api.close(); front.closeAllConnections?.(); wrapped.closeAllConnections?.(); await closed; db.close(); rmSync(dir, { recursive: true, force: true });
   } };
@@ -39,7 +39,7 @@ test('at 4 or more running jobs the six reads are answered by the reader while t
     r.db.upsertTicket({ id: 'G-1', source: 't', title: 'outcome', job: 'review', body: 'Goal.\n\n## Done when\n\n- It is seen' });
     for (let i = 0; i < 5; i++) { r.db.upsertTicket({ id: `W-${i}`, source: 't', title: 'work', job: 'build', parent: 'G-1', outcome: 'G-1', line: 1 }); r.db.startRun({ id: `W-${i}#1`, ticket: `W-${i}`, job: 'build', lane: 'main' }); }
     r.silence(true);
-    for (const path of ['/api/tickets/W-0', '/api/tickets/W-4', '/api/questions', '/api/cells', '/api/meters', '/api/stats', '/api/runs']) {
+    for (const path of ['/api/tickets', '/api/tickets?limit=500&offset=0', '/api/tickets/W-0', '/api/tickets/W-4', '/api/questions', '/api/cells', '/api/meters', '/api/stats', '/api/runs']) {
       const a = await call(r.fro, path);
       assert.equal(a.status, 200, path);
       assert.equal(a.headers['x-read-by'], 'reader', path);
@@ -50,9 +50,29 @@ test('at 4 or more running jobs the six reads are answered by the reader while t
 test('a reader thread that failed is ended and started again', async () => {
   const r = await rig();
   try {
-    assert.equal(r.front.readersUp(), 5);
+    assert.equal(r.front.readersUp(), 6);
     r.front.failReader(0);
-    for (let i = 0; i < 100 && r.front.readersUp() < 5; i++) await wait(50);
-    assert.equal(r.front.readersUp(), 5);
+    for (let i = 0; i < 100 && r.front.readersUp() < 6; i++) await wait(50);
+    assert.equal(r.front.readersUp(), 6);
   } finally { await r.stop(); }
+});
+
+test('a read that falls back to the engine is logged once with its route and cause', async () => {
+  const lines = [];
+  const dir = mkdtempSync(join(tmpdir(), 'of-f4-')), socket = join(dir, 'e.sock'), file = join(dir, 'board.db');
+  const db = open(file), api = createApi(db, { token: TOKEN, lanes: [{ id: 'main', catchAll: true, slots: 8 }], slots: 8 });
+  await new Promise(ok => api.listen(socket, ok));
+  const front = createFront({ socket, token: TOKEN, db: file, everyMs: 20, minGapMs: 0, slowGapMs: 0, sampleMs: 0, probeMs: 60_000, readMs: 800, log: l => lines.push(String(l)) });
+  await new Promise(ok => front.listen(0, '127.0.0.1', ok));
+  front.start();
+  for (let i = 0; i < 100 && front.readersUp() < 6; i++) await wait(50);
+  try {
+    for (let i = 0; i < 6; i++) await call({ port: front.address().port }, '/api/runs?limit=abc'); // the reader refuses it, so the read goes on to the engine
+    const told = lines.filter(l => l.includes('fell back to the engine'));
+    assert.ok(told.length >= 1, 'the fall-back is logged');
+    assert.equal(new Set(told).size, told.length, 'each route and cause once');
+    assert.ok(told.every(l => l.includes('route /api/runs') && l.includes('cause: the reader answered 400')), told.join('\n'));
+  } finally {
+    const closed = new Promise(ok => front.close(ok)); api.close(); front.closeAllConnections?.(); await closed; db.close(); rmSync(dir, { recursive: true, force: true });
+  }
 });

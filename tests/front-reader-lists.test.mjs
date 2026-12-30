@@ -17,7 +17,7 @@ const call = (opts, path) => new Promise((ok, no) => {
 });
 const wait = ms => new Promise(r => setTimeout(r, ms));
 const lanes = [{ id: 'main', catchAll: true, slots: 2 }];
-const ROUTES = ['/api/stats', '/api/runs', '/api/runs?limit=3&offset=1', '/api/questions?state=open', '/api/questions?state=all&limit=5', '/api/meters', '/api/cells', '/api/lanes', '/api/next', '/api/next?limit=2'];
+const ROUTES = ['/api/tickets', '/api/tickets?limit=2&offset=1', '/api/stats', '/api/runs', '/api/runs?limit=3&offset=1', '/api/questions?state=open', '/api/questions?state=all&limit=5', '/api/meters', '/api/cells', '/api/lanes', '/api/next', '/api/next?limit=2'];
 const norm = b => { const j = JSON.parse(b); if (j && !Array.isArray(j)) delete j.at; return JSON.stringify(j); };
 
 async function rig({ hang = () => false, agent = null } = {}) {
@@ -30,7 +30,7 @@ async function rig({ hang = () => false, agent = null } = {}) {
   const front = createFront({ socket, token: TOKEN, db: file, everyMs: 20, minGapMs: 0, slowGapMs: 0, sampleMs: 0, probeMs: 60_000, readMs: 800, log: () => {} });
   await new Promise(ok => front.listen(0, '127.0.0.1', ok));
   front.start();
-  for (let i = 0; i < 100 && front.readersUp() < 5; i++) await wait(50);
+  for (let i = 0; i < 100 && front.readersUp() < 6; i++) await wait(50);
   return { db, front, eng, fro: { port: front.address().port }, async stop() {
     const closed = new Promise(ok => front.close(ok)); wrapped.close(); api.close(); front.closeAllConnections?.(); wrapped.closeAllConnections?.(); await closed; db.close(); rmSync(dir, { recursive: true, force: true });
   } };
