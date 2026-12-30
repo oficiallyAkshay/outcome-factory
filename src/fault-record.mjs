@@ -112,6 +112,18 @@ export function codeOf(found, { failed, error } = {}) {
 
 const tail = (log, n) => String(log ?? '').split('\n').filter(l => l.trim()).slice(-n).join('\n');
 
+// A write that meets a lock held by another writer waits and tries again, a few times: the record is the evidence of a fault, and a
+// lock that clears in a moment must not cost it (and raise an alarm of its own).
+const BUSY = /database is locked|SQLITE_BUSY/i;
+export function writeWaiting(write, { tries = 6, waitMs = 250 } = {}) {
+  for (let n = 1; ; n++) {
+    try { return write(); } catch (err) {
+      if (n >= tries || !BUSY.test(`${err?.code ?? ''} ${err?.message ?? err}`)) throw err;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, waitMs * n);
+    }
+  }
+}
+
 /**
  * Write one record. Never throws: a write that fails raises one alarm and the failure path goes on as before.
  * spec: { code, suffix, ticket, run, sid, e, error, retriesSpent, key, source, from } ; returns the key written, or null.
@@ -147,7 +159,7 @@ export function recordFault(db, spec) {
       ...(spec.code === 'unknown' ? { retriesSpent: spec.retriesSpent ?? 0 } : {}),
       ...(spec.extra ?? {}),
     };
-    return db.addEntry({ ticket: body.ticket, kind: 'fault', key, body }) ? key : null;
+    return writeWaiting(() => db.addEntry({ ticket: body.ticket, kind: 'fault', key, body })) ? key : null;
   } catch (err) {
     try { db.alarm({ key: 'fault-record', text: `a fault record was not written: ${String(err?.message ?? err).slice(0, 200)}` }); } catch { /* the failure path goes on */ }
     return null;
