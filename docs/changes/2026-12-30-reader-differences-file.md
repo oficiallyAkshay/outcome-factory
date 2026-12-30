@@ -1,0 +1,1 @@
+The reader trial writes each difference between the held board and a full read to `reader-differences.json` in the board state, with its route, ticket id, field, held value and full-read value, so a bad reading names what to fix.

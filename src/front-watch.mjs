@@ -3,6 +3,16 @@
 // the port itself (a first start that fails ends the engine, so a port in use is no silent loop): a window that is open keeps its page while the front process is away.
 import { sleep } from './time.mjs';
 import { backoff } from './until.mjs';
+import { writeFileSync, renameSync } from 'node:fs';
+import { join } from 'node:path';
+
+// The file in the board state that holds each difference of the last bad or healed reading.
+export const DIFFERENCES_FILE = 'reader-differences.json';
+export function writeDifferences(stateDir, r, at = Date.now()) {
+  if (!stateDir || !Array.isArray(r?.list) || !r.list.length) return false;
+  const file = join(stateDir, DIFFERENCES_FILE);
+  try { writeFileSync(`${file}.tmp`, JSON.stringify({ at: new Date(at).toISOString(), healed: !!r.healed, count: r.differences ?? r.list.length, differences: r.list }, null, 1)); renameSync(`${file}.tmp`, file); return true; } catch { return false; }
+}
 
 const LIMIT = 3, WINDOW_MS = 60_000, AGAIN_MS = 500, MAX_WAIT_MS = 60_000;
 
@@ -46,7 +56,8 @@ export function watchFront({ start, alarm, now = Date.now, wait = sleep, stopped
 // `judged()` says whether the stream carries each moved row (the `changes` change is on). While it does not, a window learns of a moved row
 // only from a `board` signal and the held board of the sample cannot equal a full read; the kept answers of the reader never come from the
 // stream, so that difference is no fault of the reader and is not judged.
-export function keepReading({ guard, alarm, judged = () => true }, r) {
+export function keepReading({ guard, alarm, judged = () => true, stateDir = null }, r) {
+  writeDifferences(stateDir, r); // every difference by route, ticket and field, judged or not
   if (!judged()) { guard.reading('reader', { ok: true, detail: `not judged: the stream carries no moved rows while changes is off (${r.detail})`, each: true }); return false; }
   guard.reading('reader', { ok: r.ok, detail: r.detail, each: true });
   if (r.ok) return false;
