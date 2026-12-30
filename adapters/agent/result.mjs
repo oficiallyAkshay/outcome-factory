@@ -159,6 +159,9 @@ export function replyJson(text, schemaId) {
 // Whether a property schema takes null: a schema with no type and no choices takes anything.
 const allowsNull = p => !p || (p.anyOf ?? p.oneOf)?.some(allowsNull) || (p.type === undefined && !p.anyOf && !p.oneOf && p.const === undefined && !p.enum) || [p.type].flat().includes('null') || p.const === null;
 
+const WORDS = ['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve'];
+const WORD_LINE = new RegExp(`\\b(${WORDS.join('|')})\\b`, 'i');
+
 export function parseResult(text, opts = {}) {
   try { return parseLines(text, opts); }
   catch (e) {
@@ -267,7 +270,7 @@ function readAt(lines, at, end, build = false) {
   // A line number given as a text ("1", "Line 2", "3."): the number in it is the line. A run was stopped by "$.met[0].line: expected integer,
   // got string" after every resend. The first number in the text is the line, after any label ("Done when 2: the page"); a text with no
   // number stays, and the check names it.
-  const lineNo = e => { if (e && typeof e === 'object' && typeof e.line === 'string') { const m = /^[^\d]{0,40}?(\d+)/.exec(e.line.trim()); if (m) return { ...e, line: Number(m[1]) }; } return e; };
+  const lineNo = e => { if (e && typeof e === 'object' && typeof e.line === 'string') { const t = e.line.trim(), m = /\d+/.exec(t) ?? WORD_LINE.exec(t); if (m) return { ...e, line: /\d/.test(m[0]) ? Number(m[0]) : WORDS.indexOf(m[0].toLowerCase()) + 1 }; } return e; };
   if (Array.isArray(kept.met)) kept.met = kept.met.map(lineNo);
   if (Array.isArray(kept.leftOut)) kept.leftOut = kept.leftOut.map(lineNo);
   // A dropped finding named by its "title" (as the audit check itself reads it) or given as a bare text is that finding's key: a design audit was
