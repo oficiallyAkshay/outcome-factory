@@ -145,7 +145,7 @@ export async function compare(s, wait = 10_000) {
       if (!same) next.push(r);
     }
     differing = next;
-    if (!differing.length || Date.now() >= until) return differing.length;
+    if (!differing.length || Date.now() >= until) { if (differing.length) compare.last = differing; return differing.length; }
   }
 }
 
@@ -173,7 +173,7 @@ export async function replayReader({ dbFile, lanes = [{ id: 'main', catchAll: tr
           try { await change(s.db, i, s); } catch (e) { log.push({ step: name, error: String(e?.message ?? e) }); checks++; mismatches++; continue; }
           const d = await compare(s, wait);
           checks++; mismatches += d;
-          if (d) log.push({ step: name, differences: d, at: i });
+          if (d) log.push({ step: name, differences: d, at: i, routes: compare.last });
           if (timePass && i === Math.floor(replay / 2)) withTrial = await pass();
         }
         passMs = { without, with: withTrial };
