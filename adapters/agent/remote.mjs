@@ -31,7 +31,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { guardedReader, mask, remember } from '../../src/secrets.mjs';
 import { burstOf, CELL_CLIENT, addressOf, takesAddress, cellCmd } from '../../src/burst.mjs';
-import { hasOf, repoNeedsOf, lacking, PLACES } from '../../src/needs.mjs';
+import { hasOf, repoNeedsOf, lacking, PLACES, BROWSER_NEED } from '../../src/needs.mjs';
 import { watchRemote } from '../group-track.mjs';
 import { RUN_FOLDERS, REPORT_FOLDER } from '../../src/documents.mjs';
 import { BOARD_NAME, BOARD_EMAIL } from './worktree.mjs';
@@ -165,18 +165,19 @@ function guardOf(g = LOAD_GUARD) {
 }
 
 // How the agent of a step says what this place lacks: the engine then runs the step at a place that has it and asks nobody. The names are
-// those of the settings; '' for a step on this machine when no other place has more.
+// those of the settings; '' for a step on this machine when no other place has more. `browser`: the job names an app, so its browser is proven
+// by code before its agent starts (a place that cannot start one refuses the job), and no place is said to lack it.
 // A machine whose sheet says it reaches the live engine: its jobs hold the address and a token (cell/receiver/index.mjs engineEnv).
 export const ENGINE_LINK = 'This machine reaches the live engine: its address is in $OF_ENGINE_ADDRESS and every call takes the header "Authorization: Bearer $OF_ENGINE_TOKEN" (the routes are in docs/api.md of the engine repository). A read of live data through it is no need of another machine. Never print the token. ' +
   'The engine restarts often and is back within 5 minutes: an answer 502, 503 or 504 ("engine away"), a refused connection or no answer means wait, never that this machine lacks the engine. Make each read with `curl --max-time 20 --retry 60 --retry-delay 5 --retry-max-time 330 --retry-connrefused`, and give that command 6 minutes. ' +
   'Before you send a write again, read whether the first one was taken. When the engine is still away after that, commit your work and end blocked with "needs": ["engine"]: the step waits on this machine and goes on here.\n';
 // A machine whose sheet says it has the board data: its jobs are told where the copy is (cell/receiver/index.mjs boardEnv).
 export const BOARD_COPY = 'This machine has a copy of the board database: its file is in $OF_BOARD_COPY. Open it read only. It is as old as the time of the file: read what must be live from the engine.\n';
-export function needsNote(far, place) {
-  const has = far?.has ?? hasOf(), more = [...new Set(Object.keys(PLACES).filter(p => p !== place).flatMap(p => has[p]))].filter(n => lacking({ has }, place, [n]).length && !n.startsWith('repo:'));
+export function needsNote(far, place, browser = false) {
+  const has = far?.has ?? hasOf(), more = [...new Set(Object.keys(PLACES).filter(p => p !== place).flatMap(p => has[p]))].filter(n => lacking({ has }, place, [n]).length && !n.startsWith('repo:') && !(browser && n === BROWSER_NEED));
   if (place === 'here' && !more.length) return '';
   return `This machine has: ${has[place].filter(n => !n.startsWith('repo:')).join(', ') || 'no special thing'}. Another machine has, and this one lacks: ${more.join(', ') || 'nothing that is listed'}. ` +
-    'When the step cannot be done without a thing this machine lacks, end with status "blocked", "needs": a list of short names, for example ["signed-in-browser"], and the reason in "result", never a question to the owner: the engine runs the step on a machine that has it. ' +
+    'When the step cannot be done without a thing this machine lacks, end with status "blocked", "needs": a list of short names, for example ["' + (browser ? 'desktop-app' : BROWSER_NEED) + '"], and the reason in "result", never a question to the owner: the engine runs the step on a machine that has it. ' +
     'Name a need only from that list: "engine" is the live engine, "desktop-app" an app to build or open, "long-run" more time than the limit. Never make up a name; a name off the list is refused. ' +
     'A passing fault is no need of a machine: when the push screen does not answer, GitHub or the network refuses for a while (a rate limit, a network fault) or a sign-in lapses, end blocked with no "needs" and say the fault in "result": the step then waits and runs again. ' +
     'The last look of a build at the live system is no such need: end done and give it in "leftOut" with the state "live", and the engine makes it on its own machine after the merge. ' +

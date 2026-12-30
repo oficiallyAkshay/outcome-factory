@@ -118,24 +118,33 @@ export function keptProfiles(browsersDir, workerDir, liveDir) {
   } catch { return 0; }
 }
 
-function writeLine(stateDir, line) {
+function saveLines(stateDir, change) {
   try {
     mkdirSync(stateDir, { recursive: true });
     const file = join(stateDir, IMPORT_FILE);
-    const keep = [...readLines(file), JSON.stringify(line)].slice(-KEEP_LINES);
-    writeFileSync(file, keep.join('\n') + '\n');
+    writeFileSync(file, change(readLines(file)).slice(-KEEP_LINES).join('\n') + '\n');
   } catch { /* a line that cannot be written never stops the import */ }
 }
+const writeLine = (stateDir, line) => saveLines(stateDir, lines => [...lines, JSON.stringify(line)]);
 
-// One import: read, decrypt, load the named sites, write one line. Never throws. No second keychain prompt within the hour of a refusal.
+// Whether the keychain is left alone at `at`: it refused within the hour, and the owner has not answered its question since.
+export const importHeld = (last, at) => !!last?.prompt && !last.answered && at - last.at < PROMPT_HOLD_MS;
+// The owner answered the keychain question: the next import reads the keychain, and its own line says how that went.
+export function keychainAnswered(stateDir) {
+  const last = importState(stateDir);
+  if (last?.prompt) saveLines(stateDir, lines => [...lines.slice(0, -1), JSON.stringify({ ...last, answered: true })]);
+}
+
+// One import: read, decrypt, load the named sites, write one line. Never throws. No second keychain prompt within the hour of a refusal, and
+// an import held for that writes no line, so the hour runs from the refusal.
 export async function importCookies({ profileDir, from = 'Default', keyProvider = keychainKey, relay, only = [], refused = [], stateDir, browsersDir = join(homedir(), '.outcome-factory', 'browser'), workerDir, liveDir, now = Date.now, copyDir } = {}) {
   const at = now();
   const line = { at, ok: false, sites: only.length, cookies: 0, skipped: 0, prompt: false, same: true, kept: keptProfiles(browsersDir, workerDir, liveDir) };
   const last = stateDir ? importState(stateDir) : null;
   const src = () => signature(cookieFiles(resolve(String(profileDir).replace(/^~(?=\/|$)/, homedir())), from));
-  const before = src();
+  const before = src(), held = importHeld(last, at);
   try {
-    if (last?.prompt && at - last.at < PROMPT_HOLD_MS) { line.prompt = true; }
+    if (held) { line.prompt = true; }
     else {
       const cookies = await readCookies({ profileDir, from, keyProvider, ...(copyDir && { copyDir }) });
       line.ok = true; line.skipped = cookies.skipped;
@@ -147,6 +156,6 @@ export async function importCookies({ profileDir, from = 'Default', keyProvider 
     if (!line.prompt) line.error = String(e?.message ?? e).replace(/\s+/g, ' ').slice(0, 120);
   }
   line.same = src() === before;
-  if (stateDir) writeLine(stateDir, line);
+  if (stateDir && !held) writeLine(stateDir, line);
   return line;
 }

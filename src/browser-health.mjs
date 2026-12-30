@@ -38,7 +38,9 @@ export async function checkHealth(ctx) {
   const { browser, home = homedir(), stateDir, now = Date.now, list = () => [], isTesting = () => true, tabs = async () => [], sweep = async () => ({}), running = () => false, quiet, plant, repair = true } = ctx;
   const folder = browserFolder(browser, home), worker = workerDir(browser, home), at = now();
   const procs = list();
-  const mains = procs.filter(p => isChromeProgram(p.command) && !/--type=/.test(p.command) && (inside(folder, parseUserDataDir(p.command) ?? '') || new RegExp(`${debugPortFlag(browser.port)}(?:\\s|$)`).test(p.command)));
+  // The browser a job started for itself (<folder>/jobs/<run>/worker, src/job-browser.mjs) is that job's, never a second worker browser.
+  const ofJob = command => inside(join(folder, 'jobs'), parseUserDataDir(command) ?? '');
+  const mains = procs.filter(p => isChromeProgram(p.command) && !/--type=/.test(p.command) && !ofJob(p.command) && (inside(folder, parseUserDataDir(p.command) ?? '') || new RegExp(`${debugPortFlag(browser.port)}(?:\\s|$)`).test(p.command)));
   const parts = [], add = (n, name, ok, text = 'ok', fixed = false) => parts.push({ n, name, ok, fixed: !ok && fixed, text });
 
   // 1: folders

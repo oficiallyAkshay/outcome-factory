@@ -1,7 +1,7 @@
 // The sign-in check before a run, and one question for each site (docs/reference/browser.md, "Sign-in check"). Before the agent starts,
 // the engine loads the app's check page and looks for its signed-in mark. A good result counts for 30 minutes for that app. A signed-out
-// app is renewed: the engine imports its cookies again from the owner's Chrome and looks again; only when it is still signed out does
-// the owner get one question, whose cause is { kind: 'sign-in', key: <app> }, so every ticket that needs the app joins that question.
+// app is renewed: the engine imports its cookies again from the owner's Chrome and looks again, then tries Sign in with Google, then the
+// app's 1Password item; only when it is still signed out does the owner get one question, whose cause is { kind: 'sign-in', key: <app> }, so every ticket that needs the app joins that question.
 // Pure: the page load, the import, the clock, the files and the question are all given, so no test needs a browser.
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
@@ -63,27 +63,33 @@ const CHOICES = [
   { label: 'I have signed in', description: 'The engine imports the login again and looks again at once; every waiting ticket then starts by itself.' },
   { label: 'Skip this site', description: 'The tickets that need it stay held with that reason, and nothing asks again.' },
 ];
+// What each repair step answered, one line each: for the question and for the refusal of a second Mac. tried: [{ step, reason }].
+const STEPS = { import: 'The new import', google: 'Sign in with Google', password: '1Password' };
+export const triedText = tried => (tried ?? []).map(t => `${STEPS[t.step] ?? t.step}: ${t.reason}`);
+const STILL_OUT = 'the check page still shows it signed out';
+
 // The question text of a cause. `waiting` is how many tickets wait.
-export function questionFor(cause, { waiting = 1, cannotShare = false, why = null, pick = false } = {}) {
+export function questionFor(cause, { waiting = 1, cannotShare = false, tried = null, pick = false } = {}) {
+  const steps = triedText(tried);
   if (String(cause.key).startsWith(GOOGLE_PREFIX)) {
     const mac = cause.key.slice(GOOGLE_PREFIX.length);
     return {
       text: `Sign in to Google in Chrome on ${mac}`,
       suggestion: CHOICES[0].label,
-      evidence: [`${waiting} ticket${waiting === 1 ? '' : 's'} wait for an app that offers Sign in with Google; ${mac} is signed out of Google, so the engine cannot sign in for you`],
+      evidence: [`${waiting} ticket${waiting === 1 ? '' : 's'} wait for an app that offers Sign in with Google; ${mac} is signed out of Google, so the engine cannot sign in for you`, ...steps],
       choices: CHOICES,
     };
   }
   if (cause.key === KEYCHAIN_CAUSE.key) return {
     text: 'Approve the keychain window, with Always Allow',
     suggestion: 'I have approved it',
-    evidence: [`${waiting} ticket${waiting === 1 ? '' : 's'} wait for the engine to read the logins of your own Chrome; the keychain refused the read or its approval is missing`],
+    evidence: [`${waiting} ticket${waiting === 1 ? '' : 's'} wait for the engine to read the logins of your own Chrome; the keychain refused the read or its approval is missing`, ...steps],
     choices: [{ label: 'I have approved it', description: 'The engine reads the logins again at once and every waiting ticket starts by itself.' }, CHOICES[1]],
   };
   if (pick) return {
     text: `Name the Google account for ${cause.key} in the settings`,
     suggestion: 'I have named it',
-    evidence: [`${waiting} ticket${waiting === 1 ? '' : 's'} wait for ${cause.key}`, `Several Google accounts are signed in on the engine's Mac and the settings of ${cause.key} name none, so the engine will not guess one`, ...(why ? [`The engine tried Sign in with Google and stopped: ${why}`] : [])],
+    evidence: [`${waiting} ticket${waiting === 1 ? '' : 's'} wait for ${cause.key}`, `Several Google accounts are signed in on the engine's Mac and the settings of ${cause.key} name none, so the engine will not guess one`, ...steps],
     choices: [{ label: 'I have named it', description: 'The engine reads the settings again, tries Sign in with Google at once and every waiting ticket then starts by itself.' }, CHOICES[1]],
   };
   return {
@@ -91,15 +97,15 @@ export function questionFor(cause, { waiting = 1, cannotShare = false, why = nul
     suggestion: CHOICES[0].label,
     evidence: [`${waiting} ticket${waiting === 1 ? '' : 's'} wait for ${cause.key}`, cannotShare
       ? `${cause.key} signed out again within an hour of each of the last ${CANNOT_SHARE_AFTER} imports, so its login cannot be shared with the worker browser; the engine stops importing it`
-      : `${cause.key} is signed out in the worker browser, and a new import from your own Chrome did not repair it`, ...(why ? [`The engine tried Sign in with Google and stopped: ${why}`] : [])],
+      : `${cause.key} is signed out in the worker browser, and a new import from your own Chrome did not repair it`, ...steps],
     choices: CHOICES,
   };
 }
 
 // Raises the question of a cause for one ticket's waiting step, or joins the open one: the look and the ask are one transaction, so
 // 3 tickets that find the same app signed out make one question. { joins } | { asked } (the round of the new question).
-export function askSignIn(db, ticket, cause, { run, step, waiting = 1, cannotShare = false, why = null, pick = false } = {}) {
-  const q = questionFor(cause, { waiting, cannotShare, why, pick });
+export function askSignIn(db, ticket, cause, { run, step, waiting = 1, cannotShare = false, tried = null, pick = false } = {}) {
+  const q = questionFor(cause, { waiting, cannotShare, tried, pick });
   return db.tx(() => {
     const j = openCause(db, ticket, cause, { cls: 'other', labels: labelsOf(q.choices) });
     if (j) {
@@ -119,11 +125,12 @@ export function askSignIn(db, ticket, cause, { run, step, waiting = 1, cannotSha
 export const closeSignIn = (db, ticket, round) => answer(db, ticket, { round, text: 'The login works again; the engine looked and found it signed in.', by: 'engine' });
 
 // The gate. apps: { <name>: { signedIn } } from the settings (`signedIn`: text only a signed-in page has). Given: load(app) -> { status, text } | { error }; reimport(app) -> resolves
-// when the cookies are loaded, throws an error with `refused` when the keychain did not give its key; raise({ app, ticket, cause,
+// when the cookies are loaded, throws an error with `refused` when the keychain did not give its key; google(app) and password(app) ->
+// { ok } | { ok: false, why, reason }, tried in that order when the new import did not help; raise({ app, ticket, cause,
 // waiting, cannotShare, planted }) -> { joined: boolean } makes or joins the question; close({ app, planted }) closes it; alarm(key, text).
-// `local`: the gate of a second Mac (src/receiver-browser.mjs). It asks nobody: a site still signed out after the new import, or a keychain that
-// refused, ends as { go: false, why: 'signed-out' | 'keychain' } and the run goes to the engine's Mac, which has its own cookies.
-export function createGate({ apps = {}, load, reimport, raise = () => ({ joined: false }), close = () => {}, alarm = () => {}, clear = () => {}, now = Date.now, dir, plant = null, local = false, google = null, mac = 'this Mac' } = {}) {
+// `local`: the gate of a second Mac (src/receiver-browser.mjs). It asks nobody: a site still signed out after every step (with `tried`), or a
+// keychain that refused, ends as { go: false, why: 'signed-out' | 'keychain' | 'import-failed' } and the run goes to the engine's Mac, which has its own cookies.
+export function createGate({ apps = {}, load, reimport, raise = () => ({ joined: false }), close = () => {}, alarm = () => {}, clear = () => {}, now = Date.now, dir, plant = null, local = false, google = null, password = null, mac = 'this Mac' } = {}) {
   const state = new Map();
   const st = app => state.get(app) ?? state.set(app, { mode: 'ok', okAt: 0, waiting: new Set(), joining: new Set(), pending: null, imports: [], relapses: 0, cannot: false, lastLook: 0, case: null, round: null }).get(app);
   // With no state folder a write is an error: a path built from nothing would be a folder named "undefined".
@@ -145,11 +152,11 @@ export function createGate({ apps = {}, load, reimport, raise = () => ({ joined:
 
   // Raise the question for every waiting ticket not yet raised: the first makes it, the others join it. A new question writes its line
   // in browser-runs.jsonl at once: the tickets wait while it is open, so no line of a run could show it.
-  function askAll(app, s, cause, { cannotShare = false, why = null, pick = false } = {}) {
+  function askAll(app, s, cause, { cannotShare = false, tried = s.tried, pick = false } = {}) {
     const c = open(s), done = (s.asked ??= new Set());
     for (const ticket of s.waiting) {
       if (done.has(ticket)) continue;
-      const r = raise({ app, ticket, cause, waiting: s.waiting.size, cannotShare, why, pick, planted: isPlanted(app) }) ?? {};
+      const r = raise({ app, ticket, cause, waiting: s.waiting.size, cannotShare, tried, pick, planted: isPlanted(app) }) ?? {};
       done.add(ticket);
       if (!r.joined) { c.questions++; appendKept(runs(), { at: now(), run: null, ticket, app, opened: false, asked: true }); }
     }
@@ -168,6 +175,38 @@ export function createGate({ apps = {}, load, reimport, raise = () => ({ joined:
     return r;
   }
 
+  // The 1Password item of the app (src/sign-in-live.mjs browserPassword), after Google. One line for each try, never a value.
+  async function viaPassword(app) {
+    if (!password || isPlanted(app)) return { ok: false, why: 'off' };
+    let r;
+    try { r = await password(app); } catch { r = { ok: false, why: 'failed', reason: 'the 1Password step did not finish' }; }
+    r = r ?? { ok: false, why: 'failed', reason: 'no answer' };
+    if (r.why !== 'none') appendKept(outs(), { at: now(), app, mac, password: true, result: r.ok ? 'signed-in' : 'stopped', reason: r.ok ? '' : String(r.reason ?? r.why).slice(0, 160) });
+    return r;
+  }
+
+  // The repair order once the new import did not help: Google, then 1Password. `via`: the step after which the app shows signed in, else null.
+  async function repair(app, tried = []) {
+    const answered = (step, r) => tried.push({ step, reason: r.ok ? STILL_OUT : String(r.reason ?? r.why).slice(0, 300) });
+    const g = await viaGoogle(app);
+    if (g.ok && await looks(app) === 'in') return { via: 'google', g, tried };
+    if (google && !isPlanted(app)) answered('google', g);
+    const p = await viaPassword(app);
+    if (p.ok && await looks(app) === 'in') return { via: 'password', g, p, tried };
+    if (p.why !== 'off') answered('password', p);
+    return { via: null, g, p, tried };
+  }
+
+  // The new import. null when it ran; else why it did not: { why: 'keychain' | 'import-failed', reason }. Google and 1Password are tried either way.
+  async function renew(app) {
+    try { await (isPlanted(app) ? plant.reimport() : reimport(app)); clearAlarms(app); return null; }
+    catch (e) {
+      if (e?.refused) return { why: 'keychain', reason: 'the keychain did not give the key' };
+      importAlarm(alarm, app, e);
+      return { why: 'import-failed', reason: String(e?.message ?? e).slice(0, 200) };
+    }
+  }
+
   async function cycle(app, ticket) {
     const s = st(app);
     const seen = await looks(app);
@@ -175,36 +214,43 @@ export function createGate({ apps = {}, load, reimport, raise = () => ({ joined:
     if (seen === 'challenge') return { go: true, note: 'challenge' };
     if (seen === 'in') { s.okAt = now(); s.mode = 'ok'; clearAlarms(app); return { go: true }; }
     if (local) {
-      try { await reimport(app); clearAlarms(app); } catch (e) { return e?.refused ? { go: false, why: 'keychain' } : (importAlarm(alarm, app, e), { go: false, why: 'import-failed' }); }
-      if (await looks(app) === 'in') { s.okAt = now(); return { go: true, repaired: true }; }
-      const g = await viaGoogle(app);
-      if (g.ok && await looks(app) === 'in') { s.okAt = now(); return { go: true, repaired: true, via: 'google' }; }
-      return { go: false, why: 'signed-out' };
+      const miss = await renew(app);
+      if (!miss && await looks(app) === 'in') { s.okAt = now(); return { go: true, repaired: true }; }
+      const f = await repair(app, [{ step: 'import', reason: miss?.reason ?? STILL_OUT }]);
+      if (f.via) { s.okAt = now(); return { go: true, repaired: true, via: f.via }; }
+      return { go: false, why: miss?.why ?? 'signed-out', tried: f.tried };
     }
     // Signed out. A relapse within an hour of the last good import counts.
     s.relapses = s.lastImport && now() - s.lastImport < HOUR_MS ? s.relapses + 1 : 0;
     s.mode = 'renew'; for (const t of [ticket, ...s.joining]) { s.waiting.add(t); open(s).tickets.add(t); }
-    if (s.relapses >= CANNOT_SHARE_AFTER) { s.cannot = true; askAll(app, s, signInCause(app), { cannotShare: true }); return { go: false, why: 'cannot-be-shared' }; }
-    try { await (isPlanted(app) ? plant.reimport() : reimport(app)); }
-    catch (e) {
-      if (e?.refused) { askAll(app, s, KEYCHAIN_CAUSE); return { go: false, why: 'keychain' }; }
-      importAlarm(alarm, app, e);
-      s.mode = 'ok'; return { go: false, why: 'import-failed' };
-    }
-    s.lastImport = now(); clearAlarms(app);
-    if (await looks(app) === 'in') {
+    const good = via => {
       s.okAt = now(); s.mode = 'ok'; s.imports.push(now());
       const n = s.case.tickets.size; settle(app, s, { restarted: n }); s.waiting.clear();
-      return { go: true, repaired: true };
+      return { go: true, repaired: true, ...(via && { via }) };
+    };
+    s.tried = null;
+    const imported = [];
+    let miss = null;
+    // A login that cannot be shared is imported no more; Google and 1Password are still tried before the question.
+    if (s.relapses >= CANNOT_SHARE_AFTER) s.cannot = true;
+    else {
+      miss = await renew(app);
+      if (!miss) {
+        s.lastImport = now();
+        if (await looks(app) === 'in') return good();
+      }
+      imported.push({ step: 'import', reason: miss?.reason ?? STILL_OUT });
     }
-    const g = await viaGoogle(app);
-    if (g.ok && await looks(app) === 'in') {
-      s.okAt = now(); s.mode = 'ok'; s.imports.push(now());
-      const n = s.case.tickets.size; settle(app, s, { restarted: n }); s.waiting.clear();
-      return { go: true, repaired: true, via: 'google' };
-    }
-    if (g.why === 'google-signed-out') { s.googleOut = true; askAll(app, s, googleCause(mac), { why: g.reason }); return { go: false, why: 'asked' }; }
-    askAll(app, s, signInCause(app), { why: g.ok || g.why === 'none' ? null : g.reason, pick: g.why === 'account' && !!g.pick });
+    const f = await repair(app, imported);
+    if (f.via) { s.cannot = false; s.relapses = 0; return good(f.via); }
+    s.tried = f.tried;
+    // Nothing repaired it. A refused keychain keeps its own question; an import that failed for another cause is an alarm and a later try.
+    if (miss?.why === 'keychain') { askAll(app, s, KEYCHAIN_CAUSE); return { go: false, why: 'keychain' }; }
+    if (miss) { s.mode = 'ok'; return { go: false, why: 'import-failed' }; }
+    if (s.cannot) { askAll(app, s, signInCause(app), { cannotShare: true }); return { go: false, why: 'cannot-be-shared' }; }
+    // With no 1Password item for the app, a Mac signed out of Google is the one thing to ask.
+    if (f.g.why === 'google-signed-out' && ['off', 'none'].includes(f.p.why)) { s.googleOut = true; askAll(app, s, googleCause(mac)); return { go: false, why: 'asked' }; }
+    askAll(app, s, signInCause(app), { pick: f.g.why === 'account' && !!f.g.pick });
     return { go: false, why: 'asked' };
   }
 
@@ -229,9 +275,14 @@ export function createGate({ apps = {}, load, reimport, raise = () => ({ joined:
     if (no) { const n = s.case?.tickets.size ?? 0; settle(app, s, { restarted: 0, failed: 0, said: 'no' }); s.mode = 'held'; return { held: n }; }
     if (!force && now() - s.lastLook < HOUR_MS) return null;
     s.lastLook = now();
-    if (!s.cannot) { try { await (isPlanted(app) ? plant.reimport() : reimport(app)); s.lastImport = now(); } catch (e) { if (e?.refused) return null; } }
-    if (await looks(app) !== 'in') {
-      if (s.cannot || s.keychain || (await viaGoogle(app)).ok === false || await looks(app) !== 'in') return null;
+    let refused = false;
+    if (!s.cannot) { try { await (isPlanted(app) ? plant.reimport() : reimport(app)); s.lastImport = now(); } catch (e) { refused = !!e?.refused; } }
+    const seen = await looks(app);
+    // While the keychain still refuses, only another step that signs a signed-out app in closes the question: an older login that still works
+    // proves nothing.
+    if (refused && seen !== 'out') return null;
+    if (seen !== 'in') {
+      if (s.cannot || !(await repair(app)).via) return null;
       s.googleOut = false;
     }
     const n = s.case?.tickets.size ?? s.waiting.size;

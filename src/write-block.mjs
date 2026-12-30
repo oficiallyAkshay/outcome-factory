@@ -77,9 +77,10 @@ const listed = (rules, method, path) => (rules ?? []).some(r => (r.method ? Stri
  *   engine:       [{ host, port }]   the engine's own addresses (a change to one is refused like a change to any live app)
  *   debugPorts:   [number]           the worker browser's debugging port (every request refused)
  *   apps:         { name: { hosts: [..], reads: [{ method, path }], keepAlive: [{ method, path }], wsReads: bool } }
+ *                 (`signIn: true` lets every request to those hosts out: only the engine's own sign-in tab gets it, src/keeper.mjs)
  *   changes:      [{ app, method, path, times }]  the ticket's named changes
  *   own:          (app) => { made, id }  what the run made of the app's `ownItem` (see below)
- *   used:         (index) => number  how many times change `index` went out for this ticket
+ *   used:         (index) => number  how many times change `index` went out for this ticket; null when that cannot be read
  *   refusedSites: { kind: [domain] } | [domain]   added to the shipped list
  * An app may name `ownItem: { make: { method, path }, idField, changes: [{ method, path }], remove: { method, path } }`: the make request goes
  * out once for each run (`own: 'make'`; the caller keeps the id of the answer), and the changes go out for that id only (`{id}` in a path).
@@ -108,6 +109,7 @@ export function decide(req, policy = {}) {
     return { allow: false, why: `${shown}: a web socket to a live app (its messages cannot be checked); the settings may say the app only reads over it`, app };
   }
   if (READ.has(method)) return { allow: true, app: app ?? undefined, why: 'a read' };
+  if (app && apps[app].signIn) return { allow: true, app, why: 'the engine signs in on this host' };
   if (local && !app && !engine) return { allow: true, why: 'on this machine' };
   const item = app ? apps[app].ownItem : null;
   const pretend = app ? (apps[app].pretend ?? []).find(r => (r.method ? String(r.method).toUpperCase() === method : true) && pathMatches(r.path ?? '*', path)) : null;
@@ -127,8 +129,9 @@ export function decide(req, policy = {}) {
   const changes = policy.changes ?? [];
   for (const [i, c] of changes.entries()) {
     if (!(app && c.app === app && String(c.method).toUpperCase() === method && pathMatches(c.path, path))) continue;
-    const used = policy.used?.(i) ?? 0;
-    if (c.times != null && used >= c.times) return { allow: false, app, why: `${shown}: the change was sent ${used} of ${c.times} times; look in the app for the result`, spent: true };
+    const used = policy.used ? policy.used(i) : 0;
+    if (c.times != null && used === null) return { allow: false, app, why: `${shown}: how often the change was sent for the ticket cannot be read, so it is not sent` };
+    if (c.times != null && used >= c.times) return { allow: false, app, why: `${shown}: the change was sent ${Math.min(used, c.times)} of ${c.times} times; look in the app for the result`, spent: true };
     return { allow: true, app, change: i, why: 'a change the ticket names' };
   }
   const where = app ?? (engine ? 'the engine' : 'a live app');

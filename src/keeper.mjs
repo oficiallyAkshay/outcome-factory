@@ -4,8 +4,8 @@
 // of the engine, so the keeper does too: it carries no job tag. When it ends, the worker's browser is ended with it.
 import { createServer } from 'node:http';
 import { randomBytes, createHash } from 'node:crypto';
-import { readFileSync, writeFileSync, chmodSync, mkdirSync, renameSync } from 'node:fs';
-import { join } from 'node:path';
+import { readFileSync, writeFileSync, appendFileSync, chmodSync, mkdirSync, renameSync } from 'node:fs';
+import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { removeInside, filesIn, seenOf } from './browser-cleanup.mjs';
 import { execFileSync } from 'node:child_process';
@@ -24,8 +24,37 @@ export const KEEPER_VERSION = (() => { try { return createHash('sha1').update(re
 
 const psOf = pid => { try { return String(execFileSync('ps', ['-p', String(pid), '-o', 'command='], { encoding: 'utf8' })); } catch { return ''; } };
 
-// opts: { ws, http, record, chromePid, dir, token }. Resolves { control, relay, stop, registry } once both servers listen.
-export async function startKeeper({ ws, http, record = null, chromePid = null, dir = null, downloads = null, token = randomBytes(16).toString('hex'), exit = () => {}, WebSocketImpl, fetchImpl = fetch } = {}) {
+// The named changes one ticket has sent, in a file that every job of the machine reads (`browser-changes/<ticket>.jsonl` in the state folder).
+// A send is one line appended before the request goes out, and the line's place among those of the same change says whether it is within
+// `times`: two jobs at the same moment cannot both send it, and a keeper that is killed leaves no lock behind.
+export class FileCounts {
+  constructor(file) { this.file = file; }
+  #sent(change) {
+    let text;
+    try { text = readFileSync(this.file, 'utf8'); } catch (e) { if (e.code === 'ENOENT') return []; throw e; }
+    const rows = text.split('\n').filter(Boolean).map(l => JSON.parse(l));
+    if (!rows.every(r => typeof r?.change === 'string')) throw new Error('not a count line');
+    return rows.filter(r => r.change === change);
+  }
+  // How often it was sent; null when the file does not read, which refuses the change.
+  get(change) { try { return this.#sent(change).length; } catch { return null; } }
+  // Writes this send down; true when it may go out.
+  take(change, times) {
+    try {
+      this.#sent(change); // nothing is added to a file that does not read
+      mkdirSync(dirname(this.file), { recursive: true });
+      const id = randomBytes(8).toString('hex');
+      appendFileSync(this.file, `${JSON.stringify({ change, id })}\n`, { mode: 0o600 });
+      const at = this.#sent(change).findIndex(r => r.id === id);
+      return at >= 0 && at < times;
+    } catch { return false; }
+  }
+}
+const changeKey = c => `${c.app} ${String(c.method).toUpperCase()} ${c.path}`;
+
+// opts: { ws, http, record, chromePid, dir, token, relayPort, items, counts }. `counts`: the file of the named changes sent for the job's ticket. `relayPort`: the port the relay must take (a job's browser that
+// starts again keeps its address). `items`: the file of the items runs made, when it is not in `dir`. Resolves { control, relay, stop, registry } once both servers listen.
+export async function startKeeper({ ws, http, record = null, chromePid = null, dir = null, downloads = null, token = randomBytes(16).toString('hex'), exit = () => {}, WebSocketImpl, fetchImpl = fetch, relayPort = 0, items = null, counts: countsFile = null } = {}) {
   const link = await openLink(ws, { WebSocketImpl });
   const registry = new Registry(), keys = new Map(); // key -> runId
   const sized = async targetId => {
@@ -52,30 +81,49 @@ export async function startKeeper({ ws, http, record = null, chromePid = null, d
   let lastPlant = null;
   const policies = new Map(); // runId -> { ticket, apps, engine, changes, refusedSites }
   const counts = new ChangeCounts(), refused = new Map(); // runId -> [text]
+  const tally = countsFile ? new FileCounts(countsFile) : null; // outlasts this keeper: the next job of the ticket reads it
+  const tell = (runId, text) => { const list = refused.get(runId) ?? refused.set(runId, []).get(runId); if (!list.includes(text)) list.push(text); };
   const debugPort = Number(new URL(http).port);
-  const own = new OwnItems({ file: dir ? join(dir, 'own-items.json') : null }), madeNow = new Set(); // `runId|app` of each own item a run began to make
+  const own = new OwnItems({ file: items ?? (dir ? join(dir, 'own-items.json') : null) }), madeNow = new Set(); // `runId|app` of each own item a run began to make
+  // The same in a file beside the items, for a job's own browser: a keeper that starts again reads it, so the make request goes out once
+  // for the job. The file goes with the job's folder, so a step that starts again makes its item anew (the engine removed the first one).
+  const makes = items ? new FileCounts(join(dirname(items), 'own-made.jsonl')) : null, makeKey = (runId, app) => `${runId} ${app}`;
+  const made = (runId, app) => madeNow.has(`${runId}|${app}`) || (makes?.get(makeKey(runId, app)) ?? 0) > 0;
   let removal = null; // while an item is removed: { policy }
   let plant = null; // while a planted look runs: { policy, refusals: [text] }
+  let signing = null; // while the engine signs an app in (src/sign-in-live.mjs): the rules of its own tabs
   const basePolicy = { debugPorts: [debugPort] };
   const policyFor = runId => {
-    if (!runId || runId === ENGINE) return removal ? removal.policy : plant ? plant.policy : basePolicy;
+    if (!runId || runId === ENGINE) return removal ? removal.policy : plant ? plant.policy : signing ?? basePolicy;
     const p = policies.get(runId) ?? {};
-    return { ...p, debugPorts: [debugPort], own: app => ({ made: madeNow.has(`${runId}|${app}`), id: own.of(runId, app).id }), used: i => counts.get(p.ticket ?? runId, i) };
+    return { ...p, debugPorts: [debugPort], own: app => ({ made: made(runId, app), id: own.of(runId, app).id }), used: i => (tally && p.changes?.[i]?.times != null ? tally.get(changeKey(p.changes[i])) : counts.get(p.ticket ?? runId, i)) };
   };
   let guardFault = null;
   const guard = await startGuard(link, {
     policyFor, runOf: t => registry.ownerOf(t),
     onRefuse: ({ runId, text }) => {
       if (!runId || runId === ENGINE) { plant?.refusals.push(text); return; }
-      const list = refused.get(runId) ?? refused.set(runId, []).get(runId);
-      if (!list.includes(text)) list.push(text);
+      tell(runId, text);
     },
     onMade: ({ runId, app, body }) => {
       const p = policies.get(runId), item = p?.apps?.[app]?.ownItem, id = item ? idFrom(body, item.idField ?? 'id') : null;
       if (id) own.record({ runId, app, id, address: p.apps[app].address ?? null, remove: item.remove ?? null });
     },
     onSent: ({ runId, change, own: what, app }) => {
-      if (what === 'make') { madeNow.add(`${runId}|${app}`); return; } const p = policies.get(runId); counts.take(p?.ticket ?? runId, change); },
+      if (what === 'make') {
+        madeNow.add(`${runId}|${app}`);
+        if (!makes || makes.take(makeKey(runId, app), 1)) return;
+        const text = `refused: the request that makes the run's own item on ${app} was not sent: it went out already or cannot be written down`;
+        tell(runId, text);
+        throw new Error(text);
+      }
+      const p = policies.get(runId), named = p?.changes?.[change];
+      if (!tally || named?.times == null) { counts.take(p?.ticket ?? runId, change); return; }
+      if (tally.take(changeKey(named), named.times)) return;
+      const text = `refused: the change ${changeKey(named)} was not sent: its count for the ticket is used up or cannot be written`;
+      tell(runId, text);
+      throw new Error(text); // the guard fails the request: it does not leave
+    },
     onFault: text => { guardFault = text; setImmediate(() => stop()); },
   });
   // Removes one item the engine made: the request goes out from a tab of the app, which has its login, under a rule that names that one request.
@@ -103,6 +151,7 @@ export async function startKeeper({ ws, http, record = null, chromePid = null, d
     },
     closeTab: targetId => link.send('Target.closeTarget', { targetId }),
     onClaim: sized,
+    port: relayPort,
   });
   const cdpOf = key => `http://127.0.0.1:${relay.port}/${key}`;
   // Closes tabs without the page's "leave this page?" question; returns how many are still open.
@@ -123,9 +172,10 @@ export async function startKeeper({ ws, http, record = null, chromePid = null, d
   };
   const owned = async () => registry.owned((await pages()).map(t => ({ targetId: t.id })), relay.reach());
   const orders = {
-    async register({ runId }) {
+    // `wanted`: the key the run already holds, when its browser started again, so its address stays.
+    async register({ runId, key: wanted }) {
       let key = [...keys].find(([, r]) => r === runId)?.[0];
-      if (!key) { key = randomBytes(24).toString('hex'); keys.set(key, runId); }
+      if (!key) { key = /^[0-9a-f]{48}$/.test(wanted) && !keys.has(wanted) ? wanted : randomBytes(24).toString('hex'); keys.set(key, runId); }
       registry.start(runId);
       return { key, cdp: cdpOf(key) };
     },
@@ -161,6 +211,11 @@ export async function startKeeper({ ws, http, record = null, chromePid = null, d
       if (mine.length) await link.send('Storage.setCookies', { cookies: mine.map(c => ({ name: c.name, value: '', domain: c.domain, path: c.path, secure: c.secure, httpOnly: c.httpOnly, ...(c.sameSite ? { sameSite: c.sameSite } : {}), ...(c.partitionKey ? { partitionKey: c.partitionKey } : {}), expires: 1 })) });
       const left = ((await link.send('Storage.getCookies', {})).cookies ?? []).filter(c => own(c.domain)).length;
       return { left, dropped: mine.length };
+    },
+    // For the time of one sign-in, the engine's own tabs may post to the sign-in hosts. No run's tab gets this; no hosts ends it.
+    async signIn({ hosts = [], refusedSites = [] }) {
+      signing = hosts.length ? { debugPorts: [debugPort], refusedSites, apps: { 'sign-in': { hosts, signIn: true } } } : null;
+      return { ok: true };
     },
     async cookies({ cookies }) { const keep = cookies.filter(c => keepCookie(c)); await link.send('Storage.setCookies', { cookies: keep }); return { count: keep.length }; },
     async owned() { return { owned: await owned() }; },
