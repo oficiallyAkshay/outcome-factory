@@ -1,0 +1,1 @@
+Each thread of the front process now keeps at most 16 MB of room for new objects. Node 24 gives a thread 192 MB of it, four times as much as Node 22, so the fourth reader thread took the reader over its 1 GB limit on Linux: its trial stopped, and every check of main failed on Node 24.
