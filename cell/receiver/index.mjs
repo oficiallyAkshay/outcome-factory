@@ -32,7 +32,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { retiring, endLeft, exec as defaultExec, stateFolder, writeState, KILL_GRACE_MS, JOB_ID_PART, JOB_ID_RE, validAddress, PROTOCOL_VERSION, REMOTE_MAX_TIMEOUT_MINUTES, BUILT_IN_KINDS, MESSAGE_MAX_BYTES, STEP_MAX, STEPS_MAX } from './lib.mjs';
+import { retiring, endLeft, exec as defaultExec, stateFolder, writeState, KILL_GRACE_MS, JOB_ID_PART, JOB_ID_RE, validAddress, PROTOCOL_VERSION, REMOTE_MAX_TIMEOUT_MINUTES, OWN_MAX_TIMEOUT_MINUTES, BUILT_IN_KINDS, MESSAGE_MAX_BYTES, STEP_MAX, STEPS_MAX } from './lib.mjs';
 import { NEVER_A_KEY } from './keys.mjs';
 import { LIST_HEADER } from './screen.mjs';
 import { createFan, fanFault } from './fan.mjs';
@@ -139,7 +139,7 @@ export function validBranch(b) {
 }
 
 // Why a /run body cannot be taken, or null. repos: the machine's own list, { short name: owner/name }.
-export function bodyError(body, repos) {
+export function bodyError(body, repos, maxMinutes = REMOTE_MAX_TIMEOUT_MINUTES) {
 	if (body === null || typeof body !== 'object' || Array.isArray(body)) return refuse(400, 'body must be one JSON object');
 	const { kind, prompt, model, timeoutMin, repo, address, branch, permissionMode, detach, steps, caller, parent, jobId, maxTokens, textOnly } = body;
 	if (!BUILT_IN_KINDS.includes(kind)) return refuse(400, `kind must be ${BUILT_IN_KINDS.join(', ')}`);
@@ -147,7 +147,7 @@ export function bodyError(body, repos) {
 	if (body.browser !== undefined && !(body.browser && typeof body.browser === 'object' && typeof body.browser.run === 'string' && body.browser.run)) return refuse(400, 'browser must be an object with a run');
 	if (typeof prompt !== 'string' || !prompt.trim()) return refuse(400, 'prompt must be a non-empty string');
 	if (model !== undefined && !(typeof model === 'string' && /^[A-Za-z0-9][A-Za-z0-9._[\]-]{0,63}$/.test(model))) return refuse(400, 'model must be a model id');
-	if (timeoutMin !== undefined && !(Number.isInteger(timeoutMin) && timeoutMin >= 1 && timeoutMin <= REMOTE_MAX_TIMEOUT_MINUTES)) return refuse(400, `timeoutMin must be a whole number from 1 to ${REMOTE_MAX_TIMEOUT_MINUTES}`);
+	if (timeoutMin !== undefined && !(Number.isInteger(timeoutMin) && timeoutMin >= 1 && timeoutMin <= maxMinutes)) return refuse(400, `timeoutMin must be a whole number from 1 to ${maxMinutes}`);
 	for (const [name, v] of [['detach', detach], ['steps', steps]]) if (v !== undefined && typeof v !== 'boolean') return refuse(400, `${name} must be true or false`);
 	for (const [name, v] of [['caller', caller], ['parent', parent]]) if (v !== undefined && !(typeof v === 'string' && NAME_RE.test(v))) return refuse(400, `${name} must be a short name`);
 	if (maxTokens !== undefined && !(Number.isSafeInteger(maxTokens) && maxTokens >= 1)) return refuse(400, 'maxTokens must be a whole number, 1 or more');
@@ -195,7 +195,7 @@ export function runArgs(body, dir, resume = null) {
  * receiverRepos, or none.
  */
 export function createService({ config, token, checkouts, keys, command = ['poolshark'], env = process.env, exec = defaultExec, now = Date.now, cellVersion = '0.0.0', poolshark, spillproof,
-	health = async () => [], preflight = health, sheet = () => null, holdMs = HOLD_MAX_MS, killGraceMs = KILL_GRACE_MS, healthTtlMs = 15_000, secrets = [], lender = null, renewMs = RENEW_MS, browserJob = null, pins = null, startMs = START_MS, updateLeastMs = UPDATE_LEAST_MS, log: logTo = () => {} }) {
+	health = async () => [], preflight = health, sheet = () => null, holdMs = HOLD_MAX_MS, killGraceMs = KILL_GRACE_MS, healthTtlMs = 15_000, secrets = [], lender = null, renewMs = RENEW_MS, browserJob = null, pins = null, startMs = START_MS, updateLeastMs = UPDATE_LEAST_MS, platform = process.platform, log: logTo = () => {} }) {
 	const major = Number.parseInt(cellVersion, 10); // `cell` stays a whole number: a client from before 5.1.0 knows a receiver by it
 	if (!token) throw new Error('the service needs a token');
 	const log = text => logTo(mask(text, secrets));
@@ -639,7 +639,7 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 		if (raw === null) return send(refuse(413, `the body is over ${MAX_BODY_BYTES} bytes`));
 		let body;
 		try { body = JSON.parse(raw); } catch { return send(refuse(400, 'body is not JSON')); }
-		const bad = bodyError(body, repos);
+		const bad = bodyError(body, repos, platform === 'darwin' ? OWN_MAX_TIMEOUT_MINUTES : REMOTE_MAX_TIMEOUT_MINUTES);
 		if (bad) return send(bad);
 		// A caller that lost our answer sends its own id again: the job runs once.
 		const seen = () => body.jobId !== undefined && (live.has(body.jobId) || read(body.jobId)) && refuse(409, 'the job was taken before', { seen: true, jobId: body.jobId });

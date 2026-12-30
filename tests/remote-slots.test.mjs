@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { open } from '../src/db.mjs';
 import { placeRun, cellView, longestAgentMs, seats, railwayFits } from '../src/place.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
-import { remoteCall, remoteOf, remoteNote, homeNote, commitNote, needsNote, jobMinutes, SAVE_EDITS, UNFINISHED_MARK, dropUnfinished, PLACE, DOWN, DIRECT, RECEIVER, RECEIVER_DOWN, FAILS, FAILS_IN_ROW, DOWN_WHY, jobRepos } from '../adapters/agent/remote.mjs';
+import { NO_LIMIT_MIN, remoteCall, remoteOf, remoteNote, homeNote, commitNote, needsNote, jobMinutes, SAVE_EDITS, UNFINISHED_MARK, dropUnfinished, PLACE, DOWN, DIRECT, RECEIVER, RECEIVER_DOWN, FAILS, FAILS_IN_ROW, DOWN_WHY, jobRepos } from '../adapters/agent/remote.mjs';
 import { farFailed, OUT, failedAt } from '../adapters/agent/cells.mjs';
 // The places the run failed on, or null: a run that fails on its place goes to the next one by the rule.
 const moved = (db, run) => (failedAt(db, run).length ? failedAt(db, run).map(f => `${f.at}: ${f.why}`).join('; ') : null);
@@ -58,6 +58,7 @@ const { otherBranchPush } = await import(${JSON.stringify(CLIENT)});
 const other = arg('--branch') ? otherBranchPush(prompt, arg('--branch')) : null;
 if (other) { log('refused ' + other); process.stderr.write('usage: ' + other + '\\n'); process.exit(2); }
 log('run ' + JSON.stringify({ repo: arg('--repo'), branch: arg('--branch'), timeout: arg('--timeout'), mode: arg('--permission-mode'), model: rest.includes('--model') ? arg('--model') : null, caller: rest.includes('--caller') ? arg('--caller') : null, cwd: process.cwd(), tag: e.OF_JOB_TAG ?? null, told: /another machine/.test(prompt), steps: rest.includes('--steps') }));
+if (e.FAKE_HAS) log('has ' + (/This machine has: ([^.]*)\\./.exec(prompt) ?? [])[1]);
 const again = /ended done with no "commit" field/.test(prompt);
 if (again) log('again');
 if (e.FAKE_MODE === 'usage') { process.stderr.write('[runner] branch has not been pushed; push it first\\nusage: runner run\\n'); process.exit(2); }
@@ -718,6 +719,25 @@ test('the receiver of this machine: a step of a run in a local slot goes to it, 
     assert.equal(rig.db.kv(`${PLACE}T-1#1`), null);
     assert.equal(rig.db.kv(`${DIRECT}T-1#1`), null);
   } finally { rig.done(); }
+});
+
+test('the receiver of this machine has no limit of its own: a 180-minute step runs there with its own limit and its agent is told long-run is there', async () => {
+  const w = world(), rig = receiverRig(w, 'ok');
+  process.env.FAKE_HAS = '1';
+  try {
+    const out = await rig.agent.run({ db: rig.db, run: 'T-1#1', step: { id: 's1', timeout: 180 * 60 }, ticket: rig.db.ticket('T-1'), outputs: {} });
+    assert.equal(out.status, 'done');
+    assert.equal(JSON.parse(w.said().find(l => l.startsWith('run ')).slice(4)).timeout, '180', 'no 120-minute stop');
+    assert.match(w.said().find(l => l.startsWith('has ')), /long-run/, 'the agent is told long-run is there');
+    assert.equal(rig.db.kv(`${DIRECT}T-1#1`), null);
+  } finally { delete process.env.FAKE_HAS; rig.done(); }
+});
+
+test('the receiver of this machine: a step with no limit of its own is not stopped at 120 minutes, and the other places keep their cap', () => {
+  assert.equal(jobMinutes(0, null), NO_LIMIT_MIN, 'no step limit: the longest job of the receiver');
+  assert.equal(jobMinutes(9 * 3_600_000, null), 540, 'a 9-hour step: 540 minutes');
+  assert.equal(jobMinutes(9 * 3_600_000, 120), 120, 'a Railway cell or the other machine still stops at timeoutMin');
+  assert.equal(jobMinutes(0, 120), 120);
 });
 
 test('the receiver of this machine: a step the engine alone can host is started by the engine', async () => {

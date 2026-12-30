@@ -61,7 +61,7 @@ async function start(t, over = {}) {
 	const keys = { all: async () => { loads++; return Object.fromEntries(['BUILD_KEY', 'APP_KEY', 'CELL_TOKEN'].map(n => [n, `value-of-${n}`])); } };
 	const env = { PATH: process.env.PATH, CARGO_TARGET_DIR: path.join(dir, 'builds'), HOME: dir, TMPDIR: dir, GH_TOKEN: 'gh-value', ...(over.retiring && { CELL_RETIRING_DIR: over.retiring }), ...SECRETS };
 	const config = { stateDir: over.stateDir ?? path.join(dir, 'state'), scratch: path.join(dir, 'scratch'), slots: over.slots ?? 2, callSlots: over.callSlots, service: { repos: over.repos ?? { app: 'acme/app' } } };
-	const service = createService({ config, token: TOKEN, checkouts, keys, env, command: [process.execPath, fake], cellVersion: '7.2.1', poolshark: '0.10.6', spillproof: '0.3.0', holdMs: over.holdMs ?? 3000, killGraceMs: 200, ...(over.browserJob && { browserJob: over.browserJob }) });
+	const service = createService({ config, token: TOKEN, checkouts, keys, env, command: [process.execPath, fake], cellVersion: '7.2.1', platform: over.platform ?? 'linux', poolshark: '0.10.6', spillproof: '0.3.0', holdMs: over.holdMs ?? 3000, killGraceMs: 200, ...(over.browserJob && { browserJob: over.browserJob }) });
 	await new Promise(r => service.server.listen(0, '127.0.0.1', r));
 	const url = `http://127.0.0.1:${service.server.address().port}`;
 	t.after(async () => { service.stopAll(); await service.drain(); await service.close(); fs.rmSync(dir, { recursive: true, force: true }); });
@@ -832,4 +832,14 @@ test('a service that is stopping asks a caller back within 30 seconds, never aft
 	assert.deepEqual([no.status, no.json.draining, no.headers.get('retry-after')], [503, true, '30']);
 	await s.call(`/jobs/${id}/cancel`, {});
 	await drained;
+});
+
+test('a Mac receiver takes a job over 120 minutes, any other receiver refuses it', async t => {
+	for (const [platform, status] of [['darwin', 202], ['linux', 400]]) {
+		const s = await start(t, { platform });
+		assert.equal((await s.run('x', { timeoutMin: 180 })).status, status, platform);
+	}
+	const job = { kind: 'judgment', prompt: 'x', timeoutMin: 180 };
+	assert.match(bodyError(job, {}).body.error, /from 1 to 120/);
+	assert.equal(bodyError(job, {}, 24 * 60), null);
 });
