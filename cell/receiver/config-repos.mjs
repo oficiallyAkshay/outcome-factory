@@ -30,6 +30,16 @@ const RESERVED = ['bin', 'logs', 'pins.json'];
 const NEED_RE = /^[a-z][a-z0-9-]{0,39}$/;
 export const validNeed = n => typeof n === 'string' && NEED_RE.test(n);
 
+// What every job may push to this repository (prepush.mjs): new or moved branches under a prefix, and new note files in a folder on main.
+const PART = '[A-Za-z0-9_-][A-Za-z0-9._-]*';
+const PREFIX_RE = new RegExp(`^(${PART}/)+$`), FOLDER_RE = new RegExp(`^${PART}(/${PART})*$`);
+const validPushes = p => !!p && typeof p === 'object' && !Array.isArray(p) && Object.keys(p).length > 0
+	&& Object.entries(p).every(([k, v]) => ['branches', 'notes'].includes(k) && Array.isArray(v) && v.length > 0 && v.every(s => typeof s === 'string' && (k === 'branches' ? PREFIX_RE : FOLDER_RE).test(s)));
+/** The entries of the list that take a push: [{ address, branches?, notes? }]. A list that cannot be read allows none. */
+export function pushRules(text) {
+	try { return parseList(text).filter(e => e.pushes).map(({ address, pushes }) => ({ address, ...pushes })); } catch { return []; }
+}
+
 const nameOf = address => address.split('/')[1];
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const within = (promise, ms) => new Promise((resolve, reject) => {
@@ -37,7 +47,7 @@ const within = (promise, ms) => new Promise((resolve, reject) => {
 	promise.then(resolve, reject).finally(() => clearTimeout(timer));
 });
 
-/** The list, from its JSON text or as an array, checked: [{ address, name, skills, needs }]. Unset or empty: []. */
+/** The list, from its JSON text or as an array, checked: [{ address, name, skills, needs, pushes? }]. Unset or empty: []. */
 export function parseList(input) {
 	let list = input;
 	if (typeof input === 'string' || input === undefined || input === null) {
@@ -49,9 +59,9 @@ export function parseList(input) {
 	return list.map((entry, i) => {
 		const say = what => new Error(`configuration repository ${i + 1}: ${what}`);
 		if (!entry || typeof entry !== 'object' || Array.isArray(entry)) throw say('it is not an object');
-		const unknown = Object.keys(entry).filter(k => !['address', 'name', 'skills', 'needs'].includes(k));
+		const unknown = Object.keys(entry).filter(k => !['address', 'name', 'skills', 'needs', 'pushes'].includes(k));
 		if (unknown.length) throw say(`unknown field ${unknown.join(', ')}`);
-		const { address, skills = [], needs = [] } = entry;
+		const { address, skills = [], needs = [], pushes } = entry;
 		if (!validAddress(address)) throw say('address must be owner/name');
 		const name = nameOf(address), key = name.toLowerCase();
 		if (name.startsWith('.') || RESERVED.includes(key)) throw say('this repository name cannot be a folder here');
@@ -64,7 +74,8 @@ export function parseList(input) {
 			links.add(link);
 		}
 		if (!Array.isArray(needs) || !needs.every(validNeed)) throw say('needs must be a list of short names, such as design');
-		return { address, name, skills, needs };
+		if (pushes !== undefined && !validPushes(pushes)) throw say('pushes must hold branches (prefixes that end in /) or notes (folders in the repository)');
+		return { address, name, skills, needs, ...(pushes && { pushes }) };
 	});
 }
 

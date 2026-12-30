@@ -109,6 +109,7 @@ The list is a JSON array, one entry for each repository:
 - `address`: `owner/name`. The copy is the folder `<home>/.outcome-factory/pins/<name>`.
 - `skills` (optional): paths in the repository. On a Linux cell each is linked as `~/.claude/skills/<last part of the path>`.
 - `needs` (optional): kinds of work that must not run unless this repository is current.
+- `pushes` (optional): what every job may push to this repository, besides its own branch in its own repository. `branches` is a list of prefixes that end in `/`: a job may make, move and force such a branch, and never delete it. `notes` is a list of folders: a job may add new `.md` files directly in them to main, and change nothing else there. Example: `"pushes": { "branches": ["lesson/"], "notes": ["notes/inbox"] }`. Without it a job can push nothing there. A receiver older than 5.9.0 cannot read a list with `pushes`, so update the receiver first.
 
 On a Linux cell the list is the variable `CELL_CONFIG_REPOS`. On a Mac it is the setting `configRepos` of `config.json`.
 

@@ -17,7 +17,7 @@ import { sheet } from './sheet.mjs';
 import { cellVersion, toolList, toolFailures, loginFailures, keyFailures, diskFailures } from './checks.mjs';
 import { keyProvider } from './keys.mjs';
 import { writeList } from './screen.mjs';
-import { receiverRepos } from './config-repos.mjs';
+import { pushRules, receiverRepos } from './config-repos.mjs';
 import { installPoolshark } from './poolshark.mjs';
 import { ROOT, settleInstalled, spillproofResult } from './spillproof.mjs';
 import os from 'node:os';
@@ -101,7 +101,7 @@ async function main(env = process.env) {
 		service: { repos: repoList(env) },
 	};
 	// The checkout's git runs the repository's own pre-push check, so it gets a job's environment, never the receiver's.
-	const checkouts = createCheckouts({ root: scratch, stateDir, exec, screenSettings, env: jobEnv(env) });
+	const checkouts = createCheckouts({ root: scratch, stateDir, exec, screenSettings, pushes: pushRules(env.CELL_CONFIG_REPOS), env: jobEnv(env) });
 	if (!retiring(path.join(stateDir, 'retiring')).length) await checkouts.sweep();
 
 	const provider = keyProvider(env);
