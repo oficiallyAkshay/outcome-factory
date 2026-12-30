@@ -278,3 +278,23 @@ test('an app both the job and that Mac hold is read from that Mac\'s own setting
   assert.equal(r.ok, true);
   assert.deepEqual([...new Set(marks)], ['Welcome back']);
 });
+
+test('a second end of a run keeps the measured record; a run never measured still writes null', () => {
+  const d = dir(), file = join(d, 'browser-runs.jsonl');
+  const base = { apps: ['shop'], hostsOf: () => ['example.com'], started: true, urls: [], filesLeft: 0, end: 'end' };
+  const rows = () => readFileSync(file, 'utf8').trim().split('\n').map(x => JSON.parse(x));
+  // engine Mac path: measured end, then a second end that read nothing
+  writeRunLines(file, { ...base, run: 'r1', tabsLeft: 0, machine: 'engine Mac' });
+  writeRunLines(file, { ...base, run: 'r1', tabsLeft: null, machine: 'engine Mac' });
+  assert.deepEqual(rows().map(r => [r.run, r.tabsLeft]), [['r1', 0]]);
+  // never measured: the null line is written
+  writeRunLines(file, { ...base, run: 'r2', tabsLeft: null });
+  assert.deepEqual(rows().map(r => [r.run, r.tabsLeft]), [['r1', 0], ['r2', null]]);
+  // other Mac path: lines sent back, the measured one first, then the unmeasured one, and the answer read again
+  const line = (run, tabsLeft) => ({ at: 9, run, ticket: 'T-3', app: 'shop', opened: true, asked: false, tabsLeft, filesLeft: 0, end: 'end', machine: 'other Mac', keys: true });
+  appendRunLines(d, [line('r3', 0), line('r3', null)]);
+  appendRunLines(d, [line('r3', 0), line('r3', null)]);
+  assert.deepEqual(rows().filter(r => r.run === 'r3').map(r => r.tabsLeft), [0]);
+  appendRunLines(d, [line('r4', null)]);
+  assert.deepEqual(rows().filter(r => r.run === 'r4').map(r => r.tabsLeft), [null]);
+});

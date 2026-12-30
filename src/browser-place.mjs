@@ -1,6 +1,6 @@
 // A run that needs the signed-in browser and is placed on the other Mac gets its tab from the worker browser of that Mac, by the same code
 // (src/receiver-browser.mjs). The engine only says which run it is, and takes back the lines that run wrote. The cookies of one Mac never go to the other.
-import { runsFile } from './browser-cleanup.mjs';
+import { runsFile, hasMeasured } from './browser-cleanup.mjs';
 import { readFileSync } from 'node:fs';
 import { appendKept } from './sign-in.mjs';
 import { appsOf, startsFile } from './signed-in-browser.mjs';
@@ -27,7 +27,7 @@ export function appendRunLines(stateDir, lines) {
   for (const l of lines) {
     if (!l || typeof l !== 'object') continue;
     if (l.look) appendLook(stateDir, l);
-    else appendKept(runsFile(stateDir), Object.fromEntries(FIELDS.filter(k => k in l).map(k => [k, l[k]])), 5000);
+    else if (!hasMeasured(runsFile(stateDir), l.run, l.app)) appendKept(runsFile(stateDir), Object.fromEntries(FIELDS.filter(k => k in l).map(k => [k, l[k]])), 5000);
   }
 }
 

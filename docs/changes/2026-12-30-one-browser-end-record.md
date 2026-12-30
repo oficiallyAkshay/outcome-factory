@@ -1,0 +1,1 @@
+A run's second browser end no longer adds a record to browser-runs.jsonl when a measured one for that run and app already exists, so an unmeasured repeat cannot reset the leave-nothing-behind count; a run never measured still writes tabsLeft null.
