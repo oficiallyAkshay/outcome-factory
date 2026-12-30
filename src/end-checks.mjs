@@ -764,7 +764,7 @@ async function todayKept(c) {
   const there = p => { const full = resolve(dir, String(p)); return full.startsWith(resolve(dir) + sep) && existsSync(full); };
   const gone = !dir ? [] : named.flatMap(t => [t.page && !there(t.page) && t.page, t.picture && !keep(c.db, dir, t.picture) && t.picture].filter(Boolean));
   const gaps = [...todayGaps({ brief: c.out }), ...gone];
-  return gaps.length ? back(`brief-today:${c.run}:${c.sid}`, TODAY_BACK(gaps), { otherwise: fatal(`today's app was not saved, so nothing can be drawn on it: ${gaps.join(', ')}`) }) : GO;
+  return gaps.length ? back(`brief-today:${c.run}:${c.sid}`, TODAY_BACK(gaps), { otherwise: fatal(`today's app was not saved, so nothing can be drawn on it: ${gaps.join(', ')}`, { faultCause: 'today-not-saved' }) }) : GO;
 }
 
 // The brief names the area the change reaches, so each review round opens only what it must. A gap goes back once. The first whole
