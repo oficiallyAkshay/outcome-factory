@@ -27,9 +27,10 @@ export const PLACES = ['cells', 'other', 'here'];
 export const PLACE_WORDS = { other: 'the other machine', cells: 'a Railway cell', here: 'this machine' };
 export const FAILED_AT = 'failedat:';
 const MUST_HERE_RULES = [
-  ['pictures-stay-here', /outbound screen|only this machine holds|pictures? .*\.report|\.report .*(only|stay)/i],
+  ['pictures-stay-here', /outbound screen|only this machine holds|pictures? .*\.report|\.report .*(only|stay)|pictures?\b[^.]*\b(never reach|sit in|only in)[^.]*\bfolder/i],
   ['branch-rewritten', /rewr(ote|itten|ites?)\b.*branch|branch.*\brewr|force[- ]push/i],
   ['browser-signed-out', /browser-signed-out|browser.*signed out|signed out.*browser/i],
+  ['browser-down', /browser-down|owner-chrome-pid-changed/i],
 ];
 export const needsHere = why => { const t = String(why ?? ''); return MUST_HERE_RULES.find(([, re]) => re.test(t))?.[0] ?? null; };
 export const MUST_HERE_TTL_MS = 6 * 3_600_000;
@@ -92,7 +93,9 @@ export function placesHeld(db, remote) {
 // null: a new pick, which failed nowhere.
 function untried(db, runId, remote) {
   const failed = failedOn(db, runId, remote);
-  if (mustHereOf(db, runId) === 'branch-rewritten') failed.add('other'); // the other machine cannot push a rewritten branch: a Railway cell or this machine
+  const must = mustHereOf(db, runId);
+  if (must === 'branch-rewritten') failed.add('other'); // the other machine cannot push a rewritten branch: a Railway cell or this machine
+  else if (must) { failed.add('other'); failed.add('cells'); } // pictures or a signed-in browser held by this machine alone: no other place hosts it
   const away = placesHeld(db, remote).filter(p => p !== 'here' && !failed.has(p));
   return away.length ? away : failed.has('here') ? [] : ['here'];
 }
@@ -120,7 +123,7 @@ export function failPlace(db, runId, why, remote = undefined, { at = kindOf(plac
   const held = names.filter(x => has.includes(x)), times = names.length && before?.needs?.join() === names.join() ? (before.times ?? 1) + 1 : 1;
   db.kvJson(`${FAILED_AT}${runId}`, [...was, { at, why: String(why ?? 'no reason given').slice(0, 300), ...(names.length ? { needs: names, when: db.now(), times, ...(held.length ? { held } : {}) } : {}), ...(local ? { local: true, n } : {}), ...(config ? { config: true } : {}), ...(head ? { head: String(head) } : {}), ...(screened ? { screened: true } : {}) }]);
   const must = !config && needsHere(why), tk = db.run(runId)?.ticket;
-  if (must === 'branch-rewritten' && tk) db.kvJson(`${MUST_HERE}${tk}`, { reason: must, at: db.now() });
+  if (must && tk) db.kvJson(`${MUST_HERE}${tk}`, { reason: must, at: db.now() });
   leaveFar(db, runId);
   if (moved) db.kv(`${MOVED}${runId}`, db.now());
   return remote === undefined ? ['here'] : untried(db, runId, remote);
