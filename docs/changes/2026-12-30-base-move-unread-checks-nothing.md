@@ -1,0 +1,1 @@
+A build step no longer stops with a base-moved fault when GitHub answers the check of a moved base with no result, such as a spent call limit: that read shows nothing, so nothing is checked and the step goes on.
