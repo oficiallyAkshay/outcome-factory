@@ -400,23 +400,45 @@ test('a plan whose outcome has the title of an open outcome under the same paren
     assert.equal(first.http, 200, JSON.stringify(first.faults));
     const again = await send(plan({ key: 'round-one-second', outcome: { ...plan().outcome, title: 'Parent: Pool Fixes: Design (Dec 27)', parent: 'R-1' } }));
     assert.equal(again.http, 422);
-    assert.deepEqual(again.faults.map(f => f.rule), ['twin']);
-    assert.match(again.faults[0].text, new RegExp(`${first.receipt.outcome} under R-1 already holds the title`));
+    assert.deepEqual(again.faults.map(f => f.rule), ['repeat', 'repeat', 'twin']);
+    const twinFault = again.faults.find(f => f.rule === 'twin');
+    assert.match(twinFault.text, new RegExp(`${first.receipt.outcome} under R-1 already holds the title`));
+    assert.doesNotMatch(twinFault.text, /part 2/, 'a plan that repeats its lines is not offered a part title');
     assert.equal(db.children('R-1').length, 1, 'nothing is written');
     // The refusal names a title that passes, so an agent whose plan has lines of its own is not sent to `into`, which refuses them.
-    const free = /change only the outcome's title, to "([^"]+)"/.exec(again.faults[0].text)[1];
+    const newLines = { ...plan().outcome, lines: ['A line nobody filed\nIt is new.'], reasons: [{ line: 1, reason: 'A test shows it, and merged code settles it.' }], title: 'Parent: Pool Fixes: Design (Dec 27)', parent: 'R-1' };
+    const fresh = await send(plan({ key: 'round-one-fresh', outcome: newLines, tickets: [{ ...plan().tickets[0], line: 1 }] }));
+    assert.equal(fresh.http, 422);
+    const free = /change only the outcome's title, to "([^"]+)"/.exec(fresh.faults[0].text)[1];
     assert.equal(free, 'Parent: Pool Fixes: Design (Dec 27), part 2');
     const lined = await send({ key: 'lined', into: first.receipt.outcome, outcome: plan().outcome, tickets: plan().tickets });
     assert.equal(lined.http, 422);
     assert.match(lined.faults.map(f => f.text).join('\n'), /is a new outcome: send `outcome`.*no `into`/);
-    const part = await send(plan({ key: 'round-one-part', outcome: { ...plan().outcome, title: free, parent: 'R-1' } }));
+    const part = await send(plan({ key: 'round-one-part', outcome: { ...newLines, title: free }, tickets: [{ ...plan().tickets[0], line: 1 }] }));
     assert.equal(part.http, 200, JSON.stringify(part.faults));
     const same = await send(plan({ key: 'round-one', outcome: { ...plan().outcome, title: 'Parent: Pool Fixes: Design (Dec 27)', parent: 'R-1' } }));
     assert.equal(same.http, 200, 'the same plan sent again is no twin of its own outcome');
-    const named = await send(plan({ key: 'round-one-other', outcome: { ...plan().outcome, title: 'Parent: Pool Fixes: Design, the rest (Dec 27)', parent: 'R-1' } }));
+    const named = await send(plan({ key: 'round-one-other', outcome: { ...newLines, lines: ['Another new line\nIt is new too.'], title: 'Parent: Pool Fixes: Design, the rest (Dec 27)' }, tickets: [{ ...plan().tickets[0], line: 1 }] }));
     assert.equal(named.http, 200, JSON.stringify(named.faults));
     const other = await send(plan({ key: 'elsewhere', outcome: { ...plan().outcome, title: 'Parent: Pool Fixes: Design (Dec 27)' } }));
     assert.equal(other.http, 200, 'the same title under no parent is no twin');
+  } finally { srv.close(); }
+});
+
+test('a plan whose line repeats an open line of an open outcome of the same round is refused with that outcome and line; a new line passes', async () => {
+  const { db, srv, send } = await engine({ seed: db => { db.upsertTicket(head('R-1', 'R')); } });
+  try {
+    const first = await send(plan({ key: 'a-one', outcome: { ...plan().outcome, title: 'Parent: Footfall fixes, run one', parent: 'R-1' } }));
+    assert.equal(first.http, 200, JSON.stringify(first.faults));
+    const other = { ...plan().outcome, title: 'Parent: Footfall fixes, run two', parent: 'R-1', lines: ['one command files\nThe same cause, put in other words.', 'A line of its own\nIt is new.'],
+      reasons: [{ line: 1, reason: 'A test shows it, and merged code settles it.' }, { line: 2, reason: 'A test shows it, and merged code settles it.' }] };
+    const again = await send(plan({ key: 'a-two', outcome: other, tickets: [{ ...plan().tickets[0], line: 1 }, { ...plan().tickets[1], line: 2 }] }));
+    assert.equal(again.http, 422);
+    const rep = again.faults.filter(f => f.rule === 'repeat');
+    assert.equal(rep.length, 1);
+    assert.match(rep[0].text, new RegExp(`line 1 repeats line 1 .* of ${first.receipt.outcome}.*"into": "${first.receipt.outcome}"`));
+    const fresh = await send(plan({ key: 'a-three', outcome: { ...other, lines: ['A third line\nIt is new.'], reasons: [{ line: 1, reason: 'A test shows it, and merged code settles it.' }] }, tickets: [{ ...plan().tickets[0], line: 1 }] }));
+    assert.equal(fresh.http, 200, JSON.stringify(fresh.faults));
   } finally { srv.close(); }
 });
 
