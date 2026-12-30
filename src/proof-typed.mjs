@@ -98,6 +98,7 @@ export function proofFaults(proof, { machines, repos, select = false } = {}) {
   if (select && neverMissed(proof.target)) bad('target', 'always true: no reading can miss it, so it proves nothing; give the number that shows the line is done');
   if ('window' in proof) span(proof.window, bad);
   if ('trigger' in proof) trigger(proof.trigger, bad);
+  if ('source' in proof && JSON.stringify(proof.source ?? null).includes('[redacted]')) bad('source', 'holds [redacted], text a job hid: write the address in full');
   const type = 'source' in proof ? source(proof.source, repos, bad, select) : null;
   if ('readOn' in proof) readOn(proof.readOn, type, machines, bad);
   if (type === 'judged-text' && (select || 'evidence' in proof.source)) evidence(proof.source.evidence, proof.readOn, repos, bad);
