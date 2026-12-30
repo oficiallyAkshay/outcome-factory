@@ -1206,8 +1206,8 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
           }
           catch (e) {
             const session = stream?.sessionId;
-            // Prose with no RESULT line and no object after every resend is a failed try with its words as the reason, never a shape fault that asks the owner.
-            if (resends >= RESULT_RESENDS && /^agent gave no RESULT line/.test(e.message) && String(text).trim() && !/[{}]/.test(text)) { r = { status: 'failed', result: String(text).trim().slice(0, 500) }; break; }
+            // No RESULT line after every resend is a failed try, never a shape fault that asks the owner: its reason is the last words of the agent, or a fixed sentence when the session ended with none (OSS-10293, step build/make).
+            if (resends >= RESULT_RESENDS && /^agent gave no RESULT line/.test(e.message)) { r = { status: 'failed', result: (String(text).trim() || earlierTexts.map(t => mask(t).trim()).find(Boolean) || 'The agent ended with no words and no RESULT line.').slice(0, 500) }; break; }
             if (resends >= RESULT_RESENDS || !spec.resume || !session) throw Object.assign(e, { kind: 'fatal', shape: true, ...(proof ? { proof } : {}) });
             said = await call(resendPrompt(e.message), { ...opts, resume: session });
           }
