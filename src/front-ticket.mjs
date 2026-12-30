@@ -21,7 +21,9 @@ try {
 // answer gets it, and a read after a change waits for a sum worked out after that change (one sum for all the reads that wait, never one
 // each). While the sum is being read the thread works the next one out at once after each change, so a read mostly meets a ready answer
 // or one that is half done. Never an answer older than the change the read came after.
-const SUMS = new Set(['/api/stats', '/api/cells', '/api/next', '/api/lanes']), WARM_MS = 10_000, WARM_EVERY_MS = 250, sums = new Map(), working = new Map(), lastRead = new Map();
+// Each of these routes is kept by its whole address, query included: the window asks for its lists with a limit or a state, and a read kept only by
+// the bare path never met one of them (questions and runs at 6,400 tickets were worked out again for each read, about 2 s; meters hold machine readings that move with no change in the board, so they are never kept).
+const SUMS = /^\/api\/(stats|cells|next|lanes|questions|runs)(\?|$)/, MAX_SUMS = 32, WARM_MS = 10_000, WARM_EVERY_MS = 250, sums = new Map(), working = new Map(), lastRead = new Map();
 const version = () => db.raw.prepare('PRAGMA data_version').get().data_version;
 if (server) {
   const orig = server.listeners('request');
@@ -33,7 +35,7 @@ if (server) {
       const up = request({ socketPath: socket, path, method: 'GET', headers: { host: '127.0.0.1', authorization: `Bearer ${token}`, 'x-sum-refresh': '1', 'accept-encoding': 'identity' } }, a => {
         const parts = [];
         a.on('data', c => parts.push(c));
-        a.on('end', () => { const e = a.statusCode === 200 ? { v, headers: a.headers, body: Buffer.concat(parts) } : null; if (e) sums.set(path, e); ok(e); });
+        a.on('end', () => { const e = a.statusCode === 200 ? { v, headers: a.headers, body: Buffer.concat(parts) } : null; if (e) { sums.set(path, e); for (const k of sums.keys()) { if (sums.size <= MAX_SUMS) break; if (k !== path) sums.delete(k); } } ok(e); });
         a.on('error', () => ok(null));
       });
       up.on('error', () => ok(null));
@@ -57,7 +59,7 @@ if (server) {
   timer.unref();
   server.on('request', async (req, res) => {
     const path = req.url;
-    if (req.method === 'GET' && SUMS.has(path) && !req.headers['x-sum-refresh'] && String(req.headers.authorization) === `Bearer ${token}`) {
+    if (req.method === 'GET' && SUMS.test(path) && !req.headers['x-sum-refresh'] && String(req.headers.authorization) === `Bearer ${token}`) {
       const judged = server.proxyJudge(req);
       // A request that a proxy's rules refuse goes to the API, which refuses it: the kept sum is never its answer.
       if (!judged.refusal) try {
@@ -65,7 +67,7 @@ if (server) {
         const e = await ready(path, version());
         if (e && !res.destroyed) {
           const h = Object.fromEntries(Object.entries(e.headers).filter(([k]) => !['content-length', 'transfer-encoding', 'connection', 'keep-alive', 'date'].includes(k)));
-          res.writeHead(200, { ...h, ...(judged.origin && { 'access-control-allow-origin': judged.origin, vary: 'origin', 'access-control-expose-headers': 'x-total-count, x-change' }), 'content-length': e.body.length });
+          res.writeHead(200, { ...h, 'x-sum-kept': '1', ...(judged.origin && { 'access-control-allow-origin': judged.origin, vary: 'origin', 'access-control-expose-headers': 'x-total-count, x-change' }), 'content-length': e.body.length });
           return void res.end(e.body);
         }
       } catch { /* the sum is worked out at the call */ }
