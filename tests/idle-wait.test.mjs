@@ -395,3 +395,19 @@ test('each counted wait keeps its step, cause, slot states and length; one cause
   assert.equal(idleWaitCauses(got).reduce((n, [, k]) => n + k, 0), 3);
   assert.match(idleWaitLines(got)[0], /cause .* \| step .* \| waited \d+s \| slots .*held/);
 });
+
+test('a second clear within the grace of a counted recovery counts no recovery, even from a new process', () => {
+  const c = at(), db = open(':memory:', { now: c.now });
+  waiting(db, 'a');
+  c.t += IDLE_START_MS + IDLE_WAIT_MS + 5 * MIN;
+  const on = { local: 1 }, off = { local: 0 };
+  for (let i = 0; i < 3; i++) {
+    const state = { bootAt: c.t - 10 * MIN }; // each cycle a new process state: only the disk remembers the last recovery
+    watchIdleWaits(db, { free: on, state }); watchIdleWaits(db, { free: on, state });
+    watchIdleWaits(db, { free: off, state }); c.t += IDLE_CLEAR_MS; watchIdleWaits(db, { free: off, state });
+    assert.equal(db.alarmed(IDLE_ALARM).count, 0);
+    c.t += MIN;
+  }
+  const row = db.alarmRows().find(x => x.key === IDLE_ALARM);
+  assert.equal(JSON.parse(row.recovered_at ?? '[]').length, 1, 'three clears in a few minutes are one recovery');
+});

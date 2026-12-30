@@ -18,6 +18,7 @@ export const IDLE_LOG = 'idlewait:raises';
 export const IDLE_ROWS = 'idlewait:rows'; // each wait beside a free slot, since when (one row for each run or ready ticket)
 export const IDLE_WAITS = 'idlewait:waits'; // each wait that passed the limit, logged once
 export const IDLE_SEEN = 'idlewait:seen'; // each row already logged, with when it was last seen: a row that drops out and returns is the same wait
+export const IDLE_RECOVERED = 'idlewait:recovered'; // when the last counted recovery was made: kept on disk, so a restart or a second process cannot count another within the grace
 export const IDLE_GRACE_MS = 30 * 60_000;
 export const IDLE_WAIT_MS = DEFAULT_POLICY.idleWait;
 export const IDLE_START_MS = 120_000;
@@ -125,7 +126,13 @@ export function watchIdleWaits(db, { states, free, limitMs = IDLE_WAIT_MS, state
     // A wait that ends and another that starts a minute later is one fault: clear (a recovery) only after a quiet spell, so the alarm
     // does not raise and recover again and again within minutes.
     state.emptySince ??= now;
-    if (now - state.emptySince >= IDLE_CLEAR_MS) { db.clearAlarm(IDLE_ALARM, { counted: true }); state.raised = false; state.emptySince = null; }
+    if (now - state.emptySince >= IDLE_CLEAR_MS) {
+      // One recovery for each grace period, whatever raised and cleared the alarm in between: a burst of clears is one fault returning.
+      const last = Number(db.kv(IDLE_RECOVERED) ?? NaN), counted = !(Number.isFinite(last) && now - last >= 0 && now - last < IDLE_GRACE_MS);
+      db.clearAlarm(IDLE_ALARM, { counted });
+      if (counted) db.kv(IDLE_RECOVERED, String(now));
+      state.raised = false; state.emptySince = null;
+    }
     return got;
   }
   state.emptySince = null;
