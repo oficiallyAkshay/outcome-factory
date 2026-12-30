@@ -64,3 +64,16 @@ test('a ticket read is answered by the front once kept, and never older than the
     assert.equal((await call(r.port, '/api/tickets/NOPE', { headers: auth })).status, 404);
   } finally { await r.stop(); }
 });
+
+test('the first read of each list the window opens with is already ready data', async () => {
+  const r = await rig();
+  try {
+    r.db.upsertTicket({ id: 'W-3', source: 't', title: 'three' });
+    await wait(600);
+    for (const p of ['/api/lanes', '/api/next', '/api/stats', '/api/runs?limit=200', '/api/questions?state=open&limit=1000', '/api/tickets?limit=500&offset=0']) {
+      const a = await call(r.port, p, { headers: auth });
+      assert.equal(a.status, 200, p);
+      assert.equal(a.headers['x-answered-by'], 'front', `${p} first read is the front's`);
+    }
+  } finally { await r.stop(); }
+});
