@@ -48,6 +48,10 @@ every(3000, async () => {
     call('GET /api/stats', 'GET', '/api/stats'), call('GET /api/questions (open)', 'GET', '/api/questions?state=open&limit=1000')]);
 });
 every(3000, () => Promise.all(cards.map(id => call('GET /api/tickets/:id', 'GET', `/api/tickets/${id}`))));
+// A ticket the window has not read before (the app opens any card of the board, not only the few it keeps): each read is of an id
+// no earlier read named, so the front process holds no answer for it and the read must be answered with no pass of the board.
+let cold = 0;
+every(150, () => { const n = (cold++ * 7919 + 13) % 6080, id = `K-${Math.floor(n / 19)}-${n % 19}`; return call('GET /api/tickets/:id (cold)', 'GET', `/api/tickets/${id}`); });
 every(1000, () => call('POST /api/tickets/:id/notes', 'POST', `/api/tickets/${cards[saves % cards.length]}/notes`, JSON.stringify({ text: 'A note saved from the window.', key: `load:${saves++}` })));
 
 // The saves of the window besides a note, each on a tracker that answers after 3 s: a stop sign on and off, a blockers link added and
