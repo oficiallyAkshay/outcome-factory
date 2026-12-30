@@ -4994,6 +4994,16 @@
                         "type": "integer"
                       }
                     },
+                    "pull_requests": {
+                      "type": "object",
+                      "description": "Pull requests the engine opened and merged since the install began, each once, and how many are open now. Counts only. Stored by the stale pass, so left out until it has run once; open is left out unless the list of every repository has been read.",
+                      "required": ["opened", "merged"],
+                      "properties": {
+                        "opened": { "type": "integer" },
+                        "merged": { "type": "integer" },
+                        "open": { "type": "integer" }
+                      }
+                    },
                     "totals": {
                       "type": "object",
                       "description": "Lifetime counts: tickets, outcomes, done_when_lines, graph (depth and blocker_chain), workstreams, questions, runs, errors by kind, alarms. Numbers only."
