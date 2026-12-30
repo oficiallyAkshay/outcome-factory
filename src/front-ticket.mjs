@@ -7,6 +7,7 @@ import { parentPort, workerData } from 'node:worker_threads';
 import { open } from './db.mjs';
 import { createApi } from './api.mjs';
 import { request } from 'node:http';
+import { recentSum } from './kept-sum.mjs';
 
 const { db: file, token, socket, api: given = {} } = workerData;
 let db = null, server = null;
@@ -23,10 +24,9 @@ try {
 // or one that is half done. Never an answer older than the change the read came after.
 // Each of these routes is kept by its whole address, query included: the window asks for its lists with a limit or a state, and a read kept only by
 // the bare path never met one of them (questions and runs at 6,400 tickets were worked out again for each read, about 2 s; meters hold machine readings that move with no change in the board, so they are never kept).
-// A kept sum no older than STALE_MS is sent at once while a newer one is worked out: with 8 jobs saving, the board changes every few hundred ms and a read that
+// A kept sum that is recent (src/kept-sum.mjs) is sent at once while a newer one is worked out: with 8 jobs saving, the board changes every few hundred ms and a read that
 // waited for a sum worked out after the last change waited for a whole sum each time (about 2 s live), then ran past the front's limit and went to the engine.
 // The front sends its own newest save number (x-saved): a sum older than that save is never sent.
-const STALE_MS = 1000;
 const SUMS = /^\/api\/(stats|cells|next|lanes|questions|runs)(\?|$)/, MAX_SUMS = 32, WARM_MS = 10_000, WARM_EVERY_MS = 250, sums = new Map(), working = new Map(), lastRead = new Map();
 const version = () => db.raw.prepare('PRAGMA data_version').get().data_version;
 if (server) {
@@ -39,7 +39,7 @@ if (server) {
       const up = request({ socketPath: socket, path, method: 'GET', headers: { host: '127.0.0.1', authorization: `Bearer ${token}`, 'x-sum-refresh': '1', 'accept-encoding': 'identity' } }, a => {
         const parts = [];
         a.on('data', c => parts.push(c));
-        a.on('end', () => { const e = a.statusCode === 200 ? { v, at, headers: a.headers, body: Buffer.concat(parts) } : null; if (e) { sums.set(path, e); for (const k of sums.keys()) { if (sums.size <= MAX_SUMS) break; if (k !== path) sums.delete(k); } } ok(e); });
+        a.on('end', () => { const e = a.statusCode === 200 ? { v, at, done: Date.now(), headers: a.headers, body: Buffer.concat(parts) } : null; if (e) { sums.set(path, e); for (const k of sums.keys()) { if (sums.size <= MAX_SUMS) break; if (k !== path) sums.delete(k); } } ok(e); });
         a.on('error', () => ok(null));
       });
       up.on('error', () => ok(null));
@@ -69,7 +69,7 @@ if (server) {
       if (!judged.refusal) try {
         lastRead.set(path, Date.now());
         const saved = Number(req.headers['x-saved']) || 0, held = sums.get(path);
-        const recent = held && Date.now() - held.at <= STALE_MS && Number(held.headers['x-change'] ?? 0) >= saved;
+        const recent = recentSum(held, { now: Date.now(), saved });
         if (recent && held.v < version() && !working.has(path)) work(path);
         const e = recent ? held : await ready(path, version());
         if (e && !res.destroyed) {

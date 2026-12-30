@@ -1,0 +1,1 @@
+The reader thread counts a kept sum's age from the moment it landed, plus the time its work took, so stats, cells, questions and runs that take 1 to 2 s at 8 jobs are sent at once instead of every read waiting for a new sum.
