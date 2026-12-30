@@ -1307,6 +1307,13 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     now,
     // Whether a transaction is open: what it wrote may still be rolled back.
     inTx: () => depth > 0,
+    // Runs fn with this connection's wait for the write lock cut to ms, then puts the old wait back: a save that must answer fast tries the
+    // lock briefly and queues its write when another process (a job) holds it, instead of waiting the full busy time.
+    busyFor(ms, fn) {
+      const was = job ? 30_000 : 5000;
+      db.exec(`PRAGMA busy_timeout=${Number(ms)}`);
+      try { return fn(); } finally { db.exec(`PRAGMA busy_timeout=${was}`); }
+    },
     // The rows this connection has written so far (src/pass-gate.mjs counts what a gated part wrote).
     writes: () => ownWrites.get()[0],
     tx(fn) {

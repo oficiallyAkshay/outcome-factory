@@ -90,3 +90,49 @@ export function writeItem(db, stream, kind, id, item) {
     return withSizes(next);
   });
 }
+
+// A layout save that never waits on the database's write lock. The write is tried at once with a short wait; when a job holds the lock the
+// item is kept here, the save is confirmed (its rules were checked against the stored layout with the kept items in place), and a timer
+// writes it as soon as the lock frees. A read shows the kept items too, so the owner sees his save at once. A refused save keeps nothing.
+const BUSY = /locked|busy/i;
+export function layoutSaver(db, { log = () => {}, tryMs = 50, retryMs = 200 } = {}) {
+  const kept = new Map(); // `${stream}\n${kind}\n${id}` -> { stream, kind, id, item }
+  let timer = null;
+  const stored = stream => {
+    const out = db.layout(stream);
+    for (const k of kept.values()) if (k.stream === stream) { if (k.item === null) delete out[k.kind][k.id]; else out[k.kind][k.id] = k.item; }
+    return out;
+  };
+  const land = k => db.busyFor(tryMs, () => db.tx(() => db.setLayoutItem(k.stream, k.kind, k.id, k.item)));
+  const flush = () => {
+    timer = null;
+    for (const [key, k] of kept) {
+      try { land(k); kept.delete(key); } catch (e) {
+        if (BUSY.test(e?.message ?? '')) break;
+        kept.delete(key); log('layout save dropped', k.stream, k.kind, k.id, e?.message);
+      }
+    }
+    if (kept.size) timer = setTimeout(flush, retryMs).unref();
+  };
+  return {
+    read: stream => withSizes(stored(stream)),
+    pending: () => kept.size,
+    write(stream, kind, id, item) {
+      if (item !== null) checkItem(kind, item);
+      else if (!KINDS.includes(kind)) throw httpError(400, `kind must be one of ${KINDS.join(', ')}`);
+      const now = stored(stream);
+      const next = { ...now, [kind]: { ...now[kind] } };
+      if (item === null) delete next[kind][id]; else next[kind][id] = item;
+      const problems = layoutProblems(next);
+      if (problems.length) throw httpError(409, problems.map(p => p.message).join('; '), { code: 'layout_refused', details: { problems, layout: withSizes(now) } });
+      const k = { stream, kind, id, item };
+      const key = `${stream}\n${kind}\n${id}`;
+      if (kept.size) { kept.delete(key); kept.set(key, k); if (!timer) timer = setTimeout(flush, 0).unref(); return withSizes(next); }
+      try { land(k); } catch (e) {
+        if (!BUSY.test(e?.message ?? '')) throw e;
+        kept.set(key, k); timer = setTimeout(flush, retryMs).unref();
+      }
+      return withSizes(next);
+    },
+  };
+}
