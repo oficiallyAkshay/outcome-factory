@@ -8,6 +8,7 @@ import { readFileSync } from 'node:fs';
 import { checkSheet, sheetNames, SHEET_FIELDS, SHEET_EXTRA } from './needs.mjs';
 import { CELL } from './burst.mjs';
 import { sleep } from './time.mjs';
+import { REPO } from './releases-check.mjs';
 
 export const ENGINE = 'engine Mac', OTHER = 'other Mac', RAILWAY = 'railway'; // RAILWAY: a Railway slot with no running cell
 export const cellName = id => `cell:${id}`;
@@ -192,8 +193,7 @@ export const UPDATE_AGAIN_MS = 60 * 60_000;
 export const handKey = `sheet-update:${OTHER}`;
 export const COMMANDS = ['node cell/mac.mjs update --root <folder>', 'node cell/mac.mjs status --root <folder>', 'node cell/client.mjs --at <address> --keychain <service>:<account> sheet'];
 // The job starts in a checkout of the home repository, so it names the one that holds the receiver.
-export const SOURCE = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).repository.url.replace(/^git\+/, '');
-export const UPDATE_JOB = `Update the job receiver of this Mac from current main. Make a fresh clone of the main branch of ${SOURCE} (not of the repository you start in), find the folder this receiver was installed with (its --root), run \`${COMMANDS[0]}\` from the clone, then run \`${COMMANDS[1]}\` and print its line. Change nothing else.`;
+export const UPDATE_JOB = `Update the job receiver of this Mac from current main. Make a fresh clone of the main branch of https://github.com/${REPO} (not of the repository you start in), find the folder this receiver was installed with (its --root), run \`${COMMANDS[0]}\` from the clone, then run \`${COMMANDS[1]}\` and print its line. Change nothing else.`;
 const lacksOf = sheet => Object.entries(sheet.lacks ?? {}).map(([k, v]) => `${k} (${v})`);
 export async function updateStale(db, ctx) {
   const r = lastSent(db, OTHER), sheet = r ? JSON.parse(r.body) : null;
