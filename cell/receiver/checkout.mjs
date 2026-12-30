@@ -20,6 +20,8 @@ const PROTECTED = new Set(['main', 'master']);
 export const WIP_SUBJECT = 'wip: edits the stopped job had not committed';
 export const PATCH_MAX = 256 * 1024;
 
+const OWNER_FILE = 'owner.pid';
+const alive = pid => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
 const quote = s => `'${String(s).replaceAll("'", "'\\''")}'`;
 const tail = text => String(text ?? '').replace(/\/\/[^/\s@]+@/g, '//').split('\n').map(l => l.trim()).filter(Boolean).slice(-4).join(' ').slice(-400);
 
@@ -180,6 +182,8 @@ export function createCheckouts({ root, env = process.env, exec = run, stateDir 
 			const start = await out(dir, ['rev-parse', 'HEAD']);
 			stateFolder(hooks);
 			stateFolder(hookDir);
+			// Who owns this job: a receiver that starts later sweeps only the folders whose owner is gone.
+			fs.writeFileSync(path.join(hookDir, OWNER_FILE), String(process.pid), { mode: 0o600 });
 			const args = [process.execPath, PREPUSH, branch, url, screen, listFile ?? '', screenSettings].map(quote).join(' ');
 			fs.writeFileSync(path.join(hookDir, 'pre-push'), `#!/bin/sh\nexec ${args} "$@"\n`, { mode: 0o700 });
 			// The commit is read by the same screen before it is made, on this machine, which holds the private list (precommit.mjs).
@@ -218,11 +222,19 @@ export function createCheckouts({ root, env = process.env, exec = run, stateDir 
 		}
 	}
 
+	// A job another receiver still runs (one that started before this one) keeps its folders, whatever the retiring marks say.
+	const ownedByLiveProcess = name => {
+		try {
+			const pid = Number.parseInt(fs.readFileSync(path.join(hooks, name, OWNER_FILE), 'utf8'), 10);
+			return Number.isInteger(pid) && pid > 0 && alive(pid);
+		} catch { return false; }
+	};
+
 	// What a dead process left: worktrees and hook folders of no live job, half-made clones.
 	async function sweep() {
 		for (const base of [trees, hooks]) {
 			if (!fs.existsSync(base)) continue;
-			for (const name of fs.readdirSync(base)) if (!live.has(name)) fs.rmSync(path.join(base, name), { recursive: true, force: true });
+			for (const name of fs.readdirSync(base)) if (!live.has(name) && !ownedByLiveProcess(name)) fs.rmSync(path.join(base, name), { recursive: true, force: true });
 		}
 		if (!fs.existsSync(clones)) return;
 		for (const name of fs.readdirSync(clones)) {
