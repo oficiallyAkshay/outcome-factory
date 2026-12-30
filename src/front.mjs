@@ -52,7 +52,7 @@ const MAX_KEPT = 24, KEEP_UNUSED_MS = 10 * 60_000;
 const clean = h => Object.fromEntries(Object.entries(h).filter(([k]) => !HOP.has(k) && k !== 'content-length'));
 const same = (a, b) => { const x = Buffer.from(a), y = Buffer.from(b); return x.length === y.length && timingSafeEqual(x, y); };
 
-export function createFront({ socket, token, db = null, web = null, api = {}, ticketReader = true, everyMs = 250, minGapMs = 250, sampleMs = 60_000, slowGapMs = 5000, silentMs = 5000, readMs = READ_MS, freshMs = FRESH_MS, saveMs = 1000, probeMs = 1000, onReading = () => {}, log = console.error } = {}) {
+export function createFront({ socket, token, db = null, web = null, api = {}, ticketReader = true, everyMs = 250, minGapMs = 250, sampleMs = 60_000, slowGapMs = 5000, silentMs = 5000, sumStaleMs = 1500, readMs = READ_MS, freshMs = FRESH_MS, saveMs = 1000, probeMs = 1000, onReading = () => {}, log = console.error } = {}) {
   const waiting = new Map(); // key -> callbacks of reads that wait for a newer ready answer
   const kept = new Map(); // key -> { path, status, headers, body, change, used } (ready answers, swapped in whole)
   let helper = null, saved = 0, root = null, away = 0, lastFail = 0; // away: since when the engine has not answered (0: it answers)
@@ -154,7 +154,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
     slot.socket = join(readerDir, `s${++readerStarts}`);
     let plain = {};
     try { plain = JSON.parse(JSON.stringify(api)); } catch { /* an option the thread cannot take is left out: the engine's own answer stays the fallback */ }
-    const me = slot.worker = new Worker(fileURLToPath(new URL('./front-ticket.mjs', import.meta.url)), { workerData: { db, token, socket: slot.socket, api: plain }, resourceLimits: THREAD_LIMITS });
+    const me = slot.worker = new Worker(fileURLToPath(new URL('./front-ticket.mjs', import.meta.url)), { workerData: { db, token, socket: slot.socket, api: plain, sumStaleMs }, resourceLimits: THREAD_LIMITS });
     me.on('message', m => { if (m.type === 'up') { slot.up = true; warm(slot); } else if (m.type === 'failed') { slot.up = false; log(`front ticket reader: ${m.error}`); } });
     me.on('error', e => { slot.up = false; log(`front ticket reader: ${e.message}`); });
     // A thread that ends by a fault (a kill, a crash) is started again after a moment; until it is up, the kept answer or the engine reads.
