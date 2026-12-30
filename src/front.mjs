@@ -31,6 +31,8 @@ const KEPT_TICKET = /^\/api\/tickets\/[^/]+$/;
 // The reads the engine's busy thread made slow at 4 or more jobs: the reader thread answers them, by any query, from the database alone.
 const READER_LISTS = /^\/api\/(stats|runs|questions|meters|cells|lanes|next)$/;
 // A ticket that holds a preview is read from the engine: the preview's state lives in the engine's memory and moves with no change in the database.
+// A preview that runs has its state in the question's `preview` object beside the commit (a stored one holds the commit alone).
+const RUNNING_PREVIEW = /"preview":\{[^{}]*"state":/;
 const MAX_TICKETS = 40;
 // A ticket read never waits longer than READ_MS for the engine, and one whose kept answer is older than the last save waits at most
 // FRESH_MS for the helper's newer one before the engine is asked: the window gets a fast answer or a fast refusal, never minutes.
@@ -171,7 +173,9 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
       answer.on('end', () => {
         if (over) return;
         const body = Buffer.concat(parts);
-        if (answer.statusCode !== 200 || body.includes('"preview"')) return give();
+        // Only a ticket read with a running preview in it goes to the engine; the word alone (a question that asked for a preview, a step
+        // named so, in a list) is no reason: every list and most tickets were passed on for it, behind the engine's board work.
+        if (answer.statusCode !== 200 || (!by && RUNNING_PREVIEW.test(body.toString()))) return give();
         over = true; clearTimeout(cap);
         res.writeHead(200, { ...clean(answer.headers), 'content-length': body.length, 'x-answered-by': 'front', ...(by && { 'x-read-by': by }), ...awayHeaders() });
         res.end(body);
@@ -268,7 +272,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
         const owner = !!token && same(sent, `Bearer ${token}`);
         const one = KEPT_TICKET.test(p);
         // A kept ticket answer that is not older than the last save is sent as it is; any other read of a ticket goes to the reader thread.
-        if (req.method === 'GET' && owner && !proxied && one && readerUp() && !(kept.get(req.url)?.change >= saved && !kept.get(req.url).body.includes('"preview"'))) return void viaReader(req, res, () => keptRead(req, res, req.url, true));
+        if (req.method === 'GET' && owner && !proxied && one && slots.some(x => x.up) && !(kept.get(req.url)?.change >= saved && !kept.get(req.url).body.includes('"preview"'))) return void viaReader(req, res, () => keptRead(req, res, req.url, true));
         // The five slow reads: the reader thread answers whenever it is up; the kept answer or the engine only when it is not or did not.
         if (req.method === 'GET' && owner && !proxied && slots.some(x => x.up) && READER_LISTS.test(p)) return void viaReader(req, res, () => keptRead(req, res, req.url, false), 'reader');
         if (req.method === 'GET' && owner && !proxied && (KEPT.test(p) || one)) return void keptRead(req, res, req.url, one);

@@ -1,0 +1,1 @@
+The front process no longer passes a reader answer to the engine because its text holds the word "preview": the lists (questions, runs, cells, meters, stats) are always answered by the reader, and a ticket goes to the engine only while a preview of it runs. A ticket read is also answered by the reader when any one of its threads is up.
