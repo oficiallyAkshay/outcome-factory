@@ -132,6 +132,7 @@ if (word === 'meet') {
 else if (word === 'full') { process.stdout.write(JSON.stringify({ reason: 'no account has room' })); process.exitCode = 3; }
 else if (word === 'fail') { process.stdout.write(JSON.stringify({ reason: 'broke' })); process.exitCode = 1; }
 else if (word === 'draw') { fs.mkdirSync('.report/design', { recursive: true }); fs.writeFileSync('.report/design/' + arg + '.png', arg + Math.random()); done('drawn'); }
+else if (word === 'redraw') { fs.mkdirSync('.report/design', { recursive: true }); fs.writeFileSync('.report/design/' + arg + '.png', arg + Math.random()); done('Fixed it.\\nRESULT: ' + JSON.stringify({ status: 'done', design: { pictures: ['.report/design/' + arg + '.png'] } })); }
 else if (word === 'env') done('capture=' + process.env.OF_CAPTURE);
 else if (word === 'sleep') setInterval(() => {}, 1000);
 else done(input);
@@ -209,6 +210,11 @@ test('the pictures come home in one commit that origin does not hold yet is amen
 	assert.deepEqual([log(), files()], [['of: pictures', 'first'], ['.report/design/home.png']]);
 	await draw('more');
 	assert.deepEqual([log(), files()], [['of: pictures', 'first'], ['.report/design/home.png', '.report/design/more.png']]);
+	git('-C', work, 'reset', '-q', '--hard', 'HEAD~1');
+	assert.equal((await s.job('draw seen')).json.exitCode, 0);
+	assert.deepEqual(log(), ['first'], 'a job without helpers whose answer names no picture is no drawing');
+	assert.equal((await s.job('redraw again')).json.exitCode, 0);
+	assert.deepEqual([log(), files()], [['of: pictures', 'first'], ['.report/design/again.png', '.report/design/seen.png']], 'a redraw has no helpers');
 	git('-C', work, 'push', '-q', 'origin', 'HEAD:work');
 	const got = await draw('late');
 	assert.deepEqual(log(), ['of: pictures', 'first']);

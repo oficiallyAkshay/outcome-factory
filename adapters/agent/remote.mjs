@@ -259,7 +259,7 @@ export const homeNote = (needs = needsNote(null, 'other')) => `\nYou run on anot
 export const PICTURE = /\.(?:png|jpe?g|gif|webp|svg)$/i;
 export const COMES_HOME = path => PICTURE.test(path) || String(path).startsWith(`${REPORT_FOLDER}/`);
 export const PICTURES_MARK = 'of: pictures';
-// In place of picturesNote for a step with helpers: the job service pushes what they and the agent drew.
+// In place of picturesNote for a drawing, with helpers or without: the job service pushes what they and the agent drew.
 export const HELPER_PICTURES = `The machine brings the folder ${REPORT_FOLDER}/design back by itself: commit nothing from it.\n`;
 export const PICTURES_PUSH = branch => `git add -f -- <the paths> && git commit -q -m "${PICTURES_MARK}" && git push origin HEAD:${branch}`;
 export const picturesNote = branch => `Pictures and reports: each picture your RESULT names (a screenshot, the picture of a choice or a finding) and each report it names (a file of .report/) is a file in your checkout, its path relative to the checkout's top folder. Never commit it with your work. ` +

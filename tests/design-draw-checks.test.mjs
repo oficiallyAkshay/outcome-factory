@@ -47,6 +47,16 @@ test('drawnKept records each picture by content and each screen folder by its ow
   assert.notEqual(w.c.out.design.pages.main, first.pages.main);
 });
 
+test('drawnKept asks for missing pictures twice at most in a round, and a new capture folder name is no new set', async () => {
+  const w = mk('draw'), walk = path => { w.c.out.design = { pictures: [path] }; return walkEndChecks(w.c, [entry('drawnKept')]); };
+  assert.deepEqual(await walk('.report/design/shots/main-0123456789ab/full.png'), { again: true });
+  assert.deepEqual(await walk('.report/design/shots/main-ba9876543210/full.png'), { done: true }, 'the same picture, taken again');
+  assert.deepEqual(await walk('.report/design/a.png'), { again: true });
+  assert.deepEqual(await walk('.report/design/b.png'), { done: true }, 'the review and the seal say what is missing');
+  failed(w.db, {});
+  assert.deepEqual(await walk('.report/design/b.png'), { again: true }, 'a new round has its own');
+});
+
 test('drawnStale sends back the pictures older than their page, once for each set', async () => {
   const picture = '.report/design/shots/main-0123456789ab/full.png';
   const w = mk('draw', { pictures: [picture] }, { files: { '.report/design/main/index.html': '<p>1</p>', '.report/design/shots/main-0123456789ab/facts.json': '{"source":"of an older page"}' } });
