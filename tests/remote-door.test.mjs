@@ -29,3 +29,20 @@ test('the command line holds no engine token: it calls the shared client', () =>
   assert.equal((src.match(/engine\.token/g) ?? []).length, 0);
   assert.match(src, /remoteDoor\(/);
 });
+
+test('remoteDoor waits out an engine the front process reports away, then files the plan', async () => {
+  let calls = 0;
+  const fetchImpl = async () => (++calls < 3
+    ? { status: 503, json: async () => ({ error: 'engine away', engineAway: true }) }
+    : { status: 200, json: async () => ({ receipt: 'r1' }) });
+  const engine = { url: 'http://x:1' };
+  const door = remoteDoor({ home: '/unused', wait: 2000, poll: 5, fetchImpl, running: async () => engine });
+  assert.deepEqual(await door({}), { receipt: 'r1' });
+  assert.equal(calls, 3);
+});
+
+test('remoteDoor that finds the engine away for the whole wait raises engine-away, not a bare error', async () => {
+  const fetchImpl = async () => ({ status: 503, json: async () => ({ error: 'engine away', engineAway: true }) });
+  const door = remoteDoor({ home: '/unused', wait: 30, poll: 5, fetchImpl, running: async () => ({ url: 'http://x:1' }) });
+  await assert.rejects(() => door({}), e => e.faultCause === 'engine-away');
+});

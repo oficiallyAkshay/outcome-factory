@@ -13,22 +13,28 @@ export const engineCall = (engine, path, { method = 'GET', body, fetchImpl = fet
 
 // An engine that restarts for an update is not serving for a moment: wait and send again. The plan's key makes a second send
 // safe: it files nothing twice.
-export const remoteDoor = ({ home, fetchImpl = fetch, wait = Number(process.env.OF_FILE_WAIT_MS ?? 300_000), poll = Number(process.env.OF_FILE_POLL_MS ?? 2000), onWait } = {}) => async plan => {
+export const remoteDoor = ({ home, fetchImpl = fetch, running: findEngine = running, wait = Number(process.env.OF_FILE_WAIT_MS ?? 300_000), poll = Number(process.env.OF_FILE_POLL_MS ?? 2000), onWait } = {}) => async plan => {
   const until = Date.now() + wait;
-  let said = false;
+  let said = false, away = false;
   for (;;) {
-    const engine = await running({ home, fetchImpl });
+    const engine = await findEngine({ home, fetchImpl });
     if (engine) {
       let r;
       try { r = await engineCall(engine, '/api/filing', { method: 'POST', body: plan, fetchImpl }); }
       catch { r = null; } // the engine went away as it was sent to: wait for it
       if (r) {
         const answer = await r.json().catch(() => ({}));
-        if (!answer.receipt) throw new Error(answer.error ?? `the engine answered ${r.status}`);
-        return answer;
+        if (answer.engineAway) away = true; // the front process is up and the engine behind it is not: the same wait as no engine
+        else {
+          if (!answer.receipt) throw new Error(answer.error ?? `the engine answered ${r.status}`);
+          return answer;
+        }
       }
     }
-    if (Date.now() >= until) throw new Error('no engine serves here: start it with outcome-factory serve, then file the plan again');
+    if (Date.now() >= until) {
+      if (away) throw Object.assign(new Error('the engine stayed away for the whole wait: start it again, then file the plan again'), { faultCause: 'engine-away' });
+      throw new Error('no engine serves here: start it with outcome-factory serve, then file the plan again');
+    }
     if (!said) { said = true; onWait?.(wait); }
     await sleep(poll);
   }
