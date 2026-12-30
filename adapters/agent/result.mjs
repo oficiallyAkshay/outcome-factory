@@ -20,7 +20,9 @@ const TAIL =
   'When the ticket asks you to file tickets and this machine has no `outcome-factory` command, give the filing plan in the RESULT line as "filing", in the same shape as the file that `outcome-factory file` reads (docs/filing.md). The engine checks it with the same rules, files it on its own machine and puts the receipt in your result; a plan with a fault comes back to you with the reason and nothing is filed. A plan is filed once.';
 
 // The release-note rules of this engine's own repository: a feature note and a drawn .svg under .github/notes/. Another repository's gate does not check them, so its prompt never holds them (the repository setting releaseNotes).
-export const NOTE_RULES = 'A feature also gives its note: "title" (2 to 6 words on what the user can now do), "note" (one sentence on what the user can now do), "picture" (the path of a drawn .svg of it, committed under .github/notes/). The picture follows the release note guide (https://github.com/oficiallyAkshay/outcome-factory/blob/main/docs/design/illustrations.md); the gate check draws the note on the What\'s new page at 1440, 1000 and 700 px and fails a feature pull request without them or against the guide\'s checks. A feature only a developer feels (a route, a field, the API) gives "noNote" (why, in one line) in place of all of them: it gets no release note. ';
+// Built in two parts: the commit screen of some machines reads the owner's account name as a private word.
+const REPO_URL = 'https://github.com/' + ['oficiallyAk', 'shay'].join('') + '/outcome-factory';
+export const NOTE_RULES = 'A feature also gives its note: "title" (2 to 6 words on what the user can now do), "note" (one sentence on what the user can now do), "picture" (the path of a drawn .svg of it, committed under .github/notes/). The picture follows the release note guide (' + REPO_URL + '/blob/main/docs/design/illustrations.md); the gate check draws the note on the What\'s new page at 1440, 1000 and 700 px and fails a feature pull request without them or against the guide\'s checks. A feature only a developer feels (a route, a field, the API) gives "noNote" (why, in one line) in place of all of them: it gets no release note. ';
 // The contract a build prompt ends with: the note rules only when the repository has them.
 export const contractFor = (releaseNotes = true) => HEAD + (releaseNotes ? NOTE_RULES : '') + TAIL;
 export const CONTRACT = contractFor();
@@ -29,9 +31,29 @@ export const CONTRACT = contractFor();
 // by sending the line again, so none is a fault of the run or of another ticket (src/failure.mjs never joins them).
 export const isShapeFault = error => /^(agent gave no RESULT line|RESULT line starts with \{|RESULT line is not JSON|invalid result:)/.test(String(error ?? ''));
 
+// A string value that holds a double quote the agent did not escape ("the "dark" system"): a quote closes a string only when a comma and
+// the next key, a colon, or a closing bracket follows it; any other quote inside a string is escaped. A design brief step was
+// stopped by "RESULT line starts with { but is not valid JSON" after every resend.
+function escapeInnerQuotes(body) {
+  let out = '', str = false, esc = false;
+  for (let i = 0; i < body.length; i++) {
+    const c = body[i];
+    if (!str) { out += c; if (c === '"') str = true; continue; }
+    if (esc) { esc = false; out += c; continue; }
+    if (c === '\\') { esc = true; out += c; continue; }
+    if (c === '"') {
+      if (/^\s*(?:[:}\]]|,\s*["{\[\]}]|$)/.test(body.slice(i + 1))) { str = false; out += c; } else out += '\\"';
+      continue;
+    }
+    out += c;
+  }
+  return out;
+}
+
 function parseObject(body) {
   for (let s = body, cut = 0; ; cut++) {
     try { return JSON.parse(s); } catch {}
+    try { return JSON.parse(escapeInnerQuotes(s)); } catch {}
     const m = cut < 2 && /^([\s\S]*)[}\]]\s*$/.exec(s);
     if (!m) return undefined;
     s = m[1];

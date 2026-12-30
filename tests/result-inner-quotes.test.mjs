@@ -1,0 +1,16 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { parseResult } from '../adapters/agent/result.mjs';
+
+// A replay of a design/brief answer that was sent back after every resend: its text holds double quotes the agent did not escape.
+test('a result text with unescaped double quotes is read, never sent back', () => {
+  const line = 'RESULT: {"status":"done","result":"Brief: fit the card to its rows. The direction is the desk\'s own "dark tool-page" system, with a "one bar row" gap at 2 posts.","leftOut":[]}';
+  const got = parseResult(line, { build: true });
+  assert.equal(got.status, 'done');
+  assert.match(got.result, /"dark tool-page" system/);
+  assert.match(got.result, /"one bar row" gap/);
+});
+
+test('a well-formed result is read as before', () => {
+  assert.equal(parseResult('RESULT: {"status":"done","result":"a, b","leftOut":[]}', { build: true }).result, 'a, b');
+});
