@@ -114,7 +114,8 @@ export function recordIdleWaits(db, { free = {}, states = null, ready = [], limi
 
 // `slots check --idle-waits`: the waits over the limit logged in the last `hours`: each row, then each cause, then the count.
 export const idleWaitLog = (db, { hours = 24, now = db.now() } = {}) => (db.kvJson(IDLE_WAITS) ?? []).filter(w => now - w.at <= hours * 3600_000);
-export const idleWaitLines = (list) => list.map(w => `${w.ticket}${w.run ? ` (run ${w.run})` : ''}: free ${w.places.map(p => wordOf(p)).join(', ')}: ${w.rule}${` | cause ${w.cause ?? NO_CAUSE} | step ${w.step ?? '-'} | began ${new Date(w.since ?? w.at).toISOString()} | counted ${new Date(w.at).toISOString()} | restarted ${w.restarted ? 'yes' : 'no'} | waited ${Math.round((w.waitMs ?? 0) / 1000)}s | slots ${Object.entries(w.slots ?? {}).map(([p, v]) => `${wordOf(p)} ${v.free} ${v.state}${v.couldHost ? ' (could host)' : ''}`).join(', ')} | ${w.line}`}`);
+const iso = t => Number.isFinite(Number(t)) && t != null ? new Date(Number(t)).toISOString() : '-';
+export const idleWaitLines = (list) => list.map(w => `${w.ticket}${w.run ? ` (run ${w.run})` : ''}: free ${w.places.map(p => wordOf(p)).join(', ')}: ${w.rule}${` | cause ${w.cause ?? NO_CAUSE} | step ${w.step ?? '-'} | began ${iso(w.since ?? w.at)} | counted ${iso(w.at)} | restarted ${w.restarted ? 'yes' : 'no'} | waited ${Math.round((w.waitMs ?? 0) / 1000)}s | slots ${Object.entries(w.slots ?? {}).map(([p, v]) => `${wordOf(p)} ${v.free} ${v.state}${v.couldHost ? ' (could host)' : ''}`).join(', ')} | ${w.line}`}`);
 // The counted waits of the window grouped by cause, largest first: a cause of 5 or more is to be fixed.
 // A row logged before each wait kept its cause (src/idle-wait.mjs, the record of a counted wait) has none: it reads as this, never as unknown.
 const NO_CAUSE = 'logged-before-cause-record';
