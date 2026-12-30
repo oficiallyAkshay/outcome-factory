@@ -27,7 +27,8 @@ export const PLACES = ['cells', 'other', 'here'];
 export const PLACE_WORDS = { other: 'the other machine', cells: 'a Railway cell', here: 'this machine' };
 export const FAILED_AT = 'failedat:';
 const MUST_HERE_RULES = [
-  ['pictures-stay-here', /outbound screen|only this machine holds|pictures? .*\.report|\.report .*(only|stay)|pictures?\b[^.]*\b(never reach|sit in|only in)[^.]*\bfolder/i],
+  ['pictures-stay-here', /outbound screen|only this machine holds|pictures? .*\.report|\.report .*(only|stay)|pictures?\b[^.]*\b(never reach|sit in|only in)[^.]*\bfolder|attached files?\b[^\n]*\bon this machine only/i],
+  ['run-folder-lost', /could not be folded[^.]*cannot change to|cannot change to[^\n]*\/wt\//i],
   ['branch-rewritten', /rewr(ote|itten|ites?)\b.*branch|branch.*\brewr|force[- ]push/i],
   ['browser-signed-out', /browser-signed-out|browser.*signed out|signed out.*browser/i],
   ['browser-down', /browser-down|owner-chrome-pid-changed/i],
