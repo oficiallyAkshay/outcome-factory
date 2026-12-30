@@ -232,6 +232,11 @@ function readAt(lines, at, end) {
   // A list of picture paths is a list of screens with an image and no label: a draw step was stopped by "$.images[0]: expected object, got string"
   // for every picture after every resend.
   if (Array.isArray(kept.images)) kept.images = kept.images.map(s => typeof s === 'string' && s.trim() ? { label: s.trim().split('/').pop().replace(/\.[a-z]+$/i, ''), image: s.trim(), shows: 'screen' } : s);
+  // Open work and met lines given as plain texts: a design step was stopped by "$.leftOut[0]: expected object, got string" and
+  // "$.met[0]: expected object, got string" after every resend. A text is a part of the ticket's own Done when, and a met line's evidence
+  // (numbered from 1, in order).
+  if (Array.isArray(kept.leftOut)) kept.leftOut = kept.leftOut.map(e => typeof e === 'string' && e.trim() ? { part: e.trim(), state: 'own' } : e);
+  if (Array.isArray(kept.met)) kept.met = kept.met.map((e, i) => typeof e === 'string' && e.trim() ? { line: i + 1, evidence: e.trim() } : e);
   // A dropped finding named by its "title" (as the audit check itself reads it) or given as a bare text is that finding's key: a design audit was
   // stopped by "$.dropped[0].key: missing" after every resend. A missing reason is then named by the audit check in its own words.
   if (Array.isArray(kept.dropped)) kept.dropped = kept.dropped.map(d => typeof d === 'string' && d.trim() ? { key: d.trim(), reason: '' }
