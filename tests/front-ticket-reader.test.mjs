@@ -6,6 +6,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer, request } from 'node:http';
+import { DatabaseSync } from 'node:sqlite';
 import { open } from '../src/db.mjs';
 import { createApi } from '../src/api.mjs';
 import { createFront } from '../src/front.mjs';
@@ -29,7 +30,7 @@ async function rig({ hang = () => false } = {}) {
   await new Promise(ok => front.listen(0, '127.0.0.1', ok));
   front.start();
   for (let i = 0; i < 100 && !front.ticketReaderUp(); i++) await wait(50);
-  return { db, front, eng, fro: { port: front.address().port }, async stop() {
+  return { db, file, front, eng, fro: { port: front.address().port }, async stop() {
     const closed = new Promise(ok => front.close(ok)); wrapped.close(); api.close(); front.closeAllConnections?.(); wrapped.closeAllConnections?.(); await closed; db.close(); rmSync(dir, { recursive: true, force: true });
   } };
 }
@@ -92,4 +93,51 @@ test('with no reader thread the read goes the way it went before', async () => {
     assert.equal(a.status, 200);
     assert.equal(JSON.parse(a.body).id, 'R-9');
   } finally { const closed = new Promise(ok => front.close(ok)); api.close(); front.closeAllConnections?.(); await closed; db.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a killed reader thread: reads are answered at once by the engine, and the thread is up again after a moment', async () => {
+  const r = await rig();
+  try {
+    r.db.upsertTicket({ id: 'K-1', source: 't', title: 'kill', job: 'build' });
+    assert.equal((await call(r.fro, '/api/tickets/K-1')).headers['x-answered-by'], 'front');
+    await r.front.killTicketReader();
+    for (let i = 0; i < 20 && r.front.ticketReaderUp(); i++) await wait(10);
+    assert.equal(r.front.ticketReaderUp(), false, 'the thread is down');
+    const a = await call(r.fro, '/api/tickets/K-1');
+    assert.equal(a.status, 200);
+    assert.equal(JSON.parse(a.body).id, 'K-1');
+    for (let i = 0; i < 100 && !r.front.ticketReaderUp(); i++) await wait(50);
+    assert.ok(r.front.ticketReaderUp(), 'the thread restarted');
+    r.db.upsertTicket({ id: 'K-2', source: 't', title: 'after', job: 'build' });
+    const b = await call(r.fro, '/api/tickets/K-2');
+    assert.equal(b.status, 200);
+    assert.equal(b.headers['x-answered-by'], 'front');
+    // killed again: the round holds twice
+    await r.front.killTicketReader();
+    for (let i = 0; i < 100 && !r.front.ticketReaderUp(); i++) await wait(50);
+    assert.equal((await call(r.fro, '/api/tickets/K-2')).headers['x-answered-by'], 'front');
+  } finally { await r.stop(); }
+});
+
+test('a write lock held on the database by other work does not hold a ticket read', async () => {
+  const r = await rig();
+  const other = new DatabaseSync(r.file);
+  try {
+    r.db.upsertTicket({ id: 'L-1', source: 't', title: 'lock', job: 'build' });
+    other.exec('PRAGMA busy_timeout=100');
+    other.exec('BEGIN IMMEDIATE'); // a writer holds the one write lock, as a long pass does
+    const waits = [];
+    for (let i = 0; i < 20; i++) {
+      const t = Date.now(), a = await call(r.fro, '/api/tickets/L-1');
+      waits.push(Date.now() - t);
+      assert.equal(a.status, 200);
+      assert.equal(a.headers['x-answered-by'], 'front');
+      assert.equal(JSON.parse(a.body).id, 'L-1');
+    }
+    waits.sort((a, b) => a - b);
+    assert.ok(waits[18] < 300, `the second slowest of 20 took ${waits[18]} ms under the lock`);
+    other.exec('ROLLBACK');
+    r.db.upsertTicket({ id: 'L-2', source: 't', title: 'after', job: 'build' });
+    assert.equal((await call(r.fro, '/api/tickets/L-2')).status, 200);
+  } finally { try { other.close(); } catch {} await r.stop(); }
 });
