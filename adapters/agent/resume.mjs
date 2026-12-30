@@ -120,6 +120,8 @@ export async function resumeStart({ db, wt, run, ticket, note, saved = db ? newe
     } else {
       // No older entry is reachable: the lost commit cannot be found again, so the run goes on from the branch or main and the loss is named.
       path = await wt.open(run, ticket.id, note, { ...saved, head: null });
+      // The loss is settled once: the dead head comes off the entry, so no later start tries it again, raises it again or counts it as new.
+      if (db?.rewriteEntry && saved?.key && saved.head) db.rewriteEntry(saved.key, { ...(db.entries(ticket.id, 'saved').find(x => x.key === saved.key)?.body ?? {}), head: null, lost: lost.missingSaved });
       if (db) {
         const text = `the saved commit ${lost.missingSaved} of ${ticket.id} is on neither the local branch nor the remote branch; the run goes on without it`;
         // `recordFault` comes from the engine (src/engine.mjs): an adapter imports no engine file but a leaf.

@@ -121,7 +121,24 @@ test('a saved commit that is on neither side is recorded with its own cause code
   assert.ok(existsSync(got.path), 'the run starts');
   assert.equal(r.db.keyed('fault:R-2:').filter(e => e.kind === 'fault')[0]?.body.code, 'saved-commit-missing');
   const alarm = r.db.alarms().find(a => a.key.startsWith('saved:missing:'));
-  assert.ok(alarm?.text.includes(newestSaved(r.db, 'T-1').head));
+  assert.ok(alarm?.text.includes(newestSaved(r.db, 'T-1').lost));
+});
+
+test('a lost saved commit is settled once: the entry is marked, a later start raises nothing and a fresh alarm is not needed', async () => {
+  const r = rig();
+  await stop(r, 'R-1', { 'work.txt': 'edit\n' });
+  g(r.origin, 'branch', '-D', 'of/b-cd4a8a25abc2');
+  g(r.repo, 'branch', '-D', 'of/b-cd4a8a25abc2');
+  g(r.repo, 'update-ref', '-d', 'refs/remotes/origin/of/b-cd4a8a25abc2');
+  g(r.repo, 'reflog', 'expire', '--expire=now', '--all'); g(r.repo, 'gc', '-q', '--prune=now');
+  const lost = newestSaved(r.db, 'T-1').head;
+  await resumeStart({ db: r.db, wt: r.wt, run: 'R-2', ticket, recordFault });
+  assert.equal(newestSaved(r.db, 'T-1').head, null, 'the dead head is taken off the entry');
+  assert.equal(newestSaved(r.db, 'T-1').lost, lost, 'and the entry names what was lost');
+  for (const a of r.db.alarms().filter(a => a.key.startsWith('saved:missing:'))) r.db.clearAlarm(a.key);
+  await resumeStart({ db: r.db, wt: r.wt, run: 'R-3', ticket, recordFault });
+  assert.equal(r.db.alarms().some(a => a.key.startsWith('saved:missing:')), false, 'the same loss never raises again');
+  assert.equal(r.db.keyed('fault:R-3:').some(e => e.body?.code === 'saved-commit-missing'), false);
 });
 
 test('a lost newest saved commit falls back to an older saved entry that is reachable, and the alarm clears', async () => {
