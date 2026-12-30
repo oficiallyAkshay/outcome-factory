@@ -124,6 +124,21 @@ test('a saved commit that is on neither side is recorded with its own cause code
   assert.ok(alarm?.text.includes(newestSaved(r.db, 'T-1').lost));
 });
 
+test('a saved commit that sits on the remote with no branch is fetched by its id, so the run goes on from it and nothing is raised', async () => {
+  const r = rig();
+  g(r.origin, 'config', 'uploadpack.allowAnySHA1InWant', 'true');
+  const saved = await stop(r, 'R-1', { 'work.txt': 'edit\n' });
+  g(r.origin, 'branch', '-D', 'of/b-cd4a8a25abc2');
+  g(r.repo, 'branch', '-D', 'of/b-cd4a8a25abc2');
+  g(r.repo, 'update-ref', '-d', 'refs/remotes/origin/of/b-cd4a8a25abc2');
+  g(r.repo, 'reflog', 'expire', '--expire=now', '--all'); g(r.repo, 'gc', '-q', '--prune=now');
+  const got = await resumeStart({ db: r.db, wt: r.wt, run: 'R-2', ticket, recordFault });
+  assert.equal(readFileSync(join(got.path, 'work.txt'), 'utf8'), 'edit\n', 'the saved work is back');
+  assert.ok(saved.head);
+  assert.equal(r.db.alarms().some(a => a.key.startsWith('saved:missing:')), false);
+  assert.equal(r.db.keyed('fault:R-2:').some(e => e.body?.code === 'saved-commit-missing'), false);
+});
+
 test('a lost saved commit is settled once: the entry is marked, a later start raises nothing and a fresh alarm is not needed', async () => {
   const r = rig();
   await stop(r, 'R-1', { 'work.txt': 'edit\n' });
