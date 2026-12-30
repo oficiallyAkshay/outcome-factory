@@ -65,7 +65,7 @@ function twoRounds(w, fault = listFault) {
 test('a send-back that names screens says to edit those alone, and keeps what was seen of the others', () => {
   const w = rig(), { first, msg, r1 } = twoRounds(w);
   assert.match(msg, /^The review failed \(list: the count is cut\)\./);
-  assert.match(msg, /Edit only these screens: list\. Leave every other screen as it is, then run the capture command again: it retakes only what changed\./);
+  assert.match(msg, /Edit only these screens: list\. Leave every other screen as it is\. Then run the capture command again: it retakes only what changed\. Take no picture another way\./);
   const { [first[1]]: _, ...others } = r1.draw.design.hashes;
   assert.deepEqual(w.notes()[0].seen, others);
   assert.deepEqual(w.notes()[0].pages, { main: 'h1', list: 'l1', about: 'a1' });

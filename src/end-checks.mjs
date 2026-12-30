@@ -21,7 +21,7 @@ import { keepDocument, textOf, inRunFolder } from './documents.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
 import { liveParts, liveDoes, DOES_BACK } from './live-check.mjs';
 import { keyless } from './stage.mjs';
-import { todayGaps, isDesign, designPath, designReview, auditStep, stalePictures, failedReviews, redrawOf, lastPass, uncoveredOf, briefFaults, boardFaults } from './design-gate.mjs';
+import { todayGaps, isDesign, designPath, designReview, auditStep, stalePictures, failedReviews, redrawOf, lastPass, uncoveredOf, pictureGaps, briefFaults, boardFaults } from './design-gate.mjs';
 import { screensOf } from './design-fan.mjs';
 import { areaOf, areaGaps, touchedBy, requirementGaps } from './design-area.mjs';
 import { realFaults, REAL_BACK } from './design-real.mjs';
@@ -710,6 +710,17 @@ async function drawnStale(c) {
   return stale.length ? back(`drawn-stale:${c.run}:${c.sid}:${setKey(stale)}`, STALE_BACK(stale)) : GO;
 }
 
+// Asked while the drawing's session is open, once for each set: a review that finds it costs a whole round.
+export const TAKEN_BACK = ({ own, same }) => [
+  own.length && `These pictures were not taken by the capture command: ${own.join(', ')}. A picture taken another way is often cut at the end of the window. Run the capture command and name its pictures instead; only when it cannot run, say why in your result.`,
+  same.length && `These states have one and the same picture: ${same.map(g => g.map(p => basename(p)).join(' = ')).join('; ')}. Make the page show each state as its name says, then run the capture command again; when two states truly look the same, say so in your result.`,
+].filter(Boolean).join(' ') + ' Then send the whole RESULT line again.';
+function drawnTaken(c) {
+  if (!drawing(c) || !Array.isArray(c.out.design?.pictures)) return GO;
+  const gaps = pictureGaps(c.outputs, c.out.design.pictures, c.out.design.hashes), all = [...gaps.own, ...gaps.same.flat()];
+  return all.length ? back(`drawn-taken:${c.run}:${c.sid}:${setKey(all)}`, TAKEN_BACK(gaps)) : GO;
+}
+
 // A picture of the drawing has a real source when it is a file of the repository or one the person added to the ticket.
 function trackedIn(c, dir) {
   let blobs, added;
@@ -838,7 +849,7 @@ async function filedFor(c, findings) {
   });
 }
 
-export const END_CHECKS = [news, proof, notMerged, noChangeCommits, noPictureFiles, noRunFolderFiles, drawnKept, drawnStale, reviewedAll, drawnReal, drawnOnly, briefWhole, areaKept, requirementsKept, liveDoing, seenRead, seenBuild, readFindings, cutFinding, designFinding, noChange, heldList, auditOpen,
+export const END_CHECKS = [news, proof, notMerged, noChangeCommits, noPictureFiles, noRunFolderFiles, drawnKept, drawnStale, drawnTaken, reviewedAll, drawnReal, drawnOnly, briefWhole, areaKept, requirementsKept, liveDoing, seenRead, seenBuild, readFindings, cutFinding, designFinding, noChange, heldList, auditOpen,
   gateFailBack, gateAgree, gateOwner, requiredAsk, requiredEnd, gateNoFindings, noFindingsNote, undoneBack, undoneKeep,
   filePlan, filingOwed, capOut, noPickFindings, pickedOnce, auditWhole, auditPosthog, auditRanked, questionShape, pickPictures, askPick, findingsBack, buildFindings];
 

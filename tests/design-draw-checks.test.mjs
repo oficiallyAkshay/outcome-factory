@@ -55,6 +55,21 @@ test('drawnStale sends back the pictures older than their page, once for each se
   assert.match(a.back.text, /main-0123456789ab\/full\.png.*capture command again/);
 });
 
+test('drawnTaken names the pictures taken by hand and the states with one picture, once for each set', async () => {
+  const shot = f => `.report/design/shots/main-0123456789ab/${f}.png`;
+  const own = '.report/design/main/error-390.png';
+  const w = mk('draw', { pictures: [shot('full-390'), shot('gap-390'), shot('full-1500'), own], hashes: { [shot('full-390')]: 'a', [shot('gap-390')]: 'a', [shot('full-1500')]: 'b', [own]: 'c' } });
+  const walk = () => walkEndChecks(w.c, [entry('drawnTaken')]);
+  assert.deepEqual(await walk(), { again: true });
+  const text = w.db.entries('D', 'instruction').at(-1).body.text;
+  assert.match(text, /not taken by the capture command: \.report\/design\/main\/error-390\.png\./);
+  assert.match(text, /one and the same picture: full-390\.png = gap-390\.png\./);
+  assert.deepEqual(await walk(), { done: true }, 'asked once: the answer may say why');
+  w.c.out.design = { pictures: [shot('full-390'), shot('full-1500')], hashes: { [shot('full-390')]: 'a', [shot('full-1500')]: 'b' } };
+  assert.deepEqual(await entry('drawnTaken')(w.c), GO);
+  assert.deepEqual(await entry('drawnTaken')(mk('draw', { pictures: ['.report/design/a.png'], hashes: {} }).c), GO, 'a picture of no listed screen is not judged');
+});
+
 const MOCK = { '.report/design/main/index.html': '<img src="made.png">', '.report/design/main/made.png': 'made picture' };
 
 test('drawnReal sends a made-up drawing back twice for each round, then fails the step', async () => {
