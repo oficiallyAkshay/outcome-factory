@@ -1,0 +1,1 @@
+The count of `slots check --here-only` now skips a run whose step only this machine can host (its pictures or pages stay here, its branch is rewritten, or the other places have a signed-out browser), and `--list` shows it with its reason, so the number holds only runs a free remote place could have taken.

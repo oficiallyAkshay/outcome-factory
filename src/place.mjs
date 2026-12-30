@@ -86,6 +86,16 @@ export function hereUse(db, { L, total = L.total, machine = total, remote = null
 // a build or a review (src/place.mjs localKeep, reviewKeep): the mark of a wait asks it, so a slot that is kept is no wait of its own.
 // check: the run is a proof check the owner did not ask for; it leaves the free slot to a review that waits.
 // With every slot heat leaves in use, one run that runs only here may start above that limit (aboveCap, hotStart); the others wait.
+// The one rule that says a step only this machine can host, read from the words of a refusal or a failure: its pictures and pages
+// (.report/) or edited files are held by the outbound screen and never leave this machine; its branch is rewritten, which needs a force
+// push no other place makes; the signed-in browser of the other places is signed out. The router's check and `slots check --here-only`
+// both read it. Returns the reason in short words, or null when another place could host the step.
+const MUST_HERE = [
+  ['pictures-stay-here', /outbound screen|only this machine holds|pictures? .*\.report|\.report .*(only|stay)/i],
+  ['branch-rewritten', /rewr(ote|itten|ites?)\b.*branch|branch.*\brewr|force[- ]push/i],
+  ['browser-signed-out', /browser-signed-out|browser.*signed out|signed out.*browser/i],
+];
+export const needsHere = why => { const t = String(why ?? ''); return MUST_HERE.find(([, re]) => re.test(t))?.[0] ?? null; };
 export const HERE_FULL = 'no free slot on this machine';
 export function hereWait(use, lane, { anyStream = false, ignoreKeep = false, check = false } = {}) {
   if (!anyStream && use.lanes[lane] !== undefined && use.used[lane] >= use.lanes[lane]) return `no free slot in the work stream ${lane}`;
