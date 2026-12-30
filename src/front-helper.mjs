@@ -13,7 +13,7 @@ import { createSampler, readConsistent, streamParser } from './front-sample.mjs'
 
 const { db: dbPath, socket, token, everyMs = 250, minGapMs = 250, sampleMs = 60_000, slowGapMs = 5000 } = workerData;
 // A kept read that no change moves (a clock, a meter) is asked again at least every TIMED_MS.
-const TIMED_MS = 10_000, SLOW = /^\/api\/(meters|cells)(\?|$)/, asked = new Map();
+const ONE = /^\/api\/tickets\/[^/]+$/, TIMED_MS = 10_000, SLOW = /^\/api\/(meters|cells)(\?|$)/, asked = new Map();
 let db = null, version = null, wanted = new Map(), running = false, again = false, timer = null, lastRound = 0;
 
 const version$ = () => {
@@ -45,7 +45,8 @@ async function round() {
       const wait = lastRound + minGapMs - Date.now();
       if (wait > 0) await sleep(wait);
       lastRound = Date.now();
-      for (const [key, path] of [...wanted]) {
+      // A ticket by its id first: it is quick to work out and a window waits on it; the lists and the slow reads follow.
+      for (const [key, path] of [...wanted].sort((a, b) => ONE.test(b[1].split('?')[0]) - ONE.test(a[1].split('?')[0]))) {
         // A read that is slow and moves with the clock (meters, cells) is asked again at most every `slowGapMs`, so a busy board does not keep the engine on it.
         if (SLOW.test(path) && Date.now() - (asked.get(key) ?? 0) < slowGapMs) continue;
         asked.set(key, Date.now());

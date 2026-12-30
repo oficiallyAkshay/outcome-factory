@@ -1,0 +1,1 @@
+A read of one ticket by its id now waits at most a moment for a fresh kept answer and at most 1.5 s for the engine, so the window gets the front process's answer or a fast refusal, never a wait of minutes.
