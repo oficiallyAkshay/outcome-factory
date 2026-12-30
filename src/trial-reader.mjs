@@ -76,6 +76,12 @@ export const KINDS = [
   ['a step runs', (db, i) => { db.upsertTicket(T(db, 'TRIAL-A3', { parent: 'TRIAL-G1', outcome: 'TRIAL-G1' })); db.startRun({ id: `TRIAL-A3#${i}`, ticket: 'TRIAL-A3', job: 'build', lane: 'main' }); db.setStep(`TRIAL-A3#${i}`, 'make', 'running'); }],
   ['a step waits', (db, i) => { const run = `TRIAL-A3#${i - 1}`; if (db.run?.(run)) db.setStep(run, 'make', 'done', { text: `Done ${i}.` }); }],
   ['a blocker added', (db, i) => db.upsertTicket(T(db, 'TRIAL-B1', { parent: 'TRIAL-G2', outcome: 'TRIAL-G2', blockers: i % 2 ? ['TRIAL-A3'] : [] }))],
+  ['a title changed', (db, i) => db.retitle('TRIAL-A1', `Title ${i}`)],
+  ['a body changed', (db, i) => db.rebody('TRIAL-A2', `Body ${i}.`)],
+  ['a pull request set', (db, i) => db.setPr('TRIAL-A1', { number: 1 + (i % 50), state: i % 2 ? 'open' : 'merged' })],
+  ['a heat reading', (db, i) => db.setHeat(i % 2 ? { machines: ['trial'] } : null)],
+  ['a capacity wait', (db, i) => db.setCapacityUntil(i % 2 ? Date.now() + 60_000 : null)],
+  ['an alarm on a ticket', (db, i) => db.alarm({ key: `trial:${i % 5}`, ticket: 'TRIAL-A3', text: `Trial alarm ${i}.` })],
   ['a changed config', (db, i, s) => { s.lanes[0].slots = 1 + (i % 3); }],
 ];
 
