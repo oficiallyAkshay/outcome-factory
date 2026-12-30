@@ -62,7 +62,8 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
   const readerAgent = new Agent({ keepAlive: true, maxSockets: 16 });
   let helperGone = Promise.resolve(); // settles when the helper thread has ended (and its message port with it)
   const awayHeaders = () => (away ? { 'x-engine-away': 'true', 'x-engine-away-since': new Date(away).toISOString() } : {});
-  const gone = e => { lastFail = Date.now(); if (!away) away = lastFail; return e; };
+  let versionRead = null; // { headers, body, at }: the engine's own answer to the last probe
+  const gone = e => { lastFail = Date.now(); if (!away) away = lastFail; versionRead = null; return e; };
   const down = () => away && Date.now() - lastFail < Math.max(1000, probeMs * 3); // the engine failed lately: a call that needs it is refused at once
   // The engine's answer must start within silentMs. An engine that hangs (its one thread busy) accepts a call and never answers: without this the call waits for the window's own limit (300 s).
   // A save (PUT, PATCH, DELETE) is held for saveMs only: an engine that is restarting or busy accepts it and says nothing, and a window that waits
@@ -283,6 +284,11 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
         }
       }
       if (p.startsWith('/api/') && down()) return refuseAway(res, req);
+      // The version is the engine's answer to the newest probe (one each probeMs), so this read never waits behind a save on the engine's thread.
+      if (req.method === 'GET' && req.url === '/api/version' && !proxied && !req.headers.origin && versionRead && Date.now() - versionRead.at < probeMs * 3) {
+        res.writeHead(200, { ...versionRead.headers, 'content-length': versionRead.body.length, 'x-answered-by': 'front', ...awayHeaders() });
+        return void res.end(versionRead.body);
+      }
       pass(req, res);
     } catch (e) { log('front', e); if (!res.headersSent) refuse(res, 500, 'internal error'); }
   });
@@ -321,7 +327,11 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
   const probe = setInterval(() => {
     if (probing) return;
     probing = true;
-    const up = request({ socketPath: socket, path: '/api/version', method: 'GET' }, answer => { answer.resume(); answer.on('end', () => { probing = false; away = 0; flushLost(); }); });
+    const up = request({ socketPath: socket, path: '/api/version', method: 'GET' }, answer => {
+      const parts = [];
+      answer.on('data', c => parts.push(c));
+      answer.on('end', () => { probing = false; away = 0; if (answer.statusCode === 200) versionRead = { headers: clean(answer.headers), body: Buffer.concat(parts), at: Date.now() }; flushLost(); });
+    });
     const t = setTimeout(() => up.destroy(new Error('engine silent')), Math.min(silentMs, 2000)); t.unref?.();
     up.on('close', () => { clearTimeout(t); probing = false; });
     up.on('error', e => { gone(e); });

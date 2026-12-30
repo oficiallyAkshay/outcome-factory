@@ -121,6 +121,23 @@ test('with the engine held for 10 seconds, every list read is still answered wit
   } finally { await r.stop(); }
 });
 
+test('the version is the engine\'s newest answer, read without a wait while the engine is held, and never from an engine that is gone', async () => {
+  const r = await rig({ probeMs: 200 });
+  try {
+    const direct = JSON.parse((await call(r.port, '/api/version')).body);
+    let v; for (let i = 0; i < 50 && v?.headers['x-answered-by'] !== 'front'; i++) { await new Promise(ok => setTimeout(ok, 20)); v = await call(r.port, '/api/version'); }
+    assert.equal(v.headers['x-answered-by'], 'front');
+    assert.deepEqual(JSON.parse(v.body), direct);
+    const go = r.hold(), t = performance.now();
+    assert.equal((await call(r.port, '/api/version')).status, 200);
+    assert.ok(performance.now() - t < 100, 'no wait behind the engine');
+    go();
+    r.wrapped.close(); r.wrapped.closeAllConnections();
+    let gone; for (let i = 0; i < 50 && gone?.status !== 503; i++) { await new Promise(ok => setTimeout(ok, 50)); gone = await call(r.port, '/api/version'); }
+    assert.equal(gone.status, 503, 'the kept version goes with the engine');
+  } finally { await r.stop(); }
+});
+
 test('the page files are the front\'s own, and the token is never put in the page', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'of-web-'));
   writeFileSync(join(dir, 'index.html'), '<html><head></head><body>hi</body></html>');
