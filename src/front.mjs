@@ -111,10 +111,11 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
     res.writeHead(503, { 'content-type': 'application/json', 'content-length': body.length, 'retry-after': '1', ...awayHeaders() });
     res.end(body);
   };
-  // One live reading of the held board. A reading with a difference (a healed one too) stops the kept answers at once: the lists are read
+  // One live reading of the held board. A reading with a difference (a healed one too) stops the kept answers of the ticket list at once: it is read
   // from the engine until the next reads are kept again, so a wrong row is never sent twice, and the right ones come back with those reads.
   const reading = m => {
-    if (m.ok === false || m.healed) { for (const k of kept.keys()) helper?.postMessage({ type: 'drop', key: k }); kept.clear(); }
+    // Only the ticket list is dropped: the held board of the sample is that list, and the other routes are read from the database, not from the stream.
+    if (m.ok === false || m.healed) for (const k of [...kept.keys()]) if (/^\/api\/tickets(\?|$)/.test(k)) { helper?.postMessage({ type: 'drop', key: k }); kept.delete(k); }
     try { onReading(m); } catch (e) { log(`front reading: ${e.message}`); }
   };
   const startHelper = () => {
