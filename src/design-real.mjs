@@ -1,7 +1,7 @@
 // Refuses a design drawing that is made up before a reviewer is spent on it (a real run: agents hand-wrote a small mock page and put a
 // generated checker pattern where a real picture belongs; three reviews failed on it). A drawn screen is
 // <dir>/.report/design/<id>/index.html. Three faults, worst first per screen:
-//   a. the page is a mock: for a change to an existing screen it keeps under half of the structure of the running app's saved page
+//   a. (not for a redesign, src/roles.mjs redesigns, which must keep the app's style tokens) the page is a mock: for a change to an existing screen it keeps under half of the structure of the running app's saved page
 //      (class names; when those are renamed, element names, ids and nesting)
 //   b. a raster picture with no real source: not a copy of the app's own picture, not a file of the repository or the ticket, not named
 //      in draw.content with a real `from`
@@ -83,6 +83,10 @@ function frameOf(html) {
 
 const share = (want, have) => { let kept = 0; for (const t of want) if (have.has(t)) kept++; return want.size ? kept / want.size : 0; };
 
+// The names of the css custom properties a page declares: the app's own colours, sizes and type.
+const MIN_STYLE = 8;
+const styleTokens = csss => new Set(csss.flatMap(({ css }) => [...css.matchAll(/(?:^|[{;\s])(--[\w-]+)\s*:/g)].map(m => m[1])));
+
 // A small shell whose script builds the page holds nothing to compare.
 const BUILDS = /\b(?:innerHTML|insertAdjacentHTML|createElement|appendChild|replaceChildren|createRoot|document\.write)\b|\.(?:append|prepend|render|mount)\(/;
 const scriptBuilt = html => (markup(html).match(/<[a-zA-Z]/g) || []).length < MIN_TOKENS
@@ -138,7 +142,7 @@ const gradientsOf = csss => {
   return out;
 };
 
-export function realFaults({ dir, screens = [], brief = {}, draw = {}, tracked = () => false }) {
+export function realFaults({ dir, screens = [], brief = {}, draw = {}, tracked = () => false, redesign = false }) {
   const faults = [];
   const designDir = join(dir, '.report', 'design');
   const today = new Set(), todayCss = [];
@@ -165,8 +169,8 @@ export function realFaults({ dir, screens = [], brief = {}, draw = {}, tracked =
     const savedFile = entry ? join(dir, String(entry.page)) : null;
     const saved = savedFile ? text(savedFile) : null;
 
-    // a. the page is a mock
-    if (saved != null && !scriptBuilt(html)) {
+    // a. the page is a mock. A redesign changes the structure on purpose: it is held to the app's own style instead (a2).
+    if (saved != null && !redesign && !scriptBuilt(html)) {
       const want = tokensOf(saved);
       if (want.size >= MIN_TOKENS) {
         let kept = share(want, tokensOf(html));
@@ -178,6 +182,12 @@ export function realFaults({ dir, screens = [], brief = {}, draw = {}, tracked =
 
     const csss = cssOf(html, pageDir, shared);
     const savedCss = saved != null ? cssOf(saved, dirname(savedFile), '') : [];
+
+    // a2. a redesign in a style that is not the app's: it drops most of the app's style tokens
+    if (saved != null && redesign) {
+      const want = styleTokens(savedCss), kept = share(want, styleTokens(csss));
+      if (want.size >= MIN_STYLE && kept < 0.5) add(`the page is not in the app's own style: it keeps ${Math.round(100 * kept)}% of the style tokens of the running app's saved page ${entry.page}. Use the app's own style and parts; the layout may change`);
+    }
 
     // b. made-up pictures. A reference the saved page holds too is the app's own.
     const held = new Set(saved != null ? rasterRefs(saved, dirname(savedFile), savedCss).map(r => DATA_RASTER.test(r.ref) ? r.ref : trail(bare(r.ref))) : []);

@@ -336,3 +336,11 @@ test('a build that answers in prose after every resend fails its try with its wo
   await assert.rejects(a.run({ step: { id: 'make' }, ticket: { id: 'T-1', title: 't' }, outputs: {} }), e => e.shape !== true && e.failed?.reason === 'I changed nothing: this machine lacks the live board.' && !e.blocked);
   assert.equal(calls.length, 1 + RESULT_RESENDS);
 });
+
+test('a dropped finding named by its title is read with that title as its key', () => {
+  const line = 'RESULT: {"status":"done","result":"audit done","dropped":[{"title":"slow-page","reason":"measured fine"},{"title":"odd-color"},"old-card"]}';
+  const r = parseResult(line);
+  assert.deepEqual(r.dropped.map(d => d.key), ['slow-page', 'odd-color', 'old-card']);
+  assert.equal(r.dropped[0].reason, 'measured fine');
+  assert.equal(r.dropped[1].reason, '', 'a missing reason is left for the audit check to name');
+});

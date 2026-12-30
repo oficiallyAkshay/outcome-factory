@@ -21,11 +21,11 @@ import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { keep } from './pictures.mjs';
 import { readWords, readKey, lastLook, refuses, looksOf, looksNamed, DECIDED, DECLINES, takeLabels, wordsOf, picturesOf } from './questions.mjs';
-import { asksLook, reviewLine, smallFix } from './roles.mjs';
+import { asksLook, reviewLine, smallFix, redesigns } from './roles.mjs';
 import { designDefaults } from './design-defaults.mjs';
 import { auditTitle, designAudit } from './audit-shape.mjs';
 import { screensOf } from './design-fan.mjs';
-import { areaOf, sourcesFor, reviewScope, scopeWords, unmetOf } from './design-area.mjs';
+import { areaOf, sourcesFor, reviewScope, scopeWords, unmetOf, laterOf } from './design-area.mjs';
 import { shotsOf } from '../cell/receiver/capture.mjs';
 
 export { asksLook };
@@ -196,9 +196,9 @@ export function stepsLine(outputs = {}, runbook = null) {
   const ids = (runbook?.steps ?? []).map(s => s.id).filter(id => !['audit', 'judged', 'ask', 'report', 'look', 'land', 'landed', 'build', 'check', 'match', 'matched', 'deployed'].includes(id));
   const ran = ids.filter(id => outputs[id] && !outputs[id].skipped);
   const miss = ids.filter(id => !ran.includes(id));
-  const reviews = outputs.seal?.rounds ?? 1;
+  const reviews = outputs.seal?.rounds ?? 1, later = list(outputs.seal?.later).map(t => String(t).replace(/[.\s]+$/, ''));
   const ranTxt = ran.map(id => (id === 'review' && reviews > 1 ? `review (passed after ${reviews})` : id === 'seal' ? 'review sealed' : id === 'final' ? 'final pass' : id)).join(', ');
-  return `Steps that ran: ${ranTxt || 'none'}. Not run: ${miss.length ? miss.map(id => `${id} (not reached)`).join(', ') : 'none'}.`;
+  return `Steps that ran: ${ranTxt || 'none'}. Not run: ${miss.length ? miss.map(id => `${id} (not reached)`).join(', ') : 'none'}.${later.length ? ` The review left these to you or a later step: ${later.join('; ')}.` : ''}`;
 }
 
 // The built page against the picked look: a fresh reviewer's passed check is what lets a design run go on to the landing.
@@ -335,6 +335,9 @@ export function changedSince(outputs, note) {
 // faults the newest earlier rounds named, read from the stored `design-fail:` notes, whatever their direction was called (live,
 // 2026-12-29: a drawing got a new direction name nearly every round though its layout stayed). The build and the check of the built
 // page: the minor faults of the review that passed.
+// A redesign changes the layout on purpose, so the reviewer's rule that a drawing is visibly today's screen does not hold for it.
+const REDESIGN_REVIEW = "This ticket is a redesign: a new layout, order or navigation is what it asks for. That a drawing no longer looks like today's saved page is no fault. "
+  + "Judge instead that it keeps the app's own colours, type, parts and real content, and that nothing today's screen can do is lost without a reason.";
 const EARLIER_MAX = 5;
 export function roundWords(db, run, step, outputs = {}) {
   if (step === 'match') {
@@ -357,6 +360,7 @@ export function roundWords(db, run, step, outputs = {}) {
   const earlier = failed.slice(-EARLIER_MAX).map(e => e.text);
   return [
     changed.length && `Screens changed since the last failed review: ${changed.join(', ')}.`,
+    redesigns(db.ticket?.(ticket)) && REDESIGN_REVIEW,
     scopeWords({ area, scope, last: step === 'final' }),
     earlier.length && `Earlier rounds named these faults. Check that each one that still applies to this drawing is fixed, then look for faults the redraw caused:\n${earlier.map(t => `- ${t}`).join('\n')}`,
   ].filter(Boolean).join('\n') + '\n';
@@ -497,8 +501,10 @@ export function sealReview(db, { dir, outputs, ticket, run, runbook }) {
   if (uncovered.length) return back(`the review did not cover: ${uncovered.join(', ')}`);
   const rounds = failedReviews(db, run, ticket.id).length + 1;
   const minor = [...new Set(passes.flatMap(s => faultLines(partOf(outputs, s).minor, outputs)))];
+  // The last pass answers every requirement; what it left for later is told to the owner.
+  const later = laterOf(areaFor(outputs).area, rev.checked).map(r => r.text);
   const names = [...reviewed, ...drawn].map(p => String(p).split(/[\\/]/).pop());
-  return { pass: true, sealed: [...new Set([...reviewedHash, ...drawnHash])], names: [...new Set(names)], direction, rounds, minor };
+  return { pass: true, sealed: [...new Set([...reviewedHash, ...drawnHash])], names: [...new Set(names)], direction, rounds, minor, ...(later.length && { later }) };
 }
 
 // A page changed inside a normal build: the build job gets the brief and the review as steps too. `pagebrief` runs

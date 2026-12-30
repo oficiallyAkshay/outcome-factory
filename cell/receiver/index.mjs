@@ -49,6 +49,8 @@ export const WAIT_MAX_MS = 20_000;
 // What /run takes for a call beside the fields of every job.
 export const CALL_OPTIONS = Object.freeze(['maxTokens', 'textOnly']);
 const DEFAULT_TIMEOUT_MIN = 15;
+// How long a read of the older services' jobs is kept, and how often it is read again while one is there.
+const OLDER_TTL_MS = 1000;
 const TIMEOUT_GRACE_MS = 30_000;
 const KEEP_MS = 14 * 24 * 3600 * 1000;
 const STEP_READ_MS = 500;
@@ -201,14 +203,19 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 	stateFolder(jobsDir);
 	// An older receiver may still be finishing its jobs after a change: its folders and its records are not ours to clear.
 	const retiringDir = env.CELL_RETIRING_DIR ?? '';
-	const older = retiringDir ? retiring(retiringDir).length > 0 : false;
+	const fileOf = id => path.join(jobsDir, `${id}.json`);
+	// A job's record holds the process that runs it: a record whose process is alive and is not this one belongs to another service
+	// (one that left no socket, or an older version that holds the port), so it is not cut off and its folders are not cleared.
+	const write = (id, rec) => writeState(fileOf(id), `${JSON.stringify({ ...rec, ...(rec.state === 'done' ? {} : { pid: process.pid }) })}\n`);
+	const read = id => { try { return JSON.parse(fs.readFileSync(fileOf(id), 'utf8')); } catch { return null; } };
+	const runsElsewhere = rec => rec?.state !== 'done' && Number.isInteger(rec?.pid) && rec.pid !== process.pid && (() => { try { process.kill(rec.pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } })();
+	const elsewhere = new Set(fs.readdirSync(jobsDir).map(n => n.replace(/\.json$/, '')).filter(id => JOB_ID_RE.test(id) && runsElsewhere(read(id))));
+	const sockets = retiringDir ? retiring(retiringDir).length > 0 : false;
+	const older = sockets || elsewhere.size > 0;
 	if (!older) fs.rmSync(runDir, { recursive: true, force: true });
 	stateFolder(runDir);
 	const callsDir = path.join(config.scratch, 'jobs');
 	if (!older) fs.rmSync(callsDir, { recursive: true, force: true }); // the folders of calls a restart cut off
-	const fileOf = id => path.join(jobsDir, `${id}.json`);
-	const write = (id, rec) => writeState(fileOf(id), `${JSON.stringify(rec)}\n`);
-	const read = id => { try { return JSON.parse(fs.readFileSync(fileOf(id), 'utf8')); } catch { return null; } };
 	const finishedAs = (status, body) => ({ state: 'done', status, body, endedAt: new Date(now()).toISOString() });
 	// The ended jobs, oldest first, so a prune reads no record: thousands of calls end in a day.
 	const ended = new Map(); // id -> when it ended
@@ -226,7 +233,7 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 		const id = name.replace(/\.json$/, '');
 		const rec = JOB_ID_RE.test(id) ? read(id) : null;
 		if (JOB_ID_RE.test(id)) found.push([id, rec?.state === 'done' ? Date.parse(rec.endedAt) || 0 : now()]);
-		if (!JOB_ID_RE.test(id) || rec?.state === 'done' || older) continue;
+		if (!JOB_ID_RE.test(id) || rec?.state === 'done' || sockets || elsewhere.has(id)) continue;
 		const reason = 'the job service restarted while this job ran; it was not started again';
 		write(id, finishedAs(200, { jobId: id, ...(rec?.address && { address: rec.address }), exitCode: 1, reason, saved: null, unsaved: reason }));
 	}
@@ -239,11 +246,49 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 	const callSlots = config.callSlots === undefined ? null : { limit: config.callSlots, inUse: 0, line: [] };
 	const slotsOf = body => (callSlots && body.repo === undefined ? callSlots : jobSlots);
 	const shown = s => s && { limit: s.limit, inUse: s.inUse };
+	// The jobs the older services (their sockets in retiringDir) still run, by kind: they share this machine, so the two together
+	// never pass one limit. Read from each one's /room, kept for OLDER_TTL_MS, and read again each second while one is there.
+	let olderUse = { jobs: 0, calls: 0 }, olderAt = -Infinity, olderRead = null, olderTimer = null;
+	const olderOf = slots => (slots === jobSlots ? olderUse.jobs : olderUse.calls);
+	const room = socketPath => new Promise(resolve => {
+		const out = http.request({ socketPath, method: 'GET', path: '/room', headers: { authorization: `Bearer ${token}`, 'x-protocol-version': String(PROTOCOL_VERSION) }, timeout: 2000 }, r => {
+			const chunks = [];
+			r.on('data', c => chunks.push(c));
+			r.on('end', () => { try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))); } catch { resolve(null); } });
+			r.on('error', () => resolve(null));
+		});
+		out.on('error', () => resolve(null));
+		out.on('timeout', () => out.destroy());
+		out.end();
+	});
+	const readOlder = () => {
+		if (!retiringDir) return Promise.resolve();
+		olderRead ??= (async () => {
+			const next = { jobs: 0, calls: 0 };
+			for (const socketPath of retiring(retiringDir)) {
+				const r = await room(socketPath);
+				const n = x => (Number.isInteger(x?.inUse) && x.inUse > 0 ? x.inUse : 0);
+				next.jobs += n(r?.slots);
+				// An older service with no line of its own for calls counts them with its jobs.
+				if (callSlots) next.calls += n(r?.callSlots);
+				else next.jobs += n(r?.callSlots);
+			}
+			olderUse = next;
+			olderAt = now();
+			// A slot an older job gave back goes to the first in each line.
+			for (const slots of [jobSlots, callSlots]) while (slots?.line.length && slots.inUse + olderOf(slots) < slots.limit) { slots.inUse++; slots.line[0](true); }
+			if (olderTimer && !next.jobs && !next.calls && !retiring(retiringDir).length) { clearInterval(olderTimer); olderTimer = null; }
+		})().finally(() => { olderRead = null; });
+		return olderRead;
+	};
+	const olderFresh = () => (now() - olderAt < OLDER_TTL_MS ? Promise.resolve() : readOlder());
+	const watchOlder = () => { if (!olderTimer && retiringDir && retiring(retiringDir).length) { olderTimer = setInterval(() => { readOlder(); }, OLDER_TTL_MS); olderTimer.unref(); } };
+	watchOlder();
 	const limits = () => ({ slots: shown(jobSlots), callSlots: shown(callSlots) });
 	// Resolves with true once the slot is taken, in the order of arrival, or with false after holdMs, at a drain and when the caller hangs up.
 	const takeSlot = (slots, res) => new Promise(resolve => {
 		if (res.destroyed) return resolve(false);
-		if (slots.inUse < slots.limit) { slots.inUse++; return resolve(true); }
+		if (slots.inUse + olderOf(slots) < slots.limit) { slots.inUse++; return resolve(true); }
 		const leave = got => {
 			clearTimeout(timer);
 			res.off('close', gone);
@@ -572,12 +617,13 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 	const fullWords = slots => {
 		const held = [...live.values()].filter(j => j.slots === slots).slice(0, HOLDERS_MAX);
 		const list = held.map(j => `${j.caller} ${Math.round((now() - j.since) / 1000)}s${j.cancelled ? ' stopping' : ''}`);
-		return `at capacity: ${slots.inUse} of ${slots.limit} slots busy [${list.join(', ')}]`;
+		return `at capacity: ${slots.inUse + olderOf(slots)} of ${slots.limit} slots busy [${list.join(', ')}]`;
 	};
 
 	const drainingAnswer = () => {
+		// The caller asks again soon, never after the longest time limit left: a slot may be free by then, here or on the next service.
 		const left = Math.max(0, ...[...live.values()].map(j => j.deadline - now()));
-		return refuse(503, 'restarting: running jobs are finishing first', { draining: true }, { 'retry-after': String(left ? Math.ceil(left / 1000) : RETRY_AFTER_S) });
+		return refuse(503, 'restarting: running jobs are finishing first', { draining: true }, { 'retry-after': String(left ? Math.min(RETRY_AFTER_S, Math.ceil(left / 1000)) : RETRY_AFTER_S) });
 	};
 
 	async function postRun(req, res, send) {
@@ -603,6 +649,7 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 		const unfit = await Promise.resolve().then(preflight).catch(e => [String(e?.message ?? e).slice(0, 100)]);
 		if (unfit.length) return send(refuse(503, `this cell cannot take a job: ${unfit.join('; ')}`, { code: 'cell-unfit', failed: unfit }));
 		// At capacity the request is held until a job ends, then refused with no wait named: the caller asks again on its own event.
+		if (!draining) await olderFresh();
 		const got = !draining && await takeSlot(slots, res);
 		const not = res.destroyed ? () => {} : draining ? () => send(drainingAnswer()) : !got ? () => send(refuse(429, fullWords(slots))) : seen() ? () => send(seen()) : null;
 		if (not) { if (got) freeSlot(slots); return not(); }
@@ -754,7 +801,7 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 		}
 		if (get && route === '/room') {
 			// `room` is for a job with a repository; a caller of calls reads callSlots.
-			const why = draining ? 'the service is restarting' : jobSlots.limit === 0 ? 'this machine takes only calls' : jobSlots.inUse >= jobSlots.limit ? 'at capacity' : (await unhealthy()).join('; ');
+			const why = draining ? 'the service is restarting' : jobSlots.limit === 0 ? 'this machine takes only calls' : jobSlots.inUse + olderOf(jobSlots) >= jobSlots.limit ? 'at capacity' : (await unhealthy()).join('; ');
 			return send({ status: 200, body: { room: !why, ...(why ? { reason: why } : {}), ...limits() } });
 		}
 		const m = new RegExp(`^/jobs/(${JOB_ID_PART})(?:/(cancel|message))?$`).exec(route);
@@ -794,7 +841,9 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 		out.end(raw);
 	});
 	// A change of version: the port is freed at once for the new version, and this one answers for its own jobs on a socket until they end.
-	const retire = () => {
+	let retired = null;
+	const retire = () => (retired ??= retireOnce());
+	const retireOnce = () => {
 		const ending = drain();
 		if (!retiringDir) return ending;
 		stateFolder(retiringDir);
@@ -818,6 +867,7 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 	const stopAll = () => { for (const job of live.values()) job.ac.abort(); };
 	const close = () => new Promise(resolve => {
 		closed = true;
+		clearInterval(olderTimer);
 		for (const job of live.values()) wakeAll(job);
 		server.close(resolve);
 		server.closeIdleConnections();

@@ -39,8 +39,11 @@ export function screensOf(outputs) {
 // A change is drawn on the saved page of today's screen; a screen the ticket makes new has none.
 const changes = outputs => outputs?.brief?.design?.path === 'change';
 const saved = (outputs, s) => [].concat(outputs?.brief?.design?.today ?? []).find(t => t?.screen === s.id && text(t.page))?.page;
-const today = (outputs, s) => (changes(outputs) && saved(outputs, s)
-  ? `This screen exists. Its running page is saved at ${saved(outputs, s)}, with a picture of it (design.today below). Start from that page: copy it to ${DIR}/${s.id}/index.html and change only what the ticket names. ` +
+export const REDESIGN_DRAW = "This ticket is a redesign: change the layout, order and navigation of a screen as far as its job needs. The rule to change only what the ticket names and to keep "
+  + "everything else as in today's page does not hold. Start from the saved page of each screen and keep the app's own style tokens, parts and real content.\n";
+const today = (outputs, s, redesign) => (changes(outputs) && saved(outputs, s)
+  ? redesign ? `This screen exists. Its running page is saved at ${saved(outputs, s)}, with a picture of it (design.today below). Copy it to ${DIR}/${s.id}/index.html as your start. ${REDESIGN_DRAW}`
+    : `This screen exists. Its running page is saved at ${saved(outputs, s)}, with a picture of it (design.today below). Start from that page: copy it to ${DIR}/${s.id}/index.html and change only what the ticket names. ` +
     `Everything else stays exactly as in the real page. Never redraw the page from memory or in a new style.\n` : '');
 const agreed = outputs => `The agreed design of the brief (data):\n${JSON.stringify({ result: outputs.brief.result, design: outputs.brief.design })}\n`;
 const RULES = 'Commit nothing, push nothing and start no helpers. Do not ask a question. Write no RESULT line.';
@@ -59,7 +62,7 @@ const capture = (screens, area, { helpers, redraw }) =>
   `Run the same command again after a fix. Only when the command cannot run at all, take the pictures yourself and say why in your result.\n`;
 
 // The first drawing: the style helper, then one helper for each screen. A dropped direction draws every screen again the same way.
-function every(screens, outputs, sentBack) {
+function every(screens, outputs, sentBack, redesign) {
   const drop = !!sentBack;
   const again = drop ? `This is redraw round ${sentBack.round}. A review failed the direction "${sentBack.direction}" too often: leave that direction and take a new idea. Old files may be in your folder: replace them.\n` : '';
   const style = {
@@ -75,21 +78,21 @@ function every(screens, outputs, sentBack) {
     task: `Your task: draw one screen.\nScreen: ${s.name} (${s.id}). What it must show and do: ${s.what}\n${pageOf(s)}` +
       `${alone ? `Write only in ${DIR}/${s.id}/.\n` : `Other helpers draw these screens now: ${screens.filter(o => o !== s).map(o => o.name).join(', ')}. Write only in ${DIR}/${s.id}/. Never edit ${SHARED}/ or another screen. When the shared style lacks something, say so in your answer.\n`}` +
       `${change ? `The whole page of your screen is that file, with the app's own tokens and parts, and it` : alone ? `Draw the whole page of your screen as that file, with its styles beside it. It` : `Draw the whole page of your screen as that file. It uses the files in ../shared/ and`} shows a state from its address.\n${NO_PICTURES}` +
-      `${again}${today(outputs, s)}${agreed(outputs)}${RULES} End with a short list of the files and of any open problem.`,
+      `${again}${today(outputs, s, redesign)}${agreed(outputs)}${RULES} End with a short list of the files and of any open problem.`,
   }))];
 }
 
 // sentBack: the newest failed review of the drawing ({ screens?, faults, drop?, direction, round }), undefined for the first drawing
 // and null after the owner's later words. Helpers draw only where every screen is new: the first drawing, and
 // a dropped direction. Any other redraw is an edit by the step's own agent, which knows the pages (drawNote).
-function draw({ outputs, sentBack }) {
+function draw({ outputs, sentBack, redesign }) {
   const screens = screensOf(outputs);
   if (!screens.length) return null; // no screen list: the step's own agent draws
   // One screen has a helper too: its page then stands where the capture finds it, which takes each state at full length and measures it
   // (live, 2026-12-29: one screen went back three times for cut pictures and missing states).
-  if (sentBack === undefined) return { nodes: every(screens, outputs) };
+  if (sentBack === undefined) return { nodes: every(screens, outputs, undefined, redesign) };
   if (!sentBack?.drop) return null;
-  return { nodes: every(screens, outputs, sentBack), skip: changes(outputs) ? screens.map(s => `${DIR}/${s.id}`) : [DIR] };
+  return { nodes: every(screens, outputs, sentBack, redesign), skip: changes(outputs) ? screens.map(s => `${DIR}/${s.id}`) : [DIR] };
 }
 
 const called = list => list.map(s => `${s.name} (${s.id})`).join(', ');
@@ -112,7 +115,7 @@ function edit(screens, area, sentBack) {
 
 // What the step's own agent reads for a drawing, with helpers or without: what it may change and the one command that takes the
 // pictures. '' when the brief lists no screen. `helpers`: the engine drew the screens with helpers first.
-export function drawNote({ outputs, sentBack, helpers = false } = {}) {
+export function drawNote({ outputs, sentBack, helpers = false, redesign = false } = {}) {
   const screens = screensOf(outputs);
   if (!screens.length) return '';
   const area = areaOf(outputs, screens), drop = !!sentBack?.drop, redraw = sentBack !== undefined && !drop;
@@ -121,7 +124,7 @@ export function drawNote({ outputs, sentBack, helpers = false } = {}) {
       `The faults listed above are of the old direction: check that the new drawing does not repeat them.\n`
     : sentBack === null ? `The owner's words sent the drawing back. ${IN_PLACE} Change what those words name, and nothing else.\n`
       : sentBack ? edit(screens, area, sentBack) : '';
-  return before + capture(screens, area, { helpers, redraw });
+  return (redesign && changes(outputs) ? REDESIGN_DRAW : '') + before + capture(screens, area, { helpers, redraw });
 }
 
 const PLANS = { 'design.draw': draw };
@@ -129,7 +132,7 @@ const PLANS = { 'design.draw': draw };
 // { nodes: [{ id, task, model, minutes, after, keeps, bring? }], skip? }, or null when the step needs no helpers. A dropped direction
 // also gives `skip` (folders the step's agent must not bring back over the helpers' work). `bring` on a node: the folders its helper
 // brings back first on another machine.
-export function planFan(name, { outputs, sentBack } = {}) {
+export function planFan(name, { outputs, sentBack, redesign = false } = {}) {
   if (!Object.hasOwn(PLANS, name)) throw new Error(`unknown helper plan: ${name}`);
-  return PLANS[name]({ outputs, sentBack });
+  return PLANS[name]({ outputs, sentBack, redesign });
 }
