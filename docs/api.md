@@ -68,11 +68,12 @@ Lists take `?limit=` (1 to 1000) and `?offset=` (0 or more). The body stays a pl
 the `x-total-count` header gives the count before paging. Without `limit`, tickets return at most 100 and runs 200.
 `GET /api/tickets?all=1` gives the whole list in one response, from one list at one change number, whatever `limit` says. A read made of pages is torn by a board that moves between two requests; the front process compares its held board with this read.
 
-`GET /api/tickets?closed=short` gives each closed ticket (stage `done` or `stopped`) as a short row: `id`, `title`, `stage`, `intent`,
+`GET /api/tickets?closed=short` gives each closed ticket (stage `done` or `stopped`) that sits under another and has none under it as a short row: `id`, `title`, `stage`, `intent`,
 `parent`, `line`, `created`, `opened`, `updated`, `blockers` (the ids it waited on) and `short: true`. Every ticket stays in the list at the same place, so the count,
 the order and the pages do not change, and a reader still finds each blocker and counts each closed ticket. A short row has no text,
 lines, labels or reasons: `GET /api/tickets/:id` gives the whole ticket when it is opened. A closed ticket that a run works
-on now (its `now` is set) keeps its whole row. Use it for the first read of a large board: the text and lines of closed tickets are
+on now (its `now` is set) keeps its whole row, and so does a closed ticket that is a card of its own (it has tickets under it, or it is under none):
+the window draws it from its Done-when lines. Use it for the first read of a large board: the text and lines of closed tickets are
 most of the list's bytes. Without `closed`, the list is the same as before; a value other than `short` answers `400`.
 
 The engine keeps the built list and gives every page from it. A write the list shows (a ticket, a line, a run, a question, an answer, a

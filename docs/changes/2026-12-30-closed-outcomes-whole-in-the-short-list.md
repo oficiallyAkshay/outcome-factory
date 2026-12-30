@@ -1,0 +1,1 @@
+The short ticket list (`?closed=short`) now sends a closed outcome, and a closed ticket under no other, with its text and Done-when lines. The window drew these cards from a read of each one alone, up to 1,256 reads in 55 seconds on a large board; it now needs none of those reads. A closed ticket under an outcome still comes as a short row.
