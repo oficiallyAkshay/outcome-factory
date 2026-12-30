@@ -66,14 +66,25 @@ test('an app with no Sign in with Google button gives why none', async () => {
 
 test('browserGoogle loads the Google cookies, then the worker browser holds none of them before any tab of a run', async t => {
   const held = [], orders = [];
-  const order = async (_k, name, body) => { orders.push(name); if (name === 'cookies') held.push(...body.cookies); else { const left = held.filter(c => body.sites.some(s => c.domain.endsWith(s))).length; held.length = 0; return { left: 0, dropped: left }; } return {}; };
+  const hosts = [];
+  const order = async (_k, name, body) => { orders.push(name); if (name === 'signIn') hosts.push(body.hosts); else if (name === 'cookies') held.push(...body.cookies); else { const left = held.filter(c => body.sites.some(s => c.domain.endsWith(s))).length; held.length = 0; return { left: 0, dropped: left }; } return {}; };
   const read = async () => [{ name: 'SID', value: 'v', domain: '.google.com', path: '/' }, { name: 'other', value: 'v', domain: '.bank.example', path: '/' }];
   const drive = async () => ({ driver: driver([IN]), close: async () => {} });
   const r = await browserGoogle({ apps: { example: APP }, profileDir: '~/x/profile' }, 'example', { stateDir: tmpdir(), start: async () => ({ ok: true, cdpUrl: 'http://127.0.0.1:1' }), keeper: async () => ({}), order, read, drive });
   assert.equal(r.ok, true);
-  assert.deepEqual(orders, ['cookies', 'dropCookies', 'cookies', 'dropCookies'], 'the probe cookie is set and taken out first, then the login');
+  assert.deepEqual(orders, ['cookies', 'dropCookies', 'signIn', 'cookies', 'dropCookies', 'signIn'], 'the probe cookie is set and taken out first, then the login, inside the time the tab may post');
+  assert.deepEqual(hosts, [['accounts.google.com', 'app.example'], []], "Google's sign-in host and the app's own, closed after");
   assert.equal(held.length, 0, 'no Google cookie is left');
   assert.ok(t);
+});
+
+test('the time the tab may post is closed also when the sign-in tab fails', async () => {
+  const hosts = [];
+  const order = async (_k, name, body) => { if (name === 'signIn') hosts.push(body.hosts); return { left: 0, dropped: 1 }; };
+  const r = await browserGoogle({ apps: { example: { ...APP, signInAddress: 'https://id.app.example/enter' } }, profileDir: '~/x/profile' }, 'example', { stateDir: tmpdir(), start: async () => ({ ok: true, cdpUrl: 'x' }), keeper: async () => ({}), order,
+    read: async () => [{ name: 'SID', value: 'v', domain: '.google.com', path: '/' }], drive: async () => { throw new Error('no tab'); }, waitMs: 0 });
+  assert.equal(r.ok, false);
+  assert.deepEqual(hosts, [['accounts.google.com', 'id.app.example'], []]);
 });
 
 test('a profile with no Google login gives google-signed-out', async () => {
@@ -100,7 +111,8 @@ for (const local of [false, true]) {
 }
 test('the other Mac with Google stopped is refused as signed out and asks nobody', async t => {
   const r = gateRig(t, { local: true, google: async () => ({ ok: false, why: 'captcha', reason: 'captcha' }) });
-  assert.deepEqual(await r.gate.before('example', 'T-1'), { go: false, why: 'signed-out' });
+  const out = await r.gate.before('example', 'T-1');
+  assert.deepEqual([out.go, out.why, out.tried.map(t => t.step)], [false, 'signed-out', ['import', 'google']]);
   assert.equal(r.raised.length, 0);
 });
 for (const why of ['password', 'captcha', 'permission', 'account', 'none']) {

@@ -45,9 +45,9 @@ const onPath = (name, env) => String(env.PATH ?? '').split(path.delimiter).map(d
 export function browserJobOf(env) {
 	let browser = null; try { browser = JSON.parse(env.CELL_BROWSER || 'null'); } catch { /* none */ }
 	// The browser code is the engine's, and the image of a Railway cell holds none of it: a Mac names its file in CELL_BROWSER_MODULE (cell/mac.mjs).
-	return async ({ request }) => {
+	return async ({ request, signal }) => {
 		if (!browser || !env.CELL_BROWSER_MODULE) return { ok: false, code: 'browser-down', reason: 'no worker browser is set up on this Mac' };
-		return (await import(pathToFileURL(env.CELL_BROWSER_MODULE).href)).startBrowserJob({ browser, request, stateDir: browserStateDir(env) });
+		return (await import(pathToFileURL(env.CELL_BROWSER_MODULE).href)).startBrowserJob({ browser, request, stateDir: browserStateDir(env), signal });
 	};
 }
 

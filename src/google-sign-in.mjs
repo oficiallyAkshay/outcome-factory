@@ -10,7 +10,7 @@ import { sleep } from './time.mjs';
 export const GOOGLE_HOST = 'accounts.google.com';
 export const OK_PERMISSION = /email|personal info|\bname\b|profile|openid/i;
 export const WIDER_PERMISSION = /contacts|calendar|drive|gmail|files|manage|delete|send|photos|youtube|admin|location|phone|birthday|read.*(?:mail|messages)/i;
-const CAPTCHA = /captcha|not a robot|unusual traffic|prove you.re human/i;
+export const CAPTCHA = /captcha|not a robot|unusual traffic|prove you.re human/i;
 const CODE = /verification code|2-step|two-factor|enter (?:the|your) code|one-time/i;
 
 // What a Google page is: 'password' | 'captcha' | 'code' | 'chooser' | 'consent' | 'signed-out' | 'other'.
@@ -73,7 +73,7 @@ async function flow({ app, settings = {}, driver, google, signedIn, steps = 8, w
     }
     return { ok: false, why: 'failed', reason: `${app} did not show its signed-in mark after the Google sign-in (${last ?? 'no page was read'}; pressed: ${pressed.join(', ')})` };
   } catch (e) {
-    if (e?.googleOut) return { ok: false, why: 'google-signed-out', reason: 'this Mac is signed out of Google' };
+    if (e?.googleOut) return { ok: false, why: 'google-signed-out', reason: e.reason ?? 'this Mac is signed out of Google' };
     return { ok: false, why: 'failed', reason: String(e?.message ?? e).slice(0, 160) };
   }
 }
