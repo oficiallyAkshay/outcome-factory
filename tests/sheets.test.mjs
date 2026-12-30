@@ -287,3 +287,52 @@ test('an update job that did not help is sent again an hour later, with the one 
   await askSheets(db, c, answer(good({ os: 'mac' })));
   assert.equal(hand(), 0);
 });
+
+test('the wait before another update job grows with each job that did not take', async () => {
+  const { askSheets, UPDATE_AGAIN_MS, updateWait } = await import('../src/sheets.mjs');
+  const db = mk(), jobs = [], c = ctx({ update: async p => { jobs.push(p); } }), stale = answer(good({ os: 'mac', build: 'dev' }));
+  await askSheets(db, c, stale);
+  clock.t += UPDATE_AGAIN_MS; await askSheets(db, c, stale);
+  assert.equal(jobs.length, 2);
+  clock.t += UPDATE_AGAIN_MS; await askSheets(db, c, stale);
+  assert.equal(jobs.length, 2, 'the second wait is longer than the first');
+  clock.t += UPDATE_AGAIN_MS; await askSheets(db, c, stale);
+  assert.equal(jobs.length, 3);
+  assert.equal(updateWait(1) < updateWait(2) && updateWait(2) < updateWait(3), true);
+  assert.equal(updateWait(40), 24 * UPDATE_AGAIN_MS, 'the wait stops at a day');
+});
+
+test('an update job is sent at once when the build the engine needs has changed since the last job', async () => {
+  const { askSheets, UPDATE_SENT } = await import('../src/sheets.mjs');
+  const db = mk(), jobs = [], c = ctx({ update: async p => { jobs.push(p); } }), stale = answer(good({ os: 'mac', build: 'dev' }));
+  await askSheets(db, c, stale);
+  clock.t += 700_000;
+  await askSheets(db, c, stale);
+  assert.equal(jobs.length, 1, 'same build needed: still waiting');
+  db.kv(UPDATE_SENT, JSON.stringify({ ...JSON.parse(db.kv(UPDATE_SENT)), need: 'cell-0.0.1' }));
+  await askSheets(db, c, stale);
+  assert.equal(jobs.length, 2, 'a newer build is needed: sent at once');
+  assert.equal(JSON.parse(db.kv(UPDATE_SENT)).n, 1, 'the count starts again');
+});
+
+test('the alarm holds the end of the last update job answer', async () => {
+  const { askSheets, handKey, UPDATE_AGAIN_MS } = await import('../src/sheets.mjs');
+  const db = mk(), c = ctx({ update: async () => `clone ok\n${'x'.repeat(400)}\nno --root folder found` }), stale = answer(good({ os: 'mac', build: 'dev' }));
+  await askSheets(db, c, stale);
+  clock.t += 700_000; await askSheets(db, c, stale);
+  const text = () => db.alarms().find(a => a.key === handKey)?.text ?? '';
+  assert.match(text(), /the last job answered: .*no --root folder found/s);
+  assert.doesNotMatch(text(), /clone ok/, 'only the end is kept');
+});
+
+test('a current sheet clears the alarm and the record of the jobs', async () => {
+  const { askSheets, handKey, UPDATE_SENT } = await import('../src/sheets.mjs');
+  const db = mk(), c = ctx({ update: async () => 'did nothing' }), stale = answer(good({ os: 'mac', build: 'dev' }));
+  await askSheets(db, c, stale);
+  clock.t += 700_000; await askSheets(db, c, stale);
+  assert.notEqual(db.kv(UPDATE_SENT), null);
+  assert.equal(db.alarms().filter(a => a.key === handKey).length, 1);
+  await askSheets(db, c, answer(good({ os: 'mac' })));
+  assert.equal(db.kv(UPDATE_SENT) ?? null, null);
+  assert.equal(db.alarms().filter(a => a.key === handKey).length, 0);
+});
