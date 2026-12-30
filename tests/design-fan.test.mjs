@@ -294,3 +294,14 @@ test('the whole drawing goes to the next step: its stylesheet too, screened, and
   assert.match(r.reason, /outbound screen stopped \.report\/design\/shared\/style\.css/);
   assert.equal(sh(origin, 'for-each-ref', 'refs/of').trim(), '');
 });
+
+test('a redesign of a screen that exists starts from its saved page and may change its layout; any other change keeps it', () => {
+  const o = outputs([screen('main')]);
+  Object.assign(o.brief.design, { path: 'change', today: [{ screen: 'main', page: '.report/design/today/main/index.html' }] });
+  const words = redesign => [planFan('design.draw', { outputs: o, redesign }).nodes[0].task, drawNote({ outputs: o, redesign })];
+  const [task, note] = words(true);
+  assert.match(task, /Copy it to \.report\/design\/main\/index\.html as your start\. This ticket is a redesign/);
+  assert.doesNotMatch(task, /change only what the ticket names\. Everything else stays/);
+  assert.match(note, /^This ticket is a redesign/);
+  for (const w of words(false)) assert.doesNotMatch(w, /is a redesign/);
+});

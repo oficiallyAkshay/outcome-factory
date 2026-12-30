@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { open } from '../src/db.mjs';
 import { keep } from '../src/pictures.mjs';
-import { judgeReview, sealReview, roundWords, stalePictures, workHandover } from '../src/design-gate.mjs';
+import { judgeReview, sealReview, roundWords, stalePictures, workHandover, stepsLine } from '../src/design-gate.mjs';
 import { sourceOf } from '../cell/receiver/capture.mjs';
 
 const IDS = ['main', 'list', 'about'];
@@ -191,4 +191,24 @@ test('a new session of a working step is told where the work stands', () => {
   const built = workHandover(w.db, 'D#1', 'D', { brief: w.brief, seal: { pass: true, sealed: ['a', 'b', 'c'] } }, 'build');
   assert.doesNotMatch(built, /count is cut|Screens to edit/);
   assert.match(built, /3 reviewed pictures stand/);
+});
+
+// The lines four live tickets had, reworded: each needs the owner or a later step, so each round failed on them (2026-12-30).
+const LATER = ['The design review of these screens has no blocking fault', 'The owner says yes, shown as pictures', 'The owner picks a look for the space under the card', 'Get his yes before the merge'];
+test('requirements only the owner or a later step can settle never fail a drawing, and the owner reads them under his question', () => {
+  const w = rig({ ...SPLIT, requirements: ['the count is visible', ...LATER] }), pictures = IDS.map(id => w.shoot(id, id)), o = { brief: w.brief, draw: w.draw(pictures) };
+  const say = first => ({ checked: [{ requirement: 1, result: first }, ...LATER.map((_, i) => ({ requirement: i + 2, result: 'later' }))] });
+  assert.equal(w.judge({ ...o, review: pass(pictures, say('met')) }), null);
+  const seal = w.seal({ ...o, review: pass(pictures, say('met')), final: pass(pictures, say('met')) });
+  assert.deepEqual([seal.pass, seal.later], [true, LATER]);
+  assert.match(stepsLine({ seal }), /The review left these to you or a later step: The design review .*; The owner says yes, shown as pictures; .*Get his yes before the merge\.$/);
+  // A requirement the drawing can meet still stops it.
+  assert.match(w.judge({ ...o, review: pass(pictures, say('not met')) }), /requirement 1 is not met: the count is visible/);
+});
+
+test('the reviewer of a redesign is told that a new layout is no fault; any other reviewer is not', () => {
+  const w = rig(), o = { brief: w.brief, draw: w.draw([w.shoot('main', 'm')]) };
+  assert.doesNotMatch(roundWords(w.db, 'D#1', 'review', o), /is a redesign/);
+  w.db.upsertTicket({ id: 'D', source: 's', job: 'design', body: 'Redesign: yes' });
+  for (const step of ['review', 'final']) assert.match(roundWords(w.db, 'D#1', step, o), /This ticket is a redesign/);
 });

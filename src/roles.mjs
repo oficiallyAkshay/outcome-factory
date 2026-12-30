@@ -68,6 +68,12 @@ const NO_PICK = [
 export const reviewYes = t => /^\s*Owner review:\s*yes\b/im.test(unquoted(t?.body));
 // The ticket's own `Owner review:` line, 'yes' or 'no'; null with none.
 export const reviewLine = t => /^\s*Owner review:\s*(yes|no)\b/im.exec(unquoted(t?.body))?.[1].toLowerCase() ?? null;
+// Does the ticket ask for a new layout of screens that exist? The line `Redesign: yes` or `Redesign: no` says; with none, the word in its
+// title does. Such a drawing need not keep the structure of today's page, only the app's own style and content. Pure.
+export const redesigns = t => {
+  const line = /^\s*Redesign:\s*(yes|no)\b/im.exec(unquoted(t?.body))?.[1].toLowerCase();
+  return line ? line === 'yes' : /\bredesign/i.test(unquoted(t?.title));
+};
 // A line `Restores: <the approved look or rule>` marks a small fix: it puts back a look the owner already approved, so it stays on the
 // build job and merges with no question about its look. One that names nothing does not count, and `Owner review: yes` outranks it. Pure.
 const NOTHING = /^(?:none|nothing|no|n\/a|na|tbd|-+|\?+|<[^>]*>)[.!]?$/i;

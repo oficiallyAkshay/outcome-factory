@@ -14,7 +14,7 @@ import { basename, resolve, sep } from 'node:path';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { keep, pictured, unpictured, unpaired, doubtful, dropCode, ASK_AGAIN, ASK_PAIR, ASK_SHOWS } from './pictures.mjs';
-import { noPick } from './roles.mjs';
+import { noPick, redesigns } from './roles.mjs';
 import { LOOK_FIELDS, findingsOf, pickGated, pickRequired, declaresNoFindings, cutFindings, mendFindings, CUT_BACK, backList, heldWord, withdrawnOf, keepHeld } from './picks.mjs';
 import { giveInstructions, pickedBefore } from './questions.mjs';
 import { keepDocument, textOf, inRunFolder } from './documents.mjs';
@@ -759,7 +759,7 @@ async function drawnReal(c) {
   if (!drawing(c)) return GO;
   const dir = await c.dirOf();
   if (!dir) return GO;
-  const faults = realFaults({ dir, screens: screensOf(c.outputs), brief: c.outputs?.brief?.design, draw: c.out.design, tracked: trackedIn(c, dir) });
+  const faults = realFaults({ dir, screens: screensOf(c.outputs), brief: c.outputs?.brief?.design, draw: c.out.design, tracked: trackedIn(c, dir), redesign: redesigns(c.ticket) });
   if (!faults.length) return GO;
   const error = fatal(`the drawing holds made-up parts: ${faults.slice(0, 3).map(f => `${f.screen}: ${f.text}`).join('; ')}`.slice(0, 600));
   const at = `drawn-real:${c.run}:${c.sid}:${failedReviews(c.db, c.run, c.ticket.id).length}:`;

@@ -14,3 +14,11 @@ test('a result text with unescaped double quotes is read, never sent back', () =
 test('a well-formed result is read as before', () => {
   assert.equal(parseResult('RESULT: {"status":"done","result":"a, b","leftOut":[]}', { build: true }).result, 'a, b');
 });
+
+// A replay of a design/draw answer (the result-shape fault): quoted words in a row, split by commas, inside the result text.
+test('a result text with quoted words split by commas is read, never sent back', () => {
+  const line = 'RESULT: {"status":"done","result":"Pages saved; the "muted", "skipped" row uses the app\'s fill. All 100 pictures retaken or reused .","leftOut":[]}';
+  const got = parseResult(line, { build: true });
+  assert.equal(got.status, 'done');
+  assert.match(got.result, /"muted", "skipped" row/);
+});

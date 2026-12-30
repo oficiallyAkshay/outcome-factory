@@ -1,0 +1,1 @@
+A design audit result that names a dropped finding by its title, or as a bare text, is now read with that title as its key, so the step no longer stops on "$.dropped[0].key: missing" after every resend.
