@@ -1455,9 +1455,12 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     { method: 'GET', path: '/api/lanes', handler: ({ res }) => json(res, 200, laneView()) },
     // The cells runs take when remote slots are on (src/place.mjs): each local and remote cell, free or with its run and step.
     { method: 'GET', path: '/api/cells', handler: async ({ res }) => {
-      const remote = agent?.remoteSlots ?? null;
+      // A process with only the database (the front's reader thread) takes the remote and burst settings from the engine's record; it cannot
+      // read the other machine's guard, so a read that needs it is refused and the engine answers it.
+      const remote = agent?.remoteSlots ?? facts().remote ?? null, burst = agent?.burst ?? facts().burst ?? null;
+      if (!live && remote?.guard) throw httpError(503, 'the engine answers a read that needs the other machine');
       const held = remote?.guard ? remoteHold(await machine.remote?.().catch(() => null), remote.guard, db.now()) : null;
-      const view = cellView(db, { remote, total: L.total, side: L.side, burst: agent?.burst, held });
+      const view = cellView(db, { remote, total: L.total, side: L.side, burst, held });
       json(res, 200, { ...view, ...whyView(db, { view, explain: explainer(db, L, { paused: isPaused(), seat, remote }).explain, remote, heat: heatView().slots, seat: seat() }), heat: heatView() });
     } },
     // The number `outcome-factory slots check --unexplained` prints: what has no reason or two (src/slot-reasons.mjs). Worked out at the call.

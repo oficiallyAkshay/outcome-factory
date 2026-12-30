@@ -1,0 +1,1 @@
+The front process's reader threads now answer the stats, runs, questions, meters and cells reads from the database, so a busy engine no longer slows them. The replay of changes also checks cells against a full read.

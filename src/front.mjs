@@ -28,6 +28,8 @@ const KEPT = /^\/api\/(tickets|questions|runs|lanes|next|stats|throughput|meters
 // One ticket (a read of a ticket by its id) is kept too, in its own small set, and sent only when its change number is not older than the
 // newest save this front passed on: a window that saved a ticket and reads it again never gets the answer from before.
 const KEPT_TICKET = /^\/api\/tickets\/[^/]+$/;
+// The five reads the engine's busy thread made slow at 4 or more jobs: the reader thread answers them, by any query, from the database alone.
+const READER_LISTS = /^\/api\/(stats|runs|questions|meters|cells)$/;
 // A ticket that holds a preview is read from the engine: the preview's state lives in the engine's memory and moves with no change in the database.
 const MAX_TICKETS = 40;
 // A ticket read never waits longer than READ_MS for the engine, and one whose kept answer is older than the last save waits at most
@@ -48,7 +50,12 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
   const kept = new Map(); // key -> { path, status, headers, body, change, used } (ready answers, swapped in whole)
   let helper = null, saved = 0, root = null, away = 0, lastFail = 0; // away: since when the engine has not answered (0: it answers)
   // The ticket reader (src/front-ticket.mjs): a thread of its own that answers a read of one ticket from the database alone.
-  let reader = null, readerSocket = null, readerDir = null, readerUp = false, readerStarts = 0, closing = false;
+  // Three threads: the first answers a read of one ticket, the second the heavy sums (stats, cells), the third the other lists, so a sum
+  // that takes its time never holds a short read behind it. A thread that is down leaves its reads to one that is up.
+  const slots = Array.from({ length: ticketReader ? 3 : 0 }, () => ({ worker: null, socket: null, up: false }));
+  let readerDir = null, readerStarts = 0, closing = false;
+  const readerUp = () => slots[0]?.up === true;
+  const slotFor = p => { const w = KEPT_TICKET.test(p) ? 0 : /^\/api\/(stats|cells)$/.test(p) ? 1 : 2; return slots[w].up ? slots[w] : slots.find(x => x.up) ?? null; };
   const readerAgent = new Agent({ keepAlive: true, maxSockets: 16 });
   let helperGone = Promise.resolve(); // settles when the helper thread has ended (and its message port with it)
   const awayHeaders = () => (away ? { 'x-engine-away': 'true', 'x-engine-away-since': new Date(away).toISOString() } : {});
@@ -121,35 +128,42 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
   };
 
   const dropReaderDir = () => { if (readerDir) try { rmSync(readerDir, { recursive: true, force: true }); } catch { /* gone already */ } };
-  const startReader = () => {
+  // The first read of a sum on a fresh thread takes ten times as long as the next ones (its code and the board's first reading): read once now.
+  const warm = slot => {
+    const i = slots.indexOf(slot), paths = i === 1 ? ['/api/stats', '/api/cells'] : i === 2 ? ['/api/runs?limit=1', '/api/questions?state=open&limit=1'] : [];
+    for (const path of paths) { const up = request({ socketPath: slot.socket, path, method: 'GET', headers: { authorization: `Bearer ${token}`, host: '127.0.0.1' } }, a => a.resume()); up.on('error', () => {}); up.end(); }
+  };
+  const startReader = (slot = null) => {
     if (!db || !ticketReader) return;
+    if (!slot) { for (const x of slots) startReader(x); return; }
     if (!readerDir) {
       try { readerDir = mkdtempSync('/tmp/offt-'); } catch (e) { log(`front ticket reader: ${e.message}`); return; }
       // The folder of its socket goes with the process, however the front ends (a close, a signal, a test that never closes it).
       process.once('exit', dropReaderDir);
     }
     // A new socket for each start: the one of a thread that was killed is left behind, and a listen on it would fail.
-    readerSocket = join(readerDir, `s${++readerStarts}`);
+    slot.socket = join(readerDir, `s${++readerStarts}`);
     let plain = {};
     try { plain = JSON.parse(JSON.stringify(api)); } catch { /* an option the thread cannot take is left out: the engine's own answer stays the fallback */ }
-    reader = new Worker(fileURLToPath(new URL('./front-ticket.mjs', import.meta.url)), { workerData: { db, token, socket: readerSocket, api: plain } });
-    reader.on('message', m => { if (m.type === 'up') readerUp = true; else if (m.type === 'failed') { readerUp = false; log(`front ticket reader: ${m.error}`); } });
-    reader.on('error', e => { readerUp = false; log(`front ticket reader: ${e.message}`); });
+    const me = slot.worker = new Worker(fileURLToPath(new URL('./front-ticket.mjs', import.meta.url)), { workerData: { db, token, socket: slot.socket, api: plain } });
+    me.on('message', m => { if (m.type === 'up') { slot.up = true; warm(slot); } else if (m.type === 'failed') { slot.up = false; log(`front ticket reader: ${m.error}`); } });
+    me.on('error', e => { slot.up = false; log(`front ticket reader: ${e.message}`); });
     // A thread that ends by a fault (a kill, a crash) is started again after a moment; until it is up, the kept answer or the engine reads.
-    const me = reader;
     me.on('exit', () => {
-      if (reader === me) { readerUp = false; reader = null; }
-      if (!closing) setTimeout(() => { if (!closing && !reader) startReader(); }, 100).unref?.();
+      if (slot.worker === me) { slot.up = false; slot.worker = null; }
+      if (!closing) setTimeout(() => { if (!closing && !slot.worker) startReader(slot); }, 100).unref?.();
     });
   };
 
   // A read of one ticket from the reader thread: the whole answer within readMs, and a 200 with no preview in it (a preview moves with
   // no change in the database, so its ticket is the engine's). Anything else calls `otherwise`, the kept answer or the engine.
-  const viaReader = (req, res, otherwise) => {
+  const viaReader = (req, res, otherwise, by = null) => {
+    const slot = slotFor(new URL(req.url, 'http://x').pathname);
+    if (!slot) return otherwise();
     let over = false;
     const give = () => { if (over) return; over = true; clearTimeout(cap); up.destroy(); if (!res.destroyed && !res.headersSent) otherwise(); };
     const headers = Object.fromEntries(Object.entries(req.headers).filter(([k]) => !HOP.has(k)));
-    const up = request({ socketPath: readerSocket, path: req.url, method: 'GET', headers, agent: readerAgent }, answer => {
+    const up = request({ socketPath: slot.socket, path: req.url, method: 'GET', headers, agent: readerAgent }, answer => {
       const parts = [];
       answer.on('data', c => parts.push(c));
       answer.on('error', give);
@@ -158,7 +172,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
         const body = Buffer.concat(parts);
         if (answer.statusCode !== 200 || body.includes('"preview"')) return give();
         over = true; clearTimeout(cap);
-        res.writeHead(200, { ...clean(answer.headers), 'content-length': body.length, 'x-answered-by': 'front', ...awayHeaders() });
+        res.writeHead(200, { ...clean(answer.headers), 'content-length': body.length, 'x-answered-by': 'front', ...(by && { 'x-read-by': by }), ...awayHeaders() });
         res.end(body);
       });
     });
@@ -253,7 +267,9 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
         const owner = !!token && same(sent, `Bearer ${token}`);
         const one = KEPT_TICKET.test(p);
         // A kept ticket answer that is not older than the last save is sent as it is; any other read of a ticket goes to the reader thread.
-        if (req.method === 'GET' && owner && !proxied && one && readerUp && !(kept.get(req.url)?.change >= saved && !kept.get(req.url).body.includes('"preview"'))) return void viaReader(req, res, () => keptRead(req, res, req.url, true));
+        if (req.method === 'GET' && owner && !proxied && one && readerUp() && !(kept.get(req.url)?.change >= saved && !kept.get(req.url).body.includes('"preview"'))) return void viaReader(req, res, () => keptRead(req, res, req.url, true));
+        // The five slow reads: the reader thread answers whenever it is up; the kept answer or the engine only when it is not or did not.
+        if (req.method === 'GET' && owner && !proxied && slots.some(x => x.up) && READER_LISTS.test(p)) return void viaReader(req, res, () => keptRead(req, res, req.url, false), 'reader');
         if (req.method === 'GET' && owner && !proxied && (KEPT.test(p) || one)) return void keptRead(req, res, req.url, one);
         if (req.method !== 'GET' && req.method !== 'HEAD') {
           // The engine is away: a save gets the answer at once, so the window can hold it and send it again.
@@ -313,14 +329,15 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
   server.keptCount = () => kept.size;
   server.reading = reading;
   server.engineAway = () => away;
-  server.ticketReaderUp = () => readerUp;
-  server.killTicketReader = () => reader?.terminate(); // a fault round of the tests
+  server.ticketReaderUp = () => readerUp();
+  server.readersUp = () => slots.filter(x => x.up).length;
+  server.killTicketReader = () => Promise.all(slots.map(x => x.worker?.terminate())); // a fault round of the tests
   const close = server.close.bind(server);
   // The helper is told to stop and ends on its own a little later; close calls back once both the port and the helper are done.
   server.close = cb => {
     closing = true; clearInterval(sweep); clearInterval(probe); helper?.postMessage({ type: 'stop' });
-    readerUp = false; reader?.postMessage({ type: 'stop' }); readerAgent.destroy();
-    const gone = Promise.all([helperGone, new Promise(ok => { if (!reader) return ok(); reader.once('exit', ok); })]).then(() => { dropReaderDir(); process.removeListener('exit', dropReaderDir); });
+    for (const x of slots) { x.up = false; x.worker?.postMessage({ type: 'stop' }); } readerAgent.destroy();
+    const gone = Promise.all([helperGone, ...slots.map(x => new Promise(ok => { if (!x.worker) return ok(); x.worker.once('exit', ok); }))]).then(() => { dropReaderDir(); process.removeListener('exit', dropReaderDir); });
     return close(e => { gone.then(() => cb?.(e)); });
   };
   return server;

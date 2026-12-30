@@ -32,7 +32,7 @@ test(`the window of a ${OUTCOMES * (PER_OUTCOME + 1)}-ticket board with ${JOBS} 
   for (const [, , ms] of saves) { row = ms <= 1000 ? row + 1 : 0; best = Math.max(best, row); }
   console.log(`saves in a row confirmed within 1 s: ${best} of ${saves.length} (slowest ${Math.max(0, ...saves.map(s => s[2])).toFixed(0)} ms)`);
   assert.equal(r.jobs, JOBS);
-  for (const route of ['GET /api/version', 'GET /api/tickets (500)', 'GET /api/tickets/:id', 'GET /api/tickets/:id (cold)', 'POST /api/tickets/:id/notes', 'GET /api/questions (open)'])
+  for (const route of ['GET /api/version', 'GET /api/tickets (500)', 'GET /api/tickets/:id', 'GET /api/tickets/:id (cold)', 'POST /api/tickets/:id/notes', 'GET /api/questions (open)', 'GET /api/stats', 'GET /api/runs (200)', 'GET /api/meters', 'GET /api/cells'])
     assert.ok(t.rows.some(x => x.route === route && x.n >= 1), `the client got answers on ${route}`);
   // A read that waits over the limit fails the gate. A save (POST) is printed, not enforced: the target is the reads.
   if (enforce) assert.deepEqual(slowReads(t), [], 'reads whose slowest 1 in 100 waited over the limit');
