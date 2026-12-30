@@ -1,1 +1,1 @@
-The engine checks a design brief and its reference board when the brief is written. Before, a missing part was found only at the owner's question, and the whole design started again.
+The engine checks a design brief as soon as it is written and asks for every missing part in one request. Before, parts were asked for one at a time, and a missing reference board was found only at the owner's question, after everything was drawn.
