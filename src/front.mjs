@@ -42,9 +42,13 @@ const THREAD_LIMITS = { maxYoungGenerationSizeMb: 16, maxOldGenerationSizeMb: 25
 // A preview that runs has its state in the question's `preview` object beside the commit (a stored one holds the commit alone).
 const RUNNING_PREVIEW = /"preview":\{[^{}]*"state":/;
 const MAX_TICKETS = 40;
-// A ticket read never waits longer than READ_MS for the engine, and one whose kept answer is older than the last save waits at most
-// FRESH_MS for the helper's newer one before the engine is asked: the window gets a fast answer or a fast refusal, never minutes.
+// A read waits at most READ_MS for the reader thread, and a ticket read whose kept answer is older than the last save waits at most
+// FRESH_MS for the helper's newer one. After that the engine is asked, and the read waits for it (SILENT_MS at most).
 const READ_MS = 1500, FRESH_MS = 400;
+// The engine is away when its socket takes no call, or when it took one and said nothing for SILENT_MS. Busy is not away: its one thread
+// is held for seconds at a time on a large board, and a call waits and is answered then. With 2 s for the probe and 5 s for a call, a
+// freeze of 2.6 s refused 31 reads at once and the window said "Not answering" (live 2026-12-30).
+const SILENT_MS = 30_000;
 // Open routes: no token needed (the engine decides the rest).
 const OPEN = /^\/api\/(version|blobs\/[^/]+|notes\/pictures\/[^/]+\/[^/]+)$/;
 const HOP = new Set(['connection', 'keep-alive', 'transfer-encoding', 'upgrade', 'proxy-connection', 'te', 'trailer']);
@@ -55,7 +59,7 @@ const MAX_KEPT = 24, KEEP_UNUSED_MS = 10 * 60_000;
 const clean = h => Object.fromEntries(Object.entries(h).filter(([k]) => !HOP.has(k) && k !== 'content-length'));
 const same = (a, b) => { const x = Buffer.from(a), y = Buffer.from(b); return x.length === y.length && timingSafeEqual(x, y); };
 
-export function createFront({ socket, token, db = null, web = null, api = {}, ticketReader = true, everyMs = 250, minGapMs = 250, sampleMs = 60_000, slowGapMs = 5000, silentMs = 5000, readMs = READ_MS, freshMs = FRESH_MS, saveMs = 1000, probeMs = 1000, onReading = () => {}, log = console.error } = {}) {
+export function createFront({ socket, token, db = null, web = null, api = {}, ticketReader = true, everyMs = 250, minGapMs = 250, sampleMs = 60_000, slowGapMs = 5000, silentMs = SILENT_MS, readMs = READ_MS, freshMs = FRESH_MS, saveMs = 1000, probeMs = 1000, onReading = () => {}, log = console.error } = {}) {
   const waiting = new Map(); // key -> callbacks of reads that wait for a newer ready answer
   const kept = new Map(); // key -> { path, status, headers, body, change, used } (ready answers, swapped in whole)
   let helper = null, saved = 0, root = null, away = 0, lastFail = 0; // away: since when the engine has not answered (0: it answers)
@@ -71,6 +75,9 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
   const awayHeaders = () => (away ? { 'x-engine-away': 'true', 'x-engine-away-since': new Date(away).toISOString() } : {});
   let versionRead = null; // { headers, body, at }: the engine's own answer to the last probe
   const gone = e => { lastFail = Date.now(); if (!away) away = lastFail; versionRead = null; return e; };
+  // A call this front ended itself (the asker left, a save past its own limit) says nothing of the engine.
+  const cut = (up, why) => up.destroy(Object.assign(new Error(why), { cut: true }));
+  const failed = e => (e.cut ? e : gone(e));
   const down = () => away && Date.now() - lastFail < Math.max(1000, probeMs * 3); // the engine failed lately: a call that needs it is refused at once
   // The engine's answer must start within silentMs. An engine that hangs (its one thread busy) accepts a call and never answers: without this the call waits for the window's own limit (300 s).
   // A save (PUT, PATCH, DELETE) is held for saveMs only: an engine that is restarting or busy accepts it and says nothing, and a window that waits
@@ -83,7 +90,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
     if (req && isSave(req)) {
       const s = setTimeout(() => {
         if (res.headersSent) return;
-        up.destroy(new Error('engine silent'));
+        cut(up, 'the save was not confirmed in time');
         const body = Buffer.from(JSON.stringify({ error: `the engine did not confirm the save within ${saveMs / 1000} s (it is restarting or busy): the old value is kept, send it again`, saveRefused: true }));
         res.writeHead(503, { 'content-type': 'application/json', 'content-length': body.length, 'retry-after': '1' });
         res.end(body);
@@ -241,23 +248,20 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
       answer.on('error', () => res.destroy());
     });
     guardSilence(up, res, req);
-    up.on('error', e => { gone(e); if (!res.headersSent) refuseAway(res, req); else res.destroy(); });
-    res.on('close', () => up.destroy());
+    up.on('error', e => { failed(e); if (!res.headersSent && !res.destroyed) refuseAway(res, req); else if (!e.cut) res.destroy(); });
+    res.on('close', () => cut(up, 'the asker left'));
     req.pipe(up);
   };
 
   const remember = (req, res, key, path) => {
     // Passed on and kept: the answer comes whole to the front, and is also the next ready answer of this key.
     const headers = Object.fromEntries(Object.entries(req.headers).filter(([k]) => !HOP.has(k)));
-    const cap = KEPT_TICKET.test(path.split('?')[0]) ? setTimeout(() => up.destroy(new Error('engine slow')), readMs) : null; // the whole answer within readMs
-    cap?.unref?.();
     const up = request({ socketPath: socket, path: req.url, method: 'GET', headers }, answer => {
       away = 0;
       const parts = [];
       answer.on('data', c => parts.push(c));
       answer.on('error', () => {});
       answer.on('end', () => {
-        clearTimeout(cap);
         const body = Buffer.concat(parts), out = Object.fromEntries(Object.entries(answer.headers).filter(([k]) => !HOP.has(k)));
         res.writeHead(answer.statusCode, out); res.end(body);
         if (answer.statusCode === 200) {
@@ -269,8 +273,8 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
       });
     });
     guardSilence(up, res);
-    up.on('error', e => { clearTimeout(cap); gone(e); if (!res.headersSent) refuseAway(res, req); });
-    res.on('close', () => clearTimeout(cap));
+    up.on('error', e => { failed(e); if (!res.headersSent) refuseAway(res, req); });
+    res.on('close', () => cut(up, 'the asker left'));
     up.end();
   };
 
@@ -360,7 +364,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
   server.on('clientError', (_e, socket) => { if (socket.writable) socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n'); else socket.destroy(); });
   const sweep = setInterval(() => { const t = Date.now(); for (const [k, v] of kept) if (t - v.used > KEEP_UNUSED_MS) { kept.delete(k); helper?.postMessage({ type: 'drop', key: k }); } }, 60_000);
   sweep.unref();
-  // A probe of the engine every probeMs: a hang or a crash is seen in seconds with no call of the window needed, and the first answer after it ends the away state, so the window goes on with no reload.
+  // A probe of the engine every probeMs: a crash is seen in a second and a hang in silentMs, with no call of the window needed, and the first answer after it ends the away state, so the window goes on with no reload.
   let probing = false;
   const probe = setInterval(() => {
     if (probing) return;
@@ -370,7 +374,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
       answer.on('data', c => parts.push(c));
       answer.on('end', () => { probing = false; away = 0; if (answer.statusCode === 200) versionRead = { headers: clean(answer.headers), body: Buffer.concat(parts), at: Date.now() }; flushLost(); });
     });
-    const t = setTimeout(() => up.destroy(new Error('engine silent')), Math.min(silentMs, 2000)); t.unref?.();
+    const t = setTimeout(() => up.destroy(new Error('engine silent')), silentMs); t.unref?.();
     up.on('close', () => { clearTimeout(t); probing = false; });
     up.on('error', e => { gone(e); });
     up.end();
