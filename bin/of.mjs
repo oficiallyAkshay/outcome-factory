@@ -320,7 +320,7 @@ async function jobsTrial(cfg, g, switchOn = true) {
 
 // The front process: forked with the engine's socket, token and database; it answers with the port it holds. It always holds the port;
 // null only when it cannot start (the keeper then tries again with a growing wait). `alarm` is raised once for a bad live reading.
-async function startFront({ db, token, web, port, api = {}, keepSocket = false, guard = null, alarm = () => {} }) {
+async function startFront({ db, token, web, port, api = {}, keepSocket = false, guard = null, alarm = () => {}, clear = () => {} }) {
   const socket = engineSocket(db);
   if (!keepSocket) try { rmSync(socket, { force: true }); } catch {}
   try {
@@ -333,7 +333,7 @@ async function startFront({ db, token, web, port, api = {}, keepSocket = false, 
     }).catch(e => { try { child.kill(); } catch {} throw e; });
     // A reading of the live sample is kept one by one. A bad one raises one alarm and stops the kept ticket list only;
     // the front process and the change stay on.
-    child.on('message', m => { if (m?.reading && guard) keepReading({ guard, alarm, judged: () => guard.active('changes'), stateDir: dirname(resolve(db)) }, m.reading); });
+    child.on('message', m => { if (m?.reading && guard) keepReading({ guard, alarm, clear, log: m => console.error(m), judged: () => guard.active('changes'), stateDir: dirname(resolve(db)) }, m.reading); });
     return { child, socket, port: bound };
   } catch (e) { console.error(`front process: ${e.message}`); return null; }
 }
@@ -577,7 +577,7 @@ const commands = {
     // process that is down is started again (src/front-watch.mjs) and the engine listens on the socket alone.
     const readerGuard = trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) });
     cleanTrialCopies(b.cfg.db); // the copy of a trial that a crash left
-    pages.args = { db: b.cfg.db, token, web: b.cfg.web && resolve(b.cfg.web), port, api: { repos: b.repos ?? b.cfg.adapters.repos, proxy: b.cfg.proxy, cors: b.cfg.cors, rules: b.rules, jobs: Object.keys(b.cfg.runbooks), outcomeJob: b.cfg.adapters.tracker?.parentJob }, guard: readerGuard, alarm: a => b.db.alarm(a) };
+    pages.args = { db: b.cfg.db, token, web: b.cfg.web && resolve(b.cfg.web), port, api: { repos: b.repos ?? b.cfg.adapters.repos, proxy: b.cfg.proxy, cors: b.cfg.cors, rules: b.rules, jobs: Object.keys(b.cfg.runbooks), outcomeJob: b.cfg.adapters.tracker?.parentJob }, guard: readerGuard, alarm: a => b.db.alarm(a), clear: k => b.db.clearAlarm(k) };
     const socket = engineSocket(b.cfg.db);
     try { rmSync(socket, { force: true }); } catch {}
     let liveBase = null; // where the serving engine answers: the window trials take a reading there every 10 minutes while they are on

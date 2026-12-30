@@ -56,11 +56,13 @@ export function watchFront({ start, alarm, now = Date.now, wait = sleep, stopped
 // `judged()` says whether the stream carries each moved row (the `changes` change is on). While it does not, a window learns of a moved row
 // only from a `board` signal and the held board of the sample cannot equal a full read; the kept answers of the reader never come from the
 // stream, so that difference is no fault of the reader and is not judged.
-export function keepReading({ guard, alarm, judged = () => true, stateDir = null }, r) {
+export function keepReading({ guard, alarm, clear = () => {}, log = () => {}, judged = () => true, stateDir = null }, r) {
   writeDifferences(stateDir, r); // every difference by route, ticket and field, judged or not
+  // Each difference is a line of the engine log (at most 100 a reading, the file holds the rest), not only the count.
+  if (Array.isArray(r?.list)) for (const d of r.list.slice(0, 100)) log(`reader difference: ${d.route} ${d.ticket} ${d.field} held ${d.held} full ${d.full}`);
   if (!judged()) { guard.reading('reader', { ok: true, detail: `not judged: the stream carries no moved rows while changes is off (${r.detail})`, each: true }); return false; }
   guard.reading('reader', { ok: r.ok, detail: r.detail, each: true });
-  if (r.ok) return false;
+  if (r.ok) { try { clear('trial:reader'); } catch { /* the next good reading clears it */ } return false; } // a good reading ends the alarm of a bad one
   alarm({ key: 'trial:reader', text: `the ticket list is read from the engine after a bad reading, and every other route stays on the reader: ${r.detail}` });
   return true;
 }
