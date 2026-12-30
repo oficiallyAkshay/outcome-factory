@@ -3,11 +3,13 @@
 //                 list must give equal counts, the same tickets in the same order, and the same stage, intent, blockers (waits) and
 //                 times for each; a closed ticket carries no text.
 //   sleep: a hidden window ends its stream and reads nothing; when it shows again the board reads the same as before it slept.
-// Both run on a copy of the work database, never the live one. The same checks give the live reading (liveReading), taken about every
-// minute while the change is on.
+// Both run on a copy of the work database, never the live one. While the change is on, the serving engine takes a live reading
+// (liveReading) every LIVE_EVERY_MS.
 import { withCopy, serveCopy, readAll } from './trial-changes.mjs';
 import { READERS } from './trial.mjs';
+import { MINUTE } from './time.mjs';
 
+export const LIVE_EVERY_MS = 10 * MINUTE;
 const HEAD = { authorization: 'Bearer trial' };
 const SHORT_FIELDS = ['id', 'title', 'stage', 'intent', 'parent', 'line', 'created', 'opened', 'updated', 'blockers'];
 const TEXT = ['body', 'lines', 'reasons'];
@@ -89,6 +91,15 @@ async function trial(name, { guard, dbFile, lanes = [{ id: 'main', catchAll: tru
 export const runLightWindowTrial = o => trial('light-window', o);
 export const runSleepTrial = o => trial('sleep', o);
 
+// The live look at the short list: one read of all of it. The route compares the rows it sends with the full rows of the same list and
+// writes the reading itself (src/api.mjs lightDiff), so no board change can fall between two reads. Reading both lists in pages here
+// never found a big board still, so it started over without end and compared nothing.
+async function lightLive(base, token) {
+  const r = await fetch(`${base}/api/tickets?closed=short&all=1`, { headers: { authorization: `Bearer ${token}` } });
+  if (!r.ok) { await r.body?.cancel(); throw new Error(`the list answered ${r.status}`); }
+  for await (const part of r.body) void part; // read to its end, kept nowhere
+}
+
 // One live reading of `name` against the serving engine; written to the trial file by the guard. Never throws.
 // The board's change marker is read from one row first: when it has not moved since the last reading, nothing is read or written.
 const seen = new WeakMap();
@@ -99,6 +110,7 @@ export async function liveReading(guard, name, base, token) {
     const last = seen.get(guard) ?? seen.set(guard, {}).get(guard);
     if (marker !== null && last[name] === marker) return true;
     last[name] = marker;
+    if (name === 'light-window') { await lightLive(base, token); return true; }
     const r = await READ[name](base, token);
     guard.reading(name, { ...READERS[name]({ differences: r.mismatches, reads: r.reads ?? 0 }), each: true });
   } catch (e) { guard.reading(name, { ok: false, detail: `the reading failed: ${String(e?.message ?? e).slice(0, 120)}`, each: true }); }

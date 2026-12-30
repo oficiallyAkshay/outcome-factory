@@ -7,6 +7,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { createServer } from 'node:http';
+import { open } from '../src/db.mjs';
+import { createApi } from '../src/api.mjs';
 import { trialGuard, CHANGES } from '../src/trial.mjs';
 import { runLightWindowTrial, runSleepTrial, liveReading, windowTrialAtStart, sleepLook } from '../src/trial-window.mjs';
 
@@ -125,9 +127,31 @@ test('with the board unchanged a live reading reads one row and writes no readin
       const n = count(); urls.length = 0;
       await liveReading(g, 'light-window', base, 't'); // unchanged: one row, no reading
       assert.equal(count(), n); assert.equal(urls.length, 1); assert.match(urls[0], /limit=1(&|$)/);
-      change = '6'; await liveReading(g, 'light-window', base, 't');
-      assert.equal(count(), n); assert.equal(JSON.parse(readFileSync(join(dir, 'trial.json'), 'utf8'))['light-window'].readings.at(-1).n, 2, 'a second clean look is counted in the same row');
+      urls.length = 0; change = '6'; await liveReading(g, 'light-window', base, 't');
+      assert.equal(count(), n, 'the route writes the reading, not the look');
+      assert.deepEqual(urls.map(u => new URL(u, base).searchParams.toString()), ['limit=1', 'closed=short&all=1'], 'a board that moved is read once, whole');
     } finally { server.close(); }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a live look at a board that moves at every read is one read of the list, and the route compares it', async () => {
+  const { dir, file, db, g } = setup();
+  try {
+    await runLightWindowTrial({ guard: g, dbFile: db });
+    const work = open(db), token = 't';
+    work.upsertTicket({ id: 'C-1', source: 'test', title: 'closed', job: 'build', body: 'Some text.', intent: 'closed' });
+    const api = createApi(work, { token, log: () => {}, light: { on: () => g.active('light-window'), reading: x => g.reading('light-window', x) } });
+    let lists = 0;
+    api.prependListener('request', req => { if (/closed=short/.test(req.url)) lists++; work.upsertTicket({ id: 'M-1', source: 'test', title: `moved ${Math.random()}`, job: 'build', intent: 'open' }); });
+    await new Promise(r => api.listen(0, '127.0.0.1', r));
+    const total = () => JSON.parse(readFileSync(file, 'utf8'))['light-window'].readings.reduce((n, r) => n + (r.n ?? 1), 0);
+    try {
+      const was = total();
+      assert.equal(await liveReading(g, 'light-window', `http://127.0.0.1:${api.address().port}`, token), true);
+      assert.equal(lists, 1);
+      assert.equal(total(), was + 1, 'one reading, from the route');
+      assert.equal(JSON.parse(readFileSync(file, 'utf8'))['light-window'].readings.at(-1).ok, true);
+    } finally { api.closeAllConnections(); await new Promise(r => api.close(r)); work.close(); }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
