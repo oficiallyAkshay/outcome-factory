@@ -521,8 +521,14 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     const kept = pages && new Map([...pages].filter(([k]) => { const [o, n] = k.split(':').map(Number); return !moved.some(i => i >= o && i < o + n); }));
     return { ...memo, q, ctx: { ...was, here, ...(rows && { list: rows }), ...(kept && { pages: kept }) } };
   };
-  const placeCtx = () => {
+  // `held` ({ maxAge, saved }): a read that takes the memo as it is while it is under maxAge ms old and not older than the save `saved`, though the
+  // board moved since. The ticket reader asks so (src/front-ticket.mjs rebuilds the memo on its own clock), so a read of a ticket never waits for a
+  // whole board build that a job's write made necessary. `placeStale` says the last ctx given was behind the board.
+  let placeStale = false;
+  const placeCtx = held => {
     const change = db.meta('change'), paused = isPaused(), at = Date.now();
+    placeStale = false;
+    if (held && placeMemo && placeMemo.change !== change && placeMemo.paused === paused && placeMemo.L === L && at - placeMemo.at < held.maxAge && Number(placeMemo.change) >= held.saved) { placeStale = true; return placeMemo.ctx; }
     if (placeMemo && placeMemo.paused === paused && placeMemo.L === L && at - placeMemo.at < MEMO_MS) {
       if (placeMemo.q !== db.kv(HERE_QUEUE)) placeMemo = linePatched(placeMemo);
       if (placeMemo.change === change) return placeMemo.ctx;
@@ -880,11 +886,12 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       const port = /:(\d+)$/.exec(req.headers.host ?? '')?.[1];
       const t = db.ticket(params.id);
       if (!t) throw httpError(404, 'no ticket');
+      const maxAge = Number(req.headers['x-held-ok']) || 0, ctx = placeCtx(maxAge ? { maxAge, saved: Number(req.headers['x-saved']) || 0 } : null), behind = placeStale;
       const lines = lineViews(t.id);
       // An outcome's lines each carry why nothing of them runs (src/filing-check.mjs); one that fails the check says "Not fully filed".
-      const check = lines.length && placeCtx().isHead(t) ? filingOf(t) : null, why = new Map((check?.lines ?? []).map(l => [l.line, l.reason]));
+      const check = lines.length && ctx.isHead(t) ? filingOf(t) : null, why = new Map((check?.lines ?? []).map(l => [l.line, l.reason]));
       const filing = check && !check.ok ? { text: check.text, lines: check.atFault } : null;
-      json(res, 200, { ...placed([t])[0], lines: lines.map(l => { const r = why.get(l.line) ?? null; return { ...l, reason: r?.code === WATCHING ? { ...r, text: watchingText(l, l.typedProof?.next) } : r }; }), ...(check && { filing }), entries: db.shownEntries(params.id).map(e => e.kind === 'question' && e.body ? { ...e, body: dressQuestion(db, params.id, e.body, port, e.body.preview ? previewNow(params.id, e.round) : null) } : e), runs: db.runsOf(params.id) });
+      json(res, 200, { ...placed([t], ctx)[0], lines: lines.map(l => { const r = why.get(l.line) ?? null; return { ...l, reason: r?.code === WATCHING ? { ...r, text: watchingText(l, l.typedProof?.next) } : r }; }), ...(check && { filing }), entries: db.shownEntries(params.id).map(e => e.kind === 'question' && e.body ? { ...e, body: dressQuestion(db, params.id, e.body, port, e.body.preview ? previewNow(params.id, e.round) : null) } : e), runs: db.runsOf(params.id) }, behind ? { 'x-sum-stale': '1' } : {});
     } },
     // One line's typed proof (its number or key): GET reads it as typedView gives it; PUT saves { proof, by } through the one proof
     // writer, the filing check's faults first (400), and a loosening only from the owner (by "owner"; 403 owner_only from anyone else).
@@ -2162,6 +2169,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
   server.close = cb => { closing = true; clearInterval(npmWatch); commandRun?.stopTick?.(); watcher.close(); previews.stopAll(); return close(cb); };
   // What a proxy's rules say of one request, for a thread that answers from its own copy (src/front-ticket.mjs): the refusal (null when it passes)
   // and the origin to name in the answer, as the handler above decides them.
+  server.placeCtx = () => placeCtx(); // the ticket reader builds the memo on its own clock (src/front-ticket.mjs)
   server.proxyJudge = req => {
     const host = req.headers.host ?? '', forwarded = Object.keys(req.headers).some(k => PROXY_HEADER.test(k)), foreign = !LOOPBACK_HOST.test(host);
     return { refusal: forwarded || foreign ? proxiedRefusal(req) : null, origin: allowOrigin(req.headers.origin, host, forwarded || foreign) };

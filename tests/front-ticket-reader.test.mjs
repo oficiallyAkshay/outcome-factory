@@ -60,7 +60,9 @@ test('the reader answers as the engine does after each kind of change', async ()
   const r = await rig();
   try {
     const same = async id => {
-      const a = await call(r.fro, `/api/tickets/${id}`), b = await call(r.eng, `/api/tickets/${id}`);
+      // An answer the front holds is marked x-sum-stale and is made again at once: it equals the engine's read within the bound (6 s), never a read that waits.
+      let a, b;
+      for (let n = 0; n < 80; n++) { a = await call(r.fro, `/api/tickets/${id}`); b = await call(r.eng, `/api/tickets/${id}`); if (!a.headers['x-sum-stale'] || norm(a.body) === norm(b.body)) break; await new Promise(ok => setTimeout(ok, 100)); }
       assert.equal(a.status, b.status, id);
       assert.equal(norm(a.body), norm(b.body), `${id} differs`);
     };
