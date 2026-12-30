@@ -435,8 +435,8 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
   const owners = new WeakSet(); // requests that carried the owner credential, not the file token
   const ownerOnly = async (req, what) => {
     if (token && !owners.has(req)) throw httpError(401, `only the owner ${what}: this token opens no owner route`, { code: 'owner_only' });
-    // The owner credential is proven above; the look at the process is a second guard and never holds the save past SAVE_WAIT_MS * 2.
-    const c = await Promise.race([caller(req), new Promise(r => setTimeout(() => r(null), SAVE_WAIT_MS * 2).unref())]);
+    // The owner credential is proven above; the look at the process is a second guard and never holds the save past SAVE_WAIT_MS.
+    const c = await Promise.race([caller(req), new Promise(r => setTimeout(() => r(null), SAVE_WAIT_MS).unref())]);
     if (c) throw httpError(403, `only the owner ${what}: a build session may not (run ${c.run})`, { code: 'owner_only' });
   };
   const phoneCall = async fn => {
@@ -1605,11 +1605,19 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       const { order } = await body(req);
       if (!Number.isInteger(order)) throw httpError(400, 'order must be a whole number');
       if (order < 0 || order > 9999) throw httpError(400, 'order must be 0 to 9999');
-      const key = outcomeKeyOf(params.id, placeCtx());
+      // The save reads the board as it stands (a kept board is enough: the lane never moves with the order) and builds no board after the
+      // write: a rebuild of 6,400 tickets on the engine's one thread held the answer for seconds behind a pass. The position is worked
+      // out from the lane's outcomes with the new order in place of the old one.
+      const ctx = placeMemo?.ctx ?? placeCtx();
+      const key = outcomeKeyOf(params.id, ctx);
       if (key === null || !db.placeOutcome(key, { order })) throw httpError(404, 'no outcome');
       db.wake();
-      const at = placeCtx().B.place.get(key);
-      json(res, 200, { id: key, lane: at?.lane ?? null, order: at?.pos ?? 0 });
+      const at = ctx.B.place.get(key), mine = db.outcome(key);
+      const rank = (a, b) => a.order - b.order || a.created - b.created || a.id.localeCompare(b.id);
+      const self = { ...at, order: mine?.order ?? order, created: mine?.created ?? at?.created ?? 0 };
+      let pos = 0;
+      if (at) for (const p of ctx.B.place.values()) if (p.id !== key && p.lane === at.lane && rank(p, self) < 0) pos++;
+      json(res, 200, { id: key, lane: at?.lane ?? null, order: at ? pos : 0 });
     } },
     // A work stream graph's display layout (src/layout.mjs): read whole, written one card, frame or note at a time. A write that breaks a
     // frame rule is 409 layout_refused, carrying the stored layout for the client to load.
