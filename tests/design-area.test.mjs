@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { areaOf, areaGaps, touchedBy, sourcesFor, reviewScope, scopeWords, requirementGaps, unmetOf } from '../src/design-area.mjs';
+import { areaOf, areaGaps, touchedBy, sourcesFor, reviewScope, scopeWords, requirementGaps, unmetOf, laterOf } from '../src/design-area.mjs';
 
 const screens = [
   { id: 'home', name: 'Home', states: ['empty'] },
@@ -133,4 +133,12 @@ test('requirementGaps and unmetOf read design.checked', () => {
   assert.deepEqual(requirementGaps(area, null), [1, 2, 3]);
   assert.deepEqual(unmetOf(area, undefined), []);
   assert.deepEqual(requirementGaps(null, checked), []);
+});
+
+test('a requirement left for later is answered, is not unmet and is listed', () => {
+  const area = { requirements: ['one', 'the owner says yes'] }, checked = [{ requirement: 1, result: 'met' }, { requirement: 2, result: 'later' }];
+  assert.deepEqual([requirementGaps(area, checked), unmetOf(area, checked), laterOf(area, checked)], [[], [], [{ n: 2, text: 'the owner says yes' }]]);
+  const w = scopeWords({ area, scope: { whole: true } });
+  assert.match(w, /Give "later" to a requirement that no drawing can meet at this step/);
+  assert.match(w, /Never give it to what the pictures can show/);
 });

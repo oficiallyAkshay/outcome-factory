@@ -264,3 +264,15 @@ test('REAL_BACK is one plain message', () => {
   assert.match(m, /\n- main: the page is a mock\n- list: x\.png has no source\n/);
   assert.match(m, /end blocked, say so and name what is missing in needs\. Then take the pictures of the changed screens again and send the whole RESULT line again\.$/);
 });
+
+const TOKENS = `<style>:root{${['ink', 'paper', 'line', 'accent', 'gap', 'radius', 'text', 'muted'].map(n => `--${n}: 1px`).join(';')}}</style>`;
+test('a redesign may drop the structure of the saved page, but not the app\'s own style', () => {
+  const d = dir0(), body = '<body><nav id="tabs"><ul><li>Queue</li></ul></nav></body>';
+  withSaved(d, SAVED.replace('<body>', `${TOKENS}<body>`));
+  const faults = redesign => realFaults({ dir: d, screens: S, brief: change(), draw: {}, redesign }).map(f => f.text);
+  draw(d, 'main', `${TOKENS}${body}`);
+  assert.deepEqual(faults(true), []);
+  assert.match(faults(false)[0], /is a mock/);
+  draw(d, 'main', `<style>:root{--mine:#fff}</style>${body}`);
+  assert.match(faults(true)[0], /^the page is not in the app's own style: it keeps 0% of the style tokens/);
+});
