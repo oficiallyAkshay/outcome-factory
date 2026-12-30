@@ -61,6 +61,24 @@ test('with Connect down the read waits, names Connect, raises one alarm and make
   assert.equal(ops, 0);
 });
 
+test('reads inside the wait after a Connect fault make no call and raise no second alarm', async () => {
+  let calls = 0, alarms = [], t = 1_000_000;
+  onConnectFault(a => alarms.push(a));
+  const down = async () => { calls++; throw new Error('fetch failed'); };
+  const reader = secretReaderOf({ ...opts({ fetchImpl: down }), now: () => t });
+  await assert.rejects(reader({ vault: VAULT, item: 'x', field: 'y' }), /Connect/);
+  const first = calls;
+  const e = await reader({ vault: VAULT, item: 'x', field: 'y' }).catch(x => x);
+  await assert.rejects(reader.vault(VAULT), /Connect/);
+  assert.equal(calls, first);
+  assert.equal(e.retryAt, 1_060_000);
+  assert.equal(alarms.length, 1);
+  t = 1_060_001;
+  await assert.rejects(reader({ vault: VAULT, item: 'x', field: 'y' }), /Connect/);
+  assert.ok(calls > first);
+  assert.equal(alarms.length, 2);
+});
+
 test('a held direct read limit does not hold a read through Connect', async () => {
   const { opReader } = await import('../src/secrets.mjs');
   const limited = opReader({ env: { OP_SERVICE_ACCOUNT_TOKEN: 'made-up-op-token' }, run: async () => { throw new Error('Too many requests, try again in 1 hour'); } });
