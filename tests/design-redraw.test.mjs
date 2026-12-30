@@ -40,7 +40,7 @@ const kindOf = p => {
 };
 
 // `reviews` and `finals`: the design of each pass in turn, the last one repeating. `on(kind, prompt)` runs before an answer.
-function rig({ reviews = [PASS], finals = [PASS], runbook = RUNBOOK, on = () => {} } = {}) {
+function rig({ reviews = [PASS], finals = [PASS], runbook = RUNBOOK, briefs = [BRIEF], on = () => {} } = {}) {
   const db = open(':memory:'), dir = tmp(), calls = [], n = {};
   db.upsertTicket({ id: 'D', source: 's', title: 'Pick a look for the board', job: 'design', intent: 'open' });
   db.startRun({ id: 'D#1', ticket: 'D', job: 'design' });
@@ -52,7 +52,7 @@ function rig({ reviews = [PASS], finals = [PASS], runbook = RUNBOOK, on = () => 
     calls.push({ kind, prompt: o.input });
     await on(kind, o.input);
     if (kind === 'style' || kind.startsWith('draw:')) return 'done';
-    if (kind === 'brief') return line(BRIEF);
+    if (kind === 'brief') return line(next(briefs, kind));
     if (kind === 'draw') return line(DRAW);
     if (kind === 'review') return line(next(reviews, kind));
     if (kind === 'final') return line(next(finals, kind));
@@ -103,6 +103,16 @@ test('the final pass runs after a clean review, its fault goes back to the drawi
   assert.match(w.calls.filter(c => c.kind === 'final')[1].prompt, /Earlier rounds named these faults[^\n]*\n- Design review 1[^\n]*settings: another accent colour/);
   assert.ok(w.db.openQuestion('D'));
   assert.match(w.db.openQuestion('D').body.body, /Steps that ran: brief, draw, review \(passed after 2\), final pass, review sealed\. Not run: none\./);
+});
+
+test('a brief with no reference board is asked for it in its own step, before anything is drawn', async () => {
+  const { board, ...bare } = BRIEF;
+  const w = rig({ briefs: [bare, { ...bare, board }] });
+  await w.go();
+  assert.deepEqual(w.kinds().filter(k => ['draw', 'review', 'final'].includes(k)), ['draw', 'review', 'final']);
+  assert.equal(w.kinds().lastIndexOf('brief') < w.kinds().findIndex(k => k === 'style' || k.startsWith('draw')), true);
+  assert.ok(w.calls.some(c => c.kind === 'brief' && /Your design brief is not whole: the reference board has no real reference/.test(c.prompt)));
+  assert.ok(w.db.openQuestion('D'));
 });
 
 for (const step of ['review', 'final']) {

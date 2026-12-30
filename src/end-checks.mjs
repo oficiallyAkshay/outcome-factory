@@ -21,7 +21,7 @@ import { keepDocument, textOf, inRunFolder } from './documents.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
 import { liveParts, liveDoes, DOES_BACK } from './live-check.mjs';
 import { keyless } from './stage.mjs';
-import { todayGaps, isDesign, designPath, designReview, auditStep, stalePictures, failedReviews, redrawOf } from './design-gate.mjs';
+import { todayGaps, isDesign, designPath, designReview, auditStep, stalePictures, failedReviews, redrawOf, briefFaults, boardFaults } from './design-gate.mjs';
 import { screensOf } from './design-fan.mjs';
 import { areaOf, areaGaps, touchedBy, requirementGaps } from './design-area.mjs';
 import { realFaults, REAL_BACK } from './design-real.mjs';
@@ -747,6 +747,14 @@ function drawnOnly(c) {
 
 // The brief of a change saves today's screen (its running page and a picture) before anything is drawn: one that lacks them goes back
 // to the brief once.
+// The brief and its reference board are read again only at the owner's question. A part that is missing is asked for here, while its own
+// session is open: found later, the whole design starts over (live, 2026-12-29: five drawn and passed screens went back to the brief).
+export const BRIEF_BACK = faults => `Your design brief is not whole: ${faults.join('; ')}. Send the whole RESULT line again, with all you named before and what is missing: "design":{"brief":{"rules":[...],"approved":[...],"platform":"..."},"board":[{"source":"<web address or file>","note":"<what it teaches>"}]}.`;
+async function briefWhole(c) {
+  if (!doneAgent(c) || !isDesign(c.runbook) || c.step.id !== 'brief') return GO;
+  const outputs = { brief: c.out }, faults = [...briefFaults(outputs), ...(designPath(outputs) === 'audit' ? [] : boardFaults(outputs))];
+  return faults.length ? back(`brief-whole:${c.run}:${c.sid}`, BRIEF_BACK(faults)) : GO;
+}
 export const TODAY_BACK = gaps => `The brief picks the path "change", so before anything is drawn it saves each screen to change as it runs today. Missing: ${gaps.join(', ')}. Open today's app. For each screen save its running page as .report/design/today/<screen id>/index.html, which opens alone and looks the same, and a picture beside it. Name both in "design.today" and send the whole RESULT line again.`;
 async function todayKept(c) {
   if (!doneAgent(c) || !isDesign(c.runbook) || c.step.id !== 'brief' || designPath({ brief: c.out }) !== 'change') return GO;
@@ -811,7 +819,7 @@ async function filedFor(c, findings) {
   });
 }
 
-export const END_CHECKS = [news, proof, notMerged, noChangeCommits, noPictureFiles, noRunFolderFiles, drawnKept, drawnStale, drawnReal, drawnOnly, todayKept, areaKept, requirementsKept, liveDoing, seenRead, seenBuild, readFindings, cutFinding, designFinding, noChange, heldList, auditOpen,
+export const END_CHECKS = [news, proof, notMerged, noChangeCommits, noPictureFiles, noRunFolderFiles, drawnKept, drawnStale, drawnReal, drawnOnly, todayKept, briefWhole, areaKept, requirementsKept, liveDoing, seenRead, seenBuild, readFindings, cutFinding, designFinding, noChange, heldList, auditOpen,
   gateFailBack, gateAgree, gateOwner, requiredAsk, requiredEnd, gateNoFindings, noFindingsNote, undoneBack, undoneKeep,
   filePlan, filingOwed, capOut, noPickFindings, pickedOnce, auditWhole, auditPosthog, auditRanked, questionShape, pickPictures, askPick, findingsBack, buildFindings];
 
