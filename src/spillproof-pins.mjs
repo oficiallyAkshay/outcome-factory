@@ -175,6 +175,8 @@ export async function watchPins(db, { kernel, pin = pinOne, limiter, log = m => 
     if (state === 'opened' || state === 'pending') continue;
     db.alarm({ key: pinAlarmKey(slug), text: `${slug}: ${state === 'missing' ? 'no Spillproof step in a workflow' : `its Spillproof step is behind ${rel.tag}${unmerged ? ` (its pin pull request did not merge: ${unmerged})` : ''}`}` });
   }
+  // An alarm that only says the GitHub limit stopped the step is stale once a pass has gone on: the limit passed by itself. (An alarm raised before the limit rule stays on the board until this clears it.)
+  for (const a of db.alarms()) if (a.key.startsWith('spillproof-pin:') && /could not be moved: .*rate limit/i.test(a.text ?? '')) db.clearAlarm(a.key);
   if (whole) for (const a of db.alarms()) if (a.key.startsWith('spillproof-pin:') && !seen.has(a.key.slice(15))) db.clearAlarm(a.key);
   return out;
 }
