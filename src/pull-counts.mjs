@@ -52,4 +52,4 @@ export function storePullCounts(db, repos, { prefix = 'of/', at = Date.now() } =
   db.kv('pullcounts', JSON.stringify({ opened: kept('opened'), merged: kept('merged'), ...(open.every(n => n !== null) && { open: open.reduce((a, n) => a + Number(n), 0) }) }));
 }
 
-export const storedPullCounts = db => JSON.parse(db.kv('pullcounts') ?? 'null');
+export const storedPullCounts = db => db.kvJson('pullcounts');
