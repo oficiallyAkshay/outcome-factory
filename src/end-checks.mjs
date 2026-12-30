@@ -773,7 +773,7 @@ async function briefWhole(c) {
   const area = path === 'audit' || held ? [] : areaGaps(outputs, screensOf(outputs));
   if (!today.length && !faults.length && !area.length) return GO;
   const asked = c.db.entries(c.ticket.id, 'instruction').filter(e => String(e.key).startsWith(`brief-whole:${c.run}:${c.sid}:`)).length;
-  const lost = today.length ? { otherwise: fatal(`today's app was not saved, so nothing can be drawn on it: ${today.join(', ')}`) } : {};
+  const lost = today.length ? { otherwise: fatal(`today's app was not saved, so nothing can be drawn on it: ${today.join(', ')}`, { faultCause: 'today-not-saved' }) } : {};
   const key = asked < BRIEF_ASKS ? setKey([...today, ...faults, ...area]) : 'last';
   return back(`brief-whole:${c.run}:${c.sid}:${key}`, [today.length && TODAY_BACK(today), faults.length && BRIEF_BACK(faults), area.length && AREA_BACK(area)].filter(Boolean).join('\n\n'), lost);
 }

@@ -158,3 +158,15 @@ test('requirementsKept: a review of named faults is not asked, the final and a d
   judged(dropped.db);
   assert.ok(entry('requirementsKept')(dropped.c).back);
 });
+
+test('briefWhole: the fault after the send-back carries its own cause, today-not-saved, and no question reaches the owner', async () => {
+  const { CODES } = await import('../src/fault-record.mjs');
+  const w = mk('brief', { path: 'change', brief: {}, screens: [{ id: 'outcomes', name: 'outcomes', what: 'shows outcomes', states: ['full'] }] });
+  assert.deepEqual(await walkEndChecks(w.c, [entry('briefWhole')]), { again: true });
+  const a = await walkEndChecks(w.c, [entry('briefWhole')]);
+  assert.equal(a.fail?.kind, 'fatal');
+  assert.equal(a.fail?.faultCause, 'today-not-saved');
+  assert.match(a.fail?.message ?? '', /nothing can be drawn on it: outcomes/);
+  assert.equal(CODES['today-not-saved'].engine, true);
+  assert.equal(a.ask, undefined);
+});
