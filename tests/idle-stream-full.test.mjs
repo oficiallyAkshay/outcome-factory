@@ -64,3 +64,14 @@ test('a run waiting for a slot beside a free place is recorded with a cause that
   assert.equal(log[0].cause, 'run-waits-for-slot');
   assert.match(log[0].line, /idleWaits/);
 });
+
+test('a ready ticket whose free place comes and goes for hours is counted once', () => {
+  const c = { t: 1_000_000 }, db = open(':memory:', { now: () => c.t });
+  mk(db, 'T-5');
+  const row = [{ ticket: 'T-5', places: ['remote'], rule: '1st in x, 1 slot', cause: 'not-picked', line: 'src/controller.mjs plan pass' }];
+  pass(db, c, row);
+  c.t += 2 * 3600_000; // the place was full for hours; no row
+  recordIdleWaits(db, { free: { remote: 0 }, ready: row, now: c.t });
+  pass(db, c, row);
+  assert.equal(idleWaitLog(db, { now: c.t }).length, 1);
+});

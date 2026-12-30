@@ -63,6 +63,10 @@ export function idleWaits(db, { free = {}, limitMs = IDLE_WAIT_MS, now = db.now(
   return runs.length ? { runs, ...(held.length && { held }), places: [...open, ...(hotHere ? [homeKey()] : [])].filter(p => used.has(p)), oldestMs: now - runs[0].since, ...(hotHere && used.has(homeKey()) && { hot: true }) } : { runs: [], places: [], oldestMs: 0, held };
 }
 
+// A ready ticket's wait began when its last run ended (0: it never ran): the same wait seen again after its free place came and went
+// is logged once, however long it lasts. A new wait follows a new run.
+const lastEnd = (db, ticket) => db.runsOf(ticket).reduce((m, r) => Math.max(m, Number(r.ended) || 0), 0);
+
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 export const idleText = ({ runs, places, oldestMs, hot }, free) => `${plural(runs.length, 'run')} wait for a slot while a slot is free, the oldest for ${plural(Math.floor(oldestMs / 60_000), 'minute')}: free slots on ${places.map(p => (isHome(p) && hot && !(free[p] > 0) ? 'this machine 1 above the heat limit' : `${wordOf(p)} ${free[p]}`)).join(', ')}.`;
 
@@ -90,7 +94,10 @@ export function recordIdleWaits(db, { free = {}, states = null, ready = [], limi
     if (places.length) add(`ticket:${t.ticket}`, t.ticket, null, now, places, t.rule ?? 'the ticket is ready and its turn has not come', t.cause ?? 'ready-not-started', t.line ?? 'src/controller.mjs start pass');
   }
   const passed = [];
-  for (const row of Object.values(rows)) if (!row.counted && now - row.since > limitMs) { row.counted = true; {
+  for (const row of Object.values(rows)) if (!row.counted && now - row.since > limitMs) { row.counted = true;
+    // A ready ticket (no run) is read here, once it passes the limit, not on each tick: the same stretch since its last run ended is logged once.
+    if (!row.run) { row.began = lastEnd(db, row.ticket); if ((db.kvJson(IDLE_WAITS) ?? []).some(w => w.ticket === row.ticket && !w.run && w.began === row.began)) continue; }
+    {
     // The record of one counted wait, kept on disk: the ticket, run and step, each place that could host it with its free slots and
     // state at that moment, how long it waited, its cause and the line of code that left it waiting.
     const slots = Object.fromEntries(Object.keys(free).map(p => [p, { free: Number(free[p]) || 0, state: states?.[p] ?? (Number(free[p]) > 0 ? 'free' : 'full'), couldHost: row.places.includes(p) }]));
