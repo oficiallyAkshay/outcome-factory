@@ -177,7 +177,9 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
     const give = () => { if (over) return; over = true; clearTimeout(cap); up.destroy(); if (!res.destroyed && !res.headersSent) { fellBack(route, why); otherwise(); } };
     const headers = Object.fromEntries(Object.entries(req.headers).filter(([k]) => !HOP.has(k) && k !== 'x-saved'));
     headers['x-saved'] = String(saved); // the newest save this front passed on: the reader never sends a kept sum older than it
-    const up = request({ socketPath: slot.socket, path: req.url, method: 'GET', headers, agent: readerAgent }, answer => {
+    let up;
+    // A kept socket that the reader closed while it idled resets at its first use: the read is asked once more on a new socket, and only a second fault sends it to the engine.
+    const ask = again => { up = request({ socketPath: slot.socket, path: req.url, method: 'GET', headers, agent: readerAgent }, answer => {
       const parts = [];
       answer.on('data', c => parts.push(c));
       answer.on('error', give);
@@ -193,10 +195,14 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
         res.end(body);
       });
     });
+    up.on('error', e => {
+      if (again && !over && e.code === 'ECONNRESET' && up.reusedSocket) return ask(false);
+      why = `the reader call failed: ${e.message}`; give();
+    });
+    up.end(); };
     const cap = setTimeout(give, readMs); cap.unref?.();
-    up.on('error', e => { why = `the reader call failed: ${e.message}`; give(); });
     res.on('close', () => { over = true; clearTimeout(cap); up.destroy(); });
-    up.end();
+    ask(true);
   };
 
   const refuse = (res, status, message) => {

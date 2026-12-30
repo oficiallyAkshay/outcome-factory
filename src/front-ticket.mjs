@@ -13,6 +13,7 @@ let db = null, server = null;
 try {
   db = open(file, { job: true, log: () => {} });
   server = createApi(db, { token, log: () => {}, ...given });
+  server.keepAliveTimeout = 120_000; // the front keeps its sockets to this thread: one that this side closed first would reset the next read
   server.once('error', e => parentPort.postMessage({ type: 'failed', error: e.message }));
   server.listen(socket, () => parentPort.postMessage({ type: 'up' }));
 } catch (e) { parentPort.postMessage({ type: 'failed', error: e.message }); }
