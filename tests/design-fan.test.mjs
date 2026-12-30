@@ -265,7 +265,19 @@ process.stdout.write(${JSON.stringify(`${DONE}\n`)});
   assert.match(got.prompt, /brings the folder \.report\/design back by itself/);
   assert.doesNotMatch(got.prompt, /Pictures and reports:/);
   assert.deepEqual(out.helpers, [{ id: 'style', state: 'done', ms: 5 }]);
+  // A redraw has no helpers, and its agent reads the same words: the machine brings the pictures back.
+  writeFileSync(runner, `import { readFileSync, writeFileSync } from 'node:fs';
+writeFileSync(${JSON.stringify(log)}, JSON.stringify({ args: process.argv.slice(2), prompt: readFileSync(0, 'utf8') }));
+process.stdout.write(${JSON.stringify(`${DONE}\n`)});
+`);
+  db.addEntry({ ticket: 'D', kind: 'note', key: 'design-fail:D#1:quiet:1', body: { text: 'x', direction: 'quiet', round: 1, faults: [{ screen: 'list', text: 'cut' }], screens: ['list'] } });
+  await agent.run({ db, run: 'D#1', runbook: RUNBOOK, step: DRAW, ticket: db.ticket('D'), outputs: outputs() });
+  const redraw = JSON.parse(readFileSync(log, 'utf8'));
+  assert.ok(!redraw.args.includes('--helpers'));
+  assert.match(redraw.prompt, /brings the folder \.report\/design back by itself/);
+  assert.doesNotMatch(redraw.prompt, /Pictures and reports:/);
 });
+
 
 test('the whole drawing goes to the next step: its stylesheet too, screened, and every screen folder', async () => {
   const { origin, dir } = clone();

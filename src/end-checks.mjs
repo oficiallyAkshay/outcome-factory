@@ -661,8 +661,11 @@ async function buildFindings(c) {
 }
 
 // The draw step of a design run names only pictures the engine can keep, read before any review runs: a missing one goes back to
-// the drawing at once, with no review and no failed round. Once for each set of missing files; the seal then refuses it as before.
+// the drawing at once, with no review and no failed round. Once for each set of missing files and twice at most for each round of drawing;
+// the seal then refuses it as before. The capture gives a changed screen a new folder name, so that part is no new set (live, 2026-12-29: one
+// design was drawn again more than twenty times in an hour).
 export const DRAWN_BACK = files => `design.pictures names files that are not kept: ${files.join(', ')}. Each must be a picture file (png, jpg, gif, webp or svg, at most 5 MB) that exists in your worktree under .report/design/, the only folder whose pictures come back from another machine; an HTML page is not kept, so save a picture of it. Save each one there, name its new path, then send the whole RESULT line again.`;
+const MISSING_TRIES = 2;
 async function drawnKept(c) {
   if (!drawing(c)) return GO;
   const design = c.out.design;
@@ -671,7 +674,11 @@ async function drawnKept(c) {
   if (!dir) return GO;
   const kept = named.map(p => [p, keep(c.db, dir, p)]);
   const gone = kept.filter(([, k]) => !k).map(([p]) => p);
-  if (gone.length) return back(`drawn-missing:${c.run}:${c.sid}:${setKey(gone)}`, DRAWN_BACK(gone));
+  if (gone.length) {
+    const at = `drawn-missing:${c.run}:${c.sid}:${failedReviews(c.db, c.run, c.ticket.id).length}:`;
+    if (c.db.entries(c.ticket.id, 'instruction').filter(e => e.key.startsWith(at)).length >= MISSING_TRIES) return GO;
+    return back(`${at}${setKey(gone.map(p => p.replace(/(\/shots\/[^/]+)-[0-9a-f]{12}\//, '$1/')))}`, DRAWN_BACK(gone));
+  }
   // What was drawn, by content: the next redraw and review read it to see which pictures and pages changed.
   c.out = { ...c.out, design: { ...design, hashes: Object.fromEntries(kept.map(([p, k]) => [p, k.hash])), pages: pageHashes(dir, screensOf(c.outputs)) } };
   return GO;

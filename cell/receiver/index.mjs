@@ -54,6 +54,8 @@ const STEP_READ_MS = 500;
 // The commit that brings pictures home, as the engine reads it (adapters/agent/remote.mjs).
 const PICTURES_MARK = 'of: pictures';
 const PICTURES_DIR = '.report/design';
+// The answer of a drawing: its RESULT line lists the pictures.
+const NAMES_PICTURES = /^\W*RESULT:.*"pictures"\s*:\s*\[\s*"/m;
 const GIT_MS = 120_000;
 // How often a running job's lent GitHub token is asked for again: Pool Shark gives the same one until 10 minutes before its end.
 const RENEW_MS = 5 * 60_000;
@@ -366,7 +368,7 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 		return createFan({ fan: body.fan, store: path.join(config.stateDir, 'fan'), cwd, start, signal, say: line => say(job, line), now });
 	}
 
-	// The pictures the helpers and the agent drew come home as one commit on the branch (the engine lifts it off), with no agent
+	// The pictures a drawing's helpers and agent made come home as one commit on the branch (the engine lifts it off), with no agent
 	// asked to: the job's finish pushes it. Every git here runs in the job's own environment, so its hooks stay on.
 	async function keepPictures(job, cwd, branch, jobGit) {
 		if (branch === 'main' || branch === 'master') return;
@@ -473,8 +475,9 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 					if (fan && answer.exitCode === 0) {
 						const rest = await fan.after(answer.result);
 						if (!rest.ok) Object.assign(answer, { exitCode: 1, reason: outOfTime ? timedOutWords : rest.reason });
-						else await keepPictures(job, cwd, body.branch, childEnv);
 					}
+					// A redraw has no helpers: its answer names the pictures it took (live, 2026-12-29: they stayed here, and the design was drawn again each time).
+					if (work && answer.exitCode === 0 && (fan || NAMES_PICTURES.test(answer.result))) await keepPictures(job, cwd, body.branch, childEnv);
 				}
 			} finally {
 				clearTimeout(clock);
