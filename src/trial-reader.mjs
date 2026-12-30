@@ -126,9 +126,11 @@ export async function serveCopy(file, lanes) {
 // The stamp of the moment an answer was made is no part of what it says.
 const norm = body => { try { const j = JSON.parse(body); if (j && !Array.isArray(j) && 'at' in j) delete j.at; return JSON.stringify(j); } catch { return body; } };
 
-// Every route, front against the engine, at the same change number; waits up to `wait` ms for the front's last ready answer to catch up.
+// Every route, front against the engine, at the same change number; waits up to `wait` ms for the front's last ready answer to catch up
+// (a limit only: it returns at once when every route agrees. The trial runs at the lowest priority, so on a busy machine, such as a CI
+// runner that runs other test files at the same time, the front can be some seconds behind; 10 s failed one route there now and then).
 // A tickets list is read page by page. Gives how many routes differ.
-export async function compare(s, wait = 10_000) {
+export async function compare(s, wait = 45_000) {
   const eng = { socketPath: s.sock }, fro = { host: '127.0.0.1', port: s.port };
   let differing = ROUTES;
   // The wait between looks grows (10 ms to 200 ms): a front that is a little behind is not read three times in 10 ms, which kept a
