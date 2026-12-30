@@ -120,9 +120,12 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
     helper.on('exit', () => { helper = null; ended(); });
   };
 
+  const dropReaderDir = () => { if (readerDir) try { rmSync(readerDir, { recursive: true, force: true }); } catch { /* gone already */ } };
   const startReader = () => {
     if (!db || !ticketReader) return;
     try { readerDir = mkdtempSync('/tmp/offt-'); readerSocket = join(readerDir, 's'); } catch (e) { log(`front ticket reader: ${e.message}`); return; }
+    // The folder of its socket goes with the process, however the front ends (a close, a signal, a test that never closes it).
+    process.once('exit', dropReaderDir);
     let plain = {};
     try { plain = JSON.parse(JSON.stringify(api)); } catch { /* an option the thread cannot take is left out: the engine's own answer stays the fallback */ }
     reader = new Worker(fileURLToPath(new URL('./front-ticket.mjs', import.meta.url)), { workerData: { db, token, socket: readerSocket, api: plain } });
@@ -307,7 +310,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
   server.close = cb => {
     clearInterval(sweep); clearInterval(probe); helper?.postMessage({ type: 'stop' });
     readerUp = false; reader?.postMessage({ type: 'stop' }); readerAgent.destroy();
-    const gone = Promise.all([helperGone, new Promise(ok => { if (!reader) return ok(); reader.once('exit', ok); })]).then(() => { if (readerDir) rmSync(readerDir, { recursive: true, force: true }); });
+    const gone = Promise.all([helperGone, new Promise(ok => { if (!reader) return ok(); reader.once('exit', ok); })]).then(() => { dropReaderDir(); process.removeListener('exit', dropReaderDir); });
     return close(e => { gone.then(() => cb?.(e)); });
   };
   return server;
