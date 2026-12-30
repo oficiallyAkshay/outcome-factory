@@ -369,6 +369,16 @@ function animations() {
 // ---- One page.
 
 // Loads one screen in one state at one width, in a browser context of its own; `deep` adds focus, hover and motion.
+// The height the main scroll panel hides: of the panels that fill at least half the window each way, the one that hides most.
+function hiddenBelow(H) {
+	const W = innerWidth;
+	return Math.max(0, ...[...document.querySelectorAll('body, body *')].map(e => {
+		const gap = e.scrollHeight - e.clientHeight;
+		if (gap < 2 || e.clientWidth < W / 2 || e.clientHeight < H / 2) return 0;
+		return /auto|scroll/.test(getComputedStyle(e).overflowY) ? gap : 0;
+	}));
+}
+
 async function page(browser, origin, job, opened) {
 	const { id, state, width, deep } = job;
 	const { send, sessions } = browser;
@@ -425,9 +435,21 @@ async function page(browser, origin, job, opened) {
 		await run(still);
 		await run(tools);
 		const facts = await run(measure, width, LIST_MAX, TEXT_MAX);
+		// An app that scrolls in a panel, not in the page, reports one window of height: the window grows until the panel hides nothing.
+		const size = h => call('Emulation.setDeviceMetricsOverride', { width, height: h, deviceScaleFactor: 1, mobile: phone });
+		let tall = height;
+		for (let left = await run(hiddenBelow, height), i = 0; left > 0 && tall < CUT_HEIGHT && i < 4; i++) {
+			const next = Math.min(CUT_HEIGHT, tall + left);
+			await size(next);
+			await run(settle);
+			const now = await run(hiddenBelow, height);
+			if (now >= left) { await size(tall); await run(settle); break; } // a panel of a fixed height: a taller window shows no more
+			[tall, left] = [next, now];
+		}
 		const { cssContentSize } = await call('Page.getLayoutMetrics');
-		const full = Math.max(height, Math.ceil(cssContentSize.height));
+		const full = Math.max(tall, Math.ceil(cssContentSize.height));
 		const shot = await call('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true, clip: { x: 0, y: 0, width, height: Math.min(full, CUT_HEIGHT), scale: 1 } });
+		if (tall !== height) { await size(height); await run(settle); }
 		for (const [url, directive] of await run(() => window.__blocked)) seen.externalRequests.push(`blocked ${url.slice(0, 200) || directive}`);
 		listening = false;
 		// Events come in no fixed order: each list is sorted, and a repeat is counted.
