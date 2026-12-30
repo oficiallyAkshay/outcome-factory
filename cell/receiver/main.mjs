@@ -63,7 +63,6 @@ export async function keepBrowserOf(env, log) {
 export function watchParent({ ppid, onGone, pollMs = 1000 }) {
 	const first = ppid();
 	const timer = setInterval(() => { if (ppid() !== first) { clearInterval(timer); onGone(); } }, pollMs);
-	timer.unref();
 	return timer;
 }
 
@@ -74,14 +73,14 @@ export function watchParent({ ppid, onGone, pollMs = 1000 }) {
  */
 export function handleStops({ service, machine, proc = process, ppid = () => process.ppid, pollMs = 1000 }) {
 	return new Promise(resolve => {
-		let signals = 0, handed = false;
-		const hand = () => { if (!handed) { handed = true; service.retire().then(resolve); } };
+		let signals = 0, handed = false, watch = null;
+		const hand = () => { clearInterval(watch); if (!handed) { handed = true; service.retire().then(resolve); } };
 		const stop = () => { if (signals++) service.stopAll(); else if (machine) hand(); else service.drain().then(resolve); };
 		proc.on('SIGUSR2', hand);
 		proc.on('SIGTERM', stop);
 		proc.on('SIGINT', stop);
 		// Its launcher is gone (ended, or killed with no signal to pass on): hand over all the same, or the port stays taken.
-		if (machine) watchParent({ ppid, onGone: hand, pollMs });
+		if (machine) watch = watchParent({ ppid, onGone: hand, pollMs });
 	});
 }
 
