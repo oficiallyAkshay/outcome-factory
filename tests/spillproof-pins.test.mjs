@@ -389,3 +389,22 @@ test('a spent limit while reading the release still clears a pin alarm that only
   await watchPins(db, { kernel, pin: async () => 'current', log: () => {} });
   assert.deepEqual(cleared, ['spillproof-pin:o/a']);
 });
+
+test('an old pin pull request whose check failed on a branch behind the default branch is updated, not run again', async () => {
+  const run = async behind => {
+    const f = fake({ 'ci.yml': wf(OLD) }, { prs: [{ number: 6, created_at: new Date(Date.now() - 3 * 3_600_000).toISOString() }] }); const inner = f.kernel.gh;
+    f.kernel.gh = async args => {
+      if (args[0] === 'pr' && args[1] === 'view') return JSON.stringify({ mergeStateStatus: 'BLOCKED' });
+      if (args[0] === 'api' && /\/compare\/main\.\.\.spillproof-v9\.9\.9/.test(args[1])) return JSON.stringify({ status: 'diverged', behind_by: behind });
+      if (args[0] === 'api' && /\/actions\/runs\?branch=/.test(args[1])) return JSON.stringify({ workflow_runs: [{ id: 55, conclusion: 'failure', run_attempt: 1 }] });
+      return inner(args);
+    };
+    const seen = []; const state = await pinOne('o/R', rel, f.kernel, undefined, r => seen.push(r));
+    return { f, seen, state };
+  };
+  let r = await run(23);
+  assert.ok(r.f.calls.some(a => a[0] === 'pr' && a[1] === 'update-branch' && a[2] === '6'));
+  assert.ok(!r.f.calls.some(a => a[1] === 'rerun')); assert.equal(r.seen.length, 0); assert.equal(r.state, 'pending');
+  r = await run(0);
+  assert.ok(!r.f.calls.some(a => a[1] === 'update-branch')); assert.ok(r.f.calls.some(a => a[1] === 'rerun' && a[2] === '55'));
+});

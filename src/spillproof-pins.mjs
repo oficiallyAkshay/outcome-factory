@@ -103,6 +103,11 @@ export async function pinOne(slug, rel, kernel, limiter, fail = () => {}) {
         // The attempt number is not a field of `gh run list`: the Actions API gives it as run_attempt (a refused field once hid every rerun behind the catch).
         const runs = await gh(['api', `repos/${slug}/actions/runs?branch=${encodeURIComponent(branch)}&per_page=20`]).then(r => JSON.parse(r)?.workflow_runs, () => []);
         const all = (Array.isArray(runs) ? runs : []).filter(x => ['failure', 'cancelled', 'timed_out', 'startup_failure', 'action_required'].includes(x.conclusion) && Number.isInteger(x.id));
+        // A rerun runs the merge commit of the first attempt, so it keeps the test code of the day the pull request opened: a flaky test fixed on the default branch since
+        // then fails every attempt again (a load test, fixed hours after the pin pull request opened, failed all three attempts of three pin pull requests).
+        // A pull request with a failed check whose branch is behind the default branch is brought up to date instead: its checks start new on today's code, and no attempt is spent.
+        const behind = all.length ? await gh(['api', `repos/${slug}/compare/${encodeURIComponent(base)}...${encodeURIComponent(branch)}`]).then(r => Number(JSON.parse(r)?.behind_by) || 0, () => 0) : 0;
+        if (behind > 0 && await act(['pr', 'update-branch', n, '-R', slug])) return 'pending';
         // A rerun that dies at "Set up job" again (an action that cannot be downloaded) leaves the pull request blocked for good: no check ever ran on it, and a rerun cannot change that.
         // Such a pull request is closed with its branch, so the next pass opens a fresh one whose checks start new.
         const jobsOf = async x => (await gh(['api', `repos/${slug}/actions/runs/${x.id}/jobs`]).then(r => JSON.parse(r)?.jobs, () => []) ?? []);
