@@ -79,10 +79,10 @@ export function recordIdleWaits(db, { free = {}, states = null, ready = [], limi
   const add = (key, ticket, run, since, places, rule, cause, line, step = null) => {
     // A counted row that dropped out (its free places changed) and returned within the grace is the same wait, keyed by its first time seen.
     const back = seen[key] && now - seen[key].at < IDLE_GRACE_MS ? seen[key] : null;
-    const was = old[key] ?? (back && { since: back.since, counted: true }), began = run ? Number(db.kv(`${SLOT_WAIT}${run}`) ?? NaN) : lastEnd(db, ticket);
+    const was = old[key] ?? (back && { since: back.since, counted: true }), began = run ? Number(db.kv(`${SLOT_WAIT}${run}`) ?? NaN) : NaN;
     // A run is logged once for each wait, keyed by the run and the time it began to wait: a row that drops out when the free places
     // change and comes back is the same wait.
-    const logged = Number.isFinite(began) && (db.kvJson(IDLE_WAITS) ?? []).some(w => w.ticket === ticket && (w.run ?? null) === (run ?? null) && w.began === began);
+    const logged = Number.isFinite(began) && (db.kvJson(IDLE_WAITS) ?? []).some(w => w.run === run && w.began === began);
     rows[key] = { ticket, run, step, since: was?.since ?? since, places, rule, cause, line, counted: (was?.counted ?? false) || logged, ...(Number.isFinite(began) && { began }) };
   };
   const waitingRuns = new Set(db.runsIn('waiting').map(r => r.ticket)); // a ticket with a waiting run is that run's wait, never a second one
@@ -94,7 +94,10 @@ export function recordIdleWaits(db, { free = {}, states = null, ready = [], limi
     if (places.length) add(`ticket:${t.ticket}`, t.ticket, null, now, places, t.rule ?? 'the ticket is ready and its turn has not come', t.cause ?? 'ready-not-started', t.line ?? 'src/controller.mjs start pass');
   }
   const passed = [];
-  for (const row of Object.values(rows)) if (!row.counted && now - row.since > limitMs) { row.counted = true; {
+  for (const row of Object.values(rows)) if (!row.counted && now - row.since > limitMs) { row.counted = true;
+    // A ready ticket (no run) is read here, once it passes the limit, not on each tick: the same stretch since its last run ended is logged once.
+    if (!row.run) { row.began = lastEnd(db, row.ticket); if ((db.kvJson(IDLE_WAITS) ?? []).some(w => w.ticket === row.ticket && !w.run && w.began === row.began)) continue; }
+    {
     // The record of one counted wait, kept on disk: the ticket, run and step, each place that could host it with its free slots and
     // state at that moment, how long it waited, its cause and the line of code that left it waiting.
     const slots = Object.fromEntries(Object.keys(free).map(p => [p, { free: Number(free[p]) || 0, state: states?.[p] ?? (Number(free[p]) > 0 ? 'free' : 'full'), couldHost: row.places.includes(p) }]));
