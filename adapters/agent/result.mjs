@@ -237,6 +237,11 @@ function readAt(lines, at, end, build = false) {
   // (numbered from 1, in order). A build still sends a text back: its state is a decision.
   if (!build && Array.isArray(kept.leftOut)) kept.leftOut = kept.leftOut.map(e => typeof e === 'string' && e.trim() ? { part: e.trim(), state: 'own' } : e);
   if (Array.isArray(kept.met)) kept.met = kept.met.map((e, i) => typeof e === 'string' && e.trim() ? { line: i + 1, evidence: e.trim() } : e);
+  // A line number given as a text ("1", "Line 2", "3."): the number in it is the line. A run was stopped by "$.met[0].line: expected integer,
+  // got string" after every resend. A text with no number stays, and the check names it.
+  const lineNo = e => { if (e && typeof e === 'object' && typeof e.line === 'string') { const m = /^\D{0,8}(\d+)\D{0,2}$/.exec(e.line.trim()); if (m) return { ...e, line: Number(m[1]) }; } return e; };
+  if (Array.isArray(kept.met)) kept.met = kept.met.map(lineNo);
+  if (Array.isArray(kept.leftOut)) kept.leftOut = kept.leftOut.map(lineNo);
   // A dropped finding named by its "title" (as the audit check itself reads it) or given as a bare text is that finding's key: a design audit was
   // stopped by "$.dropped[0].key: missing" after every resend. A missing reason is then named by the audit check in its own words.
   if (Array.isArray(kept.dropped)) kept.dropped = kept.dropped.map(d => typeof d === 'string' && d.trim() ? { key: d.trim(), reason: '' }
