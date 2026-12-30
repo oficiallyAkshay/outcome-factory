@@ -192,7 +192,7 @@ export const UPDATE_SENT = 'sheets:update'; // kv (json): the update jobs sent f
 export const UPDATE_AGAIN_MS = 60 * 60_000; // the wait after the first job; it doubles with each job that did not take, up to UPDATE_AGAIN_MAX_MS
 export const UPDATE_AGAIN_MAX_MS = 24 * 60 * 60_000;
 export const updateWait = n => Math.min(UPDATE_AGAIN_MS * 2 ** Math.max(0, n - 1), UPDATE_AGAIN_MAX_MS);
-const lastJob = db => { try { const j = JSON.parse(db.kv(UPDATE_SENT)); return j && typeof j === 'object' && Number.isFinite(j.at) ? j : null; } catch { return null; } };
+const lastJob = db => { try { const j = db.kvJson(UPDATE_SENT); return j && typeof j === 'object' && Number.isFinite(j.at) ? j : null; } catch { return null; } };
 export const handKey = `sheet-update:${OTHER}`;
 export const COMMANDS = ['node cell/mac.mjs update --root <folder>', 'node cell/mac.mjs status --root <folder>', 'node cell/client.mjs --at <address> --keychain <service>:<account> sheet'];
 // The job starts in a checkout of the home repository, so it names the one that holds the receiver.
