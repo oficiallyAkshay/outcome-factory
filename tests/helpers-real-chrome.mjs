@@ -20,9 +20,9 @@ export function chromeFor() {
   return null;
 }
 
-export async function startChrome(chrome, port) {
+export async function startChrome(chrome, port, extra = []) {
   const dir = mkdtempSync(join(tmpdir(), 'of-real-chrome-'));
-  const child = spawn(chrome, ['--headless=new', '--no-startup-window', `--remote-debugging-port=${port}`, `--user-data-dir=${dir}`, '--no-first-run', '--disable-gpu'], { stdio: 'ignore' });
+  const child = spawn(chrome, ['--headless=new', '--no-startup-window', `--remote-debugging-port=${port}`, `--user-data-dir=${dir}`, '--no-first-run', '--disable-gpu', ...extra], { stdio: 'ignore' });
   // A loaded runner can take longer than 10 seconds to start Chrome: wait up to 60, and fail here with the reason, never later with "fetch failed".
   let ready = false;
   for (let i = 0; i < 600 && !ready; i++) {

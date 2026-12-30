@@ -2,7 +2,8 @@
 // driver and the real keeper. Skipped where no Chrome for Testing is installed. Made-up values only.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, execFileSync } from 'node:child_process';
+import { createServer as createTlsServer } from 'node:https';
 import { createServer } from 'node:http';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -160,4 +161,51 @@ test('a page that redirects at once does not end the real browser', real, async 
     assert.equal((await keeperOrder(keeper, 'guard')).fault, null);
     assert.ok((await fetch(`${c.http}/json/version`)).ok, 'the browser stays up');
   } finally { fast.closeAllConnections?.(); fast.close(); s.close(); await keeper.stop(); await c.stop(); }
+});
+
+// A live host holds its posts (the keeper's write block). Google's account chooser and consent are posts, as is an answer an app takes as a
+// post: a made-up certificate and names that this Chrome alone sends to 127.0.0.1 stand for them. No other name resolves.
+test('real Chrome: the posts of the Google chooser, the consent and the app\'s own sign-in go out during the sign-in, and never before or after it', real, async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-google-posts-'));
+  const [key, cert] = [join(dir, 'key.pem'), join(dir, 'cert.pem')];
+  execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', key, '-out', cert, '-days', '1', '-subj', '/CN=stand-in'], { stdio: 'ignore' });
+  const posts = [];
+  let at = '';
+  const server = createTlsServer({ key: readFileSync(key), cert: readFileSync(cert) }, (req, res) => {
+    const host = String(req.headers.host).split(':')[0], path = req.url.split('?')[0];
+    if (req.method === 'POST') posts.push(`${host}${path}`);
+    const page = html => { res.writeHead(200, { 'content-type': 'text/html' }); res.end(`<!doctype html><body>${html}</body>`); };
+    const move = (to, head = {}) => { res.writeHead(303, { location: to, ...head }); res.end(); };
+    const form = (action, inner) => `<form method="post" action="${action}">${inner}</form>`;
+    if (host === 'accounts.google.com') {
+      if (path === '/chooser') return req.method === 'POST' ? move('/consent') : page(`Choose an account ${form('/chooser', '<button data-identifier="person-0">person-0</button>')}`);
+      if (path === '/consent') return req.method === 'POST' ? move(`${at}/callback`) : page(`shop wants to access your Google Account<ul><li>See your primary Google Account email address</li></ul>${form('/consent', '<button>Continue</button>')}`);
+    }
+    if (path === '/session') return move('/home', { 'set-cookie': 'in=1; Path=/; Secure' });
+    if (path === '/callback') return page(`${form('/session', '')}<script>document.forms[0].submit()</script>`);
+    if (/(?:^|; )in=1/.test(req.headers.cookie ?? '')) return page('hello APP-IN');
+    page(`Sign in <button onclick="location.href='https://accounts.google.com:${server.address().port}/chooser'">Sign in with Google</button>`);
+  });
+  await new Promise(ok => server.listen(0, '127.0.0.1', ok));
+  at = `https://shop.example:${server.address().port}`;
+  const c = await startChrome(chrome, port++, ['--ignore-certificate-errors', '--host-resolver-rules=MAP accounts.google.com 127.0.0.1, MAP shop.example 127.0.0.1, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1']);
+  const ws = (await (await fetch(`${c.http}/json/version`)).json()).webSocketDebuggerUrl;
+  const keeper = await startKeeper({ ws, http: c.http });
+  t.after(async () => { await keeper.stop(); await c.stop(); server.closeAllConnections(); server.close(); rmSync(dir, { recursive: true, force: true }); });
+  const app = { address: `${at}/`, signedIn: 'APP-IN' };
+  const r = await browserGoogle({ profileDir: join(dir, 'profile'), apps: { shop: app } }, 'shop', {
+    stateDir: dir, start: async () => ({ ok: true, cdpUrl: c.http }), keeper: async () => keeper, order: keeperOrder,
+    read: async () => [{ name: 'SID', value: 'made-up', domain: '.google.com', path: '/', secure: true, expires: Math.floor(Date.now() / 1000) + 600 }],
+  });
+  assert.deepEqual(r, { ok: true }, `posts seen: ${posts.join(', ')}`);
+  assert.deepEqual(posts, ['accounts.google.com/chooser', 'accounts.google.com/consent', 'shop.example/session']);
+  // Closed again: a tab of the engine may post no more.
+  posts.length = 0;
+  const tab = await tabDriver(c.http, { address: 'https://accounts.google.com/', hosts: ['shop.example'] }, { ms: 30_000 });
+  await tab.driver.open(`https://accounts.google.com:${server.address().port}/chooser`);
+  await tab.driver.press('account', 'person-0');
+  await tab.driver.wait(800);
+  assert.match((await tab.driver.snapshot()).text, /refused/);
+  await tab.close();
+  assert.deepEqual(posts, []);
 });

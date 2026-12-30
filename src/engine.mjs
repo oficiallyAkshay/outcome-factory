@@ -30,6 +30,7 @@ import { PRESETS } from '../adapters/agent/presets.mjs';
 import { privateWords, screenText, screenDiff, refusal, generalize, pictureFolders, refusalLines, protectedOnly, approvalKey } from './screen.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
 import { mask, scrub, secretReaderOf, onLimit, onConnectFault, connectFaults } from './secrets.mjs';
+import { useVaults } from './sign-in-live.mjs';
 import { railwayCells } from '../adapters/agent/railway.mjs';
 import { runTree } from '../adapters/exec.mjs';
 import { restoreLookClocks } from './watch.mjs';
@@ -119,6 +120,8 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts, kernel, job
   const burst = burstOf(a.agent?.burst);
   onConnectFault(x => db?.alarm?.(x)); // one alarm that names 1Password Connect when it cannot be read (src/secrets.mjs)
   onLimit(x => db?.alarm?.(x)); // one alarm when 1Password's read limit is used up (src/secrets.mjs)
+  // The sign-in of an app reads its 1Password item with the engine's own reader (src/sign-in-live.mjs vaultLogin).
+  useVaults(secretReaderOf({ connect: a.agent?.connect, run: runTree, by: 'sign-in' }), a.agent?.secretVaults ?? []);
   const designJob = designJobFor(a.tracker, cfg.runbooks); // a look ticket takes the design job when the install holds its runbook
   const adapters = {
     tracker: trackerOf(a.tracker?.kind)?.make({ ...a.tracker, ...(a.agent?.designSkill && { designSkill: a.agent.designSkill }) }, { scope: a.repos ? { repos: names, repoInfo: repoMap } : {}, limiter: db && writeLimiter(db), designJob })

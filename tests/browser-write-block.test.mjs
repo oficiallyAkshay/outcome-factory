@@ -310,3 +310,9 @@ test('the keeper plants one change on each route in turn and the guard stops eve
     assert.equal((await keeperOrder(k, 'guard')).fault, null);
   } finally { await k.stop(); }
 });
+
+test('a change whose count cannot be read does not go out', () => {
+  const got = decide({ method: 'POST', url: 'https://shop.example.com/orders/5/note' }, { ...base, used: () => null });
+  assert.equal(got.allow, false);
+  assert.match(got.why, /cannot be read/);
+});

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createCipheriv, createHash, pbkdf2Sync } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { readCookies, setCookies, importCookies, importState, decryptValue } from '../src/cookie-import.mjs';
+import { readCookies, setCookies, importCookies, importState, keychainAnswered, decryptValue } from '../src/cookie-import.mjs';
 
 const KEY_PASSWORD = ['made', 'up', 'password'].join('-');
 const aesKey = pbkdf2Sync(KEY_PASSWORD, 'saltysalt', 1003, 16, 'sha1');
@@ -122,6 +122,27 @@ test('a refused key writes ok:false prompt:true, loads nothing, and does not thr
     let calls = 0;
     const again = await importCookies({ profileDir: t.root, keyProvider: async () => { calls++; return KEY_PASSWORD; }, relay, only: ['example.com'], stateDir, now: () => 5 + 60_000 });
     assert.equal(calls, 0); assert.equal(again.ok, false);
+  } finally { t.done(); }
+});
+
+test('a held import writes no new line, so the hour runs from the refusal; an answer lifts the hold once', async () => {
+  const t = setup();
+  try {
+    makeProfile(t.root, [{ host: '.example.com', name: 'sid', enc: encrypt('.example.com', 'v') }]);
+    const stateDir = join(t.root, 'state'); mkdirSync(stateDir);
+    let calls = 0;
+    const at = time => importCookies({ profileDir: t.root, keyProvider: async () => { calls++; throw Object.assign(new Error('denied'), { refused: true }); }, relay: fakeRelay(), only: ['example.com'], stateDir, now: () => time });
+    const lines = () => readFileSync(join(stateDir, 'browser-imports.jsonl'), 'utf8').trim().split('\n').length;
+    await at(5);
+    assert.equal((await at(1_800_000)).prompt, true);
+    assert.deepEqual([calls, lines(), importState(stateDir).at], [1, 1, 5]);
+    await at(5 + 3_600_001);
+    assert.equal(calls, 2, 'an hour after the refusal the keychain is asked again');
+    keychainAnswered(stateDir);
+    await at(5 + 3_600_002);
+    assert.equal(calls, 3, 'the answer lifts the hold');
+    await at(5 + 3_600_003);
+    assert.equal(calls, 3, 'once');
   } finally { t.done(); }
 });
 

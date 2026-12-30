@@ -10,7 +10,7 @@ import { sleep } from './time.mjs';
 export const GOOGLE_HOST = 'accounts.google.com';
 export const OK_PERMISSION = /email|personal info|\bname\b|profile|openid/i;
 export const WIDER_PERMISSION = /contacts|calendar|drive|gmail|files|manage|delete|send|photos|youtube|admin|location|phone|birthday|read.*(?:mail|messages)/i;
-const CAPTCHA = /captcha|not a robot|unusual traffic|prove you.re human/i;
+export const CAPTCHA = /captcha|not a robot|unusual traffic|prove you.re human/i;
 const CODE = /verification code|2-step|two-factor|enter (?:the|your) code|one-time/i;
 
 // What a Google page is: 'password' | 'captcha' | 'code' | 'chooser' | 'consent' | 'signed-out' | 'other'.
@@ -43,6 +43,16 @@ export async function signInWithGoogle(o = {}) {
   }
 }
 
+// The page after each wait, until it shows the signed-in mark (then { in: true }) or `steps` pages were read.
+export async function* pagesOf({ driver, signedIn, steps, waitMs }) {
+  for (let i = 0; i < steps; i++) {
+    await driver.wait(waitMs);
+    const snap = await driver.snapshot();
+    if (await signedIn(snap)) { yield { in: true }; return; }
+    yield { snap };
+  }
+}
+
 async function flow({ app, settings = {}, driver, google, signedIn, steps = 8, waitMs = 500 }) {
   try {
     await google.load();
@@ -50,10 +60,8 @@ async function flow({ app, settings = {}, driver, google, signedIn, steps = 8, w
     let last = null; const pressed = [];
     if (!await driver.press('google')) return { ok: false, why: 'none', reason: `${app} has no Sign in with Google on its sign-in page` };
     pressed.push('google');
-    for (let i = 0; i < steps; i++) {
-      await driver.wait(waitMs);
-      const snap = await driver.snapshot();
-      if (await signedIn(snap)) return { ok: true };
+    for await (const { snap, in: done } of pagesOf({ driver, signedIn, steps, waitMs })) {
+      if (done) return { ok: true };
       let host = ''; try { host = new URL(snap.url).hostname; } catch { /* about:blank */ }
       if (host !== GOOGLE_HOST) { last = pressed.length > 1 ? 'returned to the app signed out' : 'is still on the app\'s own page'; continue; } // the sign-in goes on or it times out below
       const kind = kindOfPage(snap);
@@ -73,7 +81,7 @@ async function flow({ app, settings = {}, driver, google, signedIn, steps = 8, w
     }
     return { ok: false, why: 'failed', reason: `${app} did not show its signed-in mark after the Google sign-in (${last ?? 'no page was read'}; pressed: ${pressed.join(', ')})` };
   } catch (e) {
-    if (e?.googleOut) return { ok: false, why: 'google-signed-out', reason: 'this Mac is signed out of Google' };
+    if (e?.googleOut) return { ok: false, why: 'google-signed-out', reason: e.reason ?? 'this Mac is signed out of Google' };
     return { ok: false, why: 'failed', reason: String(e?.message ?? e).slice(0, 160) };
   }
 }
