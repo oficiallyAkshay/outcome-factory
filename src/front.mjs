@@ -289,8 +289,9 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
         if (req.method === 'GET' && owner && one && slots.some(x => x.up) && !(!proxied && kept.get(req.url)?.change >= saved && !kept.get(req.url).body.includes('"preview"'))) return void viaReader(req, res, later ?? (() => keptRead(req, res, req.url, true)), 'reader', true);
         // The slow reads: the reader thread answers whenever it is up; the kept answer or the engine only when it is not or did not.
         if (req.method === 'GET' && owner && slots.some(x => x.up) && READER_LISTS.test(p)) return void viaReader(req, res, later ?? (() => keptRead(req, res, req.url, false)), 'reader');
-        // The ticket list: the front's ready copy when it holds one (a read with no proxy only); otherwise, and for a request through a proxy, the reader thread.
-        if (req.method === 'GET' && owner && p === '/api/tickets' && slots.some(x => x.up) && (proxied || !kept.has(req.url))) return void viaReader(req, res, later ?? (() => keptRead(req, res, req.url, false)), 'reader');
+        // The ticket list through a proxy: the reader thread (the front's copy was made for a read with no proxy, and its headers are that read's).
+        // A read with no proxy keeps the front's ready copy: a page the front does not hold yet is kept from the engine, never worked out by the reader each time.
+        if (req.method === 'GET' && owner && p === '/api/tickets' && proxied && slots.some(x => x.up)) return void viaReader(req, res, later, 'reader');
         if (req.method === 'GET' && owner && !proxied && (KEPT.test(p) || one)) return void keptRead(req, res, req.url, one);
         if (req.method !== 'GET' && req.method !== 'HEAD') {
           // The engine is away: a save gets the answer at once, so the window can hold it and send it again.
