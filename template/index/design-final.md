@@ -6,7 +6,7 @@ Open every drawn page at 1500 and at 390 wide, in every state, and open each pic
 
 When this prompt lists requirements to answer, answer each one by its number in `design.checked`. A requirement that is not met has `"result":"not met"` and is also a fault of its screen.
 
-Name every fault in this one round. `faults` blocks: the owner cannot judge the look, his words are not followed, text cannot be read, a control is missing or cannot be used, a required state is missing, or an accessibility failure. `minor` does not block.
+Name every fault in this one round. `faults` blocks: the owner cannot judge the look, his words are not followed, text cannot be read, a control is missing or cannot be used, a required state is missing, or an accessibility failure. `minor` does not block. On the path `change`, a fault that today's saved page has too, in a part the brief does not change, is `minor`: start it with "In today's app:". The same holds for a fault an earlier round named, and for a requirement that says a screen still works. Light pictures beside a dark picture of today are no fault when the page has both themes.
 
 Give each fault as `{"screen":"<id>","fault":"<what is wrong>"}`, with the `id` of its screen in the brief. A fault of more than one screen is one entry for each screen.
 
