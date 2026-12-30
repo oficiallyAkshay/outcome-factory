@@ -188,8 +188,11 @@ export async function askSheets(db, ctx, ask) {
 // ask after the job (a cycle later) is still stale, it raises one alarm, the hand step: the commands of the cell guide section "Set up a
 // Mac with the five things" and each thing the sheet lacks, and sends the job again each hour while the sheet stays stale: one failed job
 // must not keep that Mac on an old receiver. A current sheet clears both.
-export const UPDATE_SENT = 'sheets:update'; // kv: the time (ms) of the update job last sent
-export const UPDATE_AGAIN_MS = 60 * 60_000;
+export const UPDATE_SENT = 'sheets:update'; // kv (json): the update jobs sent for the build now needed: { at, n, need, answer }
+export const UPDATE_AGAIN_MS = 60 * 60_000; // the wait after the first job; it doubles with each job that did not take, up to UPDATE_AGAIN_MAX_MS
+export const UPDATE_AGAIN_MAX_MS = 24 * 60 * 60_000;
+export const updateWait = n => Math.min(UPDATE_AGAIN_MS * 2 ** Math.max(0, n - 1), UPDATE_AGAIN_MAX_MS);
+const lastJob = db => { try { const j = JSON.parse(db.kv(UPDATE_SENT)); return j && typeof j === 'object' && Number.isFinite(j.at) ? j : null; } catch { return null; } };
 export const handKey = `sheet-update:${OTHER}`;
 export const COMMANDS = ['node cell/mac.mjs update --root <folder>', 'node cell/mac.mjs status --root <folder>', 'node cell/client.mjs --at <address> --keychain <service>:<account> sheet'];
 // The job starts in a checkout of the home repository, so it names the one that holds the receiver.
@@ -198,16 +201,23 @@ const lacksOf = sheet => Object.entries(sheet.lacks ?? {}).map(([k, v]) => `${k}
 export async function updateStale(db, ctx) {
   const r = lastSent(db, OTHER), sheet = r ? JSON.parse(r.body) : null;
   if (!sheet || !staleBuild(sheet.build)) { db.kvDelete?.(UPDATE_SENT); db.clearAlarm?.(handKey); return; }
-  const sent = Number(db.kv(UPDATE_SENT)), again = !!sent && db.now() - sent >= UPDATE_AGAIN_MS;
-  if (sent && db.now() - sent < ASK_EVERY_MS) return; // the job was sent lately: give the receiver its cycle
-  let why = sent ? 'it was still stale after an update job' : null;
-  if (!sent || again) {
+  const job = lastJob(db), now = db.now(), newer = !!job && job.need !== MIN_BUILD;
+  const lately = !!job && !newer && now - job.at < ASK_EVERY_MS; // the job was sent lately: give the receiver its cycle
+  const due = !job || newer || now - job.at >= updateWait(job.n);
+  let why = job ? `it was still stale after ${job.n === 1 ? 'an update job' : `${job.n} update jobs`}${job.answer ? `; the last job answered: ${job.answer}` : ''}` : null;
+  if (due) {
     if (typeof ctx.update !== 'function') why = 'the engine has no job runner to send the update through';
-    else try { await ctx.update(UPDATE_JOB); db.kv(UPDATE_SENT, String(db.now())); db.kv(ASK_NOW, '1'); return; } catch (e) { why = `the update job did not run: ${String(e?.message ?? e).slice(0, 150)}`; }
-  }
-  if (db.alarmed(handKey).count) return;
+    else try {
+      const out = await ctx.update(UPDATE_JOB), answer = String(out ?? '').trim().slice(-300);
+      db.kv(UPDATE_SENT, JSON.stringify({ at: now, n: newer || !job ? 1 : job.n + 1, need: MIN_BUILD, answer }));
+      db.kv(ASK_NOW, '1'); return;
+    } catch (e) { why = `the update job did not run: ${String(e?.message ?? e).slice(0, 150)}`; }
+  } else if (!why) return;
+  if (lately && !db.alarmed(handKey).count) return;
   const lacks = lacksOf(sheet);
-  db.alarm({ key: handKey, text: `The other Mac's sheet is stale (build ${sheet.build}) and ${why}. Do these on that Mac, from a current checkout, as the cell guide section "Set up a Mac with the five things" says: ${COMMANDS.join('; ')}. It still lacks: ${lacks.length ? lacks.join('; ') : 'nothing named'}.` });
+  const text = `The other Mac's sheet is stale (build ${sheet.build}) and ${why}. Do these on that Mac, from a current checkout, as the cell guide section "Set up a Mac with the five things" says: ${COMMANDS.join('; ')}. It still lacks: ${lacks.length ? lacks.join('; ') : 'nothing named'}.`;
+  if (db.alarmed(handKey).count && db.alarms?.().find(a => a.key === handKey)?.text === text) return;
+  db.alarm({ key: handKey, text });
 }
 
 // A cell record is up when it says so and its health was read lately: a record nobody reads any more (the burst is off, Railway
