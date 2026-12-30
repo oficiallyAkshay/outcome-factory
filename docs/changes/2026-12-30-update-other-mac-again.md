@@ -1,0 +1,1 @@
+The engine sends the other Mac another update job when the sheet stays old, after a wait that doubles up to a day, and at once when a newer receiver version is needed. It keeps the end of each job's answer and shows it in the alarm.
