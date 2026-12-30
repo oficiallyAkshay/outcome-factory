@@ -1,0 +1,1 @@
+A build that hands over a step to do as a live check is sent back once; when it comes again, the step stays open as the ticket's own work and the run goes on, with no fault and no question to the owner.
