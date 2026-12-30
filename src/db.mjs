@@ -484,6 +484,7 @@ function afterOf(text, rows) {
 }
 // A line's check-ins are entries on its outcome, of kind sample (the stored name, kept so older rows still read), keyed by the line (its key, else its number) and the time the proof was made.
 const sampleLine = l => l.key ?? `#${l.line}`;
+const SAID = '@said', SHOWN = '@shown', SHOWN_SAVES = 20; // the two mixed lists of entryRows, beside its kinds
 const samplePrefix = (outcome, l) => `sample:${outcome}:${sampleLine(l)}:`;
 // Sample entries as check-ins, oldest proof first, each once with `got`: the last time a look returned it, and what that look said. A
 // proof with a window (`first`) keeps what the first look said: a miss inside its window is never read away. Manual ones only with `manual`.
@@ -1062,7 +1063,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     for (const r of rows) {
       for (const d of [`entries:${r.kind}`, `entries#${r.key.split(':')[0]}`]) view.parts.set(d, (view.parts.get(d) ?? 0) + 1);
       const kinds = view.book.get(r.ticket);
-      for (const k of ['', r.kind]) if (kinds?.has(k)) { view.size -= kinds.get(k).size; kinds.delete(k); }
+      for (const k of ['', SAID, SHOWN, r.kind]) if (kinds?.has(k)) { view.size -= kinds.get(k).size; kinds.delete(k); }
     }
   };
   const moved = (t, d) => {
@@ -1101,13 +1102,26 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     if (!kinds.has(kind)) {
       const text = entriesSt(kind).all(...(kind ? [ticket, kind] : [ticket]));
       const size = text.reduce((n, r) => n + r.body.length + 200, 100);
-      if (view.size + size > BOOK_TEXT) { view.book.clear(); view.size = 0; view.book.set(ticket, kinds); kinds.clear(); }
+      // One list over a quarter of the bound is read each time and never kept, and over the bound the oldest tickets go, not all of them: one
+      // ticket with 66 MB of saves had each read of it empty what was kept of every other ticket (live 2026-12-30).
+      if (size > BOOK_TEXT / 4) return { text, read: null, size };
+      for (const [id, k] of view.book) {
+        if (view.size + size <= BOOK_TEXT) break;
+        if (id === ticket) continue;
+        for (const x of k.values()) view.size -= x.size;
+        view.book.delete(id);
+      }
       kinds.set(kind, { text, read: null, size }); view.size += size;
     }
     return kinds.get(kind);
   };
   const [entriesAll, entriesKind] = ['', 'AND kind=?'].map(w => db.prepare(`SELECT * FROM entries WHERE ticket=? ${w} ORDER BY at, rowid`));
-  const entriesSt = kind => (kind ? entriesKind : entriesAll);
+  // What a person may have said, and what a screen shows: neither reads the pile of saves and resumes a ticket can hold (the newest SHOWN_SAVES
+  // of them are shown), so the text of the rest is never loaded.
+  const entriesSaid = db.prepare("SELECT * FROM entries WHERE ticket=? AND ?<>'' AND kind IN ('answer','note','instruction') ORDER BY at, rowid");
+  const entriesShown = db.prepare(`SELECT * FROM entries WHERE ticket=?1 AND ?2<>'' AND (kind NOT IN ('saved','resumed')
+    OR rowid IN (SELECT rowid FROM entries WHERE ticket=?1 AND kind IN ('saved','resumed') ORDER BY rowid DESC LIMIT ${SHOWN_SAVES})) ORDER BY at, rowid`);
+  const entriesSt = kind => (kind === SAID ? entriesSaid : kind === SHOWN ? entriesShown : kind ? entriesKind : entriesAll);
   // The entries whose key starts with the prefix, as stored: kept until an entry whose key starts with it is written (dropEntries). Kept by the
   // first part of the key alone, one new proof reading had the readings of every outcome read again: over a second on a live board (2026-12-30).
   const keyedRows = prefix => {
@@ -1884,6 +1898,9 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       changed('entry');
       return true;
     },
+    // The answers, notes and instructions of a ticket; and its entries as a screen shows them (the newest SHOWN_SAVES saves and resumes only).
+    saidEntries: ticket => entryRows(ticket, SAID).text.map(r => ({ ...r, body: viewed(r) })),
+    shownEntries: ticket => entryRows(ticket, SHOWN).text.map(r => ({ ...r, body: viewed(r) })),
     entries: (ticket, kind) => entryRows(ticket, kind || '').text.map(r => ({ ...r, body: viewed(r) })),
     // The reader's wording of a question (see question_views): the view alone, or null.
     questionView: (ticket, round) => { const v = st('SELECT body FROM question_views WHERE ticket=? AND round=?').get(ticket, round); return v ? JSON.parse(v.body) : null; },

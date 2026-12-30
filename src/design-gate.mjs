@@ -226,7 +226,7 @@ function ownerSaid(db, ticket) {
     if (words) said.push({ at: a.at, round: a.round, typed: a.body?.text, text: `Question: ${[q?.body?.text, q?.body?.body].filter(Boolean).join('\n')}\nAnswer: ${words}` });
   }
   // A person's note or instruction is keyed `n:<ticket>:`; the engine's own entries are not.
-  for (const e of db.entries(ticket)) {
+  for (const e of db.saidEntries(ticket)) {
     if (!['note', 'instruction'].includes(e.kind) || !e.key?.startsWith(`n:${ticket}:`)) continue;
     const words = e.kind === 'instruction' ? e.body?.note ?? e.body?.text : e.body?.text;
     if (words) said.push({ at: e.at, typed: words, text: words, comment: e.kind === 'note' && !e.body.read });

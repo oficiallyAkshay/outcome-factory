@@ -504,6 +504,9 @@ export function createController(db0, cfg) {
       const cut = db.entries(r.ticket, 'stopped').filter(e => e.body?.run === r.id).reduce((m, e) => Math.max(m, e.at), -Infinity);
       if (db.entries(r.ticket, 'saved').some(e => e.body?.run === r.id && e.body.whole === true && e.at >= cut)) return;
     }
+    // Nor is a save that equals the run's last one, with no stop between: a waiting run was saved about once a minute for 3 days, 9,647 times (live 2026-12-30).
+    const last = db.entries(r.ticket, 'saved').findLast(e => e.body?.run === r.id), same = b => JSON.stringify([b.head, b.files, b.leftOut, b.kept, b.commits, b.whole === true]);
+    if (last && same(last.body) === same(JSON.parse(JSON.stringify(saved))) && !db.entries(r.ticket, 'stopped').some(e => e.body?.run === r.id && e.at > last.at)) { db.kvDelete(`finished:${r.id}`); return; }
     const n = db.raw.prepare('SELECT count(*) c FROM entries WHERE ticket=? AND key LIKE ?').get(r.ticket, `saved:${r.id}:%`).c + 1;
     const end = r.ended ?? db.now(), by = r.withdrawn_by;
     db.addEntry({ ticket: r.ticket, kind: 'saved', key: `saved:${r.id}:${n}`, body: { run: r.id, cause: cause ?? (by ? `withdrawn:${by}` : r.end_reason ?? r.state), head: saved.head, files: saved.files, leftOut: saved.leftOut, kept: saved.kept, commits: saved.commits,
