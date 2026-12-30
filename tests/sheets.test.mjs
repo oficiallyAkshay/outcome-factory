@@ -6,7 +6,7 @@ import { EventEmitter } from 'node:events';
 import { open } from '../src/db.mjs';
 import { jobSheet, remoteOf } from '../adapters/agent/remote.mjs';
 import { CELL } from '../src/burst.mjs';
-import { MIN_BUILD, askSheets, sheetFor, checkSheets, repoKeysAlarm, ENGINE, OTHER, RAILWAY, NO_FRESH, FRESH_MS, cellName, fromRunner } from '../src/sheets.mjs';
+import { MIN_BUILD, askSheets, sheetFor, checkSheets, repoKeysAlarm, ENGINE, OTHER, RAILWAY, NO_FRESH, FRESH_MS, cellName, fromRunner, ASK_NOW, ENGINE_DROP, DROP_AGAIN_MS } from '../src/sheets.mjs';
 
 const HOUR = FRESH_MS;
 const clock = { t: 1_800_000_000_000 };
@@ -335,4 +335,74 @@ test('a current sheet clears the alarm and the record of the jobs', async () => 
   await askSheets(db, c, answer(good({ os: 'mac' })));
   assert.equal(db.kv(UPDATE_SENT) ?? null, null);
   assert.equal(db.alarms().filter(a => a.key === handKey).length, 0);
+});
+
+const mac = (over = {}) => answer(good({ os: 'mac', ...over }));
+const dropped = (why = 'answered 503') => mac({ engine: false, lacks: { engine: why, 'long-run': 'sleep is not disabled' } });
+
+test('an engine that did not answer the other Mac is no lack of it after a good sheet, and is asked for again soon', async () => {
+  for (const why of ['answered 503', 'The operation was aborted due to timeout']) {
+    const db = mk(), c = ctx();
+    await askSheets(db, c, mac({ engine: true }));
+    assert.equal(db.kv(ASK_NOW) ?? null, null);
+    clock.t += 1000;
+    await askSheets(db, c, dropped(why));
+    const { sheet } = sheetFor(db, OTHER, c);
+    assert.equal(sheet.engine, true, why);
+    assert.deepEqual(sheet.lacks, { 'long-run': 'sleep is not disabled' });
+    assert.equal(Number(db.kv(ASK_NOW)), clock.t + DROP_AGAIN_MS);
+  }
+});
+
+test('a dropped engine call with no earlier good sheet is stored as sent, and the ask is still set', async () => {
+  const db = mk(), c = ctx();
+  await askSheets(db, c, dropped());
+  const r = sheetFor(db, OTHER, c);
+  assert.equal(r.sent, true);
+  assert.equal(r.sheet.engine, false);
+  assert.equal(r.sheet.lacks.engine, 'answered 503');
+  assert.equal(Number(db.kv(ASK_NOW)), clock.t + DROP_AGAIN_MS);
+});
+
+test('a lack of the engine for another reason is stored at once, and a good answer or such a lack ends the drops', async () => {
+  const db = mk(), c = ctx();
+  await askSheets(db, c, mac({ engine: true }));
+  await askSheets(db, c, dropped());
+  assert.notEqual(db.kv(ENGINE_DROP) ?? null, null);
+  db.kvDelete(ASK_NOW);
+  await askSheets(db, c, dropped('no engine address is set'));
+  assert.equal(sheetFor(db, OTHER, c).sheet.engine, false);
+  assert.equal(sheetFor(db, OTHER, c).sheet.lacks.engine, 'no engine address is set');
+  assert.equal(db.kv(ENGINE_DROP) ?? null, null);
+  assert.equal(db.kv(ASK_NOW) ?? null, null);
+  await askSheets(db, c, mac({ engine: true }));
+  await askSheets(db, c, dropped());
+  await askSheets(db, c, mac({ engine: true }));
+  assert.equal(db.kv(ENGINE_DROP) ?? null, null);
+});
+
+test('drops in a row for longer than a sheet counts are stored as a lack', async () => {
+  const db = mk(), c = ctx();
+  await askSheets(db, c, mac({ engine: true }));
+  await askSheets(db, c, dropped());
+  clock.t += HOUR;
+  await askSheets(db, c, dropped());
+  assert.equal(sheetFor(db, OTHER, c).sheet.engine, true);
+  clock.t += 1;
+  await askSheets(db, c, dropped());
+  assert.equal(sheetFor(db, OTHER, c).sheet.engine, false);
+  assert.equal(sheetFor(db, OTHER, c).sheet.lacks.engine, 'answered 503');
+});
+
+test('the sheet of a cell that could not reach the engine is stored as sent', async () => {
+  const db = mk(); cell(db, 'c1');
+  const c = ctx({ cells: [{ id: 'c1', state: 'up', url: 'https://c1.example.test' }] });
+  const ok = mac({ engine: true }), down = answer(good({ engine: false, lacks: { engine: 'answered 503' } }));
+  await askSheets(db, c, async () => ok());
+  await askSheets(db, c, async host => (host ? down() : ok()));
+  const { sheet } = sheetFor(db, cellName('c1'), c);
+  assert.equal(sheet.engine, false);
+  assert.equal(sheet.lacks.engine, 'answered 503');
+  assert.equal(db.kv(ASK_NOW) ?? null, null);
+  assert.equal(db.kv(ENGINE_DROP) ?? null, null);
 });

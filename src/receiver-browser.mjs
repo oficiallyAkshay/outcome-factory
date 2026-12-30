@@ -18,8 +18,10 @@ export const REFUSALS = { 'signed-out': 'browser-signed-out', keychain: 'browser
 const OPEN = new Set();
 
 // request: { run, ticket, body, machine } sent with the job. browser: the settings of the Mac (adapters.agent.browser). deps stand for the Mac in a test.
-export async function startBrowserJob({ browser, request, stateDir, deps = {} }) {
-  const { run, ticket = null, body = '', machine = 'other Mac' } = request ?? {};
+export async function startBrowserJob({ browser: own, request, stateDir, deps = {} }) {
+  const { run, ticket = null, body = '', machine = 'other Mac', apps: sent = null } = request ?? {};
+  // The apps of the job that this Mac's settings lack come with it (src/browser-place.mjs); an app both hold is this Mac's own.
+  const browser = own && sent && typeof sent === 'object' ? { ...own, apps: { ...sent, ...own.apps } } : own;
   if (!browser?.app || !run) return { ok: false, code: 'browser-down', reason: 'no worker browser is set up on this Mac' };
   const names = appsOf(body).filter(a => browser.apps?.[a]?.signedIn);
   const gate = (deps.gate ?? createGate)({

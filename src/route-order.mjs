@@ -6,6 +6,7 @@ import { ROUTE_ORDER } from './place.mjs';
 import { farKey, cellsKey, homeKey } from '../adapters/hosts.mjs';
 import { failedAt, isLaunchFault } from '../adapters/agent/cells.mjs';
 import { DOWN } from '../adapters/agent/remote.mjs';
+import { farHas } from './sheets.mjs';
 
 // kind: 'start' or 'go-on'. took: a host key. could: the places with a free slot that could host the run.
 export function recordRoute(db, { run, ticket, kind, took, could }) {
@@ -20,11 +21,25 @@ const OLD_ORDER = could => could.includes(farKey()) && could.includes(cellsKey()
 export const skipped = row => { const could = JSON.parse(row.could || '[]'); if (OLD_ORDER(could)) return false; const at = ROUTE_ORDER.indexOf(row.took); if (could.includes(row.took)) return could[0] !== row.took; return could.some(k => ROUTE_ORDER.indexOf(k) < at); };
 const counted = (db, hours) => { const seen = new Set(); return db.routeRows(hours).filter(r => skipped(r) && !seen.has(r.run) && seen.add(r.run)); };
 
+// A step that starts on this Mac after the Production Mac refused its run leaves one row with the reason, since the run's own list of refusals
+// goes with the run. must: the refusal named a thing the Production Mac lacks, so only this Mac could do it. Never throws.
+export function noteFall(db, { run, ticket, step, remote }) {
+  try {
+    const f = remote ? failedAt(db, run).find(x => x.at === 'other') : null;
+    if (!f) return false;
+    const has = farHas(db, remote).other ?? [];
+    return db.fallNote({ run, ticket, step, why: f.why, must: (f.needs ?? []).some(n => !has.includes(n)) });
+  } catch { return false; }
+}
+// The runs that fell to this Mac with no need of it, the first row of each.
+const fallen = (db, hours) => { const seen = new Set(); return db.fallRows(hours).filter(r => !r.must && !seen.has(r.run) && seen.add(r.run)); };
+
 // The skips among the records of the last `hours` hours.
 export const routeSkips = (db, hours) => counted(db, hours).length;
 
-// The skips that took this Mac: starts and go-ons on this Mac while an earlier place could have hosted them. `slots check --here-only`.
-export const hereSkips = (db, hours) => counted(db, hours).filter(r => r.took === homeKey()).length;
+// The runs that worked on this Mac and need not have: starts and go-ons on this Mac while an earlier place could have hosted them, and runs
+// that fell here after the Production Mac refused them for no lack of its own. Each run counts once. `slots check --here-only`.
+export const hereSkips = (db, hours) => hereList(db, hours).length;
 
 // The skips as a list, one entry for each run, with its cause: `launch-fault` (the run failed to launch on an earlier place), `pin` (it
 // failed on an earlier place for another reason), `held-read-as-free` (the Production Mac is held or down now), else `stale-free-slot`.
@@ -42,9 +57,11 @@ export function routeList(db, hours) {
 // Mac (a step only this Mac can host) is no skip and is not listed.
 export function hereList(db, hours) {
   const causes = new Map(routeList(db, hours).map(x => [`${x.run}\u0000${x.kind}`, x.cause]));
-  return counted(db, hours).filter(r => r.took === homeKey()).map(r => {
+  const skips = counted(db, hours).filter(r => r.took === homeKey()).map(r => {
     const steps = db.runSteps(r.run), could = JSON.parse(r.could || '[]');
     return { run: r.run, ticket: r.ticket, step: steps.length ? steps[steps.length - 1].id : '-', at: r.at, kind: r.kind, could: could.filter(k => k !== homeKey()), cause: causes.get(`${r.run}\u0000${r.kind}`) };
   });
+  const listed = new Set(skips.map(x => x.run));
+  return [...skips, ...fallen(db, hours).filter(r => !listed.has(r.run)).map(r => ({ run: r.run, ticket: r.ticket, step: r.step || '-', at: r.at, kind: 'fall', could: [farKey()], cause: r.why }))];
 }
 export const hereLine = x => `${x.ticket} ${x.step} ${x.kind} at ${new Date(x.at).toISOString()}: ${x.could.join(' or ') || 'an earlier place'} could host it (${x.cause})`;

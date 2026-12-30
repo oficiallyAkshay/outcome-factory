@@ -29,6 +29,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { retiring, endLeft, exec as defaultExec, stateFolder, writeState, KILL_GRACE_MS, JOB_ID_PART, JOB_ID_RE, validAddress, PROTOCOL_VERSION, REMOTE_MAX_TIMEOUT_MINUTES, BUILT_IN_KINDS, MESSAGE_MAX_BYTES, STEP_MAX, STEPS_MAX } from './lib.mjs';
@@ -82,6 +83,12 @@ export const limiterEnv = b => (typeof b?.limiter?.url === 'string' && /^https?:
 // The live engine, for a job on a Mac whose settings hold the engine link (cell/mac.mjs `engine`): its address and the file token, which
 // opens every route but the owner-only ones. A machine with no link gives neither, and the token is masked in all the job writes.
 export const engineEnv = env => (env?.CELL_ENGINE_ADDRESS && env?.CELL_ENGINE_TOKEN ? { OF_ENGINE_ADDRESS: env.CELL_ENGINE_ADDRESS, OF_ENGINE_TOKEN: env.CELL_ENGINE_TOKEN } : {});
+// The copy of the board on this Mac, for a job: the folder, named only when the file in it can be read (cell/mac.mjs `boardDir`).
+export const boardEnv = (env, readable = f => { fs.accessSync(f, fs.constants.R_OK); return true; }) => {
+	if (process.platform !== 'darwin' && !env?.CELL_BOARD_DIR) return {};
+	const dir = env?.CELL_BOARD_DIR || path.join(env?.HOME || os.homedir(), '.outcome-factory', 'board');
+	try { return readable(path.join(dir, 'state', 'work.db')) ? { OF_BOARD_COPY: path.join(dir, 'state', 'work.db') } : {}; } catch { return {}; }
+};
 export const jobKeys = given => Object.fromEntries(Object.entries(given ?? {}).filter(([n]) => !NEVER_A_KEY.test(n)));
 
 const SHAPES = globalShapes();
@@ -421,7 +428,7 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 				if (!browserRun.ok) return fail(`${browserRun.code}: ${browserRun.reason}`);
 			}
 			job.secrets.push(...Object.values(given), ...(body.limiter?.token ? [body.limiter.token] : []), ...(engineEnv(env).OF_ENGINE_TOKEN ? [env.CELL_ENGINE_TOKEN] : []));
-			const childEnv = { ...jobEnv(env), ...given, ...(work?.env ?? {}), ...limiterEnv(body), ...engineEnv(env), ...(browserRun?.env ?? {}), CELL_SECRET_NAMES: Object.keys(given).join(' '), CELL_JOB_SETTINGS: settingsFile(job),
+			const childEnv = { ...jobEnv(env), ...given, ...(work?.env ?? {}), ...limiterEnv(body), ...engineEnv(env), ...boardEnv(env), ...(browserRun?.env ?? {}), CELL_SECRET_NAMES: Object.keys(given).join(' '), CELL_JOB_SETTINGS: settingsFile(job),
 				OF_CAPTURE: CAPTURE_SCRIPT };
 			// A call builds nothing in the folder the repositories' builds share, and reads no instruction file of the machine.
 			if (!work) { delete childEnv.CARGO_TARGET_DIR; childEnv.CLAUDE_CODE_DISABLE_CLAUDE_MDS = '1'; }

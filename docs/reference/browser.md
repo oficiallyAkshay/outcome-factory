@@ -134,6 +134,8 @@ A ticket's text may hold one fenced block, in JSON:
 
 A run that finds it needs an app its block lacks ends blocked with `"needs": { "app": "<name>" }`. When the settings hold the app, the engine adds it to the block and starts the step again, with no question. This happens once for each app. An app the settings lack becomes one question that names it.
 
+A step that asks for the signed-in browser while its ticket needs none yet (no block and no label) gets the app of its repository (the app whose `repo` is the ticket's) added to the block. It starts again on the same machine when that machine has all the step needs, else the run goes to the next place.
+
 When the engine ends the worker browser, it sends SIGTERM and waits until the browser and every process whose command line names the worker folder have ended, up to `adapters.agent.browser.endWaitMs` milliseconds (default 5000). It then sends SIGKILL to what is left and waits again, and only then deletes the folder. A folder that still cannot be deleted is recorded as a `reap` line in `browser-starts.jsonl` (the cause and the last part of the path) and tried again at the next check. A process that does not name the worker folder is never signalled.
 
 ## Sign-in check
@@ -164,6 +166,8 @@ After the new import fails to sign an app in, and before any question or refusal
 ## The other Mac
 
 A run that names an app may go to the other Mac. Its receiver (`browser` in its settings, the shape of `adapters.agent.browser`) does what the engine does for a run on the engine's Mac, with the same code: it checks the sign-in of each app against the cookies imported from the owner's Chrome on that Mac, starts the worker browser, gives the run its tabs and the write block, and cleans up at the end. The cookies of one Mac are never sent to the other.
+
+The engine sends with the job its settings of the apps the ticket names, so an app that the other Mac's settings lack is checked and opened there too. For an app both hold, the other Mac's own settings win.
 
 - The install and each update of the job service bring the files its browser module needs: `cell/mac.mjs` reads them from what `src/receiver-browser.mjs` imports (with `package.json` and `schemas/`) and copies them beside the cell, so a new import is never missed. With `browser` in its settings the service makes the first import of the owner's cookies and the first routine check itself at its start when none has run on that Mac, then repeats the routine check each hour, as the engine's Mac does (`keepBrowser`). Nothing is done by hand beyond the settings.
 - Its sheet says `browser: true` only when Chrome for Testing is there, the newest line of `browser-imports.jsonl` worked with no keychain prompt, and the routine check passed (no `browser-closed.json`, no part failing in `browser-health.json`). Otherwise `lacks` holds the reason.

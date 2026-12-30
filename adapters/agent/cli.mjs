@@ -47,9 +47,10 @@ import { addressOf, takesAddress } from '../../src/burst.mjs';
 import { SIDE_JOBS, HERE_JOBS } from '../../src/job-kinds.mjs';
 import { farHas } from '../../src/sheets.mjs';
 import { rewriteDue } from '../../src/rewrite-due.mjs';
-import { burstCells, farLost, farUp, farFailed, farWorked, moveOn, failedAt, kindOf, PLACE_WORDS, leaveFar, cellJob, cellStopped, cellGone, configMoveOn, configRefusal, forgetConfig } from './cells.mjs';
+import { burstCells, farLost, farUp, farFailed, farWorked, moveOn, failedAt, kindOf, PLACE_WORDS, leaveFar, cellJob, cellStopped, cellGone, configMoveOn, configRefusal, forgetConfig, offerAgain, waitForEngine, ENGINE_WAIT } from './cells.mjs';
+import { noteFall } from '../../src/route-order.mjs';
 import { startedEnv, markUsed, lookAt, needsBrowser, needsBrowser as hasBrowserNeed, appsOf, cookieSource, writePolicy, takeRefusals, workerStamp, restarted, noteRun, cleanupRun, appsNote } from '../../src/signed-in-browser.mjs';
-import { askedApp, addApp } from '../../src/browser-field.mjs';
+import { askedApp, addApp, repoApp } from '../../src/browser-field.mjs';
 import { BROWSER_REFUSED, ENGINE_MAC, browserJobVars, appendRunLines } from '../../src/browser-place.mjs';
 import { PROOF_ASK } from '../../src/proof-typed.mjs';
 import { composeIndex, raiseInstructionAlarms, sentCounts, shippedLines, reviewMode } from '../../src/instructions.mjs';
@@ -280,13 +281,15 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     try { db.noteAct(runId, `This step leaves its place for the next one: ${text}`); } catch {}
     try { if (ticket?.id) db.addEntry({ ticket: ticket.id, kind: 'note', key: `stays-here:${runId}:${db.entries(ticket.id, 'note').length + 1}`, body: { text: `This step leaves its place for the next one: ${text}.` } }); } catch {}
   };
+  // The lines of the branch that the push screen refuses, read against the remote main as it was last fetched.
+  const refusedLines = async (dir, at, main) => findingsOf(String(await farGit(dir, 'diff', '-U0', '--no-color', '--no-ext-diff', `refs/remotes/${at}/${main}...HEAD`)), { words: patterns(cfg.words ? await cfg.words(pushRules?.repo) : []), held: t => mask(t) !== t });
   // A refused push goes to the ticket's agent with the rule, file and line of each finding (src/refused-push.mjs), never the text. The same
-  // findings refused a second time stop the ticket with them shown: no timed try runs.
+  // findings refused a second time stop the ticket with them shown: no timed try runs. True: the branch was made flat, so its push may pass now.
   async function handRefused(db, dir, e, id) {
     const at = remote ?? 'origin', main = String(base ?? 'HEAD').replace(/^refs\/heads\//, '').replace(new RegExp(`^${at}/`), '');
     const told = `${e?.message ?? ''}\n${e?.err ?? ''}`, count = countOf(told);
     let found = [];
-    try { found = findingsOf(String(await farGit(dir, 'diff', '-U0', '--no-color', '--no-ext-diff', `refs/remotes/${at}/${main}...HEAD`)), { words: patterns(cfg.words ? await cfg.words(pushRules?.repo) : []), held: t => mask(t) !== t }); } catch { /* the lines stay unnamed: the count says how many */ }
+    try { found = await refusedLines(dir, at, main); } catch { /* the lines stay unnamed: the count says how many */ }
     const key = keyOf(found, count), mark = `refused-push:${id}`;
     // Findings that no line of the branch holds come from the commits main brought in (a merge of main): the agent cannot change them. The
     // branch is made one commit of the same tree on top of the newest main, once, so no earlier commit holds that text, and the push goes again.
@@ -307,7 +310,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
           }
           await farGit(dir, 'reset', '-q', '--soft', upto);
           if ((await farGit(dir, 'diff', '--cached', '--name-only')).trim()) await farGit(dir, '-c', 'user.name=Outcome Factory', '-c', 'user.email=noreply@outcome-factory.invalid', 'commit', '-q', '--no-verify', '-m', `Work of ${id}`);
-          return;
+          return true;
         }
       } catch { /* main is not under the branch, or the folder holds edits: the refusal stands */ }
     }
@@ -749,7 +752,8 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       let at = far && db && runId ? String(db.kv(`${PLACE}${runId}`) ?? '') : '';
       // A step placed on the other machine or a Railway cell that finds, before the send, that it cannot go there: the run failed on that
       // place and goes to the next one by the rule (./cells.mjs moveOn), with no try charged. null: the run holds no place away, so the step goes on here.
-      const local = reason => (awayHost(keptHost(at)) ? moveOn(db, runId, reason, far) : null);
+      const local = (reason, head = null, screened = false) => (awayHost(keptHost(at)) ? moveOn(db, runId, reason, far, { head, screened }) : null);
+      const headNow = () => farGit(dir, 'rev-parse', 'HEAD').then(h => String(h).trim() || null, () => null);
       // A run in a local slot sends its step to the job receiver of this machine (remoteSlots.receiver), as a run placed elsewhere sends
       // it there. The engine starts the step itself when only it can: the ticket or the step needs a thing by name (the signed-in browser,
       // the board data), it runs only here (a side job, a proof check, a review), it goes on in a session on this machine, its branch must be rewritten, or the receiver failed it.
@@ -761,6 +765,15 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       // A working step of a design run stays out of that job: the job leaves no session for the next step to go on in.
       const since = (works || judges) && db?.entries && runId && ticket?.id ? newestWork(db, runId, ticket.id, runbook, judges) : 0;
       const cutOf = () => cutSession(db, { ticket: ticket.id, step: step.id ?? '', run: runId, machine: hostname(), saved: was, since });
+      // A run that fell to this machine for a refusal of its branch is offered the other places again once that refusal is over
+      // (./cells.mjs offerAgain): never in a session that goes on here, and never with edits no commit holds.
+      if (at === '' && far && db && runId && dir && !resume && !follows && !works && !judges && !SIDE_JOBS.has(db.run(runId)?.job) && failedAt(db, runId).some(f => f.at !== 'here') && !cutOf()
+        && !await farGit(dir, 'status', '--porcelain', '--untracked-files=no').then(s => String(s).trim(), () => 'unread')) {
+        const main = String(base ?? 'HEAD').replace(/^refs\/heads\//, '').replace(new RegExp(`^${remote ?? 'origin'}/`), '');
+        const clean = !failedAt(db, runId).some(f => f.screened) || await refusedLines(dir, remote ?? 'origin', main).then(l => !l.length, () => false);
+        const back = offerAgain(db, runId, { head: await headNow(), rewrite: rewriteDue(db, ticket?.id), clean });
+        if (back.length) throw Object.assign(new Error(`its branch can go out again, so the run is offered ${back.map(p => PLACE_WORDS[p]).join(' and ')} again`), { kind: 'transient', remote: true, lacks: true, retryAt: db.now() });
+      }
       const via = at === '' && !hidden.length && !unsent.length && far?.receiver && db && runId && ticket?.id && dir && !works && !resume && !follows && !allNeeds.length && !SIDE_JOBS.has(db.run(runId)?.job) && !HERE_JOBS.has(db.run(runId)?.job)
         && (!takesAddress(far.receiver) || addressOf(cfgAddress)) && db.kv(`${DIRECT}${runId}`) === null
         && !(Number(db.kv(RECEIVER_DOWN) ?? 0) > db.now()) && !rewriteDue(db, ticket.id)
@@ -814,14 +827,21 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       }
       const homeBranch = placed && !dir && !wt && far.homeDir ? await homeDefault(far.homeDir) : null;
       // A repository archived on GitHub is read only: its branch can never go out, so the step runs here (live, 2026-12-22: an outcome review broke 4 times alike on the refused push).
-      const ready = placed && dir && await farReady(dir, wt.branch(runId, ticket?.id), { db, ticket }).catch(async e => {
-        if (e?.keepHere) { const wait = local(e.message); why(db, runId, ticket, e.message); if (wait) throw wait; return false; }
+      const sendBranch = () => farReady(dir, wt.branch(runId, ticket?.id), { db, ticket });
+      const ready = placed && dir && await sendBranch().catch(async e => {
+        // A branch the engine made flat is pushed again at once: only a refusal of that branch too moves the step.
+        if (e?.faultCause === 'push-screen-refused' && db?.kv && ticket?.id && await handRefused(db, dir, e, ticket.id)) {
+          const again = await sendBranch().then(ok => ({ ok }), x => ({ x }));
+          if (!again.x) return again.ok;
+          e = again.x;
+          if (e?.faultCause === 'push-screen-refused') await handRefused(db, dir, e, ticket.id);
+        }
+        if (e?.keepHere) { const wait = local(e.message, await headNow()); why(db, runId, ticket, e.message); if (wait) throw wait; return false; }
         // A branch the push screen refuses cannot go out either: the step runs here, where the build writes the text another way.
         const screened = e?.faultCause === 'push-screen-refused';
-        if (screened && db?.kv && ticket?.id) await handRefused(db, dir, e, ticket.id);
         if (!screened && !ARCHIVED_TEXT.test(String(e?.message ?? e))) throw e;
         const reason = screened ? 'the push screen refused its branch' : 'its repository is archived on GitHub';
-        const wait = local(`${reason}, so its branch cannot go to the other machine`);
+        const wait = local(`${reason}, so its branch cannot go to the other machine`, screened ? await headNow() : null, screened);
         if (wait) throw wait;
         return false;
       });
@@ -829,7 +849,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
         : homeBranch ? { repo: await farName(far.homeDir), branch: homeBranch, caller: `of:${ticket.id}`, cwd: far.homeDir, bare: true } : null;
       if (away && designs && configNames.length) away.needs = 'design';
       // Placed elsewhere, and yet the step cannot go there (its limit, a sign-in of its own, no branch to send): the run failed on that place.
-      if (!away && kindOf(at) !== 'here') throw moveOn(db, runId, canSend ? 'it has no branch to send' : ownOnly ? 'it reads a 1Password item the repository does not allow' : `its limit is over ${far.timeoutMin} minutes`, far);
+      if (!away && kindOf(at) !== 'here') throw moveOn(db, runId, canSend ? 'it has no branch to send' : ownOnly ? 'it reads a 1Password item the repository does not allow' : `its limit is over ${far.timeoutMin} minutes`, far, { head: canSend && dir ? await headNow() : null, needs: canSend ? [] : [ownOnly ? 'own-secrets' : 'longer-limit'] });
       if (was && ticket?.id && db) { try { setNotesHow(db, ticket.id, runId, notes?.how === 'in prompt' && away && !away.bare ? 'in prompt' : notesHow(was)); } catch {} }
       // The answer of a remote step whose branch did not come back (a fetch or push that failed): the next try fetches it again and
       // does not redo the step.
@@ -870,6 +890,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       // only now that it is placed here: a step elsewhere gets that machine's keys. An unreadable vault fails the step with its name.
       const vaultEnv = away ? {} : await vaultFor(runId);
       if (guard && Object.keys(vaultEnv).length) addSecretNames(guard, Object.keys(vaultEnv));
+      if (!away && db && runId && ticket?.id && !SIDE_JOBS.has(db.run(runId)?.job)) noteFall(db, { run: runId, ticket: ticket.id, step: step.id ?? '', remote: far });
       const tried = db && runId ? openTry(db, { ...tryFacts(), machine: machineOf(away, cellIdOf(at)) }) : null;
       const inTry = async (vars, account) => {
         const crew = {}; // the helpers started on this machine: none of them outlives the try
@@ -878,7 +899,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       const attempt = async (vars, account, crew) => {
         const temp = runId && !away ? runTmpVars({ dir: makeRunTmp(runId), folder: toolFolder }) : null;
         if (db && runId) { try { db.noteRun(runId, { agent: preset }); } catch {} } // the run keeps which agent holds its steps (the ticket's now.holder)
-        const farBrowser = away && !away.via && !away.host ? browserJobVars({ far: true, needs: needsBrowser, run: runId ?? step.id, ticket: ticket?.id, body: ticket?.body }) : {};
+        const farBrowser = away && !away.via && !away.host ? browserJobVars({ far: true, needs: needsBrowser, run: runId ?? step.id, ticket: ticket?.id, body: ticket?.body, apps: cfg.browser?.apps }) : {};
         const opts = { dir: dir ?? own ?? undefined, step, vars: { ...vaultEnv, ...vars, ...temp, ...guard, ...(guard && { PATH: [guardBin(guard), temp?.PATH ?? process.env.PATH].join(delimiter) }), ...secrets, ...(runId && { [RUN_VAR]: String(runId) }), ...capturing }, account, signal, db, ticketId: ticket?.id, ticketBody: ticket?.body, runId, browserNeed: needsBrowser || hasBrowserNeed(repoNeeds), ...(away && { away: { ...away, ...(Object.keys({ ...farVars(db), ...farBrowser }).length && { vars: { ...farVars(db), ...farBrowser } }) } }), onAct: db && runId ? t => { try { if (away?.via) t = String(t).replace('on the other machine', 'in the job receiver of this machine'); db.noteAct(runId, mask(t)); if (away) { const l = (acts.get(runId) ?? []).concat(mask(t)).slice(-6); acts.set(runId, l); db.kv(`lastacts:${runId}`, l.join('; ')); } } catch {} } : undefined, onPool: db && runId ? on => { try { db.notePool(runId, on); } catch {} } : undefined, onText: db && runId ? t => { try { db.kv(`lastmsg:${runId}`, mask(t).slice(0, 1500)); } catch {} } : undefined,
           // The session's id is on record from its first line, so a session killed later can be continued (./resume.mjs cutSession).
           onInit: db && runId && ticket?.id && !away ? ({ sessionId }) => { try { recordSession(db, { ticket: ticket.id, run: runId, step: step.id ?? '', sessionId, machine: hostname(), account: account?.name ?? null, folder: dir ?? own ?? null }); } catch {} } : undefined };
@@ -984,7 +1005,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
                   if (ticket?.id && db?.kv) keepPushFaults(db, ticket.id, faults);
                   e.message = `the push check of the repository refused the push of the other machine to the branch ${away.branch}: ${faults.slice(0, 600) || e.message}`;
                 } else if (tip === before) {
-                  const m = moveOn(db, runId, REWRITE_WHY, far);
+                  const m = moveOn(db, runId, REWRITE_WHY, far, { head: await farGit(dir, 'rev-parse', 'HEAD').then(h => String(h).trim() || before, () => before) });
                   if (m.kind === 'fatal') throw m;
                   Object.assign(e, { retryAt: db.now(), lacks: true });
                   e.message = `the push of the other machine to the branch ${away.branch} was refused: the job rewrote the branch. The branch still holds ${tip.slice(0, 12)}, the commit the job started from, and a rewritten branch needs a force push, which the other machine never makes. The next try runs at the next place. ${e.message}`;
@@ -1233,6 +1254,19 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
         // The step answers that it cannot run where it is (blocked, with what it needs): the run failed on that place and goes to the next
         // one by the rule (./cells.mjs moveOn), with no try charged. Nothing is kept on the ticket: its next run is placed from the start.
         const needs = r.status === 'blocked' ? [r.needs ?? []].flat().filter(Boolean) : [];
+        const placeHas = far && db?.sheetRows ? farHas(db, far)[away && !away.via ? kindAt : 'here'] ?? [] : [];
+        // A step that needs the signed-in browser while its ticket names no app: the ticket gets the app of its own repository, so every
+        // next start has the browser. On a machine with the browser the step starts again there; elsewhere the run moves on below.
+        if (needs.some(n => hasBrowserNeed([n])) && !needsBrowser && db && ticket?.id) {
+          const app = repoApp(cfg.browser?.apps, ticket.repo), got = app ? addApp(db.ticket(ticket.id)?.body, app, Object.keys(cfg.browser.apps)) : {};
+          if (got.body) {
+            db.rebody(ticket.id, got.body);
+            if (needs.every(n => placeHas.includes(n))) throw Object.assign(new Error(`the step needs the signed-in browser: the app "${app}" is added to the browser block, and the step starts again`), { kind: 'transient', retryAt: db.now(), proof });
+          }
+        }
+        // The engine was away for the step's calls: it waits on the machine that holds the engine link (./cells.mjs waitForEngine).
+        const engineWait = away && !away.via && db && runId ? waitForEngine(db, runId, needs, placeHas, r.result) : null;
+        if (engineWait) throw Object.assign(engineWait, { proof });
         if (far && db && runId && ticket?.id && needs.length && (away || !(SIDE_JOBS.has(db.run(runId)?.job) || HERE_JOBS.has(db.run(runId)?.job))) && failsOnPlace(db, runId, far, away && !away.via ? kindAt : 'here', needs)) {
           const why = String(r.result ?? '').trim() || `it needs ${needs.join(', ')}`;
           throw Object.assign(moveOn(db, runId, why, far, { at: away && !away.via ? kindAt : 'here', needs }), { proof });
@@ -1265,6 +1299,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
         }
         if (helperList) r.helpers = helperList;
         if (Object.keys(cut).length) r.cut = cut;
+        if (db && runId) db.kvDelete?.(`${ENGINE_WAIT}${runId}`);
         if (db && runId) forgetConfig(db, runId); // the step a place was behind for has ended: later steps may go there again
         return proof ? { ...r, proof } : r; // the proof entry: the runner writes it, here and on a failed step (error.proof)
       };

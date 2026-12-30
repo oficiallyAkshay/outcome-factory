@@ -1263,7 +1263,7 @@ export function createController(db0, cfg) {
     else db.clearAlarm?.('railway-only:no-cells');
     const sig = JSON.stringify(far ?? null);
     if (engineAt === 0 || db.now() - engineAt >= ASK_EVERY_MS) { engineAt = db.now(); putEngine(db0, { far, repoKeys: Object.keys(cfg.repoMap ?? {}), version: VERSION }); } // the engine Mac sends its own sheet every ask interval, whatever the other asks do
-    if (!sheetBusy && adapters.agent?.sheetAsk && (sheetAt === 0 || sig !== sheetSig || db.kv(ASK_NOW) !== null || db.now() - sheetAt >= ASK_EVERY_MS)) {
+    if (!sheetBusy && adapters.agent?.sheetAsk && (sheetAt === 0 || sig !== sheetSig || (db.kv(ASK_NOW) !== null && !(Number(db.kv(ASK_NOW)) > db.now())) || db.now() - sheetAt >= ASK_EVERY_MS)) {
       sheetSig = sig; sheetAt = db.now(); sheetBusy = true; db.kvDelete(ASK_NOW);
       const keys = Object.keys(cfg.repoMap ?? {});
       askSheets(db0, { far, repoKeys: keys, repoNames: repoNamesOf(cfg.repoMap), version: VERSION, runner: runnerVer, runnerRepos: () => adapters.agent.repoList().catch(() => null), update: adapters.agent.sheetUpdate && (p => adapters.agent.sheetUpdate(p)), cells: burstCells(db) }, host => adapters.agent.sheetAsk(host))

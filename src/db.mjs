@@ -190,6 +190,8 @@ function addExtras(db) {
   // One row for each start of a run that needs a Mac (src/mac-starts.mjs). Nothing reads it to decide.
   // One row for each start and go-on: the place taken and the places that could host it (src/route-order.mjs). Nothing reads it to decide.
   db.exec(`CREATE TABLE IF NOT EXISTS route_starts (run TEXT NOT NULL, kind TEXT NOT NULL, ticket TEXT NOT NULL, took TEXT NOT NULL, could TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (run, kind))`);
+  // One row for each reason a run fell to this Mac after the other Mac refused it (src/route-order.mjs noteFall). Nothing reads it to decide.
+  db.exec(`CREATE TABLE IF NOT EXISTS here_falls (run TEXT NOT NULL, ticket TEXT NOT NULL, step TEXT NOT NULL, why TEXT NOT NULL, must INTEGER NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (run, why))`);
   db.exec(`CREATE TABLE IF NOT EXISTS mac_starts (run TEXT PRIMARY KEY, ticket TEXT NOT NULL, machine TEXT NOT NULL, waited INTEGER NOT NULL, at INTEGER NOT NULL)`);
   db.exec(`CREATE TABLE IF NOT EXISTS slot_refusals (ticket TEXT NOT NULL, machine TEXT NOT NULL, reason TEXT NOT NULL, step TEXT, first INTEGER NOT NULL, last INTEGER NOT NULL, PRIMARY KEY (ticket, machine, reason))`);
   db.exec('CREATE INDEX IF NOT EXISTS tries_run ON tries (run, step, n)');
@@ -378,7 +380,7 @@ export const INTAKE_FAMILIES = [
   F('answer-post:', 'src/questions.mjs', 'flag'), F('qneed:', 'src/questions.mjs', 'json'), F('owner-redo:', 'src/questions.mjs', 'flag'),
   F('unneeded:', 'src/questions.mjs', 'ms'), F('budget:', 'src/actions-budget.mjs', 'json'), F('push:', 'src/push.mjs', 'json'),
   F('capacity', 'src/owner-alerts.mjs', 'ms'), F('runner-changes', 'src/caller.mjs', 'json'), F('lineReasons:', 'src/proof-write.mjs', 'json'),
-  F('stayswhy:', 'src/old-marks.mjs', 'text'), F('failedat:', 'adapters/agent/cells.mjs', 'json'), F('lifted:', 'adapters/agent/cells.mjs', 'json'), F('cell:moved:', 'src/place.mjs', 'text'), F('cell:goes:', 'src/place.mjs', 'ms'),
+  F('stayswhy:', 'src/old-marks.mjs', 'text'), F('failedat:', 'adapters/agent/cells.mjs', 'json'), F('lifted:', 'adapters/agent/cells.mjs', 'json'), F('enginewait:', 'adapters/agent/cells.mjs', 'text'), F('cell:moved:', 'src/place.mjs', 'text'), F('cell:goes:', 'src/place.mjs', 'ms'),
   F('place:', 'adapters/agent/remote.mjs', 'text'), F('direct:', 'adapters/agent/remote.mjs', 'text'), F('receiver:down', 'adapters/agent/remote.mjs', 'ms'),
   F('remote:', 'adapters/agent/remote.mjs', 'text'), F('boundhere:', 'src/old-marks.mjs', 'flag'), F('need:', 'src/old-marks.mjs', 'json'),
   F('needlog:', 'src/old-marks.mjs', 'json'), F('releases:shipped', 'src/releases-check.mjs', 'json'), F('intent:owed:', 'src/fixes.mjs', 'text'),
@@ -389,7 +391,7 @@ export const INTAKE_FAMILIES = [
   F('page-name:', 'src/pages.mjs', 'text'), F('page-of:', 'src/pages.mjs', 'text'), F('press:', 'src/page-press.mjs', 'json'),
   F('chat-press:', 'src/chat-presses.mjs', 'json'), F('planted-chat-', 'src/chat-plant.mjs', 'json'),
   F('chat-plant:runs', 'src/chat-plant.mjs', 'text'), F('chats-press:', 'src/chat-presses.mjs', 'json'), F('checkpress:', 'src/check-presses.mjs', 'json'), F('chats-opens:ticket:', 'src/chats-opens.mjs', 'text'), F('chats-run:', 'src/chats-runs.mjs', 'json'), F('chats-runs:', 'src/chats-runs.mjs', 'text'), F('chatcase:', 'src/chat-answers.mjs', 'json'), F('ask-cause:', 'src/ask-cause.mjs', 'text'),
-  F('sheets:ask', 'src/sheets.mjs', 'ms'), F('sheets:update', 'src/sheets.mjs', 'json'), F('runbook-hash:', 'src/controller.mjs', 'hash'), F('cleared:', 'src/restart-gate.mjs', 'json'),
+  F('sheets:ask', 'src/sheets.mjs', 'ms'), F('sheets:update', 'src/sheets.mjs', 'json'), F('sheets:enginedrop', 'src/sheets.mjs', 'ms'), F('runbook-hash:', 'src/controller.mjs', 'hash'), F('cleared:', 'src/restart-gate.mjs', 'json'),
   F('cleared-dropped:', 'src/restart-gate.mjs', 'json'), F('slotwait:', 'src/router.mjs', 'ms'), F('farheld:', 'src/router.mjs', 'text'),
   F('heatwait:', 'src/router.mjs', 'ms'), F('noline:', 'src/router.mjs', 'ms'), F('moot:', 'src/moot.mjs', 'json'), F('keyed:', 'src/outcomes.mjs', 'flag'),
   F('send:', 'src/outcomes.mjs', 'json'), F('engine:version', 'src/engine.mjs', 'text'), F('engine:claude-login', 'src/controller.mjs', 'json'),
@@ -1968,6 +1970,8 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     macStart: ({ run, ticket, machine, waited }) => st('INSERT OR IGNORE INTO mac_starts (run,ticket,machine,waited,at) VALUES (?,?,?,?,?)').run(run, ticket, machine, waited ? 1 : 0, now()).changes === 1,
     routeStart: ({ run, ticket, kind, took, could }) => st('INSERT OR IGNORE INTO route_starts (run,kind,ticket,took,could,at) VALUES (?,?,?,?,?,?)').run(run, kind, ticket, took, could, now()).changes === 1,
     routeRows: hours => st('SELECT run, kind, ticket, took, could, at FROM route_starts WHERE at >= ? ORDER BY at, rowid').all(now() - hours * 3_600_000),
+    fallNote: ({ run, ticket, step, why, must }) => st('INSERT OR IGNORE INTO here_falls (run,ticket,step,why,must,at) VALUES (?,?,?,?,?,?)').run(run, ticket, step, String(why).slice(0, 300), must ? 1 : 0, now()).changes === 1,
+    fallRows: hours => st('SELECT run, ticket, step, why, must, at FROM here_falls WHERE at >= ? ORDER BY at, rowid').all(now() - hours * 3_600_000),
     macStartRows: () => st('SELECT run, ticket, machine, waited, at FROM mac_starts ORDER BY at, rowid').all(),
     refusalRows: () => st('SELECT ticket, machine, reason, step, first, last FROM slot_refusals ORDER BY first, ticket').all(),
     // An engine start: every open try ends `restart`.

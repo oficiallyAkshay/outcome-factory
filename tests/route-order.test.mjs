@@ -6,10 +6,10 @@ import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { seats, placeDecision, goOn } from '../src/place.mjs';
 import { remoteOf, DOWN, PLACE } from '../adapters/agent/remote.mjs';
-import { failPlace } from '../adapters/agent/cells.mjs';
+import { failPlace, FAILED_AT } from '../adapters/agent/cells.mjs';
 import { CELL } from '../src/burst.mjs';
 import { world } from './fixtures/railway-stand-in.mjs';
-import { recordRoute, routeSkips, hereSkips, routeList, hereList, hereLine } from '../src/route-order.mjs';
+import { recordRoute, noteFall, routeSkips, hereSkips, routeList, hereList, hereLine } from '../src/route-order.mjs';
 import { whyView } from '../src/slot-reasons.mjs';
 
 const clock = () => { let t = 1000; return () => ++t; };
@@ -230,4 +230,66 @@ test('a go-on that holds a place on the Production Mac is no skip while a Railwa
   assert.equal(row.took, 'remote');
   assert.deepEqual(JSON.parse(row.could), ['remote'], 'the run holds the Production Mac, so that is the one place it can go on');
   assert.equal(routeSkips(db, 24), 0);
+});
+
+// A step that starts on this Mac after the Production Mac refused its run is a fall: it counts in the here-only check.
+const fallRig = (otherHas = []) => {
+  const db = open(':memory:', { now: clock() });
+  const remote = remoteOf({ ...base, slots: 2 });
+  remote.has = { here: [], other: otherHas, cells: [] };
+  hold(db, 'n1#1', null);
+  const refuse = (why, more = {}) => failPlace(db, 'n1#1', why, remote, { at: 'other', ...more });
+  const fall = () => noteFall(db, { run: 'n1#1', ticket: 'n1', step: 'design/draw', remote });
+  return { db, remote, refuse, fall };
+};
+
+test('a run the Production Mac refused that starts here counts once, and its line gives the reason', () => {
+  const { db, refuse, fall } = fallRig();
+  refuse('the job service refused the branch');
+  fall(); fall();
+  assert.equal(hereSkips(db, 24), 1);
+  const [x] = hereList(db, 24);
+  assert.equal(x.ticket, 'n1');
+  assert.equal(x.step, 'design/draw');
+  assert.match(hereLine(x), /^n1 design\/draw fall at .*remote could host it \(the job service refused the branch\)$/);
+});
+
+test('each reason leaves its own row, but the run counts once', () => {
+  const { db, refuse, fall } = fallRig();
+  refuse('first reason'); fall();
+  refuse('second reason'); fall();
+  assert.equal(db.fallRows(24).length, 2);
+  assert.equal(hereSkips(db, 24), 1);
+});
+
+test('a refusal for a thing the Production Mac lacks is not counted; the same thing it holds is', () => {
+  const lacking = fallRig();
+  lacking.refuse('no browser there', { needs: ['signed-in-browser'] }); lacking.fall();
+  assert.equal(hereSkips(lacking.db, 24), 0);
+  const holding = fallRig(['signed-in-browser']);
+  holding.refuse('no browser there', { needs: ['signed-in-browser'] }); holding.fall();
+  assert.equal(hereSkips(holding.db, 24), 1);
+});
+
+test('a run already counted as a skip is not counted again as a fall', () => {
+  const { db, refuse, fall } = fallRig();
+  recordRoute(db, { run: 'n1#1', ticket: 'n1', kind: 'start', took: 'local', could: ['burst', 'local'] });
+  refuse('the job service refused the branch'); fall();
+  assert.equal(hereSkips(db, 24), 1);
+  assert.deepEqual(hereList(db, 24).map(x => x.kind), ['start']);
+});
+
+test('a refusal by a cell alone is no fall', () => {
+  const { db, remote, fall } = fallRig();
+  failPlace(db, 'n1#1', 'it cannot run there', remote, { at: 'cells' });
+  fall();
+  assert.equal(hereSkips(db, 24), 0);
+});
+
+test('the count and the reason stay after the run drops its list of refusals', () => {
+  const { db, refuse, fall } = fallRig();
+  refuse('the job service refused the branch'); fall();
+  db.kvDelete(`${FAILED_AT}n1#1`);
+  assert.equal(hereSkips(db, 24), 1);
+  assert.equal(hereList(db, 24)[0].cause, 'the job service refused the branch');
 });

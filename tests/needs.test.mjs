@@ -175,3 +175,20 @@ test('a far machine whose list holds the engine is told how to reach it; this ma
   assert.ok(!needsNote({ has }, 'cells').includes('OF_ENGINE_ADDRESS'));
   assert.ok(!needsNote({ has }, 'here').includes('OF_ENGINE_ADDRESS'));
 });
+
+test('a far machine with the board data is told of its copy, before the engine link', async () => {
+  const { needsNote, ENGINE_LINK, BOARD_COPY } = await import('../adapters/agent/remote.mjs');
+  const has = { here: ['engine', 'board-data'], other: ['mac', 'engine', 'board-data'], cells: ['engine'] };
+  assert.ok(needsNote({ has }, 'other').endsWith(BOARD_COPY + ENGINE_LINK));
+  assert.ok(!needsNote({ has }, 'cells').includes('OF_BOARD_COPY'));
+  assert.ok(!needsNote({ has }, 'here').includes('OF_BOARD_COPY'));
+  const only = needsNote({ has: { ...has, other: ['mac', 'board-data'] } }, 'other');
+  assert.ok(only.endsWith(BOARD_COPY) && !only.includes('OF_ENGINE_ADDRESS'));
+});
+
+test('the engine link note says to wait out a restarting engine and to stay on the machine', async () => {
+  const { ENGINE_LINK } = await import('../adapters/agent/remote.mjs');
+  assert.match(ENGINE_LINK, /502, 503 or 504/);
+  assert.match(ENGINE_LINK, /--retry /);
+  assert.match(ENGINE_LINK, /"needs": \["engine"\]/);
+});

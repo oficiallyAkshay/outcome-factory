@@ -1,6 +1,6 @@
 // The cell records the adapters read and write: all kv rows, so an adapter needs no part of the scheduler. src/place.mjs places
 // runs on top of these.
-import { NO_ROOM, resetOf, PLACE, DOWN, DOWN_WHY, DOWN_FULL, FULL_SEC, AT_CAPACITY, FAILS, FAILS_IN_ROW } from './remote.mjs';
+import { REWRITE_WHY, NO_ROOM, resetOf, PLACE, DOWN, DOWN_WHY, DOWN_FULL, FULL_SEC, AT_CAPACITY, FAILS, FAILS_IN_ROW } from './remote.mjs';
 import { CELL, LIMIT, LOST, SLOT, JOB, NOROOM, NOROOM_RECHECK_MS, openBurst } from '../../src/burst.mjs';
 import { fault, healed } from '../../src/engine-alarm.mjs';
 import { REFUSED } from '../../src/start-check.mjs';
@@ -94,10 +94,10 @@ export const mayHere = (db, runId, remote) => placesLeft(db, runId, remote)[0] =
 // until the controller places it again (src/place.mjs goOn).
 export const MOVED = 'cell:moved:'; // cell:moved:<run id> = the run left its place and has not been placed again
 export const movedHere = (db, runId) => db.kv(`${MOVED}${runId}`) !== null;
-export function failPlace(db, runId, why, remote = undefined, { at = kindOf(placeOf(db, runId)), moved = false, needs = [], config = false } = {}) {
+export function failPlace(db, runId, why, remote = undefined, { at = kindOf(placeOf(db, runId)), moved = false, needs = [], config = false, head = null, screened = false } = {}) {
   const all = failedAt(db, runId), was = all.filter(f => f.at !== at), local = !config && runLocalFault(why);
   const n = local ? 1 + (all.find(f => f.at === at && f.local)?.n ?? 0) : 0;
-  db.kvJson(`${FAILED_AT}${runId}`, [...was, { at, why: String(why ?? 'no reason given').slice(0, 300), ...(needs.length ? { needs: needs.map(String), when: db.now() } : {}), ...(local ? { local: true, n } : {}), ...(config ? { config: true } : {}) }]);
+  db.kvJson(`${FAILED_AT}${runId}`, [...was, { at, why: String(why ?? 'no reason given').slice(0, 300), ...(needs.length ? { needs: needs.map(String), when: db.now() } : {}), ...(local ? { local: true, n } : {}), ...(config ? { config: true } : {}), ...(head ? { head: String(head) } : {}), ...(screened ? { screened: true } : {}) }]);
   leaveFar(db, runId);
   if (moved) db.kv(`${MOVED}${runId}`, db.now());
   return remote === undefined ? ['here'] : untried(db, runId, remote);
@@ -112,7 +112,7 @@ export function leavePlace(db, runId, why) {
 // The error a step throws when its run failed on its place: the run is placed again by the rule, at once, and no try is charged (retryAt,
 // lacks). Once it failed on every place the settings hold it ends as a failed step does, with one alarm that names the run and the reason.
 export function moveOn(db, runId, why, remote, opts = {}) {
-  const at = opts.at ?? kindOf(placeOf(db, runId)), left = failPlace(db, runId, why, remote, { at, needs: opts.needs ?? [] });
+  const at = opts.at ?? kindOf(placeOf(db, runId)), left = failPlace(db, runId, why, remote, { at, needs: opts.needs ?? [], head: opts.head ?? null, screened: !!opts.screened });
   const text = String(why ?? 'no reason given').slice(0, 300);
   // A place that was only behind on config is no failed place for good: it is tried again once its files may have come.
   if (!left.length && forgetConfig(db, runId)) return later(db, `${PLACE_WORDS[at]} could not run this step (${text})`);
@@ -147,6 +147,32 @@ export function configMoveOn(db, runId, why, remote, { at, move = true } = {}) {
   if (left.length) return Object.assign(new Error(`${PLACE_WORDS[place]} could not run this step (${text}), so the run goes to ${left.map(p => PLACE_WORDS[p]).join(' or ')}`), { kind: 'transient', remote: true, lacks: true, retryAt: db.now() });
   forgetConfig(db, runId);
   return later(db, `no place can run this step now (${text})`);
+}
+
+// A refusal of the branch (the push screen, edits no commit holds, a rewrite no job service may push) says nothing about the place: it is
+// over once the branch has another head, or once its rewrite is made. Takes those places off the run's list, so the run is offered them
+// again at its next step, and gives the names of the places; [] when every refusal stands. head: the head of the branch now. rewrite: a
+// rewrite of the branch is still due. clean: no line of the branch holds text the push screen refuses; a branch that still does would only
+// be refused again. A job that rewrote the branch by itself leaves a rewrite with a head: the step runs here before that is over.
+export function offerAgain(db, runId, { head, rewrite = false, clean = true } = {}) {
+  const all = failedAt(db, runId), moved = f => !!f.head && !!head && f.head !== head;
+  const over = f => f.at !== 'here' && (!f.screened || clean) && (f.why === REWRITE_WHY ? !rewrite && (!f.head || moved(f)) : moved(f));
+  const gone = all.filter(over);
+  if (gone.length) db.kvJson(`${FAILED_AT}${runId}`, all.filter(f => !over(f)));
+  return gone.map(f => f.at);
+}
+
+// A job whose engine call got no answer stays on the machine that holds the engine link: the engine restarts in seconds to minutes, so the
+// drop is no lack of that machine. The step waits there and runs again. Only a step that says so more than ENGINE_WAITS times in a row
+// leaves: then the link of that machine is at fault, not a restart. enginewait:<run id> = the waits in a row; an ended step takes it off.
+export const ENGINE_WAIT = 'enginewait:';
+export const ENGINE_WAITS = 5, ENGINE_WAIT_MS = 30_000;
+export function waitForEngine(db, runId, needs, has, why) {
+  if (!needs.includes('engine') || !needs.every(n => (has ?? []).includes(n))) return null;
+  const n = Number(db.kv(`${ENGINE_WAIT}${runId}`) ?? 0) + 1;
+  if (n > ENGINE_WAITS) { db.kvDelete(`${ENGINE_WAIT}${runId}`); return null; }
+  db.kv(`${ENGINE_WAIT}${runId}`, String(n));
+  return Object.assign(new Error(`the live engine did not answer this step, so it waits on its machine and runs again there (${String(why ?? '').slice(0, 300)})`), { kind: 'transient', remote: true, retryAt: db.now() + ENGINE_WAIT_MS });
 }
 
 // The owner's command (outcome-factory place <id>): each waiting run of the ticket forgets every place it failed on and the mark that holds it,

@@ -253,3 +253,28 @@ test('a job on the other Mac writes one run-end look with its run id before its 
   const rows = readFileSync(startsFile({ stateDir: engine }), 'utf8').trim().split('\n').map(x => JSON.parse(x));
   assert.deepEqual(rows.map(x => [x.id, x.when, x.checks.length]), [['r7', 'run-end', 1]]);
 });
+
+test('the job for the other Mac carries the settings of only the apps its ticket names', () => {
+  const apps = { shop: { signedIn: 'Welcome back' }, wiki: { signedIn: 'Wiki in' } };
+  const sent = over => JSON.parse(browserJobVars({ far: true, needs: true, run: 'r1', ticket: 'T-1', body, apps, ...over }).OF_BROWSER_JOB);
+  assert.deepEqual(sent().apps, { shop: apps.shop });
+  assert.equal('apps' in sent({ body: 'no block' }), false);
+  assert.equal('apps' in sent({ apps: { wiki: apps.wiki } }), false);
+  assert.equal('apps' in sent({ apps: undefined }), false);
+});
+
+test('an app that Mac\'s settings lack comes with the job and is checked by the gate there', async () => {
+  const both = 'Open both.\n```browser\n{"apps":["shop","wiki"]}\n```\n';
+  const { seen, deps } = fakes({ load: async (_b, app) => (app === 'wiki' ? OUT : { status: 200, text: 'Welcome back' }) });
+  const r = await startBrowserJob({ browser: settings, request: { run: 'r1', ticket: 'T-1', body: both, apps: { wiki: { signedIn: 'Wiki in' } } }, stateDir: dir(), deps });
+  assert.deepEqual([r.ok, r.code, r.app], [false, 'browser-signed-out', 'wiki']);
+  assert.equal(seen.env, 0);
+});
+
+test('an app both the job and that Mac hold is read from that Mac\'s own settings', async () => {
+  const marks = [];
+  const { deps } = fakes({ load: async (b, app) => { marks.push(b.apps[app].signedIn); return { status: 200, text: 'Welcome back' }; } });
+  const r = await startBrowserJob({ browser: settings, request: { run: 'r1', ticket: 'T-1', body, apps: { shop: { signedIn: 'Sent mark' } } }, stateDir: dir(), deps });
+  assert.equal(r.ok, true);
+  assert.deepEqual([...new Set(marks)], ['Welcome back']);
+});
