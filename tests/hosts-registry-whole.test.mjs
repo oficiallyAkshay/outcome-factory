@@ -39,7 +39,7 @@ test('a host added to the registry is placed, held and released with no other fi
 const OTHER_MEANING = {
   'alarm-classes.mjs': /'burst'/, 'api.mjs': /source: 'local'|'cli', 'local'/, 'child.mjs': /'local'/, 'command-place.mjs': /'remote'/, 'config.mjs': /kind === 'local'/,
   'db.mjs': /F\('burst:'|place === 'local'|\|\| 'local'|name !== 'local'|s === 'local'/, 'engine.mjs': /kind === 'local'/, 'faults.mjs': /local: 'local'/, 'github-kernel.mjs': /\?\? 'local'/,
-  'job-watcher.mjs': /op === 'remote'/, 'main-red.mjs': /'local'/, 'meters.mjs': /'remote'/, 'off-tracker.mjs': /'local'/, 'outcomes.mjs': /'local'/, 'runner.mjs': /'local'/,
+  'main-red.mjs': /'local'/, 'meters.mjs': /'remote'/, 'off-tracker.mjs': /'local'/, 'outcomes.mjs': /'local'/, 'runner.mjs': /'local'/,
   'setup.mjs': /'local'|'remote'/, 'spillproof.mjs': /'remote'/, 'stage.mjs': /'local'/, 'status-write.mjs': /'local'/, 'unstick.mjs': /'local'/,
 };
 // adapters/agent: 'remote' there is a git remote or a job op, never a host.

@@ -32,7 +32,6 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { guardedReader, mask, remember } from '../../src/secrets.mjs';
 import { burstOf, CELL_CLIENT, addressOf, takesAddress, cellCmd } from '../../src/burst.mjs';
 import { hasOf, repoNeedsOf, lacking, PLACES, BROWSER_NEED } from '../../src/needs.mjs';
-import { watchRemote } from '../group-track.mjs';
 import { RUN_FOLDERS, REPORT_FOLDER } from '../../src/documents.mjs';
 import { BOARD_NAME, BOARD_EMAIL } from './worktree.mjs';
 import { alive } from '../../src/proc-start.mjs';
@@ -428,8 +427,8 @@ function callOnce({ cmd, guarded = false, cwd, repo, address, branch, prompt, mo
     if (helpers) { const file = join(dir, 'helpers.json'); writeFileSync(file, JSON.stringify(helpers), { mode: 0o600 }); args.push('--helpers', file); }
     // The session the job goes on in ({ id, prompt }): the machine there falls back to the whole prompt by itself.
     if (goesOn) { const file = join(dir, 'session.json'); writeFileSync(file, JSON.stringify(goesOn), { mode: 0o600 }); args.push('--session', file); }
-    let child, guard, unwatch, out = '', err = '', id = null, settled = false, timer;
-    const tidy = () => { clearTimeout(timer); signal?.removeEventListener('abort', onAbort); try { guard?.kill('SIGKILL'); } catch {} unwatch?.(); rmSync(dir, { recursive: true, force: true }); };
+    let child, guard, out = '', err = '', id = null, settled = false, timer;
+    const tidy = () => { clearTimeout(timer); signal?.removeEventListener('abort', onAbort); try { guard?.kill('SIGKILL'); } catch {} rmSync(dir, { recursive: true, force: true }); };
     const settle = (fn, v) => { if (settled) return; settled = true; tidy(); fn(v); };
     // The cancel is sent and its answer waited for with a time limit, off the stop: the error leaves at once and carries the promise
     // (`stopping`, ./remote.mjs stopJob) for the one who saves the step's work.
@@ -450,8 +449,7 @@ function callOnce({ cmd, guarded = false, cwd, repo, address, branch, prompt, mo
         guard.on('error', () => {}); guard.unref();
       } catch {}
     };
-    // guarded: the command holds a token in its environment, which the shared watcher does not have: the step's own guard cancels.
-    if (child.pid) { unwatch = guarded ? null : watchRemote(child.pid, idFile, cmd, ownGuard); if (!unwatch) ownGuard(); }
+    if (child.pid) ownGuard();
     signal?.addEventListener('abort', onAbort, { once: true });
     timer = setTimeout(() => stop(Object.assign(new Error(`${cmd[0]} gave no answer ${Math.round((minutes * 60_000 + grace) / 60_000)} minutes after the step began`), { timedOut: true, kind: 'transient', remote: true })), Math.min(minutes * 60_000 + grace, 2 ** 31 - 1));
     child.stdout.on('data', d => { out += d; if (out.length > 2 * KEEP) out = out.slice(-KEEP); });

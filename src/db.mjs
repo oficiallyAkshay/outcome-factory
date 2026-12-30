@@ -32,7 +32,7 @@ import { alive as runs } from './proc-start.mjs';
 
 
 // The types of the events a proof can wait for, beside a closed ticket.
-const PROOF_TYPES = "'pr.merged','check.finished','release.published','proof.met','report.landed','note'";
+export const PROOF_TYPES = "'pr.merged','check.finished','release.published','proof.met','report.landed','note'";
 
 const COUNT = 'change INTEGER NOT NULL DEFAULT 0';
 const COUNTED = ['tickets', 'runs', 'steps', 'entries', 'outcomes', 'lines', 'alarms', 'lessons'];
@@ -408,6 +408,7 @@ export const INTAKE_FAMILIES = [
   F('missed:', 'src/watch.mjs', 'ms'), F('homeless', 'src/intake.mjs', 'json'), F('periodic:', 'src/intake.mjs', 'ms'),
   F('rescan:', 'src/intake.mjs', 'text'), F('writeaudit:', 'src/write-audit.mjs', 'json'), F('stop:why:', 'src/main-red.mjs', 'json'),
   F('pull:', 'src/pull-record.mjs', 'json'), F('pullbranch:', 'src/pull-record.mjs', 'json'), F('pullaway:', 'src/pull-record.mjs', 'flag'),
+  F('openpulls:', 'src/stale-prs.mjs', 'json'), F('pullcounts', 'src/pull-counts.mjs', 'json'),
   F('stepfail:', 'src/step-fails.mjs', 'json'), F('stephandled:', 'src/step-fails.mjs', 'json'), F('landing-hold-freed:', 'src/step-fails.mjs', 'ms'),
   F('plan:', 'src/filing-door.mjs', 'json'), F('filing:', 'src/filing-door.mjs', 'text'),
   F('unfiled-named', 'src/unstick.mjs', 'json'), F('stream-set:', 'src/unstick.mjs', 'json'), F('cells:limit:', 'src/slot-counts.mjs', 'ms'),

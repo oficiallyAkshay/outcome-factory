@@ -781,6 +781,8 @@ Answers `200 { name, version, added }`; `409` when that round has no such file. 
 
 Claim-to-done is `ended - started` of runs that ended `done`, newest first: the last 5, then the 5 before.
 
+`pull_requests`: `{ opened, merged, open }`, counts only. `opened` and `merged` are the pull requests the engine opened and merged since the install began, each once; neither goes down. A merge counts when the engine or GitHub recorded it, or when its run ended done before the engine first recorded a merge. `open` is how many on the engine's branches are open now. The engine stores them on the pass over stale pull requests, about every 5 minutes, from the lists that pass already reads; `opened` and `merged` are counted again at most once an hour. The field is left out until a pass has run, and `open` is left out unless the list of every repository has been read.
+
 `tracker_limit` (Linear): `{ until, remaining, calls }`. `until` is the end of the tracker's rate limit, or `null` when none holds; `calls` lists the tracker calls of the last hour by kind (`issues`, `issueUpdate`, ...), most first. While a limit holds, the board shows one line with its end and the kind that used the most calls.
 
 `proof_wait`: `{ last, avg_ms, max_ms }` of the newest 10 proof checks, newest first. Each entry of `last` is `{ run, outcome, at, started, waited_ms, held?, manual? }`: `at` is when the check was taken, `started` when its run started, `waited_ms` the wait between them, and `held` what held it while it waited (a check that started at once has none). A check takes one slot of this Mac and one of its work stream, and waits while either has none. `outcome-factory proof waits` prints the newest 20.
