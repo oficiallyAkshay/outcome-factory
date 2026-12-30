@@ -96,6 +96,10 @@ test('reachOf reads each source type from this machine, read only', async () => 
   assert.equal(await reach(p({ type: 'file', path: '/nope' })), 'no file at /nope');
   assert.equal(await reach(p({ type: 'command', command: 'df -h /' })), null);
   assert.equal(await reach(p({ type: 'command', command: 'nosuch --x' })), 'the command nosuch is not on this machine');
+  assert.equal(await reach(p({ type: 'command', command: 'k=$(df -h /) && echo $k' })), null, 'an assignment from a command reads the program inside the brackets');
+  assert.equal(await reach(p({ type: 'command', command: 'k=$(gh api x)' })), 'the command gh is not on this machine');
+  assert.equal(await reach(p({ type: 'command', command: 'A=1 B="x y" df' })), null);
+  assert.equal(await reach(p({ type: 'command', command: 'A=1' })), null, 'no program to name is no fault');
   assert.equal(await reach(p({ type: 'pull-request', repo: 'web', number: 1 })), null);
   assert.equal(await reach(p({ type: 'ci-check', repo: 'me/secret', workflow: 'ci', branch: 'main' })), 'the repository me/secret cannot be read: HTTP 404');
   assert.match(await reach(p({ type: 'github-query', repo: 'nameless', query: 'q' })), /not one of the engine's repositories/);

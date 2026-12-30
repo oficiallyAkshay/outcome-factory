@@ -160,6 +160,25 @@ export function auditLines(faults, bare = []) {
 // published yet is the page's 'no' reading, not an unreachable source; a host that does not answer, a DNS failure or a 5xx is), a file exists, a command is on PATH (it
 // is never run), a repository answers `gh api repos/<owner/name>`, a github-query's owner scope `gh api users/<owner>` (a user or an organisation). A board query, a metric and judged text have no address to reach.
 // repos: the config's adapters.repos ({ name: { github } }). The OS calls are arguments, so tests pass fakes.
+// The first program a command line runs, for the reach check (the command is never run). Leading `name=value` words are skipped; `name=$(program ...`
+// and a backtick form name the program inside the brackets. null when no program can be named.
+export function programOf(command) {
+  const words = command.trim().split(/\s+/).filter(Boolean);
+  while (words.length) {
+    const m = /^[A-Za-z_]\w*=(.*)$/.exec(words[0]);
+    if (!m) return words[0];
+    const sub = /^(?:\$\(|`)+["']?(.*)$/.exec(m[1]);
+    if (sub) { words.shift(); if (sub[1]) return sub[1].replace(/[)`"';|&].*$/, '') || null; continue; }
+    const q = /^["']/.exec(m[1])?.[0];
+    if (q && !(m[1].length > 1 && m[1].endsWith(q))) { // a quoted value with spaces: skip to the closing quote
+      let i = 1; while (i < words.length && !words[i].endsWith(q)) i++;
+      words.splice(0, i + 1); continue;
+    }
+    words.shift();
+  }
+  return null;
+}
+
 export function reachOf({ repos = {}, fetch = globalThis.fetch, exists = existsSync, gh = ghRead, path = process.env.PATH ?? '', home = homedir() } = {}) {
   const local = s => (s.startsWith('~/') ? join(home, s.slice(2)) : s);
   return async p => {
@@ -171,7 +190,8 @@ export function reachOf({ repos = {}, fetch = globalThis.fetch, exists = existsS
       }
       if (s.type === 'file') return exists(local(s.path)) ? null : `no file at ${s.path}`;
       if (s.type === 'command') {
-        const bin = s.command.trim().split(/\s+/)[0];
+        const bin = programOf(s.command);
+        if (!bin) return null;
         const found = bin.includes('/') ? exists(local(bin)) : path.split(delimiter).filter(Boolean).some(d => exists(join(d, bin)));
         return found ? null : `the command ${bin} is not on this machine`;
       }
