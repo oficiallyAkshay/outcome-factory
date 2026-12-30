@@ -55,7 +55,7 @@ test('an unknown priority is refused with the four allowed values and nothing is
 test('a plan with no priority files as before, and a second run leaves a changed priority alone', async () => {
   const { db, srv, send, calls } = await engine();
   try {
-    const none = await send({ ...plan([{}]), key: 'none' });
+    const none = await send({ ...plan([{ title: 'Add a separate marker' }]), key: 'none' });
     assert.equal(none.http, 200);
     assert.equal(db.ticket(none.receipt.rows.find(x => x.row === 'ticket').id).priority, 0);
     assert.ok(!('priority' in none.receipt.rows.find(x => x.row === 'ticket')));

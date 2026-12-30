@@ -34,8 +34,7 @@ const stem = w => (w.length > 3 && w.endsWith('s') ? w.slice(0, -1) : w);
 // The words of a text that say what is wrong and where: stems, no small word.
 export const faultWords = text => new Set([...wordsOf(String(text ?? '').split('\n')[0]).values()].map(stem).filter(w => /\d/.test(w) || !STOP.has(w)));
 
-// Do two texts name one fault? At least 3 words each and three quarters of the shorter one in the longer, or two words each that are
-// both shared. A number one holds and the other lacks is other work (a round, a count). Pure.
+// Do two texts name one fault? Three quarters of the shorter one's words are in the longer (it has at least 3), or both have the same two words. A number one holds and the other lacks is other work (a round, a count). Pure.
 export function sameFault(a, b) {
   const x = a instanceof Set ? a : faultWords(a), y = b instanceof Set ? b : faultWords(b);
   const small = Math.min(x.size, y.size);
@@ -43,7 +42,7 @@ export function sameFault(a, b) {
   const apart = [...x, ...y].some(w => /\d/.test(w) && !(x.has(w) && y.has(w)));
   if (apart) return false;
   const both = [...x].filter(w => y.has(w)).length;
-  return small === 2 ? both === 2 && Math.max(x.size, y.size) <= 3 : both / small >= 0.75;
+  return small === 2 ? both === 2 && x.size === y.size : both / small >= 0.75;
 }
 
 const titleOf = t => withKey(t?.title ?? '', null);
