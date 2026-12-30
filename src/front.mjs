@@ -18,6 +18,7 @@ import { readFile, realpath, stat } from 'node:fs/promises';
 import { typeOfPage } from './pages.mjs';
 import { join, relative, isAbsolute, sep } from 'node:path';
 import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { Agent } from 'node:http';
 
 export const LOOPBACK_HOST = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
@@ -145,7 +146,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
     if (!db || !ticketReader) return;
     if (!slot) { for (const x of slots) startReader(x); return; }
     if (!readerDir) {
-      try { readerDir = mkdtempSync('/tmp/offt-'); } catch (e) { log(`front ticket reader: ${e.message}`); return; }
+      try { readerDir = mkdtempSync(join(tmpdir(), 'offt-')); } catch (e) { log(`front ticket reader: ${e.message}`); return; }
       // The folder of its socket goes with the process, however the front ends (a close, a signal, a test that never closes it).
       process.once('exit', dropReaderDir);
     }
