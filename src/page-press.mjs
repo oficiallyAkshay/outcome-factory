@@ -49,7 +49,8 @@ export async function startPress(db, { ticket, round, place = null, planted = fa
   p.url = pageUrl(page, port, name); p.title = page.title;
   // A busy engine answers its own probe late. With `answerMs` set, a probe that has not answered by then is taken as served (the engine is busy, the
   // server is not stopped: a stopped server refuses at once), so the press is confirmed in time; the end record still fails a tab that did not load the page.
-  let seen = await (answerMs ? Promise.race([up({ port, host, path }), new Promise(r => setTimeout(() => r({ ok: true, late: true }), answerMs))]) : up({ port, host, path }));
+  let timer, seen;
+  try { seen = await (answerMs ? Promise.race([up({ port, host, path }), new Promise(r => { timer = setTimeout(() => r({ ok: true, late: true }), answerMs); })]) : up({ port, host, path })); } finally { clearTimeout(timer); }
   if (!seen.ok && seen.status === undefined) { // nothing answered: the page server is not listening
     p.stoppedServer = true; save(db, p);
     try { await startServer?.(); } catch { /* the wait below says it did not start */ }
