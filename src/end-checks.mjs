@@ -21,7 +21,7 @@ import { keepDocument, textOf, inRunFolder } from './documents.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
 import { liveParts, liveDoes, DOES_BACK } from './live-check.mjs';
 import { keyless } from './stage.mjs';
-import { todayGaps, isDesign, designPath, designReview, auditStep, stalePictures, failedReviews, redrawOf } from './design-gate.mjs';
+import { todayGaps, isDesign, designPath, designReview, auditStep, stalePictures, failedReviews, redrawOf, lastPass, uncoveredOf } from './design-gate.mjs';
 import { screensOf } from './design-fan.mjs';
 import { areaOf, areaGaps, touchedBy, requirementGaps } from './design-area.mjs';
 import { realFaults, REAL_BACK } from './design-real.mjs';
@@ -677,6 +677,15 @@ async function drawnKept(c) {
   return GO;
 }
 
+// A last pass that found nothing but left pictures out goes on in its own session: the drawing is not at fault, so it is not drawn again
+// (live, 2026-12-29: two drawings were made again for it). Once; what is still left out then goes back at the seal.
+export const COVER_BACK = files => `You passed the drawing, but these pictures are in no review: ${files.join(', ')}. Open each one now and judge it as the others. Then send the whole RESULT line again, with every picture you opened in design.reviewed and any fault you found.`;
+async function reviewedAll(c) {
+  if (!doneAgent(c) || !isDesign(c.runbook) || c.step.id !== lastPass(c.runbook) || c.out.design?.pass !== true) return GO;
+  const left = uncoveredOf(c.db, { dir: await c.dirOf(), outputs: { ...c.outputs, [c.step.id]: c.out }, ticket: c.ticket, run: c.run }, c.step.id);
+  return left.length ? back(`review-covers:${c.run}:${c.sid}`, COVER_BACK(left)) : GO;
+}
+
 const drawing = c => doneAgent(c) && isDesign(c.runbook) && c.step.id === 'draw';
 const setKey = list => createHash('sha256').update([...new Set(list)].sort().join('\n')).digest('hex').slice(0, 16);
 // Each screen's own folder only: the shared style is no change of one screen.
@@ -811,7 +820,7 @@ async function filedFor(c, findings) {
   });
 }
 
-export const END_CHECKS = [news, proof, notMerged, noChangeCommits, noPictureFiles, noRunFolderFiles, drawnKept, drawnStale, drawnReal, drawnOnly, todayKept, areaKept, requirementsKept, liveDoing, seenRead, seenBuild, readFindings, cutFinding, designFinding, noChange, heldList, auditOpen,
+export const END_CHECKS = [news, proof, notMerged, noChangeCommits, noPictureFiles, noRunFolderFiles, drawnKept, drawnStale, reviewedAll, drawnReal, drawnOnly, todayKept, areaKept, requirementsKept, liveDoing, seenRead, seenBuild, readFindings, cutFinding, designFinding, noChange, heldList, auditOpen,
   gateFailBack, gateAgree, gateOwner, requiredAsk, requiredEnd, gateNoFindings, noFindingsNote, undoneBack, undoneKeep,
   filePlan, filingOwed, capOut, noPickFindings, pickedOnce, auditWhole, auditPosthog, auditRanked, questionShape, pickPictures, askPick, findingsBack, buildFindings];
 
