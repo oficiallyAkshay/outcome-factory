@@ -1,0 +1,1 @@
+An audit that ends done and lists a part of its own as still open now goes back once to finish it. Before, the part was only noted for a later proof, as a build's is, so an audit could end after a minute with its contrast and focus sweeps left out.
