@@ -54,10 +54,10 @@ ruling that asks for something the door refuses goes back to the owner as one qu
   - One number against a limit, read fresh at each check. Three shapes cover most lines: the things wrong now ("0 review findings open", at most 0), the things right now out of a fixed total ("10 of 10 jobs ran on time", at least 10), or an age ("the newest backup is at most 4 hours old").
   - No holds. A line never waits for a count of days or runs in a row. The engine keeps reading a met line until its outcome closes, and its chart shows a later fault. Where a quiet stretch is itself the claim, write it as a number that climbs and falls to 0 at a fault ("at least 3 days since the last fault"), never as "0 faults, held for 3 days".
   - The number each check reads is the very thing `measure` names. A new outcome's proof with no `measure` is refused.
-  - Count one kind of thing. Never add different faults into one number, and never print 0 or 1 for a yes or no.
+  - Count one kind of thing. Never add different faults into one number, and never print 0 or 1 for a yes or no: when the claim is a person's or a judge's yes, use `"yes"` or a reason, not a number.
   - Prefer a count that moves (files left, machines ready) to `"yes"`. A target that is always true, such as 0 or more, is refused.
   - Time stays only where time is the claim, such as "under 5 seconds" or "on time". Count cases, not time.
-  - A total that grows counts from a named start ("N items since the fix"). A window such as "this week" resets and hides the progress.
+  - A total that grows counts from a named start ("N items since the fix"), and a miss after it still shows: count the misses, or the passes of the newest N. A window such as "this week" resets and hides the progress.
 
   *The cases*
   - Use the smallest count that would show the fault, sized by how often the case happens. Work out how long it takes at the real rate and say so when the proof is proposed. For a job that runs weekly or less often, use a small count: 4 by default. A count of 100 needs a reason in the text.
@@ -69,7 +69,7 @@ ruling that asks for something the door refuses goes back to the owner as one qu
   *The source*
   - Name the rows. When the number counts named things (jobs, tables, areas, checks), the source prints JSON `{ "value": <number>, "items": [{ "name": "<thing>", "ok": true | false }] }`, the proof reads the number with `"select": "field:value"` and gives `"items": { "path": "items", "name": "name", "ok": "ok" }`. The panel then shows which ones failed under the chart.
   - Say what it needs. Until the cases have run, the command exits with an error whose text is one sentence of the form `only <n> of <m> <things> have <run> yet`, for example `only 0 of 3 failure drills have run yet`. The engine reads that wording as waiting, not as a fault, files no fix for it while the number rises, and the panel shows the sentence as a note. Any other error is a fault, and the filing door refuses it.
-  - Unread is never 0: a command exits with an error when it cannot read its source, when a search hits its result limit (1,000 on GitHub), or when most of the things it adds up are not measured yet.
+  - Unread is never 0: a command exits with an error when it cannot read its source, when a search hits its result limit (1,000 on GitHub), when the script or report it needs is not there, or when most of the things it adds up are not measured yet. Correct an old proof that prints 0 for a missing source.
   - One live source for one system. When several lines read numbers from the same running system, one ticket makes that system publish a small status file every few minutes (`{ "writtenAt": <time>, "lines": { "<name>": { "value", "items" } } }`), each line's command reads its own name from it on a 5-minute clock, and the command errors when the file is older than 3 of its periods. The file also says why a number is missing. Name the number in the sentence under the line, so the ticket that builds it knows what to publish.
   - The ticket that builds the number closes when its code merges, and nothing holds it open to see the number. So its Done when says two things a test can show: the job writes the number to the published source, and the job starts by itself after the merge. The line's proof then checks that the number arrived.
   - Never ask for a part whose own proof needs a second proof layer, such as a release that must itself be tested before the part that uses it. Merge the two, or drop the part.
@@ -110,7 +110,7 @@ ruling that asks for something the door refuses goes back to the owner as one qu
   2. **One finish.** The lines of an outcome lead to one finish and stand in the order they happen, each with an After row for the lines it
      waits for. Outcomes that wait on each other for the same finish are one outcome. Work that does not hold that finish is another outcome.
   3. **The smallest count that shows the fault.** The detail names the cases it must include: 20 pushes, with merges among them.
-  4. **A miss shows at the next check.** It restarts no count. A weaker result, such as a slow push, gets its own line or none.
+  4. **A miss shows at the next check.** It restarts no count of cases; only a number of days since the last fault falls to 0. A weaker result, such as a slow push, gets its own line or none.
   5. **Every ticket moves the number.** A ticket that cannot move the number of its line gets its own line.
   6. **What the line does not check.** The detail names what the line covers and, for a neighbour that covers the rest, the line that does. "Old jobs start from the new folder" does not say the old code is gone; another line says that. Put a line where the thing it needs exists: a check on a copy of a system comes after the copy is made.
   7. **The detail reads "Does X. Passes at Y."** Two short sentences, about 45 words at most. The first says what the line runs or reads, and names each thing by what it is ("each contact card in the card cache", "the newest backup"), never "each card" or "the report". The second gives the limit. The goal under it (the proof's `measure`) names what is counted: "fully tagged contact cards", not "cards".
@@ -136,7 +136,7 @@ Work on one running system falls into these kinds. Give each kind its own outcom
 | Remove | The old system is gone and the new one does not need it | Every Build and Monitor before it |
 
 - Ask of each line: "Must this be true for the system to run, or does it judge what the system produces?" The first is Build, the
-  second is Monitor. A comparison with the old system in a Build line keeps the Build open for as long as the results differ.
+  second is Monitor. The state of a repository or a site counts as Build. A comparison with the old system in a Build line keeps the Build open for as long as the results differ.
 - A repeating drill belongs in Monitor. One pass that shows the part works belongs in Build.
 - Put the wait on the outcome, once. Its tickets then start together when it ends.
 - A deletion waits for the lines that prove it safe.
@@ -154,6 +154,7 @@ file, by looking and not from memory.
 | Does the job publish why it failed? | The cause sat in a log on one machine. |
 | Can the limit be reached? Compare it with each timer, delay and schedule in the system. | A line asked for an alert within 5 minutes. The alarm waits 10 minutes before it speaks. |
 | Does starting the job by hand change the number? A count of runs on time reads a hand start as a late run. | A test run made the line worse. |
+| Does a new release, or any other event, make the old readings void? Say what reads them again, and when. | A line passed, then a release made half its readings void and the board still showed a pass. |
 | Does the source make cases fast enough? Work out the days to the target at the real rate. | 10,000 cases at 30 a day take most of a year. |
 
 A gap you find is a ticket on that line, before the ticket that needs it. A gap only the owner can close (money, a secret, a
@@ -179,7 +180,7 @@ what it needs.
 6. **Rewrite the tickets to match.** Each ticket names the number of its line and where it is published. A ticket that still names an
    old source builds the wrong thing. When the work already happened outside its ticket, rewrite the ticket around what is left.
 7. **Tie every ticket to a line.** Cancel a ticket only when its work is done or another ticket covers it, and name that ticket. A
-   ticket in the stage `stopped` is over and needs no tie.
+   ticket or outcome in the stage `stopped` is over and needs no tie. Withdraw an open question to the owner that no longer fits.
 8. **Free the waits** that are not [true needs](#waits).
 9. **Run the check** on every outcome: `node scripts/check-filing.mjs <outcome id>`, from a current checkout of this repository.
 10. **Start what can start, then watch.** Run the waiting drill once where that is safe, and
