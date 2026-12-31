@@ -94,6 +94,9 @@ const CONFIG_READ = /^\/api\/config(\?|$)/;
 // process that answered, so a read that never finishes in the window's own timing still counts. The window's own rows hold the reads that were answered.
 const REPORT_EVERY_MS = 1000, MAX_REPORT = 200;
 const readName = p => `GET ${p.replace(/^\/api\//, '').split('/').map(x => (/[\d%A-Z]/.test(x) ? '{id}' : x)).join('/')}`.slice(0, 84);
+// The pages of the ticket list after the first: once a page of the window's size is full, the next page is kept from the start too (up to MAX_SEED_PAGES), so the
+// first read of each page after a front restart is ready data, never a pass of the engine (6,400 tickets are 13 pages of 500).
+const SEED_PAGE = /^\/api\/tickets\?limit=(\d+)&offset=(\d+)$/, MAX_SEED_PAGES = 20;
 const MAX_KEPT = 24, KEEP_UNUSED_MS = 10 * 60_000;
 
 const clean = h => Object.fromEntries(Object.entries(h).filter(([k]) => !HOP.has(k) && k !== 'content-length'));
@@ -107,6 +110,17 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
   const sumKept = new Map(), sumAsking = new Set(); // address -> { at, change, status, headers, body }; addresses being asked of the reader
   const engineKept = new Map(), engineAsking = new Set(); // address -> { at, status, headers, body }; addresses being asked of the engine
   const kept = new Map(); // key -> { path, status, headers, body, change, used } (ready answers, swapped in whole)
+  const seedPages = new Set(); // the later pages of the ticket list, kept from the start
+  // A full page of the ticket list asks for the next page to be kept too. The body is read only when the next page is not kept yet.
+  const nextPage = key => {
+    const m = SEED_PAGE.exec(key);
+    if (!m || (key !== SEEDS.find(x => SEED_PAGE.test(x)) && !seedPages.has(key))) return;
+    const limit = Number(m[1]), offset = Number(m[2]), next = `/api/tickets?limit=${limit}&offset=${offset + limit}`;
+    if (!limit || seedPages.has(next) || offset / limit + 1 >= MAX_SEED_PAGES) return;
+    let rows; try { rows = JSON.parse(kept.get(key).body.toString()); } catch { return; }
+    if (!Array.isArray(rows) || rows.length < limit) return;
+    seedPages.add(next); helper?.postMessage({ type: 'want', key: next, path: next });
+  };
   let helper = null, saved = 0, ownSaved = 0, root = null, away = 0, lastFail = 0; // away: since when the engine has not answered (0: it answers)
   // The ticket reader (src/front-ticket.mjs): a thread of its own that answers a read of one ticket from the database alone.
   // Four threads: the first answers a read of one ticket, the second the sums of the board (stats, cells, lanes, next: one board build for the four,
@@ -188,7 +202,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
   const startHelper = () => {
     if (!db) return;
     helper = new Worker(fileURLToPath(new URL('./front-helper.mjs', import.meta.url)), { workerData: { db, socket, token, everyMs, minGapMs, sampleMs, slowGapMs }, resourceLimits: THREAD_LIMITS });
-    helper.on('message', m => { if (m.type === 'reading') { reading(m); } else if (m.type === 'ready') { const k = kept.get(m.key) ?? (SEEDS.includes(m.key) ? { path: m.key, used: Date.now() } : null); if (k) kept.set(m.key, { ...k, status: m.status, headers: clean(m.headers), body: Buffer.from(m.body.buffer, m.body.byteOffset, m.body.byteLength), change: m.change }); for (const f of [...(waiting.get(m.key) ?? [])]) f(); } });
+    helper.on('message', m => { if (m.type === 'reading') { reading(m); } else if (m.type === 'ready') { const k = kept.get(m.key) ?? (SEEDS.includes(m.key) || seedPages.has(m.key) ? { path: m.key, used: Date.now() } : null); if (k) kept.set(m.key, { ...k, status: m.status, headers: clean(m.headers), body: Buffer.from(m.body.buffer, m.body.byteOffset, m.body.byteLength), change: m.change }); nextPage(m.key); for (const f of [...(waiting.get(m.key) ?? [])]) f(); } });
     helper.on('error', e => log(`front helper: ${e.message}`));
     const me = helper;
     let ended;
@@ -204,7 +218,8 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
   const dropReaderDir = () => { if (readerDir) try { rmSync(readerDir, { recursive: true, force: true }); } catch { /* gone already */ } };
   // The first read of a sum on a fresh thread takes ten times as long as the next ones (its code and the board's first reading): read once now.
   const warm = slot => {
-    const i = slots.indexOf(slot), paths = i === 1 ? ['/api/stats', '/api/cells', '/api/next', '/api/lanes'] : i === 2 ? ['/api/runs?limit=1', '/api/questions?state=open&limit=1'] : [];
+    // The sums the front keeps from the start (ALWAYS_WARM) are asked by warmSums, whose answer is kept: asking them here too threw the first answer away and doubled the first pass.
+    const i = slots.indexOf(slot), paths = i === 2 ? ['/api/runs?limit=1', '/api/questions?state=open&limit=1'] : [];
     for (const path of paths) { const up = request({ socketPath: slot.socket, path, method: 'GET', headers: { authorization: `Bearer ${token}`, host: '127.0.0.1' } }, a => a.resume()); up.on('error', () => {}); up.end(); }
   };
   const startReader = (slot = null) => {
@@ -220,7 +235,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
     let plain = {};
     try { plain = JSON.parse(JSON.stringify(api)); } catch { /* an option the thread cannot take is left out: the engine's own answer stays the fallback */ }
     const me = slot.worker = new Worker(fileURLToPath(new URL('./front-ticket.mjs', import.meta.url)), { workerData: { db, token, socket: slot.socket, api: plain }, resourceLimits: THREAD_LIMITS });
-    me.on('message', m => { if (m.type === 'up') { slot.up = true; slot.fails = 0; warm(slot); } else if (m.type === 'failed') { slot.up = false; log(`front ticket reader: ${m.error}`); me.terminate().catch(() => {}); } }); // a thread that failed to start is ended, and the exit below starts a new one: reads never stay on the engine for good
+    me.on('message', m => { if (m.type === 'up') { slot.up = true; slot.fails = 0; warm(slot); warmSums(); } else if (m.type === 'failed') { slot.up = false; log(`front ticket reader: ${m.error}`); me.terminate().catch(() => {}); } }); // a thread that failed to start is ended, and the exit below starts a new one: reads never stay on the engine for good
     me.on('error', e => { slot.up = false; log(`front ticket reader: ${e.message}`); });
     // A thread that ends by a fault (a kill, a crash) is started again after a moment; until it is up, the kept answer or the engine reads.
     me.on('exit', () => {
