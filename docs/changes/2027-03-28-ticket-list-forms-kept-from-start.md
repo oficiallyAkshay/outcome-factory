@@ -1,0 +1,1 @@
+The first read of each form of the ticket list the window makes (a page of 1000, a count of 1, the whole list, the short closed list) is ready bytes from the front's start, so a board pass that holds the reader threads no longer delays it.

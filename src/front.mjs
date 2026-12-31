@@ -56,7 +56,9 @@ const SILENT_MS = 30_000;
 const OPEN = /^\/api\/(version|blobs\/[^/]+|notes\/pictures\/[^/]+\/[^/]+)$/;
 const HOP = new Set(['connection', 'keep-alive', 'transfer-encoding', 'upgrade', 'proxy-connection', 'te', 'trailer']);
 // The reads the window makes first, kept from the start so its first read of each is ready data too, never a pass of the engine.
-const SEEDS = ['/api/throughput', '/api/lanes', '/api/next', '/api/stats', '/api/runs?limit=200', '/api/questions?state=open&limit=1000', '/api/tickets?limit=500&offset=0'];
+const SEEDS = ['/api/throughput', '/api/lanes', '/api/next', '/api/stats', '/api/runs?limit=200', '/api/questions?state=open&limit=1000', '/api/tickets?limit=500&offset=0',
+  // The other forms of the ticket list the window reads: each is ready bytes from the start, so a board pass that holds the reader threads never delays its first read.
+  '/api/tickets?limit=1000&offset=0', '/api/tickets?limit=1000', '/api/tickets?limit=1', '/api/tickets?all=1', '/api/tickets?closed=short&all=1', '/api/tickets?closed=short&limit=1000&offset=0'];
 // The sums of the window (stats, cells, next, lanes, questions, runs) are kept in the front's own thread too: the reader threads work them out, and
 // the front sends a copy no older than SUM_STALE_MS (and no older than the last save it passed on) from memory, so a read never waits behind the
 // 170 to 270 ms a sum takes on a reader thread's loop, or behind any other work that thread or the engine holds. It asks the reader for a newer one
