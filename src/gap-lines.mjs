@@ -21,7 +21,8 @@ export const openKid = (k, asked) => !isGate(k) && (!CLOSED_STAGE.includes(k.sta
 export const GAPS = 'gaps:', NO_NUMBER = 'no number', GAP_WAIT = 10 * 60_000, GAP_LOOKS = 3;
 const askedBy = db => id => db.openQuestion(id) !== null;
 
-// Each proof line whose work is finished: what its next look would read. `at` is when a look for a number comes (it may be past), null for none.
+// Each proof line whose work is finished: what its next look would read. `at` is when a look for a number comes (it may be past), null for none:
+// only looks for a number count here, since a look at an open part or a red proof never asks whether the number can arrive.
 function finishedProofs(db, t, kids, asked) {
   const lines = db.lines(t.id).filter(l => l.proof && !l.settled && l.state !== 'met' && l.mark?.state !== 'met');
   if (!lines.length) return [];
@@ -33,7 +34,7 @@ function finishedProofs(db, t, kids, asked) {
     const name = l.key ?? l.line, past = looks.filter(x => x.name === name), seen = new Set(past.flatMap(x => x.finished ?? []));
     const at = k => `${k.id}@${doneAt(k)}`, finished = mine.map(at), fresh = mine.filter(k => !seen.has(at(k)));
     const said = fresh.filter(k => leftOpen(missingOf(db, k.id))), red = l.state === 'not met' && (fresh.length > 0 || past.at(-1)?.why !== 'red');
-    const same = past.filter(x => finished.every(f => x.finished?.includes(f))), first = Math.max(...mine.map(doneAt)) + GAP_WAIT;
+    const same = past.filter(x => x.why === NO_NUMBER && finished.every(f => x.finished?.includes(f))), first = Math.max(...mine.map(doneAt)) + GAP_WAIT;
     const next = !same.length ? first : same.length < GAP_LOOKS && Number.isFinite(same.at(-1).again) ? Math.max(first, same.at(-1).again) : null;
     return [{ l, name, finished, said, red, at: next }];
   });

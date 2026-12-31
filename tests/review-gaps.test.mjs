@@ -388,3 +388,14 @@ test('the next review time of a watched outcome is its next look, or the look fo
   db.upsertTicket({ id: 'K', source: 's', parent: 'W', job: 'build', intent: 'open', line: 2 });
   assert.equal(next(), null, 'an open ticket holds the review');
 });
+
+test('a look at an open part is no look for a number: the number gets its own', async () => {
+  const s = silent([{}]);
+  recordMissing(s.db, 'A', { run: 'A#1', step: 'build/make' }, LEFT);
+  await s.pass();
+  assert.deepEqual(s.looks().map(l => l.why), ['missing']);
+  await s.after(10);
+  assert.deepEqual(s.looks().map(l => l.why), ['missing', 'no number']);
+  await s.after(600);
+  assert.equal(s.runs(), 2);
+});

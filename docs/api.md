@@ -267,7 +267,7 @@ tick, also after a restart. It changes nothing about when a check or review star
 
 An open outcome carries `nextReview`: `{ at, why }`, when its outcome review looks next because of the clock, or `null` when no time is set.
 `at` is a time in ms, and a time that is past is due. `why` is `watch` (a line at wait has its next look) or `no number` (the
-tickets of a line are closed and its proof still gives no number). It is `null` while other tickets block the outcome or its work stream is off. It changes
+tickets of a line are closed and its proof still gives no number). It is `null` while other tickets block the outcome, its work stream is off, or it is held (a stop sign, your open question). It changes
 nothing about when a review starts. It is new in API 0.23.0.
 
 Each check of `GET /api/tickets/:id/ci` carries `started` and `completed`: GitHub's start and end of that check as ISO 8601 text, or `null` when GitHub gives none. It is new in API 0.21.0.

@@ -57,6 +57,19 @@ test('the list and the ticket read carry hereLine only while something of the ti
   assert.deepEqual(next.get('T-2').hereLine, { job: 'review', place: 1 });
 });
 
+test('an open outcome carries nextReview in the list and its own read, and none while a stop sign holds it', async t => {
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'O-1', source: 's', job: 'review', intent: 'open', repo: 'app', body: '## Done when\n- The jobs run' });
+  db.upsertTicket({ id: 'O-2', source: 's', parent: 'O-1', job: 'build', intent: 'closed', line: 1, repo: 'app', title: 'Build it' });
+  db.judgeLines('O-1', 'r', [{ line: 1, state: 'wait', value: '1', method: 'm', next: db.now() + 36e5, due: db.now() + 864e6 }]);
+  const get = await serve(db, t), row = async () => (await get('/api/tickets')).find(r => r.id === 'O-1');
+  assert.equal((await row()).nextReview?.why, 'watch');
+  assert.deepEqual((await get('/api/tickets/O-1')).nextReview, (await row()).nextReview);
+  assert.ok(!('nextReview' in (await get('/api/tickets')).find(r => r.id === 'O-2')), 'only an outcome has one');
+  db.upsertTicket({ id: 'O-1', source: 's', signed: true });
+  assert.equal((await row()).nextReview, null);
+});
+
 test('a tick writes the line: a review that waits for the one local slot, behind a build, shows its place', async t => {
   const db = open(':memory:');
   const REVIEW = { id: 'review', steps: [{ id: 'wait', kind: 'wait', until: 'never' }] }, BUILD = { id: 'build', steps: [{ id: 's', kind: 'code', run: 'hold' }] };
