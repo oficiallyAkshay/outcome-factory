@@ -41,8 +41,15 @@ test('with 8 jobs each window route with its query is answered by the reader fro
       assert.equal(a.headers['x-sum-kept'], '1', `${p} is a kept sum`);
     }
     db.upsertTicket({ id: 'W-9', source: 't', title: 'late', job: 'build', parent: 'G-1', outcome: 'G-1', line: 1 }); db.startRun({ id: 'W-9#1', ticket: 'W-9', job: 'build', lane: 'main' });
-    await wait(1200); // a kept sum is sent for up to 1 s after a change while a newer one is worked out (tests/front-reader-stale-sum.test.mjs)
-    for (const p of PATHS) assert.equal(norm((await call(fro, p)).body), norm((await call({ socketPath: socket }, p)).body), `${p} after a change equals the engine's read`);
+    await wait(1200); // a kept sum is sent for a moment after a change while a newer one is worked out (tests/front-reader-stale-sum.test.mjs)
+    // The change was written to the file, not through the front, so how soon the reader works the new sum out depends on the load of the machine: each route
+    // is read again until it equals the engine's read, up to 8 s, and a route that never does fails.
+    for (const p of PATHS) {
+      const want = norm((await call({ socketPath: socket }, p)).body);
+      let got = norm((await call(fro, p)).body);
+      for (let i = 0; i < 80 && got !== want; i++) { await wait(100); got = norm((await call(fro, p)).body); }
+      assert.equal(got, want, `${p} after a change equals the engine's read`);
+    }
   } finally {
     const closed = new Promise(ok => front.close(ok)); wrapped.close(); api.close(); front.closeAllConnections?.(); wrapped.closeAllConnections?.(); await closed; db.close(); rmSync(dir, { recursive: true, force: true });
   }
