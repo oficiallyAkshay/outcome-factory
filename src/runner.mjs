@@ -561,7 +561,12 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
               return `${b} is already done or cancelled${prs.length ? `, its result is in merged pull request ${prs.join(', ')}` : ', find its result on the main branch'}`;
             }).join('; ');
             if (refuse(`wait-closed:${at}${redoTag()}`, `You ended with status waiting, but every ticket you named is already done or cancelled, so a wait would end at once. ${state}. Nothing holds you: read that result and go on with the work, or end with the real fault. Send the whole RESULT line again.`)) continue;
-            return failStep(db, run, sid, Object.assign(new Error(`the agent waits on ${gone.join(', ')}, which are already done or cancelled`), { kind: 'fatal', shape: true }), rules.classes);
+            // The same closed wait again is no fault of the engine to stop on: the tickets it names are over, so what it waited for has
+            // happened. The step is held for one recheck and starts again, asking nothing (live, 2026-12-31: a build stopped after 3 closed waits).
+            db.addEntry({ ticket: ticket.id, kind: 'note', key: `wait-closed-held:${run}:${sid}${redoTag()}`, body: { text: `The agent waited on ${gone.join(', ')}, which are already done or cancelled. The step starts again after a short hold; nothing is asked.` } });
+            const until = db.now() + DEFAULT_POLICY.recheck;
+            db.setStep(run, sid, 'waiting', { held: 'hold', until: time(until) });
+            return { state: 'waiting', step: sid, retryAt: until };
           }
           on = still;
           // A wait on a ticket in no work stream would never end (live, 2026-12-18: a run filed its prerequisite with no parent and
