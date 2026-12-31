@@ -2160,6 +2160,10 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       FROM runs r JOIN steps s ON s.run=r.id WHERE r.state='waiting' AND s.state='waiting' AND json_type(s.output,'$.joins')='object' ORDER BY r.rowid`).all(),
     runsIn: (...states) => st(runsInSql(states)).all(...states),
     runsOf: ticket => st(RUNS_OF_SQL).all(ticket),
+    // The runs of tickets on the board that completed one of `steps` at or after `since`: { run, ticket, step, at }. Read by the index steps_id, so its
+    // cost follows the steps completed since then, not the size of the board.
+    donePasses: (steps, since) => (steps.length ? st(`SELECT s.run, r.ticket, s.id AS step, s.at FROM steps s JOIN runs r ON r.id = s.run JOIN tickets t ON t.id = r.ticket
+      WHERE s.id IN (${steps.map(() => '?').join()}) AND s.state = 'done' AND s.at >= ? AND (r.ended IS NULL OR r.ended >= ?)`).all(...steps, since, since) : []),
     runsEndedSince: since => st(`SELECT * FROM runs WHERE state IN (${sqlList(ENDED_RUN)}) AND ended >= ?`).all(since),
     // What a proof reads of each ended run, past the view: a whole list reads thousands of them and changes none.
     endedRunMarks: since => endedMarks.all(since),
