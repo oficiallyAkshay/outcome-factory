@@ -417,7 +417,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
         // A read with no proxy keeps the front's ready copy: a page the front does not hold yet is kept from the engine, never worked out by the reader each time.
         if (req.method === 'GET' && owner && p === '/api/tickets' && proxied && slots.some(x => x.up)) return void viaReader(req, res, later, 'reader');
         // A ticket list with a query that has no kept copy yet (the page size and offset the window asks for first) is worked out by the reader thread, never by the engine's thread.
-        if (req.method === 'GET' && owner && !proxied && p === '/api/tickets' && !kept.has(req.url) && slots.some(x => x.up)) return void viaReader(req, res, () => keptRead(req, res, req.url, false), 'reader');
+        if (req.method === 'GET' && owner && !proxied && p === '/api/tickets' && !kept.has(req.url) && !SEEDS.includes(req.url) && slots.some(x => x.up)) return void viaReader(req, res, () => keptRead(req, res, req.url, false), 'reader');
         if (req.method === 'GET' && owner && !proxied && (KEPT.test(p) || one)) return void keptRead(req, res, req.url, one);
         if (req.method !== 'GET' && req.method !== 'HEAD') {
           // The engine is away: a save gets the answer at once, so the window can hold it and send it again.
