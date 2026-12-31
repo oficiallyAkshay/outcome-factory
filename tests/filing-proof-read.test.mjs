@@ -134,7 +134,10 @@ test('a ticket that waits on what its outcome already waits for is told to drop 
 
 test('the front waits longer for a filing than for any other call', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'of-fr-')), socket = join(dir, 'engine.sock');
-  const slow = createServer((req, res) => setTimeout(() => { res.writeHead(200, { 'content-type': 'application/json' }); res.end('{}'); }, 500));
+  const slow = createServer((req, res) => {
+    const t = setTimeout(() => { res.writeHead(200, { 'content-type': 'application/json' }); res.end('{}'); }, 500);
+    res.on('close', () => clearTimeout(t));
+  });
   await new Promise(ok => slow.listen(socket, ok));
   const front = createFront({ socket, token: 'made-up', silentMs: 200, probeMs: 60_000, log: () => {} });
   await new Promise(ok => front.listen(0, '127.0.0.1', ok));

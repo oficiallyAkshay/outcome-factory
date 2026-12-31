@@ -6,6 +6,7 @@ import { meets, valueOf } from './proof-typed.mjs';
 import { SOURCE_PENDING } from './option-refused.mjs';
 import { isShortFault } from './error-kind.mjs';
 import { scrub } from './step-run.mjs';
+import { sleep } from './time.mjs';
 
 export const FILING_READ_MS = 60_000;
 
@@ -42,12 +43,11 @@ const HOW = 'Correct the source, or, when a ticket still has to build it, make t
 // proofs: newProofs. read(p, { limit }): the engine's code read of one proof, { value } or { unread, reason, code? }.
 export async function readProofs(proofs, read, { limit = FILING_READ_MS } = {}) {
   const faults = [], notes = [], coded = proofs.filter(x => x.proof.source.type !== 'judged-text');
-  let timer;
-  const late = new Promise(ok => { timer = setTimeout(ok, limit, { unread: true, reason: `the read timed out after ${Math.round(limit / 1000)} s` }); });
+  const timer = sleep(limit), late = timer.then(() => ({ unread: true, reason: `the read timed out after ${Math.round(limit / 1000)} s` }));
   const got = await Promise.all(coded.map(x => Promise.race([late,
     Promise.resolve().then(() => read({ source: x.proof.source, readOn: x.proof.readOn, target: x.proof.target, items: x.proof.items }, { limit }))
       .catch(e => ({ unread: true, reason: String(e?.message ?? e) }))])));
-  clearTimeout(timer);
+  timer.stop();
   got.forEach((c, i) => {
     const x = coded[i];
     if (!c.unread) {
