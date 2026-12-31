@@ -1,1 +1,0 @@
-A ticket list read with a query the front does not keep yet, such as the first page size and offset a window asks for, is now answered by a reader thread and no longer waits on the engine's thread, which was the slowest window read at 4 or more jobs.
