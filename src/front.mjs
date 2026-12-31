@@ -68,7 +68,7 @@ const SUM_ROUTES = /^\/api\/(stats|cells|next|lanes|questions|runs|meters|config
 // that is busy with a board pass (seconds at 4 or more jobs on a busy machine) never holds a read. A copy behind the front's newest save is sent
 // only while it is no older than SUM_BEHIND_MS (a sum is no read of what the window just saved). A ticket the window read is held the same way,
 // up to TICKET_HOLD_MS, and is never behind the newest save of that ticket (or of its outcome) that this front passed on.
-const SUM_HOLD_MS = 10_000, METER_HOLD_MS = 5000, SUM_BEHIND_MS = 2000, TICKET_HOLD_MS = 6000, MAX_HELD_TICKETS = 64, MAX_FENCES = 256, LIST_HOLD_MS = 3000, TICKET_WARM_MS = 5 * 60_000, TICKET_RECENT_MS = 30_000, TICKET_IDLE_MS = 2000, WARM_TICKETS_PER_TICK = 8;
+const SUM_HOLD_MS = 10_000, METER_HOLD_MS = 5000, SUM_BEHIND_MS = 2000, TICKET_HOLD_MS = 6000, MAX_HELD_TICKETS = 64, MAX_FENCES = 256, LIST_HOLD_MS = 3000, LIST_EVERY_MS = 1000, LIST_PING_MS = 30_000, TICKET_WARM_MS = 5 * 60_000, TICKET_RECENT_MS = 30_000, TICKET_IDLE_MS = 2000, WARM_TICKETS_PER_TICK = 8;
 // A sum the window read in the last 5 minutes is kept warm; one it has not read since is left to go cold (a board that no window reads is never worked out).
 const SUM_WARM_MS = 5 * 60_000;
 // A reader thread that is held for longer than the holds above (a board pass on a busy machine, 2.2 to 5 s live at 4 or more jobs, 2026-12-31) leaves a copy
@@ -241,12 +241,12 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
     slot.socket = join(readerDir, `s${++readerStarts}`);
     let plain = {};
     try { plain = JSON.parse(JSON.stringify(api)); } catch { /* an option the thread cannot take is left out: the engine's own answer stays the fallback */ }
-    const me = slot.worker = new Worker(fileURLToPath(new URL('./front-ticket.mjs', import.meta.url)), { workerData: { db, token, socket: slot.socket, api: plain }, resourceLimits: THREAD_LIMITS });
-    me.on('message', m => { if (m.type === 'up') { slot.up = true; slot.fails = 0; warm(slot); warmSums(); } else if (m.type === 'failed') { slot.up = false; log(`front ticket reader: ${m.error}`); me.terminate().catch(() => {}); } }); // a thread that failed to start is ended, and the exit below starts a new one: reads never stay on the engine for good
+    const me = slot.worker = new Worker(fileURLToPath(new URL('./front-ticket.mjs', import.meta.url)), { workerData: { db, token, socket: slot.socket, api: plain, warmOffset: slots.indexOf(slot) === 3 ? LIST_EVERY_MS / 2 : 0 }, resourceLimits: THREAD_LIMITS });
+    me.on('message', m => { if (m.type === 'building') slot.building = m.on; else if (m.type === 'up') { slot.up = true; slot.fails = 0; warm(slot); warmSums(); } else if (m.type === 'failed') { slot.up = false; log(`front ticket reader: ${m.error}`); me.terminate().catch(() => {}); } }); // a thread that failed to start is ended, and the exit below starts a new one: reads never stay on the engine for good
     me.on('error', e => { slot.up = false; log(`front ticket reader: ${e.message}`); });
     // A thread that ends by a fault (a kill, a crash) is started again after a moment; until it is up, the kept answer or the engine reads.
     me.on('exit', () => {
-      if (slot.worker === me) { slot.up = false; slot.worker = null; }
+      if (slot.worker === me) { slot.up = false; slot.building = false; slot.worker = null; }
       if (!closing) setTimeout(() => { if (!closing && !slot.worker) startReader(slot); }, backoff(++slot.fails, 100, 5000)).unref?.();
     });
   };
@@ -304,6 +304,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
   warmTimer.unref();
   // A read of one ticket from the reader thread: the whole answer within readMs, and a 200 with no preview in it (a preview moves with
   // no change in the database, so its ticket is the engine's). Anything else calls `otherwise`, the kept answer or the engine.
+  let listPinged = 0;
   const viaReader = (req, res, otherwise, by = null, ticket = false, store = null) => {
     const askedAt = Date.now();
     const route = new URL(req.url, 'http://x').pathname;
@@ -311,6 +312,12 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
     if (!slot) { fellBack(route, 'no reader thread is up'); return otherwise(); }
     // A reader thread works one read at a time. A ticket read that would queue behind a read still in flight goes to an idle thread instead.
     if (HELD_TICKET.test(route) && slot.busy > 0) slot = slots.find(x => x.up && !x.busy) ?? slot;
+    // A page of the list: the list reader that is not building the list answers it (the second reader holds the list too, its builds half a turn later).
+    if (route === '/api/tickets') {
+      const twin = slots[slot === slots[2] ? 3 : 2];
+      if (slot.building && twin?.up && !twin.building) slot = twin;
+      if (slots[3]?.up && Date.now() - listPinged > LIST_PING_MS) { listPinged = Date.now(); const ping = request({ socketPath: slots[3].socket, path: '/api/tickets?limit=1&offset=0', method: 'GET', headers: { authorization: `Bearer ${token}`, host: '127.0.0.1' }, agent: readerAgent }, a => a.resume()); ping.on('error', () => {}); ping.end(); } // the second reader learns that the list is read, and builds it on its clock too
+    }
     slot.busy = (slot.busy ?? 0) + 1;
     let over = false, why = 'the reader gave no whole answer in time';
     let freed = false; const free = () => { if (!freed) { freed = true; slot.busy--; } };
@@ -595,7 +602,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
   server.killHelper = () => helper?.terminate(); // a fault round of the tests
   server.helperUp = () => !!helper;
   server.readersUp = () => slots.filter(x => x.up).length;
-  server.holdReader = (i, ms) => slots[i]?.worker?.postMessage({ type: 'hold', ms }); // for the test of a reader thread that is busy: it works for ms, answering nothing
+  server.holdReader = (i, ms, building = false) => slots[i]?.worker?.postMessage({ type: 'hold', ms, building }); // for the test of a reader thread that is busy: it works for ms, answering nothing
   server.failReader = i => slots[i]?.worker?.emit('message', { type: 'failed', error: 'asked to fail' }); // for the test of a reader that failed
   server.killTicketReader = () => slots[0]?.worker?.terminate(); // a fault round of the tests
   const close = server.close.bind(server);
