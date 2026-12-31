@@ -1799,7 +1799,7 @@ test('a run on a Railway cell: a refused job, a stop at the limit and a named ne
       if (mode === 'rejected') assert.equal(moved(rig.db, 'T-1#1'), null, mode);
       else { assert.match(moved(rig.db, 'T-1#1'), /^cells: /, mode); assert.equal(e.retryAt, rig.now(), `${mode}: the move charges no try`); }
       assert.deepEqual(rig.here, [], mode);
-      assert.equal(placeRun(rig.db, rig.db.ticket('T-1'), { remote: rig.agent.remoteSlots, total: 3, run: 'T-1#1' }), 'remote', mode);
+      assert.equal(placeRun(rig.db, rig.db.ticket('T-1'), { remote: rig.agent.remoteSlots, total: 3, run: 'T-1#1' }), mode === 'needs' ? 'local' : 'remote', mode); // a need only this Mac has (engine) keeps the run here
     } finally { rig.done(); }
   }
   // A step too long for a cell fails there with the reason and goes to the next place.
