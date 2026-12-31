@@ -356,6 +356,7 @@ function parseUrl(target) {
 // window counts a save over 1 s as a miss. At 800 ms a live save with a slow tracker answered in 810 to 860 ms on the live-size board
 // with 8 jobs, and any stall of 150 ms in a pass pushed it over. A tracker that refuses inside this wait still answers 502.
 export const SAVE_WAIT_MS = 150;
+export const SAVE_SLOW_MS = 1000; // a save that takes longer, or is refused, is logged once with its route and reason
 export const SAVE_LAND_MS = 700; // a save tries the write lock for this long in all, then it is refused with 503 so the window sends it again
 export const SAVE_PAUSE_MS = 25;
 // Runs a save again after a pause while the database says its write lock is held, until SAVE_LAND_MS have passed.
@@ -461,8 +462,17 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     if (!peers.has(s)) peers.set(s, callerRaw({ headers: {}, socket: s }).catch(e => { peers.delete(s); throw e; }));
     return peers.get(s);
   };
-  const fromApp = async (req, what, to) => {
-    const c = await caller(req);
+  // A request that carries the owner credential never waits for the look at the other end of its connection (lsof and ps, seconds at 4+
+  // jobs) past SAVE_WAIT_MS: the save lands, and when the look later names a build session the change is noted as refused and `undo`
+  // puts the old value back. A request with no owner proof waits for the look in full.
+  const saveNote = (route, ms, status, why) => log(`save ${status >= 400 ? 'refused' : 'slow'}: ${route} ${status} ${ms} ms: ${String(why).slice(0, 120)}`);
+  const fromApp = async (req, what, to, undo = null) => {
+    const look = caller(req), proven = owners.has(req);
+    let c = proven ? await Promise.race([look.catch(() => null), new Promise(r => setTimeout(() => r(undefined), SAVE_WAIT_MS).unref())]) : await look;
+    if (c === undefined) { // the look is still running: the save goes on, the look is judged when it ends
+      look.then(late => { if (!late) return; noteRunnerChange(db, { what, by: `build session ${late.run}`, to, refused: true }, log); try { undo?.(); } catch (e) { log('api error', 'undo of', what, e); } }, () => {});
+      return;
+    }
     if (!c) return;
     noteRunnerChange(db, { what, by: `build session ${c.run}`, to, refused: true }, log);
     throw httpError(403, SESSION_REFUSAL, { code: 'build_session' });
@@ -1584,7 +1594,8 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     { method: 'PUT', path: '/api/cells/limits', handler: async ({ req, res }) => {
       if (!agent?.remoteSlots && inForce(db, countOf(farKey())) === null) throw httpError(409, 'remote slots are off'); // a count of 0 turns them off but they stay set
       const b = await body(req);
-      await fromApp(req, 'cell limits', b);
+      let back = null; // sets the old limits again when a late look names a build session
+      await fromApp(req, 'cell limits', b, () => back?.());
       for (const [k, v] of Object.entries(b ?? {})) {
         if (!limitedKeys().includes(k)) throw httpError(400, `unknown limit: ${k}`);
         if (k === cellsKey() && !agent.burst) throw httpError(409, 'there is no burst block');
@@ -1593,7 +1604,9 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       }
       if (Object.keys(b ?? {}).length) {
         const was = { [farKey()]: limitOf(db, farKey(), agent.remoteSlots?.slots ?? 0), [cellsKey()]: agent.burst ? limitOf(db, cellsKey(), agent.burst.cells) : null };
-        const r = setCounts(db, configFile, Object.fromEntries(Object.entries(b).map(([k, v]) => [countOf(k), v])), 'app or API', { log, raw: { slots: L.total, lanes, pools, adapters: { agent: { ...(agent.remoteSlots && { remoteSlots: { ...agent.remoteSlots } }), ...(agent.burst && { burst: { ...agent.burst } }) } } } });
+        const raw = { slots: L.total, lanes, pools, adapters: { agent: { ...(agent.remoteSlots && { remoteSlots: { ...agent.remoteSlots } }), ...(agent.burst && { burst: { ...agent.burst } }) } } };
+        back = () => { const old = setCounts(db, configFile, Object.fromEntries(Object.keys(b).map(k => [countOf(k), was[k]])), 'app or API', { log, raw }); agent.setRemote?.(old.remoteSlots); syncEngine(); placeMemo = null; watcher.config(); };
+        const r = setCounts(db, configFile, Object.fromEntries(Object.entries(b).map(([k, v]) => [countOf(k), v])), 'app or API', { log, raw });
         for (const k of Object.keys(b)) noteRunnerChange(db, { what: `${k} cell limit`, by: 'the API', from: was[k], to: r[countOf(k)] }, log);
         agent.setRemote?.(r.remoteSlots); syncEngine();
         placeMemo = null;
@@ -2185,7 +2198,11 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
         const run = req.method !== 'GET' && req.method !== 'HEAD' && !job ? () => landSave(() => saving.run(true, go)) : go;
         // A save that carries an idempotency-key lands once: a copy sent again after a restart gets the first answer (src/idempotency.mjs).
         const ik = req.method !== 'GET' && req.method !== 'HEAD' && !job ? req.headers['idempotency-key'] : null;
-        return await (typeof ik === 'string' && ik ? once(db, `${req.method} ${p}`, ik, res, run) : run());
+        const timed = req.method !== 'GET' && req.method !== 'HEAD' && !job, t0 = Date.now();
+        let noted = false;
+        try { return await (typeof ik === 'string' && ik ? once(db, `${req.method} ${p}`, ik, res, run) : run()); }
+        catch (e) { if (timed) { noted = true; saveNote(`${req.method} ${hit.r.path}`, Date.now() - t0, e.status ?? 500, e.message); } throw e; }
+        finally { if (timed && !noted && Date.now() - t0 > SAVE_SLOW_MS) saveNote(`${req.method} ${hit.r.path}`, Date.now() - t0, res.statusCode, 'slow'); }
       }
       if (!web) return fail(res, httpError(404, 'no web'));
       if (p === '/' || !root) root = await realpath(web);
