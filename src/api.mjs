@@ -686,6 +686,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     const moved = [...due].filter(id => rows.has(id) && !touched.has(id) && JSON.stringify(rows.get(id).row) !== JSON.stringify({ ...keep.rows.get(id).row, ...cheapOf(rows.get(id).row) }));
     if (moved.length) noteCatchup(at, moved);
     rowKeep = { change, L, paused, rows, open: openRows, fullAt: near ? keep.fullAt : at, far, runs: placeMemo.runs, steps: placeMemo.steps };
+    lastList = null; // the memo holds the newest list now: the one before it is let go, so the reader never holds two lists
     watcher.built();
     return ctx.list;
   };
@@ -723,6 +724,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
   // since (the reader thread builds that list on its own clock, src/front-ticket.mjs): a read of a new page never waits for the build a job's write made
   // necessary (150 to 330 ms at 9,000 tickets, a second when cold).
   let listBehind = null;
+  const MAX_PAGES = 24;
   const listPage = (offset, limit, short = false, held = null) => {
     listBehind = null;
     const last = held && !placeMemo?.ctx.list && lastList && lastList.L === L && lastList.paused === isPaused() && Date.now() - lastList.at < held.maxAge && Number(lastList.change) >= held.saved ? lastList : null;
@@ -735,7 +737,10 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     // A write between the list and this context gives a newer context than the list: its pages are kept only when it holds this list.
     if (ctx.list !== list) return { total: list.length, body: cut(), rows };
     const pages = (ctx.pages ??= new Map());
-    if (!pages.has(key)) pages.set(key, cut());
+    if (!pages.has(key)) {
+      if (pages.size >= MAX_PAGES) pages.delete(pages.keys().next().value); // a window asks pages of many sizes: the oldest goes, so one list never holds a copy of it for each
+      pages.set(key, cut());
+    }
     return { total: list.length, body: pages.get(key), rows }; // `rows`: the list this page was cut from
   };
   // A sign holds work when nothing before it is still open: no card that links into the signed outcome (a blocker of it or of a
@@ -2245,6 +2250,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
   // What a proxy's rules say of one request, for a thread that answers from its own copy (src/front-ticket.mjs): the refusal (null when it passes)
   // and the origin to name in the answer, as the handler above decides them.
   server.warmList = () => { placedAll(); }; // the reader builds the whole list on its own clock too (src/front-ticket.mjs)
+  server.keptLists = () => ({ lists: (placeMemo?.ctx.list ? 1 : 0) + (lastList ? 1 : 0), pages: placeMemo?.ctx.pages?.size ?? 0 }); // what the reader holds of the list (tests/front-reader-heap-steady.test.mjs)
   server.placeCtx = () => placeCtx(); // the ticket reader builds the memo on its own clock (src/front-ticket.mjs)
   server.proxyJudge = req => {
     const host = req.headers.host ?? '', forwarded = Object.keys(req.headers).some(k => PROXY_HEADER.test(k)), foreign = !LOOPBACK_HOST.test(host);
