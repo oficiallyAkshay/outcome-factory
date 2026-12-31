@@ -18,6 +18,8 @@ export const markKey = run => `oldwait:${run}`;                 // entry kind `o
 export const askKey = run => `oldwait:ask:${run}`;              // kv: the round asked, 'kept' (an open question was kept), 'closed' or 'none'
 export const readKeyOf = run => `oldwait:read:${run}`;          // kv: the last time the thing of a question was read
 export const exemptKey = run => `oldwait:exempt:${run}`;        // kv: { at } the last time the run was found to wait for its healthy pull request
+export const retryKey = run => `oldwait:retry:${run}`;        // kv: the time before which a save that was not whole is not tried again
+export const SAVE_RETRY_MS = 10 * 60_000;
 export const CLOSED = run => `oldwait:closed:${run}`;           // the key of the note that closes the question
 
 // The latest time a person changed the ticket: its reopen, an answer or note of his, or the engine's closing note of an age question.
@@ -81,9 +83,12 @@ export async function oldWaitCheck(db, { readers = {}, save = async () => true, 
     const th = held.output?.thing;
     if (th?.type === 'ticket' && !thingFault(th) && (await readThing(db, th, readers)).state === 'open') { out.kept++; continue; }
     // The save comes first: a save that fails leaves the run waiting, and the next tick tries again.
+    // A save that is not whole waits 10 minutes before the next try: the run was tried at every pass, and each try wrote a record (one ticket
+    // held 18,877 of them, 2026-12-30).
+    if (now < Number(db.kv(retryKey(r.id)) ?? 0)) { out.failed++; continue; }
     let whole = false;
     try { whole = await save(r); } catch { whole = false; }
-    if (!whole) { out.failed++; continue; }
+    if (!whole) { db.kv(retryKey(r.id), String(now + SAVE_RETRY_MS)); out.failed++; continue; }
     const moved = db.tx(() => {
       if (!db.moveRun(r.id, ['waiting'], 'cancelled', { reason: 'withdrawn', by: 'age', stop: { reason: 'age', on: [] } })) return false;
       db.addEntry({ ticket: r.ticket, kind: 'oldwait', key: markKey(r.id), body: { run: r.id, sid: held.id, thing: held.output?.thing ?? null, since: rec.at, asked: held.output?.asked ?? null, picks: !!held.output?.picks } });
