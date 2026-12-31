@@ -299,10 +299,15 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
   // no change in the database, so its ticket is the engine's). Anything else calls `otherwise`, the kept answer or the engine.
   const viaReader = (req, res, otherwise, by = null, ticket = false, store = null) => {
     const askedAt = Date.now();
-    const route = new URL(req.url, 'http://x').pathname, slot = slotFor(route);
+    const route = new URL(req.url, 'http://x').pathname;
+    let slot = slotFor(route);
     if (!slot) { fellBack(route, 'no reader thread is up'); return otherwise(); }
+    // A reader thread works one read at a time. A ticket read that would queue behind a read still in flight goes to an idle thread instead.
+    if (HELD_TICKET.test(route) && slot.busy > 0) slot = slots.find(x => x.up && !x.busy) ?? slot;
+    slot.busy = (slot.busy ?? 0) + 1;
     let over = false, why = 'the reader gave no whole answer in time';
-    const give = () => { if (over) return; over = true; clearTimeout(cap); up.destroy(); if (!res.destroyed && !res.headersSent) { fellBack(route, why); otherwise(); } };
+    let freed = false; const free = () => { if (!freed) { freed = true; slot.busy--; } };
+    const give = () => { free(); if (over) return; over = true; clearTimeout(cap); up.destroy(); if (!res.destroyed && !res.headersSent) { fellBack(route, why); otherwise(); } };
     const headers = Object.fromEntries(Object.entries(req.headers).filter(([k]) => !HOP.has(k) && k !== 'x-saved'));
     headers['x-saved'] = String(ticket ? fenceOf(route) : saved); // the newest save this front passed on (of this ticket, for a ticket): the reader never sends a kept sum older than it
     if (ticket) headers['x-held-ok'] = String(TICKET_HOLD_MS); // the reader may take the board memo it holds as it is up to this old, never one behind that save
@@ -319,7 +324,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
         // named so, in a list) is no reason: every list and most tickets were passed on for it, behind the engine's board work.
         if (answer.statusCode !== 200) { why = `the reader answered ${answer.statusCode}`; return give(); }
         if ((!by || ticket) && RUNNING_PREVIEW.test(body.toString())) { why = 'the ticket holds a running preview, which only the engine knows'; return give(); }
-        over = true; clearTimeout(cap);
+        free(); over = true; clearTimeout(cap);
         store?.(body, answer.headers, askedAt);
         res.writeHead(200, { ...clean(answer.headers), 'content-length': body.length, 'x-answered-by': 'front', ...(by && { 'x-read-by': by }), ...awayHeaders() });
         res.end(body);
@@ -331,7 +336,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
     });
     up.end(); };
     const cap = setTimeout(give, readMs); cap.unref?.();
-    res.on('close', () => { over = true; clearTimeout(cap); up.destroy(); });
+    res.on('close', () => { free(); over = true; clearTimeout(cap); up.destroy(); });
     ask(true);
   };
 
