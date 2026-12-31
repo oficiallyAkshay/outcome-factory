@@ -145,16 +145,21 @@ test('the project settings run the filing hook on every tracker save', () => {
 });
 
 test('the guide sizes a proof count by how often the case happens', () => {
-  assert.match(guide, /weekly or less often, use a small count: 4 in a row/);
-  assert.match(guide, /reads not met on the day it is filed/);
-  assert.match(guide, /4 weekly rounds in a row finished on time/);
+  assert.match(guide, /weekly or less often, use a small count: 4 by default/);
+  assert.match(guide, /reads not met, or waiting, on the day it is filed/);
+  assert.match(guide, /4 of the newest 4 weekly rounds finished on time/);
+});
+
+test('the guide says a proof is one number against a limit, with no holds, named rows and what it needs', () => {
+  for (const re of [/One number against a limit, read fresh at each check/, /No holds\./, /Name the rows\./, /Say what it needs\./, /only 0 of 3 failure drills have run yet/, /done when the number is in the published source/])
+    assert.match(guide, re);
 });
 
 test('the guide names the four traps of a proof, each once, with a rare-event row', () => {
   for (const re of [/The whole claim:/, /A rare event:/, /Unread is never 0:/, /The source keeps each case:/])
     assert.equal(guide.match(new RegExp(re.source, 'g')).length, 1, String(re));
   assert.match(guide, /1,000 on GitHub/);
-  assert.match(guide, /4 planted harmless emergencies in a row answered within 10 minutes/);
+  assert.match(guide, /The slowest of the newest 4 planted harmless emergencies was answered within 10 minutes/);
 });
 
 test('the guide\'s schedule example files with no ticket and passes the plan check', () => {
