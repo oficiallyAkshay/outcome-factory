@@ -58,7 +58,8 @@ const STEP_READ_MS = 500;
 const PICTURES_MARK = 'of: pictures';
 const PICTURES_DIR = '.report/design';
 // The answer of a drawing: its RESULT line lists the pictures.
-const NAMES_PICTURES = /^\W*RESULT:.*"pictures"\s*:\s*\[\s*"/m;
+// A brief of a change names today's saved screens ("today") the same way (live: they stayed here and the brief failed for want of them).
+const NAMES_PICTURES = /^\W*RESULT:.*"(?:pictures|today)"\s*:\s*\[\s*["{]/m;
 const GIT_MS = 120_000;
 // How often a running job's lent GitHub token is asked for again: Pool Shark gives the same one until 10 minutes before its end.
 const RENEW_MS = 5 * 60_000;
