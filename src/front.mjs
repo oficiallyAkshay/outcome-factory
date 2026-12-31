@@ -363,6 +363,14 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
     req.pipe(up);
   };
 
+  // A read answered whole is also the next ready answer of its key, and the helper keeps it from then on.
+  const keepRead = (key, path, headers, body) => {
+    const group = [...kept].filter(([, v]) => KEPT_TICKET.test(v.path.split('?')[0]) === KEPT_TICKET.test(path.split('?')[0]));
+    if (group.length >= (KEPT_TICKET.test(path.split('?')[0]) ? MAX_TICKETS : MAX_KEPT) && !kept.has(key)) { const old = group.sort((a, b) => a[1].used - b[1].used)[0][0]; kept.delete(old); helper?.postMessage({ type: 'drop', key: old }); }
+    kept.set(key, { path, status: 200, headers: clean(headers), body, change: Number(headers['x-change']) || 0, used: Date.now() });
+    helper?.postMessage({ type: 'want', key, path });
+  };
+
   const remember = (req, res, key, path) => {
     // Passed on and kept: the answer comes whole to the front, and is also the next ready answer of this key.
     const headers = Object.fromEntries(Object.entries(req.headers).filter(([k]) => !HOP.has(k)));
@@ -374,12 +382,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
       answer.on('end', () => {
         const body = Buffer.concat(parts), out = Object.fromEntries(Object.entries(answer.headers).filter(([k]) => !HOP.has(k)));
         res.writeHead(answer.statusCode, { ...out, 'x-read-by': 'engine' }); res.end(body);
-        if (answer.statusCode === 200) {
-          const group = [...kept].filter(([, v]) => KEPT_TICKET.test(v.path.split('?')[0]) === KEPT_TICKET.test(path.split('?')[0]));
-          if (group.length >= (KEPT_TICKET.test(path.split('?')[0]) ? MAX_TICKETS : MAX_KEPT) && !kept.has(key)) { const old = group.sort((a, b) => a[1].used - b[1].used)[0][0]; kept.delete(old); helper?.postMessage({ type: 'drop', key: old }); }
-          kept.set(key, { path, status: 200, headers: clean(out), body, change: Number(answer.headers['x-change']) || 0, used: Date.now() });
-          helper?.postMessage({ type: 'want', key, path });
-        }
+        if (answer.statusCode === 200) keepRead(key, path, out, body);
       });
     });
     guardSilence(up, res);
@@ -460,6 +463,9 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
         // A read with no proxy keeps the front's ready copy: a page the front does not hold yet is kept from the engine, never worked out by the reader each time.
         if (req.method === 'GET' && owner && p === '/api/tickets' && proxied && slots.some(x => x.up)) return void viaReader(req, res, later, 'reader');
         if (req.method === 'GET' && owner && !proxied && !req.headers.origin && ENGINE_KEPT.test(p)) return void engineCopy(req, res);
+        // A list query the front does not keep yet (a state, another page size) is answered by the reader thread from the database, not by the engine's busy
+        // thread, and is kept from then on. A read that has no reader falls back to the engine as before.
+        if (req.method === 'GET' && owner && !proxied && !req.headers.origin && p === '/api/tickets' && !kept.has(req.url) && !down() && slots.some(x => x.up)) return void viaReader(req, res, () => keptRead(req, res, req.url, false), 'reader', false, (body, h) => { if (!kept.has(req.url)) keepRead(req.url, req.url, h, body); });
         if (req.method === 'GET' && owner && !proxied && (KEPT.test(p) || one)) return void keptRead(req, res, req.url, one);
         if (req.method !== 'GET' && req.method !== 'HEAD') {
           // The engine is away: a save gets the answer at once, so the window can hold it and send it again.
