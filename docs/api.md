@@ -127,7 +127,7 @@ review runs if it is not met. That review takes in every such line of the outcom
 each with its `why` (`red`, `missing`, `no number` or `short`), `due` (whether this look is for it), `look` (its number) and
 `expected` (when the last look said the number was due), and `judge` may then be empty. The review looks for a structural block, something that keeps a line from ever being met, and files what removes it. For a
 line with no number it may give `gapNext: [{ line, next, why }]`, where `next` is the minutes until the run that gives the number is
-due. The engine looks again 10 minutes after that run if there is still no number, at most 3 looks for the same finished tickets.
+due and `why` is one short plain sentence for the owner (no ticket ids, pull request numbers or UTC times); the engine keeps it with the time and sends it as `nextLookWhy`. The engine looks again 10 minutes after that run if there is still no number, at most 3 looks for the same finished tickets.
 A part a build handed over with the state `live` is in the `missing` list of its ticket, and starts no review by itself. A review that has standing work on a clock (a series
 that files its next round) gives that line `look`, the minutes to its next look: the engine starts the review again then,
 at most 24 hours after each look, until a look gives `"look": 0`.
@@ -274,6 +274,8 @@ Each line of an open outcome carries `nextLook`: the time in ms of the next look
 tickets are all closed and that is not met has a time, never earlier than 10 minutes after its own last ticket closed; `nextReview.at` is the
 earliest of them when the look is for finished lines. A line that is met, has an open ticket, or has no look planned has `null`, and so has
 every line while the outcome is held (the cases where `nextReview` is `null`). It is new in API 0.24.0.
+
+Beside `nextLook`, each such line carries `nextLookWhy`: why that later look waits, as one short plain sentence the outcome review wrote with `gapNext` (`why`), for example that a 4-hourly report brings the number. It is `null` when `nextLook` is `null`, and for a look that has no reason, such as the first look 10 minutes after the last close. It is new in API 0.25.0.
 
 Each check of `GET /api/tickets/:id/ci` carries `started` and `completed`: GitHub's start and end of that check as ISO 8601 text, or `null` when GitHub gives none. It is new in API 0.21.0.
 

@@ -84,8 +84,10 @@ test('each line of an open outcome carries nextLook: its own look time, or null'
   assert.ok(first >= db.now() - 5000 + GAP_WAIT - 60_000 && Number.isFinite(first), 'line 1: ten minutes after its own close');
   assert.equal((await at())[2], null, 'line 2 has an open ticket');
   assert.deepEqual((await get('/api/tickets')).find(r => r.id === 'O-1').lines.map(l => l.nextLook === null), [false, true]);
+  assert.equal((await get('/api/tickets/O-1')).lines[0].nextLookWhy, null, 'a first look has no reason');
   db.upsertTicket({ id: 'O-1', source: 's', signed: true });
   assert.equal((await at())[1], null, 'none while the outcome is held');
+  assert.equal((await get('/api/tickets/O-1')).lines[0].nextLookWhy, null, 'and no reason');
 });
 
 test('a tick writes the line: a review that waits for the one local slot, behind a build, shows its place', async t => {

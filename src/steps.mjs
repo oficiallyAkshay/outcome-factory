@@ -590,7 +590,7 @@ function lookedAtGaps(db, run, outcome, outputs, done) {
   const gaps = gapsOf(outputs).filter(g => g.due); // a line shown beside them keeps its own looks
   if (!gaps.length || done?.verdict === 'ask' || db.entries(outcome, 'note').some(e => [`stale:${run}`, `unfiled:${run}`].includes(e.key))) return;
   const lines = db.lines(outcome), nexts = Object.values(outputs).find(v => v?.verdict)?.gapNext ?? [];
-  const again = line => { const n = nexts.find(x => x.line === line); return n ? { again: db.now() + n.next * 60_000 + GAP_WAIT } : {}; };
+  const again = line => { const n = nexts.find(x => x.line === line); return n ? { again: db.now() + n.next * 60_000 + GAP_WAIT, reason: String(n.why).trim() } : {}; };
   db.addEntry({ ticket: outcome, kind: 'note', key: `${GAPS}${run}`, body: { text: `Looked at the open work of line${gaps.length > 1 ? 's' : ''} ${gaps.map(g => g.line).join(', ')}, which the proof check reads.`,
     looked: gaps.map(g => ({ name: lines.find(l => l.line === g.line)?.key ?? g.line, why: g.why, block: true, finished: g.finished, ...again(g.line) })) } });
 }

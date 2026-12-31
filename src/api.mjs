@@ -92,7 +92,7 @@ import { heldRows } from './held-rows.mjs';
 import { lineKeep } from './line-keep.mjs';
 import { holdsOf } from './holds.mjs';
 import { hereLines, HERE_QUEUE } from './here-wait.mjs';
-import { nextReview, lineLooks } from './gap-lines.mjs';
+import { nextReview, lineNextLooks } from './gap-lines.mjs';
 import { LOOPBACK_HOST, PROXY_HEADER } from './front.mjs';
 import { once } from './idempotency.mjs';
 import { writeStatus } from './status-write.mjs';
@@ -108,7 +108,7 @@ const lessonView = ({ runs, scope, ...l }) => { const [kind, name] = scope.split
 
 const UI_TICKET_FIELDS = ['id', 'title', 'body', 'repo', 'job', 'parent', 'blockers', 'rank', 'kind', 'intent', 'line'];
 // Raise it, with info.version in docs/openapi.json, when a route is added or changes: a page names the lowest API it needs.
-const API_VERSION = '0.24.0';
+const API_VERSION = '0.25.0';
 
 // What changed in a versioned document since the version the owner read: `since` is { whole: 'first' | 'most' } for the whole file, or
 // { from, changes, removed } against the last read version older than this one (src/file-changes.mjs).
@@ -765,8 +765,8 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
   // Each line of an open outcome review carries `nextLook`: the time of its next look (src/gap-lines.mjs lineLooks), or null.
   const withLooks = (ls, t, held) => {
     if (t.job !== 'review' || CLOSED.has(t.stage)) return ls;
-    const at = held ? new Map() : lineLooks(store, t);
-    return ls.map(l => ({ ...l, nextLook: at.get(l.line) ?? null }));
+    const at = held ? new Map() : lineNextLooks(store, t);
+    return ls.map(l => ({ ...l, nextLook: at.get(l.line)?.at ?? null, nextLookWhy: at.get(l.line)?.reason ?? null }));
   };
   const placed = (tickets, { B, isHead, why, now, filed, stops, here = hereLines(db), lines = null, byId = null } = placeCtx()) => tickets.map(t => {
     const p = B.place.get(outcomeKey(t));
@@ -967,8 +967,8 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       // An outcome's lines each carry why nothing of them runs (src/filing-check.mjs); one that fails the check says "Not fully filed".
       const check = lines.length && ctx.isHead(t) ? filingOf(t) : null, why = new Map((check?.lines ?? []).map(l => [l.line, l.reason]));
       const filing = check && !check.ok ? { text: check.text, lines: check.atFault } : null;
-      const row = placed([t], ctx)[0], looks = row.nextReview ? lineLooks(store, t) : new Map(); // a held outcome has no next review, so no line has a look
-      json(res, 200, { ...row, lines: lines.map(l => { const r = why.get(l.line) ?? null; return { ...l, ...(t.job === 'review' && !CLOSED.has(t.stage) && { nextLook: looks.get(l.line) ?? null }), reason: r?.code === WATCHING ? { ...r, text: watchingText(l, l.typedProof?.next) } : r }; }), ...(check && { filing }), entries: db.shownEntries(params.id).map(e => e.kind === 'question' && e.body ? { ...e, body: dressQuestion(db, params.id, e.body, port, e.body.preview ? previewNow(params.id, e.round) : null) } : e), runs: db.runsOf(params.id) }, behind ? { 'x-sum-stale': '1' } : {});
+      const row = placed([t], ctx)[0], looks = row.nextReview ? lineNextLooks(store, t) : new Map(); // a held outcome has no next review, so no line has a look
+      json(res, 200, { ...row, lines: lines.map(l => { const r = why.get(l.line) ?? null; return { ...l, ...(t.job === 'review' && !CLOSED.has(t.stage) && { nextLook: looks.get(l.line)?.at ?? null, nextLookWhy: looks.get(l.line)?.reason ?? null }), reason: r?.code === WATCHING ? { ...r, text: watchingText(l, l.typedProof?.next) } : r }; }), ...(check && { filing }), entries: db.shownEntries(params.id).map(e => e.kind === 'question' && e.body ? { ...e, body: dressQuestion(db, params.id, e.body, port, e.body.preview ? previewNow(params.id, e.round) : null) } : e), runs: db.runsOf(params.id) }, behind ? { 'x-sum-stale': '1' } : {});
     } },
     // One line's typed proof (its number or key): GET reads it as typedView gives it; PUT saves { proof, by } through the one proof
     // writer, the filing check's faults first (400), and a loosening only from the owner (by "owner"; 403 owner_only from anyone else).

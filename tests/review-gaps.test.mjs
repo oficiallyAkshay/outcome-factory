@@ -7,7 +7,7 @@ import { createController } from '../src/controller.mjs';
 import { builtins } from '../src/steps.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 import { holdReason, plan } from '../src/router.mjs';
-import { gapLines, nextReview, lineLooks, GAP_WAIT } from '../src/gap-lines.mjs';
+import { gapLines, nextReview, lineLooks, lineNextLooks, GAP_WAIT } from '../src/gap-lines.mjs';
 import { recordMissing, missingOf } from '../src/build-findings.mjs';
 import { shapeFaults } from '../src/watch.mjs';
 import { layoutOf } from '../src/lanes.mjs';
@@ -495,4 +495,16 @@ test('a met line, and a line with no look planned, carry no time', async () => {
   await s.after(10);
   await s.after(600);
   assert.equal(lineLooks(db, db.ticket('G')).size, 0, 'looked at, and the look gave no time to look again');
+});
+
+test('a line with a planned later look carries its time and the review reason; a look that will not fire carries neither', async () => {
+  const s = silent([NEXT]), { db } = s, g = db.ticket('G');
+  assert.deepEqual(lineNextLooks(db, g).get(1), { at: s.now() + GAP_WAIT, reason: null }, 'the first look has no reason yet');
+  await s.after(10);
+  assert.deepEqual(lineNextLooks(db, g).get(1), { at: s.looks()[0].again, reason: 'the job is loaded and runs in an hour' });
+  assert.equal(s.looks()[0].reason, 'the job is loaded and runs in an hour');
+  await s.after(70);
+  await s.after(70);
+  await s.after(70);
+  assert.equal(lineNextLooks(db, g).has(1), false, 'three looks are the most: no time and no reason');
 });
