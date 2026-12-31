@@ -134,7 +134,7 @@ import { cliAgent } from '../adapters/agent/cli.mjs';
 import { receiptText } from '../src/filing-door.mjs';
 import { trackerOf } from '../adapters/tracker/index.mjs';
 import { openStream, openStreamText } from '../src/open-stream.mjs';
-import { convertOldProofs, scheduledConvert, CONVERT_EVERY_HOURS } from '../src/proof-convert.mjs';
+import { convertOldProofs, convertPass, convertTracker, CONVERT_EVERY_HOURS } from '../src/proof-convert.mjs';
 import { standardRows, standardLines } from '../src/proof-standard.mjs';
 import { auditProofs, judgedNumbers, noEvidence, auditLines, bareLines, reachOf } from '../src/proof-check.mjs';
 import { runScenarios, scenarioLines } from '../src/proof-scenarios.mjs';
@@ -718,7 +718,7 @@ const commands = {
     // The repositories with no required check on GitHub and no setting: named in the status, the hold and the repair are off for them (src/main-red.mjs).
     const cleanOne = serial(e => console.error(`git cleanup: ${e.message}`))(alarmed(b.db, 'gitCleanup', () => cleanRepos(Object.values(b.cfg.adapters?.repos ?? {}).map(r => r?.path))));
     // The old-proof conversion pass (src/proof-convert.mjs), the same as `proof convert --apply`, every few hours on the engine machine.
-    const convertOne = serial(e => console.error(`proof convert: ${e.message}`))(alarmed(b.db, 'proofConvert', async () => { const t = b.cfg.adapters?.tracker; await scheduledConvert(b.db, { tracker: t?.kind === 'linear' ? linear({ ...t }) : null, parentJob: t?.parentJob }); }));
+    const convertOne = serial(e => console.error(`proof convert: ${e.message}`))(convertPass(b.db, () => b.cfg.adapters?.tracker));
     const requiredOne = serial(e => console.error(`required checks: ${e.message}`))(() => watchRequired(b.db, b.adapters.githubs ?? [b.adapters.github]));
     // A public repository with no counter, no badge or a failed counter run: one alarm line each (src/clonometer-check.mjs).
     let clonometerUnread = 0; // reads the last pass could not make; the next pass comes after 15 minutes, not an hour
@@ -1470,7 +1470,7 @@ const commands = {
       return;
     }
     if (sub === 'convert') {
-      const cfg = loadConfig(o.config), db = open(cfg.db), t = cfg.adapters?.tracker, trk = o.apply && t?.kind === 'linear' ? linear({ ...t }) : null;
+      const cfg = loadConfig(o.config), db = open(cfg.db), t = cfg.adapters?.tracker, trk = o.apply ? convertTracker(t) : null;
       try { const r = await convertOldProofs(db, { apply: !!o.apply, ...(trk && { comment: (id, text, key) => trk.comment(id, text, key) }), parentJob: cfg.adapters?.tracker?.parentJob, log: x => console.log(x) }); console.log(`${o.apply ? 'done' : 'dry run'}\tstored ${r.stored}\trewritten ${r.rewritten}\treasons ${r.reasoned}\tmeasures ${r.measured}\tevidence ${r.evidenced}\tlacking ${r.lacking}\tlocked ${r.locked}\tcommented ${r.commented}\tbefore ${r.before}${r.after == null ? '' : `\tafter ${r.after}`}\tno-evidence before ${r.noEvidenceBefore}${r.noEvidenceAfter == null ? '' : ` after ${r.noEvidenceAfter}`}`); } finally { db.close(); }
       return;
     }

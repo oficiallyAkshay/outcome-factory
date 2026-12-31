@@ -1,0 +1,1 @@
+The planted chat press opens its page with `?planted=1`. With that flag, `GET /api/questions` and `GET /api/outcomes/:id/lines` also list the planted open and closed question and proof, so the app draws a card the press can click. Without the flag no list shows them. The press takes its markers from one list in `src/chat-markers.mjs`, which the app's tests share.

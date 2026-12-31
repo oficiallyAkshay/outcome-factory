@@ -4,6 +4,8 @@ import { farKey, cellsKey, countOf, limitedKeys } from '../adapters/hosts.mjs';
 import { pressStart, pressEnd, PressError, isPlanted, PLANTED_OPEN } from './chat-presses.mjs';
 import { startPress, endPress, pressesOf, PLACE_HINT } from './page-press.mjs';
 import { PLANTED_TICKET } from './page-planted.mjs';
+import { plantedQuestions, plantedProofs } from './chat-planted.mjs';
+import { PLANTED_FLAG } from './chat-markers.mjs';
 import { pageOf, pageUrl, pageName, pageIdOf, namePages, rangeOf, typeOfPage } from './pages.mjs';
 import * as phone from './phone.mjs';
 import * as push from './push.mjs';
@@ -1348,7 +1350,8 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       const args = [...(state === 'open' ? openIds : []), ...(ticket ? [ticket] : [])];
       const rows = db.raw.prepare(`SELECT q.ticket, q.round, q.body, q.at, a.body abody, a.at aat ${from} ORDER BY q.at, q.rowid LIMIT ? OFFSET ?`).all(...args, limit, offset)
         .map(r => ({ ticket: r.ticket, round: r.round, ...dressQuestion(db, r.ticket, JSON.parse(r.body), port), ...(db.questionView(r.ticket, r.round) ?? {}), at: r.at, holds: holdsOf(db, r.ticket, r.round, { live: r.abody == null }), answered: r.abody != null, answer: r.abody != null ? { ...JSON.parse(r.abody), at: r.aat } : null }));
-      json(res, 200, rows, { 'x-total-count': db.raw.prepare(`SELECT count(*) n ${from}`).get(...args).n });
+      const extra = url.searchParams.get(PLANTED_FLAG) === '1' && !ticket && offset === 0 ? plantedQuestions(state) : []; // only a page with the planted flag sees them
+      json(res, 200, [...rows, ...extra], { 'x-total-count': db.raw.prepare(`SELECT count(*) n ${from}`).get(...args).n + extra.length });
     } },
     // Write an open, unanswered question again in plain words, in place: { round, text, choices: [{ label, description? }] }, the same count
     // and order of choices (each still maps to its pick key). 409: answered, or not the open round. 400: another count, or no wording.
@@ -1920,10 +1923,10 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       json(res, 200, await choose(tools, configFile, params.role, (await body(req)).tool ?? null, { signal }));
     } },
     // The tree of an outcome's Done-when lines: each line with its parents (the lines its After row names) and its children.
-    { method: 'GET', path: '/api/outcomes/:id/lines', handler: ({ params, res }) => {
+    { method: 'GET', path: '/api/outcomes/:id/lines', handler: ({ params, url, res }) => {
       const lines = db.lines(params.id);
       if (!db.ticket(params.id) && !lines.length) throw httpError(404, 'no outcome');
-      json(res, 200, lineTree(lines));
+      json(res, 200, [...lineTree(lines), ...(url.searchParams.get(PLANTED_FLAG) === '1' ? plantedProofs() : [])]);
     } },
     { method: 'GET', path: '/api/metrics', handler: ({ url, res }) => {
       const ticket = url.searchParams.get('ticket');
