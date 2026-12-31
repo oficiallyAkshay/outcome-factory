@@ -68,4 +68,10 @@ every(2000, async () => { await call('PUT /api/tickets/:id/blockers', 'PUT', '/a
 every(2000, () => call('PUT /api/outcomes/:id/place', 'PUT', '/api/outcomes/G-5/place', json({ order: 10 + (saves % 5) })), 1700);
 every(2000, () => call('PUT /api/tickets/:id/line', 'PUT', `/api/tickets/${cards[0]}/line`, json({ line: 1 + (saves % 2) })), 800);
 
+// The rest of the save routes of the window (a layout card and its removal, the sort order of the streams, an outcome's place right after
+// a stream's mode): each is confirmed inside a second as well.
+every(1000, async () => { await call('PUT /api/streams/:id/layout/:kind/:item', 'PUT', '/api/streams/m/layout/notes/n1', json({ w: 200, h: 80, text: 'A note.' })); await call('DELETE /api/streams/:id/layout/:kind/:item', 'DELETE', '/api/streams/m/layout/notes/n1'); }, 500);
+every(2000, () => call('PUT /api/lanes/order', 'PUT', '/api/lanes/order', json(['m'])), 1300);
+every(2000, () => call('POST /api/lanes/:id', 'POST', '/api/lanes/m', json({ mode: 'auto' })), 1900);
+
 setTimeout(() => { console.log(JSON.stringify(samples)); agent.destroy(); process.exit(0); }, Number(windowMs) + 1000);

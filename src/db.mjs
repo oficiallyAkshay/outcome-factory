@@ -1334,6 +1334,20 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       db.exec(`PRAGMA busy_timeout=${Number(ms)}`);
       try { return fn(); } finally { db.exec(`PRAGMA busy_timeout=${was}`); }
     },
+    // As busyFor, for a function that returns a promise (a route's handler): the short wait holds while the handler runs its first turn, with
+    // nothing awaited but data it already has, and goes back to the full wait at the next turn of the loop or when the promise ends, so a
+    // handler that waits on the network leaves the engine's other work the full wait.
+    busyDuring(ms, fn) {
+      const was = job ? 30_000 : 5000;
+      let back = false;
+      const restore = () => { if (!back) { back = true; db.exec(`PRAGMA busy_timeout=${was}`); } };
+      db.exec(`PRAGMA busy_timeout=${Number(ms)}`);
+      let out;
+      try { out = fn(); } catch (e) { restore(); throw e; }
+      if (out && typeof out.then === 'function') { setImmediate(restore); return out.finally(restore); }
+      restore();
+      return out;
+    },
     // The rows this connection has written so far (src/pass-gate.mjs counts what a gated part wrote).
     writes: () => ownWrites.get()[0],
     tx(fn) {
