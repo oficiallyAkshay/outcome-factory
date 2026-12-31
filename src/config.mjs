@@ -56,6 +56,7 @@ function resolveAdapterPaths(a = {}, base) {
 // controller refuses it.
 import { currentDesign } from './design-gate.mjs';
 const DESIGN_FILE = fileURLToPath(new URL('../template/runbooks/design.json', import.meta.url));
+const AUDIT_FILE = fileURLToPath(new URL('../template/runbooks/audit.json', import.meta.url));
 const TEMPLATE_DIR = fileURLToPath(new URL('../template/', import.meta.url));
 function readDir(dir, schema, job, taken = {}) {
   const out = Object.create(null); // an id `constructor` is no runbook
@@ -110,6 +111,14 @@ export function loadConfig(file, { job = false } = {}) {
       // path under the board would name files that are not there and every design step would fail to start.
       for (const s of runbooks.design.steps) if (s.kind === 'agent' && s.index) s.index = join(TEMPLATE_DIR, s.index);
     } catch (e) { if (!job) throw e; console.error(`skipping the shipped design runbook: ${e.message}`); }
+  }
+  // The audit method (template/runbooks/audit.json): a board whose runbooks folder holds no valid audit still runs it, from the engine's
+  // own copy and its own index file. A board's own audit.json wins.
+  if (!runbooks.audit) {
+    try {
+      runbooks.audit = assertValid('runbook', JSON.parse(readFileSync(AUDIT_FILE, 'utf8')));
+      for (const s of runbooks.audit.steps) if (s.kind === 'agent' && s.index) s.index = join(TEMPLATE_DIR, s.index);
+    } catch (e) { if (!job) throw e; console.error(`skipping the shipped audit runbook: ${e.message}`); }
   }
   // The design job's quick check is the build job's, until the design runbook names its own.
   const quick = rb => rb?.steps.find(s => s.run === 'repo.check');
