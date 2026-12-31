@@ -191,14 +191,16 @@ export async function countProofs(db, run, ticket, outputs, adapters = {}, rules
   if (!manual) {
     // A typed proof code could not read twice for one cause files one fix naming the cause and the machine; a command that read
     // clears the causes of the machine and its checkouts for every line held by them (src/proof-unread.mjs).
+    let machineRead = false; // one walk of the proof lines for the whole read, not one for each line and each code
     for (const p of coded) {
       const l = lines.find(x => x.line === p.line);
       // An unread source files no fix while a build ticket is open: the source may not exist yet. Nor does a wake read that found the
       // data not landed yet (notLanded): right after a pull request merged, its field was absent, and that read alone must file nothing.
       if (!l?.proof || l.state === 'met' || older.has(p.line) || lockOn(db, id, l).open || p.checkIn.notLanded) continue;
-      if (p.checkIn.unread !== true) { if (p.source.type === 'command') for (const code of MACHINE_CODES) clearUnread(db, code); continue; }
+      if (p.checkIn.unread !== true) { if (p.source.type === 'command') machineRead = true; continue; }
       await fileUnreadFix(db, adapters, id, l, run, p.readOn ?? l.proof.readOn, rules.filing?.alarms);
     }
+    if (machineRead) clearUnread(db, MACHINE_CODES);
   }
   if (!manual) {
     met.push(...closeMet(db, id, run, { lines: [...got.keys()], saw: n => got.get(n)?.saw }));
