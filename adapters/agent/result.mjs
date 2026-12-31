@@ -60,10 +60,25 @@ function escapeInnerQuotes(body) {
   return out;
 }
 
+// A long result text that every other repair refused (a raw tab, a backslash that is no escape, a quote the heuristic cannot place, a line
+// cut short): the text of "result" is what lies between its opening quote and the next known key (or the end), taken whole and escaped
+// as one string. A design brief step was stopped by "RESULT line starts with { but is not valid JSON" after every resend.
+function salvageResultText(body) {
+  const m = /^\{\s*"status"\s*:\s*"(done|blocked|failed|waiting|moved)"\s*,\s*"result"\s*:\s*"/.exec(body);
+  if (!m) return undefined;
+  const rest = body.slice(m[0].length);
+  const keys = Object.keys(SCHEMAS.result.properties).filter(k => k !== 'status' && k !== 'result');
+  const at = keys.length ? rest.search(new RegExp(`"\\s*,\\s*"(?:${keys.join('|')})"\\s*:`)) : -1;
+  const raw = at >= 0 ? rest.slice(0, at) : rest.replace(/"?\s*\}?\s*$/, '');
+  const text = raw.replace(/\\(["\\\/bfnrt]|u[0-9a-fA-F]{4})|\\|"|[\u0000-\u001f]/g, (c, ok) => ok ? c : c === '"' ? '\\"' : c === '\\' ? '\\\\' : JSON.stringify(c).slice(1, -1));
+  try { return JSON.parse(`{"status":"${m[1]}","result":"${text}"${at >= 0 ? rest.slice(at + 1) : '}'}`); } catch { return at < 0 ? { status: m[1], result: raw } : undefined; }
+}
+
 function parseObject(body) {
   for (let s = body, cut = 0; ; cut++) {
     try { return JSON.parse(s); } catch {}
     try { return JSON.parse(escapeInnerQuotes(s)); } catch {}
+    if (cut === 0) { const v = salvageResultText(s.trim()); if (v) return v; }
     const m = cut < 2 && /^([\s\S]*)[}\]]\s*$/.exec(s);
     if (!m) return undefined;
     s = m[1];
