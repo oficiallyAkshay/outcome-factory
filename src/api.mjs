@@ -373,6 +373,7 @@ export async function landSave(fn, { landMs = SAVE_LAND_MS, pauseMs = SAVE_PAUSE
 // A request's own try for the write lock before it leaves the write to the next tick: one try with no wait, as SQLite's busy wait sleeps far
 // past its timeout on some machines (50 ms took 300 ms on a Mac) and the engine's one thread sits in it.
 export const SAVE_TRY_MS = 0;
+const CI_ASK_MS = 4000; // the longest the checks read waits for GitHub before it sends the last answer it has
 export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, pools = [], laneOrder = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], proxy = {}, tailscaleRun = null, pageServer = null, pushFetch = undefined, hooks: hookOpts, repos = null, agent = null, log = console.error, jobs = [], outcomeJob = undefined, tools = integrations(), stream = {}, changes = null, light = null, limits = {}, chatContract = () => null, paused = () => false, onSettings = () => {}, updates = null, githubFor = null, npmSetup = null, commandRun = null, proofCtx = {}, pressLimit = undefined, tracker: trackerOpt = null, rules = {}, browserApps = [], designApps = () => null, meters = {}, guard = {}, impactReaders = null, windowTimes = null, reportCommands = {}, caller: callerRaw = callerOf, machine = createMeters({ config: meters, guard, base: configFile ? dirname(resolve(configFile)) : process.cwd() }) } = {}) {
   // An engine passes the memory it holds (the pause, the layout, the agent, the updater, the meters); a process with only the database passes none.
   // Either way every answer below reads these facts from the record (src/engine-facts.mjs): the engine writes the record before it answers.
@@ -384,6 +385,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
   const hooks = createHooks(db, hookOpts); // they carry their own signature, not the token
   push.keys(db); // the push keys are made here at first start, so no GET route ever writes
   const visibilities = new Map(); // a repository's visibility as GitHub gave it, kept an hour for the done reports (markPrivate)
+  const ciKept = new Map(); // ticket -> the last good answer of its checks read
   const json = (res, code, body, headers = {}) => { res.writeHead(code, { 'content-type': 'application/json', ...headers }); res.end(JSON.stringify(body)); };
   // The one error answer: { error: message, code, details? }. A 5xx is logged by the catch, and its text is never sent.
   const fail = (res, e, headers = {}) => json(res, e.status, { error: e.message, code: e.code, ...(e.details === undefined ? {} : { details: e.details }) }, headers);
@@ -1326,6 +1328,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     // The pull request a ticket made and its checks, read from GitHub now: { pr, url, state, checks: [{ name, status, conclusion, url, started, completed }], ci }.
     // started and completed are GitHub's start and end of the check as ISO text, null when GitHub gives none.
     // ci: pass, fail, pending or none. A ticket with no pull request answers { pr: null }; no GitHub access answers 501.
+    // GitHub is asked for at most CI_ASK_MS; when it is slow or refuses, the last good answer for the ticket is sent (marked ci_stale) instead of a 502.
     { method: 'GET', path: '/api/tickets/:id/ci', handler: async ({ params, res }) => {
       const t = db.ticket(params.id);
       if (!t) throw httpError(404, 'no ticket');
@@ -1337,14 +1340,24 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       }
       if (!n) return json(res, 200, { pr: null });
       let p;
-      try { p = await githubFor(t, from).view(n); } catch (e) { throw httpError(502, `GitHub did not answer: ${String(e.message ?? e).slice(0, 160)}`); }
+      try {
+        let timer;
+        p = await Promise.race([githubFor(t, from).view(n), new Promise((_, no) => { timer = setTimeout(() => no(new Error('GitHub was slow')), CI_ASK_MS); timer.unref?.(); })]).finally(() => clearTimeout(timer));
+      } catch (e) {
+        const had = ciKept.get(t.id);
+        if (had && had.pr === n) return json(res, 200, { ...had, ci_stale: true });
+        throw httpError(502, `GitHub did not answer: ${String(e.message ?? e).slice(0, 160)}`);
+      }
       const roll = p?.statusCheckRollup ?? [];
       // GitHub writes a time it does not have as null, an empty text or the zero time (year 1).
       const when = v => { const t = typeof v === 'string' ? Date.parse(v) : NaN; return Number.isFinite(t) && new Date(t).getUTCFullYear() > 1 ? new Date(t).toISOString() : null; };
       const checks = roll.map(c => ({ name: c.name ?? c.context ?? 'check', status: String(c.status ?? (c.state ? 'COMPLETED' : '')).toLowerCase(), conclusion: String(c.conclusion ?? c.state ?? '').toLowerCase() || null, url: c.detailsUrl ?? c.targetUrl ?? null, started: when(c.startedAt), completed: when(c.completedAt) }));
       const failed = checks.some(c => ['failure', 'cancelled', 'timed_out', 'error', 'action_required'].includes(c.conclusion));
       const running = checks.some(c => c.status && c.status !== 'completed');
-      json(res, 200, { pr: n, url: p?.url ?? null, state: p?.state ? String(p.state).toLowerCase() : null, merge: p?.mergeStateStatus ?? null, checks, ci: !checks.length ? 'none' : failed ? 'fail' : running ? 'pending' : 'pass' });
+      const out = { pr: n, url: p?.url ?? null, state: p?.state ? String(p.state).toLowerCase() : null, merge: p?.mergeStateStatus ?? null, checks, ci: !checks.length ? 'none' : failed ? 'fail' : running ? 'pending' : 'pass' };
+      if (ciKept.size >= 200 && !ciKept.has(t.id)) ciKept.delete(ciKept.keys().next().value);
+      ciKept.set(t.id, out);
+      json(res, 200, out);
     } },
     // The questions, each with its readable wording laid over the entry (question_views): state open, answered or all.
     { method: 'GET', path: '/api/questions', handler: ({ url, req, res }) => {
