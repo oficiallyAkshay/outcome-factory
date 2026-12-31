@@ -151,8 +151,26 @@ test('the guide sizes a proof count by how often the case happens', () => {
 });
 
 test('the guide says a proof is one number against a limit, with no holds, named rows and what it needs', () => {
-  for (const re of [/One number against a limit, read fresh at each check/, /No holds\./, /Name the rows\./, /Say what it needs\./, /only 0 of 3 failure drills have run yet/, /done when the number is in the published source/])
+  for (const re of [/One number against a limit, read fresh at each check/, /No holds\./, /Name the rows\./, /Say what it needs\./, /only 0 of 3 failure drills have run yet/, /closes when its code merges, and nothing holds it open to see the number/])
     assert.match(guide, re);
+});
+
+test('the guide puts its principles and proof rules before the steps, and says how to audit, split, check and change', () => {
+  const order = ['## The principles', '## Proofs', '## Lines and tickets', '## Split the work into outcomes', '## Check that the number can arrive',
+    '## Audit an existing work stream', '## 1. Write the filing plan', '## Watch the first readings', '## Change a filed line'].map(h => guide.indexOf(`\n${h}\n`));
+  assert.ok(order.every((at, i) => at > 0 && (i === 0 || at > order[i - 1])), String(order));
+});
+
+test('a miss restarts no count anywhere in the guide', () => {
+  assert.doesNotMatch(guide, /sets? the count (back )?to 0/);
+});
+
+test('each link of the guide to its own headings and to another page is there', () => {
+  const slug = h => h.toLowerCase().replace(/[^\w\s-]/g, '').trim().replace(/\s/g, '-');
+  const heads = [...guide.matchAll(/^#+ (.+)$/gm)].map(m => slug(m[1])).concat([...guide.matchAll(/<a id="([^"]+)"/g)].map(m => m[1]));
+  for (const [, to] of guide.matchAll(/\]\(([^)]+)\)/g))
+    if (to.startsWith('#')) assert.ok(heads.includes(to.slice(1)), to);
+    else assert.ok(read(`docs/${to}`).length > 0, to);
 });
 
 test('the guide names the four traps of a proof, each once, with a rare-event row', () => {

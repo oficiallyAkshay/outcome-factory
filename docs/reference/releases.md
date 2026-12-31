@@ -35,6 +35,6 @@ The hourly workflow `culprit-heal.yml` keeps the number at 0: it starts a culpri
 | the run `culprit of <sha>` succeeded, its job `culprit` has an annotation titled `broken-by`, and it says `did not repeat` or `repaired` (a newer commit of main passed the gate first) | there is no successful run of that name, no job `culprit` or no such annotation |
 | it names a commit between the last gate pass before the failure and the failed commit | it is for another commit, or names a commit outside that range |
 
-How the engine writes the answer on the repair ticket is in [filing](../filing.md).
+How the engine writes the answer on the repair ticket is in [What the engine does with tickets](ticket-engine.md).
 
 Back to the [README](../../README.md) · [all commands](./)
