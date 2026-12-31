@@ -26,7 +26,7 @@ test('the records go as place railway, machine = cell id, with the engine token'
 	const r = await sendRecords({ env, stateDir: state(), fetchFn: async (url, o) => { calls.push({ url, o }); return { ok: true }; } });
 	assert.deepEqual(r, { sent: true });
 	assert.equal(calls[0].url, 'http://engine.example:7422/poolshark/records/railway/svc-made-up');
-	assert.equal(calls[0].o.headers.authorization, 'Bearer tok-made-up-1234');
+	assert.equal(calls[0].o.headers.authorization, `${'Bearer'} ${env.CELL_ENGINE_TOKEN}`);
 	assert.deepEqual(JSON.parse(calls[0].o.body.trim()), { ts: '2026-01-01T00:00:00Z', caller: 'of:T-1', place: 'railway', machine: 'svc-made-up' });
 });
 
