@@ -27,6 +27,7 @@
 // Every route but /health and /version needs the bearer token. Every refusal is { ok: false, error }.
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import fs from 'node:fs';
+import { sendRecords } from './records.mjs';
 import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
@@ -196,7 +197,7 @@ export function runArgs(body, dir, resume = null) {
  * receiverRepos, or none.
  */
 export function createService({ config, token, checkouts, keys, command: baseCommand = ['poolshark'], swap = null, env = process.env, exec = defaultExec, now = Date.now, cellVersion = '0.0.0', poolshark, spillproof,
-	health = async () => [], preflight = health, sheet = () => null, holdMs = HOLD_MAX_MS, killGraceMs = KILL_GRACE_MS, healthTtlMs = 15_000, secrets = [], lender = null, renewMs = RENEW_MS, browserJob = null, pins = null, startMs = START_MS, updateLeastMs = UPDATE_LEAST_MS, platform = process.platform, log: logTo = () => {} }) {
+	sendRecords: sendOut = null, health = async () => [], preflight = health, sheet = () => null, holdMs = HOLD_MAX_MS, killGraceMs = KILL_GRACE_MS, healthTtlMs = 15_000, secrets = [], lender = null, renewMs = RENEW_MS, browserJob = null, pins = null, startMs = START_MS, updateLeastMs = UPDATE_LEAST_MS, platform = process.platform, log: logTo = () => {} }) {
 	const major = Number.parseInt(cellVersion, 10); // `cell` stays a whole number: a client from before 5.1.0 knows a receiver by it
 	if (!token) throw new Error('the service needs a token');
 	const log = text => logTo(mask(text, secrets));
@@ -594,6 +595,8 @@ export function createService({ config, token, checkouts, keys, command: baseCom
 			const messages = readMessages(job);
 			if (messages.length) out.body.messages = messages;
 			if (body.steps) out.body.steps = job.steps;
+			// Before the answer is stored (the engine may then remove this cell), its Pool Shark records go to the engine. A failed send is logged and holds nothing.
+			await (sendOut ?? (() => sendRecords({ env, stateDir: env.POOLSHARK_STATE_DIR ?? '/var/lib/poolshark', log })))().catch(() => {});
 			write(job.id, finishedAs(out.status, out.body));
 			ended.set(job.id, now());
 			log(`job ${job.id} ended: exit ${out.body.exitCode ?? '-'} status ${out.status}`);
