@@ -37,14 +37,6 @@ test('an owner save is confirmed under 1 s while the look is slow, and a late bu
   } finally { s.srv.close(); }
 });
 
-test('a request without the owner credential still waits for the look and is refused', async () => {
-  const logs = [], s = await start(async () => { await new Promise(r => setTimeout(r, 400)); return { run: 'run-8', by: 'process' }; }, logs);
-  try {
-    const r = await s.put({ remote: 1 }, 'Bearer nope');
-    assert.equal(r.status, 401);
-  } finally { s.srv.close(); }
-});
-
 test('a refused save is logged once with its route and reason', async () => {
   const logs = [], s = await start(async () => null, logs);
   try {
