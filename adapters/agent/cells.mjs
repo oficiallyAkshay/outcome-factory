@@ -5,6 +5,7 @@ import { CELL, LIMIT, LOST, SLOT, JOB, NOROOM, NOROOM_RECHECK_MS, openBurst } fr
 import { fault, healed } from '../../src/engine-alarm.mjs';
 import { REFUSED } from '../../src/start-check.mjs';
 import { farHas } from '../../src/sheets.mjs';
+import { THIS_MAC_NEEDS, hasOf } from '../../src/needs.mjs';
 import { hostOf, keptHost, homeKey, countOf, farKey, cellsKey, cellIdOf, cellMark } from '../hosts.mjs';
 
 export const placeOf = (db, id) => db.kv(`${PLACE}${id}`);
@@ -35,9 +36,20 @@ const MUST_HERE_RULES = [
 export const needsHere = why => { const t = String(why ?? ''); return MUST_HERE_RULES.find(([, re]) => re.test(t))?.[0] ?? null; };
 export const MUST_HERE_TTL_MS = 6 * 3_600_000;
 export const MUST_HERE = 'musthere:'; // musthere:<ticket id> = { reason, at }: the ticket's branch needs this machine, whatever run is next
-export const mustHereOf = (db, runId) => {
+// A remote attempt that ended blocked on a need only this machine has (THIS_MAC_NEEDS) that no remote place has pins the step here.
+// remote: the settings, so the sheets of the places count too; without it the fixed names are read.
+const lackedHere = (db, runId, remote) => {
+  const has = remote ? farHas(db, remote) : hasOf();
+  for (const f of failedAt(db, runId)) {
+    if (f.at === 'here' || !Array.isArray(f.needs)) continue;
+    const n = f.needs.find(x => THIS_MAC_NEEDS.includes(x) && !(f.held ?? []).includes(x) && !(has.other ?? []).includes(x) && !(has.cells ?? []).includes(x));
+    if (n) return `needs-${n}`;
+  }
+  return null;
+};
+export const mustHereOf = (db, runId, remote) => {
   const ticket = runId ? db.run(runId)?.ticket : null;
-  const own = failedAt(db, runId).map(f => needsHere(f.why)).find(Boolean);
+  const own = failedAt(db, runId).map(f => needsHere(f.why)).find(Boolean) ?? lackedHere(db, runId, remote);
   if (own) return own;
   if (!ticket) return null;
   try { const m = db.kvJson(`${MUST_HERE}${ticket}`); return m && db.now() - m.at < MUST_HERE_TTL_MS ? m.reason : null; } catch { return null; }
@@ -93,7 +105,7 @@ export function placesHeld(db, remote) {
 // null: a new pick, which failed nowhere.
 function untried(db, runId, remote) {
   const failed = failedOn(db, runId, remote);
-  const must = mustHereOf(db, runId);
+  const must = mustHereOf(db, runId, remote);
   if (must) { failed.add('other'); failed.add('cells'); } // a step that needs this machine: no other place hosts it
   const away = placesHeld(db, remote).filter(p => p !== 'here' && !failed.has(p));
   return away.length ? away : failed.has('here') ? [] : ['here'];

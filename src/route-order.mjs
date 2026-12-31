@@ -40,7 +40,7 @@ export const routeSkips = (db, hours) => counted(db, hours).length;
 
 // The runs that worked on this Mac and need not have: starts and go-ons on this Mac while an earlier place could have hosted them, and runs
 // that fell here after the Production Mac refused them for no lack of its own. Each run counts once. `slots check --here-only`.
-export const hereSkips = (db, hours) => hereList(db, hours).filter(x => !x.must).length;
+export const hereSkips = (db, hours, remote) => hereList(db, hours, remote).filter(x => !x.must).length;
 
 // The skips as a list, one entry for each run, with its cause: `launch-fault` (the run failed to launch on an earlier place), `pin` (it
 // failed on an earlier place for another reason), `held-read-as-free` (the Production Mac is held or down now), else `stale-free-slot`.
@@ -56,11 +56,11 @@ export function routeList(db, hours) {
 // The counted runs of `slots check --here-only`, one entry for each: ticket, step (the newest step of the run, `-` when it has none), the
 // time of the start, the places that could have hosted it and the cause (as routeList). A run whose `could` holds no place before this
 // Mac (a step only this Mac can host) is no skip and is not listed.
-export function hereList(db, hours) {
+export function hereList(db, hours, remote) {
   const causes = new Map(routeList(db, hours).map(x => [`${x.run}\u0000${x.kind}`, x.cause]));
   const skips = counted(db, hours).filter(r => r.took === homeKey()).map(r => {
     const steps = db.runSteps(r.run), could = JSON.parse(r.could || '[]');
-    const must = mustHereOf(db, r.run);
+    const must = mustHereOf(db, r.run, remote);
     return { run: r.run, ticket: r.ticket, step: steps.length ? steps[steps.length - 1].id : '-', at: r.at, kind: r.kind, could: could.filter(k => k !== homeKey()), cause: causes.get(`${r.run}\u0000${r.kind}`), ...(must ? { must } : {}) };
   });
   const listed = new Set(skips.map(x => x.run));

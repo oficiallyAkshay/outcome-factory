@@ -16,6 +16,8 @@ export const PLACES = { here: 'this machine', other: 'the other machine', cells:
 const HAS = JSON.parse(readFileSync(new URL('./places.json', import.meta.url), 'utf8')); // what each place has by name: data, never a name in code
 export const LONG_RUN = HAS.sheet.long; // the need of a job longer than the other places stop it
 export const BROWSER_NEED = HAS.sheet.browser; // the need a signed-in browser stands for
+// The needs only this machine has by name: a remote attempt that ended blocked on one of them leaves the step here.
+export const THIS_MAC_NEEDS = [HAS.sheet.long, HAS.sheet.engine, HAS.sheet.app, HAS.sheet.browser];
 const only = repos => (repos ?? []).map(r => `repo:${r}`);
 
 export const hasOf = (r = {}) => Object.fromEntries(Object.keys(PLACES).map(p => [p, [...HAS[p], ...(p === 'cells' ? only(r.railwayOnly) : [])]]));
