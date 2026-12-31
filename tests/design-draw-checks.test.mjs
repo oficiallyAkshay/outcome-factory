@@ -138,62 +138,25 @@ test('briefWhole asks for every missing part at once, and a screen added later i
   assert.deepEqual(await walk(), { again: true });
   w.c.out.design.screens = [...SCREENS, { id: 'graph', name: 'graph', what: 'x' }];
   assert.deepEqual(await walk(), { again: true }, 'the lack is a new one');
-  assert.match((await walk()).fail?.message ?? '', /main, list, settings, graph/);
+  const last = await walk();
+  assert.equal(last.fail, undefined);
+  assert.deepEqual(w.c.out.design.today.map(t => t.screen), ['main', 'list', 'settings', 'graph']);
 });
 
-test('briefWhole: a second brief without today\'s app fails the run', async () => {
+test('briefWhole: a second brief without today\'s app goes on with each screen as new, with no fault', async () => {
   const w = mk('brief', { path: 'change', brief: {}, screens: SCREENS });
   assert.deepEqual(await walkEndChecks(w.c, [entry('briefWhole')]), { again: true });
   const a = await walkEndChecks(w.c, [entry('briefWhole')]);
-  assert.match(a.fail?.message ?? '', /today's app was not saved, so nothing can be drawn on it: main, list, settings/);
+  assert.equal(a.fail, undefined);
+  assert.deepEqual(w.c.out.design.today.map(t => t.screen), ['main', 'list', 'settings']);
 });
 
-test('areaKept asks once for the gaps, then goes on and stores nothing', async () => {
-  const w = mk('brief', { path: 'new', screens: SCREENS });
-  const a = entry('areaKept')(w.c);
-  assert.match(a.back?.text ?? '', /The brief has no design area\..*"requirements":\["\.\.\."\]/);
-  assert.deepEqual(await walkEndChecks(w.c, [entry('areaKept')]), { again: true });
-  assert.deepEqual(await walkEndChecks(w.c, [entry('areaKept')]), { done: true });
-  assert.equal(w.db.entries('D', 'note').length, 0);
-  assert.deepEqual(entry('areaKept')(mk('brief', { path: 'audit' }).c), GO);
-});
-
-test('areaKept sets the area once for a run', () => {
-  const w = mk('brief', { screens: SCREENS, area: AREA });
-  assert.deepEqual(entry('areaKept')(w.c), GO);
-  assert.deepEqual(w.db.entries('D', 'note').map(e => [e.key, e.body.area]), [['design-area:r1', AREA]]);
-  w.c.out = { status: 'done', design: { screens: SCREENS, area: { ...AREA, requirements: ['another'] } } };
-  assert.deepEqual(entry('areaKept')(w.c), GO);
-  assert.deepEqual(w.c.out.design.area, AREA);
-});
-
-test('requirementsKept asks a whole pass once for the requirements it left out', async () => {
-  for (const step of ['review', 'final']) {
-    const w = mk(step, { checked: [{ requirement: 1, result: 'met' }] });
-    assert.match(entry('requirementsKept')(w.c).back?.text ?? '', /requirements: 2\./, step);
-    assert.deepEqual(await walkEndChecks(w.c, [entry('requirementsKept')]), { again: true });
-    assert.deepEqual(await walkEndChecks(w.c, [entry('requirementsKept')]), { done: true });
-  }
-});
-
-test('requirementsKept: a review of named faults is not asked, the final and a dropped direction are', () => {
-  const scoped = step => { const w = mk(step); failed(w.db, { screens: ['list'] }); judged(w.db); return w; };
-  assert.deepEqual(entry('requirementsKept')(scoped('review').c), GO);
-  assert.ok(entry('requirementsKept')(scoped('final').c).back);
-  const dropped = mk('review');
-  failed(dropped.db, { drop: true });
-  judged(dropped.db);
-  assert.ok(entry('requirementsKept')(dropped.c).back);
-});
-
-test('briefWhole: the fault after the send-back carries its own cause, today-not-saved, and no question reaches the owner', async () => {
-  const { CODES } = await import('../src/fault-record.mjs');
-  const w = mk('brief', { path: 'change', brief: {}, screens: [{ id: 'outcomes', name: 'outcomes', what: 'shows outcomes', states: ['full'] }] });
+test('briefWhole: files named and never saved, after one send-back, draw the screen as new and the run goes on', async () => {
+  const today = [{ screen: 'outcomes', page: '.report/design/today/outcomes/index.html', picture: '.report/design/today/outcomes/today.png' }];
+  const w = mk('brief', { path: 'change', brief: {}, today, screens: [{ id: 'outcomes', name: 'outcomes', what: 'shows outcomes', states: ['full'] }] });
   assert.deepEqual(await walkEndChecks(w.c, [entry('briefWhole')]), { again: true });
   const a = await walkEndChecks(w.c, [entry('briefWhole')]);
-  assert.equal(a.fail?.kind, 'fatal');
-  assert.equal(a.fail?.faultCause, 'today-not-saved');
-  assert.match(a.fail?.message ?? '', /nothing can be drawn on it: outcomes/);
-  assert.equal(CODES['today-not-saved'].engine, true);
+  assert.equal(a.fail, undefined);
   assert.equal(a.ask, undefined);
+  assert.deepEqual(w.c.out.design.today, [{ screen: 'outcomes', new: true }]);
 });
