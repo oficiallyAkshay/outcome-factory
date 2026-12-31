@@ -20,7 +20,7 @@ export const openKid = (k, asked) => !isGate(k) && (!CLOSED_STAGE.includes(k.sta
 // later finish starts a look again. A look may give a time to look again (`again`): with still no number then, the same finishes get
 // one more look, GAP_LOOKS in all. A number that came and misses is the proof line's to fix.
 // now: the time the lines are read for. A run reads them as of its own start, so a number that arrives as it starts changes nothing.
-// Returns [{ line, name, why, reason, finished: ['<ticket>@<time>'], left: [the tickets that left a part open], due }], empty while none is due.
+// Returns [{ line, name, why, reason, finished: ['<ticket>@<time>'], left: [the tickets that left a part open], due, look (1 for the first), expected: when the last look said the number was due }], empty while none is due.
 export const GAPS = 'gaps:', NO_NUMBER = 'no number', FINISHED = 'finished', GAP_WAIT = 10 * 60_000, GAP_LOOKS = 3;
 const askedBy = db => id => db.openQuestion(id) !== null;
 
@@ -29,7 +29,7 @@ function finishedProofs(db, t, kids, asked, now) {
   const lines = db.lines(t.id).filter(l => l.proof && !l.settled && l.state !== 'met' && l.mark?.state !== 'met');
   if (!lines.length) return [];
   const work = kids.filter(k => !isGate(k)), looks = db.entries(t.id, 'note').filter(e => e.key.startsWith(GAPS)).flatMap(e => e.body.looked ?? []);
-  const doneAt = k => db.entries(k.id, 'stage').filter(e => CLOSED_STAGE.includes(e.body.stage)).at(-1)?.at ?? 0;
+  const doneAt = k => db.entries(k.id, 'stage').filter(e => CLOSED_STAGE.includes(e.body.stage)).at(-1)?.at ?? k.created ?? 0; // one the engine first saw closed counts from then
   return lines.flatMap(l => {
     const mine = work.filter(k => [k.line].flat().includes(l.line));
     if (!mine.length || mine.some(k => openKid(k, asked))) return [];
@@ -37,7 +37,7 @@ function finishedProofs(db, t, kids, asked, now) {
     // Only a look that asked for a block counts (`block`): the looks stored before this rule asked only for a part left out.
     const same = looks.filter(x => x.block && x.name === name && finished.every(f => x.finished?.includes(f)));
     const again = same.length < GAP_LOOKS && Number.isFinite(same.at(-1)?.again) && noValue(db, t, l, now) !== null;
-    return [{ l, name, mine, finished, first, at: !same.length ? first : again ? Math.max(first, same.at(-1).again) : null }];
+    return [{ l, name, mine, finished, first, look: same.length + 1, expected: Number.isFinite(same.at(-1)?.again) ? same.at(-1).again - GAP_WAIT : null, at: !same.length ? first : again ? Math.max(first, same.at(-1).again) : null }];
   });
 }
 const noValue = (db, t, l, now) => noNumber(l, db.checkIns(t.id, l.line).filter(c => !(c.got > now)));
@@ -46,10 +46,10 @@ export function gapLines(db, t, kids = db.children(t.id), asked = askedBy(db), n
   const over = finishedProofs(db, t, kids, asked, now), isDue = x => x.at !== null && now >= x.at;
   if (!over.some(isDue)) return [];
   return over.filter(x => now >= x.first).map(x => {
-    const { l, name, mine, finished } = x, left = mine.filter(k => leftOpen(missingOf(db, k.id))).map(k => k.id), red = l.state === 'not met', words = noValue(db, t, l, now);
+    const { l, name, mine, finished, look, expected } = x, left = mine.filter(k => leftOpen(missingOf(db, k.id))).map(k => k.id), red = l.state === 'not met', words = noValue(db, t, l, now);
     const why = red ? 'red' : left.length ? 'missing' : words !== null ? NO_NUMBER : 'short';
     const reason = [red && (l.mark?.reason ?? 'its proof is not met'), left.length && `${left.join(', ')} left a part open`, !red && words !== null && `no number yet: ${words}`, why === 'short' && 'its number is not at the target yet'].filter(Boolean).join('; ');
-    return { line: l.line, name, why, reason, finished, left, due: isDue(x) };
+    return { line: l.line, name, why, reason, finished, left, due: isDue(x), look, expected };
   });
 }
 
@@ -58,7 +58,10 @@ export function gapLines(db, t, kids = db.children(t.id), asked = askedBy(db), n
 export function nextReview(db, t, kids = db.children(t.id), now = db.now()) {
   if (t.job !== 'review' || CLOSED_STAGE.includes(t.stage)) return null;
   const asked = askedBy(db), looks = finishedProofs(db, t, kids, asked, now).filter(x => x.at !== null).map(x => x.at);
-  const until = kids.some(k => openKid(k, asked)) ? null : watchHold(db, t.id, db.lines(t.id), now)?.until;
+  const lines = db.lines(t.id), watched = !kids.some(k => openKid(k, asked)) && lines.some(l => l.state === 'wait') && !lines.some(l => ['open', 'not met'].includes(l.state));
+  // A watch that holds no more is due: the time it was set for, which stays the same from one read to the next.
+  const hold = watched ? watchHold(db, t.id, lines, now) : null, past = lines.flatMap(l => (l.state === 'wait' ? [l.next, l.due] : [])).filter(x => x != null && x <= now);
+  const until = !watched ? null : hold ? hold.until : past.length ? Math.min(...past) : t.updated ?? 0;
   const times = [...(Number.isFinite(until) ? [{ at: until, why: 'watch' }] : []), ...(looks.length ? [{ at: Math.min(...looks), why: FINISHED }] : [])];
   return times.sort((a, b) => a.at - b.at)[0] ?? null;
 }

@@ -81,9 +81,10 @@ test('a review that finds nothing to file ends, closes nothing and is not starte
   assert.deepEqual(s.filed(), []);
   assert.deepEqual(gapLines(db, db.ticket('G')), []);
   assert.equal(holdReason(db, db.ticket('G')).code, 'kids');
-  // A later ticket of the line is a new finish: it gets a look of its own (the engine never saw this one open, so its wait is over).
+  // A later ticket of the line is a new finish: it gets a look of its own, 10 minutes after.
   db.upsertTicket({ id: 'A2', source: 's', parent: 'G', job: 'build', intent: 'closed', line: 1 });
-  assert.deepEqual(gapLines(db, db.ticket('G')).map(g => [g.line, g.finished.length]), [[1, 2]]);
+  assert.deepEqual(gapLines(db, db.ticket('G')), []);
+  assert.deepEqual(gapLines(db, db.ticket('G'), undefined, undefined, db.now() + GAP_WAIT).map(g => [g.line, g.finished.length]), [[1, 2]]);
 });
 
 test('a finished proof line with no part left is looked at too; an open ticket under the line serves it', () => {
@@ -426,4 +427,48 @@ test('a proof line with an open ticket is left to its proof check, however it re
   s.move(600);
   const red = { ...db, lines: id => db.lines(id).map(l => (l.line === 1 ? { ...l, state: 'not met' } : l)) };
   assert.deepEqual(gapLines(red, db.ticket('G')), EMPTY);
+});
+
+test('the whole review still comes after a look during which the proof was met or the last ticket closed', async () => {
+  const lineReview = (s, id) => s.db.entries('G', 'note').some(e => e.key === `linereview:${id}`);
+  // The last open ticket of another line closes while the look runs.
+  const b = silent([{}, { lines: [{ line: 2, result: 'met', value: 'yes', evidence: 'x' }] }]);
+  const close = b.seen.push.bind(b.seen);
+  b.seen.push = x => { if (!b.seen.length) { b.move(1); b.child('B', 2, 'closed'); } return close(x); };
+  await b.after(10);
+  await b.after(1);
+  assert.equal(b.runs(), 2);
+  assert.ok(lineReview(b, b.db.runsOf('G')[0].id) && !lineReview(b, b.db.runsOf('G')[1].id));
+  await b.after(600);
+  assert.equal(b.runs(), 2, 'one whole review, not one again and again');
+  // The proof is met while the look runs, with every ticket closed.
+  const a = silent([{ lines: [{ line: 2, result: 'met', value: 'yes', evidence: 'x' }] }, {}, {}]), push = a.seen.push.bind(a.seen);
+  a.child('B', 2, 'closed');
+  await a.after(1);
+  const before = a.runs();
+  a.seen.push = x => { if (a.runs() === before + 1) a.db.judgeLines('G', 'r', [{ line: 1, state: 'met', value: '9', method: 'm' }]); return push(x); };
+  await a.after(10);
+  await a.after(1);
+  assert.equal(a.runs(), before + 2);
+  assert.ok(!lineReview(a, a.db.runsOf('G').at(-1).id));
+});
+
+test('the engine files no ticket of its own for a line that only waits for its number, or whose look is over', async () => {
+  const s = silent([{ verdict: 'more' }]);
+  await s.after(10);
+  await s.pass(6);
+  assert.deepEqual(s.db.children('G').map(t => t.id).filter(id => !['A', 'B'].includes(id)), []);
+});
+
+test('a later look says its number and when the number was due, and a watch that is due keeps its time', async () => {
+  const s = silent([NEXT]);
+  await s.after(10);
+  const due = s.now() + 60 * MIN;
+  await s.after(70);
+  assert.deepEqual(s.seen.map(x => x.find(c => c.kind === 'lines').gaps.map(g => [g.look, g.expected])), [[[1, undefined]], [[2, new Date(due).toISOString()]]]);
+  const { db } = s, at = s.now() + 60 * MIN;
+  db.upsertTicket({ id: 'W', source: 's', job: 'review', intent: 'open', repo: 'desk', body: '## Done when\n- The jobs run' });
+  db.judgeLines('W', 'r', [{ line: 1, state: 'wait', value: '1', method: 'm', next: at, due: s.now() + 30 * 864e5 }]);
+  s.move(120);
+  assert.deepEqual(nextReview(db, db.ticket('W')), { at, why: 'watch' });
 });

@@ -16,6 +16,7 @@ import { inputsOf, partsOf, ownerInputAfter } from './inputs.mjs';
 
 import { OPEN_RUN, ENDED_RUN, CLOSED_STAGE } from './stage.mjs';
 import { gapLines } from './gap-lines.mjs';
+import { lineReviewKey } from './job-kinds.mjs';
 export { OPEN_RUN };
 export const THIS_MACHINE = 'this machine'; // the name a heat stop gives the machine the engine runs on (src/controller.mjs)
 export const RUNBOOK = 'runbook-hash:'; // db.kv key: the hash of a job's runbook as the engine runs it now (src/controller.mjs writes it)
@@ -75,6 +76,9 @@ export function restartCheck(db, t, { side = [], cap = null, placed = false, hol
     const open = named.filter(id => { const w = db.ticket(id); return w && !CLOSED_STAGE.includes(w.stage); });
     if (open.length) return hold(`its last run kept the ticket open, and it waits for ${open.join(', ')}`, true, open);
     if (named.length && named.every(id => closedAfter(db, id, last.started))) return ok('b');
+    // A line review takes no place of the whole review: when a ticket closed or the last line was met while it ran, its own record already
+    // holds that change, so the whole review starts here. That one leaves no line review note, so this never repeats.
+    if (db.entries(t.id, 'note').some(e => e.key === lineReviewKey(last.id)) && (named.some(id => closedAfter(db, id, last.started)) || db.lines(t.id).every(l => l.settled || l.state === 'met'))) return ok('d');
     return hold('its last run kept the ticket open, and no person or outside event changed anything since it ended');
   }
   if (by === 'heat') {

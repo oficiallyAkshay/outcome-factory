@@ -330,7 +330,7 @@ export function builtins(adapters, rules = {}) {
       // A line review (other work of the outcome is still open): `judge` names the finished lines, the only ones this run judges.
       const judge = finishedLines(db, ticket);
       // The proof lines this run files for and never judges. A run that only they start carries an empty `judge`: a line review too.
-      const gaps = gapped.map(({ line, why, reason, finished, due }) => ({ line, why, reason, finished, due }));
+      const gaps = gapped.map(({ line, why, reason, finished, due, look, expected }) => ({ line, why, reason, finished, due, look, ...(expected && { expected: iso(expected) }) }));
       const lineOnly = judge.length > 0 || (gaps.length > 0 && (gapsOnly(db, ticket) || self?.allowed === 'g')); // g: nothing but a look that is due let it start (src/restart-gate.mjs)
       // A whole review judges the work: a line that left nothing open and is not red gets its own line review after it, so it is not marked as looked at here.
       const shown = lineOnly ? gaps : gaps.filter(g => ['missing', 'red'].includes(g.why));
@@ -1209,9 +1209,8 @@ function gapAnswer(db, run, outcome, r, outputs, { redo, judges, repos }) {
   if (dropped) return { ...r, verdict: 'more', tickets: own };
   if (idle) return r;
   const lines = db.lines(outcome), kids = db.children(outcome);
-  // A line that only waits for its number gets no ticket of the engine's own while another line shows what is wrong.
-  const firm = gaps.filter(g => ['missing', 'red'].includes(g.why)), due = gaps.filter(g => g.due);
-  const todo = untried(db, outcome, run, (firm.length ? firm : due.length ? due : gaps).map(g => ({ ...lines.find(l => l.line === g.line), value: null, evidence: g.reason })));
+  // The engine's own ticket is only for a line this look is for that shows what is wrong: one that only waits for its number gets none.
+  const todo = untried(db, outcome, run, gaps.filter(g => g.due && ['missing', 'red'].includes(g.why)).map(g => ({ ...lines.find(l => l.line === g.line), value: null, evidence: g.reason })));
   return { ...r, tickets: todo.map(l => { const mine = kids.filter(k => k.stage === 'done' && k.kind !== 'gate' && [k.line].flat().includes(l.line)), open = mine.flatMap(k => { const m = missingOf(db, k.id); return [...m.missing.filter(x => x.state !== 'live').map(x => x.part), ...m.findings.map(f => f.title)]; });
     return lineTicket(l, lastRepoOf(db, outcome, l.line, repos), [String(r.result ?? '').slice(0, 600), open.length && `Left open: ${open.join('; ').slice(0, 2000)}`].filter(Boolean).join(' '), mine.map(k => k.id)); }) };
 }

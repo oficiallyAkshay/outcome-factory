@@ -124,8 +124,8 @@ review judges only those lines, ticks the met ones, files tickets tied to a line
 outcome. It runs once per finish; lines that finish together share one run. An outcome with one line has no line review.
 A line with a proof is read by its proof check, never judged by a review. While it is open, its proof check files the fix when it keeps missing. Ten minutes after the last of its tickets closed, a line
 review runs if it is not met. That review takes in every such line of the outcome: they are in `gaps` of the review's `lines` item,
-each with its `why` (`red`, `missing`, `no number` or `short`) and `due` (whether this look is for it), and `judge` may then be
-empty. The review looks for a structural block, something that keeps a line from ever being met, and files what removes it. For a
+each with its `why` (`red`, `missing`, `no number` or `short`), `due` (whether this look is for it), `look` (its number) and
+`expected` (when the last look said the number was due), and `judge` may then be empty. The review looks for a structural block, something that keeps a line from ever being met, and files what removes it. For a
 line with no number it may give `gapNext: [{ line, next, why }]`, where `next` is the minutes until the run that gives the number is
 due. The engine looks again 10 minutes after that run if there is still no number, at most 3 looks for the same finished tickets.
 A part a build handed over with the state `live` is in the `missing` list of its ticket, and starts no review by itself. A review that has standing work on a clock (a series
