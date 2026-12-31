@@ -149,7 +149,7 @@ text gave one timing, taken in a hidden browser, and put most of the wait in the
   |---|---|
   | The page matches the design you picked | A reason: the design review settles it |
   | Old repositories are archived | A count: old repositories still open or still used |
-  | Updates reach your app within half an hour | A count: updates in a row that arrived in time, 50 |
+  | Updates reach your app within half an hour | A count: of the newest 50 updates, those that arrived late; passes at 0 |
   | One real pilot round worked | A yes or no question, once a day |
 - **Proofs.** A line that merged code alone cannot prove gets a typed proof in `outcome.proofs`: one `{ "line": <its number>,
   "proof": {...} }` each; nothing in the line's text is read as a proof. The engine writes it on the line
@@ -168,14 +168,19 @@ text gave one timing, taken in a hidden browser, and put most of the wait in the
   - The number each check reads is the very thing `measure` names. A new outcome's proof with no `measure` is refused.
   - Count one kind of thing. Never add different faults into one number, and never print 0 or 1 for a yes or no.
   - Prefer a count that moves (files left, machines ready) to `"yes"`. A target that is always true, such as 0 or more, is refused.
-  - Use the smallest count that would show the fault, sized by how often the case happens. Work out how long it takes at the real rate and say so when the proof is proposed. For a job that runs weekly or less often, use a small count: 4 in a row by default, never 50. Replay recorded cases when live ones are few.
-  - A real fault resets: count the newest good cases in a row, and say "in a row" in `measure`. A weaker result does not: count the total of good cases.
+  - Use the smallest count that would show the fault, sized by how often the case happens. Work out how long it takes at the real rate and say so when the proof is proposed. For a job that runs weekly or less often, use a small count: 4 by default, never 50. Replay recorded cases when live ones are few.
+  - One number against a limit, read fresh at each check. Three shapes cover most lines: the things wrong now ("0 review findings open", at most 0), the things right now out of a fixed total ("10 of 10 jobs ran on time", at least 10), or an age ("the newest backup is at most 4 hours old"). The line's title says the number and the limit; the sentence under it says what is read and ends "Passes at <limit>".
+  - No holds. A line never waits for a count of days or runs in a row: the engine keeps reading a met line until its outcome closes, so a fault shows at the next check. Where a quiet stretch is itself the claim, write it as a number that climbs and falls to 0 at a fault ("at least 3 days since the last fault"), never as "0 faults, held for 3 days".
+  - Name the rows. When the number counts named things (jobs, tables, areas, checks), the source prints JSON `{ "value": <number>, "items": [{ "name": "<thing>", "ok": true | false }] }`, the proof reads the number with `"select": "field:value"` and gives `"items": { "path": "items", "name": "name", "ok": "ok" }`. The panel then shows which ones failed under the chart.
+  - Say what it needs. Until the cases have run, the command exits with an error whose text is one sentence of the form `only <n> of <m> <things> have <run> yet`, for example `only 0 of 3 failure drills have run yet`. The engine reads that wording as waiting, not as a fault, files no fix for it while the number rises, and the panel shows the sentence as a note. Any other error is a fault.
+  - One live source for one system. When several lines read numbers from the same running system, one ticket makes that system publish a small status file every few minutes (`{ "writtenAt": <time>, "lines": { "<name>": { "value", "items" } } }`), each line's command reads its own name from it on a 5-minute clock, and the command errors when the file is older than 3 of its periods. Name the number in the sentence under the line, so the ticket that builds it knows what to publish.
+  - A ticket that builds a proof's number is done when the number is in the published source, not when its code merges. Write that as its last Done-when line; otherwise the line reads unread after its ticket closed.
   - Time stays only where time is the claim, such as "under 5 seconds" or "on time".
-  - A new proof reads not met on the day it is filed. A proof that counts faults or misses passes when nothing has happened, so count good cases instead.
+  - A new proof reads not met, or waiting, on the day it is filed. A proof that counts faults or misses would pass when nothing has happened, so it says what it needs (above) until its cases have run, or it counts good cases instead.
   - The whole claim: a proof never reads met while any part of its line is still false. Before you file it, try it with each part false in turn; it must read not met each time.
   - A rare event: when the case is an emergency or needs a stranger, count a harmless planted case that runs on a clock, together with the real ones. Leave out a real case the system could not have acted on. When no case can be planted, count the state that makes the fault possible.
   - Unread is never 0: a command exits with an error when it cannot read its source, when a search hits its result limit (1,000 on GitHub), or when most of the things it adds up are not measured yet.
-  - The source keeps each case: before you ask for a number of cases in a row, check that the source keeps every case and not only the latest one.
+  - The source keeps each case: before you ask for a number of cases, check that the source keeps every case and not only the latest one.
   - Count cases, not time. Give a window only when no case can be counted, and never beside a command that already looks back over hours.
   - A proof measures from the day it is filed. It never waits for a merge, a ticket or a release.
   - A span the count already implies is not a second condition. N checks that run every H hours take N times H hours, so do not also ask for that many days. Work out the arithmetic before you write both.
@@ -186,10 +191,10 @@ text gave one timing, taken in a hidden browser, and put most of the wait in the
   | Poor | Good |
   |---|---|
   | "yes", the tool has its new name everywhere | No files still use the old name |
-  | 0 faults, held for 3 days | 50 pushes in a row leak nothing private |
+  | 0 faults, held for 3 days | 0 of 50 planted pushes leak something private, planted again every 4 hours |
   | 0, where the command prints failed parts plus stale machines | 4 machines refuse every planted leak |
-  | 0 missed weeks, where no round has run yet | 4 weekly rounds in a row finished on time |
-| 0 unanswered emergencies, where none has happened | 4 planted harmless emergencies in a row answered within 10 minutes |
+  | 0 missed weeks, where no round has run yet | 4 of the newest 4 weekly rounds finished on time |
+| 0 unanswered emergencies, where none has happened | The slowest of the newest 4 planted harmless emergencies was answered within 10 minutes |
 
 Before a reviewer reads the outcome, its text can be checked alone: `node scripts/check-filing.mjs --draft <file>` (`-` reads
 stdin). It names a line title that is too long or too short, a line with no sentence under it, each
