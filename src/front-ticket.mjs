@@ -86,14 +86,16 @@ if (server) {
   const due = (path, v) => { const e = sums.get(path), age = Date.now() - (e?.at ?? 0); return METERS.test(path) ? age > STALE_MS / 2 : (e?.v ?? -1) < v && age > STALE_MS / 2; };
   // The memo of the board that a read of one ticket takes is built here, on this clock, not for a read: a read of a ticket (it names x-held-ok)
   // takes the memo up to HELD_MS old, so the whole board build a write of a job made necessary never holds one. It is a build only when the board moved.
-  const rebuild = setInterval(() => { try { server.placeCtx(); } catch { /* the next turn */ } }, REBUILD_MS);
+  // It holds the thread like the list build does, so the front is told of it too, and the twin list reader builds it half a turn later.
+  let rebuild;
+  const placeMemo = () => { parentPort.postMessage({ type: 'building', on: true }); try { server.placeCtx(); } catch { /* the next turn */ } finally { parentPort.postMessage({ type: 'building', on: false }); } };
+  setTimeout(() => { rebuild = setInterval(placeMemo, REBUILD_MS); rebuild.unref(); }, warmOffset).unref();
   // The list of the board is built on this clock too, while a window has read a ticket list in the last LIST_WARM_MS: a read of a page takes that list as it is
   // (x-held-ok) and never waits for the build a job's write made necessary. A board nobody reads the list of is never worked out.
   // The front is told when the build starts and ends, so a read of a page goes to the other list reader while this one builds (two readers hold the
   // list, their builds half a turn apart): a thread that builds answers nothing until it is done.
   const warmList = () => { if (Date.now() - listRead < LIST_WARM_MS) { parentPort.postMessage({ type: 'building', on: true }); try { server.warmList(); } catch { /* the next turn */ } finally { parentPort.postMessage({ type: 'building', on: false }); } } };
   setTimeout(() => { const t = setInterval(warmList, LIST_EVERY_MS); t.unref(); }, warmOffset).unref();
-  rebuild.unref();
   const timer = setInterval(() => {
     try { const v = version(); for (const [path, t] of lastRead) { if (Date.now() - t > WARM_MS) lastRead.delete(path); else if (due(path, v) && !working.has(path)) work(path); } } catch { /* the next turn */ }
   }, WARM_EVERY_MS);
