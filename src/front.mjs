@@ -66,7 +66,7 @@ const SUM_ROUTES = /^\/api\/(stats|cells|next|lanes|questions|runs|meters|config
 // that is busy with a board pass (seconds at 4 or more jobs on a busy machine) never holds a read. A copy behind the front's newest save is sent
 // only while it is no older than SUM_BEHIND_MS (a sum is no read of what the window just saved). A ticket the window read is held the same way,
 // up to TICKET_HOLD_MS, and is never behind the newest save of that ticket (or of its outcome) that this front passed on.
-const SUM_HOLD_MS = 10_000, METER_HOLD_MS = 5000, SUM_BEHIND_MS = 2000, TICKET_HOLD_MS = 6000, MAX_HELD_TICKETS = 64, MAX_FENCES = 256, TICKET_WARM_MS = 30_000, WARM_TICKETS_PER_TICK = 8;
+const SUM_HOLD_MS = 10_000, METER_HOLD_MS = 5000, SUM_BEHIND_MS = 2000, TICKET_HOLD_MS = 6000, MAX_HELD_TICKETS = 64, MAX_FENCES = 256, LIST_HOLD_MS = 3000, TICKET_WARM_MS = 30_000, WARM_TICKETS_PER_TICK = 8;
 // A sum the window read in the last 5 minutes is kept warm; one it has not read since is left to go cold (a board that no window reads is never worked out).
 const SUM_WARM_MS = 5 * 60_000;
 // A reader thread that is held for longer than the holds above (a board pass on a busy machine, 2.2 to 5 s live at 4 or more jobs, 2026-12-31) leaves a copy
@@ -312,7 +312,8 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
     const give = () => { free(); if (over) return; over = true; clearTimeout(cap); up.destroy(); if (!res.destroyed && !res.headersSent) { fellBack(route, why); otherwise(); } };
     const headers = Object.fromEntries(Object.entries(req.headers).filter(([k]) => !HOP.has(k) && k !== 'x-saved'));
     headers['x-saved'] = String(ticket ? fenceOf(route) : saved); // the newest save this front passed on (of this ticket, for a ticket): the reader never sends a kept sum older than it
-    if (ticket) headers['x-held-ok'] = String(TICKET_HOLD_MS); // the reader may take the board memo it holds as it is up to this old, never one behind that save
+    if (ticket) headers['x-held-ok'] = String(TICKET_HOLD_MS);
+    else if (route === '/api/tickets') headers['x-held-ok'] = String(LIST_HOLD_MS); // a page of the list may be cut from the reader's list as it is up to this old, never one behind that save // the reader may take the board memo it holds as it is up to this old, never one behind that save
     let up;
     // A kept socket that the reader closed while it idled resets at its first use: the read is asked once more on a new socket, and only a second fault sends it to the engine.
     const ask = again => { up = request({ socketPath: slot.socket, path: req.url, method: 'GET', headers, agent: readerAgent }, answer => {
