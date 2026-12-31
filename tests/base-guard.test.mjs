@@ -16,7 +16,7 @@ useKernel(createKernel);
 // The fakes here are written in the words of `gh pr view`: the adapter reads over REST.
 const github = opts => realGithub({ ...opts, ...(opts.run && { run: viaPrView(opts.run) }) });
 
-const ID = ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', '-c', 'commit.gpgsign=false'];
+const ID = ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null'];
 const git = (cwd, ...a) => execFileSync('git', [...ID, ...a], { cwd, encoding: 'utf8', stdio: 'pipe' });
 const plenty = { resources: { core: { remaining: 5000, reset: 9e9 }, graphql: { remaining: 5000, reset: 9e9 } } };
 
@@ -229,12 +229,13 @@ test('base-guard: a directPaths commit that the step\'s worktree only rebased on
   commit(other, 'notes.txt', 'n\n', 'a note');
   const noteSha = git(other, 'rev-parse', 'HEAD').trim();
   git(engine, 'fetch', '-q', other, 'main:moved');
-  git(engine, 'checkout', '-q', '-b', 'work', 'main');
-  commit(engine, 'w.txt', 'w\n', 'step work');
-  git(engine, 'rebase', '-q', 'moved');
-  const mine = git(engine, 'rev-parse', 'HEAD').trim();
+  const wt = join(mkdtempSync(join(tmpdir(), 'of-base-guard-')), 'run');
+  git(engine, 'worktree', 'add', '-q', '-b', 'work', wt, 'main');
+  commit(wt, 'w.txt', 'w\n', 'step work');
+  git(wt, 'rebase', '-q', 'moved');
+  const mine = git(wt, 'rev-parse', 'HEAD').trim();
   const g = github({ repo: 'o/r', cwd: engine, base: 'main', directPaths: ['notes.txt'], run: async (cmd, args, o) => execFileSync(cmd, [...ID, ...args], { ...o, encoding: 'utf8' }) });
-  const own = await g.ownCommits(engine, start);
+  const own = await g.ownCommits(wt, start);
   assert.ok(own.includes(mine), 'the step\'s own rewritten commit is its own');
   assert.ok(!own.includes(noteSha), 'the other job\'s commit is not');
 });
@@ -252,11 +253,44 @@ test('base-guard: a directPaths commit that the step\'s worktree fast-forwarded 
   commit(other, 'notes.txt', 'n\n', 'a note');
   const noteSha = git(other, 'rev-parse', 'HEAD').trim();
   git(engine, 'fetch', '-q', other, 'main:moved');
-  git(engine, 'checkout', '-q', '-b', 'work', 'main');
-  git(engine, 'merge', '-q', '--ff-only', 'moved');
+  const wt = join(mkdtempSync(join(tmpdir(), 'of-base-guard-')), 'run');
+  git(engine, 'worktree', 'add', '-q', '-b', 'work', wt, 'main');
+  git(wt, 'merge', '-q', '--ff-only', 'moved');
   const g = github({ repo: 'o/r', cwd: engine, base: 'main', directPaths: ['notes.txt'], run: async (cmd, args, o) => execFileSync(cmd, [...ID, ...args], { ...o, encoding: 'utf8' }) });
-  const own = await g.ownCommits(engine, start);
+  const own = await g.ownCommits(wt, start);
   assert.ok(!own.includes(noteSha), 'the other job\'s commit is not the step\'s own');
+});
+
+// Replay of the base-moved fault of a build/make step: the step's folder was the repository's own checkout, where a timed job
+// commits its inbox notes. That commit sits in the checkout's reflog as a commit, so it counted as the step's own and as a stray push.
+test('base-guard: a timed job\'s inbox commit in the shared checkout is not the step\'s own, and the run ends with no fault', async () => {
+  const engine = mkdtempSync(join(tmpdir(), 'of-base-guard-'));
+  git(engine, 'init', '-q', '-b', 'main');
+  writeFileSync(join(engine, 'a.txt'), '1\n'); git(engine, 'add', 'a.txt'); git(engine, 'commit', '-q', '-m', 'first');
+  const start = git(engine, 'rev-parse', 'HEAD').trim();
+  const dropbox = join(engine, 'projects/demo/inbox');
+  execFileSync('mkdir', ['-p', dropbox]);
+  writeFileSync(join(dropbox, 'n.md'), 'n\n'); git(engine, 'add', '.'); git(engine, 'commit', '-q', '-m', 'inbox note');
+  const note = git(engine, 'rev-parse', 'HEAD').trim();
+  let tip = start;
+  const g = github({ repo: 'o/r', cwd: engine, base: 'main', directPaths: ['projects/demo/inbox'], run: async (cmd, args, o) => {
+    const line = [cmd, ...args].join(' ');
+    if (cmd === 'git' && args[0] === 'ls-remote') return `${tip}\trefs/heads/main\n`;
+    if (cmd === 'git') return execFileSync('git', [...ID, ...args], { ...o, encoding: 'utf8' });
+    if (line.includes('api rate_limit')) return JSON.stringify(plenty);
+    if (line.includes('/compare/')) return JSON.stringify({ status: 'ahead', commits: [{ sha: note }] });
+    if (line.includes(`/commits/${note}`) && !line.includes('/pulls')) return JSON.stringify({ files: [{ filename: 'projects/demo/inbox/n.md' }] });
+    return '[]';
+  } });
+  assert.deepEqual(await g.ownCommits(engine, start), []);
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'T-1', source: 'test', title: 'Do it', job: 'build' });
+  db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build' });
+  const agent = { dir: () => engine, run: async () => { tip = note; return { status: 'done' }; } };
+  const runbook = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'build.md' }] };
+  const res = await runJob(db, { run: 'T-1#1', runbook, ticket: db.ticket('T-1'), adapters: { agent, github: g } });
+  assert.equal(res.state, 'done');
+  assert.equal(db.entries('T-1', 'question').length, 0, 'no question to the owner');
 });
 
 // Replay of the base-moved fault of a build/make step (the run record of the board's inbox job): a timed job's commit changed no file
