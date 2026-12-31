@@ -391,7 +391,8 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
   // skipped (the next request or tick writes it), so no save waits the full busy time before its own route runs.
   // The settings file is read again only when it changed: the reader answers GET /api/config from the record, so it holds the file's answers.
   let settingsAt = null, settingsMemo = null;
-  const settingsKept = () => { const m = statSync(configFile).mtimeMs; if (m !== settingsAt || !settingsMemo) { settingsMemo = settings(configFile); settingsAt = m; } return settingsMemo; };
+  // A file half written is no answer: the last good one stays (the reload keeps its old config the same way).
+  const settingsKept = () => { try { const m = statSync(configFile).mtimeMs; if (m !== settingsAt || !settingsMemo) { settingsMemo = settings(configFile); settingsAt = m; } } catch { /* the last good answer stays */ } return settingsMemo; };
   const publish = part => {
     const was = facts().paused;
     let wrote = false;
@@ -399,7 +400,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     if (wrote && facts().paused !== was) watcher.config();
   };
   // The facts that change with no request: written at each request of an engine, after each of its ticks, and when the pause moves.
-  const syncEngine = () => { if (live) publish({ ...(configFile && { settings: settingsKept() }), paused: paused() || false, layout: L, order, remote: agent?.remoteSlots ?? null, burst: agent?.burst ?? null, previews: previews.views() }); };
+  const syncEngine = () => { if (live) publish({ ...(configFile && settingsKept() && { settings: settingsKept() }), paused: paused() || false, layout: L, order, remote: agent?.remoteSlots ?? null, burst: agent?.burst ?? null, previews: previews.views() }); };
   // The layout stays the same object while its record is: what a reader keeps (the list, the plan) is kept for one layout object, so a new one
   // for each read had a process with only the database work the whole board out each time.
   let layoutText = null;
@@ -1815,7 +1816,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       json(res, 200, await tools.install(params.id, { signal }));
     } },
     { method: 'GET', path: '/api/config', handler: ({ res }) => {
-      if (configFile) publish({ settings: settingsKept() });
+      if (configFile && settingsKept()) publish({ settings: settingsKept() });
       if (!facts().settings) throw httpError(409, 'no config file');
       json(res, 200, { ...facts().settings, pauses: pauses(db), runnerChanges: runnerChanges(db) });
     } },
