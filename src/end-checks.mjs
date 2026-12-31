@@ -800,7 +800,14 @@ export const TODAY_BACK = gaps => `The brief picks the path "change", so before 
 const BRIEF_ASKS = 4;
 async function briefWhole(c) {
   if (!doneAgent(c) || !isDesign(c.runbook) || c.step.id !== 'brief') return GO;
-  const outputs = { brief: c.out }, path = designPath(outputs), today = path === 'change' ? await todayLacks(c) : [];
+  let outputs = { brief: c.out }, path = designPath(outputs), today = path === 'change' ? await todayLacks(c) : [];
+  // After one send-back a screen whose today's app is still not saved is drawn as a new screen: the run goes on, and no question or
+  // fault reaches the owner (live, 2026-12-31: a brief named files it never saved, twice, and the whole run stopped).
+  if (today.length && c.db.entries(c.ticket.id, 'instruction').some(e => String(e.key).startsWith(`brief-whole:${c.run}:${c.sid}:`))) {
+    c.out = unsavedAsNew(c.out, await c.dirOf());
+    outputs = { brief: c.out };
+    today = await todayLacks(c);
+  }
   const own = path === 'change' ? briefFaults(outputs, { page: true }) : briefFaults(outputs);
   const faults = [...own, ...(path === 'audit' ? [] : boardFaults(outputs))];
   const held = c.db.entries(c.ticket.id, 'note').some(e => e.key === `design-area:${c.run}`);
@@ -810,6 +817,17 @@ async function briefWhole(c) {
   const lost = today.length ? { otherwise: fatal(`today's app was not saved, so nothing can be drawn on it: ${today.join(', ')}`, { faultCause: 'today-not-saved' }) } : {};
   const key = asked < BRIEF_ASKS ? setKey([...today, ...faults, ...area]) : 'last';
   return back(`brief-whole:${c.run}:${c.sid}:${key}`, [today.length && TODAY_BACK(today), faults.length && BRIEF_BACK(faults), area.length && AREA_BACK(area)].filter(Boolean).join('\n\n'), lost);
+}
+// Each entry of design.today whose files are not in `dir`, and each screen with no entry, becomes {screen, new: true}.
+export function unsavedAsNew(out, dir) {
+  const have = p => !!p && !!dir && existsSync(resolve(dir, String(p)));
+  const named = [].concat(out.design?.today ?? []).filter(t => t && typeof t === 'object');
+  const kept = named.filter(t => t.new === true || (have(t.page) && have(t.picture)));
+  const ids = new Set(kept.map(t => t.screen));
+  const fresh = screensOf({ brief: out }).map(s => s.id).filter(id => !ids.has(id));
+  const marked = fresh.map(screen => ({ screen, new: true }));
+  const any = !screensOf({ brief: out }).length && !kept.length ? [{ screen: 'all', new: true }] : [];
+  return { ...out, design: { ...out.design, today: [...kept, ...marked, ...any] } };
 }
 async function todayLacks(c) {
   const named = [].concat(c.out.design?.today ?? []).filter(t => t && t.new !== true);

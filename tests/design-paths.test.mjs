@@ -130,7 +130,7 @@ test('an audit finding with no screen, state, width, right or picture goes back 
 test("a change brief without today's page and picture goes back to the brief step before anything is drawn", async () => {
   const { go, ran, heard } = setup({ brief: [brief('change'), brief('change', { today: [{ screen: 'front', picture: 'a.png' }] }), brief('change', { today: TODAY })], draw: [{ status: 'done', result: 'ok', design: { direction: 'quiet', pictures: ['b.png'] } }] });
   await go();
-  assert.deepEqual(ran, ['brief', 'brief'], 'sent back once, then the run stops: nothing is drawn from memory');
+  assert.deepEqual(ran.slice(0, 3), ['brief', 'brief', 'draw'], 'sent back once, then the screen is drawn as new: the run does not stop');
   assert.ok(heard.some(h => /saves each screen to change as it runs today\. Missing: front/.test(h)));
   assert.match(briefFaults({ brief: brief('change') })[0], /design\.today/);
   assert.deepEqual(briefFaults({ brief: brief('change') }, { page: true }), [], 'a page change in a build has no path');
