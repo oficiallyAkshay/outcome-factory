@@ -905,6 +905,10 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       const port = /:(\d+)$/.exec(req.headers.host ?? '')?.[1];
       const t = db.ticket(params.id);
       if (!t) throw httpError(404, 'no ticket');
+      // The front names the change of the newest save it passed on for this ticket (x-saved). A reader thread whose database view is still behind that save
+      // never answers: its answer would carry an older change number than the save the window just made. The front asks the engine instead.
+      const need = Number(req.headers['x-saved']) || 0;
+      if (need && Number(db.meta('change') ?? 0) < need) throw httpError(503, 'this reader has not seen the save yet');
       const maxAge = Number(req.headers['x-held-ok']) || 0, ctx = placeCtx(maxAge ? { maxAge, saved: Number(req.headers['x-saved']) || 0 } : null), behind = placeStale;
       const lines = lineViews(t.id);
       // An outcome's lines each carry why nothing of them runs (src/filing-check.mjs); one that fails the check says "Not fully filed".

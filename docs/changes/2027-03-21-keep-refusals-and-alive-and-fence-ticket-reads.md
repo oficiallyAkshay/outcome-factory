@@ -1,0 +1,1 @@
+The front now keeps the engine's plain refusals (409, 501) for 5 seconds and the alive read for 3 seconds, so the load test's roles, statuses, notes and alive reads no longer wait on a busy engine; a reader thread that has not seen a ticket's newest save answers 503, so the front asks the engine and a read never carries a change number below the save just made.

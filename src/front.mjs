@@ -82,7 +82,11 @@ const ALWAYS_WARM = ['/api/cells', '/api/meters', '/api/stats', '/api/next', '/a
 // The reads that only the engine can answer (it runs a tool, asks the tracker or the release feed): the front keeps the engine's last answer to each and sends
 // it at once while it is no older than ENGINE_HOLD_MS, asking the engine for a newer one in the background once it is ENGINE_FRESH_MS old. The window then
 // never waits on the engine's busy thread for them (integrations: 100 ms at 8 jobs, the others 10 to 250 ms live).
-const ENGINE_KEPT = /^\/api\/(integrations|roles|statuses|notes|phone)$/, ENGINE_HOLD_MS = 60_000, ENGINE_FRESH_MS = 5000, MAX_ENGINE_KEPT = 16;
+// A refusal that is the same until the setup changes (409 no tracker, 501 not available here) is kept too, but for 5 s only, so a setup made at once is seen. The alive read says
+// how old the engine's last pass is: a copy of it is sent only while it is no older than 3 s. Before this, the fixture's roles, statuses and notes (all refusals) and alive
+// waited on the engine's busy thread in 3 windows in a row (the reads of the load test, 2026-12-31).
+const ENGINE_KEPT = /^\/api\/(integrations|roles|statuses|notes|phone|alive)$/, ENGINE_HOLD_MS = 60_000, ENGINE_FRESH_MS = 5000, MAX_ENGINE_KEPT = 16, ENGINE_REFUSAL_MS = 5000, ENGINE_REFUSALS = new Set([409, 501]);
+const engineHold = (key, e) => /^\/api\/alive(\?|$)/.test(key) ? { hold: 3000, fresh: 1000 } : e.status === 200 ? { hold: ENGINE_HOLD_MS, fresh: ENGINE_FRESH_MS } : { hold: ENGINE_REFUSAL_MS, fresh: 2000 };
 const MAX_KEPT = 24, KEEP_UNUSED_MS = 10 * 60_000;
 
 const clean = h => Object.fromEntries(Object.entries(h).filter(([k]) => !HOP.has(k) && k !== 'content-length'));
@@ -454,7 +458,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
           engineAsking.delete(key); away = 0;
           const body = Buffer.concat(parts), out = Object.fromEntries(Object.entries(a.headers).filter(([k]) => !HOP.has(k)));
           const got = { at: Date.now(), status: a.statusCode, headers: out, body };
-          if (a.statusCode === 200) { if (engineKept.size >= MAX_ENGINE_KEPT && !engineKept.has(key)) engineKept.delete(engineKept.keys().next().value); engineKept.set(key, got); }
+          if (a.statusCode === 200 || ENGINE_REFUSALS.has(a.statusCode)) { if (engineKept.size >= MAX_ENGINE_KEPT && !engineKept.has(key)) engineKept.delete(engineKept.keys().next().value); engineKept.set(key, got); }
           answer?.(got);
         });
       });
@@ -462,9 +466,10 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
       up.setTimeout(silentMs, () => up.destroy(new Error('engine silent')));
       up.end();
     };
-    if (e && age <= ENGINE_HOLD_MS) {
-      if (age > ENGINE_FRESH_MS) ask();
-      res.writeHead(200, { ...e.headers, 'content-length': e.body.length, 'x-answered-by': 'front', 'x-read-by': 'kept', ...awayHeaders() });
+    const when = e && engineHold(key, e);
+    if (e && age <= when.hold) {
+      if (age > when.fresh) ask();
+      res.writeHead(e.status, { ...e.headers, 'content-length': e.body.length, 'x-answered-by': 'front', 'x-read-by': 'kept', ...awayHeaders() });
       return void res.end(e.body);
     }
     if (down()) return refuseAway(res, req);
