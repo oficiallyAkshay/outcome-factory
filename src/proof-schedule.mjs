@@ -104,6 +104,9 @@ const clockNext = (db, outcome, l, clock, unlock, last, full) => triggerEditAt(l
 // close gate (src/proof-watch.mjs closeMet): it is still read, so a miss sets its count to 0, and it fires no proof-met event. When
 // its last ticket is done it is read once at once (recheckOn), because the gate wants one good reading after the last merge.
 const met = l => l.state === 'met' || (l.mark?.state === 'met' && !l.mark.lock);
+// A closed line whose proof has a clock and a source code reads is read again on its clock until its outcome closes: its chart keeps
+// drawing, and its state stays met whatever a later reading shows. An event, a watch-only line and a judged-text source are never read again.
+export const reread = l => l.state === 'met' && !!l.proof && !!triggerOf(l)?.clock && l.proof.source?.type !== undefined && l.proof.source.type !== 'judged-text';
 const open = (db, id) => { const t = db.ticket(id); return t?.intent === 'open' && t.stage !== 'done'; };
 const num = v => (v == null ? null : Number(v));
 
@@ -229,12 +232,17 @@ export function proofWaited(db, d, run, heldOn = null) {
 export const proofWaits = (db, n = 10) => db.kvKeys(WAIT).map(k => db.kvJson(k)).sort((a, b) => b.started - a.started).slice(0, n);
 export function nextCheckOf(db, outcome, l, { lock = lockOn(db, outcome, l), now = db.now() } = {}) {
   const t = triggerOf(l);
-  if (!t || (met(l) && !recheckDue(db, outcome, l)) || lock.locked || !open(db, outcome)) return null;
+  if (!t || (met(l) && !reread(l) && !recheckDue(db, outcome, l)) || (lock.locked && !reread(l)) || !open(db, outcome)) return null;
   const pending = db.kv(PENDING + outcome), p = pending && JSON.parse(pending);
   if (p?.lines?.includes(l.line)) {
     const holds = !p.run && now - p.at > HELD_AFTER ? db.kv(HELD_ON + outcome) : null;
     const phase = holds ? { holds: `waits: ${holds}`, phase: 'held' } : p.run ? { phase: 'running', ...(p.started ? { started: p.started } : {}) } : { phase: 'queued' };
     return { kind: 'running', at: p.at, ...(p.manual ? { manual: true } : {}), ...phase };
+  }
+  if (reread(l)) {
+    const unlock = num(db.kv(UNLOCK + lid(outcome, l))) ?? now, last = num(db.kv(LAST + lid(outcome, l)));
+    const at = clockNext(db, outcome, l, t.clock, unlock, last, num(db.kv(FULL + lid(outcome, l))) ?? last);
+    return { kind: at <= now ? 'due' : 'clock', at };
   }
   if (askedLines(db, outcome, COUNTED).includes(l.line)) return { kind: 'running', at: now, phase: 'queued' };
   if (askedLines(db, outcome).includes(l.line)) return { kind: 'running', at: now, manual: true, phase: 'queued' };
@@ -316,6 +324,11 @@ export function scheduleProofs(db, now = db.now(), { paused = () => false } = {}
     const kids = db.children(outcome), ids = [outcome, ...kids.map(c => c.id)], due = [];
     for (const l of lines) {
       const t = triggerOf(l);
+      if (reread(l)) {
+        const k = lid(outcome, l), last = num(db.kv(LAST + k));
+        if (clockNext(db, outcome, l, t.clock, unlockOf(db, outcome, l, now), last, num(db.kv(FULL + k)) ?? last) <= now) due.push(l);
+        continue;
+      }
       if (dropStaleMethod(db, outcome, l) && !met(l)) recheckOn(db, outcome, l);
       if (t && l.state !== 'met' && !l.mark?.lock && l.mark?.state === 'met' && db.kv(SHUT + lid(outcome, l)) !== null) { db.kvDelete(SHUT + lid(outcome, l)); recheckOn(db, outcome, l); }
       if (!t || (met(l) && !recheckDue(db, outcome, l))) continue;
@@ -459,7 +472,7 @@ export function proofClockDue(db, now = db.now()) {
     if (!open(db, outcome) || db.kv(PENDING + outcome) !== null) continue;
     for (const l of lines) {
       const t = triggerOf(l), unlock = num(db.kv(UNLOCK + lid(outcome, l))), last = num(db.kv(LAST + lid(outcome, l)));
-      if (!t || met(l) || unlock == null) continue;
+      if (!t || (met(l) && !reread(l)) || unlock == null) continue;
       const next = t.clock ? clockDue(t.clock, unlock, last, num(db.kv(FULL + lid(outcome, l))) ?? last) : last != null ? (spent(db, outcome, l) ? last + DAY : null) : t.event !== 'proof-met' ? unlock + FIRST_AFTER : null;
       if (next == null) continue;
       if (next > now && (at == null || next < at)) at = next;
