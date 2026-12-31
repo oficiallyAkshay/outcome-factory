@@ -194,7 +194,7 @@ export function runArgs(body, dir, resume = null) {
  * logins' values, a list that may fill later; no answer or log line shows one. lender: ./gh-lend.mjs, or none. pins: ./config-repos.mjs
  * receiverRepos, or none.
  */
-export function createService({ config, token, checkouts, keys, command = ['poolshark'], env = process.env, exec = defaultExec, now = Date.now, cellVersion = '0.0.0', poolshark, spillproof,
+export function createService({ config, token, checkouts, keys, command: baseCommand = ['poolshark'], swap = null, env = process.env, exec = defaultExec, now = Date.now, cellVersion = '0.0.0', poolshark, spillproof,
 	health = async () => [], preflight = health, sheet = () => null, holdMs = HOLD_MAX_MS, killGraceMs = KILL_GRACE_MS, healthTtlMs = 15_000, secrets = [], lender = null, renewMs = RENEW_MS, browserJob = null, pins = null, startMs = START_MS, updateLeastMs = UPDATE_LEAST_MS, platform = process.platform, log: logTo = () => {} }) {
 	const major = Number.parseInt(cellVersion, 10); // `cell` stays a whole number: a client from before 5.1.0 knows a receiver by it
 	if (!token) throw new Error('the service needs a token');
@@ -401,7 +401,7 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 	}
 
 	// The job's helpers. Each is its own `poolshark run` in the same checkout, with its own mark for what it leaves running.
-	function helpersOf(job, body, { cwd, env: helperEnv, brief, signal }) {
+	function helpersOf(job, body, { cwd, env: helperEnv, brief, signal, command }) {
 		let count = 0;
 		const start = async (node, promptText, { signal: stop, minutes }) => {
 			const dir = path.join(job.dir, `helper-${count++}`);
@@ -483,6 +483,8 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 			// A call builds nothing in the folder the repositories' builds share, and reads no instruction file of the machine.
 			if (!work) { delete childEnv.CARGO_TARGET_DIR; childEnv.CLAUDE_CODE_DISABLE_CLAUDE_MDS = '1'; }
 			const cwd = work?.dir ?? path.join(callsDir, id);
+			// The Pool Shark in use when the job starts is the one it ends with, its helpers too: a swap moves the next job only.
+			const command = swap ? swap.command() : baseCommand;
 			job.state = 'running';
 			write(id, { state: 'running', address: job.address });
 			const lentDone = lender ? await lendReads(job, childEnv) : null;
@@ -503,7 +505,7 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 					// The signed-in browser is the main agent's alone.
 					const helperEnv = { ...childEnv };
 					for (const k of Object.keys(browserRun?.env ?? {})) delete helperEnv[k];
-					fan = helpersOf(job, body, { cwd, env: helperEnv, brief: work.brief ?? '', signal: helping.signal });
+					fan = helpersOf(job, body, { cwd, env: helperEnv, brief: work.brief ?? '', signal: helping.signal, command });
 					const first = await fan.before();
 					if (first.ok) block = first.text;
 					else answer = { jobId: id, lane: null, account: null, exitCode: 1, result: '', reason: outOfTime ? timedOutWords : first.reason };
@@ -794,7 +796,7 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 		const route = url.pathname;
 		if (get && route === '/health') {
 			const failed = await unhealthy();
-			return send({ status: failed.length ? 503 : 200, body: { ok: !failed.length, draining, cell: major, version: cellVersion, ...(poolshark ? { poolshark } : {}), ...(spillproof ? { spillproof } : {}), ...(pins ? { config: pins.health() } : {}), ...limits(), ...(failed.length ? { failed } : {}) } });
+			return send({ status: failed.length ? 503 : 200, body: { ok: !failed.length, draining, cell: major, version: cellVersion, ...((swap?.version() ?? poolshark) ? { poolshark: swap?.version() ?? poolshark } : {}), ...(swap?.alarms().length ? { alarms: swap.alarms() } : {}), ...(spillproof ? { spillproof } : {}), ...(pins ? { config: pins.health() } : {}), ...limits(), ...(failed.length ? { failed } : {}) } });
 		}
 		if (get && route === '/version') return send({ status: 200, body: { cell: major, version: cellVersion, protocol: PROTOCOL_VERSION, callOptions: CALL_OPTIONS, waits: true, fan: true } });
 		if (!timingSafeEqual(sha256(req.headers.authorization ?? ''), want)) return send(refuse(401, 'unauthorized'));

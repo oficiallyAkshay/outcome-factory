@@ -1,0 +1,1 @@
+The job service of a Mac takes each new fix or feature release of Pool Shark by itself, by its release tag, after the release passes its self-test on that Mac. A major version waits for the owner, a failed release leaves the version in use with one alarm, a running job keeps its version, and `/health` names the version in use.
