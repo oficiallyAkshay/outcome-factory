@@ -1,0 +1,1 @@
+A proof that code reads and cannot be read is now read again on its own clock, however long it has been unread. Before, each read waited twice as long as the one before, up to a day, so a repaired source could stay red for hours. A proof an agent reads keeps the longer wait, because each of its reads is a run.

@@ -94,11 +94,14 @@ export const clockDue = (s, unlock, last = null, full = last) => {
   return nextClock({ ...s, at: null }, 0) > 3_600_000 ? Math.min(at, unlock + FIRST_CLOCK) : at;
 };
 
-// When a Clock line is read next: its clock time (clockDue), and no sooner than the doubled wait of an unread run (src/proof-unread.mjs).
+// When a Clock line is read next: its clock time (clockDue). A proof an agent reads also waits no sooner than the doubled wait of an
+// unread run (src/proof-unread.mjs), since each of its reads is a run. A proof code reads costs nothing to read, so an unread run
+// never slows it: it is read again on its own clock, and shows a repaired source at the next clock time.
 // A wake read that found the data not landed yet (src/proof-typed.mjs notLanded) is left out, as if it were not made: the proof's own clock picks the
 // data up, and one pending read right after a merge must not double its wait.
+const codeRead = l => l.proof?.source?.type !== undefined && l.proof.source.type !== 'judged-text'; // as src/proof-read.mjs byCode
 const clockReads = (db, outcome, l) => ownReads(l, db.checkIns(outcome, l.line)).filter(c => !notLanded(c));
-const clockNext = (db, outcome, l, clock, unlock, last, full) => triggerEditAt(l) > (last ?? -Infinity) ? triggerEditAt(l) : Math.max(clockDue(clock, unlock, last, full), backoffAt(clockReads(db, outcome, l), clock.every * MS[clock.unit]) ?? -Infinity);
+const clockNext = (db, outcome, l, clock, unlock, last, full) => triggerEditAt(l) > (last ?? -Infinity) ? triggerEditAt(l) : Math.max(clockDue(clock, unlock, last, full), (codeRead(l) ? null : backoffAt(clockReads(db, outcome, l), clock.every * MS[clock.unit])) ?? -Infinity);
 
 // A line is met when it closed, or its proof is met and no build ticket under it is open. A met proof with a ticket open waits at the
 // close gate (src/proof-watch.mjs closeMet): it is still read, so a miss sets its count to 0, and it fires no proof-met event. When
@@ -253,7 +256,7 @@ export function nextCheckOf(db, outcome, l, { lock = lockOn(db, outcome, l), now
   if (t.clock) { let at = clockNext(db, outcome, l, t.clock, unlock, last, num(db.kv(FULL + lid(outcome, l))) ?? last);
     // A judged proof read once with no fingerprint is skipped until a day after that read: no run starts sooner (src/proof-print.mjs decideRead).
     if (l.proof?.source?.type === 'judged-text') at = Math.max(at, dayGate(db, outcome, l) ?? -Infinity);
-    const why = backoffWhy(clockReads(db, outcome, l), t.clock.every * MS[t.clock.unit]);
+    const why = codeRead(l) ? null : backoffWhy(clockReads(db, outcome, l), t.clock.every * MS[t.clock.unit]);
     return { kind: at <= now ? 'due' : 'clock', at, ...(why && at > now ? { backoff: why } : {}) }; }
   if (heard(db, outcome, [outcome, ...db.children(outcome).map(c => c.id)], t, last ?? -Infinity, l) || db.kv(HELD + lid(outcome, l)) !== null || (last != null && last < unlock) || firstDue(t, unlock, last, now)) return { kind: 'due', at: now, ...ev };
   if (last != null && spent(db, outcome, l)) { const at = last + DAY; return { kind: at <= now ? 'due' : 'daily', at, ...ev }; }
