@@ -1,0 +1,1 @@
+A read of a page of the ticket list that gets no answer from its list reader within 30 ms is also asked of the other list reader, and the first whole answer is sent. A reader that starts to build the list just after the read was sent no longer holds the page for the build.

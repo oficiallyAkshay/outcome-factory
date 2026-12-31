@@ -79,7 +79,7 @@ test('a new page of the list is answered within 100 ms by the reader while the e
       const ms = Date.now() - t;
       assert.equal(a.status, 200);
       assert.equal(a.headers['x-read-by'], 'reader');
-      if (ms > 100) slow.push(ms);
+      if (ms > 100) slow.push(`${i}:${ms}`);
       if (a.headers['x-sum-stale'] === '1') held++; // cut from the list the reader built before the write, never waiting for a new build
       await wait(1100); // the reader's own clock builds the list again
     }
