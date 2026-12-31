@@ -10,6 +10,8 @@
 // A judged yes proof that names no evidence (src/proof-check.mjs noEvidence) gets the evidence its words name, when code can read and
 // fingerprint it (a pull request of a named repository, a web page); else its reason on the outcome says what the proof lacks.
 // Without `apply` nothing is written: the pass only reports what it would do.
+import { trackerOf } from '../adapters/tracker/index.mjs';
+import { alarmed } from './engine-alarm.mjs';
 import { judgedNumbers, noEvidence, rewordedNumber } from './proof-check.mjs';
 import { codeRead } from './proof-read.mjs';
 import { sourceText, ENGINE_MACHINE, proofFaults } from './proof-typed.mjs';
@@ -196,3 +198,17 @@ export async function scheduledConvert(db, { tracker, parentJob, run, sync, ctx,
   const comment = tracker?.comment ? (id, text, key) => tracker.comment(id, text, key) : undefined;
   return convertOldProofs(db, { apply: true, comment, parentJob, run, sync, ctx, log });
 }
+
+// The tracker the pass comments on, built from the one descriptor list (adapters/tracker/index.mjs). Only a tracker with
+// comments reports; any other kind, or none, gives null. `build` is for a test.
+export function convertTracker(config, build) {
+  const d = config?.kind ? trackerOf(config.kind) : null;
+  if (!d || d.kind !== 'linear') return null;
+  return build ? build(config) : d.make({ ...config }, { scope: {} });
+}
+
+// What the engine's periodic table runs: the scheduled pass on the tracker of the config. A throw raises the proofConvert alarm.
+export const convertPass = (db, getConfig, opts = {}) => alarmed(db, 'proofConvert', async () => {
+  const t = getConfig();
+  return scheduledConvert(db, { ...opts, tracker: convertTracker(t, opts.build), parentJob: t?.parentJob });
+});

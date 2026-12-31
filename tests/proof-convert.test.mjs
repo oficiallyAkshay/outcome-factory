@@ -166,3 +166,26 @@ test('a number reworded as a judged yes ends with a typed proof or a reason', as
   assert.equal(db.lines('G')[0].proof.target.number, 1);
   assert.equal(judgedNumbers(db).total, 0);
 });
+
+test('the scheduled pass builds a Linear tracker from the descriptor list and comments on it', async () => {
+  const { convertPass, convertTracker } = await import('../src/proof-convert.mjs');
+  const made = convertTracker({ kind: 'linear', team: 'T', apiKey: 'k' });
+  assert.equal(typeof made.comment, 'function');
+  assert.equal(convertTracker({ kind: 'local' }), null);
+  assert.equal(convertTracker(undefined), null);
+  const db = board([gh(), cmd]);
+  const seen = [];
+  const r = await convertPass(db, () => ({ kind: 'linear', team: 'T', parentJob: 'review' }), { ctx: ctx('[1,2,3]'), build: c => { seen.push(c.kind); return { comment: async () => {} }; } })();
+  assert.deepEqual(seen, ['linear']);
+  assert.equal(typeof r.stored, 'number');
+});
+
+test('a throw in the scheduled pass raises the proofConvert alarm', async () => {
+  const { convertPass } = await import('../src/proof-convert.mjs');
+  const db = board([gh(), cmd]);
+  const pass = convertPass(db, () => { throw new Error('boom'); });
+  const real = Date.now; let t = real();
+  Date.now = () => t;
+  try { for (let i = 0; i < 3; i++) { await assert.rejects(pass(), /boom/); t += 6 * 3600_000; } } finally { Date.now = real; }
+  assert.ok(db.alarms().some(a => a.key === 'engine:proofConvert'), JSON.stringify(db.alarms()));
+});
