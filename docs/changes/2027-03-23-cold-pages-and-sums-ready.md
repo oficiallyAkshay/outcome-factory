@@ -1,0 +1,1 @@
+The front now keeps every full page of the ticket list, and the first pass of the cells and meters, from the start, so the first read of each after a front restart is answered from memory and never waits for the engine or for a thrown-away first pass of the reader.
