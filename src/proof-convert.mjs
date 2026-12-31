@@ -21,6 +21,7 @@ import { syncCheckouts } from './repo-sync.mjs';
 import { lockOn } from './proof-watch.mjs';
 import { READERS, defaultContext } from './proof-code-read.mjs';
 
+const blank = v => typeof v !== 'string' || !v.trim();
 const MAX_DEPTH = 4, MAX_TEXT = 40, MEASURE_MAX = 120;
 
 // Every selector a JSON text can give a number for, with its value: count of the whole list and of each list at a path, each number
@@ -89,30 +90,63 @@ export function lackingLines(db) {
   return out;
 }
 
-// A number reworded as a judged yes is no conversion: the line gets its typed proof back (the source an edit moved it away from, with a
-// selector that gives the last agent reading, checked once), else the reason on its outcome names what code lacks to read it.
-async function settleReworded(db, r, l, title, { apply, out, note, run, sync, ctx }) {
-  const was = rewordedNumber(l), agent = agentRead(db, r.outcome, r.line);
+// The last typed source an edit moved a line away from (a source of another type than judged-text), or null.
+const typedBefore = l => (Array.isArray(l.edits) ? l.edits : []).flatMap(e => e.changes ?? []).filter(c => c.field === 'source' && c.from?.type && c.from.type !== 'judged-text').at(-1)?.from ?? null;
+
+// A number target that an agent still reads gets its typed proof (a source with a selector that gives the last agent reading, checked
+// once by code), else the reason on its outcome names what code lacks to read it. `was` is { target, source }; `lead` starts each reason.
+// The number target is kept as it is: it is never turned into a judged yes.
+async function settleTyped(db, r, l, title, was, lead, { apply, out, note, run, sync, ctx }) {
+  const agent = agentRead(db, r.outcome, r.line);
   const say = why => { if (apply) reasonFor(db, r.outcome, title, why); out.reasoned++; note(r, `reason: ${why}`); };
   const type = was.source?.type;
-  if (!type || !READERS[type]) return say('A number reworded as a judged yes: no typed source code can read is on record for this line, so an agent reads it.');
+  if (!type || !READERS[type]) return say(`${lead} no typed source code can read is on record for this line, so the judged-text source stays with an agent, which code lacks a selector to replace.`);
   let proof = { ...l.proof, target: was.target, source: was.source, readOn: type === 'command' ? ENGINE_MACHINE : l.proof.readOn };
   if (proofFaults(proof, { select: true }).length) {
     const text = type === 'command' ? null : await READERS[type](was.source, ctxOf({ run, ctx })).catch(() => null);
     const select = text == null || !agent ? null : chooseSelector(text, agent.value, { was: was.source.select ?? '', saw: String(agent.saw ?? '') });
-    if (!select) return say(`A number reworded as a judged yes: the ${type} source has no selector code can run that gives the number, so an agent reads it.`);
+    if (!select) return say(`${lead} the ${type} source has no selector code can run that gives the number, so an agent reads it.`);
     proof = { ...proof, source: { ...was.source, select } };
-    if (proofFaults(proof, { select: true }).length) return say(`A number reworded as a judged yes: the ${type} source has no selector code can run that gives the number, so an agent reads it.`);
+    if (proofFaults(proof, { select: true }).length) return say(`${lead} the ${type} source has no selector code can run that gives the number, so an agent reads it.`);
   }
   const c = await codeRead(proof, { run, sync, ctx });
-  if (c.unread) return say(`A number reworded as a judged yes: code cannot read the ${type} source now: ${String(c.reason).replace(/\s+/g, ' ').slice(0, 200)}`);
-  if (agent && String(agent.value) !== String(c.value)) return say(`A number reworded as a judged yes: the ${type} source gives ${c.value} by code and the agent read ${agent.value}, so an agent reads it.`);
+  if (c.unread) return say(`${lead} code cannot read the ${type} source now: ${String(c.reason).replace(/\s+/g, ' ').slice(0, 200)}`);
+  if (agent && String(agent.value) !== String(c.value)) return say(`${lead} the ${type} source gives ${c.value} by code and the agent read ${agent.value}, so an agent reads it.`);
   if (apply) {
     db.setTypedProof(r.outcome, r.line, proof, 'engine');
     const now = db.now();
     db.addCheckIns(r.outcome, r.line, [{ value: c.value, method: c.method, source: sourceText(proof), made: now, began: now }]);
   }
   out.restored++; note(r, `typed proof restored: ${type}, code reads ${c.value}`);
+}
+
+const REWORDED = 'A number reworded as a judged yes:';
+const settleReworded = (db, r, l, title, ctx) => { const was = rewordedNumber(l); return settleTyped(db, r, l, title, was, REWORDED, ctx); };
+
+// The reason of a line the audit counts as still needing an agent starts with this, so the report ticket comment can list it.
+export const STILL = 'Still with an agent:';
+// A judged-text proof with a number target takes the last typed source an edit moved it away from; a typed source with no selector
+// is read as it is. Either gets a selector that gives the last agent reading, else a reason that names what code lacks.
+async function settleStill(db, r, l, title, ctx) {
+  const p = l.proof;
+  if (p.source.type === 'judged-text') {
+    await settleTyped(db, r, l, title, { target: p.target, source: typedBefore(l) }, `${STILL} a number target on a judged-text source:`, ctx);
+    // A judged-text proof that stays also gets its measure now, so the audit counts it no more after this pass.
+    const now = db.lines(r.outcome).find(x => x.line === r.line)?.proof, measure = judgedMeasure(title);
+    if (ctx.apply && measure && now?.source?.type === 'judged-text' && blank(now.measure)) db.setTypedProof(r.outcome, r.line, { ...now, measure }, 'engine');
+    return;
+  }
+  return settleTyped(db, r, l, title, { target: p.target, source: p.source }, STILL, ctx);
+}
+
+// The open lines whose recorded reason is one of a still row, in board order.
+export function stillLines(db) {
+  const out = [];
+  for (const t of db.tickets()) {
+    const why = reasonsOf(db, t.id);
+    for (const l of db.lines(t.id)) { const w = l.state !== 'met' ? why.get(reasonKey(l.text)) : null; if (typeof w === 'string' && w.startsWith(STILL)) out.push({ outcome: t.id, line: l.line, title: String(l.text ?? '').split('\n')[0], why: w.slice(STILL.length).trim() }); }
+  }
+  return out;
 }
 
 // The pass. opts: comment (async (ticket, text, key): the tracker's comment, called once on `reportTo` with every line that stays an
@@ -132,6 +166,11 @@ export async function convertOldProofs(db, { apply = false, comment, reportTo = 
       continue;
     }
     if (r.part === 'reworded') { await settleReworded(db, r, l, title, { apply, out, note, run, sync, ctx }); continue; }
+    if (r.part === 'still') {
+      if (lockOn(db, r.outcome, l).locked) { out.locked++; note(r, 'locked: left for the next pass'); continue; }
+      await settleStill(db, r, l, title, { apply, out, note, run, sync, ctx });
+      continue;
+    }
     if (r.part !== 'converted') continue;
     if (lockOn(db, r.outcome, l).locked) { out.locked++; note(r, 'locked: left for the next pass'); continue; }
     const type = p.source.type, say = why => { if (apply) reasonFor(db, r.outcome, title, why); out.reasoned++; note(r, `reason: ${why}`); };
@@ -175,10 +214,13 @@ export async function convertOldProofs(db, { apply = false, comment, reportTo = 
   // The exceptions are named on the report ticket: each line, and what code lacks to read it.
   out.commented = 0;
   if (apply && comment) {
-    const rows = lackingLines(db);
-    if (rows.length) {
-      await comment(reportTo, `Judged proofs that stay with an agent, because code lacks evidence to read (${rows.length}):\n${rows.map(x => `- ${x.outcome} line ${x.line}: ${x.title.slice(0, 120)}. Code lacks: a pull request, file, page or ticket query named in the line to fingerprint.`).join('\n')}`, `convert-lacking:${reportTo}`);
-      out.commented = rows.length;
+    const rows = lackingLines(db), still = stillLines(db);
+    if (rows.length || still.length) {
+      const parts = [];
+      if (rows.length) parts.push(`Judged proofs that stay with an agent, because code lacks evidence to read (${rows.length}):\n${rows.map(x => `- ${x.outcome} line ${x.line}: ${x.title.slice(0, 120)}. Code lacks: a pull request, file, page or ticket query named in the line to fingerprint.`).join('\n')}`);
+      if (still.length) parts.push(`Number proofs that stay with an agent, because code lacks a typed source or selector to read them (${still.length}):\n${still.map(x => `- ${x.outcome} line ${x.line}: ${x.title.slice(0, 120)}. Code lacks: ${x.why.slice(0, 200)}`).join('\n')}`);
+      await comment(reportTo, parts.join('\n\n'), `convert-lacking:${reportTo}`);
+      out.commented = rows.length + still.length;
     }
   }
   out.noEvidenceAfter = apply ? noEvidence(db, { parentJob }).total : null;
