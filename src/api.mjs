@@ -55,7 +55,7 @@ import { coverFaults, writeProofs, writeReasons } from './proof-write.mjs';
 import { typedView, withEngine, fixesDone, ENGINE_MACHINE } from './proof-typed.mjs';
 import { isOutcome, awaitsVersion } from './board-facts.mjs';
 import { goalDate } from './proof-panel.mjs';
-import { DAY, clock } from './time.mjs';
+import { DAY, clock, sleep } from './time.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { proveLines, stateOf } from './proof-watch.mjs';
 import { isDocument, DOCUMENT_TYPE, withReplaced, documentsOf, textOf } from './documents.mjs';
@@ -361,7 +361,7 @@ export async function landSave(fn, { landMs = SAVE_LAND_MS, pauseMs = SAVE_PAUSE
     try { return await fn(); } catch (e) {
       if (!/database is locked|SQLITE_BUSY/i.test(`${e?.code ?? ''} ${e?.message ?? e}`)) throw e;
       if (now() - t0 + pauseMs >= landMs) throw httpError(503, 'the write lock stayed held: the old value is kept, send the save again', { code: 'save_refused' });
-      await new Promise(r => setTimeout(r, pauseMs));
+      await sleep(pauseMs);
     }
   }
 }
@@ -2151,7 +2151,10 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
         const go = () => guard ? guarded(guard, hit.r.handler, { req, res, url, params }) : hit.r.handler({ req, res, url, params });
         // A save of the window that finds the write lock held by a job tries it for SAVE_TRY_MS and tries again after a pause: the engine's one
         // thread never sits the full busy wait (5 s) in the lock, which held every other save and read behind it. Past SAVE_LAND_MS it is refused (503).
-        const run = req.method !== 'GET' && req.method !== 'HEAD' && !job && db.busyDuring ? () => landSave(() => db.busyDuring(SAVE_TRY_MS, go)) : go;
+        const lands = req.method !== 'GET' && req.method !== 'HEAD' && !job && db.busyDuring;
+        // The body of a JSON save is read first (once: the handler's own read gets the same one), so the handler's first turn runs the write with the short wait.
+        if (lands && /json/i.test(req.headers['content-type'] ?? '')) await body(req).catch(() => {});
+        const run = lands ? () => landSave(() => db.busyDuring(SAVE_TRY_MS, go)) : go;
         // A save that carries an idempotency-key lands once: a copy sent again after a restart gets the first answer (src/idempotency.mjs).
         const ik = req.method !== 'GET' && req.method !== 'HEAD' && !job ? req.headers['idempotency-key'] : null;
         return await (typeof ik === 'string' && ik ? once(db, `${req.method} ${p}`, ik, res, run) : run());
