@@ -12,8 +12,6 @@ test('a brief text with a raw tab, a stray backslash and loose quotes is read, n
   assert.deepEqual(got.leftOut, []);
 });
 
-test('a brief text cut short with no closing is read, with the missing list left to the build check', () => {
-  const got = parseResult('RESULT: {"status":"done","result":"Brief: draw one new 800x480 note in the house style, amber for th');
-  assert.equal(got.status, 'done');
-  assert.match(got.result, /amber for th$/);
+test('a brief text cut short with no closing still throws', () => {
+  assert.throws(() => parseResult('RESULT: {"status":"done","result":"Brief: draw one note, amber for th'), /not valid JSON/);
 });
