@@ -4,8 +4,10 @@ import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { auditPosthog } from '../src/end-checks.mjs';
 import { givenText, keepPosthog, recordsAll, auditReads, rootTickets, stayedGone, FIRST_FROM, LATE, NO_READ } from '../src/posthog-record.mjs';
+import { COUNTED_REPOS as COUNTED_FOR_OWNER } from '../src/posthog-record.mjs';
+const O = COUNTED_FOR_OWNER[0].split('/')[0]; // the owner's name on GitHub
 
-const ENGINE = 'oficiallyAkshay/outcome-factory', MAC = 'oficiallyAkshay/outcome-factory-mac';
+const ENGINE = (O + '/outcome-factory'), MAC = COUNTED_FOR_OWNER[1];
 const day = n => new Date(Date.UTC(2026, 11, 23 + n, 16, 46)).toISOString();
 const rec = (repo, a, b, more = {}) => ({ repo, from: day(a), to: day(b), complete: true, reports: 3, installs: 2, bad: 0, tickets: [], fixes: [], ...more });
 let n = 0;

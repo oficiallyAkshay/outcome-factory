@@ -4,8 +4,10 @@ import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { fileAudits, owed, titleOf } from '../src/posthog-audit.mjs';
 import { keepPosthog, reportsNow, recordsOfRepo } from '../src/posthog-record.mjs';
+import { COUNTED_REPOS as COUNTED_FOR_OWNER } from '../src/posthog-record.mjs';
+const O = COUNTED_FOR_OWNER[0].split('/')[0]; // the owner's name on GitHub
 
-const repoInfo = { engine: { github: 'oficiallyAkshay/outcome-factory' }, mac: { github: 'oficiallyAkshay/outcome-factory-mac' }, other: { github: 'acme/other' } };
+const repoInfo = { engine: { github: (O + '/outcome-factory') }, mac: { github: COUNTED_FOR_OWNER[1] }, other: { github: 'acme/other' } };
 const T0 = Date.parse('2026-12-29T12:00:00Z');
 const tracker = () => { let n = 0; const calls = []; return { calls, name: 'local', create: async a => { calls.push(a); return { id: `A-${++n}`, source: 'local', title: a.title }; } }; };
 const reading = repo => ({ repo, from: '2026-12-23T16:46:00Z', to: new Date(T0).toISOString(), complete: true, reports: 3, installs: 2, bad: 0, tickets: [], fixes: [] });
@@ -19,14 +21,31 @@ test('the scheduled audit files one audit for each counted repository with no re
   assert.deepEqual(t.calls.map(c => [c.title, c.job, c.repo]), [[titleOf('engine'), 'audit', 'engine'], [titleOf('mac'), 'audit', 'mac']]);
   assert.deepEqual(owed(db, repoInfo), [], 'an open audit is not filed twice');
   assert.deepEqual(await fileAudits({ db, tracker: t, repoInfo }), []);
-  for (const [i, repo] of ['oficiallyAkshay/outcome-factory', 'oficiallyAkshay/outcome-factory-mac'].entries()) keepPosthog(db, { ticket: made[i], run: 'r1', repo, posthog: reading(repo), now: new Date(T0).toISOString() });
-  assert.equal(recordsOfRepo(db, 'oficiallyAkshay/outcome-factory').length, 1);
+  for (const [i, repo] of [(O + '/outcome-factory'), COUNTED_FOR_OWNER[1]].entries()) keepPosthog(db, { ticket: made[i], run: 'r1', repo, posthog: reading(repo), now: new Date(T0).toISOString() });
+  assert.equal(recordsOfRepo(db, (O + '/outcome-factory')).length, 1);
   assert.equal(reportsNow(db), 0, 'both records stored: faults --reports reads 0');
 });
 
 test('a repository whose newest record nears the stale age is owed a new audit', () => {
   const db = open(':memory:', { now: () => T0 });
-  const gh = 'oficiallyAkshay/outcome-factory';
+  const gh = (O + '/outcome-factory');
   keepPosthog(db, { ticket: 'A-1', run: 'r', repo: gh, posthog: { ...reading(gh), to: new Date(T0 - 7 * 86_400_000).toISOString() }, now: new Date(T0).toISOString() });
   assert.deepEqual(owed(db, { engine: repoInfo.engine }).map(o => o.key), ['engine']);
+});
+
+test('with a board that holds the Mac app under its current name and no record, one audit of it is filed', async () => {
+  const db = open(':memory:', { now: () => T0 }), t = tracker();
+  const info = { app: { github: COUNTED_FOR_OWNER[1] } };
+  assert.deepEqual(owed(db, info).map(o => o.key), ['app']);
+  assert.equal((await fileAudits({ db, tracker: t, repoInfo: info })).length, 1);
+  assert.deepEqual(t.calls.map(c => c.title), [titleOf('app')]);
+});
+
+test('faults --reports --list names a counted repository the board does not hold', async () => {
+  const { reportsLines } = await import('../src/posthog-record.mjs');
+  const db = open(':memory:', { now: () => T0 });
+  const lines = reportsLines(db, T0, { engine: repoInfo.engine, old: { github: (O + "/outcome-factory-mac") } });
+  assert.ok(lines.includes('board: no repository of the board matches ' + COUNTED_FOR_OWNER[1]));
+  assert.ok(!lines.some(l => l.includes('matches ' + O + '/outcome-factory\n')));
+  assert.equal(lines[0], '2', 'the number is unchanged');
 });

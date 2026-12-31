@@ -7,6 +7,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { open, SCHEMA_VERSION } from '../src/db.mjs';
 import { keepPosthog, reportsLines, reportsNow } from '../src/posthog-record.mjs';
+import { COUNTED_REPOS as COUNTED_FOR_OWNER } from '../src/posthog-record.mjs';
+const O = COUNTED_FOR_OWNER[0].split('/')[0]; // the owner's name on GitHub
 
 const ROOT = join(import.meta.dirname, '..');
 const join2 = (a, b) => a + b; // each name is built from two parts, so this file names none of them
@@ -64,7 +66,7 @@ test('posthog-skips.json holds the six skipped engine faults', () => {
     { fingerprint: 'daily_usage:slow-runs', events: 1, installs: 1 }]);
 });
 
-const ENGINE = 'oficiallyAkshay/outcome-factory', MAC = 'oficiallyAkshay/outcome-factory-mac', DAY = 86_400_000, NOW = Date.UTC(2026, 11, 28);
+const ENGINE = (O + '/outcome-factory'), MAC = COUNTED_FOR_OWNER[1], DAY = 86_400_000, NOW = Date.UTC(2026, 11, 28);
 const rec = (repo, ago, bad) => ({ repo, from: new Date(NOW - ago * DAY - 7 * DAY).toISOString(), to: new Date(NOW - ago * DAY).toISOString(), complete: true, reports: 3, installs: 2, bad, tickets: [], fixes: [] });
 function board(records) {
   const db = open(':memory:', { now: () => NOW });

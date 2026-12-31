@@ -5,7 +5,7 @@ outcome-factory faults --hours <n> --untyped|--unknown [--config <file>]
 outcome-factory faults --audit-reads|--root-tickets|--stayed-gone|--fixes-held [--config <file>]
 ```
 
-`faults --untyped` prints one number: how many records of broken steps, fix tickets and events lack their type or their evidence. The goal is 0. It reads the database and changes nothing. `--hours` is the window; with no number it is 24.
+`faults --untyped` prints one number: how many records of broken steps, fix tickets and events lack their type or their evidence. The goal is 0. With `--list`, a counted repository that no repository of the board matches adds a line `board: no repository of the board matches <name>`; it does not change the number. This shows a rename, after which no audit of that repository is filed. It reads the database and changes nothing. `--hours` is the window; with no number it is 24.
 
 The number adds four parts.
 
@@ -53,7 +53,7 @@ A pass is a completed run of the broken step, on any ticket, on a version that h
 
 ## faults --reports
 
-`faults --reports` prints one number: the bad fault reports the audits found. The goal is 0. A proof reads that number, so it prints nothing else; `faults --reports --list` adds one line after it for each part that adds to it. It is the sum of `bad` of the newest PostHog record of each repository (see "The PostHog record of an audit"), plus 1 when the newest record of all is older than 8 days, plus 1 for each of `oficiallyAkshay/outcome-factory` and `oficiallyAkshay/outcome-factory-mac` that has no record yet. It reads the database and changes nothing. A message never leaves the engine, and this count is the check that one did not.
+`faults --reports` prints one number: the bad fault reports the audits found. The goal is 0. A proof reads that number, so it prints nothing else; `faults --reports --list` adds one line after it for each part that adds to it. It is the sum of `bad` of the newest PostHog record of each repository (see "The PostHog record of an audit"), plus 1 when the newest record of all is older than 8 days, plus 1 for each of `outcome-factory` and the Mac app's repository, both of the owner's GitHub account that has no record yet. It reads the database and changes nothing. A message never leaves the engine, and this count is the check that one did not.
 
 | Part | Adds |
 | --- | --- |
@@ -71,7 +71,7 @@ An audit that reads PostHog gives a `posthog` object in its done RESULT line. Th
 
 The first prompt of an audit of a repository that is on the list below, or that has a record, adds `PostHog from:` (the `to` of its newest complete record; before the first one, 2026-12-23T16:46:00Z for the two listed repositories) and one row for each done fault ticket of its records: id, fingerprints, merge commit. The audit reads fixes from those rows only. A record whose `from` is later than the `PostHog from` given is stored with `complete: false` and the gap "the read started late". An audit of a repository with an earlier record that gives no `posthog` object keeps a record with `complete: false` and the gap "the audit gave no read".
 
-The three counts each print one number and read the store only. They exit with an error when it cannot be read. The listed repositories are `oficiallyAkshay/outcome-factory` and `oficiallyAkshay/outcome-factory-mac` (one list, `COUNTED_REPOS` in `src/posthog-record.mjs`); records of any other repository are stored and not counted. A listed repository with no record counts 0.
+The three counts each print one number and read the store only. They exit with an error when it cannot be read. The listed repositories are `outcome-factory` and the Mac app's repository, both of the owner's GitHub account (one list, `COUNTED_REPOS` in `src/posthog-record.mjs`); records of any other repository are stored and not counted. A listed repository with no record counts 0.
 
 | Command | Prints |
 | --- | --- |
