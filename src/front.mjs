@@ -61,7 +61,7 @@ const SEEDS = ['/api/throughput', '/api/lanes', '/api/next', '/api/stats', '/api
 // the front sends a copy no older than SUM_STALE_MS (and no older than the last save it passed on) from memory, so a read never waits behind the
 // 170 to 270 ms a sum takes on a reader thread's loop, or behind any other work that thread or the engine holds. It asks the reader for a newer one
 // once the copy is SUM_FRESH_MS old. The meters are kept by the clock alone (they hold readings of the machine): never older than SUM_STALE_MS.
-const SUM_ROUTES = /^\/api\/(stats|cells|next|lanes|questions|runs|meters)(\?|$)/, TIMED_SUM = /^\/api\/meters(\?|$)/, SUM_STALE_MS = 1000, SUM_FRESH_MS = 300, MAX_SUMS = 32;
+const SUM_ROUTES = /^\/api\/(stats|cells|next|lanes|questions|runs|meters|config)(\?|$)/, TIMED_SUM = /^\/api\/meters(\?|$)/, SUM_STALE_MS = 1000, SUM_FRESH_MS = 300, MAX_SUMS = 32;
 // A held copy is sent while it is no older than SUM_HOLD_MS (METER_HOLD_MS for the meters), and a newer one is asked of the reader at once: a reader
 // that is busy with a board pass (seconds at 4 or more jobs on a busy machine) never holds a read. A copy behind the front's newest save is sent
 // only while it is no older than SUM_BEHIND_MS (a sum is no read of what the window just saved). A ticket the window read is held the same way,
@@ -87,6 +87,13 @@ const ALWAYS_WARM = ['/api/cells', '/api/meters', '/api/stats', '/api/next', '/a
 // waited on the engine's busy thread in 3 windows in a row (the reads of the load test, 2026-12-31).
 const ENGINE_KEPT = /^\/api\/(integrations|roles|statuses|notes|phone|alive)$/, ENGINE_HOLD_MS = 60_000, ENGINE_FRESH_MS = 5000, MAX_ENGINE_KEPT = 16, ENGINE_REFUSAL_MS = 5000, ENGINE_REFUSALS = new Set([409, 501]);
 const engineHold = (key, e) => /^\/api\/alive(\?|$)/.test(key) ? { hold: 3000, fresh: 1000 } : e.status === 200 ? { hold: ENGINE_HOLD_MS, fresh: ENGINE_FRESH_MS } : { hold: ENGINE_REFUSAL_MS, fresh: 2000 };
+// The settings read (GET /api/config) is a sum too: the reader answered it behind its other lists (2.7 s to 8 s live at 4 or more jobs, 2026-12-31). A save of the
+// settings drops the copy, and a copy asked for before that save is never kept.
+const CONFIG_READ = /^\/api\/config(\?|$)/;
+// A read that fails (a 5xx answer) or that the window gives up before it is answered is a slow read: the front tells the engine of it as a window time row, with the
+// process that answered, so a read that never finishes in the window's own timing still counts. The window's own rows hold the reads that were answered.
+const REPORT_EVERY_MS = 1000, MAX_REPORT = 200;
+const readName = p => `GET ${p.replace(/^\/api\//, '').split('/').map(x => (/[\d%A-Z]/.test(x) ? '{id}' : x)).join('/')}`.slice(0, 84);
 const MAX_KEPT = 24, KEEP_UNUSED_MS = 10 * 60_000;
 
 const clean = h => Object.fromEntries(Object.entries(h).filter(([k]) => !HOP.has(k) && k !== 'content-length'));
@@ -95,6 +102,8 @@ const same = (a, b) => { const x = Buffer.from(a), y = Buffer.from(b); return x.
 export function createFront({ socket, token, db = null, web = null, api = {}, ticketReader = true, everyMs = 250, minGapMs = 250, sampleMs = 60_000, slowGapMs = 5000, silentMs = SILENT_MS, readMs = READ_MS, freshMs = FRESH_MS, saveMs = 1000, probeMs = 1000, onReading = () => {}, log = console.error } = {}) {
   const waiting = new Map(); // key -> callbacks of reads that wait for a newer ready answer
   const heldTickets = new Map(), savedBy = new Map(); // a read of one ticket, by its address; the change of the newest save passed on for each ticket or outcome
+  let configSavedAt = 0; // when the newest save of the settings was answered
+  const lostReads = []; // rows of reads that failed or were given up, not yet told to the engine
   const sumKept = new Map(), sumAsking = new Set(); // address -> { at, change, status, headers, body }; addresses being asked of the reader
   const engineKept = new Map(), engineAsking = new Set(); // address -> { at, status, headers, body }; addresses being asked of the engine
   const kept = new Map(); // key -> { path, status, headers, body, change, used } (ready answers, swapped in whole)
@@ -227,6 +236,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
     const change = Number(headers['x-change'] ?? 0);
     const m = HELD_TICKET.test(key.split('?')[0]) ? heldTickets : sumKept, max = m === sumKept ? MAX_SUMS : MAX_HELD_TICKETS;
     if (m.get(key)?.at > at) return;
+    if (CONFIG_READ.test(key) && at <= configSavedAt) return; // asked before the newest save of the settings: it may not hold it
     m.delete(key); // the newest stored is last, so the oldest goes first
     m.set(key, { at, change, headers: clean(headers), body });
     for (const k of m.keys()) { if (m.size <= max) break; if (k !== key) m.delete(k); }
@@ -379,6 +389,15 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
   const server = createServer((req, res) => {
     try {
       const url = new URL(req.url, 'http://x'), p = url.pathname, host = req.headers.host ?? '';
+      if (req.method === 'GET' && p.startsWith('/api/') && p !== '/api/stream' && p !== '/api/window-times') {
+        const began = Date.now();
+        res.on('close', () => {
+          const gaveUp = !res.writableFinished, failedRead = res.statusCode >= 500;
+          if (!gaveUp && !failedRead) return;
+          const by = res.getHeader('x-read-by');
+          if (lostReads.length < MAX_REPORT) lostReads.push({ at: Date.now(), kind: 'read', ms: Date.now() - began, ok: false, what: readName(p), ...(['reader', 'kept', 'engine'].includes(by) && { by }) });
+        });
+      }
       const proxied = Object.keys(req.headers).some(k => PROXY_HEADER.test(k)) || !LOOPBACK_HOST.test(host);
       if (!p.startsWith('/api/') && !p.startsWith('/hooks/')) {
         // A page file is the front's own, for a request from this machine; a request through a proxy or for another Host (a page's own
@@ -413,7 +432,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
           if (sumRead.size < MAX_SUMS || sumRead.has(req.url)) sumRead.set(req.url, Date.now());
           const e = sumKept.get(req.url), age = e ? Date.now() - e.at : Infinity;
           const stalled = unanswered.has(req.url) && age <= STALL_HOLD_MS; // the reader has not answered the ask for a newer copy: this copy is the best there is
-          if (e && (age <= (TIMED_SUM.test(req.url) ? METER_HOLD_MS : SUM_HOLD_MS) || stalled) && (TIMED_SUM.test(req.url) || e.change >= ownSaved || age <= SUM_BEHIND_MS)) { // a meter moves with the clock, not with a change of the board
+          if (e && (age <= (TIMED_SUM.test(req.url) ? METER_HOLD_MS : SUM_HOLD_MS) || stalled) && (TIMED_SUM.test(req.url) || e.change >= ownSaved || age <= SUM_BEHIND_MS) && (!CONFIG_READ.test(req.url) || age <= SUM_BEHIND_MS || stalled)) { // the settings also move with a pause the engine itself begins: a copy is sent only while it is that young, or while the reader is held // a meter moves with the clock, not with a change of the board
             if (age > SUM_FRESH_MS || e.change < saved) refreshSum(req.url, p);
             res.writeHead(200, { ...e.headers, 'content-length': e.body.length, 'x-answered-by': 'front', 'x-read-by': 'reader', 'x-sum-stale': '1', ...awayHeaders() }); // a copy from memory may be older than the board: it is marked, as the reader marks its own
             return void res.end(e.body);
@@ -431,7 +450,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
           // The engine is away: a save gets the answer at once, so the window can hold it and send it again.
           if (down()) return refuseAway(res, req);
           // A save: passed on; its answer carries the change number, and the helper is woken as the answer passes.
-          return pass(req, res, { onAnswer: a => { const c = Number(a.headers['x-change']); if (c > saved) saved = c; if (owner) { if (c > ownSaved) ownSaved = c; noteSave(p, c); } warmSums(); helper?.postMessage({ type: 'wake' }); } });
+          return pass(req, res, { onAnswer: a => { if (/^\/api\/config(\/|$)/.test(p)) { configSavedAt = Date.now(); for (const k of [...sumKept.keys()]) if (CONFIG_READ.test(k)) sumKept.delete(k); } const c = Number(a.headers['x-change']); if (c > saved) saved = c; if (owner) { if (c > ownSaved) ownSaved = c; noteSave(p, c); } warmSums(); helper?.postMessage({ type: 'wake' }); } });
         }
       }
       if (p.startsWith('/api/') && down()) return refuseAway(res, req);
@@ -513,6 +532,9 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
   server.on('clientError', (_e, socket) => { if (socket.writable) socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n'); else socket.destroy(); });
   const sweep = setInterval(() => { const t = Date.now(); for (const [k, v] of kept) if (t - v.used > KEEP_UNUSED_MS) { kept.delete(k); helper?.postMessage({ type: 'drop', key: k }); } }, 60_000);
   sweep.unref();
+  // The reads that failed or were given up are told to the engine once a second, as window time rows (a row it cannot take is sent again with the next).
+  const report = setInterval(() => { if (!lostReads.length || down()) return; const rows = lostReads.splice(0, 1000); sendToEngine('POST', '/api/window-times', { rows }).then(ok => { if (!ok) lostReads.unshift(...rows.slice(0, MAX_REPORT - lostReads.length)); }); }, REPORT_EVERY_MS);
+  report.unref();
   // A probe of the engine every probeMs: a crash is seen in a second and a hang in silentMs, with no call of the window needed, and the first answer after it ends the away state, so the window goes on with no reload.
   let probing = false;
   const probe = setInterval(() => {
@@ -545,7 +567,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
   const close = server.close.bind(server);
   // The helper is told to stop and ends on its own a little later; close calls back once both the port and the helper are done.
   server.close = cb => {
-    closing = true; clearInterval(sweep); clearInterval(probe); clearInterval(warmTimer); helper?.postMessage({ type: 'stop' });
+    closing = true; clearInterval(sweep); clearInterval(report); clearInterval(probe); clearInterval(warmTimer); helper?.postMessage({ type: 'stop' });
     for (const x of slots) { x.up = false; x.worker?.postMessage({ type: 'stop' }); } readerAgent.destroy();
     const gone = Promise.all([helperGone, ...slots.map(x => new Promise(ok => { if (!x.worker) return ok(); x.worker.once('exit', ok); }))]).then(() => { dropReaderDir(); process.removeListener('exit', dropReaderDir); });
     return close(e => { gone.then(() => cb?.(e)); });
