@@ -170,6 +170,10 @@ async function runOnce() {
 export function table(samples, calibMs) {
   const byRoute = new Map();
   for (const [route, , ms] of samples) byRoute.set(route, [...(byRoute.get(route) ?? []), ms]);
+  // Each read route by the process that answered it (x-read-by: reader, kept or engine; none when the engine's own path answered with no name), and the share answered within 100 ms.
+  const parts = new Map();
+  for (const [route, , ms, by] of samples) { if (!route.startsWith('GET ')) continue; const k = `${route}\t${by || 'engine'}`, p = parts.get(k) ?? { n: 0, fast: 0 }; p.n++; if (ms <= WINDOW_LIMIT_MS) p.fast++; parts.set(k, p); }
+  const split = [`${'window read'.padEnd(32)} ${'answered by'.padEnd(10)} ${'n'.padStart(5)} ${'within 100 ms'.padStart(14)}`, ...[...parts].sort(([a], [b]) => a.localeCompare(b)).map(([k, p]) => { const [route, by] = k.split('\t'); return `${route.padEnd(32)} ${by.padEnd(10)} ${String(p.n).padStart(5)} ${`${p.fast} (${Math.round(100 * p.fast / p.n)}%)`.padStart(14)}`; })].join('\n');
   const at = (a, q) => a[Math.min(a.length - 1, Math.ceil(a.length * q) - 1)];
   // Fewer than 100 reads cannot show a slowest 1 in 100: the longest of 4 stats reads is 1 in 4. One stall of a shared runner then fails a
   // route (GET /api/stats, 4 reads, middle 14 ms, one at 177 ms, on main 2026-12-30), so a route of fewer than 100 reads is slow when its
@@ -185,6 +189,6 @@ export function table(samples, calibMs) {
   const text = [`${'route'.padEnd(32)} ${'n'.padStart(5)} ${'middle'.padStart(8)} ${'1 in 100'.padStart(9)} ${'longest'.padStart(8)}  (ms; slow above ${limit.toFixed(0)} ms = ${SLOW_LOOPS} loops of ${loop.toFixed(1)} ms)`,
     ...rows.map(r => `${r.route.padEnd(32)} ${String(r.n).padStart(5)} ${r.middle.toFixed(1).padStart(8)} ${r.p99.toFixed(1).padStart(9)} ${r.longest.toFixed(1).padStart(8)}${r.slow ? '  SLOW' : ''}`),
     `tiny reads over 200 ms: ${tiny.filter(ms => ms > 200).length} of ${tiny.length}; longest freeze: ${Math.max(0, ...tiny).toFixed(1)} ms (${(Math.max(0, ...tiny) / loop).toFixed(1)} loops)`,
-    `slow routes: ${rows.filter(r => r.slow).map(r => r.route).join(', ') || 'none'}`].join('\n');
+    `slow routes: ${rows.filter(r => r.slow).map(r => r.route).join(', ') || 'none'}`, split].join('\n');
   return { rows, text, loop, limit };
 }

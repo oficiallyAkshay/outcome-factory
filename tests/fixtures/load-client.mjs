@@ -17,7 +17,7 @@ const headers = { authorization: 'Bearer t', 'content-type': 'application/json' 
 const get = path => new Promise(ok => { const q = request(base + path, { agent, headers }, r => { r.resume(); r.on('end', () => ok(Number(r.headers['x-total-count'] ?? 0))); r.on('error', () => ok(0)); }); q.on('error', () => ok(0)); q.end(); });
 const warm = async () => {
   for (let off = 0; ; off += 500) { const total = await get(`/api/tickets?limit=500&offset=${off}`); if (!total || off + 500 >= total) break; }
-  await Promise.all(['/api/lanes', '/api/next', '/api/runs?limit=200', '/api/stats', '/api/meters', '/api/cells', '/api/questions?state=open&limit=1000', ...cards.map(id => `/api/tickets/${id}`)].map(get));
+  await Promise.all(['/api/throughput', '/api/notes', '/api/statuses', '/api/integrations', '/api/roles', '/api/lanes', '/api/next', '/api/runs?limit=200', '/api/stats', '/api/meters', '/api/cells', '/api/questions?state=open&limit=1000', ...cards.map(id => `/api/tickets/${id}`)].map(get));
 };
 await warm();
 await new Promise(r => setTimeout(r, 1500));
@@ -26,8 +26,10 @@ const samples = [];
 
 const call = (route, method, path, body) => new Promise(ok => {
   const start = performance.now();
-  const done = r => { samples.push([route, Math.round(start - t0), Math.round((performance.now() - start) * 10) / 10]); ok(r); };
+  let by = '';
+  const done = r => { samples.push([route, Math.round(start - t0), Math.round((performance.now() - start) * 10) / 10, by]); ok(r); };
   const q = request(base + path, { agent, method, headers }, r => {
+    by = r.headers['x-read-by'] ?? '';
     r.resume();
     r.on('end', () => done(Number(r.headers['x-total-count'] ?? 0)));
     r.on('error', () => done(0));
@@ -51,6 +53,13 @@ every(3000, async () => {
     call('GET /api/stats', 'GET', '/api/stats'), call('GET /api/questions (open)', 'GET', '/api/questions?state=open&limit=1000'),
     call('GET /api/meters', 'GET', '/api/meters'), call('GET /api/cells', 'GET', '/api/cells'), call('GET /api/runs (50)', 'GET', '/api/runs?limit=50&offset=50')]);
 }, 450);
+// The other reads the window makes (the settings and detail pages, the menu bar): each on its own clock, so a route the window reads
+// at 4 or more jobs is timed here and not only the lists.
+const EXTRA = [['GET /api/config', '/api/config'], ['GET /api/lessons', '/api/lessons'], ['GET /api/metrics', '/api/metrics'], ['GET /api/throughput', '/api/throughput'],
+  ['GET /api/notes', '/api/notes'], ['GET /api/statuses', '/api/statuses'], ['GET /api/integrations', '/api/integrations'], ['GET /api/roles', '/api/roles'], ['GET /api/alive', '/api/alive'],
+  ['GET /api/tickets (open)', '/api/tickets?state=open&limit=100'], ['GET /api/runs/:id', '/api/runs/K-1-1%231'], ['GET /api/streams/:id/layout', '/api/streams/OF-System/layout']];
+EXTRA.forEach(([route, path], i) => every(2500, () => call(route, 'GET', path), 100 + i * 37));
+every(3000, () => Promise.all(cards.slice(0, 8).map(id => call('GET /api/tickets/:id/why', 'GET', `/api/tickets/${id}/why`))), 900);
 every(3000, () => Promise.all(cards.map(id => call('GET /api/tickets/:id', 'GET', `/api/tickets/${id}`))), 1250);
 // A ticket the window has not read before (the app opens any card of the board, not only the few it keeps): each read is of an id
 // no earlier read named, so the front process holds no answer for it and the read must be answered with no pass of the board.

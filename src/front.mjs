@@ -56,7 +56,7 @@ const SILENT_MS = 30_000;
 const OPEN = /^\/api\/(version|blobs\/[^/]+|notes\/pictures\/[^/]+\/[^/]+)$/;
 const HOP = new Set(['connection', 'keep-alive', 'transfer-encoding', 'upgrade', 'proxy-connection', 'te', 'trailer']);
 // The reads the window makes first, kept from the start so its first read of each is ready data too, never a pass of the engine.
-const SEEDS = ['/api/lanes', '/api/next', '/api/stats', '/api/runs?limit=200', '/api/questions?state=open&limit=1000', '/api/tickets?limit=500&offset=0'];
+const SEEDS = ['/api/throughput', '/api/lanes', '/api/next', '/api/stats', '/api/runs?limit=200', '/api/questions?state=open&limit=1000', '/api/tickets?limit=500&offset=0'];
 // The sums of the window (stats, cells, next, lanes, questions, runs) are kept in the front's own thread too: the reader threads work them out, and
 // the front sends a copy no older than SUM_STALE_MS (and no older than the last save it passed on) from memory, so a read never waits behind the
 // 170 to 270 ms a sum takes on a reader thread's loop, or behind any other work that thread or the engine holds. It asks the reader for a newer one
@@ -79,6 +79,10 @@ const METER_WARM_MS = 500;
 // longer quiet time found them cold and waited for the reader's first pass (2.2 s live for cells and meters, 2026-12-31). While no window reads them they are
 // asked of the reader every SUM_IDLE_MS (inside the holds above), not every SUM_FRESH_MS.
 const ALWAYS_WARM = ['/api/cells', '/api/meters', '/api/stats', '/api/next', '/api/lanes'], SUM_IDLE_MS = 4000;
+// The reads that only the engine can answer (it runs a tool, asks the tracker or the release feed): the front keeps the engine's last answer to each and sends
+// it at once while it is no older than ENGINE_HOLD_MS, asking the engine for a newer one in the background once it is ENGINE_FRESH_MS old. The window then
+// never waits on the engine's busy thread for them (integrations: 100 ms at 8 jobs, the others 10 to 250 ms live).
+const ENGINE_KEPT = /^\/api\/(integrations|roles|statuses|notes|phone)$/, ENGINE_HOLD_MS = 60_000, ENGINE_FRESH_MS = 5000, MAX_ENGINE_KEPT = 16;
 const MAX_KEPT = 24, KEEP_UNUSED_MS = 10 * 60_000;
 
 const clean = h => Object.fromEntries(Object.entries(h).filter(([k]) => !HOP.has(k) && k !== 'content-length'));
@@ -88,6 +92,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
   const waiting = new Map(); // key -> callbacks of reads that wait for a newer ready answer
   const heldTickets = new Map(), savedBy = new Map(); // a read of one ticket, by its address; the change of the newest save passed on for each ticket or outcome
   const sumKept = new Map(), sumAsking = new Set(); // address -> { at, change, status, headers, body }; addresses being asked of the reader
+  const engineKept = new Map(), engineAsking = new Set(); // address -> { at, status, headers, body }; addresses being asked of the engine
   const kept = new Map(); // key -> { path, status, headers, body, change, used } (ready answers, swapped in whole)
   let helper = null, saved = 0, ownSaved = 0, root = null, away = 0, lastFail = 0; // away: since when the engine has not answered (0: it answers)
   // The ticket reader (src/front-ticket.mjs): a thread of its own that answers a read of one ticket from the database alone.
@@ -416,6 +421,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
         // The ticket list through a proxy: the reader thread (the front's copy was made for a read with no proxy, and its headers are that read's).
         // A read with no proxy keeps the front's ready copy: a page the front does not hold yet is kept from the engine, never worked out by the reader each time.
         if (req.method === 'GET' && owner && p === '/api/tickets' && proxied && slots.some(x => x.up)) return void viaReader(req, res, later, 'reader');
+        if (req.method === 'GET' && owner && !proxied && !req.headers.origin && ENGINE_KEPT.test(p)) return void engineCopy(req, res);
         if (req.method === 'GET' && owner && !proxied && (KEPT.test(p) || one)) return void keptRead(req, res, req.url, one);
         if (req.method !== 'GET' && req.method !== 'HEAD') {
           // The engine is away: a save gets the answer at once, so the window can hold it and send it again.
@@ -433,6 +439,45 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
       pass(req, res);
     } catch (e) { log('front', e); if (!res.headersSent) refuse(res, 500, 'internal error'); }
   });
+  // The engine's last answer to a read only it can answer, sent from memory; an older one is asked of the engine again, never waited for.
+  function engineCopy(req, res) {
+    const key = req.url, e = engineKept.get(key), age = e ? Date.now() - e.at : Infinity;
+    const ask = answer => {
+      if (engineAsking.has(key)) return answer?.(null);
+      engineAsking.add(key);
+      const headers = Object.fromEntries(Object.entries(req.headers).filter(([k]) => !HOP.has(k)));
+      const up = request({ socketPath: socket, path: key, method: 'GET', headers }, a => {
+        const parts = [];
+        a.on('data', c => parts.push(c));
+        a.on('error', () => { engineAsking.delete(key); answer?.(null); });
+        a.on('end', () => {
+          engineAsking.delete(key); away = 0;
+          const body = Buffer.concat(parts), out = Object.fromEntries(Object.entries(a.headers).filter(([k]) => !HOP.has(k)));
+          const got = { at: Date.now(), status: a.statusCode, headers: out, body };
+          if (a.statusCode === 200) { if (engineKept.size >= MAX_ENGINE_KEPT && !engineKept.has(key)) engineKept.delete(engineKept.keys().next().value); engineKept.set(key, got); }
+          answer?.(got);
+        });
+      });
+      up.on('error', e2 => { engineAsking.delete(key); failed(e2); answer?.(null); });
+      up.setTimeout(silentMs, () => up.destroy(new Error('engine silent')));
+      up.end();
+    };
+    if (e && age <= ENGINE_HOLD_MS) {
+      if (age > ENGINE_FRESH_MS) ask();
+      res.writeHead(200, { ...e.headers, 'content-length': e.body.length, 'x-answered-by': 'front', 'x-read-by': 'kept', ...awayHeaders() });
+      return void res.end(e.body);
+    }
+    if (down()) return refuseAway(res, req);
+    // No copy yet: this read waits for the engine, as it did, and is the copy of the next. A read that finds the engine already asked passes on to it.
+    if (engineAsking.has(key)) return pass(req, res);
+    let gone = false; res.on('close', () => { gone = true; });
+    ask(got => {
+      if (gone || res.destroyed) return;
+      if (!got) return refuseAway(res, req);
+      res.writeHead(got.status, { ...got.headers, 'content-length': got.body.length, 'x-read-by': 'engine', ...awayHeaders() });
+      res.end(got.body);
+    });
+  }
   // A kept read (a list, or a ticket when the reader thread is not up or did not answer): the last ready answer, or the engine's.
   function keptRead(req, res, key, one) {
     const k = kept.get(key);
