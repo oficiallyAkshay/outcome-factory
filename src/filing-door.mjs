@@ -4,7 +4,8 @@
 // write: a plan that fails writes nothing and returns each fault. A plan that passes is written through fileChild (src/child.mjs),
 // each write under a key made from the plan's key, so the same plan sent again files nothing twice, and a write that fails part way
 // is finished, with no copy, by the next run of the same plan. A plan with `into` (an open outcome's id) in place of `outcome` adds its
-// tickets to that outcome under the same rules: the outcome's Chat tab files through it (src/chat.mjs).
+// tickets to that outcome under the same rules: the outcome's Chat tab files through it (src/chat.mjs). The new proofs of a plan a
+// session files are judged and read once before any write (src/filing-read.mjs).
 import { shownOf } from './lanes.mjs';
 import { browserFaults, withBrowser } from './browser-field.mjs';
 import { createHash } from 'node:crypto';
@@ -17,6 +18,7 @@ import { coverFaults, writeProofs, writeReasons } from './proof-write.mjs';
 import { privateWords, screenText } from './screen.mjs';
 import { attachmentRefusal } from './attachment-refusal.mjs';
 import { placePlan, bucketOf } from './filing-place.mjs';
+import { newProofs, proofRules, readProofs } from './filing-read.mjs';
 import { misplacedTickets, misplacedText } from './line-fit.mjs';
 import { ended, isGate, isOutcome, isOpenOutcome, holdsAsBlocker } from './board-facts.mjs';
 
@@ -142,8 +144,9 @@ function order(tickets, fault) {
 //    closed one there are named in a note.
 //  - repos, labels, team: as the filing check reads them. screen: the config's screen rules. machines: the config's filing.machines,
 //    the machines a typed proof may be read on (src/proof-write.mjs).
+//  - session: a session files this plan, so its new proofs also meet the rules of src/filing-read.mjs.
 // Returns { key, ok, faults, notes, shaped, order }.
-export function checkPlan(db, plan, { streamsFor = () => () => null, inStream = () => [], repos = [], labels = null, team = null, screen = {}, parentJob = 'review', defaultJob = 'build', machines, repoInfo, home: fixHome = null, streams = [], browserApps = [] } = {}) {
+export function checkPlan(db, plan, { streamsFor = () => () => null, inStream = () => [], repos = [], labels = null, team = null, screen = {}, parentJob = 'review', defaultJob = 'build', machines, repoInfo, home: fixHome = null, streams = [], browserApps = [], session = false } = {}) {
   const key = planKey(plan), p = shapePlan(plan), extra = [];
   const fault = (ticket, rule, text) => extra.push({ ticket, rule, text });
   const round = roundOf(db, p.parent, parentJob), moved = round ? [{ ticket: PLAN_OUTCOME, rule: 'parent', text: `the parent ${p.parent} is a work ticket: the outcome is filed under its outcome ${round}` }] : [];
@@ -228,7 +231,9 @@ export function checkPlan(db, plan, { streamsFor = () => () => null, inStream = 
   // A plan ticket that waits on an open ticket under another outcome is refused: the outcomes link instead (src/ring.mjs crossingOf).
   const every = [...db.tickets().filter(x => x.id !== outcome.id), outcome, ...tickets], crossing = (w, b) => crossingOf(every, w, b, x => x.id === outcome.id);
   // Into an open outcome: its own filing faults are not this plan's, so only the faults of the plan's tickets count.
-  const all = checkFiling(outcome, home ? [...db.children(home.id), ...tickets] : tickets, { streamOf, repos, labels, team, crossing, home: fixHome, board: every,
+  // What the outcome waits for already: a ticket of the plan that names one of these is told to drop it.
+  const waits = new Set(home ? home.blockers ?? [] : p.fates.filter(f => f.fate === 'blocks').map(f => f.outcome));
+  const all = checkFiling(outcome, home ? [...db.children(home.id), ...tickets] : tickets, { streamOf, repos, labels, team, crossing, waits, home: fixHome, board: every,
     rows: scheduled ? p.proofs.map(x => ({ line: x.line, proof: x.proof })) : [] });
   const mine = new Set(tickets.map(t => t.id));
   const checked = home ? { faults: all.faults.filter(f => mine.has(f.ticket)), notes: all.notes.filter(n => mine.has(n.ticket)) } : all;
@@ -255,8 +260,10 @@ export function checkPlan(db, plan, { streamsFor = () => () => null, inStream = 
     const hits = screenText(Object.fromEntries([...(home ? [] : [['outcome', `${p.title}\n${p.body}`]]), ...p.tickets.map(t => [planId(t.key), `${t.title}\n${t.body}`])]), privateWords(screen));
     for (const h of hits.flatMap(s => s.lines)) fault(h.path === 'outcome' ? PLAN_OUTCOME : h.path, 'screen', 'holds a word of the private word list');
   }
+  const rules = session ? proofRules(newProofs(db, key, p)) : { faults: [], notes: [] };
+  for (const f of rules.faults) fault(PLAN_OUTCOME, 'proof', f);
   const faults = [...checked.faults, ...extra];
-  return { key, ok: !faults.length, faults, notes: [...moved, ...checked.notes, ...seen], shaped: p, order: ordered };
+  return { key, ok: !faults.length, faults, notes: [...moved, ...checked.notes, ...seen, ...rules.notes.map(text => ({ ticket: PLAN_OUTCOME, rule: 'proof', text }))], shaped: p, order: ordered };
 }
 
 // The receipt: each row of the plan as done or not done, each ticket's id, the outcome's team, and what the first ticket waits on.
@@ -277,12 +284,19 @@ function receipt(key, p, got, error = null, db = null) {
     first: first ? { key: first.key, id: id(first.key), waitsOn: waitsOn(first) } : null, ...(error ? { error } : {}) };
 }
 
-// File a plan: the check first (a fault writes nothing), then the outcome, its tickets in blocker order, and the fates. A tracker
+// File a plan: the check first (a fault writes nothing; a session's plan then has its new proofs read once, by ctx.read), then the outcome, its tickets in blocker order, and the fates. A tracker
 // error part way returns the receipt so far with `error`; the same plan sent again finishes it.
 // Returns { status: 'refused' | 'filed' | 'partial', faults, notes, receipt }.
 export async function fileFiling(db, adapters, plan, ctx = {}) {
   const tracker = adapters.tracker;
-  const c = checkPlan(db, plan, { ...ctx, parentJob: ctx.parentJob ?? tracker?.parentJob ?? 'review', defaultJob: tracker?.defaultJob ?? 'build' });
+  const check = () => checkPlan(db, plan, { ...ctx, parentJob: ctx.parentJob ?? tracker?.parentJob ?? 'review', defaultJob: tracker?.defaultJob ?? 'build' });
+  let c = check();
+  if (c.ok && ctx.session && ctx.read) {
+    const read = await readProofs(newProofs(db, c.key, c.shaped), ctx.read, { limit: ctx.readLimit });
+    if (read.read) c = check(); // the board may have moved while the proofs were read
+    const of = (rule, list) => list.map(text => ({ ticket: PLAN_OUTCOME, rule, text }));
+    c = { ...c, ok: c.ok && !read.faults.length, faults: [...c.faults, ...of('proof-read', read.faults)], notes: [...c.notes, ...of('proof-read', read.notes)] };
+  }
   const got = { outcome: null, tickets: new Map(), fates: new Set(), priority: new Map() };
   if (!c.ok) return { status: 'refused', faults: c.faults, notes: c.notes, receipt: receipt(c.key, c.shaped, got) };
   const p = c.shaped, K = `filing:${c.key}`;

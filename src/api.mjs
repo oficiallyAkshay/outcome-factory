@@ -75,7 +75,8 @@ import { lockOn, ticketsUnder } from './proof-look.mjs';
 import { removeLineProof } from './proof-remove.mjs';
 import { trialProof } from './proof-trial.mjs';
 import { picksOf, pickKey } from './proof-pick.mjs';
-import { checkPlan, checkNow, readPress } from './proof-read.mjs';
+import { checkPlan, checkNow, readPress, codeRead } from './proof-read.mjs';
+import { syncCheckouts } from './repo-sync.mjs';
 import { openPress, answered, frontSent, lostPress, markQueued, endPress as endCheckPress } from './check-presses.mjs';
 import { checkFiling, watchingText, WATCHING } from './filing-check.mjs';
 import { setCounts, putSlots, rowsOf, inForce, usedCounts } from './slot-counts.mjs';
@@ -467,6 +468,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
   const noBuildFiles = async req => {
     const c = await caller(req).catch(() => null), why = c && buildRefusal(db, c.run, tracker?.parentJob ?? outcomeJob, designApps());
     if (why) throw httpError(403, why);
+    return c;
   };
   // The owner's own writes (an answer, a note) are stored as source ui: a build session may not make them (run id from caller()).
   const needRun = () => { if (!commandRun || (commandRun.on && !commandRun.on())) throw httpError(501, 'this engine runs no commands: the command cards are off'); };
@@ -763,9 +765,11 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     watcher.layout(id);
     return out;
   };
+  // The one code read of a new proof at filing (src/filing-read.mjs): the reader of a scheduled check, stopped at the filing's limit.
+  const filingRead = (p, { limit }) => codeRead(p, { sync: syncCheckouts, ctx: { slug: n => repos?.[n]?.github, checkouts: Object.values(repos ?? {}).map(r => r?.path).filter(Boolean), commandTimeout: limit, ...proofCtx } });
   // The one ticket door (src/filing-door.mjs), for POST /api/filing and the Chat tab alike: the plan is checked against the board as
   // it would be filed, before any write.
-  const door = async plan => {
+  const door = async (plan, { session = false } = {}) => {
     if (!tracker?.create) throw httpError(409, 'this engine has no tracker to file in');
     const byId = new Map([...L.lanes, ...L.pools].map(l => [l.id, l])), parentJob = tracker.parentJob ?? outcomeJob ?? REVIEW_JOB;
     const all = db.tickets(), B = board(db, L, all), keys = Object.keys(repos ?? {});
@@ -784,7 +788,8 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     let read = { team: team ?? null, labels: null };
     try { if (tracker.labels) read = await tracker.labels(team); }
     catch (e) { throw httpError(502, `the tracker did not answer: ${String(e.message ?? e).slice(0, 160)}`); }
-    return fileFiling(db, { tracker, repos: keys, home: rules.filing?.alarms?.under ?? null }, plan, { streamsFor, inStream, parentJob, streams: [...L.lanes, ...L.pools].filter(l => !l.catchAll).map(l => ({ id: l.id, mode: modeOf(l) })), home: rules.filing?.alarms?.under ?? null, repos: keys, labels: read.labels, team: read.team, teamFrom: team, screen: rules.screen, machines: withEngine(rules.filing?.machines), repoInfo: repos ?? undefined, browserApps });
+    return fileFiling(db, { tracker, repos: keys, home: rules.filing?.alarms?.under ?? null }, plan, { streamsFor, inStream, parentJob, streams: [...L.lanes, ...L.pools].filter(l => !l.catchAll).map(l => ({ id: l.id, mode: modeOf(l) })), home: rules.filing?.alarms?.under ?? null, repos: keys, labels: read.labels, team: read.team, teamFrom: team, screen: rules.screen, machines: withEngine(rules.filing?.machines), repoInfo: repos ?? undefined, browserApps,
+      session, ...(session && { read: filingRead }) });
   };
   // The ticket and Done-when line a proof route names (its number or key); 404 when either is missing.
   const lineOf = ({ id, line }) => {
@@ -1641,8 +1646,9 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     // same plan sent again finishes it.
     { method: 'POST', path: '/api/filing', handler: async ({ req, res }) => {
       const plan = await body(req);
-      await noBuildFiles(req);
-      const r = await door(plan);
+      // A session's plan: no run of the engine sent it (an agent of a run, or a job that files the plan of one, src/remote-door.mjs).
+      const run = await noBuildFiles(req);
+      const r = await door(plan, { session: !run && !req.headers['x-of-engine-plan'] });
       json(res, r.status === 'refused' ? 422 : r.status === 'partial' ? 502 : 200, { ok: r.status === 'filed', status: r.status, faults: r.faults, notes: r.notes, receipt: r.receipt });
     } },
     { method: 'PUT', path: '/api/lanes', handler: async ({ req, res }) => {

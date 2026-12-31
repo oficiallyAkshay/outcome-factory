@@ -96,9 +96,10 @@ export function ticketFaults(c, { repos = null, lines = 0, stated = false } = {}
 //  - childrenOf(id): the tickets under an outcome, for a fold-in.
 //  - crossing(waiter, blocker): the outcome link to use in place of a link between tickets of two outcomes, or null (src/ring.mjs crossingOf).
 //  - home: the fix outcome (config filing.alarms.under), which never takes an outcome link: a fault with it at an end says so.
+//  - waits: the outcomes this one already waits for, so a ticket that names one is told to drop it and not to link again.
 //  - board: every ticket of the board ({ id, parent, blockers, stage }), for the waits of the outcome on work outside it.
 //  - rows: the outcome's stored lines ({ line, state, proof }), so a watched line (watchedLine) needs no session ticket.
-export function checkFiling(outcome, tickets, { streamOf = () => null, repos = [], labels = null, team = null, beside = [], childrenOf = () => [], crossing = () => null, home: fixHome = null, board = [], rows = [] } = {}) {
+export function checkFiling(outcome, tickets, { streamOf = () => null, repos = [], labels = null, team = null, beside = [], childrenOf = () => [], crossing = () => null, home: fixHome = null, board = [], rows = [], waits = new Set() } = {}) {
   const faults = [], notes = [];
   const fault = (ticket, rule, text, line) => faults.push({ ticket, rule, text, ...(line ? { line } : {}) });
   const off = new Set();
@@ -125,7 +126,8 @@ export function checkFiling(outcome, tickets, { streamOf = () => null, repos = [
   const topOf = id => { let x = byId.get(id); for (let n = 0; x?.parent && byId.has(x.parent) && n < 50; n++) x = byId.get(x.parent); return x; };
   for (const c of [outcome, ...live]) for (const b of c.blockers ?? []) {
     const link = crossing(c.id, b);
-    if (link) fault(c.id, 'crossing', `waits on ${b}, which sits under another outcome: ${crossingAdvice(link, fixHome)}`);
+    if (link) fault(c.id, 'crossing', c !== outcome && waits.has(b) ? `waits on ${b}, which its outcome already waits for: the outcome's wait holds this ticket too, so remove ${b} from the ticket's blockers`
+      : `waits on ${b}, which sits under another outcome: ${crossingAdvice(link, fixHome)}`);
     const ring = ringThrough(every, c.id, b);
     const key = ring && [...ring.outcomes].sort().join(' ');
     if (ring && !rings.has(key)) { rings.add(key); fault(c.id, 'ring', `waits on ${b}, and ${ringWords(ring.outcomes)}: none of them can ever start until one link is taken off`); }
