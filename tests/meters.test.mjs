@@ -168,8 +168,26 @@ test('a streaming source: one command gives a new reading with each line, stops 
 test('the other machine: its name, disk, hot or cool and longer loads are carried when its source gives them, and a wrong one is left out', async () => {
   const read = async more => (await fake({ config: { remote: { command: ['far'] } }, outputs: { far: JSON.stringify({ cores: 10, load: 1, memory: { total: 2, free: 1 }, ...more }) } }).meters.read()).remote;
   const full = await read({ name: 'Build machine', load5: 2, load15: 3, disk: { total: 100, free: 40, mount: '/private' }, thermal: 'hot' });
-  assert.deepEqual([full.name, full.load, full.disk, full.thermal], ['Build machine', { one: 1, five: 2, fifteen: 3 }, { total: 100, free: 40 }, { state: 'hot' }]);
+  assert.deepEqual([full.name, full.load, full.disk, full.thermal.state], ['Build machine', { one: 1, five: 2, fifteen: 3 }, { total: 100, free: 40 }, 'hot']);
   const wrong = await read({ name: 'a@b', disk: { total: 0, free: 0 }, thermal: 'warm', load5: 'x' });
   for (const k of ['name', 'disk', 'thermal']) assert.ok(!(k in wrong), k);
   assert.deepEqual(wrong.load, { one: 1 });
+});
+
+test('the other machine: since when it is hot or cool, exact once a change was seen, whoever reads the meter', async () => {
+  let word = 'cool', ok = true;
+  const far = () => { if (!ok) throw new Error('down'); return JSON.stringify({ cores: 10, load: 1, memory: { total: 2, free: 1 }, thermal: word }); };
+  const { meters, clock } = fake({ config: { remote: { command: ['far'] } }, outputs: { far } });
+  const start = clock.t, next = async (ms, read = async () => (await meters.read()).remote) => { clock.t += ms; await read(); await new Promise(r => setImmediate(r)); return (await read()).thermal; };
+  assert.deepEqual((await meters.read()).remote.thermal, { state: 'cool', since: start, exact: false }, 'the first look: at least since now');
+  assert.deepEqual(await next(16_000, () => meters.remote()), { state: 'cool', since: start, exact: false }, 'the guard of the remote slots keeps the watch too');
+  word = 'hot';
+  const hot = clock.t + 16_000;
+  assert.deepEqual(await next(16_000), { state: 'hot', since: hot, exact: true }, 'a change that was seen');
+  assert.deepEqual(await next(16_000), { state: 'hot', since: hot, exact: true });
+  ok = false;
+  assert.deepEqual(await next(16_000), { state: 'hot', since: hot, exact: true }, 'an old reading keeps its time');
+  ok = true;
+  const back = clock.t + 200_000;
+  assert.deepEqual(await next(200_000), { state: 'hot', since: back, exact: false }, 'after a gap a change may have been missed');
 });
