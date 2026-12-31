@@ -7,10 +7,10 @@ const PREFIX = 'engine:runaway-rows:';
 export function runawayPass(db, limit = RUNAWAY_ROWS) {
   const over = db.entryRunaways(limit), keys = new Set();
   for (const { ticket, kind } of over) {
-    const key = `${PREFIX}${ticket}:${kind}`; keys.add(key);
+    const key = `engine:runaway-rows:${ticket}:${kind}`; keys.add(key);
     const text = `${ticket} holds more than ${limit} rows of the kind "${kind}": something keeps writing them`;
     if (db.alarms().some(a => a.key === key && a.text === text && a.count > 0)) continue;
-    db.alarm({ key, ticket, text });
+    db.alarm({ key: `engine:runaway-rows:${ticket}:${kind}`, ticket, text });
   }
   for (const a of db.alarms()) if (a.key.startsWith(PREFIX) && a.count > 0 && !keys.has(a.key)) db.clearAlarm(a.key);
   return over.length;
