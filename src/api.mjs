@@ -555,23 +555,23 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
   const placeCtx = held => {
     const change = db.meta('change'), paused = isPaused(), at = Date.now();
     placeStale = false;
-    if (held && placeMemo && placeMemo.change !== change && placeMemo.paused === paused && placeMemo.L === L && at - placeMemo.at < held.maxAge && Number(placeMemo.change) >= held.saved) { placeStale = true; return placeMemo.ctx; }
+    if (held && placeMemo && placeMemo.change !== change && placeMemo.paused === paused && placeMemo.L === L && at - (placeMemo.seen ?? placeMemo.at) < held.maxAge && Number(placeMemo.change) >= held.saved) { placeStale = true; return placeMemo.ctx; }
     if (placeMemo && placeMemo.paused === paused && placeMemo.L === L && at - placeMemo.at < MEMO_MS) {
       if (placeMemo.q !== db.kv(HERE_QUEUE)) placeMemo = linePatched(placeMemo);
-      if (placeMemo.change === change) return placeMemo.ctx;
+      if (placeMemo.change === change) { placeMemo.seen = at; return placeMemo.ctx; } // it was the board as it is now at this moment: its age for a held read counts from here, not from its build
       if (actsOnly(placeMemo, change)) {
         const { list, pages, ...was } = placeMemo.ctx, now = nowOf(db, labelOf), same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
         // A page of the list keeps its bytes when no row on it shows a new act: one act changes one page, not the seven of the board.
         const moved = [], rows = list?.map((r, i) => (same(r.now, now.get(r.id)) ? r : (moved.push(i), { ...r, now: now.get(r.id) ?? null })));
         const kept = pages && new Map([...pages].filter(([k]) => { const [o, n] = k.split(':').map(Number); return !moved.some(i => i >= o && i < o + n); }));
         const ctx = { ...was, now, ...(list && { list: rows }), ...(kept && { pages: kept }) };
-        placeMemo = { ...placeMemo, change, ctx };
+        placeMemo = { ...placeMemo, change, ctx, seen: at };
         return ctx;
       }
     }
     const all = db.tickets();
     const ctx = { all, byId: new Map(all.map(t => [t.id, t])), B: board(db, L, all), isHead: headTest(), why: explainer(store, L, { paused, all, seat, remote: facts().remote ?? null }), now: nowOf(db, labelOf), filed: db.filedOutcomes(), stops: db.stops(), here: hereLines(db) };
-    if (placeMemo?.ctx.list) lastList = { change: placeMemo.change, paused: placeMemo.paused, L: placeMemo.L, at: placeMemo.at, ctx: { all: placeMemo.ctx.list, list: placeMemo.ctx.list, pages: placeMemo.ctx.pages } };
+    if (placeMemo?.ctx.list) lastList = { change: placeMemo.change, paused: placeMemo.paused, L: placeMemo.L, at: placeMemo.seen ?? placeMemo.at, ctx: { all: placeMemo.ctx.list, list: placeMemo.ctx.list, pages: placeMemo.ctx.pages } };
     placeMemo = { change, paused, L, at, q: db.kv(HERE_QUEUE), ctx, runs: new Map(db.openRuns().map(r => [r.id, runSig(r)])), steps: stepSig(), entries: listEntries() };
     return ctx;
   };

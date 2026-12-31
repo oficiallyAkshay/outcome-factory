@@ -41,6 +41,11 @@ test('the API gives a page from the list it holds, and names the change that lis
     const behindSave = await call({ socketPath: socket }, '/api/tickets?limit=50&offset=0', { ...auth, 'x-held-ok': '5000', 'x-saved': String(db.meta('change')) });
     assert.match(behindSave.body, /renamed again/, 'a list older than the newest save is never sent');
     assert.equal(behindSave.headers['x-sum-stale'], undefined);
+    // A quiet board: the list was built longer ago than the hold, but the board had not moved when it was last looked at, so it is that young.
+    await wait(400); api.placeCtx();
+    db.upsertTicket({ id: 'L-1', source: 't', title: 'list one, renamed', job: 'build' });
+    const quiet = await call({ socketPath: socket }, '/api/tickets?limit=50&offset=0', { ...auth, 'x-held-ok': '300', 'x-saved': '0' });
+    assert.doesNotMatch(quiet.body, /list one, renamed/);
     // Another read that needs the board makes a new memo with no list: a page is still cut from the list as it was, never from a new build.
     db.upsertTicket({ id: 'L-0', source: 't', title: 'list zero, a third name', job: 'build' });
     api.placeCtx();
