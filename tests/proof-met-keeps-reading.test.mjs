@@ -37,9 +37,9 @@ async function world() {
   const srv = createApi(db, { tracker: adapters.tracker }).listen(0, '127.0.0.1');
   await new Promise(r => srv.once('listening', r));
   const pass = async (n = 3) => { for (let i = 0; i < n; i++) { await c.tick(); await c.settle(); } clock.now += 6 * MIN; };
-  return { db, clock, calls, file, pass, srv, base: `http://127.0.0.1:${srv.address().port}` };
+  return { db, clock, calls, file, pass, srv, c, base: `http://127.0.0.1:${srv.address().port}` };
 }
-const values = (db, line) => db.checkIns('G', line).map(c => c.value);
+const values = (db, line) => db.checkIns('G', line).filter(c => c.value != null).map(c => c.value);
 
 test('a met clock line is read again and stays met on a miss, files nothing, and its new check-ins reach the API', async t => {
   const w = await world();
@@ -80,4 +80,20 @@ test('a met line whose source an agent reads is not read again', async t => {
   for (let i = 0; i < 3; i++) { await w.pass(); w.clock.now += 61 * MIN; }
   assert.equal(values(w.db, 2).length, reads);
   assert.equal(w.calls.length, runs, 'no agent run is spent');
+});
+
+test('a paused work stream skips the re-reading of a met line, and it resumes with the stream', async t => {
+  const w = await world();
+  t.after(() => w.srv.close());
+  await w.pass(); await w.pass(); await w.pass();
+  assert.equal(w.db.lines('G')[0].state, 'met');
+  w.c.configure({ lanes: [{ id: 'main', catchAll: true, slots: 0, mode: 'live' }], slots: 0 });
+  const before = values(w.db, 1).length;
+  writeFileSync(w.file, '3');
+  await w.pass(); await w.pass(); await w.pass();
+  assert.equal(values(w.db, 1).length, before, 'a stream with no slot reads nothing');
+  w.c.configure({ lanes: [{ id: 'main', catchAll: true, slots: 2, mode: 'live' }], slots: 2 });
+  await w.pass(); await w.pass(); await w.pass();
+  assert.ok(values(w.db, 1).length > before, 'the reading goes on when the stream runs again');
+  assert.equal(w.db.lines('G')[0].state, 'met');
 });
