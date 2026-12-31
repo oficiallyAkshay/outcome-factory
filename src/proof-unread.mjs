@@ -56,6 +56,13 @@ export function unreadRun(ins) {
   return n ? { cause: cause ?? 'source-pending', n, last, first } : null;
 }
 
+// Why the proof line l has now gives no number: the words of its newest reading, or null when that reading gave a value.
+export function noNumber(l, ins) {
+  const last = readOf(ownReads(l, ins)).at(-1);
+  if (!last) return 'no check-in yet';
+  return unreadOf(last) || last.value == null ? String(last.reason ?? (typeof last.unread === 'string' ? last.unread : 'its last reading gave no value')).slice(0, 500) : null;
+}
+
 // A proof's clock period in ms, or null (an event proof): the same reading of the trigger as src/proof-schedule.mjs triggerOf, which
 // imports this file, so it is read here.
 const UNIT = { minute: 60_000, hour: 3_600_000, day: DAY };

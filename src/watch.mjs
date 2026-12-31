@@ -59,6 +59,10 @@ export function shapeFaults(r, count = Infinity, lines = [], { machines } = {}) 
     if (typeof l.method !== 'string' || !l.method.trim()) out.push(`${at} waits with no "method": how you measured, so the next look counts the same way`);
     if (l.wakeOn !== undefined && !wakeOk(l.wakeOn)) out.push(`${at} has a "wakeOn" that is not {"events":["<event type>"],"ticket":"<id>"} (ticket optional)`);
   }
+  // The minutes until the run that should bring the number of a proof line with none (src/gap-lines.mjs).
+  if (r.gapNext !== undefined && !Array.isArray(r.gapNext)) out.push('"gapNext" is not a list of {"line","next","why"}');
+  else for (const [i, g] of (r.gapNext ?? []).entries()) if (!(Number.isInteger(g?.line) && Number.isFinite(g.next) && g.next > 0 && typeof g.why === 'string' && g.why.trim()))
+    out.push(`"gapNext" entry ${i + 1} is not {"line":<number>,"next":<minutes until the run that gives the number, above 0>,"why":"<what runs then>"}`);
   // A line with a proof waits for its proof check: a wait on it alone is a wait.
   if (r.verdict === 'wait' && !(r.lines ?? []).some(l => l?.result === 'wait') && !lines.some(l => l.proof && l.state !== 'met')) out.push('the verdict is wait, but no line has "result": "wait"');
   return out;

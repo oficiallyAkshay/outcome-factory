@@ -53,6 +53,7 @@
  "groups":{"type":"array","description":"A watch's findings grouped by root problem (src/watch.mjs): one question and one fix ticket cover a group.","items":{"type":"object","required":["group","fingerprints"],"properties":{"group":{"type":"string","minLength":1},"title":{"type":"string"},"felt":{"type":"string"},"cause":{"type":"string"},"confidence":{"type":"string"},"fix":{"type":"string"},"fingerprints":{"type":"array","items":{"type":"string"}}}}},
  "audit":{"type":"object","description":"The completion audit of an outcome review: reviewers and checks (template/index/review.md)."},
  "newLines":{"type":"array","items":{"type":"string"},"description":"Done-when lines the completion audit adds, for findings that fit none."},
+ "gapNext":{"type":"array","items":{"type":"object","required":["line","next","why"],"properties":{"line":{"type":"integer"},"next":{"type":"number","exclusiveMinimum":0},"why":{"type":"string","minLength":1}}},"description":"An outcome review: the proof lines with no number that will get one, and the minutes until the run that gives it is due (src/gap-lines.mjs)."},
  "ties":{"type":"array","items":{"type":"object","required":["ticket","line"],"properties":{"ticket":{"type":"string"},"line":{"type":"integer"}}}},
  "question":{"type":"object"},
  "report":{"type":"object","description":"The done report of the report job (schemas/report.json); the report step checks it."},
