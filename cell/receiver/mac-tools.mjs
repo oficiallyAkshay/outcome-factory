@@ -13,7 +13,9 @@ const MINUTES = 60_000;
 const MAC_PIN = { poolshark: 'macPoolshark', spillproof: 'macSpillproof' };
 const pinOf = (list, key) => MAC_PIN[key] ? list[MAC_PIN[key]] ?? (list[key]?.commit ? list[key] : null) : list[key];
 /** The listed tools as { key, name, version }. */
-export const ownTools = list => OWN.filter(k => pinOf(list, k) && (k !== 'rust' || list.rustup?.darwin)).map(key => { const pin = pinOf(list, key); return { key, name: DIR[key] ?? key, version: String(pin.commit ?? pin.version ?? pin) }; });
+// A Mac's Pool Shark and Spillproof pin may name a major version instead of a commit: Pool Shark then follows its releases (mac-swap.mjs).
+export const followsReleases = (list, key) => { const pin = pinOf(list, key); return !!pin && pin.commit === undefined && pin.major !== undefined; };
+export const ownTools = list => OWN.filter(k => pinOf(list, k) && !(k === 'poolshark' && followsReleases(list, k)) && (k !== 'rust' || list.rustup?.darwin)).map(key => { const pin = pinOf(list, key); return { key, name: DIR[key] ?? key, version: String(pin.commit ?? pin.version ?? pin) }; });
 const folder = (root, t) => path.join(root, 'tools', t.name, t.version);
 export const installed = (root, t) => fs.existsSync(path.join(folder(root, t), '.ok'));
 

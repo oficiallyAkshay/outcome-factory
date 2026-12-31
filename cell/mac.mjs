@@ -19,7 +19,8 @@ import { looksLikeCredential } from '../src/credential-shapes.mjs';
 import { parseList } from './receiver/config-repos.mjs';
 import { connectKeys } from './receiver/keys.mjs';
 import { exec, stateFolder, writeState, REMOTE_MAX_TIMEOUT_MINUTES } from './receiver/lib.mjs';
-import { ensureTools, installed, machineReport, ownTools, toolPaths } from './receiver/mac-tools.mjs';
+import { ensureTools, followsReleases, installed, machineReport, ownTools, toolPaths } from './receiver/mac-tools.mjs';
+import { ensureRelease, readPointer, shimText } from './receiver/mac-swap.mjs';
 
 export const LABEL = 'dev.outcome-factory.cell';
 // Longer than the longest job, so a stop drains.
@@ -223,6 +224,11 @@ export function createMac({
 		try {
 			await withDrained(c, async () => {
 				const failed = await ensureTools({ root, list, run, env, node, arch, toolRepos: c.toolRepos });
+				if (followsReleases(list, 'poolshark')) {
+					// The release in use stays when it passes; else the newest release of the major is installed and checked first.
+					if (!c.toolRepos?.poolshark) failed.push('poolshark: the settings name no toolRepos.poolshark');
+					else await ensureRelease({ stateDir: p.state, repo: c.toolRepos.poolshark, major: list.macPoolshark.major, min: list.macPoolshark.min, env, run }).catch(e => failed.push(`poolshark: ${e.message}`));
+				}
 				if (failed.length) throw new Error(`the update failed and the old version stays: ${failed.join('; ')}`);
 				flip(name);
 			});
@@ -329,7 +335,14 @@ export async function serviceEnv({ root, version, env = process.env, run = exec,
 	stateFolder(p.bin);
 	for (const name of ['claude', 'gitleaks', 'chromium']) if (tools[name]) fs.symlinkSync(tools[name], path.join(p.bin, name));
 	const q = s => `'${s.replaceAll("'", "'\\''")}'`;
-	if (tools.poolshark) fs.writeFileSync(path.join(p.bin, 'poolshark'), `#!/bin/sh\nexec ${q(node)} ${q(tools.poolshark)} "$@"\n`, { mode: 0o700 });
+	const list = JSON.parse(fs.readFileSync(path.join(version, 'tools.json'), 'utf8'));
+	// A pin by major version: the shim runs the release the job service took last (poolshark-use.json), and the service rewrites it when it takes a newer one.
+	const use = followsReleases(list, 'poolshark') ? readPointer(p.state) : null;
+	if (use) {
+		const cli = fs.realpathSync(use.command[0]);
+		tools.poolshark = cli;
+		fs.writeFileSync(path.join(p.bin, 'poolshark'), shimText({ version: use.version, command: [node, cli] }), { mode: 0o700 });
+	} else if (tools.poolshark) fs.writeFileSync(path.join(p.bin, 'poolshark'), `#!/bin/sh\nexec ${q(node)} ${q(tools.poolshark)} "$@"\n`, { mode: 0o700 });
 
 	const git = [['user.name', 'Outcome Factory'], ['user.email', 'noreply@outcome-factory.invalid'], ['credential.https://github.com.helper', ''], ['credential.https://github.com.helper', '!gh auth git-credential']];
 	const out = Object.fromEntries(Object.entries(env).filter(([k]) => !/^(CELL_|OP_|ANTHROPIC_|CLAUDE_CODE_|GH_TOKEN$|GIT_)/.test(k)));
@@ -343,6 +356,7 @@ export async function serviceEnv({ root, version, env = process.env, run = exec,
 		RUSTUP_HOME: tools.rustup ?? env.RUSTUP_HOME ?? path.join(env.HOME ?? os.homedir(), '.rustup'),
 		...(tools.browsers ? { PLAYWRIGHT_BROWSERS_PATH: tools.browsers } : {}),
 		...(tools.poolshark ? { POOLSHARK_CLI: tools.poolshark } : {}),
+		...(use ? { CELL_POOLSHARK_SHIM: path.join(p.bin, 'poolshark') } : {}),
 		...(c.toolRepos?.poolshark ? { CELL_POOLSHARK_REPO: c.toolRepos.poolshark } : {}),
 		...(tools.spillproof ? { SPILLPROOF_CLI: tools.spillproof, SPILLPROOF_HOME: path.join(p.state, 'spillproof') } : {}),
 		...(c.ghTokenItem ? { GH_TOKEN: got[c.ghTokenItem] } : {}),

@@ -109,11 +109,14 @@ test('a download that fails once is tried again; pages that stay down are the re
 	assert.match(down.failed[0], /^Pool Shark could not be installed: .*releases\.atom: answered 429$/);
 });
 
-test('the tool list names the major for a Linux cell and the pinned commit for a Mac', () => {
+test('the tool list names the major for a Linux cell and a Mac, and holds no pinned Mac commit', () => {
 	const tools = toolList();
 	assert.deepEqual(tools.poolshark, { major: 0 });
+	assert.equal(tools.macPoolshark.commit, undefined);
+	assert.equal(tools.macPoolshark.major, 0);
+	assert.match(tools.macPoolshark.min, /^\d+\.\d+\.\d+$/);
 	const mac = list => ownTools(list).find(tool => tool.key === 'poolshark');
-	assert.deepEqual(mac(tools), { key: 'poolshark', name: 'poolshark', version: tools.macPoolshark.commit });
-	assert.match(tools.macPoolshark.commit, /^[0-9a-f]{40}$/);
+	assert.equal(mac(tools), undefined, 'a Mac follows the releases, it installs no commit');
+	assert.deepEqual(mac({ macPoolshark: { commit: 'abc' } }), { key: 'poolshark', name: 'poolshark', version: 'abc' });
 	assert.equal(mac({ poolshark: { major: 0 } }), undefined);
 });
