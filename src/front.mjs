@@ -101,8 +101,8 @@ const REPORT_EVERY_MS = 1000, MAX_REPORT = 200;
 const readName = p => `GET ${p.replace(/^\/api\//, '').split('/').map(x => (/[\d%A-Z]/.test(x) ? '{id}' : x)).join('/')}`.slice(0, 84);
 // The pages of the ticket list after the first: once a page of the window's size is full, the next page is kept from the start too (up to MAX_SEED_PAGES), so the
 // first read of each page after a front restart is ready data, never a pass of the engine (6,400 tickets are 13 pages of 500).
-const SEED_PAGE = /^\/api\/tickets\?limit=(\d+)&offset=(\d+)$/, MAX_SEED_PAGES = 20;
-const MAX_KEPT = 24, KEEP_UNUSED_MS = 10 * 60_000;
+const SEED_PAGE = /^\/api\/tickets\?(closed=short&)?limit=(\d+)&offset=(\d+)$/, MAX_SEED_PAGES = 20;
+const FIRST_TICKETS = 24, MAX_KEPT = 24, KEEP_UNUSED_MS = 10 * 60_000;
 
 const clean = h => Object.fromEntries(Object.entries(h).filter(([k]) => !HOP.has(k) && k !== 'content-length'));
 const same = (a, b) => { const x = Buffer.from(a), y = Buffer.from(b); return x.length === y.length && timingSafeEqual(x, y); };
@@ -119,8 +119,8 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
   // A full page of the ticket list asks for the next page to be kept too. The body is read only when the next page is not kept yet.
   const nextPage = key => {
     const m = SEED_PAGE.exec(key);
-    if (!m || (key !== SEEDS.find(x => SEED_PAGE.test(x)) && !seedPages.has(key))) return;
-    const limit = Number(m[1]), offset = Number(m[2]), next = `/api/tickets?limit=${limit}&offset=${offset + limit}`;
+    if (!m || (!SEEDS.includes(key) && !seedPages.has(key))) return;
+    const limit = Number(m[2]), offset = Number(m[3]), next = `/api/tickets?${m[1] ?? ''}limit=${limit}&offset=${offset + limit}`;
     if (!limit || seedPages.has(next) || offset / limit + 1 >= MAX_SEED_PAGES) return;
     let rows; try { rows = JSON.parse(kept.get(key).body.toString()); } catch { return; }
     if (!Array.isArray(rows) || rows.length < limit) return;
@@ -209,7 +209,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
   const startHelper = () => {
     if (!db) return;
     helper = new Worker(fileURLToPath(new URL('./front-helper.mjs', import.meta.url)), { workerData: { db, socket, token, everyMs, minGapMs, sampleMs, slowGapMs }, resourceLimits: THREAD_LIMITS });
-    helper.on('message', m => { if (m.type === 'reading') { reading(m); } else if (m.type === 'ready') { const k = kept.get(m.key) ?? (SEEDS.includes(m.key) || seedPages.has(m.key) ? { path: m.key, used: Date.now() } : null); if (k) kept.set(m.key, { ...k, status: m.status, headers: clean(m.headers), body: Buffer.from(m.body.buffer, m.body.byteOffset, m.body.byteLength), change: m.change }); nextPage(m.key); for (const f of [...(waiting.get(m.key) ?? [])]) f(); } });
+    helper.on('message', m => { if (m.type === 'reading') { reading(m); } else if (m.type === 'ready') { if (m.key === SEEDS[6]) warmFirstTickets(m.body); const k = kept.get(m.key) ?? (SEEDS.includes(m.key) || seedPages.has(m.key) ? { path: m.key, used: Date.now() } : null); if (k) kept.set(m.key, { ...k, status: m.status, headers: clean(m.headers), body: Buffer.from(m.body.buffer, m.body.byteOffset, m.body.byteLength), change: m.change }); nextPage(m.key); for (const f of [...(waiting.get(m.key) ?? [])]) f(); } });
     helper.on('error', e => log(`front helper: ${e.message}`));
     const me = helper;
     let ended;
@@ -294,11 +294,20 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
   const warmTickets = () => {
     if (closing || !slots.some(x => x.up)) return;
     const now = Date.now(); let asked = 0;
+    for (const key of firstTickets) if (ticketRead.has(key) || ticketRead.size < MAX_HELD_TICKETS) ticketRead.set(key, now - TICKET_RECENT_MS - 1); // kept warm for as long as the front runs
     for (const [key, t] of ticketRead) {
       if (now - t > TICKET_WARM_MS) { ticketRead.delete(key); continue; }
       const e = heldTickets.get(key);
       if (asked < WARM_TICKETS_PER_TICK && (!e || now - e.at > (now - t > TICKET_RECENT_MS ? TICKET_IDLE_MS : SUM_FRESH_MS))) { if (!sumAsking.has(key)) asked++; refreshSum(key, key.split('?')[0]); }
     }
+  };
+  // The tickets of the first page of the list (the newest changed) are read of the reader from the start and kept warm, so the window's first read of one
+  // is a copy in memory, never a wait for a reader thread that a board pass holds (3.6 s live at 4 or more jobs, 2026-12-31).
+  let firstTickets = [];
+  const warmFirstTickets = body => {
+    let rows; try { rows = JSON.parse(Buffer.from(body.buffer, body.byteOffset, body.byteLength).toString()); } catch { return; }
+    if (!Array.isArray(rows)) return;
+    firstTickets = rows.filter(r => typeof r?.id === 'string').slice(0, FIRST_TICKETS).map(r => `/api/tickets/${encodeURIComponent(r.id)}`);
   };
   const warmTimer = setInterval(() => { warmSums(); warmTickets(); }, SUM_FRESH_MS);
   warmTimer.unref();
