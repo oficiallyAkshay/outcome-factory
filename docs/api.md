@@ -270,6 +270,11 @@ An open outcome carries `nextReview`: `{ at, why }`, when its outcome review loo
 tickets of a proof line are closed and it is not met: the look comes 10 minutes after the last close). It is `null` while other tickets block the outcome, its work stream is off, or it is held (a stop sign, your open question). It changes
 nothing about when a review starts. It is new in API 0.23.0.
 
+Each line of an open outcome carries `nextLook`: the time in ms of the next look of its outcome review at that line, or `null`. A line whose
+tickets are all closed and that is not met has a time, never earlier than 10 minutes after its own last ticket closed; `nextReview.at` is the
+earliest of them when the look is for finished lines. A line that is met, has an open ticket, or has no look planned has `null`, and so has
+every line while the outcome is held (the cases where `nextReview` is `null`). It is new in API 0.24.0.
+
 Each check of `GET /api/tickets/:id/ci` carries `started` and `completed`: GitHub's start and end of that check as ISO 8601 text, or `null` when GitHub gives none. It is new in API 0.21.0.
 
 A clock time inside a text the engine writes for a person (`explain`, `reason`, a question, an alarm, a note) is in the time zone of the engine's machine (`TZ` when set), in 12-hour style: `12:14 PM`, with the day when it is not today or the text stands for a date: `12:14 PM on 29 Dec`. Time fields are unchanged: they stay ms since the epoch or ISO 8601. A wait that ended because its thing is gone says so in `explain`, such as `pull request merged, waiting for the engine to finish it`.

@@ -7,7 +7,7 @@ import { createController } from '../src/controller.mjs';
 import { builtins } from '../src/steps.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 import { holdReason, plan } from '../src/router.mjs';
-import { gapLines, nextReview, GAP_WAIT } from '../src/gap-lines.mjs';
+import { gapLines, nextReview, lineLooks, GAP_WAIT } from '../src/gap-lines.mjs';
 import { recordMissing, missingOf } from '../src/build-findings.mjs';
 import { shapeFaults } from '../src/watch.mjs';
 import { layoutOf } from '../src/lanes.mjs';
@@ -471,4 +471,28 @@ test('a later look says its number and when the number was due, and a watch that
   db.judgeLines('W', 'r', [{ line: 1, state: 'wait', value: '1', method: 'm', next: at, due: s.now() + 30 * 864e5 }]);
   s.move(120);
   assert.deepEqual(nextReview(db, db.ticket('W')), { at, why: 'watch' });
+});
+
+test('each finished line that is not met carries the time of its own look; others carry none', () => {
+  const s = silent([{}]), { db } = s, t0 = s.now();
+  db.upsertTicket({ id: 'G', source: 's', body: '## Done when\n- The jobs run [jobs-run]\n- The list loads [list-loads]\n- The page opens [page-opens]\n- The mail goes out [mail-goes]' });
+  for (const n of [3, 4]) db.setTypedProof('G', n, typedProof());
+  s.child('C', 3, 'open'); s.move(4); s.child('C', 3, 'closed'); // line 3 closed 4 minutes later than line 1
+  s.child('D', 4, 'open'); // line 4 has an open ticket; line 2 has one too
+  const looks = lineLooks(db, db.ticket('G'));
+  assert.equal(looks.get(1), t0 + GAP_WAIT);
+  assert.equal(looks.get(3), t0 + 4 * MIN + GAP_WAIT, 'never earlier than 10 minutes after its own last close');
+  assert.deepEqual([...looks.keys()], [1, 3], 'a line with an open ticket has no time');
+  assert.equal(nextReview(db, db.ticket('G')).at, Math.min(...looks.values()), 'the outcome time is the earliest line time');
+});
+
+test('a met line, and a line with no look planned, carry no time', async () => {
+  const s = silent([{}, {}]), { db } = s;
+  assert.equal(lineLooks(db, db.ticket('G')).get(1), s.now() + GAP_WAIT);
+  db.judgeLines('G', 'r', [{ line: 1, state: 'met', value: '1', method: 'm' }]);
+  assert.equal(lineLooks(db, db.ticket('G')).size, 0, 'met');
+  db.judgeLines('G', 'r', [{ line: 1, state: 'open', value: null, method: null }]);
+  await s.after(10);
+  await s.after(600);
+  assert.equal(lineLooks(db, db.ticket('G')).size, 0, 'looked at, and the look gave no time to look again');
 });
