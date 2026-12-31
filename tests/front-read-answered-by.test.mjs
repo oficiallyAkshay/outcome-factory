@@ -33,6 +33,8 @@ test('reads sent while a pass holds the engine are answered by the reader, and e
     const port = front.address().port;
     const before = await call({ socketPath: socket }, '/api/lanes');
     assert.equal(before.headers['x-read-by'], undefined, 'the engine itself names nobody');
+    // The front keeps the list some moments after it starts: a read before that is the reader's, so a fast machine never saw the kept copy.
+    for (let i = 0; i < 100 && (await call({ port }, '/api/tickets?limit=500&offset=0')).headers['x-read-by'] !== 'kept'; i++) await wait(20);
     busy = true;
     for (const path of ['/api/tickets/W-1', '/api/cells', '/api/meters', '/api/questions?state=open&limit=10', '/api/next', '/api/lanes', '/api/runs?limit=10', '/api/stats']) {
       const a = await call({ port }, path);
