@@ -320,7 +320,8 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
     let slot = slotFor(route);
     if (!slot) { fellBack(route, 'no reader thread is up'); return otherwise(); }
     // A reader thread works one read at a time. A ticket read that would queue behind a read still in flight goes to an idle thread instead.
-    if (HELD_TICKET.test(route) && slot.busy > 0) slot = slots.find(x => x.up && !x.busy) ?? slot;
+    // A thread that works out the memo of the board on its clock (building) answers nothing until it is done: a ticket read goes to a thread that is neither busy nor building.
+    if (HELD_TICKET.test(route) && (slot.busy > 0 || slot.building)) slot = slots.find(x => x.up && !x.busy && !x.building) ?? slots.find(x => x.up && !x.busy) ?? slot;
     // A page of the list: the list reader that is not building the list answers it (the second reader holds the list too, its builds half a turn later).
     if (route === '/api/tickets') {
       const twin = slots[slot === slots[2] ? 3 : 2];
@@ -394,7 +395,8 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
 
   // A read answered whole is also the next ready answer of its key, and the helper keeps it from then on.
   const keepRead = (key, path, headers, body) => {
-    const group = [...kept].filter(([, v]) => KEPT_TICKET.test(v.path.split('?')[0]) === KEPT_TICKET.test(path.split('?')[0]));
+    // The forms kept from the start (the seeds and the later pages) never make room: 13 pages of 500 and 7 short pages filled MAX_KEPT, and a form read once went in at the cost of a page the window reads again.
+    const group = [...kept].filter(([k, v]) => !SEEDS.includes(k) && !seedPages.has(k) && KEPT_TICKET.test(v.path.split('?')[0]) === KEPT_TICKET.test(path.split('?')[0]));
     if (group.length >= (KEPT_TICKET.test(path.split('?')[0]) ? MAX_TICKETS : MAX_KEPT) && !kept.has(key)) { const old = group.sort((a, b) => a[1].used - b[1].used)[0][0]; kept.delete(old); helper?.postMessage({ type: 'drop', key: old }); }
     kept.set(key, { path, status: 200, headers: clean(headers), body, change: Number(headers['x-change']) || 0, used: Date.now() });
     helper?.postMessage({ type: 'want', key, path });
