@@ -229,6 +229,8 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
     const i = slots.indexOf(slot), paths = i === 2 ? ['/api/runs?limit=1', '/api/questions?state=open&limit=1'] : [];
     for (const path of paths) { const up = request({ socketPath: slot.socket, path, method: 'GET', headers: { authorization: `Bearer ${token}`, host: '127.0.0.1' } }, a => a.resume()); up.on('error', () => {}); up.end(); }
   };
+  // The two list readers (the third and the fourth) are told of each other's build, so they never build at the same time.
+  const setBuilding = (slot, on) => { slot.building = on; const i = slots.indexOf(slot); if (i === 2 || i === 3) slots[5 - i]?.worker?.postMessage({ type: 'twin', on }); };
   const startReader = (slot = null) => {
     if (!db || !ticketReader) return;
     if (!slot) { for (const x of slots) startReader(x); return; }
@@ -242,11 +244,11 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
     let plain = {};
     try { plain = JSON.parse(JSON.stringify(api)); } catch { /* an option the thread cannot take is left out: the engine's own answer stays the fallback */ }
     const me = slot.worker = new Worker(fileURLToPath(new URL('./front-ticket.mjs', import.meta.url)), { workerData: { db, token, socket: slot.socket, api: plain, warmOffset: slots.indexOf(slot) === 3 ? LIST_EVERY_MS / 2 : 0 }, resourceLimits: THREAD_LIMITS });
-    me.on('message', m => { if (m.type === 'building') slot.building = m.on; else if (m.type === 'up') { slot.up = true; slot.fails = 0; warm(slot); warmSums(); } else if (m.type === 'failed') { slot.up = false; log(`front ticket reader: ${m.error}`); me.terminate().catch(() => {}); } }); // a thread that failed to start is ended, and the exit below starts a new one: reads never stay on the engine for good
+    me.on('message', m => { if (m.type === 'building') setBuilding(slot, m.on); else if (m.type === 'up') { slot.up = true; slot.fails = 0; warm(slot); warmSums(); } else if (m.type === 'failed') { slot.up = false; log(`front ticket reader: ${m.error}`); me.terminate().catch(() => {}); } }); // a thread that failed to start is ended, and the exit below starts a new one: reads never stay on the engine for good
     me.on('error', e => { slot.up = false; log(`front ticket reader: ${e.message}`); });
     // A thread that ends by a fault (a kill, a crash) is started again after a moment; until it is up, the kept answer or the engine reads.
     me.on('exit', () => {
-      if (slot.worker === me) { slot.up = false; slot.building = false; slot.worker = null; }
+      if (slot.worker === me) { slot.up = false; setBuilding(slot, false); slot.worker = null; }
       if (!closing) setTimeout(() => { if (!closing && !slot.worker) startReader(slot); }, backoff(++slot.fails, 100, 5000)).unref?.();
     });
   };
