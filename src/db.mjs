@@ -9,7 +9,9 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 // A save of the window runs inside this store (src/api.mjs landSave): each write it makes waits only SAVE_LOCK_MS for the write lock, wherever
 // in its awaits the write falls, and a pass of the engine (outside the store) keeps the full wait.
 export const saving = new AsyncLocalStorage();
-export const SAVE_LOCK_MS = 50;
+// The lock is tried once, with no wait inside SQLite: its busy wait sleeps far past its timeout on some machines (a 50 ms wait took 300 ms on
+// a Mac), and the pause between tries in landSave is exact.
+export const SAVE_LOCK_MS = 0;
 import { createHash } from 'node:crypto';
 import { setPriority, tmpdir } from 'node:os';
 import { mkdirSync, existsSync, readFileSync, writeFileSync, appendFileSync, statSync, openSync, readSync, closeSync, watch, readdirSync, rmSync, renameSync, copyFileSync } from 'node:fs';

@@ -365,7 +365,9 @@ export async function landSave(fn, { landMs = SAVE_LAND_MS, pauseMs = SAVE_PAUSE
     }
   }
 }
-export const SAVE_TRY_MS = 50; // a request's own try for the write lock before it queues the write or leaves it to the next tick
+// A request's own try for the write lock before it leaves the write to the next tick: one try with no wait, as SQLite's busy wait sleeps far
+// past its timeout on some machines (50 ms took 300 ms on a Mac) and the engine's one thread sits in it.
+export const SAVE_TRY_MS = 0;
 export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, pools = [], laneOrder = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], proxy = {}, tailscaleRun = null, pageServer = null, pushFetch = undefined, hooks: hookOpts, repos = null, agent = null, log = console.error, jobs = [], outcomeJob = undefined, tools = integrations(), stream = {}, changes = null, light = null, limits = {}, chatContract = () => null, paused = () => false, onSettings = () => {}, updates = null, githubFor = null, npmSetup = null, commandRun = null, proofCtx = {}, pressLimit = undefined, tracker: trackerOpt = null, rules = {}, browserApps = [], designApps = () => null, meters = {}, guard = {}, impactReaders = null, windowTimes = null, reportCommands = {}, caller: callerRaw = callerOf, machine = createMeters({ config: meters, guard, base: configFile ? dirname(resolve(configFile)) : process.cwd() }) } = {}) {
   // An engine passes the memory it holds (the pause, the layout, the agent, the updater, the meters); a process with only the database passes none.
   // Either way every answer below reads these facts from the record (src/engine-facts.mjs): the engine writes the record before it answers.
