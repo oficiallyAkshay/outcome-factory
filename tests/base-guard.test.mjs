@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { github as realGithub, useKernel } from '../adapters/github.mjs';
@@ -16,7 +16,7 @@ useKernel(createKernel);
 // The fakes here are written in the words of `gh pr view`: the adapter reads over REST.
 const github = opts => realGithub({ ...opts, ...(opts.run && { run: viaPrView(opts.run) }) });
 
-const ID = ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', '-c', 'commit.gpgsign=false'];
+const ID = ['-c', 'core.hooksPath=/dev/null', '-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', '-c', 'commit.gpgsign=false'];
 const git = (cwd, ...a) => execFileSync('git', [...ID, ...a], { cwd, encoding: 'utf8', stdio: 'pipe' });
 const plenty = { resources: { core: { remaining: 5000, reset: 9e9 }, graphql: { remaining: 5000, reset: 9e9 } } };
 
@@ -345,5 +345,45 @@ test('base-guard: a compare read that answers no status is no stray push and no 
     const runbook = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'build.md' }] };
     const res = await runJob(db, { run: 'T-1#1', runbook, ticket: db.ticket('T-1'), adapters: { agent, github: g } });
     assert.equal(res.state, 'done');
+  }
+});
+
+// Replay of the base-moved fault of a build/make step on the other machine: the step's worktree is not on this machine, so the agent's
+// directory is the engine's shared checkout, where the timed job made its inbox commit with `git commit`. That commit sat above the
+// step's start there and counted as the step's own, so the run stopped. A step on the other machine commits nothing here.
+test('base-guard: on the other machine the shared checkout\'s commits are no commits of the step, and the run ends with no fault', async () => {
+  const shared = mkdtempSync(join(tmpdir(), 'of-base-guard-'));
+  git(shared, 'init', '-q', '-b', 'main');
+  writeFileSync(join(shared, 'a.txt'), '1\n'); git(shared, 'add', 'a.txt'); git(shared, 'commit', '-q', '-m', 'first');
+  const inboxes = ['alpha', 'beta', 'gamma'].map(n => `projects/${n}/inbox`);
+  let tip = git(shared, 'rev-parse', 'HEAD').trim();
+  const g = github({ repo: 'o/r', cwd: shared, base: 'main', directPaths: inboxes, run: async (cmd, args, o) => {
+    const line = [cmd, ...args].join(' ');
+    if (cmd === 'git' && args[0] === 'ls-remote') return `${tip}\trefs/heads/main\n`;
+    if (cmd === 'git') return execFileSync('git', [...ID, ...args], { ...o, encoding: 'utf8' });
+    if (line.includes('api rate_limit')) return JSON.stringify(plenty);
+    if (line.includes('/compare/')) return JSON.stringify({ status: 'ahead', commits: [{ sha: tip }] });
+    if (line.includes(`/commits/${tip}`) && !line.includes('/pulls')) return JSON.stringify({ files: inboxes.map(d => ({ filename: `${d}/note.md` })) });
+    return line.includes('/pulls') ? '[]' : '';
+  } });
+  for (const away of [true, false]) {
+    const db = open(':memory:');
+    db.upsertTicket({ id: 'T-1', source: 'test', title: 'Do it', job: 'build' });
+    db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build' });
+    if (away) db.kv('place:T-1#1', 'far');
+    const agent = {
+      dir: () => shared,
+      run: async () => {
+        for (const d of inboxes) { mkdirSync(join(shared, d), { recursive: true }); writeFileSync(join(shared, d, 'note.md'), 'n\n'); }
+        git(shared, 'add', '-A'); git(shared, 'commit', '-q', '-m', `inbox sweep ${away}`);
+        tip = git(shared, 'rev-parse', 'HEAD').trim();
+        return { status: 'done' };
+      },
+    };
+    const runbook = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'build.md' }] };
+    const res = await runJob(db, { run: 'T-1#1', runbook, ticket: db.ticket('T-1'), adapters: { agent, github: g } });
+    if (away) { assert.equal(res.state, 'done', String(res.error)); assert.equal(db.entries('T-1', 'question').length, 0); }
+    else assert.equal(res.state, 'failed', 'a step on this machine that commits in its own directory is still stray');
+    git(shared, 'reset', '-q', '--hard', 'HEAD~1');
   }
 });
