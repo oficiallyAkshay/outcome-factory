@@ -356,6 +356,7 @@ function parseUrl(target) {
 // window counts a save over 1 s as a miss. At 800 ms a live save with a slow tracker answered in 810 to 860 ms on the live-size board
 // with 8 jobs, and any stall of 150 ms in a pass pushed it over. A tracker that refuses inside this wait still answers 502.
 export const SAVE_WAIT_MS = 150;
+export const SAVE_SLOW_MS = 1000; // a save that takes longer, or is refused, is logged once with its route and reason
 export const SAVE_LAND_MS = 700; // a save tries the write lock for this long in all, then it is refused with 503 so the window sends it again
 export const SAVE_PAUSE_MS = 25;
 // Runs a save again after a pause while the database says its write lock is held, until SAVE_LAND_MS have passed.
@@ -461,8 +462,17 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     if (!peers.has(s)) peers.set(s, callerRaw({ headers: {}, socket: s }).catch(e => { peers.delete(s); throw e; }));
     return peers.get(s);
   };
-  const fromApp = async (req, what, to) => {
-    const c = await caller(req);
+  // A request that carries the owner credential never waits for the look at the other end of its connection (lsof and ps, seconds at 4+
+  // jobs) past SAVE_WAIT_MS: the save lands, and when the look later names a build session the change is noted as refused and `undo`
+  // puts the old value back. A request with no owner proof waits for the look in full.
+  const saveNote = (route, ms, status, why) => log(`save ${status >= 400 ? 'refused' : 'slow'}: ${route} ${status} ${ms} ms: ${String(why).slice(0, 120)}`);
+  const fromApp = async (req, what, to, undo = null) => {
+    const look = caller(req), proven = owners.has(req);
+    let c = proven ? await Promise.race([look.catch(() => null), new Promise(r => setTimeout(() => r(undefined), SAVE_WAIT_MS).unref())]) : await look;
+    if (c === undefined) { // the look is still running: the save goes on, the look is judged when it ends
+      look.then(late => { if (!late) return; noteRunnerChange(db, { what, by: `build session ${late.run}`, to, refused: true }, log); try { undo?.(); } catch (e) { log('api error', 'undo of', what, e); } }, () => {});
+      return;
+    }
     if (!c) return;
     noteRunnerChange(db, { what, by: `build session ${c.run}`, to, refused: true }, log);
     throw httpError(403, SESSION_REFUSAL, { code: 'build_session' });
@@ -521,6 +531,9 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
   // are made again. So does a step write that leaves the waiting steps as they were (stepSig below). A write to any other table, to
   // any other field of a run, or to a waiting step, builds the memo again.
   let placeMemo = null;
+  // The last list a memo held, kept when a newer memo without a list takes its place (any read that needs the board makes one): a page read that
+  // may be cut from a held list takes this one, and never builds the whole list because the memo moved on.
+  let lastList = null;
   const store = db.shared ?? db; // the rows as the store keeps them, read only: the list copies none of them
   const MEMO_MS = 30_000;
   const CARD_CHECK_INS = 7; // the newest check-ins a line card in the list draws
@@ -554,22 +567,23 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
   const placeCtx = held => {
     const change = db.meta('change'), paused = isPaused(), at = Date.now();
     placeStale = false;
-    if (held && placeMemo && placeMemo.change !== change && placeMemo.paused === paused && placeMemo.L === L && at - placeMemo.at < held.maxAge && Number(placeMemo.change) >= held.saved) { placeStale = true; return placeMemo.ctx; }
+    if (held && placeMemo && placeMemo.change !== change && placeMemo.paused === paused && placeMemo.L === L && at - (placeMemo.seen ?? placeMemo.at) < held.maxAge && Number(placeMemo.change) >= held.saved) { placeStale = true; return placeMemo.ctx; }
     if (placeMemo && placeMemo.paused === paused && placeMemo.L === L && at - placeMemo.at < MEMO_MS) {
       if (placeMemo.q !== db.kv(HERE_QUEUE)) placeMemo = linePatched(placeMemo);
-      if (placeMemo.change === change) return placeMemo.ctx;
+      if (placeMemo.change === change) { placeMemo.seen = at; return placeMemo.ctx; } // it was the board as it is now at this moment: its age for a held read counts from here, not from its build
       if (actsOnly(placeMemo, change)) {
         const { list, pages, ...was } = placeMemo.ctx, now = nowOf(db, labelOf), same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
         // A page of the list keeps its bytes when no row on it shows a new act: one act changes one page, not the seven of the board.
         const moved = [], rows = list?.map((r, i) => (same(r.now, now.get(r.id)) ? r : (moved.push(i), { ...r, now: now.get(r.id) ?? null })));
         const kept = pages && new Map([...pages].filter(([k]) => { const [o, n] = k.split(':').map(Number); return !moved.some(i => i >= o && i < o + n); }));
         const ctx = { ...was, now, ...(list && { list: rows }), ...(kept && { pages: kept }) };
-        placeMemo = { ...placeMemo, change, ctx };
+        placeMemo = { ...placeMemo, change, ctx, seen: at };
         return ctx;
       }
     }
     const all = db.tickets();
     const ctx = { all, byId: new Map(all.map(t => [t.id, t])), B: board(db, L, all), isHead: headTest(), why: explainer(store, L, { paused, all, seat, remote: facts().remote ?? null }), now: nowOf(db, labelOf), filed: db.filedOutcomes(), stops: db.stops(), here: hereLines(db) };
+    if (placeMemo?.ctx.list) lastList = { change: placeMemo.change, paused: placeMemo.paused, L: placeMemo.L, at: placeMemo.seen ?? placeMemo.at, ctx: { all: placeMemo.ctx.list, list: placeMemo.ctx.list, pages: placeMemo.ctx.pages } };
     placeMemo = { change, paused, L, at, q: db.kv(HERE_QUEUE), ctx, runs: new Map(db.openRuns().map(r => [r.id, runSig(r)])), steps: stepSig(), entries: listEntries() };
     return ctx;
   };
@@ -711,8 +725,9 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
   let listBehind = null;
   const listPage = (offset, limit, short = false, held = null) => {
     listBehind = null;
-    let ctx = held ? placeCtx(held) : null;
-    if (ctx && placeStale && ctx.list) listBehind = placeMemo.change; else ctx = null;
+    const last = held && !placeMemo?.ctx.list && lastList && lastList.L === L && lastList.paused === isPaused() && Date.now() - lastList.at < held.maxAge && Number(lastList.change) >= held.saved ? lastList : null;
+    let ctx = last ? last.ctx : held ? placeCtx(held) : null;
+    if (last) listBehind = last.change; else if (ctx && placeStale && ctx.list) listBehind = placeMemo.change; else ctx = null;
     const list = ctx?.list ?? placedAll();
     ctx ??= placeCtx();
     const key = `${offset}:${limit}${short ? ':short' : ''}`; // the memo placedAll built or kept, so the pages and the list are one
@@ -1584,7 +1599,8 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     { method: 'PUT', path: '/api/cells/limits', handler: async ({ req, res }) => {
       if (!agent?.remoteSlots && inForce(db, countOf(farKey())) === null) throw httpError(409, 'remote slots are off'); // a count of 0 turns them off but they stay set
       const b = await body(req);
-      await fromApp(req, 'cell limits', b);
+      let back = null; // sets the old limits again when a late look names a build session
+      await fromApp(req, 'cell limits', b, () => back?.());
       for (const [k, v] of Object.entries(b ?? {})) {
         if (!limitedKeys().includes(k)) throw httpError(400, `unknown limit: ${k}`);
         if (k === cellsKey() && !agent.burst) throw httpError(409, 'there is no burst block');
@@ -1593,10 +1609,12 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       }
       if (Object.keys(b ?? {}).length) {
         const was = { [farKey()]: limitOf(db, farKey(), agent.remoteSlots?.slots ?? 0), [cellsKey()]: agent.burst ? limitOf(db, cellsKey(), agent.burst.cells) : null };
-        const r = setCounts(db, configFile, Object.fromEntries(Object.entries(b).map(([k, v]) => [countOf(k), v])), 'app or API', { log, raw: { slots: L.total, lanes, pools, adapters: { agent: { ...(agent.remoteSlots && { remoteSlots: { ...agent.remoteSlots } }), ...(agent.burst && { burst: { ...agent.burst } }) } } } });
+        const raw = { slots: L.total, lanes, pools, adapters: { agent: { ...(agent.remoteSlots && { remoteSlots: { ...agent.remoteSlots } }), ...(agent.burst && { burst: { ...agent.burst } }) } } };
+        back = () => { const old = setCounts(db, configFile, Object.fromEntries(Object.keys(b).map(k => [countOf(k), was[k]])), 'app or API', { log, raw }); agent.setRemote?.(old.remoteSlots); syncEngine(); placeMemo = null; watcher.config(); };
+        const r = setCounts(db, configFile, Object.fromEntries(Object.entries(b).map(([k, v]) => [countOf(k), v])), 'app or API', { log, raw });
         for (const k of Object.keys(b)) noteRunnerChange(db, { what: `${k} cell limit`, by: 'the API', from: was[k], to: r[countOf(k)] }, log);
         agent.setRemote?.(r.remoteSlots); syncEngine();
-        placeMemo = null;
+        placeMemo = lastList = null;
         watcher.config();
       }
       const far = agent.remoteSlots ?? null;
@@ -1705,7 +1723,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       if (name !== undefined) { const set = setLaneName(configFile, params.id, name); L.lanes.find(l => l.id === params.id).name = set ?? undefined; }
       if (slots !== undefined) L = setLaneSlots(configFile, params.id, slots);
       if (mode !== undefined) [...L.lanes, ...L.pools].find(l => l.id === params.id).mode = setLaneMode(configFile, params.id, mode).mode;
-      placeMemo = null; // the mode is changed in place, so the memo's layout key does not see it
+      placeMemo = lastList = null; // the mode is changed in place, so the memo's layout key does not see it
       watcher.config();
       json(res, 200, laneView());
     } },
@@ -1890,7 +1908,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       L = r.layout;
       if (JSON.stringify(was) !== JSON.stringify(r.remoteSlots)) noteRunnerChange(db, { what: 'remoteSlots', by: 'the API', from: was, to: r.remoteSlots }, log);
       agent?.setRemote?.(r.remoteSlots); syncEngine();
-      placeMemo = null;
+      placeMemo = lastList = null;
       watcher.config();
       json(res, 200, { 'production-mac': r['production-mac'], railway: r.railway, 'this-mac': r['this-mac'] });
     } },
@@ -2185,7 +2203,11 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
         const run = req.method !== 'GET' && req.method !== 'HEAD' && !job ? () => landSave(() => saving.run(true, go)) : go;
         // A save that carries an idempotency-key lands once: a copy sent again after a restart gets the first answer (src/idempotency.mjs).
         const ik = req.method !== 'GET' && req.method !== 'HEAD' && !job ? req.headers['idempotency-key'] : null;
-        return await (typeof ik === 'string' && ik ? once(db, `${req.method} ${p}`, ik, res, run) : run());
+        const timed = req.method !== 'GET' && req.method !== 'HEAD' && !job, t0 = Date.now();
+        let noted = false;
+        try { return await (typeof ik === 'string' && ik ? once(db, `${req.method} ${p}`, ik, res, run) : run()); }
+        catch (e) { if (timed) { noted = true; saveNote(`${req.method} ${hit.r.path}`, Date.now() - t0, e.status ?? 500, e.message); } throw e; }
+        finally { if (timed && !noted && Date.now() - t0 > SAVE_SLOW_MS) saveNote(`${req.method} ${hit.r.path}`, Date.now() - t0, res.statusCode, 'slow'); }
       }
       if (!web) return fail(res, httpError(404, 'no web'));
       if (p === '/' || !root) root = await realpath(web);
