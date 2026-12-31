@@ -16,7 +16,8 @@ import { isAway, cellGone, failedAt, PLACE_WORDS } from '../adapters/agent/cells
 import { restartHold, THIS_MACHINE } from './restart-gate.mjs';
 import { mayLand } from './landing-step.mjs';
 import { CLOSED_STAGE, LIVE_STAGES } from './stage.mjs';
-import { missingOf } from './missing.mjs';
+import { missingOf, leftOpen } from './missing.mjs';
+import { gapLines, openKid } from './gap-lines.mjs';
 import { changeApps } from './browser-field.mjs';
 import { appBlocker, appWhy } from './write-block.mjs';
 import { SIDE_JOBS, HERE_JOBS, OWN_CLOCK, lineReviewKey } from './job-kinds.mjs';
@@ -109,7 +110,7 @@ export function holdReason(db, t, ctx) {
   // (src/questions.mjs). The planner's list of open questions answers with no query; a caller with no list asks the database.
   const asked = id => (ctx ? ctx.asked.has(id) : holdsWork(db, id));
   const n = kids.filter(k => openKid(k, asked)).length;
-  const gaps = t.job === 'review' && gapLines(db, t, kids, asked).length > 0; // a proof line whose finished work left a gap: its review starts now
+  const gaps = t.job === 'review' && gapLines(db, t, kids, asked).length > 0; // a proof line whose finished work left a gap or gives no number: its review starts now
   // Children a person parked while in progress are named, so an outcome that waits on work held by hand says so (src/hand-park.mjs).
   const hand = n ? kids.filter(k => handParked(db, k) !== null).length : 0;
   if (n && !gaps && !staleLeft(db, t, kids) && !finishedLines(db, t, kids, asked).length) return { code: 'kids', text: `waits for ${n} open child ticket${n === 1 ? '' : 's'}${hand ? `, ${hand === n ? (n === 1 ? 'it' : 'all') : hand} held by hand` : ''}`, n, ...(hand ? { hand } : {}) };
@@ -206,8 +207,6 @@ function crossHold(db, root, get, top, ctx, memo, named) {
   return null;
 }
 
-const openKid = (k, asked) => !isGate(k) && (!settled(k) || (k.stage === 'done' && asked(k.id)));
-
 // The Done-when lines a line review judges while other work of the outcome is still open: every work child that serves the line is
 // done or stopped with no open question, and the line was not judged since the last of them finished. Lines that finish together
 // share one run; with no child open, the whole review runs instead and this is empty. An outcome with one line has no line
@@ -225,33 +224,10 @@ export function finishedLines(db, t, kids = db.children(t.id), asked = id => db.
   }).map(l => l.line);
 }
 
-// The lines with a proof that need a ticket and have none: every work child that serves the line is done or stopped with no open
-// question, and a finished one reported a missing part or a finding (src/build-findings.mjs missingOf), or the line reads not met (red).
-// The review never judges such a line: it only files for it. Each finish is looked at once: the review that ran leaves a `gaps:<run>`
-// note with the finishes it saw (src/steps.mjs outcome.apply), and only a later finish, or a proof that turned red since, counts again.
-// Returns [{ line, why: 'missing' | 'red', reason, finished: ['<ticket>@<time>'], left: [the tickets that left a part open since the last look] }].
-export const GAPS = 'gaps:';
-export function gapLines(db, t, kids = db.children(t.id), asked = id => db.openQuestion(id) !== null) {
-  const lines = db.lines(t.id).filter(l => l.proof && !l.settled && l.state !== 'met' && l.mark?.state !== 'met');
-  if (!lines.length) return [];
-  const work = kids.filter(k => !isGate(k)), looks = db.entries(t.id, 'note').filter(e => e.key.startsWith(GAPS)).flatMap(e => e.body.looked ?? []);
-  const doneAt = k => db.entries(k.id, 'stage').filter(e => CLOSED_STAGE.includes(e.body.stage)).at(-1)?.at ?? 0;
-  return lines.flatMap(l => {
-    const mine = work.filter(k => [k.line].flat().includes(l.line));
-    if (!mine.length || mine.some(k => openKid(k, asked))) return [];
-    const name = l.key ?? l.line, past = looks.filter(x => x.name === name), seen = new Set(past.flatMap(x => x.finished ?? []));
-    const at = k => `${k.id}@${doneAt(k)}`, fresh = mine.filter(k => !seen.has(at(k)));
-    const said = fresh.filter(k => { const m = missingOf(db, k.id); return m.missing.length || m.findings.length; });
-    const red = l.state === 'not met' && (fresh.length > 0 || past.at(-1)?.why !== 'red');
-    if (!said.length && !red) return [];
-    return [{ line: l.line, name, why: red ? 'red' : 'missing', reason: [red && (l.mark?.reason ?? 'its proof is not met'), said.length && `${said.map(k => k.id).join(', ')} left a part open`].filter(Boolean).join('; '), finished: mine.map(at), left: said.map(k => k.id) }];
-  });
-}
-
 // A finished child on no line that left a part open after the last whole review of the outcome started: no line of its own brings a
 // review, so the outcome's next look starts now. That look reads it, so one record starts one look.
 function looseLeft(db, t, kids) {
-  const loose = kids.filter(k => !isGate(k) && CLOSED_STAGE.includes(k.stage) && ![k.line].flat().some(Number.isInteger)).map(k => missingOf(db, k.id)).filter(m => m.missing.length || m.findings.length);
+  const loose = kids.filter(k => !isGate(k) && CLOSED_STAGE.includes(k.stage) && ![k.line].flat().some(Number.isInteger)).map(k => missingOf(db, k.id)).filter(leftOpen);
   if (!loose.length) return false;
   const lineOnly = new Set(db.entries(t.id, 'note').map(e => e.key)), last = db.runsOf(t.id).findLast(r => r.state === 'done' && !lineOnly.has(lineReviewKey(r.id)));
   return loose.some(m => m.time > (last?.started ?? 0));

@@ -29,7 +29,8 @@ import { seenLineFaults, settleSeen, SEEN_LINE_BACK } from './seen-review.mjs';
 import { ringOf } from './ring.mjs';
 import { planErrors, itemPlan, picksPlan, namePicksPlan, namesOf, picksTarget, picksHolder, pendingPicks, pickNeedKey, pickFiled, preferencesFor, filingContext, accountedKeys, usesCovers, coveredKeys, wholePlan, filedKeys, planLeaves, mergeFindings, ancestorsOf, rootOf } from './filing.mjs';
 import { recordPull } from './pull-record.mjs';
-import { finishedLines, gapLines, gapsOnly, GAPS } from './router.mjs';
+import { finishedLines, gapsOnly } from './router.mjs';
+import { gapLines, GAPS, GAP_WAIT, NO_NUMBER } from './gap-lines.mjs';
 import { ended } from './board-facts.mjs';
 import { handledSince } from './step-fails.mjs';
 import { noteFixMerged } from './fault-watch.mjs';
@@ -280,7 +281,7 @@ export function builtins(adapters, rules = {}) {
     'github.unlanded': unlanded,
     // Each child carries its kind: work, or gate (a closing ticket or round review that closes with the outcome), and
     // its line (the outcome's Done-when line it serves, or null), its alarms (engine faults) when it has any; the outcome's own alarms come last, as an item of kind outcome.
-    'outcome.children': reads(({ db, ticket }) => {
+    'outcome.children': reads(({ db, run, ticket }) => {
       // The owner's answer at a watched line's date is written first, so this review reads the lines as he left them.
       applyWatchAnswer(db, ticket.id, rules.policy ?? DEFAULT_POLICY, adapters.tracker?.name);
       const alarmed = t => { const a = db.alarms(t.id); return a.length ? { ...t, alarms: a } : t; };
@@ -291,7 +292,7 @@ export function builtins(adapters, rules = {}) {
       // What each finished child left open, its result and how its earlier attempts ended: what the review files from. The newest child
       // first, the open parts of every child before any result; the results take at most half of the room, so the reports keep theirs.
       // The tickets of a line this run files for come before both: their open parts are why it runs.
-      const gapped = gapLines(db, ticket), left = new Set(gapped.flatMap(g => g.left)), served = new Set(gapped.map(g => g.line));
+      const self = run ? db.run(run) : null, gapped = gapLines(db, ticket, undefined, undefined, self?.started), left = new Set(gapped.flatMap(g => g.left)), served = new Set(gapped.map(g => g.line));
       const turnOf = t => (left.has(t.id) ? 0 : [t.line].flat().some(n => served.has(n)) ? 1 : 2);
       const newest = [...over].sort((a, b) => turnOf(a) - turnOf(b) || (b.updated ?? 0) - (a.updated ?? 0));
       for (const t of newest) {
@@ -330,7 +331,9 @@ export function builtins(adapters, rules = {}) {
       const judge = finishedLines(db, ticket);
       // The proof lines this run files for and never judges. A run that only they start carries an empty `judge`: a line review too.
       const gaps = gapped.map(({ line, why, reason, finished }) => ({ line, why, reason, finished }));
-      const lineOnly = judge.length > 0 || (gaps.length > 0 && gapsOnly(db, ticket));
+      const lineOnly = judge.length > 0 || (gaps.length > 0 && (gapsOnly(db, ticket) || self?.allowed === 'g')); // g: nothing but a proof with no number let it start (src/restart-gate.mjs)
+      // A whole review judges the work: a line with no number gets its own line review after it, so it is not marked as looked at here.
+      const shown = lineOnly ? gaps : gaps.filter(g => g.why !== NO_NUMBER);
       // A child whose report says Gate FAIL with findings of the owner nobody asked: the apply step asks them (src/build-findings.mjs).
       const unaskedOf = t => { const f = t.kind === 'gate' ? [] : unaskedFindings(db, t.id); return f.length ? { unasked: f.map(x => x.title || x.key) } : {}; };
       // A child's last pull request and the kind it was marked with, so the review can check the kind against the change.
@@ -341,7 +344,7 @@ export function builtins(adapters, rules = {}) {
       // `created` is when the child was made (the stored creation time, never a later sync): a rule that counts days from a ticket reads it.
       return [...kids.map(t => alarmed({ id: t.id, title: t.title, stage: t.stage, kind: t.kind, created: iso(t.created), line: t.line ?? null, ...(t.tie ? { tie: t.tie } : {}), blockers: t.blockers, ...pulled(t), ...told.get(t.id), ...reported(t), ...unaskedOf(t) })),
         ...(own.length ? [{ id: ticket.id, kind: 'outcome', alarms: own }] : []),
-        ...(lines.length ? [{ id: ticket.id, kind: 'lines', database: db.file ? `file:${db.file}?mode=ro` : null, lines, ...(lineOnly ? { judge } : {}), ...(gaps.length ? { gaps } : {}), ...(answers.length ? { answers } : {}), ...(lastAudit(db, ticket.id) ? { audit: lastAudit(db, ticket.id) } : {}) }] : [])];
+        ...(lines.length ? [{ id: ticket.id, kind: 'lines', database: db.file ? `file:${db.file}?mode=ro` : null, lines, ...(lineOnly ? { judge } : {}), ...(shown.length ? { gaps: shown } : {}), ...(answers.length ? { answers } : {}), ...(lastAudit(db, ticket.id) ? { audit: lastAudit(db, ticket.id) } : {}) }] : [])];
     }),
     // What the review's agent needs to decide a filing shape: the preferences that apply, the open outcomes it may extend, the
     // configured repos, and the owner's picked findings that wait for a shape (src/filing.mjs).
@@ -580,14 +583,16 @@ const lineReviewOf = outputs => {
   const j = linesItem(outputs)?.judge;
   return Array.isArray(j) && (j.length || gapsOf(outputs).length) ? new Set(j) : null;
 };
-// The gaps this review looked at, so one finish starts one look (src/router.mjs gapLines). A review that asked the owner, or that
+// The gaps this review looked at, so one finish starts one look (src/gap-lines.mjs gapLines). `gapNext` of the answer gives the minutes until
+// the run that should bring a line's number: the line is looked at again GAP_WAIT after it. An entry for any other line is left out. A review that asked the owner, or that
 // filed nothing because the tree changed while it ran or the outcome is not fully filed, looks again.
 function lookedAtGaps(db, run, outcome, outputs, done) {
   const gaps = gapsOf(outputs);
   if (!gaps.length || done?.verdict === 'ask' || db.entries(outcome, 'note').some(e => [`stale:${run}`, `unfiled:${run}`].includes(e.key))) return;
-  const lines = db.lines(outcome);
+  const lines = db.lines(outcome), nexts = Object.values(outputs).find(v => v?.verdict)?.gapNext ?? [];
+  const again = line => { const n = nexts.find(x => x.line === line); return n ? { again: db.now() + n.next * 60_000 + GAP_WAIT } : {}; };
   db.addEntry({ ticket: outcome, kind: 'note', key: `${GAPS}${run}`, body: { text: `Looked at the open work of line${gaps.length > 1 ? 's' : ''} ${gaps.map(g => g.line).join(', ')}, which the proof check reads.`,
-    looked: gaps.map(g => ({ name: lines.find(l => l.line === g.line)?.key ?? g.line, why: g.why, finished: g.finished })) } });
+    looked: gaps.map(g => ({ name: lines.find(l => l.line === g.line)?.key ?? g.line, why: g.why, finished: g.finished, ...again(g.line) })) } });
 }
 
 // The completion audit (template/index/review.md): the groups a whole review checks before it may say met on merged work.
@@ -1205,7 +1210,7 @@ function gapAnswer(db, run, outcome, r, outputs, { redo, judges, repos }) {
   if (idle) return r;
   const lines = db.lines(outcome), kids = db.children(outcome);
   const todo = untried(db, outcome, run, gaps.map(g => ({ ...lines.find(l => l.line === g.line), value: null, evidence: g.reason })));
-  return { ...r, tickets: todo.map(l => { const mine = kids.filter(k => k.stage === 'done' && k.kind !== 'gate' && [k.line].flat().includes(l.line)), open = mine.flatMap(k => { const m = missingOf(db, k.id); return [...m.missing.map(x => x.part), ...m.findings.map(f => f.title)]; });
+  return { ...r, tickets: todo.map(l => { const mine = kids.filter(k => k.stage === 'done' && k.kind !== 'gate' && [k.line].flat().includes(l.line)), open = mine.flatMap(k => { const m = missingOf(db, k.id); return [...m.missing.filter(x => x.state !== 'live').map(x => x.part), ...m.findings.map(f => f.title)]; });
     return lineTicket(l, lastRepoOf(db, outcome, l.line, repos), [String(r.result ?? '').slice(0, 600), open.length && `Left open: ${open.join('; ').slice(0, 2000)}`].filter(Boolean).join(' '), mine.map(k => k.id)); }) };
 }
 

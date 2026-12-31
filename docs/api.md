@@ -124,7 +124,11 @@ review judges only those lines, ticks the met ones, files tickets tied to a line
 outcome. It runs once per finish; lines that finish together share one run. An outcome with one line has no line review.
 A line with a proof is read by its proof check, never judged by a review. When its own tickets are finished and one of them
 reported a missing part (or its proof is not met), a line review runs that only files for it: the line is in `gaps` of the
-review's `lines` item, and `judge` may then be empty. A review that has standing work on a clock (a series
+review's `lines` item with its `why` (`missing`, `red` or `no number`), and `judge` may then be empty. `no number` starts 10
+minutes after the last of its tickets closed, when the newest reading of its proof has no value. The review checks that the
+number can arrive. It files what is missing, or gives `gapNext: [{ line, next, why }]`, where `next` is the minutes until the run
+that gives the number is due. The engine looks again 10 minutes after that run, at most 3 looks for the same finished tickets.
+A part a build handed over with the state `live` is in the `missing` list of its ticket, and starts no review by itself. A review that has standing work on a clock (a series
 that files its next round) gives that line `look`, the minutes to its next look: the engine starts the review again then,
 at most 24 hours after each look, until a look gives `"look": 0`.
 Once no work child is open, the whole review runs: it judges every line again (it may reopen a ticked line), the tickets
@@ -260,6 +264,11 @@ A ticket whose proof check or review waits for a slot of this machine or of its 
 first, then the reviews in the order of the start plan, then the proof checks, oldest first. A ticket that waits with both gives its
 review. The field is left out when nothing of the ticket waits. The engine writes the line in each tick, so a wait shows within one
 tick, also after a restart. It changes nothing about when a check or review starts. It is new in API 0.20.0.
+
+An open outcome carries `nextReview`: `{ at, why }`, when its outcome review looks next because of the clock, or `null` when no time is set.
+`at` is a time in ms, and a time that is past is due. `why` is `watch` (a line at wait has its next look) or `no number` (the
+tickets of a line are closed and its proof still gives no number). It is `null` while other tickets block the outcome or its work stream is off. It changes
+nothing about when a review starts. It is new in API 0.23.0.
 
 Each check of `GET /api/tickets/:id/ci` carries `started` and `completed`: GitHub's start and end of that check as ISO 8601 text, or `null` when GitHub gives none. It is new in API 0.21.0.
 

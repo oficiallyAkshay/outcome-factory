@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Outcome Factory API",
-    "version": "0.22.0",
+    "version": "0.23.0",
     "description": "Read the work database, follow changes live, and send events. See docs/api.md."
   },
   "servers": [
@@ -344,6 +344,15 @@
             "properties": {
               "job": { "type": "string", "enum": ["proof-check", "review"] },
               "place": { "type": "integer", "minimum": 1 }
+            }
+          },
+          "nextReview": {
+            "type": ["object", "null"],
+            "required": ["at", "why"],
+            "description": "On an open outcome of the list or of its own read: when its outcome review looks next because of the clock. at is a time in ms, and a time that is past is due. why is watch (a line at wait has its next look) or no number (the tickets of a line are closed and its proof still gives no number). Null when no time is set, while other tickets block the outcome, and while its work stream is off.",
+            "properties": {
+              "at": { "type": "integer" },
+              "why": { "type": "string", "enum": ["watch", "no number"] }
             }
           },
           "heldBy": {

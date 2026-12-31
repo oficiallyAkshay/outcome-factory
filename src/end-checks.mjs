@@ -377,8 +377,8 @@ async function undoneBack(c) {
   const self = nowTicket(c), mine = c.step.kind === 'agent' && !c.required && !reviews && !beforeBuild(c);
   // A part marked skipped on an answer of the owner is no open part: a note is written, no ticket is filed (recordSkips).
   const skips = mine ? skippedParts(c.db, self, c.out) : [];
-  // A last live check is no undone part: the proof check of this ticket makes it after the merge (src/live-check.mjs).
-  const all = mine ? undoneEntries(c.out, e => skipAnswer(c.db, self, e)).filter(e => e.state !== 'live') : [];
+  // A last live check is no undone part: the line's proof reads it after the merge (src/live-check.mjs). It is stored with the open parts, so the review sees what was handed over.
+  const named = mine ? undoneEntries(c.out, e => skipAnswer(c.db, self, e)) : [], all = named.filter(e => e.state !== 'live'), live = named.filter(e => e.state === 'live');
   const copy = e => e.state === 'new' && sameLine(self, e.part);
   // The state field decides: running and own go to the line's proof, new goes to the review. A new part that equals the ticket's title or a Done-when line is the ticket itself.
   // An audit changes nothing, so no merge and no proof reads what it left out: its own open part is one to finish here, as a new one is.
@@ -391,7 +391,7 @@ async function undoneBack(c) {
   // Each Done-when item has a word: met with evidence, or an open leftOut entry that names its line. Sent back once, with the numbers.
   // A step that only lands the work of the step before it owes none: that step gave them.
   const missing = mine && c.runbook?.id === 'build' && !onlyLands(c.step, c.outputs) ? unaccountedLines(self, c.out) : [];
-  c.undone = { self, mine, skips, runs, own, judged, parts: added };
+  c.undone = { self, mine, skips, runs, own, judged, parts: added, live };
   // An agent that lands its own work comes back for each failed check, with the same items: it is asked once for the run, not in each round.
   if (missing.length) return back(`account:${c.at}${c.landing ? '' : redoTag(c)}`, ACCOUNT_BACK(self, missing));
   if (!added.length) return GO;
@@ -404,7 +404,7 @@ async function undoneBack(c) {
 }
 
 // The open parts of this build as its ticket stores them for the review (src/build-findings.mjs recordMissing).
-const storedParts = (c, self) => (c.undone?.parts ?? []).map(e => missingPart(e, { repos: c.adapters?.repos, repoInfo: c.adapters?.repoInfo, own: self.repo }));
+const storedParts = (c, self) => [...(c.undone?.parts ?? []), ...(c.undone?.live ?? [])].map(e => missingPart(e, { repos: c.adapters?.repos, repoInfo: c.adapters?.repoInfo, own: self.repo }));
 
 // A part still open after its send-back never holds the ticket: the ticket ends done when its work merges. A new part is stored for the
 // review of the outcome (recordMissing), or on the ticket when no review reads it; a part that still runs, or that is the ticket's own

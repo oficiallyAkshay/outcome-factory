@@ -9,11 +9,13 @@
 //   c          what stopped the run from outside cleared: order, heat, a hold, a restart, a crash, a time limit
 //   d, e       a retry time came, a new release came: both resume the waiting run under its own id, which is no new start
 //   f          the owner answered, chose Try again, restarted or reopened the ticket (a run that ended keep_open reopened nothing: only his input counts)
+//   g          a proof line still has no number at the time its review looks (src/gap-lines.mjs): only the clock moved
 // Only a run the engine withdrew, or a review that ended keep_open, is judged: any other end (a crash, a time limit, an unreachable machine, a finished run) clears at once.
 // Proof checks, watcher looks, reports and filing runs run on their own clocks and are never judged.
 import { inputsOf, partsOf, ownerInputAfter } from './inputs.mjs';
 
 import { OPEN_RUN, ENDED_RUN, CLOSED_STAGE } from './stage.mjs';
+import { gapLines, NO_NUMBER } from './gap-lines.mjs';
 export { OPEN_RUN };
 export const THIS_MACHINE = 'this machine'; // the name a heat stop gives the machine the engine runs on (src/controller.mjs)
 export const RUNBOOK = 'runbook-hash:'; // db.kv key: the hash of a job's runbook as the engine runs it now (src/controller.mjs writes it)
@@ -67,6 +69,7 @@ export function restartCheck(db, t, { side = [], cap = null, placed = false, hol
     return hold(`its last run was stopped for order, and ${open.length} run${open.length === 1 ? '' : 's'} still hold the ${stop.slots ?? 'same'} slot${stop.slots === 1 ? '' : 's'} it could use`, true); // it says what it waits for: a wait, never a fault
   }
   if (by === 'kept') {
+    if (gapLines(db, t).some(g => g.why === NO_NUMBER)) return ok('g');
     // A kept-open review that filed work or has blockers waits for those tickets: while one is open it is a wait, never a fault; when all closed after the run began it starts again (b).
     const named = [...new Set([...(t.blockers ?? []), ...db.children(t.id).map(c => c.id)])];
     const open = named.filter(id => { const w = db.ticket(id); return w && !CLOSED_STAGE.includes(w.stage); });
