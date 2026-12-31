@@ -77,7 +77,7 @@ ruling that asks for something the door refuses goes back to the owner as one qu
   *The first day*
   - A new proof reads not met, or waiting, on the day it is filed. A proof that counts faults would pass when nothing has happened, so it says what it needs (above) until its cases have run. A replay may read met at once: plant one false case first and see it read not met.
   - The whole claim: a proof never reads met while any part of its line is still false. Before you file it, try it with each part false in turn; it must read not met each time.
-  - A proof measures from the day it is filed. It never waits for a merge, a ticket or a release.
+  - A proof measures from the day it is filed. It never waits for a merge, a ticket or a release. The one exception is judged text on a clock faster than a day: the engine reads it only when its tickets are done.
 
   | Poor | Good |
   |---|---|
@@ -161,29 +161,34 @@ setting only the owner can choose) is one question to the owner, now and not aft
 
 ## Audit an existing work stream
 
-Do these steps in order. Steps 1 to 4 only read. The result of the audit is a stream where each line is true, moving, or says
+Do these steps in order. Steps 1 to 3 only read, and a read-only audit stops at a proposal after step 8. The result of the audit is a stream where each line is true, moving, or says
 what it needs.
 
-1. **Read what is there.** List every open outcome of the stream, its lines, its tickets with their waits, and the newest reading
-   of each proof. Read the owner's rulings in each text. Fetch the latest main of each repository.
+1. **Read what is there.** List every outcome of the stream that has not ended (and each ended one that still has an open line), its lines, its tickets with their waits, and the newest reading
+   of each proof. Read the owner's rulings in each text. Read the latest
+   main of each repository, through `gh api` when you may not fetch.
 2. **Look at the running system.** Say where it runs, which of its jobs ran last and when, and what each job's log says. Use the
    access you have before you call something out of reach.
 3. **Find why each line stands still.** Give each unmet line one cause, seen and not guessed: nothing makes its number, the job
-   that makes it fails, the job never starts, the source is wrong, the limit cannot be reached, the work is not built, or its
-   ticket waits on something it does not need. Run each proof's command yourself, once.
+   that makes it fails, the job never starts, the source is wrong, the limit cannot be reached, the work is not built, its
+   ticket waits on something it does not need, its work stream is off, or its ticket is ready and never starts. Run each proof's
+   command yourself, once, and check that the script or file it reads is there: a command whose source is missing must not print 0.
 4. **Restructure.** [Split the work](#split-the-work-into-outcomes). Move each line to the outcome it belongs to. Fold in lines that
    say the same thing.
 5. **Rewrite the lines** by the rules above, and try each one with [Check that the number can arrive](#check-that-the-number-can-arrive).
 6. **Rewrite the tickets to match.** Each ticket names the number of its line and where it is published. A ticket that still names an
-   old source builds the wrong thing.
+   old source builds the wrong thing. When the work already happened outside its ticket, rewrite the ticket around what is left.
 7. **Tie every ticket to a line.** Cancel a ticket only when its work is done or another ticket covers it, and name that ticket. A
    ticket in the stage `stopped` is over and needs no tie.
 8. **Free the waits** that are not [true needs](#waits).
-9. **Run the check** on every outcome: `node scripts/check-filing.mjs <outcome id>`.
+9. **Run the check** on every outcome: `node scripts/check-filing.mjs <outcome id>`, from a current checkout of this repository.
 10. **Start what can start, then watch.** Run the waiting drill once where that is safe, and
     [watch the first readings](#watch-the-first-readings). Never mark a line met yourself.
 
-Report one table: each line, what it read before, what it reads now, and what it needs next.
+Report one table with a row for each line and no empty cell. Write "not checked" where you did not look.
+
+| Line, with its number and limit | It read before | What makes the number, and what starts that | Keys, credit and access it needs: there or missing | The limit against the system's own timers and the real rate | The named rows | It reads now, or needs next |
+|---|---|---|---|---|---|---|
 
 ## 1. Write the filing plan
 
@@ -303,7 +308,7 @@ what it read, and write one row for each line: the value, or the sentence it wai
 - **Its words.** Edit the outcome's text in the tracker. Keep the key in brackets at the end of the title: the line keeps its history
   by that key. The line then reads open until its next check.
 - **Its proof.** Save it through the engine ([the API](api.md), "proof"). Anyone may tighten a proof. Only the owner loosens one: a limit
-  easier to meet, a new unit, or a window taken off. Ask once, with the list of lines, what each reads today and the new limit.
+  easier to meet, a new unit, a window taken off, or words that ask for less ("10 of the newest 10" in place of "10 in a row"). When you cannot tell, it is looser. Ask once, with the list of lines, what each reads today and the new limit.
 - **To another outcome.** Add the line with its key there, save its proof on it, and give it a ticket. Then take it out of the first text. Write the move under `Rulings` in both.
 - **Taken out.** Delete it from the text and say why under `Rulings`. Its tickets need a new line or an end: read them after.
 - **After any of these:** the numbers of the later lines may shift, so read again which line each ticket serves. Correct each ticket that
