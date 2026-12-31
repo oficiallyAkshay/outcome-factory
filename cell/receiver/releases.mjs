@@ -10,10 +10,10 @@ const MAX_PAGES = 30; // ten releases a page
 // Only a plain vX.Y.Z tag: a prerelease such as v1.0.0-rc.1 never matches.
 const TAG = /\/releases\/tag\/v(\d+\.\d+\.\d+)$/;
 const parts = v => v.split('.').map(Number);
-const compare = (a, b) => { const x = parts(a), y = parts(b); return x[0] - y[0] || x[1] - y[1] || x[2] - y[2]; };
+export const compare = (a, b) => { const x = parts(a), y = parts(b); return x[0] - y[0] || x[1] - y[1] || x[2] - y[2]; };
 
 // One download with a time limit, body included, and one more try.
-function downloader({ fetchImpl, pauseMs }) {
+export function downloader({ fetchImpl, pauseMs }) {
 	return async (url, read, options = {}) => {
 		for (let left = 1; ; left--) {
 			try {
@@ -52,6 +52,13 @@ async function* published({ get, repo, major, name, log }) {
 		}
 		after = decodeURIComponent(links.at(-1)[2]);
 	}
+}
+
+/** The newest published release of one major version, or null. Nothing is installed and nothing is emptied. */
+export async function newestRelease({ repo, major, name, fetchImpl = fetch, log = () => {}, pauseMs = 1000 }) {
+	const get = downloader({ fetchImpl, pauseMs });
+	for await (const version of published({ get, repo, major, name, log })) return version;
+	return null;
 }
 
 /**

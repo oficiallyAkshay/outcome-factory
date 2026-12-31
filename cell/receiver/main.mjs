@@ -19,6 +19,7 @@ import { keyProvider } from './keys.mjs';
 import { writeList } from './screen.mjs';
 import { pushRules, receiverRepos } from './config-repos.mjs';
 import { installPoolshark } from './poolshark.mjs';
+import { createSwap } from './mac-swap.mjs';
 import { ROOT, settleInstalled, spillproofResult } from './spillproof.mjs';
 import os from 'node:os';
 import { startCheck } from '../../src/start-check.mjs';
@@ -146,16 +147,20 @@ async function main(env = process.env) {
 	const health = async () => [...await preflight(), ...await keyFailures({ provider })];
 
 	// A Mac updates its copies itself; a Linux cell asks the root step that start.sh runs beside this process, and waits for its first ones.
+	// A Mac takes new releases of its Pool Shark's major version by itself; a Linux cell took its version above, at its start.
+	const swap = machine && env.POOLSHARK_CLI && env.CELL_POOLSHARK_REPO ? await createSwap({ stateDir, node: process.execPath, cli: env.POOLSHARK_CLI, repo: env.CELL_POOLSHARK_REPO, env: installEnv, log }) : null;
 	const pins = receiverRepos({ text: env.CELL_CONFIG_REPOS, mac: machine, env: jobEnv(env), log });
 	await pins?.start();
 
-	const service = createService({ config, token: env.CELL_TOKEN, checkouts, keys: provider, env, cellVersion: cellVersion(), poolshark: poolshark.version, spillproof: spillproof.version, health, preflight: jobPreflight, sheet: () => sheet({ config, env, vault: () => provider.readable() }), browserJob: browserJobOf(env), secrets: login.secrets, lender, pins, log });
+	const service = createService({ config, token: env.CELL_TOKEN, checkouts, keys: provider, env, cellVersion: cellVersion(), swap, poolshark: poolshark.version, spillproof: spillproof.version, health, preflight: jobPreflight, sheet: () => sheet({ config, env, vault: () => provider.readable() }), browserJob: browserJobOf(env), secrets: login.secrets, lender, pins, log });
 	const port = Number(env.PORT ?? 8000);
 	await new Promise((resolve, reject) => service.server.once('error', reject).listen(port, env.CELL_HOST || undefined, resolve));
 	const keeper = await keepBrowserOf(env, log);
-	log(`job service listening on ${port}${poolshark.version ? `, Pool Shark ${poolshark.version}` : ''}${spillproof.version ? `, Spillproof ${spillproof.version}` : ''}`);
+	swap?.start();
+	log(`job service listening on ${port}${(swap?.version() ?? poolshark.version) ? `, Pool Shark ${swap?.version() ?? poolshark.version}` : ''}${spillproof.version ? `, Spillproof ${spillproof.version}` : ''}`);
 	await handleStops({ service, machine });
 	keeper?.stop();
+	swap?.stop();
 	pins?.stop();
 	await service.close();
 	return 0;
