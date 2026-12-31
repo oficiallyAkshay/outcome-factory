@@ -4,6 +4,12 @@ import { DAY } from './time.mjs';
 import { inputsOf, ENGINE_OPENED } from './inputs.mjs';
 import { DatabaseSync, StatementSync } from 'node:sqlite';
 import { EventEmitter } from 'node:events';
+import { AsyncLocalStorage } from 'node:async_hooks';
+
+// A save of the window runs inside this store (src/api.mjs landSave): each write it makes waits only SAVE_LOCK_MS for the write lock, wherever
+// in its awaits the write falls, and a pass of the engine (outside the store) keeps the full wait.
+export const saving = new AsyncLocalStorage();
+export const SAVE_LOCK_MS = 50;
 import { createHash } from 'node:crypto';
 import { setPriority, tmpdir } from 'node:os';
 import { mkdirSync, existsSync, readFileSync, writeFileSync, appendFileSync, statSync, openSync, readSync, closeSync, watch, readdirSync, rmSync, renameSync, copyFileSync } from 'node:fs';
@@ -1006,10 +1012,12 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
   let looked = -Infinity, lookedAt = -1;
   const turnEnds = () => { looked = -Infinity; };
   const prepare = db.prepare.bind(db), exec = db.exec.bind(db);
-  db.exec = sql => { wrote = true; writes++; try { return exec(sql); } finally { writes++; } };
+  const full = job ? 30_000 : 5000;
+  const shortly = fn => { if (!saving.getStore()) return fn(); exec(`PRAGMA busy_timeout=${SAVE_LOCK_MS}`); try { return fn(); } finally { exec(`PRAGMA busy_timeout=${full}`); } };
+  db.exec = sql => { wrote = true; writes++; try { return shortly(() => exec(sql)); } finally { writes++; } };
   db.prepare = sql => {
     const p = prepare(sql);
-    if (!/^\s*(SELECT|PRAGMA)\b/i.test(sql)) for (const how of ['run', 'get', 'all', 'iterate']) { const f = p[how].bind(p); p[how] = (...a) => { wrote = true; try { return f(...a); } finally { writes++; } }; }
+    if (!/^\s*(SELECT|PRAGMA)\b/i.test(sql)) for (const how of ['run', 'get', 'all', 'iterate']) { const f = p[how].bind(p); p[how] = (...a) => { wrote = true; try { return shortly(() => f(...a)); } finally { writes++; } }; }
     return /^\s*SELECT\b/i.test(sql) ? plainRows(p) : p;
   };
   const stampRows = db.prepare('SELECT tbl, n FROM stamps');
@@ -1333,20 +1341,6 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       const was = job ? 30_000 : 5000;
       db.exec(`PRAGMA busy_timeout=${Number(ms)}`);
       try { return fn(); } finally { db.exec(`PRAGMA busy_timeout=${was}`); }
-    },
-    // As busyFor, for a function that returns a promise (a route's handler): the short wait holds while the handler runs its first turn, with
-    // nothing awaited but data it already has, and goes back to the full wait at the next turn of the loop or when the promise ends, so a
-    // handler that waits on the network leaves the engine's other work the full wait.
-    busyDuring(ms, fn) {
-      const was = job ? 30_000 : 5000;
-      let back = false;
-      const restore = () => { if (!back) { back = true; db.exec(`PRAGMA busy_timeout=${was}`); } };
-      db.exec(`PRAGMA busy_timeout=${Number(ms)}`);
-      let out;
-      try { out = fn(); } catch (e) { restore(); throw e; }
-      if (out && typeof out.then === 'function') { setImmediate(restore); return out.finally(restore); }
-      restore();
-      return out;
     },
     // The rows this connection has written so far (src/pass-gate.mjs counts what a gated part wrote).
     writes: () => ownWrites.get()[0],

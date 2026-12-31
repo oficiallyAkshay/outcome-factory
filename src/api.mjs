@@ -68,7 +68,7 @@ import { chat } from './chat.mjs';
 import { readChat, sendChat, chatErrorLine } from './question-chat.mjs';
 import { kinds, kindOf, publicContract, routeOf } from './chat-kinds.mjs';
 import { readMessages, prepareChat } from './chat-service.mjs';
-import { lineRow } from './db.mjs';
+import { lineRow, saving } from './db.mjs';
 import { lineTree } from './after.mjs';
 import { nextCheckOf, listReads, proofWaits } from './proof-schedule.mjs';
 import { lockOn, ticketsUnder } from './proof-look.mjs';
@@ -2151,10 +2151,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
         const go = () => guard ? guarded(guard, hit.r.handler, { req, res, url, params }) : hit.r.handler({ req, res, url, params });
         // A save of the window that finds the write lock held by a job tries it for SAVE_TRY_MS and tries again after a pause: the engine's one
         // thread never sits the full busy wait (5 s) in the lock, which held every other save and read behind it. Past SAVE_LAND_MS it is refused (503).
-        const lands = req.method !== 'GET' && req.method !== 'HEAD' && !job && db.busyDuring;
-        // The body of a JSON save is read first (once: the handler's own read gets the same one), so the handler's first turn runs the write with the short wait.
-        if (lands && /json/i.test(req.headers['content-type'] ?? '')) await body(req).catch(() => {});
-        const run = lands ? () => landSave(() => db.busyDuring(SAVE_TRY_MS, go)) : go;
+        const run = req.method !== 'GET' && req.method !== 'HEAD' && !job ? () => landSave(() => saving.run(true, go)) : go;
         // A save that carries an idempotency-key lands once: a copy sent again after a restart gets the first answer (src/idempotency.mjs).
         const ik = req.method !== 'GET' && req.method !== 'HEAD' && !job ? req.headers['idempotency-key'] : null;
         return await (typeof ik === 'string' && ik ? once(db, `${req.method} ${p}`, ik, res, run) : run());
