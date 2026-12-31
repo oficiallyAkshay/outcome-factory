@@ -1875,7 +1875,7 @@ test('no try ends lacked: a blocked needs-engine answer, a cancel, a restart and
     // An engine restart closes the open try.
     assert.equal(cancelled.db.triesRestart(), 1);
     ends.restart = cancelled.db.triesOf('T-1#1').at(-1);
-    stop.abort(); await going;
+    stop.abort(); await (await going)?.stopping; // the cancel command has ended before the test ends: no child or pipe is left open
     assert.equal(cancelled.db.triesOf('T-1#1').at(-1).ended, 'restart', 'the first end stands');
   } finally { cancelled.done(); }
   const w3 = world(), stopped = agentRig(w3, 'hang');
@@ -1883,7 +1883,7 @@ test('no try ends lacked: a blocked needs-engine answer, a cancel, a restart and
     const stop = new AbortController();
     const going = stopped.agent.run({ db: stopped.db, run: 'T-1#1', step: { id: 's1' }, ticket: stopped.db.ticket('T-1'), outputs: {}, signal: stop.signal }).catch(e => e);
     assert.ok(await until(() => w3.said().some(l => l.startsWith('run '))));
-    stop.abort(); await going;
+    stop.abort(); await (await going)?.stopping; // as above
     ends.cancel = stopped.db.triesOf('T-1#1').at(-1);
   } finally { stopped.done(); }
   const db = open(':memory:');
