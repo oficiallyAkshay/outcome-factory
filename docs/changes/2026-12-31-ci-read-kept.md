@@ -1,0 +1,1 @@
+The checks read of a ticket (`/api/tickets/:id/ci`) is now kept by the front, one copy for each ticket, and sent at once while the engine is busy; the engine asks GitHub for at most 4 s and sends its last good answer, marked `ci_stale`, when GitHub is slow or refuses, instead of a 502.

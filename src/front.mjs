@@ -90,7 +90,8 @@ const ALWAYS_WARM = ['/api/cells', '/api/meters', '/api/stats', '/api/next', '/a
 // A refusal that is the same until the setup changes (409 no tracker, 501 not available here) is kept too, but for 5 s only, so a setup made at once is seen. The alive read says
 // how old the engine's last pass is: a copy of it is sent only while it is no older than 3 s. Before this, the fixture's roles, statuses and notes (all refusals) and alive
 // waited on the engine's busy thread in 3 windows in a row (the reads of the load test, 2026-12-31).
-const ENGINE_KEPT = /^\/api\/(integrations|roles|statuses|notes|phone|alive)$/, ENGINE_HOLD_MS = 60_000, ENGINE_FRESH_MS = 5000, MAX_ENGINE_KEPT = 16, ENGINE_REFUSAL_MS = 5000, ENGINE_REFUSALS = new Set([409, 501]);
+// The checks of a ticket's pull request (tickets/:id/ci) are kept too, one copy for each ticket: the engine asks GitHub for them, which took seconds or failed (up to 6 s, 23 of 23 failed in the window's reads).
+const ENGINE_KEPT = /^\/api\/(integrations|roles|statuses|notes|phone|alive|tickets\/[^/?]+\/ci)$/, ENGINE_HOLD_MS = 60_000, ENGINE_FRESH_MS = 5000, MAX_ENGINE_KEPT = 64, ENGINE_REFUSAL_MS = 5000, ENGINE_REFUSALS = new Set([409, 501]);
 const engineHold = (key, e) => /^\/api\/alive(\?|$)/.test(key) ? { hold: 3000, fresh: 1000 } : e.status === 200 ? { hold: ENGINE_HOLD_MS, fresh: ENGINE_FRESH_MS } : { hold: ENGINE_REFUSAL_MS, fresh: 2000 };
 // The settings read (GET /api/config) is a sum too: the reader answered it behind its other lists (2.7 s to 8 s live at 4 or more jobs, 2026-12-31). A save of the
 // settings drops the copy, and a copy asked for before that save is never kept.
