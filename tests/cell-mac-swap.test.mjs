@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { createSwap } from '../cell/receiver/mac-swap.mjs';
+import { createSwap, ensureRelease } from '../cell/receiver/mac-swap.mjs';
 import { createService } from '../cell/receiver/index.mjs';
 import { REGISTRY } from '../cell/receiver/poolshark.mjs';
 
@@ -110,4 +110,42 @@ test('/health names the version in use, and the alarm, and stays 200', async t =
 	const r = await fetch(`http://127.0.0.1:${service.server.address().port}/health`);
 	const body = await r.json();
 	assert.deepEqual([r.status, body.poolshark, body.alarms], [200, '0.11.0', ['Pool Shark 0.12.0 is not used: x; 0.11.0 stays in use']]);
+});
+
+const shimOf = w => path.join(w.base, 'bin', 'poolshark');
+const tagOf = file => /^# Pool Shark (\d+\.\d+\.\d+) \(tag v\1\)$/m.exec(fs.readFileSync(file, 'utf8'))?.[1];
+
+test('a new release moves the command shim to it with no hand step, and the shim names its tag', async t => {
+	const w = world(t, { tags: ['v0.11.0', 'v0.10.0'] });
+	const shim = shimOf(w);
+	const swap = await createSwap({ stateDir: w.stateDir, node: '/usr/bin/node', cli: 'pinned.mjs', repo: REPO, env: { PATH: '/bin' }, shim, fetchImpl: w.fetchImpl, run: w.run, log: () => {}, pauseMs: 1 });
+	assert.equal(tagOf(shim), '0.10.0');
+	await swap.check();
+	assert.equal(tagOf(shim), '0.11.0');
+	const text = fs.readFileSync(shim, 'utf8');
+	assert.ok(text.includes(path.join(w.stateDir, 'poolshark-releases', '0.11.0')), 'it runs the folder of that release');
+	assert.equal(fs.statSync(shim).mode & 0o777, 0o700);
+});
+
+test('a release that fails its start check leaves the shim on the last good release', async t => {
+	const w = world(t, { tags: ['v0.11.1', 'v0.11.0', 'v0.10.0'], bad: { '0.11.1': 'check' } });
+	const shim = shimOf(w);
+	const make = () => createSwap({ stateDir: w.stateDir, node: '/usr/bin/node', cli: 'pinned.mjs', repo: REPO, env: { PATH: '/bin' }, shim, fetchImpl: w.fetchImpl, run: w.run, log: () => {}, pauseMs: 1 });
+	const swap = await make();
+	const before = fs.readFileSync(shim, 'utf8');
+	await swap.check();
+	assert.equal(fs.readFileSync(shim, 'utf8'), before);
+	assert.equal(swap.version(), '0.10.0');
+	assert.match(swap.alarms()[0], /0\.11\.1 is not used/);
+	assert.equal(fs.existsSync(path.join(w.stateDir, 'poolshark-releases', '0.11.1')), false, 'the failed release is not kept');
+});
+
+test('the first install takes the newest release from the floor on, keeps one in use, and fails with none', async t => {
+	const w = world(t, { tags: ['v0.12.0', 'v0.11.8'] });
+	const ask = (extra = {}) => ensureRelease({ stateDir: w.stateDir, repo: REPO, major: 0, min: '0.11.8', env: { PATH: '/bin' }, fetchImpl: w.fetchImpl, run: w.run, pauseMs: 1, ...extra });
+	assert.equal((await ask()).version, '0.12.0');
+	w.fetchImpl = async () => { throw new Error('offline'); };
+	assert.equal((await ask({ fetchImpl: w.fetchImpl })).version, '0.12.0', 'the release in use is kept without a look');
+	const old = world(t, { tags: ['v0.11.7'] });
+	await assert.rejects(ensureRelease({ stateDir: old.stateDir, repo: REPO, major: 0, min: '0.11.8', env: { PATH: '/bin' }, fetchImpl: old.fetchImpl, run: old.run, pauseMs: 1 }), /no Pool Shark release/);
 });
