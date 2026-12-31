@@ -1,0 +1,1 @@
+A read of the window that comes after a quiet time, or while a board pass holds the reader threads, is answered at once from the copy the front holds (marked stale, never older than a minute), and a ticket the window read stays warm for 5 minutes, so these reads no longer wait for a reader thread.
