@@ -5,22 +5,22 @@ import { running } from './claim.mjs';
 import { sleep } from './time.mjs';
 
 // One call to a serving engine's API, with its token: the one place a local client builds an engine request.
-export const engineCall = (engine, path, { method = 'GET', body, fetchImpl = fetch } = {}) => fetchImpl(`${engine.url ?? `http://127.0.0.1:${engine.port}`}${path}`, {
+export const engineCall = (engine, path, { method = 'GET', body, headers, fetchImpl = fetch } = {}) => fetchImpl(`${engine.url ?? `http://127.0.0.1:${engine.port}`}${path}`, {
   method,
-  headers: { ...(body !== undefined && { 'content-type': 'application/json' }), ...(engine.token && { authorization: `Bearer ${engine.token}` }) },
+  headers: { ...headers, ...(body !== undefined && { 'content-type': 'application/json' }), ...(engine.token && { authorization: `Bearer ${engine.token}` }) },
   ...(body !== undefined && { body: JSON.stringify(body) }),
 });
 
 // An engine that restarts for an update is not serving for a moment: wait and send again. The plan's key makes a second send
 // safe: it files nothing twice.
-export const remoteDoor = ({ home, fetchImpl = fetch, running: findEngine = running, wait = Number(process.env.OF_FILE_WAIT_MS ?? 300_000), poll = Number(process.env.OF_FILE_POLL_MS ?? 2000), onWait } = {}) => async plan => {
+export const remoteDoor = ({ home, fetchImpl = fetch, running: findEngine = running, wait = Number(process.env.OF_FILE_WAIT_MS ?? 300_000), poll = Number(process.env.OF_FILE_POLL_MS ?? 2000), onWait, ownRun = false } = {}) => async plan => {
   const until = Date.now() + wait;
   let said = false, away = false;
   for (;;) {
     const engine = await findEngine({ home, fetchImpl });
     if (engine) {
       let r;
-      try { r = await engineCall(engine, '/api/filing', { method: 'POST', body: plan, fetchImpl }); }
+      try { r = await engineCall(engine, '/api/filing', { method: 'POST', body: plan, fetchImpl, ...(ownRun && { headers: { 'x-of-engine-plan': '1' } }) }); }
       catch { r = null; } // the engine went away as it was sent to: wait for it
       if (r) {
         const answer = await r.json().catch(() => ({}));
