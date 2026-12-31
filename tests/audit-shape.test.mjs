@@ -8,7 +8,7 @@ import { open } from '../src/db.mjs';
 const OLD = 'Run the audit.\n\nThe owner picks which findings to fix. Rank them first.\n- [ ] The owner picks one pick each.';
 
 test('the templates carry the one shape word for word', () => {
-  for (const f of ['template/index/audit.md', 'template/index/review.md', 'docs/filing.md']) assert.ok(readFileSync(new URL(`../${f}`, import.meta.url), 'utf8').includes(AUDIT_SHAPE), f);
+  for (const f of ['template/index/audit.md', 'template/index/review.md', 'docs/reference/ticket-engine.md']) assert.ok(readFileSync(new URL(`../${f}`, import.meta.url), 'utf8').includes(AUDIT_SHAPE), f);
   assert.deepEqual(shapeFaults(AUDIT_SHAPE), []);
   assert.equal(rulesNoPick({ title: 'Sample Audit', body: AUDIT_SHAPE }), true);
 });
