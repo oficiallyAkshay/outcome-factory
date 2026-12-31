@@ -11,6 +11,7 @@ import { ownerAlarms } from './owner-alerts.mjs';
 import { todoOf } from './alarm-classes.mjs';
 import { createServer } from 'node:http';
 import { readFile, realpath, stat } from 'node:fs/promises';
+import { statSync } from 'node:fs';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { writeLimiter } from './pr-limit.mjs';
 import { fileToken } from './claim.mjs';
@@ -238,6 +239,7 @@ export function createWatcher(db, { view = rows => rows, label = () => null, max
     if (!clients.size) return;
     tpBusy = true; tpAt = Date.now();
     try {
+      await new Promise(r => setImmediate(r)); // a read that waits goes first, before the answer is worked out
       const { at, ...cur } = await answer(), figures = {};
       for (const k of Object.keys(cur)) if (!tpLast || JSON.stringify(cur[k]) !== JSON.stringify(tpLast[k])) figures[k] = cur[k];
       tpLast = cur;
@@ -387,6 +389,9 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
   const previews = createPreviews({ repos, ticketRepo: id => db.ticket(id)?.repo ?? null, answered: (t, r) => db.entries(t, 'answer').some(e => e.round === r), hot: async () => (await machine.read().catch(() => ({}))).thermal?.state === 'hot', log });
   // A request writes the facts only when they changed, and never waits on the write lock for it: when a job holds the lock the write is
   // skipped (the next request or tick writes it), so no save waits the full busy time before its own route runs.
+  // The settings file is read again only when it changed: the reader answers GET /api/config from the record, so it holds the file's answers.
+  let settingsAt = null, settingsMemo = null;
+  const settingsKept = () => { const m = statSync(configFile).mtimeMs; if (m !== settingsAt || !settingsMemo) { settingsMemo = settings(configFile); settingsAt = m; } return settingsMemo; };
   const publish = part => {
     const was = facts().paused;
     let wrote = false;
@@ -394,7 +399,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     if (wrote && facts().paused !== was) watcher.config();
   };
   // The facts that change with no request: written at each request of an engine, after each of its ticks, and when the pause moves.
-  const syncEngine = () => { if (live) publish({ paused: paused() || false, layout: L, order, remote: agent?.remoteSlots ?? null, burst: agent?.burst ?? null, previews: previews.views() }); };
+  const syncEngine = () => { if (live) publish({ ...(configFile && { settings: settingsKept() }), paused: paused() || false, layout: L, order, remote: agent?.remoteSlots ?? null, burst: agent?.burst ?? null, previews: previews.views() }); };
   // The layout stays the same object while its record is: what a reader keeps (the list, the plan) is kept for one layout object, so a new one
   // for each read had a process with only the database work the whole board out each time.
   let layoutText = null;
@@ -419,7 +424,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
   const labelOf = labeler(db); // a step's runbook label
   const record = id => { const r = db.runRecord(id); return r && { ...r, steps: r.steps.map(x => ({ ...x, label: labelOf(x.run, x.id) })) }; };
   // `changes`: { on, fault, reading } of the `changes` memory change (bin/of.mjs passes its trial guard); off by default, as it ships.
-  const watcher = createWatcher(db, { answer: () => throughputNow({ fresh: false }), ...stream, log, label: labelOf, view: rows => placed(rows.map(t => db.ticket(t.id) ?? t)), changes: changes && { ...changes, rows: () => placedAll() } });
+  const watcher = createWatcher(db, { answer: () => throughputNow({ fresh: false }), ...stream, log, label: labelOf, view: rows => placed(rows.map(t => db.ticket(t.id) ?? t)), changes: changes && { ...changes, rows: () => placedAll() }, checkMs: 30_000 });
   let root = null; // the real page folder, chosen on each page load: a new version installed meanwhile never mixes into one load
   const layout = (lanes, slots, pools, side, order) => ({ ...layoutOf(lanes, slots, pools, order), ...(side && { side }) });
   let L = layout(lanes, slots, pools, sideJobs, laneOrder);
@@ -1810,7 +1815,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       json(res, 200, await tools.install(params.id, { signal }));
     } },
     { method: 'GET', path: '/api/config', handler: ({ res }) => {
-      if (configFile) publish({ settings: settings(configFile) });
+      if (configFile) publish({ settings: settingsKept() });
       if (!facts().settings) throw httpError(409, 'no config file');
       json(res, 200, { ...facts().settings, pauses: pauses(db), runnerChanges: runnerChanges(db) });
     } },

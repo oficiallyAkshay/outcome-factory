@@ -85,10 +85,12 @@ export function backoffWhy(ins, period) {
 
 // The cause is gone (a checkout moved, a script landed): each line whose newest unread cause it is is read again at once.
 // No cause: every unread line is due at once (a new engine copy may read what an older one could not).
+// `cause` may be a list: the lines are walked once for all of them.
 export function clearUnread(db, cause) {
+  const causes = cause === undefined ? null : new Set([cause].flat());
   for (const [outcome, lines] of db.proofLines()) for (const l of lines) {
     const run = l.proof && unreadRun(db.checkIns(outcome, l.line));
-    if (run && (cause === undefined || run.cause === cause)) recheckOn(db, outcome, l);
+    if (run && (!causes || causes.has(run.cause))) recheckOn(db, outcome, l);
   }
 }
 
