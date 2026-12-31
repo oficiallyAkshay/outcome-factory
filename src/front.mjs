@@ -98,7 +98,7 @@ const engineHold = (key, e) => /^\/api\/alive(\?|$)/.test(key) ? { hold: 3000, f
 const CONFIG_READ = /^\/api\/config(\?|$)/;
 // A read that fails (a 5xx answer) or that the window gives up before it is answered is a slow read: the front tells the engine of it as a window time row, with the
 // process that answered, so a read that never finishes in the window's own timing still counts. The window's own rows hold the reads that were answered.
-const REPORT_EVERY_MS = 1000, MAX_REPORT = 200;
+const REPORT_EVERY_MS = 1000, MAX_REPORT = 200, SLOW_READ_MS = 100;
 const readName = p => `GET ${p.replace(/^\/api\//, '').split('/').map(x => (/[\d%A-Z]/.test(x) ? '{id}' : x)).join('/')}`.slice(0, 84);
 // The pages of the ticket list after the first: once a page of the window's size is full, the next page is kept from the start too (up to MAX_SEED_PAGES), so the
 // first read of each page after a front restart is ready data, never a pass of the engine (6,400 tickets are 13 pages of 500).
@@ -331,10 +331,11 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
       if (slot.building && twin?.up && !twin.building) slot = twin;
       if (slots[3]?.up && Date.now() - listPinged > LIST_PING_MS) { listPinged = Date.now(); const ping = request({ socketPath: slots[3].socket, path: '/api/tickets?limit=1&offset=0', method: 'GET', headers: { authorization: `Bearer ${token}`, host: '127.0.0.1' }, agent: readerAgent }, a => a.resume()); ping.on('error', () => {}); ping.end(); } // the second reader learns that the list is read, and builds it on its clock too
     }
+    if (req.readTrace) Object.assign(req.readTrace, { busy: slot.busy > 0, building: !!slot.building });
     slot.busy = (slot.busy ?? 0) + 1;
     let over = false, why = 'the reader gave no whole answer in time';
     let freed = false; const free = () => { if (!freed) { freed = true; slot.busy--; } };
-    const give = () => { free(); if (over) return; over = true; clearTimeout(cap); clearTimeout(hedgeTimer); for (const h of hedges) h.destroy(); if (!res.destroyed && !res.headersSent) { fellBack(route, why); otherwise(); } };
+    const give = () => { free(); if (over) return; over = true; clearTimeout(cap); clearTimeout(hedgeTimer); for (const h of hedges) h.destroy(); if (!res.destroyed && !res.headersSent) { if (req.readTrace) req.readTrace.fell = true; fellBack(route, why); otherwise(); } };
     const headers = Object.fromEntries(Object.entries(req.headers).filter(([k]) => !HOP.has(k) && k !== 'x-saved'));
     headers['x-saved'] = String(ticket ? fenceOf(route) : saved); // the newest save this front passed on (of this ticket, for a ticket): the reader never sends a kept sum older than it
     if (ticket) headers['x-held-ok'] = String(TICKET_HOLD_MS);
@@ -449,10 +450,17 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
       const url = new URL(req.url, 'http://x'), p = url.pathname, host = req.headers.host ?? '';
       if (req.method === 'GET' && p.startsWith('/api/') && p !== '/api/stream' && p !== '/api/window-times') {
         const began = Date.now();
+        req.readTrace = {};
+        const writeHead = res.writeHead; res.writeHead = function (code, ...a) { const h = a.find(x => x && typeof x === 'object' && !Array.isArray(x)); if (h?.['x-read-by']) req.readTrace.by = h['x-read-by']; return writeHead.call(this, code, ...a); }; // the process a read names is in the headers it is written with
         res.on('close', () => {
           const gaveUp = !res.writableFinished, failedRead = res.statusCode >= 500;
-          if (!gaveUp && !failedRead) return;
-          const by = res.getHeader('x-read-by');
+          const by = res.getHeader('x-read-by') ?? req.readTrace.by;
+          // A read answered in more than SLOW_READ_MS says what it waited on (a slow row), so the cause of each is read, not guessed.
+          if (!gaveUp && !failedRead) {
+            const ms = Date.now() - began, t = req.readTrace;
+            if (ms > SLOW_READ_MS && lostReads.length < MAX_REPORT) lostReads.push({ at: Date.now(), kind: 'slow', ms, ok: true, what: readName(p), ...(['reader', 'kept', 'engine'].includes(by) && { by }), why: t.fell ? 'reader-fell-back' : t.building ? 'reader-building' : t.busy ? 'reader-busy' : by === 'engine' ? 'engine' : 'other' });
+            return;
+          }
           if (lostReads.length < MAX_REPORT) lostReads.push({ at: Date.now(), kind: 'read', ms: Date.now() - began, ok: false, what: readName(p), ...(['reader', 'kept', 'engine'].includes(by) && { by }) });
         });
       }
