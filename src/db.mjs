@@ -1697,8 +1697,9 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
           const was = (key && old.find(o => o.key === key && !used.has(o.line))) || old.find(o => o.text === text && !used.has(o.line));
           if (was) { used.add(was.line); moved.set(was.line, i + 1); }
           const fresh = { state: 'open', value: null, evidence: null, run: null, at: null, method: null, next: null, wake: null, due: dueOf(text, now()), stopped: null, waits: null, mark: null, settled: null };
-          // The proof stays with its line (key, then text): it is written by the one proof writer, never read from the text.
-          return { ...(was && was.text === text ? was : fresh), line: i + 1, key, text, detail, proof: was?.proof ?? null, after: afterOf(text, rows ?? detail),
+          // The proof stays with its line (key, then text): it is written by the one proof writer, never read from the text. So does the owner's
+          // decision that it needs none (`removed`): a reworded line keeps it, and only a saved proof or a deleted line drops it.
+          return { ...(was && was.text === text ? was : fresh), line: i + 1, key, text, detail, proof: was?.proof ?? null, removed: was?.removed ?? null, after: afterOf(text, rows ?? detail),
             mark: was?.proof ? (was.text === text ? was.mark : fresh.mark) ?? null : null, edits: was?.edits ?? null };
         }));
         const COLS = LINE_COLS.split(', ');
@@ -1756,7 +1757,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
         if (editReopens(l, proof)) api.reopenLines(outcome, [line]);
         // A first proof clears what was written before it existed: that value and evidence are no reading of the proof.
         if (!l.proof) st('UPDATE lines SET value=NULL, evidence=NULL WHERE outcome=? AND line=?').run(outcome, line);
-        st('UPDATE lines SET proof=?, mark=?, edits=?, next=NULL WHERE outcome=? AND line=?').run(JSON.stringify(keptProof(l.proof, proof)), waitsText(mark), waitsText(edits), outcome, line);
+        st('UPDATE lines SET proof=?, mark=?, edits=?, next=NULL, removed=NULL WHERE outcome=? AND line=?').run(JSON.stringify(keptProof(l.proof, proof)), waitsText(mark), waitsText(edits), outcome, line);
         changed('line');
       });
     },
