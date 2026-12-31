@@ -1367,6 +1367,10 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       // A step that rebased or fast-forwarded onto a moved base holds the other writers' commits above `from` too: those are no
       // push of the step. The commits the worktree made itself are the ones its reflog records as a commit, a pick or a merge (a fast-forward onto the moved base is no merge of its own).
       try {
+        // The repository's own checkout is shared: timed jobs commit their notes there, so its reflog holds commits that are no step's.
+        // Only a worktree made for the run (a linked one) tells which commits a step made.
+        const [gd, cd] = (await Promise.all([run('git', ['rev-parse', '--absolute-git-dir'], { cwd: dir }), run('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], { cwd: dir })])).map(x => String(x).trim());
+        if (gd === cd) return [];
         const above = String(await run('git', ['rev-list', '--first-parent', `${from}..HEAD`], { cwd: dir })).split('\n').filter(Boolean);
         const made = new Set(String(await run('git', ['reflog', '--format=%H %gs', 'HEAD'], { cwd: dir })).split('\n')
           .filter(l => /^\w+ (commit|rebase \(pick\)|cherry-pick|merge )/.test(l) && !/: Fast-forward$/.test(l)).map(l => l.split(' ')[0]));
