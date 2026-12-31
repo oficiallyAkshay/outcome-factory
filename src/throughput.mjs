@@ -224,7 +224,9 @@ export function plan(tickets, { asking = new Set(), lanes = [], pools = [], tota
     gaps.push(...chain(Math.max(end, ...gaps.map(g => g.to)), Infinity));
     const add = Math.max(0, last([...mine, ...more], then) - end), allHeld = [...held.values()].reduce((a, b) => a + b, 0);
     // The most of its slots it fills at once: fewer than its slots with tickets to spare means its own tickets wait on each other.
-    const peak = Math.max(0, ...spans.map(([x]) => spans.filter(([a, b]) => a <= x + 1e-9 && x < b - 1e-9).length));
+    // Worked out from the sorted starts and ends: a span holds x when it started by x and has not ended (a walk of every span for each span held the thread for 0.3 s on 3,000 tickets).
+    const starts = spans.map(s => s[0]).sort((a, b) => a - b), ends = spans.map(s => s[1]).sort((a, b) => a - b), upTo = (xs, v) => { let lo = 0, hi = xs.length; while (lo < hi) { const m = (lo + hi) >> 1; if (xs[m] <= v) lo = m + 1; else hi = m; } return lo; };
+    const peak = Math.max(0, ...spans.map(([x]) => upTo(starts, x + 1e-9) - upTo(ends, x + 1e-9)));
     // Each stretch: its filed work first, and its expected work as the end of it, by their share of its agent-hours.
     const cut = i => run[i][1] - (run[i][1] - run[i][0]) * (parts[i].all ? parts[i].soon / parts[i].all : 0);
     const solid = run.map(([x], i) => [r2(x), r2(cut(i)), parts[i].n, r2(parts[i].all - parts[i].soon)]).filter((_, i) => parts[i].n), later = run.map(([, y], i) => [r2(cut(i)), r2(y), r2(parts[i].soon)]).filter(q => q[2] > 0);
