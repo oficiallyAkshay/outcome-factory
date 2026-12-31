@@ -27,7 +27,7 @@ then closes the board copy.
 
 | It files | When | How many |
 |---|---|---|
-| What the outcome review finds missing | A line's tickets are all closed and one left a part open, or its proof is not met: at once. Its proof still gives no number: 10 minutes after the last ticket closed. The review then checks that the number can arrive, and files only what is missing | The fewest tickets that cover it. At most 3 looks for the same finished tickets |
+| What blocks a proof line for good | 10 minutes after the last ticket of a proof line closed, if the line is not met. The outcome review looks at every such line of the outcome for something that keeps it from ever being met | The fewest tickets that cover it. At most 3 looks for the same finished tickets |
 | A fix for an unread proof | Every ticket under the line is closed, and 6 reads in a row fail for one cause (one day of them for a daily proof). The waiting sentence `only <n> of <m> ... yet` is no failure while its number rises | One for each cause. After two finished fixes for one line and cause, one redesign ticket |
 | A fix for a missed target | The why step finds work missing that no open ticket of the outcome covers | One for each miss. An open ticket that covers the cause takes the line too |
 | An engine fault that stopped a step | At once, under the outcome of the ticket that broke, in the repository of `filing.alarms.repo` | One for each outcome |

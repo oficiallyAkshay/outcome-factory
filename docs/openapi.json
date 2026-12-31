@@ -349,10 +349,10 @@
           "nextReview": {
             "type": ["object", "null"],
             "required": ["at", "why"],
-            "description": "On an open outcome of the list or of its own read: when its outcome review looks next because of the clock. at is a time in ms, and a time that is past is due. why is watch (a line at wait has its next look) or no number (the tickets of a line are closed and its proof still gives no number). Null when no time is set, while other tickets block the outcome, and while its work stream is off.",
+            "description": "On an open outcome of the list or of its own read: when its outcome review looks next because of the clock. at is a time in ms, and a time that is past is due. why is watch (a line at wait has its next look) or finished (the tickets of a proof line are closed and it is not met: the look comes 10 minutes after the last close). Null when no time is set, while other tickets block the outcome, and while its work stream is off.",
             "properties": {
               "at": { "type": "integer" },
-              "why": { "type": "string", "enum": ["watch", "no number"] }
+              "why": { "type": "string", "enum": ["watch", "finished"] }
             }
           },
           "heldBy": {

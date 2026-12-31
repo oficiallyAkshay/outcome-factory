@@ -48,16 +48,20 @@ The examples (the tests check each one against the note check):
 
 When the item of kind `lines` has `judge` (a list of line numbers), this is a line review: those lines' own tickets are finished while other lines still have open work. Judge only the lines in `judge`, and give a result for each. Say met when they all hold (the lines are ticked; the outcome stays open until every line is met), more with tickets whose `line` is one of them, wait, or ask. Never judge or write tickets for another line. Tie each ticket to the line it moves most; never ask for a new line for one ticket.
 
-The item may also carry `gaps`: lines with a proof whose own tickets are finished while work is still missing. Each gives `line`, `why` (`missing`: a finished child left a part open; `red`: the proof is not met; `no number`: its proof still gives no value) and `reason`. Never judge such a line and give no entry for it: its proof check reads it. Only file for it: read the `missing`, `findings`, `result` and `attempts` of its children, and write the fewest tickets that close the gap, with verdict more. When nothing is missing (the value only needs time, or other work already closed the part), file nothing and say met: with an empty `judge` that ends this run and closes nothing. `judge` may be empty: then this run only files for its `gaps`.
+The item may also carry `gaps`: every proof line that is not met although all its tickets are closed. Each gives `line`, `why` (`red`: the proof is not met; `missing`: a finished child left a part open; `no number`: its proof gives no value yet; `short`: its value is not at the target yet), `reason`, and `due` (true: this look is for it; false: it is shown beside the others). Never judge such a line and give no entry for it: its proof check reads it. While a line is open, its proof check also files the fix for what it measures. Your part is what a measurement cannot show: is there a structural block, something that keeps this line from ever being met? `judge` may be empty: then this run only looks at its `gaps`.
 
-For `no number` the question is "can this number arrive?", not "has it arrived?". Check on the machine where the job runs:
+For each line in `gaps`, first read the `missing`, `findings`, `result` and `attempts` of its children. Then check on the machine where the work runs:
 
-- the job or service exists and is loaded;
-- each key and setting it needs exists: check the name, never print the value;
+- the job or service behind the proof exists, is loaded, and when it runs next;
+- each key, setting and permission it needs exists: check the name, never print the value;
 - the merged code is there, not behind main;
-- its last run and what it said, and when it runs next.
+- its last run and what it said;
+- the proof reads the place where the work writes, and its cases can come: a mode that is off, an empty source or a limit can keep the number where it is;
+- the target can be reached from where the value is now.
 
-When all of it holds, file nothing, say met and give `"gapNext"`: the line, the minutes until the run that should give the number is due, and why. The engine looks again after that run, 3 looks in all for the same finished tickets; with no `"gapNext"` it does not look again. When something is missing, or the job ran and gave no number, file the fewest tickets at the root cause. On a later look at the same tickets, more time alone is no answer: file, unless the due run has not come yet. A step only the owner can do is an ask.
+When a block is there, file the fewest tickets at its root cause, with verdict more. One cause that blocks many lines is one ticket. A fix that is already filed, by the proof check or by another ticket, is not filed again. A step only the owner can do is an ask.
+
+When no line has a block (the value only needs time, or other work already closed the part), file nothing and say met: with an empty `judge` that ends this run and closes nothing. For a line with no number also give `"gapNext"`: the line, the minutes until the run that should give the number is due, and why. The engine looks again after that run if there is still no number, 3 looks in all for the same finished tickets; with no `"gapNext"` it does not look again. On a later look at the same tickets, more time alone is no answer: file, unless the due run has not come yet.
 
 ## Whole review
 

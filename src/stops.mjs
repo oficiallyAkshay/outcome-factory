@@ -40,7 +40,7 @@ export function bearsOut(db, r) {
     }
     return true;
   }
-  return ['d', 'e', 'g'].includes(rule); // a retry time and a new release resume a waiting run under its own id, and a look at a proof with no number has a cap: a start allowed so is never wrong
+  return ['d', 'e', 'g'].includes(rule); // a retry time and a new release resume a waiting run under its own id, and a look at a finished proof line has a cap: a start allowed so is never wrong
 }
 export const unbacked = (db, since) => startedIn(db, since).filter(r => r.allowed && !bearsOut(db, r)).length;
 

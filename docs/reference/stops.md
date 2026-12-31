@@ -40,7 +40,7 @@ The start writes which rule allowed it:
 | `c` | What stopped the run cleared: a holder of its slots ended, the slot count rose, a person's order change moved it into the running set, heat ended, or a hold is gone. A run that ended by a restart, a crash, a time limit or an unreachable machine clears at once. |
 | `d`, `e` | A retry time or a new engine release came. Both resume the waiting run under its own id. |
 | `f` | The owner answered, chose Try again, restarted or reopened the ticket. |
-| `g` | A proof line of the outcome still has no number at the time its review looks ([what the engine files](ticket-engine.md#fix-tickets-the-engine-files)). |
+| `g` | The look of the review at a finished proof line that is not met is due ([what the engine files](ticket-engine.md#fix-tickets-the-engine-files)). |
 
 A start with none of these is refused. The card reads `held: nothing changed since its last run ended (<cause>)`. The engine files one fix ticket for it, and raises one alarm when it cannot. It does this once for each ticket and each unchanged record, and only when the start plan placed the ticket.
 
