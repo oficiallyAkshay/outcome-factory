@@ -27,6 +27,7 @@ import { crossingOf } from './ring.mjs';
 import { setBlockers } from './old-links.mjs';
 import { layoutOf, listed, ranked, modeOf, nameOf, MODES } from './lanes.mjs';
 import { layoutSaver } from './layout.mjs';
+import { limitSaver } from './limit-save.mjs';
 import { retryRefused } from './refused-call.mjs';
 import { createHooks, trackerHealth, readRaw, readBytes } from './intake.mjs';
 import { attach as attachFile, MAX_BYTES as ATTACH_BYTES } from './attachments.mjs';
@@ -803,6 +804,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
   const streamOf = id => { if (!L.lanes.some(l => l.id === id)) throw httpError(404, 'no work stream'); return id; };
   // One layout item written or taken away; only an accepted write sends `layout` on the stream (a refusal throws first).
   const layouts = layoutSaver(db, { log });
+  const limits_ = limitSaver(db, { log });
   const writeLayout = ({ id, kind, item }, value) => {
     const out = { stream: streamOf(id), ...layouts.write(id, kind, item, value) };
     watcher.layout(id);
@@ -1635,9 +1637,9 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       if (Object.keys(b ?? {}).length) {
         const was = { [farKey()]: limitOf(db, farKey(), agent.remoteSlots?.slots ?? 0), [cellsKey()]: agent.burst ? limitOf(db, cellsKey(), agent.burst.cells) : null };
         const raw = { slots: L.total, lanes, pools, adapters: { agent: { ...(agent.remoteSlots && { remoteSlots: { ...agent.remoteSlots } }), ...(agent.burst && { burst: { ...agent.burst } }) } } };
-        back = () => { const old = setCounts(db, configFile, Object.fromEntries(Object.keys(b).map(k => [countOf(k), was[k]])), 'app or API', { log, raw }); agent.setRemote?.(old.remoteSlots); syncEngine(); placeMemo = null; watcher.config(); };
-        const r = setCounts(db, configFile, Object.fromEntries(Object.entries(b).map(([k, v]) => [countOf(k), v])), 'app or API', { log, raw });
-        for (const k of Object.keys(b)) noteRunnerChange(db, { what: `${k} cell limit`, by: 'the API', from: was[k], to: r[countOf(k)] }, log);
+        back = () => { const old = limits_.run(d => setCounts(d, configFile, Object.fromEntries(Object.keys(b).map(k => [countOf(k), was[k]])), 'app or API', { log, raw })); agent.setRemote?.(old.remoteSlots); syncEngine(); placeMemo = null; watcher.config(); };
+        // A refused count throws here before any write is kept: the old limits stand. A lock held by a job keeps the writes and lands them later.
+        const r = limits_.run(d => { const out = setCounts(d, configFile, Object.fromEntries(Object.entries(b).map(([k, v]) => [countOf(k), v])), 'app or API', { log, raw }); for (const k of Object.keys(b)) noteRunnerChange(d, { what: `${k} cell limit`, by: 'the API', from: was[k], to: out[countOf(k)] }, log); return out; });
         agent.setRemote?.(r.remoteSlots); syncEngine();
         placeMemo = lastList = null;
         watcher.config();
