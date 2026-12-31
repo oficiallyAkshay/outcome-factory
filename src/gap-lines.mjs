@@ -55,12 +55,19 @@ export function gapLines(db, t, kids = db.children(t.id), asked = askedBy(db), n
 
 // When the review of an outcome looks next because of the clock, as { at, why: 'watch' | 'finished' }, or null: the watch of its lines at
 // wait (src/watch.mjs watchHold), or the look at its finished proof lines. A time already past is due and waits for its turn.
+// The time of the next look at each finished proof line that is not met: a Map of line number to ms, never before GAP_WAIT after the line's
+// own last close. A line that is met, has an open ticket or has no look planned is not in it. The outcome's own time is the earliest of these.
+export function lineLooks(db, t, kids = db.children(t.id), now = db.now()) {
+  if (t.job !== 'review' || CLOSED_STAGE.includes(t.stage)) return new Map();
+  return new Map(finishedProofs(db, t, kids, askedBy(db), now).filter(x => x.at !== null).map(x => [x.l.line, x.at]));
+}
+
 export function nextReview(db, t, kids = null, now = db.now()) {
   if (t.job !== 'review' || CLOSED_STAGE.includes(t.stage)) return null;
   const lines = db.lines(t.id);
   if (!lines.some(l => l.state === 'wait' || (l.proof && l.state !== 'met'))) return null; // the list reads this for each outcome at each build
   kids ??= db.children(t.id);
-  const asked = askedBy(db), looks = finishedProofs(db, t, kids, asked, now).filter(x => x.at !== null).map(x => x.at);
+  const asked = askedBy(db), looks = [...lineLooks(db, t, kids, now).values()];
   const watched = !kids.some(k => openKid(k, asked)) && lines.some(l => l.state === 'wait') && !lines.some(l => ['open', 'not met'].includes(l.state));
   // A watch that holds no more is due: the time it was set for, which stays the same from one read to the next.
   const hold = watched ? watchHold(db, t.id, lines, now) : null, past = lines.flatMap(l => (l.state === 'wait' ? [l.next, l.due] : [])).filter(x => x != null && x <= now);

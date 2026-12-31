@@ -1,4 +1,6 @@
 // A waiting proof check or review gets its place in line: `hereLine` on the ticket row (src/here-wait.mjs, src/api.mjs).
+import { typedProof } from './fixtures/proof.mjs';
+import { GAP_WAIT } from '../src/gap-lines.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
@@ -68,6 +70,22 @@ test('an open outcome carries nextReview in the list and its own read, and none 
   assert.ok(!('nextReview' in (await get('/api/tickets')).find(r => r.id === 'O-2')), 'only an outcome has one');
   db.upsertTicket({ id: 'O-1', source: 's', signed: true });
   assert.equal((await row()).nextReview, null);
+});
+
+test('each line of an open outcome carries nextLook: its own look time, or null', async t => {
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'O-1', source: 's', job: 'review', intent: 'open', repo: 'app', body: '## Done when\n- The jobs run [jobs-run]\n- The list loads [list-loads]' });
+  db.setTypedProof('O-1', 1, typedProof());
+  db.upsertTicket({ id: 'O-2', source: 's', parent: 'O-1', job: 'build', intent: 'open', line: 1, repo: 'app', title: 'Build it' });
+  db.upsertTicket({ id: 'O-2', source: 's', intent: 'closed' });
+  db.upsertTicket({ id: 'O-3', source: 's', parent: 'O-1', job: 'build', intent: 'open', line: 2, repo: 'app', title: 'Build more' });
+  const get = await serve(db, t), at = async () => Object.fromEntries((await get('/api/tickets/O-1')).lines.map(l => [l.line, l.nextLook]));
+  const first = (await at())[1];
+  assert.ok(first >= db.now() - 5000 + GAP_WAIT - 60_000 && Number.isFinite(first), 'line 1: ten minutes after its own close');
+  assert.equal((await at())[2], null, 'line 2 has an open ticket');
+  assert.deepEqual((await get('/api/tickets')).find(r => r.id === 'O-1').lines.map(l => l.nextLook === null), [false, true]);
+  db.upsertTicket({ id: 'O-1', source: 's', signed: true });
+  assert.equal((await at())[1], null, 'none while the outcome is held');
 });
 
 test('a tick writes the line: a review that waits for the one local slot, behind a build, shows its place', async t => {
