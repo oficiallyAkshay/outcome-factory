@@ -1,0 +1,1 @@
+The test file for a new page of the ticket list, which holds a 100 ms limit on every read, now runs with the timed files: after every other file, one at a time, in a process of its own. On the gate it failed under the load of other tests and passed alone, which turned the main branch red.
