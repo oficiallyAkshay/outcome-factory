@@ -2250,6 +2250,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
   // What a proxy's rules say of one request, for a thread that answers from its own copy (src/front-ticket.mjs): the refusal (null when it passes)
   // and the origin to name in the answer, as the handler above decides them.
   server.warmList = () => { placedAll(); }; // the reader builds the whole list on its own clock too (src/front-ticket.mjs)
+  server.keptLists = () => ({ lists: (placeMemo?.ctx.list ? 1 : 0) + (lastList ? 1 : 0), pages: placeMemo?.ctx.pages?.size ?? 0 }); // what the reader holds of the list (tests/front-reader-heap-steady.test.mjs)
   server.placeCtx = () => placeCtx(); // the ticket reader builds the memo on its own clock (src/front-ticket.mjs)
   server.proxyJudge = req => {
     const host = req.headers.host ?? '', forwarded = Object.keys(req.headers).some(k => PROXY_HEADER.test(k)), foreign = !LOOPBACK_HOST.test(host);

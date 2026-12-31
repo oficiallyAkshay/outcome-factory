@@ -1,5 +1,5 @@
 // A reader of the live board's size, in a thread with the front's memory limits: builds the list 60 times with writes between the builds and
-// reads pages of many sizes after each, and tells the heap after the 10th and the 60th build and the bytes its kept pages hold.
+// reads pages of many sizes after each, and tells the heap after the 10th and the 60th build and the lists and pages it keeps.
 import { workerData, parentPort } from 'node:worker_threads';
 import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
@@ -25,11 +25,10 @@ for (let i = 1; i <= workerData.builds; i++) {
   api.warmList();
   for (const [o, l] of [[0, 40], [i, 200 + i], [0, 500]]) await call(`/api/tickets?limit=${l}&offset=${o}`, held);
   if (i === 10) out.at10 = heap();
+  if (i === 30) out.lists = api.keptLists().lists; // right after a build and its page reads
 }
 out.at60 = heap();
-const before = process.memoryUsage().external;
 for (let l = 100; l < 200; l++) await call(`/api/tickets?limit=${l}&offset=0`, held); // 100 page sizes of one list
-gc();
-out.pagesBytes = process.memoryUsage().external - before;
+out.kept = api.keptLists();
 api.close(); api.closeAllConnections?.(); db.close(); rmSync(dir, { recursive: true, force: true });
 parentPort.postMessage(out);
