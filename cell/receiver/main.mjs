@@ -148,7 +148,7 @@ async function main(env = process.env) {
 
 	// A Mac updates its copies itself; a Linux cell asks the root step that start.sh runs beside this process, and waits for its first ones.
 	// A Mac takes new releases of its Pool Shark's major version by itself; a Linux cell took its version above, at its start.
-	const swap = machine && env.POOLSHARK_CLI && env.CELL_POOLSHARK_REPO ? await createSwap({ stateDir, node: process.execPath, cli: env.POOLSHARK_CLI, repo: env.CELL_POOLSHARK_REPO, env: installEnv, log }) : null;
+	const swap = machine && env.POOLSHARK_CLI && env.CELL_POOLSHARK_REPO ? await createSwap({ stateDir, node: process.execPath, cli: env.POOLSHARK_CLI, repo: env.CELL_POOLSHARK_REPO, env: installEnv, shim: env.CELL_POOLSHARK_SHIM || null, log }) : null;
 	const pins = receiverRepos({ text: env.CELL_CONFIG_REPOS, mac: machine, env: jobEnv(env), log });
 	await pins?.start();
 

@@ -5,8 +5,8 @@
 		"major": 0
 	},
 	"macPoolshark": {
-		"repo": "poolshark",
-		"commit": "54679952c507650f2685b00f0028bd61db07d886"
+		"major": 0,
+		"min": "0.11.8"
 	},
 	"playwright": "1.66.1",
 	"rustup": {

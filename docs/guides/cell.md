@@ -52,7 +52,7 @@ To stop every cell at once, run `outcome-factory burst stop`; `outcome-factory b
 | File | What it is |
 | --- | --- |
 | `VERSION` | The cell's own number. It goes up when anything in `cell/` changes, and only then. |
-| `tools.json` | The one list of tool versions: Node, Claude Code, the headless browser, Rust, gitleaks, the least free disk. For Pool Shark, `poolshark.major` is the major version a Linux cell stays in, and `macPoolshark` is the one commit a Mac installs. `spillproof.major` and `macSpillproof` are the same for Spillproof. |
+| `tools.json` | The one list of tool versions: Node, Claude Code, the headless browser, Rust, gitleaks, the least free disk. For Pool Shark, `poolshark.major` is the major version a Linux cell stays in, and `macPoolshark` names the major version (and the first release, `min`) a Mac follows: the job service installs the newest release of it and the `poolshark` command of the Mac points at that release, so a new release reaches both with no hand step. A release that fails its start check is not taken and the last good one stays on disk. `spillproof.major` and `macSpillproof` are the same for Spillproof. |
 | `Dockerfile` | Tools only, without Pool Shark and Spillproof. No key, no private name. Public. |
 | `receiver/` | The receiver, moved from Pool Shark's job service. Pool Shark stays the part that picks the Claude account; a job runs through `poolshark run`. |
 

@@ -27,6 +27,7 @@ import { crossingOf } from './ring.mjs';
 import { setBlockers } from './old-links.mjs';
 import { layoutOf, listed, ranked, modeOf, nameOf, MODES } from './lanes.mjs';
 import { layoutSaver } from './layout.mjs';
+import { limitSaver } from './limit-save.mjs';
 import { retryRefused } from './refused-call.mjs';
 import { createHooks, trackerHealth, readRaw, readBytes } from './intake.mjs';
 import { attach as attachFile, MAX_BYTES as ATTACH_BYTES } from './attachments.mjs';
@@ -92,7 +93,7 @@ import { heldRows } from './held-rows.mjs';
 import { lineKeep } from './line-keep.mjs';
 import { holdsOf } from './holds.mjs';
 import { hereLines, HERE_QUEUE } from './here-wait.mjs';
-import { nextReview } from './gap-lines.mjs';
+import { nextReview, lineLooks } from './gap-lines.mjs';
 import { LOOPBACK_HOST, PROXY_HEADER } from './front.mjs';
 import { once } from './idempotency.mjs';
 import { writeStatus } from './status-write.mjs';
@@ -108,7 +109,7 @@ const lessonView = ({ runs, scope, ...l }) => { const [kind, name] = scope.split
 
 const UI_TICKET_FIELDS = ['id', 'title', 'body', 'repo', 'job', 'parent', 'blockers', 'rank', 'kind', 'intent', 'line'];
 // Raise it, with info.version in docs/openapi.json, when a route is added or changes: a page names the lowest API it needs.
-const API_VERSION = '0.23.0';
+const API_VERSION = '0.24.0';
 
 // What changed in a versioned document since the version the owner read: `since` is { whole: 'first' | 'most' } for the whole file, or
 // { from, changes, removed } against the last read version older than this one (src/file-changes.mjs).
@@ -762,10 +763,16 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
   // The holds that keep a review from starting whatever its time: until one lifts, the outcome has no next review time.
   const HELD = new Set(['signed', 'intent', 'question', 'unfiled', 'billing', 'tracker', 'no-stream', 'nojob', 'norepo', 'tworepos', 'unknownrepo']);
   const offLane = id => { const l = [...L.lanes, ...L.pools].find(x => x.id === id); return !!l && modeOf(l) === 'off'; };
+  // Each line of an open outcome review carries `nextLook`: the time of its next look (src/gap-lines.mjs lineLooks), or null.
+  const withLooks = (ls, t, held) => {
+    if (t.job !== 'review' || CLOSED.has(t.stage)) return ls;
+    const at = held ? new Map() : lineLooks(store, t);
+    return ls.map(l => ({ ...l, nextLook: at.get(l.line) ?? null }));
+  };
   const placed = (tickets, { B, isHead, why, now, filed, stops, here = hereLines(db), lines = null, byId = null } = placeCtx()) => tickets.map(t => {
     const p = B.place.get(outcomeKey(t));
     const { code, text, on } = why.explain(t);
-    const out = { ...t, heldBy: holdersOf(store, t, B, byId), roles: t.roles ?? [], line: t.line ?? null, signed: !!t.signed, lane: p?.lane ?? null, explain: text, ...(on && { blockedBy: on }), ...(here.get(t.id) && { hereLine: here.get(t.id) }), ...(t.job === 'review' && !CLOSED.has(t.stage) && { nextReview: on || HELD.has(code) || offLane(p?.lane) ? null : nextReview(store, t) }), lines: lines ? lines.get(t.id) ?? [] : db.lines(t.id), now: now.get(t.id) ?? null, filed: filed.get(t.id) ?? [], stopped: stops.get(t.id) ?? null };
+    const out = { ...t, heldBy: holdersOf(store, t, B, byId), roles: t.roles ?? [], line: t.line ?? null, signed: !!t.signed, lane: p?.lane ?? null, explain: text, ...(on && { blockedBy: on }), ...(here.get(t.id) && { hereLine: here.get(t.id) }), ...(t.job === 'review' && !CLOSED.has(t.stage) && { nextReview: on || HELD.has(code) || offLane(p?.lane) ? null : nextReview(store, t) }), lines: withLooks(lines ? lines.get(t.id) ?? [] : db.lines(t.id), t, on || HELD.has(code) || offLane(p?.lane)), now: now.get(t.id) ?? null, filed: filed.get(t.id) ?? [], stopped: stops.get(t.id) ?? null };
     return p && isHead(t) ? { ...out, order: p.pos, holdsWork: holdsWork(t, B) } : out;
   });
   // The open outcomes ("Parent:" heads) of each work stream, for a draft's fates (scripts/check-filing.mjs --draft).
@@ -797,6 +804,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
   const streamOf = id => { if (!L.lanes.some(l => l.id === id)) throw httpError(404, 'no work stream'); return id; };
   // One layout item written or taken away; only an accepted write sends `layout` on the stream (a refusal throws first).
   const layouts = layoutSaver(db, { log });
+  const limits_ = limitSaver(db, { log });
   const writeLayout = ({ id, kind, item }, value) => {
     const out = { stream: streamOf(id), ...layouts.write(id, kind, item, value) };
     watcher.layout(id);
@@ -961,7 +969,8 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       // An outcome's lines each carry why nothing of them runs (src/filing-check.mjs); one that fails the check says "Not fully filed".
       const check = lines.length && ctx.isHead(t) ? filingOf(t) : null, why = new Map((check?.lines ?? []).map(l => [l.line, l.reason]));
       const filing = check && !check.ok ? { text: check.text, lines: check.atFault } : null;
-      json(res, 200, { ...placed([t], ctx)[0], lines: lines.map(l => { const r = why.get(l.line) ?? null; return { ...l, reason: r?.code === WATCHING ? { ...r, text: watchingText(l, l.typedProof?.next) } : r }; }), ...(check && { filing }), entries: db.shownEntries(params.id).map(e => e.kind === 'question' && e.body ? { ...e, body: dressQuestion(db, params.id, e.body, port, e.body.preview ? previewNow(params.id, e.round) : null) } : e), runs: db.runsOf(params.id) }, behind ? { 'x-sum-stale': '1' } : {});
+      const row = placed([t], ctx)[0], looks = row.nextReview ? lineLooks(store, t) : new Map(); // a held outcome has no next review, so no line has a look
+      json(res, 200, { ...row, lines: lines.map(l => { const r = why.get(l.line) ?? null; return { ...l, ...(t.job === 'review' && !CLOSED.has(t.stage) && { nextLook: looks.get(l.line) ?? null }), reason: r?.code === WATCHING ? { ...r, text: watchingText(l, l.typedProof?.next) } : r }; }), ...(check && { filing }), entries: db.shownEntries(params.id).map(e => e.kind === 'question' && e.body ? { ...e, body: dressQuestion(db, params.id, e.body, port, e.body.preview ? previewNow(params.id, e.round) : null) } : e), runs: db.runsOf(params.id) }, behind ? { 'x-sum-stale': '1' } : {});
     } },
     // One line's typed proof (its number or key): GET reads it as typedView gives it; PUT saves { proof, by } through the one proof
     // writer, the filing check's faults first (400), and a loosening only from the owner (by "owner"; 403 owner_only from anyone else).
@@ -1628,9 +1637,9 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       if (Object.keys(b ?? {}).length) {
         const was = { [farKey()]: limitOf(db, farKey(), agent.remoteSlots?.slots ?? 0), [cellsKey()]: agent.burst ? limitOf(db, cellsKey(), agent.burst.cells) : null };
         const raw = { slots: L.total, lanes, pools, adapters: { agent: { ...(agent.remoteSlots && { remoteSlots: { ...agent.remoteSlots } }), ...(agent.burst && { burst: { ...agent.burst } }) } } };
-        back = () => { const old = setCounts(db, configFile, Object.fromEntries(Object.keys(b).map(k => [countOf(k), was[k]])), 'app or API', { log, raw }); agent.setRemote?.(old.remoteSlots); syncEngine(); placeMemo = null; watcher.config(); };
-        const r = setCounts(db, configFile, Object.fromEntries(Object.entries(b).map(([k, v]) => [countOf(k), v])), 'app or API', { log, raw });
-        for (const k of Object.keys(b)) noteRunnerChange(db, { what: `${k} cell limit`, by: 'the API', from: was[k], to: r[countOf(k)] }, log);
+        back = () => { const old = limits_.run(d => setCounts(d, configFile, Object.fromEntries(Object.keys(b).map(k => [countOf(k), was[k]])), 'app or API', { log, raw })); agent.setRemote?.(old.remoteSlots); syncEngine(); placeMemo = null; watcher.config(); };
+        // A refused count throws here before any write is kept: the old limits stand. A lock held by a job keeps the writes and lands them later.
+        const r = limits_.run(d => { const out = setCounts(d, configFile, Object.fromEntries(Object.entries(b).map(([k, v]) => [countOf(k), v])), 'app or API', { log, raw }); for (const k of Object.keys(b)) noteRunnerChange(d, { what: `${k} cell limit`, by: 'the API', from: was[k], to: out[countOf(k)] }, log); return out; });
         agent.setRemote?.(r.remoteSlots); syncEngine();
         placeMemo = lastList = null;
         watcher.config();
