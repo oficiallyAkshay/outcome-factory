@@ -89,6 +89,8 @@ test('drawnReal sends a made-up drawing back twice for each round, then fails th
   assert.deepEqual(await walk(), { again: true });
   const third = await walk();
   assert.match(third.fail?.message ?? '', /holds made-up parts: main: .*made\.png/);
+  assert.equal(third.fail?.faultCause, 'made-up-drawing');
+  assert.equal(third.ask, undefined);
   assert.deepEqual(w.sent, ['drawn-real:r1:draw:0:1', 'drawn-real:r1:draw:0:2']);
   failed(w.db, {});
   assert.deepEqual(await walk(), { again: true }, 'a new round of drawing has its own send-backs');

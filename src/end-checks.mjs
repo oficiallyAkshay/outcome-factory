@@ -768,7 +768,7 @@ async function drawnReal(c) {
   if (!dir) return GO;
   const faults = realFaults({ dir, screens: screensOf(c.outputs), brief: c.outputs?.brief?.design, draw: c.out.design, tracked: trackedIn(c, dir), redesign: redesigns(c.ticket) });
   if (!faults.length) return GO;
-  const error = fatal(`the drawing holds made-up parts: ${faults.slice(0, 3).map(f => `${f.screen}: ${f.text}`).join('; ')}`.slice(0, 600));
+  const error = fatal(`the drawing holds made-up parts: ${faults.slice(0, 3).map(f => `${f.screen}: ${f.text}`).join('; ')}`.slice(0, 600), { faultCause: 'made-up-drawing' });
   const at = `drawn-real:${c.run}:${c.sid}:${failedReviews(c.db, c.run, c.ticket.id).length}:`;
   const n = c.db.entries(c.ticket.id, 'instruction').filter(e => e.key.startsWith(at)).length;
   return n >= REAL_TRIES ? fail(error) : back(`${at}${n + 1}`, REAL_BACK(faults), { otherwise: error });

@@ -54,6 +54,7 @@ export const RAISED = {
   'today-not-saved': 'The brief of a change to a screen did not save today\'s running page and picture of each screen to change, again after its send-back, so nothing can be drawn on it',
   'engine-away': 'The front process answered a job\'s call that the engine was away, for the whole wait of the job, so the call never reached the engine',
   'filing-refused': 'The engine refused the build\'s filing plan, and again after its send-back, so no ticket was filed',
+  'made-up-drawing': 'The drawing held pictures or backgrounds with no source, again after its send-backs, so no review could judge it',
   'step-cut-off': 'The step was cut off again and again before it ended, by the engine\'s own count of its tries, and no run record shows why',
 };
 const LOG_LINES = 50, TEXT = 2000, NONE = 'none';
