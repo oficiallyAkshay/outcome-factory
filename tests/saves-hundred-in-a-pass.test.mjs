@@ -48,7 +48,8 @@ test('100 saves in a row on each route are confirmed within 1 s in the middle of
     done = true; await passes;
     const rows = routes.map(([what]) => { const s = saves.get(what), ms = s.map(x => x[0]).sort((a, b) => a - b); return [what, s.length, ms[Math.floor(ms.length * 0.99)], ms.at(-1), [...new Set(s.map(x => x[1]))].join(',')]; });
     console.log(`${'route'.padEnd(12)} saves  99th ms  slowest ms  statuses\n${rows.map(([w, c, p, m, st]) => `${w.padEnd(12)} ${String(c).padStart(5)}  ${p.toFixed(0).padStart(7)}  ${m.toFixed(0).padStart(10)}  ${st}`).join('\n')}`);
-    for (const [w, c, , , st] of rows) { assert.equal(c, EACH, `${w}: ${c} saves`); assert.ok(st.split(',').every(x => Number(x) < 500), `${w} answered ${st}`); // a pass may settle a question first: 409 is an answer, 5xx a refusal }
+    // A pass may settle a question first: a 409 is an answer, a 5xx a refusal.
+    for (const [w, c, , , st] of rows) { assert.equal(c, EACH, `${w}: ${c} saves`); assert.ok(st.split(',').every(x => Number(x) < 500), `${w} answered ${st}`); }
     if (enforce) for (const [w, , , m] of rows) assert.ok(m < LIMIT_MS, `${w} took ${m.toFixed(0)} ms`);
   } finally { done = true; await ctl.shutdown({ grace: 10 }); srv.close(); db.close(); rmSync(dir, { recursive: true, force: true }); }
 });
