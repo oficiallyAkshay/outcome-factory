@@ -103,19 +103,16 @@ export async function checkHeld(db, fix, { hub = null, version = VERSION, holds 
 export function notePasses(db, fix, { version = VERSION } = {}) {
   const held = heldOf(db, fix);
   if (!held) return 0;
+  const steps = [...new Set(recordsOf(db, fix).map(r => r.body?.step).filter(Boolean))], start = `${K.pass}${rk(db, fix)}:`;
+  // One read of the completed steps, and nothing for a run that is written already. It walked every run of every ticket for each fix: with 40
+  // fixes and 10,000 tickets the engine answered nothing for 8 to 15 seconds each hour (2026-12-30).
+  const first = new Map(); // run -> its pass: of two broken steps in one run, the first of the fix's steps counts
+  for (const p of db.donePasses(steps, held.at)) if (p.ticket !== fix && !(steps.indexOf(first.get(p.run)?.step) <= steps.indexOf(p.step) && first.has(p.run))) first.set(p.run, p);
+  if (!first.size) return 0;
+  const known = new Set(db.keyed(start).map(e => e.key));
   let n = 0;
-  const steps = new Set(recordsOf(db, fix).map(r => r.body?.step).filter(Boolean));
-  if (!steps.size) return 0;
-  for (const t of db.tickets()) {
-    if (t.id === fix) continue;
-    for (const run of db.runsOf(t.id)) {
-      if (run.ended != null && run.ended < held.at) continue;
-      for (const step of steps) {
-        const s = db.step(run.id, step);
-        if (s?.state !== 'done' || s.at < held.at) continue;
-        if (put(db, `${K.pass}${rk(db, fix)}:${run.id}`, fix, `${t.id} completed ${step} on ${version}.`, { fix, step, version, ticket: t.id, at: s.at })) n++;
-      }
-    }
+  for (const { run, ticket, step, at } of first.values()) {
+    if (!known.has(start + run) && put(db, start + run, fix, `${ticket} completed ${step} on ${version}.`, { fix, step, version, ticket, at })) n++;
   }
   return n;
 }
