@@ -69,6 +69,9 @@ const SUM_ROUTES = /^\/api\/(stats|cells|next|lanes|questions|runs|meters)(\?|$)
 const SUM_HOLD_MS = 10_000, METER_HOLD_MS = 5000, SUM_BEHIND_MS = 2000, TICKET_HOLD_MS = 6000, MAX_HELD_TICKETS = 64, MAX_FENCES = 256, TICKET_WARM_MS = 30_000, WARM_TICKETS_PER_TICK = 8;
 // A sum the window read in the last 5 minutes is kept warm; one it has not read since is left to go cold (a board that no window reads is never worked out).
 const SUM_WARM_MS = 5 * 60_000;
+// The meters are kept warm by the clock too: asked of their reader every METER_WARM_MS while a window reads them, so a window that wakes after a quiet
+// time (or a reader that is held for seconds) never finds a reading older than the hold and waits on the reader (2.2 s live, 2026-12-31).
+const METER_WARM_MS = 500;
 const MAX_KEPT = 24, KEEP_UNUSED_MS = 10 * 60_000;
 
 const clean = h => Object.fromEntries(Object.entries(h).filter(([k]) => !HOP.has(k) && k !== 'content-length'));
@@ -234,7 +237,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
     const id = /^\/api\/(?:tickets|outcomes)\/([^/?]+)/.exec(path)?.[1];
     if (id && change) { const k = decodeURIComponent(id); savedBy.delete(k); savedBy.set(k, change); for (const old of savedBy.keys()) { if (savedBy.size <= MAX_FENCES) break; savedBy.delete(old); } }
   };
-  const warmSums = () => { if (closing || !slots.some(x => x.up)) return; const now = Date.now(); for (const [key, t] of sumRead) { if (now - t > SUM_WARM_MS) { sumRead.delete(key); continue; } const e = sumKept.get(key); if (!TIMED_SUM.test(key) && (!e || now - e.at > SUM_FRESH_MS || e.change < saved)) refreshSum(key, key.split('?')[0]); } };
+  const warmSums = () => { if (closing || !slots.some(x => x.up)) return; const now = Date.now(); for (const [key, t] of sumRead) { if (now - t > SUM_WARM_MS) { sumRead.delete(key); continue; } const e = sumKept.get(key); if (TIMED_SUM.test(key) ? (!e || now - e.at > METER_WARM_MS) : (!e || now - e.at > SUM_FRESH_MS || e.change < saved)) refreshSum(key, key.split('?')[0]); } };
   // The tickets (and whys) the window read in the last TICKET_WARM_MS are asked again of the reader once their copy is SUM_FRESH_MS old, a few at a
   // time, so the next read of one finds a copy in memory and never waits for the reader, which a board pass can hold for seconds at 4 or more jobs.
   const ticketRead = new Map();
