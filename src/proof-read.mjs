@@ -180,7 +180,7 @@ export async function countProofs(db, run, ticket, outputs, adapters = {}, rules
       if (old) older.add(n);
       // A line locked while the run read (src/proof-typed.mjs locksReads: a judged-text proof on a clock faster than a day, and a build
       // ticket filed under its line) takes no check-in. Every other proof takes its check-in whatever tickets are open.
-      if (lockOn(db, id, l).locked) { if (manual) db.addCheckIns(id, n, [{ unread: true, reason: LOCKED, manual }]); }
+      if (lockOn(db, id, l).locked && l.state !== 'met') { if (manual) db.addCheckIns(id, n, [{ unread: true, reason: LOCKED, manual }]); }
       else db.addCheckIns(id, n, [{ ...checkIn, began, source: asked, ...(old ? { made: Math.min(checkIn.made, restartOf(l)) } : {}), ...(manual ? { manual, made: now } : {}), ...(askedBy === 'owner' ? { by: 'owner' } : {}) }]);
       if (!manual) noteLook(db, id, l, { at: now, run, result: read ? `read ${c.value}` : `the source could not be read: ${c.reason ?? 'no reason given'}`, refusals: refused ? [refused] : [], ...(refused ? { error: refused } : {}) }, read && !old ? method : null);
     }
@@ -195,7 +195,7 @@ export async function countProofs(db, run, ticket, outputs, adapters = {}, rules
       const l = lines.find(x => x.line === p.line);
       // An unread source files no fix while a build ticket is open: the source may not exist yet. Nor does a wake read that found the
       // data not landed yet (notLanded): right after a pull request merged, its field was absent, and that read alone must file nothing.
-      if (!l?.proof || older.has(p.line) || lockOn(db, id, l).open || p.checkIn.notLanded) continue;
+      if (!l?.proof || l.state === 'met' || older.has(p.line) || lockOn(db, id, l).open || p.checkIn.notLanded) continue;
       if (p.checkIn.unread !== true) { if (p.source.type === 'command') for (const code of MACHINE_CODES) clearUnread(db, code); continue; }
       await fileUnreadFix(db, adapters, id, l, run, p.readOn ?? l.proof.readOn, rules.filing?.alarms);
     }
