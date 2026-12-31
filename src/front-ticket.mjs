@@ -29,7 +29,8 @@ try {
 // A kept sum no older than STALE_MS is sent at once while a newer one is worked out: with 8 jobs saving, the board changes every few hundred ms and a read that
 // waited for a sum worked out after the last change waited for a whole sum each time (about 2 s live), then ran past the front's limit and went to the engine.
 // The front sends its own newest save number (x-saved): a sum older than that save is never sent.
-const STALE_MS = 1000, REBUILD_MS = 3000;
+const STALE_MS = 1000, REBUILD_MS = 3000, LIST = /^\/api\/tickets(\?|$)/, LIST_WARM_MS = 5 * 60_000, LIST_EVERY_MS = 1000;
+let listRead = 0;
 const SUMS = /^\/api\/(stats|cells|next|lanes|questions|runs)(\?|$)/, MAX_SUMS = 32, WARM_MS = 10_000, WARM_EVERY_MS = 250, NOTES_MS = 2000, sums = new Map(), working = new Map(), lastRead = new Map();
 // The meters hold readings of the machine that move with no change in the board, so they are kept by the clock, not by the change counter:
 // a kept reading no older than STALE_MS is sent at once, and a newer one is worked out in the thread, never for each read.
@@ -86,6 +87,10 @@ if (server) {
   // The memo of the board that a read of one ticket takes is built here, on this clock, not for a read: a read of a ticket (it names x-held-ok)
   // takes the memo up to HELD_MS old, so the whole board build a write of a job made necessary never holds one. It is a build only when the board moved.
   const rebuild = setInterval(() => { try { server.placeCtx(); } catch { /* the next turn */ } }, REBUILD_MS);
+  // The list of the board is built on this clock too, while a window has read a ticket list in the last LIST_WARM_MS: a read of a page takes that list as it is
+  // (x-held-ok) and never waits for the build a job's write made necessary. A board nobody reads the list of is never worked out.
+  const warmList = setInterval(() => { if (Date.now() - listRead < LIST_WARM_MS) try { server.warmList(); } catch { /* the next turn */ } }, LIST_EVERY_MS);
+  warmList.unref();
   rebuild.unref();
   const timer = setInterval(() => {
     try { const v = version(); for (const [path, t] of lastRead) { if (Date.now() - t > WARM_MS) lastRead.delete(path); else if (due(path, v) && !working.has(path)) work(path); } } catch { /* the next turn */ }
@@ -93,6 +98,7 @@ if (server) {
   timer.unref();
   server.on('request', async (req, res) => {
     const path = req.url;
+    if (req.method === 'GET' && LIST.test(path)) listRead = Date.now();
     if (req.method === 'GET' && (SUMS.test(path) || METERS.test(path)) && !req.headers['x-sum-refresh'] && reads.has(String(req.headers.authorization))) {
       const judged = server.proxyJudge(req);
       // A request that a proxy's rules refuse goes to the API, which refuses it: the kept sum is never its answer.

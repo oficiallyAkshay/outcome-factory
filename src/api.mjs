@@ -702,8 +702,17 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     return true;
   };
   const headsOf = ctx => (ctx.heads ??= new Set(ctx.all.map(t => t.parent).filter(Boolean))); // the tickets with tickets under them, once per change
-  const listPage = (offset, limit, short = false) => {
-    const list = placedAll(), ctx = placeCtx(), key = `${offset}:${limit}${short ? ':short' : ''}`; // the memo placedAll built or kept, so the pages and the list are one
+  // `held` ({ maxAge, saved }): the list of the memo as it is, while it is under maxAge ms old and not older than the save `saved`, though the board moved
+  // since (the reader thread builds that list on its own clock, src/front-ticket.mjs): a read of a new page never waits for the build a job's write made
+  // necessary (150 to 330 ms at 9,000 tickets, a second when cold).
+  let listBehind = null;
+  const listPage = (offset, limit, short = false, held = null) => {
+    listBehind = null;
+    let ctx = held ? placeCtx(held) : null;
+    if (ctx && placeStale && ctx.list) listBehind = placeMemo.change; else ctx = null;
+    const list = ctx?.list ?? placedAll();
+    ctx ??= placeCtx();
+    const key = `${offset}:${limit}${short ? ':short' : ''}`; // the memo placedAll built or kept, so the pages and the list are one
     const rows = list.slice(offset, offset + limit), cut = () => Buffer.from(JSON.stringify(short ? rows.map(closedRow(headsOf(ctx))) : rows)); // bytes, so a send encodes nothing
     // A write between the list and this context gives a newer context than the list: its pages are kept only when it holds this list.
     if (ctx.list !== list) return { total: list.length, body: cut(), rows };
@@ -893,7 +902,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       json(res, 202, { restarting: true });
       setTimeout(() => u.restart(), 200);
     } },
-    { method: 'GET', path: '/api/tickets', handler: ({ url, res }) => {
+    { method: 'GET', path: '/api/tickets', handler: ({ url, req, res }) => {
       // `all=1` answers the whole list in one response, from one list at one change number: a read made of pages is torn by a board that
       // moves between two requests (a row slips to the next page), so the reader's held board is compared with this read.
       const whole = url.searchParams.get('all') === '1', closed = url.searchParams.get('closed');
@@ -903,7 +912,10 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       // A read of the whole short list adds one live reading, and so does each page once in 5 minutes (checkDue): the short rows equal the full ones in the fields they keep, and carry no text. The page is
       // read against the list it was cut from: a write of another process after the cut builds a newer list, and that is no difference.
       const short = closed === 'short' && (!light || light.on());
-      const { total, body, rows } = listPage(offset, limit, short);
+      const maxAge = Number(req.headers['x-held-ok']) || 0;
+      const { total, body, rows } = listPage(offset, limit, short, maxAge ? { maxAge, saved: Number(req.headers['x-saved']) || 0 } : null);
+      // A list cut from the memo as it was says so, and names the change it holds: the front never takes it for a read of the board as it is now.
+      if (listBehind !== null) { res.heldChange = listBehind; res.setHeader('x-sum-stale', '1'); }
       if (short && light && checkDue(whole, offset, limit)) { try { light.reading(lightDiff(rows, JSON.parse(body))); } catch (e) { light.reading({ ok: false, detail: `the reading failed: ${String(e?.message ?? e).slice(0, 120)}` }); } }
       res.writeHead(200, { 'content-type': 'application/json', 'x-total-count': total });
       res.end(body);
@@ -2126,7 +2138,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
         // Every answer carries the change number of the board as it was when the answer was written: a save's answer says what the save
         // reached, and a list says how new it is (the front process, src/front.mjs, keeps it with the list it holds).
         const writeHead = res.writeHead.bind(res);
-        res.writeHead = (...a) => { if (!res.headersSent) { try { res.setHeader('x-change', String(db.meta('change') ?? 0)); } catch {} } return writeHead(...a); };
+        res.writeHead = (...a) => { if (!res.headersSent) { try { res.setHeader('x-change', String(res.heldChange ?? db.meta('change') ?? 0)); } catch {} } return writeHead(...a); };
         const origin = allowOrigin(req.headers.origin, req.headers.host, proxied);
         if (origin) {
           res.setHeader('access-control-allow-origin', origin);
@@ -2203,6 +2215,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
   server.close = cb => { closing = true; clearInterval(npmWatch); commandRun?.stopTick?.(); watcher.close(); previews.stopAll(); return close(cb); };
   // What a proxy's rules say of one request, for a thread that answers from its own copy (src/front-ticket.mjs): the refusal (null when it passes)
   // and the origin to name in the answer, as the handler above decides them.
+  server.warmList = () => { placedAll(); }; // the reader builds the whole list on its own clock too (src/front-ticket.mjs)
   server.placeCtx = () => placeCtx(); // the ticket reader builds the memo on its own clock (src/front-ticket.mjs)
   server.proxyJudge = req => {
     const host = req.headers.host ?? '', forwarded = Object.keys(req.headers).some(k => PROXY_HEADER.test(k)), foreign = !LOOPBACK_HOST.test(host);
