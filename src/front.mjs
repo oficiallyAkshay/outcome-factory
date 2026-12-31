@@ -68,7 +68,7 @@ const SUM_ROUTES = /^\/api\/(stats|cells|next|lanes|questions|runs|meters|config
 // that is busy with a board pass (seconds at 4 or more jobs on a busy machine) never holds a read. A copy behind the front's newest save is sent
 // only while it is no older than SUM_BEHIND_MS (a sum is no read of what the window just saved). A ticket the window read is held the same way,
 // up to TICKET_HOLD_MS, and is never behind the newest save of that ticket (or of its outcome) that this front passed on.
-const SUM_HOLD_MS = 10_000, METER_HOLD_MS = 5000, SUM_BEHIND_MS = 2000, TICKET_HOLD_MS = 6000, MAX_HELD_TICKETS = 64, MAX_FENCES = 256, LIST_HOLD_MS = 3000, LIST_EVERY_MS = 1000, LIST_PING_MS = 30_000, TICKET_WARM_MS = 5 * 60_000, TICKET_RECENT_MS = 30_000, TICKET_IDLE_MS = 2000, WARM_TICKETS_PER_TICK = 8;
+const SUM_HOLD_MS = 10_000, METER_HOLD_MS = 5000, SUM_BEHIND_MS = 2000, TICKET_HOLD_MS = 6000, MAX_HELD_TICKETS = 64, MAX_FENCES = 256, LIST_HOLD_MS = 3000, LIST_HEDGE_MS = 30, LIST_EVERY_MS = 1000, LIST_PING_MS = 30_000, TICKET_WARM_MS = 5 * 60_000, TICKET_RECENT_MS = 30_000, TICKET_IDLE_MS = 2000, WARM_TICKETS_PER_TICK = 8;
 // A sum the window read in the last 5 minutes is kept warm; one it has not read since is left to go cold (a board that no window reads is never worked out).
 const SUM_WARM_MS = 5 * 60_000;
 // A reader thread that is held for longer than the holds above (a board pass on a busy machine, 2.2 to 5 s live at 4 or more jobs, 2026-12-31) leaves a copy
@@ -333,37 +333,43 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
     slot.busy = (slot.busy ?? 0) + 1;
     let over = false, why = 'the reader gave no whole answer in time';
     let freed = false; const free = () => { if (!freed) { freed = true; slot.busy--; } };
-    const give = () => { free(); if (over) return; over = true; clearTimeout(cap); up.destroy(); if (!res.destroyed && !res.headersSent) { fellBack(route, why); otherwise(); } };
+    const give = () => { free(); if (over) return; over = true; clearTimeout(cap); clearTimeout(hedgeTimer); for (const h of hedges) h.destroy(); if (!res.destroyed && !res.headersSent) { fellBack(route, why); otherwise(); } };
     const headers = Object.fromEntries(Object.entries(req.headers).filter(([k]) => !HOP.has(k) && k !== 'x-saved'));
     headers['x-saved'] = String(ticket ? fenceOf(route) : saved); // the newest save this front passed on (of this ticket, for a ticket): the reader never sends a kept sum older than it
     if (ticket) headers['x-held-ok'] = String(TICKET_HOLD_MS);
     else if (route === '/api/tickets') headers['x-held-ok'] = String(LIST_HOLD_MS); // a page of the list may be cut from the reader's list as it is up to this old, never one behind that save // the reader may take the board memo it holds as it is up to this old, never one behind that save
-    let up;
     // A kept socket that the reader closed while it idled resets at its first use: the read is asked once more on a new socket, and only a second fault sends it to the engine.
-    const ask = again => { up = request({ socketPath: slot.socket, path: req.url, method: 'GET', headers, agent: readerAgent }, answer => {
+    const hedges = [];
+    const ask = (again, on = slot, hedge = false) => { const call = request({ socketPath: on.socket, path: req.url, method: 'GET', headers, agent: readerAgent }, answer => {
       const parts = [];
       answer.on('data', c => parts.push(c));
-      answer.on('error', give);
+      answer.on('error', hedge ? () => {} : give);
       answer.on('end', () => {
         if (over) return;
         const body = Buffer.concat(parts);
         // Only a ticket read with a running preview in it goes to the engine; the word alone (a question that asked for a preview, a step
         // named so, in a list) is no reason: every list and most tickets were passed on for it, behind the engine's board work.
-        if (answer.statusCode !== 200) { why = `the reader answered ${answer.statusCode}`; return give(); }
-        if ((!by || ticket) && RUNNING_PREVIEW.test(body.toString())) { why = 'the ticket holds a running preview, which only the engine knows'; return give(); }
-        free(); over = true; clearTimeout(cap);
+        if (answer.statusCode !== 200) { if (hedge) return; why = `the reader answered ${answer.statusCode}`; return give(); }
+        if ((!by || ticket) && RUNNING_PREVIEW.test(body.toString())) { if (hedge) return; why = 'the ticket holds a running preview, which only the engine knows'; return give(); }
+        free(); over = true; clearTimeout(cap); clearTimeout(hedgeTimer); for (const h of hedges) if (h !== call) h.destroy();
         store?.(body, answer.headers, askedAt);
         res.writeHead(200, { ...clean(answer.headers), 'content-length': body.length, 'x-answered-by': 'front', ...(by && { 'x-read-by': by }), ...awayHeaders() });
         res.end(body);
       });
     });
-    up.on('error', e => {
-      if (again && !over && e.code === 'ECONNRESET' && up.reusedSocket) return ask(false);
+    call.on('error', e => {
+      if (hedge) return;
+      if (again && !over && e.code === 'ECONNRESET' && call.reusedSocket) return ask(false);
       why = `the reader call failed: ${e.message}`; give();
     });
-    up.end(); };
+    hedges.push(call);
+    call.end(); };
     const cap = setTimeout(give, readMs); cap.unref?.();
-    res.on('close', () => { free(); over = true; clearTimeout(cap); up.destroy(); });
+    // A list reader that starts to build the list just after the read was sent answers nothing until it is done (150 to 330 ms at 6,400 tickets): the other list reader is asked too, and the first whole answer is sent.
+    const twin = route === '/api/tickets' ? slots[slot === slots[2] ? 3 : 2] : null;
+    const hedgeTimer = twin && twin !== slot ? setTimeout(() => { if (!over && twin.up) ask(false, twin, true); }, LIST_HEDGE_MS) : null;
+    hedgeTimer?.unref?.();
+    res.on('close', () => { free(); over = true; clearTimeout(cap); clearTimeout(hedgeTimer); for (const h of hedges) h.destroy(); });
     ask(true);
   };
 
