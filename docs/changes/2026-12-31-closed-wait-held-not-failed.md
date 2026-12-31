@@ -1,0 +1,1 @@
+An agent that waits twice on tickets that are already done or cancelled no longer fails its step. Before, the second closed wait ended the step with a fault, and a ticket could stop after three of them. Now the step is held for one recheck and starts again, and nothing is asked of the owner.
