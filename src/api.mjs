@@ -55,7 +55,7 @@ import { coverFaults, writeProofs, writeReasons } from './proof-write.mjs';
 import { typedView, withEngine, fixesDone, ENGINE_MACHINE } from './proof-typed.mjs';
 import { isOutcome, awaitsVersion } from './board-facts.mjs';
 import { goalDate } from './proof-panel.mjs';
-import { DAY, clock } from './time.mjs';
+import { DAY, clock, sleep } from './time.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { proveLines, stateOf } from './proof-watch.mjs';
 import { isDocument, DOCUMENT_TYPE, withReplaced, documentsOf, textOf } from './documents.mjs';
@@ -68,7 +68,7 @@ import { chat } from './chat.mjs';
 import { readChat, sendChat, chatErrorLine } from './question-chat.mjs';
 import { kinds, kindOf, publicContract, routeOf } from './chat-kinds.mjs';
 import { readMessages, prepareChat } from './chat-service.mjs';
-import { lineRow } from './db.mjs';
+import { lineRow, saving } from './db.mjs';
 import { lineTree } from './after.mjs';
 import { nextCheckOf, listReads, proofWaits } from './proof-schedule.mjs';
 import { lockOn, ticketsUnder } from './proof-look.mjs';
@@ -352,6 +352,19 @@ function parseUrl(target) {
 // window counts a save over 1 s as a miss. At 800 ms a live save with a slow tracker answered in 810 to 860 ms on the live-size board
 // with 8 jobs, and any stall of 150 ms in a pass pushed it over. A tracker that refuses inside this wait still answers 502.
 export const SAVE_WAIT_MS = 150;
+export const SAVE_LAND_MS = 700; // a save tries the write lock for this long in all, then it is refused with 503 so the window sends it again
+export const SAVE_PAUSE_MS = 25;
+// Runs a save again after a pause while the database says its write lock is held, until SAVE_LAND_MS have passed.
+export async function landSave(fn, { landMs = SAVE_LAND_MS, pauseMs = SAVE_PAUSE_MS, now = Date.now } = {}) {
+  const t0 = now();
+  for (;;) {
+    try { return await fn(); } catch (e) {
+      if (!/database is locked|SQLITE_BUSY/i.test(`${e?.code ?? ''} ${e?.message ?? e}`)) throw e;
+      if (now() - t0 + pauseMs >= landMs) throw httpError(503, 'the write lock stayed held: the old value is kept, send the save again', { code: 'save_refused' });
+      await sleep(pauseMs);
+    }
+  }
+}
 export const SAVE_TRY_MS = 50; // a request's own try for the write lock before it queues the write or leaves it to the next tick
 export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, pools = [], laneOrder = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], proxy = {}, tailscaleRun = null, pageServer = null, pushFetch = undefined, hooks: hookOpts, repos = null, agent = null, log = console.error, jobs = [], outcomeJob = undefined, tools = integrations(), stream = {}, changes = null, light = null, limits = {}, chatContract = () => null, paused = () => false, onSettings = () => {}, updates = null, githubFor = null, npmSetup = null, commandRun = null, proofCtx = {}, pressLimit = undefined, tracker: trackerOpt = null, rules = {}, browserApps = [], designApps = () => null, meters = {}, guard = {}, impactReaders = null, windowTimes = null, reportCommands = {}, caller: callerRaw = callerOf, machine = createMeters({ config: meters, guard, base: configFile ? dirname(resolve(configFile)) : process.cwd() }) } = {}) {
   // An engine passes the memory it holds (the pause, the layout, the agent, the updater, the meters); a process with only the database passes none.
@@ -2135,7 +2148,10 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
         const params = Object.fromEntries(Object.entries(hit.m.groups ?? {}).map(([k, v]) => [k, decodeURIComponent(v)]));
         syncEngine(); loadFacts();
         const guard = guards.get(`${hit.r.method} ${hit.r.path}`);
-        const run = () => guard ? guarded(guard, hit.r.handler, { req, res, url, params }) : hit.r.handler({ req, res, url, params });
+        const go = () => guard ? guarded(guard, hit.r.handler, { req, res, url, params }) : hit.r.handler({ req, res, url, params });
+        // A save of the window that finds the write lock held by a job tries it for SAVE_TRY_MS and tries again after a pause: the engine's one
+        // thread never sits the full busy wait (5 s) in the lock, which held every other save and read behind it. Past SAVE_LAND_MS it is refused (503).
+        const run = req.method !== 'GET' && req.method !== 'HEAD' && !job ? () => landSave(() => saving.run(true, go)) : go;
         // A save that carries an idempotency-key lands once: a copy sent again after a restart gets the first answer (src/idempotency.mjs).
         const ik = req.method !== 'GET' && req.method !== 'HEAD' && !job ? req.headers['idempotency-key'] : null;
         return await (typeof ik === 'string' && ik ? once(db, `${req.method} ${p}`, ik, res, run) : run());
