@@ -86,7 +86,7 @@ if (server) {
   const due = (path, v) => { const e = sums.get(path), age = Date.now() - (e?.at ?? 0); return METERS.test(path) ? age > STALE_MS / 2 : (e?.v ?? -1) < v && age > STALE_MS / 2; };
   // The memo of the board that a read of one ticket takes is built here, on this clock, not for a read: a read of a ticket (it names x-held-ok)
   // takes the memo up to HELD_MS old, so the whole board build a write of a job made necessary never holds one. It is a build only when the board moved.
-  const rebuild = setInterval(() => { try { server.placeCtx(); } catch { /* the next turn */ } }, REBUILD_MS);
+  const rebuild = setInterval(() => { parentPort.postMessage({ type: 'building', on: true }); try { server.placeCtx(); } catch { /* the next turn */ } finally { parentPort.postMessage({ type: 'building', on: false }); } }, REBUILD_MS); // the front is told, so a read of a ticket goes to a thread that is not building
   // The list of the board is built on this clock too, while a window has read a ticket list in the last LIST_WARM_MS: a read of a page takes that list as it is
   // (x-held-ok) and never waits for the build a job's write made necessary. A board nobody reads the list of is never worked out.
   // The front is told when the build starts and ends, so a read of a page goes to the other list reader while this one builds (two readers hold the
