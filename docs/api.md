@@ -1008,6 +1008,8 @@ writes `laneOrder` alone, so every field of every lane stays, lanes by label too
 config order. The first one listed [starts work first](reference/lanes.md#which-stream-starts-first). The order applies with no
 restart and stops no running build. It never changes which lane a ticket goes to, or the slots.
 
+`POST /api/filing` from a session also checks the plan's new proofs and reads each once before any write, so it can take about a minute (see [file](reference/file.md)). What it finds comes in `faults` and `notes`.
+
 `GET /api/filing?team=<key>` answers what a draft outcome must find before it is filed: `{ team, labels, repos, key, streams, machines, open }`.
 `labels` is the tracker's labels for the team and the workspace, read now (`null` when the tracker keeps no team labels), `repos`
 the keys of `adapters.repos`, `streams` each work stream's `values`, and `open` each open outcome with its `stream` (the draft check reads its fates by the same rule as the filing check). With no `team`, it is the tracker's first team. 502 when

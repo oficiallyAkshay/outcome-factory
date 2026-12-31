@@ -30,6 +30,14 @@ The plan is JSON:
   and names an open outcome; another open outcome of the work stream that the plan names no fate for is kept, and the receipt
   says so. A ticket that waits on a ticket of another outcome is a fault that names the
   outcome link to use; with the fix outcome (`filing.alarms.under`) at an end, the fault says to put the ticket in the outcome that needs it, and a `blocks` or `waits` fate on that outcome is a fault. A plan that fails writes nothing; the command prints each fault and exits 1.
+- A session's plan also has its new proofs checked. A review's plan, a build's plan and a proof already on a line are not.
+  - A proof with a `window` is a fault, unless it is `watchOnly`. Use one number against a limit, or a number that climbs and falls to 0 at a fault.
+  - When no other fault stands, the engine reads each new proof that code can read, once, before it writes. The reads run together, for at most 60 seconds, and store nothing. A command source runs its command.
+  - A proof that cannot be read is a fault that names the line and the reason. When a ticket still has to build the source, make the command end with an error that says `only <n> of <m> <things> have <run> yet`.
+  - A note, not a fault: a proof that waits with that sentence; a read that failed for a reason that is not the plan's (time limit, network, rate limit, server error, another machine, a source this engine has no reader for); a value that already meets the target.
+  - A command that prints JSON (`field:` selector, number target) with no `items` gets a note: name the rows, so the panel shows which ones failed.
+  - The same plan sent again after it was filed reads nothing.
+- A ticket that waits on an outcome its own outcome already waits for is a fault: remove the blocker from the ticket.
 - `outcome.sections` is a list of `{ "title", "text" }` (such as `Rulings` and `Looked up`). Each is written whole after the Done when
   list and before `Other outcomes`; a title of `Done when` or `Other outcomes` is a fault. A field of the plan that the command does not know is a fault that names it, and nothing is filed.
 - Every line of a new outcome gives a typed proof in `outcome.proofs`, or a short reason in `outcome.reasons` (`{ "line": <its number>, "reason": "<one sentence>" }`) why merged code alone shows it. A line with neither is refused, and the fault names the line and both ways to fix it. The receipt lists each line filed with a reason, one `reason` row each. See [filing](../filing.md).

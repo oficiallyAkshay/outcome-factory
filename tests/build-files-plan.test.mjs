@@ -139,7 +139,7 @@ test('the job engine gives its adapters a door; with no engine serving the door 
   try {
     await assert.rejects(remoteDoor({ home, wait: 50, poll: 10 })(plan()), /no engine serves here/);
   } finally { rmSync(home, { recursive: true, force: true }); }
-  assert.match((await import('node:fs')).readFileSync(new URL('../src/engine.mjs', import.meta.url), 'utf8'), /built\.adapters\.door \?\?= remoteDoor\(\)/);
+  assert.match((await import('node:fs')).readFileSync(new URL('../src/engine.mjs', import.meta.url), 'utf8'), /built\.adapters\.door \?\?= remoteDoor\(\{ ownRun: true \}\)/);
 });
 
 test('the titles of a dropped plan are stored as missing parts beside the parts the build named', async () => {

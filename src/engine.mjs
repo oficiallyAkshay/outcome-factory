@@ -506,6 +506,6 @@ export default async function engine({ config, db }) {
   process.env.OF_CONFIG ??= resolve(config);
   const built = await buildEngine(loadConfig(config, { job: true }), { db, job: true });
   nameKernel(built.kernel); // a caller in this job that is handed no kernel uses this one, not a bare one of its own
-  built.adapters.door ??= remoteDoor(); // a job holds no API server: its plans go to the serving engine's door (src/remote-door.mjs)
+  built.adapters.door ??= remoteDoor({ ownRun: true }); // a job holds no API server: its plans go to the serving engine's door (src/remote-door.mjs)
   return built;
 }

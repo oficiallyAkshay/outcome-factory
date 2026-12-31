@@ -163,7 +163,9 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
       up.on('close', () => clearTimeout(s));
       res.on('close', () => clearTimeout(s));
     }
-    const t = setTimeout(() => { if (req?.method === 'POST' && CHECK.test(new URL(req.url, 'http://x').pathname) && !req.checkNoted) { req.checkNoted = true; noteLost(req, req.frontAt ?? Date.now(), 'the front process cut the check request: no answer in time'); } up.destroy(new Error('engine silent')); }, silentMs);
+    // A filing reads each new proof of its plan before it answers (src/filing-read.mjs, up to a minute): it gets four times the wait.
+    const wait = req?.method === 'POST' && /^\/api\/filing(\?|$)/.test(req.url) ? silentMs * 4 : silentMs;
+    const t = setTimeout(() => { if (req?.method === 'POST' && CHECK.test(new URL(req.url, 'http://x').pathname) && !req.checkNoted) { req.checkNoted = true; noteLost(req, req.frontAt ?? Date.now(), 'the front process cut the check request: no answer in time'); } up.destroy(new Error('engine silent')); }, wait);
     t.unref?.();
     up.on('response', () => clearTimeout(t));
     up.on('close', () => clearTimeout(t));
