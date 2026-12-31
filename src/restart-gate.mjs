@@ -66,7 +66,14 @@ export function restartCheck(db, t, { side = [], cap = null, placed = false, hol
     if (placed && (!open.length || open.length <(stop.on ?? []).length || (cap != null && stop.slots != null && cap > stop.slots) || (t.rank ?? 0) !== (stop.rank ?? t.rank ?? 0) || (t.priority ?? 0) !== (stop.priority ?? t.priority ?? 0))) return ok('c');
     return hold(`its last run was stopped for order, and ${open.length} run${open.length === 1 ? '' : 's'} still hold the ${stop.slots ?? 'same'} slot${stop.slots === 1 ? '' : 's'} it could use`, true); // it says what it waits for: a wait, never a fault
   }
-  if (by === 'kept') return hold('its last run kept the ticket open, and no person or outside event changed anything since it ended');
+  if (by === 'kept') {
+    // A kept-open review that filed work or has blockers waits for those tickets: while one is open it is a wait, never a fault; when all closed after the run began it starts again (b).
+    const named = [...new Set([...(t.blockers ?? []), ...db.children(t.id).map(c => c.id)])];
+    const open = named.filter(id => { const w = db.ticket(id); return w && !CLOSED_STAGE.includes(w.stage); });
+    if (open.length) return hold(`its last run kept the ticket open, and it waits for ${open.join(', ')}`, true, open);
+    if (named.length && named.every(id => closedAfter(db, id, last.started))) return ok('b');
+    return hold('its last run kept the ticket open, and no person or outside event changed anything since it ended');
+  }
   if (by === 'heat') {
     const heat = db.heat();
     const on = stop?.on ?? [];
