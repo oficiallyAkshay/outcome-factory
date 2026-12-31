@@ -90,7 +90,7 @@ export function createMeters({
   let machine = null, machineAt = 0, machinePending = null;
   let procs = null, procsAt = 0;
   let ticks = null; // the processor counters of the last read
-  let heat = null;  // { state, since, exact, seenAt }
+  const heats = new Map(); // 'here' or 'far' -> { state, since, exact, seenAt }
 
   const cores = () => Math.max(1, sys.cpus().length);
   const counters = () => sys.cpus().reduce((a, c) => {
@@ -223,6 +223,15 @@ export function createMeters({
     return c.error ? { error: c.error } : { reading: true };
   }
 
+  // Since when a machine is hot or cool, from the readings seen: `t` is when this one was read. The time is exact once a change was
+  // seen; a first reading, or one after a gap in which a change may have been missed, says only "at least since".
+  function held(which, state, t, gap = WATCH_GAP_MS) {
+    const was = heats.get(which), watched = was && t - was.seenAt <= gap;
+    const next = !watched ? { state, since: t, exact: false } : was.state !== state ? { state, since: t, exact: true } : was;
+    heats.set(which, { ...next, seenAt: t });
+    return { since: next.since, exact: next.exact };
+  }
+
   // Hot or cool and since when. With no source the engine's own load guard decides: hot is when it holds new runs.
   async function thermal(m) {
     const read = sources.thermal
@@ -230,24 +239,27 @@ export function createMeters({
       : { state: busyReason({ load: m.load.one / m.host.cores, freeRatio: m.memory.free === null ? null : m.memory.free / m.memory.total }, limits) ? 'hot' : 'cool' };
     if (!read.state) return read;
     const t = now();
-    const watched = heat && t - heat.seenAt <= WATCH_GAP_MS;
-    if (!watched) heat = { state: read.state, since: t, exact: false };
-    else if (heat.state !== read.state) heat = { state: read.state, since: t, exact: true };
-    heat.seenAt = t;
+    const heat = held('here', read.state, t);
     const said = read.since ?? (finite(read.forSec) === null ? null : t - read.forSec * 1000);
     return { state: read.state, since: said ?? heat.since, exact: said !== null && said !== undefined ? true : heat.exact, from: sources.thermal ? 'source' : 'engine' };
+  }
+
+  // The other machine, with since when it is hot or cool. Its reading's own time counts, so an old one kept after a failed read is no new look.
+  async function far() {
+    const r = await sourced('remote'), every = (sources.remote.everySec ?? EVERY.remote) * 1000;
+    return r.thermal ? { ...r, thermal: { ...r.thermal, ...held('far', r.thermal.state, r.asOf, Math.max(WATCH_GAP_MS, every * 3)) } } : r;
   }
 
   return {
     configure(next = {}, nextGuard = {}) { sources = next ?? {}; limits = nextGuard ?? {}; },
     async read() {
       const [m, p] = await Promise.all([machineNow(), programs()]);
-      const [heatNow, units, credit, remote] = await Promise.all([thermal(m), ...['units', 'credit', 'remote'].map(n => (sources[n] ? sourced(n) : null))]);
+      const [heatNow, units, credit, remote] = await Promise.all([thermal(m), ...['units', 'credit'].map(n => (sources[n] ? sourced(n) : null)), sources.remote ? far() : null]);
       return { at: now(), ...m, ...(p && { procs: p }), thermal: heatNow, ...(units && { units }), ...(credit && { credit }), ...(remote && { remote }) };
     },
     // The other machine's meter alone, as `read` gives it, with its period in seconds (the remote guard, src/place.mjs); null with no source.
     async remote() {
-      return sources.remote ? { ...(await sourced('remote')), everySec: sources.remote.everySec ?? EVERY.remote } : null;
+      return sources.remote ? { ...(await far()), everySec: sources.remote.everySec ?? EVERY.remote } : null;
     },
   };
 }
