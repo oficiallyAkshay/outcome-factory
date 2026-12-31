@@ -75,3 +75,31 @@ test('a new page of the list is answered within 100 ms by the reader while the e
     assert.ok(held >= 6, `${held} of 8 reads straight after a write were cut from the held list`);
   } finally { const closed = new Promise(ok => front.close(ok)); wrapped.close(); api.close(); front.closeAllConnections?.(); wrapped.closeAllConnections?.(); await closed; db.close(); rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('a page read while the reader builds the list is answered within 100 ms by the other list reader', { timeout: 60_000 }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-hl-')), socket = join(dir, 'e.sock'), file = join(dir, 'board.db');
+  const { db } = board(file);
+  const api = createApi(db, { token: TOKEN, lanes: [{ id: 'm', catchAll: true, slots: 8 }], slots: 8 });
+  let silent = false;
+  const wrapped = createServer((req, res) => { if (silent && req.url.startsWith('/api/')) return; api.emit('request', req, res); });
+  await new Promise(ok => wrapped.listen(socket, ok));
+  const front = createFront({ socket, token: TOKEN, db: file, everyMs: 20, minGapMs: 0, slowGapMs: 0, sampleMs: 0, probeMs: 60_000, readMs: 4000, log: () => {} });
+  await new Promise(ok => front.listen(0, '127.0.0.1', ok));
+  front.start();
+  try {
+    for (let i = 0; i < 100 && front.readersUp() < 4; i++) await wait(50);
+    const fro = { port: front.address().port };
+    assert.equal((await call(fro, '/api/tickets?limit=40&offset=0')).status, 200);
+    silent = true;
+    db.upsertTicket({ id: 'L-v', source: 'test', title: 'moved first', job: 'build' });
+    await wait(2600); // both list readers build the list that write made, on their clocks
+    front.holdReader(2, 1500, true); // the list reader is in a build: it answers nothing for 1.5 s
+    await wait(100);
+    db.upsertTicket({ id: 'L-w', source: 'test', title: 'moved', job: 'build' });
+    const t = Date.now(), a = await call(fro, '/api/tickets?limit=77&offset=3');
+    const ms = Date.now() - t;
+    assert.equal(a.status, 200);
+    assert.equal(a.headers['x-read-by'], 'reader');
+    assert.ok(ms <= 100, `the page waited ${ms} ms for the build`);
+  } finally { const closed = new Promise(ok => front.close(ok)); wrapped.close(); api.close(); front.closeAllConnections?.(); wrapped.closeAllConnections?.(); await closed; db.close(); rmSync(dir, { recursive: true, force: true }); }
+});

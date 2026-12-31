@@ -9,7 +9,7 @@ import { createApi } from './api.mjs';
 import { fileToken } from './claim.mjs';
 import { request } from 'node:http';
 
-const { db: file, token, socket, api: given = {} } = workerData;
+const { db: file, token, socket, api: given = {}, warmOffset = 0 } = workerData;
 const reads = new Set([`Bearer ${token}`, ...(token ? [`Bearer ${fileToken(token)}`] : [])]); // the owner's token and the app's (engine.json): both open every read
 let db = null, server = null;
 try {
@@ -89,8 +89,10 @@ if (server) {
   const rebuild = setInterval(() => { try { server.placeCtx(); } catch { /* the next turn */ } }, REBUILD_MS);
   // The list of the board is built on this clock too, while a window has read a ticket list in the last LIST_WARM_MS: a read of a page takes that list as it is
   // (x-held-ok) and never waits for the build a job's write made necessary. A board nobody reads the list of is never worked out.
-  const warmList = setInterval(() => { if (Date.now() - listRead < LIST_WARM_MS) try { server.warmList(); } catch { /* the next turn */ } }, LIST_EVERY_MS);
-  warmList.unref();
+  // The front is told when the build starts and ends, so a read of a page goes to the other list reader while this one builds (two readers hold the
+  // list, their builds half a turn apart): a thread that builds answers nothing until it is done.
+  const warmList = () => { if (Date.now() - listRead < LIST_WARM_MS) { parentPort.postMessage({ type: 'building', on: true }); try { server.warmList(); } catch { /* the next turn */ } finally { parentPort.postMessage({ type: 'building', on: false }); } } };
+  setTimeout(() => { const t = setInterval(warmList, LIST_EVERY_MS); t.unref(); }, warmOffset).unref();
   rebuild.unref();
   const timer = setInterval(() => {
     try { const v = version(); for (const [path, t] of lastRead) { if (Date.now() - t > WARM_MS) lastRead.delete(path); else if (due(path, v) && !working.has(path)) work(path); } } catch { /* the next turn */ }
@@ -121,7 +123,7 @@ if (server) {
 }
 
 parentPort.on('message', m => {
-  if (m.type === 'hold') { const end = Date.now() + m.ms; while (Date.now() < end); return; } // the test of a busy thread (front.holdReader)
+  if (m.type === 'hold') { const end = Date.now() + m.ms; if (m.building) parentPort.postMessage({ type: 'building', on: true }); while (Date.now() < end); if (m.building) parentPort.postMessage({ type: 'building', on: false }); return; } // the test of a busy thread (front.holdReader)
   if (m.type !== 'stop') return;
   try { server?.close(); } catch {}
   try { db?.close(); } catch {}
