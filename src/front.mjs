@@ -66,12 +66,15 @@ const SUM_ROUTES = /^\/api\/(stats|cells|next|lanes|questions|runs|meters|config
 // that is busy with a board pass (seconds at 4 or more jobs on a busy machine) never holds a read. A copy behind the front's newest save is sent
 // only while it is no older than SUM_BEHIND_MS (a sum is no read of what the window just saved). A ticket the window read is held the same way,
 // up to TICKET_HOLD_MS, and is never behind the newest save of that ticket (or of its outcome) that this front passed on.
-const SUM_HOLD_MS = 10_000, METER_HOLD_MS = 5000, SUM_BEHIND_MS = 2000, TICKET_HOLD_MS = 6000, MAX_HELD_TICKETS = 64, MAX_FENCES = 256, LIST_HOLD_MS = 3000, TICKET_WARM_MS = 30_000, WARM_TICKETS_PER_TICK = 8;
+const SUM_HOLD_MS = 10_000, METER_HOLD_MS = 5000, SUM_BEHIND_MS = 2000, TICKET_HOLD_MS = 6000, MAX_HELD_TICKETS = 64, MAX_FENCES = 256, LIST_HOLD_MS = 3000, TICKET_WARM_MS = 5 * 60_000, TICKET_RECENT_MS = 30_000, TICKET_IDLE_MS = 2000, WARM_TICKETS_PER_TICK = 8;
 // A sum the window read in the last 5 minutes is kept warm; one it has not read since is left to go cold (a board that no window reads is never worked out).
 const SUM_WARM_MS = 5 * 60_000;
 // A reader thread that is held for longer than the holds above (a board pass on a busy machine, 2.2 to 5 s live at 4 or more jobs, 2026-12-31) leaves a copy
 // older than its hold, and the read then waited for that reader. While the newest ask of a sum has had no answer, the copy is sent up to STALL_HOLD_MS old, marked stale as any copy from memory is.
-const STALL_HOLD_MS = 30_000;
+const STALL_HOLD_MS = 5 * 60_000;
+// A read that comes after a quiet time (no warm ask kept the copy young) is answered from a copy up to QUIET_HOLD_MS old (METER_QUIET_MS for the meters) while a newer one is asked
+// of the reader, never from a wait for the reader: slow reads at 4 or more jobs were the first read after a gap (cells and meters 0.8 to 2.1 s, 2026-12-31).
+const QUIET_HOLD_MS = 60_000, METER_QUIET_MS = 15_000;
 // The meters are kept warm by the clock too: asked of their reader every METER_WARM_MS while a window reads them, so a window that wakes after a quiet
 // time (or a reader that is held for seconds) never finds a reading older than the hold and waits on the reader (2.2 s live, 2026-12-31).
 const METER_WARM_MS = 500;
@@ -292,7 +295,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
     for (const [key, t] of ticketRead) {
       if (now - t > TICKET_WARM_MS) { ticketRead.delete(key); continue; }
       const e = heldTickets.get(key);
-      if (asked < WARM_TICKETS_PER_TICK && (!e || now - e.at > SUM_FRESH_MS)) { if (!sumAsking.has(key)) asked++; refreshSum(key, key.split('?')[0]); }
+      if (asked < WARM_TICKETS_PER_TICK && (!e || now - e.at > (now - t > TICKET_RECENT_MS ? TICKET_IDLE_MS : SUM_FRESH_MS))) { if (!sumAsking.has(key)) asked++; refreshSum(key, key.split('?')[0]); }
     }
   };
   const warmTimer = setInterval(() => { warmSums(); warmTickets(); }, SUM_FRESH_MS);
@@ -446,7 +449,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
         if (req.method === 'GET' && owner && HELD_TICKET.test(p) && !proxied && !req.headers.origin && slots.some(x => x.up)) {
           if (ticketRead.size < MAX_HELD_TICKETS || ticketRead.has(req.url)) ticketRead.set(req.url, Date.now());
           const h = heldTickets.get(req.url), age = h ? Date.now() - h.at : Infinity;
-          if (h && age <= TICKET_HOLD_MS && h.change >= fenceOf(p) && !RUNNING_PREVIEW.test(h.body.toString())) {
+          if (h && (age <= TICKET_HOLD_MS || age <= QUIET_HOLD_MS || (age <= STALL_HOLD_MS && unanswered.has(req.url))) && h.change >= fenceOf(p) && !RUNNING_PREVIEW.test(h.body.toString())) {
             if (age > SUM_FRESH_MS) refreshSum(req.url, p);
             res.writeHead(200, { ...h.headers, 'content-length': h.body.length, 'x-answered-by': 'front', 'x-read-by': 'reader', 'x-sum-stale': '1', ...awayHeaders() });
             return void res.end(h.body);
@@ -458,7 +461,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
           if (sumRead.size < MAX_SUMS || sumRead.has(req.url)) sumRead.set(req.url, Date.now());
           const e = sumKept.get(req.url), age = e ? Date.now() - e.at : Infinity;
           const stalled = unanswered.has(req.url) && age <= STALL_HOLD_MS; // the reader has not answered the ask for a newer copy: this copy is the best there is
-          if (e && (age <= (TIMED_SUM.test(req.url) ? METER_HOLD_MS : SUM_HOLD_MS) || stalled) && (TIMED_SUM.test(req.url) || e.change >= ownSaved || age <= SUM_BEHIND_MS) && (!CONFIG_READ.test(req.url) || age <= SUM_BEHIND_MS || stalled)) { // the settings also move with a pause the engine itself begins: a copy is sent only while it is that young, or while the reader is held // a meter moves with the clock, not with a change of the board
+          if (e && (age <= (TIMED_SUM.test(req.url) ? METER_QUIET_MS : QUIET_HOLD_MS) || stalled) && (TIMED_SUM.test(req.url) || e.change >= ownSaved || age <= SUM_BEHIND_MS) && (!CONFIG_READ.test(req.url) || age <= SUM_BEHIND_MS || stalled)) { // the settings also move with a pause the engine itself begins: a copy is sent only while it is that young, or while the reader is held // a meter moves with the clock, not with a change of the board
             if (age > SUM_FRESH_MS || e.change < saved) refreshSum(req.url, p);
             res.writeHead(200, { ...e.headers, 'content-length': e.body.length, 'x-answered-by': 'front', 'x-read-by': 'reader', 'x-sum-stale': '1', ...awayHeaders() }); // a copy from memory may be older than the board: it is marked, as the reader marks its own
             return void res.end(e.body);
