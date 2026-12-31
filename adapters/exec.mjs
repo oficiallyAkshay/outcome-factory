@@ -9,6 +9,7 @@ import { spawn } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
 import { trackGroup } from './group-track.mjs';
 import { DEFAULT_POLICY } from '../src/policy.mjs';
+import { noteStart } from '../src/command-starts.mjs';
 
 const MAX_TIMER = 2 ** 31 - 1; // a larger setTimeout delay fires after 1 ms
 const KEEP = DEFAULT_POLICY.outputCap * 256; // 16 MiB of text: far above any real command output, far below the string limit
@@ -35,6 +36,7 @@ export function runTree(cmd, args, { cwd, env, bare = false, input, timeout = 30
     const noHooks = cmd === 'git' && gitEnv('/dev/null');
     // The job's tag goes to every command, a bare one too, so the job's end finds what the command left running.
     const tag = process.env.OF_JOB_TAG && { OF_JOB_TAG: process.env.OF_JOB_TAG };
+    noteStart(cmd); // which part asks for how many `gh` commands (src/command-starts.mjs)
     const p = spawn(cmd, args, { cwd, env: { ...(bare ? {} : process.env), ...tag, ...noHooks, ...env }, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
     trackGroup(p); // a kill of the job group, or the job's death, must reach this group too
     const dec = { out: new StringDecoder('utf8'), err: new StringDecoder('utf8') }; // one decoder for each stream keeps a split multi-byte character whole

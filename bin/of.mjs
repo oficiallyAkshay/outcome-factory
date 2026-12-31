@@ -119,6 +119,10 @@ import { register, secrets } from '../src/webhooks.mjs';
 import { hookHealth } from '../src/hook-health.mjs';
 import { hookDoor } from '../src/hook-door.mjs';
 import { readMemory, readMemoryBeside, formatMemory } from '../src/memory.mjs';
+import { startFreezeRecorder, freezeFile } from '../src/freeze-recorder.mjs';
+import { trackJob } from '../src/freeze-jobs.mjs';
+import { runawayPass } from '../src/runaway-rows.mjs';
+import { startsByCaller, startsLine } from '../src/command-starts.mjs';
 import { reading, append as logMemory, mark as markMemory, readLog, logFile, windowMax, overheadMax, EVERY_MS as MEMORY_EVERY_MS } from '../src/memory-log.mjs';
 import { trialGuard, trialFile } from '../src/trial.mjs';
 import { runJobsTrial } from '../src/trial-jobs.mjs';
@@ -635,7 +639,7 @@ const commands = {
       dueTimer = setTimeout(() => wake(), Math.max(ms + 5, 1000)); dueTimer.unref?.();
     };
     const p = sched.own(joinPasses(() => wake())); // wakes from other processes join the next pass
-    const timed = async opts => { const t0 = Date.now(); p.began(); try { await pullAndTick(b, opts); } finally { p.ended(); try { api.publish(); } catch (e) { console.error(`engine facts: ${e.message}`); } } faults.slow(Date.now() - t0); };
+    const timed = async opts => { const t0 = Date.now(); p.began(); try { await trackJob('tick', () => pullAndTick(b, opts)); } finally { p.ended(); try { api.publish(); } catch (e) { console.error(`engine facts: ${e.message}`); } } faults.slow(Date.now() - t0); };
     const loop = one(async () => { try { platform.rotateLog(); await endingTick(b.db, timed); } finally { arm(); } });
     const wake = one(async () => { try { await endingTick(b.db, () => timed({ pull: false })); } finally { arm(); } });
     sched.listen(b.db, 'event', ev => (ev?.joined ? p.soon() : p.go()));
@@ -816,6 +820,14 @@ const commands = {
     }) } }, { db: b.db });
     copies();
     sched.interval(copies, 30_000).unref();
+    // Every block of the main thread over 1 second, stored by a thread that does not freeze with it (src/freeze-recorder.mjs), and one alarm
+    // for a ticket that holds over 500 rows of one kind (src/runaway-rows.mjs), looked for every 10 minutes.
+    const freezes = startFreezeRecorder({ file: freezeFile(b.cfg.db), onFreeze: f => console.error(`freeze: the main thread was blocked ${(f.length / 1000).toFixed(1)} s at minute ${f.minute}; jobs: ${f.jobs.join(', ') || 'none'}; top frame: ${f.stack?.[0] ?? 'not read'}`) });
+    sched.own({ close: () => { freezes.stop(); } });
+    const runaway = serial(e => console.error(`runaway rows: ${e.message}`))(async () => { runawayPass(b.db); });
+    sched.interval(runaway, 10 * 60_000).unref();
+    // The `gh` commands started a minute, by the part that asks (src/command-starts.mjs), every 5 minutes.
+    sched.interval(() => console.error(startsLine(startsByCaller(5))), 5 * 60_000).unref();
     // The memory of each part with the number of running jobs, every 5 minutes (src/memory-log.mjs).
     let lastCpu = { at: Date.now(), us: (u => u.user + u.system)(process.cpuUsage()) };
     const engineCpu = () => { const at = Date.now(), u = process.cpuUsage(), us = u.user + u.system; const pct = at > lastCpu.at ? Math.round((us - lastCpu.us) / 10 / (at - lastCpu.at) * 10) / 10 : undefined; lastCpu = { at, us }; return pct; };
