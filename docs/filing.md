@@ -56,7 +56,7 @@ text gave one timing, taken in a hidden browser, and put most of the wait in the
 
 - **The outcome.** Title it `Parent: <what is true when it is done>`. The goal is one or two sentences.
 - **Its lines.** Each line is a step on the card. Its title is the proof in words, and its detail is the full sentence. A line only a
-  later outcome's ticket could meet belongs on that later outcome. Seven rules:
+  later outcome's ticket could meet belongs on that later outcome. Eight rules:
   1. **The title is the proof.** It names the claim and its target, in 2 to 16 words: "Blocks nothing wrong on 100 real pushes". The card adds only the count.
   2. **One finish.** The lines of an outcome lead to one finish and stand in the order they happen, each with an After row for the lines it
      waits for. Outcomes that wait on each other for the same finish are one outcome. Work that does not hold that finish is another outcome.
@@ -65,6 +65,7 @@ text gave one timing, taken in a hidden browser, and put most of the wait in the
      slow push, adds nothing and resets nothing.
   5. **Every ticket moves the count.** A ticket that cannot move the count of its line gets its own line.
   7. **What the line does not check.** The detail names what the line covers and, for a neighbour that covers the rest, the line that does. "Old jobs start from the new folder" does not say the old code is gone; another line says that. Put a line where the thing it needs exists: a check on a copy of a system comes after the copy is made.
+  8. **The detail reads "Does X. Passes when Y."** Two short sentences, about 45 words at most. The first says what the line runs or reads, and names each thing by what it is ("each contact card in the card cache", "the status report written every 4 hours to the daily report file"), never "each card" or "the report". The second says what counts and how many. A clause on what a miss does stays only when a miss restarts the count. The detail never repeats the title, and the goal under it (the proof's `measure`) names what is counted: "fully tagged contact cards", not "cards".
   6. **A new reader understands it.** No insider word, command, path or ticket id. Write "a fresh Mac", not "a clean machine". Your pick or approval
      says so: "You approved the site".
 - **Its sections.** `outcome.sections` is a list of `{ "title", "text" }`, such as `Rulings` (what the owner decided, in their words)
