@@ -1098,12 +1098,14 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
   // first ask. Bounded by the text it holds, as a ticket's saved work may be large.
   // The engine keeps up to 100 MB; a reader thread or a job (`job`) 48 MB, as a reader thread ends at 256 MB in all.
   const BOOK_TEXT = job ? 48e6 : 100e6, BOOK_LIST = 12e6;
+  let bookLoaded = 0; // the text of every entry list read from the file so far, in characters: the cost of the reads, kept or not (api.entriesLoaded)
   const entryRows = (ticket, kind = '') => {
     fresh();
     const kinds = view.book.get(ticket) ?? view.book.set(ticket, new Map()).get(ticket);
     if (!kinds.has(kind)) {
       const text = entriesSt(kind).all(...(kind ? [ticket, kind] : [ticket]));
       const size = text.reduce((n, r) => n + r.body.length + 200, 100);
+      bookLoaded += size;
       // One list over BOOK_LIST is read each time and never kept, and over the bound the oldest tickets go, not all of them: one
       // ticket with 66 MB of saves had each read of it empty what was kept of every other ticket (live 2026-12-30).
       if (size > BOOK_LIST) return { text, read: null, size };
@@ -1901,6 +1903,9 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       return true;
     },
     // The answers, notes and instructions of a ticket; and its entries as a screen shows them (the newest SHOWN_SAVES saves and resumes only).
+    entriesLoaded: () => bookLoaded,
+    // The tickets that hold more than `limit` rows of one kind (src/runaway-rows.mjs).
+    entryRunaways: limit => st('SELECT ticket, kind, COUNT(*) AS n FROM entries GROUP BY ticket, kind HAVING COUNT(*) > ? ORDER BY n DESC').all(limit),
     saidEntries: ticket => entryRows(ticket, SAID).text.map(r => ({ ...r, body: viewed(r) })),
     shownEntries: ticket => entryRows(ticket, SHOWN).text.map(r => ({ ...r, body: viewed(r) })),
     entries: (ticket, kind) => entryRows(ticket, kind || '').text.map(r => ({ ...r, body: viewed(r) })),
