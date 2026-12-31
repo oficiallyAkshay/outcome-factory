@@ -1,0 +1,1 @@
+Each Done-when line of an open outcome now carries `nextLookWhy` (API 0.25.0) beside `nextLook`: why the next look waits, in the one plain sentence the outcome review wrote with `gapNext`. The review prompt now asks for that reason as one short sentence with no ticket ids, pull request numbers or UTC times. A line with no later look planned carries neither a time nor a reason.

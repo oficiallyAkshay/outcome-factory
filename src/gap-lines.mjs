@@ -36,8 +36,8 @@ function finishedProofs(db, t, kids, asked, now) {
     const name = l.key ?? l.line, finished = mine.map(k => `${k.id}@${doneAt(k)}`), first = Math.max(...mine.map(doneAt)) + GAP_WAIT;
     // Only a look that asked for a block counts (`block`): the looks stored before this rule asked only for a part left out.
     const same = looks.filter(x => x.block && x.name === name && finished.every(f => x.finished?.includes(f)));
-    const again = same.length < GAP_LOOKS && Number.isFinite(same.at(-1)?.again) && noValue(db, t, l, now) !== null;
-    return [{ l, name, mine, finished, first, look: same.length + 1, expected: Number.isFinite(same.at(-1)?.again) ? same.at(-1).again - GAP_WAIT : null, at: !same.length ? first : again ? Math.max(first, same.at(-1).again) : null }];
+    const last = same.at(-1), again = same.length < GAP_LOOKS && Number.isFinite(same.at(-1)?.again) && noValue(db, t, l, now) !== null;
+    return [{ l, name, mine, finished, first, look: same.length + 1, expected: Number.isFinite(same.at(-1)?.again) ? same.at(-1).again - GAP_WAIT : null, at: !same.length ? first : again ? Math.max(first, same.at(-1).again) : null, reason: same.length && again && typeof last.reason === 'string' ? last.reason : null }];
   });
 }
 const noValue = (db, t, l, now) => noNumber(l, db.checkIns(t.id, l.line).filter(c => !(c.got > now)));
@@ -58,8 +58,12 @@ export function gapLines(db, t, kids = db.children(t.id), asked = askedBy(db), n
 // The time of the next look at each finished proof line that is not met: a Map of line number to ms, never before GAP_WAIT after the line's
 // own last close. A line that is met, has an open ticket or has no look planned is not in it. The outcome's own time is the earliest of these.
 export function lineLooks(db, t, kids = db.children(t.id), now = db.now()) {
+  return new Map([...lineNextLooks(db, t, kids, now)].map(([line, x]) => [line, x.at]));
+}
+// The same, with the review's reason for a later look (one plain sentence it wrote with `gapNext`), or null for a look that has none.
+export function lineNextLooks(db, t, kids = db.children(t.id), now = db.now()) {
   if (t.job !== 'review' || CLOSED_STAGE.includes(t.stage)) return new Map();
-  return new Map(finishedProofs(db, t, kids, askedBy(db), now).filter(x => x.at !== null).map(x => [x.l.line, x.at]));
+  return new Map(finishedProofs(db, t, kids, askedBy(db), now).filter(x => x.at !== null).map(x => [x.l.line, { at: x.at, reason: x.reason }]));
 }
 
 export function nextReview(db, t, kids = null, now = db.now()) {
