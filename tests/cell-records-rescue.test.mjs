@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { linesOf, notePushed } from '../cell/receiver/records.mjs';
-import { recordsRescue } from '../adapters/agent/cell-records.mjs';
+import { recordsRescue, removalRecord } from '../adapters/agent/cell-records.mjs';
 import { createService } from '../cell/receiver/index.mjs';
 
 const CELL = { id: 'svc-made-up', url: 'https://cell.example.invalid' };
@@ -59,4 +59,20 @@ test('the cell route refuses a request without CELL_TOKEN and serves the records
 		assert.equal(ok.status, 200);
 		assert.equal((await ok.json()).records.split('\n').length, 2);
 	} finally { await svc.close?.(); svc.server.close(); }
+});
+
+test('a removal is posted as one removed line under the cell id, and a fault never throws', async () => {
+	const sent = [];
+	const ok = await removalRecord({ engineToken: async () => 'eng-tok-1234', fetchFn: async (u, o) => { sent.push([u, JSON.parse(o.body)]); return { ok: true }; } })({ id: 'svc-made-up', why: 'job done' }, 5);
+	assert.deepEqual(ok, { sent: true });
+	assert.equal(sent[0][0], 'http://127.0.0.1:7422/poolshark/records/railway/svc-made-up');
+	assert.deepEqual(sent[0][1], { event: 'removed', cell: 'svc-made-up', why: 'job done', removedAt: 5, place: 'railway', machine: 'svc-made-up' });
+	const bad = await removalRecord({ engineToken: async () => 'eng-tok-1234', say: () => {}, fetchFn: async () => { throw new Error('down'); } })({ id: 'svc-made-up' });
+	assert.equal(bad.sent, false);
+});
+
+test('a record carries cost, null when the job did not report one', () => {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rec-'));
+	fs.writeFileSync(path.join(dir, 'runs-a.jsonl'), `${JSON.stringify({ caller: 'a', cost: 0.5 })}\n${JSON.stringify({ caller: 'b' })}\n`);
+	assert.deepEqual(linesOf(dir, 'railway', 's').split('\n').map(l => JSON.parse(l).cost), [0.5, null]);
 });
