@@ -657,3 +657,19 @@ test('a pull request the ticket asked to close unmerged is not sent back when th
   const { landingFault } = await import('../src/landing.mjs');
   assert.match(landingFault({ on: 'closed', pr: 13, branch: 'b', p: {} }, { text: 'T' }).sendBack, /"noChange": true/);
 });
+
+test('later commits whose own pull request was closed unmerged are not sent back after a merged one, when the run says it changed nothing', async () => {
+  const at = async (prs, claims) => {
+    const w = world({ prs: { 3: PR({ state: 'merged', head: 'h3' }) } });
+    w.db.startRun({ id: 'r1', ticket: 'A-1', job: 'build', runbook: SHIPPED });
+    w.db.setPr('r1', 3);
+    const old = w.adapters.githubFor, hub = h => ({ ...h, findPr: async () => null, localHead: async () => 'h9', holds: async () => false, changed: async () => true, branchFacts: async () => ({ tip: 'h9', prs }) });
+    const adapters = old ? { ...w.adapters, githubFor: (...a) => hub(old(...a)) } : { ...w.adapters, github: hub(w.adapters.github) };
+    return (await landingState({ db: w.db, run: 'r1', ticket: w.db.ticket('A-1'), outputs: {}, step: {}, adapters, claims })).on;
+  };
+  const merged = { number: 3, state: 'MERGED', head: 'h3' }, closed = { number: 13, state: 'CLOSED', head: 'h8' };
+  assert.equal(await at([closed, merged], true), 'merged');
+  assert.equal(await at([closed, merged], false), 'none', 'with no such word the later commits are still sent back');
+  assert.equal(await at([merged], true), 'none', 'with no closed pull request they are work main lacks');
+  assert.equal(await at([{ ...closed, number: 2 }, merged], true), 'none', 'one closed before the merge says nothing about them');
+});

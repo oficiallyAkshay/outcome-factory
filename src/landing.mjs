@@ -208,6 +208,9 @@ export async function landingState({ db, run, ticket, outputs, step, adapters, c
   if (p.state === 'merged') {
     // Commits made after the merge are work main lacks: they need a pull request of their own.
     if (held || !tip || !p.head || tip === p.head || await Promise.resolve(hub.holds?.(tip, p.head)).catch(() => false) || !(await differs())) return { on: 'merged', ...found };
+    // Later commits that the ticket asked to throw away: the branch opened a newer pull request, it was closed unmerged, and the run says it
+    // changed nothing (a planted leak pushed on the branch of an earlier merged change). Main lacks them on purpose.
+    if (claims && ((await hub?.branchFacts?.(branch))?.prs ?? []).some(x => x.number > pr && String(x.state).toLowerCase() === 'closed')) return { on: 'merged', ...found };
     return { on: 'none', branch, after: pr };
   }
   // A pull request the ticket itself asks to close unmerged (a planted leak that the gate must refuse) is no work to land: the run says so with noChange.
