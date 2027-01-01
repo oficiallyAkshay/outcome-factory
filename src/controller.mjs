@@ -1662,6 +1662,7 @@ export function createController(db0, cfg) {
         if (!db.startRun({ id: runId, ticket: d.outcome, job: PROOF_JOB, lane, ttl, owner, runbook: runbookOf(PROOF_JOB) })) return false;
         if (goesFar) markPlace(db, away, runId);
         checkStarted(db, d.outcome, runId, { quiet });
+        try { recordMacStart(db, { run: runId, ticket: t ?? { id: d.outcome }, where: goesFar ? away : homeKey(), job: PROOF_JOB }, far); } catch (e) { log(`mac start not recorded: ${e.message ?? e}`); }
         proofWaited(db, d, runId, heldOn);
         return true;
       });

@@ -1,0 +1,1 @@
+The Mac-start record now also covers runs that need something only the engine Mac has (the signed-in browser, the board data, the live engine, the desktop app, a long run) and the start of each proof check, live checks included; the set of needs is read from `src/places.json`.
