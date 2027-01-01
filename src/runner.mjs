@@ -177,6 +177,9 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
     // A failure held with no question (it could not be asked, it failed the same way after "Try again", or a new engine version came,
     // src/until.mjs) runs its step again once its hold time has come. Before, the job asked again, found the answer, and held again.
     if (prior?.state === 'waiting' && prior.output?.failure && prior.output.asked == null && !prior.output.joins) {
+      // The step stays waiting until the hold holdFailure wrote has passed, whatever its kind and however often the run is woken.
+      const until = prior.output.until;
+      if (until?.kind === 'time' && until.at > db.now()) return { state: 'waiting', step: sid, retryAt: until.at };
       db.setStep(run, sid, 'redo');
       prior = db.step(run, sid);
     }
