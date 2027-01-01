@@ -91,3 +91,6 @@ export const seenWords = seen => {
 };
 // One line for each counted run, for stderr: the run line and the slot state of the other places.
 export const hereDetail = x => `${hereLine(x)} [run ${x.run}; job ${x.job ?? '-'}; machine ${x.machine ?? homeKey()}; step ${x.step}; ${x.must ? `exempt: ${x.must}` : `cause: ${x.cause}`}] [${seenWords(x.seen)}]`;
+
+// The counted runs of a check, as the check-in keeps them (OF_CHECKIN_DETAIL): run, job, machine, step and cause, one entry each.
+export const hereCounted = runs => runs.filter(x => !x.must).map(x => ({ run: x.run, job: x.job ?? '-', machine: x.machine ?? homeKey(), step: x.step, cause: x.cause }));
