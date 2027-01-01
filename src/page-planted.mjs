@@ -16,11 +16,23 @@ export const plantedTask = run => ({ hours: () => PRESS_EVERY_HOURS, first: PLAN
 export const PLANTED_TICKET = 'press-test';
 const HTML = '<!doctype html><title>Press test page</title><p>The page the engine presses Open page on, to check that it opens.</p>';
 
+// Writes the held planted ticket under the source the tracker check accepts. The source is the ticket's own, else the tracker the
+// database names; a refusal that names another tracker (a handle that does not know it) is answered once with the name it gives.
+function holdPlanted(db, cur) {
+  const write = source => db.upsertTicket({ id: PLANTED_TICKET, source, title: 'Open page press test (planted)', job: 'build', intent: 'held' });
+  const first = cur?.source || db.tracker?.() || db.meta?.('tracker') || 'engine';
+  try { return write(first); } catch (e) {
+    const named = e?.code === 'not_in_tracker' ? /connected tracker \(([^)]+)\)/.exec(String(e.message))?.[1] : null;
+    if (!named || named === first) throw e;
+    return write(named);
+  }
+}
+
 // The planted ticket and its one open question with a kept page; made once, found again after. Returns { ticket, round }.
 export function ensurePlanted(db, { now = Date.now } = {}) {
   // Written again whenever it is not held: a tracker pull that closed or dropped the planted ticket is put back, held and of the connected tracker.
   const cur = db.ticket(PLANTED_TICKET);
-  if (!cur || cur.intent !== 'held') db.upsertTicket({ id: PLANTED_TICKET, source: cur?.source || db.tracker?.() || 'engine', title: 'Open page press test (planted)', job: 'build', intent: 'held' });
+  if (!cur || cur.intent !== 'held') holdPlanted(db, cur);
   const open = db.openQuestion(PLANTED_TICKET);
   if (open?.body?.page?.id) return { ticket: PLANTED_TICKET, round: open.round };
   const dir = mkdtempSync(join(tmpdir(), 'of-press-'));
