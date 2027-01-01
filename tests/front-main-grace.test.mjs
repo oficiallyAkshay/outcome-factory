@@ -6,9 +6,10 @@ import { fork } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createServer, request } from 'node:http';
 
-const MAIN = new URL('../src/front-main.mjs', import.meta.url).pathname;
+const MAIN = fileURLToPath(new URL('../src/front-main.mjs', import.meta.url));
 const TOKEN = 'grace-token';
 const start = (dir, port = 0) => {
   const child = fork(MAIN, [], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
