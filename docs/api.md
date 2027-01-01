@@ -118,27 +118,30 @@ An outcome is a head ticket that runs the `review` job. It is made the same way 
 
 Its children are `work` or `gate`. A gate is a closing ticket or a round review: it never runs and never holds the
 review. The review starts once every work child is done or stopped. A ticket that waits shows `waits for 2 open child
-tickets` (gates not counted); a gate shows `a gate: it closes with its outcome`. A Done-when line whose own tickets
-(the work children that serve it) are all done or stopped, with no open question, is reviewed before that: a line
-review judges only those lines, ticks the met ones, files tickets tied to a line not met, and never closes the
-outcome. It runs once per finish; lines that finish together share one run. An outcome with one line has no line review.
-A line with a proof is read by its proof check, never judged by a review. While it is open, its proof check files the fix when it keeps missing. Ten minutes after the last of its tickets closed, a line
-review runs if it is not met. That review takes in every such line of the outcome: they are in `gaps` of the review's `lines` item,
+tickets` (gates not counted); a gate shows `a gate: it closes with its outcome`. No review judges one line while other
+work is open.
+A line with a proof is read by its proof check, never judged by a review. While it is open, its proof check files the fix when it keeps missing. Ten minutes after the last of its tickets closed, a gaps
+look runs if it is not met. That look takes in every such line of the outcome: they are in `gaps` of the review's `lines` item,
 each with its `why` (`red`, `missing`, `no number` or `short`), `due` (whether this look is for it), `look` (its number) and
-`expected` (when the last look said the number was due), and `judge` may then be empty. The review looks for a structural block, something that keeps a line from ever being met, and files what removes it. For a
+`expected` (when the last look said the number was due). While other work is open the item also has `gapsOnly: true`: the look
+then judges no line. The review looks for a structural block, something that keeps a line from ever being met, and files what removes it. For a
 line with no number it may give `gapNext: [{ line, next, why }]`, where `next` is the minutes until the run that gives the number is
 due and `why` is one short plain sentence for the owner (no ticket ids, pull request numbers or UTC times); the engine keeps it with the time and sends it as `nextLookWhy`. The engine looks again 10 minutes after that run if there is still no number, at most 3 looks for the same finished tickets.
 A part a build handed over with the state `live` is in the `missing` list of its ticket, and starts no review by itself. A review that has standing work on a clock (a series
 that files its next round) gives that line `look`, the minutes to its next look: the engine starts the review again then,
 at most 24 hours after each look, until a look gives `"look": 0`.
 Once no work child is open, the whole review runs: it judges every line again (it may reopen a ticked line), the tickets
-tied to no line, and whether the lines together meet the goal. Only the whole review closes the outcome.
+tied to no line, and whether the lines together meet the goal. Only the whole review closes the outcome, and only when every line is met.
+
+A line with no proof, from before every line had one, is held while it is open and not removed or settled: no ticket that serves it
+starts, and no review of its outcome starts. Its tickets and its outcome show `needs refiling: line 2 has no proof` (code `refile`),
+and the line view of `GET /api/tickets/:id` gives that text as `held`. The hold ends by itself once the line gets a proof.
 
 When the review says met, the outcome is done, its gates are done, and every block the outcome (or one of its gates)
 holds on a ticket outside it is released on the tracker. Each release is a `released` entry on the outcome.
 
 The review rounds that write work have a cap (3 by default; `with.rounds` on the `outcome.apply` step), counted apart:
-a line review counts, per Done-when line, the line reviews that wrote work for that line; the whole review counts only
+a gaps look counts, per Done-when line, the gaps looks that wrote work for that line; the whole review counts only
 whole reviews. At the cap
 the outcome asks its owner (a question with `cap: true`, choices `Go on` and `Stop`) instead of writing more. An
 answer starts the count again.
@@ -151,7 +154,7 @@ not met. Each met line's checkbox is then ticked on the tracker once (a `ticked`
 
 A line may end `waived` or `dropped` in place of a check: `lines: [{ line, result: "waived", answer: { ticket, round } }]`. The answer must be one the owner gave on the outcome or on a ticket under it; one that does not exist, or that the engine decided for him, sends the review back. The line is stored met, so the outcome can close, with `settled: { kind, ticket, round }`; the done report and every reader show it as waived or dropped, never met. The review reads the owner's answers in the `answers` of its `lines` item.
 
-A whole review (never a line review) also gives two completion audit fields (template/index/review.md, "Completion audit"):
+A whole review (never a gaps look) also gives two completion audit fields (template/index/review.md, "Completion audit"):
 - `audit`: `{ reviewers: [text], checks: [{ group, lines: [line numbers], did, result }] }`, the evidence of the audit it ran.
   `group` is one of `works`, `trusted`, `finished`, `lean` and `holds`; a check counts when `did` and `result` are both set. On an
   outcome with a merged pull request anywhere under it, a `met` verdict is refused (and sent back once) unless each group has a
@@ -381,7 +384,7 @@ answer of the owner settled: the ticket and round its `settled` names (a waived 
 `ticket-done`, his newest answer on a done ticket under the line (never one the engine decided for him). The question and its options
 are in that ticket's entries. `GET /api/tickets` leaves `pick` out on a line with no proof and no pick.
 
-**Remove a line's proof.** `DELETE /api/tickets/:id/lines/:line/proof` with `{ by: "owner", reason, pick? }` takes the proof off a line that needs none, with a reason of at most 200 characters (the reason a new outcome's line gives in place of a proof). The line keeps the reason (`removed: { by, at, reason, pick }`), its check-ins stay as history, and no check is scheduled. With `pick` true (the default) the last recorded answer of his on a done ticket under the line meets it as a waived line; an answer on a ticket that is still open or was cancelled (a round turned down, a side question) does not, and neither does a done ticket with no answer. With `pick: false` the line review, or the outcome's review, judges it once its tickets are done, also when they were done before the removal. A met line stays met (409 `met`). A build session gets 403 `owner_only`, as does any `by` but `owner`; no reason is 400 `no_reason`, one over 200 characters 400 `reason_long`; no proof, a met line or a closed outcome is 409.
+**Remove a line's proof.** `DELETE /api/tickets/:id/lines/:line/proof` with `{ by: "owner", reason, pick? }` takes the proof off a line that needs none, with a reason of at most 200 characters (the reason a new outcome's line gives in place of a proof). The line keeps the reason (`removed: { by, at, reason, pick }`), its check-ins stay as history, and no check is scheduled. With `pick` true (the default) the last recorded answer of his on a done ticket under the line meets it as a waived line; an answer on a ticket that is still open or was cancelled (a round turned down, a side question) does not, and neither does a done ticket with no answer. With `pick: false` the outcome's whole review judges it once its tickets are done, also when they were done before the removal. A met line stays met (409 `met`). A build session gets 403 `owner_only`, as does any `by` but `owner`; no reason is 400 `no_reason`, one over 200 characters 400 `reason_long`; no proof, a met line or a closed outcome is 409.
 
 **Remove many proofs.** `DELETE /api/tickets/:id/proofs` with `{ by: "owner", lines: [{ line, reason, pick? }] }` does the same for a list. Each line is taken or refused on its own: 200 with `results: [{ line, taken, code?, why? }]`. A caller that is not the owner is refused whole (403).
 

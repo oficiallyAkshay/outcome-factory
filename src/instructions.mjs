@@ -34,17 +34,17 @@ export const BROWSER_FILES = ['build.md', 'audit.md', 'review.md'];
 export const BROWSER_PART = 'signed-in-browser.md', BROWSER_ASK = 'signed-in-browser-ask.md';
 export const MODES = {
   'review.md': {
-    'Hand-off at close': ['whole'], 'Pull request kind': ['whole', 'line'], 'Feature note': ['whole', 'line'], 'Line review': ['line'],
-    'Whole review': ['whole', 'watch'], 'Watch': ['whole', 'watch'], 'Audit rounds': ['whole'], 'Lines about something seen': ['whole', 'line'],
-    'Line order': ['whole', 'line', 'watch'], 'Filing': ['whole', 'filing'], 'Completion audit': ['whole'],
+    'Hand-off at close': ['whole'], 'Pull request kind': ['whole'], 'Feature note': ['whole'], 'Gaps look': ['gaps'],
+    'Whole review': ['whole', 'watch'], 'Watch': ['whole', 'watch'], 'Audit rounds': ['whole'], 'Lines about something seen': ['whole'],
+    'Line order': ['whole', 'gaps', 'watch'], 'Filing': ['whole', 'filing'], 'Completion audit': ['whole'],
   },
 };
-// The mode of an outcome review run, from the earlier step outputs: a filing-only run, a line review (the lines item has `judge`),
+// The mode of an outcome review run, from the earlier step outputs: a filing-only run, a gaps look (the lines item has `gapsOnly`),
 // a watch look (a line is at wait) or the whole review.
 export function reviewMode(outputs = {}) {
   if (outputs.filing?.only) return 'filing';
   const item = (Array.isArray(outputs.children) ? outputs.children : []).find(c => c?.kind === 'lines');
-  if (Array.isArray(item?.judge)) return 'line';
+  if (item?.gapsOnly === true) return 'gaps';
   return Array.isArray(item?.lines) && item.lines.some(l => l?.state === 'wait') ? 'watch' : 'whole';
 }
 // The text of a shipped file for a mode: the sections the mode does not read are left out.
@@ -56,9 +56,9 @@ function forMode(text, name, mode) {
 }
 
 // The proof-writing rules have one home (PROOF_ASK in src/proof-typed.mjs, which the planner reads too; the caller passes it as
-// `proof`). A whole review and a filing run are given it in place of {{proof-ask}}; a line review or a watch look, which judge lines that have their proofs, are given a pointer.
+// `proof`). A whole review and a filing run are given it in place of {{proof-ask}}; a gaps look or a watch look, which judge no proof line, are given a pointer.
 const PROOF_POINT = 'The rules of docs/filing.md ("Proof or reason: three questions", "A proof a person can read") hold: a line with neither a proof nor a reason is refused.';
-const fillOf = (mode, proof, apps) => ({ 'proof-ask': ['line', 'watch'].includes(mode) ? PROOF_POINT : proof, apps: apps.join(', ') });
+const fillOf = (mode, proof, apps) => ({ 'proof-ask': ['gaps', 'watch'].includes(mode) ? PROOF_POINT : proof, apps: apps.join(', ') });
 const filled = (text, mode, proof, apps = []) => text.replace(/\{\{([\w-]+)\}\}/g, (m, k) => fillOf(mode, proof, apps)[k] ?? m);
 
 const body = text => String(text).split('\n').map(l => l.trimEnd()).filter(l => l.trim());

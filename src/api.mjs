@@ -74,6 +74,7 @@ import { kinds, kindOf, publicContract, routeOf } from './chat-kinds.mjs';
 import { readMessages, prepareChat } from './chat-service.mjs';
 import { lineRow, saving } from './db.mjs';
 import { lineTree } from './after.mjs';
+import { lineHeldText } from './legacy-hold.mjs';
 import { nextCheckOf, listReads, proofWaits } from './proof-schedule.mjs';
 import { lockOn, ticketsUnder } from './proof-look.mjs';
 import { removeLineProof } from './proof-remove.mjs';
@@ -894,10 +895,11 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     return { nextCheck: next?.at ?? null, locked, waitsFor, typedProof: { ...typedView(v, now), next } };
   };
   // Each line of an outcome with its proof in one shape (GET /api/tickets/:id): proofView's fields, and `parents` (the numbers of the
-  // lines its After row names). A line with no proof gives them empty, its `nextCheck` the stored next look of a line at wait.
+  // lines its After row names). A line with no proof gives them empty, its `nextCheck` the stored next look of a line at wait, and `held` while it is held.
   const lineViews = id => {
-    const lines = db.lines(id), tree = lineTree(lines), now = db.now(), picks = picksOf(db, db, new Map([[id, lines]]));
-    return lines.map((l, i) => ({ ...l, parents: tree[i].parents, pick: picks.get(pickKey(id, l.line)) ?? null, ...(l.proof ? proofView(db, id, l, now)
+    const lines = db.lines(id), tree = lineTree(lines), now = db.now(), picks = picksOf(db, db, new Map([[id, lines]])), outcome = db.ticket(id);
+    // A line with no proof on an open outcome is held until it gets one (src/legacy-hold.mjs): `held` is the words a person reads.
+    return lines.map((l, i) => ({ ...l, parents: tree[i].parents, pick: picks.get(pickKey(id, l.line)) ?? null, ...(lineHeldText(outcome, l) ? { held: lineHeldText(outcome, l) } : {}), ...(l.proof ? proofView(db, id, l, now)
       : { nextCheck: l.state === 'wait' ? l.next ?? null : null, locked: false, waitsFor: 0, typedProof: null }) }));
   };
   const proofLine = params => {
@@ -1028,7 +1030,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     } },
     // The owner takes a line's proof off: DELETE { by: "owner", reason, pick? }. The line keeps the reason (at most 200 characters), its
     // check-ins stay as history, no check is scheduled, and his recorded answer on a ticket under the line meets it unless `pick` is
-    // false: then its line review, or the outcome's review, judges it once its tickets are done (src/proof-remove.mjs). 403 from a
+    // false: then the outcome's whole review judges it once its tickets are done (src/proof-remove.mjs). 403 from a
     // build session or any `by` but the owner, 400 with no reason or one over 200 characters, 409 for no proof, a met line or a closed outcome.
     { method: 'DELETE', path: '/api/tickets/:id/lines/:line/proof', handler: async ({ params, req, res }) => {
       const c = await caller(req);
