@@ -61,7 +61,7 @@ async function start(t, over = {}) {
 	const keys = { all: async () => { loads++; return Object.fromEntries(['BUILD_KEY', 'APP_KEY', 'CELL_TOKEN'].map(n => [n, `value-of-${n}`])); } };
 	const env = { PATH: process.env.PATH, CARGO_TARGET_DIR: path.join(dir, 'builds'), HOME: dir, TMPDIR: dir, GH_TOKEN: 'gh-value', ...(over.retiring && { CELL_RETIRING_DIR: over.retiring }), ...SECRETS };
 	const config = { stateDir: over.stateDir ?? path.join(dir, 'state'), scratch: path.join(dir, 'scratch'), slots: over.slots ?? 2, callSlots: over.callSlots, service: { repos: over.repos ?? { app: 'acme/app' } } };
-	const service = createService({ config, token: TOKEN, checkouts, keys, env, command: [process.execPath, fake], cellVersion: '7.2.1', platform: over.platform ?? 'linux', poolshark: '0.10.6', spillproof: '0.3.0', holdMs: over.holdMs ?? 3000, killGraceMs: 200, ...(over.browserJob && { browserJob: over.browserJob }) });
+	const service = createService({ config, token: TOKEN, checkouts, keys, env, command: [process.execPath, fake], cellVersion: '7.2.1', platform: over.platform ?? 'linux', poolshark: '0.10.6', spillproof: '0.3.0', holdMs: over.holdMs ?? 3000, killGraceMs: 200, ...(over.sendRecords && { sendRecords: over.sendRecords }), ...(over.browserJob && { browserJob: over.browserJob }) });
 	await new Promise(r => service.server.listen(0, '127.0.0.1', r));
 	const url = `http://127.0.0.1:${service.server.address().port}`;
 	t.after(async () => { service.stopAll(); await service.drain(); await service.close(); fs.rmSync(dir, { recursive: true, force: true }); });
@@ -103,6 +103,19 @@ test('a job runs detached or held, and its answer is kept', async t => {
 	assert.equal((await s.end(own.jobId)).json.result, 'ok three');
 	assert.equal((await s.run('four', { jobId: 'no' })).status, 400);
 	assert.match((await s.run('x', { repo: 'other', branch: 'b' })).json.error, /repo must be one of app/);
+});
+
+test('the cell sends its records before the answer of a job is stored; a failed send still lets the job end', async t => {
+	const order = []; let jobId;
+	let s;
+	s = await start(t, { sendRecords: async () => { order.push(`send, answer stored: ${(await s.call('/jobs/' + jobId)).status !== 404 && (await s.call('/jobs/' + jobId)).json.state === 'done'}`); } });
+	const sent = await s.run('one');
+	jobId = sent.json.jobId;
+	assert.equal((await s.end(sent.json.jobId)).json.result, 'ok one');
+	assert.deepEqual(order, ['send, answer stored: false']);
+	const bad = await start(t, { sendRecords: async () => { throw new Error('receiver away'); } });
+	const got = await bad.end((await bad.run('two')).json.jobId);
+	assert.deepEqual([got.json.exitCode, got.json.result], [0, 'ok two']);
 });
 
 test('a job gets only the allowed environment, the checkout additions and every key of the vault, read at each start', async t => {
