@@ -3,7 +3,7 @@
 import { REWRITE_WHY, NO_ROOM, resetOf, PLACE, DOWN, DOWN_WHY, DOWN_FULL, FULL_SEC, AT_CAPACITY, FAILS, FAILS_IN_ROW } from './remote.mjs';
 import { CELL, LIMIT, LOST, SLOT, JOB, NOROOM, NOROOM_RECHECK_MS, openBurst } from '../../src/burst.mjs';
 import { fault, healed } from '../../src/engine-alarm.mjs';
-import { REFUSED } from '../../src/start-check.mjs';
+import { REFUSED, recordRemote } from '../../src/start-check.mjs';
 import { farHas } from '../../src/sheets.mjs';
 import { THIS_MAC_NEEDS, hasOf } from '../../src/needs.mjs';
 import { hostOf, keptHost, homeKey, countOf, farKey, cellsKey, cellIdOf, cellMark } from '../hosts.mjs';
@@ -317,13 +317,14 @@ export function cellGone(db, runId) {
 // that did not take the job is not used again.
 // A refused call (exit 2, or a job the service rejected): that place cannot run this run, so the run fails there and goes to the next
 // place (moveOn), its card gives the refusal's own words, and the ticket's next run is placed as any other. remote: the remote slots.
-export function farLost(db, runId, e, downSec, { remote } = {}) {
+export function farLost(db, runId, e, downSec, { remote, startChecks } = {}) {
   const at = String(placeOf(db, runId) ?? ''), lost = db.kv(`${LOST}${runId}`);
   if (!e?.remoteDown && lost === null) return null;
   // A machine whose start check failed (src/start-check.mjs) takes no job: the ticket is placed again, one alarm names the machine and the
   // reason, and no try is used. A Railway cell is not marked dead for it: it is sound and is asked again at the next job.
   const sc = lost === null && !e?.refused ? REFUSED.exec(String(e?.reason ?? e?.message ?? '')) : null;
   if (sc) {
+    recordRemote({ machine: sc[1].trim(), passed: false, reason: String(e.reason ?? e.message).replace(/^[^:]*cannot take a job: /, '').slice(0, 500), file: startChecks });
     fault(db, `start-check:${sc[1].trim()}`, String(e.reason ?? e.message).replace(/^[^:]*cannot take a job: /, '').slice(0, 500));
     leaveFar(db, runId);
     if (cellIdOf(at) === null) farHold(db, downSec, e.reason ?? e.message, true);

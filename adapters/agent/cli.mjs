@@ -38,7 +38,7 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:
 import { join, resolve, relative, sep, basename, delimiter, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { homedir, hostname } from 'node:os';
-import { startCheck, REFUSED } from '../../src/start-check.mjs';
+import { startCheck, recordRemote, REFUSED } from '../../src/start-check.mjs';
 import { isDocument } from '../../src/documents.mjs';
 import { agentFiles, attachmentsOf, beyondPrompt, FOLDER as ATTACHED } from '../../src/attachment-files.mjs';
 import { secretEnv, secretReaderOf, mask } from '../../src/secrets.mjs';
@@ -885,8 +885,10 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       if (away && !away.bare) unguarded.add(runId); else unguarded.delete(runId);
       // The start check of this machine (adapters.agent.startCheck, docs/reference/start-check.md) for a step the engine starts itself. A refusal
       // starts nothing, uses no try and fails no ticket: one alarm names the machine and the reason, and the step is asked again in a minute.
+      // A job taken by the other Mac or a Railway cell met the check there: the engine adds its result to the same records, under that machine's name.
+      const startChecks = cfg.startCheck?.file ?? (db?.file ? join(dirname(db.file), 'start-checks.jsonl') : null);
       if (!away && cfg.startCheck?.command) {
-        const got = await startCheck({ command: cfg.startCheck.command, machine: cfg.startCheck.machine || hostname(), version: cfg.startCheck.version ?? null, file: cfg.startCheck.file ?? (db?.file ? join(dirname(db.file), 'start-checks.jsonl') : null) });
+        const got = await startCheck({ command: cfg.startCheck.command, machine: cfg.startCheck.machine || hostname(), version: cfg.startCheck.version ?? null, file: startChecks });
         if (!got.ok) {
           const name = REFUSED.exec(got.reason)?.[1] ?? 'this machine';
           if (db) { fault(db, `start-check:${name}`, got.reason); leaveFar(db, runId); }
@@ -988,7 +990,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
             const files = `${pack?.text ?? ''}${notes?.how === 'in prompt' && away && !away.bare ? notes.text : ''}`, brought = carried?.ref && away && !away.bare ? carriedNote(carried.ref, carried.paths, carryAt, pick.left, plan?.skip) : '';
             const end = `${cfg.factsText?.(step.facts, { db, ticket: ticket?.id, settings: { remoteSlots: far, burst: cfg.burst, model: cfg.model, models: cfg.models, promptBudget: cfg.promptBudget } }) ?? ''}\nThis request: run ${runId}${lost?.n ? `, try ${lost.n + 1}` : ''}.${away.bare ? homeNote(needsNote(seen, kindAt, namesApp)) : remoteNote(away.branch, jobMinutes(limitMs(step), away.via === RECEIVER ? null : far.timeoutMin), needsNote(seen, kindAt, namesApp), fan || draws || (isDesign(runbook) && step.id === 'brief') ? HELPER_PICTURES : undefined)}${again ? commitNote(away.branch) : ''}`;
             const session = goes && { id: goes, prompt: `${again ? '' : resume ? goesOnWith('') : `${sent}${files}`}${NEW_CHECKOUT}${brought}${end}` };
-            try { got = await call(`${sent}${standing}${files}${brought}${end}`, { ...opts, ...(works && { onAgentSession: s => { ran = s; } }), ...(session && { session }), ...(helpers && { helpers, onHelpers: list => { helperList = JSON.parse(mask(JSON.stringify(list))); } }) }); if (away.via) { db.kvDelete(RECEIVER_DOWN); healed(db, 'receiver'); } else farWorked(db, runId); db.kvDelete(`${LEFT}${runId}`); db.kvDelete(noAnswer); if (ticket?.id && db?.kv) db.kvDelete(`${PUSHFAULTS}${ticket.id}`); if (away.host) cellJob(db, runId, false); else if (!away.via) farUp(db); }
+            try { got = await call(`${sent}${standing}${files}${brought}${end}`, { ...opts, ...(works && { onAgentSession: s => { ran = s; } }), ...(session && { session }), ...(helpers && { helpers, onHelpers: list => { helperList = JSON.parse(mask(JSON.stringify(list))); } }) }); if (cfg.startCheck?.command && !away.bare) recordRemote({ machine: machineOf(away, cellIdOf(at)), passed: true, version: cfg.startCheck.version ?? null, file: startChecks }); if (away.via) { db.kvDelete(RECEIVER_DOWN); healed(db, 'receiver'); } else farWorked(db, runId); db.kvDelete(`${LEFT}${runId}`); db.kvDelete(noAnswer); if (ticket?.id && db?.kv) db.kvDelete(`${PUSHFAULTS}${ticket.id}`); if (away.host) cellJob(db, runId, false); else if (!away.via) farUp(db); }
             catch (e) {
               // The stop is recorded first: the entry of the stop, the hold of the ticket's next step and the cell's wait read it.
               if (e?.stopping && ticket?.id && db?.kv) remoteStopped(db, { run: runId, ticket: ticket.id, e, minutes: jobMinutes(limitMs(step), away.via === RECEIVER ? null : far.timeoutMin), startedAt, branch: away.branch, before, bare: !!away.bare, cell: away.via ?? (away.host ? cellIdOf(at) : null) });
@@ -1000,7 +1002,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
               if (db && runId && configRefusal(e)) { throw Object.assign(configMoveOn(db, runId, String(e.reason ?? e.message), far, { at: kindAt }), { proof }); }
               // The job was not taken, or its burst cell went down: the run is placed again, and counts where it ends (src/burst.mjs).
               // A call the command does not accept (a brief it refuses) is refused again as it is: the run goes to the next place (./cells.mjs farLost).
-              const back = farLost(db, runId, e, far.downSec, { remote: far });
+              const back = farLost(db, runId, e, far.downSec, { remote: far, startChecks });
               if (back) throw back;
               // The browser of that Mac cannot serve this run (a site signed out there, its keychain approval missing, its browser down): the run goes to the
               // next place, the engine's Mac, which has its own cookies. No question, no failed try, and no cookie of one Mac goes to the other.
