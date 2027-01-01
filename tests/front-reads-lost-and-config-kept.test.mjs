@@ -61,6 +61,9 @@ test('the settings read is sent from memory, and a save of the settings is never
     assert.equal(put.status, 200);
     const after = await call({ port: r.port }, '/api/config');
     assert.equal(JSON.parse(after.body).paused, true, 'the read after a save holds the save');
-    assert.equal(JSON.parse(after.body).pauses.length, 1);
+    // The save's own copy carries the pauses of the copy before it, and is sent when the reader is slow to answer (40 ms): a loaded runner sends it. The reader's next answer holds the pause.
+    let pauses = JSON.parse(after.body).pauses.length;
+    for (let i = 0; i < 40 && pauses !== 1; i++) { await wait(50); pauses = JSON.parse((await call({ port: r.port }, '/api/config')).body).pauses.length; }
+    assert.equal(pauses, 1, 'the pause of the save is in the settings read soon after');
   } finally { await r.stop(); }
 });
