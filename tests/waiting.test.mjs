@@ -128,10 +128,9 @@ test('one side run asks for the outcome beside its review; the answer is kept, s
   assert.equal(w.calls.length, 1, 'a restart asks nothing again');
 });
 
-test('a work stream that is off starts no run and its line says so', async () => {
-  const w = world({ mode: 'off' });
+test('a work stream that is off still gets its waits worked out, under a row that says it is off', async () => {
+  const w = world({ mode: 'off', answer: () => ({ waitingOn: { 'G:1': { blocked: false, rows: [{ what: 'Reads get posted', ticket: 'G-b', line: 1 }] } } }) });
   await w.pass();
-  assert.equal(w.calls.length, 0);
-  assert.equal(asks(w.db).length, 0);
-  assert.deepEqual(waitingView(w.db).lines['G:1'].rows.map(r => r.what), ['The main work stream is off, so nothing starts']);
+  assert.equal(w.calls.length, 1);
+  assert.deepEqual(waitingView(w.db).lines['G:1'].rows.map(r => [r.what, r.ticket]), [['The main work stream is off, so nothing starts', null], ['Reads get posted', 'G-b']]);
 });
