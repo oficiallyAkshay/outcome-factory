@@ -1,7 +1,7 @@
 // The API: reads the work database, takes events, and serves the app's page, so the app needs no server of its own.
 import { sized } from './attachment-sizes.mjs';
 import { farKey, cellsKey, countOf, limitedKeys } from '../adapters/hosts.mjs';
-import { pressStart, pressEnd, PressError, isPlanted, PLANTED_OPEN } from './chat-presses.mjs';
+import { pressStart, pressEnd, PressError, isPlanted, PLANTED_OPEN, chatOpens } from './chat-presses.mjs';
 import { startPress, endPress, pressesOf, pressReport, closeLostPresses, PLACE_HINT } from './page-press.mjs';
 import { PLANTED_TICKET } from './page-planted.mjs';
 import { plantedQuestions, plantedProofs } from './chat-planted.mjs';
@@ -1529,6 +1529,8 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       json(res, 200, { press: p.n, result: p.result });
     } },
     // The press records as `questions check presses` reads them, from the live store: a machine with no copy of it (or an old one) reads the same number.
+    // The count `questions check chat-opens` prints, from the live store: a machine that holds no live store (or a stale copy of it) reads it here.
+    { method: 'GET', path: '/api/chat-opens', handler: ({ res }) => json(res, 200, (({ count, why }) => ({ count, why }))(chatOpens(db))) },
     { method: 'GET', path: '/api/presses', handler: ({ res }) => { closeLostPresses(db); json(res, 200, pressReport(db)); } },
     // The end of a press: loaded (the new tab showed the page's own title at the recorded address), reason (the app showed the reason) or failed.
     { method: 'POST', path: '/api/presses/:id/end', handler: async ({ params, req, res }) => {
