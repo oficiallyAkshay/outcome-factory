@@ -9,8 +9,8 @@ import { DOWN } from '../adapters/agent/remote.mjs';
 import { farHas } from './sheets.mjs';
 
 // kind: 'start' or 'go-on'. took: a host key. could: the places with a free slot that could host the run.
-export function recordRoute(db, { run, ticket, kind, took, could }) {
-  return db.routeStart({ run, ticket, kind, took, could: JSON.stringify(could ?? []) });
+export function recordRoute(db, { run, ticket, kind, took, could, seen }) {
+  return db.routeStart({ run, ticket, kind, took, could: JSON.stringify(could ?? []), seen: JSON.stringify(seen ?? {}) });
 }
 
 // A record is a skip when a place earlier in the order than the one it took was among those that could host it. `could` is stored in the
@@ -49,7 +49,7 @@ export function routeList(db, hours) {
   return counted(db, hours).map(r => {
     const failed = failedAt(db, r.run), held = Number(db.kv(DOWN) ?? 0) > db.now();
     const cause = failed.some(f => isLaunchFault(f)) ? 'launch-fault' : failed.some(f => f.at !== 'here') ? 'pin' : held ? 'held-read-as-free' : 'stale-free-slot';
-    return { run: r.run, ticket: r.ticket, kind: r.kind, took: r.took, could: JSON.parse(r.could || '[]'), cause };
+    return { run: r.run, ticket: r.ticket, kind: r.kind, took: r.took, could: JSON.parse(r.could || '[]'), cause, seen: JSON.parse(r.seen || '{}') };
   });
 }
 
@@ -61,9 +61,19 @@ export function hereList(db, hours, remote) {
   const skips = counted(db, hours).filter(r => r.took === homeKey()).map(r => {
     const steps = db.runSteps(r.run), could = JSON.parse(r.could || '[]');
     const must = mustHereOf(db, r.run, remote);
-    return { run: r.run, ticket: r.ticket, step: steps.length ? steps[steps.length - 1].id : '-', at: r.at, kind: r.kind, could: could.filter(k => k !== homeKey()), cause: causes.get(`${r.run}\u0000${r.kind}`), ...(must ? { must } : {}) };
+    return { run: r.run, ticket: r.ticket, step: steps.length ? steps[steps.length - 1].id : '-', at: r.at, kind: r.kind, could: could.filter(k => k !== homeKey()), cause: causes.get(`${r.run}\u0000${r.kind}`), seen: JSON.parse(r.seen || '{}'), ...(must ? { must } : {}) };
   });
   const listed = new Set(skips.map(x => x.run));
-  return [...skips, ...fallen(db, hours).filter(r => !listed.has(r.run)).map(r => ({ run: r.run, ticket: r.ticket, step: r.step || '-', at: r.at, kind: 'fall', could: [farKey()], cause: r.why, ...(r.must ? { must: needsHere(r.why) ?? 'needs-this-machine' } : {}) }))];
+  return [...skips, ...fallen(db, hours).filter(r => !listed.has(r.run)).map(r => ({ run: r.run, ticket: r.ticket, step: r.step || '-', at: r.at, kind: 'fall', could: [farKey()], cause: r.why, seen: {}, ...(r.must ? { must: needsHere(r.why) ?? 'needs-this-machine' } : {}) }))];
 }
 export const hereLine = x => x.must ? `${x.ticket} ${x.step} ${x.kind} at ${new Date(x.at).toISOString()}: must run here, not counted (${x.must})` : `${x.ticket} ${x.step} ${x.kind} at ${new Date(x.at).toISOString()}: ${x.could.join(' or ') || 'an earlier place'} could host it (${x.cause})`;
+
+// What the other places showed when the run took this Mac: "Railway up, free 0, can host; Production Mac down, ...". A run recorded before
+// the snapshot existed has none, and the line says so.
+const PLACE_NAME = () => ({ [cellsKey()]: 'Railway', [farKey()]: 'Production Mac' });
+export const seenWords = seen => {
+  const names = PLACE_NAME(), parts = Object.entries(names).map(([k, n]) => { const s = seen?.[k]; return s ? `${n} ${s.up ? 'up' : 'down'}, ${s.free > 0 ? `free ${s.free}` : 'full'}, ${s.host ? 'able to host' : 'not able to host'}` : null; }).filter(Boolean);
+  return parts.length ? parts.join('; ') : 'no slot state recorded';
+};
+// One line for each counted run, for stderr: the run line and the slot state of the other places.
+export const hereDetail = x => `${hereLine(x)} [${seenWords(x.seen)}]`;
