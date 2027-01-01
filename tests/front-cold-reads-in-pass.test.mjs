@@ -22,6 +22,8 @@ const PATHS = ['/api/tickets/C-3', '/api/tickets?limit=500&offset=0', '/api/tick
 test('a pass in progress delays no first read of one ticket, a list form, cells or meters', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'of-cold-')), socket = join(dir, 'e.sock'), file = join(dir, 'board.db');
   const db = open(file), api = createApi(db, { token: TOKEN, lanes: [{ id: 'main', catchAll: true, slots: 8 }], slots: 8 });
+  // The tickets are on the board before the front starts, so its first list read holds them: made after, they reached the first tickets only after the next list refresh, and a read 1.5 s on could still be the first.
+  for (let i = 0; i < 6; i++) db.upsertTicket({ id: `C-${i}`, source: 't', title: 'work', job: 'build' });
   const wrapped = createServer((req, res) => api.emit('request', req, res));
   await new Promise(ok => wrapped.listen(socket, ok));
   const front = createFront({ socket, token: TOKEN, db: file, everyMs: 20, minGapMs: 0, slowGapMs: 0, sampleMs: 0, probeMs: 60_000, readMs: 3000, log: () => {} });
@@ -30,7 +32,6 @@ test('a pass in progress delays no first read of one ticket, a list form, cells 
   for (let i = 0; i < 100 && front.readersUp() < 4; i++) await wait(50);
   const fro = { port: front.address().port };
   try {
-    for (let i = 0; i < 6; i++) db.upsertTicket({ id: `C-${i}`, source: 't', title: 'work', job: 'build' });
     await wait(1500); // the front keeps what it keeps from its start
     for (let i = 0; i < 4; i++) front.holdReader(i, 1500);
     await wait(30);
