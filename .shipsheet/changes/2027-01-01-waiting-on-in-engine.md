@@ -1,6 +1,6 @@
 ---
 kind: feature
-title: See what each line waits on
+title: Unmet lines show what they wait on
 sentence: Each proof line that is not met now shows what it waits on, with a time when one is known, in every release.
 picture: .github/notes/line-waits-on.svg
 ---
