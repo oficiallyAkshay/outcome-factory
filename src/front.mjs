@@ -503,12 +503,20 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
     res.end(data);
   };
 
+  // Every reader thread is down for a moment (one that ended by a fault starts again within 100 ms to 5 s): a window read waits up to READER_WAIT_MS for the first to be up, so it is never answered by the engine for that moment.
+  const READER_WAIT_MS = 1500;
+  const waitForReader = () => new Promise(ok => { const t0 = Date.now(), tick = () => { if (closing || slots.some(x => x.up) || Date.now() - t0 >= READER_WAIT_MS) return ok(); setTimeout(tick, 25).unref?.(); }; tick(); });
   const server = createServer((req, res) => {
     try {
       const url = new URL(req.url, 'http://x'), p = url.pathname, host = req.headers.host ?? '';
-      if (req.method === 'GET' && p.startsWith('/api/') && p !== '/api/stream' && p !== '/api/window-times') {
-        const began = Date.now();
-        req.readTrace = {};
+      if (req.method === 'GET' && ticketReader && slots.length && !slots.some(x => x.up) && !req.waitedForReader && (HELD_TICKET.test(p) || READER_LISTS.test(p) || SUM_ROUTES.test(req.url) || p === '/api/tickets')) {
+        req.waitedForReader = true; req.waitStart = Date.now(); req.readTrace = { down: true };
+        return void waitForReader().then(() => { if (!slots.some(x => x.up)) fellBack(p, 'no reader thread is up'); server.emit('request', req, res); });
+      }
+      if (req.method === 'GET' && p.startsWith('/api/') && p !== '/api/stream' && p !== '/api/window-times' && !req.beganAt) {
+        req.beganAt = Date.now();
+        const began = req.waitStart ?? Date.now();
+        req.readTrace = { ...req.readTrace };
         const writeHead = res.writeHead; res.writeHead = function (code, ...a) { const h = a.find(x => x && typeof x === 'object' && !Array.isArray(x)); if (h?.['x-read-by']) req.readTrace.by = h['x-read-by']; return writeHead.call(this, code, ...a); }; // the process a read names is in the headers it is written with
         res.on('close', () => {
           const gaveUp = !res.writableFinished, failedRead = res.statusCode >= 500;
@@ -517,7 +525,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
           if (!gaveUp && !failedRead) {
             const ms = Date.now() - began, t = req.readTrace;
             if (ms > SLOW_READ_MS) {
-              const why = t.off ? 'reader-off' : t.fell ? 'reader-fell-back' : t.building ? 'reader-building' : t.busy ? 'reader-busy' : by === 'engine' ? 'engine' : 'other';
+              const why = t.off ? 'reader-off' : t.down ? 'reader-down' : t.fell ? 'reader-fell-back' : t.building ? 'reader-building' : t.busy ? 'reader-busy' : by === 'engine' ? 'engine' : 'other';
               if (lostReads.length < MAX_REPORT) lostReads.push({ at: Date.now(), kind: 'slow', ms, ok: true, what: readName(p), ...(['reader', 'kept', 'engine'].includes(by) && { by }), why });
               slowLogged(readName(p), by ?? 'unknown', why, ms); // the log names the route, the process that answered and the cause, once each 10 s
             }

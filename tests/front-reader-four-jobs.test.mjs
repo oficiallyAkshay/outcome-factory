@@ -106,3 +106,17 @@ test('with 8 running jobs no read route falls back to the engine, settings inclu
     const closed = new Promise(ok => front.close(ok)); wrapped.close(); api.close(); front.closeAllConnections?.(); wrapped.closeAllConnections?.(); await closed; db.close(); rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('a read that comes while every reader thread is down waits for one and is answered by the reader, not the engine', async () => {
+  const r = await rig();
+  try {
+    r.db.upsertTicket({ id: 'W-0', source: 't', title: 'work', job: 'build' });
+    for (let i = 0; i < 4; i++) r.front.failReader(i);
+    r.silence(true);
+    for (const path of ['/api/tickets/W-0', '/api/stats', '/api/meters', '/api/questions?state=open&limit=1000']) {
+      const a = await call(r.fro, path);
+      assert.equal(a.status, 200, path);
+      assert.equal(a.headers['x-read-by'], 'reader', path);
+    }
+  } finally { await r.stop(); }
+});
