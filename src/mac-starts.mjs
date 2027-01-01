@@ -16,8 +16,8 @@ const needsMac = (db, ticket, remote, job = ticket?.job) => {
 };
 
 // A pass gave the ticket no place. `freeOther`: the other Mac has a free slot now.
-export function markMacWait(db, ticket, remote, freeOther) {
-  if (!freeOther || !needsMac(db, ticket, remote) || db.kv(WAIT + ticket.id) !== null) return false;
+export function markMacWait(db, ticket, remote, freeOther, job = ticket?.job) {
+  if (!freeOther || !needsMac(db, ticket, remote, job) || db.kv(WAIT + ticket.id) !== null) return false;
   db.kv(WAIT + ticket.id, db.now());
   return true;
 }
