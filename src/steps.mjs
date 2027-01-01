@@ -655,6 +655,9 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
   // Lines the completion audit adds (`newLines`), for a finding that fits none: only a whole review that wants more work.
   const newLines = !only && !lineReviewOf(outputs) && r.verdict === 'more' && Array.isArray(r.newLines) ? r.newLines.filter(said) : [];
   if (newLines.length && Array.isArray(r.lines)) { const have = db.lines(ticket.id).length; r = { ...r, lines: r.lines.filter(l => !(l?.line > have)) }; }
+  // A review that says wait while every line it judged is met or not met (none waits, no proof line is open) has nothing to look at later:
+  // its not met lines are work to file, so the verdict reads more (live, 2026-12: a wait of this kind failed the step three times).
+  if (!only && r.verdict === 'wait' && Array.isArray(r.lines) && r.lines.some(l => l?.result === 'not met') && !r.lines.some(l => l?.result === 'wait') && !db.lines(ticket.id).some(l => l.proof && l.state !== 'met')) r = { ...r, verdict: 'more' };
   // A wrong answer shape goes back to the review once; the second miss fails the step, which asks the owner.
   const faults = only ? [] : shapeFaults(r, db.lines(ticket.id).length, db.lines(ticket.id), { machines: withEngine(rules.filing?.machines) });
   if (!only && Array.isArray(r.lines) && !lineReviewOf(outputs)) r = { ...r, lines: [...r.lines, ...[...proven].map(line => ({ line, ...(looks.has(line) ? { look: looks.get(line) } : {}) }))] };
