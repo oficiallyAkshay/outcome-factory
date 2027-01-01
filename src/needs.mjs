@@ -18,6 +18,8 @@ export const LONG_RUN = HAS.sheet.long; // the need of a job longer than the oth
 export const BROWSER_NEED = HAS.sheet.browser; // the need a signed-in browser stands for
 // The needs only this machine has by name: a remote attempt that ended blocked on one of them leaves the step here.
 export const THIS_MAC_NEEDS = [HAS.sheet.long, HAS.sheet.engine, HAS.sheet.app, HAS.sheet.browser];
+// The names only this machine has: every name of its sheet the other machine lacks (read from places.json, never listed in code).
+export const onlyHereNeeds = () => [...new Set([...HAS.here, ...Object.values(HAS.sheet)])].filter(n => !HAS.other.includes(n));
 const only = repos => (repos ?? []).map(r => `repo:${r}`);
 
 export const hasOf = (r = {}) => Object.fromEntries(Object.keys(PLACES).map(p => [p, [...HAS[p], ...(p === 'cells' ? only(r.railwayOnly) : [])]]));
