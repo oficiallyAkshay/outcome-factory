@@ -52,6 +52,7 @@ test('a window time row takes a why only from the list', () => {
   const row = { at: 1, kind: 'slow', ms: 150, ok: true, what: 'GET tickets', by: 'reader' };
   assert.equal(check({ ...row, why: 'reader-busy' }, 4).why, 'reader-busy');
   assert.equal(check({ ...row, why: 'front-loop' }, 4).why, 'front-loop');
+  for (const why of ['reader-down', 'not-owner', 'reader-never-up']) assert.equal(check({ ...row, why }, 4).why, why);
   assert.throws(() => check({ ...row, why: 'bad' }, 4), /why is one of/);
 });
 
@@ -61,4 +62,26 @@ test('a slow row may carry the split of its time: what the reader took and what 
   assert.equal(got.answer, 120); assert.equal(got.front, 30);
   assert.throws(() => check({ ...row, answer: -1 }, 4), /answer is a number/);
   assert.equal(check(row, 4).answer, undefined);
+});
+
+// A window read route the engine answers with no try of the reader was named 'engine', like a route only the engine answers: a token the front did not take for the owner's
+// is named so, and the record of a reader that was down (a row the list refused) is kept.
+test('a window read route answered by the engine names why the reader was not asked', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-slow-')), socket = join(dir, 'e.sock'), file = join(dir, 'board.db'), times = join(dir, 'state', 'window-times.jsonl');
+  const db = open(file), api = createApi(db, { token: TOKEN, lanes: [{ id: 'main', catchAll: true, slots: 2 }], slots: 2, windowTimes: times });
+  const wrapped = createServer((req, res) => { if (req.url.startsWith('/api/stats')) return void setTimeout(() => api.emit('request', req, res), 250); api.emit('request', req, res); });
+  await new Promise(ok => wrapped.listen(socket, ok));
+  const front = createFront({ socket, token: TOKEN, db: file, ticketReader: false, everyMs: 20, minGapMs: 0, slowGapMs: 0, sampleMs: 0, probeMs: 60_000, log: () => {} });
+  await new Promise(ok => front.listen(0, '127.0.0.1', ok));
+  front.start();
+  const get = (port, auth) => new Promise((ok, no) => { const r = request({ port, path: '/api/stats', method: 'GET', headers: { host: '127.0.0.1', authorization: auth } }, res => { res.resume(); res.on('end', ok); }); r.on('error', no); r.end(); });
+  const rowsOf = () => existsSync(times) ? readFileSync(times, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l)).filter(r => r.what === 'GET stats') : [];
+  try {
+    const port = front.address().port;
+    await get(port, 'Bearer not-the-token');
+    for (let i = 0; i < 50 && rowsOf().length < 1; i++) await wait(100);
+    assert.equal(rowsOf()[0]?.why, 'not-owner');
+  } finally {
+    const closed = new Promise(ok => front.close(ok)); wrapped.close(); api.close(); front.closeAllConnections?.(); wrapped.closeAllConnections?.(); await closed; db.close(); rmSync(dir, { recursive: true, force: true });
+  }
 });
