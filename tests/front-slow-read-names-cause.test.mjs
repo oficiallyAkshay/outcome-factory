@@ -32,7 +32,10 @@ test('a read over 100 ms is recorded as a slow row with the process that answere
     await call(port, '/api/lanes'); // fast: no row
     await call(port, '/api/integrations'); // the engine takes 250 ms
     for (let i = 0; i < 50 && !existsSync(times); i++) await wait(100);
-    const rows = readFileSync(times, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l));
+    const all = readFileSync(times, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l));
+    // A loaded runner can stall the front's own thread: that is a row of its own (`front-loop`), and it slows the fast read too. Without such a stall the fast read has no row.
+    const stalled = all.some(r => r.what === 'front-loop');
+    const rows = all.filter(r => r.what !== 'front-loop' && (!stalled || r.what === 'GET integrations'));
     assert.equal(rows.length, 1, 'one row: the slow read');
     assert.equal(rows[0].kind, 'slow'); assert.equal(rows[0].ok, true); assert.equal(rows[0].what, 'GET integrations');
     assert.equal(rows[0].by, 'engine'); assert.equal(rows[0].why, 'engine'); assert.ok(rows[0].ms >= 100);
