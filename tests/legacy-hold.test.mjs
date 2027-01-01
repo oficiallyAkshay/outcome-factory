@@ -22,7 +22,7 @@ const BODY = '## Done when\n- first\n- second';
 // G has two lines; A serves line 1 and is done, B serves line 2 and is open.
 function board() {
   const db = open(':memory:');
-  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', body: BODY });
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', created: 0, body: BODY });
   db.upsertTicket({ id: 'A', source: 's', parent: 'G', job: 'build', intent: 'closed', line: 1 });
   db.upsertTicket({ id: 'B', source: 's', parent: 'G', job: 'build', intent: 'open', line: 2 });
   return db;

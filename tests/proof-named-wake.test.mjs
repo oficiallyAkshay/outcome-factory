@@ -20,7 +20,7 @@ const EVENT = { type: 'event', event: 'ticket-done' }, WEEKLY = { type: 'clock',
 function world(trigger, text = 'At least 3 records are written [records]') {
   const clock = { now: T0 };
   const db = open(':memory:', { now: () => clock.now });
-  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'Records goal', body: `## Done when\n- ${text}\n- Ship the writer` });
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', created: 0, title: 'Records goal', body: `## Done when\n- ${text}\n- Ship the writer` });
   db.setTypedProof('G', 1, proofOf(trigger));
   return { db, clock, adapters: { tracker: local({ db }) } };
 }
