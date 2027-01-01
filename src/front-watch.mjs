@@ -62,7 +62,14 @@ export function keepReading({ guard, alarm, clear = () => {}, log = () => {}, ju
   if (Array.isArray(r?.list)) for (const d of r.list.slice(0, 100)) log(`reader difference: ${d.route} ${d.ticket} ${d.field} held ${d.held} full ${d.full}`);
   if (!judged()) { guard.reading('reader', { ok: true, detail: `not judged: the stream carries no moved rows while changes is off (${r.detail})`, each: true }); return false; }
   guard.reading('reader', { ok: r.ok, detail: r.detail, each: true });
-  if (r.ok) { try { clear('trial:reader'); } catch { /* the next good reading clears it */ } return false; } // a good reading ends the alarm of a bad one
-  alarm({ key: 'trial:reader', text: `the ticket list is read from the engine after a bad reading, and every other route stays on the reader: ${r.detail}` });
+  if (r.ok) {
+    try { clear('trial:reader'); } catch { /* the next good reading clears it */ } // a good reading ends the alarm of a bad one
+    // A passed trial that is still valid switches the reader on by itself, with no hand step (a difference keeps it off until a newer trial passes).
+    try { if (guard.mayTurnOn?.('reader')) guard.turnOn('reader'); } catch { /* the next good reading tries again */ }
+    return false;
+  }
+  // One difference switches the reader off at once: the window's reads go to the engine in full until a newer trial passes.
+  try { guard.differ?.('reader'); } catch { /* the file cannot be written: the front still drops its kept list */ }
+  alarm({ key: 'trial:reader', text: `the reader is off after a difference from a full read, and the engine answers the window's reads: ${r.detail}` });
   return true;
 }

@@ -5,9 +5,10 @@
 // is a process of its own (load-client.mjs). Each request's wait is printed in one table, with a fixed loop of the same machine as
 // its yardstick, so a slow CI Mac does not fail it by itself.
 import { spawn, fork } from 'node:child_process';
+import { trialGuard, trialFile } from '../../src/trial.mjs';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { open } from '../../src/db.mjs';
 
@@ -129,7 +130,9 @@ async function runOnce() {
   try {
     const port = await within(new Promise((ok, no) => { child.once('message', m => ok(m.port)); child.once('exit', c => no(new Error(`the engine exited ${c}`))); }), 40_000, 'the engine');
     await new Promise(r => setTimeout(r, 1000)); // the engine's first tick has run before it names its port
-    // The window reads through the front process, as the app does live: the real src/front-main.mjs on the engine's socket.
+    // The window reads through the front process, as the app does live: the real src/front-main.mjs on the engine's socket. The reader answers
+    // only while the trial file has it on (a passed trial), as on the live board: this board's file says so.
+    { const g = trialGuard({ file: trialFile(path), root: join(dirname(fileURLToPath(import.meta.url)), '../..') }); g.register(); g.record('reader', { checks: 1, mismatches: 0 }); g.turnOn('reader'); }
     front = track(fork(FRONT, [], { stdio: ['ignore', 'inherit', 'inherit', 'ipc'] }));
     front.on('error', () => {});
     const frontPort = await within(new Promise((ok, no) => { front.once('message', m => (m.bound ? ok(m.bound) : no(new Error(m.failed ?? 'the front refused')))); front.once('exit', c => no(new Error(`the front exited ${c}`))); front.send({ socket: join(dir, 'engine.sock'), token: 't', db: path, web: null, port: 0 }); }), 40_000, 'the front');

@@ -47,16 +47,22 @@ test('deaths a minute apart are not counted together, and an ending engine start
   assert.equal(n, 4);
 });
 
-test('a bad reading raises one alarm and leaves the front process and the reader on', async () => {
-  const kept = [], alarms = [], offs = [];
-  const guard = { reading: (c, r) => kept.push({ c, ...r }), turnOff: c => offs.push(c) };
-  assert.equal(keepReading({ guard, alarm: a => alarms.push(a) }, { ok: false, detail: '2 difference(s)' }), true);
+test('one bad reading raises one alarm and switches the reader off; a clean one later does not switch it back', async () => {
+  const kept = [], alarms = [], calls = [];
+  const guard = { reading: (c, r) => kept.push({ c, ...r }), differ: c => calls.push(['differ', c]), mayTurnOn: () => false, turnOn: c => calls.push(['on', c]) };
+  assert.equal(keepReading({ guard, alarm: a => alarms.push(a) }, { ok: false, detail: '1 difference(s)' }), true);
   assert.equal(alarms.length, 1);
   assert.equal(alarms[0].key, 'trial:reader');
   assert.equal(keepReading({ guard, alarm: () => assert.fail('clean') }, { ok: true, detail: '0 difference(s)' }), false);
-  assert.deepEqual(offs, [], 'one difference does not switch the reader off for every route');
-  assert.deepEqual(kept.map(k => k.ok), [false, true]);
+  assert.deepEqual(calls, [['differ', 'reader']]);
   assert.ok(kept.every(k => k.c === 'reader' && k.each));
+});
+
+test('a clean reading switches on a reader that a passed trial left off', () => {
+  const calls = [];
+  const guard = { reading: () => {}, mayTurnOn: () => true, turnOn: c => calls.push(c) };
+  keepReading({ guard, alarm: () => assert.fail('clean') }, { ok: true, detail: '0 difference(s)' });
+  assert.deepEqual(calls, ['reader']);
 });
 
 test('a first start that fails ends the engine at once, and a later one is tried again', async () => {
@@ -71,7 +77,7 @@ test('a first start that fails ends the engine at once, and a later one is tried
 
 test('a difference is no fault of the reader while the stream does not carry each moved row', () => {
   const kept = [], offs = [];
-  const guard = { reading: (c, r) => kept.push({ c, ...r }), turnOff: c => offs.push(c) };
+  const guard = { reading: (c, r) => kept.push({ c, ...r }), differ: c => offs.push(c) };
   const r = keepReading({ guard, alarm: () => assert.fail('no alarm'), judged: () => false }, { ok: false, detail: '41 difference(s)' });
   assert.equal(r, false);
   assert.deepEqual(offs, []);
