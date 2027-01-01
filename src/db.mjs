@@ -1980,16 +1980,25 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     shrink: () => files.shrink(),
     // The inputs of runs that ended more than `days` ago are dropped with their blobs, except the pictures and documents a later run of
     // the ticket reads. A blob another row, a run's runbook or an entry still names stays. Returns the count of blobs deleted.
-    pruneRunInputs(days = 14) {
+    // The entries are read once for all of them, a slice at a time with a turn between, so the engine answers meanwhile; one search of
+    // every entry for each blob held it for over a minute. What was written during that read is read again inside the write.
+    async pruneRunInputs(days = 14, { slice = 2000 } = {}) {
+      const old = `run IN (SELECT id FROM runs WHERE ended IS NOT NULL AND ended < ?) AND role NOT IN ('pictures','documents')`, before = now() - days * DAY;
+      const hashes = new Set(db.prepare(`SELECT DISTINCT hash FROM run_inputs WHERE ${old}`).all(before).map(r => r.hash));
+      if (!hashes.size) return 0;
+      const named = new Set();
+      const note = rows => { for (const { body } of rows) for (const [hex] of body.matchAll(/[0-9a-f]{64,}/g)) {
+        if (hex.length === 64) { if (hashes.has(hex)) named.add(hex); } else for (const h of hashes) if (hex.includes(h)) named.add(h);
+      } };
+      const from = db.prepare('SELECT COALESCE(MAX(change), 0) AS n FROM entries').get().n;
+      const part = db.prepare('SELECT rowid AS id, body FROM entries WHERE rowid > ? ORDER BY rowid LIMIT ?');
+      for (let at = 0, rows; (rows = part.all(at, slice)).length; at = rows.at(-1).id) { note(rows); await new Promise(ok => setImmediate(ok)); }
       return api.tx(() => {
-        const old = `run IN (SELECT id FROM runs WHERE ended IS NOT NULL AND ended < ?) AND role NOT IN ('pictures','documents')`, before = now() - days * DAY;
-        const hashes = st(`SELECT DISTINCT hash FROM run_inputs WHERE ${old}`).all(before).map(r => r.hash);
+        note(db.prepare('SELECT body FROM entries WHERE change > ?').all(from));
         st(`DELETE FROM run_inputs WHERE ${old}`).run(before);
+        const used = new Set(db.prepare('SELECT hash FROM run_inputs UNION SELECT runbook_hash FROM runs WHERE runbook_hash IS NOT NULL').all().map(r => r.hash));
         let n = 0;
-        for (const h of hashes) {
-          if (st('SELECT 1 FROM run_inputs WHERE hash=? UNION ALL SELECT 1 FROM runs WHERE runbook_hash=? UNION ALL SELECT 1 FROM entries WHERE instr(body, ?) > 0 LIMIT 1').get(h, h, h)) continue;
-          n += st('DELETE FROM blobs WHERE hash=?').run(h).changes;
-        }
+        for (const h of hashes) if (!named.has(h) && !used.has(h)) n += st('DELETE FROM blobs WHERE hash=?').run(h).changes;
         return n;
       });
     },

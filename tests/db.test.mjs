@@ -505,7 +505,7 @@ test('a new text blob is stored compressed and reads back whole; an old uncompre
   assert.deepEqual(Buffer.from(db.raw.prepare('SELECT data FROM blobs WHERE hash=?').get(db.putBlob(png, 'image/png')).data), png, 'a picture is stored as it is');
 });
 
-test('the prompts of a run that ended more than 14 days ago are pruned; a live run\'s prompt and a later run\'s pictures stay', () => {
+test('the prompts of a run that ended more than 14 days ago are pruned; a live run\'s prompt and a later run\'s pictures stay', async () => {
   let t = 0;
   const db = open(':memory:', { now: () => t });
   db.upsertTicket({ id: 'T-1', source: 't', job: 'build' });
@@ -517,12 +517,34 @@ test('the prompts of a run that ended more than 14 days ago are pruned; a live r
   assert.ok(db.moveRun('old', ['running'], 'done'));
   const [oldPrompt] = db.runInputs('old').filter(i => i.role === 'command').map(i => i.hash);
   t = 13 * DAY;
-  assert.equal(db.pruneRunInputs(), 0, 'not yet 14 days');
+  assert.equal(await db.pruneRunInputs(), 0, 'not yet 14 days');
   t = 15 * DAY;
-  assert.equal(db.pruneRunInputs(), 1);
+  assert.equal(await db.pruneRunInputs(), 1);
   assert.equal(db.blob(oldPrompt), undefined, 'the old prompt is gone');
   assert.deepEqual(db.runInputs('old').map(i => i.role), ['pictures'], 'pictures a later run reads stay');
   assert.equal(String(db.blob(db.runInputs('live')[0].hash).data), 'the live prompt');
+});
+
+test('the prune of old prompts lets other work run between its reads, and keeps a prompt an entry names, one written meanwhile too', async () => {
+  let t = 0;
+  const db = open(':memory:', { now: () => t });
+  db.upsertTicket({ id: 'T-1', source: 't', job: 'build' });
+  db.startRun({ id: 'old', ticket: 'T-1', job: 'build' });
+  db.recordInputs('old', 'a', { command: 'gone', first: 'named before', second: 'named meanwhile' });
+  assert.ok(db.moveRun('old', ['running'], 'done'));
+  const hash = Object.fromEntries(db.runInputs('old').map(i => [i.role, i.hash]));
+  const entry = db.raw.prepare(`INSERT INTO entries (key, ticket, kind, body, at) VALUES (?, 'T-1', 'test', ?, 0)`);
+  for (let i = 0; i < 20; i++) entry.run(`e${i}`, JSON.stringify({ text: i === 7 ? `see ${hash.first}` : 'x' }));
+  t = 15 * DAY;
+  let turns = 0, open_ = true;
+  const other = () => { if (!open_) return; if (++turns === 3) db.raw.prepare(`UPDATE entries SET body=? WHERE key='e0'`).run(JSON.stringify({ text: hash.second })); setImmediate(other); };
+  setImmediate(other);
+  assert.equal(await db.pruneRunInputs(14, { slice: 2 }), 1);
+  open_ = false;
+  assert.ok(turns >= 5, `other work ran ${turns} times during the prune`);
+  assert.equal(db.blob(hash.command), undefined);
+  assert.equal(String(db.blob(hash.first).data), 'named before');
+  assert.equal(String(db.blob(hash.second).data), 'named meanwhile');
 });
 
 test('the cached ticket list drops a ticket renumbered onto a stored number, with no count of the table', () => {
@@ -551,7 +573,7 @@ test('keyed parses the bodies of a stored list once, and a write to that list pa
   } finally { JSON.parse = real; }
 });
 
-test('a run that waits keeps no end time, so a 15 day old waiting run keeps its inputs, and the database refuses an open run with an end time', () => {
+test('a run that waits keeps no end time, so a 15 day old waiting run keeps its inputs, and the database refuses an open run with an end time', async () => {
   let t = 0;
   const db = open(':memory:', { now: () => t });
   db.upsertTicket({ id: 'T-1', source: 't', job: 'build' });
@@ -562,7 +584,7 @@ test('a run that waits keeps no end time, so a 15 day old waiting run keeps its 
   assert.equal(row.ended, null, 'a wait ends nothing');
   assert.equal(row.left_slot, 0, 'it records when the run left its slot');
   t = 15 * DAY;
-  assert.equal(db.pruneRunInputs(), 0);
+  assert.equal(await db.pruneRunInputs(), 0);
   assert.equal(db.runInputs('wait').length, 1, 'the inputs of a waiting run stay');
   assert.throws(() => db.raw.prepare(`UPDATE runs SET ended=5 WHERE id='wait'`).run(), /a run that is open has no end time/);
   assert.throws(() => db.raw.prepare(`INSERT INTO runs (id, ticket, job, state, started, ended) VALUES ('x','T-1','build','running',1,2)`).run(), /a run that is open has no end time/);
