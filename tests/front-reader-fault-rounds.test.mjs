@@ -35,7 +35,7 @@ test('50 rounds of a killed reader, a hung reader, a restarted engine and a kill
       const fault = round % 4;
       if (fault === 0) await front.killTicketReader();
       else if (fault === 1) front.holdReader(round % 4, 150);
-      else if (fault === 2) { await new Promise(ok => wrapped.close(ok)); wrapped.closeAllConnections?.(); await serve(); }
+      else if (fault === 2) { const shut = new Promise(ok => wrapped.close(ok)); wrapped.closeAllConnections(); await shut; await serve(); } // a restart cuts the open calls: a close alone waits for them for ever
       else await front.killHelper();
       for (const path of ['/api/stats', '/api/runs', '/api/tickets/F-1']) {
         const a = await call(fro, path);
