@@ -38,12 +38,12 @@ test('a pull request with no kind fails the gate check script, one with a kind p
   assert.deepEqual(run('Kind: fix'), { code: 0, out: 'kind: fix\n' });
 });
 
-test('gate.yml runs the kind check on each pull request, again on an edited description, and the gate job needs it', () => {
+test('gate.yml checks the kind on each pull request with the pinned Shipsheet step, again on an edited description, and the gate job needs it', () => {
   const gate = read('.github/workflows/gate.yml');
   assert.match(gate, /types: \[opened, synchronize, reopened, edited\]/);
-  assert.match(gate, /ref: '\$\{\{ github\.event\.pull_request\.base\.sha \}\}'/, 'the check comes from the base, never from the pull request it judges');
-  assert.match(gate, /then node scripts\/pr-kind\.mjs;[^\n]*\n\s+working-directory: base\n\s+env:\n\s+PR_BODY: \$\{\{ github\.event\.pull_request\.body \}\}/);
-  assert.match(gate, /needs: \[scope, test, test-mac, pack\]/);
+  assert.match(gate, /change:\n\s+if: github\.event_name == 'pull_request'/);
+  assert.match(gate, /uses: outcome-factory\/shipsheet@[0-9a-f]{40}\n\s+with:\n\s+mode: check/, 'the step is pinned to a full commit');
+  assert.match(gate, /needs: \[scope, test, test-mac, pack, change\]/);
 });
 
 test('the release sets the version from merged kinds, the app repository too, and asks no one to raise package.json', () => {
