@@ -11,8 +11,10 @@ import { local } from '../adapters/tracker/local.mjs';
 const build = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'build.md' }, { id: 'merged', kind: 'wait', until: 'merged', onConflict: 'make' }] };
 const rules = { filing: { alarms: { under: 'FIXES', repo: 'engine' } } };
 
+// A held step runs again only once its hold has ended (src/runner.mjs), so waking a run moves this clock past the longest hold (a day).
+const skew = { ms: 0 };
 function board() {
-  const db = open(':memory:');
+  const db = open(':memory:', { now: () => Date.now() + skew.ms });
   db.upsertTicket({ id: 'FIXES', source: 'local', title: 'Engine fixes', job: 'review' });
   db.upsertTicket({ id: 'O-1', source: 'local', title: 'An outcome', job: 'review' });
   db.upsertTicket({ id: 'O-2', source: 'local', title: 'Another outcome', job: 'review' });
@@ -24,7 +26,7 @@ function start(db, id, parent = 'O-1') {
   assert.ok(db.startRun({ id: run, ticket: id, job: 'build', runbook: bundleOf({ build }, 'build') }));
   return run;
 }
-const again = (db, run) => assert.ok(db.moveRun(run, ['waiting'], 'running', { claimUntil: db.now() + 60_000 }));
+const again = (db, run) => { skew.ms += 25 * 3_600_000; return assert.ok(db.moveRun(run, ['waiting'], 'running', { claimUntil: db.now() + 60_000 })); };
 const stuck = (db, t) => db.alarms().filter(a => a.key.startsWith(`engine:stuck:${t}:`));
 const fixesOf = db => db.tickets().filter(t => t.parent === 'FIXES');
 

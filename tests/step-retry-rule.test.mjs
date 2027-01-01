@@ -252,3 +252,53 @@ test('a new run of a held step waits out the hold the retry rule wrote and start
   assert.equal(res.state, 'waiting');
   assert.ok(res.retryAt > db.now(), 'the new run waits until the hold ends');
 });
+
+test('a held step of any kind waits its hold in the same run, however often the run is woken, and runs again once it ends', async () => {
+  for (const kind of ['agent', 'code']) {
+    const db = world();
+    let calls = 0;
+    const one = kind === 'agent'
+      ? { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'build.md' }] }
+      : { id: 'build', steps: [{ id: 'make', kind: 'code', run: 'boom' }] };
+    const engine = { runbooks: { build: one }, rules: {}, adapters: { agent: { run: async () => { calls++; throw new Error('disk image is malformed in worktree'); } } }, code: { boom: async () => { calls++; throw new Error('disk image is malformed in worktree'); } } };
+    const run = db.startRun({ id: `S-1#k${kind}`, ticket: 'S-1', job: 'build', runbook: bundleOf({ build: one }, 'build') }) && `S-1#k${kind}`;
+    let res;
+    // Run until the step is held a third time: its hold is then longer than the recheck (15 minutes).
+    for (let i = 0; i < 20; i++) {
+      res = await executeRun(db, run, engine);
+      if (res.retryAt && handledSince(db, 'S-1', SID, 'hold').length >= 3) break;
+      if (res.retryAt) db.tick(res.retryAt - db.now() + 1);
+      assert.ok(resume(db, run));
+    }
+    assert.ok(res.retryAt - db.now() > 2 * 15 * 60_000, `${kind}: a long hold`);
+    const before = calls;
+    for (let i = 0; i < 2; i++) {
+      db.tick(15 * 60_000); // the recheck wakes the run; the hold is longer
+      assert.ok(db.now() < res.retryAt);
+      assert.ok(resume(db, run));
+      const again = await executeRun(db, run, engine);
+      assert.equal(calls, before, `${kind}: no run before the hold ends`);
+      assert.equal(again.retryAt, res.retryAt);
+    }
+    db.tick(res.retryAt - db.now() + 1);
+    assert.ok(resume(db, run));
+    await executeRun(db, run, engine);
+    assert.ok(calls > before, `${kind}: runs again once the hold ends`);
+  }
+});
+
+test('a step held and woken every recheck for more than seven days with no pass parks its ticket in Backlog and keeps its alarm', async () => {
+  let clock = 1_800_000_000_000;
+  const db = world(() => clock);
+  const engine = engineOf(db, async () => { throw new Error('disk image is malformed in worktree'); }, false);
+  const run = startRun(db, 'S-1');
+  for (let i = 0; i < 8 * 96 && db.ticket('S-1').intent !== 'held'; i++) {
+    await executeRun(db, run, engine);
+    clock += 15 * 60_000;
+    if (db.ticket('S-1').intent !== 'held') resume(db, run);
+  }
+  assert.equal(db.ticket('S-1').intent, 'held', 'parked in Backlog');
+  assert.equal(db.entries('S-1', 'note').filter(e => /Moved to Backlog/.test(e.body.text)).length, 1);
+  assert.ok(clock - 1_800_000_000_000 >= 7 * 86_400_000, 'not before seven days');
+  assert.equal(stuck(db).length, 1, 'the alarm stays');
+});
