@@ -188,6 +188,10 @@ It prints 0 while any kept page has no record, and until the loaded records hold
 
 The engine keeps five test pages on a planted ticket (`planted-pages`) for the cases real questions do not hold yet: an old page, a title of 120 characters, a title with no Latin letter, a page with a video and a page with a link. Their records count. The planted ticket is no ticket and shows nowhere in the app.
 
+## Commands that run as they are pasted
+
+The owner does not know where a repository lies on his machine, so each entry of `commands` must run as it is pasted in a new Terminal window. An agent's question goes back to it once when an entry has a blank to fill (`<your checkout>`, `/path/to/`), is words in place of a command, or works only inside a folder it does not name. A step that needs a folder gives it in full from `~`, uses `gh` with `-R owner/name`, or makes a new copy first. The check is `commandFaults` in `src/command-place.mjs`.
+
 ## Run the commands of a question
 
 With `cards.commands` on, the owner's press on Run runs the commands of a question in the place the engine picked (`src/command-run.mjs`; the routes are in [../api.md](../api.md)). The settings file holds what the engine needs to place them, under `commands`, read on each call:
