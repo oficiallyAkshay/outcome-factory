@@ -6,7 +6,7 @@ import { trialGuard, trialFile } from './trial.mjs';
 
 // An engine that ends or restarts leaves the front answering for a short while: the reads of the window still get the held copies (the front marks them stale), never a refused
 // connection, and the front ends at once when an engine answers again on the socket (the next front waits for the port up to BIND_WAIT_MS).
-export const GRACE_MS = 6000, BIND_WAIT_MS = 8500, PROBE_MS = 250;
+export const STAY_MS = 6000, BIND_WAIT_MS = 8500, PROBE_MS = 250;
 
 process.once('message', ({ socket, token, db, web, port, sampleMs, api }) => {
   // The reader answers only while the trial file says it is on: a difference turns it off there, and the next read goes to the engine.
@@ -16,7 +16,7 @@ process.once('message', ({ socket, token, db, web, port, sampleMs, api }) => {
   const started = Date.now();
   const bind = () => {
     front.once('error', e => {
-      // The front of the engine that went away still holds the port for its grace time: wait for it to let go.
+      // The front of the engine that went away still holds the port for its stay time: wait for it to let go.
       if (e.code === 'EADDRINUSE' && Date.now() - started < BIND_WAIT_MS) return void setTimeout(bind, 200);
       process.send({ failed: e.message }); process.exit(1);
     });
@@ -27,8 +27,8 @@ process.once('message', ({ socket, token, db, web, port, sampleMs, api }) => {
     const up = request({ socketPath: socket, path: '/api/version', method: 'GET', headers: { host: '127.0.0.1', authorization: `Bearer ${token}` } }, a => { a.resume(); ok(a.statusCode === 200); });
     up.on('error', () => ok(false)); up.setTimeout(1000, () => up.destroy()); up.end();
   });
-  process.on('disconnect', () => { // the engine is gone or stopping: the front goes with it, after its grace
-    const until = Date.now() + GRACE_MS;
+  process.on('disconnect', () => { // the engine is gone or stopping: the front goes with it, after its stay
+    const until = Date.now() + STAY_MS;
     const look = async () => { if (Date.now() >= until || await engineAnswers()) return end(); setTimeout(look, PROBE_MS); };
     setTimeout(look, PROBE_MS * 2);
   });
