@@ -3,7 +3,7 @@
 // whether each outcome of a held note is done.
 import { execFileSync } from 'node:child_process';
 import { compare } from '../src/update.mjs';
-import { OUTCOME } from './pr-kind.mjs';
+import { OUTCOME } from '../src/outcome-id.mjs';
 
 export const newestTag = tags => tags.map(t => /^v(\d+\.\d+\.\d+)$/.exec(t.trim())?.[1]).filter(Boolean).sort(compare).at(-1) ?? null;
 

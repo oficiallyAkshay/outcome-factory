@@ -6,7 +6,7 @@
   "license": "MIT",
   "engines": { "node": ">=22.13" },
   "bin": { "outcome-factory": "bin/of.mjs", "of": "bin/of.mjs" },
-  "files": ["bin/", "src/", "adapters/", "cell/", "template/", "seed/", "schemas/", "notes/", "scripts/pr-kind.mjs", "scripts/chrome.mjs", "scripts/plain-note.mjs", "scripts/leak-scan.mjs", "docs/openapi.json", "release.json"],
+  "files": ["bin/", "src/", "adapters/", "cell/", "template/", "seed/", "schemas/", "notes/", "scripts/chrome.mjs", "scripts/leak-scan.mjs", "docs/openapi.json", "release.json"],
   "optionalDependencies": { "puppeteer-core": "26.3.0" },
 
   "publishConfig": { "access": "public" },

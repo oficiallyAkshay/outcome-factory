@@ -10,7 +10,7 @@ import { noPick, smallFix } from './roles.mjs';
 import { REVERT } from './watch.mjs';
 import { pageTicket } from './design-gate.mjs';
 import { rootOf } from './filing.mjs';
-import { OUTCOME } from '../scripts/pr-kind.mjs';
+import { OUTCOME } from './outcome-id.mjs';
 import { MERGE_TEXT } from './error-kind.mjs';
 import { CHECK, LAND_MARK, LAND_END, LAND_LIMIT_MS, landsLater, onlyLands, landNow, mayLand } from './landing-step.mjs';
 

@@ -3,7 +3,7 @@
 How to write text that people read: a pull request note, a changelog line, a question to the owner, a doc page.
 The style is close to ASD-STE100 Simplified Technical English, at about 80 percent strictness.
 
-The gate checks the rules marked **checked** on every pull request note and its title (`scripts/plain-note.mjs`). A
+The gate checks the rules marked **checked** on every pull request note and its title. A
 failure names the rule it breaks.
 
 ## The rules
