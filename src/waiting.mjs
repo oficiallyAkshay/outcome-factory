@@ -15,8 +15,9 @@
 //     A row with neither is thrown away.
 //   - A clock time is worked out here from the schedule the file declares (nextRun), never taken from the model; an estimate the model
 //     gives for a job with no fixed clock is kept only when it is still ahead, and is shown as approximate.
-//   - A line with no row says why by code: its work stream is off, the outcome is held by a stop sign, or the outcome only watches and
-//     its next look has a time.
+//   - A ticket that itself waits for the outcome is never given to the model: naming it would show a loop that nothing can end.
+//   - A line with no row says why by code: its work stream is off, the outcome is held by a stop sign, its source counts what is still to
+//     come, or the outcome only watches and its next look has a time.
 // The answers are kept in the store (kv `waiting:ans:<outcome>`), so a restart asks nothing again.
 import { existsSync } from 'node:fs';
 import { resolve, sep, join } from 'node:path';
@@ -43,6 +44,17 @@ const iso = ms => (Number.isFinite(ms) ? new Date(ms).toISOString() : null);
 const closed = t => !t || CLOSED_STAGE.includes(t.stage);
 const cut = (s, n) => (s == null ? null : String(s).slice(0, n));
 
+// Every open ticket that must end before ticket `id` can start: its blockers and those of each outcome above it, with the open children
+// of each and all that those need in turn.
+export function needsOf(id, byId, kids, seen = new Set()) {
+  for (let t = byId.get(id), up = new Set(); t && !up.has(t.id); up.add(t.id), t = byId.get(t.parent)) for (const b of t.blockers ?? []) {
+    if (seen.has(b) || closed(byId.get(b))) continue;
+    seen.add(b); needsOf(b, byId, kids, seen);
+    for (const k of kids.get(b) ?? []) if (!seen.has(k) && !closed(byId.get(k))) { seen.add(k); needsOf(k, byId, kids, seen); }
+  }
+  return seen;
+}
+
 // The facts of each open outcome's lines that are not met and have a proof: Map outcome -> { outcome, repo, lane, lines: [fact] }.
 // only: the outcomes to read (ids), or all. pause: awaited between outcomes, so a large board never holds the engine's thread long.
 export async function waitingFacts(db, { only = null, parentJob = 'review', pause = null, every = 20 } = {}) {
@@ -52,15 +64,18 @@ export async function waitingFacts(db, { only = null, parentJob = 'review', paus
   // Open work of the other outcomes by repository, read once for the whole pass: what a count waiting for a release may wait on.
   const byRepo = new Map();
   for (const t of all) if (t.parent && t.repo && !heads.has(t.id) && OPEN_WORK.has(t.stage)) (byRepo.get(t.repo) ?? byRepo.set(t.repo, []).get(t.repo)).push(t);
+  const kidIds = new Map();
+  for (const t of all) if (t.parent) (kidIds.get(t.parent) ?? kidIds.set(t.parent, []).get(t.parent)).push(t.id);
   const out = new Map();
   for (const [i, o] of outs.entries()) {
     if (pause && i && i % every === 0) await pause();
     const lines = db.lines(o.id).filter(l => l.proof && l.state !== 'met' && l.mark?.state !== 'met');
     if (!lines.length) continue;
+    const free = t => !needsOf(t.id, byId, kidIds).has(o.id); // it does not wait for this outcome
     const kids = db.children(o.id), repo = o.repo ?? kids.find(k => k.repo)?.repo ?? null;
-    const open = kids.filter(k => !closed(k)).map(k => ({ id: k.id, title: cut(k.title, 200) ?? '', stage: k.stage, line: k.line ?? null }));
+    const open = kids.filter(k => !closed(k) && free(k)).map(k => ({ id: k.id, title: cut(k.title, 200) ?? '', stage: k.stage, line: k.line ?? null }));
     const parent = o.parent ? byId.get(o.parent) : null;
-    const related = parent ? db.children(parent.id).filter(s => s.id !== o.id && !closed(s) && heads.has(s.id)).slice(0, 10)
+    const related = parent ? db.children(parent.id).filter(s => s.id !== o.id && !closed(s) && heads.has(s.id) && free(s)).slice(0, 10)
       .map(s => ({ id: s.id, title: cut(s.title, 200) ?? '', stage: s.stage, lines: db.lines(s.id).map(x => `${x.line}. ${cut(x.text, 200)}`).slice(0, 12) })) : [];
     const facts = lines.map(l => {
       const last = db.checkIns(o.id, l.line).at(-1) ?? null, unread = last?.unread === true || typeof last?.unread === 'string';
@@ -71,7 +86,7 @@ export async function waitingFacts(db, { only = null, parentJob = 'review', paus
         // What the source itself says is missing ("3 of 4 releases"), and the open work in the same repository that could bring it.
         sourceSaid: unread ? cut(last.reason ?? (typeof last.unread === 'string' ? last.unread : null), 500) : null,
         openTickets: open, related,
-        sameRepo: unread && repo ? (byRepo.get(repo) ?? []).filter(t => t.parent !== o.id).sort((a, b) => (a.stage === 'ready') - (b.stage === 'ready')).slice(0, 25).map(t => ({ id: t.id, title: cut(t.title, 200) ?? '', stage: t.stage })) : [] };
+        sameRepo: unread && repo ? (byRepo.get(repo) ?? []).filter(t => t.parent !== o.id && free(t)).sort((a, b) => (a.stage === 'ready') - (b.stage === 'ready')).slice(0, 25).map(t => ({ id: t.id, title: cut(t.title, 200) ?? '', stage: t.stage })) : [] };
     });
     out.set(o.id, { outcome: o.id, repo, lane: o.lane ?? null, lines: facts });
   }
@@ -127,10 +142,12 @@ export function linkOf(r, repo, exists = existsSync) {
 }
 
 const row = (what, extra = {}) => ({ what, url: null, ticket: null, line: null, state: null, expected: null, exact: false, resolves: [], ...extra });
-// The rows code gives a line with none: a switched-off stream, a held outcome, or an outcome that only watches.
+// The rows code gives a line with none: a switched-off stream, a held outcome, what the source still counts, or an outcome that only watches.
 export function fallback(f, l, { off = null, held = false, look = null, now = Date.now() } = {}) {
   if (off) return [row(`The ${off} work stream is off, so nothing starts`)];
   if (held) return [row('This outcome is on hold (a stop sign is on it)')];
+  const count = l.sourceSaid?.match(/only (\d+) of (\d+) (.+?) (?:have|has) /);
+  if (count && +count[2] > +count[1]) return [row(`${count[2] - count[1]} more ${count[3]} (${count[1]} of ${count[2]} so far)`)];
   if (look?.why === 'watch' && look.at > now) return [row('The next look at this outcome', { expected: look.at, exact: true })];
   return [];
 }

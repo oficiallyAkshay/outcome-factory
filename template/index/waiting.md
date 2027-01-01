@@ -22,7 +22,7 @@ A row is one real thing the line waits on: a scheduled run that brings data, an 
 - `purpose` (what the job is for, at most 15 plain words), `job` (its name as the code spells it) and `runsOn` (the machine or service it runs on): only what a file you read shows; else null.
 - `resolves`: the names from `failing` this row brings.
 
-A row with no `ticket`, `file` or `url` is thrown away. When nothing is scheduled or filed to make a line met, give it no row. `blocked` is true only when no reading before the first row arrives can move the value. When `sourceSaid` counts what is missing (some of a number of releases or runs), name in `what` which one is missing and what brings it, and when it waits for the next release or merge, give a row for the one ticket in `sameRepo` most likely to merge next with a change that ships.
+A row with no `ticket`, `file` or `url` is thrown away. When nothing is scheduled or filed to make a line met, give it no row. `blocked` is true only when no reading before the first row arrives can move the value. When `sourceSaid` counts what is missing (some of a number of releases or runs), name in `what` which one is missing and what brings it. Name a ticket in `sameRepo` only when its own work brings the missing one; when any next release or merge would do, give no row: the engine then shows how many are still to come.
 
 End with one line:
 

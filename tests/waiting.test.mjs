@@ -34,6 +34,21 @@ function world({ answer = () => ({ waitingOn: {} }), mode = 'live' } = {}) {
 }
 const asks = (db, id = 'G') => db.runsOf(id).filter(r => r.job === WAITING_JOB);
 
+test('a ticket that waits for the outcome is never named as what the outcome waits on', async () => {
+  const { db } = world();
+  db.upsertTicket({ id: 'L', source: 's', job: 'review', intent: 'open', title: 'Later goal', body: '## Done when\n- It is live', blockers: ['G'] });
+  db.upsertTicket({ id: 'L-1', source: 's', parent: 'L', outcome: 'L', job: 'build', intent: 'open', repo: 'r', line: 1, title: 'Build the later page' });
+  db.upsertTicket({ id: 'L-2', source: 's', parent: 'L', outcome: 'L', job: 'build', intent: 'open', repo: 'r', line: 1, title: 'After the page', blockers: ['L-1'] });
+  db.upsertTicket({ id: 'N', source: 's', job: 'review', intent: 'open', title: 'Another goal', body: '## Done when\n- It runs' });
+  db.upsertTicket({ id: 'N-1', source: 's', parent: 'N', outcome: 'N', job: 'build', intent: 'open', repo: 'r', line: 1, title: 'Free work' });
+  db.addCheckIns('G', 1, [{ unread: true, reason: 'the source could not be read: /bin/sh exited 1: only 4 of 10 published notes have run yet', made: T0 }]);
+  const f = (await waitingFacts(db)).get('G');
+  assert.deepEqual(f.lines[0].sameRepo.map(t => t.id), ['N-1'], 'the later work, direct or through its outcome, is left out');
+  const lines = readAnswer({ waitingOn: { 'G:1': { blocked: true, rows: [{ what: 'The later page', ticket: 'L-1' }] } } }, f);
+  const kept = keepAnswer(db, f, lines);
+  assert.deepEqual(kept['G:1'], { blocked: false, rows: [{ what: '6 more published notes (4 of 10 so far)', url: null, ticket: null, line: null, state: null, expected: null, exact: false, resolves: [] }] }, 'the count says what is still to come');
+});
+
 test('the clock time comes from the declared schedule, never from the model', () => {
   assert.equal(nextRun({ at: ['09:30'], tz: 'UTC' }, T0), Date.UTC(2026, 11, 21, 9, 30), 'the next start after now');
   assert.equal(nextRun({ at: ['16:00', '09:30'], tz: 'UTC' }, T0), Date.UTC(2026, 11, 20, 16), 'the times are sorted');
