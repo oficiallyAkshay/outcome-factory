@@ -61,7 +61,7 @@ For each line in `gaps`, first read the `missing`, `findings`, `result` and `att
 
 When a block is there, file the fewest tickets at its root cause, with verdict more. One cause that blocks many lines is one ticket. A fix that is already filed, by the proof check or by another ticket, is not filed again. A step only the owner can do is an ask.
 
-When no line has a block (the value only needs time, or other work already closed the part), file nothing and say met: with an empty `judge` that ends this run and closes nothing. For a line with no number also give `"gapNext"`: the line, the minutes until the run that should give the number is due, and why. The engine looks again after that run if there is still no number, 3 looks in all for the same finished tickets; with no `"gapNext"` it does not look again. From `look` 2 on, more time alone is no answer: when the run `expected` named has come and gave no number, file.
+When no line has a block (the value only needs time, or other work already closed the part), file nothing and say met: with an empty `judge` that ends this run and closes nothing. For a line with no number also give `"gapNext"`: the line, the minutes until the run that should give the number is due, and why. Write `why` for the owner, who reads it beside the line: one short plain sentence (for example "The next 4-hourly report brings the number"), with no ticket ids, no pull request numbers and no UTC times. The engine looks again after that run if there is still no number, 3 looks in all for the same finished tickets; with no `"gapNext"` it does not look again. From `look` 2 on, more time alone is no answer: when the run `expected` named has come and gave no number, file.
 
 ## Whole review
 
