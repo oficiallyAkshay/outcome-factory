@@ -42,3 +42,7 @@ test('the packed feed links each picture at the release of its own version', () 
   assert.equal(feed.entries[1].picture, undefined);
   assert.deepEqual(pictures.map(p => [p.tag, p.name]), [['v1.2.0', 'a-b.svg']]);
 });
+test('the Shipsheet release step reads the app repository for notes', () => {
+  const step = wf.split('uses: outcome-factory/shipsheet@')[1].split(/\n      - name:/)[0];
+  assert.match(step, /\n\s+also: \$\{\{ github\.repository \}\}-web\b/);
+});
