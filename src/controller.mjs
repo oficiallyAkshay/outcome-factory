@@ -229,7 +229,7 @@ export function createController(db0, cfg) {
   let wasPaused = paused, resumed = 0, ringsRead = false, moved = false;
   const pausedUntil = () => db.capacityUntil() ?? 0;
   // At start, a new engine version runs each step held on a failure once more (src/until.mjs).
-  const mend = (() => { try { return mendWaits(db, { version: cfg.version === undefined ? VERSION : cfg.version, holdGone: (ticket, sid) => { const h = handledSince(db, ticket, sid, 'hold').at(-1); return !!h && holdEnded(db, ticket, sid, h.body.at ?? 0); } }); } catch (e) { return { error: e.message ?? e, rerun: [] }; } })();
+  const mend = (() => { try { return mendWaits(db, { recheck, version: cfg.version === undefined ? VERSION : cfg.version, holdGone: (ticket, sid) => { const h = handledSince(db, ticket, sid, 'hold').at(-1); return !!h && holdEnded(db, ticket, sid, h.body.at ?? 0); } }); } catch (e) { return { error: e.message ?? e, rerun: [] }; } })();
   // Each wait names its thing, typed (src/thing.mjs): one stored before that gets it from its `until`; one with none runs its step once.
   try { const typed = typeWaits(db); if (typed.once.length) log(`waits: ${typed.once.length} named no thing that can end them and run their step once`); } catch (e) { log(`waits not typed: ${e.message ?? e}`); }
   if (mend.error || mend.rerun.length) log(mend.error ? `waits not mended: ${mend.error}` : `waits: ${mend.rerun.length} held on a failure run again for this version`);
