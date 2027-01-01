@@ -180,7 +180,7 @@ A line already met is never checked again. Neither the mark nor the tick files a
 (a check-in that misses after the one before it met the target, a Clock proof that missed 3 check-ins in a row with no fix open, or an unread check-in of this check) gets the proof check's why
 step (src/proof-why.mjs), in the same session, on the work stream's build model (`models.build`, else `model`, else Claude's default:
 the CLI names it, so the resumed session does not keep the read step's small model). It answers `why: [{ line, pick, reason, ticket?,
-proof? }]`, one pick for each red proof: `not-yet` files nothing (on a proof that keeps missing it gives `wait`: `for`, what it waits for, and `minutes`, until that is due; a reading of the same value starts no new session before then and does after it); `work` files one build ticket under the line (`ticket`: its title and
+proof? }]`, one pick for each red proof: `not-yet` files nothing and always gives `wait`: `for`, what it waits for, and `minutes`, until that is due; the engine reads the proof once at that time whatever its trigger, and a reading of the same value starts no new session before then and does after it; `work` files one build ticket under the line (`ticket`: its title and
 body), which locks the proof until it is done, and the proof is checked again at once then; `unread` stores an unread check-in with the
 reason and files a ticket only when the same reason comes on the next why; `wrong` saves the corrected typed proof (`proof`) through
 the edit route's writer, by `proof-check`, and a looser one is one question to the owner ("Loosen it" saves it as his edit). The

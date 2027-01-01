@@ -267,7 +267,7 @@ test('a live limit that breaks after it held: code reads it, and a model runs on
   const { writeFileSync, rmSync } = await import('node:fs');
   writeFileSync(process.env.FREE_FILE, '40\n');
   try {
-    const w = world({ answer: a => (a.step.id === 'why' ? { why: [{ line: 1, pick: 'not-yet', reason: 'a large download fills it' }] } : { checkIns: [] }), proofs: [held] });
+    const w = world({ answer: a => (a.step.id === 'why' ? { why: [{ line: 1, pick: 'not-yet', reason: 'a large download fills it', wait: { for: 'the download to end', minutes: 60 } }] } : { checkIns: [] }), proofs: [held] });
     await w.pass();
     w.clock.now = T0 + 5 * MIN;
     await w.pass();
