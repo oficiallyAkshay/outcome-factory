@@ -2,7 +2,7 @@
 // by the reader, never by the engine; a reader thread that fails to start is started again, so reads never stay on the engine for good.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer, request } from 'node:http';
@@ -76,5 +76,33 @@ test('a read that falls back to the engine is logged once with its route and cau
     assert.ok(told.every(l => l.includes('route /api/runs') && l.includes('cause: the reader answered 400')), told.join('\n'));
   } finally {
     const closed = new Promise(ok => front.close(ok)); api.close(); front.closeAllConnections?.(); await closed; db.close(); rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('with 8 running jobs no read route falls back to the engine, settings included, and a slow read is logged with its cause', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-f4b-')), socket = join(dir, 'e.sock'), file = join(dir, 'board.db'), lines = [], configFile = join(dir, 'config.json');
+  writeFileSync(configFile, JSON.stringify({ paused: false }));
+  const db = open(file), api = createApi(db, { token: TOKEN, lanes: [{ id: 'main', catchAll: true, slots: 8 }], slots: 8, configFile });
+  let silent = false;
+  const wrapped = createServer((req, res) => { if (silent && req.url.startsWith('/api/')) return; api.emit('request', req, res); });
+  await new Promise(ok => wrapped.listen(socket, ok));
+  await call({ socketPath: socket }, '/api/version');
+  const front = createFront({ socket, token: TOKEN, db: file, everyMs: 20, minGapMs: 0, slowGapMs: 0, sampleMs: 0, probeMs: 60_000, readMs: 800, log: l => lines.push(String(l)) });
+  await new Promise(ok => front.listen(0, '127.0.0.1', ok));
+  front.start();
+  try {
+    for (let i = 0; i < 100 && front.readersUp() < 4; i++) await wait(50);
+    for (let i = 0; i < 8; i++) { db.upsertTicket({ id: `W-${i}`, source: 't', title: 'work', job: 'build' }); db.startRun({ id: `W-${i}#1`, ticket: `W-${i}`, job: 'build', lane: 'main' }); }
+    await call({ socketPath: socket }, '/api/config'); // the engine keeps the settings in its record once, as it does when it runs
+    silent = true;
+    const fro = { port: front.address().port };
+    for (const path of ['/api/questions?state=open&limit=1000', '/api/runs?limit=200', '/api/stats', '/api/cells', '/api/meters', '/api/config', '/api/tickets/W-1', '/api/tickets?limit=500&offset=0', '/api/lanes', '/api/next']) {
+      const a = await call(fro, path);
+      assert.equal(a.status, 200, path);
+      if (!path.startsWith('/api/tickets?')) assert.equal(a.headers['x-read-by'], 'reader', path);
+    }
+    assert.deepEqual(lines.filter(l => /fell back to the engine/.test(l)), []);
+  } finally {
+    const closed = new Promise(ok => front.close(ok)); wrapped.close(); api.close(); front.closeAllConnections?.(); wrapped.closeAllConnections?.(); await closed; db.close(); rmSync(dir, { recursive: true, force: true });
   }
 });

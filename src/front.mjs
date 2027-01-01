@@ -262,6 +262,8 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
 
   // A read that falls back to the engine is logged once for each route and cause, so a reader that is off or failing shows, and a log does not fill.
   const told = new Set();
+  const slowTold = new Map();
+  const slowLogged = (what, by, why, ms) => { const k = `${what}|${by}|${why}`, now = Date.now(); if (now - (slowTold.get(k) ?? 0) < 10_000) return; slowTold.set(k, now); if (slowTold.size > 200) slowTold.clear(); log(`front slow read: route ${what}, answered by ${by}, waited on ${why}, ${ms} ms`); };
   const fellBack = (route, why) => { const k = `${route.replace(/^\/api\/tickets\/[^/]+$/, '/api/tickets/:id')}|${why}`; if (told.has(k)) return; told.add(k); log(`front read fell back to the engine: route ${k.replace('|', ', cause: ')}`); };
   const keepSum = (key, body, headers, at) => {
     const change = Number(headers['x-change'] ?? 0);
@@ -514,7 +516,11 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
           // A read answered in more than SLOW_READ_MS says what it waited on (a slow row), so the cause of each is read, not guessed.
           if (!gaveUp && !failedRead) {
             const ms = Date.now() - began, t = req.readTrace;
-            if (ms > SLOW_READ_MS && lostReads.length < MAX_REPORT) lostReads.push({ at: Date.now(), kind: 'slow', ms, ok: true, what: readName(p), ...(['reader', 'kept', 'engine'].includes(by) && { by }), why: t.off ? 'reader-off' : t.fell ? 'reader-fell-back' : t.building ? 'reader-building' : t.busy ? 'reader-busy' : by === 'engine' ? 'engine' : 'other' });
+            if (ms > SLOW_READ_MS) {
+              const why = t.off ? 'reader-off' : t.fell ? 'reader-fell-back' : t.building ? 'reader-building' : t.busy ? 'reader-busy' : by === 'engine' ? 'engine' : 'other';
+              if (lostReads.length < MAX_REPORT) lostReads.push({ at: Date.now(), kind: 'slow', ms, ok: true, what: readName(p), ...(['reader', 'kept', 'engine'].includes(by) && { by }), why });
+              slowLogged(readName(p), by ?? 'unknown', why, ms); // the log names the route, the process that answered and the cause, once each 10 s
+            }
             return;
           }
           if (lostReads.length < MAX_REPORT) lostReads.push({ at: Date.now(), kind: 'read', ms: Date.now() - began, ok: false, what: readName(p), ...(['reader', 'kept', 'engine'].includes(by) && { by }) });
