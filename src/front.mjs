@@ -83,7 +83,7 @@ const METER_WARM_MS = 500;
 // The sums the window reads first are kept warm for as long as the front runs, not only for the 5 minutes after a window read them: a window that wakes after a
 // longer quiet time found them cold and waited for the reader's first pass (2.2 s live for cells and meters, 2026-12-31). While no window reads them they are
 // asked of the reader every SUM_IDLE_MS (inside the holds above), not every SUM_FRESH_MS.
-const ALWAYS_WARM = ['/api/cells', '/api/meters', '/api/stats', '/api/next', '/api/lanes'], SUM_IDLE_MS = 4000;
+const ALWAYS_WARM = ['/api/cells', '/api/meters', '/api/stats', '/api/next', '/api/lanes', '/api/config'], SUM_IDLE_MS = 4000, CONFIG_IDLE_MS = 1000; // the settings too: a copy of them is sent only while it is young (SUM_BEHIND_MS), so they are asked again sooner
 // The reads that only the engine can answer (it runs a tool, asks the tracker or the release feed): the front keeps the engine's last answer to each and sends
 // it at once while it is no older than ENGINE_HOLD_MS, asking the engine for a newer one in the background once it is ENGINE_FRESH_MS old. The window then
 // never waits on the engine's busy thread for them (integrations: 100 ms at 8 jobs, the others 10 to 250 ms live).
@@ -293,7 +293,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
     const id = /^\/api\/(?:tickets|outcomes)\/([^/?]+)/.exec(path)?.[1];
     if (id && change) { const k = decodeURIComponent(id); savedBy.delete(k); savedBy.set(k, change); for (const old of savedBy.keys()) { if (savedBy.size <= MAX_FENCES) break; savedBy.delete(old); } }
   };
-  const warmSums = () => { if (closing || !slots.some(x => x.up)) return; const now = Date.now(); for (const [key, t] of sumRead) { const idle = now - t > SUM_WARM_MS; if (idle && !ALWAYS_WARM.includes(key)) { sumRead.delete(key); continue; } const e = sumKept.get(key); if (idle) { if (!e || now - e.at > SUM_IDLE_MS) refreshSum(key, key.split('?')[0]); continue; } if (TIMED_SUM.test(key) ? (!e || now - e.at > METER_WARM_MS) : (!e || now - e.at > SUM_FRESH_MS || e.change < saved)) refreshSum(key, key.split('?')[0]); } };
+  const warmSums = () => { if (closing || !slots.some(x => x.up)) return; const now = Date.now(); for (const [key, t] of sumRead) { const idle = now - t > SUM_WARM_MS; if (idle && !ALWAYS_WARM.includes(key)) { sumRead.delete(key); continue; } const e = sumKept.get(key); if (idle) { if (!e || now - e.at > (key === '/api/config' ? CONFIG_IDLE_MS : SUM_IDLE_MS)) refreshSum(key, key.split('?')[0]); continue; } if (TIMED_SUM.test(key) ? (!e || now - e.at > METER_WARM_MS) : (!e || now - e.at > SUM_FRESH_MS || e.change < saved)) refreshSum(key, key.split('?')[0]); } };
   // The tickets (and whys) the window read in the last TICKET_WARM_MS are asked again of the reader once their copy is SUM_FRESH_MS old, a few at a
   // time, so the next read of one finds a copy in memory and never waits for the reader, which a board pass can hold for seconds at 4 or more jobs.
   const ticketRead = new Map();

@@ -1,0 +1,1 @@
+The settings read (GET config) is now kept warm from the front's start, so a window that never read it, or not for a while, gets it from the front's copy within 100 ms while the engine or every reader is held.
