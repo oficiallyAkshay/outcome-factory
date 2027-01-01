@@ -44,3 +44,12 @@ test('a made-up kind and a met object are read, never sent back', () => {
   assert.equal(one.prKind, 'feature');
   assert.deepEqual(one.met, [{ line: 2, evidence: 'e' }]);
 });
+
+// A replay of a design/brief answer (the result-shape fault, step design/brief): a note of more than 300 characters.
+test('a note longer than its cap is cut, never sent back', () => {
+  const long = 'Draw every control of the page in its own frame. '.repeat(10);
+  const got = parseResult(`RESULT: {"status":"done","result":"Brief done.","note":"${long}","noNote":"${long}","leftOut":[]}`, { build: true });
+  assert.equal(got.status, 'done');
+  assert.equal(got.note.length, 300);
+  assert.equal(got.noNote.length, 300);
+});

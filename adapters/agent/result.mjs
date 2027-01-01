@@ -299,6 +299,12 @@ function readAt(lines, at, end, build = false) {
   // stopped by "$.dropped[0].key: missing" after every resend. A missing reason is then named by the audit check in its own words.
   if (Array.isArray(kept.dropped)) kept.dropped = kept.dropped.map(d => typeof d === 'string' && d.trim() ? { key: d.trim(), reason: '' }
     : d && typeof d === 'object' && typeof d.key !== 'string' && typeof d.title === 'string' && d.title.trim() ? { ...d, key: d.title.trim(), reason: typeof d.reason === 'string' ? d.reason : '' } : d);
+  // A note or a reason longer than its cap is cut to the cap: a design/brief step was stopped by "$.note: longer than 300" after every resend.
+  // The note check then refuses a note of more than 25 words in its own words, so nothing long passes.
+  for (const k of ['note', 'noNote', 'motionFailed']) {
+    const cap = SCHEMAS.result.properties[k]?.maxLength;
+    if (typeof kept[k] === 'string' && cap && kept[k].length > cap) kept[k] = kept[k].slice(0, cap);
+  }
   assertValid('result', kept);
   return { ...kept, result: kept.result ?? '' };
 }
