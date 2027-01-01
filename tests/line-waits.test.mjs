@@ -9,39 +9,35 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { open, SCHEMA_VERSION } from '../src/db.mjs';
 import { createApi } from '../src/api.mjs';
-import { createController } from '../src/controller.mjs';
 import { builtins } from '../src/steps.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 import { ask } from '../src/questions.mjs';
 
-const REVIEW = { id: 'review', steps: [
-  { id: 'children', kind: 'code', run: 'outcome.children' },
-  { id: 'review', kind: 'agent', index: '/review.md' },
-  { id: 'apply', kind: 'code', run: 'outcome.apply', onFail: 'review', maxRedo: 1 }] };
 const BODY = '## Done when\n- first\n- second\n- third';
 
-function world(agent) {
+// The review no longer judges lines through the engine: a line with no proof holds its outcome's review (src/legacy-hold.mjs), and a
+// new line gets its own proof (src/line-proof.mjs). The apply step still stores what a review gives for a proofless line (a run that
+// was open when the hold came, or a direct call), so these tests call it directly, as the controller would, with the redo it allows.
+function world() {
   const db = open(':memory:');
-  const adapters = { tracker: local({ db }), agent: { run: a => agent(db, a) } };
-  const { code, waits } = builtins(adapters);
-  const c = createController(db, { lanes: [{ id: 'l', catchAll: true, slots: 4 }], slots: 4, runbooks: { review: REVIEW, build: { id: 'build', steps: [{ id: 'make', kind: 'agent', index: '/b.md' }] } }, code, waits, adapters });
-  // An outcome from before lines got their own proof (src/line-proof.mjs): its lines have none, so the review judges them.
+  const { code } = builtins({ tracker: local({ db }) });
+  // An outcome from before lines got their own proof (src/line-proof.mjs): its lines have none.
   db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', body: BODY, created: 0 });
   // Fully filed: a finished session ticket serves each line, so the review is the one after the build ("no ticket" means no open one).
   for (const line of [1, 2, 3]) db.upsertTicket({ id: `S${line}`, source: 's', parent: 'G', job: 'build', intent: 'closed', repo: 'r', line, title: `Build line ${line}` });
-  return { db, c };
+  const apply = review => code['outcome.apply']({ db, run: 'G#1', ticket: db.ticket('G'), step: { onFail: 'review' }, outputs: { review } });
+  // The controller writes the send-back as an instruction of the run; the second try sees it.
+  const sentBack = text => db.addEntry({ ticket: 'G', kind: 'instruction', key: 'redo:G#1:review', body: { text } });
+  return { db, apply, sentBack };
 }
 const notMet = (line, extra = {}) => ({ line, result: 'not met', value: 'none', evidence: 'no merged work', ...extra });
 const review = lines => ({ status: 'done', result: 'line 1 is missing', verdict: 'more', lines,
   tickets: [{ title: 'Make line 1 true', body: 'Done when\n- it holds', line: 1 }] });
-// The children's agent blocks, so the filed work stays open and the outcome does not review again.
-const hold = { status: 'blocked', result: 'Which way?', choices: [{ label: 'A', description: 'a' }], suggestion: 'A', evidence: 'e' };
 
 test('each judged line with no ticket stores its wait reason, and the app reads it with the lines', async () => {
-  const { db, c } = world((db, { ticket }) => (ticket.id === 'G' ? review([notMet(1), notMet(2, { waits: [1] }), notMet(3, { waits: 'owner' })]) : hold));
-  await c.tick(); await c.settle();
+  const { db, apply } = world();
+  await apply(review([notMet(1), notMet(2, { waits: [1] }), notMet(3, { waits: 'owner' })]));
   assert.deepEqual(db.lines('G').map(l => [l.line, l.waits]), [[1, null], [2, [1]], [3, 'owner']]);
-  assert.equal(db.entries('G', 'instruction').length, 0, 'the review was not sent back');
   const srv = createApi(db, { token: undefined }).listen(0, '127.0.0.1');
   await new Promise(r => srv.once('listening', r));
   try {
@@ -52,20 +48,20 @@ test('each judged line with no ticket stores its wait reason, and the app reads 
 });
 
 test('a not met line with no ticket and no reason is sent back, and filed by the engine on the second miss', async () => {
-  const { db, c } = world((db, { ticket }) => (ticket.id === 'G' ? review([notMet(1), notMet(2, { waits: [1] }), notMet(3)]) : hold));
-  await c.tick(); await c.settle();
-  await c.tick(); await c.settle(); // the redo
-  const said = db.entries('G', 'instruction').map(e => e.body.text).join('\n');
-  assert.match(said, /Line 3 is not met and has no ticket and no reason/);
+  const { db, apply, sentBack } = world();
+  const answer = review([notMet(1), notMet(2, { waits: [1] }), notMet(3)]);
+  const err = await apply(answer).then(() => null, e => e);
+  assert.match(String(err?.reask), /Line 3 is not met and has no ticket and no reason/);
+  sentBack(err.reask);
+  await apply(answer); // the redo
   const served = db.children('G').filter(k => !/^S\d$/.test(k.id)).map(k => [k.line].flat()[0]).sort();
   assert.deepEqual(served, [1, 3], 'line 3 got a ticket; line 2 waits on line 1');
 });
 
 test('a wait reason must name other lines of the outcome, or the owner', async () => {
-  const { db, c } = world((db, { ticket }) => (ticket.id === 'G' ? review([notMet(1), notMet(2, { waits: [2, 9] }), notMet(3, { waits: 'later' })]) : hold));
-  await c.tick(); await c.settle();
-  const said = db.entries('G', 'instruction').map(e => e.body.text).join('\n');
-  assert.match(said, /"waits"/);
+  const { apply } = world();
+  const err = await apply(review([notMet(1), notMet(2, { waits: [2, 9] }), notMet(3, { waits: 'later' })])).then(() => null, e => e);
+  assert.match(String(err?.reask), /"waits"/);
 });
 
 test('a line record written before wait reasons still loads, with no reason', () => {
@@ -132,10 +128,13 @@ test('a line whose ticket is left out for an open owner pick waits on the owner'
 // outside the outcome, and each answer was Review again (2026-12-12). The review is sent back once first.
 test('a review that says more with no ticket and every line met is sent back once, then asks the owner', async () => {
   const met = line => ({ line, result: 'met', value: 'yes', evidence: 'merged' });
-  const { db, c } = world((db, { ticket }) => (ticket.id === 'G' ? { status: 'done', result: 'line 3 waits on another outcome', verdict: 'more', lines: [met(1), met(2), met(3)] } : hold));
-  await c.tick(); await c.settle();
-  await c.tick(); await c.settle();
-  assert.match(db.entries('G', 'instruction').map(e => e.body.text ?? '').join('\n'), /every line you judged is met/);
-  const asked = db.entries('G', 'question').map(q => q.body.text);
-  assert.deepEqual(asked, ['Review this outcome again?'], 'asked once, after the send-back');
+  const { db, apply, sentBack } = world();
+  const answer = { status: 'done', result: 'line 3 waits on another outcome', verdict: 'more', lines: [met(1), met(2), met(3)] };
+  const err = await apply(answer).then(() => null, e => e);
+  assert.match(String(err?.reask), /every line you judged is met/);
+  assert.deepEqual(db.entries('G', 'question').map(q => q.body.text), [], 'not asked before the send-back');
+  sentBack(err.reask);
+  const out = await apply(answer);
+  assert.equal(out.verdict, 'ask');
+  assert.deepEqual(db.entries('G', 'question').map(q => q.body.text), ['Review this outcome again?'], 'asked once, after the send-back');
 });

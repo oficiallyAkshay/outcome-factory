@@ -161,9 +161,11 @@ test('the ticket routes return the line records', async () => {
       [[1, 'open', null, null, null], [2, 'met', '12', 'the sign-up count', 'r1'], [3, 'open', null, null, null]]);
     // An outcome with no session ticket: each line carries why nothing of it runs.
     assert.deepEqual(one.lines.map(l => l.reason?.code), ['not-filed', 'not-filed', 'not-filed']);
+    // An open line with no proof is held until it gets one (src/legacy-hold.mjs); the met line is not.
+    assert.deepEqual(one.lines.map(l => l.held ?? null), ['needs refiling: line 1 has no proof', null, 'needs refiling: line 3 has no proof']);
     const all = await (await fetch(`${base}/api/tickets`)).json();
-    // A line with no proof: the list gives the plain line record; only the one-ticket route adds the proof fields and reason.
-    const plain = one.lines.map(({ samples, proofState, nextCheck, parents, locked, waitsFor, reason, typedProof, pick, ...l }) => l);
+    // A line with no proof: the list gives the plain line record; only the one-ticket route adds the proof fields, reason and hold.
+    const plain = one.lines.map(({ samples, proofState, nextCheck, parents, locked, waitsFor, reason, typedProof, pick, held, ...l }) => l);
     assert.deepEqual(one.lines.map(l => l.pick), [null, null, null], 'no line here was settled by a pick');
     assert.deepEqual(all.find(t => t.id === 'G').lines, plain);
   } finally { srv.close(); }
