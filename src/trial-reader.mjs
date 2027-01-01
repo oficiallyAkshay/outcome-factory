@@ -19,6 +19,7 @@ import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, rmSync, sta
 import { dirname, join, resolve } from 'node:path';
 import { setPriority } from 'node:os';
 import { sleep } from './time.mjs';
+import { isLock } from './trial.mjs';
 import { alive } from './proc-start.mjs';
 
 export const REPLAY = 5000;
@@ -234,10 +235,10 @@ export async function readerTrialAtStart({ guard, run = runReaderTrial, now = Da
     if (e.override === 'off') return 'old';
     // A passed record that is still valid switches the reader on by itself, unless its last live reading was a difference.
     if (guard.valid('reader') && e.readings.at(-1)?.ok !== false && !(e.differedAt > e.record.at)) { if (!guard.active('reader')) guard.turnOn('reader'); return 'new'; }
-    if (!guard.valid('reader') && e.record && now() - e.record.at < 24 * 60 * 60 * 1000) return 'old';
+    if (!guard.valid('reader') && e.record && guard.rests('reader')) return 'old';
     try { await run({ guard, now, ...o }); }
     catch (err) {
-      if (!err.record) guard.record('reader', { checks: 0, mismatches: 0, error: String(err?.message ?? err).slice(0, 200) });
+      if (!err.record) guard.record('reader', { checks: 0, mismatches: 0, error: String(err?.message ?? err).slice(0, 200), ...(isLock(err) && { lock: true }) });
       guard.reading('reader', { ok: false, detail: `the trial did not run: ${String(err?.message ?? err).slice(0, 120)}`, each: true });
     }
   } catch { /* the file cannot be written; the next start tries again */ }
