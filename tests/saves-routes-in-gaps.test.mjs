@@ -36,6 +36,7 @@ test('each save route is confirmed within 1 s in the gaps of a pass on the live-
     ['place', () => call('PUT', '/outcomes/G-5/place', { order: n % 50 })],
     ['lane order', () => call('PUT', '/lanes/order', { ids: ['m'] })],
     ['lane', () => call('POST', '/lanes/m', { mode: n % 2 ? 'live' : 'off' })],
+    ['chat press', () => call('POST', '/chat-presses', { ticket: cards[0], place: 'needs' })],
     ['page press', () => call('POST', `/tickets/${cards[0]}/page/press`, { round: 1 })],
   ];
   const saves = [];

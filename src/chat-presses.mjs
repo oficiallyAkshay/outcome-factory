@@ -33,7 +33,12 @@ export function pressStart(db, b, now = db.now()) {
   if (!target) throw new PressError(400, kind === 'question' ? 'a ticket is required' : 'an id is required');
   if (!PLACES.includes(b?.place)) throw new PressError(400, `place is one of ${PLACES.join(', ')}`);
   const version = b?.version === undefined ? null : String(b.version).slice(0, 40);
+  // A start sent again (a window whose first try the front refused past its 1 s) carries the same key and gets the press it made, never a second one.
+  const key = typeof b?.key === 'string' && /^[\w.-]{1,40}$/.test(b.key) ? b.key : null;
+  const again = key && db.kvJson(`${ANY}key:${key}`);
+  if (again) return again;
   const id = `${now}-${randomBytes(3).toString('hex')}`;
+  const made = r => { if (key) db.kvJson(`${ANY}key:${key}`, r); return r; };
   const test = isTest(b, target), planted = isPlanted(target);
   // The record of every kind: the object, the place, the panel version, whether the object was open at the press, and whether it is a planted or a test press.
   const any = open => db.kvJson(`${ANY}${id}:start`, { kind, id: target, place: b.place, version, held: b.held === true, open, planted, test, at: now });
@@ -43,7 +48,7 @@ export function pressStart(db, b, now = db.now()) {
     const state = planted ? (target === plantedOf(kind).open || target === plantedOf(kind).closed ? { closed: target === plantedOf(kind).closed } : null) : c.closed(db, target);
     if (!state) throw new PressError(404, `no such ${c.noun}`);
     any(!state.closed);
-    return { id, at: now };
+    return made({ id, at: now });
   }
   if (!planted && !db.ticket(target)) throw new PressError(404, 'no ticket');
   const open = planted ? target === PLANTED_OPEN : !!db.openQuestion(target);
@@ -51,8 +56,8 @@ export function pressStart(db, b, now = db.now()) {
   if (!test) db.kvJson(`${PREFIX}${id}:start`, { ticket: target, place: b.place, planted, held: b.held === true, open, at: now });
   any(open);
   for (const k of db.kvKeys(PREFIX)) { const at = Number(k.slice(PREFIX.length).split('-')[0]); if (at < now - KEEP_MS) db.kvDelete(k); }
-  for (const k of db.kvKeys(ANY)) { const at = Number(k.slice(ANY.length).split('-')[0]); if (at < now - KEEP_MS) db.kvDelete(k); }
-  return { id, at: now };
+  for (const k of db.kvKeys(ANY)) { const at = k.startsWith(`${ANY}key:`) ? db.kvJson(k)?.at : Number(k.slice(ANY.length).split('-')[0]); if (at < now - KEEP_MS) db.kvDelete(k); }
+  return made({ id, at: now });
 }
 
 // The end of a press: { outcome: ready | closed | failed }. A second end for one press is refused.
