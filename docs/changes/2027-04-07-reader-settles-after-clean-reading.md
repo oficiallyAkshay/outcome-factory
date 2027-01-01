@@ -1,0 +1,1 @@
+A reader that one passing difference switched off now comes back after a clean reading 30 seconds later, with no restart, and a window read the engine answers for that cause is recorded with `why` set to `reader-off`.
