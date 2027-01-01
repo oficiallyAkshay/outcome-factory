@@ -16,7 +16,7 @@ import { designAudit } from './audit-shape.mjs';
 import { changeFaults, ASK_CHANGES, keptChanges, pairsOf } from './page-changes.mjs';
 import { pictured, unpictured, unpaired, stitched, doubtful, dropCode, lookFaults, ASK_AGAIN, ASK_PAIR, ASK_SHOWS, ASK_SPLIT, ASK_ALIKE, ASK_ALIKE_ONE } from './pictures.mjs';
 import { findingsOf, pickQuestion, filePicks, picksOf, pickGated, pickRequired, declaresNoFindings, cutFindings, mendFindings, CUT_BACK, backList, heldWord, withdrawnOf, keepHeld, CHOICES } from './picks.mjs';
-import { aboutLook, pushAnswer, takeInstructions, giveInstructions, raise, classOf, answerInstruction, titled, titleFaults, readingFaults, ASK_TITLE, sendBack, answeredAsks, pickedBefore, asksWhichFixes, pickClosed, wroteOn } from './questions.mjs';
+import { aboutLook, pushAnswer, takeInstructions, giveInstructions, raise, classOf, answerInstruction, titled, titleFaults, askFaults, ASK_TITLE, sendBack, answeredAsks, pickedBefore, asksWhichFixes, pickClosed, wroteOn } from './questions.mjs';
 import { httpError } from './http-error.mjs';
 import { choiceFaults, pairFaults, askAgain, isThing, reportFaults, settledFaults, askSettled, engineActs, askEngineAct, machineStepAsk, skipsCheck, SKIP_BACK } from './choice-rules.mjs';
 import { typeOfPage, keepPage, PAGE_BACK, PAGE_BYTES, pageLack, PAGE_ASK, changedHtml } from './pages.mjs';
@@ -1238,7 +1238,7 @@ async function askBlocked(db, e, { run, sid, at, step, ticket, adapters, rules, 
     if (refuse(`ask-pictures:${at}:${db.entries(ticket.id, 'question').length}`, text, { note: JSON.stringify({ choices: given }) })) return AGAIN;
   }
   // A question is a short whole title and a plain short body: one that is not goes back once; then a long title is split.
-  const long = step.kind === 'agent' ? [...titleFaults(q.text), ...readingFaults(q)] : [];
+  const long = step.kind === 'agent' ? [...titleFaults(q.text), ...askFaults(q)] : [];
   if (long.length && refuse(`ask-title:${at}`, `${ASK_TITLE(long)} Your question was: ${q.text.slice(0, 1500)}`)) return AGAIN;
   // Another ticket's open question with this cause, class and choices: this ticket waits on it and takes its answer. The look and the
   // ask run in one tick with no wait between them, so runs that stop at once make one question (src/cause.mjs).
