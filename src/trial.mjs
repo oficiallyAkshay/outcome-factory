@@ -64,6 +64,9 @@ function joinRow(rows, r) {
   return rows;
 }
 
+// A database lock is a held write, gone in moments: never a difference from a full read, so it never switches a change off.
+export const isLock = e => /database is locked|SQLITE_BUSY|SQLITE_LOCKED/i.test(`${e?.code ?? ''} ${e?.errstr ?? ''} ${e?.message ?? e ?? ''}`);
+
 export function trialGuard({ file, root = '.', own = OWN_FILES, now = Date.now, alarm = () => {} }) {
   const at = resolve(file);
   // The kept state itself: nothing may change it in place. Reads hand out copies and edits copy what they change.
@@ -145,6 +148,7 @@ export function trialGuard({ file, root = '.', own = OWN_FILES, now = Date.now, 
     },
     // A fault after the switch: the old way is back at the next read, with no restart, and one alarm is raised.
     fault(c, e) {
+      if (isLock(e)) return false; // retried at the next read: a lock is no fault of the change
       let was = false;
       edit(c, x => { was = x.on; x.on = false; });
       if (was) alarm({ key: `trial:${c}`, text: `${c} switched off after a fault: ${e?.message ?? e}` });

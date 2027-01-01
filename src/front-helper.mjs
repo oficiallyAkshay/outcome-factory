@@ -87,7 +87,7 @@ const fresh = path => new Promise((ok, no) => {
   const req = request({ socketPath: socket, path, method: 'GET', agent: false, headers: { host: '127.0.0.1', authorization: `Bearer ${token}`, connection: 'close', 'accept-encoding': 'identity' }, timeout: 60_000 }, res => {
     const parts = [];
     res.on('data', c => parts.push(c));
-    res.on('end', () => ok({ change: Number(res.headers['x-change']) || 0, body: Buffer.concat(parts).toString() }));
+    res.on('end', () => res.statusCode === 200 ? ok({ change: Number(res.headers['x-change']) || 0, body: Buffer.concat(parts).toString() }) : no(new Error(`the engine answered ${res.statusCode}: no reading`))); // a locked or busy answer is no list to compare
     res.on('error', no);
   });
   req.on('timeout', () => req.destroy(new Error('timeout')));

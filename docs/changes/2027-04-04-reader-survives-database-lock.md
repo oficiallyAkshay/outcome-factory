@@ -1,0 +1,1 @@
+A database lock in the reader's path never switches the `changes` stream or the reader off: the guard ignores a lock fault and the front thread takes a non-200 full read as no reading. Only a real difference from a full read switches them off.
