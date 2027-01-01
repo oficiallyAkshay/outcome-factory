@@ -157,6 +157,16 @@ export function loadConfig(file, { job = false } = {}) {
 // The validated config text, saved under its content hash beside the config file (so relative paths mean the same).
 // A job loads this copy, never the live file: an edit that is half done, or one the engine has not accepted, cannot
 // fail or change a job.
+// The store a config file names, read with no check of the rest of the file: a read-only command (`questions check presses`) needs only the
+// path, so a lane written in an older or newer shape never stops it. Returns null when the file holds no readable JSON.
+export function storePathOf(file) {
+  const path = resolve(file);
+  try {
+    const raw = JSON.parse(readFileSync(path, 'utf8'));
+    return join(dirname(path), typeof raw?.db === 'string' ? raw.db : 'state/work.db');
+  } catch { return null; }
+}
+
 export function pinConfig(file, text) {
   const base = dirname(resolve(file));
   const hash = createHash('sha256').update(text).digest('hex').slice(0, 16);

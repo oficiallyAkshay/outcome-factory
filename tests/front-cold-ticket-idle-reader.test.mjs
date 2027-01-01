@@ -35,7 +35,7 @@ test('a cold ticket read goes to an idle reader thread when another ticket read 
     front.holdReader(0, 1500);
     await wait(30);
     const first = call(fro, '/api/tickets/C-0'); // waits on the held thread
-    await wait(30);
+    for (let i = 0; i < 200 && !front.readerBusy(0); i++) await wait(10); // the first read is in flight on it, as a loaded runner may take longer than a fixed wait
     const second = await call(fro, '/api/tickets/C-1');
     assert.equal(second.status, 200);
     assert.ok(second.ms < 100, `a cold ticket read waited ${second.ms.toFixed(0)} ms behind another`);

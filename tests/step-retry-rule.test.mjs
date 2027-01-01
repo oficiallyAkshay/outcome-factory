@@ -8,6 +8,7 @@ import { local } from '../adapters/tracker/local.mjs';
 import { unstick } from '../src/unstick.mjs';
 import { layoutOf } from '../src/lanes.mjs';
 import { settleUnneeded } from '../src/questions.mjs';
+import { mendWaits } from '../src/until.mjs';
 import { clearStuckAlarms, handledSince } from '../src/step-fails.mjs';
 
 const build = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'build.md' }] };
@@ -301,4 +302,44 @@ test('a step held and woken every recheck for more than seven days with no pass 
   assert.equal(db.entries('S-1', 'note').filter(e => /Moved to Backlog/.test(e.body.text)).length, 1);
   assert.ok(clock - 1_800_000_000_000 >= 7 * 86_400_000, 'not before seven days');
   assert.equal(stuck(db).length, 1, 'the alarm stays');
+});
+
+test('a failure held until tomorrow runs again at most once on three new engine versions, and its until stays after the first', async () => {
+  const db = world();
+  let calls = 0;
+  const engine = engineOf(db, async () => { calls++; throw new Error('disk image is malformed in worktree'); }, false);
+  const run = startRun(db, 'S-1');
+  let res;
+  for (let i = 0; i < 30; i++) { res = await executeRun(db, run, engine); if (res.retryAt - db.now() >= 86_000_000) break; heldOut(db, res); assert.ok(resume(db, run)); }
+  assert.ok(res.retryAt - db.now() >= 86_000_000, 'held for a day');
+  const tries = calls, until = () => db.waitingStep(run).output.until.at;
+  assert.deepEqual(mendWaits(db, { version: 'v1' }).rerun, [run], 'the first new version runs it again');
+  const first = until();
+  assert.ok(first <= db.now());
+  db.tick(60_000);
+  for (const v of ['v2', 'v3']) assert.deepEqual(mendWaits(db, { version: v }).rerun, [], `${v} runs nothing again`);
+  assert.equal(until(), first, 'the until stays');
+  assert.equal(calls, tries);
+});
+
+test('after the one rerun fails, the next hold is longer than the one before, capped at a day', async () => {
+  const db = world();
+  const engine = engineOf(db, async () => { throw new Error('disk image is malformed in worktree'); }, false);
+  const run = startRun(db, 'S-1');
+  let res, version = 0, wait = 0, prev = 0, doubled = false;
+  for (let i = 0; i < 40; i++) {
+    res = await executeRun(db, run, engine);
+    wait = res.retryAt - db.now();
+    if (prev && prev < 86_400_000 && res.retryAt) { assert.ok(wait > prev, 'the hold after a rerun is longer'); doubled = true; }
+    assert.ok(wait <= 86_400_000, 'never over a day');
+    prev = wait;
+    if (res.retryAt && db.waitingStep(run)?.output?.failure) {
+      assert.deepEqual(mendWaits(db, { version: `v${++version}` }).rerun, [run]);
+      assert.deepEqual(mendWaits(db, { version: `v${++version}` }).rerun, [], 'once per hold');
+      db.tick(1);
+    } else heldOut(db, res);
+    assert.ok(resume(db, run));
+  }
+  assert.ok(doubled);
+  assert.equal(prev, 86_400_000, 'capped at a day');
 });

@@ -32,7 +32,7 @@ import { routeSkips, hereSkips, routeList, hereList, hereLine, hereDetail } from
 import { idleWaitLog, idleWaitLines, idleWaitCauses } from '../src/idle-wait.mjs';
 import { whyText } from '../src/slot-reasons.mjs';
 import { applyCounts, checkThreeCounts, setCounts, commandRefused, NAMES } from '../src/slot-counts.mjs';
-import { saveSettings, editConfig, loadConfig, pinConfig, prunePins, setLaneMode, watchConfig, bootView, restartKeys, saveStatus, dropStreamLists, droppedRepos } from '../src/config.mjs';
+import { saveSettings, editConfig, loadConfig, storePathOf, pinConfig, prunePins, setLaneMode, watchConfig, bootView, restartKeys, saveStatus, dropStreamLists, droppedRepos } from '../src/config.mjs';
 import { moveStreamLists } from '../src/unstick.mjs';
 import { createController, verdictFiles, freeBytes } from '../src/controller.mjs';
 import { tableGrowth, growthText } from '../src/db-growth.mjs';
@@ -771,9 +771,9 @@ const commands = {
       phone: { hours: () => 5 / 60, first: 45_000, run: work.track('phone', phoneOne) },
       required: { hours: () => 1, first: 30_000, run: work.track('required', requiredOne) },
       // The planted press of Open page: one card, one place by turns each hour; once a day the page server is stopped first (src/page-planted.mjs).
-      press: { hours: () => 1, first: 5 * 60_000, run: work.track('press', serial(e => console.error(`planted press: ${e.message}`))(async () => { const f = pages.front; await plantedPagePress(b.db, { drive: a => driveBrowser(a, { appUrl: `http://127.0.0.1:${f?.port ?? port}`, token }), stopServer: f ? async () => { f.child.kill(); await sleep(300); } : null, pressStopped: async ({ place, ticket, round }) => {
+      press: { hours: () => 1, first: 5 * 60_000, run: work.track('press', serial(e => console.error(`planted press: ${e.message}`))(async () => { const f = pages.front; await plantedPagePress(b.db, { drive: a => driveBrowser(a, { appUrl: `http://127.0.0.1:${f?.port ?? port}`, token }), stopServer: f ? async () => { const gone = new Promise(ok => f.child.once('exit', ok)); if (f.child.exitCode === null && f.child.signalCode === null) { f.child.kill(); await Promise.race([gone, sleep(3000)]); } } : null, pressStopped: async ({ place, ticket, round, stoppedFirst }) => {
         const chrome = findChrome(); if (!chrome) throw new Error('no Chrome for Testing on this machine');
-        const r = await startPress(b.db, { ticket, round, place, planted: true, port: f?.port ?? port, startServer: pageServerStart, stopping: () => false });
+        const r = await startPress(b.db, { ticket, round, place, planted: true, stoppedFirst, port: f?.port ?? port, startServer: pageServerStart, stopping: () => false });
         if (!r.ok) { endPress(b.db, r.press, { result: 'reason' }); return; }
         const got = await chromeLoad(chrome)(r.url, {}).catch(() => null); // a real tab opens the page the press checked
         endPress(b.db, r.press, got ? { result: 'loaded', title: got.title, url: r.url } : { result: 'failed' });
@@ -1350,10 +1350,12 @@ const commands = {
         try {
           // Run from a folder with no config (a board worktree), it reads the board's own config folder.
           const file = !existsSync(resolve(o.config)) && o.config === 'outcome-factory.json' && existsSync(join(homedir(), '.outcome-factory', 'config', o.config)) ? join(homedir(), '.outcome-factory', 'config', o.config) : o.config;
-          let cfg = loadConfig(file);
+          // Only the store's path is read from the config, not the whole file, so a lane in another shape never stops the check.
+          const cfg = { db: storePathOf(file) };
           const home = join(homedir(), '.outcome-factory', 'config', o.config);
           // A worktree's own config names a store that is not there: the live store is the one the board's config names.
-          if (!existsSync(cfg.db) && o.config === 'outcome-factory.json' && existsSync(home)) cfg = loadConfig(home);
+          if ((!cfg.db || !existsSync(cfg.db)) && o.config === 'outcome-factory.json' && existsSync(home)) cfg.db = storePathOf(home);
+          if (!cfg.db) throw new Error(`no config at ${file}`);
           if (!existsSync(cfg.db)) throw new Error(`no database at ${cfg.db}`);
           // Read only, with a busy wait, so a write the engine holds never fails the check; a lock that outlasts it is tried again.
           let db;
