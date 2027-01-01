@@ -398,6 +398,13 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
         const body = Buffer.concat(parts);
         // Only a ticket read with a running preview in it goes to the engine; the word alone (a question that asked for a preview, a step
         // named so, in a list) is no reason: every list and most tickets were passed on for it, behind the engine's board work.
+        // A 400 or 404 the reader gives (a read with no ticket named, a run or stream that is not there) is the answer the engine would give from the same database: it is sent as the reader's, never asked of the engine again (the engine's busy thread took 170 to 2,300 ms for it).
+        if ((answer.statusCode === 400 || answer.statusCode === 404) && !ticket && !hedge && route !== '/api/tickets' && !HELD_TICKET.test(route)) {
+          free(); over = true; clearTimeout(cap); clearTimeout(hedgeTimer); for (const h of hedges) if (h !== call) h.destroy();
+          if (req.readTrace) req.readTrace.answerMs = Date.now() - askedAt;
+          res.writeHead(answer.statusCode, { ...clean(answer.headers), 'content-length': body.length, 'x-answered-by': 'front', ...(by && { 'x-read-by': by }), ...awayHeaders() });
+          return void res.end(body);
+        }
         if (answer.statusCode !== 200) { if (hedge) return; why = `the reader answered ${answer.statusCode}`; return give(); }
         if ((!by || ticket) && RUNNING_PREVIEW.test(body.toString())) { if (hedge) return; why = 'the ticket holds a running preview, which only the engine knows'; return give(); }
         free(); over = true; clearTimeout(cap); clearTimeout(hedgeTimer); for (const h of hedges) if (h !== call) h.destroy();
