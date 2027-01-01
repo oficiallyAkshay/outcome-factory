@@ -34,6 +34,10 @@ test(`the window of a ${OUTCOMES * (PER_OUTCOME + 1)}-ticket board with ${JOBS} 
   assert.equal(r.jobs, JOBS);
   for (const route of ['GET /api/version', 'GET /api/tickets (500)', 'GET /api/tickets/:id', 'GET /api/tickets/:id (cold)', 'POST /api/tickets/:id/notes', 'GET /api/questions (open)', 'GET /api/stats', 'GET /api/runs (200)', 'GET /api/meters', 'GET /api/cells'])
     assert.ok(t.rows.some(x => x.route === route && x.n >= 1), `the client got answers on ${route}`);
+  // No read of a window route falls back to the engine: each is answered by the reader or the front's own held copy (x-read-by names the process; a fall-back says engine).
+  const NAMED = new Set(['GET /api/tickets (500)', 'GET /api/tickets/:id', 'GET /api/questions (open)', 'GET /api/stats', 'GET /api/runs (200)', 'GET /api/meters', 'GET /api/cells', 'GET /api/config', 'GET /api/lanes', 'GET /api/next']);
+  assert.deepEqual([...new Set(r.samples.filter(([route, , , by]) => NAMED.has(route) && by === 'engine').map(([route]) => route))], [], 'window reads answered by the engine');
+  for (const route of NAMED) assert.ok(t.rows.some(x => x.route === route && x.n >= 1), `the client got answers on ${route}`);
   // A read that waits over the limit fails the gate. A save (POST) is printed, not enforced: the target is the reads.
   if (enforce) assert.deepEqual(slowReads(t), [], 'reads whose slowest 1 in 100 waited over the limit');
   // Every save of the window is confirmed inside 1 s, also while the tracker takes 3 s and the engine is in the middle of a pass (the proof
