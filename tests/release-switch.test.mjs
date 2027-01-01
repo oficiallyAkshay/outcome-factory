@@ -56,7 +56,26 @@ test('a raw-file picture link becomes the asset link of its own release, and its
     { version: '1.0.0' }] };
   const { feed: out, uploads } = assetizeFeed(feed, repo);
   assert.equal(out.entries[0].picture, 'https://github.com/acme/widget/releases/download/v1.2.0/note-1.2.0-one-line.svg');
-  assert.deepEqual(uploads, [{ ref: 'v1.2.0', path: '.github/notes/one-line.svg', tag: 'v1.2.0', name: 'note-1.2.0-one-line.svg' }]);
+  assert.deepEqual(uploads, [{ src: 'acme/widget', ref: 'v1.2.0', path: '.github/notes/one-line.svg', tag: 'v1.2.0', name: 'note-1.2.0-one-line.svg' }]);
   assert.deepEqual(out.entries.slice(1), feed.entries.slice(1));
   assert.ok(!JSON.stringify(out).includes('raw.githubusercontent.com'));
+});
+
+test('a picture missing from its own tag is read from the release commit, and an app repository raw link becomes an asset', async () => {
+  const { assetizeFeed, readPicture } = await import('../scripts/release-switch.mjs');
+  const repo = 'acme/widget', svg = '<svg xmlns="http://www.w3.org/2000/svg"></svg>';
+  const feed = { entries: [
+    { version: '0.218.0', picture: 'https://raw.githubusercontent.com/acme/widget/v0.218.0/.github/notes/every-line.svg' },
+    { version: '0.219.0', picture: 'https://raw.githubusercontent.com/acme/widget-web/HEAD/.github/notes/proof-first.svg' }] };
+  const { feed: out, uploads } = assetizeFeed(feed, repo);
+  assert.ok(!JSON.stringify(out).includes('raw.githubusercontent.com'));
+  assert.equal(out.entries[1].picture, 'https://github.com/acme/widget/releases/download/v0.219.0/note-0.219.0-proof-first.svg');
+  const calls = [];
+  const readers = { git: (ref) => { calls.push(`git ${ref}`); if (ref !== 'HEAD') throw new Error('exists on disk, but not in the tag'); return svg; }, api: (src, ref) => { calls.push(`api ${src} ${ref}`); return svg; } };
+  assert.equal(readPicture(uploads[0], repo, readers), svg);
+  assert.deepEqual(calls, ['git v0.218.0', 'git HEAD']);
+  calls.length = 0;
+  assert.equal(readPicture(uploads[1], repo, readers), svg);
+  assert.deepEqual(calls, ['api acme/widget-web HEAD']);
+  assert.throws(() => readPicture(uploads[0], repo, { git: () => { throw new Error('no'); }, api: () => '' }), /found nowhere/);
 });
