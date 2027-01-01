@@ -54,7 +54,7 @@ The five pictures of the benchmark, one file each in [illustrations/](illustrati
 
 ### The kept notes of 0.9, 0.21 to 0.31 and the app
 
-Each kept note after the benchmark has its own picture, drawn to the same rules. Its rewrite in `scripts/note-rewrites.json` names the picture. A control outside the app window (the menu bar) cannot be marked by a step: its note says `Steps: none, <where the control is>`, the sentence says the place, and the note has no walkthrough.
+Each kept note after the benchmark has its own picture, drawn to the same rules. A control outside the app window (the menu bar) cannot be marked by a step: its note says `Steps: none, <where the control is>`, the sentence says the place, and the note has no walkthrough.
 
 | Note | Picture | Kind | What it shows |
 | -- | -- | -- | -- |
@@ -82,7 +82,7 @@ Cut instead of drawn: the 0.17 live impact note repeats the done report note (me
 
 ## Checks (a note merges when they pass)
 
-The gate's `note` job (`scripts/note-check.mjs`) draws the pull request's note on the What's new page beside the five benchmark notes ([notes.json](illustrations/notes.json)), at three widths (1440, 1000 and 700 px wide), and fails it on any of these. No owner looks at it.
+The gate's `change` job (Shipsheet, mode check) draws the pull request's note on the What's new page beside the five benchmark notes ([notes.json](illustrations/notes.json)), at three widths (1440, 1000 and 700 px wide), and fails it on any of these. No owner looks at it.
 
 * every note has a title, a sentence and a picture;
 * no picture is a recording, a terminal or a raster screenshot of a whole screen;

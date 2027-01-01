@@ -2,8 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { which, carryHeld, outcomeIds, packFeed } from '../scripts/release-switch.mjs';
-import { buildRelease } from '../scripts/release-notes.mjs';
+import { carryHeld, outcomeIds, packFeed } from '../scripts/release-switch.mjs';
 
 const wf = readFileSync(new URL('../.github/workflows/release.yml', import.meta.url), 'utf8');
 const held = [
@@ -14,23 +13,14 @@ const held = [
 test('the settings file holds the default styles', () => {
   assert.deepEqual(JSON.parse(readFileSync(new URL('../.shipsheet/settings.json', import.meta.url), 'utf8')), { writing: 'default', pictures: 'default' });
 });
-test('one setting, RELEASE_WITH=old, runs the old scripts; nothing else does', () => {
-  assert.equal(which({}), 'shipsheet');
-  assert.equal(which({ RELEASE_WITH: '' }), 'shipsheet');
-  assert.equal(which({ RELEASE_WITH: 'old' }), 'old');
-  assert.match(wf, /Tag and release the next version[^\n]*\n\s+if: [^\n]*vars\.RELEASE_WITH == 'old'/);
+test('the release is made by the pinned Shipsheet step', () => {
   assert.match(wf, /uses: outcome-factory\/shipsheet@[0-9a-f]{40}\n\s+with:\n\s+mode: release/);
-  assert.equal((wf.match(/vars\.RELEASE_WITH != 'old'/g) ?? []).length, 3, 'every Shipsheet step stops when the setting says old');
 });
-test('no held note is lost at the switch: each one is carried whole and stays held or is announced', () => {
+test('no held note is lost at the switch: each one is carried whole', () => {
   const carried = carryHeld(held, 'o/r');
   assert.equal(carried.length, held.length);
   carried.forEach((c, i) => { assert.deepEqual(c.entry, held[i].entry); assert.equal(c.outcome, held[i].outcome); assert.equal(c.merged, held[i].merged); assert.equal(c.from, 'o/r'); });
   assert.deepEqual(carryHeld(carried, 'o/r'), carried, 'a second carry changes nothing');
-  const open = buildRelease({ repo: 'o/r', version: '1.1.0', date: '2027-01-01', held: carried, states: { 'OSS-1': 'open', 'OSS-2': 'open' } });
-  assert.equal(open.held.length, 2);
-  const one = buildRelease({ repo: 'o/r', version: '1.1.0', date: '2027-01-01', held: carried, states: { 'OSS-1': 'done', 'OSS-2': 'open' } });
-  assert.deepEqual([one.feed.entries.map(e => e.title), one.held.map(h => h.outcome)], [['See a proof'], ['OSS-2']]);
   assert.deepEqual(carryHeld(undefined, 'o/r'), []);
 });
 test('the outcomes to read are those of the held notes and of the merged pull requests, once', () => {

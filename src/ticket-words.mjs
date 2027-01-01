@@ -5,7 +5,7 @@
 const ID = '\\b(?!(?:UTF|SHA|ISO|RFC|ES|MD|CVE|TLS|HTTP|CVSS|GPT|COVID)-)[A-Z][A-Z0-9]{1,9}-\\d+\\b';
 const LINK_LINE = new RegExp(`^[ \\t>*-]*(?:closes?|closed|fix(?:es|ed)?|resolves?|resolved|part of|refs?|related to)\\b[^\\n]*${ID}[^\\n]*(?:\\n|$)`, 'gim');
 const BARE = new RegExp(`[ \\t]*[(\\[]?${ID}[)\\]]?`, 'g');
-// A line that holds the id for a reader of the release notes (scripts/release-notes.mjs) stays: the Outcome line.
+// A line that holds the id for a reader of the release notes (scripts/release-tags.mjs) stays: the Outcome line.
 const KEEP = /^[ \t]*Outcome:/i;
 
 export const hasTicketWords = text => new RegExp(ID).test(String(text ?? '').split('\n').filter(l => !KEEP.test(l)).join('\n'));

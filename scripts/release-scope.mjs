@@ -13,7 +13,7 @@
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { newestTag } from './next-version.mjs';
+import { newestTag } from './release-tags.mjs';
 import { gateOf } from '../src/gate-of.mjs'; // the engine's adapter reads it too, so it lives in a leaf the package ships
 
 const WALK = 300; // with no release tag, how far back a hand start looks for a passed commit

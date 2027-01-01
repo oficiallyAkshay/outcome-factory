@@ -1,8 +1,5 @@
 #!/usr/bin/env node
-// The release can be made by Shipsheet (release mode of outcome-factory/shipsheet, pinned in release.yml) or by this repository's
-// own scripts (next-version.mjs and release-notes.mjs). The repository variable RELEASE_WITH picks: "old" runs the old scripts,
-// anything else (or nothing) runs Shipsheet. One setting is the way back.
-//   node scripts/release-switch.mjs which            prints "shipsheet" or "old"
+// The steps around Shipsheet's release (release mode of outcome-factory/shipsheet, pinned in release.yml).
 //   node scripts/release-switch.mjs outcomes <repo> <version> [tag ...]
 //        prints done=<ids> and cancelled=<ids> (for the Shipsheet step), read from Linear with LINEAR_API_KEY: the outcomes of the
 //        notes the release before held and of the pull requests merged since it. No key: both empty, and the notes stay held.
@@ -15,10 +12,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, appendFileSync } f
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { outcomeStates, outcomeOf } from './release-notes.mjs';
-import { newestTag, mergedPulls, released, inHead } from './next-version.mjs';
-
-export const which = (env = process.env) => (String(env.RELEASE_WITH ?? '').trim().toLowerCase() === 'old' ? 'old' : 'shipsheet');
+import { outcomeStates, outcomeOf, newestTag, mergedPulls, released, inHead } from './release-tags.mjs';
 
 // A held note of the old held.json ({ outcome, merged, entry }) in the shape Shipsheet reads ({ outcome, merged, from, kind, entry }).
 // Nothing is dropped: every note comes out, with the same outcome, merge time and entry.
@@ -77,8 +71,7 @@ const asset = (repo, tag, name) => {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const [cmd, repo, ...rest] = process.argv.slice(2);
-  if (cmd === 'which') console.log(which());
-  else if (cmd === 'outcomes') {
+  if (cmd === 'outcomes') {
     const tags = rest.slice(1), tag = newestTag(tags);
     let held = [], bodies = [];
     if (tag) {
@@ -126,5 +119,5 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       writeFileSync(join('notes', 'pictures', p.tag, p.name), svg);
     }
     writeFileSync(join('notes', 'notes.json'), `${JSON.stringify(feed, null, 1)}\n`);
-  } else { console.error('usage: release-switch.mjs which | outcomes <repo> <version> [tag ...] | carry <repo> [tag ...] | assets <repo> | pack <repo>'); process.exit(2); }
+  } else { console.error('usage: release-switch.mjs outcomes <repo> <version> [tag ...] | carry <repo> [tag ...] | assets <repo> | pack <repo>'); process.exit(2); }
 }

@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 // The kind of a pull request: one line "Kind: feature" or "Kind: fix" in its body (the pull request template holds both;
 // keep one). A feature gives an app user or a developer using the public API more power; a fix is a fix or internal work.
-// The release reads it to set the version (scripts/next-version.mjs); the gate check fails a pull request without one.
+// The release reads it to set the version (Shipsheet); the gate check fails a pull request without one.
 // A feature also carries its note, in lines of the same body so the release finds it by pull request:
 //   Title: <2 to 6 words on what the user can now do>
 //   Note: <one sentence on what the user can now do>
 //   Picture: <a drawn .svg of it, no motion: a path committed under .github/notes/ or a link>
-// (docs/design/illustrations.md). No motion, still or walkthrough is asked for; a "Steps:" line in a body is ignored. The note check (scripts/note-check.mjs) then draws the
+// (docs/design/illustrations.md). No motion, still or walkthrough is asked for; a "Steps:" line in a body is ignored. Shipsheet's check then draws the
 // note on the What's new page and holds it to the guide's checks.
 // The gate check fails a feature without them, or with a title or note that breaks the checked rules of
 // docs/plain-writing.md (scripts/plain-note.mjs), such as a title the notes feed already holds. A feature only a developer
@@ -19,7 +19,7 @@ import { noteFaults, titleFaults } from './plain-note.mjs';
 export const KINDS = ['feature', 'fix'];
 export const STILL = /\.(png|jpe?g|webp)$/i;
 export const PICTURE = /\.svg$/i;
-// The id of the outcome a feature's note waits for ("Outcome: <id>"), a tracker key such as T-12 (scripts/release-notes.mjs).
+// The id of the outcome a feature's note waits for ("Outcome: <id>"), a tracker key such as T-12 (scripts/release-tags.mjs).
 export const OUTCOME = /^[A-Z][A-Z0-9]*-\d+$/;
 
 // 'feature', 'fix', or null when the body names none or both.
