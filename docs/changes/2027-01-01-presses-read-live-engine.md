@@ -1,0 +1,1 @@
+`questions check presses` reads the live engine's press records (`GET /api/presses`) when the engine's address and token are set in the environment, so a machine that holds only an old copy of the store no longer prints 0 from it.

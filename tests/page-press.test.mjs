@@ -250,3 +250,18 @@ test('a press made after the engine stopped the page server counts as a stopped-
   await plantedPress(w, { drive: async () => {}, stopServer: async () => {}, pressStopped: async a => { seen.push(a.stoppedFirst); } });
   assert.deepEqual(seen, [true]);
 });
+
+test('GET /api/presses gives the count, the missing cases and the rows of the live press records', async () => {
+  const { db } = world();
+  const { srv, port } = await serve(db);
+  try {
+    const none = await call(port, 'GET', '/api/presses');
+    assert.equal(none.status, 200);
+    assert.equal(none.body.count, 0);
+    assert.match(none.body.missing[0], /no press is recorded/);
+    await call(port, 'POST', '/api/questions/A/1/press', { place: 'needs' });
+    const one = await call(port, 'GET', '/api/presses');
+    assert.equal(one.body.rows.length, 1);
+    assert.deepEqual(one.body, JSON.parse(JSON.stringify(pressReport(db))));
+  } finally { srv.close(); }
+});

@@ -112,6 +112,8 @@ outcome-factory questions check presses [--why] [--config <file>]
 
 Each press of Open page has a start record and an end record (`POST /api/questions/:ticket/:round/press`, `POST /api/presses/:id/end`, [api](../api.md)). `questions check presses` prints one number: the newest presses in a row that loaded. The goal is a number that only grows.
 
+When `OF_ENGINE_ADDRESS` and `OF_ENGINE_TOKEN` are set, the command reads the live engine's report (`GET /api/presses`); when they are not, or the engine does not answer, it reads the store named by the config on its own machine.
+
 | Press | Effect |
 | --- | --- |
 | Loaded | Adds 1. |

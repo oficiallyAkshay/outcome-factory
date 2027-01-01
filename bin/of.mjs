@@ -1347,6 +1347,14 @@ const commands = {
       // `questions check chat-opens|pages`: one number and nothing else; --why adds one line for each missing case and each failed record. An unreadable store, or no Chrome for `pages`, exits 1.
       // `questions check chat-opens`: one number and nothing else; --why adds one line for each missing case and each failed press. An unreadable store exits 1.
       if (what === 'presses') {
+        // With the engine's address and token in the environment (a machine that holds no live store), the live engine gives the report.
+        if (process.env.OF_ENGINE_ADDRESS && process.env.OF_ENGINE_TOKEN) {
+          try {
+            const res = await fetch(`${process.env.OF_ENGINE_ADDRESS.replace(/\/$/, '')}/api/presses`, { headers: { authorization: `Bearer ${process.env.OF_ENGINE_TOKEN}` }, signal: AbortSignal.timeout(20_000) });
+            const r = res.ok ? await res.json() : null;
+            if (r && Number.isFinite(r.count) && Array.isArray(r.missing) && Array.isArray(r.rows)) { console.log(o.why ? [r.count, ...r.missing.map(m => `missing: ${m}`), ...r.rows.slice(0, 30)].join('\n') : r.count); return; }
+          } catch { /* the engine does not answer: the store on this machine is read below */ }
+        }
         try {
           // Run from a folder with no config (a board worktree), it reads the board's own config folder.
           const file = !existsSync(resolve(o.config)) && o.config === 'outcome-factory.json' && existsSync(join(homedir(), '.outcome-factory', 'config', o.config)) ? join(homedir(), '.outcome-factory', 'config', o.config) : o.config;
