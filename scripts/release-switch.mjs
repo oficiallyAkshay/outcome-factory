@@ -40,20 +40,32 @@ export function packFeed(feed, repo) {
   return { feed: { entries }, pictures };
 }
 
-// A picture link that names a raw file of this repository (raw.githubusercontent.com/<repo>/<ref>/<path>) answers 404 once it is
-// not on a public branch: each one becomes the asset link of its own release, and the file is read from <ref> to upload.
-// Returns { feed, uploads: [{ ref, path, tag, name }] }; a link that is no raw file of this repository stays as it is.
-export function assetizeFeed(feed, repo) {
-  const uploads = [], raw = `https://raw.githubusercontent.com/${repo}/`.toLowerCase();
+// A picture link that names a raw file of this repository or of its app repository (raw.githubusercontent.com/<repo>[-web]/<ref>/<path>)
+// breaks when the file moves: each one becomes the asset link of its own release. Returns { feed, uploads: [{ src, ref, path, tag, name }] };
+// a link that is no raw svg file of one of these repositories stays as it is.
+export function assetizeFeed(feed, repo, sources = [repo, `${repo}-web`]) {
+  const uploads = [];
   const entries = feed.entries.map(e => {
-    if (!e.picture || !e.picture.toLowerCase().startsWith(raw)) return e;
-    const [ref, ...parts] = e.picture.slice(raw.length).split('/'), path = decodeURIComponent(parts.join('/'));
+    const pic = e.picture && sources.find(r => e.picture.toLowerCase().startsWith(`https://raw.githubusercontent.com/${r}/`.toLowerCase()));
+    if (!pic) return e;
+    const [ref, ...parts] = e.picture.slice(`https://raw.githubusercontent.com/${pic}/`.length).split('/'), path = decodeURIComponent(parts.join('/'));
     if (!ref || !path.endsWith('.svg')) return e;
     const tag = `v${e.version}`, name = `note-${e.version}-${basename(path).replace(/[^\w.-]/g, '-')}`;
-    uploads.push({ ref, path, tag, name });
+    uploads.push({ src: pic, ref, path, tag, name });
     return { ...e, picture: `https://github.com/${repo}/releases/download/${tag}/${name}` };
   });
   return { feed: { ...feed, entries }, uploads };
+}
+
+// The file of a picture, read from the commit that holds it, never only from the tag of the note's own version (that tag can come
+// before the commit that adds the picture). Own repository: the named ref, then the checkout (the release commit), then the API.
+// Another repository: the API at the named ref. `readers` lets a test replay each case with no network.
+export function readPicture(u, repo, readers) {
+  const tries = [];
+  if (u.src.toLowerCase() === repo.toLowerCase()) tries.push(() => readers.git(u.ref, u.path), () => readers.git('HEAD', u.path));
+  tries.push(() => readers.api(u.src, u.ref, u.path));
+  for (const t of tries) { try { const svg = t(); if (svg && /<svg[\s/>]/i.test(svg.slice(0, 4096))) return svg; } catch { /* the next place */ } }
+  throw new Error(`the picture ${u.path} of ${u.src} at ${u.ref} was found nowhere`);
 }
 
 const gh = a => execFileSync('gh', a, { encoding: 'utf8', maxBuffer: 64 << 20 });
@@ -95,7 +107,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const dir = mkdtempSync(join(tmpdir(), 'pics-'));
     for (const u of uploads) {
       const f = join(dir, u.name);
-      writeFileSync(f, execFileSync('git', ['show', `${u.ref}:${u.path}`], { encoding: 'utf8', maxBuffer: 16 << 20 }));
+      writeFileSync(f, readPicture(u, repo, {
+        git: (ref, path) => execFileSync('git', ['show', `${ref}:${path}`], { encoding: 'utf8', maxBuffer: 16 << 20, stdio: ['ignore', 'pipe', 'ignore'] }),
+        api: (src, ref, path) => execFileSync('gh', ['api', '-H', 'Accept: application/vnd.github.raw', `repos/${src}/contents/${path.split('/').map(encodeURIComponent).join('/')}?ref=${encodeURIComponent(ref)}`], { encoding: 'utf8', maxBuffer: 16 << 20, stdio: ['ignore', 'pipe', 'ignore'] }),
+      }));
       gh(['release', 'upload', u.tag, f, '--repo', repo, '--clobber']);
     }
     writeFileSync('notes.json', `${JSON.stringify(feed, null, 1)}\n`);
