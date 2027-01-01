@@ -28,6 +28,7 @@ import { setBlockers } from './old-links.mjs';
 import { layoutOf, listed, ranked, modeOf, nameOf, MODES } from './lanes.mjs';
 import { layoutSaver } from './layout.mjs';
 import { limitSaver } from './limit-save.mjs';
+import { answerSaver } from './answer-save.mjs';
 import { retryRefused } from './refused-call.mjs';
 import { createHooks, trackerHealth, readRaw, readBytes } from './intake.mjs';
 import { attach as attachFile, MAX_BYTES as ATTACH_BYTES } from './attachments.mjs';
@@ -805,6 +806,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
   // One layout item written or taken away; only an accepted write sends `layout` on the stream (a refusal throws first).
   const layouts = layoutSaver(db, { log });
   const limits_ = limitSaver(db, { log });
+  const answers_ = answerSaver(db, { log });
   const writeLayout = ({ id, kind, item }, value) => {
     const out = { stream: streamOf(id), ...layouts.write(id, kind, item, value) };
     watcher.layout(id);
@@ -1451,13 +1453,21 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       // One event per round, whose answer the controller writes when it reads it: the same answer again is a replay, another is a 409, never dropped.
       const ev = { key: `ui:answer:${params.id}:${round}`, source: 'ui', type: 'answer', ticket: params.id, payload: { round, choice, text, ...(by === 'owner' ? { by } : {}), ...(via === 'command' ? { via } : {}), ...(typeof card === 'string' ? { card } : {}), ...(Array.isArray(kept) ? { kept: kept.filter(n => typeof n === 'string').slice(0, 50) } : {}) } };
       const a = db.entries(params.id, 'answer').find(e => e.round === round);
-      const stored = a?.body ?? (db.addEvent(ev) ? null : db.event(ev.key).payload);
       const read = () => { for (const d of documentsOf(q.body)) markRead(db, params.id, d); }; // his answer is a read of what the question held (owner only: ownerOnly above)
-      if (!stored) { read(); return json(res, 201, { round, added: true }); }
+      // A write the lock of a job holds is queued and confirmed at once (src/answer-save.mjs); the same round sent again meets the queued answer.
+      const queued = answers_.waiting(ev.key);
+      let stored = a?.body ?? queued ?? null;
+      if (!stored) {
+        let first = null;
+        const landed = answers_.run(ev.key, ev.payload, () => { first = db.addEvent(ev) ? null : db.event(ev.key).payload; });
+        if (!landed) { answers_.run(`${ev.key}:read`, null, read); return json(res, 201, { round, added: true, queued: true }); }
+        if (!first) { answers_.run(`${ev.key}:read`, null, read); return json(res, 201, { round, added: true }); }
+        stored = first;
+      }
       const shown = { choice: stored.choice ?? null, text: stored.text ?? '' };
       if (shown.choice !== choice || shown.text !== text) throw httpError(409, 'the round already has a different answer', { code: 'answer_conflict', details: { round, answer: shown } });
-      read();
-      json(res, 200, { round, added: false, answer: { ...shown, at: a?.at ?? db.event(ev.key).at } });
+      answers_.run(`${ev.key}:read`, null, read);
+      json(res, 200, { round, added: false, answer: { ...shown, at: a?.at ?? (queued ? null : db.event(ev.key).at) } });
     } },
     // The app reports that the owner closed the card of a document after he opened its text: { round, name }. That version is read.
     { method: 'POST', path: '/api/tickets/:id/files/read', handler: async ({ params, req, res }) => {
@@ -2268,7 +2278,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
   server.configure = next => { order = next.laneOrder ?? []; L = layout(next.lanes ?? [], next.machineSlots ?? next.slots, next.pools ?? [], next.sideJobs, order); machine.configure(next.meters, next.guard); syncEngine(); watcher.config(); };
   server.routes = [...routes.map(({ method, path }) => ({ method, path })), ...hooks.names.map(n => ({ method: 'POST', path: `/hooks/${n}` }))];
   const close = server.close.bind(server);
-  server.close = cb => { closing = true; clearInterval(npmWatch); commandRun?.stopTick?.(); watcher.close(); previews.stopAll(); return close(cb); };
+  server.close = cb => { closing = true; answers_.drain(); clearInterval(npmWatch); commandRun?.stopTick?.(); watcher.close(); previews.stopAll(); return close(cb); };
   // What a proxy's rules say of one request, for a thread that answers from its own copy (src/front-ticket.mjs): the refusal (null when it passes)
   // and the origin to name in the answer, as the handler above decides them.
   server.warmList = () => { placedAll(); }; // the reader builds the whole list on its own clock too (src/front-ticket.mjs)
