@@ -212,7 +212,7 @@ export function createCheckouts({ root, env = process.env, exec = run, stateDir 
 					const { saved, unsaved, ...result } = await pushLeft(job, keys);
 					const note = [failed, result.note].filter(Boolean).join('; ');
 					const why = [failed, left, unsaved, result.pushRefused && result.note].filter(Boolean).join('; ');
-					return { ...result, ...(note ? { note } : {}), ...(why ? { saved: null, unsaved: why } : saved ? { saved } : { saved: null, nothing: true }) };
+					return { ...result, ...(note ? { note } : {}), ...(why ? { saved: null, unsaved: why } : saved ? { saved, pushed: [branch] } : { saved: null, nothing: true }) };
 				} finally {
 					await locked(key, async () => { await pin(clone, url); await remove(clone, dir, hookDir); });
 					live.delete(jobId);

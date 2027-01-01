@@ -27,7 +27,7 @@
 // Every route but /health and /version needs the bearer token. Every refusal is { ok: false, error }.
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import fs from 'node:fs';
-import { sendRecords } from './records.mjs';
+import { sendRecords, notePushed, linesOf } from './records.mjs';
 import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
@@ -586,6 +586,7 @@ export function createService({ config, token, checkouts, keys, command: baseCom
 				// Commits that did not reach origin are lost with the checkout: the job then reads as failed, never as done.
 				if (done?.pushRefused && out.body.exitCode === 0) out.body.exitCode = 1;
 				if (done?.patch) out.body.patch = done.patch;
+				notePushed(env.POOLSHARK_STATE_DIR ?? '/var/lib/poolshark', job.caller, done?.pushed);
 				Object.assign(out.body, keptOf(done?.unsaved ? { ...done, unsaved: redact(done.unsaved, job.secrets).slice(0, 600) } : done));
 			}
 			// A stopped job with no checkout had nothing to save.
@@ -807,6 +808,8 @@ export function createService({ config, token, checkouts, keys, command: baseCom
 		const version = Number(req.headers['x-protocol-version'] ?? PROTOCOL_VERSION);
 		if (version !== PROTOCOL_VERSION) return send(refuse(426, `this service serves protocol ${PROTOCOL_VERSION}`));
 		if (get && route === '/repos') return send({ status: 200, body: { repos: Object.keys(repos) } });
+		// The engine reads a cell's Pool Shark job records here before it removes the cell (bearer token checked above).
+		if (get && route === '/poolshark/records') return send({ status: 200, body: { records: linesOf(env.POOLSHARK_STATE_DIR ?? '/var/lib/poolshark', 'railway', env.RAILWAY_SERVICE_ID ?? 'cell') } });
 		if (get && route === '/sheet') {
 			let body = await sheet();
 			if (body && pins) body = { ...body, config: pins.sheet() };

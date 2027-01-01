@@ -1,0 +1,1 @@
+Before the engine removes a Railway cell, it reads the cell's Pool Shark job records from the cell's `/poolshark/records` route (with `CELL_TOKEN`) and posts them to the receiver on its own machine under the cell id, place railway; each record now carries `pushed`, the branches that job pushed. A failed read is logged with the cell id and never keeps the cell.

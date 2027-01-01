@@ -32,6 +32,7 @@ import { branchFor } from '../adapters/agent/worktree.mjs';
 import { mask, scrub, secretReaderOf, onLimit, onConnectFault, connectFaults } from './secrets.mjs';
 import { useVaults } from './sign-in-live.mjs';
 import { railwayCells } from '../adapters/agent/railway.mjs';
+import { cellRescue } from '../adapters/agent/cell-records.mjs';
 import { runTree } from '../adapters/exec.mjs';
 import { restoreLookClocks } from './watch.mjs';
 import { mergeCauses } from './cause.mjs';
@@ -132,7 +133,7 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts, kernel, job
     npmMachines: async () => [await localMachine(npmCli())],
     // adapters.agent.burst is checked here, at start: a bad value stops the start and names its field (src/burst.mjs).
     // With burst.railway, the burst's cells are Railway instances (adapters/agent/railway.mjs); the token is read from the vault.
-    agent: Object.assign(a.repos ? routedAgent(repoMap, agentCfg, { browserDeps, stateDir }) : cliAgent(agentCfg, { address: a.github?.repo, browserDeps, stateDir }), { burst }, burst?.railway && { cells: railwayCells({ settings: burst.railway, finish: a.agent?.remoteSlots?.railwayOnly ?? [], vaults: a.agent?.secretVaults ?? [], reader: secretReaderOf({ connect: a.agent?.connect, run: runTree, by: 'railway-token' }), paceMs: 30_000, log: t => console.log(t) }) }),
+    agent: Object.assign(a.repos ? routedAgent(repoMap, agentCfg, { browserDeps, stateDir }) : cliAgent(agentCfg, { address: a.github?.repo, browserDeps, stateDir }), { burst }, burst?.railway && { cells: railwayCells({ settings: burst.railway, finish: a.agent?.remoteSlots?.railwayOnly ?? [], vaults: a.agent?.secretVaults ?? [], reader: secretReaderOf({ connect: a.agent?.connect, run: runTree, by: 'railway-token' }), paceMs: 30_000, rescue: cellRescue(a.agent?.burst, a.agent?.secretVaults ?? [], secretReaderOf({ connect: a.agent?.connect, run: runTree, by: 'railway-token' }), t => console.log(t)), log: t => console.log(t) }) }),
     // A ticket names its repository (repos.<name>): its GitHub adapter and its agent's worktrees follow it.
     githubs: a.repos ? Object.values(a.repos).map(r => gh(r.github, r.path, r.requiredCheck, a.github?.minuteCost, lim, { ...where, deploy: r.deploy, releaseWorkflow: r.releaseWorkflow, directPaths: r.directPaths, ownRootBranches: r.ownRootBranches })) : null,
     githubFor: a.repos ? ((t, run) => { const r = repoOf(repoMap, t?.repo); if (!r) throw new Error(`ticket ${t?.id} has no known repo (${t?.repo ?? 'none'})`); return gh(run && db ? pullHome(r, db.prOpened(run)) : r.github, r.path, r.requiredCheck, a.github?.minuteCost, lim, { ...where, deploy: r.deploy, releaseWorkflow: r.releaseWorkflow, directPaths: r.directPaths, ownRootBranches: r.ownRootBranches }); }) : null,
