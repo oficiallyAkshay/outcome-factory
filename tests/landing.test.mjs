@@ -645,3 +645,15 @@ test('a pull request closed without merging, whose replacement the agent could n
   for (let i = 0; i < 3 && r.state === 'waiting'; i++) { w.later(15 * 60_000); r = await w.job(SHIPPED); }
   assert.equal(r.state, 'done', JSON.stringify(r));
 });
+
+test('a pull request the ticket asked to close unmerged is not sent back when the run says it changed nothing', async () => {
+  const w = world({ prs: { 13: PR({ state: 'closed', head: 'h1' }) } });
+  w.db.startRun({ id: 'r1', ticket: 'A-1', job: 'build', runbook: SHIPPED });
+  w.db.setPr('r1', 13);
+  const base = { db: w.db, run: 'r1', ticket: w.db.ticket('A-1'), outputs: {}, step: {}, adapters: w.adapters };
+  assert.equal((await landingState(base)).on, 'closed', 'with no such word the closed pull request is still sent back');
+  const s = await landingState({ ...base, claims: true });
+  assert.equal(s.on, 'nothing');
+  const { landingFault } = await import('../src/landing.mjs');
+  assert.match(landingFault({ on: 'closed', pr: 13, branch: 'b', p: {} }, { text: 'T' }).sendBack, /"noChange": true/);
+});
