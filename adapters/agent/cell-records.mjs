@@ -27,6 +27,26 @@ export function recordsRescue({ cellToken, engineToken, fetchFn = fetch, receive
 	};
 }
 
+// After Railway confirms a cell is gone, its removal is recorded beside its job records: one line, event 'removed', the cell id, why and when.
+// A fault is logged with the cell id and never holds anything. Returns { sent } or { sent: false, why }; never throws.
+export function removalRecord({ engineToken, fetchFn = fetch, receiver = LOCAL_RECEIVER, say = () => {} }) {
+	return async (cell, at = Date.now()) => {
+		let et = null;
+		try {
+			et = await engineToken();
+			if (!et) throw new Error('a token is not set');
+			const line = JSON.stringify({ event: 'removed', cell: cell.id, why: cell.why ?? null, removedAt: at, place: 'railway', machine: cell.id });
+			const post = await fetchFn(`${receiver.replace(/\/$/, '')}/poolshark/records/railway/${encodeURIComponent(cell.id)}`, { method: 'POST', headers: { authorization: `Bearer ${et}`, 'content-type': 'text/plain' }, body: `${line}\n`, signal: AbortSignal.timeout(30_000) });
+			if (!post.ok) throw new Error(`the receiver answered ${post.status}`);
+			return { sent: true };
+		} catch (e) {
+			const why = firstLine(e, [et]);
+			say(`removal of cell ${cell?.id} not recorded: ${why}`);
+			return { sent: false, why };
+		}
+	};
+}
+
 // The engine's own wiring: the cell token as the job calls read it (adapters/agent/remote.mjs cellRunner) and this engine's owner token.
 import { cellRunner } from './remote.mjs';
 import { ownerToken } from '../../src/claim.mjs';
@@ -34,3 +54,4 @@ export function cellRescue(burst, vaults, reader, say) {
 	const runner = cellRunner({ burst, vaults, reader });
 	return recordsRescue({ cellToken: async () => (await runner({ cmd: [] }, null)).env?.CELL_TOKEN, engineToken: async () => ownerToken(), say });
 }
+export function cellRemoval(say) { return removalRecord({ engineToken: async () => ownerToken(), say }); }

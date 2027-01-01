@@ -41,7 +41,7 @@ export function linesOf(stateDir, place, machine) {
 	try { files = fs.readdirSync(stateDir).filter(f => /^runs-.*\.jsonl$/.test(f)); } catch { /* no records yet */ }
 	const out = [];
 	for (const f of files) for (const l of fs.readFileSync(path.join(stateDir, f), 'utf8').split('\n')) {
-		try { const d = JSON.parse(l); if (d && typeof d.caller === 'string') out.push(JSON.stringify({ ...d, pushed: pushed.get(d.caller) ?? [], place, machine })); } catch { /* not a record */ }
+		try { const d = JSON.parse(l); if (d && typeof d.caller === 'string') out.push(JSON.stringify({ ...d, cost: d.cost ?? d.cost_usd ?? d.costUsd ?? null, pushed: pushed.get(d.caller) ?? [], place, machine })); } catch { /* not a record */ }
 	}
 	return out.join('\n');
 }
