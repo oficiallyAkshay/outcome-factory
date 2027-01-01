@@ -512,7 +512,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
         if (req.method === 'GET' && owner && HELD_TICKET.test(p) && !proxied && !req.headers.origin && slots.some(x => x.up)) {
           if (ticketRead.size < MAX_HELD_TICKETS || ticketRead.has(req.url)) ticketRead.set(req.url, Date.now());
           const h = heldTickets.get(req.url), age = h ? Date.now() - h.at : Infinity;
-          if (h && (age <= TICKET_HOLD_MS || age <= QUIET_HOLD_MS || (age <= STALL_HOLD_MS && (unanswered.has(req.url) || readerHeld(p)))) && h.change >= fenceOf(p) && !RUNNING_PREVIEW.test(h.body.toString())) {
+          if (h && (age <= TICKET_HOLD_MS || age <= QUIET_HOLD_MS || (age <= STALL_HOLD_MS && (unanswered.has(req.url) || readerHeld(p)))) && (h.change >= fenceOf(p) || readerHeld(p) || unanswered.has(req.url)) && !RUNNING_PREVIEW.test(h.body.toString())) {
             if (age > SUM_FRESH_MS) refreshSum(req.url, p);
             res.writeHead(200, { ...h.headers, 'content-length': h.body.length, 'x-answered-by': 'front', 'x-read-by': 'reader', 'x-sum-stale': '1', ...awayHeaders() });
             return void res.end(h.body);
@@ -523,8 +523,8 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
         if (req.method === 'GET' && owner && !proxied && !req.headers.origin && slots.some(x => x.up) && SUM_ROUTES.test(req.url)) {
           if (sumRead.size < MAX_SUMS || sumRead.has(req.url)) sumRead.set(req.url, Date.now());
           const e = sumKept.get(req.url), age = e ? Date.now() - e.at : Infinity;
-          const stalled = unanswered.has(req.url) && age <= STALL_HOLD_MS; // the reader has not answered the ask for a newer copy: this copy is the best there is
-          if (e && (age <= (TIMED_SUM.test(req.url) ? METER_QUIET_MS : QUIET_HOLD_MS) || stalled) && (TIMED_SUM.test(req.url) || e.change >= ownSaved || age <= SUM_BEHIND_MS) && (!CONFIG_READ.test(req.url) || age <= SUM_BEHIND_MS || stalled)) { // the settings also move with a pause the engine itself begins: a copy is sent only while it is that young, or while the reader is held // a meter moves with the clock, not with a change of the board
+          const stalled = (unanswered.has(req.url) || readerHeld(p)) && age <= STALL_HOLD_MS; // the reader has not answered the ask for a newer copy, or is held by a pass: this copy is the best there is, also when the window saved after it (the 15 s hold waited 1 s live)
+          if (e && (age <= (TIMED_SUM.test(req.url) ? METER_QUIET_MS : QUIET_HOLD_MS) || stalled) && (TIMED_SUM.test(req.url) || e.change >= ownSaved || age <= SUM_BEHIND_MS || stalled) && (!CONFIG_READ.test(req.url) || age <= SUM_BEHIND_MS || stalled)) { // the settings also move with a pause the engine itself begins: a copy is sent only while it is that young, or while the reader is held // a meter moves with the clock, not with a change of the board
             if (age > SUM_FRESH_MS || e.change < saved) refreshSum(req.url, p);
             res.writeHead(200, { ...e.headers, 'content-length': e.body.length, 'x-answered-by': 'front', 'x-read-by': 'reader', 'x-sum-stale': '1', ...awayHeaders() }); // a copy from memory may be older than the board: it is marked, as the reader marks its own
             return void res.end(e.body);
@@ -545,7 +545,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
         }
         if (req.method === 'GET' && owner && !proxied && !req.headers.origin && p === '/api/tickets' && !kept.has(req.url) && !down() && slots.some(x => x.up)) {
           const l = heldList(req.url);
-          if (l && (l.age <= LIST_HOLD_MS || readerHeld(p) || slots[2].busy > 0 || slots[2].building)) { if (l.age > SUM_FRESH_MS) refreshSum(req.url, p); return void sendHeld(res, l.e); }
+          if (l && (l.age <= QUIET_HOLD_MS || readerHeld(p) || slots[2].busy > 0 || slots[2].building)) { if (l.age > SUM_FRESH_MS) refreshSum(req.url, p); return void sendHeld(res, l.e); }
         }
         if (req.method === 'GET' && owner && !proxied && !req.headers.origin && p === '/api/tickets' && !kept.has(req.url) && !down() && slots.some(x => x.up)) return void viaReader(req, res, () => keptRead(req, res, req.url, false), 'reader', false, (body, h, at) => { keepSum(req.url, body, h, at); if (!kept.has(req.url)) keepRead(req.url, req.url, h, body); });
         if (req.method === 'GET' && owner && !proxied && (KEPT.test(p) || one)) return void keptRead(req, res, req.url, one);
