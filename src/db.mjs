@@ -264,11 +264,12 @@ function addExtras(db) {
   db.exec(`CREATE TABLE IF NOT EXISTS outbound_log (id INTEGER PRIMARY KEY AUTOINCREMENT, call TEXT NOT NULL, target TEXT NOT NULL, signIn TEXT NOT NULL DEFAULT 'login',
     event TEXT NOT NULL CHECK (event IN ('refused','good','allowed','planted')), answer TEXT, why TEXT, at INTEGER NOT NULL)`);
   db.exec('CREATE INDEX IF NOT EXISTS outbound_log_call ON outbound_log (call, target, id)');
-  // A proof check (src/proof-read.mjs) runs beside its outcome's own run: one open run per ticket counts every job but it, and a
-  // ticket has at most one open proof check.
+  // A proof check (src/proof-read.mjs) and a waiting run (src/waiting.mjs) run beside their outcome's own run: one open run per ticket
+  // counts every job but them, and a ticket has at most one open run of each.
   const one = db.prepare(`SELECT sql FROM sqlite_master WHERE type='index' AND name='runs_one_open'`).get()?.sql ?? '';
-  if (!one.includes('proof-check')) db.exec(`DROP INDEX IF EXISTS runs_one_open; CREATE UNIQUE INDEX runs_one_open ON runs(ticket) WHERE state IN (${OPEN}) AND job IS NOT 'proof-check'`);
+  if (!one.includes("NOT IN ('proof-check', 'waiting')")) db.exec(`DROP INDEX IF EXISTS runs_one_open; CREATE UNIQUE INDEX runs_one_open ON runs(ticket) WHERE state IN (${OPEN}) AND coalesce(job, '') NOT IN ('proof-check', 'waiting')`);
   db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS runs_one_check ON runs(ticket) WHERE state IN (${OPEN}) AND job = 'proof-check'`);
+  db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS runs_one_waiting ON runs(ticket) WHERE state IN (${OPEN}) AND job = 'waiting'`);
   // The display layout of each work stream's graph (src/layout.mjs): one row per card, frame or note; the last write of a row wins.
   db.exec(`CREATE TABLE IF NOT EXISTS layout (stream TEXT NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('cards','frames','notes')), id TEXT NOT NULL,
     body TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (stream, kind, id))`);
@@ -2213,7 +2214,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     },
     // When the last run of each ticket ended, a proof check's own run left out (it wakes no proof): Map ticket -> ms, one read for each
     // change of the runs (src/proof-schedule.mjs heard). Shared: a reader does not change it.
-    lastEnds: () => memo('lastEnds', ['runs'], () => new Map(st(`SELECT ticket, max(coalesce(ended,0)) at FROM runs WHERE state IN (${marks(ENDED_RUN)}) AND job<>'proof-check' GROUP BY ticket`)
+    lastEnds: () => memo('lastEnds', ['runs'], () => new Map(st(`SELECT ticket, max(coalesce(ended,0)) at FROM runs WHERE state IN (${marks(ENDED_RUN)}) AND job NOT IN ('proof-check','waiting') GROUP BY ticket`)
       .all(...ENDED_RUN).map(r => [r.ticket, r.at]))),
     doneRuns: limit => st(`SELECT * FROM runs WHERE state='done' AND ended IS NOT NULL ORDER BY ended DESC, rowid DESC LIMIT ?`).all(limit),
     runsEndedAfter: (since, seen, max) => st(`SELECT r.id, r.rowid rid, r.job, r.state, r.ended, t.id ticket, t.title FROM runs r LEFT JOIN tickets t ON t.id=r.ticket

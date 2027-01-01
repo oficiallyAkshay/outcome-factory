@@ -5,7 +5,7 @@ export const FROM_DATABASE = [
   '/api/version', '/api/update', '/api/tickets', '/api/tickets/:id', '/api/tickets/:id/lines/:line/proof',
   '/api/tickets/:id/why', '/api/questions', '/api/not-now', '/api/blobs/:hash', '/api/questions/:ticket/chat', '/api/chats/contracts', '/api/chats/:kind/:id', '/api/questions/:ticket/:round/page', '/api/questions/:ticket/:round/preview',
   '/api/runs', '/api/runs/:id', '/api/lanes', '/api/push', '/api/streams/:id/layout', '/api/next', '/api/stats', '/api/throughput',
-  '/api/meters', '/api/cells', '/api/stream', '/api/lessons', '/api/config', '/api/config/slots', '/api/config/models', '/api/outcomes/:id/lines', '/api/metrics',
+  '/api/meters', '/api/cells', '/api/stream', '/api/lessons', '/api/config', '/api/config/slots', '/api/config/models', '/api/outcomes/:id/lines', '/api/metrics', '/api/waiting',
 ];
 
 export const WITH_ENGINE = {

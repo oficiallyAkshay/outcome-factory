@@ -38,6 +38,7 @@ import { fileFollowUp } from './follow-up.mjs';
 import { closeOutcome, capDecision, reviewRounds, lineReviewKey, tickMet, REVIEW_ROUNDS } from './outcomes.mjs';
 import { reportData, saveAgentReport } from './report.mjs';
 import { readDue, countProofs, readContext, PROOF_SENDS } from './proof-read.mjs';
+import { factsStep, saveStep } from './waiting.mjs';
 import { explainRed } from './proof-why.mjs';
 import { servedPage, pageLive } from './page-source.mjs';
 import { proveLines, lineStates } from './proof-watch.mjs';
@@ -350,6 +351,9 @@ export function builtins(adapters, rules = {}) {
     // The done report of a closed outcome (src/report.mjs): its board data, then the agent's report checked and saved.
     'report.data': reads(({ db, ticket }) => reportData(db, ticket)),
     'report.save': data(ctx => saveAgentReport(ctx.db, ctx)),
+    // What each proof line that is not met waits on (src/waiting.mjs): the facts of the outcome's lines, then the answer checked and kept.
+    'waiting.facts': reads(({ db, ticket }) => factsStep(db, ticket, { repoInfo: rules.repoInfo ?? {}, parentJob: adapters.tracker?.parentJob ?? 'review' })),
+    'waiting.save': data(({ db, run, ticket, outputs }) => saveStep(db, run, ticket, outputs, { repoInfo: rules.repoInfo ?? {} })),
     // The proof check of an outcome's due proofs (src/proof-read.mjs): the due proofs, whether one is left to read, then the count.
     'proofs.due': ({ db, ticket }) => readDue(db, ticket, { ctx: readContext(adapters) }),
     'proofs.any': data(({ outputs }) => (outputs.due?.proofs?.length ?? 0) > 0),
