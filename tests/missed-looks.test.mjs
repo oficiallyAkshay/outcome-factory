@@ -10,6 +10,7 @@ import { missedLooks } from '../src/watch.mjs';
 import { explainer } from '../src/router.mjs';
 import { layoutOf } from '../src/lanes.mjs';
 import { clock as said } from '../src/time.mjs';
+import { GAP_WAIT } from '../src/gap-lines.mjs';
 
 const REVIEW = { id: 'review', steps: [
   { id: 'children', kind: 'code', run: 'outcome.children' },
@@ -19,7 +20,9 @@ const LANES = [{ id: 'l', catchAll: true, slots: 2 }];
 const MIN = 60_000, T0 = Date.UTC(2026, 11, 10, 12);
 const SINCE = Date.UTC(2026, 11, 10, 12), LAST = said(SINCE, { day: true, now: SINCE });
 
-const wait = next => ({ status: 'done', result: 'watching', verdict: 'wait', lines: [{ line: 1, result: 'wait', next, value: '1 of 4', method: 'count the lines by state' }] });
+// One loop: the line has its own proof (src/line-proof.mjs), so the review measures nothing; its entry gives only `look`, the
+// minutes to its own next look (src/watch.mjs lookClock). That look clock is the watch these alarms guard.
+const wait = next => ({ status: 'done', result: 'watching', verdict: 'wait', lines: [{ line: 1, result: 'wait', look: next }] });
 
 // A watcher on a clock the test moves; `look` gives each look's answer (or throws), and a new controller is a new engine start.
 function install({ tracker = {} } = {}) {
@@ -33,15 +36,19 @@ function install({ tracker = {} } = {}) {
   db.upsertTicket({ id: 'S1', source: 's', parent: 'G', job: 'build', intent: 'closed', repo: 'r', line: 1, title: 'Point the watch at G-7' });
   const questions = () => db.entries('G', 'question');
   const pass = async (c, n = 4) => { for (let i = 0; i < n; i++) { await c.tick(); await c.settle(); } };
-  return { db, clock, state, engine, questions, pass };
+  // The first look, then the one look at the finished line GAP_WAIT after its ticket closed (src/gap-lines.mjs): it files, judges no
+  // line and leaves the look clock where the first look set it.
+  const first = async c => { await pass(c); clock.now = T0 + GAP_WAIT; await pass(c); };
+  return { db, clock, state, engine, questions, pass, first };
 }
 
 test('a look overdue by more than one interval raises exactly one question naming the watcher and its last look', async () => {
-  const { db, clock, engine, questions, pass } = install();
+  const { db, clock, engine, questions, first } = install();
   const c = engine();
-  await pass(c);
+  await first(c);
   assert.equal(db.lines('G')[0].next, T0 + 60 * MIN, 'the first look set the next one, one interval out');
-  assert.equal(c.nextDue(), 58 * MIN, 'the timer wakes for the next look first, two minutes before its slot');
+  clock.now = T0 + 40 * MIN; // past the first read of the line's own proof (src/proof-schedule.mjs FIRST_AFTER)
+  assert.equal(c.nextDue(), 18 * MIN, 'the timer wakes for the next look, two minutes before its slot');
   clock.now = T0 + 120 * MIN; // the next look is overdue by exactly one interval: no alarm yet
   assert.equal(await missedLooks(db), 0);
   assert.equal(questions().length, 0);
@@ -78,8 +85,8 @@ test('the timer wakes for the alarm and one tick raises it', async () => {
 });
 
 test('at engine start a last look older than two intervals raises the same alarm, and the good look that follows closes it', async () => {
-  const { db, clock, engine, questions, pass } = install();
-  await pass(engine());
+  const { db, clock, engine, questions, pass, first } = install();
+  await first(engine());
   // The engine was down past two intervals; a new controller is the engine starting again.
   clock.now = T0 + 150 * MIN;
   const c = engine();
@@ -90,7 +97,7 @@ test('at engine start a last look older than two intervals raises the same alarm
   assert.equal(q[0].body.missed, T0);
   await c.settle();
   await pass(c);
-  assert.equal(db.runsOf('G').length, 2, 'the look ran with the alarm open');
+  assert.equal(db.runsOf('G').length, 3, 'the look ran with the alarm open (after the first look and the look at the finished line)');
   assert.equal(db.openQuestion('G'), null, 'the good look closed the alarm');
   assert.equal(questions().length, 1);
 });
@@ -142,14 +149,14 @@ test('another question on the watcher replaces an open alarm', async () => {
 // Looks keep a fixed slot (live, 2026-12-17: each gap was the interval plus the look's run time, so the slot drifted and the
 // "at most 4 hours between looks" line failed by seconds): the next look is due one interval after the last look started.
 test('the next look is due exactly one interval after the last look started, whatever its run time', async () => {
-  const { db, clock, state, engine, pass } = install();
+  const { db, clock, state, engine, pass, first } = install();
   const c = engine();
   state.look = () => { clock.now += 65_000; return wait(240); }; // each look runs 65 seconds
-  await pass(c);
+  await first(c);
   assert.equal(db.lines('G')[0].next, T0 + 240 * MIN, 'due 4 hours after the first look started, not after it ended');
   clock.now = T0 + 240 * MIN;
   await pass(c);
-  assert.equal(db.runsOf('G').length, 2, 'the second look ran in its slot');
+  assert.equal(db.runsOf('G').length, 3, 'the second look ran in its slot');
   assert.equal(db.lines('G')[0].next, T0 + 480 * MIN, 'and the slot did not drift');
 });
 
@@ -174,17 +181,18 @@ test('a missed slot posts a missed-look note and runs the look on the first tick
 // a gap was the interval plus the second start's delay): a look may start up to two minutes before its slot, and the next slot counts
 // from that start, so each gap is at most the interval while a start is less than two minutes late.
 test('a look may start two minutes before its slot, so a late start never makes a gap longer than the interval', async () => {
-  const { db, clock, state, engine, pass } = install();
+  const { db, clock, state, engine, pass, first } = install();
   const c = engine();
   state.look = () => wait(240);
-  await pass(c);
-  assert.equal(c.nextDue(), 238 * MIN, 'the timer wakes two minutes before the slot');
+  await first(c);
+  clock.now = T0 + 40 * MIN; // past the first read of the line's own proof
+  assert.equal(c.nextDue(), 198 * MIN, 'the timer wakes two minutes before the slot');
   clock.now = T0 + 238 * MIN - 1;
   await pass(c);
-  assert.equal(db.runsOf('G').length, 1, 'no look sooner than two minutes before its slot');
+  assert.equal(db.runsOf('G').length, 2, 'no look sooner than two minutes before its slot');
   clock.now = T0 + 238 * MIN + 17_000; // the start is 17 seconds late
   await pass(c);
-  const starts = db.runsOf('G').map(r => r.started).sort((a, b) => a - b);
+  const starts = db.runsOf('G').map(r => r.started).sort((a, b) => a - b).filter((_, i) => i !== 1); // the look at the finished line is no slot
   assert.equal(starts.length, 2, 'the second look ran');
   assert.ok(starts[1] - starts[0] <= 240 * MIN, `the gap is at most 4 hours: ${(starts[1] - starts[0]) / 1000} s`);
   assert.equal(db.lines('G')[0].next, starts[1] + 240 * MIN, 'the next slot counts from the start');
@@ -195,17 +203,17 @@ test('a look may start two minutes before its slot, so a late start never makes 
 // look (Linear: the ticket's SLA, which Linear marks breached on the board by itself): the time that look counts as missed.
 test('each look sets the tracker deadline to the time its next look counts as missed, and the end of the watch clears it', async () => {
   const sent = [];
-  const { db, clock, state, engine, pass } = install({ tracker: { deadline: async (id, at) => { sent.push([id, at]); } } });
+  const { db, clock, state, engine, pass, first } = install({ tracker: { deadline: async (id, at) => { sent.push([id, at]); } } });
   db.upsertTicket({ id: 'G', source: 'fake', job: 'review', intent: 'open', title: 'Goal', body: 'Goal\n\n## Done when\n- Outcome G-7 meets all its lines' });
   const c = engine();
-  await pass(c);
+  await first(c);
   assert.deepEqual(sent, [['G', T0 + 120 * MIN]], 'one interval after the next look fell due');
   await pass(c);
   assert.equal(sent.length, 1, 'an unchanged deadline is not sent again');
   clock.now = T0 + 60 * MIN;
   await pass(c);
   assert.deepEqual(sent.at(-1), ['G', T0 + 180 * MIN], 'the good look moved it');
-  state.look = () => ({ status: 'done', result: 'met', verdict: 'met', lines: [{ line: 1, result: 'met', value: '4 of 4', evidence: 'all met' }] });
+  state.look = () => wait(0); // the review ends its own look clock (look: 0); the line's own proof still reads it
   clock.now = T0 + 120 * MIN;
   await pass(c);
   assert.deepEqual(sent.at(-1), ['G', null], 'the watch ended: the deadline is cleared');

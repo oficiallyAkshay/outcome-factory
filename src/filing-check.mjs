@@ -7,6 +7,7 @@ import { doneWhenDetail, CLOSED_STAGE } from './stage.mjs';
 import { crossingAdvice, ringThrough } from './ring.mjs';
 import { sourceText } from './proof-typed.mjs';
 import { clock } from './time.mjs';
+import { isOwnProof } from './line-proof.mjs';
 
 // The ticket the engine files itself for a Done-when line its review found not met (src/steps.mjs): it serves no line of the filing.
 export const ENGINE_LINE_TICKET = /^Make this true: /;
@@ -50,8 +51,9 @@ const sessionTickets = tickets => tickets.filter(c => c.intent !== 'cancelled' &
 // or the filing marks the proof watchOnly (no work of ours can make it true). lines: the outcome's lines [{ line, state?, proof? }].
 // The reason code of a watched line: a line reason, not an API error code (so it is no `code:` literal for the docs check).
 export const WATCHING = 'watching';
+// A line's own proof (src/line-proof.mjs) is no watch: it judges the work filed under the line, so the line still needs its tickets.
 export function watchedLine(l, lines) {
-  if (l.state === 'met' || !l.proof?.source) return false;
+  if (l.state === 'met' || !l.proof?.source || isOwnProof(l.proof)) return false;
   return l.proof.watchOnly === true || lines.every(o => o.line === l.line || o.state === 'met');
 }
 // What a watched line reads on the card and in the API: what it waits for, and its next look (src/proof-schedule.mjs nextCheckOf).
