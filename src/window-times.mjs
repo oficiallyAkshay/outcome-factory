@@ -9,7 +9,7 @@ export const KEEP = { read: 20_000, other: 5_000, failed: 200 }; // the newest r
 export const MAX_BATCH = 1000;
 const FIELDS = ['at', 'kind', 'ms', 'jobs', 'ok', 'what', 'by', 'why', 'answer', 'front'];
 // `why` (a slow row only): what the front's read waited on, so a read over 100 ms names its cause. `front-loop` is a row of its own (what `front-loop`, ms the time the front's one thread gave no turn): while it runs no read of the front is answered or timed.
-export const WAITED_ON = ['reader-busy', 'reader-building', 'reader-fell-back', 'reader-off', 'reader-down', 'not-owner', 'reader-never-up', 'engine', 'front-loop', 'other'];
+export const WAITED_ON = ['reader-busy', 'reader-building', 'reader-fell-back', 'reader-off', 'reader-down', 'not-owner', 'reader-never-up', 'reader-no-thread', 'not-routed', 'engine', 'front-loop', 'other'];
 // `by` (a read row only, never required): the process that answered it, as the front names it in the x-read-by header of the answer.
 // `answer` and `front` (a slow row only): ms the reader thread took to answer, and ms the rest took (the wait for a free reader and the front's own loop), so a slow read shows where its time went.
 export const ANSWERED_BY = ['reader', 'kept', 'engine'];

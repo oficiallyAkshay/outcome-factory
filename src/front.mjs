@@ -448,6 +448,12 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
   };
 
   const pass = (req, res, { onAnswer } = {}) => {
+    // A window read the engine answers with no other cause set says what kept the reader out of it, so a slow row never says only "engine".
+    if (req.method === 'GET' && req.readTrace && !req.readTrace.off && !req.readTrace.down && !req.readTrace.notOwner && !req.readTrace.never && !req.readTrace.fell) {
+      const p = new URL(req.url, 'http://x').pathname;
+      if (!(READER_LISTS.test(p) || SUM_ROUTES.test(req.url) || HELD_TICKET.test(p) || p === '/api/tickets')) req.readTrace.unrouted = true;
+      else if (ticketReader && !slots.some(x => x.up)) req.readTrace.noThread = true;
+    }
     const headers = Object.fromEntries(Object.entries(req.headers).filter(([k]) => !HOP.has(k) && k !== 'x-front-at'));
     const check = req.method === 'POST' && CHECK.test(new URL(req.url, 'http://x').pathname);
     if (check) { req.frontAt = Date.now(); headers['x-front-at'] = String(req.frontAt); }
@@ -559,7 +565,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
           if (!gaveUp && !failedRead) {
             const ms = Date.now() - began, t = req.readTrace, split = t.answerMs === undefined ? {} : { answer: Math.min(ms, t.answerMs), front: Math.max(0, ms - t.answerMs) }; // the split: ms in the reader's answer, ms before and after it in the front
             if (ms > SLOW_READ_MS) {
-              const why = t.off ? 'reader-off' : t.down ? 'reader-down' : t.notOwner ? 'not-owner' : t.never ? 'reader-never-up' : t.fell ? 'reader-fell-back' : t.building ? 'reader-building' : t.busy ? 'reader-busy' : by === 'engine' ? 'engine' : 'other';
+              const why = t.off ? 'reader-off' : t.down ? 'reader-down' : t.notOwner ? 'not-owner' : t.never ? 'reader-never-up' : t.fell ? 'reader-fell-back' : t.noThread ? 'reader-no-thread' : t.unrouted ? 'not-routed' : t.building ? 'reader-building' : t.busy ? 'reader-busy' : by === 'engine' ? 'engine' : 'other';
               if (lostReads.length < MAX_REPORT) lostReads.push({ at: Date.now(), kind: 'slow', ms, ok: true, what: readName(p), ...(['reader', 'kept', 'engine'].includes(by) && { by }), why, ...split });
               slowLogged(readName(p), by ?? 'unknown', why, ms); // the log names the route, the process that answered and the cause, once each 10 s
             } else if (by === 'engine' && FALLBACK_ROUTES.test(p) && lostReads.length < MAX_REPORT) lostReads.push({ at: Date.now(), kind: 'read', ms, ok: true, what: readName(p), by: 'engine' }); // a fast read the engine answered is told too: the engine counts each by route and raises an alarm (src/window-times.mjs)

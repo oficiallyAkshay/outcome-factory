@@ -102,6 +102,9 @@ export function trialGuard({ file, root = '.', own = OWN_FILES, now = Date.now, 
     // The trial's result for the change as its files are now. No checks run is a failure, never a pass.
     record(c, { checks, mismatches, ...detail }) {
       const record = { ...detail, version: versionOf(known(c), root, own), checks, mismatches, result: checks > 0 && mismatches === 0 ? 'passed' : 'failed', at: now() };
+      // A trial a database lock failed found no difference: it neither switches a change off nor takes a passed record away (it once did, so the reader
+      // went off at each update or start that met a held write). The lock is noted and the passed record stands.
+      if (detail.lock && record.result !== 'passed' && peek(c).record?.result === 'passed') { edit(c, e => { e.lockedAt = record.at; }); return { ...peek(c).record, lock: true, kept: true }; }
       edit(c, e => { e.record = JSON.parse(JSON.stringify(record)); if (record.result !== 'passed') e.on = false; });
       return record;
     },
