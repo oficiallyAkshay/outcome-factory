@@ -117,14 +117,16 @@ export function holdReason(db, t, ctx) {
   const gaps = t.job === 'review' && gapLines(db, t, kids, asked).length > 0; // a proof line is not met 10 minutes after its last ticket closed: its review starts now
   // Children a person parked while in progress are named, so an outcome that waits on work held by hand says so (src/hand-park.mjs).
   const hand = n ? kids.filter(k => handParked(db, k) !== null).length : 0;
-  if (n && !gaps && !staleLeft(db, t, kids)) return { code: 'kids', text: `waits for ${n} open child ticket${n === 1 ? '' : 's'}${hand ? `, ${hand === n ? (n === 1 ? 'it' : 'all') : hand} held by hand` : ''}`, n, ...(hand ? { hand } : {}) };
+  // A review that went stale with a line left unfiled runs again at once: past open children and past the watch of its proof lines.
+  const stale = t.job === 'review' && staleLeft(db, t, kids);
+  if (n && !gaps && !stale) return { code: 'kids', text: `waits for ${n} open child ticket${n === 1 ? '' : 's'}${hand ? `, ${hand === n ? (n === 1 ? 'it' : 'all') : hand} held by hand` : ''}`, n, ...(hand ? { hand } : {}) };
   if (ctx ? ctx.billed.has(t.repo ?? '') : billingHold(db, t.repo)) return { code: 'billing', text: 'held: the repository has an open billing question' };
   // The planner's list is the open questions themselves, so it needs no second query; a caller with no list asks once.
   if (asked(t.id)) return { code: 'question', text: 'Waits for your answer' };
   // A watched outcome waits for its next look, a wake event or its date (src/watch.mjs): no slot, no agent until then. A finished child
   // on no line that left a part open starts that look at once (looseLeft).
   const watch = gaps ? null : watchHold(db, t.id, ctx?.watched ? ctx.watched.get(t.id) ?? [] : db.lines(t.id));
-  if (watch && !(t.job === 'review' && looseLeft(db, t, kids))) return { code: 'watch', ...watch };
+  if (watch && !stale && !(t.job === 'review' && looseLeft(db, t, kids))) return { code: 'watch', ...watch };
   // A ticket starts the same job again only when something changed since its last run ended (src/restart-gate.mjs). The start plan
   // (ctx.gate 'plan') asks for it itself when it places the ticket, so it can report a start that something tried: planState.
   const unchanged = ctx?.gate === 'plan' ? null : ctx?.judged && !ctx.judged.has(t.id) ? null : restartHold(db, t, { side: [...OWN_CLOCK] });
@@ -226,7 +228,7 @@ export const gapsOnly = (db, t, kids = db.children(t.id), asked = id => db.openQ
   kids.some(k => openKid(k, asked)) || watchHold(db, t.id, db.lines(t.id)) !== null;
 
 // A review that filed nothing because the tree changed while it ran (a `stale:<run>` note) does not wait for the open children
-// when a Done-when line it left unmet has no open ticket: it runs again on the next tick and files that line's fix. This is the
+// when a Done-when line that is not met has no open ticket: it runs again on the next tick and files that line's fix. This is the
 // after-build path only: an outcome reaches a review once a session ticket serves every line (holdReason's unfiled hold).
 function staleLeft(db, t, kids) {
   // The notes first: they are kept until this ticket gets one, while a write to any run of the board has every ticket's runs read again.
@@ -235,7 +237,10 @@ function staleLeft(db, t, kids) {
   const last = db.runsOf(t.id).findLast(r => r.state === 'done');
   if (!last || !stale.some(e => e.key === `stale:${last.id}`)) return false;
   const served = new Set(kids.filter(k => !isGate(k) && !CLOSED_STAGE.includes(k.stage)).flatMap(k => [k.line].flat()));
-  return db.lines(t.id).some(l => l.state === 'not met' && !served.has(l.line));
+  // Unmet: a line the review judged not met, or a proof line its proof check has not found met yet (a review never judges one, so it
+  // stays at wait until its proof says met).
+  const unmet = l => !l.removed && !l.settled && (l.state === 'not met' || (!!l.proof && l.state !== 'met'));
+  return db.lines(t.id).some(l => unmet(l) && !served.has(l.line));
 }
 
 // GitHub refused a repository's checks for the account's billing and the owner has not answered the question yet: no

@@ -46,7 +46,7 @@ The examples (the tests check each one against the note check):
 
 ## Gaps look
 
-When the item of kind `lines` has `"gapsOnly": true`, this is a gaps look: other work of the outcome is still open. It judges no line and gives no line entry. It only files work for the lines in `gaps`, and never closes the outcome. Tie each ticket to the line it moves most; never ask for a new line for one ticket.
+When the item of kind `lines` has `gapsOnly` set to true, this is a gaps look: other work of the outcome is still open. It judges no line and gives no line entry. It only files work for the lines in `gaps`, and never closes the outcome. Tie each ticket to the line it moves most; never ask for a new line for one ticket.
 
 The item carries `gaps`: every proof line that is not met although all its tickets are closed. Each gives `line`, `why` (`red`: the proof is not met; `missing`: a finished child left a part open; `no number`: its proof gives no value yet; `short`: its value is not at the target yet), `reason`, `due` (true: this look is for it; false: it is shown beside the others), `look` (the number of this look at the same finished tickets) and, after an earlier look, `expected` (when that look said the number was due). Never judge such a line and give no entry for it: its proof check reads it. While a line is open, its proof check also files the fix for what it measures. Your part is what a measurement cannot show: is there a structural block, something that keeps this line from ever being met?
 
