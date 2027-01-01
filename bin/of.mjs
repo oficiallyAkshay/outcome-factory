@@ -654,7 +654,7 @@ const commands = {
       idle: () => !b.cfg.paused && !b.ctl.isPaused() && b.db.openRuns().length === 0 && schedule(b.db, layoutOf(b.cfg.lanes ?? [], b.cfg.machineSlots ?? b.cfg.slots ?? 1, b.cfg.pools ?? [])).length === 0 });
     sched.interval(serial(e => console.error(`alerts: ${e.message}`))(() => alerts.look()), 10_000).unref();
     let restarting = false; // a stop sets it too: an update that ends while the engine stops never starts a new engine
-    const stop = () => (restarting = true, markStopping(), Promise.race([alerts.stopping(), sleep(3000)]).then(() => stopEngine({ sched, api, ctl: b.ctl, db: b.db, release, drain: async () => { await work.drain(); await endGithub(); }, endBrowser: () => reapBrowser(b.cfg.adapters?.agent?.browser, { force: true }), supervised: process.env.OF_SUPERVISED, exit: code => process.exit(code) })));
+    const stop = () => (restarting = true, markStopping(), Promise.race([alerts.stopping(), sleep(3000)]).then(() => stopEngine({ sched, api, ctl: b.ctl, db: b.db, closePresses: () => closeLostPresses(b.db, { all: true }), release, drain: async () => { await work.drain(); await endGithub(); }, endBrowser: () => reapBrowser(b.cfg.adapters?.agent?.browser, { force: true }), supervised: process.env.OF_SUPERVISED, exit: code => process.exit(code) })));
     process.once('SIGTERM', stop);
     process.once('SIGINT', stop);
     // Updates: check now and then; a newer release is installed and the engine restarts on it at once. Running jobs
@@ -696,7 +696,7 @@ const commands = {
       }
       return { version: VERSION, latest: seen?.latest ?? null, available: !!seen && seen.latest !== VERSION, auto: auto() };
     };
-    const restart = version => restartEngine({ sched, api, ctl: b.ctl, db: b.db, release, drain: async () => { await work.drain({ except: ['update'] }); await endGithub(); }, version, supervised: process.env.OF_SUPERVISED,
+    const restart = version => restartEngine({ sched, api, ctl: b.ctl, db: b.db, closePresses: () => closeLostPresses(b.db, { all: true }), release, drain: async () => { await work.drain({ except: ['update'] }); await endGithub(); }, version, supervised: process.env.OF_SUPERVISED,
       spawnNew: () => spawn(process.execPath, process.argv.slice(1), { stdio: 'inherit', detached: true, env: { ...process.env, OF_REPLACES_PID: String(process.pid) } }).unref(),
       exit: code => process.exit(code) });
     const check = serial(e => console.error(e.message))(async () => { // its own chain: a slow update fetch never holds the tick

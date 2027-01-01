@@ -10,7 +10,7 @@ function closeApi(api, ms = 5000) {
   });
 }
 
-export async function stopEngine({ sched, api, ctl, db, release, drain, endBrowser, supervised, err = console.error, exit, hardMs = 60_000 }) {
+export async function stopEngine({ sched, api, ctl, db, release, drain, endBrowser, closePresses, supervised, err = console.error, exit, hardMs = 60_000 }) {
   const hard = setTimeout(() => { err('stop timed out; exiting'); try { release(); } catch {} exit(supervised ? 75 : 1); }, hardMs);
   hard.unref?.();
   let code = 0;
@@ -20,6 +20,7 @@ export async function stopEngine({ sched, api, ctl, db, release, drain, endBrows
     await ctl.shutdown();
     await drain?.();
     try { await endBrowser?.(); } catch {} // the browser the engine started goes with it; an update restart (restartEngine) hands jobs over and keeps it
+    try { closePresses?.(); } catch {} // a press left open when the server stops still gets its end record
     db.close();
   } catch (e) {
     err(`stop failed: ${e.message}`);
@@ -31,7 +32,7 @@ export async function stopEngine({ sched, api, ctl, db, release, drain, endBrows
   }
 }
 
-export async function restartEngine({ sched, api, ctl, db, release, version, drain, log = console.log, err = console.error, supervised, spawnNew, exit, apiCloseMs }) {
+export async function restartEngine({ sched, api, ctl, db, release, version, drain, closePresses, log = console.log, err = console.error, supervised, spawnNew, exit, apiCloseMs }) {
   // Each step's time goes in the log line, so a late restart names the step that held it.
   const ms = {}, timed = async (name, f) => { const t = Date.now(); const r = await f(); ms[name] = Date.now() - t; return r; };
   try {
@@ -39,6 +40,7 @@ export async function restartEngine({ sched, api, ctl, db, release, version, dra
     await timed('api', () => closeApi(api, apiCloseMs));
     await timed('drain', () => drain?.()); // periodic work ends or is cut at its bound before the database closes
     const { handed } = await timed('handoff', () => ctl.handoff());
+    try { closePresses?.(); } catch {} // a press left open when the server stops still gets its end record
     db.close();
     release(); // the new engine must not find this one's claim
     log(new Date().toISOString(), `updated to ${version}; restarting, ${handed.length} running job(s) keep running (api ${ms.api} ms, drain ${ms.drain} ms, handoff ${ms.handoff} ms)`);

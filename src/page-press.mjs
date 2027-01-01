@@ -50,6 +50,9 @@ export async function startPress(db, { ticket, round, place = null, planted = fa
   // A busy engine answers its own probe late. With `answerMs` set, a probe that has not answered by then is taken as served (the engine is busy, the
   // server is not stopped: a stopped server refuses at once), so the press is confirmed in time; the end record still fails a tab that did not load the page.
   let timer, seen;
+  // A probe or a server start that throws still ends the start record with an answer, so the press is never left with a start and nothing else.
+  try { return await probeAndFinish(); } catch (e) { p.drive = String(e?.message ?? e).slice(0, 200); return finish(false, { why: 'server' }); }
+  async function probeAndFinish() {
   try { seen = await (answerMs ? Promise.race([up({ port, host, path }), new Promise(r => { timer = setTimeout(() => r({ ok: true, late: true }), answerMs); })]) : up({ port, host, path })); } finally { clearTimeout(timer); }
   if (!seen.ok && seen.status === undefined) { // nothing answered: the page server is not listening
     p.stoppedServer = true; save(db, p);
@@ -58,6 +61,7 @@ export async function startPress(db, { ticket, round, place = null, planted = fa
     if (!seen.ok) return finish(false, { why: 'server' });
   } else if (!seen.ok) return finish(false, { why: seen.status === 404 ? 'removed' : 'server' });
   return finish(true, { url: p.url });
+  }
 }
 
 // End record: result is `loaded` (with the title and address the new tab showed), `reason` (the app showed the reason) or `failed`.
@@ -79,10 +83,11 @@ export function endPress(db, n, { result, title = null, url = null }, { now = Da
 
 // A start record still open after NO_END_MS is closed with a failed end record: a closed tab, a reload, an engine restart or a thrown error
 // leaves no end call, and one lost press must not hold the count at 0 for ever. Returns the presses it closed.
-export function closeLostPresses(db, { now = Date.now } = {}) {
+// `all`: the engine is stopping, so every open press is closed now, whatever its age: a stopped server leaves no end call.
+export function closeLostPresses(db, { now = Date.now, all = false } = {}) {
   const t = now(), closed = [];
   for (const p of pressesOf(db)) {
-    if (p.ended || t - p.started <= NO_END_MS) continue;
+    if (p.ended || (!all && t - p.started <= NO_END_MS)) continue;
     // The engine's own record of the press: the page answered (loaded, as the start record says it showed), the start gave a reason (that
     // reason), or the start never finished (failed). It is never left with no record.
     p.ended = t; p.ms = t - p.started; p.closedBy = 'engine';
