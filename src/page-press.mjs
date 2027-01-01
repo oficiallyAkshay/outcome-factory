@@ -36,9 +36,9 @@ export function probe({ port, host, path, timeoutMs = 2000 }) {
 
 // Start record + check. `at` is the port the page answers on; `up` answers whether the page is served (a real request), `startServer`
 // starts the page server when it is not listening and `stopping` says the engine is closing. Waits up to STOPPED_MS for the server.
-export async function startPress(db, { ticket, round, place = null, planted = false, sent = null, port, up = probe, startServer = null, stopping = () => false, now = Date.now, sleep = timeSleep, answerMs = null }) {
+export async function startPress(db, { ticket, round, place = null, planted = false, stoppedFirst = false, sent = null, port, up = probe, startServer = null, stopping = () => false, now = Date.now, sleep = timeSleep, answerMs = null }) {
   const n = (Number(db.kvKeys(KEY).at(-1)?.slice(KEY.length)) || 0) + 1;
-  const p = { n, ticket, round: Number(round), place: PLACES.includes(place) ? place : null, planted: !!planted, started: now(), stoppedServer: false, answer: null, ...(sent && { sent: String(sent) }) };
+  const p = { n, ticket, round: Number(round), place: PLACES.includes(place) ? place : null, planted: !!planted, started: now(), stoppedServer: !!stoppedFirst, answer: null, ...(sent && { sent: String(sent) }) };
   const q = db.entries(ticket, 'question').find(e => String(e.round) === String(round))?.body;
   const page = q?.page?.id ? q.page : null;
   const finish = (ok, extra) => { p.answer = ok ? 'ok' : extra.why; if (ok) p.url = extra.url; save(db, p); return ok ? { ok: true, url: extra.url, press: n } : { ok: false, reason: REASONS[extra.why], press: n }; };

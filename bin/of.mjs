@@ -771,9 +771,9 @@ const commands = {
       phone: { hours: () => 5 / 60, first: 45_000, run: work.track('phone', phoneOne) },
       required: { hours: () => 1, first: 30_000, run: work.track('required', requiredOne) },
       // The planted press of Open page: one card, one place by turns each hour; once a day the page server is stopped first (src/page-planted.mjs).
-      press: { hours: () => 1, first: 5 * 60_000, run: work.track('press', serial(e => console.error(`planted press: ${e.message}`))(async () => { const f = pages.front; await plantedPagePress(b.db, { drive: a => driveBrowser(a, { appUrl: `http://127.0.0.1:${f?.port ?? port}`, token }), stopServer: f ? async () => { f.child.kill(); await sleep(300); } : null, pressStopped: async ({ place, ticket, round }) => {
+      press: { hours: () => 1, first: 5 * 60_000, run: work.track('press', serial(e => console.error(`planted press: ${e.message}`))(async () => { const f = pages.front; await plantedPagePress(b.db, { drive: a => driveBrowser(a, { appUrl: `http://127.0.0.1:${f?.port ?? port}`, token }), stopServer: f ? async () => { const gone = new Promise(ok => f.child.once('exit', ok)); if (f.child.exitCode === null && f.child.signalCode === null) { f.child.kill(); await Promise.race([gone, sleep(3000)]); } } : null, pressStopped: async ({ place, ticket, round, stoppedFirst }) => {
         const chrome = findChrome(); if (!chrome) throw new Error('no Chrome for Testing on this machine');
-        const r = await startPress(b.db, { ticket, round, place, planted: true, port: f?.port ?? port, startServer: pageServerStart, stopping: () => false });
+        const r = await startPress(b.db, { ticket, round, place, planted: true, stoppedFirst, port: f?.port ?? port, startServer: pageServerStart, stopping: () => false });
         if (!r.ok) { endPress(b.db, r.press, { result: 'reason' }); return; }
         const got = await chromeLoad(chrome)(r.url, {}).catch(() => null); // a real tab opens the page the press checked
         endPress(b.db, r.press, got ? { result: 'loaded', title: got.title, url: r.url } : { result: 'failed' });
