@@ -2,12 +2,12 @@
 // before the switch to Shipsheet (version, title, sentence and the file name of the picture). A feed that loses one note, or
 // one picture, fails here. The feeds to compare are the release's notes.json and the website's notes.json: set
 // NOTES_FEED_RELEASE and NOTES_FEED_SITE to the paths of the feed Shipsheet makes; with neither set, the test checks the feed
-// this repository's own release step carries over.
+// the release steps of this repository pass on.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { basename } from 'node:path';
-import { buildRelease } from '../scripts/release-notes.mjs';
+import { assetizeFeed, packFeed } from '../scripts/release-switch.mjs';
 import { validate } from '../src/schema.mjs';
 
 const before = JSON.parse(readFileSync(new URL('./fixtures/notes-before.json', import.meta.url), 'utf8')).entries;
@@ -33,10 +33,12 @@ test('the snapshot holds the 51 old notes, each with a version, title, sentence 
   assert.ok(before.every(b => b.version && b.title && b.sentence && /\.svg$/.test(b.picture)));
 });
 
-test('the feed the release step carries over keeps every old note and picture', () => {
-  const r = buildRelease({ repo: 'o/r', version: '9.9.10', date: '2027-01-01', feed: carried() });
-  assert.deepEqual(lost(before, r.feed), []);
-  assert.deepEqual(validate('notes', r.feed), []);
+test('the feed after the release steps (picture links, packed copy) keeps every old note and picture', () => {
+  const feed = carried();
+  assert.deepEqual(lost(before, assetizeFeed(feed, 'o/r').feed), []);
+  const packed = packFeed(feed, 'o/r').feed;
+  assert.deepEqual(lost(before, packed), []);
+  assert.deepEqual(validate('notes', packed), []);
 });
 
 test('a feed with one note or one picture gone fails', () => {

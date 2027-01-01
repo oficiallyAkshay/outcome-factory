@@ -9,17 +9,10 @@ import { builtins } from '../src/steps.mjs';
 import { LAND } from '../src/landing.mjs';
 import { parseResult, CONTRACT } from '../adapters/agent/result.mjs';
 import { kindOf } from '../scripts/pr-kind.mjs';
-import { nextVersion, mergedKinds } from '../scripts/next-version.mjs';
+import { mergedPulls } from '../scripts/release-tags.mjs';
+const mergedKinds = (...a) => mergedPulls(...a).map(p => kindOf(p.body) ?? 'fix');
 
 const read = f => readFileSync(new URL(`../${f}`, import.meta.url), 'utf8');
-
-test('next-version gives 0.4.0 after v0.3.54 when a merged pull request is a feature, and 0.3.55 when all are fixes', () => {
-  const tags = ['v0.3.9', 'v0.3.54', 'v0.3.53', 'app', 'page-20261209030721'];
-  assert.equal(nextVersion(tags, ['fix', 'feature', 'fix']), '0.4.0');
-  assert.equal(nextVersion(tags, ['fix', 'fix']), '0.3.55');
-  assert.equal(nextVersion(tags, []), '0.3.55', 'a release with no pull request read is a patch');
-  assert.equal(nextVersion(['app'], ['feature'], '0.3.0'), '0.3.0', 'the first release takes the given version');
-});
 
 test('the kind is one line of the description; none, both, or a word inside a sentence is no kind', () => {
   assert.equal(kindOf('Closes T-1\n\nKind: feature'), 'feature');
@@ -48,11 +41,9 @@ test('gate.yml checks the kind on each pull request with the pinned Shipsheet st
 
 test('the release sets the version from merged kinds, the app repository too, and asks no one to raise package.json', () => {
   const wf = read('.github/workflows/release.yml');
-  assert.match(wf, /next-version\.mjs --repo "\$GITHUB_REPOSITORY" "\$\{tagv\[@\]\}"/);
   assert.doesNotMatch(wf, /APP_REPO|ALSO_TOKEN|APP_READ_TOKEN/, 'the app kinds come from refs here, with no app token');
-  assert.doesNotMatch(read('scripts/next-version.mjs'), /::warning::/, 'the release no longer warns that the app repository is not read');
   assert.match(wf, /pull-requests: read/);
-  for (const f of ['.github/workflows/release.yml', 'docs/guides/release.md', '.github/CONTRIBUTING.md', 'README.md', 'docs/changelog.md', 'scripts/next-version.mjs'])
+  for (const f of ['.github/workflows/release.yml', 'docs/guides/release.md', '.github/CONTRIBUTING.md', 'README.md', 'docs/changelog.md'])
     assert.doesNotMatch(read(f), /by hand (?:in|for)[^.\n]*package\.json|package\.json by hand|raise[sd]? package\.json/i, `${f} asks for a hand raise`);
 });
 

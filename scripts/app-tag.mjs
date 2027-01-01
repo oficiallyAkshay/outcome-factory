@@ -5,7 +5,7 @@
 // the first one was removed from history for private data). A release that became a draft (GitHub can do that when its tag
 // is deleted) is published again as a pre-release after the tag is made. The tag there is left alone; no `app` release, no write.
 // Then one ::warning:: names each card with no picture, and each picture link of the new feed and held notes is read: one ::warning:: names each file that does not load.
-// Nothing here stops the release: a failure is a warning. gh is passed in, as in scripts/release-notes.mjs.
+// Nothing here stops the release: a failure is a warning. gh is passed in, as in scripts/release-switch.mjs.
 // Usage (the release workflow): node scripts/app-tag.mjs --repo <owner/name> --commit <sha> [--tag <name>] [notes.json held.json]
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';

@@ -74,7 +74,7 @@ export async function latest({ repo = REPO, fetchImpl = outFetch } = {}) {
 }
 
 // The notes feed (schemas/notes.json) of the newest release: app and engine notes, newest first, which the release
-// workflow carries from release to release (scripts/release-notes.mjs). Null when there is no repository, release or feed.
+// workflow carries from release to release (Shipsheet). Null when there is no repository, release or feed.
 export async function notesFeed({ repo = REPO, fetchImpl = outFetch } = {}) {
   if (!repo) return null;
   const res = await fetchImpl(`https://github.com/${repo}/releases/latest/download/notes.json`, { headers: { 'user-agent': 'outcome-factory' }, signal: AbortSignal.timeout(30_000) });
@@ -101,7 +101,7 @@ export async function notePicture(tag, name, { repo = REPO, fetchImpl = outFetch
   return data;
 }
 
-// The notes the installed package holds (notes/notes.json and notes/pictures/<tag>/<name>, made by scripts/release-notes.mjs before
+// The notes the installed package holds (notes/notes.json and notes/pictures/<tag>/<name>, made by scripts/release-switch.mjs before
 // the package is packed): only the entries up to the installed version, each with `svg`, the text of its picture. Read from disk with
 // no network. Null when the package holds no feed (a checkout, or a version released before the notes were packed).
 export function packedNotes({ root = ROOT, version = VERSION } = {}) {
