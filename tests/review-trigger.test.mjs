@@ -13,6 +13,8 @@ import { runJob } from '../src/runner.mjs';
 import { settle } from './fixtures/conductor-review.mjs';
 import { withKey } from '../src/stage.mjs';
 import { filed, isSession } from './fixtures/filed.mjs';
+import { countProofs } from '../src/proof-read.mjs';
+import { typedProof } from './fixtures/proof.mjs';
 const bare = t => withKey(t); // a filed title carries its line's key; these asserts read the words
 
 const REVIEW = { id: 'review', steps: [
@@ -49,6 +51,21 @@ function eventLoop(db, c) {
   db.on('event', go);
   return go;
 }
+// A line's proof is its only judge (src/line-proof.mjs): the proof check read line 1 of outcome `id` met, so a met review closes it.
+// The close gate takes only a reading made after the last ticket under the line was done, so the read comes a clock tick later.
+async function provedMet(db, id, adapters) {
+  const at = db.now();
+  while (db.now() <= at) await new Promise(r => setTimeout(r, 1));
+  db.setTypedProof(id, 1, typedProof());
+  await countProofs(db, `${id}#proof-1`, db.ticket(id), { due: { proofs: [{ line: 1 }] }, read: { checkIns: [{ line: 1, value: 1 }] } }, adapters);
+}
+// An outcome from before lines got their own proof (src/line-proof.mjs), so the review judges its lines. Such a line holds a new review
+// (src/legacy-hold.mjs), so the review run is open already, as one open when the hold came, which goes on.
+const oldOutcome = (db, body) => {
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', created: 0, body });
+  filed(db, 'G');
+  db.startRun({ id: 'G#1', ticket: 'G', job: 'review', lane: 'l', ttl: -1, runbook: REVIEW });
+};
 const until = async (f, ms = 3000) => { const end = Date.now() + ms; while (Date.now() < end) { if (f()) return true; await new Promise(r => setTimeout(r, 15)); } return f(); };
 
 function outcomeWorld(reviews) {
@@ -69,7 +86,7 @@ function outcomeWorld(reviews) {
 
 test('the last answer under an outcome starts its review by itself, and a second outcome above it follows', async () => {
   const reviews = [];
-  const { db, c } = outcomeWorld(reviews);
+  const { db, c, adapters } = outcomeWorld(reviews);
   db.upsertTicket({ id: 'TOP', source: 's', job: 'review', intent: 'open', body: '## Done when\n- the middle is done' });
   db.upsertTicket({ id: 'MID', source: 's', parent: 'TOP', job: 'review', intent: 'open', line: 1, body: '## Done when\n- the audits are picked' });
   db.upsertTicket({ id: 'A1', source: 's', parent: 'MID', job: 'build', intent: 'open', line: 1 });
@@ -83,8 +100,15 @@ test('the last answer under an outcome starts its review by itself, and a second
   await until(() => db.ticket('A1').stage === 'done');
   assert.deepEqual(reviews, [], 'one answer is not the last open work');
   answer(db, 'A2', { round: db.openQuestion('A2').round, choice: 'None of these', text: '' });
-  assert.ok(await until(() => db.ticket('TOP').stage === 'done'), 'MID reviewed, then TOP, with no more calls than the answers');
-  assert.deepEqual(reviews, ['MID', 'TOP']);
+  // Each line's proof is its only judge (src/line-proof.mjs): its proof check reads it met once the work under it is done.
+  await until(() => db.ticket('A2').stage === 'done');
+  await provedMet(db, 'MID', adapters); await go();
+  await until(() => db.ticket('MID').stage === 'done');
+  await provedMet(db, 'TOP', adapters); await go();
+  assert.ok(await until(() => db.ticket('TOP').stage === 'done'), 'MID reviewed, then TOP, with no more calls than the answers and the proof reads');
+  // Each outcome is reviewed when its work is done (its line then waits for its proof) and once more when its proof read met: that
+  // review closes it. Nothing else starts one.
+  assert.deepEqual(reviews, ['MID', 'MID', 'TOP', 'TOP']);
   await c.settle();
 });
 
@@ -100,6 +124,7 @@ test('an answer to the outcome review\'s own question starts the review again', 
   const c = createController(db, { lanes: LANES, slots: 4, runbooks: { review: REVIEW, build: BUILD }, code, waits, adapters });
   db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', body: '## Done when\n- it is done' });
   filed(db, 'G');
+  await provedMet(db, 'G', adapters);
   eventLoop(db, c);
   await c.tick();
   await until(() => db.openQuestion('G'));
@@ -122,8 +147,7 @@ test('a "more" verdict with no ticket files one ticket for each line that is not
   const { code, waits } = builtins(adapters);
   code.report = () => 'r';
   const c = createController(db, { lanes: LANES, slots: 4, runbooks: { review: REVIEW, build: { id: 'build', steps: [{ id: 'make', kind: 'agent', index: '/b.md' }] } }, code, waits, adapters });
-  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', body: '## Done when\n- first\n- second\n- third' });
-  filed(db, 'G');
+  oldOutcome(db, '## Done when\n- first\n- second\n- third');
   await c.tick(); await c.settle();
   const kids = db.children('G').filter(k => !isSession(k));
   assert.equal(kids.length, 2, 'one ticket for each unmet line');
@@ -140,8 +164,7 @@ test('a "more" verdict with every line met and no ticket asks the owner instead 
   const adapters = { tracker: local({ db }), agent: { run: async ({ ticket }) => ({ status: 'done', result: 'I think more is needed but cannot say what', verdict: 'more', lines: db.lines(ticket.id).map(l => ({ line: l.line, result: 'met' })) }) } };
   const { code, waits } = builtins(adapters);
   const c = createController(db, { lanes: LANES, slots: 4, runbooks: { review: REVIEW, build: BUILD }, code, waits, adapters });
-  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', body: '## Done when\n- first' });
-  filed(db, 'G');
+  oldOutcome(db, '## Done when\n- first');
   await c.tick(); await c.settle();
   assert.ok(db.openQuestion('G'), 'the owner is asked');
   assert.match(db.openQuestion('G').body.body, /cannot say what/);

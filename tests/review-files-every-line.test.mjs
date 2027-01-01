@@ -39,8 +39,13 @@ test('a tracker that reads a new ticket back with its stage still files a ticket
 });
 
 test('a review sent back is told to send a corrected plan, never to commit or file tickets', async () => {
-  let n = 0;
-  const { db, c } = world((db, a) => (++n === 1 ? { ...more(db), verdict: 'met' } /* refused: lines not met */ : more(db)));
+  // Its Done-when lines carry proofs, so a met over open lines is a wait, never a refusal: the fault here is the tracker refusing the
+  // first ticket of the plan, a fault that carries no words of its own for the review.
+  let made = 0;
+  const { db, c } = world(more, db => {
+    const t = local({ db });
+    return { ...t, create: async x => { if (++made === 1) throw new Error('the tracker is down'); return t.create(x); } };
+  });
   await c.tick(); await c.settle();
   await c.tick(); await c.settle(); // the redo goes on
   const said = db.entries('G', 'instruction').map(e => e.body.text).join('\n');
