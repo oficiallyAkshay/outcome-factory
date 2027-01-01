@@ -9,14 +9,25 @@ import { DOWN } from '../adapters/agent/remote.mjs';
 import { farHas } from './sheets.mjs';
 import { kindNeeds } from './job-kinds.mjs';
 import { THIS_MAC_NEEDS } from './needs.mjs';
+import { ENGINE_MACHINE } from './proof-typed.mjs';
 
 // A kind of job (src/job-kinds.json) that declares a need only this Mac has (board-data, the engine, ...) and that no other place's sheet
 // holds can run nowhere else. A review reads the board data, so it is must-here by its kind, not by a ticket id; a report or an audit
 // declares no such need, so another place could host it and it is counted until it is routed away. A side job the engine runs for itself
 // is exempt by kind in the same way (job-kinds.json `side`). Returns `needs-<name>` or null.
 const KIND_HERE = ['board-data', ...THIS_MAC_NEEDS];
+// A proof check whose open lines are all read on the engine machine (each names `readOn: "engine Mac"`: a command that reads the engine's
+// own board file, log or state) judges a reading that only the engine machine holds, so the check must run where those files are. It is
+// exempt by what its ticket's proofs declare, never by a ticket id: a line read `anywhere`, or on another machine, leaves the run counted.
+const readsEngineMachine = (db, run) => {
+  const r = db.run(run);
+  if (r?.job !== 'proof-check') return false;
+  const open = db.lines(r.ticket).filter(l => l.proof && !l.removed && l.state !== 'met');
+  return open.length > 0 && open.every(l => l.proof.readOn === ENGINE_MACHINE);
+};
 const mustByKind = (db, run, remote) => {
   const job = db.run(run)?.job;
+  if (readsEngineMachine(db, run)) return 'reads-engine-machine';
   const has = farHas(db, remote);
   const n = kindNeeds(job).find(x => KIND_HERE.includes(x) && !(has.other ?? []).includes(x) && !(has.cells ?? []).includes(x));
   return n ? `needs-${n}` : null;
