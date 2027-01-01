@@ -240,3 +240,13 @@ test('the planted press goes by turns on the Needs page, the graph and the answe
   assert.equal(stopFirst(db, t0 + 5 * 3_600_000), false, 'one stopped-server press a day');
   assert.equal(stopFirst(db, t0 + 25 * 3_600_000), true, 'and again the next day');
 });
+
+test('a press made after the engine stopped the page server counts as a stopped-server press even when the server is back by the probe', async () => {
+  const { db } = world();
+  const a = await startPress(db, { ticket: 'A', round: 1, place: 'needs', planted: true, stoppedFirst: true, port: 1, up: async () => ({ ok: true, status: 200 }), sleep: async () => {} });
+  assert.equal(a.ok, true);
+  assert.equal(pressesOf(db)[0].stoppedServer, true);
+  const seen = [], w = world().db;
+  await plantedPress(w, { drive: async () => {}, stopServer: async () => {}, pressStopped: async a => { seen.push(a.stoppedFirst); } });
+  assert.deepEqual(seen, [true]);
+});

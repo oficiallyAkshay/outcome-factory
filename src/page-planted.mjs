@@ -52,7 +52,7 @@ export async function plantedPress(db, { drive, stopServer = null, pressStopped 
     const ended = () => { const all = pressesOf(db); return all.length > before && !!all.at(-1).ended; };
     try {
       if (stopped) await stopServer();
-      if (stopped && pressStopped) await pressStopped({ place, ticket, round });
+      if (stopped && pressStopped) await pressStopped({ place, ticket, round, stoppedFirst: true });
       else await drive({ place, ticket, round, ended });
     } catch (e) {
       const n = (Number(db.kvKeys('press:').at(-1)?.slice(6)) || 0) + 1, t = now();
