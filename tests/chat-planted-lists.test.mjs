@@ -30,15 +30,15 @@ test('the lists hold the planted objects only with the planted flag', async () =
 });
 
 test('the press opens the page with the planted flag', async () => {
-  assert.equal(plantedAddress('http://x:1', 'graph'), 'http://x:1?planted=1#/graph');
-  assert.equal(plantedAddress('http://x:1', 'outcome'), 'http://x:1?planted=1#/outcome');
-  assert.equal(plantedAddress('http://x:1', 'needs'), 'http://x:1?planted=1#/needs');
+  assert.equal(plantedAddress('http://x:1', 'graph'), 'http://x:1?chatPlant=1&planted=1#/graph');
+  assert.equal(plantedAddress('http://x:1', 'outcome'), 'http://x:1?chatPlant=1&planted=1#/outcome');
+  assert.equal(plantedAddress('http://x:1', 'needs'), 'http://x:1?chatPlant=1&planted=1#/needs');
   const seen = [];
   const page = { setRequestInterception() {}, on() {}, goto: async u => { seen.push(u); throw new Error('stop'); }, screenshot() {} };
   const load = async () => ({ default: { launch: async () => ({ newPage: async () => page, close: async () => {} }) } });
   const db = open(':memory:');
   await plantedPress(db, browserDrive({ url: 'http://x:1', chrome: '/bin/chrome', load }));
-  assert.match(seen[0], /^http:\/\/x:1\?planted=1#\/(needs|graph|outcome)$/);
+  assert.match(seen[0], /^http:\/\/x:1\?chatPlant=1&planted=1#\/(needs|graph|outcome)$/);
 });
 
 test('the press takes every selector from the marker list', () => {
@@ -48,4 +48,32 @@ test('the press takes every selector from the marker list', () => {
   const src = readFileSync(new URL('../src/chat-plant.mjs', import.meta.url), 'utf8');
   const literals = [...src.matchAll(/\[data-[a-z-]+[^\]]*\]/g)].map(m => m[0]);
   assert.deepEqual(literals.filter(l => !Object.values(CHAT_MARKERS).includes(l)), [], 'a marker used by the press is not on the list');
+});
+
+// A page that draws the planted objects only when its address carries the flag the app reads (`chatPlant`), as the app does: without it
+// the click finds no element and the press fails with the line the live store held ("No element found for selector").
+const appPage = () => {
+  let shown = false;
+  const page = {
+    setRequestInterception() {}, on() {}, screenshot() {},
+    goto: async u => { shown = new URL(u.split('#')[0]).searchParams.has('chatPlant'); },
+    click: async sel => { if (!shown && /data-(question|proof)/.test(sel)) throw new Error(`No element found for selector: ${sel}`); },
+    $eval: async (sel, fn) => (sel === CHAT_MARKERS.send ? true : 'v1'),
+    waitForSelector: async sel => { if (sel === CHAT_MARKERS.field) return {}; await new Promise(() => {}); },
+    type: async () => {},
+  };
+  return { load: async () => ({ default: { launch: async () => ({ newPage: async () => page, close: async () => {} }) } }) };
+};
+
+test('a press on a page that draws the planted objects from the app flag ends ready and raises the count', async () => {
+  const { chatOpens } = await import('../src/chat-presses.mjs');
+  const db = open(':memory:');
+  for (let i = 0; i < 4; i++) {
+    const r = await plantedPress(db, browserDrive({ url: 'http://x:1', chrome: '/bin/chrome', load: appPage().load }));
+    assert.equal(r.error, undefined, `the press failed: ${r.error}`);
+  }
+  const ends = [...db.kvPrefixed('chats-press:')].filter(([k]) => k.endsWith(':end')).map(([, v]) => JSON.parse(v));
+  assert.equal(ends.length, 4);
+  assert.ok(ends.every(e => e.outcome === 'ready'), JSON.stringify(ends));
+  assert.equal(chatOpens(db).why.some(l => /No element found/.test(l)), false);
 });
