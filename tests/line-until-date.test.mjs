@@ -57,7 +57,8 @@ test('a line closed early goes back to wait on the tick', async () => {
 
 test('a review that answers wait on such an outcome is accepted, and a met answer is stored as wait', () => {
   const { db } = world();
-  db.upsertTicket({ id: 'H', source: 's', job: 'review', intent: 'open', title: 'Plain', body: '## Done when\n- Rounds keep running until 2027-12-19' });
+  // Old data: an outcome from before lines got their own proof (src/line-proof.mjs), so its line has none and a review judges it.
+  db.upsertTicket({ id: 'H', source: 's', job: 'review', intent: 'open', title: 'Plain', created: 0, body: '## Done when\n- Rounds keep running until 2027-12-19' });
   const r = { verdict: 'wait', lines: [{ line: 1, result: 'wait', next: 60, value: '1', method: 'count' }] };
   assert.deepEqual(shapeFaults(r, 1, db.lines('H')), []);
   const [row] = judgedRows({ lines: [{ line: 1, result: 'met', value: '1', method: 'count' }] }, db.lines('H'), T0, DEFAULT_POLICY, new Map(), T0);

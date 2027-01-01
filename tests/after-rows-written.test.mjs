@@ -90,8 +90,12 @@ test('a review afterRow is written under its line; an unknown key, its own key a
   const adapters = { tracker: local({ db }), agent: { run: ctx => { seen.push(ctx); return answers[seen.length - 1] ?? answers[1]; } } };
   const { code, waits } = builtins(adapters);
   const c = createController(db, { lanes: [{ id: 'l', catchAll: true, slots: 2 }], slots: 2, runbooks: { review: REVIEW }, code, waits, adapters });
-  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', body: BODY });
+  // The review writes an After row only beside a result, so only on a line with no proof (src/watch.mjs judgedRows): an outcome from
+  // before lines got their own proof (src/line-proof.mjs). Such a line holds a new review (src/legacy-hold.mjs), so the run is open
+  // already, as one open when the hold came, which goes on.
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', body: BODY, created: 0 });
   filed(db, 'G');
+  db.startRun({ id: 'G#1', ticket: 'G', job: 'review', lane: 'l', ttl: -1, runbook: REVIEW });
   for (let i = 0; i < 4 && seen.length < 2; i++) { await c.tick(); await c.settle(); }
   assert.equal(seen.length, 2, 'the ring went back once');
   assert.match(db.entries('G', 'instruction').find(e => e.key.startsWith('redo:')).body.text, /"afterRow" that cannot be written: the After rows make a cycle/);

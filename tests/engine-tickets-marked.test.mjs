@@ -15,10 +15,11 @@ import { fileTree } from '../src/outcome-file.mjs';
 import { fileChild } from '../src/child.mjs';
 
 const BODY = '## Done when\n- First thing holds\n  The first thing holds.\n- Second thing holds\n  The second thing holds.';
-function board() {
+// `old`: an outcome from before lines got their own proof (src/line-proof.mjs), so a review judges its lines and files their tickets.
+function board({ old = false } = {}) {
   const db = open(':memory:');
   const adapters = { tracker: local({ db }) };
-  db.upsertTicket({ id: 'G', source: 'local', job: 'review', intent: 'open', title: 'Parent: two things hold', body: BODY, repo: 'r' });
+  db.upsertTicket({ id: 'G', source: 'local', job: 'review', intent: 'open', title: 'Parent: two things hold', body: BODY, repo: 'r', ...(old && { created: 0 }) });
   return { db, adapters };
 }
 const session = (db, line, intent = 'closed') => db.upsertTicket({ id: `G-s${line}`, source: 'local', parent: 'G', job: 'build', intent, repo: 'r', line, title: `Build line ${line}` });
@@ -34,7 +35,7 @@ const apply = (db, adapters, review, run = 'G#1') => builtins(adapters).code['ou
 const notMet = [1, 2].map(line => ({ line, result: 'not met', value: 'none', evidence: 'no merged work' }));
 
 test('the review files its own line ticket with the engine mark and its line', async () => {
-  const { db, adapters } = board();
+  const { db, adapters } = board({ old: true });
   session(db, 1); session(db, 2);
   const out = await apply(db, adapters, { status: 'done', result: 'two lines are missing', verdict: 'more', lines: notMet });
   assert.equal(out.made.length, 2);
