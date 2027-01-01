@@ -95,6 +95,9 @@ const ENGINE_KEPT = /^\/api\/(integrations|roles|statuses|notes|phone|alive|tick
 const engineHold = (key, e) => /^\/api\/alive(\?|$)/.test(key) ? { hold: 3000, fresh: 1000 } : e.status === 200 ? { hold: ENGINE_HOLD_MS, fresh: ENGINE_FRESH_MS } : { hold: ENGINE_REFUSAL_MS, fresh: 2000 };
 // The settings read (GET /api/config) is a sum too: the reader answered it behind its other lists (2.7 s to 8 s live at 4 or more jobs, 2026-12-31). A save of the
 // settings drops the copy, and a copy asked for before that save is never kept.
+// A sum read the reader could not answer in time is sent from the last copy the front holds (up to this old, marked stale) before the engine is asked: the engine's busy thread took 1 to 5 s for each (live, 2027-01-01).
+const FALLBACK_ROUTES = /^\/api\/(stats|runs|cells|questions|meters|config|next|lanes)$/;
+const SUM_LAST_RESORT_MS = 10 * 60_000;
 const CONFIG_READ = /^\/api\/config(\?|$)/;
 // A read that fails (a 5xx answer) or that the window gives up before it is answered is a slow read: the front tells the engine of it as a window time row, with the
 // process that answered, so a read that never finishes in the window's own timing still counts. The window's own rows hold the reads that were answered.
@@ -529,7 +532,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
               const why = t.off ? 'reader-off' : t.down ? 'reader-down' : t.notOwner ? 'not-owner' : t.never ? 'reader-never-up' : t.fell ? 'reader-fell-back' : t.building ? 'reader-building' : t.busy ? 'reader-busy' : by === 'engine' ? 'engine' : 'other';
               if (lostReads.length < MAX_REPORT) lostReads.push({ at: Date.now(), kind: 'slow', ms, ok: true, what: readName(p), ...(['reader', 'kept', 'engine'].includes(by) && { by }), why, ...split });
               slowLogged(readName(p), by ?? 'unknown', why, ms); // the log names the route, the process that answered and the cause, once each 10 s
-            }
+            } else if (by === 'engine' && FALLBACK_ROUTES.test(p) && lostReads.length < MAX_REPORT) lostReads.push({ at: Date.now(), kind: 'read', ms, ok: true, what: readName(p), by: 'engine' }); // a fast read the engine answered is told too: the engine counts each by route and raises an alarm (src/window-times.mjs)
             return;
           }
           if (lostReads.length < MAX_REPORT) lostReads.push({ at: Date.now(), kind: 'read', ms: Date.now() - began, ok: false, what: readName(p), ...(['reader', 'kept', 'engine'].includes(by) && { by }) });
@@ -588,7 +591,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
             res.writeHead(200, { ...e.headers, 'content-length': e.body.length, 'x-answered-by': 'front', 'x-read-by': 'reader', 'x-sum-stale': '1', ...awayHeaders() }); // a copy from memory may be older than the board: it is marked, as the reader marks its own
             return void res.end(e.body);
           }
-          return void viaReader(req, res, () => (kept.has(req.url) ? keptRead(req, res, req.url, false) : pass(req, res)), 'reader', false, (body, h, at) => { unanswered.delete(req.url); keepSum(req.url, body, h, at); });
+          return void viaReader(req, res, () => { const old = sumKept.get(req.url); if (old && !proxied && Date.now() - old.at <= SUM_LAST_RESORT_MS && !RUNNING_PREVIEW.test(old.body.toString())) { refreshSum(req.url, p); return sendHeld(res, old); } return kept.has(req.url) ? keptRead(req, res, req.url, false) : pass(req, res); }, 'reader', false, (body, h, at) => { unanswered.delete(req.url); keepSum(req.url, body, h, at); });
         }
         // The slow reads: the reader thread answers whenever it is up; the kept answer or the engine only when it is not or did not.
         if (req.method === 'GET' && owner && slots.some(x => x.up) && READER_LISTS.test(p)) return void viaReader(req, res, later ?? (() => (kept.has(req.url) ? keptRead(req, res, req.url, false) : pass(req, res))), 'reader'); // the engine answers this one read: a kept copy would have it work the route out again after each change
