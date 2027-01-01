@@ -83,8 +83,12 @@ export function closeLostPresses(db, { now = Date.now } = {}) {
   const t = now(), closed = [];
   for (const p of pressesOf(db)) {
     if (p.ended || t - p.started <= NO_END_MS) continue;
-    p.ended = t; p.ms = t - p.started; p.result = 'failed';
-    p.drive = p.drive ?? `no end record after ${NO_END_MS / 1000} s, closed by the engine`;
+    // The engine's own record of the press: the page answered (loaded, as the start record says it showed), the start gave a reason (that
+    // reason), or the start never finished (failed). It is never left with no record.
+    p.ended = t; p.ms = t - p.started; p.closedBy = 'engine';
+    if (p.answer === 'ok') { p.result = 'loaded'; p.tabTitle = p.title ?? null; p.tabUrl = p.url ?? null; p.recordedUrl = p.url ?? null; }
+    else if (p.answer) { p.result = 'reason'; p.trueReason = true; }
+    else { p.result = 'failed'; p.drive = p.drive ?? `no end record after ${NO_END_MS / 1000} s, closed by the engine`; }
     save(db, p); closed.push(p.n);
   }
   return closed;

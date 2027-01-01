@@ -30,7 +30,7 @@ test('the planted press schedule fires once each hour, by turns on the three pla
   assert.equal(pressReport(db, t).rows.length, 3);
 });
 
-test('a press whose tab never reports gets a failed end record within 15 s', async () => {
+test('a press whose tab never reports and whose page was gone gets a reason end record within 15 s', async () => {
   const db = open(':memory:');
   let t = 5_000_000;
   const s = await startPress(db, { ticket: PLANTED_TICKET, round: 1, place: 'needs', planted: true, port: 1, up: async () => ({ ok: true, status: 200 }), now: () => t });
@@ -39,7 +39,7 @@ test('a press whose tab never reports gets a failed end record within 15 s', asy
   t += 15_001;
   assert.deepEqual(closeLostPresses(db, { now: () => t }), [s.press]);
   const p = pressesOf(db)[0];
-  assert.deepEqual([p.result, p.ended, p.ms <= 15_100], ['failed', t, true]);
+  assert.deepEqual([p.result, p.ended, p.ms <= 15_100], ['reason', t, true]);
   assert.deepEqual(closeLostPresses(db, { now: () => t + 1 }), [], 'an ended press is left alone');
 });
 

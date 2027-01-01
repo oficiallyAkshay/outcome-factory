@@ -18,9 +18,11 @@ const HTML = '<!doctype html><title>Press test page</title><p>The page the engin
 
 // The planted ticket and its one open question with a kept page; made once, found again after. Returns { ticket, round }.
 export function ensurePlanted(db, { now = Date.now } = {}) {
+  // Written again whenever it is not held: a tracker pull that closed or dropped the planted ticket is put back, held and of the connected tracker.
+  const cur = db.ticket(PLANTED_TICKET);
+  if (!cur || cur.intent !== 'held') db.upsertTicket({ id: PLANTED_TICKET, source: cur?.source || db.tracker?.() || 'engine', title: 'Open page press test (planted)', job: 'build', intent: 'held' });
   const open = db.openQuestion(PLANTED_TICKET);
   if (open?.body?.page?.id) return { ticket: PLANTED_TICKET, round: open.round };
-  if (!db.ticket(PLANTED_TICKET)) db.upsertTicket({ id: PLANTED_TICKET, source: db.tracker?.() || 'engine', title: 'Open page press test (planted)', job: 'build', intent: 'held' });
   const dir = mkdtempSync(join(tmpdir(), 'of-press-'));
   try {
     mkdirSync(join(dir, 'site'));
