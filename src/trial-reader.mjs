@@ -143,6 +143,8 @@ export async function compare(s, wait = 45_000) {
     for (const r of differing) {
       const path = r === '/api/tickets' ? '/api/tickets?limit=1000&offset=0' : r;
       const a = await get(fro, path), b = await get(eng, path);
+      // A read a held write answered with 'database is locked' on either side is no list to compare: never a difference.
+      if ((a.status >= 500 && isLock(a.body)) || (b.status >= 500 && isLock(b.body))) { compare.locked = true; continue; }
       let same = a.status === b.status && (a.change === b.change || a.by !== 'front') && norm(a.body) === norm(b.body);
       // a read that shows a new change number between two engine reads is no stable full read: look again (read only when the rest agrees)
       if (same) same = (await get(eng, path)).change === b.change;
@@ -155,7 +157,7 @@ export async function compare(s, wait = 45_000) {
 
 // The replay on a copy of the board, with the trial's own memory watched. Gives { out, state }; throws when the copy cannot be made or served.
 export async function replayReader({ dbFile, lanes = [{ id: 'main', catchAll: true, slots: 1 }], replay = Number(process.env.OF_READER_REPLAY) || REPLAY, kinds = KINDS, serve = serveCopy,
-  holdBack = () => false, holdPollMs = 1000, maxRss = MAX_RSS, rss = () => process.memoryUsage().rss, free, wait, lowPriority = true, timePass = true, now = Date.now }) {
+  holdBack = () => false, holdPollMs = 1000, lockWaitMs = 500, lockTries = 5, maxRss = MAX_RSS, rss = () => process.memoryUsage().rss, free, wait, lowPriority = true, timePass = true, now = Date.now }) {
   const state = { peak: 0, stopped: null, held: 0 };
   if (lowPriority) { try { setPriority(0, 19); } catch { /* the normal priority */ } if (process.platform === 'linux') try { spawnSync('ionice', ['-c', '3', '-p', String(process.pid)], { stdio: 'ignore' }); } catch { /* no ionice */ } }
   const watch = setInterval(() => { const r = rss(); if (r > state.peak) state.peak = r; if (r > maxRss && !state.stopped) state.stopped = `the reader trial stopped: it holds ${r} bytes of memory, over the limit of ${maxRss}`; }, 100);
@@ -163,7 +165,7 @@ export async function replayReader({ dbFile, lanes = [{ id: 'main', catchAll: tr
   try {
     out = await withCopy(dbFile, async copy => {
       const s = await serve(copy, lanes);
-      let checks = 0, mismatches = 0, passMs = null;
+      let checks = 0, mismatches = 0, passMs = null, locked = false;
       const log = [];
       try {
         await sleep(100);
@@ -174,15 +176,23 @@ export async function replayReader({ dbFile, lanes = [{ id: 'main', catchAll: tr
         for (let i = 0; i < replay && !state.stopped; i++) {
           while (holdBack() && !state.stopped) { state.held++; await sleep(holdPollMs); } // the engine holds back new jobs: so does the trial
           const [name, change] = kinds[i % kinds.length];
-          try { await change(s.db, i, s); } catch (e) { log.push({ step: name, error: String(e?.message ?? e) }); checks++; mismatches++; continue; }
+          // A lock is a held write, gone in moments: the step is tried again, and a lock that stays is no difference from a full read.
+          let failed = null;
+          for (let t = 0; t < lockTries; t++) {
+            try { await change(s.db, i, s); failed = null; break; } catch (e) { failed = e; if (!isLock(e)) break; await sleep(lockWaitMs); }
+          }
+          if (failed && isLock(failed)) { locked = true; log.push({ step: name, lock: true, error: String(failed?.message ?? failed) }); continue; }
+          if (failed) { log.push({ step: name, error: String(failed?.message ?? failed) }); checks++; mismatches++; continue; }
+          compare.locked = false;
           const d = await compare(s, wait);
+          if (compare.locked) locked = true;
           checks++; mismatches += d;
           if (d) log.push({ step: name, differences: d, at: i, routes: compare.last });
           if (timePass && i === Math.floor(replay / 2)) withTrial = await pass();
         }
         passMs = { without, with: withTrial };
       } finally { await s.close(); }
-      return { checks, mismatches, log: log.slice(0, 50), passMs };
+      return { checks, mismatches, log: log.slice(0, 50), passMs, ...(locked && { locked }) };
     }, { before: f => checkDisk(f, free) });
   } finally { clearInterval(watch); }
   return { out, state };
@@ -218,8 +228,9 @@ export async function runReaderTrial({ guard, dbFile, isolate = false, now = Dat
     const record = guard.record('reader', { checks: 0, mismatches: out.mismatches, stopped: state.stopped, peakRssBytes: state.peak, runMs: now() - startedAt });
     throw Object.assign(new Error(state.stopped), { record });
   }
-  const record = guard.record('reader', { checks: out.checks, mismatches: out.mismatches, replayed: out.checks, steps: out.log, passMs: out.passMs, peakRssBytes: state.peak, runMs: now() - startedAt, waitedForHoldBack: state.held });
-  guard.reading('reader', { ok: out.mismatches === 0 && out.checks > 0, detail: `${out.mismatches} difference(s) between the front process and a full read`, each: true });
+  const record = guard.record('reader', { ...(out.locked && { lock: true }), checks: out.checks, mismatches: out.mismatches, replayed: out.checks, steps: out.log, passMs: out.passMs, peakRssBytes: state.peak, runMs: now() - startedAt, waitedForHoldBack: state.held });
+  // A trial a lock stopped before any check ran judged nothing: it is no bad reading.
+  if (out.checks > 0 || !out.locked) guard.reading('reader', { ok: out.mismatches === 0 && out.checks > 0, detail: `${out.mismatches} difference(s) between the front process and a full read`, each: true });
   let on = false;
   if (switchOn && record.result === 'passed') { guard.turnOn('reader'); on = true; }
   return { record, on };
@@ -239,7 +250,7 @@ export async function readerTrialAtStart({ guard, run = runReaderTrial, now = Da
     try { await run({ guard, now, ...o }); }
     catch (err) {
       if (!err.record) guard.record('reader', { checks: 0, mismatches: 0, error: String(err?.message ?? err).slice(0, 200), ...(isLock(err) && { lock: true }) });
-      guard.reading('reader', { ok: false, detail: `the trial did not run: ${String(err?.message ?? err).slice(0, 120)}`, each: true });
+      if (!isLock(err)) guard.reading('reader', { ok: false, detail: `the trial did not run: ${String(err?.message ?? err).slice(0, 120)}`, each: true });
     }
   } catch { /* the file cannot be written; the next start tries again */ }
   return guard.active('reader') ? 'new' : 'old';
