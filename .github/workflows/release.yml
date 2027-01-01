@@ -87,9 +87,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }} # read only: whether a held note's outcome is done
         run: |
-          tags="$(git ls-remote --tags --refs origin 'refs/tags/v*' | sed 's#.*refs/tags/##')"
+          refs="$(git ls-remote --tags --refs origin 'refs/tags/v*')"
+          tags="$(printf '%s\n' "$refs" | sed 's#.*refs/tags/##')"
           mapfile -t tagv <<< "$tags"
-          if git ls-remote --tags --refs origin "refs/tags/v*" | grep -q "^$RELEASE_COMMIT"; then echo "this commit is already released"; echo skip=1 >> "$GITHUB_OUTPUT"; exit 0; fi # a re-run
+          if grep -q "^$RELEASE_COMMIT" <<< "$refs"; then echo "this commit is already released"; echo skip=1 >> "$GITHUB_OUTPUT"; exit 0; fi # a re-run
           node scripts/release-switch.mjs carry "$GITHUB_REPOSITORY" "${tagv[@]}"
           node scripts/release-switch.mjs outcomes "$GITHUB_REPOSITORY" x "${tagv[@]}"
       - name: Make the release with Shipsheet
