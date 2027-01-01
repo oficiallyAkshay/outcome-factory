@@ -40,7 +40,7 @@ import { homeRead } from './home-read.mjs';
 import { plan as throughputPlan, pace as throughputPace, filedWhileJudging, finishedOutcomes, expectedExtra, ratesOf, unitsAhead, creditAhead, FIXED, UNITS_PER_HOUR } from './throughput.mjs';
 import { integrations, roles, choose } from './integrations.mjs';
 import { httpError } from './http-error.mjs';
-import { record as recordWindowTimes, load as loadWindowTimes, KINDS as WINDOW_KINDS } from './window-times.mjs';
+import { record as recordWindowTimes, load as loadWindowTimes, KINDS as WINDOW_KINDS, fallbackRoute, FALLBACK_JOBS } from './window-times.mjs';
 import { VERSION, notesSince } from './update.mjs';
 import { settings, saveSettings, saveLanes, saveLaneOrder, setLaneMode, setLaneSlots, setLaneName, setModelChoices, modelsOf, saveStates } from './config.mjs';
 import { assertValid } from './schema.mjs';
@@ -379,6 +379,7 @@ export const SAVE_TRY_MS = 0;
 const CI_FRESH_MS = 5000; // a held checks answer no older than this is sent as it is; an older one is sent marked ci_stale while GitHub is asked again
 const CI_ASK_MS = 4000; // the longest the checks read waits for GitHub before it sends the last answer it has
 export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, pools = [], laneOrder = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], proxy = {}, tailscaleRun = null, pageServer = null, pushFetch = undefined, hooks: hookOpts, repos = null, agent = null, log = console.error, jobs = [], outcomeJob = undefined, tools = integrations(), stream = {}, changes = null, light = null, limits = {}, chatContract = () => null, paused = () => false, onSettings = () => {}, updates = null, githubFor = null, npmSetup = null, commandRun = null, proofCtx = {}, pressLimit = undefined, tracker: trackerOpt = null, rules = {}, browserApps = [], designApps = () => null, meters = {}, guard = {}, impactReaders = null, windowTimes = null, reportCommands = {}, caller: callerRaw = callerOf, machine = createMeters({ config: meters, guard, base: configFile ? dirname(resolve(configFile)) : process.cwd() }) } = {}) {
+  const fellBack = new Map(); // route -> reads of it the engine answered at 4 or more jobs
   // An engine passes the memory it holds (the pause, the layout, the agent, the updater, the meters); a process with only the database passes none.
   // Either way every answer below reads these facts from the record (src/engine-facts.mjs): the engine writes the record before it answers.
   const given = arguments[1] ?? {};
@@ -1599,10 +1600,14 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       json(res, 200, { ok: true });
     } },
     // The times the window or the menu bar measures (src/window-times.mjs): { rows: [{ at, kind, ms, jobs?, ok, what }] }. The engine adds the jobs running now when a row has none.
+    // Reads of a reader route the engine answered at 4 or more jobs, by route, since the engine started.
     { method: 'POST', path: '/api/window-times', handler: async ({ req, res }) => {
       if (!windowTimes) throw httpError(409, 'no folder for window times');
       const { rows } = await body(req);
-      json(res, 200, recordWindowTimes(windowTimes, rows, { jobs: db.runsIn('running').length }));
+      const jobs = db.runsIn('running').length, out = recordWindowTimes(windowTimes, rows, { jobs });
+      // A window read of a reader route that the engine answered at 4 or more jobs is counted by route and raises an alarm, so it never stays silent.
+      for (const r of Array.isArray(rows) ? rows : []) { const route = fallbackRoute(r); if (route && (r.jobs ?? jobs) >= FALLBACK_JOBS) { const n = fellBack.set(route, (fellBack.get(route) ?? 0) + 1).get(route); db.alarm({ key: `engine:read-fell-back:${route}`, text: `${n} reads of /api/${route} were answered by the engine, not the reader, at ${FALLBACK_JOBS} or more jobs (since the engine started). See GET /api/window-times for the rows.` }); } }
+      json(res, 200, out);
     } },
     // Read the kept rows back: ?kind=save&minJobs=4 lists one kind at that many jobs or more; misses=<ms> keeps a failed row or one slower than that. The newest `limit` rows (200 by default, at most 1,000).
     { method: 'GET', path: '/api/window-times', handler: async ({ url, res }) => {
@@ -1610,7 +1615,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       const kind = url.searchParams.get('kind'), minJobs = Number(url.searchParams.get('minJobs') ?? 0), misses = url.searchParams.get('misses'), limit = Math.min(Number(url.searchParams.get('limit') ?? 200) || 200, 1000);
       if (kind && !WINDOW_KINDS.includes(kind)) throw httpError(400, `kind is one of ${WINDOW_KINDS.join(', ')}`);
       const rows = loadWindowTimes(windowTimes).filter(r => (!kind || r.kind === kind) && (r.jobs ?? 0) >= minJobs && (misses === null || !r.ok || r.ms > Number(misses)));
-      json(res, 200, { rows: rows.slice(-limit), total: rows.length });
+      json(res, 200, { rows: rows.slice(-limit), total: rows.length, fellBack: Object.fromEntries(fellBack) });
     } },
     { method: 'GET', path: '/api/statuses', handler: async ({ res }) => json(res, 200, await statusesNow()) },
     { method: 'PUT', path: '/api/statuses', handler: async ({ req, res }) => {

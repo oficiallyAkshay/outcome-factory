@@ -1,0 +1,1 @@
+A window read of the stats, runs, cells, questions, meters, config, next or lanes route that the engine answers at 4 or more jobs is now counted by route and raises an alarm, and a sum the reader cannot answer in time is sent from the last copy the front holds before the engine is asked.
