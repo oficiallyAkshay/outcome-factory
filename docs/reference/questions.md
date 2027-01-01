@@ -131,7 +131,7 @@ Each hour the engine presses Open page on a real card of its own planted test qu
 
 ## Chat opens
 
-`questions check chat-opens` prints one number and nothing else: how many of the newest presses on Chat about this question, in a row, ended within 2 seconds with a working field (it takes text and Send can be pressed). It reads the records of `POST /api/chat-presses` and `POST /api/chat-presses/:id/end` and changes nothing. A store it cannot read prints no number and exits 1.
+`questions check chat-opens` prints one number and nothing else: how many of the newest presses on Chat about this question, in a row, ended within 2 seconds with a working field (it takes text and Send can be pressed). It reads the records of `POST /api/chat-presses` and `POST /api/chat-presses/:id/end` and changes nothing. A store it cannot read prints no number and exits 1. With `OF_ENGINE_ADDRESS` and `OF_ENGINE_TOKEN` set it asks the live engine (`GET /api/chat-opens`) and reads no store of its own; otherwise it reads the store of the config, or the board's config folder when the current folder has none, and `--why` starts with a `store:` line that names the store and how many chat presses it holds.
 
 | A press | Effect |
 | --- | --- |

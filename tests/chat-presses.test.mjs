@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawnSync, spawn } from 'node:child_process';
 import { open } from '../src/db.mjs';
 import { createApi } from '../src/api.mjs';
 import { pressStart, pressEnd, readPresses, readAnyPresses, chatOpens, PLANTED_OPEN } from '../src/chat-presses.mjs';
@@ -258,4 +258,36 @@ test('fresh planted presses with a working field in 2 seconds and no chat failur
   const r = chatOpens(db, t);
   assert.ok(r.count > 0, r.why.join('\n'));
   assert.equal(r.last, null);
+});
+
+// A machine that holds an empty or old store printed 0 for the live presses. The live engine gives the count, and --why names the store it read.
+test('GET /api/chat-opens gives the count and the reasons of the live presses, and the command prints them when the engine address is set', async () => {
+  const db = board(); let t = Date.now() - 24 * 900_000;
+  const drive = async c => { t += 100; c.start('v1'); t += 1900; c.end('ready'); };
+  for (let i = 0; i < 20; i++) { await plantedPress(db, drive, () => t); t += 900_000 - 2000; }
+  const live = chatOpens(db);
+  assert.ok(live.count > 0, live.why.join('\n'));
+  const srv = createApi(db, { token: 't0k', agent: {} }).listen(0, '127.0.0.1');
+  await new Promise(r => srv.once('listening', r));
+  const address = `http://127.0.0.1:${srv.address().port}`;
+  try {
+    const got = await (await fetch(`${address}/api/chat-opens`, { headers: { authorization: 'Bearer t0k' } })).json();
+    assert.equal(got.count, live.count);
+    assert.deepEqual(got.why, live.why);
+    // The command runs in a child process: the server must answer while this one waits, so it is run asynchronously.
+    const dir = mkdtempSync(join(tmpdir(), 'chatp-'));
+    const cfg = join(dir, 'of.json');
+    writeFileSync(cfg, JSON.stringify({ db: 'empty.db' }));
+    open(join(dir, 'empty.db')).close();
+    const run = (env, ...a) => new Promise(ok => { const c = spawn(process.execPath, ['bin/of.mjs', 'questions', 'check', 'chat-opens', '--config', cfg, ...a], { env: { ...process.env, ...env }, encoding: 'utf8' }); let out = ''; c.stdout.on('data', d => { out += d; }); c.on('close', code => ok({ code, out })); });
+    // The store on this machine holds no press: it prints 0 and says which store it read and that it holds none.
+    const own = await run({ OF_ENGINE_ADDRESS: '', OF_ENGINE_TOKEN: '' }, '--why');
+    assert.equal(own.out.split('\n')[0], '0');
+    assert.match(own.out, /store: .*empty\.db, 0 chat presses in it/);
+    // With the engine's address and token the live count is printed.
+    const viaEngine = await run({ OF_ENGINE_ADDRESS: address, OF_ENGINE_TOKEN: 't0k' });
+    assert.equal(viaEngine.out, `${live.count}\n`);
+    const why = await run({ OF_ENGINE_ADDRESS: address, OF_ENGINE_TOKEN: 't0k' }, '--why');
+    assert.match(why.out, /^\d+\nstore: the live engine\n/);
+  } finally { srv.close(); }
 });
