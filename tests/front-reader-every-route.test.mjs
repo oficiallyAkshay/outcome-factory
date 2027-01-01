@@ -39,9 +39,9 @@ test('with 8 running jobs and a silent engine, each read route that answers from
     r.db.upsertTicket({ id: 'G-1', source: 't', title: 'outcome', job: 'review', body: 'Goal.\n\n## Done when\n\n- It is seen' });
     for (let i = 0; i < 8; i++) { r.db.upsertTicket({ id: `W-${i}`, source: 't', title: 'work', job: 'build', parent: 'G-1', outcome: 'G-1', line: 1 }); r.db.startRun({ id: `W-${i}#1`, ticket: `W-${i}`, job: 'build', lane: 'main' }); }
     r.silence(true);
-    const paths = ['/api/tickets/W-0', '/api/tickets/W-3/why', '/api/lessons', '/api/metrics?ticket=W-0', '/api/not-now', '/api/runs/W-0%231', '/api/questions?state=open&limit=1000', '/api/cells', '/api/meters', '/api/stats', '/api/runs?limit=200', '/api/next', '/api/lanes'];
+    const paths = ['/api/tickets?limit=500&offset=0', '/api/tickets?limit=1', '/api/tickets?closed=short&limit=1000&offset=0', '/api/tickets/W-0', '/api/tickets/W-3/why', '/api/lessons', '/api/metrics?ticket=W-0', '/api/not-now', '/api/runs/W-0%231', '/api/questions?state=open&limit=1000', '/api/cells', '/api/meters', '/api/stats', '/api/runs?limit=200', '/api/next', '/api/lanes'];
     const slow = [];
-    for (const path of paths) { const a = await call(r.fro, path); if (a.headers['x-read-by'] !== 'reader') slow.push(`${path} ${a.status} ${a.headers['x-answered-by'] ?? 'none'}`); }
+    for (const path of paths) { const a = await call(r.fro, path); const by = a.headers['x-read-by']; if (by !== 'reader' && !(by === 'kept' && path.startsWith('/api/tickets?'))) slow.push(`${path} ${a.status} ${a.headers['x-answered-by'] ?? 'none'}`); }
     assert.deepEqual(slow, [], 'a read route not answered by the reader');
   } finally { await r.stop(); }
 });

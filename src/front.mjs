@@ -368,6 +368,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
         if (answer.statusCode !== 200) { if (hedge) return; why = `the reader answered ${answer.statusCode}`; return give(); }
         if ((!by || ticket) && RUNNING_PREVIEW.test(body.toString())) { if (hedge) return; why = 'the ticket holds a running preview, which only the engine knows'; return give(); }
         free(); over = true; clearTimeout(cap); clearTimeout(hedgeTimer); for (const h of hedges) if (h !== call) h.destroy();
+        if (req.readTrace) req.readTrace.answerMs = Date.now() - askedAt; // the time the reader thread took, from the ask to its whole answer
         store?.(body, answer.headers, askedAt);
         res.writeHead(200, { ...clean(answer.headers), 'content-length': body.length, 'x-answered-by': 'front', ...(by && { 'x-read-by': by }), ...awayHeaders() });
         res.end(body);
@@ -523,10 +524,10 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
           const by = res.getHeader('x-read-by') ?? req.readTrace.by;
           // A read answered in more than SLOW_READ_MS says what it waited on (a slow row), so the cause of each is read, not guessed.
           if (!gaveUp && !failedRead) {
-            const ms = Date.now() - began, t = req.readTrace;
+            const ms = Date.now() - began, t = req.readTrace, split = t.answerMs === undefined ? {} : { answer: Math.min(ms, t.answerMs), front: Math.max(0, ms - t.answerMs) }; // the split: ms in the reader's answer, ms before and after it in the front
             if (ms > SLOW_READ_MS) {
               const why = t.off ? 'reader-off' : t.down ? 'reader-down' : t.fell ? 'reader-fell-back' : t.building ? 'reader-building' : t.busy ? 'reader-busy' : by === 'engine' ? 'engine' : 'other';
-              if (lostReads.length < MAX_REPORT) lostReads.push({ at: Date.now(), kind: 'slow', ms, ok: true, what: readName(p), ...(['reader', 'kept', 'engine'].includes(by) && { by }), why });
+              if (lostReads.length < MAX_REPORT) lostReads.push({ at: Date.now(), kind: 'slow', ms, ok: true, what: readName(p), ...(['reader', 'kept', 'engine'].includes(by) && { by }), why, ...split });
               slowLogged(readName(p), by ?? 'unknown', why, ms); // the log names the route, the process that answered and the cause, once each 10 s
             }
             return;

@@ -54,3 +54,11 @@ test('a window time row takes a why only from the list', () => {
   assert.equal(check({ ...row, why: 'front-loop' }, 4).why, 'front-loop');
   assert.throws(() => check({ ...row, why: 'bad' }, 4), /why is one of/);
 });
+
+test('a slow row may carry the split of its time: what the reader took and what the front took', () => {
+  const row = { at: 1, kind: 'slow', ms: 150, ok: true, what: 'GET stats', by: 'reader', why: 'other' };
+  const got = check({ ...row, answer: 120, front: 30 }, 4);
+  assert.equal(got.answer, 120); assert.equal(got.front, 30);
+  assert.throws(() => check({ ...row, answer: -1 }, 4), /answer is a number/);
+  assert.equal(check(row, 4).answer, undefined);
+});
