@@ -156,7 +156,7 @@ export const CASES = [
     } },
   { name: 'red, not yet: the why step runs and nothing is filed',
     async run(make) {
-      const w = make({ read: down, why: () => [{ line: 1, pick: 'not-yet', reason: 'the source restarts at the top of the hour' }] });
+      const w = make({ read: down, why: () => [{ line: 1, pick: 'not-yet', reason: 'the source restarts at the top of the hour', wait: { for: 'the source to restart at the top of the hour', minutes: 60 } }] });
       await w.pass();
       await w.later(HOUR);
       expect(w.whys().length === 1, 'the why step did not run on a red proof');

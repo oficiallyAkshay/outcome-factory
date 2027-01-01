@@ -62,7 +62,7 @@ test('a line with no proof holds the review; a review answer that gives one writ
   const adapters = { tracker: local({ db }), agent: { run: ctx => { seen.push(ctx); return answer; } } };
   const { code, waits } = builtins(adapters);
   const c = createController(db, { lanes: [{ id: 'l', catchAll: true, slots: 2 }], slots: 2, runbooks: { review: REVIEW }, code, waits, adapters });
-  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', body: '## Done when\n- 15 README PRs are merged [fifteen]\n      Checked once a day.\n- The page is shown' });
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', created: 0, body: '## Done when\n- 15 README PRs are merged [fifteen]\n      Checked once a day.\n- The page is shown' });
   filed(db, 'G');
   await c.tick(); await c.settle();
   assert.equal(seen.length, 0, 'no review starts while a line has no proof (src/legacy-hold.mjs)');

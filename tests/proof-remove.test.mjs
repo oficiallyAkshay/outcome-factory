@@ -15,7 +15,7 @@ const proof = { target: { comparison: '>=', number: 3, unit: 'count' }, window: 
 
 async function world(caller) {
   const db = open(':memory:', { now: () => T0 });
-  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'Desk goal', body: BODY });
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', created: 0, title: 'Desk goal', body: BODY }); // old data: line 2 has no proof
   writeProofs(db, 'G', [{ line: 1, proof }]);
   db.addCheckIns('G', 1, [{ value: 1, made: T0 - 3600_000 }]);
   const srv = createApi(db, { token: '', log: () => {}, ...(caller && { caller }) }).listen(0, '127.0.0.1');

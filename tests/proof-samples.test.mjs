@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { open } from '../src/db.mjs';
+import { ownProof } from '../src/line-proof.mjs';
 import { SCHEMAS } from '../src/schema.mjs';
 
 const DAY = 86_400_000, T0 = Date.UTC(2026, 11, 1, 9);
@@ -22,13 +23,13 @@ function world() {
   return { db, clock };
 }
 
-test('a synced line keeps its typed proof and holds its After keys; a line with none holds null', () => {
+test('a synced line keeps its typed proof and holds its After keys; a new line with none holds its own proof and no After', () => {
   const { db } = world();
   const [one, two] = db.lines('G');
   assert.deepEqual(one.proof, PROOF);
   assert.deepEqual(one.after, ['proof-is-written']);
   assert.equal(one.detail, 'Three daily reports in a row. After: proof-is-written', 'the detail the app shows is unchanged');
-  assert.deepEqual([two.proof, two.after], [null, null]);
+  assert.deepEqual([two.proof, two.after], [ownProof('G', two), null], 'a new line written with no proof gets its own (src/line-proof.mjs)');
   db.upsertTicket({ id: 'G', source: 's', body: body().replace('After: proof-is-written', 'After: Not A Key') });
   assert.match(db.lines('G')[0].after.reason, /line key/);
   assert.deepEqual(db.lines('G')[0].proof, PROOF, 'a sync of the text keeps the proof');

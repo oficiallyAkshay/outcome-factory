@@ -22,7 +22,7 @@ const TWO_HOURS = { count: 2, unit: 'hours', reason: 'the disk must stay free' }
 function world(proof) {
   const clock = { now: T0 };
   const db = open(':memory:', { now: () => clock.now });
-  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'Disk goal', body: BODY });
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', created: 0, title: 'Disk goal', body: BODY });
   db.setTypedProof('G', 1, proof);
   return { db, clock, adapters: { tracker: local({ db }) } };
 }

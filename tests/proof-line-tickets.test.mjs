@@ -16,7 +16,7 @@ function world() {
   const db = open(':memory:', { now: () => T0 + 3_600_000 });
   const base = local({ db }), seen = [];
   const tracker = { ...base, create: t => { seen.push(t); return base.create(t); } };
-  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'Goal', body: BODY });
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', created: 0, title: 'Goal', body: BODY });
   db.setTypedProof('G', 1, NONE_STALE);
   filed(db, 'G'); // a review files its fixes only on a fully filed outcome
   return { db, seen, apply: builtins({ tracker }).code['outcome.apply'] };
