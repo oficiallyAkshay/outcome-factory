@@ -93,3 +93,38 @@ test('a run whose step another place could host is still counted', t => {
   assert.equal(needsHere('the job service is busy'), null);
   assert.equal(run(['slots', 'check', '--here-only', '--hours', '24']), '1\n');
 });
+
+import { spawnSync } from 'node:child_process';
+import { cellsKey, farKey, homeKey } from '../adapters/hosts.mjs';
+
+test('each counted run prints on stderr with the slot state of the other places, and stdout stays one number', t => {
+  const home = mkdtempSync(join(tmpdir(), 'of-seen-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const env = { PATH: process.env.PATH, HOME: home, OF_HOME: home };
+  execFileSync(process.execPath, [bin, 'init'], { cwd: home, env });
+  const db = open(join(home, 'state', 'work.db'));
+  db.upsertTicket({ id: 'p1', source: 'test', job: 'build', repo: 'far' });
+  assert.ok(db.startRun({ id: 'p1#1', ticket: 'p1', job: 'build', lane: 'x', owner: 'me' }));
+  db.setStep('p1#1', 'design/draw', 'running');
+  const seen = { [cellsKey()]: { up: true, free: 2, host: true }, [farKey()]: { up: false, free: 0, host: false } };
+  recordRoute(db, { run: 'p1#1', ticket: 'p1', kind: 'start', took: homeKey(), could: [cellsKey(), homeKey()], seen });
+  db.close();
+  const r = spawnSync(process.execPath, [bin, 'slots', 'check', '--here-only', '--hours', '24'], { cwd: home, env, encoding: 'utf8' });
+  assert.equal(r.stdout, '1\n');
+  assert.match(r.stderr, /^p1 design\/draw start at .*\[Railway up, free 2, able to host; Production Mac down, full, not able to host\]\n$/);
+});
+
+test('a run recorded before the slot state was kept says so', t => {
+  const home = mkdtempSync(join(tmpdir(), 'of-unseen-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const env = { PATH: process.env.PATH, HOME: home, OF_HOME: home };
+  execFileSync(process.execPath, [bin, 'init'], { cwd: home, env });
+  const db = open(join(home, 'state', 'work.db'));
+  db.upsertTicket({ id: 'p1', source: 'test', job: 'build', repo: 'far' });
+  assert.ok(db.startRun({ id: 'p1#1', ticket: 'p1', job: 'build', lane: 'x', owner: 'me' }));
+  recordRoute(db, { run: 'p1#1', ticket: 'p1', kind: 'start', took: homeKey(), could: [cellsKey(), homeKey()] });
+  db.close();
+  const r = spawnSync(process.execPath, [bin, 'slots', 'check', '--here-only', '--hours', '24'], { cwd: home, env, encoding: 'utf8' });
+  assert.equal(r.stdout, '1\n');
+  assert.match(r.stderr, /\[no slot state recorded\]/);
+});

@@ -264,7 +264,7 @@ export function seats(db, { remote, total, held = null, caps = {}, onNone = null
       if (!SIDE_JOBS.has(ticket?.job)) given++;
       return homeKey();
     };
-    return Object.assign(seatOff, { above, hereLimit: total, could: (ticket, full = false) => (full ? (above(ticket) ? [homeKey()] : []) : !room(ticket) ? [] : [homeKey()]), far: () => false, off: () => null, railway: () => false, only: () => true, why: () => null, places: () => [PLACE_WORDS.here], hold: (kind, full = false) => (full ? null : homeKey()), wanted: 0 });
+    return Object.assign(seatOff, { snap: () => ({ [homeKey()]: { up: true, free: null, host: true } }), above, hereLimit: total, could: (ticket, full = false) => (full ? (above(ticket) ? [homeKey()] : []) : !room(ticket) ? [] : [homeKey()]), far: () => false, off: () => null, railway: () => false, only: () => true, why: () => null, places: () => [PLACE_WORDS.here], hold: (kind, full = false) => (full ? null : homeKey()), wanted: 0 });
   }
   const used = cells(db), open = !held && !(Number(db.kv(DOWN) ?? 0) > db.now());
   const free = freeSlots({ remote, total, used, caps, limit: (key, n) => limitOf(db, key, n), freeCells: () => freeCells(db) });
@@ -308,7 +308,9 @@ export function seats(db, { remote, total, held = null, caps = {}, onNone = null
   const places = (ticket, runId = null) => card(ticket, runId).map(p => PLACE_WORDS[p]);
   // free now: a place left to it is up and has a free slot.
   const takes = (ticket, runId = null) => !SIDE_JOBS.has(ticket?.job) && keysOf(card(ticket, runId)).some(k => free[k] - (k === home ? keepOf(ticket) : 0) > 0 && up(k));
-  Object.assign(seat, { off, railway, why, places, takes, could, above });
+  // What each place showed at this moment: up, its free slots, and whether the rules leave it to the ticket. Read before the seat is taken.
+  const snap = (ticket, runId = null) => { const left_ = keysOf(left(ticket, runId)); return Object.fromEntries(routeOrder().map(k => [k, { up: up(k), free: free[k], host: left_.includes(k) }])); };
+  Object.assign(seat, { off, railway, why, places, takes, could, above, snap });
   return Object.assign(seat, { hereLimit: Math.max(0, Math.min(total - remote.slots, caps["local"] ?? Infinity)), far, only, hold, wanted: 0, free, localSlots: free[home], own: used[home].map(x => x.id) });
 }
 
@@ -316,8 +318,8 @@ export function seats(db, { remote, total, held = null, caps = {}, onNone = null
 // placeDecision also gives `could`, the places that had a free slot that could host it, in order: `where` is the first of them.
 export function placeDecision(db, ticket, { remote, total, held = null, caps = {}, full = false, run = null }) {
   const seat = seats(db, { remote, total, held, caps });
-  const could = seat.could(ticket, full, 0, run);
-  return { where: seat(ticket, full, 0, run), could };
+  const could = seat.could(ticket, full, 0, run), seen = seat.snap(ticket, run);
+  return { where: seat(ticket, full, 0, run), could, seen };
 }
 export function placeRun(db, ticket, opts) {
   return placeDecision(db, ticket, opts).where;
@@ -368,6 +370,7 @@ export function goOn(db, run, at, go, away = false) {
     const t = run.ticket && at.remote && !here && !fresh && !SIDE_JOBS.has(run.job) ? db.ticket(run.ticket) : null;
     // A run that holds a place on the Production Mac or a Railway cell goes on there: only a run held here can move to an earlier place (placedAway), so its one place is that one.
     const heldKey = !away && t ? keyHolding(placeOf(db, run.id) ?? null) : null, heldKind = awayHost(heldKey) ? heldKey : null;
+    const seen = t && !heldKind ? seats(db, { remote: at.remote, total: at.total, held: at.held ?? null, caps: { local: at.localCap, remote: at.remoteCap } }).snap(t, run.id) : {};
     const could = t ? (heldKind ? [heldKind] : seats(db, { remote: at.remote, total: at.total, held: at.held ?? null, caps: { local: at.localCap, remote: at.remoteCap } }).could(t, false, 0, run.id)) : null;
     if (!go()) return false;
     // The kind that took a local slot last: with one local slot the two kinds take turns (localKeep).
@@ -376,7 +379,7 @@ export function goOn(db, run, at, go, away = false) {
       // The place the run holds, not the argument: a run that goes on in its own place (a resume on the Production Mac or on a cell) took no slot here.
       // A run placed away in this pass has its place written only after this move: `away` names it (the far key or the cells key), so the record is no false skip.
       const placed = awayHost(away) ? away : placeOf(db, run.id);
-      try { db.routeStart({ run: run.id, ticket: run.ticket, kind: 'go-on', took: awayHost(placed) ? placed : keyHolding(placed ?? null), could: JSON.stringify(could) }); } catch { /* the record never stops a run */ }
+      try { db.routeStart({ run: run.id, ticket: run.ticket, kind: 'go-on', took: awayHost(placed) ? placed : keyHolding(placed ?? null), could: JSON.stringify(could), seen: JSON.stringify(seen) }); } catch { /* the record never stops a run */ }
     }
     if (at.remote || here || SIDE_JOBS.has(run.job)) db.kv(`${GOES}${run.id}`, db.now());
     db.kvDelete(`${MOVED}${run.id}`);

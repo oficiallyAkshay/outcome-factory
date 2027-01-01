@@ -1491,7 +1491,7 @@ export function createController(db0, cfg) {
         if (!(isHome(where) ? goOn(db, { id: runId, ticket: ticket.id, job: ticket.job, lane }, cellsOf(), start) : start())) return false;
         markPlace(db, where, runId); // placeRun saw the cell free, in this same pass
         db.upsertTicket({ id: ticket.id, source: ticket.source, lane });
-        try { if (!side) recordRoute(db, { run: runId, ticket: ticket.id, kind: 'start', took: where, could: decided.could }); } catch (e) { log(`route not recorded: ${e.message ?? e}`); }
+        try { if (!side) recordRoute(db, { run: runId, ticket: ticket.id, kind: 'start', took: where, could: decided.could, seen: decided.seen }); } catch (e) { log(`route not recorded: ${e.message ?? e}`); }
         try { recordMacStart(db, { run: runId, ticket, where }, far); } catch (e) { log(`mac start not recorded: ${e.message ?? e}`); }
         return true;
       });

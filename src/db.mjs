@@ -199,6 +199,7 @@ function addExtras(db) {
   // One row for each start of a run that needs a Mac (src/mac-starts.mjs). Nothing reads it to decide.
   // One row for each start and go-on: the place taken and the places that could host it (src/route-order.mjs). Nothing reads it to decide.
   db.exec(`CREATE TABLE IF NOT EXISTS route_starts (run TEXT NOT NULL, kind TEXT NOT NULL, ticket TEXT NOT NULL, took TEXT NOT NULL, could TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (run, kind))`);
+  if (!db.prepare('PRAGMA table_info(route_starts)').all().some(x => x.name === 'seen')) db.exec(`ALTER TABLE route_starts ADD COLUMN seen TEXT NOT NULL DEFAULT '{}'`);
   // One row for each reason a run fell to this Mac after the other Mac refused it (src/route-order.mjs noteFall). Nothing reads it to decide.
   db.exec(`CREATE TABLE IF NOT EXISTS here_falls (run TEXT NOT NULL, ticket TEXT NOT NULL, step TEXT NOT NULL, why TEXT NOT NULL, must INTEGER NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (run, why))`);
   db.exec(`CREATE TABLE IF NOT EXISTS mac_starts (run TEXT PRIMARY KEY, ticket TEXT NOT NULL, machine TEXT NOT NULL, waited INTEGER NOT NULL, at INTEGER NOT NULL)`);
@@ -2013,8 +2014,8 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       return st('INSERT INTO slot_refusals (ticket,machine,reason,step,first,last) VALUES (?,?,?,?,?,?) ON CONFLICT(ticket,machine,reason) DO UPDATE SET last=excluded.last, step=excluded.step WHERE excluded.last - slot_refusals.last >= 3600000').run(ticket, machine, r, step, at, at).changes === 1;
     },
     macStart: ({ run, ticket, machine, waited }) => st('INSERT OR IGNORE INTO mac_starts (run,ticket,machine,waited,at) VALUES (?,?,?,?,?)').run(run, ticket, machine, waited ? 1 : 0, now()).changes === 1,
-    routeStart: ({ run, ticket, kind, took, could }) => st('INSERT OR IGNORE INTO route_starts (run,kind,ticket,took,could,at) VALUES (?,?,?,?,?,?)').run(run, kind, ticket, took, could, now()).changes === 1,
-    routeRows: hours => st('SELECT run, kind, ticket, took, could, at FROM route_starts WHERE at >= ? ORDER BY at, rowid').all(now() - hours * 3_600_000),
+    routeStart: ({ run, ticket, kind, took, could, seen = '{}' }) => st('INSERT OR IGNORE INTO route_starts (run,kind,ticket,took,could,at,seen) VALUES (?,?,?,?,?,?,?)').run(run, kind, ticket, took, could, now(), seen).changes === 1,
+    routeRows: hours => st('SELECT run, kind, ticket, took, could, at, seen FROM route_starts WHERE at >= ? ORDER BY at, rowid').all(now() - hours * 3_600_000),
     fallNote: ({ run, ticket, step, why, must }) => st('INSERT OR IGNORE INTO here_falls (run,ticket,step,why,must,at) VALUES (?,?,?,?,?,?)').run(run, ticket, step, String(why).slice(0, 300), must ? 1 : 0, now()).changes === 1,
     fallRows: hours => st('SELECT run, ticket, step, why, must, at FROM here_falls WHERE at >= ? ORDER BY at, rowid').all(now() - hours * 3_600_000),
     macStartRows: () => st('SELECT run, ticket, machine, waited, at FROM mac_starts ORDER BY at, rowid').all(),
