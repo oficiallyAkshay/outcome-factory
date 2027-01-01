@@ -32,7 +32,7 @@ import { routeSkips, hereSkips, routeList, hereList, hereLine, hereDetail } from
 import { idleWaitLog, idleWaitLines, idleWaitCauses } from '../src/idle-wait.mjs';
 import { whyText } from '../src/slot-reasons.mjs';
 import { applyCounts, checkThreeCounts, setCounts, commandRefused, NAMES } from '../src/slot-counts.mjs';
-import { saveSettings, editConfig, loadConfig, pinConfig, prunePins, setLaneMode, watchConfig, bootView, restartKeys, saveStatus, dropStreamLists, droppedRepos } from '../src/config.mjs';
+import { saveSettings, editConfig, loadConfig, storePathOf, pinConfig, prunePins, setLaneMode, watchConfig, bootView, restartKeys, saveStatus, dropStreamLists, droppedRepos } from '../src/config.mjs';
 import { moveStreamLists } from '../src/unstick.mjs';
 import { createController, verdictFiles, freeBytes } from '../src/controller.mjs';
 import { tableGrowth, growthText } from '../src/db-growth.mjs';
@@ -1350,10 +1350,12 @@ const commands = {
         try {
           // Run from a folder with no config (a board worktree), it reads the board's own config folder.
           const file = !existsSync(resolve(o.config)) && o.config === 'outcome-factory.json' && existsSync(join(homedir(), '.outcome-factory', 'config', o.config)) ? join(homedir(), '.outcome-factory', 'config', o.config) : o.config;
-          let cfg = loadConfig(file);
+          // Only the store's path is read from the config, not the whole file, so a lane in another shape never stops the check.
+          const cfg = { db: storePathOf(file) };
           const home = join(homedir(), '.outcome-factory', 'config', o.config);
           // A worktree's own config names a store that is not there: the live store is the one the board's config names.
-          if (!existsSync(cfg.db) && o.config === 'outcome-factory.json' && existsSync(home)) cfg = loadConfig(home);
+          if ((!cfg.db || !existsSync(cfg.db)) && o.config === 'outcome-factory.json' && existsSync(home)) cfg.db = storePathOf(home);
+          if (!cfg.db) throw new Error(`no config at ${file}`);
           if (!existsSync(cfg.db)) throw new Error(`no database at ${cfg.db}`);
           // Read only, with a busy wait, so a write the engine holds never fails the check; a lock that outlasts it is tried again.
           let db;
