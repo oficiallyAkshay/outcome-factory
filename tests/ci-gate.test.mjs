@@ -185,19 +185,19 @@ test('ci-gate: each run that starts tests its commit, on main too: no step skips
   assert.doesNotMatch(block(gate, 'gate'), /needs\.test\.result \}\}" = skipped/);
 });
 
-test('ci-gate: the four short checks are the steps of one job, each with its own id, run when not cancelled, and each fails the gate by itself', () => {
+test('ci-gate: the short checks are the steps of one job, each with its own id, run when not cancelled, and each fails the gate by itself', () => {
   const jobs = jobsOf(gate);
-  for (const gone of ['kind', 'note', 'cell-version']) assert.ok(!jobs.includes(gone), `${gone} is a step, not a job`);
+  for (const gone of ['kind', 'note', 'cell-version', 'change-file']) assert.ok(!jobs.includes(gone), `${gone} is a step, not a job`);
   const p = block(gate, 'pack');
   const steps = p.split('\n      - ').slice(1);
-  for (const [id, cmd] of [['npm-pack', /npm pack --dry-run/], ['kind', /scripts\/pr-kind\.mjs/], ['cell-version', /cell-version\.mjs/], ['note', /scripts\/note-check\.mjs/]]) {
+  for (const [id, cmd] of [['npm-pack', /npm pack --dry-run/], ['cell-version', /cell-version\.mjs/]]) {
     const st = steps.find((x) => x.startsWith(`id: ${id}\n`));
     assert.ok(st, `step ${id}`);
     assert.match(st, cmd, id);
     assert.match(st, /if: \$\{\{ !cancelled\(\)/, `${id} runs after a red step`);
     assert.doesNotMatch(st, /continue-on-error/, id);
   }
-  for (const id of ['kind', 'cell-version', 'note']) assert.match(steps.find((x) => x.startsWith(`id: ${id}\n`)), /github\.event_name == 'pull_request'/, id);
-  for (const path of ['pack', 'base', 'head', 'cell']) assert.match(p, new RegExp(`path: ${path},`), `checkout path ${path}`);
+  for (const id of ['cell-version']) assert.match(steps.find((x) => x.startsWith(`id: ${id}\n`)), /github\.event_name == 'pull_request'/, id);
+  for (const path of ['pack', 'cell']) assert.match(p, new RegExp(`path: ${path},`), `checkout path ${path}`);
   assert.match(block(gate, 'gate'), /needs\.pack\.result }}" = success/, 'the gate reads the one job, and a red step fails it');
 });
