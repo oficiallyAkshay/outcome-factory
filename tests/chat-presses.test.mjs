@@ -224,3 +224,38 @@ test('the number reads above 0 after planted presses alone, and a held press rea
   const r = chatOpens(db2, NOW);
   assert.equal(r.count, 3); assert.deepEqual(r.why.filter(l => l.startsWith('missing:')), []);
 });
+
+test('--why names the rule that last set the count to 0 and the press behind it', () => {
+  const rules = [['a press with no working field', db => press(db, NOW - 5000, 100, { ticket: PLANTED_OPEN }, 'failed')],
+    ['the closed note on an open question', db => press(db, NOW - 5000, 100, { ticket: PLANTED_OPEN }, 'closed')],
+    ['a start with no end record after 10 seconds', db => press(db, NOW - 20_000, null, { ticket: PLANTED_OPEN })]];
+  for (const [rule, f] of rules) {
+    const db = board(); cases(db); f(db);
+    const r = chatOpens(db, NOW);
+    assert.equal(r.count, 0);
+    assert.equal(r.last.rule, rule);
+    const [line] = r.why.filter(l => l.startsWith('last reset:'));
+    assert.ok(line.startsWith(`last reset: ${rule}: press `), line);
+    assert.ok(line.includes(PLANTED_OPEN) && line.includes('(planted)') && line.includes(readPresses(db).at(-1).id), line);
+  }
+  const db = board(); cases(db);
+  assert.equal(chatOpens(db, NOW).last, null);
+  assert.ok(!chatOpens(db, NOW).why.some(l => l.startsWith('last reset:')));
+});
+
+test('--why names a slow press that keeps the count from rising', () => {
+  const db = board();
+  press(db, NOW - 9000, 3000, { ticket: PLANTED_OPEN, place: 'needs' });
+  const r = chatOpens(db, NOW);
+  assert.equal(r.count, 0);
+  assert.ok(r.why.some(l => /was slow, so the count cannot rise: .*ended in 3000 ms, over the limit of 2000 ms/.test(l)), r.why.join('\n'));
+});
+
+test('fresh planted presses with a working field in 2 seconds and no chat failure give a count above 0', async () => {
+  const db = board(); let t = NOW - 30 * 900_000;
+  const drive = async c => { t += 100; c.start('v1'); t += 1900; c.end('ready'); };
+  for (let i = 0; i < 24; i++) { await plantedPress(db, drive, () => t); t += 900_000 - 2000; }
+  const r = chatOpens(db, t);
+  assert.ok(r.count > 0, r.why.join('\n'));
+  assert.equal(r.last, null);
+});
