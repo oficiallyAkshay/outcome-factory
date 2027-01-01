@@ -42,6 +42,8 @@ const LOOSE = 'proofwhy:loosen:', FIXED = 'proofwhy:fixed:';
 // A Clock proof that misses this many check-ins in a row with no fix open is red, whether or not it met its target before: it would else
 // wait for ever.
 export const NEVER_MET = 3;
+// A not-yet verdict sleeps a week at most; an answer the engine cannot read waits an hour.
+const WAIT_MAX = 7 * 24 * 60, UNREADABLE_WAIT = 60;
 const BROKE = 'proofwhy:broke:', NOTYET = 'proofwhy:notyet:', KEEPS_MISSING = new Set(['never met', 'still missed']);
 // The characters of ticket text that go to the why step, over all its open tickets, so its output stays under the policy's outputCap (src/policy.mjs).
 export const TEXT_BUDGET = 24000, TEXT_EACH = 2000;
@@ -97,8 +99,9 @@ export function redOf(db, outcome, got) {
       if (state !== 'broke' || !freshBreak(db, outcome, l, before)) continue;
     }
     if (!state) continue;
-    // A proof that keeps missing with the value its last not-yet verdict read has nothing new for a paid session.
-    if (KEEPS_MISSING.has(state) && db.kv(NOTYET + lid(outcome, l)) === JSON.stringify(c.value)) continue;
+    // A proof that keeps missing with the value its last not-yet verdict read has nothing new for a paid session, until
+    // what that verdict waits for is due: from then on the same value is new evidence.
+    if (KEEPS_MISSING.has(state) && asleep(db.kvJson(NOTYET + lid(outcome, l)), c, db.now())) continue;
     out.push({ line: l.line, ...(l.key ? { key: l.key } : {}), text: l.text, state,
       ...(earlier && { earlier: earlier.fixes, cause: earlier.cause }),
       reason: state === 'unread' ? `${c.reason ?? 'the source could not be read'}${earlier ? `; ${earlier.fixes.map(x => x.id).join(', ')} finished and the source still cannot be read for the same cause: say whether the proof is wrong (pick wrong, with the corrected proof) or work is missing (pick work, one ticket that names each earlier fix and what it missed)` : ''}` : state === 'broke' ? `the check-in gave ${values.at(-1).value} after an earlier one met the target`
@@ -114,6 +117,8 @@ export function redOf(db, outcome, got) {
   const n = out.reduce((a, r) => a + r.open.length, 0), each = n ? Math.min(TEXT_EACH, Math.floor(TEXT_BUDGET / n)) : 0;
   return out.map(r => ({ ...r, open: r.open.map(t => ({ ...t, text: t.text.slice(0, each) })), outcomeOpen: all }));
 }
+
+const asleep = (kept, c, now) => !!kept?.until && JSON.stringify(kept.value) === JSON.stringify(c.value) && (c.made ?? now) < kept.until;
 
 // A proof that had held and now misses goes to the why step once for each reading that held: the next wake finds the same one.
 function freshBreak(db, outcome, l, before) {
@@ -177,6 +182,12 @@ export function readWhy(answer, red, { machines, repos = null } = {}) {
     const reason = typeof x.reason === 'string' ? x.reason.trim().slice(0, 1000) : '';
     if (!reason) throw new Error(`line ${r.line} has no "reason": say what you found`);
     const pick = { pick: x.pick, reason };
+    // wait: what a not-yet verdict on a proof that keeps missing waits for, and in how many minutes it is due.
+    if (x.pick === 'not-yet' && KEEPS_MISSING.has(r.state)) {
+      const what = typeof x.wait?.for === 'string' ? x.wait.for.trim().slice(0, 200) : '', minutes = x.wait?.minutes;
+      if (!what || !Number.isInteger(minutes) || minutes < 1 || minutes > WAIT_MAX) throw new Error(`line ${r.line} picks not-yet with no "wait": give {"for":"<what it waits for>","minutes":<1 to ${WAIT_MAX}, until that is due>}`);
+      pick.wait = { for: what, minutes };
+    }
     if (x.pick === 'work') {
       const title = typeof x.ticket?.title === 'string' ? x.ticket.title.trim() : '', body = typeof x.ticket?.body === 'string' ? x.ticket.body.trim() : '';
       if (!title || !body) throw new Error(`line ${r.line} picks work with no "ticket": give {"title","body"}, the body with what is missing or broke and a "Done when" list`);
@@ -235,8 +246,9 @@ export async function explainRed(db, run, ticket, outputs, adapters = {}, rules 
     if (!l?.proof) continue;
     if (after(r)) w.covered = took.get(w.covered) ?? null;
     const done = { line: l.line, pick: w.pick };
-    if (w.pick === 'not-yet' && KEEPS_MISSING.has(r.state)) db.kvJson(NOTYET + lid(id, l), db.checkIns(id, l.line).at(-1)?.value ?? null);
-    if (w.pick === 'not-yet') note(db, id, run, l, `Line ${l.line} is red (${r.reason}), and its proof check found it is not yet met: ${w.reason}. ${r.state === 'missed' ? 'Its trigger cannot come again, so it is checked again once a day until it is met.' : 'It waits for its next trigger.'}`);
+    const wait = w.wait ?? { for: 'an answer the engine can read', minutes: UNREADABLE_WAIT };
+    if (w.pick === 'not-yet' && KEEPS_MISSING.has(r.state)) db.kvJson(NOTYET + lid(id, l), { value: db.checkIns(id, l.line).at(-1)?.value ?? null, until: db.now() + wait.minutes * 60000 });
+    if (w.pick === 'not-yet') note(db, id, run, l, `Line ${l.line} is red (${r.reason}), and its proof check found it is not yet met: ${w.reason}. ${r.state === 'missed' ? 'Its trigger cannot come again, so it is checked again once a day until it is met.' : KEEPS_MISSING.has(r.state) ? `It waits for ${wait.for}, due in ${wait.minutes} minutes; a reading after that wakes it even with the same value.` : 'It waits for its next trigger.'}`);
     if (w.pick === 'work' && r.earlier?.length) w.ticket.body += `\n\nEarlier fixes of this line that finished and did not help: ${r.earlier.map(x => `${x.id} (${x.title})`).join('; ')}.`;
     if (w.pick === 'work') { Object.assign(done, await fileWork(db, adapters, id, run, l, r, w.ticket, w.reason, w.covered, w.gap)); took.set(l.line, done.filed ?? done.linked ?? done.open); delete done.open; if (done.filed && r.earlier) noteFix(db, id, l, done.filed, r.cause); }
     if (w.pick === 'unread') {
