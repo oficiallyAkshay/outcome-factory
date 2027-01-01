@@ -7,6 +7,20 @@ import { farKey, cellsKey, homeKey } from '../adapters/hosts.mjs';
 import { failedAt, isLaunchFault, mustHereOf } from '../adapters/agent/cells.mjs';
 import { DOWN } from '../adapters/agent/remote.mjs';
 import { farHas } from './sheets.mjs';
+import { kindNeeds } from './job-kinds.mjs';
+import { THIS_MAC_NEEDS } from './needs.mjs';
+
+// A kind of job (src/job-kinds.json) that declares a need only this Mac has (board-data, the engine, ...) and that no other place's sheet
+// holds can run nowhere else. A review reads the board data, so it is must-here by its kind, not by a ticket id; a report or an audit
+// declares no such need, so another place could host it and it is counted until it is routed away. A side job the engine runs for itself
+// is exempt by kind in the same way (job-kinds.json `side`). Returns `needs-<name>` or null.
+const KIND_HERE = ['board-data', ...THIS_MAC_NEEDS];
+const mustByKind = (db, run, remote) => {
+  const job = db.run(run)?.job;
+  const has = farHas(db, remote);
+  const n = kindNeeds(job).find(x => KIND_HERE.includes(x) && !(has.other ?? []).includes(x) && !(has.cells ?? []).includes(x));
+  return n ? `needs-${n}` : null;
+};
 
 // kind: 'start' or 'go-on'. took: a host key. could: the places with a free slot that could host the run.
 export function recordRoute(db, { run, ticket, kind, took, could, seen }) {
@@ -60,11 +74,11 @@ export function hereList(db, hours, remote) {
   const causes = new Map(routeList(db, hours).map(x => [`${x.run}\u0000${x.kind}`, x.cause]));
   const skips = counted(db, hours).filter(r => r.took === homeKey()).map(r => {
     const steps = db.runSteps(r.run), could = JSON.parse(r.could || '[]');
-    const must = mustHereOf(db, r.run, remote);
-    return { run: r.run, ticket: r.ticket, step: steps.length ? steps[steps.length - 1].id : '-', at: r.at, kind: r.kind, could: could.filter(k => k !== homeKey()), cause: causes.get(`${r.run}\u0000${r.kind}`), seen: JSON.parse(r.seen || '{}'), ...(must ? { must } : {}) };
+    const must = mustHereOf(db, r.run, remote) ?? mustByKind(db, r.run, remote);
+    return { run: r.run, job: db.run(r.run)?.job ?? '-', machine: r.took, ticket: r.ticket, step: steps.length ? steps[steps.length - 1].id : '-', at: r.at, kind: r.kind, could: could.filter(k => k !== homeKey()), cause: causes.get(`${r.run}\u0000${r.kind}`), seen: JSON.parse(r.seen || '{}'), ...(must ? { must } : {}) };
   });
   const listed = new Set(skips.map(x => x.run));
-  return [...skips, ...fallen(db, hours).filter(r => !listed.has(r.run)).map(r => ({ run: r.run, ticket: r.ticket, step: r.step || '-', at: r.at, kind: 'fall', could: [farKey()], cause: r.why, seen: {}, ...(r.must ? { must: needsHere(r.why) ?? 'needs-this-machine' } : {}) }))];
+  return [...skips, ...fallen(db, hours).filter(r => !listed.has(r.run)).map(r => { const byKind = mustByKind(db, r.run, remote); return { run: r.run, job: db.run(r.run)?.job ?? '-', machine: homeKey(), ticket: r.ticket, step: r.step || '-', at: r.at, kind: 'fall', could: [farKey()], cause: r.why, seen: {}, ...(r.must || byKind ? { must: (r.must ? needsHere(r.why) : null) ?? byKind ?? 'needs-this-machine' } : {}) }; })];
 }
 export const hereLine = x => x.must ? `${x.ticket} ${x.step} ${x.kind} at ${new Date(x.at).toISOString()}: must run here, not counted (${x.must})` : `${x.ticket} ${x.step} ${x.kind} at ${new Date(x.at).toISOString()}: ${x.could.join(' or ') || 'an earlier place'} could host it (${x.cause})`;
 
@@ -76,4 +90,4 @@ export const seenWords = seen => {
   return parts.length ? parts.join('; ') : 'no slot state recorded';
 };
 // One line for each counted run, for stderr: the run line and the slot state of the other places.
-export const hereDetail = x => `${hereLine(x)} [${seenWords(x.seen)}]`;
+export const hereDetail = x => `${hereLine(x)} [run ${x.run}; job ${x.job ?? '-'}; machine ${x.machine ?? homeKey()}; step ${x.step}; ${x.must ? `exempt: ${x.must}` : `cause: ${x.cause}`}] [${seenWords(x.seen)}]`;
