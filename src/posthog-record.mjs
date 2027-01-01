@@ -95,7 +95,7 @@ export function givenText(db, repo) {
 export function keepPosthog(db, { ticket, run, repo, posthog, now }) {
   const key = `posthog:${ticket}:${run}`;
   if (posthog === undefined) {
-    if (!repo || !recordsOfRepo(db, repo).length) return null;
+    if (!repo || (!counted(repo) && !recordsOfRepo(db, repo).length)) return null;
     const body = { repo, from: postHogFrom(db, repo) ?? now, to: now, complete: false, gap: NO_READ, reports: 0, installs: 0, bad: 0, tickets: [], fixes: [] };
     db.addEntry({ ticket, kind: 'posthog', key, body });
     return body;
