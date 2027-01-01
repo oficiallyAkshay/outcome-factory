@@ -1,0 +1,1 @@
+A change a fault switched off (the `changes` stream or the reader) now comes back by itself within a minute once its passed record is valid and no difference stands against it, and its alarm ends; an idle board no longer waits for a live reading.

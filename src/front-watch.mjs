@@ -56,6 +56,17 @@ export function watchFront({ start, alarm, now = Date.now, wait = sleep, stopped
 // `judged()` says whether the stream carries each moved row (the `changes` change is on). While it does not, a window learns of a moved row
 // only from a `board` signal and the held board of the sample cannot equal a full read; the kept answers of the reader never come from the
 // stream, so that difference is no fault of the reader and is not judged.
+// A change a fault switched off comes back by itself once the fault is gone: its passed record is valid, no owner override is off and no
+// difference from a full read stands against it. Runs on a timer, so an idle board with no live reading still recovers. Each change it
+// switches on ends its alarm. Gives the changes it switched on.
+export function reviveOff({ guard, clear = () => {} }) {
+  const back = [];
+  for (const c of ['changes', 'reader']) {
+    try { if (guard.mayTurnOn?.(c)) { guard.turnOn(c); clear(`trial:${c}`); back.push(c); } } catch { /* the next look tries again */ }
+  }
+  return back;
+}
+
 export function keepReading({ guard, alarm, clear = () => {}, log = () => {}, judged = () => true, stateDir = null }, r) {
   writeDifferences(stateDir, r); // every difference by route, ticket and field, judged or not
   // The changes stream a fault switched off (a lock in an older engine, or a fault long gone) comes back at the next reading, when its passed record is valid and no

@@ -71,3 +71,19 @@ test('rounds of a held write lock, with changes landing, keep the reader and the
     const closed = new Promise(ok => front.close(ok)); srv.close(); api.close(); front.closeAllConnections?.(); srv.closeAllConnections?.(); await closed; other.close(); db.close(); rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('a change a fault switched off comes back by itself, and a real difference keeps it off', async () => {
+  const { reviveOff } = await import('../src/front-watch.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'of-lock-')), cleared = [];
+  try {
+    const guard = trialGuard({ file: join(dir, 'trial.json'), root: dir });
+    on(guard, 'changes', 'reader');
+    guard.fault('changes', new Error('boom')); guard.turnOff('reader');
+    assert.deepEqual(reviveOff({ guard, clear: k => cleared.push(k) }), ['changes', 'reader']);
+    assert.ok(guard.active('changes') && guard.active('reader'));
+    assert.deepEqual(cleared, ['trial:changes', 'trial:reader']);
+    guard.differ('reader');
+    assert.deepEqual(reviveOff({ guard }), []);
+    assert.equal(guard.active('reader'), false);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
