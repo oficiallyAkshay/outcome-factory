@@ -289,7 +289,7 @@ test('a proof that met once and then misses 3 check-ins in a row is red; an even
   assert.deepEqual(red.map(r => r.state), ['still missed'], 'the third miss in a row is red again');
   assert.match(red[0].reason, /last 3 check-ins gave 1, 1, 1, and none met the target, though an earlier one did/);
   // A not-yet verdict holds while the value stays, and ends when the target is met again.
-  await explainRed(db, 'G#x', db.ticket('G'), { count: { red }, why: { why: [{ line: 1, pick: 'not-yet', reason: 'reads come in slowly' }] } }, { tracker: local({ db }) }, {}, 0);
+  await explainRed(db, 'G#x', db.ticket('G'), { count: { red }, why: { why: [{ line: 1, pick: 'not-yet', reason: 'reads come in slowly', wait: { for: 'next week of reads', minutes: 10000 } }] } }, { tracker: local({ db }) }, {}, 0);
   assert.deepEqual(look(1, 5), [], 'the same value starts no second session');
   look(3, 4); look(1, 3); look(1, 2);
   assert.deepEqual(look(1, 1).map(r => r.state), ['still missed'], 'the same misses after a good reading are new');
@@ -444,9 +444,11 @@ test('a never-met proof whose value is unchanged since its not-yet verdict start
   [93, 56, 38].forEach((value, i) => db.addCheckIns('G', 2, [{ value, made: T0 - (3 - i) * HOUR }]));
   const red = redOf(db, 'G', new Map([[2, { value: 38 }]]));
   assert.deepEqual(red.map(r => r.state), ['never met']);
-  const why = [{ line: 2, pick: 'not-yet', reason: 'still falling' }];
+  assert.throws(() => readWhy({ why: [{ line: 2, pick: 'not-yet', reason: 'still falling' }] }, red), /picks not-yet with no "wait"/);
+  const why = [{ line: 2, pick: 'not-yet', reason: 'still falling', wait: { for: 'the next drill run', minutes: 60 } }];
   await explainRed(db, 'G#n', db.ticket('G'), { count: { red }, why: { why } }, { tracker: local({ db }) }, {}, 0);
   assert.deepEqual(redOf(db, 'G', new Map([[2, { value: 38 }]])), [], 'same value: no why session');
+  assert.deepEqual(redOf(db, 'G', new Map([[2, { value: 38, made: T0 + 61 * 60000 }]])).map(r => r.state), ['never met'], 'the same value after the awaited run wakes it');
   db.addCheckIns('G', 2, [{ value: 30, made: T0 }]);
   assert.deepEqual(redOf(db, 'G', new Map([[2, { value: 30 }]])).map(r => r.state), ['never met'], 'a changed value wakes it');
 });

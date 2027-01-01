@@ -1,0 +1,1 @@
+A "not yet" verdict on a proof that keeps missing now says what it waits for and when that is due. Before, the proof check skipped every later reading with the same value, so a proof could stay stuck for good after a fix. Now a reading after that time wakes the check, even with the same value.
