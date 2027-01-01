@@ -2,7 +2,7 @@
 import { sized } from './attachment-sizes.mjs';
 import { farKey, cellsKey, countOf, limitedKeys } from '../adapters/hosts.mjs';
 import { pressStart, pressEnd, PressError, isPlanted, PLANTED_OPEN } from './chat-presses.mjs';
-import { startPress, endPress, pressesOf, PLACE_HINT } from './page-press.mjs';
+import { startPress, endPress, pressesOf, pressReport, PLACE_HINT } from './page-press.mjs';
 import { PLANTED_TICKET } from './page-planted.mjs';
 import { plantedQuestions, plantedProofs } from './chat-planted.mjs';
 import { PLANTED_FLAG } from './chat-markers.mjs';
@@ -110,7 +110,7 @@ const lessonView = ({ runs, scope, ...l }) => { const [kind, name] = scope.split
 
 const UI_TICKET_FIELDS = ['id', 'title', 'body', 'repo', 'job', 'parent', 'blockers', 'rank', 'kind', 'intent', 'line'];
 // Raise it, with info.version in docs/openapi.json, when a route is added or changes: a page names the lowest API it needs.
-const API_VERSION = '0.25.0';
+const API_VERSION = '0.26.0';
 
 // What changed in a versioned document since the version the owner read: `since` is { whole: 'first' | 'most' } for the whole file, or
 // { from, changes, removed } against the last read version older than this one (src/file-changes.mjs).
@@ -1526,6 +1526,8 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       const p = endPress(db, n, b.loaded === true ? { result: 'loaded', title: b.title ?? cur.title, url: b.tabUrl ?? b.url ?? cur.sent ?? cur.url } : { result: 'failed' });
       json(res, 200, { press: p.n, result: p.result });
     } },
+    // The press records as `questions check presses` reads them, from the live store: a machine with no copy of it (or an old one) reads the same number.
+    { method: 'GET', path: '/api/presses', handler: ({ res }) => json(res, 200, pressReport(db)) },
     // The end of a press: loaded (the new tab showed the page's own title at the recorded address), reason (the app showed the reason) or failed.
     { method: 'POST', path: '/api/presses/:id/end', handler: async ({ params, req, res }) => {
       const b = await body(req), p = endPress(db, Number(params.id), { result: b.result, title: b.title, url: b.url });

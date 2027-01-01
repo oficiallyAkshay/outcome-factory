@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Outcome Factory API",
-    "version": "0.25.0",
+    "version": "0.26.0",
     "description": "Read the work database, follow changes live, and send events. See docs/api.md."
   },
   "servers": [
@@ -2909,6 +2909,15 @@
         "requestBody": { "content": { "application/json": { "schema": { "type": "object", "properties": { "place": { "type": "string", "enum": ["needs", "graph", "sheet"], "description": "Where the press was made: the Needs page, the graph or the answer sheet." }, "planted": { "type": "boolean", "description": "True for the engine's own hourly test press." } } } } } },
         "responses": {
           "200": { "description": "The check. press is the number the end call names.", "content": { "application/json": { "schema": { "type": "object", "required": ["ok", "press"], "properties": { "ok": { "type": "boolean" }, "url": { "type": "string" }, "reason": { "type": "string" }, "press": { "type": "integer" } } } } } }
+        }
+      }
+    },
+    "/api/presses": {
+      "get": {
+        "summary": "The press records of Open page as `questions check presses` reads them: the count of the newest presses in a row that loaded, the cases still missing and one row for each press, newest first.",
+        "security": [{ "bearer": [] }],
+        "responses": {
+          "200": { "description": "The report.", "content": { "application/json": { "schema": { "type": "object", "required": ["count", "missing", "rows"], "properties": { "count": { "type": "integer" }, "missing": { "type": "array", "items": { "type": "string" } }, "rows": { "type": "array", "items": { "type": "string" } } } } } } }
         }
       }
     },

@@ -9,6 +9,7 @@ export const FROM_DATABASE = [
 ];
 
 export const WITH_ENGINE = {
+  '/api/presses': 'it reads the press records of the engine\'s own store and is answered only by the engine',
   '/api/alive': 'it is answered only by the engine, to say it is alive and how old its last pass is',
   '/api/notes': 'it reads the release feed over the network',
   '/api/window-times': 'it reads a file beside the work database that only the engine writes',
