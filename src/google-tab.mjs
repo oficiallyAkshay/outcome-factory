@@ -42,13 +42,14 @@ const submitScript = (kind, hosts) => `(() => { const allowed = ${allowedHost};
 export async function tabDriver(cdpUrl, settings, { WebSocketImpl = globalThis.WebSocket, fetchImpl = fetch, ms = 90_000, callMs = 15_000, firstMs = 5_000 } = {}) {
   const ws0 = (await (await fetchImpl(`${cdpUrl}/json/version`, { signal: AbortSignal.timeout(5000) })).json())?.webSocketDebuggerUrl;
   if (!ws0) throw new Error('the browser gave no debugging address');
-  const ws = new WebSocketImpl(ws0), waits = new Map(), end = Date.now() + ms;
+  const ws = new WebSocketImpl(ws0), waits = new Map(), timers = new Set(), end = Date.now() + ms;
   let n = 0, sessionId, target;
   const hosts = (() => { try { return settings.hosts ?? [new URL(settings.address).hostname]; } catch { return []; } })();
   // A page that gives no answer within `limit` ends the sign-in with its reason, never after the whole 90 seconds of the tab.
   const send = (method, params = {}, sid = sessionId, limit = callMs) => new Promise((ok, no) => {
-    const id = ++n, t = setTimeout(() => { waits.delete(id); no(new Error(`${method} gave no answer for ${Math.round(limit / 1000)} seconds`)); }, Math.max(1, Math.min(limit, end - Date.now())));
-    waits.set(id, r => { clearTimeout(t); r.error ? no(new Error(r.error.message)) : ok(r.result ?? {}); });
+    const id = ++n, t = setTimeout(() => { waits.delete(id); timers.delete(t); no(new Error(`${method} gave no answer for ${Math.round(limit / 1000)} seconds`)); }, Math.max(1, Math.min(limit, end - Date.now())));
+    timers.add(t);
+    waits.set(id, r => { clearTimeout(t); timers.delete(t); r.error ? no(new Error(r.error.message)) : ok(r.result ?? {}); });
     ws.send(JSON.stringify({ id, method, params, ...(sid ? { sessionId: sid } : {}) }));
   });
   ws.onmessage = ev => {
@@ -98,5 +99,5 @@ export async function tabDriver(cdpUrl, settings, { WebSocketImpl = globalThis.W
       const el = els.find(e => ${kind === 'account' ? `(e.getAttribute('data-identifier') || e.getAttribute('data-email') || e.innerText) === ${JSON.stringify(arg ?? '')}` : '(e.innerText || e.getAttribute("aria-label") || "").trim().match(re)'});
       if (!el) return false; el.click(); return true; })()`)),
   };
-  return { driver, close: async () => { if (target) await send('Target.closeTarget', { targetId: target }, undefined).catch(() => {}); try { ws.close(); } catch { /* closed */ } } };
+  return { driver, close: async () => { if (target) await send('Target.closeTarget', { targetId: target }, undefined).catch(() => {}); try { ws.close(); } catch { /* closed */ } for (const t of timers) clearTimeout(t); timers.clear(); waits.clear(); } };
 }

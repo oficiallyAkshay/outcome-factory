@@ -525,3 +525,28 @@ test('real Chrome: the keeper refuses a post to a live host, and lets it out onl
     assert.equal(posts.length, 1);
   } finally { await keeper.stop(); await c.stop(); }
 });
+
+test('closing the tab driver leaves no call timer running', async () => {
+  const reply = (sock, r, result = {}) => setTimeout(() => sock.onmessage({ data: JSON.stringify({ id: r.id, result }) }), 0);
+  class FakeSocket {
+    constructor() { setTimeout(() => this.onopen?.(), 0); }
+    send(m) {
+      const r = JSON.parse(m);
+      if (r.method === 'Target.createTarget') reply(this, r, { targetId: 't' });
+      else if (r.method === 'Target.attachToTarget') reply(this, r, { sessionId: 's' });
+      else if (r.method === 'Page.enable' || r.method === 'Fetch.enable') reply(this, r);
+      // Any other call is never answered, as a call sent while the tab closes.
+    }
+    close() {}
+  }
+  const fetchImpl = async () => ({ json: async () => ({ webSocketDebuggerUrl: 'ws://x' }) });
+  const count = () => process.getActiveResourcesInfo().filter(x => x === 'Timeout').length;
+  const base = count();
+  const tab = await tabDriver('http://x', { hosts: ['127.0.0.1'] }, { WebSocketImpl: FakeSocket, fetchImpl, callMs: 60_000 });
+  const pending = tab.driver.cookieNames('http://x').catch(() => 'gone');
+  await new Promise(ok => setTimeout(ok, 20));
+  assert.ok(count() > base, 'the unanswered call holds a timer');
+  await tab.close();
+  assert.equal(count(), base, 'no timer is left after the tab closes');
+  void pending;
+});

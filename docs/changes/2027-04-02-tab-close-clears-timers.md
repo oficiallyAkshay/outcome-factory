@@ -1,0 +1,1 @@
+A signed-in browser tab that closes no longer leaves a call timer running: a request still unanswered when the tab closed kept a timer open for up to 15 seconds, which failed the real Chrome sign-in test in the shared test process on some runs.
