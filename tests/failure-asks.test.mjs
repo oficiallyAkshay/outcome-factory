@@ -18,7 +18,10 @@ function start(db, id, runbook) {
 }
 // What the check of the landing throws for work that is not on main (src/landing.mjs landingFault).
 const landing = (state, message, more = {}) => Object.assign(new Error(message), { landing: state, kind: state === 'red' ? 'checks-failed' : 'conflict', sendBack: `The work is not on main yet: ${message}.`, ...more });
-const again = (db, run) => assert.ok(db.moveRun(run, ['waiting'], 'running', { claimUntil: db.now() + 60_000 }));
+// A held step runs again only once its hold has ended (src/runner.mjs), so waking a run moves this clock past the longest hold (a day).
+const skew = { ms: 0 };
+const clocked = () => open(':memory:', { now: () => Date.now() + skew.ms });
+const again = (db, run) => { skew.ms += 25 * 3_600_000; return assert.ok(db.moveRun(run, ['waiting'], 'running', { claimUntil: db.now() + 60_000 })); };
 const failedWith = (fields = {}) => Object.assign(new Error('agent failed: the API has no such endpoint'), { kind: 'fatal', class: 'owner', failed: { reason: 'the API has no such endpoint', tried: 'the v1 and v2 routes', suggestion: 'use the export file', ...fields } });
 
 test('an agent that could not finish asks Try again or Drop it, with its reason, what it tried and what it recommends', async () => {
@@ -220,7 +223,7 @@ test('the controller holds the joined runs until the shared question is answered
 });
 
 test('a failure whose question cannot be stored waits with one alarm, runs its step again on the next pass and asks then, never ending as failed', async () => {
-  const db = open(':memory:');
+  const db = clocked();
   const run = start(db, 'C-1', build);
   let broken = true;
   const forRun = db.forRun.bind(db);
@@ -278,7 +281,7 @@ test('Try again on a wait whose redo count is spent runs a new agent round with 
 // written, by any path. The state is the ticket's text, which of its steps are done, and each agent round (owner, 2026-12-10: one
 // ticket was asked five times in three minutes while nothing changed).
 test('a pull request that keeps the same failure asks one question per answer, and asks again only after a change', async () => {
-  const db = open(':memory:');
+  const db = clocked();
   const pr = { id: 'pr', steps: [{ id: 'make', kind: 'agent', index: 'make.md' }, { id: 'merged', kind: 'wait', until: 'merged' }] };
   const run = start(db, 'Q-1', pr);
   let rounds = 0, looks = 0;
