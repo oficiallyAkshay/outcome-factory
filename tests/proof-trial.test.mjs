@@ -28,7 +28,7 @@ const ITEMS = { path: 'posts', name: 'title', ok: 'read' };
 async function world({ first = proof(), values = [1, 4, 4, 4], build = false, closed = false } = {}) {
   const clock = { now: T0 };
   const db = open(':memory:', { now: () => clock.now });
-  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'Desk goal', body: BODY });
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', created: 0 /* old data: line 2 has no proof (src/line-proof.mjs) */, intent: 'open', title: 'Desk goal', body: BODY });
   writeProofs(db, 'G', [{ line: 1, proof: first }]);
   db.addCheckIns('G', 1, values.map((value, i) => ({ value, made: T0 + i * HOUR, items: [{ name: `post ${i}`, ok: value > 2 }] })));
   if (build) db.upsertTicket({ id: 'B', source: 's', parent: 'G', job: 'build', intent: 'open', title: 'Build it', line: 1 });

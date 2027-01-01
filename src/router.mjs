@@ -18,6 +18,7 @@ import { mayLand } from './landing-step.mjs';
 import { CLOSED_STAGE, LIVE_STAGES } from './stage.mjs';
 import { missingOf, leftOpen } from './missing.mjs';
 import { gapLines, openKid } from './gap-lines.mjs';
+import { legacyHold } from './legacy-hold.mjs';
 import { changeApps } from './browser-field.mjs';
 import { appBlocker, appWhy } from './write-block.mjs';
 import { SIDE_JOBS, HERE_JOBS, OWN_CLOCK, lineReviewKey } from './job-kinds.mjs';
@@ -105,6 +106,9 @@ export function holdReason(db, t, ctx) {
   // writes its first tickets (a review that sees only the outcome text loses what the shaping session knew). The session files them.
   const unfiled = t.job === 'review' ? unservedLines(db.lines(t.id), kids) : []; // the view keeps each outcome's lines until a line is written
   if (unfiled.length) return { code: 'unfiled', text: `${NOT_FILED}: line${unfiled.length > 1 ? 's' : ''} ${unfiled.join(', ')} ${unfiled.length > 1 ? 'have' : 'has'} no session ticket`, lines: unfiled };
+  // A line with no proof (old data) holds its outcome's review and every ticket that serves it, until the line gets a proof (src/legacy-hold.mjs).
+  const held = legacyHold(db, t, id => (ctx ? ctx.byId.get(id) : db.ticket(id)), ctx ? (ctx.refiles ??= new Map()) : null);
+  if (held) return held;
   // A child that reads Done but has an open question is open work: the tracker showing back a Done the engine pushed before it took
   // the ticket back for the owner's pick never lets its outcome review before he has answered. His own close settles the question
   // (src/questions.mjs). The planner's list of open questions answers with no query; a caller with no list asks the database.
@@ -113,14 +117,16 @@ export function holdReason(db, t, ctx) {
   const gaps = t.job === 'review' && gapLines(db, t, kids, asked).length > 0; // a proof line is not met 10 minutes after its last ticket closed: its review starts now
   // Children a person parked while in progress are named, so an outcome that waits on work held by hand says so (src/hand-park.mjs).
   const hand = n ? kids.filter(k => handParked(db, k) !== null).length : 0;
-  if (n && !gaps && !staleLeft(db, t, kids) && !finishedLines(db, t, kids, asked).length) return { code: 'kids', text: `waits for ${n} open child ticket${n === 1 ? '' : 's'}${hand ? `, ${hand === n ? (n === 1 ? 'it' : 'all') : hand} held by hand` : ''}`, n, ...(hand ? { hand } : {}) };
+  // A review that went stale with a line left unfiled runs again at once: past open children and past the watch of its proof lines.
+  const stale = t.job === 'review' && staleLeft(db, t, kids);
+  if (n && !gaps && !stale) return { code: 'kids', text: `waits for ${n} open child ticket${n === 1 ? '' : 's'}${hand ? `, ${hand === n ? (n === 1 ? 'it' : 'all') : hand} held by hand` : ''}`, n, ...(hand ? { hand } : {}) };
   if (ctx ? ctx.billed.has(t.repo ?? '') : billingHold(db, t.repo)) return { code: 'billing', text: 'held: the repository has an open billing question' };
   // The planner's list is the open questions themselves, so it needs no second query; a caller with no list asks once.
   if (asked(t.id)) return { code: 'question', text: 'Waits for your answer' };
   // A watched outcome waits for its next look, a wake event or its date (src/watch.mjs): no slot, no agent until then. A finished child
   // on no line that left a part open starts that look at once (looseLeft).
   const watch = gaps ? null : watchHold(db, t.id, ctx?.watched ? ctx.watched.get(t.id) ?? [] : db.lines(t.id));
-  if (watch && !(t.job === 'review' && looseLeft(db, t, kids))) return { code: 'watch', ...watch };
+  if (watch && !stale && !(t.job === 'review' && looseLeft(db, t, kids))) return { code: 'watch', ...watch };
   // A ticket starts the same job again only when something changed since its last run ended (src/restart-gate.mjs). The start plan
   // (ctx.gate 'plan') asks for it itself when it places the ticket, so it can report a start that something tried: planState.
   const unchanged = ctx?.gate === 'plan' ? null : ctx?.judged && !ctx.judged.has(t.id) ? null : restartHold(db, t, { side: [...OWN_CLOCK] });
@@ -207,23 +213,6 @@ function crossHold(db, root, get, top, ctx, memo, named) {
   return null;
 }
 
-// The Done-when lines a line review judges while other work of the outcome is still open: every work child that serves the line is
-// done or stopped with no open question, and the line was not judged since the last of them finished. Lines that finish together
-// share one run; with no child open, the whole review runs instead and this is empty. An outcome with one line has no line
-// review for a finished line: its one review is the whole review. A line with a proof is never judged by a review: the proof check
-// reads it (src/proof-read.mjs).
-export function finishedLines(db, t, kids = db.children(t.id), asked = id => db.openQuestion(id) !== null) {
-  const work = kids.filter(k => !isGate(k));
-  if (!work.some(k => openKid(k, asked))) return [];
-  const all = db.lines(t.id);
-  const doneAt = k => db.entries(k.id, 'stage').filter(e => CLOSED_STAGE.includes(e.body.stage)).at(-1)?.at ?? 0;
-  return all.filter(l => {
-    if (l.proof) return false;
-    const mine = work.filter(k => [k.line].flat().includes(l.line));
-    return all.length > 1 && mine.length > 0 && !mine.some(k => openKid(k, asked)) && (l.at == null || l.at < Math.max(...mine.map(doneAt)));
-  }).map(l => l.line);
-}
-
 // A finished child on no line that left a part open after the last whole review of the outcome started: no line of its own brings a
 // review, so the outcome's next look starts now. That look reads it, so one record starts one look.
 function looseLeft(db, t, kids) {
@@ -233,13 +222,13 @@ function looseLeft(db, t, kids) {
   return loose.some(m => m.time > (last?.started ?? 0));
 }
 
-// Whether the gaps alone start this review: no line is ready for a judgment, and other work is open or the lines only watch. Such a
-// run is a line review with no line to judge, never the whole review.
+// Whether the gaps alone start this review: other work is open or the lines only watch. Such a run is a gaps look: it judges no line
+// and files only for the gaps (src/gap-lines.mjs), never the whole review.
 export const gapsOnly = (db, t, kids = db.children(t.id), asked = id => db.openQuestion(id) !== null) =>
   kids.some(k => openKid(k, asked)) || watchHold(db, t.id, db.lines(t.id)) !== null;
 
 // A review that filed nothing because the tree changed while it ran (a `stale:<run>` note) does not wait for the open children
-// when a Done-when line it left unmet has no open ticket: it runs again on the next tick and files that line's fix. This is the
+// when a Done-when line that is not met has no open ticket: it runs again on the next tick and files that line's fix. This is the
 // after-build path only: an outcome reaches a review once a session ticket serves every line (holdReason's unfiled hold).
 function staleLeft(db, t, kids) {
   // The notes first: they are kept until this ticket gets one, while a write to any run of the board has every ticket's runs read again.
@@ -248,7 +237,10 @@ function staleLeft(db, t, kids) {
   const last = db.runsOf(t.id).findLast(r => r.state === 'done');
   if (!last || !stale.some(e => e.key === `stale:${last.id}`)) return false;
   const served = new Set(kids.filter(k => !isGate(k) && !CLOSED_STAGE.includes(k.stage)).flatMap(k => [k.line].flat()));
-  return db.lines(t.id).some(l => l.state === 'not met' && !served.has(l.line));
+  // Unmet: a line the review judged not met, or a proof line its proof check has not found met yet (a review never judges one, so it
+  // stays at wait until its proof says met).
+  const unmet = l => !l.removed && !l.settled && (l.state === 'not met' || (!!l.proof && l.state !== 'met'));
+  return db.lines(t.id).some(l => unmet(l) && !served.has(l.line));
 }
 
 // GitHub refused a repository's checks for the account's billing and the owner has not answered the question yet: no
@@ -939,7 +931,7 @@ export const hotNames = heat => { const m = heat?.machines?.length ? heat.machin
 export const heatCut = heat => { const l = heat?.slots?.local; return l && l.total < l.settings ? { machine: 'this machine', total: l.total, settings: l.settings } : null; };
 
 // Every code a reason carries: the codes of holdReason, the codes of a ticket that is not held and waits, and nothing else.
-export const HOLD_CODES = ['stage', 'tracker', 'signed', 'intent', 'gate', 'unknownrepo', 'tworepos', 'nojob', 'norepo', 'blocked', 'crossing', 'cycle', 'unfiled', 'kids', 'billing', 'question', 'fixes', 'watch', 'unchanged'];
+export const HOLD_CODES = ['stage', 'tracker', 'signed', 'intent', 'gate', 'unknownrepo', 'tworepos', 'nojob', 'norepo', 'blocked', 'crossing', 'cycle', 'unfiled', 'refile', 'kids', 'billing', 'question', 'fixes', 'watch', 'unchanged'];
 export const PLACE_CODES = ['no-stream', 'stream-off', 'paused', 'repo-fault', 'work-elsewhere', 'no-machine', 'slots-full', 'launch-fault', 'heat', 'line'];
 export const STATE_CODES = ['done', 'running', 'waits']; // a ticket that is over, one that runs, and one that waits on an event, a time or a check
 export const REASON_CODES = [...HOLD_CODES, ...PLACE_CODES, ...STATE_CODES];

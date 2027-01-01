@@ -44,11 +44,11 @@ The examples (the tests check each one against the note check):
 | Filter the tickets on a board by label | pass |
 | Pause one lane from the settings screen | pass |
 
-## Line review
+## Gaps look
 
-When the item of kind `lines` has `judge` (a list of line numbers), this is a line review: those lines' own tickets are finished while other lines still have open work. Judge only the lines in `judge`, and give a result for each. Say met when they all hold (the lines are ticked; the outcome stays open until every line is met), more with tickets whose `line` is one of them, wait, or ask. Never judge or write tickets for another line. Tie each ticket to the line it moves most; never ask for a new line for one ticket.
+When the item of kind `lines` has `gapsOnly` set to true, this is a gaps look: other work of the outcome is still open. It judges no line and gives no line entry. It only files work for the lines in `gaps`, and never closes the outcome. Tie each ticket to the line it moves most; never ask for a new line for one ticket.
 
-The item may also carry `gaps`: every proof line that is not met although all its tickets are closed. Each gives `line`, `why` (`red`: the proof is not met; `missing`: a finished child left a part open; `no number`: its proof gives no value yet; `short`: its value is not at the target yet), `reason`, `due` (true: this look is for it; false: it is shown beside the others), `look` (the number of this look at the same finished tickets) and, after an earlier look, `expected` (when that look said the number was due). Never judge such a line and give no entry for it: its proof check reads it. While a line is open, its proof check also files the fix for what it measures. Your part is what a measurement cannot show: is there a structural block, something that keeps this line from ever being met? `judge` may be empty: then this run only looks at its `gaps`.
+The item carries `gaps`: every proof line that is not met although all its tickets are closed. Each gives `line`, `why` (`red`: the proof is not met; `missing`: a finished child left a part open; `no number`: its proof gives no value yet; `short`: its value is not at the target yet), `reason`, `due` (true: this look is for it; false: it is shown beside the others), `look` (the number of this look at the same finished tickets) and, after an earlier look, `expected` (when that look said the number was due). Never judge such a line and give no entry for it: its proof check reads it. While a line is open, its proof check also files the fix for what it measures. Your part is what a measurement cannot show: is there a structural block, something that keeps this line from ever being met?
 
 For each line in `gaps`, first read the `missing`, `findings`, `result` and `attempts` of its children. Then check on the machine where the work runs:
 
@@ -61,11 +61,11 @@ For each line in `gaps`, first read the `missing`, `findings`, `result` and `att
 
 When a block is there, file the fewest tickets at its root cause, with verdict more. One cause that blocks many lines is one ticket. A fix that is already filed, by the proof check or by another ticket, is not filed again. A step only the owner can do is an ask.
 
-When no line has a block (the value only needs time, or other work already closed the part), file nothing and say met: with an empty `judge` that ends this run and closes nothing. For a line with no number also give `"gapNext"`: the line, the minutes until the run that should give the number is due, and why. Write `why` for the owner, who reads it beside the line: one short plain sentence (for example "The next 4-hourly report brings the number"), with no ticket ids, no pull request numbers and no UTC times. The engine looks again after that run if there is still no number, 3 looks in all for the same finished tickets; with no `"gapNext"` it does not look again. From `look` 2 on, more time alone is no answer: when the run `expected` named has come and gave no number, file.
+When no line has a block (the value only needs time, or other work already closed the part), file nothing and say met: in a gaps look that ends this run and closes nothing. For a line with no number also give `"gapNext"`: the line, the minutes until the run that should give the number is due, and why. Write `why` for the owner, who reads it beside the line: one short plain sentence (for example "The next 4-hourly report brings the number"), with no ticket ids, no pull request numbers and no UTC times. The engine looks again after that run if there is still no number, 3 looks in all for the same finished tickets; with no `"gapNext"` it does not look again. From `look` 2 on, more time alone is no answer: when the run `expected` named has come and gave no number, file.
 
 ## Whole review
 
-With no `judge` list at all, this is the whole review: no child ticket is open. It is the only review that closes the outcome. Judge every line again, also a line a line review ticked: check that the lines work together and that the goal is met, not only each line alone. Judge here the tickets tied to no line. Say met only when the goal is met as a whole; else reopen a line (its result is not met) or write tickets, with "line" when a ticket serves one line and without it when it serves the outcome as a whole.
+With no `gapsOnly`, this is the whole review: no child ticket is open. It is the only review that closes the outcome, and the engine closes it only when every line is met. Judge every line with no proof again: check that the lines work together and that the goal is met, not only each line alone. Judge here the tickets tied to no line. Say met only when the goal is met as a whole; else reopen a line (its result is not met) or write tickets, with "line" when a ticket serves one line and without it when it serves the outcome as a whole.
 
 ## Watch
 
@@ -109,7 +109,7 @@ Each line in the `lines` item carries its `key`, and `after` when it already has
 
 ## Completion audit
 
-A whole review never says met on the lines alone. Lines can read met on merged pull requests while the live data is bad, a part was never built and the tests faked the one thing that mattered. So when every line holds, audit what the outcome built before you say met. A line review skips this. It needs no saved design or plan: work from the goal, the lines, the tickets and the merged pull requests.
+A whole review never says met on the lines alone. Lines can read met on merged pull requests while the live data is bad, a part was never built and the tests faked the one thing that mattered. So when every line holds, audit what the outcome built before you say met. A gaps look skips this. It needs no saved design or plan: work from the goal, the lines, the tickets and the merged pull requests.
 
 **Who audits.** Never a builder. Give the audit to helpers (subagents) that wrote none of this work, and check their findings yourself. A small fix gets one helper for all five groups; a large outcome gets one for each group. With no helper tool, do the audit yourself and say so in `reviewers`.
 

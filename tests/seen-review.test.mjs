@@ -16,7 +16,8 @@ const BODY = '## Done when\n- [ ] The card shows each run state [card-states]\n 
 function world() {
   const db = open(':memory:'), dir = mkdtempSync(join(tmpdir(), 'seen-review-'));
   for (const f of ['idle.png', 'checking.png', 'failed.png']) writeFileSync(join(dir, f), Buffer.from(`picture ${f}`));
-  db.upsertTicket({ id: 'G', source: 'local', job: 'review', body: BODY });
+  // The review judges a line only when it has no proof: an outcome from before lines got their own proof (src/line-proof.mjs).
+  db.upsertTicket({ id: 'G', source: 'local', job: 'review', created: 0, body: BODY });
   filed(db, 'G'); // a review files its fixes only on a fully filed outcome
   const apply = builtins({ tracker: local({ db }), agent: { dir: async () => dir } }).code['outcome.apply'];
   return { db, run: review => apply({ db, run: 'G#1', ticket: db.ticket('G'), outputs: { review }, step: {} }) };

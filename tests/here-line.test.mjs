@@ -63,13 +63,23 @@ test('an open outcome carries nextReview in the list and its own read, and none 
   const db = open(':memory:');
   db.upsertTicket({ id: 'O-1', source: 's', job: 'review', intent: 'open', repo: 'app', body: '## Done when\n- The jobs run' });
   db.upsertTicket({ id: 'O-2', source: 's', parent: 'O-1', job: 'build', intent: 'closed', line: 1, repo: 'app', title: 'Build it' });
-  db.judgeLines('O-1', 'r', [{ line: 1, state: 'wait', value: '1', method: 'm', next: db.now() + 36e5, due: db.now() + 864e6 }]);
+  // The new line has its own proof (src/line-proof.mjs) and its one ticket is done: the review looks at the finished line next.
   const get = await serve(db, t), row = async () => (await get('/api/tickets')).find(r => r.id === 'O-1');
-  assert.equal((await row()).nextReview?.why, 'watch');
+  assert.equal((await row()).nextReview?.why, 'finished');
   assert.deepEqual((await get('/api/tickets/O-1')).nextReview, (await row()).nextReview);
   assert.ok(!('nextReview' in (await get('/api/tickets')).find(r => r.id === 'O-2')), 'only an outcome has one');
   db.upsertTicket({ id: 'O-1', source: 's', signed: true });
   assert.equal((await row()).nextReview, null);
+});
+
+test('an old outcome held for a line with no proof has no nextReview, also with a line at wait', async t => {
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'O-1', source: 's', job: 'review', intent: 'open', repo: 'app', created: 0, body: '## Done when\n- The jobs run' });
+  db.upsertTicket({ id: 'O-2', source: 's', parent: 'O-1', job: 'build', intent: 'closed', line: 1, repo: 'app', title: 'Build it' });
+  db.judgeLines('O-1', 'r', [{ line: 1, state: 'wait', value: '1', method: 'm', next: db.now() + 36e5, due: db.now() + 864e6 }]);
+  const get = await serve(db, t), row = (await get('/api/tickets')).find(r => r.id === 'O-1');
+  assert.match(row.explain, /needs refiling: line 1 has no proof/);
+  assert.equal(row.nextReview, null, 'nothing runs for a held line, so no review time shows');
 });
 
 test('each line of an open outcome carries nextLook: its own look time, or null', async t => {

@@ -7,6 +7,7 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { open } from '../src/db.mjs';
+import { ownProof, isOwnProof } from '../src/line-proof.mjs';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const PLACES = ['src', 'bin', 'adapters', 'schemas', 'scripts', 'template', 'docs/openapi.json'];
@@ -35,13 +36,18 @@ test('no source file holds the old proof system', () => {
   assert.deepEqual(found, []);
 });
 
-test('a proof row written in a line\'s text is only text: the line has no proof and the text is kept as written', () => {
+test('a proof row written in a line\'s text is only text: the line gets only its own judged proof and the text is kept as written', () => {
   const db = open(':memory:');
   const row = 'Proof: Reach >= 3 merged; merges on GitHub; Event pr-merged';
   db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', body: `## Done when\n- Three are merged [three]\n  ${row}\n- The page is shown` });
   const [one, two] = db.lines('G');
-  assert.equal(one.proof, null, 'the text is never read as a proof');
-  assert.equal(one.mark, null);
+  // A new line with no proof gets its own judged proof from its words (src/line-proof.mjs), never a typed proof read from the row.
+  assert.deepEqual(one.proof, ownProof('G', one), 'the text is never read as a proof');
+  assert.deepEqual([one.proof.target, one.proof.trigger, one.proof.source.type], ['yes', { type: 'event', event: 'ticket-done' }, 'judged-text']);
   assert.match(one.detail, /Proof: Reach >= 3 merged/, 'the line keeps its text');
-  assert.equal(two.proof, null);
+  assert.ok(isOwnProof(two.proof));
+  // An old outcome's line with the same row keeps no proof at all.
+  db.upsertTicket({ id: 'O', source: 's', job: 'review', intent: 'open', created: 0, body: `## Done when\n- Three are merged [three]\n  ${row}` });
+  assert.equal(db.lines('O')[0].proof, null);
+  assert.equal(db.lines('O')[0].mark, null);
 });

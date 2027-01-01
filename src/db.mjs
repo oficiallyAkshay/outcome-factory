@@ -29,6 +29,9 @@ import { withAsked } from './roles.mjs';
 import { dueOf } from './due.mjs';
 import { readAfter, checkAfter } from './after.mjs';
 import { proofChanges, sourceText } from './proof-typed.mjs';
+import { newLines, ownProof, isOwnProof } from './line-proof.mjs';
+// The titles and keys each outcome's lines ever had (src/line-proof.mjs newLines), and who writes a new line's own proof.
+const LINES_SEEN = 'linesseen:', OWN_PROOF_BY = 'engine';
 import { untilFault } from './until.mjs';
 import { thingOf } from './thing.mjs';
 import { familyOf, classOf, causeOf, WAIT_DEFAULT_MS, OLD_MERGE_ALARM } from './alarm-classes.mjs';
@@ -1690,13 +1693,14 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     // line, and a removed one drops the ticket references to it.
     readLines(outcome, lines) {
       api.tx(() => {
-        const old = api.lines(outcome), used = new Set(), moved = new Map();
+        const old = api.lines(outcome), used = new Set(), moved = new Map(), wasAt = [];
         // The After rows are checked as a set: a row that names no line or closes a cycle is stored as its reason.
         const next = checkAfter(lines.map((l, i) => {
           const { text, detail = null, key = null, rows = null } = typeof l === 'string' ? { text: l } : l;
           // A line keeps its key when reworded or moved: the key matches first, then the text. A reworded line is open again.
           const was = (key && old.find(o => o.key === key && !used.has(o.line))) || old.find(o => o.text === text && !used.has(o.line));
           if (was) { used.add(was.line); moved.set(was.line, i + 1); }
+          wasAt[i] = was;
           const fresh = { state: 'open', value: null, evidence: null, run: null, at: null, method: null, next: null, wake: null, due: dueOf(text, now()), stopped: null, waits: null, mark: null, settled: null };
           // The proof stays with its line (key, then text): it is written by the one proof writer, never read from the text. So does the owner's
           // decision that it needs none (`removed`): a reworded line keeps it, and only a saved proof or a deleted line drops it.
@@ -1727,6 +1731,10 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
           if (tie.line && String(tie.line) !== String(c.line)) st('UPDATE tickets SET line=? WHERE id=?').run(tie.line, c.id);
           if ((c.tie ?? null) !== tie.flag) st('UPDATE tickets SET tie=? WHERE id=?').run(tie.flag, c.id);
         }
+        // A new line written with no proof gets its own judged proof from its words (src/line-proof.mjs); an old line never does.
+        const { fresh, seen } = newLines({ old, next: next.map((n, i) => ({ ...n, was: wasAt[i] })), seen: api.kvJson(`${LINES_SEEN}${outcome}`), ticket: api.ticket(outcome), now: now() });
+        if (JSON.stringify(seen) !== api.kv(`${LINES_SEEN}${outcome}`)) api.kvJson(`${LINES_SEEN}${outcome}`, seen);
+        for (const n of fresh) api.setTypedProof(outcome, n, ownProof(outcome, next[n - 1]), OWN_PROOF_BY);
         changed('line');
       });
     },
@@ -1751,8 +1759,10 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     // judges the stored check-ins again (recount); no check-in is deleted, and the edit is recorded on the line.
     setTypedProof(outcome, line, proof, by = 'agent') {
       api.tx(() => {
-        const l = api.lines(outcome).find(x => x.line === line);
-        if (!l) throw new Error(`${outcome} has no Done-when line ${line}`);
+        const at = api.lines(outcome).find(x => x.line === line);
+        if (!at) throw new Error(`${outcome} has no Done-when line ${line}`);
+        // A new line's own proof (src/line-proof.mjs) that nothing read yet stands in for no proof: a writer's proof lands as its first.
+        const l = isOwnProof(at.proof) && !api.checkIns(outcome, line).length ? { ...at, proof: null, mark: null, edits: null } : at;
         const { mark, edits } = recount(l, proof, proofChanges(l.proof, proof), by, now());
         // A line its proof met, whose source or machine is now another, was met by a reading that no longer counts: it opens again.
         if (editReopens(l, proof)) api.reopenLines(outcome, [line]);
@@ -1970,16 +1980,25 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     shrink: () => files.shrink(),
     // The inputs of runs that ended more than `days` ago are dropped with their blobs, except the pictures and documents a later run of
     // the ticket reads. A blob another row, a run's runbook or an entry still names stays. Returns the count of blobs deleted.
-    pruneRunInputs(days = 14) {
+    // The entries are read once for all of them, a slice at a time with a turn between, so the engine answers meanwhile; one search of
+    // every entry for each blob held it for over a minute. What was written during that read is read again inside the write.
+    async pruneRunInputs(days = 14, { slice = 2000 } = {}) {
+      const old = `run IN (SELECT id FROM runs WHERE ended IS NOT NULL AND ended < ?) AND role NOT IN ('pictures','documents')`, before = now() - days * DAY;
+      const hashes = new Set(db.prepare(`SELECT DISTINCT hash FROM run_inputs WHERE ${old}`).all(before).map(r => r.hash));
+      if (!hashes.size) return 0;
+      const named = new Set();
+      const note = rows => { for (const { body } of rows) for (const [hex] of body.matchAll(/[0-9a-f]{64,}/g)) {
+        if (hex.length === 64) { if (hashes.has(hex)) named.add(hex); } else for (const h of hashes) if (hex.includes(h)) named.add(h);
+      } };
+      const from = db.prepare('SELECT COALESCE(MAX(change), 0) AS n FROM entries').get().n;
+      const part = db.prepare('SELECT rowid AS id, body FROM entries WHERE rowid > ? ORDER BY rowid LIMIT ?');
+      for (let at = 0, rows; (rows = part.all(at, slice)).length; at = rows.at(-1).id) { note(rows); await new Promise(ok => setImmediate(ok)); }
       return api.tx(() => {
-        const old = `run IN (SELECT id FROM runs WHERE ended IS NOT NULL AND ended < ?) AND role NOT IN ('pictures','documents')`, before = now() - days * DAY;
-        const hashes = st(`SELECT DISTINCT hash FROM run_inputs WHERE ${old}`).all(before).map(r => r.hash);
+        note(db.prepare('SELECT body FROM entries WHERE change > ?').all(from));
         st(`DELETE FROM run_inputs WHERE ${old}`).run(before);
+        const used = new Set(db.prepare('SELECT hash FROM run_inputs UNION SELECT runbook_hash FROM runs WHERE runbook_hash IS NOT NULL').all().map(r => r.hash));
         let n = 0;
-        for (const h of hashes) {
-          if (st('SELECT 1 FROM run_inputs WHERE hash=? UNION ALL SELECT 1 FROM runs WHERE runbook_hash=? UNION ALL SELECT 1 FROM entries WHERE instr(body, ?) > 0 LIMIT 1').get(h, h, h)) continue;
-          n += st('DELETE FROM blobs WHERE hash=?').run(h).changes;
-        }
+        for (const h of hashes) if (!named.has(h) && !used.has(h)) n += st('DELETE FROM blobs WHERE hash=?').run(h).changes;
         return n;
       });
     },

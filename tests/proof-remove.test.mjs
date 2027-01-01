@@ -7,7 +7,7 @@ import { createApi } from '../src/api.mjs';
 import { writeProofs } from '../src/proof-write.mjs';
 import { scheduleProofs, nextCheckOf } from '../src/proof-schedule.mjs';
 import { proofLooks } from '../src/proof-watch.mjs';
-import { finishedLines } from '../src/router.mjs';
+import { holdReason } from '../src/router.mjs';
 
 const T0 = Date.UTC(2026, 11, 24, 0);
 const BODY = '## Done when\n- The desk reads 3 posts [desk-reads]\n- Ship the editor';
@@ -15,7 +15,7 @@ const proof = { target: { comparison: '>=', number: 3, unit: 'count' }, window: 
 
 async function world(caller) {
   const db = open(':memory:', { now: () => T0 });
-  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'Desk goal', body: BODY });
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', created: 0, title: 'Desk goal', body: BODY }); // old data: line 2 has no proof
   writeProofs(db, 'G', [{ line: 1, proof }]);
   db.addCheckIns('G', 1, [{ value: 1, made: T0 - 3600_000 }]);
   const srv = createApi(db, { token: '', log: () => {}, ...(caller && { caller }) }).listen(0, '127.0.0.1');
@@ -109,7 +109,7 @@ test('a list takes each line or refuses it on its own, with why', async t => {
   assert.equal((await call({ by: 'agent-7', lines: [{ line: 1, reason: 'x' }] })).status, 403);
 });
 
-test('a line whose reason is not his pick is judged by the review once its tickets are done, also when they were done before', async t => {
+test('a line whose reason is not his pick is judged by the whole review once the tickets are done, also when they were done before', async t => {
   const w = await world();
   t.after(() => w.srv.close());
   askTicket(w.db);
@@ -121,7 +121,11 @@ test('a line whose reason is not his pick is judged by the review once its ticke
   assert.equal(l.at ?? null, null, 'no judged time: the review judges it again');
   w.db.upsertTicket({ id: 'Q', source: 's', job: 'build', intent: 'closed', title: 'Ask the owner', body: 'x', parent: 'G', line: 1 });
   w.db.upsertTicket({ id: 'B', source: 's', job: 'build', intent: 'open', title: 'Build it', body: 'x', parent: 'G', line: 2 });
-  assert.deepEqual(finishedLines(w.db, w.db.ticket('G')), [1], 'line 1 is judged by a line review, though its ticket finished before');
+  assert.equal(holdReason(w.db, w.db.ticket('G'))?.text, 'needs refiling: line 2 has no proof', 'the removed line 1 is not held; line 2 has no proof');
+  w.db.setTypedProof('G', 2, proof);
+  assert.equal(holdReason(w.db, w.db.ticket('G'))?.code, 'kids', 'the open ticket of line 2 holds the whole review');
+  w.db.upsertTicket({ id: 'B', source: 's', intent: 'closed' });
+  assert.equal(holdReason(w.db, w.db.ticket('G')), null, 'the whole review judges line 1, though its ticket finished before');
 });
 
 test('a line that is already met stays met', async t => {

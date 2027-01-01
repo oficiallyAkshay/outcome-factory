@@ -14,6 +14,7 @@ import { createController } from '../src/controller.mjs';
 import { builtins } from '../src/steps.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 import { filed } from './fixtures/filed.mjs';
+import { holdReason } from '../src/router.mjs';
 
 const T0 = Date.UTC(2026, 11, 1, 9);
 
@@ -52,7 +53,7 @@ const REVIEW = { id: 'review', steps: [
   { id: 'review', kind: 'agent', index: '/review.md' },
   { id: 'apply', kind: 'code', run: 'outcome.apply', onFail: 'review', maxRedo: 1 }] };
 
-test('a review that finds a proof line with none writes its typed proof on the line, never in the text', async () => {
+test('a line with no proof holds the review; a review answer that gives one writes its typed proof on the line, never in the text', async () => {
   const db = open(':memory:');
   const seen = [];
   const proof = { target: { comparison: '>=', number: 15, unit: 'count' }, window: null, trigger: { type: 'event', event: 'pr-merged' }, source: { type: 'github-query', repo: 'readme', query: 'merged pull requests', select: 'field:count' }, readOn: 'anywhere' };
@@ -61,9 +62,14 @@ test('a review that finds a proof line with none writes its typed proof on the l
   const adapters = { tracker: local({ db }), agent: { run: ctx => { seen.push(ctx); return answer; } } };
   const { code, waits } = builtins(adapters);
   const c = createController(db, { lanes: [{ id: 'l', catchAll: true, slots: 2 }], slots: 2, runbooks: { review: REVIEW }, code, waits, adapters });
-  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', body: '## Done when\n- 15 README PRs are merged [fifteen]\n      Checked once a day.\n- The page is shown' });
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', created: 0, body: '## Done when\n- 15 README PRs are merged [fifteen]\n      Checked once a day.\n- The page is shown' });
   filed(db, 'G');
   await c.tick(); await c.settle();
+  assert.equal(seen.length, 0, 'no review starts while a line has no proof (src/legacy-hold.mjs)');
+  assert.equal(holdReason(db, db.ticket('G'))?.code, 'refile');
+  // A review already under way when the hold came still writes the proof it gives.
+  db.startRun({ id: 'G#1', ticket: 'G', job: 'review' });
+  await code['outcome.apply']({ db, run: 'G#1', ticket: db.ticket('G'), step: {}, outputs: { review: answer } });
   assert.doesNotMatch(db.ticket('G').body, /Proof:/);
   assert.deepEqual(db.lines('G')[0].proof, proof);
   assert.equal(db.lines('G')[1].proof, null);

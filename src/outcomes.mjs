@@ -170,8 +170,8 @@ export function capDecision(db, outcomeId) {
   return r && (r.go || r.stop) ? r.choice : null;
 }
 
-// The rounds that wrote work, after the last "Go on" at the cap. A line review (a `linereview:<run>` note) and the whole review
-// each have their own count: line n counts only the line reviews that wrote work for line n; the whole review (line null) counts
+// The rounds that wrote work, after the last "Go on" at the cap. A gaps look (a `linereview:<run>` note) and the whole review
+// each have their own count: line n counts only the gaps looks that wrote work for line n; the whole review (line null) counts
 // only whole reviews.
 export function reviewRounds(db, outcomeId, run, line = null) {
   const cap = db.entries(outcomeId, 'question').filter(q => q.body?.cap).at(-1);

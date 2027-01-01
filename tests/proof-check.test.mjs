@@ -18,7 +18,7 @@ const chained = { target: 'yes', window: null, trigger: { type: 'event', event: 
 
 function clean() {
   const db = open(':memory:');
-  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'Goal', body: BODY });
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', created: 0, title: 'Goal', body: BODY });
   writeProofs(db, 'G', [{ line: 1, proof: page }, { line: 2, proof: chained }]);
   db.upsertTicket({ id: 'B', source: 's', parent: 'G', job: 'build', intent: 'open', title: 'Build', line: 1 });
   db.markLine('G', 1, { state: 'locked', reason: 'waits', lock: 1 });
@@ -40,7 +40,7 @@ test('a clean store counts 0 faults, and the check writes nothing and starts not
 test('each fault kind is found, with one line each and the count last', async () => {
   const db = open(':memory:');
   // Field faults, a machine not in the settings, an event the engine does not hear, chains that name nothing, and a wrong lock.
-  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'Goal', body: '## Done when\n- Line one [line-one]\n- Line two [line-two]\n- Line three [line-three]\n- Line four [line-four]\n- Line five [line-five]\n- Line six [line-six]' });
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', created: 0, title: 'Goal', body: '## Done when\n- Line one [line-one]\n- Line two [line-two]\n- Line three [line-three]\n- Line four [line-four]\n- Line five [line-five]\n- Line six [line-six]' });
   db.setTypedProof('G', 1, { ...page, window: { count: 1, unit: 'days' } });
   db.setTypedProof('G', 2, { ...page, source: { type: 'file', path: '/tmp/x', read: 'size', select: 'field:count' }, readOn: 'build-mac' });
   db.setTypedProof('G', 3, { ...page, trigger: { type: 'event', event: 'moon-rise' } });
@@ -75,7 +75,7 @@ test('each fault kind is found, with one line each and the count last', async ()
 
 test('the Mac the engine runs on is a named machine with no machines in the settings, and any other name is a fault', async () => {
   const db = open(':memory:');
-  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'Goal', body: '## Done when\n- Log\n- Size' });
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', created: 0, title: 'Goal', body: '## Done when\n- Log\n- Size' });
   const file = { ...page, source: { type: 'file', path: '/tmp/x', read: 'size', select: 'field:count' } };
   writeProofs(db, 'G', [{ line: 1, proof: { ...file, readOn: ENGINE_MACHINE } }, { line: 2, proof: { ...file, readOn: 'dev-mac' } }]);
   assert.equal(ENGINE_MACHINE, 'engine Mac');
@@ -116,7 +116,7 @@ test('outcome-factory proof audit prints the faults and the count as its last li
     const config = join(dir, 'outcome-factory.json');
     writeFileSync(config, JSON.stringify({ db: 'work.db', lanes: [{ id: 'main', catchAll: true, slots: 1 }], adapters: { tracker: { kind: 'local' } } }));
     const db = open(join(dir, 'work.db'));
-    db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'Goal', body: '## Done when\n- Merged\n- Released' });
+    db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', created: 0, title: 'Goal', body: '## Done when\n- Merged\n- Released' });
     db.setTypedProof('G', 1, { ...page, window: { count: 1, unit: 'days' } });
     db.setTypedProof('G', 2, { ...page, trigger: { type: 'event', event: 'moon-rise' } });
     db.close();
@@ -129,7 +129,7 @@ test('outcome-factory proof audit prints the faults and the count as its last li
 
 test('a github-query proof scoped by an owner is written and audited with no fault; an unknown bare repository name is still refused', async () => {
   const db = open(':memory:'), repos = ['web'];
-  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'Goal', body: '## Done when\n- Merged count [merged]\n- Owned repo [owned]' });
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', created: 0, title: 'Goal', body: '## Done when\n- Merged count [merged]\n- Owned repo [owned]' });
   const q = source => ({ target: { comparison: '>=', number: 1, unit: 'count' }, window: null, trigger: { type: 'clock', every: 1, unit: 'days' }, source: { type: 'github-query', query: 'is:pr is:merged', ...source, select: 'field:count' }, readOn: 'anywhere' });
   writeProofs(db, 'G', [{ line: 1, proof: q({ owner: 'someone' }) }, { line: 2, proof: q({ repo: 'someone/app' }) }], { repos });
   const gh = async () => null, reach = reachOf({ repos: { web: { github: 'me/web' } }, gh });

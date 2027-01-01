@@ -226,7 +226,7 @@ test('a snapshot links the files its emptied rows need, keeps them after clean-u
   await db.snapshot();
   assert.deepEqual(readFileSync(linked), readFileSync(fileOf(path, hash)), 'the next snapshot links the mended file');
   now = 15 * DAY;
-  assert.equal(db.pruneRunInputs(), 1);
+  assert.equal(await db.pruneRunInputs(), 1);
   assert.equal((await db.tidyFiles({ pause: 0 })).removed, 1);
   assert.equal(existsSync(fileOf(path, hash)), false);
   assert.ok(existsSync(linked), 'the snapshot still needs it');
