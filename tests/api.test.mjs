@@ -1321,6 +1321,10 @@ test('GET /api/tickets/:id/ci reads the pull request a ticket made and its check
   const githubFor = t => ({ view: async n => { asked.push([t.id, n]); return { state: 'OPEN', url: 'https://github.com/o/r/pull/28', mergeStateStatus: 'BLOCKED', statusCheckRollup: [
     { name: 'test (22)', status: 'COMPLETED', conclusion: 'SUCCESS', detailsUrl: 'https://x/1', startedAt: '2026-12-28T10:00:00Z', completedAt: '2026-12-28T10:04:30Z' }, { name: 'ci', status: 'IN_PROGRESS', conclusion: '', detailsUrl: 'https://x/2', startedAt: '2026-12-28T10:01:00Z', completedAt: '0001-01-01T00:00:00Z' }, { context: 'legacy', state: 'SUCCESS', startedAt: '', completedAt: undefined }] }; } });
   const { srv, base } = await serve(db, { githubFor });
+  const first = await (await fetch(`${base}/api/tickets/T-1/ci`)).json();
+  assert.equal(first.ci, 'unknown'); assert.equal(first.ci_filling, true); assert.equal(first.pr, 28);
+  for (let i = 0; i < 50 && !asked.length; i++) await new Promise(ok => setTimeout(ok, 10));
+  await new Promise(ok => setTimeout(ok, 20));
   const ci = await (await fetch(`${base}/api/tickets/T-1/ci`)).json();
   assert.deepEqual(asked, [['T-1', 28]]);
   assert.equal(ci.pr, 28);
@@ -1500,5 +1504,25 @@ test('a pause set with POST /api/config keeps who, when and why, shows them on /
     assert.equal(db.alarmRows().filter(r => r.key === 'pause:owner' && r.count > 0).length, 1);
     await post({ paused: false });
     assert.deepEqual((await (await fetch(`${base}/api/config`)).json()).pauses, []);
+  } finally { srv.close(); }
+});
+
+test('GET /api/tickets/:id/ci stays within 100 ms while GitHub is slow, sends the held copy marked stale and fills in', async () => {
+  const db = open();
+  db.upsertTicket({ id: 'T-1', source: 't', rank: 1, repo: 'r' });
+  db.startRun({ id: 'run1', ticket: 'T-1', job: 'build' });
+  db.setPr('run1', 28);
+  let delay = 0, asks = 0;
+  const githubFor = () => ({ view: async () => { asks++; await new Promise(ok => setTimeout(ok, delay)); return { state: 'OPEN', url: 'u', statusCheckRollup: [{ name: 'a', status: 'COMPLETED', conclusion: 'SUCCESS' }] }; } });
+  const { srv, base } = await serve(db, { githubFor });
+  const timed = async () => { const at = performance.now(); const j = await (await fetch(`${base}/api/tickets/T-1/ci`)).json(); return [j, performance.now() - at]; };
+  try {
+    const [first, ms1] = await timed();
+    assert.equal(first.ci_filling, true); assert.ok(ms1 < 100, `first ${ms1}`);
+    await new Promise(ok => setTimeout(ok, 50));
+    delay = 1500;
+    const [held, ms2] = await timed();
+    assert.equal(held.ci, 'pass'); assert.ok(ms2 < 100, `held ${ms2}`);
+    assert.equal(held.at, undefined);
   } finally { srv.close(); }
 });
