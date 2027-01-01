@@ -68,6 +68,10 @@ function joinRow(rows, r) {
 export const LOCK_REST_MS = 2 * 60_000;
 export const isLock = e => /database is locked|SQLITE_BUSY|SQLITE_LOCKED/i.test(`${e?.code ?? ''} ${e?.errstr ?? ''} ${e?.message ?? e ?? ''}`);
 
+// The newest NOTED entries of a list the file keeps for tracing (every switch-off, every skipped reading).
+const NOTED = 50;
+const noted = (list, entry) => [...(list ?? []), entry].slice(-NOTED);
+
 export function trialGuard({ file, root = '.', own = OWN_FILES, now = Date.now, alarm = () => {} }) {
   const at = resolve(file);
   // The kept state itself: nothing may change it in place. Reads hand out copies and edits copy what they change.
@@ -116,7 +120,7 @@ export function trialGuard({ file, root = '.', own = OWN_FILES, now = Date.now, 
     },
     turnOff(c) { edit(c, e => { e.on = false; }); },
     // A difference from a full read: the change is off and stays off until a trial passes that is newer than the difference.
-    differ(c) { let was = false; edit(c, e => { was = e.on; e.on = false; e.differedAt = now(); }); return was; },
+    differ(c, why = 'a difference from a full read') { let was = false; edit(c, e => { was = e.on; e.on = false; e.differedAt = now(); if (was) e.switchOffs = noted(e.switchOffs, { why: String(why).slice(0, 200), at: now() }); }); return was; },
     // A change a difference turned off waits for a newer passed trial; any other off change with a valid record and no override may go on.
     mayTurnOn(c) { const e = peek(c); return !e.on && e.override !== 'off' && valid(c) && !(e.differedAt > e.record.at); },
     // A difference that no later live reading repeats was a passing one (the held board and the full read were taken at two moments of a busy board): a clean reading taken
@@ -166,12 +170,15 @@ export function trialGuard({ file, root = '.', own = OWN_FILES, now = Date.now, 
     rests(c) { const r = peek(c).record; return r?.result === 'failed' && now() - r.at < (r.lock ? LOCK_REST_MS : DAY_MS); },
     // A fault after the switch: the old way is back at the next read, with no restart, and one alarm is raised.
     fault(c, e) {
-      if (isLock(e)) return false; // retried at the next read: a lock is no fault of the change
+      if (isLock(e)) { guard.skip(c, e); return false; } // retried at the next read: a lock is no fault of the change
       let was = false;
-      edit(c, x => { was = x.on; x.on = false; });
+      edit(c, x => { was = x.on; x.on = false; if (was) x.switchOffs = noted(x.switchOffs, { why: String(e?.message ?? e).slice(0, 200), at: now() }); });
       if (was) alarm({ key: `trial:${c}`, text: `${c} switched off after a fault: ${e?.message ?? e}` });
       return was;
     },
+    // A reading a lock stopped: no difference and no bad reading, so the streak and the switch stay as they are. Its reason and time are kept
+    // in the trial file (`skips`, the newest 50), as each switch-off is (`switchOffs`), so a later miss can be traced.
+    skip(c, e) { edit(c, x => { x.skips = noted(x.skips, { why: String(e?.message ?? e).slice(0, 200), at: now() }); }); return false; },
     // A live reading, kept with its time; readings older than a day go.
     reading(c, { ok, detail = '', each = false }) {
       // `each` readings (one for each look or each change the board sends) all count: clean ones join into a counted row (joinRow), which

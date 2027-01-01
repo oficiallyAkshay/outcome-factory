@@ -190,7 +190,7 @@ function nowOf(db, label) {
 // message for each row of the full list that moved (`changes.rows()`), and the catch-up read sends the rows a clock time moved. A
 // reconnect that missed a change or a clock time, the first one after a restart, and the moment the change turns on, get a `reset`: the
 // moved rows of a gap are not kept.
-export function createWatcher(db, { view = rows => rows, label = () => null, maxReplay = 5000, log = () => {}, changes = null, catchupMs = 10_000, checkMs = 0, answer = null, gapMs = 4000 } = {}) {
+export function createWatcher(db, { view = rows => rows, label = () => null, maxReplay = 5000, log = () => {}, changes = null, catchupMs = 10_000, checkMs = 0, answer = null, gapMs = 4000, lockTries = 5, lockWaitMs = 40 } = {}) {
   const src = (table, shape, batch = null) => ({ table, shape, batch });
   const sources = {
     ticket: src('tickets', r => ({ ...r, blockers: JSON.parse(r.blockers) }), view),
@@ -293,14 +293,30 @@ export function createWatcher(db, { view = rows => rows, label = () => null, max
       if (d) for (const c of clients) send(c, frame(change, 'board', { change }));
       changes.reading?.({ ok: d === 0, detail, each: true });
       if (d) changes.fault?.(new Error(detail));
-    } catch (e) { log(`the check of the held rows failed: ${e?.message ?? e}`); }
+    } catch (e) { log(`the check of the held rows failed: ${e?.message ?? e}`); if (isLock(e)) changes.skip?.(e); }
   }
   const busy = isLock;
   let catchup = null, scheduled = false, gated = false;
-  const schedule = () => {
+  // A read a held write answered with a lock is tried again a few times (bounded, LOCK_TRIES of LOCK_WAIT_MS) before it counts. One that still
+  // meets the lock is a skipped reading, noted with its reason and time: never a fault of the change. The kinds stay dirty for the next read.
+  const LOCK_TRIES = lockTries, LOCK_WAIT_MS = lockWaitMs;
+  let lockTried = 0;
+  const schedule = (delay = 0) => {
     if (scheduled) return;
     scheduled = true;
-    setImmediate(() => { scheduled = false; try { read(); } catch (e) { log(`stream read failed: ${e?.message ?? e}`); /* a busy database is no fault of the change: the kinds stay dirty and the next change or catchup reads again */ if (isOn() && !busy(e)) changes.fault?.(e); } });
+    const run = () => {
+      scheduled = false;
+      try { read(); lockTried = 0; }
+      catch (e) {
+        log(`stream read failed: ${e?.message ?? e}`);
+        if (busy(e)) {
+          if (++lockTried < LOCK_TRIES) { schedule(LOCK_WAIT_MS); return; }
+          lockTried = 0;
+          if (isOn()) changes.skip?.(e);
+        } else if (isOn()) changes.fault?.(e);
+      }
+    };
+    if (delay) { const t = setTimeout(run, delay); t.unref?.(); } else setImmediate(run);
   };
   const onChange = kind => {
     if (kind === 'gate') gated = true;
