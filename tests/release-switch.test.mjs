@@ -46,3 +46,17 @@ test('the Shipsheet release step reads the app repository for notes', () => {
   const step = wf.split('uses: outcome-factory/shipsheet@')[1].split(/\n      - name:/)[0];
   assert.match(step, /\n\s+also: \$\{\{ github\.repository \}\}-web\b/);
 });
+
+test('a raw-file picture link becomes the asset link of its own release, and its file is uploaded', async () => {
+  const { assetizeFeed } = await import('../scripts/release-switch.mjs');
+  const repo = 'acme/widget';
+  const feed = { entries: [
+    { version: '1.2.0', picture: 'https://raw.githubusercontent.com/acme/widget/v1.2.0/.github/notes/one-line.svg' },
+    { version: '1.1.0', picture: 'https://github.com/acme/widget/releases/download/v1.1.0/note-3-a.svg' },
+    { version: '1.0.0' }] };
+  const { feed: out, uploads } = assetizeFeed(feed, repo);
+  assert.equal(out.entries[0].picture, 'https://github.com/acme/widget/releases/download/v1.2.0/note-1.2.0-one-line.svg');
+  assert.deepEqual(uploads, [{ ref: 'v1.2.0', path: '.github/notes/one-line.svg', tag: 'v1.2.0', name: 'note-1.2.0-one-line.svg' }]);
+  assert.deepEqual(out.entries.slice(1), feed.entries.slice(1));
+  assert.ok(!JSON.stringify(out).includes('raw.githubusercontent.com'));
+});
