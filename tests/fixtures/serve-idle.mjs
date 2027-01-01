@@ -145,7 +145,7 @@ async function engine(path) {
   // OF_REPLAY_SLOW_TRACKER: a tracker that answers each write after that many ms, as the live tracker does (the saves of the load test).
   const slow = Number(process.env.OF_REPLAY_SLOW_TRACKER ?? 0), later = () => new Promise(r => setTimeout(r, slow));
   const tracker = slow ? { name: 'test', moveTo: async () => (await later(), true), block: later, unblock: later } : null;
-  const api = createApi(db, { token: 't', lanes: [{ id: 'm', catchAll: true, slots }], slots, log: () => {}, ...(tracker ? { tracker } : {}) });
+  const api = createApi(db, { token: 't', lanes: [{ id: 'm', catchAll: true, slots }], slots, log: () => {}, ...(tracker ? { tracker } : {}), ...(process.env.OF_REPLAY_CONFIG ? { configFile: process.env.OF_REPLAY_CONFIG } : {}) }); // the load test gives the engine a settings file, so GET config is a real read of the reader, not a refusal
   await new Promise(r => api.listen(0, '127.0.0.1', r));
   // The front process (the load test) passes what it does not hold on to the engine over this socket, as it does live.
   let sock = null;

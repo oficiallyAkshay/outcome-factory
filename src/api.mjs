@@ -2,7 +2,7 @@
 import { sized } from './attachment-sizes.mjs';
 import { farKey, cellsKey, countOf, limitedKeys } from '../adapters/hosts.mjs';
 import { pressStart, pressEnd, PressError, isPlanted, PLANTED_OPEN } from './chat-presses.mjs';
-import { startPress, endPress, pressesOf, pressReport, PLACE_HINT } from './page-press.mjs';
+import { startPress, endPress, pressesOf, pressReport, closeLostPresses, PLACE_HINT } from './page-press.mjs';
 import { PLANTED_TICKET } from './page-planted.mjs';
 import { plantedQuestions, plantedProofs } from './chat-planted.mjs';
 import { PLANTED_FLAG } from './chat-markers.mjs';
@@ -79,6 +79,7 @@ import { nextCheckOf, listReads, proofWaits } from './proof-schedule.mjs';
 import { lockOn, ticketsUnder } from './proof-look.mjs';
 import { removeLineProof } from './proof-remove.mjs';
 import { trialProof } from './proof-trial.mjs';
+import { isLock } from './trial.mjs';
 import { picksOf, pickKey } from './proof-pick.mjs';
 import { checkPlan, checkNow, readPress, codeRead } from './proof-read.mjs';
 import { syncCheckouts } from './repo-sync.mjs';
@@ -295,7 +296,7 @@ export function createWatcher(db, { view = rows => rows, label = () => null, max
       if (d) changes.fault?.(new Error(detail));
     } catch (e) { log(`the check of the held rows failed: ${e?.message ?? e}`); }
   }
-  const busy = e => /database is locked|SQLITE_BUSY/i.test(`${e?.code ?? ''} ${e?.message ?? e}`);
+  const busy = isLock;
   let catchup = null, scheduled = false, gated = false;
   const schedule = () => {
     if (scheduled) return;
@@ -1529,7 +1530,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       json(res, 200, { press: p.n, result: p.result });
     } },
     // The press records as `questions check presses` reads them, from the live store: a machine with no copy of it (or an old one) reads the same number.
-    { method: 'GET', path: '/api/presses', handler: ({ res }) => json(res, 200, pressReport(db)) },
+    { method: 'GET', path: '/api/presses', handler: ({ res }) => { closeLostPresses(db); json(res, 200, pressReport(db)); } },
     // The end of a press: loaded (the new tab showed the page's own title at the recorded address), reason (the app showed the reason) or failed.
     { method: 'POST', path: '/api/presses/:id/end', handler: async ({ params, req, res }) => {
       const b = await body(req), p = endPress(db, Number(params.id), { result: b.result, title: b.title, url: b.url });

@@ -31,8 +31,10 @@ test('a read over 100 ms is recorded as a slow row with the process that answere
     const port = front.address().port;
     await call(port, '/api/lanes'); // fast: no row
     await call(port, '/api/integrations'); // the engine takes 250 ms
-    for (let i = 0; i < 50 && !existsSync(times); i++) await wait(100);
-    const all = readFileSync(times, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l));
+    const rowsOf = () => existsSync(times) ? readFileSync(times, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l)) : [];
+    // A stall row of the front's own thread can make the file before the slow read's row is written: wait for the read's row.
+    for (let i = 0; i < 50 && !rowsOf().some(r => r.what === 'GET integrations'); i++) await wait(100);
+    const all = rowsOf();
     // A loaded runner can stall the front's own thread: that is a row of its own (`front-loop`), and it slows the fast read too. Without such a stall the fast read has no row.
     const stalled = all.some(r => r.what === 'front-loop');
     const rows = all.filter(r => r.what !== 'front-loop' && (!stalled || r.what === 'GET integrations'));

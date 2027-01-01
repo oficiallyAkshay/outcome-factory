@@ -39,9 +39,10 @@ test('a read the window gives up before an answer comes is told to the engine as
     // The engine holds this read (it answers nothing): the window gives up after 150 ms.
     await new Promise(ok => { const q = request({ port: r.port, path: '/api/integrations', headers: { host: '127.0.0.1', authorization: `Bearer ${TOKEN}` } }); q.on('error', ok); q.end(); setTimeout(() => q.destroy(), 150); });
     assert.equal((await call({ port: r.port }, '/api/lanes')).status, 200); // an answered read is not told
-    for (let i = 0; i < 40 && !existsSync(r.times); i++) await wait(100);
-    // A loaded runner can stall the front's own thread: that is a row of its own (`front-loop`), not a read.
-    const rows = readFileSync(r.times, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l)).filter(x => x.what !== 'front-loop');
+    // A loaded runner can stall the front's own thread: that is a row of its own (`front-loop`), not a read, and its row can make the file first.
+    const rowsOf = () => (existsSync(r.times) ? readFileSync(r.times, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l)) : []).filter(x => x.what !== 'front-loop');
+    for (let i = 0; i < 40 && !rowsOf().length; i++) await wait(100);
+    const rows = rowsOf();
     assert.equal(rows.length, 1, 'one row: the read that was given up');
     assert.equal(rows[0].kind, 'read'); assert.equal(rows[0].ok, false); assert.equal(rows[0].what, 'GET integrations');
     assert.ok(rows[0].ms >= 100, 'it names how long the read waited');

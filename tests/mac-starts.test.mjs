@@ -51,3 +51,20 @@ test('a ticket never waits for the engine Mac while the other Mac has a free slo
   assert.equal(macStartsSinceWait(db), 2, 'no start waited');
   await end();
 });
+
+test('a need only the engine Mac has by name (read from places.json) counts like mac; a need both Macs have does not', async () => {
+  const { db, ctl, ready, end } = rig({ other: 0 });
+  ready('d1', 'near', ['needs:desktop-app']); ready('b1', 'near', ['needs:board-data']); ready('x1', 'near', []);
+  for (let i = 0; i < 3; i++) { await ctl.tick(); await end(); }
+  assert.deepEqual(db.macStartRows().map(r => r.ticket).sort(), ['b1', 'd1']);
+});
+
+test('the start of a live check (a proof check run) leaves a record; the need comes from its kind', async () => {
+  const { recordMacStart } = await import('../src/mac-starts.mjs');
+  const { db } = rig({ other: 0 });
+  const far = { ...remoteOf({ cmd: ['runner'], slots: 1, repos: ['far'] }), jobNeeds: { 'proof-check': ['board-data'] } }; // as the engine adds it (src/engine.mjs)
+  const t = { id: 'p1', job: 'build', repo: 'near', labels: [] };
+  assert.equal(recordMacStart(db, { run: 'p1#proof-1', ticket: t, where: 'local' }, far), false, 'a build with no need leaves none');
+  assert.equal(recordMacStart(db, { run: 'p1#proof-1', ticket: t, where: 'local', job: 'proof-check' }, far), true);
+  assert.deepEqual(db.macStartRows().map(r => [r.run, r.machine]), [['p1#proof-1', 'engine Mac']]);
+});
