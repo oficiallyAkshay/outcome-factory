@@ -20,7 +20,9 @@ function setup() {
   writeFileSync(join(dir, 'board.db'), '');
   return { dir, db: join(dir, 'board.db'), g: trialGuard({ file: join(dir, 'trial.json'), root }) };
 }
-const quick = { lowPriority: false, timePass: false, wait: 3000 };
+// The in-process trial reads the memory of the whole test process, which varies with the runner: a fixed reading keeps these tests off it.
+// The limit itself is tested with maxRss: 1 and with the isolated trial.
+const quick = { lowPriority: false, timePass: false, wait: 3000, rss: () => 200 * 1024 * 1024 };
 
 test('the replay is at least 5,000 changes and the limit is 1 GB', () => { assert.ok(REPLAY >= 5000); assert.equal(MAX_RSS, 1024 ** 3); });
 
