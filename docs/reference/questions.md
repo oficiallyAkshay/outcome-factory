@@ -127,7 +127,7 @@ The engine closes a start record that has no end record after 15 seconds with a 
 
 ## The planted press
 
-Each hour the engine presses Open page on a real card of its own planted test question, in a headless browser, by turns on the Needs page, in the graph and on the answer sheet. Once a day it stops the page server first. It runs one press at a time and never touches a real question: the planted question lives on a ticket of its own (`press-test`).
+Each hour the engine presses Open page on a real card of its own planted test question, in a headless browser, by turns on the Needs page, in the graph and on the answer sheet. Once a day it stops the page server first. It runs one press at a time and never touches a real question: the planted question lives on a ticket of its own (`press-test`). With a connected tracker the planted ticket carries the tracker's source, so the tracker check accepts it and nothing is filed there. A planted press that cannot make its question or page is a test fault: `GET /api/presses` lists it under `testFaults`, it is no press on a kept page and it never resets the count.
 
 ## Chat opens
 

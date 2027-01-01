@@ -113,7 +113,8 @@ export function pressReport(db, now = Date.now()) {
     else if (run && j.how === 'reset') run = false;
     return `#${p.n}\t${new Date(p.started).toISOString()}\t${p.ended ? new Date(p.ended).toISOString() : 'no end'}\t${p.planted ? 'planted' : 'real'} ${p.place ?? '-'}${p.stoppedServer ? ' server-stopped' : ''}\t${p.result ?? 'open'}\t${j.how}: ${j.why}`;
   });
-  return { count: missing.length ? 0 : count, missing, rows };
+  const testFaults = db.kvKeys ? db.kvKeys('press-fault:').map(k => read(db, k)).filter(Boolean) : [];
+  return { count: missing.length ? 0 : count, missing, rows, testFaults };
 }
 // The number `questions check presses` prints (see the rules in docs/reference/questions.md).
 export const pressCount = (db, now = Date.now()) => pressReport(db, now).count;
