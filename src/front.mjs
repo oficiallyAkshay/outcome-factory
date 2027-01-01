@@ -514,7 +514,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
           // A read answered in more than SLOW_READ_MS says what it waited on (a slow row), so the cause of each is read, not guessed.
           if (!gaveUp && !failedRead) {
             const ms = Date.now() - began, t = req.readTrace;
-            if (ms > SLOW_READ_MS && lostReads.length < MAX_REPORT) lostReads.push({ at: Date.now(), kind: 'slow', ms, ok: true, what: readName(p), ...(['reader', 'kept', 'engine'].includes(by) && { by }), why: t.fell ? 'reader-fell-back' : t.building ? 'reader-building' : t.busy ? 'reader-busy' : by === 'engine' ? 'engine' : 'other' });
+            if (ms > SLOW_READ_MS && lostReads.length < MAX_REPORT) lostReads.push({ at: Date.now(), kind: 'slow', ms, ok: true, what: readName(p), ...(['reader', 'kept', 'engine'].includes(by) && { by }), why: t.off ? 'reader-off' : t.fell ? 'reader-fell-back' : t.building ? 'reader-building' : t.busy ? 'reader-busy' : by === 'engine' ? 'engine' : 'other' });
             return;
           }
           if (lostReads.length < MAX_REPORT) lostReads.push({ at: Date.now(), kind: 'read', ms: Date.now() - began, ok: false, what: readName(p), ...(['reader', 'kept', 'engine'].includes(by) && { by }) });
@@ -536,7 +536,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
         const owner = !!token && (same(sent, `Bearer ${token}`) || same(sent, `Bearer ${fileToken(token)}`));
         // The reader is switched off (a difference from a full read turned it off, or the owner did): the engine answers every read in full until
         // it is on again. While the engine is away the kept answers still keep the window's page.
-        if (req.method === 'GET' && owner && !readerOn() && !down()) return pass(req, res);
+        if (req.method === 'GET' && owner && !readerOn() && !down()) { if (req.readTrace) req.readTrace.off = true; return pass(req, res); }
         const one = KEPT_TICKET.test(p);
         if (req.method === 'GET' && owner && !req.headers.origin && LOOPBACK_HOST.test(host) && !Object.keys(req.headers).some(k => PROXY_HEADER.test(k))) {
           req.heldCopy = () => { const e = HELD_TICKET.test(p) ? heldTickets.get(req.url) : sumKept.get(req.url) ?? heldLists.get(req.url) ?? kept.get(req.url); return e?.body && !RUNNING_PREVIEW.test(e.body.toString()) ? e : null; };

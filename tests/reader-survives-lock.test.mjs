@@ -87,3 +87,22 @@ test('a change a fault switched off comes back by itself, and a real difference 
     assert.equal(guard.active('reader'), false);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('a difference no later clean reading repeats ends by itself; an owner off and a fresh difference stay', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-lock-'));
+  try {
+    let t = 1000;
+    const guard = trialGuard({ file: join(dir, 'trial.json'), root: dir, now: () => t });
+    on(guard, 'reader'); t += 10;
+    guard.differ('reader'); t += 1000;
+    guard.reading('reader', { ok: true, detail: 'clean', each: true });
+    assert.equal(guard.settle('reader'), false, 'a reading right after the difference is not enough');
+    t += 40_000; guard.reading('reader', { ok: false, detail: 'again', each: true });
+    assert.equal(guard.settle('reader'), false, 'a reading that differs keeps it off');
+    t += 1000; guard.reading('reader', { ok: true, detail: 'clean', each: true });
+    assert.equal(guard.settle('reader'), true);
+    assert.equal(guard.active('reader'), true);
+    guard.differ('reader'); guard.override('reader', 'off'); t += 60_000; guard.reading('reader', { ok: true, detail: 'clean', each: true });
+    assert.equal(guard.settle('reader'), false, 'the owner off stays');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
