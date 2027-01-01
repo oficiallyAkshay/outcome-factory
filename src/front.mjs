@@ -526,7 +526,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
           if (!gaveUp && !failedRead) {
             const ms = Date.now() - began, t = req.readTrace, split = t.answerMs === undefined ? {} : { answer: Math.min(ms, t.answerMs), front: Math.max(0, ms - t.answerMs) }; // the split: ms in the reader's answer, ms before and after it in the front
             if (ms > SLOW_READ_MS) {
-              const why = t.off ? 'reader-off' : t.down ? 'reader-down' : t.fell ? 'reader-fell-back' : t.building ? 'reader-building' : t.busy ? 'reader-busy' : by === 'engine' ? 'engine' : 'other';
+              const why = t.off ? 'reader-off' : t.down ? 'reader-down' : t.notOwner ? 'not-owner' : t.never ? 'reader-never-up' : t.fell ? 'reader-fell-back' : t.building ? 'reader-building' : t.busy ? 'reader-busy' : by === 'engine' ? 'engine' : 'other';
               if (lostReads.length < MAX_REPORT) lostReads.push({ at: Date.now(), kind: 'slow', ms, ok: true, what: readName(p), ...(['reader', 'kept', 'engine'].includes(by) && { by }), why, ...split });
               slowLogged(readName(p), by ?? 'unknown', why, ms); // the log names the route, the process that answered and the cause, once each 10 s
             }
@@ -551,6 +551,8 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
         const owner = !!token && (same(sent, `Bearer ${token}`) || same(sent, `Bearer ${fileToken(token)}`));
         // The reader is switched off (a difference from a full read turned it off, or the owner did): the engine answers every read in full until
         // it is on again. While the engine is away the kept answers still keep the window's page.
+        // A window read route the engine answers with no try of the reader says why: a token the front does not take for the owner's, or no reader thread that ever came up.
+        if (req.method === 'GET' && req.readTrace && (READER_LISTS.test(p) || SUM_ROUTES.test(req.url) || HELD_TICKET.test(p) || p === '/api/tickets')) { if (!owner) req.readTrace.notOwner = true; else if (ticketReader && !slots.some(x => x.up || x.wasUp)) req.readTrace.never = true; }
         if (req.method === 'GET' && owner && !readerOn() && !down()) { if (req.readTrace) req.readTrace.off = true; return pass(req, res); }
         const one = KEPT_TICKET.test(p);
         if (req.method === 'GET' && owner && !req.headers.origin && LOOPBACK_HOST.test(host) && !Object.keys(req.headers).some(k => PROXY_HEADER.test(k))) {
