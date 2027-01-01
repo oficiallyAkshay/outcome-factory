@@ -581,7 +581,7 @@ const commands = {
     // process that is down is started again (src/front-watch.mjs) and the engine listens on the socket alone.
     const readerGuard = trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) });
     cleanTrialCopies(b.cfg.db); // the copy of a trial that a crash left
-    setInterval(() => reviveOff({ guard: readerGuard, clear: k => b.db.clearAlarm(k) }), 60_000).unref(); // a change a fault switched off comes back by itself
+    setInterval(() => reviveOff({ guard: readerGuard, clear: k => b.db.clearAlarm(k) }), 5_000).unref(); // a change a fault switched off comes back by itself
     let lockRetry = false; // a trial a lock failed runs again after its short rest, one at a time
     setInterval(() => { if (lockRetry) return; lockRetry = true; (() => retryLocked({ guard: readerGuard, clear: k => b.db.clearAlarm(k), trials: { changes: () => changesTrialApart(resolve(o.config)), reader: () => runReaderTrial({ guard: readerGuard, dbFile: b.cfg.db, lanes: b.cfg.lanes, holdBack: readerHoldBack(b.cfg.db), isolate: true, switchOn: false }).then(r => r.record) } }).catch(() => {}).finally(() => { lockRetry = false; }))(); }, 60_000).unref();
     pages.args = { db: b.cfg.db, token, web: b.cfg.web && resolve(b.cfg.web), port, api: { repos: b.repos ?? b.cfg.adapters.repos, proxy: b.cfg.proxy, cors: b.cfg.cors, rules: b.rules, jobs: Object.keys(b.cfg.runbooks), outcomeJob: b.cfg.adapters.tracker?.parentJob }, guard: readerGuard, alarm: a => b.db.alarm(a), clear: k => b.db.clearAlarm(k) };

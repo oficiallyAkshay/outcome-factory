@@ -62,7 +62,7 @@ export function watchFront({ start, alarm, now = Date.now, wait = sleep, stopped
 export function reviveOff({ guard, clear = () => {} }) {
   const back = [];
   for (const c of ['changes', 'reader']) {
-    try { if (guard.mayTurnOn?.(c)) { guard.turnOn(c); clear(`trial:${c}`); back.push(c); } } catch { /* the next look tries again */ }
+    try { if (guard.mayTurnOn?.(c)) { guard.turnOn(c); clear(`trial:${c}`); back.push(c); } else if (guard.active?.(c)) clear(`trial:${c}`); } catch { /* the next look tries again */ } // a change that is on has no fault to show: an alarm an older engine left ends
   }
   return back;
 }
