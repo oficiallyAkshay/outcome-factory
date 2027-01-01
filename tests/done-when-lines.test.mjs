@@ -99,7 +99,7 @@ const apply = (adapters = {}) => builtins(adapters).code['outcome.apply'];
 
 test('the review records a verdict for each line with its value, evidence and run', async () => {
   const db = open(':memory:');
-  db.upsertTicket({ id: 'G', source: 's', job: 'review', body: BODY });
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', created: 0 /* old data: lines with no proof (src/line-proof.mjs) */, body: BODY });
   const review = { verdict: 'more', tickets: [{ title: 'Find more people', line: 2 }],
     lines: [{ line: 1, result: 'met', value: 'loads in 1s', evidence: 'opened the page' }, { line: 2, result: 'not met', value: '3' }, { line: 3, result: 'met' }] };
   await apply({ tracker: local({ db }) })({ db, run: 'r1', ticket: db.ticket('G'), outputs: { review }, step: {} });
@@ -109,7 +109,7 @@ test('the review records a verdict for each line with its value, evidence and ru
 
 test('an outcome is met only when every line is met', async () => {
   const db = open(':memory:');
-  db.upsertTicket({ id: 'G', source: 's', job: 'review', body: BODY });
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', created: 0 /* old data: lines with no proof (src/line-proof.mjs) */, body: BODY });
   const half = { verdict: 'met', lines: [{ line: 1, result: 'met' }, { line: 2, result: 'not met' }] };
   await assert.rejects(apply()({ db, run: 'r1', ticket: db.ticket('G'), outputs: { review: half }, step: {} }), /lines 2, 3 are not met/);
   assert.equal(db.lines('G')[0].state, 'open'); // a refused review writes no line
@@ -124,7 +124,7 @@ test('a met line is ticked on the tracker once, and no other text changes', asyn
   const ticks = [];
   const tick = tracker.tick;
   tracker.tick = async (...a) => { ticks.push(a); return tick(...a); };
-  db.upsertTicket({ id: 'G', source: 'local', job: 'review', body: BODY });
+  db.upsertTicket({ id: 'G', source: 'local', job: 'review', created: 0 /* old data: lines with no proof (src/line-proof.mjs) */, body: BODY });
   const review = { verdict: 'more', tickets: [{ title: 'More', line: 2 }], lines: [{ line: 1, result: 'met' }, { line: 2, result: 'not met' }, { line: 3, result: 'met' }] };
   const ctx = { db, run: 'r1', ticket: db.ticket('G'), outputs: { review }, step: {} };
   await apply({ tracker })(ctx);
@@ -150,7 +150,7 @@ test('the Linear tracker ticks a met line in the issue description', async () =>
 
 test('the ticket routes return the line records', async () => {
   const db = open(':memory:');
-  db.upsertTicket({ id: 'G', source: 's', job: 'review', body: BODY });
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', created: 0 /* old data: lines with no proof (src/line-proof.mjs) */, body: BODY });
   db.judgeLines('G', 'r1', [{ line: 2, state: 'met', value: '12', evidence: 'the sign-up count' }]);
   const srv = createApi(db).listen(0);
   await new Promise(r => srv.once('listening', r));

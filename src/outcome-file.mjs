@@ -19,6 +19,7 @@ import { writeProofs, writeReasons, reasonsOf, reasonKey } from './proof-write.m
 import { misplacedTickets, misplacedText } from './line-fit.mjs';
 import { candidatesFor, reuseRefusal, ancestorsOf, norm, planLeaves, readable, rootOf, filedKeys, isFiled, pathsOf } from './filing.mjs';
 import { withEngine } from './proof-typed.mjs';
+import { givenProof } from './line-proof.mjs';
 
 export const FALLBACK_DONE = 'The problem described above no longer occurs, and a check proves it';
 const text = x => String(x ?? '').trim();
@@ -123,7 +124,7 @@ export async function fileTree(db, adapters, rules, { key, parent, plan, source 
     // Its typed proofs go on its lines through the one proof writer (src/proof-write.mjs), never into its text; a line that has a
     // proof keeps it (a repeat of the filing writes nothing new).
     const typed = (n.proofs ?? []).map(p => ({ line: mine.indexOf(norm(lineTitle(lines[p.line - 1]))) + 1, proof: p.proof }))
-      .filter(p => p.line >= 1 && !db.lines(head).find(l => l.line === p.line)?.proof);
+      .filter(p => p.line >= 1 && !givenProof(db.lines(head).find(l => l.line === p.line)));
     if (typed.length) writeProofs(db, head, typed, { machines, repoInfo: adapters.repoInfo, standard: true });
     // Its reasons are stored with the proofs, by the line's title. A line of the plan with neither is still filed; the receipt names it.
     if (n.lines?.length && n.children?.length) {

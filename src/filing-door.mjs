@@ -21,6 +21,7 @@ import { placePlan, bucketOf } from './filing-place.mjs';
 import { newProofs, proofRules, readProofs } from './filing-read.mjs';
 import { misplacedTickets, misplacedText } from './line-fit.mjs';
 import { ended, isGate, isOutcome, isOpenOutcome, holdsAsBlocker } from './board-facts.mjs';
+import { givenProof } from './line-proof.mjs';
 
 export { isOpenOutcome };
 
@@ -312,7 +313,7 @@ export async function fileFiling(db, adapters, plan, ctx = {}) {
     // The new lines of a plan that goes into an open outcome are added to its text first; they follow the lines it holds.
     if (p.into && p.lines.length) await addLines(db, adapters, got.outcome, p.lines);
     // Its typed proofs, through the one proof writer: a line that holds a proof already (an earlier send) keeps it.
-    const lines = db.lines(got.outcome), base = p.into ? p.base : 0, todo = p.proofs.map(x => ({ ...x, line: x.line + base })).filter(x => !lines.find(l => l.line === x.line)?.proof);
+    const lines = db.lines(got.outcome), base = p.into ? p.base : 0, todo = p.proofs.map(x => ({ ...x, line: x.line + base })).filter(x => !givenProof(lines.find(l => l.line === x.line)));
     if (todo.length) writeProofs(db, got.outcome, todo, { machines: ctx.machines, repoInfo: ctx.repoInfo });
     if (p.into) writeReasons(db, got.outcome, (Array.isArray(p.reasons) ? p.reasons : []).map(r => ({ ...r, line: r.line + base })), lines.map(l => l.text));
     else writeReasons(db, got.outcome, p.reasons, p.lines);

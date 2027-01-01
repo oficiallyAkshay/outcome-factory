@@ -66,7 +66,7 @@ test('the planner names a new line that has neither, and keeps a reason it was g
 
 test('proof audit lists each open line with neither as its own rows, and the last line stays the count of faults alone', async () => {
   const db = open(':memory:');
-  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'Goal', body: '## Done when\n- Page is live\n- Code is merged\n- Old line' });
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', created: 0 /* old data: lines with no proof (src/line-proof.mjs) */, intent: 'open', title: 'Goal', body: '## Done when\n- Page is live\n- Code is merged\n- Old line' });
   writeProofs(db, 'G', [{ line: 1, proof: PAGE }]);
   writeReasons(db, 'G', [{ line: 2, reason: 'A test shows it.' }], ['Page is live', 'Code is merged', 'Old line']);
   const bare = bareLines(db);

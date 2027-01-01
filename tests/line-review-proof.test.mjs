@@ -26,7 +26,7 @@ function world(answer, during = () => {}) {
   const adapters = { tracker: local({ db }), agent };
   const { code, waits } = builtins(adapters);
   const c = createController(db, { lanes: LANES, slots: 4, runbooks: { review: REVIEW }, code, waits, adapters });
-  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', body: BODY });
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', created: 0 /* old data: lines with no proof (src/line-proof.mjs) */, intent: 'open', body: BODY });
   db.upsertTicket({ id: 'A', source: 's', parent: 'G', job: 'review', intent: 'closed', line: 3 });
   db.upsertTicket({ id: 'B', source: 's', parent: 'G', intent: 'open', line: 1 });
   db.upsertTicket({ id: 'C', source: 's', parent: 'G', intent: 'open', line: 2 });

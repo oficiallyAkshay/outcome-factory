@@ -51,6 +51,7 @@ import { event, time } from './until.mjs';
 import { engineUploaded } from './ticket-files.mjs';
 import { shapeFaults, withoutEmpty, ownerAnswerFaults, ownerAnswers, judgedRows, applyWatchAnswer, lookKey, WATCH_MORE, WATCH_STOP } from './watch.mjs';
 import { clock } from './time.mjs';
+import { givenProof } from './line-proof.mjs';
 
 const pullOf = (db, run) => db.pr(run) ?? (() => { throw new Error('no pull request opened in this run'); })();
 
@@ -725,7 +726,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
       judged = r.lines?.length ? db.judgeLines(ticket.id, run, judgedRows(r, db.lines(ticket.id), now, policy, lineStates(db, ticket.id, now), db.run(run)?.started ?? now)) : db.lines(ticket.id);
       // A line the review found needing proof with none gets the typed proof it gave ("addProof"), written on the engine's line by the
       // one proof writer (src/proof-write.mjs), never as text in the outcome: the next look measures it.
-      const adds = (r.lines ?? []).filter(l => l?.addProof !== undefined && db.lines(ticket.id).some(x => x.line === l.line && !x.proof)).map(l => ({ line: l.line, proof: l.addProof }));
+      const adds = (r.lines ?? []).filter(l => l?.addProof !== undefined && db.lines(ticket.id).some(x => x.line === l.line && !givenProof(x))).map(l => ({ line: l.line, proof: l.addProof }));
       writeProofs(db, ticket.id, adds, { machines: withEngine(rules.filing?.machines), repoInfo: rules.repoInfo });
       for (const l of r.lines ?? []) {
         // An After row: the line then sits under the lines it names on the card (src/after.mjs lineTree).
