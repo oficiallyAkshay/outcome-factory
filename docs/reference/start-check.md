@@ -24,7 +24,7 @@ Optional: `adapters.agent.startCheck.machine`, `startCheck.machine` in the recei
 
 ## Records
 
-Each job start appends one line to `start-checks.jsonl` and nothing is ever removed: `at` (time in ms), `machine`, `version` (the scanner version, or null), `passed`, `cached` (a kept result answered it) and, for a refusal, `reason`. The engine's file is beside its database; a receiver keeps its file in its state folder.
+Each job start appends one line to `start-checks.jsonl` and nothing is ever removed: `at` (time in ms), `machine`, `version` (the scanner version, or null), `passed`, `cached` (a kept result answered it) and, for a refusal, `reason`. The engine's file is beside its database; a receiver keeps its file in its state folder. A job that the other Mac or a Railway cell takes or refuses for its check also adds one line to the engine's file, under that machine's name (`remote: true`).
 
 ## The command
 
