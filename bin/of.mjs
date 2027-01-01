@@ -587,7 +587,7 @@ const commands = {
     let liveBase = null; // where the serving engine answers: the window trials take a reading there every 10 minutes while they are on
     let ending = false;
     const closeApi = api.close.bind(api);
-    api.close = cb => { ending = true; pages.front?.child.kill(); return closeApi(cb); };
+    api.close = cb => { ending = true; if (process.env.OF_SUPERVISED) { try { pages.front?.child.disconnect(); } catch { pages.front?.child.kill(); } } else pages.front?.child.kill(); return closeApi(cb); }; // under a supervisor that starts the engine again, the front ends itself after its stay (src/front-main.mjs)
     // A front process that dies is started again within 2 seconds; after 3 deaths in a minute, with a growing wait and one alarm.
     const keeper = watchFront({
       start: async () => {
