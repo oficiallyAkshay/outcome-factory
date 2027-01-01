@@ -23,7 +23,8 @@ test('a read over 100 ms is recorded as a slow row with the process that answere
   const db = open(file), api = createApi(db, { token: TOKEN, lanes: [{ id: 'main', catchAll: true, slots: 2 }], slots: 2, windowTimes: times });
   const wrapped = createServer((req, res) => { if (req.url.startsWith('/api/integrations')) return void setTimeout(() => api.emit('request', req, res), 250); api.emit('request', req, res); });
   await new Promise(ok => wrapped.listen(socket, ok));
-  const front = createFront({ socket, token: TOKEN, db: file, everyMs: 20, minGapMs: 0, slowGapMs: 0, sampleMs: 0, probeMs: 60_000, log: () => {} });
+  const told = [];
+  const front = createFront({ socket, token: TOKEN, db: file, everyMs: 20, minGapMs: 0, slowGapMs: 0, sampleMs: 0, probeMs: 60_000, log: l => told.push(String(l)) });
   await new Promise(ok => front.listen(0, '127.0.0.1', ok));
   front.start();
   try {
@@ -40,6 +41,7 @@ test('a read over 100 ms is recorded as a slow row with the process that answere
     const rows = all.filter(r => r.what !== 'front-loop' && (!stalled || r.what === 'GET integrations'));
     assert.equal(rows.length, 1, 'one row: the slow read');
     assert.equal(rows[0].kind, 'slow'); assert.equal(rows[0].ok, true); assert.equal(rows[0].what, 'GET integrations');
+    assert.ok(told.some(l => /front slow read: route GET integrations, answered by engine, waited on engine/.test(l)), told.join('\n'));
     assert.equal(rows[0].by, 'engine'); assert.equal(rows[0].why, 'engine'); assert.ok(rows[0].ms >= 100);
   } finally {
     const closed = new Promise(ok => front.close(ok)); wrapped.close(); api.close(); front.closeAllConnections?.(); wrapped.closeAllConnections?.(); await closed; db.close(); rmSync(dir, { recursive: true, force: true });
