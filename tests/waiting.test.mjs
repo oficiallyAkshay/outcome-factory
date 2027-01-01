@@ -134,3 +134,11 @@ test('a work stream that is off still gets its waits worked out, under a row tha
   assert.equal(w.calls.length, 1);
   assert.deepEqual(waitingView(w.db).lines['G:1'].rows.map(r => [r.what, r.ticket]), [['The main work stream is off, so nothing starts', null], ['Reads get posted', 'G-b']]);
 });
+
+test('a kept "stream is off" row is not served once the stream is on, and its outcome is asked at once', async () => {
+  const w = world(), { db } = w;
+  const f = (await waitingFacts(db)).get('G');
+  db.kvJson('waiting:ans:G', { at: T0, print: 'old', lines: { 'G:1': { blocked: false, rows: [{ what: 'The main work stream is off, so nothing starts' }] } } });
+  assert.deepEqual(waitingView(db).lines['G:1'].rows, []);
+  assert.equal(dueNow(db, f), true);
+});

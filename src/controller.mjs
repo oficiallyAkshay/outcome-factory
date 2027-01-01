@@ -1502,8 +1502,9 @@ export function createController(db0, cfg) {
     }
     if (adapters.agent?.burst) db.kv(WANT, noRoomRecheck(db) ? Math.min(wanted, 1) : wanted);
     if (!(load?.busy || room || outage)) started += startFiling() + startReports();
-    // What each proof line that is not met waits on (src/waiting.mjs), last: only while no ticket or proof check waits for a place.
-    if (!(load?.busy || room || outage)) { try { started += await startWaiting(); } catch (e) { log(`waiting runs not started: ${e.message ?? e}`); } }
+    // What each proof line that is not met waits on (src/waiting.mjs), last. It holds no slot, so work that waits for one does not stop it:
+    // on a busy board it would never run.
+    if (!(load?.busy || outage)) { try { started += await startWaiting(); } catch (e) { log(`waiting runs not started: ${e.message ?? e}`); } }
     // Work that waits while a slot is free (src/idle-wait.mjs): the free slots of each place that is up, after this pass's starts. A
     // machine held for load or down, or an outage that holds every start, frees no slot.
     try {
@@ -1696,7 +1697,7 @@ export function createController(db0, cfg) {
       const nameOf = t => { const at = B.route(t) ?? t.lane ?? null, l = [...L.lanes, ...L.pools].find(x => x.id === at); return l ? String(l.name ?? l.id).replace(/^\d+\.\s*/, '') : at; };
       waitingDue = await waitingPass(db, { off: t => (paused(t) ? nameOf(t) : null), held: behindSign, parentJob: adapters.tracker?.parentJob ?? 'review', pause: () => gap('waiting') });
     }
-    if (!waitingDue.length || passedNow.size || checkQueue.length || sideRoom(db, sideJobs) <= 1) return 0;
+    if (!waitingDue.length || sideRoom(db, sideJobs) <= 1) return 0;
     const open = db.openRuns();
     let n = 0, working = open.filter(r => r.job === WAITING_JOB).length, route;
     while (waitingDue.length && working < MAX_WAITING && sideRoom(db, sideJobs) > 1) {
