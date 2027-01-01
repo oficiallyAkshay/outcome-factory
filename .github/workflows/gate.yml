@@ -107,6 +107,8 @@ jobs:
   # commit as the release step (release.yml) and the push check (scripts/prepush.mjs reads the pin from here). It reads the change file
   # under .shipsheet/changes/, or the old description lines (Kind:, Title:, Note:, Picture:, No note:), so an open pull request with the old
   # lines still passes. A pull request that changes only files in .shipsheet/not-shipped needs none. The old scripts stay in scripts/.
+  # The pinned Shipsheet has no setting to refuse the old lines, so scripts/change-file-check.mjs runs first: a change outside
+  # .shipsheet/not-shipped must add a file under .shipsheet/changes/, whatever the description holds.
   change:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
@@ -114,6 +116,12 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with: { fetch-depth: 0, persist-credentials: false } # the check reads the diff from the base to the head
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 22 } # path.matchesGlob
+      - run: node scripts/change-file-check.mjs
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
       - uses: outcome-factory/shipsheet@6748a7b7862c8c41d087d127a18459c1068ce9b7
         with:
           mode: check
