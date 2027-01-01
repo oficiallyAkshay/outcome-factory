@@ -1,0 +1,1 @@
+A page of the ticket list that the front holds is now sent from its copy up to a minute old while a newer one is asked of the reader, so the list no longer waits for the reader's build at 4 or more jobs.

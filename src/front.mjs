@@ -545,7 +545,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
         }
         if (req.method === 'GET' && owner && !proxied && !req.headers.origin && p === '/api/tickets' && !kept.has(req.url) && !down() && slots.some(x => x.up)) {
           const l = heldList(req.url);
-          if (l && (l.age <= LIST_HOLD_MS || readerHeld(p) || slots[2].busy > 0 || slots[2].building)) { if (l.age > SUM_FRESH_MS) refreshSum(req.url, p); return void sendHeld(res, l.e); }
+          if (l && (l.age <= QUIET_HOLD_MS || readerHeld(p) || slots[2].busy > 0 || slots[2].building)) { if (l.age > SUM_FRESH_MS) refreshSum(req.url, p); return void sendHeld(res, l.e); }
         }
         if (req.method === 'GET' && owner && !proxied && !req.headers.origin && p === '/api/tickets' && !kept.has(req.url) && !down() && slots.some(x => x.up)) return void viaReader(req, res, () => keptRead(req, res, req.url, false), 'reader', false, (body, h, at) => { keepSum(req.url, body, h, at); if (!kept.has(req.url)) keepRead(req.url, req.url, h, body); });
         if (req.method === 'GET' && owner && !proxied && (KEPT.test(p) || one)) return void keptRead(req, res, req.url, one);
