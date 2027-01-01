@@ -9,7 +9,7 @@ import { ticketsUnder } from './proof-look.mjs';
 export const REASON_MAX = 200;
 
 // `pick` (default true): the line waits for the owner's pick or yes, so his recorded answer meets it. With `pick: false` only the
-// line review, or the outcome's review, judges it once its tickets are done.
+// outcome's whole review judges it once its tickets are done.
 export function removeLineProof(db, outcome, l, { by, reason, pick = true }) {
   const why = typeof reason === 'string' ? reason.trim() : '';
   if (by !== 'owner') throw Object.assign(new Error('only the owner removes a proof'), { code: 'owner_only' });

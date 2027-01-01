@@ -1,5 +1,5 @@
 // The reviews file (src/steps.mjs, src/gap-lines.mjs gapLines): 10 minutes after the last ticket of a proof line closed, a line that is not
-// met starts a line review that only files for it, the review reads what each finished child left behind, and a plan holds the fewest tickets that cover the gap.
+// met starts a gaps look that only files for it, the review reads what each finished child left behind, and a plan holds the fewest tickets that cover the gap.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
@@ -20,6 +20,8 @@ const REVIEW = { id: 'review', steps: [
   { id: 'children', kind: 'code', run: 'outcome.children' },
   { id: 'review', kind: 'agent', index: '/review.md' },
   { id: 'apply', kind: 'code', run: 'outcome.apply', onFail: 'review', maxRedo: 1 }] };
+// Line 2 needs no proof: the owner took it off (src/proof-remove.mjs), so the line is not held (src/legacy-hold.mjs) and the whole review judges it.
+const noProof = (db, line) => { db.setTypedProof('G', line, typedProof()); db.removeProof('G', line, { by: 'owner', reason: 'the review judges it', pick: false }); };
 const LEFT = { missing: [{ part: 'the export button', state: 'new', repo: 'desk' }], findings: [{ key: 'slow', title: 'The list is slow', text: 'It takes 4 s.', repo: 'desk' }] };
 
 // G has two lines: line 1 has a proof and its ticket A is done; line 2 has no proof and its ticket B is open and never runs (no job).
@@ -32,6 +34,7 @@ function world(answers, { left = LEFT, proof = true } = {}) {
   const c = createController(db, { lanes: [{ id: 'l', catchAll: true, slots: 4 }], slots: 4, runbooks: { review: REVIEW }, code, waits, adapters, minFreeGb: 0, disk: () => 1e12 });
   db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', repo: 'desk', body: '## Done when\n- The export works\n- The list loads' });
   if (proof) db.setTypedProof('G', 1, typedProof());
+  noProof(db, 2);
   db.upsertTicket({ id: 'A', source: 's', parent: 'G', job: 'build', intent: 'open', line: 1, repo: 'desk', title: 'Build the export', body: '## Done when\n- The export writes a file' });
   db.startRun({ id: 'A#1', ticket: 'A', job: 'build' });
   db.setStep('A#1', 'build/make', 'failed', { error: 'the disk was full' });
@@ -55,7 +58,7 @@ test('a proof line whose finished ticket left a part open starts a review that f
   assert.equal(holdReason(db, db.ticket('G')), null, 'the open child of the other line does not hold it');
   await s.turn();
   const item = s.seen[0].find(c => c.kind === 'lines');
-  assert.deepEqual(item.judge, [], 'no line to judge');
+  assert.equal(item.gapsOnly, true, 'a gaps look: no line to judge');
   assert.deepEqual(item.gaps.map(g => [g.line, g.why]), [[1, 'missing']]);
   assert.deepEqual(s.filed().map(t => [withKey(t.title), t.line]), [['Add the export button', 1]]);
   assert.equal(db.lines('G')[0].state, 'open', 'its proof check decides the line');
@@ -167,6 +170,7 @@ test('a finished ticket on no line that left a part open starts the look of a wa
   const db = open(':memory:'), now = db.now(), later = now + 3 * 864e5;
   db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', repo: 'desk', body: '## Done when\n- The export works' });
   db.upsertTicket({ id: 'K', source: 's', parent: 'G', job: 'build', intent: 'closed', line: 1 });
+  noProof(db, 1);
   db.judgeLines('G', 'r', [{ line: 1, state: 'wait', value: '1', method: 'm', next: later, due: now + 30 * 864e5 }]);
   db.upsertTicket({ id: 'N', source: 's', parent: 'G', job: 'build', intent: 'closed' });
   assert.equal(holdReason(db, db.ticket('G')).code, 'watch', 'nothing was left open');
@@ -187,6 +191,7 @@ test('a gap on a whole review (no open child, so no line list to judge) still fi
   const c = createController(db, { lanes: [{ id: 'l', catchAll: true, slots: 4 }], slots: 4, runbooks: { review: REVIEW }, code, waits, adapters });
   db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', repo: 'desk', body: '## Done when\n- The export works\n- The list loads' });
   db.setTypedProof('G', 1, typedProof());
+  noProof(db, 2);
   db.upsertTicket({ id: 'A', source: 's', parent: 'G', job: 'build', intent: 'open', line: 1, repo: 'desk', title: 'Build the export', body: '## Done when\n- The export writes a file' });
   db.startRun({ id: 'A#2', ticket: 'A', job: 'build' });
   db.setStep('A#2', 'build/make', 'done', { status: 'done', result: 'Built.' });
@@ -212,6 +217,7 @@ function silent(answers, { proof = typedProof(), read = true, wait = false } = {
   const c = createController(db, { lanes: [{ id: 'l', catchAll: true, slots: 4 }], slots: 4, runbooks: { review: REVIEW }, code, waits, adapters, minFreeGb: 0, disk: () => 1e12 });
   db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', repo: 'desk', body: `## Done when\n- The jobs run [jobs-run]${wait ? '' : '\n- The list loads [list-loads]'}` });
   db.setTypedProof('G', 1, proof);
+  if (!wait) noProof(db, 2);
   const child = (id, line, intent) => db.upsertTicket({ id, source: 's', parent: 'G', ...(line === 1 && { job: 'build' }), intent, line, repo: 'desk', title: `Ticket ${id}`, body: '## Done when\n- It is merged' });
   child('A', 1, 'open'); child('A', 1, 'closed');
   if (!wait) child('B', 2, 'open');
@@ -224,7 +230,7 @@ function silent(answers, { proof = typedProof(), read = true, wait = false } = {
 }
 const NEXT = { gapNext: [{ line: 1, next: 60, why: 'the job is loaded and runs in an hour' }] };
 
-test('a finished line with no number starts a line review 10 minutes after its last ticket closed, not at 9', async () => {
+test('a finished line with no number starts a gaps look 10 minutes after its last ticket closed, not at 9', async () => {
   const s = silent([{}]);
   await s.pass();
   await s.after(9);
@@ -232,7 +238,7 @@ test('a finished line with no number starts a line review 10 minutes after its l
   await s.after(1);
   assert.equal(s.runs(), 1, 'only the clock moved');
   const item = s.seen[0].find(c => c.kind === 'lines');
-  assert.deepEqual(item.judge, [], 'a line review, never the whole one');
+  assert.equal(item.gapsOnly, true, 'a gaps look, never the whole one');
   assert.deepEqual(item.gaps.map(g => [g.line, g.why, g.reason]), [[1, 'no number', `no number yet: ${PENDING}`]]);
   await s.after(600);
   assert.equal(s.runs(), 1, 'the same finishes start no second one');
@@ -248,14 +254,14 @@ test('the 10 minutes are the same for each interval of the proof, and with no ch
   }
 });
 
-test('an outcome that only watches its proof gets the line review too', async () => {
+test('an outcome that only watches its proof gets the gaps look too', async () => {
   const s = silent([{}], { wait: true });
   await s.after(9);
   assert.equal(s.runs(), 0);
   assert.equal(holdReason(s.db, s.db.ticket('G')).code, 'watch');
   await s.after(1);
   assert.equal(s.runs(), 1);
-  assert.deepEqual(s.seen[0].find(c => c.kind === 'lines').judge, []);
+  assert.deepEqual(s.seen[0].find(c => c.kind === 'lines').gapsOnly, true);
   await s.after(600);
   assert.equal(s.runs(), 1);
 });
@@ -285,7 +291,7 @@ test('a time to look again starts one look at that time, and three looks are the
   await s.after(1);
   assert.equal(s.runs(), 2, 'nothing but the clock moved since the last run');
   assert.equal(s.db.runsOf('G')[1].allowed, 'g');
-  assert.deepEqual(s.seen[1].find(c => c.kind === 'lines').judge, []);
+  assert.deepEqual(s.seen[1].find(c => c.kind === 'lines').gapsOnly, true);
   await s.after(70);
   assert.equal(s.runs(), 3);
   await s.after(6000);
@@ -305,15 +311,15 @@ test('a number that arrives before the time to look again ends the looks', async
   assert.equal(s.runs(), 1);
 });
 
-test('with every ticket closed and nothing changed, the clock alone still starts a line review, not a whole one', async () => {
+test('with every ticket closed and nothing changed, the clock alone still starts a gaps look, not a whole one', async () => {
   const s = silent([{ lines: [{ line: 2, result: 'met', value: 'yes', evidence: 'x' }] }, NEXT]), { db } = s;
   s.child('B', 2, 'closed');
   await s.after(1);
   const whole = s.runs();
-  assert.equal(s.seen[0].find(c => c.kind === 'lines').judge, undefined, 'the whole review runs at the close');
+  assert.equal(s.seen[0].find(c => c.kind === 'lines').gapsOnly, undefined, 'the whole review runs at the close');
   await s.after(10);
   assert.equal(s.runs(), whole + 1);
-  assert.deepEqual(s.seen.at(-1).find(c => c.kind === 'lines').judge, []);
+  assert.deepEqual(s.seen.at(-1).find(c => c.kind === 'lines').gapsOnly, true);
   await s.after(70);
   assert.equal(s.runs(), whole + 2, 'and the look after it');
   assert.notEqual(db.ticket('G').stage, 'done');
