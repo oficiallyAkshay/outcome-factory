@@ -30,6 +30,7 @@ test(`the window of a ${OUTCOMES * (PER_OUTCOME + 1)}-ticket board with ${JOBS} 
   // The saves in a row that were confirmed within 1 s (the proof counts this run; its target is 50).
   let row = 0, best = 0;
   for (const [, , ms] of saves) { row = ms <= 1000 ? row + 1 : 0; best = Math.max(best, row); }
+  console.log(`save route${' '.repeat(33)}n  slowest ms\n${[...new Set(saves.map(x => x[0]))].map(r => { const m = saves.filter(x => x[0] === r); return `${r.padEnd(40)} ${String(m.length).padStart(2)}  ${Math.max(...m.map(x => x[2])).toFixed(0).padStart(6)}`; }).join('\n')}`);
   console.log(`saves in a row confirmed within 1 s: ${best} of ${saves.length} (slowest ${Math.max(0, ...saves.map(s => s[2])).toFixed(0)} ms)`);
   assert.equal(r.jobs, JOBS);
   for (const route of ['GET /api/version', 'GET /api/tickets (500)', 'GET /api/tickets/:id', 'GET /api/tickets/:id (cold)', 'POST /api/tickets/:id/notes', 'GET /api/questions (open)', 'GET /api/stats', 'GET /api/runs (200)', 'GET /api/meters', 'GET /api/cells'])
@@ -42,7 +43,7 @@ test(`the window of a ${OUTCOMES * (PER_OUTCOME + 1)}-ticket board with ${JOBS} 
   if (enforce) assert.deepEqual(slowReads(t), [], 'reads whose slowest 1 in 100 waited over the limit');
   // Every save of the window is confirmed inside 1 s, also while the tracker takes 3 s and the engine is in the middle of a pass (the proof
   // "Saves land at once" counts a save over 1 s as a miss). The limit is a fixed 1 s, not a count of loops.
-  for (const route of ['PUT /api/tickets/:id/sign', 'PUT /api/tickets/:id/blockers', 'PUT /api/outcomes/:id/place', 'PUT /api/tickets/:id/line'])
+  for (const route of ['PUT /api/tickets/:id/sign', 'PUT /api/tickets/:id/blockers', 'PUT /api/outcomes/:id/place', 'PUT /api/tickets/:id/line', 'POST /api/tickets/:id/answer', 'PUT /api/streams/:id/layout/:kind/:item', 'POST /api/lanes/:id'])
     assert.ok(saves.some(([x]) => x === route), `the client made a save on ${route}`);
   if (enforce) assert.deepEqual(saves.filter(([, , ms]) => ms > 1000).map(([route, , ms]) => `${route} ${ms} ms`), [], 'saves confirmed after 1 s');
 });

@@ -23,6 +23,8 @@ await warm();
 await new Promise(r => setTimeout(r, 1500));
 const t0 = performance.now();
 const samples = [];
+// The open questions the window could answer (each once, by text): the ticket of each, read before the window starts.
+const asked = await new Promise(ok => { const q = request(base + '/api/questions?state=open&limit=1000', { agent, headers }, r => { const p = []; r.on('data', c => p.push(c)); r.on('end', () => { try { const b = JSON.parse(Buffer.concat(p).toString()); ok((Array.isArray(b) ? b : b.questions ?? b.items ?? []).map(x => x.ticket ?? x.id).filter(Boolean)); } catch { ok([]); } }); r.on('error', () => ok([])); }); q.on('error', () => ok([])); q.end(); });
 
 const call = (route, method, path, body) => new Promise(ok => {
   const start = performance.now();
@@ -75,6 +77,10 @@ const json = o => JSON.stringify(o);
 every(1500, () => { const g = `G-${100 + (flip % 2)}`, on = flip++ % 4 < 2; return call('PUT /api/tickets/:id/sign', 'PUT', `/api/tickets/${g}/sign`, json({ signed: on })); }, 300);
 every(2000, async () => { await call('PUT /api/tickets/:id/blockers', 'PUT', '/api/tickets/K-200-1/blockers', json({ add: ['K-200-0'] })); await call('PUT /api/tickets/:id/blockers', 'PUT', '/api/tickets/K-200-1/blockers', json({ remove: ['K-200-0'] })); }, 1100);
 every(2000, () => call('PUT /api/outcomes/:id/place', 'PUT', '/api/outcomes/G-5/place', json({ order: 10 + (saves % 5) })), 1700);
+let answered = 0;
+every(1000, () => { const id = asked[answered++]; return id ? call('POST /api/tickets/:id/answer', 'POST', `/api/tickets/${id}/answer`, json({ round: 1, text: 'Go on.' })) : null; }, 450);
+every(1000, () => call('PUT /api/streams/:id/layout/:kind/:item', 'PUT', '/api/streams/m/layout/notes/n1', json({ w: 200 + (saves % 40), h: 80, text: 'a note' })), 550);
+every(2000, () => call('POST /api/lanes/:id', 'POST', '/api/lanes/m', json({ mode: flip++ % 2 ? 'live' : 'off' })), 1300);
 every(2000, () => call('PUT /api/tickets/:id/line', 'PUT', `/api/tickets/${cards[0]}/line`, json({ line: 1 + (saves % 2) })), 800);
 
 setTimeout(() => { console.log(JSON.stringify(samples)); agent.destroy(); process.exit(0); }, Number(windowMs) + 1000);

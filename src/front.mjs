@@ -101,7 +101,7 @@ const SUM_LAST_RESORT_MS = 10 * 60_000;
 const CONFIG_READ = /^\/api\/config(\?|$)/;
 // A read that fails (a 5xx answer) or that the window gives up before it is answered is a slow read: the front tells the engine of it as a window time row, with the
 // process that answered, so a read that never finishes in the window's own timing still counts. The window's own rows hold the reads that were answered.
-const REPORT_EVERY_MS = 1000, MAX_REPORT = 200, SLOW_READ_MS = 100;
+const REPORT_EVERY_MS = 1000, MAX_REPORT = 200, SLOW_READ_MS = 100, SLOW_SAVE_MS = 1000;
 const readName = p => `GET ${p.replace(/^\/api\//, '').split('/').map(x => (/[\d%A-Z]/.test(x) ? '{id}' : x)).join('/')}`.slice(0, 84);
 // The pages of the ticket list after the first: once a page of the window's size is full, the next page is kept from the start too (up to MAX_SEED_PAGES), so the
 // first read of each page after a front restart is ready data, never a pass of the engine (6,400 tickets are 13 pages of 500).
@@ -428,7 +428,11 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
   // 1327 ms live at 7 jobs, 2027-01-01). The reader keeps the frame rules and the wait for a held write lock (src/layout.mjs). The engine is told after the answer,
   // so it sends the `layout` event on its stream; a reader that is down, silent or failing leaves the save to the engine as before.
   const LAYOUT_SAVE = /^\/api\/streams\/([^/]+)\/layout\/[^/]+\/[^/]+$/, LAYOUT_READER_MS = 600;
+  // A ticket-answer save is confirmed the same way (7,336 ms live at 7 jobs, 2027-01-01: it waited behind a pass on the engine's thread). The answer is one event
+  // written by the reader's connection; the controller reads it from the database, so the engine needs no word after it.
+  const ANSWER_SAVE = /^\/api\/tickets\/[^/]+\/answer$/;
   const layoutSave = (req, res, p) => {
+    const layout = LAYOUT_SAVE.exec(p);
     const parts = [];
     req.on('data', c => parts.push(c));
     req.on('end', () => {
@@ -436,7 +440,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
       const headers = { ...Object.fromEntries(Object.entries(req.headers).filter(([k]) => !HOP.has(k) && k !== 'content-length')), 'content-length': data.length };
       let over = false;
       const viaEngine = () => {
-        if (over) return; over = true; clearTimeout(cap);
+        if (over) return; over = true; clearTimeout(cap); req.saveWhy ??= 'reader-fell-back';
         if (down()) return refuseAway(res, req);
         const up = request({ socketPath: socket, path: req.url, method: req.method, headers }, a => { away = 0; res.writeHead(a.statusCode, clean(a.headers)); a.pipe(res); });
         guardSilence(up, res, req);
@@ -455,7 +459,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
           const body = Buffer.concat(out);
           res.writeHead(a.statusCode, { ...clean(a.headers), 'content-length': body.length, 'x-answered-by': 'front', 'x-saved-by': 'reader', ...awayHeaders() });
           res.end(body);
-          if (a.statusCode === 200 && !down()) sendToEngine('POST', `/api/streams/${LAYOUT_SAVE.exec(p)[1]}/layout-saved`, {});
+          if (a.statusCode === 200 && layout && !down()) sendToEngine('POST', `/api/streams/${layout[1]}/layout-saved`, {});
         });
       });
       call.on('error', viaEngine);
@@ -614,6 +618,17 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
           if (lostReads.length < MAX_REPORT) lostReads.push({ at: Date.now(), kind: 'read', ms: Date.now() - began, ok: false, what: readName(p), ...(['reader', 'kept', 'engine'].includes(by) && { by }) });
         });
       }
+      if ((req.method === 'POST' || req.method === 'PUT' || req.method === 'PATCH' || req.method === 'DELETE') && p.startsWith('/api/') && p !== '/api/window-times' && !req.savedAt) {
+        // A save that takes more than SLOW_SAVE_MS says what it waited on (a slow row): the reader was tried and failed, or the engine's own thread answered it.
+        req.savedAt = Date.now();
+        res.on('close', () => {
+          const ms = Date.now() - req.savedAt;
+          if (ms > SLOW_SAVE_MS && lostReads.length < MAX_REPORT) {
+            const why = req.saveWhy ?? (res.getHeader('x-saved-by') === 'reader' ? 'reader-busy' : 'engine');
+            lostReads.push({ at: Date.now(), kind: 'slow', ms, ok: res.writableFinished && res.statusCode < 500, what: `${req.method} ${p.replace(/^\/api\//, '').split('/').map(x => (/[\d%A-Z]/.test(x) ? '{id}' : x)).join('/')}`.slice(0, 84), why });
+          }
+        });
+      }
       const proxied = Object.keys(req.headers).some(k => PROXY_HEADER.test(k)) || !LOOPBACK_HOST.test(host);
       if (!p.startsWith('/api/') && !p.startsWith('/hooks/')) {
         // A page file is the front's own, for a request from this machine; a request through a proxy or for another Host (a page's own
@@ -689,6 +704,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
         if (req.method === 'GET' && owner && !proxied && !req.headers.origin && p === '/api/tickets' && !kept.has(req.url) && !down() && slots.some(x => x.up)) return void viaReader(req, res, () => keptRead(req, res, req.url, false), 'reader', false, (body, h, at) => { keepSum(req.url, body, h, at); if (!kept.has(req.url)) keepRead(req.url, req.url, h, body); });
         if (req.method === 'GET' && owner && !proxied && (KEPT.test(p) || one)) return void keptRead(req, res, req.url, one);
         if ((req.method === 'PUT' || req.method === 'DELETE') && owner && !proxied && !req.headers.origin && LAYOUT_SAVE.test(p) && slots.some(x => x.up)) return layoutSave(req, res, p);
+        if (req.method === 'POST' && owner && !proxied && !req.headers.origin && ANSWER_SAVE.test(p) && slots.some(x => x.up)) return layoutSave(req, res, p);
         if (req.method !== 'GET' && req.method !== 'HEAD') {
           // The engine is away: a save gets the answer at once, so the window can hold it and send it again.
           if (down()) return refuseAway(res, req);
