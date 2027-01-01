@@ -1601,6 +1601,8 @@ export function createController(db0, cfg) {
   async function startProofChecks(stopped) {
     // A press of Check now that has not ended and has no read running here (the engine started again) is read again (src/check-presses.mjs).
     resumePresses(db, p => { readPress(db, p, { ctx: readContext(adapters), adapters }).catch(e => log(`press ${p.id} read failed: ${e.message ?? e}`)); });
+    // The job `waiting` is gone (the proof check writes the waits): a run an older engine left open ends here, never resumed with no runbook.
+    for (const r of db.openRuns()) if (r.job === 'waiting') db.moveRun(r.id, ['running', 'waiting', 'interrupted'], 'cancelled', { reason: 'withdrawn' });
     if (!runbooks[PROOF_JOB]) return 0;
     let n = 0, paused, B, full, use = null; // use: the slots in use, read again after each start
     const heldOnSlot = (d, why) => { if (db.kv(`${HELD_ON}${d.outcome}`) !== why) db.kv(`${HELD_ON}${d.outcome}`, why); };

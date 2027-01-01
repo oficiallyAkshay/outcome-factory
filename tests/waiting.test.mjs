@@ -176,3 +176,14 @@ test('a work stream with no slot reads nothing, yet its lines get their rows aga
   assert.equal(w.db.checkIns('G', 1).at(-1)?.skipped, 'stream paused');
   assert.deepEqual(own(w.db).map(r => r.ticket), ['G-b', 'G-c']);
 });
+
+test('an open run of the removed waiting job, left by an older engine, ends cleanly on startup and a tick', async () => {
+  for (const state of ['running', 'waiting']) {
+    const w = world();
+    assert.ok(w.db.startRun({ id: `G#waiting-1-${state}`, ticket: 'G', job: 'waiting', ttl: 3600_000, runbook: { id: 'waiting', steps: [{ id: 'ask', kind: 'agent' }] } }));
+    if (state === 'waiting') w.db.setStep(`G#waiting-1-${state}`, 'waiting/ask', 'waiting', { until: { kind: 'time', at: T0 + HOUR } });
+    await w.pass();
+    const r = w.db.run(`G#waiting-1-${state}`);
+    assert.ok(!['running', 'waiting', 'interrupted', 'cancelling'].includes(r.state), `${state}: the old run is ended, not ${r.state}`);
+  }
+});
