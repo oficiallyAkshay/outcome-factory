@@ -106,7 +106,7 @@ jobs:
   # The change file, the kind and the note of a pull request are checked by Shipsheet (mode check), pinned to a full commit: the same
   # commit as the release step (release.yml) and the push check (scripts/prepush.mjs reads the pin from here). It reads the change file
   # under .shipsheet/changes/, or the old description lines (Kind:, Title:, Note:, Picture:, No note:), so an open pull request with the old
-  # lines still passes. A pull request that changes only files in .shipsheet/not-shipped needs none. The old scripts stay in scripts/.
+  # lines still passes. A pull request that changes only files in .shipsheet/not-shipped needs none.
   # The pinned Shipsheet has no setting to refuse the old lines, so scripts/change-file-check.mjs runs first: a change outside
   # .shipsheet/not-shipped must add a file under .shipsheet/changes/, whatever the description holds.
   change:

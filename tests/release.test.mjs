@@ -13,9 +13,9 @@ test('the npm package ships the engine and leaves out tests and repo scripts', (
   const paths = pack.files.map(f => f.path);
   for (const need of ['bin/of.mjs', 'src/db.mjs', 'adapters/github.mjs', 'template/runbooks/build.json', 'LICENSE', 'README.md', 'package.json'])
     assert.ok(paths.includes(need), `missing ${need}`);
-  // The engine checks a feature's note with the gate's own rules before it opens the pull request (src/steps.mjs), so those three
+  // The engine checks a feature's note with the gate's own rules before it opens the pull request (src/steps.mjs), so those
   // scripts ship with it, and scripts/chrome.mjs finds the Chrome that loads a kept page and runs the planted page press; every other script stays a repository tool.
-  const engineScripts = ['scripts/chrome.mjs', 'scripts/leak-scan.mjs', 'scripts/plain-note.mjs', 'scripts/pr-kind.mjs'];
+  const engineScripts = ['scripts/chrome.mjs', 'scripts/leak-scan.mjs'];
   assert.deepEqual(paths.filter(p => p.startsWith('scripts/')).sort(), engineScripts, 'ships only the scripts the engine imports');
   assert.ok(!paths.some(p => p.startsWith('tests/') || p.startsWith('.github/')), 'ships repo-only files');
   // Every file the shipped code imports by a relative path ships too, so the installed engine never fails on a missing module.
@@ -75,7 +75,7 @@ const glob = g => new RegExp(`^${g.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace
 test('a change to any file the notes build reads starts a release', () => {
   const paths = pushPaths(readFileSync(join(root, '.github/workflows/release.yml'), 'utf8')).map(glob);
   const inputs = notesInputs();
-  for (const need of ['scripts/release-tags.mjs', 'scripts/pr-kind.mjs', 'src/update.mjs'])
+  for (const need of ['scripts/release-tags.mjs', 'src/outcome-id.mjs', 'src/update.mjs'])
     assert.ok(inputs.includes(need), `the notes build input list misses ${need}`);
   const unwatched = inputs.filter(f => !paths.some(p => p.test(f)));
   assert.deepEqual(unwatched, [], `release.yml push paths miss files the notes build reads: ${unwatched.join(', ')}`);

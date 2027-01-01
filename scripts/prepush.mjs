@@ -1,14 +1,13 @@
-// The quick pre-push check, a few seconds: the leak scan, the pull request's kind, the cell number (scripts/cell-version.mjs against the merge base), and whether each changed code file parses.
-// It runs no test: CI runs them all. The scan and the kind run the gate's own code, so they fail with its message.
+// The quick pre-push check, a few seconds: the leak scan, the change file by Shipsheet, the cell number (scripts/cell-version.mjs against the merge base), and whether each changed code file parses.
+// It runs no test: CI runs them all. The scan runs the gate's own code, and the change file is checked by the Shipsheet step the gate pins.
 // Install once: git config core.hooksPath scripts/hooks   (or run `npm run prepush` by hand).
 // Changed = files that differ from the merge base with origin/main, plus uncommitted and untracked files.
-// The kind is read from PR_BODY, else from the branch's open pull request (gh); with neither, it is checked when the body exists.
+// The pull request body is read from PR_BODY, else from the branch's open pull request (gh).
 import { existsSync, readFileSync, mkdirSync, renameSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
-import { kindFault } from './pr-kind.mjs';
 
 const git = (...a) => { try { return execFileSync('git', a, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return ''; } };
 
@@ -61,17 +60,13 @@ async function main() {
   if (run(['scripts/leak-scan.mjs'])) process.exit(1);
   const body = prBody();
   const base = git('merge-base', 'HEAD', 'origin/main');
-  // The change file, kind and note are Shipsheet's, at the version the gate pins. Without a pin or a copy of it, the old kind check stands in.
+  // The change file, kind and note are Shipsheet's, at the version the gate pins; nothing else checks them.
   const pin = shipsheetPin(), dir = pin && base ? shipsheetDir(pin) : null;
   if (dir) {
     const r = await shipsheetCheck({ dir, base, body });
     if (r && !r.ok) { console.error(`prepush: Shipsheet refuses this change:\n${r.lines.join('\n')}`); process.exit(1); }
     if (!r) console.log('prepush: no pull request body and no change file yet, so the change is not checked (set PR_BODY to check it)');
-  } else {
-    const fault = body === null ? null : kindFault(body);
-    if (fault) { console.error(`prepush: ${fault}`); process.exit(1); }
-    if (body === null) console.log('prepush: no pull request body yet, so its kind is not checked (set PR_BODY to check it)');
-  }
+  } else console.log('prepush: the pinned Shipsheet step is not available here, so the change is not checked');
   if (base && existsSync('scripts/cell-version.mjs') && run(['scripts/cell-version.mjs'], { BASE_SHA: base })) process.exit(1);
   const broken = changedFiles().filter(f => /\.m?js$/.test(f) && existsSync(f)).filter(f => run(['--check', f]));
   if (broken.length) { console.error(`prepush: these files do not parse: ${broken.join(', ')}`); process.exit(1); }
