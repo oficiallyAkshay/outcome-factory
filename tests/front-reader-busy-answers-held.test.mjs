@@ -33,7 +33,8 @@ test('a list page that is no longer kept is answered from the held copy while th
     for (let i = 0; i < 4; i++) front.holdReader(i, 4000, true);
     const a = await call(fro, '/api/tickets?limit=7&offset=0');
     assert.equal(a.status, 200);
-    assert.ok(a.ms < 100, `the list read waited ${a.ms.toFixed(0)} ms behind a busy reader`);
+    // 1 s is far under the 4 s the readers are held for; a loaded runner answered in 121 ms and failed a 100 ms bound.
+    assert.ok(a.ms < 1000,`the list read waited ${a.ms.toFixed(0)} ms behind a busy reader`);
   } finally {
     const closed = new Promise(ok => front.close(ok)); api.close(); front.closeAllConnections?.(); await closed; db.close(); rmSync(dir, { recursive: true, force: true });
   }
