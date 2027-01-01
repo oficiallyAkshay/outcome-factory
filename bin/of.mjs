@@ -206,6 +206,7 @@ async function bootOne(cfg, check) {
   nameKernel(kernel); // every GitHub caller of this process that is handed no kernel uses this one
   const problems = checkConfig(cfg, { code, waits });
   if (problems.length) throw new Error(`runbooks refused:\n${problems.join('\n')}`);
+  if (cfg.adapters?.agent?.preset === 'demo') delete cfg.runbooks.waiting; // the demo board starts no work
   const proc = { db: cfg.db, engine: join(root, 'src/engine.mjs'), config: pinConfig(o.config, cfg.text).path };
   const ctl = createController(db, { between: true, repoMap: repos, selfTest: selfTestSetting(cfg), lanes: cfg.lanes, slots: cfg.slots, sideJobs: cfg.sideJobs, pools: cfg.pools, paused: cfg.paused, minFreeGb: cfg.minFreeGb, workDir: resolve(cfg.adapters?.agent?.worktrees ?? join(dirname(cfg.db), 'worktrees.noindex')), runbooks: cfg.runbooks, code, waits, adapters, rules, policy: cfg.policy, process: proc,
     onGate: () => b?.gate?.(), // the pause or a guard reason changed: the API tells its stream

@@ -65,6 +65,10 @@
       "path": "/api/version"
     },
     {
+      "method": "GET",
+      "path": "/api/waiting"
+    },
+    {
       "method": "POST",
       "path": "/api/config"
     },

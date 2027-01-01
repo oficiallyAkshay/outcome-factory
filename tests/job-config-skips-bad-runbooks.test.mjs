@@ -27,7 +27,7 @@ test('a job skips a runbook file that does not load; the controller load stays s
   assert.throws(() => loadConfig(file));
   const cfg = loadConfig(file, { job: true });
   assert.ok(cfg.runbooks.build);
-  assert.deepEqual(Object.keys(cfg.runbooks).sort(), ['audit', 'build', 'design', 'filing', 'proof-check', 'report'], 'the good file and the shipped design and audit runbooks, the built-in filing-only, proof check and report runbooks; the bad files are skipped');
+  assert.deepEqual(Object.keys(cfg.runbooks).sort(), ['audit', 'build', 'design', 'filing', 'proof-check', 'report', 'waiting'], 'the good file and the shipped design and audit runbooks, the built-in filing-only, proof check, report and waiting runbooks; the bad files are skipped');
 });
 
 test('the shipped design runbook reads its index files from the engine template, which an older board folder lacks', () => {

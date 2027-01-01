@@ -97,6 +97,7 @@ import { lineKeep } from './line-keep.mjs';
 import { holdsOf } from './holds.mjs';
 import { hereLines, HERE_QUEUE } from './here-wait.mjs';
 import { nextReview, lineNextLooks } from './gap-lines.mjs';
+import { waitingView } from './waiting.mjs';
 import { LOOPBACK_HOST, PROXY_HEADER } from './front.mjs';
 import { once } from './idempotency.mjs';
 import { writeStatus } from './status-write.mjs';
@@ -112,7 +113,7 @@ const lessonView = ({ runs, scope, ...l }) => { const [kind, name] = scope.split
 
 const UI_TICKET_FIELDS = ['id', 'title', 'body', 'repo', 'job', 'parent', 'blockers', 'rank', 'kind', 'intent', 'line'];
 // Raise it, with info.version in docs/openapi.json, when a route is added or changes: a page names the lowest API it needs.
-const API_VERSION = '0.26.0';
+const API_VERSION = '0.27.0';
 
 // What changed in a versioned document since the version the owner read: `since` is { whole: 'first' | 'most' } for the whole file, or
 // { from, changes, removed } against the last read version older than this one (src/file-changes.mjs).
@@ -1849,6 +1850,8 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       json(res, 200, all.slice(offset, offset + limit), { 'x-total-count': all.length });
     } },
     { method: 'GET', path: '/api/stats', handler: ({ res }) => json(res, 200, stats()) },
+    // What each proof line that is not met waits on (src/waiting.mjs): the kept answers alone, never the ticket list.
+    { method: 'GET', path: '/api/waiting', handler: ({ res }) => json(res, 200, waitingView(db)) },
     // Try again on a refused call (src/refused-call.mjs guarded): the refusal is forgotten, so the next pass calls once.
     { method: 'POST', path: '/api/alarms/:key/retry', handler: ({ params, res }) => {
       if (!retryRefused(db, params.key)) throw httpError(404, 'no refused alarm with that key');
