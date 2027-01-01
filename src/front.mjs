@@ -106,6 +106,9 @@ const SEED_PAGE = /^\/api\/tickets\?(closed=short&)?limit=(\d+)&offset=(\d+)$/, 
 // A page of the ticket list the front has read is held too (up to MAX_HELD_LISTS forms): a reader that is busy, building or fails still answers it from what the front holds, never a fall-back to the engine
 // (103 of the slow list reads at 4 or more jobs, 2026-12-31). A copy is never behind a save this front passed on for the window, unless it is no older than LIST_BEHIND_MS.
 const MAX_HELD_LISTS = 40, LIST_BEHIND_MS = 2000, HELD_LIST = /^\/api\/tickets\?/;
+// A read passed to the engine that has held nothing back for HELD_ENGINE_MS, or that finds the engine away, is answered from the copy the front holds (marked stale),
+// never left to wait until the window gives it up (8.5 s live at 4 or more jobs, 2027-01-01).
+const HELD_ENGINE_MS = 1500;
 const FIRST_TICKETS = 24, MAX_KEPT = 24, KEEP_UNUSED_MS = 10 * 60_000;
 
 const clean = h => Object.fromEntries(Object.entries(h).filter(([k]) => !HOP.has(k) && k !== 'content-length'));
@@ -412,6 +415,14 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
     const headers = Object.fromEntries(Object.entries(req.headers).filter(([k]) => !HOP.has(k) && k !== 'x-front-at'));
     const check = req.method === 'POST' && CHECK.test(new URL(req.url, 'http://x').pathname);
     if (check) { req.frontAt = Date.now(); headers['x-front-at'] = String(req.frontAt); }
+    // The copy this read may be answered with when the engine is slow or away (set by the route for a plain read of the owner).
+    const sendStale = () => {
+      const e = req.heldCopy?.();
+      if (!e || res.headersSent || res.destroyed) return false;
+      res.writeHead(200, { ...e.headers, 'content-length': e.body.length, 'x-answered-by': 'front', 'x-read-by': 'reader', 'x-sum-stale': '1', ...awayHeaders() });
+      res.end(e.body);
+      return true;
+    };
     const up = request({ socketPath: socket, path: req.url, method: req.method, headers }, answer => {
       away = 0;
       const out = Object.fromEntries(Object.entries(answer.headers).filter(([k]) => !HOP.has(k)));
@@ -424,8 +435,9 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
       answer.on('error', () => res.destroy());
     });
     guardSilence(up, res, req);
-    up.on('error', e => { failed(e); if (!res.headersSent && !res.destroyed) refuseAway(res, req); else if (!e.cut) res.destroy(); });
+    up.on('error', e => { failed(e); if (sendStale()) return; if (!res.headersSent && !res.destroyed) refuseAway(res, req); else if (!e.cut) res.destroy(); });
     res.on('close', () => cut(up, 'the asker left'));
+    if (req.heldCopy) { const t = setTimeout(() => { if (!res.headersSent && req.heldCopy() && sendStale()) cut(up, 'a held copy was sent while the engine was busy'); }, HELD_ENGINE_MS); t.unref?.(); up.on('response', () => clearTimeout(t)); up.on('close', () => clearTimeout(t)); res.on('close', () => clearTimeout(t)); }
     req.pipe(up);
   };
 
@@ -526,6 +538,9 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
         // it is on again. While the engine is away the kept answers still keep the window's page.
         if (req.method === 'GET' && owner && !readerOn() && !down()) return pass(req, res);
         const one = KEPT_TICKET.test(p);
+        if (req.method === 'GET' && owner && !req.headers.origin && LOOPBACK_HOST.test(host) && !Object.keys(req.headers).some(k => PROXY_HEADER.test(k))) {
+          req.heldCopy = () => { const e = HELD_TICKET.test(p) ? heldTickets.get(req.url) : sumKept.get(req.url) ?? heldLists.get(req.url) ?? kept.get(req.url); return e?.body && !RUNNING_PREVIEW.test(e.body.toString()) ? e : null; };
+        }
         // A request through a proxy (the window on another machine reaches the engine so) goes to the reader thread as well: the thread's own API
         // holds the proxy's login, host and origin rules and judges it as the engine does. Only a kept answer, made for no proxy, never serves one.
         const later = proxied ? () => pass(req, res) : null;

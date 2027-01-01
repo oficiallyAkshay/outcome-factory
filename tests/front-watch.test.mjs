@@ -60,7 +60,7 @@ test('one bad reading raises one alarm and switches the reader off; a clean one 
 
 test('a clean reading switches on a reader that a passed trial left off', () => {
   const calls = [];
-  const guard = { reading: () => {}, mayTurnOn: () => true, turnOn: c => calls.push(c) };
+  const guard = { reading: () => {}, mayTurnOn: c => c === 'reader', turnOn: c => calls.push(c) };
   keepReading({ guard, alarm: () => assert.fail('clean') }, { ok: true, detail: '0 difference(s)' });
   assert.deepEqual(calls, ['reader']);
 });

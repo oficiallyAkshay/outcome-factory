@@ -58,6 +58,9 @@ export function watchFront({ start, alarm, now = Date.now, wait = sleep, stopped
 // stream, so that difference is no fault of the reader and is not judged.
 export function keepReading({ guard, alarm, clear = () => {}, log = () => {}, judged = () => true, stateDir = null }, r) {
   writeDifferences(stateDir, r); // every difference by route, ticket and field, judged or not
+  // The changes stream a fault switched off (a lock in an older engine, or a fault long gone) comes back at the next reading, when its passed record is valid and no
+  // difference from a full read stands against it: the window's reads need its moved rows, and nothing else ever switched it on again. Its alarm ends with it.
+  try { if (guard.mayTurnOn?.('changes')) { guard.turnOn('changes'); clear('trial:changes'); } } catch { /* the next reading tries again */ }
   // Each difference is a line of the engine log (at most 100 a reading, the file holds the rest), not only the count.
   if (Array.isArray(r?.list)) for (const d of r.list.slice(0, 100)) log(`reader difference: ${d.route} ${d.ticket} ${d.field} held ${d.held} full ${d.full}`);
   if (!judged()) { guard.reading('reader', { ok: true, detail: `not judged: the stream carries no moved rows while changes is off (${r.detail})`, each: true }); return false; }

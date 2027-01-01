@@ -12,8 +12,16 @@ import { request } from 'node:http';
 const { db: file, token, socket, api: given = {}, warmOffset = 0 } = workerData;
 const reads = new Set([`Bearer ${token}`, ...(token ? [`Bearer ${fileToken(token)}`] : [])]); // the owner's token and the app's (engine.json): both open every read
 let db = null, server = null, twinBuilding = false;
+// A database lock when the thread starts (the engine restarts and holds the write lock) is waited out, never a failed thread that leaves its reads to the engine.
+const locked = e => /database is locked|SQLITE_BUSY|SQLITE_LOCKED/i.test(`${e?.code ?? ''} ${e?.errstr ?? ''} ${e?.message ?? ''}`);
+const openWaiting = () => {
+  for (let i = 0; ; i++) {
+    try { return open(file, { job: true, log: () => {} }); }
+    catch (e) { if (!locked(e) || i >= 40) throw e; Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250); }
+  }
+};
 try {
-  db = open(file, { job: true, log: () => {} });
+  db = openWaiting();
   server = createApi(db, { token, log: () => {}, ...given });
   server.keepAliveTimeout = 120_000; // the front keeps its sockets to this thread: one that this side closed first would reset the next read
   server.once('error', e => parentPort.postMessage({ type: 'failed', error: e.message }));
