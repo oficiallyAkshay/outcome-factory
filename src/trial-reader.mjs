@@ -82,7 +82,8 @@ export const KINDS = [
   ['a heat reading', (db, i) => db.setHeat(i % 2 ? { machines: ['trial'] } : null)],
   ['a capacity wait', (db, i) => db.setCapacityUntil(i % 2 ? Date.now() + 60_000 : null)],
   ['an alarm on a ticket', (db, i) => db.alarm({ key: `trial:${i % 5}`, ticket: 'TRIAL-A3', text: `Trial alarm ${i}.` })],
-  ['a changed config', (db, i, s) => { s.lanes[0].slots = 1 + (i % 3); }],
+  // A config change is no row of the board: the replay also touches a ticket so the change number moves and the engine's kept board and the front both read the new slots at once, not when the engine's memo ages out.
+  ['a changed config', (db, i, s) => { s.lanes[0].slots = 1 + (i % 3); db.retitle('TRIAL-B1', `Config ${i}`); }],
 ];
 
 function seed(db) {
