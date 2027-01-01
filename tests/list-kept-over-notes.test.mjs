@@ -162,11 +162,10 @@ test('each entry the list reads moves the list at once', board(async ({ db, job 
   const Z = 'site', ended = (id, o = {}) => { job.startRun({ id: `${id}#1`, ticket: id, job: 'review', lane: 'main', ttl: 6e7, owner: 'me' }); job.moveRun(`${id}#1`, ['running'], 'done', o); };
   const raw = (key, ticket, kind, body, { round = null, at = db.now() } = {}) => job.raw.prepare('INSERT INTO entries (key,ticket,kind,round,body,at) VALUES (?,?,?,?,?,?)').run(key, ticket, kind, round, JSON.stringify(body), at);
   job.upsertTicket(T('U', { job: null, repo: Z })); job.upsertTicket(T('P', { repo: Z })); job.upsertTicket(T('N')); job.upsertTicket(T('Q'));
-  // An outcome with one finished line and one open: its line review runs once a ticket of the line is done after the line was judged.
+  // An outcome with one finished line and one open: its review looks at the gap 10 minutes after the line's last ticket finished.
   const two = '## Done when\n\n- one\n- two';
   for (const id of ['R', 'S']) { job.upsertTicket(T(id, { job: 'review', body: two })); for (const n of [1, 2]) job.upsertTicket(T(`${id}-${n}`, { parent: id, outcome: id, line: n, ...(n === 1 && { intent: 'closed' }) })); }
   job.raw.exec(`UPDATE tickets SET stage='done' WHERE id IN ('R-1','S-1')`);
-  job.raw.prepare("UPDATE lines SET state='met', at=? WHERE outcome='R' AND line=1").run(db.now() - 10);
   job.raw.prepare("UPDATE lines SET state='not met', at=? WHERE outcome='S'").run(db.now() + 1e9);
   ended('S'); job.raw.exec("UPDATE tickets SET stage='ready' WHERE id='S'");
   // A fix outcome of the watcher W.
@@ -185,7 +184,7 @@ test('each entry the list reads moves the list at once', board(async ({ db, job 
     await step('entries#unknownrepo', () => raw(`unknownrepo:U:${Z}:`, 'U', 'note', { text: 'no such repository' }));
     await step('entries#billing', () => raw(`billing:${Z}:1`, 'P', 'note', { text: 'x', repo: Z, round: 9 }));
     await step('entries#norepo', () => raw('norepo:N:', 'N', 'note', { text: 'x' }));
-    await step('entries:stage', () => raw('stage:R-1', 'R-1', 'stage', { stage: 'done' }));
+    await step('entries:stage', () => raw('stage:R-1', 'R-1', 'stage', { stage: 'done' }, { at: db.now() - 20 * 60_000 }));
     await step('entries#stale', () => raw('stale:S#1', 'S', 'note', { text: 'x' }));
     await step('entries#n', () => raw('n:B:1', 'B', 'note', { text: 'go on' }));
     await step('entries:made', () => raw('outcome:K-0:outcome', 'K-0', 'made', { id: 'N' }));

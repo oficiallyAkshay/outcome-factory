@@ -23,6 +23,7 @@ test('no prompt or schema the engine gives an agent names a boolean met', () => 
 test('a review that gives "met" and no "result" is asked again, and writes no line', async () => {
   const db = open(':memory:');
   db.upsertTicket({ id: 'G', source: 's', job: 'review', body: BODY });
+  db.raw.prepare("UPDATE lines SET proof=NULL WHERE outcome='G'").run(); // old data: only a line with no proof is judged by a review
   const review = { verdict: 'met', lines: [{ line: 1, met: true }, { line: 2, met: true }] };
   const apply = builtins({}).code['outcome.apply'];
   await assert.rejects(apply({ db, run: 'r1', ticket: db.ticket('G'), outputs: { review }, step: {} }),
