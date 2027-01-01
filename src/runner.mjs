@@ -365,7 +365,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
     const refuse = (key, text, extra = {}) => db.addEntry({ ticket: ticket.id, kind: 'instruction', key, body: { text, ...sessionOf(db, ticket.id, run, step.id), ...extra } });
     // Each redo of this run (a conflict or failed checks sends the build again) opens its once-only send-backs of the answer's shape again
     // (as src/end-checks.mjs undoneBack does): a send-back used up by an earlier round never stops the redo's own fault. Redos are bounded.
-    const redoTag = () => { const n = redosOf(db, ticket.id, run); return n ? `:redo${n}` : ''; };
+    const redoTag = () => redoTagOf(db, ticket.id, run);
     // Why the step starts (src/db.mjs START_WHY): from what it was left in, then a send-back or a retry. Only a start anew counts toward a loop.
     let taken = []; // the keys of the instructions the agent of this step was last started with
     let why = { running: 'restart', interrupted: 'resume', waiting: 'answer', redo: 'redo', failed: 'retry' }[prior?.state] ?? 'first';
@@ -996,6 +996,9 @@ async function pickAnswer(db, { run, sid, step, prior, ticket, runbook, scope, a
 // A blocked agent's question: it is joined to another ticket's, goes back to the agent once for what it lacks (AGAIN), or is
 // asked, and the step waits for the answer (the result).
 const AGAIN = Object.freeze({ again: true });
+// The tag a redo of this run gives its once-only send-back keys (src/end-checks.mjs): each round's send-back is its own.
+const redoTagOf = (db, ticket, run) => { const n = redosOf(db, ticket, run); return n ? `:redo${n}` : ''; };
+
 async function askBlocked(db, e, { run, sid, at, step, ticket, adapters, rules, refuse, dirOf, choicesHeld, memo, runbook = null, outputs = {} }) {
   const labelOf = c => String(typeof c === 'string' ? c : c?.label ?? '').trim().toLowerCase();
   // A question for what his last answer on this ticket already granted, with the named thing unchanged, never goes to him again, however
@@ -1240,7 +1243,7 @@ async function askBlocked(db, e, { run, sid, at, step, ticket, adapters, rules, 
   }
   // A question is a short whole title and a plain short body: one that is not goes back once; then a long title is split.
   const long = step.kind === 'agent' ? [...titleFaults(q.text), ...askFaults(q)] : [];
-  if (long.length && refuse(`ask-title:${at}`, `${ASK_TITLE(long)} Your question was: ${q.text.slice(0, 1500)}`)) return AGAIN;
+  if (long.length && refuse(`ask-title:${at}${redoTagOf(db, ticket.id, run)}`, `${ASK_TITLE(long)} Your question was: ${q.text.slice(0, 1500)}`)) return AGAIN;
   // Another ticket's open question with this cause, class and choices: this ticket waits on it and takes its answer. The look and the
   // ask run in one tick with no wait between them, so runs that stop at once make one question (src/cause.mjs).
   const joins = bk && db.tx(() => {
