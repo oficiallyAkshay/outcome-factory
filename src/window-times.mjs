@@ -69,3 +69,8 @@ export function record(file, batch, { jobs = 0, rename = renameSync } = {}) {
   try { writeFileSync(tmp, all.map(r => JSON.stringify(r)).join('\n') + '\n'); rename(tmp, file); } catch (e) { try { unlinkSync(tmp); } catch {} throw e; }
   return { saved: fresh.length, leftOut, why, ...(fresh.length < rows.length ? { repeated: rows.length - fresh.length } : {}) };
 }
+
+// The window reads the engine must never answer (the reader does, src/read-routes.mjs): a row that names one of them answered `by: engine` at 4 or more jobs is a fallback.
+export const READER_ROUTES = ['stats', 'runs', 'cells', 'questions', 'meters', 'config', 'next', 'lanes'];
+export const FALLBACK_JOBS = 4;
+export const fallbackRoute = r => r && r.by === 'engine' && (r.kind === 'read' || r.kind === 'slow') && typeof r.what === 'string' ? READER_ROUTES.find(x => r.what === `GET ${x}`) ?? null : null;
