@@ -4675,6 +4675,18 @@
         }
       }
     },
+    "/api/streams/{id}/layout-saved": {
+      "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" }, "description": "The work stream (lane) id." }],
+      "post": {
+        "summary": "The front process tells the engine that a reader thread confirmed a layout save of this work stream; the engine sends `layout` on its stream. Owner only.",
+        "security": [{ "bearer": [] }],
+        "responses": {
+          "200": { "description": "Told.", "content": { "application/json": { "schema": { "type": "object" } } } },
+          "401": { "description": "Missing or wrong token.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "404": { "description": "No work stream with this id.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
     "/api/streams/{id}/layout/{kind}/{item}": {
       "put": {
         "summary": "Write one card, frame or note of the layout. The last write of an item wins; writes to other items are kept.",
