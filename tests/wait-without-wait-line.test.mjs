@@ -9,6 +9,7 @@ test('verdict wait with no wait line passes the shape check and files like more'
   const db = open(':memory:');
   const { code } = builtins({ tracker: local({ db }) });
   db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', body: '## Done when\n- first\n- second' });
+  db.raw.prepare("UPDATE lines SET proof=NULL WHERE outcome='G'").run(); // old data: only a line with no proof is judged by a review
   for (const n of [1, 2]) db.upsertTicket({ id: `K${n}`, source: 's', parent: 'G', intent: 'closed', line: n });
   const review = { status: 'done', result: 'r', verdict: 'wait', tickets: [{ title: 'Fix the second line', body: 'Make the second line hold.', line: 2 }],
     lines: [{ line: 1, result: 'met' }, { line: 2, result: 'not met', waits: [] }] };
