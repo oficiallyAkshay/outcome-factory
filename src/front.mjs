@@ -624,6 +624,11 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
   const sweep = setInterval(() => { const t = Date.now(); for (const [k, v] of kept) if (t - v.used > KEEP_UNUSED_MS) { kept.delete(k); helper?.postMessage({ type: 'drop', key: k }); } }, 60_000);
   sweep.unref();
   // The reads that failed or were given up are told to the engine once a second, as window time rows (a row it cannot take is sent again with the next).
+  // The front's own thread gives no turn for a while (a block in its code, a collection of memory, a machine with no time to give it): every read it holds waits, those it answers from
+  // memory too, and a read that waits before the front sees it is timed by no row of the front. A turn that comes more than SLOW_READ_MS late is one slow row of its own, so such a stall is read, not guessed.
+  const LOOP_TICK_MS = 25; let loopAt = Date.now();
+  const loopWatch = setInterval(() => { const now = Date.now(), late = now - loopAt - LOOP_TICK_MS; loopAt = now; if (late > SLOW_READ_MS && lostReads.length < MAX_REPORT) lostReads.push({ at: now, kind: 'slow', ms: late, ok: true, what: 'front-loop', why: 'front-loop' }); }, LOOP_TICK_MS);
+  loopWatch.unref();
   const report = setInterval(() => { if (!lostReads.length || down()) return; const rows = lostReads.splice(0, 1000); sendToEngine('POST', '/api/window-times', { rows }).then(ok => { if (!ok) lostReads.unshift(...rows.slice(0, MAX_REPORT - lostReads.length)); }); }, REPORT_EVERY_MS);
   report.unref();
   // A probe of the engine every probeMs: a crash is seen in a second and a hang in silentMs, with no call of the window needed, and the first answer after it ends the away state, so the window goes on with no reload.
@@ -658,7 +663,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
   const close = server.close.bind(server);
   // The helper is told to stop and ends on its own a little later; close calls back once both the port and the helper are done.
   server.close = cb => {
-    closing = true; clearInterval(sweep); clearInterval(report); clearInterval(probe); clearInterval(warmTimer); helper?.postMessage({ type: 'stop' });
+    closing = true; clearInterval(sweep); clearInterval(report); clearInterval(loopWatch); clearInterval(probe); clearInterval(warmTimer); helper?.postMessage({ type: 'stop' });
     for (const x of slots) { x.up = false; x.worker?.postMessage({ type: 'stop' }); } readerAgent.destroy();
     const gone = Promise.all([helperGone, ...slots.map(x => new Promise(ok => { if (!x.worker) return ok(); x.worker.once('exit', ok); }))]).then(() => { dropReaderDir(); process.removeListener('exit', dropReaderDir); });
     return close(e => { gone.then(() => cb?.(e)); });
