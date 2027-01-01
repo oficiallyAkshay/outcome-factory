@@ -9,6 +9,10 @@ import { keepPage } from './pages.mjs';
 import { ask } from './questions.mjs';
 import { PLACES, PLACE_HINT, pressesOf } from './page-press.mjs';
 
+// The schedule: one planted press each hour, the first 5 minutes after the engine starts; a press that runs longer than PRESS_LIMIT_MS is cut.
+export const PRESS_EVERY_HOURS = 1, PLANTED_FIRST_MS = 5 * 60_000, PRESS_LIMIT_MS = 90_000;
+export const plantedTask = run => ({ hours: () => PRESS_EVERY_HOURS, first: PLANTED_FIRST_MS, run });
+
 export const PLANTED_TICKET = 'press-test';
 const HTML = '<!doctype html><title>Press test page</title><p>The page the engine presses Open page on, to check that it opens.</p>';
 
@@ -37,26 +41,38 @@ export function nextPlace(db) {
 export const stopFirst = (db, now = Date.now()) => !pressesOf(db).some(p => p.planted && p.stoppedServer && now - p.started < DAY);
 
 let busy = false;
+const within = (p, ms, what) => { let t; return Promise.race([p, new Promise((_, no) => { t = setTimeout(() => no(new Error(what)), ms); t.unref?.(); })]).finally(() => clearTimeout(t)); };
+// A failed record for a press that could not be driven, so it shows and resets the count instead of leaving nothing.
+function recordFailed(db, { ticket, round, place, stopped, e, t }) {
+  const n = (Number(db.kvKeys('press:').at(-1)?.slice(6)) || 0) + 1;
+  db.kvJson(`press:${String(n).padStart(9, '0')}`, { n, ticket, round, place, planted: true, started: t, ended: t, ms: 0, stoppedServer: stopped, result: 'failed', answer: null, drive: String(e?.message ?? e).slice(0, 200) });
+}
 // Runs one planted press. `drive({ place, ticket, round })` clicks Open page on the planted card in a headless browser and waits for the
-// press to end; `stopServer` stops the page server before it. A press that cannot be driven is recorded as a failed press, so it shows.
-export async function plantedPress(db, { drive, stopServer = null, pressStopped = null, now = Date.now } = {}) {
+// press to end; `stopServer` stops the page server before it. A press that cannot be driven, or that hangs past `limitMs`, is recorded as a
+// failed press, so it shows and the next hour runs again.
+export async function plantedPress(db, { drive, stopServer = null, pressStopped = null, now = Date.now, limitMs = PRESS_LIMIT_MS } = {}) {
   if (busy) return null; // one at a time
   busy = true;
+  let place = nextPlace(db), stopped = false, ticket = PLANTED_TICKET, round = 0;
   try {
-    const { ticket, round } = ensurePlanted(db, { now });
-    const place = nextPlace(db), stopped = !!stopServer && stopFirst(db, now());
     const before = pressesOf(db).length;
-    db.kv(PLACE_HINT, place);
-    // The app and the page are served by one process, so a press from the app cannot reach the engine while it is stopped: the stopped
-    // press is made on the engine's own press code (the same start and end records), then a real tab opens the page.
-    const ended = () => { const all = pressesOf(db); return all.length > before && !!all.at(-1).ended; };
     try {
-      if (stopped) await stopServer();
-      if (stopped && pressStopped) await pressStopped({ place, ticket, round, stoppedFirst: true });
-      else await drive({ place, ticket, round, ended });
+      ({ ticket, round } = ensurePlanted(db, { now }));
+      stopped = !!stopServer && stopFirst(db, now());
+      db.kv(PLACE_HINT, place);
+      // The app and the page are served by one process, so a press from the app cannot reach the engine while it is stopped: the stopped
+      // press is made on the engine's own press code (the same start and end records), then a real tab opens the page.
+      const ended = () => { const all = pressesOf(db); return all.length > before && !!all.at(-1).ended; };
+      await within((async () => {
+        if (stopped) await stopServer();
+        if (stopped && pressStopped) await pressStopped({ place, ticket, round, stoppedFirst: true });
+        else await drive({ place, ticket, round, ended });
+      })(), limitMs, `the press did not end within ${Math.round(limitMs / 1000)} s`);
     } catch (e) {
-      const n = (Number(db.kvKeys('press:').at(-1)?.slice(6)) || 0) + 1, t = now();
-      db.kvJson(`press:${String(n).padStart(9, '0')}`, { n, ticket, round, place, planted: true, started: t, ended: t, ms: 0, stoppedServer: stopped, result: 'failed', answer: null, drive: String(e?.message ?? e).slice(0, 200) });
+      // A press that started and never ended is closed by the engine's own sweep; one that never started gets its failed record here.
+      const all = pressesOf(db);
+      if (all.length > before && !all.at(-1).ended) { const p = all.at(-1); p.ended = now(); p.ms = p.ended - p.started; p.result = 'failed'; p.drive = String(e?.message ?? e).slice(0, 200); db.kvJson(`press:${String(p.n).padStart(9, '0')}`, p); }
+      else if (all.length === before) recordFailed(db, { ticket, round, place, stopped, e, t: now() });
     }
     return { place, stopped, presses: pressesOf(db).length - before };
   } finally { busy = false; }

@@ -38,9 +38,9 @@ import { createController, verdictFiles, freeBytes } from '../src/controller.mjs
 import { tableGrowth, growthText } from '../src/db-growth.mjs';
 import { createApi } from '../src/api.mjs';
 import { npmCli } from '../adapters/npm.mjs';
-import { pressReport, startPress, endPress } from '../src/page-press.mjs';
+import { pressReport, startPress, endPress, closeLostPresses } from '../src/page-press.mjs';
 import { pressCounts, storedPresses } from '../src/check-presses.mjs';
-import { plantedPress as plantedPagePress } from '../src/page-planted.mjs';
+import { plantedPress as plantedPagePress, plantedTask } from '../src/page-planted.mjs';
 import { driveBrowser } from '../src/page-planted-drive.mjs';
 import { createMeters } from '../src/meters.mjs';
 import { schedule, noLineStatus } from '../src/router.mjs';
@@ -771,13 +771,13 @@ const commands = {
       phone: { hours: () => 5 / 60, first: 45_000, run: work.track('phone', phoneOne) },
       required: { hours: () => 1, first: 30_000, run: work.track('required', requiredOne) },
       // The planted press of Open page: one card, one place by turns each hour; once a day the page server is stopped first (src/page-planted.mjs).
-      press: { hours: () => 1, first: 5 * 60_000, run: work.track('press', serial(e => console.error(`planted press: ${e.message}`))(async () => { const f = pages.front; await plantedPagePress(b.db, { drive: a => driveBrowser(a, { appUrl: `http://127.0.0.1:${f?.port ?? port}`, token }), stopServer: f ? async () => { const gone = new Promise(ok => f.child.once('exit', ok)); if (f.child.exitCode === null && f.child.signalCode === null) { f.child.kill(); await Promise.race([gone, sleep(3000)]); } } : null, pressStopped: async ({ place, ticket, round, stoppedFirst }) => {
+      press: plantedTask(work.track('press', serial(e => console.error(`planted press: ${e.message}`))(async () => { const f = pages.front; await plantedPagePress(b.db, { drive: a => driveBrowser(a, { appUrl: `http://127.0.0.1:${f?.port ?? port}`, token }), stopServer: f ? async () => { const gone = new Promise(ok => f.child.once('exit', ok)); if (f.child.exitCode === null && f.child.signalCode === null) { f.child.kill(); await Promise.race([gone, sleep(3000)]); } } : null, pressStopped: async ({ place, ticket, round, stoppedFirst }) => {
         const chrome = findChrome(); if (!chrome) throw new Error('no Chrome for Testing on this machine');
         const r = await startPress(b.db, { ticket, round, place, planted: true, stoppedFirst, port: f?.port ?? port, startServer: pageServerStart, stopping: () => false });
         if (!r.ok) { endPress(b.db, r.press, { result: 'reason' }); return; }
         const got = await chromeLoad(chrome)(r.url, {}).catch(() => null); // a real tab opens the page the press checked
         endPress(b.db, r.press, got ? { result: 'loaded', title: got.title, url: r.url } : { result: 'failed' });
-      } }); return true; })) },
+      } }); return true; }))),
       // The chat answers check (src/chat-answers.mjs): one reply each ten minutes, until 20 in a row or 60 replies; the contract and the reply code decide when it starts again.
       chatAnswers: { hours: () => 1 / 6, first: 150_000, run: work.track('chatAnswers', serial(e => console.error(`chat answers: ${e.message}`))(async () => { await answersJob(b); return true; })) },
       // The agent's runs through the live chat (src/chats-runs.mjs): off until chat.runs names its outcome, cases and released code.
@@ -824,6 +824,9 @@ const commands = {
     // for a ticket that holds over 500 rows of one kind (src/runaway-rows.mjs), looked for every 10 minutes.
     const freezes = startFreezeRecorder({ file: freezeFile(b.cfg.db), onFreeze: f => console.error(`freeze: the main thread was blocked ${(f.length / 1000).toFixed(1)} s at minute ${f.minute}; jobs: ${f.jobs.join(', ') || 'none'}; top frame: ${f.stack?.[0] ?? 'not read'}`) });
     sched.own({ close: () => { freezes.stop(); } });
+    // A press of Open page that started and never ended (a closed tab, a reload, a restart) is closed with a failed end record after 15 s.
+    closeLostPresses(b.db);
+    sched.interval(() => { try { closeLostPresses(b.db); } catch (e) { console.error(`lost presses: ${e.message}`); } }, 5000).unref();
     const runaway = serial(e => console.error(`runaway rows: ${e.message}`))(async () => { runawayPass(b.db); });
     sched.interval(runaway, 10 * 60_000).unref();
     // The `gh` commands started a minute, by the part that asks (src/command-starts.mjs), every 5 minutes.
