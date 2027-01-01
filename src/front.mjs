@@ -112,6 +112,9 @@ const MAX_HELD_LISTS = 40, LIST_BEHIND_MS = 2000, HELD_LIST = /^\/api\/tickets\?
 // A read passed to the engine that has held nothing back for HELD_ENGINE_MS, or that finds the engine away, is answered from the copy the front holds (marked stale),
 // never left to wait until the window gives it up (8.5 s live at 4 or more jobs, 2027-01-01).
 const HELD_ENGINE_MS = 1500;
+// The tickets after the first ones in the newest-changed list (up to NEAR_TICKETS) are kept too, a few at a time (NEAR_PER_TICK), each asked again once its copy is NEAR_WARM_MS old:
+// a ticket the window never read still finds a copy in memory while a board pass holds every reader thread (1.5 s for the first read of the 60th ticket in the test, 2027-01-01).
+const NEAR_TICKETS = 300, NEAR_PER_TICK = 8, NEAR_WARM_MS = 20_000, MAX_HELD_ALL = 64 + NEAR_TICKETS;
 const FIRST_TICKETS = 24, MAX_KEPT = 24, KEEP_UNUSED_MS = 10 * 60_000;
 
 const clean = h => Object.fromEntries(Object.entries(h).filter(([k]) => !HOP.has(k) && k !== 'content-length'));
@@ -270,7 +273,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
   const fellBack = (route, why) => { const k = `${route.replace(/^\/api\/tickets\/[^/]+$/, '/api/tickets/:id')}|${why}`; if (told.has(k)) return; told.add(k); log(`front read fell back to the engine: route ${k.replace('|', ', cause: ')}`); };
   const keepSum = (key, body, headers, at) => {
     const change = Number(headers['x-change'] ?? 0);
-    const m = HELD_TICKET.test(key.split('?')[0]) ? heldTickets : HELD_LIST.test(key) ? heldLists : sumKept, max = m === sumKept ? MAX_SUMS : m === heldLists ? MAX_HELD_LISTS : MAX_HELD_TICKETS;
+    const m = HELD_TICKET.test(key.split('?')[0]) ? heldTickets : HELD_LIST.test(key) ? heldLists : sumKept, max = m === sumKept ? MAX_SUMS : m === heldLists ? MAX_HELD_LISTS : MAX_HELD_ALL;
     if (m.get(key)?.at > at) return;
     if (CONFIG_READ.test(key) && at <= configSavedAt) return; // asked before the newest save of the settings: it may not hold it
     if (CONFIG_READ.test(key)) savedConfig = null;
@@ -329,9 +332,12 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
   // The tickets (and whys) the window read in the last TICKET_WARM_MS are asked again of the reader once their copy is SUM_FRESH_MS old, a few at a
   // time, so the next read of one finds a copy in memory and never waits for the reader, which a board pass can hold for seconds at 4 or more jobs.
   const ticketRead = new Map();
+  let nearTickets = [], nearAt = 0;
   const warmTickets = () => {
     if (closing || !slots.some(x => x.up)) return;
     const now = Date.now(); let asked = 0;
+    for (let n = 0, i = nearAt; n < nearTickets.length && n < NEAR_PER_TICK * 4 && asked < NEAR_PER_TICK; n++) { const key = nearTickets[(i + n) % nearTickets.length], e = heldTickets.get(key); nearAt = (i + n + 1) % nearTickets.length; if ((!e || now - e.at > NEAR_WARM_MS) && !sumAsking.has(key)) { asked++; refreshSum(key, key.split('?')[0]); } }
+    asked = 0;
     for (const key of firstTickets) if (ticketRead.has(key) || ticketRead.size < MAX_HELD_TICKETS) ticketRead.set(key, now - TICKET_RECENT_MS - 1); // kept warm for as long as the front runs
     for (const [key, t] of ticketRead) {
       if (now - t > TICKET_WARM_MS) { ticketRead.delete(key); continue; }
@@ -345,7 +351,8 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
   const warmFirstTickets = body => {
     let rows; try { rows = JSON.parse(Buffer.from(body.buffer, body.byteOffset, body.byteLength).toString()); } catch { return; }
     if (!Array.isArray(rows)) return;
-    firstTickets = rows.filter(r => typeof r?.id === 'string').slice(0, FIRST_TICKETS).map(r => `/api/tickets/${encodeURIComponent(r.id)}`);
+    const keys = rows.filter(r => typeof r?.id === 'string').slice(0, NEAR_TICKETS).map(r => `/api/tickets/${encodeURIComponent(r.id)}`);
+    firstTickets = keys.slice(0, FIRST_TICKETS); nearTickets = keys.slice(FIRST_TICKETS);
   };
   const warmTimer = setInterval(() => { warmSums(); warmTickets(); }, SUM_FRESH_MS);
   warmTimer.unref();
