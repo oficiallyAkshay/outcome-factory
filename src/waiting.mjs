@@ -4,8 +4,8 @@
 //
 // One run of the job `waiting` asks for one outcome: a code step gathers the facts of its lines (facts), an agent step on the cheapest
 // model that passes reads them and the outcome's repository and names the rows (ask), and a code step checks and keeps the answer (save).
-// It is a side job (src/job-kinds.json): it holds no slot, starts only while no ticket waits for a place, at most MAX_RUNS at once, and
-// never in a work stream that is off (src/controller.mjs startWaiting). It reads and changes nothing else.
+// It is a side job (src/job-kinds.json): it holds no slot, so it starts even while tickets wait for a place, at most MAX_RUNS at once.
+// It reads and changes nothing else, so it runs for a work stream that is off too: its lines say the stream is off above their waits.
 //
 // The rules:
 //   - An outcome is asked again only when its facts change (the failing items, its open tickets and their stages, how the last read
@@ -16,8 +16,8 @@
 //   - A clock time is worked out here from the schedule the file declares (nextRun), never taken from the model; an estimate the model
 //     gives for a job with no fixed clock is kept only when it is still ahead, and is shown as approximate.
 //   - A ticket that itself waits for the outcome is never given to the model: naming it would show a loop that nothing can end.
-//   - A line with no row says why by code: its work stream is off, the outcome is held by a stop sign, its source counts what is still to
-//     come, or the outcome only watches and its next look has a time.
+//   - A line with no row says why by code: the outcome is held by a stop sign, its source counts what is still to come, or the outcome
+//     only watches and its next look has a time.
 // The answers are kept in the store (kv `waiting:ans:<outcome>`), so a restart asks nothing again.
 import { existsSync } from 'node:fs';
 import { resolve, sep, join } from 'node:path';
@@ -36,7 +36,9 @@ export const WAITING_RUNBOOK = { id: WAITING_JOB, description: 'Name what each p
     { id: 'save', label: 'Keeping the answer', kind: 'code', run: 'waiting.save', onFail: 'ask', maxRedo: WAITING_SENDS }] };
 
 export const AGAIN_MS = 30 * 60_000, STALE_MS = 6 * 3_600_000, PASS_MS = 5 * 60_000, MAX_RUNS = 2;
-const ANS = 'waiting:ans:', TRIED = 'waiting:tried:';
+const ANS = 'waiting:ans:', TRIED = 'waiting:tried:', OFF = 'waiting:off:';
+const offText = name => `The ${name} work stream is off, so nothing starts`;
+const saysOff = r => / work stream is off, so nothing starts$/.test(r?.what ?? ''); // said by the view from what is off now, never kept
 // A ticket's stage as the page's cell letter.
 export const STATE = { done: 'd', running: 'r', waiting: 'q', stopped: 'x', ready: 'n', new: 'n' };
 const OPEN_WORK = new Set(['running', 'waiting', 'ready']);
@@ -98,7 +100,9 @@ export const printOf = lines => JSON.stringify(lines.map(l => [l.key, l.failing,
 
 // Whether outcome `f` (its facts) is asked now. had: its kept answer; tried: when a run for it last started.
 export function dueNow(db, f, now = db.now()) {
-  const had = db.kvJson(ANS + f.outcome), tried = Number(db.kv(TRIED + f.outcome) ?? 0);
+  const kept = db.kvJson(ANS + f.outcome), tried = Number(db.kv(TRIED + f.outcome) ?? 0);
+  // An answer an older engine made of "the stream is off" alone is no answer.
+  const had = Object.values(kept?.lines ?? {}).some(l => l.rows?.some(saysOff)) ? null : kept;
   if (now - Math.max(tried, had?.at ?? 0) < AGAIN_MS) return false; // at most twice an hour
   if (!had) return true;
   if (had.print !== printOf(f.lines)) return true;
@@ -142,9 +146,8 @@ export function linkOf(r, repo, exists = existsSync) {
 }
 
 const row = (what, extra = {}) => ({ what, url: null, ticket: null, line: null, state: null, expected: null, exact: false, resolves: [], ...extra });
-// The rows code gives a line with none: a switched-off stream, a held outcome, what the source still counts, or an outcome that only watches.
-export function fallback(f, l, { off = null, held = false, look = null, now = Date.now() } = {}) {
-  if (off) return [row(`The ${off} work stream is off, so nothing starts`)];
+// The rows code gives a line with none: a held outcome, what the source still counts, or an outcome that only watches.
+export function fallback(f, l, { held = false, look = null, now = Date.now() } = {}) {
   if (held) return [row('This outcome is on hold (a stop sign is on it)')];
   const count = l.sourceSaid?.match(/only (\d+) of (\d+) (.+?) (?:have|has) /);
   if (count && +count[2] > +count[1]) return [row(`${count[2] - count[1]} more ${count[3]} (${count[1]} of ${count[2]} so far)`)];
@@ -187,6 +190,7 @@ export function keepAnswer(db, f, lines, { print = printOf(f.lines), why = {} } 
 export function dropGone(db, facts) {
   for (const k of db.kvKeys(ANS)) if (!facts.has(k.slice(ANS.length))) db.kvDelete(k);
   for (const k of db.kvKeys(TRIED)) if (!facts.has(k.slice(TRIED.length))) db.kvDelete(k);
+  for (const k of db.kvKeys(OFF)) if (!facts.has(k.slice(OFF.length))) db.kvDelete(k);
 }
 
 // GET /api/waiting: { made, lines } from the kept answers alone (no ticket list is read), with each named ticket's stage as it is now.
@@ -198,7 +202,16 @@ export function waitingView(db) {
     try { a = JSON.parse(v); } catch { continue; }
     if (!a?.lines) continue;
     made = Math.max(made, a.at ?? 0);
-    for (const [key, l] of Object.entries(a.lines)) lines[key] = { ...l, rows: (l.rows ?? []).map(r => (r.ticket ? { ...r, state: STATE[db.ticket(r.ticket)?.stage] ?? r.state } : r)) };
+    for (const [key, l] of Object.entries(a.lines)) lines[key] = { ...l, rows: (l.rows ?? []).filter(r => !saysOff(r)).map(r => (r.ticket ? { ...r, state: STATE[db.ticket(r.ticket)?.stage] ?? r.state } : r)) };
+  }
+  // A work stream that is off: its row stands above each line's own waits, and alone on a line not answered yet.
+  for (const v of db.kvPrefixed(OFF).values()) {
+    let o;
+    try { o = JSON.parse(v); } catch { continue; }
+    for (const key of o?.keys ?? []) {
+      const l = lines[key] ?? { blocked: false, rows: [] };
+      lines[key] = { ...l, rows: [row(offText(o.name)), ...l.rows] };
+    }
   }
   return { made: made || null, lines };
 }
@@ -227,22 +240,25 @@ export function saveStep(db, run, ticket, outputs, { repoInfo = {} } = {}) {
   }
 }
 
-// The outcomes the controller may ask now, in board order, and the ones it answers by code alone (their stream is off or a stop sign
-// holds them: no run starts there). off(t): the name of t's work stream when it is off, else null. held(id): a stop sign holds it.
+// The outcomes the controller may ask now, in board order, and the ones it answers by code alone (a stop sign holds them: no run
+// starts there). off(t): the name of t's work stream when it is off, else null; it is noted for the view. held(id): a stop sign holds it.
 export async function waitingPass(db, { off = () => null, held = () => false, parentJob = 'review', pause = null } = {}) {
   const facts = await waitingFacts(db, { parentJob, pause });
   dropGone(db, facts);
   const ask = [];
   for (const f of facts.values()) {
-    const t = db.ticket(f.outcome), stream = t ? off(t) : null, hold = !stream && held(f.outcome);
-    if (stream || hold) {
-      const had = db.kvJson(ANS + f.outcome), print = `${printOf(f.lines)}|${stream ?? ''}|${hold}`;
-      if (had?.print !== print) keepAnswer(db, f, {}, { print, why: { off: stream, held: hold } });
+    const t = db.ticket(f.outcome), stream = t ? off(t) : null;
+    if (stream) db.kvJson(OFF + f.outcome, { name: stream, keys: f.lines.map(l => l.key) });
+    else if (db.kv(OFF + f.outcome) !== null) db.kvDelete(OFF + f.outcome);
+    if (held(f.outcome)) {
+      const had = db.kvJson(ANS + f.outcome), print = `${printOf(f.lines)}|held`;
+      if (had?.print !== print) keepAnswer(db, f, {}, { print, why: { held: true } });
       continue;
     }
     if (dueNow(db, f)) ask.push(f.outcome);
   }
-  return ask;
+  // Those with no answer yet first.
+  return ask.sort((a, b) => Number(db.kv(ANS + a) !== null) - Number(db.kv(ANS + b) !== null));
 }
 
 export const indexFile = (base, template) => (existsSync(join(base, WAITING_INDEX)) ? join(base, WAITING_INDEX) : join(template, WAITING_INDEX));
