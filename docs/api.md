@@ -610,6 +610,7 @@ take together, or a note is over 80 characters (the header note of the graph, wh
 `two_frames`, `too_small` or `note_too_long`) and `layout`, the stored layout, which the client loads in place of its own. An
 unknown work stream is `404`; an unknown kind, a wrong field or a size outside `S`, `M`, `L` and `XL` is `400`.
 Each accepted write or delete sends a `layout` event on `GET /api/stream` that names the work stream; a refused write sends none.
+The front process confirms a save from a reader thread's own connection, so a board pass that holds the engine's thread never delays it (`x-saved-by: reader`); it then tells the engine with `POST /api/streams/:id/layout-saved` (owner only), which sends the `layout` event. A reader that is down or does not answer in 600 ms leaves the save to the engine.
 
 ## Questions
 

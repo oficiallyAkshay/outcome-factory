@@ -1825,6 +1825,12 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       const item = await body(req);
       json(res, 200, writeLayout(params, item));
     } },
+    // The front process confirmed a layout save on a reader thread's connection: this tells the engine, which sends `layout` on its stream.
+    { method: 'POST', path: '/api/streams/:id/layout-saved', handler: async ({ params, req, res }) => {
+      await ownerOnly(req, 'tells a layout save');
+      watcher.layout(streamOf(params.id));
+      json(res, 200, { ok: true });
+    } },
     { method: 'DELETE', path: '/api/streams/:id/layout/:kind/:item', handler: ({ params, res }) => json(res, 200, writeLayout(params, null)) },
     // The Chat tab of an outcome as an AI SDK UI message stream (protocol v1): a fresh agent session with the outcome's read context. It
     // answers, and it may file one ticket or one outcome under this outcome (src/chat.mjs); it has no other write.
