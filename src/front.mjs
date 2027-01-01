@@ -390,6 +390,22 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
   };
 
   // Pass the request on to the engine, headers and body as they came, the answer back as it comes (a stream too).
+  // A save of the settings drops the copy of the settings read, so the next read waited for a reader thread, behind a board pass (1.5 s here). The save's own answer holds
+  // the new settings: laid over the copy before it, it is the copy until a reader answers (the pauses and runner changes in it are the reader's, and come with its next answer).
+  const settingsAfterSave = (a, before) => {
+    const parts = [], at = Date.now();
+    a.on('data', c => parts.push(c));
+    a.on('end', () => {
+      if (sumKept.has('/api/config')) return;
+      try {
+        const saved = JSON.parse(Buffer.concat(parts).toString()), old = JSON.parse(before.body.toString());
+        if (!saved || typeof saved !== 'object' || Array.isArray(saved) || !old || typeof old !== 'object') return;
+        const body = Buffer.from(JSON.stringify({ ...old, ...saved, pauses: old.pauses, runnerChanges: old.runnerChanges }));
+        sumKept.set('/api/config', { at, change: before.change, headers: { ...before.headers, 'content-length': String(body.length) }, body });
+      } catch { /* the reader's answer is the copy */ }
+    });
+  };
+
   const pass = (req, res, { onAnswer } = {}) => {
     const headers = Object.fromEntries(Object.entries(req.headers).filter(([k]) => !HOP.has(k) && k !== 'x-front-at'));
     const check = req.method === 'POST' && CHECK.test(new URL(req.url, 'http://x').pathname);
@@ -556,7 +572,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
           // The engine is away: a save gets the answer at once, so the window can hold it and send it again.
           if (down()) return refuseAway(res, req);
           // A save: passed on; its answer carries the change number, and the helper is woken as the answer passes.
-          return pass(req, res, { onAnswer: a => { if (/^\/api\/config(\/|$)/.test(p)) { configSavedAt = Date.now(); for (const k of [...sumKept.keys()]) if (CONFIG_READ.test(k)) sumKept.delete(k); } const c = Number(a.headers['x-change']); if (c > saved) saved = c; if (owner) { if (c > ownSaved) ownSaved = c; noteSave(p, c); } warmSums(); helper?.postMessage({ type: 'wake' }); } });
+          return pass(req, res, { onAnswer: a => { if (/^\/api\/config(\/|$)/.test(p)) { configSavedAt = Date.now(); const before = sumKept.get('/api/config'); for (const k of [...sumKept.keys()]) if (CONFIG_READ.test(k)) sumKept.delete(k); if (p === '/api/config' && a.statusCode === 200 && before) settingsAfterSave(a, before); } const c = Number(a.headers['x-change']); if (c > saved) saved = c; if (owner) { if (c > ownSaved) ownSaved = c; noteSave(p, c); } warmSums(); helper?.postMessage({ type: 'wake' }); } });
         }
       }
       if (p.startsWith('/api/') && down()) return refuseAway(res, req);
