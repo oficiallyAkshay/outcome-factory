@@ -332,7 +332,7 @@ with the `number` and `match` selectors, whose text is no JSON: print JSON and u
 `items`, a change of one is no edit and restarts no count, and a save that sends none keeps the line's while the target and source
 stay. The read that gives the value also gives the items: a value check-in may carry `items` (`[{ name, ok, url? }]`, at most 50,
 each name at most 120 characters, `url` http or https only) and `itemsCut` (how many were left out; what does not pass is kept first). A fault in reading items never
-changes the value and never makes the check unread: the check-in is stored without them.
+changes the value and never makes the check unread: the check-in is stored without them. A command source may also leave a JSON list in the file named by `OF_CHECKIN_DETAIL` (at most 100 entries); the check-in keeps it as `detail`.
 
 The proof scheduler (src/proof-schedule.mjs) decides on each tick when a proof is due; it starts nothing, and its output is the list
 of outcomes with due proofs (`dueProofs(db)`: `[{ outcome, at, lines }]`). It reads only unlocked proofs of open outcomes, from their
