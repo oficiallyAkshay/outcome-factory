@@ -31,6 +31,7 @@ import { tickMet } from './outcomes.mjs';
 import { WHY_INDEX, redOf } from './proof-why.mjs';
 import { liveDue, liveRead } from './live-check.mjs';
 import { fingerprint, decideRead, noteRead } from './proof-print.mjs';
+import { readLineWork } from './line-proof.mjs';
 import { fileUnreadFix, clearUnread, stayReason, BOARD_CAUSE, MACHINE_CODES } from './proof-unread.mjs';
 import { clock } from './time.mjs';
 import { settlePresses, runPress } from './check-presses.mjs';
@@ -124,6 +125,8 @@ export async function codeRead(p, { run, sync, ctx }) {
 // The due step: proofsDue, then each typed proof is read here by code (byCode). Each is moved from `proofs` (what the read step gets)
 // to `coded` with its check-in: a value, or an unread one with the reason. Only judged-text stays for the read step.
 export async function readDue(db, ticket, { run, sync = syncCheckouts, ctx, codeOnly = false } = {}) {
+  // The board reader of a line's own proof (src/line-proof.mjs) reads this store; a reader the caller gives wins.
+  ctx = { boardQuery: q => readLineWork(db, q), ...ctx };
   const due = proofsDue(db, ticket), coded = [], rest = [], skipped = [], prints = {}, manual = pending(db, ticket.id)?.manual === true;
   const lines = db.lines(ticket.id);
   for (const p of due.proofs) {

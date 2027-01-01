@@ -27,7 +27,7 @@ function world(answer) {
   const adapters = { tracker, agent };
   const { code, waits } = builtins(adapters);
   const c = createController(db, { lanes: LANES, slots: 4, runbooks: { review: REVIEW }, code, waits, adapters });
-  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', body: BODY });
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', created: 0 /* old data: lines with no proof (src/line-proof.mjs) */, intent: 'open', body: BODY });
   db.upsertTicket({ id: 'A', source: 's', parent: 'G', job: 'review', intent: 'closed', line: 1 });
   db.upsertTicket({ id: 'B', source: 's', parent: 'G', intent: 'open', line: 2 });
   return { db, c, ticks, seen };
@@ -131,7 +131,7 @@ test('the whole review has its own round cap, apart from the line reviews', asyn
 
 test('an outcome with one line gets one review, not a line review and then the same one again', () => {
   const db = open(':memory:');
-  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', body: '## Done when\n- only' });
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', created: 0 /* old data: lines with no proof (src/line-proof.mjs) */, intent: 'open', body: '## Done when\n- only' });
   db.upsertTicket({ id: 'A', source: 's', parent: 'G', job: 'review', intent: 'closed', line: 1 });
   db.upsertTicket({ id: 'C', source: 's', parent: 'G', intent: 'open' }); // tied to no line
   assert.equal(holdReason(db, db.ticket('G'))?.code, 'kids', 'the open ticket holds the one review');

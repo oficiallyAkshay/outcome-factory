@@ -25,7 +25,8 @@ function world(agent) {
   const adapters = { tracker: local({ db }), agent: { run: a => agent(db, a) } };
   const { code, waits } = builtins(adapters);
   const c = createController(db, { lanes: [{ id: 'l', catchAll: true, slots: 4 }], slots: 4, runbooks: { review: REVIEW, build: { id: 'build', steps: [{ id: 'make', kind: 'agent', index: '/b.md' }] } }, code, waits, adapters });
-  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', body: BODY });
+  // An outcome from before lines got their own proof (src/line-proof.mjs): its lines have none, so the review judges them.
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', body: BODY, created: 0 });
   // Fully filed: a finished session ticket serves each line, so the review is the one after the build ("no ticket" means no open one).
   for (const line of [1, 2, 3]) db.upsertTicket({ id: `S${line}`, source: 's', parent: 'G', job: 'build', intent: 'closed', repo: 'r', line, title: `Build line ${line}` });
   return { db, c };
@@ -117,7 +118,7 @@ test('a database with the old typed column takes it as the proof on the climb: t
 test('a line whose ticket is left out for an open owner pick waits on the owner', async () => {
   const db = open(':memory:');
   const { code } = builtins({ tracker: local({ db }) });
-  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', body: BODY });
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', body: BODY, created: 0 }); // old data: lines with no proof (src/line-proof.mjs)
   db.upsertTicket({ id: 'AUD', source: 's', parent: 'G', job: 'build', intent: 'open' });
   ask(db, 'AUD', { need: { kind: 'ticket' }, text: 'The audit found 1 thing. Pick the ones to fix.', multi: true, picks: [{ key: 'a', label: 'A', text: 'x' }], choices: ['A', 'None of these'], suggestion: 'A', evidence: ['e'] });
   const review = { verdict: 'more', lines: [notMet(1), notMet(2), { line: 3, result: 'met' }],

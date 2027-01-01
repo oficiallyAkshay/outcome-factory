@@ -17,6 +17,7 @@ import { byCode } from '../src/proof-read.mjs';
 import { checkPlan } from '../src/filing-door.mjs';
 import { draftProblems } from '../scripts/check-filing.mjs';
 import { shapeFaults } from '../src/watch.mjs';
+import { isOwnProof } from '../src/line-proof.mjs';
 
 const MERGED = { measure: 'the dark mode change is merged', target: 'yes', window: null, trigger: { type: 'event', event: 'pr-merged' }, source: { type: 'pull-request', repo: 'web', number: 12, select: 'field:count' }, readOn: 'anywhere' };
 const NAMED = { ...MERGED, measure: 'the pull request is merged' };
@@ -50,7 +51,8 @@ test('a proof the planner gives lands on its line as a typed record, and the des
     const { id } = await res.json();
     const [one, two] = db.lines(id);
     assert.deepEqual(one.proof, NAMED);
-    assert.equal(two.proof ?? null, null);
+    // A line filed with a reason and no proof gets the engine's own proof from its words (src/line-proof.mjs).
+    assert.ok(isOwnProof(two.proof));
     // A bad proof is refused before anything is written.
     const bad = await fetch(`${base}/api/goals`, { method: 'POST', body: JSON.stringify({ text, proofs: [{ line: 1, proof: { ...NAMED, trigger: undefined } }], reasons: r.body.reasons }) });
     assert.equal(bad.status, 400);
@@ -80,7 +82,7 @@ test('each refusal names its fault: a missing field, an unfilled source, an unkn
     assert.match(proofsFaults([{ line: 1, proof }], 1, { machines }).join(), want);
     // The writer writes nothing and throws the same fault.
     assert.throws(() => writeProofs(db, 'O', [{ line: 1, proof }], { machines }), want);
-    assert.equal(db.lines('O')[0].proof ?? null, null);
+    assert.ok(isOwnProof(db.lines('O')[0].proof), 'a refused proof left the line\'s own proof in place');
     // The ticket door refuses it before any write.
     const c = checkPlan(db, { outcome: { title: 'Disk', goal: 'g', lines: ['Disk stays free'], proofs: [{ line: 1, proof }] }, tickets: [{ title: 'Free it', body: 'b', line: 1, repo: 'r' }] }, { machines });
     assert.ok(c.faults.some(f => f.rule === 'proof' && want.test(f.text)), JSON.stringify(c.faults));
@@ -216,9 +218,9 @@ test('a review plan stores a reason on a line, names a line with neither, and re
   const r = await fileTree(db, ad, {}, { key: 'k1', parent: 'C-1', source: 'C-1', plan: ok });
   const { reasonsOf } = await import('../src/proof-write.mjs');
   assert.deepEqual([...reasonsOf(db, r.head).values()], ['A test of the page shows it.']);
-  const note = db.entries(r.head, 'note').find(e => e.key === `bare:${r.head}`);
-  assert.match(note.body.text, /line 2 \("Disk stays free"\)/);
-  assert.doesNotMatch(note.body.text, /line 1/);
+  // A line filed with neither gets the engine's own proof from its words (src/line-proof.mjs), so no line is bare.
+  assert.ok(isOwnProof(db.lines(r.head)[1].proof));
+  assert.equal(db.entries(r.head, 'note').some(e => e.key === `bare:${r.head}`), false);
   const both = await fileTree(db, ad, {}, { key: 'k2', parent: 'C-1', source: 'C-1', plan: { ...mk([{ line: 1, reason: 'x' }, { line: 2, reason: 'y' }]), title: 'Other work' } });
   assert.equal(db.entries(both.head, 'note').some(e => e.key.startsWith('bare:')), false);
   assert.match(planErrors(mk([{ line: 9, reason: 'x' }])).join(), /not a Done-when line/);
