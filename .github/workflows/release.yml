@@ -111,6 +111,7 @@ jobs:
           ver="$(node -p "require('./shipsheet.json').version")"
           v="v$ver"
           gh release view "$v" >/dev/null 2>&1 || { echo "Shipsheet made no release $v"; exit 0; }
+          node scripts/release-switch.mjs assets "$GITHUB_REPOSITORY" # a note picture Shipsheet linked as a raw file becomes a release asset
           npm version "$ver" --no-git-tag-version --allow-same-version >/dev/null
           printf '{"repo":"%s"}\n' "$GITHUB_REPOSITORY" > release.json # tells the installed engine where its updates come from
           node scripts/release-switch.mjs pack "$GITHUB_REPOSITORY" # the package holds the feed and every picture

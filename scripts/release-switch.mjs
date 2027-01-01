@@ -8,6 +8,7 @@
 //        notes the release before held and of the pull requests merged since it. No key: both empty, and the notes stay held.
 //   node scripts/release-switch.mjs carry <repo> [tag ...]
 //        rewrites held.json of the newest release in the shape Shipsheet reads, when it is not, so no held note is lost at the switch
+//   node scripts/release-switch.mjs assets <repo>    turns each raw-file picture link of notes.json into a release asset link, uploads the files
 //   node scripts/release-switch.mjs pack <repo>      packs notes.json and its pictures into notes/ for the npm package
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, appendFileSync } from 'node:fs';
@@ -37,6 +38,22 @@ export function packFeed(feed, repo) {
     return { ...e, picture: `https://github.com/${repo}/releases/download/${tag}/${name}` };
   });
   return { feed: { entries }, pictures };
+}
+
+// A picture link that names a raw file of this repository (raw.githubusercontent.com/<repo>/<ref>/<path>) answers 404 once it is
+// not on a public branch: each one becomes the asset link of its own release, and the file is read from <ref> to upload.
+// Returns { feed, uploads: [{ ref, path, tag, name }] }; a link that is no raw file of this repository stays as it is.
+export function assetizeFeed(feed, repo) {
+  const uploads = [], raw = `https://raw.githubusercontent.com/${repo}/`.toLowerCase();
+  const entries = feed.entries.map(e => {
+    if (!e.picture || !e.picture.toLowerCase().startsWith(raw)) return e;
+    const [ref, ...parts] = e.picture.slice(raw.length).split('/'), path = decodeURIComponent(parts.join('/'));
+    if (!ref || !path.endsWith('.svg')) return e;
+    const tag = `v${e.version}`, name = `note-${e.version}-${basename(path).replace(/[^\w.-]/g, '-')}`;
+    uploads.push({ ref, path, tag, name });
+    return { ...e, picture: `https://github.com/${repo}/releases/download/${tag}/${name}` };
+  });
+  return { feed: { ...feed, entries }, uploads };
 }
 
 const gh = a => execFileSync('gh', a, { encoding: 'utf8', maxBuffer: 64 << 20 });
@@ -72,6 +89,18 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     writeFileSync(join(dir, 'held.json'), `${JSON.stringify({ held: carried }, null, 1)}\n`);
     gh(['release', 'upload', `v${tag}`, join(dir, 'held.json'), '--repo', repo, '--clobber']);
     console.log(`${carried.length} held notes carried to Shipsheet's shape on v${tag}`);
+  } else if (cmd === 'assets') {
+    const { feed, uploads } = assetizeFeed(JSON.parse(readFileSync('notes.json', 'utf8')), repo);
+    if (!uploads.length) { console.log('no raw picture link in notes.json'); process.exit(0); }
+    const dir = mkdtempSync(join(tmpdir(), 'pics-'));
+    for (const u of uploads) {
+      const f = join(dir, u.name);
+      writeFileSync(f, execFileSync('git', ['show', `${u.ref}:${u.path}`], { encoding: 'utf8', maxBuffer: 16 << 20 }));
+      gh(['release', 'upload', u.tag, f, '--repo', repo, '--clobber']);
+    }
+    writeFileSync('notes.json', `${JSON.stringify(feed, null, 1)}\n`);
+    gh(['release', 'upload', `v${JSON.parse(readFileSync('shipsheet.json', 'utf8')).version}`, 'notes.json', '--repo', repo, '--clobber']);
+    console.log(`${uploads.length} raw picture links became release assets`);
   } else if (cmd === 'pack') {
     const { feed, pictures } = packFeed(JSON.parse(readFileSync('notes.json', 'utf8')), repo);
     mkdirSync('notes', { recursive: true });
@@ -82,5 +111,5 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       writeFileSync(join('notes', 'pictures', p.tag, p.name), svg);
     }
     writeFileSync(join('notes', 'notes.json'), `${JSON.stringify(feed, null, 1)}\n`);
-  } else { console.error('usage: release-switch.mjs which | outcomes <repo> <version> [tag ...] | carry <repo> [tag ...] | pack <repo>'); process.exit(2); }
+  } else { console.error('usage: release-switch.mjs which | outcomes <repo> <version> [tag ...] | carry <repo> [tag ...] | assets <repo> | pack <repo>'); process.exit(2); }
 }
