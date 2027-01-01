@@ -2,7 +2,7 @@
 import { sized } from './attachment-sizes.mjs';
 import { farKey, cellsKey, countOf, limitedKeys } from '../adapters/hosts.mjs';
 import { pressStart, pressEnd, PressError, isPlanted, PLANTED_OPEN } from './chat-presses.mjs';
-import { startPress, endPress, pressesOf, pressReport, PLACE_HINT } from './page-press.mjs';
+import { startPress, endPress, pressesOf, pressReport, closeLostPresses, PLACE_HINT } from './page-press.mjs';
 import { PLANTED_TICKET } from './page-planted.mjs';
 import { plantedQuestions, plantedProofs } from './chat-planted.mjs';
 import { PLANTED_FLAG } from './chat-markers.mjs';
@@ -1528,7 +1528,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       json(res, 200, { press: p.n, result: p.result });
     } },
     // The press records as `questions check presses` reads them, from the live store: a machine with no copy of it (or an old one) reads the same number.
-    { method: 'GET', path: '/api/presses', handler: ({ res }) => json(res, 200, pressReport(db)) },
+    { method: 'GET', path: '/api/presses', handler: ({ res }) => { closeLostPresses(db); json(res, 200, pressReport(db)); } },
     // The end of a press: loaded (the new tab showed the page's own title at the recorded address), reason (the app showed the reason) or failed.
     { method: 'POST', path: '/api/presses/:id/end', handler: async ({ params, req, res }) => {
       const b = await body(req), p = endPress(db, Number(params.id), { result: b.result, title: b.title, url: b.url });
