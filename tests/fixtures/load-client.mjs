@@ -57,7 +57,7 @@ every(3000, async () => {
 // at 4 or more jobs is timed here and not only the lists.
 const EXTRA = [['GET /api/config', '/api/config'], ['GET /api/lessons', '/api/lessons'], ['GET /api/metrics', '/api/metrics'], ['GET /api/throughput', '/api/throughput'],
   ['GET /api/notes', '/api/notes'], ['GET /api/statuses', '/api/statuses'], ['GET /api/integrations', '/api/integrations'], ['GET /api/roles', '/api/roles'], ['GET /api/alive', '/api/alive'],
-  ['GET /api/tickets (open)', '/api/tickets?state=open&limit=100'], ['GET /api/runs/:id', '/api/runs/K-1-1%231'], ['GET /api/streams/:id/layout', '/api/streams/OF-System/layout']];
+  ['GET /api/tickets (open)', '/api/tickets?state=open&limit=100'], ['GET /api/tickets (whole)', '/api/tickets?closed=short&all=1'], ['GET /api/runs/:id', '/api/runs/K-1-1%231'], ['GET /api/streams/:id/layout', '/api/streams/OF-System/layout']];
 EXTRA.forEach(([route, path], i) => every(2500, () => call(route, 'GET', path), 100 + i * 37));
 every(3000, () => Promise.all(cards.slice(0, 8).map(id => call('GET /api/tickets/:id/why', 'GET', `/api/tickets/${id}/why`))), 900);
 every(3000, () => Promise.all(cards.map(id => call('GET /api/tickets/:id', 'GET', `/api/tickets/${id}`))), 1250);

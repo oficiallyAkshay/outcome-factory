@@ -403,6 +403,24 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
     req.pipe(up);
   };
 
+  // The whole short list (`closed=short&all=1`) is not kept from the start (its copy is large), so its first read waited for the reader to build the whole board
+  // (179 ms at 6,400 tickets, 3 s at 10,900). Its rows are the rows of the short pages the front keeps from the start, in order: when those pages are all ready, from one
+  // change, and hold every row the first page counts, the whole list is their bytes joined, never a build.
+  const WHOLE_SHORT = '/api/tickets?closed=short&all=1', PAGE_1000 = o => `/api/tickets?closed=short&limit=1000&offset=${o}`;
+  const wholeFromPages = () => {
+    const first = kept.get(PAGE_1000(0)), total = Number(first?.headers['x-total-count']);
+    if (!first?.body || !first.change || !Number.isInteger(total) || total <= 0) return null;
+    const parts = [Buffer.from('[')];
+    for (let o = 0; o < total; o += 1000) {
+      const k = kept.get(PAGE_1000(o));
+      if (!k?.body || k.change !== first.change || k.status !== 200 || k.body.length < 3 || k.body[0] !== 0x5b || k.body[k.body.length - 1] !== 0x5d) return null;
+      if (o) parts.push(Buffer.from(','));
+      parts.push(k.body.subarray(1, k.body.length - 1));
+    }
+    parts.push(Buffer.from(']'));
+    const body = Buffer.concat(parts);
+    return { status: 200, headers: first.headers, body, change: first.change };
+  };
   // A read answered whole is also the next ready answer of its key, and the helper keeps it from then on.
   const keepRead = (key, path, headers, body) => {
     // The forms kept from the start (the seeds and the later pages) never make room: 13 pages of 500 and 7 short pages filled MAX_KEPT, and a form read once went in at the cost of a page the window reads again.
@@ -513,6 +531,10 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
         if (req.method === 'GET' && owner && !proxied && !req.headers.origin && ENGINE_KEPT.test(p)) return void engineCopy(req, res);
         // A list query the front does not keep yet (a state, another page size) is answered by the reader thread from the database, not by the engine's busy
         // thread, and is kept from then on. A read that has no reader falls back to the engine as before.
+        if (req.method === 'GET' && owner && !proxied && !req.headers.origin && req.url === WHOLE_SHORT && !kept.has(req.url)) {
+          const w = wholeFromPages();
+          if (w) { keepRead(req.url, req.url, { ...w.headers, 'x-change': String(w.change) }, w.body); res.writeHead(200, { ...w.headers, 'content-length': w.body.length, 'x-answered-by': 'front', 'x-read-by': 'kept', ...awayHeaders() }); return void res.end(w.body); }
+        }
         if (req.method === 'GET' && owner && !proxied && !req.headers.origin && p === '/api/tickets' && !kept.has(req.url) && !down() && slots.some(x => x.up)) return void viaReader(req, res, () => keptRead(req, res, req.url, false), 'reader', false, (body, h) => { if (!kept.has(req.url)) keepRead(req.url, req.url, h, body); });
         if (req.method === 'GET' && owner && !proxied && (KEPT.test(p) || one)) return void keptRead(req, res, req.url, one);
         if (req.method !== 'GET' && req.method !== 'HEAD') {
