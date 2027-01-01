@@ -122,7 +122,7 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-      - uses: outcome-factory/shipsheet@6748a7b7862c8c41d087d127a18459c1068ce9b7
+      - uses: outcome-factory/shipsheet@dd13e27c26ca585549813492d006819b1669ace2
         with:
           mode: check
   # One stable check name for branch rules and auto-merge, whatever the matrix holds.

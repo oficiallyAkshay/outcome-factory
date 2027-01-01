@@ -95,7 +95,7 @@ jobs:
           node scripts/release-switch.mjs outcomes "$GITHUB_REPOSITORY" x "${tagv[@]}"
       - name: Make the release with Shipsheet
         if: steps.scope.outputs.run == '1' && vars.RELEASE_WITH != 'old' && steps.outcomes.outputs.skip != '1'
-        uses: outcome-factory/shipsheet@6748a7b7862c8c41d087d127a18459c1068ce9b7
+        uses: outcome-factory/shipsheet@dd13e27c26ca585549813492d006819b1669ace2
         with:
           mode: release
           also: ${{ github.repository }}-web # the app repository: its merged pull requests send notes too
