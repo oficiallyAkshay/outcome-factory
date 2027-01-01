@@ -1,0 +1,1 @@
+The engine asks a Railway cell for its Pool Shark job records again, up to three times a minute apart, when the first read fails, and keeps the cell until they arrive (a stop by hand never waits); it records each removal once Railway confirms the cell is gone, and each record now carries its cost.

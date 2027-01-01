@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { railwayCells } from '../adapters/agent/railway.mjs';
 import { burstCells } from '../src/place.mjs';
-import { WANT, burstOf } from '../src/burst.mjs';
+import { WANT, CELL, burstOf } from '../src/burst.mjs';
 import { standIn, world, TOKEN, RAILWAY } from './fixtures/railway-stand-in.mjs';
 import { clock as said } from '../src/time.mjs';
 
@@ -237,5 +237,42 @@ test('a rescue that fails holds nothing: the cell is still removed', async () =>
     const r = await p.stopNow(db, 'by hand');
     assert.ok(r.cells.length === 1 && r.cells.every(c => c.gone), 'the cell is removed');
     assert.equal(s.ops('cellStop'), 1);
+  } finally { await s.close(); }
+});
+
+test('a cell whose records were not read is kept and asked again, and marked read once they are', async () => {
+  const s = await standIn();
+  try {
+    const { db, burst, tick } = world();
+    let n = 0;
+    const p = railwayCells({ settings: { ...RAILWAY, api: s.url }, vaults: ['Builds'], reader: async () => TOKEN, rescue: async () => ({ sent: ++n >= 2 }) });
+    db.kv(WANT, 1);
+    await p.tick(db, burst);
+    tick(30_000);
+    await p.tick(db, burst);
+    const id = burstCells(db)[0].id;
+    db.kvJson(`${CELL}${id}`, { ...burstCells(db)[0], state: 'stopping', why: 'job done', tries: 0, nextAt: db.now(), stopAt: db.now() });
+    await p.tick(db, burst);
+    assert.equal(s.ops('cellStop'), 0, 'the first failed read keeps the cell');
+    for (let i = 0; i < 6 && burstCells(db).length; i++) { tick(2 * 60_000); await p.tick(db, burst); }
+    assert.ok(n >= 2, 'the read was tried again after the first failure');
+    assert.equal(s.ops('cellStop') >= 1, true);
+    assert.equal(burstCells(db).some(c => c.id === id), false, 'the cell is gone from the list');
+  } finally { await s.close(); }
+});
+
+test('Railway confirms a cell gone: its removal is recorded once', async () => {
+  const s = await standIn();
+  try {
+    const { db, burst, tick } = world();
+    const removed = [];
+    const p = railwayCells({ settings: { ...RAILWAY, api: s.url }, vaults: ['Builds'], reader: async () => TOKEN, rescue: async () => ({ sent: true }), removed: async c => { removed.push(c.id); } });
+    db.kv(WANT, 1);
+    await p.tick(db, burst);
+    tick(30_000);
+    await p.tick(db, burst);
+    const id = burstCells(db)[0].id;
+    await p.stopNow(db, 'by hand');
+    assert.deepEqual(removed, [id]);
   } finally { await s.close(); }
 });
