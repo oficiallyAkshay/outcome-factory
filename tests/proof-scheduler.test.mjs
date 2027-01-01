@@ -84,18 +84,18 @@ test('a clock is counted from the unlock, and the timer wakes for the earliest d
   assert.equal(proofClockDue(db, clock.now), unlock + 4 * HOUR, 'then on its own 2 hour clock');
 });
 
-test('the extra hourly readings leave a slow clock its own time', () => {
-  const { db, clock, pass } = install(['Clock every 12 hours']);
+test('the extra daily readings leave a slow clock its own time', () => {
+  const { db, clock, pass } = install(['Clock every 48 hours']);
   pass();
   const seen = [];
-  for (let i = 0; i < 360; i++) { clock.now += 5 * MIN; if (pass().length) { seen.push([(clock.now - T0) / MIN, !!dueProofs(db)[0].extra]); checkEnded(db, 'G'); } }
-  assert.deepEqual(seen.filter(([, extra]) => !extra).map(([at]) => at), [720, 1440], 'at its own times, counted from the unlock');
+  for (let i = 0; i < 1440; i++) { clock.now += 5 * MIN; if (pass().length) { seen.push([(clock.now - T0) / MIN, !!dueProofs(db)[0].extra]); checkEnded(db, 'G'); } }
+  assert.deepEqual(seen.filter(([, extra]) => !extra).map(([at]) => at), [2880, 5760], 'at its own times, counted from the unlock');
   assert.ok(seen.some(([, extra]) => extra));
 });
 
 test('no clock proof waits longer than the longest gap', () => {
   const daily = { every: 1, unit: 'day', at: '09:00', day: null };
-  assert.equal(clockDue(daily, T0, T0 + MIN), T0 + MIN + MAX_GAP);
+  assert.equal(clockDue({ every: 7, unit: 'day', at: '09:00', day: 'Monday' }, T0, T0 + MIN), T0 + MIN + MAX_GAP, 'a weekly clock is read every day');
   assert.equal(clockDue({ every: 2, unit: 'minute', at: null, day: null }, T0, T0 + 5 * MIN), T0 + 6 * MIN, 'a faster clock keeps its own times');
   assert.equal(clockDue(daily, T0), T0 + FIRST_CLOCK, 'never checked: read soon');
 });

@@ -43,7 +43,7 @@ export const FIRST_AFTER = 30 * 60_000;
 // A clock proof slower than an hour is also read once this long after it unlocked, so a new line never waits hours for a number.
 export const FIRST_CLOCK = 5 * 60_000;
 // No clock proof waits longer than this between check-ins, whatever interval it names.
-export const MAX_GAP = 6 * 3_600_000;
+export const MAX_GAP = DAY;
 // The names a proof may call a workflow run by.
 export const workflowNames = r => { const file = r.path?.split('/').at(-1).replace(/\.ya?ml$/, ''); return [r.name, file, file && `${file}.yml`].filter(Boolean); };
 export const GITHUB_EVENTS = ['pr-merged', 'ci-finished', 'release-published'];
