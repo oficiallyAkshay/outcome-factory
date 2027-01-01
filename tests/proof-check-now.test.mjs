@@ -26,7 +26,7 @@ const REVIEW = { id: 'review', steps: [{ id: 'wait', kind: 'wait', until: 'never
 async function world({ slots = 2, mode = 'live', answer = () => ({ checkIns: [] }), enginePaused = false, fail = null } = {}) {
   const clock = { now: T0 };
   const db = open(':memory:', { now: () => clock.now });
-  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'Desk goal', body: LINES });
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', created: 0, title: 'Desk goal', body: LINES });
   [READS, ERRORS, DISK].forEach((p, i) => db.setTypedProof('G', i + 1, p));
   filed(db, 'G');
   const calls = [], said = [];
