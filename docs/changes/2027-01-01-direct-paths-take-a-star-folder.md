@@ -1,0 +1,1 @@
+A `directPaths` entry may hold a `*` that stands for one whole folder name, such as `projects/*/inbox`. A timed job's commit in the inbox of a new project no longer stops a build with the base-moved fault. A commit outside the paths, or the step's own commit, still stops the run.

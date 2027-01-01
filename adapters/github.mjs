@@ -242,6 +242,13 @@ const CREATED_MS = 60 * 60_000;
 // GitHub's list price per billable minute of a standard runner, by its OS; config github.minuteCost overrides.
 const MINUTE_COST = { UBUNTU: 0.008, WINDOWS: 0.016, MACOS: 0.08 };
 
+// A file lies under a `directPaths` entry when it is that path or below it. One `*` in an entry stands for one whole folder name,
+// so `projects/*/inbox` covers the inbox of a project the setting does not list yet.
+export function underPath(file, entry) {
+  const want = entry.replace(/\/$/, '').split('/'), got = String(file).split('/');
+  return got.length >= want.length && want.every((w, i) => w === '*' ? got[i] !== '' : w === got[i]);
+}
+
 export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'local'), cwd, minuteCost = MINUTE_COST, base: cfgBase, remote: cfgRemote = 'origin', limits = {}, deploy, releaseWorkflow, directPaths, ownRootBranches, settleMs = 5000, readToken, limiter, keepDir, ...more } = {}) {
   // more.kernel: the engine's kernel. None: one is made here from run, the lenders and keepDir (the folder of the kept answers).
   // limiter: { hold, settle } (src/pr-limit.mjs writeLimiter): every write below takes its turn from it through write() (src/github-write.mjs).
@@ -1329,7 +1336,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
         if (directPaths?.length && !own.includes(sha)) {
           const files = (await commitOf(sha).catch(() => null))?.files;
           unread = !files;
-          if (files && files.every(f => [f.filename, f.previous_filename].filter(Boolean).every(n => directPaths.some(d => n === d || n.startsWith(d.endsWith('/') ? d : `${d}/`))))) return true;
+          if (files && files.every(f => [f.filename, f.previous_filename].filter(Boolean).every(n => directPaths.some(d => underPath(n, d))))) return true;
         }
         const prs = (await json('api', `${api}/commits/${sha}/pulls`)) ?? [];
         if (prs.some(p => p?.merged_at)) return true;
