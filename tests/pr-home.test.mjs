@@ -37,8 +37,9 @@ test('the engine reads a stored number in the archive or the repository by when 
   const srv = createApi(db, { githubFor }).listen(0, '127.0.0.1');
   await new Promise(r => srv.once('listening', r));
   const base = `http://127.0.0.1:${srv.address().port}`;
-  assert.equal((await (await fetch(`${base}/api/tickets/T-1/ci`)).json()).url, 'o/old#5');
-  assert.equal((await (await fetch(`${base}/api/tickets/T-2/ci`)).json()).url, 'o/new#5');
+  const read = async id => { await fetch(`${base}/api/tickets/${id}/ci`); await new Promise(ok => setTimeout(ok, 50)); return (await (await fetch(`${base}/api/tickets/${id}/ci`)).json()).url; }; // the first read starts the fill, the second has it
+  assert.equal(await read('T-1'), 'o/old#5');
+  assert.equal(await read('T-2'), 'o/new#5');
   srv.close();
 });
 
