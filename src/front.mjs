@@ -670,6 +670,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
   server.helperUp = () => !!helper;
   server.readersUp = () => slots.filter(x => x.up).length;
   server.holdReader = (i, ms, building = false) => slots[i]?.worker?.postMessage({ type: 'hold', ms, building }); // for the test of a reader thread that is busy: it works for ms, answering nothing
+  server.readerBusy = i => slots[i]?.busy ?? 0; // for the tests: reads in flight on a reader thread
   server.failReader = i => slots[i]?.worker?.emit('message', { type: 'failed', error: 'asked to fail' }); // for the test of a reader that failed
   server.killTicketReader = () => slots[0]?.worker?.terminate(); // a fault round of the tests
   const close = server.close.bind(server);
