@@ -7,10 +7,11 @@ import { httpError } from './http-error.mjs';
 export const KINDS = ['read', 'poll', 'save', 'held', 'draw', 'restart', 'slow'];
 export const KEEP = { read: 20_000, other: 5_000, failed: 200 }; // the newest reads, the newest rows of each other kind, and the newest failed reads or polls (a failed or offline read never pushes a real row out)
 export const MAX_BATCH = 1000;
-const FIELDS = ['at', 'kind', 'ms', 'jobs', 'ok', 'what', 'by', 'why'];
+const FIELDS = ['at', 'kind', 'ms', 'jobs', 'ok', 'what', 'by', 'why', 'answer', 'front'];
 // `why` (a slow row only): what the front's read waited on, so a read over 100 ms names its cause. `front-loop` is a row of its own (what `front-loop`, ms the time the front's one thread gave no turn): while it runs no read of the front is answered or timed.
 export const WAITED_ON = ['reader-busy', 'reader-building', 'reader-fell-back', 'reader-off', 'engine', 'front-loop', 'other'];
 // `by` (a read row only, never required): the process that answered it, as the front names it in the x-read-by header of the answer.
+// `answer` and `front` (a slow row only): ms the reader thread took to answer, and ms the rest took (the wait for a free reader and the front's own loop), so a slow read shows where its time went.
 export const ANSWERED_BY = ['reader', 'kept', 'engine'];
 // `what` is a route pattern (a method, one space and the route, such as `GET tickets/{id}`) or a page name: no other space, no ticket id, no long number, no uuid. A row never carries a title or a text.
 const WHAT = /^(?:(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) )?[\w/:.{}*-]{1,80}$/, ID = /[A-Za-z]{2,6}-\d+|\d{6,}|[0-9a-f]{8}-[0-9a-f]{4}-/i;
@@ -28,7 +29,8 @@ export function check(row, jobs) {
   if (row.jobs !== undefined && !count(row.jobs)) throw httpError(400, 'jobs is a whole number of 0 or more');
   if (row.by !== undefined && !ANSWERED_BY.includes(row.by)) throw httpError(400, `by is one of ${ANSWERED_BY.join(', ')}`);
   if (row.why !== undefined && !WAITED_ON.includes(row.why)) throw httpError(400, `why is one of ${WAITED_ON.join(', ')}`);
-  return { at: row.at, kind: row.kind, ms: row.ms, jobs: row.jobs ?? jobs, ok: row.ok, what: row.what, ...(row.by !== undefined && { by: row.by }), ...(row.why !== undefined && { why: row.why }) };
+  for (const k of ['answer', 'front']) if (row[k] !== undefined && !(Number.isFinite(row[k]) && row[k] >= 0)) throw httpError(400, `${k} is a number of milliseconds`);
+  return { at: row.at, kind: row.kind, ms: row.ms, jobs: row.jobs ?? jobs, ok: row.ok, what: row.what, ...(row.by !== undefined && { by: row.by }), ...(row.why !== undefined && { why: row.why }), ...(row.answer !== undefined && { answer: row.answer }), ...(row.front !== undefined && { front: row.front }) };
 }
 
 // A line that does not parse (a file torn by a crash of an older writer) is left out, and so is a row of another writer: one without a numeric `at` (such as the `ts` rows) or with a kind or `ms` the proofs cannot read.
