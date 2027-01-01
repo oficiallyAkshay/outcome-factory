@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { chromePath } from '../scripts/chrome.mjs';
 import { pressStart, pressEnd } from './chat-presses.mjs';
 import { plantedOf } from './chat-planted.mjs';
-import { pressSelectors, PLANTED_FLAG, VERSION_ATTR } from './chat-markers.mjs';
+import { pressSelectors, PLANTED_FLAG, APP_PLANT_FLAG, VERSION_ATTR } from './chat-markers.mjs';
 
 export const HOLD_MS = 5000;
 
@@ -46,7 +46,7 @@ export async function plantedPress(db, drive, now = () => db.now()) {
 }
 
 // The address the press opens: the place, with the planted flag that makes the app's lists hold the planted objects (no other page sets it).
-export const plantedAddress = (url, place) => `${url}${String(url).includes('?') ? '&' : '?'}${PLANTED_FLAG}=1#/${place === 'graph' ? 'graph' : place === 'outcome' ? 'outcome' : 'needs'}`;
+export const plantedAddress = (url, place) => `${url}${String(url).includes('?') ? '&' : '?'}${APP_PLANT_FLAG}=1&${PLANTED_FLAG}=1#/${place === 'graph' ? 'graph' : place === 'outcome' ? 'outcome' : 'needs'}`;
 
 // The browser, through puppeteer-core when it is installed beside the engine; the engine has no dependency of its own. Without it the
 // press is recorded as failed, so the count stays 0 and `--why` says so. The selectors are the app's: set under `chatPlant.selectors`.

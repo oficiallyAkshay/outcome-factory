@@ -14,6 +14,9 @@ export const CHAT_MARKERS = Object.freeze({
 export const VERSION_ATTR = 'data-chat-version';
 // The planted flag in the address the press opens, and in the reads the app makes from such a page.
 export const PLANTED_FLAG = 'planted';
+// The flag the app reads to draw its two planted questions (web/app.js: params.has('chatPlant')). The press sets both: the app draws the
+// objects from this one, and the engine lists them from the other. With only `planted`, the app drew none and every press failed.
+export const APP_PLANT_FLAG = 'chatPlant';
 // The selector of one planted object of a kind.
 export const objectSelector = (kind, id) => `[${CHAT_MARKERS.object[kind]?.attr ?? `data-${kind}`}="${id}"]`;
 // The selectors the press uses, as a map: each must be a marker of the list.
