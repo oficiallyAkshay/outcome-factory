@@ -278,6 +278,29 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
     m.set(key, { at, change, headers: clean(headers), body });
     for (const k of m.keys()) { if (m.size <= max) break; if (k !== key) m.delete(k); }
   };
+  // A first read of a page of the questions or the runs that the front holds no copy of (another page size) is cut from a held copy of the same list with a
+  // larger page: the rows are in one order, so the first `limit` rows of a longer page are that page. It waited for a reader thread behind a board pass (1.5 s in the test).
+  const PAGED = { '/api/questions': 100, '/api/runs': 200 };
+  const prefixCopy = key => {
+    let u; try { u = new URL(key, 'http://x'); } catch { return null; }
+    const fallback = PAGED[u.pathname];
+    if (!fallback || [...u.searchParams.keys()].some(k => k !== 'limit' && !(k === 'state' && u.pathname === '/api/questions'))) return null;
+    const limit = u.searchParams.has('limit') ? Number(u.searchParams.get('limit')) : fallback, state = u.searchParams.get('state');
+    if (!Number.isInteger(limit) || limit < 1) return null;
+    let best = null;
+    for (const [k, e] of sumKept) {
+      let v; try { v = new URL(k, 'http://x'); } catch { continue; }
+      if (k === key || v.pathname !== u.pathname || v.searchParams.get('state') !== state || e.status !== undefined && e.status !== 200 || [...v.searchParams.keys()].some(x => x !== 'limit' && x !== 'state')) continue;
+      const had = v.searchParams.has('limit') ? Number(v.searchParams.get('limit')) : fallback;
+      if (!Number.isInteger(had) || had < 1 || RUNNING_PREVIEW.test(e.body.toString()) || (best && best.e.at >= e.at)) continue;
+      best = { e, had };
+    }
+    if (!best) return null;
+    let rows; try { rows = JSON.parse(best.e.body.toString()); } catch { return null; }
+    if (!Array.isArray(rows) || (limit > best.had && rows.length >= best.had)) return null; // a longer page than the held one, with more rows behind it, is not in it
+    const body = Buffer.from(JSON.stringify(rows.slice(0, limit)));
+    return { at: best.e.at, change: best.e.change, headers: { ...best.e.headers }, body };
+  };
   // A newer copy of a kept sum, asked of the reader with no read waiting for it.
   const refreshSum = (key, path) => {
     const slot = slotFor(path);
@@ -584,7 +607,8 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
             const look = () => { if (res.destroyed) return; const got = sumKept.get(req.url); if (got) return send(got); if (Date.now() >= until) return send(savedConfig); setTimeout(look, 5); };
             return void look();
           }
-          const e = sumKept.get(req.url), age = e ? Date.now() - e.at : Infinity;
+          let e = sumKept.get(req.url); if (!e) { const c = prefixCopy(req.url); if (c) { sumKept.set(req.url, c); e = c; } }
+          const age = e ? Date.now() - e.at : Infinity;
           const stalled = (unanswered.has(req.url) || readerHeld(p)) && age <= STALL_HOLD_MS; // the reader has not answered the ask for a newer copy, or is held by a pass: this copy is the best there is, also when the window saved after it (the 15 s hold waited 1 s live)
           if (e && (age <= (TIMED_SUM.test(req.url) ? METER_QUIET_MS : QUIET_HOLD_MS) || stalled) && (TIMED_SUM.test(req.url) || e.change >= ownSaved || age <= SUM_BEHIND_MS || stalled) && (!CONFIG_READ.test(req.url) || age <= SUM_BEHIND_MS || stalled)) { // the settings also move with a pause the engine itself begins: a copy is sent only while it is that young, or while the reader is held // a meter moves with the clock, not with a change of the board
             if (age > SUM_FRESH_MS || e.change < saved) refreshSum(req.url, p);
