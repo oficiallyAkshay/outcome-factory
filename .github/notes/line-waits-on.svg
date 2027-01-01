@@ -7,7 +7,7 @@
 <circle cx="132" cy="122" r="6" fill="#E0A458"/>
 <text x="148" y="128" font-size="18" font-weight="600" fill="#e6e6e6">Proof line not met</text>
 <rect x="148" y="144" width="300" height="8" rx="4" fill="#2a2c31"/>
-<text x="132" y="190" font-size="13" font-weight="600" fill="#9a9ca3">WAITS ON</text>
+<text x="132" y="190" font-size="14" font-weight="600" fill="#9a9ca3">WAITS ON</text>
 <rect x="132" y="204" width="376" height="36" rx="8" fill="#22242a"/>
 <rect x="148" y="218" width="180" height="8" rx="4" fill="#454850"/>
 <text x="492" y="227" font-size="14" font-weight="600" fill="#E0A458" text-anchor="end">Today 06:00</text>
