@@ -41,7 +41,7 @@ export function nextPlace(db) {
 export const stopFirst = (db, now = Date.now()) => !pressesOf(db).some(p => p.planted && p.stoppedServer && now - p.started < DAY);
 
 let busy = false;
-const within = (p, ms, what) => { let t; return Promise.race([p, new Promise((_, no) => { t = setTimeout(() => no(new Error(what)), ms); t.unref?.(); })]).finally(() => clearTimeout(t)); };
+const within = (p, ms, what) => { let t; return Promise.race([p, new Promise((_, no) => { t = setTimeout(() => no(new Error(what)), ms); })]).finally(() => clearTimeout(t)); };
 // A failed record for a press that could not be driven, so it shows and resets the count instead of leaving nothing.
 function recordFailed(db, { ticket, round, place, stopped, e, t }) {
   const n = (Number(db.kvKeys('press:').at(-1)?.slice(6)) || 0) + 1;
