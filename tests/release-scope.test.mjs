@@ -134,7 +134,7 @@ const afterJobs = wf.slice(wf.indexOf('\njobs:'));
 test('the release workflow runs the scope script before it builds, on the full history and tags', () => {
   const at = s => afterJobs.indexOf(s);
   assert.ok(at('scripts/release-scope.mjs') > 0, 'the scope script runs');
-  for (const later of ['npm version', 'npm pack', 'gh release create'])
+  for (const later of ['npm version', 'npm pack', 'outcome-factory/shipsheet@'])
     assert.ok(at('scripts/release-scope.mjs') < at(later), `the scope script runs before ${later}`);
   assert.match(wf, /fetch-depth: 0/);
   assert.match(wf, /fetch-tags: true/);
