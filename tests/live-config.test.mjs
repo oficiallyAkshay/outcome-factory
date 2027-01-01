@@ -68,7 +68,7 @@ async function write(p, file, text, kept = true) {
 }
 const edit = (p, file, cfg) => write(p, file, JSON.stringify(cfg, null, 2));
 
-const stop = async (p, ...dirs) => { p.kill('SIGTERM'); let giveUp; await Promise.race([p.exited, new Promise(r => { giveUp = setTimeout(r, 5000); })]); clearTimeout(giveUp); p.kill('SIGKILL'); for (const d of dirs) rmSync(d, { recursive: true, force: true }); };
+const stop = async (p, ...dirs) => { p.kill('SIGTERM'); let giveUp; await Promise.race([p.exited, new Promise(r => { giveUp = setTimeout(r, 5000); })]); clearTimeout(giveUp); p.kill('SIGKILL'); await p.exited; p.stdout.destroy(); p.stderr.destroy(); for (const d of dirs) rmSync(d, { recursive: true, force: true }); };
 const restartAlarms = async call => (await call('GET', '/api/stats')).body.alarms.filter(a => a.key.startsWith('engine:restart:')).map(a => a.text).sort();
 // The window's sums (stats, lanes) may come from the front's memory, up to about a second older than the board (header x-sum-stale), so a
 // read just after a reload is read again until it shows the board's state; it fails with the last answer when none does.
