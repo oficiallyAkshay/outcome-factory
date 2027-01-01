@@ -70,7 +70,7 @@ const SUM_ROUTES = /^\/api\/(stats|cells|next|lanes|questions|runs|meters|config
 // up to TICKET_HOLD_MS, and is never behind the newest save of that ticket (or of its outcome) that this front passed on.
 const SUM_HOLD_MS = 10_000, METER_HOLD_MS = 5000, SUM_BEHIND_MS = 2000, TICKET_HOLD_MS = 6000, MAX_HELD_TICKETS = 64, MAX_FENCES = 256, LIST_HOLD_MS = 3000, LIST_HEDGE_MS = 30, LIST_EVERY_MS = 1000, LIST_PING_MS = 30_000, TICKET_WARM_MS = 5 * 60_000, TICKET_RECENT_MS = 30_000, TICKET_IDLE_MS = 2000, WARM_TICKETS_PER_TICK = 8;
 // A sum the window read in the last 5 minutes is kept warm; one it has not read since is left to go cold (a board that no window reads is never worked out).
-const SUM_WARM_MS = 5 * 60_000;
+const SUM_WARM_MS = 5 * 60_000, SAVED_WAIT_MS = 40; // how long the first settings read after a save waits for a reader before it takes the save's own copy
 // A reader thread that is held for longer than the holds above (a board pass on a busy machine, 2.2 to 5 s live at 4 or more jobs, 2026-12-31) leaves a copy
 // older than its hold, and the read then waited for that reader. While the newest ask of a sum has had no answer, the copy is sent up to STALL_HOLD_MS old, marked stale as any copy from memory is.
 const STALL_HOLD_MS = 5 * 60_000;
@@ -265,6 +265,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
     const m = HELD_TICKET.test(key.split('?')[0]) ? heldTickets : HELD_LIST.test(key) ? heldLists : sumKept, max = m === sumKept ? MAX_SUMS : m === heldLists ? MAX_HELD_LISTS : MAX_HELD_TICKETS;
     if (m.get(key)?.at > at) return;
     if (CONFIG_READ.test(key) && at <= configSavedAt) return; // asked before the newest save of the settings: it may not hold it
+    if (CONFIG_READ.test(key)) savedConfig = null;
     m.delete(key); // the newest stored is last, so the oldest goes first
     m.set(key, { at, change, headers: clean(headers), body });
     for (const k of m.keys()) { if (m.size <= max) break; if (k !== key) m.delete(k); }
@@ -390,6 +391,23 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
   };
 
   // Pass the request on to the engine, headers and body as they came, the answer back as it comes (a stream too).
+  // A save of the settings drops the copy of the settings read, so the next read waited for a reader thread, behind a board pass (1.5 s here). The save's own answer holds
+  // the new settings: laid over the copy before it, it is sent while a reader is held (the pauses and runner changes in it are the reader's, and come with its next answer).
+  let savedConfig = null; // the copy made from the save's answer: sent only while every reader is held, else the reader answers (its pauses are the newest)
+  const settingsAfterSave = (a, before) => {
+    const parts = [], at = Date.now();
+    a.on('data', c => parts.push(c));
+    a.on('end', () => {
+      if (sumKept.has('/api/config')) return;
+      try {
+        const saved = JSON.parse(Buffer.concat(parts).toString()), old = JSON.parse(before.body.toString());
+        if (!saved || typeof saved !== 'object' || Array.isArray(saved) || !old || typeof old !== 'object') return;
+        const body = Buffer.from(JSON.stringify({ ...old, ...saved, pauses: old.pauses, runnerChanges: old.runnerChanges }));
+        savedConfig = { at, headers: { ...before.headers, 'content-length': String(body.length) }, body };
+      } catch { /* the reader's answer is the copy */ }
+    });
+  };
+
   const pass = (req, res, { onAnswer } = {}) => {
     const headers = Object.fromEntries(Object.entries(req.headers).filter(([k]) => !HOP.has(k) && k !== 'x-front-at'));
     const check = req.method === 'POST' && CHECK.test(new URL(req.url, 'http://x').pathname);
@@ -525,6 +543,12 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
         // A sum kept in this thread is sent from memory; an older one is asked again of the reader, and a read with none waits for the reader as before.
         if (req.method === 'GET' && owner && !proxied && !req.headers.origin && slots.some(x => x.up) && SUM_ROUTES.test(req.url)) {
           if (sumRead.size < MAX_SUMS || sumRead.has(req.url)) sumRead.set(req.url, Date.now());
+          if (CONFIG_READ.test(req.url) && !sumKept.has(req.url) && savedConfig && Date.now() - savedConfig.at <= STALL_HOLD_MS) { // right after a save: the reader's answer if it comes within 40 ms, else the save's own copy
+            refreshSum(req.url, p);
+            const until = Date.now() + SAVED_WAIT_MS, send = e => { res.writeHead(200, { ...e.headers, 'content-length': e.body.length, 'x-answered-by': 'front', 'x-read-by': 'reader', 'x-sum-stale': '1', ...awayHeaders() }); res.end(e.body); };
+            const look = () => { if (res.destroyed) return; const got = sumKept.get(req.url); if (got) return send(got); if (Date.now() >= until) return send(savedConfig); setTimeout(look, 5); };
+            return void look();
+          }
           const e = sumKept.get(req.url), age = e ? Date.now() - e.at : Infinity;
           const stalled = (unanswered.has(req.url) || readerHeld(p)) && age <= STALL_HOLD_MS; // the reader has not answered the ask for a newer copy, or is held by a pass: this copy is the best there is, also when the window saved after it (the 15 s hold waited 1 s live)
           if (e && (age <= (TIMED_SUM.test(req.url) ? METER_QUIET_MS : QUIET_HOLD_MS) || stalled) && (TIMED_SUM.test(req.url) || e.change >= ownSaved || age <= SUM_BEHIND_MS || stalled) && (!CONFIG_READ.test(req.url) || age <= SUM_BEHIND_MS || stalled)) { // the settings also move with a pause the engine itself begins: a copy is sent only while it is that young, or while the reader is held // a meter moves with the clock, not with a change of the board
@@ -556,7 +580,7 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
           // The engine is away: a save gets the answer at once, so the window can hold it and send it again.
           if (down()) return refuseAway(res, req);
           // A save: passed on; its answer carries the change number, and the helper is woken as the answer passes.
-          return pass(req, res, { onAnswer: a => { if (/^\/api\/config(\/|$)/.test(p)) { configSavedAt = Date.now(); for (const k of [...sumKept.keys()]) if (CONFIG_READ.test(k)) sumKept.delete(k); } const c = Number(a.headers['x-change']); if (c > saved) saved = c; if (owner) { if (c > ownSaved) ownSaved = c; noteSave(p, c); } warmSums(); helper?.postMessage({ type: 'wake' }); } });
+          return pass(req, res, { onAnswer: a => { if (/^\/api\/config(\/|$)/.test(p)) { configSavedAt = Date.now(); const before = sumKept.get('/api/config'); for (const k of [...sumKept.keys()]) if (CONFIG_READ.test(k)) sumKept.delete(k); if (p === '/api/config' && a.statusCode === 200 && before) settingsAfterSave(a, before); } const c = Number(a.headers['x-change']); if (c > saved) saved = c; if (owner) { if (c > ownSaved) ownSaved = c; noteSave(p, c); } warmSums(); helper?.postMessage({ type: 'wake' }); } });
         }
       }
       if (p.startsWith('/api/') && down()) return refuseAway(res, req);

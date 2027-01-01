@@ -6,7 +6,7 @@
 // its yardstick, so a slow CI Mac does not fail it by itself.
 import { spawn, fork } from 'node:child_process';
 import { trialGuard, trialFile } from '../../src/trial.mjs';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -123,7 +123,8 @@ async function runOnce() {
   const { db: made, cards, running } = board(path);
   made.close();
   const built = Date.now() - began;
-  const child = track(spawn(process.execPath, ['--disable-warning=ExperimentalWarning', ENGINE], { env: { ...process.env, OF_REPLAY_ENGINE: path, OF_REPLAY_JOBS: String(JOBS), OF_REPLAY_SLOW_TRACKER: '3000', OF_REPLAY_SOCKET: join(dir, 'engine.sock') }, stdio: ['ignore', 'inherit', 'inherit', 'ipc'] }));
+  writeFileSync(join(dir, 'config.json'), JSON.stringify({ paused: false }));
+  const child = track(spawn(process.execPath, ['--disable-warning=ExperimentalWarning', ENGINE], { env: { ...process.env, OF_REPLAY_ENGINE: path, OF_REPLAY_JOBS: String(JOBS), OF_REPLAY_SLOW_TRACKER: '3000', OF_REPLAY_SOCKET: join(dir, 'engine.sock'), OF_REPLAY_CONFIG: join(dir, 'config.json') }, stdio: ['ignore', 'inherit', 'inherit', 'ipc'] }));
   child.on('error', () => {});
   const job = open(path, { log: () => {} });
   const timers = [];

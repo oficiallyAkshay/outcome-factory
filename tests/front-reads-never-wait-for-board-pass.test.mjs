@@ -3,7 +3,7 @@
 // Was: the why of a ticket was never held and waited for a reader thread (0 of 2 within 100 ms live, 2026-12-31); a sum behind the front's newest save, and every read of a ticket, waited for a reader thread (stats median 2.2 s live).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer, request } from 'node:http';
@@ -44,6 +44,35 @@ test('a slow board pass in progress delays none of the ten reads, also right aft
       const a = await call(fro, path);
       assert.equal(a.status, 200, path);
       assert.ok(a.ms < 100, `${path} waited ${a.ms.toFixed(0)} ms behind a board pass`);
+    }
+  } finally {
+    const closed = new Promise(ok => front.close(ok)); wrapped.close(); api.close(); front.closeAllConnections?.(); wrapped.closeAllConnections?.(); await closed; db.close(); rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// Was: a save of the settings dropped the copy of GET config, so the next read waited for a reader thread behind the pass (1.5 s here; 456 to 3,485 ms live at 0 to 3 jobs).
+test('GET stats and GET config answer within 100 ms right after a save of the settings, while a board pass holds every reader', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-pass-cfg-')), socket = join(dir, 'e.sock'), file = join(dir, 'board.db'), configFile = join(dir, 'config.json');
+  writeFileSync(configFile, JSON.stringify({ paused: false }));
+  const db = open(file), api = createApi(db, { token: TOKEN, lanes: [{ id: 'main', catchAll: true, slots: 8 }], slots: 8, configFile });
+  const wrapped = createServer((req, res) => api.emit('request', req, res));
+  await new Promise(ok => wrapped.listen(socket, ok));
+  const front = createFront({ socket, token: TOKEN, db: file, everyMs: 20, minGapMs: 0, slowGapMs: 0, sampleMs: 0, probeMs: 60_000, readMs: 3000, log: () => {} });
+  await new Promise(ok => front.listen(0, '127.0.0.1', ok));
+  front.start();
+  for (let i = 0; i < 100 && front.readersUp() < 4; i++) await wait(50);
+  const fro = { port: front.address().port };
+  try {
+    for (const path of ['/api/stats', '/api/config']) assert.equal((await call(fro, path)).status, 200, path);
+    assert.equal((await call(fro, '/api/config', 'POST', { paused: true, by: 'tester', why: 'a test' })).status, 200);
+    for (let i = 0; i < 4; i++) front.holdReader(i, 1500);
+    await wait(30);
+    for (const path of ['/api/stats', '/api/config']) {
+      const a = await call(fro, path);
+      assert.equal(a.status, 200, path);
+      assert.ok(a.ms < 100, `${path} waited ${a.ms.toFixed(0)} ms behind a board pass`);
+      assert.notEqual(a.headers['x-read-by'], 'engine', path);
+      if (path === '/api/config') assert.equal(JSON.parse(a.body).paused, true, 'the answer holds the save');
     }
   } finally {
     const closed = new Promise(ok => front.close(ok)); wrapped.close(); api.close(); front.closeAllConnections?.(); wrapped.closeAllConnections?.(); await closed; db.close(); rmSync(dir, { recursive: true, force: true });
