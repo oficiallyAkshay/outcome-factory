@@ -19,7 +19,9 @@ function changedFiles() {
 }
 
 // The Shipsheet version the gate pins (the full commit in gate.yml). The push check runs that same version, so it refuses what the gate refuses.
-export const shipsheetPin = (gate = readFileSync(new URL('../.github/workflows/gate.yml', import.meta.url), 'utf8')) => /outcome-factory\/shipsheet@([0-9a-f]{40})/.exec(gate)?.[1] ?? null;
+export const shipsheetPin = (gate = null) => {
+  try { return /outcome-factory\/shipsheet@([0-9a-f]{40})/.exec(gate ?? readFileSync(new URL('../.github/workflows/gate.yml', import.meta.url), 'utf8'))?.[1] ?? null; } catch { return null; } // a tree with no gate file (the push check's test tree) has no pin
+};
 
 // A copy of Shipsheet at a commit, kept in the temp folder (fetched once per commit). Returns its folder, or null when the fetch fails.
 export function shipsheetDir(pin, cache = join(tmpdir(), 'of-shipsheet')) {
