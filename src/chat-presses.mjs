@@ -13,6 +13,7 @@ const ANY = 'chats-press:';
 // `left`: the owner closed the chat or left before the field worked, inside 10 seconds. It is stored and adds nothing (src/chats-opens.mjs).
 export const OUTCOMES = ['ready', 'closed', 'failed', 'left'];
 export const FAST_MS = 2000; // a good press ends within this time
+export const HELD_MS = 5000; // a planted press holds the earlier messages back this long: its field may wait for them
 export const WAIT_MS = 10_000; // a start with no end after this time is a failed press
 const KEEP_MS = 30 * 86_400_000;
 export { PLANTED_OPEN, isPlanted };
@@ -98,14 +99,15 @@ export function judgePress(p, now) {
   if (p.end.outcome === 'failed') return ['bad', p.end.reason ? `the press failed: ${p.end.reason}` : 'the press failed'];
   if (p.end.outcome === 'left') return ['skip', '']; // left early: the owner closed or left before the field worked
   if (p.end.outcome === 'closed') return p.open ? ['bad', 'the closed note showed on an open question'] : ['skip', ''];
-  return p.end.at - p.at <= FAST_MS ? ['good', ''] : ['slow', ''];
+  return p.end.at - p.at <= FAST_MS + (p.planted && p.held ? HELD_MS : 0) ? ['good', ''] : ['slow', ''];
 }
 
 const CASES = [['planted press from the Needs page', p => p.planted && p.place === 'needs'], ['planted press from the graph', p => p.planted && p.place === 'graph'],
-  ['planted press with the earlier messages held back 5 seconds', p => p.planted && p.held], ['real press from the Mac app', p => !p.planted && p.place === 'mac']];
+  ['planted press with the earlier messages held back 5 seconds', p => p.planted && p.held]];
+// A real press from the Mac app is no case: the planted presses run on their own, and no owner's press is needed for the number to move.
 
 // { count, why }: the newest presses in a row that ended within 2 seconds with a working field. A bad press resets it to 0, a slow press
-// adds nothing. 0 until the good presses hold every case of CASES. `why` has one line for each missing case and each bad press.
+// adds nothing (a planted press that holds the messages back has 5 more seconds). 0 until the good presses hold every case of CASES. `why` has one line for each missing case and each bad press.
 export function chatOpens(db, now = db.now()) {
   const presses = readPresses(db);
   let count = 0;

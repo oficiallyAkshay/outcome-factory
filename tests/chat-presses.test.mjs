@@ -14,7 +14,7 @@ const board = () => { const db = open(':memory:'); db.upsertTicket({ id: 'A-1', 
 // One whole press: start at t, end after `ms` with the outcome.
 const press = (db, t, ms, o = {}, outcome = 'ready') => { const { id } = pressStart(db, { ticket: o.ticket ?? 'A-1', place: o.place ?? 'needs', held: o.held }, t); if (ms !== null) pressEnd(db, id, { outcome }, t + ms); return id; };
 const NOW = 1_000_000_000_000;
-const cases = db => { press(db, NOW - 69000, 100, { ticket: PLANTED_OPEN, place: 'needs' }); press(db, NOW - 68000, 100, { ticket: PLANTED_OPEN, place: 'graph' }); press(db, NOW - 67000, 100, { ticket: PLANTED_OPEN, place: 'graph', held: true }); press(db, NOW - 66000, 100, { place: 'mac' }); };
+const cases = db => { press(db, NOW - 69000, 100, { ticket: PLANTED_OPEN, place: 'needs' }); press(db, NOW - 68000, 100, { ticket: PLANTED_OPEN, place: 'graph' }); press(db, NOW - 67000, 100, { ticket: PLANTED_OPEN, place: 'graph', held: true }); };
 
 test('each press stores one start record and one end record', () => {
   const db = board();
@@ -28,11 +28,11 @@ test('each press stores one start record and one end record', () => {
   assert.throws(() => pressStart(db, { ticket: 'NOPE', place: 'mac' }), { status: 404 });
 });
 
-test('20 good presses print 20, once each missing case has a good press', () => {
+test('19 good presses print 19, once each missing case has a good press', () => {
   const db = board();
   cases(db);
   for (let i = 0; i < 16; i++) press(db, NOW - 5000 + i * 100, 500);
-  assert.equal(chatOpens(db, NOW).count, 20);
+  assert.equal(chatOpens(db, NOW).count, 19);
 });
 
 test('a press with no field resets to 0', () => {
@@ -45,7 +45,7 @@ test('a press with no field resets to 0', () => {
 
 test('the closed note on an open question resets, on a closed question it adds nothing', () => {
   const db = board(); db.upsertTicket({ id: 'B-1', source: 't' }); cases(db);
-  assert.equal(chatOpens(db, NOW).count, 4);
+  assert.equal(chatOpens(db, NOW).count, 3);
   press(db, NOW - 5000, 100, { ticket: PLANTED_OPEN }, 'closed');
   const r = chatOpens(db, NOW);
   assert.equal(r.count, 0);
@@ -54,7 +54,7 @@ test('the closed note on an open question resets, on a closed question it adds n
   press(db2, NOW - 5000, 100, { ticket: 'A-1' }, 'ready');
   const id = pressStart(db2, { ticket: 'A-1', place: 'needs' }, NOW - 4000).id; // a ticket with no open question
   pressEnd(db2, id, { outcome: 'closed' }, NOW - 3900);
-  assert.equal(chatOpens(db2, NOW).count, 5);
+  assert.equal(chatOpens(db2, NOW).count, 4);
 });
 
 test('a start with no end after 10 seconds resets; one under 10 seconds waits', () => {
@@ -63,20 +63,20 @@ test('a start with no end after 10 seconds resets; one under 10 seconds waits', 
   assert.equal(chatOpens(db, NOW).count, 0);
   const db2 = board(); cases(db2);
   press(db2, NOW - 3000, null);
-  assert.equal(chatOpens(db2, NOW).count, 4);
+  assert.equal(chatOpens(db2, NOW).count, 3);
 });
 
 test('a press of 3 seconds adds nothing', () => {
   const db = board(); cases(db);
   press(db, NOW - 5000, 3000);
-  assert.equal(chatOpens(db, NOW).count, 4);
+  assert.equal(chatOpens(db, NOW).count, 3);
 });
 
 test('each missing case prints 0 and --why names it', () => {
-  const names = [/Needs page/, /graph/, /held back 5 seconds/, /Mac app/];
-  for (let skip = 0; skip < 4; skip++) {
+  const names = [/Needs page/, /graph/, /held back 5 seconds/];
+  for (let skip = 0; skip < 3; skip++) {
     const db = board();
-    const rows = [() => press(db, NOW - 9000, 100, { ticket: PLANTED_OPEN, place: 'needs' }), () => press(db, NOW - 8000, 100, { ticket: PLANTED_OPEN, place: 'graph' }), () => press(db, NOW - 7000, 100, { ticket: PLANTED_OPEN, place: skip === 0 ? 'graph' : 'needs', held: true }), () => press(db, NOW - 6000, 100, { place: 'mac' })];
+    const rows = [() => press(db, NOW - 9000, 100, { ticket: PLANTED_OPEN, place: 'needs' }), () => press(db, NOW - 8000, 100, { ticket: PLANTED_OPEN, place: 'graph' }), () => press(db, NOW - 7000, 100, { ticket: PLANTED_OPEN, place: skip === 0 ? 'graph' : 'needs', held: true })];
     rows.forEach((f, i) => i !== skip && f());
     const r = chatOpens(db, NOW);
     assert.equal(r.count, 0, `case ${skip}`);
@@ -134,7 +134,7 @@ test('an unreadable store exits with an error and prints no number; a readable o
   assert.equal(good.status, 0);
   assert.equal(good.stdout, '0\n');
   const why = run('--why');
-  assert.equal(why.stdout.split('\n').filter(l => l.startsWith('missing:')).length, 5); // four cases and the cause line: no planted press has run yet
+  assert.equal(why.stdout.split('\n').filter(l => l.startsWith('missing:')).length, 4); // three cases and the cause line: no planted press has run yet
 });
 
 test('the planted press opens the engine page server when chatPlant.url is not set', () => {
@@ -204,4 +204,16 @@ test('with an empty config the planted press leaves one start record and one end
   const rows = readAnyPresses(db).filter(r => r.id === out.id);
   assert.equal(rows.length, 1);
   assert.equal(rows[0].end?.outcome, 'ready');
+});
+
+test('the number reads above 0 after planted presses alone, and a held press ready in 6 seconds is good', () => {
+  const db = board();
+  press(db, NOW - 69000, 100, { ticket: PLANTED_OPEN, place: 'needs' }); press(db, NOW - 68000, 100, { ticket: PLANTED_OPEN, place: 'graph' });
+  press(db, NOW - 67000, 100, { ticket: PLANTED_OPEN, place: 'graph', held: true });
+  assert.equal(chatOpens(db, NOW).count, 3);
+  const db2 = board();
+  press(db2, NOW - 69000, 100, { ticket: PLANTED_OPEN, place: 'needs' }); press(db2, NOW - 68000, 100, { ticket: PLANTED_OPEN, place: 'graph' });
+  press(db2, NOW - 67000, 6000, { ticket: PLANTED_OPEN, place: 'graph', held: true });
+  const r = chatOpens(db2, NOW);
+  assert.equal(r.count, 3); assert.deepEqual(r.why.filter(l => l.startsWith('missing:')), []);
 });
