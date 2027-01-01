@@ -132,7 +132,7 @@ export async function serveCopy(file, lanes) {
   return { db, srv, base, close: async () => { await new Promise(r => srv.close(r)); try { db.close(); } catch { /* the server closed it */ } } };
 }
 
-export async function runChangesTrial({ guard, dbFile, lanes = [{ id: 'main', catchAll: true, slots: 1 }], steps = STEPS, serve = serveCopy, switchOn = true, wait, now = Date.now }) {
+export async function runChangesTrial({ guard, dbFile, lanes = [{ id: 'main', catchAll: true, slots: 1 }], steps = STEPS, serve = serveCopy, switchOn = true, wait, lockTries = 5, lockWaitMs = 500, now = Date.now }) {
   const { checks, mismatches, log, tickets, locked } = await withCopy(dbFile, async copy => {
     const s = await serve(copy, lanes), full = () => readAll(s.base), log = [];
     let checks = 0, mismatches = 0, w = null, locked = false;
@@ -140,7 +140,13 @@ export async function runChangesTrial({ guard, dbFile, lanes = [{ id: 'main', ca
       w = await openWindow(s.base, full);
       for (const [name, change] of steps) {
         const sent = w.ticketMessages, reads = w.rereads;
-        try { await change(s); } catch (e) { log.push({ step: name, error: String(e?.message ?? e) }); checks++; mismatches++; if (isLock(e)) locked = true; continue; }
+        // A lock is a held write, gone in moments: the step is tried again (bounded); one that stays is a skipped step, never a mismatch.
+        let failed = null;
+        for (let t = 0; t < lockTries; t++) {
+          try { await change(s); failed = null; break; } catch (e) { failed = e; if (!isLock(e)) break; await sleep(lockWaitMs); }
+        }
+        if (failed && isLock(failed)) { locked = true; log.push({ step: name, lock: true, error: String(failed?.message ?? failed) }); continue; }
+        if (failed) { log.push({ step: name, error: String(failed?.message ?? failed) }); checks++; mismatches++; continue; }
         const d = await differences(w, full, wait);
         checks++; mismatches += d;
         log.push({ step: name, differences: d, sent: w.ticketMessages - sent, reads: w.rereads - reads });
@@ -149,7 +155,7 @@ export async function runChangesTrial({ guard, dbFile, lanes = [{ id: 'main', ca
     return { checks, mismatches, log, tickets: w.held.size, locked };
   });
   const record = guard.record('changes', { checks, mismatches, tickets, steps: log, at: now(), ...(locked && { lock: true }) });
-  guard.reading('changes', { ok: mismatches === 0 && checks > 0, detail: `${mismatches} difference(s) between the held board and a full read` });
+  if (checks > 0 || !locked) guard.reading('changes', { ok: mismatches === 0 && checks > 0, detail: `${mismatches} difference(s) between the held board and a full read` });
   let on = false;
   if (switchOn && record.result === 'passed') { guard.turnOn('changes'); on = true; }
   return { record, on };

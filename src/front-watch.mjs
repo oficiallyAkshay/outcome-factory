@@ -90,7 +90,7 @@ export function keepReading({ guard, alarm, clear = () => {}, log = () => {}, ju
     return false;
   }
   // One difference switches the reader off at once: the window's reads go to the engine in full until a newer trial passes.
-  try { guard.differ?.('reader'); } catch { /* the file cannot be written: the front still drops its kept list */ }
+  try { guard.differ?.('reader', r.detail); } catch { /* the file cannot be written: the front still drops its kept list */ }
   alarm({ key: 'trial:reader', text: `the reader is off after a difference from a full read, and the engine answers the window's reads: ${r.detail}` });
   return true;
 }
