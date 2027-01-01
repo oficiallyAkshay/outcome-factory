@@ -78,6 +78,7 @@ import { nextCheckOf, listReads, proofWaits } from './proof-schedule.mjs';
 import { lockOn, ticketsUnder } from './proof-look.mjs';
 import { removeLineProof } from './proof-remove.mjs';
 import { trialProof } from './proof-trial.mjs';
+import { isLock } from './trial.mjs';
 import { picksOf, pickKey } from './proof-pick.mjs';
 import { checkPlan, checkNow, readPress, codeRead } from './proof-read.mjs';
 import { syncCheckouts } from './repo-sync.mjs';
@@ -294,7 +295,7 @@ export function createWatcher(db, { view = rows => rows, label = () => null, max
       if (d) changes.fault?.(new Error(detail));
     } catch (e) { log(`the check of the held rows failed: ${e?.message ?? e}`); }
   }
-  const busy = e => /database is locked|SQLITE_BUSY/i.test(`${e?.code ?? ''} ${e?.message ?? e}`);
+  const busy = isLock;
   let catchup = null, scheduled = false, gated = false;
   const schedule = () => {
     if (scheduled) return;
