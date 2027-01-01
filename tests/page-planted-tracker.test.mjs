@@ -59,3 +59,18 @@ test('a planted press with the page server stopped starts it and ends loaded wit
   const p = pressesOf(db).at(-1);
   assert.deepEqual([r.stopped, p.stoppedServer, p.result, p.ms <= 10_000], [true, true, 'loaded', true]);
 });
+
+test('the hourly entry opens a kept page from each place when the handle does not know the tracker and no press-test ticket exists', async () => {
+  const db = open(':memory:');
+  db.setTracker('linear');
+  db.tracker = () => null; // a handle that cannot name the tracker the write check enforces
+  assert.equal(db.ticket('press-test'), undefined);
+  const { periodic } = await import('../src/intake.mjs');
+  const { plantedTask } = await import('../src/page-planted.mjs');
+  let t = 1_000_000;
+  const due = periodic({ press: plantedTask(async () => { await plantedPress(db, { drive: drive(db), now: () => t }); return true; }) }, { now: () => t, db });
+  for (let i = 0; i < 4; i++) { t += i === 0 ? 5 * 60_000 : 3600_000; await due(); await new Promise(r => setTimeout(r, 20)); }
+  assert.deepEqual(pressesOf(db).slice(0, 3).map(p => [p.place, p.result]), PLACES.map(p => [p, 'loaded']));
+  assert.equal(pressReport(db, t).testFaults.length, 0);
+  assert.equal(db.ticket('press-test').source, 'linear');
+});
