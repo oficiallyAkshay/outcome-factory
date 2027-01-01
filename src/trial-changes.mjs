@@ -11,6 +11,7 @@ import { promisify } from 'node:util';
 import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { sleep } from './time.mjs';
+import { isLock } from './trial.mjs';
 import { alive } from './proc-start.mjs';
 
 const PAGE = 1000; // the most tickets one read of the list gives
@@ -132,22 +133,22 @@ export async function serveCopy(file, lanes) {
 }
 
 export async function runChangesTrial({ guard, dbFile, lanes = [{ id: 'main', catchAll: true, slots: 1 }], steps = STEPS, serve = serveCopy, switchOn = true, wait, now = Date.now }) {
-  const { checks, mismatches, log, tickets } = await withCopy(dbFile, async copy => {
+  const { checks, mismatches, log, tickets, locked } = await withCopy(dbFile, async copy => {
     const s = await serve(copy, lanes), full = () => readAll(s.base), log = [];
-    let checks = 0, mismatches = 0, w = null;
+    let checks = 0, mismatches = 0, w = null, locked = false;
     try {
       w = await openWindow(s.base, full);
       for (const [name, change] of steps) {
         const sent = w.ticketMessages, reads = w.rereads;
-        try { await change(s); } catch (e) { log.push({ step: name, error: String(e?.message ?? e) }); checks++; mismatches++; continue; }
+        try { await change(s); } catch (e) { log.push({ step: name, error: String(e?.message ?? e) }); checks++; mismatches++; if (isLock(e)) locked = true; continue; }
         const d = await differences(w, full, wait);
         checks++; mismatches += d;
         log.push({ step: name, differences: d, sent: w.ticketMessages - sent, reads: w.rereads - reads });
       }
     } finally { w?.close(); await s.close(); }
-    return { checks, mismatches, log, tickets: w.held.size };
+    return { checks, mismatches, log, tickets: w.held.size, locked };
   });
-  const record = guard.record('changes', { checks, mismatches, tickets, steps: log, at: now() });
+  const record = guard.record('changes', { checks, mismatches, tickets, steps: log, at: now(), ...(locked && { lock: true }) });
   guard.reading('changes', { ok: mismatches === 0 && checks > 0, detail: `${mismatches} difference(s) between the held board and a full read` });
   let on = false;
   if (switchOn && record.result === 'passed') { guard.turnOn('changes'); on = true; }

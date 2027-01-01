@@ -94,3 +94,14 @@ export function keepReading({ guard, alarm, clear = () => {}, log = () => {}, ju
   alarm({ key: 'trial:reader', text: `the reader is off after a difference from a full read, and the engine answers the window's reads: ${r.detail}` });
   return true;
 }
+
+// A trial a database lock failed is tried again once its short rest is over, never a day later: the change comes back by itself within minutes and
+// its alarm ends. Single flight; gives the change it switched on, or null. `trials` maps a change to its quick trial.
+export async function retryLocked({ guard, trials, clear = () => {} }) {
+  for (const [c, quick] of Object.entries(trials)) {
+    const e = guard.entry(c);
+    if (!e.record?.lock || e.override === 'off' || guard.active(c) || guard.rests(c)) continue;
+    try { if (await guard.revive(c, quick) === 'new') { clear(`trial:${c}`); return c; } } catch { /* the next look tries again */ }
+  }
+  return null;
+}

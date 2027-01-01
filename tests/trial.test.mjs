@@ -243,3 +243,27 @@ test('an owner off is never revived', async () => {
   g.record('changes', pass); g.override('changes', 'off');
   assert.equal(await g.revive('changes', async () => { throw new Error('must not run'); }), 'old');
 });
+
+test('a trial a database lock failed rests two minutes, not a day, and then switches the change on', async () => {
+  const { mkdtempSync } = await import('node:fs'), { tmpdir } = await import('node:os'), { join } = await import('node:path');
+  const { retryLocked } = await import('../src/front-watch.mjs');
+  let t = 1_000_000;
+  const file = join(mkdtempSync(join(tmpdir(), 'lockrest-')), 'trial.json');
+  const g = trialGuard({ file, now: () => t });
+  g.register();
+  assert.equal(await g.revive('changes', async () => { throw new Error('SQLITE_BUSY: database is locked'); }), 'old');
+  assert.equal(g.entry('changes').override, null);
+  assert.equal(g.rests('changes'), true);
+  t += 60_000;
+  assert.equal(await retryLocked({ guard: g, trials: { changes: async () => ({ checks: 4, mismatches: 0 }) } }), null, 'still resting');
+  t += 120_000;
+  const cleared = [];
+  assert.equal(await retryLocked({ guard: g, trials: { changes: async () => ({ checks: 4, mismatches: 0 }) }, clear: k => cleared.push(k) }), 'changes');
+  assert.equal(g.active('changes'), true);
+  assert.deepEqual(cleared, ['trial:changes']);
+  // a real failure still rests a day
+  const h = trialGuard({ file: join(mkdtempSync(join(tmpdir(), 'lockrest-')), 'trial.json'), now: () => t });
+  await h.revive('changes', async () => ({ checks: 4, mismatches: 1 }));
+  t += 600_000;
+  assert.equal(h.rests('changes'), true);
+});
