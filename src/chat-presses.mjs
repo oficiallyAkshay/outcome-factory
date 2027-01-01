@@ -100,11 +100,12 @@ export function readPresses(db) {
 // One press: 'good' (ready within FAST_MS), 'slow' (ready, later: adds nothing), 'bad' (no field, the closed note on an open question,
 // or no end after WAIT_MS), 'wait' (no end yet, still inside WAIT_MS) or 'skip' (the closed note on a question that is closed).
 export function judgePress(p, now) {
-  if (!p.end) return now - p.at > WAIT_MS ? ['bad', 'no end within 10 seconds'] : ['wait', ''];
-  if (p.end.outcome === 'failed') return ['bad', p.end.reason ? `the press failed: ${p.end.reason}` : 'the press failed'];
+  if (!p.end) return now - p.at > WAIT_MS ? ['bad', 'no end within 10 seconds', 'a start with no end record after 10 seconds'] : ['wait', ''];
+  if (p.end.outcome === 'failed') return ['bad', p.end.reason ? `the press failed: ${p.end.reason}` : 'the press failed', 'a press with no working field'];
   if (p.end.outcome === 'left') return ['skip', '']; // left early: the owner closed or left before the field worked
-  if (p.end.outcome === 'closed') return p.open ? ['bad', 'the closed note showed on an open question'] : ['skip', ''];
-  return p.end.at - p.at <= FAST_MS + (p.planted && p.held ? HELD_MS : 0) ? ['good', ''] : ['slow', ''];
+  if (p.end.outcome === 'closed') return p.open ? ['bad', 'the closed note showed on an open question', 'the closed note on an open question'] : ['skip', ''];
+  const limit = FAST_MS + (p.planted && p.held ? HELD_MS : 0);
+  return p.end.at - p.at <= limit ? ['good', ''] : ['slow', `ended in ${p.end.at - p.at} ms, over the limit of ${limit} ms`];
 }
 
 const CASES = [['planted press from the Needs page', p => p.planted && p.place === 'needs'], ['planted press from the graph', p => p.planted && p.place === 'graph'],
@@ -117,9 +118,12 @@ export function chatOpens(db, now = db.now()) {
   const presses = readPresses(db);
   let count = 0;
   const why = [], good = [];
+  let last = null, slow = null;
+  const record = p => `press ${p.id} at ${new Date(p.at).toISOString()} on ${p.ticket} from ${p.place}${p.planted ? ' (planted)' : ''}`;
   for (const p of presses) {
-    const [verdict, reason] = judgePress(p, now);
-    if (verdict === 'bad') { count = 0; why.push(`${new Date(p.at).toISOString()} ${p.ticket} ${p.place}${p.planted ? ' planted' : ''}: ${reason}`); }
+    const [verdict, reason, rule] = judgePress(p, now);
+    if (verdict === 'slow') slow = { p, reason }; else if (verdict === 'good') slow = null;
+    if (verdict === 'bad') { count = 0; last = { rule, record: `${record(p)}: ${reason}` }; why.push(`${new Date(p.at).toISOString()} ${p.ticket} ${p.place}${p.planted ? ' planted' : ''}: ${reason}`); }
     else if (verdict === 'good') { count++; good.push(p); }
   }
   // A planted press that failed for want of a browser: one line of its own, with the newest cause.
@@ -130,6 +134,9 @@ export function chatOpens(db, now = db.now()) {
   if (!planted.length) why.unshift('missing: no planted press has run yet: the hourly chatPlant job starts 90 seconds after the engine starts, so check the engine log for "planted chat press"');
   const silent = planted.filter(p => p.end?.outcome === 'failed' && /ERR_CONNECTION|ECONNREFUSED|net::ERR|Navigation timeout|chatPlant\.url is not set/.test(p.end.reason ?? '')).pop();
   if (silent) why.unshift(`missing: the app did not answer the press: ${silent.end.reason}`);
+  // The rule that last set the count back to 0, with the press behind it; and the slow press after it that keeps the count from rising.
+  if (last) why.unshift(`last reset: ${last.rule}: ${last.record}`);
+  if (slow) why.unshift(`the newest press that did not count was slow, so the count cannot rise: ${record(slow.p)}: ${slow.reason}`);
   const missing = CASES.filter(([, f]) => !good.some(f)).map(([name]) => `missing: no ${name}`);
-  return { count: missing.length ? 0 : count, why: [...missing, ...why] };
+  return { count: missing.length ? 0 : count, why: [...missing, ...why], last };
 }
