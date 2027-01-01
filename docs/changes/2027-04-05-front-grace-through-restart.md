@@ -1,1 +1,1 @@
-The front process stays up for 6 seconds after its engine ends or restarts and answers the window's reads from its held copies; the next front waits up to 8.5 seconds for the port and the old one ends as soon as an engine answers again.
+The front process stays up for 6 seconds after its engine dies, or stops under a supervisor that restarts it, and answers the window's reads from its held copies; the next front waits up to 8.5 seconds for the port and the old one ends as soon as an engine answers again.
