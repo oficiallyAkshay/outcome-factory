@@ -35,6 +35,7 @@ import { readLineWork } from './line-proof.mjs';
 import { fileUnreadFix, clearUnread, stayReason, BOARD_CAUSE, MACHINE_CODES } from './proof-unread.mjs';
 import { clock } from './time.mjs';
 import { settlePresses, runPress } from './check-presses.mjs';
+import { keepWaits, askWaits, saveModel } from './waiting.mjs';
 
 export const PROOF_JOB = 'proof-check';
 export const PROOF_INDEX = 'index/proof-check.md';
@@ -69,6 +70,7 @@ export function skipCheck(db, d, why = PAUSED) {
     }
     checkEnded(db, d.outcome);
   });
+  keepWaits(db, d.outcome);
 }
 
 // The lines an open owner question on the outcome is about (its `watch` list): their proofs wait for his answer.
@@ -124,7 +126,7 @@ export async function codeRead(p, { run, sync, ctx }) {
 
 // The due step: proofsDue, then each typed proof is read here by code (byCode). Each is moved from `proofs` (what the read step gets)
 // to `coded` with its check-in: a value, or an unread one with the reason. Only judged-text stays for the read step.
-export async function readDue(db, ticket, { run, sync = syncCheckouts, ctx, codeOnly = false } = {}) {
+export async function readDue(db, ticket, { run, sync = syncCheckouts, ctx, codeOnly = false, repoInfo } = {}) {
   // The board reader of a line's own proof (src/line-proof.mjs) reads this store; a reader the caller gives wins.
   ctx = { boardQuery: q => readLineWork(db, q), ...ctx };
   const due = proofsDue(db, ticket), coded = [], rest = [], skipped = [], prints = {}, d0 = pending(db, ticket.id), manual = d0?.manual === true;
@@ -150,7 +152,9 @@ export async function readDue(db, ticket, { run, sync = syncCheckouts, ctx, code
     if (stays) c.reason = `the line stays without a selector (${stays}); it waits for the conversion`;
     coded.push({ ...p, checkIn: { ...c, made: db.now() } });
   }
-  return { ...due, proofs: rest, coded, skipped, prints, stronger: rest.some(p => p.source?.type === 'judged-text') };
+  // The agent that reads the rest is also asked what the lines wait on, when that is due (src/waiting.mjs askWaits); a manual check and a live one are not.
+  const waits = manual || due.live ? null : askWaits(db, ticket, { repoInfo });
+  return { ...due, proofs: rest, coded, skipped, prints, stronger: rest.some(p => p.source?.type === 'judged-text'), ...(waits ? { waits } : {}) };
 }
 
 const sent = (db, ticket, run) => db.entries(ticket, 'instruction').filter(x => x.key.startsWith(`redo:${run}:`)).length;
@@ -214,6 +218,9 @@ export async function countProofs(db, run, ticket, outputs, adapters = {}, rules
   }
   checkEnded(db, id);
   settlePresses(db, id);
+  // What the outcome's lines wait on is written on every check: the agent's answer when this run asked for it, then code's rows (src/waiting.mjs).
+  if (run && due.waits) saveModel(db, ticket, outputs.read, due.waits, { repoInfo: rules.repoInfo });
+  keepWaits(db, id, { repoInfo: rules.repoInfo });
   // An extra reading files nothing, but a wake read does: it is the read the merge asked for, so a real red after a merge reaches why.
   // So does a read for a named time (src/proof-schedule.mjs namedDue): a not-yet wake or an until date that passed.
   return { checked: [...got.keys()], met, ...(rules.repos?.length ? { repos: rules.repos } : {}), red: quiet || manual ? [] : [...carry, ...redOf(db, id, new Map([...got].filter(([n]) => !older.has(n) && (!extra.includes(n) || wake.includes(n) || named.includes(n)))))] };
@@ -342,9 +349,10 @@ async function readCoded(db, d, ticket, { sync, adapters, rules, quiet, ctx }) {
   const coded = all.filter(n => byCode({ source: lines.find(l => l.line === n).proof.source })), rest = all.filter(n => !coded.includes(n));
   narrowCheck(db, d, coded, { ...(quiet ? { quiet } : {}) });
   try {
-    const due = await readDue(db, ticket, { sync, ctx: ctx ?? readContext(adapters), codeOnly: true });
+    const due = await readDue(db, ticket, { sync, ctx: ctx ?? readContext(adapters), codeOnly: true, repoInfo: rules.repoInfo });
     const got = await countProofs(db, null, ticket, { due: { ...due, proofs: [] } }, adapters, rules);
-    if (rest.length || got.red.length) narrowCheck(db, d, rest, { ...(got.red.length ? { carry: got.red } : {}) });
+    // The rest stays pending for a run; so does a check whose waits the agent is asked for (no proof is left to read then).
+    if (rest.length || got.red.length || due.waits) narrowCheck(db, d, rest, { ...(got.red.length ? { carry: got.red } : {}) });
   } catch (e) {
     checkFailed(db, d);
     throw e;

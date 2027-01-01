@@ -49,10 +49,10 @@ test('a pressed code read of a proof already due starts at once while the engine
   await until(() => pressesOf(w.db).every(p => p.end));
   assert.deepEqual(pressesOf(w.db)[0].end.kind, 'value');
   assert.deepEqual(w.db.checkIns('G', 1).map(c => [c.value, c.manual]), [[42, undefined]], 'stored as the scheduled read');
-  assert.deepEqual(dueProofs(w.db), [], 'the scheduled check does not hold it again');
+  assert.deepEqual(dueProofs(w.db).map(d => d.lines), [[]], 'the scheduled check does not hold it again: only what the line waits on is left for a run');
   await w.ctl.tick(); await w.ctl.settle();
   assert.equal(w.db.checkIns('G', 1).length, 1, 'read once');
-  assert.equal(w.checks('G').length, 0);
+  assert.equal(w.checks('G').length, 1, 'the one run asks only what the line waits on');
 });
 
 test('at most 4 pressed reads run at once; a fifth says it waits for a free place and starts when one ends', async () => {

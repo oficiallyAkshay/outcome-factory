@@ -1,5 +1,5 @@
-// What each proof line that is not met waits on (src/waiting.mjs): one side run of the job `waiting` asks for an outcome, code checks
-// and keeps the rows, and GET /api/waiting serves the kept answers.
+// What each proof line that is not met waits on (src/waiting.mjs): the proof check writes the rows on every check, code's rows from
+// what code knows and the agent's rows from its answer when it is asked, and GET /api/waiting serves them.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
@@ -7,34 +7,42 @@ import { createController } from '../src/controller.mjs';
 import { builtins } from '../src/steps.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 import { parseResult } from '../adapters/agent/result.mjs';
-import { WAITING_JOB, WAITING_RUNBOOK, STATE, AGAIN_MS, STALE_MS, nextRun, readAnswer, keepAnswer, dueNow, printOf, waitingFacts, waitingView, linkOf } from '../src/waiting.mjs';
+import { PROOF_JOB, PROOF_RUNBOOK } from '../src/proof-read.mjs';
+import { STATE, nextRun, readAnswer, askWaits, saveModel, keepWaits, waitingView, linkOf } from '../src/waiting.mjs';
+import { filed } from './fixtures/filed.mjs';
 import { typedProof } from './fixtures/proof.mjs';
 
 const MIN = 60_000, HOUR = 60 * MIN, T0 = Date.UTC(2026, 11, 20, 15); // a Sunday, 15:00 UTC
 const REVIEW = { id: 'review', steps: [{ id: 'wait', kind: 'wait', until: 'never' }] };
+const DAY = 24 * HOUR;
+const JUDGED = typedProof({ target: { comparison: '>=', number: 3, unit: 'count' }, trigger: { type: 'clock', every: 1, unit: 'days' } }); // a faster clock is locked while a build ticket is open
+const plain = r => r.what.replace(/ \[.*\]$/, '');
+const DISK = typedProof({ target: { comparison: '>=', number: 10, unit: 'percent' }, trigger: { type: 'clock', every: 5, unit: 'minutes' }, source: { type: 'command', command: 'printf 3', read: 'the free disk percent', select: 'number' }, readOn: 'engine Mac' });
+const NEXT = 'The next check of this line';
+const rowsOf = (db, key = 'G:1') => waitingView(db).lines[key]?.rows ?? [];
+const own = (db, key) => rowsOf(db, key).filter(r => r.what !== NEXT); // without the next check, which every line with a clock has
 
-// One open outcome G with one proof line that is not met, one open build ticket under it and one done.
-function world({ answer = () => ({ waitingOn: {} }), mode = 'live' } = {}) {
+// One open outcome G with one proof line that is not met, one open build ticket under it and one done; `answer` is the agent's answer.
+function world({ answer = () => ({}), proof = JUDGED, slots = 2 } = {}) {
   const clock = { now: T0 };
   const db = open(':memory:', { now: () => clock.now });
   db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'Goal G', body: '## Done when\n- Posts have 3 reads' });
-  db.setTypedProof('G', 1, typedProof({ target: { comparison: '>=', number: 3, unit: 'count' } }));
+  db.setTypedProof('G', 1, proof);
   db.upsertTicket({ id: 'G-s1', source: 's', parent: 'G', outcome: 'G', job: 'build', intent: 'closed', repo: 'r', line: 1, title: 'Build line 1' });
   db.upsertTicket({ id: 'G-b', source: 's', parent: 'G', outcome: 'G', job: 'build', intent: 'open', repo: 'r', line: 1, title: 'Post the reads' });
+  filed(db, 'G');
   const calls = [];
   const adapters = { tracker: local({ db }) };
-  adapters.agent = { run: async a => { calls.push(a); return { ...parseResult(`RESULT: ${JSON.stringify({ status: 'done', result: 'named', ...answer(a, calls.length) })}`), proof: { sessionId: `s${calls.length}`, turns: 1 } }; } };
-  const make = () => {
-    const { code, waits } = builtins(adapters);
-    return createController(db, { lanes: [{ id: 'main', catchAll: true, slots: 2, mode }], slots: 2, runbooks: { [WAITING_JOB]: structuredClone(WAITING_RUNBOOK), review: REVIEW }, code, waits: { ...waits, never: async () => false }, adapters, log: () => {} });
-  };
-  let c = make();
+  adapters.agent = { run: async a => { calls.push(a); return { ...parseResult(`RESULT: ${JSON.stringify({ status: 'done', result: 'read', checkIns: a.outputs.due.proofs.map(p => ({ line: p.line, unread: true, reason: 'the page is not there yet', method: 'read' })), ...answer(a, calls.length) })}`), proof: { sessionId: `s${calls.length}`, turns: 1 } }; } };
+  const { code, waits } = builtins(adapters);
+  const c = createController(db, { lanes: [{ id: 'main', catchAll: true, slots }], slots: 2, runbooks: { [PROOF_JOB]: structuredClone(PROOF_RUNBOOK), review: REVIEW }, code, waits: { ...waits, never: async () => false }, adapters, log: () => {} });
   const pass = async (n = 3) => { for (let i = 0; i < n; i++) { await c.tick(); await c.settle(); } };
-  return { db, clock, calls, pass, restart: () => { c = make(); } };
+  return { db, clock, calls, pass };
 }
-const asks = (db, id = 'G') => db.runsOf(id).filter(r => r.job === WAITING_JOB);
+const checks = (db, id = 'G') => db.runsOf(id).filter(r => r.job === PROOF_JOB);
+const reads = { 'G:1': { blocked: false, rows: [{ what: 'Reads get posted', ticket: 'G-b', line: 1 }, { what: 'A guess', file: null, url: null }] } };
 
-test('a ticket that waits for the outcome is never named as what the outcome waits on', async () => {
+test('a ticket that waits for the outcome is never named as what the outcome waits on', () => {
   const { db } = world();
   db.upsertTicket({ id: 'L', source: 's', job: 'review', intent: 'open', title: 'Later goal', body: '## Done when\n- It is live', blockers: ['G'] });
   db.upsertTicket({ id: 'L-1', source: 's', parent: 'L', outcome: 'L', job: 'build', intent: 'open', repo: 'r', line: 1, title: 'Build the later page' });
@@ -42,11 +50,11 @@ test('a ticket that waits for the outcome is never named as what the outcome wai
   db.upsertTicket({ id: 'N', source: 's', job: 'review', intent: 'open', title: 'Another goal', body: '## Done when\n- It runs' });
   db.upsertTicket({ id: 'N-1', source: 's', parent: 'N', outcome: 'N', job: 'build', intent: 'open', repo: 'r', line: 1, title: 'Free work' });
   db.addCheckIns('G', 1, [{ unread: true, reason: 'the source could not be read: /bin/sh exited 1: only 4 of 10 published notes have run yet', made: T0 }]);
-  const f = (await waitingFacts(db)).get('G');
+  const f = askWaits(db, db.ticket('G'));
   assert.deepEqual(f.lines[0].sameRepo.map(t => t.id), ['N-1'], 'the later work, direct or through its outcome, is left out');
-  const lines = readAnswer({ waitingOn: { 'G:1': { blocked: true, rows: [{ what: 'The later page', ticket: 'L-1' }] } } }, f);
-  const kept = keepAnswer(db, f, lines);
-  assert.deepEqual(kept['G:1'], { blocked: false, rows: [{ what: '6 more published notes (4 of 10 so far)', url: null, ticket: null, line: null, state: null, expected: null, exact: false, resolves: [] }] }, 'the count says what is still to come');
+  saveModel(db, db.ticket('G'), { waitingOn: { 'G:1': { blocked: true, rows: [{ what: 'The later page', ticket: 'L-1' }] } } }, f);
+  keepWaits(db, 'G');
+  assert.deepEqual(own(db).map(r => r.what), ['Post the reads', '6 more published notes (4 of 10 so far)'], 'the open ticket of the line and what is still to come; never the later page');
 });
 
 test('the clock time comes from the declared schedule, never from the model', () => {
@@ -59,8 +67,8 @@ test('the clock time comes from the declared schedule, never from the model', ()
 });
 
 test('a row needs a real link or a ticket of the facts; a time is kept only from a schedule in a file that is there, or an estimate ahead', async () => {
-  const w = world();
-  const f = (await waitingFacts(w.db)).get('G');
+  const { db } = world();
+  const f = askWaits(db, db.ticket('G'));
   assert.deepEqual(f.lines.map(l => [l.key, l.openTickets.map(t => t.id)]), [['G:1', ['G-b']]], 'the open ticket goes with the line; the done one does not');
   const repo = { path: '/repo', github: 'o/r' }, exists = p => p === '/repo/jobs/cron.txt';
   const lines = readAnswer({ waitingOn: { 'G:1': { blocked: true, rows: [
@@ -82,63 +90,89 @@ test('a row needs a real link or a ticket of the facts; a time is kept only from
   assert.throws(() => readAnswer({ result: 'x' }, f), /no "waitingOn" object/);
 });
 
-test('an outcome is asked again only when its facts change, a named time passes, a named ticket closes, or 6 hours pass; never twice in 30 minutes', async () => {
-  const w = world(), { db, clock } = w;
-  const f = () => waitingFacts(db).then(m => m.get('G'));
-  assert.equal(dueNow(db, await f()), true, 'never asked');
-  keepAnswer(db, await f(), { 'G:1': { blocked: false, rows: [{ what: 'Reads get posted', ticket: 'G-b', url: null, expected: T0 + 3 * HOUR, exact: false, resolves: [] }] } });
-  assert.equal(dueNow(db, await f()), false, 'just asked');
+
+test('code writes the rows of an unmet line on every check; the row of an off work stream is added by the view, and a closed outcome keeps none', () => {
+  const { db } = world();
+  keepWaits(db, 'G');
+  assert.deepEqual(own(db).map(r => [r.what, r.ticket, r.line, r.state]), [['Post the reads', 'G-b', 1, STATE.new]]);
+  assert.equal(rowsOf(db).at(-1).what, NEXT, 'the next check comes last, with its time');
   db.upsertTicket({ id: 'G-c', source: 's', parent: 'G', outcome: 'G', job: 'build', intent: 'open', repo: 'r', line: 1, title: 'More work' });
-  assert.equal(dueNow(db, await f()), false, 'changed facts wait out the 30 minutes');
-  clock.now = T0 + AGAIN_MS;
-  assert.equal(dueNow(db, await f()), true, 'changed facts after 30 minutes');
-  keepAnswer(db, await f(), { 'G:1': { blocked: false, rows: [{ what: 'Reads get posted', ticket: 'G-b', url: null, expected: T0 + 3 * HOUR, exact: false, resolves: [] }] } });
-  clock.now += AGAIN_MS;
-  assert.equal(dueNow(db, await f()), false, 'nothing changed');
+  keepWaits(db, 'G');
+  assert.deepEqual(own(db).map(r => r.ticket), ['G-b', 'G-c'], 'the next check shows the new ticket');
+  assert.deepEqual(waitingView(db, { off: () => 'Main' }).lines['G:1'].rows.map(r => r.what), ['The Main work stream is off, so nothing starts', 'Post the reads', 'More work', NEXT]);
+  assert.equal(rowsOf(db).some(r => /is off/.test(r.what)), false, 'the off row is never kept');
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'closed', title: 'Goal G', body: '## Done when\n- Posts have 3 reads' });
+  keepWaits(db, 'G');
+  assert.equal(db.kv('waiting:ans:G'), null, 'nothing is left for a closed outcome');
+  assert.deepEqual(waitingView(db).lines, {});
+});
+
+test('the agent is asked only when there is no answer, the facts changed, a named time passed or a named ticket closed', () => {
+  const { db, clock } = world();
+  const ask = () => askWaits(db, db.ticket('G'));
+  const keep = rows => { db.kvDelete('waiting:model:G'); saveModel(db, db.ticket('G'), { waitingOn: { 'G:1': { blocked: false, rows } } }, ask()); keepWaits(db, 'G'); };
+  assert.ok(ask(), 'no answer yet');
+  keep([{ what: 'Reads get posted', ticket: 'G-b', line: 1 }, { what: 'A later run', url: 'https://github.com/o/r/releases/tag/v1', estimate: new Date(T0 + 3 * HOUR).toISOString(), repeats: 'every 3 hours' }]);
+  assert.equal(ask(), null, 'answered');
+  clock.now += 5 * HOUR - 3 * HOUR;
+  assert.equal(ask(), null, 'time alone asks nothing');
+  db.upsertTicket({ id: 'G-c', source: 's', parent: 'G', outcome: 'G', job: 'build', intent: 'open', repo: 'r', line: 1, title: 'More work' });
+  assert.ok(ask(), 'the facts changed');
+  keep([{ what: 'Reads get posted', ticket: 'G-b', line: 1 }]);
+  assert.equal(ask(), null);
   clock.now = T0 + 3 * HOUR + MIN;
-  assert.equal(dueNow(db, await f()), true, 'the named time passed');
-  keepAnswer(db, await f(), { 'G:1': { blocked: false, rows: [{ what: 'Reads get posted', ticket: 'G-b', url: null, expected: null, exact: false, resolves: [] }] } });
-  clock.now += AGAIN_MS;
-  assert.equal(dueNow(db, await f()), false);
+  keep([{ what: 'A later run', url: 'https://github.com/o/r/releases/tag/v1', estimate: new Date(clock.now + HOUR).toISOString(), repeats: 'every 3 hours' }]);
+  clock.now += HOUR + MIN;
+  assert.ok(ask(), 'the named time passed');
+  keep([{ what: 'Reads get posted', ticket: 'G-b', line: 1 }]);
   db.upsertTicket({ id: 'G-b', source: 's', parent: 'G', outcome: 'G', job: 'build', intent: 'closed', repo: 'r', line: 1, title: 'Post the reads' });
-  const kept = db.kvJson('waiting:ans:G');
-  db.kvJson('waiting:ans:G', { ...kept, print: printOf((await f()).lines) });
-  assert.equal(dueNow(db, await f()), true, 'the named ticket closed');
-  keepAnswer(db, await f(), { 'G:1': { blocked: false, rows: [] } });
-  clock.now += STALE_MS - MIN;
-  assert.equal(dueNow(db, await f()), false);
-  clock.now += MIN;
-  assert.equal(dueNow(db, await f()), true, 'six hours with nothing changed');
+  assert.ok(ask(), 'the named ticket closed (its open ticket also left the facts)');
+  keepWaits(db, 'G');
+  assert.equal(rowsOf(db).some(r => r.ticket === 'G-b'), false, 'a closed ticket is not shown even before the agent is asked again');
 });
 
-test('one side run asks for the outcome beside its review; the answer is kept, served and not asked again after a restart', async () => {
-  const w = world({ answer: () => ({ waitingOn: { 'G:1': { blocked: false, rows: [{ what: 'Reads get posted', ticket: 'G-b', line: 1 }, { what: 'A guess', file: null, url: null }] } } }) });
-  assert.ok(w.db.startRun({ id: 'G#review-1', ticket: 'G', job: 'review', runbook: REVIEW }), 'the outcome\'s own run is open');
+test('a check that has an agent gets the waits in the same session, and its answer is kept with code\'s rows; the next check asks nothing new', async () => {
+  const w = world({ answer: (a, n) => (a.outputs.due.waits ? { waitingOn: { 'G:1': { blocked: false, rows: [{ what: 'Reads get posted', ticket: 'G-b', line: 1 }, { what: 'Made up', file: null }, { what: 'The nightly release', url: 'https://github.com/o/r/releases' }] } } } : {}) });
   await w.pass();
-  assert.equal(asks(w.db).length, 1, 'one waiting run');
-  assert.equal(asks(w.db)[0].state, 'done');
-  assert.ok(w.db.runsOf('G').some(r => r.job === 'review' && r.state !== 'done'), 'beside the outcome\'s own review run');
-  assert.deepEqual(w.calls[0].outputs.facts.lines.map(l => l.key), ['G:1'], 'the agent gets the facts of the line');
-  const view = waitingView(w.db);
-  assert.equal(view.made, T0);
-  assert.deepEqual(view.lines['G:1'].rows.map(r => [r.what, r.ticket, r.state]), [['Reads get posted', 'G-b', STATE[w.db.ticket('G-b').stage]]], 'the made-up row is thrown away; the ticket\'s stage is read as it is now');
-  w.restart();
-  w.clock.now = T0 + 2 * HOUR;
+  assert.deepEqual(w.calls, [], 'not due before its clock');
+  w.clock.now = T0 + DAY;
   await w.pass();
-  assert.equal(w.calls.length, 1, 'a restart asks nothing again');
+  assert.equal(w.calls.length, 1, 'one session reads the proof and names the waits');
+  assert.deepEqual(w.calls[0].outputs.due.waits.lines.map(l => l.key), ['G:1']);
+  assert.deepEqual(rowsOf(w.db).map(plain), ['Post the reads', 'The nightly release', NEXT], 'the ticket comes once, from code');
+  assert.equal(rowsOf(w.db).at(-1).expected, T0 + 2 * DAY, 'the next check has its time, worked out by code');
+  w.clock.now = T0 + 2 * DAY;
+  await w.pass();
+  assert.equal(checks(w.db).length, 2);
+  assert.equal(w.calls[1].outputs.due.waits, undefined, 'nothing changed: the second check asks nothing');
+  assert.equal(rowsOf(w.db).at(-1).expected, T0 + 3 * DAY, 'the rows are refreshed on every check');
+  assert.ok(rowsOf(w.db).some(r => r.what === 'The nightly release'), 'the answer stays');
 });
 
-test('a work stream that is off still gets its waits worked out, under a row that says it is off', async () => {
-  const w = world({ mode: 'off', answer: () => ({ waitingOn: { 'G:1': { blocked: false, rows: [{ what: 'Reads get posted', ticket: 'G-b', line: 1 }] } } }) });
+test('a check code reads, with no run of its own, leaves one run for the agent when the waits are due, once', async () => {
+  const w = world({ proof: DISK, answer: a => ({ waitingOn: { 'G:1': { blocked: false, rows: [{ what: 'Reads get posted', ticket: 'G-b', line: 1 }] } } }) });
   await w.pass();
-  assert.equal(w.calls.length, 1);
-  assert.deepEqual(waitingView(w.db).lines['G:1'].rows.map(r => [r.what, r.ticket]), [['The main work stream is off, so nothing starts', null], ['Reads get posted', 'G-b']]);
+  w.clock.now = T0 + 5 * MIN;
+  await w.pass();
+  assert.equal(w.db.checkIns('G', 1)[0].value, 3, 'code read the command');
+  assert.deepEqual(rowsOf(w.db).map(plain), ['Post the reads', NEXT], 'its rows are written by the same pass, before any agent');
+  assert.equal(checks(w.db).length, 1, 'the same check went on in one run for the waits');
+  const asked = () => w.calls.filter(a => a.step.id === 'read' && a.outputs.due.waits); // the read step, not the why step after it
+  assert.deepEqual(asked()[0].outputs.due.proofs, [], 'the agent reads no proof');
+  assert.equal(asked().length, 1);
+  w.clock.now = T0 + 10 * MIN;
+  await w.pass();
+  assert.equal(w.db.checkIns('G', 1).length, 2, 'the next code read is made');
+  assert.equal(asked().length, 1, 'and it asks for the waits no second time: the answer stands');
 });
 
-test('a kept "stream is off" row is not served once the stream is on, and its outcome is asked at once', async () => {
-  const w = world(), { db } = w;
-  const f = (await waitingFacts(db)).get('G');
-  db.kvJson('waiting:ans:G', { at: T0, print: 'old', lines: { 'G:1': { blocked: false, rows: [{ what: 'The main work stream is off, so nothing starts' }] } } });
-  assert.deepEqual(waitingView(db).lines['G:1'].rows, []);
-  assert.equal(dueNow(db, f), true);
+test('a work stream with no slot reads nothing, yet its lines get their rows again on each check, and no agent is asked', async () => {
+  const w = world({ slots: 0, answer: () => { throw new Error('no agent'); } });
+  await w.pass();
+  w.clock.now = T0 + DAY;
+  w.db.upsertTicket({ id: 'G-c', source: 's', parent: 'G', outcome: 'G', job: 'build', intent: 'open', repo: 'r', line: 1, title: 'More work' });
+  await w.pass();
+  assert.deepEqual(w.calls, []);
+  assert.equal(w.db.checkIns('G', 1).at(-1)?.skipped, 'stream paused');
+  assert.deepEqual(own(w.db).map(r => r.ticket), ['G-b', 'G-c']);
 });

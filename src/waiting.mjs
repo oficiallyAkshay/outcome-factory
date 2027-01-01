@@ -1,116 +1,87 @@
-// What each proof line that is not met waits on. For every open outcome, each Done-when line with a proof that is not met gets a short
-// list of rows: the real things it waits for (a scheduled run that brings its data, an open ticket, another outcome's line, a release),
-// each with a time when one is known. The page shows them under the line as "Waiting on" (GET /api/waiting).
+// What each proof line that is not met waits on. The proof check writes it on every check of the line (src/proof-read.mjs countProofs,
+// skipCheck), and GET /api/waiting serves it: each Done-when line with a proof that is not met has a short list of rows, the real things
+// it waits for (an open ticket, a scheduled run that brings its data, a release), each with a time when one is known.
 //
-// One run of the job `waiting` asks for one outcome: a code step gathers the facts of its lines (facts), an agent step on the cheapest
-// model that passes reads them and the outcome's repository and names the rows (ask), and a code step checks and keeps the answer (save).
-// It is a side job (src/job-kinds.json): it holds no slot, so it starts even while tickets wait for a place, at most MAX_RUNS at once.
-// It reads and changes nothing else, so it runs for a work stream that is off too: its lines say the stream is off above their waits.
-//
+// One writer for each fact:
+//   - Code writes what code knows, on every check (keepWaits): the open tickets under the line, the count of what is still to come,
+//     the outcome's next look, the line's next check (a time, or the event that wakes it), and a stop sign that holds the outcome.
+//     The row for a work stream that is off is never kept: the view adds it from what is off at that moment.
+//   - The proof check's own agent step (index/proof-check.md) gives the rest: scheduled runs, releases, files. Its answer carries
+//     `waitingOn` beside the check-ins. It is asked only when the outcome has no answer yet, its facts changed (printOf), a time an
+//     answer named has passed, or a ticket it named is closed. A code-read check, which has no run, leaves its check pending for one
+//     (src/proof-read.mjs readCoded), which has that agent step and nothing else to read.
+// The answer is kept in the store (kv `waiting:model:<outcome>`), the rows in `waiting:ans:<outcome>`, so a restart asks nothing again.
 // The rules:
-//   - An outcome is asked again only when its facts change (the failing items, its open tickets and their stages, how the last read
-//     went), when a time an answer named has passed, or when a ticket it named is closed; with nothing changed, every STALE_MS. Never
-//     more than once each AGAIN_MS for one outcome, a failed run included.
 //   - A row must link to something real: a ticket of the facts, a file of the outcome's repository that is there, or a GitHub address.
-//     A row with neither is thrown away.
 //   - A clock time is worked out here from the schedule the file declares (nextRun), never taken from the model; an estimate the model
 //     gives for a job with no fixed clock is kept only when it is still ahead, and is shown as approximate.
-//   - A ticket that itself waits for the outcome is never given to the model: naming it would show a loop that nothing can end.
-//   - A line with no row says why by code: the outcome is held by a stop sign, its source counts what is still to come, or the outcome
-//     only watches and its next look has a time.
-// The answers are kept in the store (kv `waiting:ans:<outcome>`), so a restart asks nothing again.
+//   - A ticket that itself waits for the outcome is never named: it would show a loop that nothing can end.
 import { existsSync } from 'node:fs';
-import { resolve, sep, join } from 'node:path';
-import { openOutcomes } from './proof-check.mjs';
+import { resolve, sep } from 'node:path';
 import { sourceText } from './proof-typed.mjs';
 import { CLOSED_STAGE } from './stage.mjs';
 import { nextReview } from './gap-lines.mjs';
+import { nextCheckOf } from './proof-schedule.mjs';
+import { signOf } from './sign.mjs';
 
-export const WAITING_JOB = 'waiting';
-export const WAITING_INDEX = 'index/waiting.md';
-export const WAITING_SENDS = 1; // send-backs of an answer the engine cannot read
-export const WAITING_RUNBOOK = { id: WAITING_JOB, description: 'Name what each proof line of an outcome that is not met waits on, with a time when one is known.',
-  steps: [
-    { id: 'facts', label: 'Reading the lines that are not met', kind: 'code', run: 'waiting.facts' },
-    { id: 'ask', label: 'Finding what each line waits on', kind: 'agent', index: WAITING_INDEX, purpose: 'check', maxTurns: 30, retries: 1 },
-    { id: 'save', label: 'Keeping the answer', kind: 'code', run: 'waiting.save', onFail: 'ask', maxRedo: WAITING_SENDS }] };
-
-export const AGAIN_MS = 30 * 60_000, STALE_MS = 6 * 3_600_000, PASS_MS = 5 * 60_000, MAX_RUNS = 2;
-const ANS = 'waiting:ans:', TRIED = 'waiting:tried:', OFF = 'waiting:off:';
+const ANS = 'waiting:ans:', MODEL = 'waiting:model:';
 const offText = name => `The ${name} work stream is off, so nothing starts`;
-const saysOff = r => / work stream is off, so nothing starts$/.test(r?.what ?? ''); // said by the view from what is off now, never kept
 // A ticket's stage as the page's cell letter.
 export const STATE = { done: 'd', running: 'r', waiting: 'q', stopped: 'x', ready: 'n', new: 'n' };
 const OPEN_WORK = new Set(['running', 'waiting', 'ready']);
+const EVENTS = { 'pr-merged': 'merged pull request', 'ci-finished': 'finished CI run', 'release-published': 'published release' };
 const iso = ms => (Number.isFinite(ms) ? new Date(ms).toISOString() : null);
 const closed = t => !t || CLOSED_STAGE.includes(t.stage);
 const cut = (s, n) => (s == null ? null : String(s).slice(0, n));
 
 // Every open ticket that must end before ticket `id` can start: its blockers and those of each outcome above it, with the open children
 // of each and all that those need in turn.
-export function needsOf(id, byId, kids, seen = new Set()) {
-  for (let t = byId.get(id), up = new Set(); t && !up.has(t.id); up.add(t.id), t = byId.get(t.parent)) for (const b of t.blockers ?? []) {
-    if (seen.has(b) || closed(byId.get(b))) continue;
-    seen.add(b); needsOf(b, byId, kids, seen);
-    for (const k of kids.get(b) ?? []) if (!seen.has(k) && !closed(byId.get(k))) { seen.add(k); needsOf(k, byId, kids, seen); }
+function needs(db, id, seen = new Set()) {
+  for (let t = db.ticket(id), up = new Set(); t && !up.has(t.id); up.add(t.id), t = t.parent ? db.ticket(t.parent) : null) for (const b of t.blockers ?? []) {
+    if (seen.has(b) || closed(db.ticket(b))) continue;
+    seen.add(b); needs(db, b, seen);
+    for (const k of db.children(b)) if (!seen.has(k.id) && !closed(k)) { seen.add(k.id); needs(db, k.id, seen); }
   }
   return seen;
 }
 
-// The facts of each open outcome's lines that are not met and have a proof: Map outcome -> { outcome, repo, lane, lines: [fact] }.
-// only: the outcomes to read (ids), or all. pause: awaited between outcomes, so a large board never holds the engine's thread long.
-export async function waitingFacts(db, { only = null, parentJob = 'review', pause = null, every = 20 } = {}) {
-  const all = db.tickets(), byId = new Map(all.map(t => [t.id, t]));
-  const heads = new Set(all.map(t => t.parent).filter(Boolean));
-  const outs = openOutcomes(db, { parentJob }).filter(o => !only || only.includes(o.id));
-  // Open work of the other outcomes by repository, read once for the whole pass: what a count waiting for a release may wait on.
-  const byRepo = new Map();
-  for (const t of all) if (t.parent && t.repo && !heads.has(t.id) && OPEN_WORK.has(t.stage)) (byRepo.get(t.repo) ?? byRepo.set(t.repo, []).get(t.repo)).push(t);
-  const kidIds = new Map();
-  for (const t of all) if (t.parent) (kidIds.get(t.parent) ?? kidIds.set(t.parent, []).get(t.parent)).push(t.id);
-  const out = new Map();
-  for (const [i, o] of outs.entries()) {
-    if (pause && i && i % every === 0) await pause();
-    const lines = db.lines(o.id).filter(l => l.proof && l.state !== 'met' && l.mark?.state !== 'met');
-    if (!lines.length) continue;
-    const free = t => !needsOf(t.id, byId, kidIds).has(o.id); // it does not wait for this outcome
-    const kids = db.children(o.id), repo = o.repo ?? kids.find(k => k.repo)?.repo ?? null;
-    const open = kids.filter(k => !closed(k) && free(k)).map(k => ({ id: k.id, title: cut(k.title, 200) ?? '', stage: k.stage, line: k.line ?? null }));
-    const parent = o.parent ? byId.get(o.parent) : null;
-    const related = parent ? db.children(parent.id).filter(s => s.id !== o.id && !closed(s) && heads.has(s.id) && free(s)).slice(0, 10)
-      .map(s => ({ id: s.id, title: cut(s.title, 200) ?? '', stage: s.stage, lines: db.lines(s.id).map(x => `${x.line}. ${cut(x.text, 200)}`).slice(0, 12) })) : [];
-    const facts = lines.map(l => {
-      const last = db.checkIns(o.id, l.line).at(-1) ?? null, unread = last?.unread === true || typeof last?.unread === 'string';
-      return { key: `${o.id}:${l.line}`, line: l.line, outcome: cut(o.title, 200) ?? '', text: cut(l.text, 500) ?? '', how: cut(l.detail, 1000) ?? '',
-        target: l.proof.target ?? null, source: sourceText(l.proof), trigger: l.proof.trigger ?? null,
-        value: last?.value ?? null, lastRead: !last ? 'never' : unread ? 'unread' : last.skipped ? 'skipped' : 'read', readAt: iso(last?.made),
-        failing: (Array.isArray(last?.items) ? last.items : []).filter(x => x && x.ok === false).map(x => String(x.name)).slice(0, 30),
-        // What the source itself says is missing ("3 of 4 releases"), and the open work in the same repository that could bring it.
-        sourceSaid: unread ? cut(last.reason ?? (typeof last.unread === 'string' ? last.unread : null), 500) : null,
-        openTickets: open, related,
-        sameRepo: unread && repo ? (byRepo.get(repo) ?? []).filter(t => t.parent !== o.id && free(t)).sort((a, b) => (a.stage === 'ready') - (b.stage === 'ready')).slice(0, 25).map(t => ({ id: t.id, title: cut(t.title, 200) ?? '', stage: t.stage })) : [] };
-    });
-    out.set(o.id, { outcome: o.id, repo, lane: o.lane ?? null, lines: facts });
-  }
-  return out;
+// The facts of outcome `o`'s lines that are not met and have a proof, read from the outcome's own tickets alone: { outcome, repo, repoDir, lines }, or null.
+export function waitFacts(db, o, { repoInfo = {} } = {}) {
+  const lines = db.lines(o.id).filter(l => l.proof && l.state !== 'met' && l.mark?.state !== 'met');
+  if (!lines.length) return null;
+  const kids = db.children(o.id), repo = o.repo ?? kids.find(k => k.repo)?.repo ?? null;
+  // A ticket that waits for this outcome is left out.
+  const open = kids.filter(k => !closed(k) && !needs(db, k.id).has(o.id)).map(k => ({ id: k.id, title: cut(k.title, 200) ?? '', stage: k.stage, line: k.line ?? null }));
+  return { outcome: o.id, repo, repoDir: repoInfo[repo]?.path ?? null, lines: lines.map(l => {
+    const last = db.checkIns(o.id, l.line).at(-1) ?? null, unread = last?.unread === true || typeof last?.unread === 'string';
+    return { key: `${o.id}:${l.line}`, line: l.line, outcome: cut(o.title, 200) ?? '', text: cut(l.text, 500) ?? '', how: cut(l.detail, 1000) ?? '',
+      target: l.proof.target ?? null, source: sourceText(l.proof), trigger: l.proof.trigger ?? null,
+      value: last?.value ?? null, lastRead: !last ? 'never' : unread ? 'unread' : last.skipped ? 'skipped' : 'read', readAt: iso(last?.made),
+      failing: (Array.isArray(last?.items) ? last.items : []).filter(x => x && x.ok === false).map(x => String(x.name)).slice(0, 30),
+      // What the source itself says is missing ("3 of 4 releases").
+      sourceSaid: unread ? cut(last.reason ?? (typeof last.unread === 'string' ? last.unread : null), 500) : null, openTickets: open };
+  }) };
+}
+
+// What only the agent reads: the facts with the other open outcomes beside this one and the open work of its repository.
+function withReach(db, o, f) {
+  const parent = o.parent ? db.ticket(o.parent) : null, free = t => !needs(db, t.id).has(o.id);
+  const related = parent ? db.children(parent.id).filter(s => s.id !== o.id && !closed(s) && db.children(s.id).length && free(s)).slice(0, 10)
+    .map(s => ({ id: s.id, title: cut(s.title, 200) ?? '', stage: s.stage, lines: db.lines(s.id).map(x => `${x.line}. ${cut(x.text, 200)}`).slice(0, 12) })) : [];
+  const same = f.repo && f.lines.some(l => l.sourceSaid) ? db.tickets().filter(t => t.repo === f.repo && t.parent && t.parent !== o.id && OPEN_WORK.has(t.stage) && !db.children(t.id).length && free(t))
+    .sort((a, b) => (a.stage === 'ready') - (b.stage === 'ready')).slice(0, 25).map(t => ({ id: t.id, title: cut(t.title, 200) ?? '', stage: t.stage })) : [];
+  return { ...f, now: iso(db.now()), lines: f.lines.map(l => ({ ...l, related, sameRepo: l.sourceSaid ? same : [] })) };
 }
 
 // What the answer depends on: a new print asks again.
 export const printOf = lines => JSON.stringify(lines.map(l => [l.key, l.failing, l.openTickets.map(t => t.id + t.stage), l.lastRead, String(l.sourceSaid ?? '').replace(/\b\d{9,}\b/g, '') || null]));
 
-// Whether outcome `f` (its facts) is asked now. had: its kept answer; tried: when a run for it last started.
-export function dueNow(db, f, now = db.now()) {
-  const kept = db.kvJson(ANS + f.outcome), tried = Number(db.kv(TRIED + f.outcome) ?? 0);
-  // An answer an older engine made of "the stream is off" alone is no answer.
-  const had = Object.values(kept?.lines ?? {}).some(l => l.rows?.some(saysOff)) ? null : kept;
-  if (now - Math.max(tried, had?.at ?? 0) < AGAIN_MS) return false; // at most twice an hour
-  if (!had) return true;
-  if (had.print !== printOf(f.lines)) return true;
-  const rows = Object.values(had.lines ?? {}).flatMap(l => l.rows ?? []);
-  if (rows.some(r => (Number.isFinite(r.expected) && r.expected < now) || (r.ticket && closed(db.ticket(r.ticket))))) return true;
-  return now - had.at >= STALE_MS;
+// Whether the agent is asked now: no answer yet, new facts, a time an answer named has passed, or a ticket it named is closed.
+function modelDue(db, f, now = db.now()) {
+  const had = db.kvJson(MODEL + f.outcome);
+  if (!had || had.print !== printOf(f.lines)) return true;
+  return Object.values(had.lines ?? {}).flatMap(l => l.rows ?? []).some(r => (Number.isFinite(r.expected) && r.expected < now) || (r.ticket && closed(db.ticket(r.ticket))));
 }
-export const markTried = (db, outcome) => db.kv(TRIED + outcome, String(db.now()));
 
 // The next start of a declared clock schedule { at: ["HH:MM"], days?: ["Mon"], tz, runs? }, after `now`: the runs-th start from now, so a
 // job that must run three times gives the third. Null when it has no clock or none comes within 40 days.
@@ -145,16 +116,6 @@ export function linkOf(r, repo, exists = existsSync) {
   return `https://github.com/${repo.github}/blob/HEAD/${at.slice(root.length + 1).split(sep).join('/')}${Number(n) > 0 ? `#L${Number(n)}` : ''}`;
 }
 
-const row = (what, extra = {}) => ({ what, url: null, ticket: null, line: null, state: null, expected: null, exact: false, resolves: [], ...extra });
-// The rows code gives a line with none: a held outcome, what the source still counts, or an outcome that only watches.
-export function fallback(f, l, { held = false, look = null, now = Date.now() } = {}) {
-  if (held) return [row('This outcome is on hold (a stop sign is on it)')];
-  const count = l.sourceSaid?.match(/only (\d+) of (\d+) (.+?) (?:have|has) /);
-  if (count && +count[2] > +count[1]) return [row(`${count[2] - count[1]} more ${count[3]} (${count[1]} of ${count[2]} so far)`)];
-  if (look?.why === 'watch' && look.at > now) return [row('The next look at this outcome', { expected: look.at, exact: true })];
-  return [];
-}
-
 // The lines of the agent's answer, checked: { "<key>": { blocked, rows } } for each line of `f`. Throws when the answer has no
 // `waiting` object. A row is kept only with a link (linkOf) or a ticket the facts name.
 export function readAnswer(answer, f, { repo = null, now = Date.now(), exists = existsSync } = {}) {
@@ -162,7 +123,7 @@ export function readAnswer(answer, f, { repo = null, now = Date.now(), exists = 
   if (!got || typeof got !== 'object' || Array.isArray(got)) throw new Error('the answer has no "waitingOn" object: give {"<key>":{"blocked":<bool>,"rows":[...]}} for each line');
   const lines = {};
   for (const l of f.lines) {
-    const g = got[l.key], known = [...l.openTickets, ...l.related, ...l.sameRepo];
+    const g = got[l.key], known = [...l.openTickets, ...(l.related ?? []), ...(l.sameRepo ?? [])];
     const rows = (Array.isArray(g?.rows) ? g.rows : []).filter(r => r && typeof r.what === 'string' && r.what.trim()).slice(0, 12).map(r => {
       const url = linkOf(r, repo, exists), t = known.find(x => x.id === r.ticket) ?? null;
       const run = url ? nextRun(r.schedule, now) : null, guess = Date.parse(r.estimate), at = run ?? (guess > now ? guess : null);
@@ -175,90 +136,66 @@ export function readAnswer(answer, f, { repo = null, now = Date.now(), exists = 
   return lines;
 }
 
-// Keep the answer of outcome `f`: lines with no row take the code's fallback rows.
-export function keepAnswer(db, f, lines, { print = printOf(f.lines), why = {} } = {}) {
-  const now = db.now(), out = {};
+
+const row = (what, extra = {}) => ({ what, url: null, ticket: null, line: null, state: null, expected: null, exact: false, resolves: [], ...extra });
+
+// The rows code gives a line, [first, last]: its open tickets, what it counts still to come and the outcome's next look; then its next
+// check (a time, or the event that wakes it), which stands last, after the agent's rows. A stop sign on the outcome leaves one row.
+function codeRows(db, f, l, line, { held, look, now }) {
+  if (held) return [[row('This outcome is on hold (a stop sign is on it)')], []];
+  const out = l.openTickets.filter(t => t.line === l.line).map(t => row(t.title.slice(0, 120), { ticket: t.id, line: l.line, state: STATE[t.stage] ?? 'n' }));
+  const count = l.sourceSaid?.match(/only (\d+) of (\d+) (.+?) (?:have|has) /);
+  if (count && +count[2] > +count[1]) out.push(row(`${count[2] - count[1]} more ${count[3]} (${count[1]} of ${count[2]} so far)`));
+  if (look?.why === 'watch' && look.at > now) out.push(row('The next look at this outcome', { expected: look.at, exact: true }));
+  const next = nextCheckOf(db, f.outcome, line);
+  const last = next?.at > now && ['clock', 'daily', 'due'].includes(next.kind) ? [row('The next check of this line', { expected: next.at, exact: true })]
+    : next?.kind === 'event' ? [row(`The next ${EVENTS[next.event] ?? next.event}`, next.wake ? { expected: next.wake, exact: true } : {})] : [];
+  return [out, last];
+}
+
+const behind = (db, o) => { const v = db.board(); return !!signOf(o, x => v.byId.get(x), x => v.kids.get(x) ?? [], (v.signs ??= new Map())); };
+const open = o => !!o && o.intent === 'open' && !closed(o);
+
+// Write the rows of outcome `id`'s lines: code's rows and the agent's last answer. Called on every check of the outcome, and never
+// reads the tickets of the whole board.
+export function keepWaits(db, id, { repoInfo = {} } = {}) {
+  const o = db.ticket(id), f = open(o) ? waitFacts(db, o, { repoInfo }) : null;
+  if (!f) { for (const k of [ANS, MODEL, 'waiting:tried:', 'waiting:off:']) db.kvDelete(k + id); return; } // the last two: kept by an older engine
+  const now = db.now(), held = behind(db, o), model = db.kvJson(MODEL + id)?.lines ?? {}, look = nextReview(db, o), all = db.lines(id), lines = {};
   for (const l of f.lines) {
-    const got = lines?.[l.key] ?? { blocked: false, rows: [] };
-    out[l.key] = got.rows.length ? got : { blocked: false, rows: fallback(f, l, { ...why, now }) };
+    const mine = held ? { rows: [] } : model[l.key] ?? { rows: [] }, [code, next] = codeRows(db, f, l, all.find(x => x.line === l.line), { held, look, now });
+    const rows = [...code, ...mine.rows.filter(r => !(r.ticket && (closed(db.ticket(r.ticket)) || code.some(c => c.ticket === r.ticket)))), ...next];
+    lines[l.key] = { blocked: !!mine.blocked && rows.length > 0, rows };
   }
-  db.kvJson(ANS + f.outcome, { at: now, print, lines: out });
-  return out;
+  if (JSON.stringify(db.kvJson(ANS + id)?.lines) !== JSON.stringify(lines)) db.kvJson(ANS + id, { at: now, lines });
 }
 
-// The answers of outcomes no longer open, or with no line left to wait, are dropped.
-export function dropGone(db, facts) {
-  for (const k of db.kvKeys(ANS)) if (!facts.has(k.slice(ANS.length))) db.kvDelete(k);
-  for (const k of db.kvKeys(TRIED)) if (!facts.has(k.slice(TRIED.length))) db.kvDelete(k);
-  for (const k of db.kvKeys(OFF)) if (!facts.has(k.slice(OFF.length))) db.kvDelete(k);
+// The facts the check's agent step is given for the waits of outcome `o`, when it is asked now, else null. Reads only.
+export function askWaits(db, o, { repoInfo = {} } = {}) {
+  const f = open(o) ? waitFacts(db, o, { repoInfo }) : null;
+  return f && !behind(db, o) && modelDue(db, f) ? withReach(db, o, f) : null;
 }
 
-// GET /api/waiting: { made, lines } from the kept answers alone (no ticket list is read), with each named ticket's stage as it is now.
-export function waitingView(db) {
+// The agent's answer (`answer.waitingOn`), checked and kept for the facts `asked` gave it. An answer the engine cannot read, or none,
+// keeps the last rows and is asked for again only when the facts change: the proof check never sends its answer back for this.
+export function saveModel(db, o, answer, asked, { repoInfo = {} } = {}) {
+  let lines = db.kvJson(MODEL + o.id)?.lines ?? {};
+  try { lines = readAnswer(answer, asked, { repo: asked.repo ? repoInfo[asked.repo] ?? null : null, now: db.now() }); } catch { /* kept as it was */ }
+  const f = waitFacts(db, o, { repoInfo });
+  if (f) db.kvJson(MODEL + o.id, { at: db.now(), print: printOf(f.lines), lines });
+}
+
+// GET /api/waiting: { made, lines } from the kept rows alone, with each named ticket's stage as it is now. off(t): the name of the work
+// stream of ticket t when it is off, else null: its row stands above each line's own, worked out here and never kept.
+export function waitingView(db, { off = () => null } = {}) {
   let made = 0;
   const lines = {};
-  for (const v of db.kvPrefixed(ANS).values()) {
-    let a;
-    try { a = JSON.parse(v); } catch { continue; }
-    if (!a?.lines) continue;
+  for (const k of db.kvKeys(ANS)) {
+    const id = k.slice(ANS.length), a = db.kvJson(k), t = db.ticket(id);
+    if (!a?.lines || !t || t.intent !== 'open' || closed(t)) continue;
     made = Math.max(made, a.at ?? 0);
-    for (const [key, l] of Object.entries(a.lines)) lines[key] = { ...l, rows: (l.rows ?? []).filter(r => !saysOff(r)).map(r => (r.ticket ? { ...r, state: STATE[db.ticket(r.ticket)?.stage] ?? r.state } : r)) };
-  }
-  // A work stream that is off: its row stands above each line's own waits, and alone on a line not answered yet.
-  for (const v of db.kvPrefixed(OFF).values()) {
-    let o;
-    try { o = JSON.parse(v); } catch { continue; }
-    for (const key of o?.keys ?? []) {
-      const l = lines[key] ?? { blocked: false, rows: [] };
-      lines[key] = { ...l, rows: [row(offText(o.name)), ...l.rows] };
-    }
+    const stream = off(t);
+    for (const [key, l] of Object.entries(a.lines)) lines[key] = { ...l, rows: [...(stream ? [row(offText(stream))] : []), ...l.rows.map(r => (r.ticket ? { ...r, state: STATE[db.ticket(r.ticket)?.stage] ?? r.state } : r))] };
   }
   return { made: made || null, lines };
 }
-
-// The facts step: the facts of one outcome, with the folder of its repository for the agent to read.
-export async function factsStep(db, ticket, { repoInfo = {}, parentJob = 'review' } = {}) {
-  const f = (await waitingFacts(db, { only: [ticket.id], parentJob })).get(ticket.id) ?? { outcome: ticket.id, repo: null, lane: null, lines: [] };
-  const repo = f.repo ? repoInfo[f.repo] ?? null : null;
-  return { ...f, now: iso(db.now()), repoDir: repo?.path ?? null, nextLook: nextReview(db, db.ticket(ticket.id) ?? ticket) };
-}
-
-const sent = (db, ticket, run) => db.entries(ticket, 'instruction').filter(x => x.key.startsWith(`redo:${run}:`)).length;
-// The save step: the answer checked and kept. An answer the engine cannot read goes back once; then the lines keep their fallback
-// rows and no print, so the outcome is asked again after AGAIN_MS.
-export function saveStep(db, run, ticket, outputs, { repoInfo = {} } = {}) {
-  const f = outputs.facts ?? { outcome: ticket.id, lines: [] }, repo = f.repo ? repoInfo[f.repo] ?? null : null;
-  const why = { look: f.nextLook ?? null };
-  try {
-    const lines = readAnswer(outputs.ask, f, { repo, now: db.now() });
-    const kept = keepAnswer(db, f, lines, { why });
-    return { lines: Object.keys(kept).length, rows: Object.values(kept).reduce((a, l) => a + l.rows.length, 0) };
-  } catch (e) {
-    if (sent(db, ticket.id, run) < WAITING_SENDS) throw Object.assign(e, { reask: `The engine cannot read your answer: ${e.message}. Send the whole RESULT line again.` });
-    keepAnswer(db, f, {}, { print: null, why });
-    return { lines: f.lines.length, rows: 0, refused: e.message };
-  }
-}
-
-// The outcomes the controller may ask now, in board order, and the ones it answers by code alone (a stop sign holds them: no run
-// starts there). off(t): the name of t's work stream when it is off, else null; it is noted for the view. held(id): a stop sign holds it.
-export async function waitingPass(db, { off = () => null, held = () => false, parentJob = 'review', pause = null } = {}) {
-  const facts = await waitingFacts(db, { parentJob, pause });
-  dropGone(db, facts);
-  const ask = [];
-  for (const f of facts.values()) {
-    const t = db.ticket(f.outcome), stream = t ? off(t) : null;
-    if (stream) db.kvJson(OFF + f.outcome, { name: stream, keys: f.lines.map(l => l.key) });
-    else if (db.kv(OFF + f.outcome) !== null) db.kvDelete(OFF + f.outcome);
-    if (held(f.outcome)) {
-      const had = db.kvJson(ANS + f.outcome), print = `${printOf(f.lines)}|held`;
-      if (had?.print !== print) keepAnswer(db, f, {}, { print, why: { held: true } });
-      continue;
-    }
-    if (dueNow(db, f)) ask.push(f.outcome);
-  }
-  // Those with no answer yet first.
-  return ask.sort((a, b) => Number(db.kv(ANS + a) !== null) - Number(db.kv(ANS + b) !== null));
-}
-
-export const indexFile = (base, template) => (existsSync(join(base, WAITING_INDEX)) ? join(base, WAITING_INDEX) : join(template, WAITING_INDEX));
