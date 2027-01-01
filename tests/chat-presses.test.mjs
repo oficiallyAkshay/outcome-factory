@@ -16,6 +16,13 @@ const press = (db, t, ms, o = {}, outcome = 'ready') => { const { id } = pressSt
 const NOW = 1_000_000_000_000;
 const cases = db => { press(db, NOW - 69000, 100, { ticket: PLANTED_OPEN, place: 'needs' }); press(db, NOW - 68000, 100, { ticket: PLANTED_OPEN, place: 'graph' }); press(db, NOW - 67000, 100, { ticket: PLANTED_OPEN, place: 'graph', held: true }); };
 
+test('a press start sent again with its key is the same press', () => {
+  const db = board();
+  const a = pressStart(db, { ticket: 'A-1', place: 'needs', key: 'k-1' }, NOW), b = pressStart(db, { ticket: 'A-1', place: 'needs', key: 'k-1' }, NOW + 900);
+  assert.deepEqual(b, a);
+  assert.equal(readPresses(db).length, 1);
+});
+
 test('each press stores one start record and one end record', () => {
   const db = board();
   const id = press(db, NOW - 5000, 300);
