@@ -111,7 +111,7 @@ const FIRST_TICKETS = 24, MAX_KEPT = 24, KEEP_UNUSED_MS = 10 * 60_000;
 const clean = h => Object.fromEntries(Object.entries(h).filter(([k]) => !HOP.has(k) && k !== 'content-length'));
 const same = (a, b) => { const x = Buffer.from(a), y = Buffer.from(b); return x.length === y.length && timingSafeEqual(x, y); };
 
-export function createFront({ socket, token, db = null, web = null, api = {}, ticketReader = true, everyMs = 250, minGapMs = 250, sampleMs = 60_000, slowGapMs = 5000, silentMs = SILENT_MS, readMs = READ_MS, freshMs = FRESH_MS, saveMs = 1000, probeMs = 1000, onReading = () => {}, log = console.error } = {}) {
+export function createFront({ socket, token, db = null, web = null, api = {}, ticketReader = true, everyMs = 250, minGapMs = 250, sampleMs = 60_000, slowGapMs = 5000, silentMs = SILENT_MS, readMs = READ_MS, freshMs = FRESH_MS, saveMs = 1000, probeMs = 1000, readerOn = () => true, onReading = () => {}, log = console.error } = {}) {
   const waiting = new Map(); // key -> callbacks of reads that wait for a newer ready answer
   const heldLists = new Map(), heldTickets = new Map(), savedBy = new Map(); // a read of one ticket, by its address; the change of the newest save passed on for each ticket or outcome
   let configSavedAt = 0; // when the newest save of the settings was answered
@@ -504,6 +504,9 @@ export function createFront({ socket, token, db = null, web = null, api = {}, ti
         // The app reads with the file token of engine.json and writes with the owner's: both open every read (src/api.mjs), so both are read here.
         // Only the owner's was, so each read of the app's window went to the engine's thread and the reader threads stood idle.
         const owner = !!token && (same(sent, `Bearer ${token}`) || same(sent, `Bearer ${fileToken(token)}`));
+        // The reader is switched off (a difference from a full read turned it off, or the owner did): the engine answers every read in full until
+        // it is on again. While the engine is away the kept answers still keep the window's page.
+        if (req.method === 'GET' && owner && !readerOn() && !down()) return pass(req, res);
         const one = KEPT_TICKET.test(p);
         // A request through a proxy (the window on another machine reaches the engine so) goes to the reader thread as well: the thread's own API
         // holds the proxy's login, host and origin rules and judges it as the engine does. Only a kept answer, made for no proxy, never serves one.

@@ -232,7 +232,7 @@ export async function readerTrialAtStart({ guard, run = runReaderTrial, now = Da
     const e = guard.entry('reader');
     if (e.override === 'off') return 'old';
     // A passed record that is still valid switches the reader on by itself, unless its last live reading was a difference.
-    if (guard.valid('reader') && e.readings.at(-1)?.ok !== false) { if (!guard.active('reader')) guard.turnOn('reader'); return 'new'; }
+    if (guard.valid('reader') && e.readings.at(-1)?.ok !== false && !(e.differedAt > e.record.at)) { if (!guard.active('reader')) guard.turnOn('reader'); return 'new'; }
     if (!guard.valid('reader') && e.record && now() - e.record.at < 24 * 60 * 60 * 1000) return 'old';
     try { await run({ guard, now, ...o }); }
     catch (err) {

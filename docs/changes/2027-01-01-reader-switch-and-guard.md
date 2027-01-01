@@ -1,0 +1,1 @@
+The reader now switches on by itself once its trial has passed and keeps the window's reads, and one difference from a full read switches it off at once: the front process then sends every read to the engine, and the reader stays off until a trial newer than the difference passes. The owner's off is kept.

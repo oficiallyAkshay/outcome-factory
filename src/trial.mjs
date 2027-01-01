@@ -108,6 +108,10 @@ export function trialGuard({ file, root = '.', own = OWN_FILES, now = Date.now, 
       edit(c, e => { e.on = true; });
     },
     turnOff(c) { edit(c, e => { e.on = false; }); },
+    // A difference from a full read: the change is off and stays off until a trial passes that is newer than the difference.
+    differ(c) { let was = false; edit(c, e => { was = e.on; e.on = false; e.differedAt = now(); }); return was; },
+    // A change a difference turned off waits for a newer passed trial; any other off change with a valid record and no override may go on.
+    mayTurnOn(c) { const e = peek(c); return !e.on && e.override !== 'off' && valid(c) && !(e.differedAt > e.record.at); },
     // The owner's override can turn a change off, never on.
     override(c, value) {
       if (value !== 'off' && value !== null) throw new Error('an owner override can only turn a change off');
